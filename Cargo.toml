@@ -1,0 +1,12 @@
+[package]
+name = "diffusion-relation-extractor"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Source-anchored multilingual diffusion relation extractor (Burn, Vulkan GPU)"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# `vulkan` pins the wgpu backend to Vulkan/SPIR-V (Intel Arc via Mesa ANV on this machine).
+# Default features already bring `std`, `optim` and `autodiff`.
+burn = { version = "0.22", features = ["vulkan", "fusion", "autotune"] }
