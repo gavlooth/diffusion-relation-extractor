@@ -9,3 +9,6 @@ license.workspace = true
 [dependencies]
 burn.workspace = true
 dre-core.workspace = true
+
+[dev-dependencies]
+burn = { workspace = true, features = ["flex"] }

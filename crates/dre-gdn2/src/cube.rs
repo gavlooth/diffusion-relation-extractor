@@ -256,16 +256,18 @@ fn reduce_gradient_kernel<F: Float>(
     da_part: &CubeTensorView<F>, de_part: &CubeTensorView<F>,
     dq: &mut CubeTensorView<F>, dk: &mut CubeTensorView<F>,
     da: &mut CubeTensorView<F>, de: &mut CubeTensorView<F>,
-    token_start: u32,
+    token_start: u32, chunk_tokens: u32, tokens: u32,
     #[define(F)] _dtype: ElemType,
 ) {
     let index = CUBE_POS_X as usize;
     let key_width = dq.shape(3);
     let values = dq_part.shape(3);
-    let local_t = index / (key_width * dq.shape(2)) % dq_part.shape(1);
+    // The final dispatch segment can be shorter than the checkpoint interval.
+    let local_t = index / (key_width * dq.shape(2)) % chunk_tokens as usize;
     let t = local_t + token_start as usize;
     let h = index / key_width % dq.shape(2);
-    let b = index / (key_width * dq.shape(2) * dq_part.shape(1));
+    let b = index / (key_width * dq.shape(2) * chunk_tokens as usize);
+    if b >= dq.shape(0) || t >= tokens as usize { terminate!(); }
     let i = index % key_width;
     let mut q_sum = F::new(0.0f32);
     let mut k_sum = F::new(0.0f32);
@@ -364,7 +366,7 @@ pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: C
             [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)],
         );
         let reduce_count = CubeCount::new_1d((batch * chunk_tokens * heads * key_width) as u32);
-        reduce_gradient_kernel::launch(&client, reduce_count, dim, dq_part.clone().into_tensor_arg(), dk_part.clone().into_tensor_arg(), da_part.clone().into_tensor_arg(), de_part.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), da.clone().into_tensor_arg(), de.clone().into_tensor_arg(), token_start as u32, dtype_to_storage_type(dtype));
+        reduce_gradient_kernel::launch(&client, reduce_count, dim, dq_part.clone().into_tensor_arg(), dk_part.clone().into_tensor_arg(), da_part.clone().into_tensor_arg(), de_part.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), da.clone().into_tensor_arg(), de.clone().into_tensor_arg(), token_start as u32, chunk_tokens as u32, tokens as u32, dtype_to_storage_type(dtype));
         core::mem::swap(&mut adjoint_in, &mut adjoint_out);
         checkpoint_end = checkpoint_start;
     }

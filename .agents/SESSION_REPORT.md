@@ -63,3 +63,35 @@
 - **Dependencies/blockers:** none for M0–M1; tokenizer production model needs D3.
 
 Signature: claude-opus-5-5 (omp)
+
+## 2026-10-13/14 — Implementation: components, encoder, training and inference
+
+- **Objective:** build all layers (oHC, windowed attention, wavelet, Lngram, GDN-2, SwiGLU), the 15-stage
+  encoder, relation denoiser, training and inference, on Vulkan (local Intel Arc; DGX Spark GB10 via
+  `scripts/remote.sh`).
+- **Workspace:** crates `dre-core`, `dre-text`, `dre-ohc`, `dre-attention`, `dre-wavelet`, `dre-lngram`,
+  `dre-gdn2`, `dre-relations`, `dre-encoder`, `dre-gpu-check`, root package (bins `train`, `extract`,
+  `param_count`, `gpu_probe`); `vendor/cubecl-wgpu` (variable-subgroup plane-width fix, see `PATCHES.md`);
+  reference notes in `docs/references/`; timings in `docs/benchmarks/m0b.md`, `train_smoke.md`.
+- **Coverage:** ~65% of PLAN milestones: M0–M9 and M12 core done; M10 (span proposer/pointer mode), M11 (>4096
+  tokens), M13 (energy/constraints), M14 (evaluation/ablations), production tokenizer (D3) not done.
+- **Key results:** every component matches its f64 reference on GPU (forward and gradients); encoder
+  packing equivalence passes on Intel and GB10; GB10 B=4,T=2048 fwd+bwd: attention 314 ms, GDN-2 one direction
+  1.32 s; Intel: attention ~1.6 s, GDN-2 ~0.6 s. Phase-2 denoiser held-out F1 0.611 vs phase-1 head 0.824
+  (short synthetic run, unexplained).
+- **Bugs fixed:** CubeCL matmul on variable subgroup widths (vendored patch, ~17% slower matmul); attention
+  kernel Int dtype for document limits and >65,535-workgroup launch; GDN-2 reverse output gate order; GDN-2
+  causal-conv mask sentinel colliding with `doc_start=0` (packed rows); GDN-2 partial-chunk gradient reduction
+  index (T % 32 != 0).
+- **Negative memory:** the GDN-2 packed mismatch was our mask bug, not a backend bug (bisected via Flex CPU
+  backend). On the Spark, training dies with NVIDIA `Xid 109 CTX SWITCH TIMEOUT` after GDN-2 backward → SwiGLU;
+  not reproducible by graph structure (all-sync variant also hangs), checked indexing clean, dispatches
+  <100 ms, persists on driver 580.178.04 — treated as an NVIDIA GB10 driver/firmware issue
+  (`docs/references/gdn2.md`). Local Intel GPU use lags the user's desktop: only use it while the user is away.
+- **Spark changes:** installed vulkan-tools; upgraded NVIDIA driver 580.173.02→580.178.04 and kernel
+  6.17→7.0.0-1019 and rebooted (user approved); recreated the `--rm` containers `parallax-relay-itest-pg` and
+  `parallax-relay-probe-qdrant` (data lost).
+- **Next:** finish local train_smoke/test reruns and denoiser F1 investigation (TrainInfer); then M10, M11,
+  M13, M14; decisions D1 (BF16; GB10 support unchecked), D2–D6 still open.
+
+Signature: claude-opus-5-5 (omp)

@@ -43,6 +43,7 @@ pub struct SwiGluStage {
 impl SwiGluStage {
     /// Padded positions of the output are exactly 0.
     pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
-        self.output.forward(self.gate_value.forward(u)) * layout.valid.clone()
+        let product = self.gate_value.forward(u);
+        self.output.forward(product) * layout.valid.clone()
     }
 }

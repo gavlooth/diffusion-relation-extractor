@@ -1,0 +1,7 @@
+# Leave 5 of the 22 cores free for other work on this machine.
+[build]
+jobs = 17
+
+[env]
+RUST_TEST_THREADS = "1"
+RAYON_NUM_THREADS = "4"

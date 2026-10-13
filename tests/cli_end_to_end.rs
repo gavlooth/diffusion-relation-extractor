@@ -1,0 +1,144 @@
+//! `cli_end_to_end` (PLAN §7, M12; spec §9): the `train` binary writes a bundle, then the `extract` binary turns a
+//! mixed-script raw UTF-8 document plus provided entity mentions (raw byte offsets) into spec §9 JSON. The JSON is
+//! grounded: entity spans are the provided ones, every relation points at provided entity ids with an ontology
+//! label other than `NO_RELATION`, every evidence span slices the original bytes on character boundaries, and
+//! `source_text_unchanged` is true. The verification report shows the source and token ids unchanged after each
+//! of the `K_diff` steps. Input from a file and from stdin give the same JSON; a missing `--entities` is refused.
+//!
+//! Not covered here: end-to-end (span proposer) mode (PLAN M10) and documents longer than 4096 tokens (PLAN
+//! D5 / M11), which are not implemented.
+
+use std::collections::HashSet;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+const DOCUMENT: &str = "Maria Lindqvist founded Bluefin Labs after leaving university. Bluefin Labs has its headquarters \
+in Ravenport. Ο Νίκος Παππάς εργάζεται στην εταιρεία Αλφανέτ. 李建国出生于临川。 \
+राहुल वर्मा का जन्म सोनपुर शहर में हुआ। Иван Петров посетил город Березань. وُلد خالد منصور في مدينة تل السنابل. 🙂";
+
+const ENTITIES: [(&str, &str); 12] = [
+    ("maria", "Maria Lindqvist"),
+    ("bluefin", "Bluefin Labs"),
+    ("ravenport", "Ravenport"),
+    ("nikos", "Νίκος Παππάς"),
+    ("alfanet", "Αλφανέτ"),
+    ("li", "李建国"),
+    ("linchuan", "临川"),
+    ("rahul", "राहुल वर्मा"),
+    ("sonpur", "सोनपुर"),
+    ("ivan", "Иван Петров"),
+    ("khalid", "خالد منصور"),
+    ("tell", "تل السنابل"),
+];
+
+fn entities_json() -> (String, Vec<(String, Vec<(usize, usize)>)>) {
+    let mut expected = Vec::new();
+    let entities: Vec<Value> = ENTITIES
+        .iter()
+        .map(|&(id, surface)| {
+            let mentions: Vec<(usize, usize)> =
+                DOCUMENT.match_indices(surface).map(|(start, _)| (start, start + surface.len())).collect();
+            assert!(!mentions.is_empty(), "{surface} occurs in the document");
+            expected.push((id.to_string(), mentions.clone()));
+            serde_json::json!({
+                "id": id,
+                "mentions": mentions.iter().map(|&(s, e)| serde_json::json!({"start_byte": s, "end_byte": e})).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    (serde_json::json!({ "entities": entities }).to_string(), expected)
+}
+
+fn span(value: &Value) -> (usize, usize) {
+    (value["start_byte"].as_u64().unwrap() as usize, value["end_byte"].as_u64().unwrap() as usize)
+}
+
+#[test]
+fn cli_end_to_end() {
+    let root = std::env::temp_dir().join(format!("dre-cli-end-to-end-{}", std::process::id()));
+    let bundle = root.join("bundle");
+    let status = Command::new(env!("CARGO_BIN_EXE_train"))
+        .args(["--phase", "1", "--steps", "3", "--batch", "2", "--max-tokens", "64", "--warmup", "1"])
+        .args(["--train-documents", "32", "--heldout-documents", "4", "--eval-interval", "0", "--quiet"])
+        .args(["--output", bundle.to_str().unwrap()])
+        .status()
+        .expect("train runs");
+    assert!(status.success(), "train failed");
+
+    let input = root.join("mixed.txt");
+    let entities_path = root.join("entities.json");
+    let report_path = root.join("report.json");
+    let (entities, expected) = entities_json();
+    std::fs::write(&input, DOCUMENT).unwrap();
+    std::fs::write(&entities_path, &entities).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_extract"))
+        .args(["--bundle", bundle.to_str().unwrap(), "--input", input.to_str().unwrap()])
+        .args(["--entities", entities_path.to_str().unwrap(), "--report", report_path.to_str().unwrap()])
+        .output()
+        .expect("extract runs");
+    assert!(output.status.success(), "extract failed: {}", String::from_utf8_lossy(&output.stderr));
+    let json: Value = serde_json::from_slice(&output.stdout).expect("stdout is JSON");
+    println!("{}", String::from_utf8_lossy(&output.stdout));
+
+    assert_eq!(json["source_id"], "mixed");
+    assert_eq!(json["source_text_unchanged"], Value::Bool(true));
+    let output_entities = json["entities"].as_array().expect("entities");
+    assert_eq!(output_entities.len(), expected.len());
+    let mut ids = HashSet::new();
+    for (entity, (id, mentions)) in output_entities.iter().zip(&expected) {
+        assert_eq!(entity["id"], id.as_str());
+        assert_eq!(span(&entity["span"]), mentions[0], "{id}: first mention as provided");
+        ids.insert(id.clone());
+    }
+    let labels = ["FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
+    for relation in json["relations"].as_array().expect("relations") {
+        let subject = relation["subject_entity_id"].as_str().unwrap();
+        let object = relation["object_entity_id"].as_str().unwrap();
+        assert!(ids.contains(subject) && ids.contains(object) && subject != object, "{relation}");
+        assert!(labels.contains(&relation["predicate_id"].as_str().unwrap()), "{relation}");
+        let confidence = relation["confidence"].as_f64().unwrap();
+        assert!((0.0..=1.0).contains(&confidence));
+        assert_eq!(relation["fields_resolved_from_masks"], serde_json::json!(["predicate", "evidence"]));
+        let evidence = relation["evidence"].as_array().unwrap();
+        assert_eq!(evidence.len(), 1, "one evidence span per relation");
+        let (start, end) = span(&evidence[0]);
+        assert!(start < end && DOCUMENT.get(start..end).is_some(), "evidence [{start},{end}) slices the source");
+    }
+
+    let report: Value = serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
+    let checks = report["step_checks"].as_array().expect("step checks");
+    assert_eq!(checks.len(), 4, "K_diff = 4 denoising steps");
+    for check in checks {
+        assert_eq!(check["source_unchanged"], Value::Bool(true));
+        assert_eq!(check["input_ids_unchanged"], Value::Bool(true));
+    }
+    let n = expected.len();
+    assert_eq!(report["slots"].as_array().unwrap().len(), n * (n - 1));
+
+    // stdin gives the same JSON (source id "stdin" aside).
+    let mut child = Command::new(env!("CARGO_BIN_EXE_extract"))
+        .args(["--bundle", bundle.to_str().unwrap(), "--entities", entities_path.to_str().unwrap()])
+        .args(["--source-id", "mixed"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("extract runs");
+    child.stdin.take().unwrap().write_all(DOCUMENT.as_bytes()).unwrap();
+    let piped = child.wait_with_output().expect("extract finishes");
+    assert!(piped.status.success());
+    let piped_json: Value = serde_json::from_slice(&piped.stdout).unwrap();
+    assert_eq!(piped_json["entities"], json["entities"]);
+    assert_eq!(piped_json["relations"].as_array().unwrap().len(), json["relations"].as_array().unwrap().len());
+
+    // Without entity mentions the extractor refuses (no span proposer yet).
+    let refused = Command::new(env!("CARGO_BIN_EXE_extract"))
+        .args(["--bundle", bundle.to_str().unwrap(), "--input", input.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("--entities is required"));
+    std::fs::remove_dir_all(&root).unwrap();
+}

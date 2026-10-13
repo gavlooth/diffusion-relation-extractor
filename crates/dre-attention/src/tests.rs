@@ -241,7 +241,15 @@ fn m0b_attention_timing() {
         start.elapsed()
     }
     let device = gpu_device().autodiff();
-    for (batch, tokens) in [(1, 2048), (4, 2048)] {
+    let selected_batch = std::env::var("DRE_M0B_BATCH").ok();
+    let batches = match selected_batch.as_deref() {
+        Some("1") => vec![1usize],
+        Some("4") => vec![4usize],
+        Some(_) => panic!("DRE_M0B_BATCH must be 1 or 4"),
+        None => vec![1usize, 4],
+    };
+    for batch in batches {
+        let tokens = 2048;
         for _ in 0..3 { let _ = kernel_run(batch, tokens, &device); }
         let mut elapsed = Vec::with_capacity(5);
         for _ in 0..5 { elapsed.push(kernel_run(batch, tokens, &device).as_secs_f64() * 1000.0); }
@@ -264,12 +272,14 @@ fn m0b_attention_timing() {
         std::hint::black_box((q.grad(&grads), k.grad(&grads), v.grad(&grads)));
         start.elapsed()
     }
-    for _ in 0..3 { let _ = dense_run(1, 1024, &device); }
-    let mut elapsed = Vec::with_capacity(5);
-    for _ in 0..5 { elapsed.push(dense_run(1, 1024, &device).as_secs_f64() * 1000.0); }
-    println!("Burn dense masked attention B=1 T=1024: {elapsed:?} ms");
-    let _ = dense_run(1, 2048, &device);
-    println!("Burn dense masked attention B=1 T=2048: {:.3} ms", dense_run(1, 2048, &device).as_secs_f64() * 1000.0);
-    let _ = dense_run(4, 2048, &device);
-    println!("Burn dense masked attention B=4 T=2048: {:.3} ms", dense_run(4, 2048, &device).as_secs_f64() * 1000.0);
+    if selected_batch.is_none() {
+        for _ in 0..3 { let _ = dense_run(1, 1024, &device); }
+        let mut elapsed = Vec::with_capacity(5);
+        for _ in 0..5 { elapsed.push(dense_run(1, 1024, &device).as_secs_f64() * 1000.0); }
+        println!("Burn dense masked attention B=1 T=1024: {elapsed:?} ms");
+        let _ = dense_run(1, 2048, &device);
+        println!("Burn dense masked attention B=1 T=2048: {:.3} ms", dense_run(1, 2048, &device).as_secs_f64() * 1000.0);
+        let _ = dense_run(4, 2048, &device);
+        println!("Burn dense masked attention B=4 T=2048: {:.3} ms", dense_run(4, 2048, &device).as_secs_f64() * 1000.0);
+    }
 }

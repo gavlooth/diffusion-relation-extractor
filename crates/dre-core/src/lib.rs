@@ -7,7 +7,7 @@
 use burn::prelude::*;
 use burn::tensor::{DeviceKind, TensorData};
 
-/// The integrated Intel Arc GPU through Vulkan, without gradient tracking.
+/// Vulkan adapter 0 reported as an integrated GPU, without gradient tracking.
 pub fn gpu_device() -> Device {
     static CUBECL_ENVIRONMENT: std::sync::Once = std::sync::Once::new();
     CUBECL_ENVIRONMENT.call_once(|| {

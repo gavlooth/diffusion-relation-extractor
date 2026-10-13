@@ -997,6 +997,7 @@ dependencies = [
  "burn-autodiff",
  "burn-core",
  "burn-cubecl",
+ "burn-flex",
  "burn-fusion",
  "burn-std",
 ]
@@ -2483,6 +2484,12 @@ version = "0.1.0"
 dependencies = [
  "burn",
  "dre-core",
+ "dre-encoder",
+ "dre-relations",
+ "dre-text",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

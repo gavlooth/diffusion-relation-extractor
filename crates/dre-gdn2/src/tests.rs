@@ -139,7 +139,14 @@ fn gdn2_m0b_warm_forward_backward_timing() {
     use std::time::Instant;
 
     let device = gpu_device().autodiff();
-    for batch in [1usize, 4] {
+    let selected_batch = std::env::var("DRE_M0B_BATCH").ok();
+    let batches = match selected_batch.as_deref() {
+        Some("1") => vec![1usize],
+        Some("4") => vec![4usize],
+        Some(_) => panic!("DRE_M0B_BATCH must be 1 or 4"),
+        None => vec![1usize, 4],
+    };
+    for batch in batches {
         let tokens = 2048usize;
         let q = Tensor::<4>::zeros([batch, tokens, 4, KEY_DIM], &device).require_grad();
         let k = Tensor::<4>::zeros([batch, tokens, 4, KEY_DIM], &device).require_grad();
@@ -160,12 +167,14 @@ fn gdn2_m0b_warm_forward_backward_timing() {
             let _ = q.grad(&grads).unwrap();
             device.sync().unwrap();
         };
-        measure();
-        device.sync().unwrap();
-        let start = Instant::now();
-        measure();
-        let elapsed = start.elapsed();
-        println!("GDN-2 B={batch}, T={tokens}: warm forward+backward {:.3} ms", elapsed.as_secs_f64() * 1000.0);
+        for _ in 0..3 { measure(); }
+        let mut elapsed = Vec::with_capacity(5);
+        for _ in 0..5 {
+            let start = Instant::now();
+            measure();
+            elapsed.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        println!("GDN-2 B={batch}, T={tokens}: forward+backward {elapsed:?} ms");
     }
 }
 
@@ -298,6 +307,117 @@ fn gdn2_scan_gpu_long_packed_rows_match_f64() {
             for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
                 assert!((*a as f64 - b).abs() < 4e-4, "T={tokens}, gradient {gradient}[{i}] differs");
             }
+        }
+    }
+}
+
+#[test]
+fn gdn2_scan_partial_chunk_batched_gradients_match_f64() {
+    use burn::prelude::*;
+    use dre_core::{BatchLayout, DocumentLayout, gpu_device};
+
+    let device = gpu_device().autodiff();
+    let (batch, tokens, heads) = (3usize, 45usize, 4usize);
+    let data = |length: usize, shift: usize| -> Vec<f32> {
+        (0..length)
+            .map(|i| (((i * 37 + shift * 19 + 11) % 97) as f32 - 48.0) / 250.0)
+            .collect()
+    };
+    let qd = data(batch * tokens * heads * KEY_DIM, 0);
+    let kd = data(batch * tokens * heads * KEY_DIM, 1);
+    let vd = data(batch * tokens * heads * VALUE_DIM, 2);
+    let ad = data(batch * tokens * heads * KEY_DIM, 3)
+        .into_iter()
+        .map(|x| 0.87 + x * 0.1)
+        .collect::<Vec<_>>();
+    let ed = data(batch * tokens * heads * KEY_DIM, 4)
+        .into_iter()
+        .map(|x| 0.4 + x * 0.2)
+        .collect::<Vec<_>>();
+    let wd = data(batch * tokens * heads * VALUE_DIM, 5)
+        .into_iter()
+        .map(|x| 0.4 + x * 0.2)
+        .collect::<Vec<_>>();
+    let q = Tensor::<4>::from_data(TensorData::new(qd.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
+    let k = Tensor::<4>::from_data(TensorData::new(kd.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
+    let v = Tensor::<4>::from_data(TensorData::new(vd.clone(), [batch, tokens, heads, VALUE_DIM]), &device).require_grad();
+    let alpha = Tensor::<4>::from_data(TensorData::new(ad.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
+    let erase = Tensor::<4>::from_data(TensorData::new(ed.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
+    let write = Tensor::<4>::from_data(TensorData::new(wd.clone(), [batch, tokens, heads, VALUE_DIM]), &device).require_grad();
+    let layout = BatchLayout::new(
+        DocumentLayout::packed(vec![vec![17, 27]; batch], tokens),
+        &device,
+    );
+    let output = crate::ops::gdn2_scan(
+        q.clone(), k.clone(), v.clone(), alpha.clone(), erase.clone(), write.clone(),
+        layout.doc_start.clone(), layout.doc_end.clone(), 32,
+    );
+    let actual = output.clone().into_data().try_to_vec::<f32>().unwrap();
+    let grads = output.sum().backward();
+    let actual_grads = [
+        q.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
+        k.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
+        v.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
+        alpha.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
+        erase.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
+        write.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
+    ];
+    let mut expected = vec![0.0f64; batch * tokens * heads * VALUE_DIM];
+    let mut expected_grads = [
+        vec![0.0f64; batch * tokens * heads * KEY_DIM],
+        vec![0.0f64; batch * tokens * heads * KEY_DIM],
+        vec![0.0f64; batch * tokens * heads * VALUE_DIM],
+        vec![0.0f64; batch * tokens * heads * KEY_DIM],
+        vec![0.0f64; batch * tokens * heads * KEY_DIM],
+        vec![0.0f64; batch * tokens * heads * VALUE_DIM],
+    ];
+    let mut doc_starts = vec![0i32; 17];
+    doc_starts.extend(vec![17i32; 27]);
+    doc_starts.push(-1);
+    let mut doc_ends = vec![16i32; 17];
+    doc_ends.extend(vec![43i32; 27]);
+    doc_ends.push(-2);
+    let grad = vec![vec![1.0; VALUE_DIM]; tokens];
+    for b in 0..batch {
+        for h in 0..heads {
+            let mut host_tokens = Vec::with_capacity(tokens);
+            for t in 0..tokens {
+                let key_offset = ((b * tokens + t) * heads + h) * KEY_DIM;
+                let value_offset = ((b * tokens + t) * heads + h) * VALUE_DIM;
+                host_tokens.push(Token::new(
+                    qd[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
+                    kd[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
+                    vd[value_offset..value_offset + VALUE_DIM].iter().map(|&x| x as f64).collect(),
+                    ad[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
+                    ed[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
+                    wd[value_offset..value_offset + VALUE_DIM].iter().map(|&x| x as f64).collect(),
+                ));
+            }
+            let forward = scan(&host_tokens, &doc_starts, &doc_ends);
+            let backward = backward(&host_tokens, &doc_starts, &doc_ends, &grad);
+            for t in 0..tokens {
+                for j in 0..VALUE_DIM {
+                    let index = ((b * tokens + t) * heads + h) * VALUE_DIM + j;
+                    expected[index] = forward.output[t][j];
+                    expected_grads[2][index] = backward[t].v[j];
+                    expected_grads[5][index] = backward[t].write[j];
+                }
+                for i in 0..KEY_DIM {
+                    let index = ((b * tokens + t) * heads + h) * KEY_DIM + i;
+                    expected_grads[0][index] = backward[t].q[i];
+                    expected_grads[1][index] = backward[t].k[i];
+                    expected_grads[3][index] = backward[t].alpha[i];
+                    expected_grads[4][index] = backward[t].erase[i];
+                }
+            }
+        }
+    }
+    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+        assert!((*a as f64 - b).abs() < 2e-5, "output[{i}] differs");
+    }
+    for (gradient, (actual, expected)) in actual_grads.iter().zip(expected_grads).enumerate() {
+        for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
+            assert!((*a as f64 - b).abs() < 4e-4, "gradient {gradient}[{i}] differs");
         }
     }
 }

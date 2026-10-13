@@ -53,3 +53,10 @@ license.workspace = true
 [dependencies]
 burn.workspace = true
 dre-core.workspace = true
+dre-text.workspace = true
+dre-encoder.workspace = true
+dre-relations.workspace = true
+# Same pinned versions as dre-relations / dre-text: `StdRng` is the generator type of `dre_relations::corrupt`.
+rand = "=0.9.5"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
