@@ -49,6 +49,17 @@
   (`WgpuStorage::alloc/dealloc`, `[patch.crates-io]`, built in M0); `Client::memory_report` is per-pool
   supplementary evidence only; directional gradient check gets a declared derivative-scale floor `g₀`; logical
   live-bytes metric defined on the registration timeline only; `[Bq,Bk]` tiles explicitly allowed.
+  Fourth review (`PlanReview4`, 1 major + 2 minor): two named memory numbers — driver-resident sampled peak
+  (1 ms sampler over this process's i915 DRM fdinfo, all DRM clients; reported as the spec's peak device memory;
+  can miss sub-interval spikes) and storage buffer-byte peak (vendored `WgpuStorage` counter, exclusions stated:
+  `Queue::write_buffer` upload staging, Vulkan size rounding, deferred HAL destruction, non-buffer memory) plus
+  `Drop for WgpuStorage` accounting and an allocate→drop→recreate test; M0 reconciles counter vs DRM deltas
+  instead of requiring equality; logical model adds only custom-op scratch, tensors counted once by id; kernel
+  review forbids traversal beyond the radius-limited window (short documents are whole-window).
+  Fifth review (`PlanReview5`): `VERDICT: CLEAN` — no blocker/major/minor left at plan level. The cycle-3 counter
+  idea was superseded in cycle 4 (sampled driver peak = spec figure; storage counter supplementary). Plan is not
+  implemented: only `gpu_probe` has run on the GPU (before the revisions); no model component, M0 kernel or
+  vendored counter exists yet. Next: M0.
 - **Dependencies/blockers:** none for M0–M1; tokenizer production model needs D3.
 
 Signature: claude-opus-5-5 (omp)
