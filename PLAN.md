@@ -25,7 +25,9 @@ Probe results (`src/bin/gpu_probe.rs`, release build, `Device::vulkan(DeviceKind
 | Dense masked attention, 8×64 heads, T=1024, radius-128 mask, forward + backward | 26.4 s cold cache, 1.3–1.4 s warm cache | 83–102 ms |
 | `[4096×512]·[512×1024]` f32 matmul incl. a sum + host readback per run | — | 20–25 ms (172–211 GFLOP/s) |
 
-These numbers are a starting point for profiling, not targets.
+These numbers prove only that Burn selects the Arc GPU through Vulkan and that forward + backward passes produce
+finite gradients there. They are not targets and say nothing about the model's speed: the probe uses a dense
+`[T,T]` mask (quadratic in `T`), not the spec's blocked radius-128 operator, and no model component exists yet.
 
 **Backend choice.** `burn = { version = "0.22", features = ["vulkan", "fusion", "autotune"] }` with
 `Device::vulkan(DeviceKind::IntegratedGpu(0))` pins the wgpu backend to Vulkan/SPIR-V; `.autodiff()` on the device
@@ -42,7 +44,7 @@ compared against something that is not themselves.
 | SentencePiece Unigram + byte fallback (§1.1) | none; tokenizer runs on CPU outside Burn | no | G2 |
 | Factorized embedding 131072→256→512 (§1.2) | `nn::Embedding` + `nn::Linear` | no | — |
 | oHC 4-stream SO(4) wrapper (§2.1) | `nn::RmsNorm`, `nn::Linear`, tensor `matmul`/`stack` on `[B,T,4,4]×[B,T,4,512]` | no | G3 |
-| Local attention, radius 128 (§3.1) | `burn::tensor::module::attention` (mask + additive bias), `nn::RotaryEncoding`; exact window via query blocks against padded key blocks | later, only if profiling demands; must match tensor-op version exactly | — |
+| Local attention, radius 128 (§3.1) | `burn::tensor::module::attention` (mask + additive bias), `nn::RotaryEncoding`; exact window via query blocks against padded key blocks | decided by the M0b benchmark: tensor-op blocked version first, CubeCL kernel if it fails M0b; either must match the dense oracle exactly | — |
 | Dynamic undecimated wavelet (§3.2) | `burn::tensor::module::conv1d` with fixed (non-`Param`) depthwise filters and dilation, `Tensor::pad(PadMode::Reflect)`, `sigmoid` gates | no | G4 |
 | Lngram, 3 modules (§3.3) | `nn::Linear` discretizer, integer address arithmetic on `Int` tensors, `nn::Embedding` tables `[16384,8]` and `[262144,8]` | no for lookup; surrogate gradient decided by G5 | G5 |
 | Bidirectional GDN-2 (§3.4) | projections via `nn::Linear`; the recurrence itself | **yes**: forward scan + backward scan as one `#[backend_extension]` op with autodiff | G6 |
@@ -120,6 +122,18 @@ Order follows spec §11 and §15.1. Each milestone ends with its acceptance test
 - Build a toy CubeCL kernel (e.g. elementwise scaled add) exposed through `#[backend_extension(Autodiff, Wgpu)]`
   with a hand-written backward; check gradients against finite differences on the Vulkan device with `fusion` on.
 - Accept: toy op gradients match within 1e-4 relative (f32); compile/autotune cache reused between runs.
+
+### M0b — GPU feasibility go/no-go at T=2048 (before M3)
+The dense probe does not show whether the two dominant sequence operators run acceptably on this GPU. Before the
+backbone is built, measure them at the spec's training shape:
+- Blocked radius-128 local attention (tensor ops, §3.1 shapes) at `B∈{1,4}`, `T∈{512,1024,2048}`, forward +
+  backward, checked against the dense masked oracle at `T=1024`.
+- A GDN-2 scan kernel implementing the §3.4 compact recurrence (forward + backward, one direction), checked against
+  a CPU `f64` reference. Exact gate parameterization still waits for G6; this measures cost, not semantics.
+- Record warm median step time (first pass reported separately) and peak memory for each shape.
+- Accept: numbers recorded in `docs/benchmarks/m0b.md`; the user decides whether the measured cost per 15-stage
+  forward/backward is acceptable, or whether local attention needs a CubeCL kernel, or the training shape must
+  change (the last one is a spec deviation, EXP format). No expansion past M2 until this decision is recorded.
 
 ### M1 — Source and annotation semantics (spec §0.1, §6.1, §9; tests §11.1)
 - Immutable source snapshot type (owned bytes + sha256), half-open byte spans, annotation overlay structs with
@@ -224,10 +238,10 @@ Order follows spec §11 and §15.1. Each milestone ends with its acceptance test
 
 - **Shared memory with the CPU.** The GPU allocates from system RAM; the probe saw ~26 GiB free. Training must
   log peak device memory per step (spec §10) and pick `B×T` buckets from measurements, not estimates.
-- **Shader compilation.** First run compiled for 26 s; with the persistent cache the first pass took ~1.4 s.
-  Benchmarks discard the first pass.
+- **First-pass cost.** The first-ever pass took 26 s and later first passes ~1.4 s, which points to shader
+  compilation/caching (not yet profiled). Benchmarks report the first pass separately from warm medians.
 - **Kernel launch count.** Per-token loops in tensor ops (GDN-2 reference) are test oracles only; the training
-  path uses the M6 kernel.
+  path uses the M6 kernel. Whether other operators need kernels is decided by M0b measurements, not assumed.
 - **Fusion.** Keep `fusion` on; M0 checks that custom ops coexist with it.
 - **Dtype.** All modules are generic over the float dtype chosen in config so D1 is a config change plus tests,
   not a rewrite.

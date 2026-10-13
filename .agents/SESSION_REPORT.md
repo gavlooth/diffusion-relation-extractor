@@ -4,7 +4,8 @@
 
 - **Objective:** turn the latest spec (`multilingual_diffusion_relation_extractor_spec (1).md`) into a Burn
   implementation plan targeting this machine's GPU; create a new repository.
-- **Workspace:** `/home/heefoo/Documents/code/diffusion-relation-extractor` (new jj repo, git-backed).
+- **Workspace:** `/home/heefoo/Documents/code/diffusion-relation-extractor` (new non-colocated jj repo; jj 0.46
+  offers only the Git store backend, so "standalone" here means no `.git` in the working tree).
 - **Changes:** `docs/SPEC.md` (byte-identical spec copy, sha256 `5c4699b1…eb349e88`), `PLAN.md`, `README.md`,
   `Cargo.toml` (burn 0.22 `vulkan`,`fusion`,`autotune`), `src/bin/gpu_probe.rs`, `.gitignore`.
 - **Implementation coverage:** ~2% of the spec — platform probe only (M0 partially done); no model components.
@@ -20,8 +21,10 @@
 - **Recommendation:** spec locks BF16 training; this GPU cannot run BF16 → deviation EXP-001 proposed
   (FP32 or explicit FP16 + FP32 master), awaiting user decision D1. Build everything dtype-generic in FP32.
 - **Unresolved:** D1 precision, D2 dataset (MultiTACRED is LDC-licensed), D3 tokenizer corpus, D4 teacher model.
-- **Next actions:** M0 custom CubeCL op + autodiff spike via `#[backend_extension(Autodiff, Wgpu)]`; M1 source
-  immutability / offset map; reference gates G2–G6 before each component.
+- **Next actions:** M0 custom CubeCL op + autodiff spike via `#[backend_extension(Autodiff, Wgpu)]`; M0b
+  go/no-go benchmark at T=2048 (blocked local attention + GDN-2 scan, fwd+bwd, warm median + peak memory) —
+  `gpu_probe` is a dense-mask smoke test only and says nothing about model speed; M1 source immutability /
+  offset map; reference gates G2–G6 before each component.
 - **Dependencies/blockers:** none for M0–M1; tokenizer production model needs D3.
 
 Signature: claude-opus-5-5 (omp)
