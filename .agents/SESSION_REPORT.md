@@ -91,7 +91,13 @@ Signature: claude-opus-5-5 (omp)
 - **Spark changes:** installed vulkan-tools; upgraded NVIDIA driver 580.173.02→580.178.04 and kernel
   6.17→7.0.0-1019 and rebooted (user approved); recreated the `--rm` containers `parallax-relay-itest-pg` and
   `parallax-relay-probe-qdrant` (data lost).
-- **Next:** finish local train_smoke/test reruns and denoiser F1 investigation (TrainInfer); then M10, M11,
-  M13, M14; decisions D1 (BF16; GB10 support unchecked), D2–D6 still open.
+- **Final local reruns (Intel, packing on):** `train_smoke`, `checkpoint_round_trip`, `cli_end_to_end`,
+  `source_immutability` pass; GDN-2 `gdn2_layer_*` pass on the Spark after cleanup. Phase-2 F1 gap was too few
+  steps: 800 steps reach 0.807–0.830 vs phase-1 head 0.815. But more refinement steps hurt (K_diff 1: 0.830,
+  4: 0.807, 8: 0.640): later steps add false positives — likely the training corruption leans toward gold so
+  the denoiser trusts its own uncertain state [INFERENCE].
+- **Next:** fix denoiser training (self-conditioned states from step 0, higher label-flip rate, more weight on
+  the from-prior step) and compare K_diff; then M10, M11, M13, M14; decisions D1 (BF16; GB10 support
+  unchecked), D2–D6 still open.
 
 Signature: claude-opus-5-5 (omp)
