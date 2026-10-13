@@ -111,20 +111,28 @@ In Burn 0.22 the window can only be expressed as a mask applied after the scores
 - **Padded and empty rows.** A padded query (`doc_hi[q] < doc_lo[q]`) writes output 0, LSE 0 and zero gradients.
   A valid query always contains `k = q`, so no valid row is fully masked; tests still cover a one-token document.
 - **Forward.** A workgroup owns `Bq` query rows and visits key tiles of `Bk` rows covering
-  `[q0−128, q0+Bq−1+128]` (at `Bq=Bk=32`: 288 keys, 9 tiles). Online softmax in FP32. Saved for backward:
-  output `O [B,8,T,64]` and `LSE [B,8,T]` (f32); no score tensor.
+  `[q0−128, q0+Bq−1+128]` (at `Bq=Bk=32`: 288 keys, 9 tiles). Online softmax in FP32. No score tensor.
+- **Kept for backward.** Retained inputs: `Q`, `K`, `V` and `doc_lo/doc_hi` (references to the existing tensors,
+  not copies; their lifetime extends to the backward pass). Additional saved outputs: `O [B,8,T,64]` and
+  `LSE [B,8,T]` (f32). At `B=4, T=4096` (FP32): retained `Q,K,V` 96 MiB, `O` + `LSE` 32.5 MiB, limits 128 KiB;
+  backward adds `D` (512 KiB) and the gradients. All of these count in the required bytes (§8.2).
 - **Backward without atomics.** Pre-pass `Dᵢ = Σ_c dOᵢc·Oᵢc` `[B,8,T]`. Then two kernels, each output element
   written by exactly one workgroup: (1) query-owned pass computes `dQ` by visiting the key tiles of its window;
   (2) key-owned pass computes `dK`, `dV` by visiting the query tiles whose windows reach its keys (the same
-  predicate seen from the key side). Probabilities are recomputed from `LSE` in both. Floating-point atomics are
-  not used, because their availability on this device is unmeasured.
-- **Shared-memory budget (FP32, head dim 64, one row = 256 B, limit 48 KiB).**
-  Forward holds Q, K, V tiles and a score tile: `256·(Bq + 2·Bk) + 4·Bq·Bk` bytes → `Bq=Bk=32`: 28 KiB;
-  `Bq=64, Bk=32`: 40 KiB; `Bq=Bk=64`: 64 KiB (does not fit).
-  Each backward pass holds two row tiles of each side plus `LSE`, `D` and one probability tile:
-  `256·(2·Bq + 2·Bk) + 8·Bq + 4·Bq·Bk` → `Bq=Bk=32`: 36.25 KiB. Accumulators (`O`, `dQ`, `dK`, `dV`) live in
-  registers; register pressure and occupancy are measured in M0b, not assumed. Tile sizes are chosen from the
-  M0b numbers within this budget.
+  predicate seen from the key side). Scores are recomputed from the retained `Q`, `K` and the limits, and
+  probabilities from `LSE`, in both passes. Floating-point atomics are not used, because their availability on
+  this device is unmeasured.
+- **Shared-memory budget (FP32, head dim 64, one row = 256 B, limit 48 KiB).** Forward and backward tile sizes
+  are chosen separately.
+
+  | `(Bq,Bk)` | Forward `256·(Bq + 2·Bk) + 4·Bq·Bk` | Each backward pass `256·(2·Bq + 2·Bk) + 8·Bq + 4·Bq·Bk` |
+  |---|---:|---:|
+  | `(32,32)` | 28 KiB | 36.25 KiB |
+  | `(64,32)` | 40 KiB | 56.5 KiB (does not fit) |
+  | `(64,64)` | 64 KiB (does not fit) | 80.5 KiB (does not fit) |
+
+  Accumulators (`O`, `dQ`, `dK`, `dV`) live in registers; register pressure and occupancy are measured in M0b,
+  not assumed. Tile sizes are chosen from the M0b numbers within this budget.
 - The dense masked version and the blocked tensor-op version stay as test oracles.
 
 The denoiser's two cross-attention reads (§6.4) are different: their query length is the number of candidate
@@ -139,8 +147,8 @@ chunking (M9).
 | D2 | Training / evaluation data | MultiTACRED (spec ref [13]) is LDC licensed; no dataset is in this repo. | Synthetic tasks (M5, M14) until data is provided. |
 | D3 | Tokenizer training corpus | Spec §1.1 requires script-stratified multilingual text. | Tokenizer code + tests land with a small fixture model; the 131072-piece production model waits for the corpus. |
 | D4 | Pretrained multilingual teacher (§8.2) | Optional distillation source; choice and licence are the user's. | Train from scratch. |
-| D5 | Documents longer than `max_tokens: 4096` (§13 `document_chunking: overlap_with_span_reconciliation`, `global_attention.context: complete_document`) | The spec names the policy but not window overlap or how global reads see a chunked document. | Overlapping encoder windows of ≤4096 tokens, overlap 512 tokens (each kept position then has ≥256 tokens of context per side, more than the 128-token attention radius). Each token position is owned by the window where it lies farthest from a window edge; document-level `H_early`/`H_final` are assembled from owners. Span proposal, entities, candidates, both global reads and diffusion run once on the assembled document, so global reads cover every valid position of the complete document and no span or relation is produced twice. |
-| D6 | Success gates (§10 "to define before experiments") | Absolute F1 gain, confidence-interval method, cost ceiling, tail-language and contradiction thresholds are the user's choice. | M14 ablation runs record numbers but no comparison is reported as a win until D6 is recorded in `docs/eval/gates.md`. |
+| D5 | Documents longer than `max_tokens: 4096` (§13 `document_chunking: overlap_with_span_reconciliation`, `global_attention.context: complete_document`) | The spec names the policy but not window overlap, window boundary behavior, or how global reads see a chunked document. Merging two masked-pointer slots that resolve to the same relation is also unspecified. | Overlapping encoder windows of ≤4096 tokens, overlap 512 tokens. **Window boundaries:** each window is encoded as its own document — attention limits `doc_lo/doc_hi` stop at the window edges, GDN-2 state resets at the window edges (forward scan at the start, reverse scan at the end), wavelet edges use the G4 boundary rule, Lngram prefix positions follow G5. **Ownership:** a token position is owned by the window in which its distance to the nearest *artificial* window edge (original document edges do not count) is largest; ties go to the earlier window. An owned position near a seam therefore has ≥256 tokens of window context on the seam side, more than the 128-token attention radius; this does not make the chunked encoder equal to an unchunked one (wavelet support reaches ~286 positions, GDN-2 state spans the whole window). Document-level `H_early`/`H_final` are assembled from owners. Span proposal, entities, candidates, both global reads and diffusion run once on the assembled document, so global reads cover every valid position of the complete document and window overlap cannot duplicate a span or relation. Pointer slots resolving to the same relation are kept as separate output entries with their slot ids until the user decides on merging. |
+| D6 | Success gates (§10 "to define before experiments") | Absolute F1 gain, confidence-interval method, cost ceiling, tail-language and contradiction thresholds are the user's choice. | No quality/cost comparison experiment (M14 ablations, A0–A14) starts until D6 is recorded in `docs/eval/gates.md`. Before that only correctness tests and runs labeled exploratory (M0b, M8 cost, synthetic sanity training) are allowed; exploratory runs are never reused as ablation results. |
 
 ```yaml
 deviation_id: EXP-001
@@ -204,7 +212,8 @@ measurement rules are §8.1–8.2.
   Autodiff, Fusion)]`, `#[fusion(meta = …)]` per method, `impl … for CubeBackend`, handwritten `Autodiff<B, C>`
   with a backward method, `Tensor` wrapper. Run it between ordinary tensor ops so fusion is active.
 - Accept: `custom_op_spike` — forward and gradients match the `f64` oracle under §8.1; the oracle's own
-  gradients pass the finite-difference check; the shader/autotune cache is reused between runs.
+  gradients pass the finite-difference check; the shader/autotune cache is reused between runs; the §8.2 memory
+  report grows when the op allocates a known buffer size on the device, and the allocation log records it.
 
 ### M0b — Kernel feasibility gate (before M3)
 Measures the two custom kernels at the spec's training shape. It does **not** measure the 15-stage model; the
@@ -222,11 +231,12 @@ model-cost gate is M8.
   - replay: each `C`-step segment is recomputed from its checkpoint into global scratch (`C·8 KiB` per workgroup,
     256 KiB at `C=32`, which cannot sit in the 48 KiB shared memory); the reverse sweep keeps the state and its
     adjoint (8 KiB each) in shared memory.
-- Record per variant: forward and backward time (§8.2), required bytes (saved tensors, checkpoints, scratch), and
-  observed reserved device memory.
+- Record per variant: forward and backward time, required bytes (retained inputs, saved outputs, checkpoints,
+  scratch), logical live-bytes peak and peak reserved device memory, all per §8.2.
 - Accept: `docs/benchmarks/m0b.md` holds only measured numbers (no whole-model extrapolation), including the
-  saving of the windowed kernel over the blocked tensor-op version; `attention_kernel` and `gdn2_scan` pass at
-  the spike's shapes. The user decides whether the kernels are fast enough to proceed. A slow serial GDN-2 scan is
+  saving of the windowed kernel over the blocked tensor-op version; `attention_kernel` and `gdn2` (the spike's
+  subset: one direction, forward and backward vs the `f64` reference, reset and padding) pass at the spike's
+  shapes. The user decides whether the kernels are fast enough to proceed. A slow serial GDN-2 scan is
   evidence about that implementation only, not about GDN-2 or the locked shape; the chunked parallel form
   (after G6) is the next option before any deviation is proposed. No expansion past M2 until the decision is
   recorded.
@@ -267,7 +277,8 @@ model-cost gate is M8.
 - Local attention: the §2.2 kernel through the §1 pattern, plus RoPE, `W_O` and the `doc_lo/doc_hi` limits.
 - Wavelet: per G4, including filter trainability; sigmoid gates `[B,T,5,8]` broadcast over 64 channels; value
   branch and output projection per §3.2.
-- Accept: `attention_kernel`, `wavelet`, `local_copy` (synthetic local-copy task learns on the GPU).
+- Accept: `attention_kernel`, `wavelet`, `local_copy` (synthetic local-copy task learns on the GPU); kernel source
+  review (§8.2): key loops limited to the window tiles, every buffer allocated through the allocation log.
 
 ### M5 — One-stream baseline and training infrastructure (spec §11 step 3, §8.1, §8.3)
 The spec's one-stream baseline: factorized embedding → one residual stream of local-attention and SwiGLU layers
@@ -297,15 +308,17 @@ The spec's one-stream baseline: factorized embedding → one residual stream of 
    M0b; FP32 state and decay accumulation; padded positions leave the state unchanged; state resets per document.
 4. Reverse direction = same op on the reversed valid prefix, outputs realigned; concatenate to `[B,T,512]`.
 5. A chunked parallel form only after G6 confirms the official chunked algorithm and it matches step 3 under §8.1.
-- Accept: `gdn2`.
+- Accept: `gdn2`; kernel source review (§8.2): no buffer indexed by two token axes, every buffer allocated
+  through the allocation log.
 
 ### M8 — Full encoder, phase-1 baseline, model-cost gate (spec §2, §8.2 phase 1; tests §11.3–4)
 - `Backbone15` with all five operator kinds; early bank tap after stage 5, final after stage 15; the M5 head and
   training loop on top.
 - Parameter-count binary replaces the §12.1 planning envelope with an actual count.
-- Model-cost gate: integrated forward + backward time and memory (§8.2) at `B∈{1,4}`, `T∈{512,1024,2048}`, with a
-  per-stage breakdown and the GDN-2 checkpoint setting recorded, in `docs/benchmarks/m8.md`. The user decides
-  whether the training shape is acceptable; a change is a spec deviation (EXP format).
+- Model-cost gate (exploratory under D6): integrated forward + backward time, logical live-bytes peak and peak
+  reserved device memory (§8.2) at `B∈{1,4}`, `T∈{512,1024,2048}`, with a per-stage breakdown and the GDN-2
+  checkpoint setting recorded, in `docs/benchmarks/m8.md`. The user decides whether the training shape is
+  acceptable; a change is a spec deviation (EXP format).
 - Accept: `backbone_contract`, `config_contract`, `module_shapes`, `stream_diversity`, `ohc_gradient_norms`,
   `no_text_head` (encoder part), loss decreases on synthetic data.
 
@@ -324,7 +337,7 @@ The spec's one-stream baseline: factorized embedding → one residual stream of 
   convergence criterion is met and then increases on a schedule.
 - Accept: `denoiser_contract`, `global_read_addressability`, `distant_needle`, `diffusion_state`,
   `source_immutability`, `corruption`, `self_conditioning`, `large_m`, `no_text_head` (full model), denoiser cost
-  at `M∈{8,32,64,256}` added to `docs/benchmarks/m8.md`.
+  with supplied candidate lists of `M∈{8,32,64,256}` added to `docs/benchmarks/m8.md`.
 
 ### M10 — Span proposer and masked-pointer mode (spec §0.1 mode 2, §1.3, §5, §6.2, §8.1)
 - Span proposal head on `H_final` (start, end, optional type; max span length a config value) with mention
@@ -357,9 +370,9 @@ The spec's one-stream baseline: factorized embedding → one residual stream of 
 - Metrics by language/script on the true class prior, calibration (ECE/Brier), candidate-pair recall, contradiction
   rate; gold-span and predicted-span results reported separately.
 - Synthetic suites usable without D2 data: local copy, distant needle, multi-sentence evidence, code-switching.
-- Ablation switches A0–A14 as config flags; each run records wall-clock, peak memory, parameters, tokens/s.
-  A9 runs after M13, A13 after M10, A0 uses the M5 baseline. Success gates and the calibrated-output criterion
-  come from D6 and are recorded before the first comparison run.
+- Ablation switches A0–A14 as config flags; each run records wall-clock, peak reserved device memory and logical
+  live-bytes peak (§8.2), parameters, tokens/s. A9 runs after M13, A13 after M10, A0 uses the M5 baseline.
+  Comparison runs start only after D6 (success gates and the calibrated-output criterion) is recorded.
 
 ## 7. Acceptance tests
 
@@ -376,7 +389,7 @@ values, so shape contracts cannot pass by accident.
 | `ohc` | `QᵀQ≈I`, `det Q≈1` at init and for random gates (§2.1, §15.2) | M3 |
 | `swiglu` | `W_g,W_v: 512×1024`, `W_o: 1024×512`, 1,572,864 weights per stage (§3.5) | M3 |
 | `schedule_builder` | refuses missing operator kinds | M3 |
-| `attention_kernel` | forward and `dQ,dK,dV` vs `f64` oracle (§8.1) at `T∈{1, 100, 256, 257, 777, 2048, 4096, 4097}`; query/key tile edges, document edges in packed rows, padded rows; no `[…,T,T]` tensor observed (§8.2) | M0b, M4 |
+| `attention_kernel` | forward and `dQ,dK,dV` vs `f64` oracle (§8.1) at `T∈{1, 100, 256, 257, 777, 2048, 4096, 4097}`; query/key tile edges, document edges in packed rows, padded rows (gradients exactly 0); allocation log: no buffer with two token axes, every buffer grows at most 2× from `T=2048` to `T=4096`; fusion observer around the kernel call only, at `T=777, B=2` (no other axis of size 777): no tensor with two 777-sized axes (§8.2) | M0b, M4 |
 | `wavelet` | five `[B,T,512]` bands; G4 reconstruction identity; boundaries incl. `T` < filter support; finite gradients vs `f64` oracle; sigmoid gate activation and G4 initialization; measured receptive field vs §3.2 estimate (§3.2, §11.6, §15.2) | M4 |
 | `local_copy` | synthetic local copy learned (§0.2 table) | M4 |
 | `mention_pool` | multi-mention attention pooling; directed pairs differ under swap (§1.3, §5) | M5 |
@@ -385,13 +398,13 @@ values, so shape contracts cannot pass by accident.
 | `optimizer_config` | AdamW/warmup/cosine/clip/decay values from config (§8.3) | M5 |
 | `checkpoint_roundtrip` | save bundle, load in a fresh process: identical tokenizer ids and parameters, outputs on fixtures match under §8.1 (autotune may pick other kernels across processes); every §8.3 artifact present and loadable | M5, M9 |
 | `manifest_contract` | every implemented component has a manifest entry; recorded oracle hashes match the files (§15.3) | M5, M12 |
-| `lngram` | address round trip, no aliasing in the declared space, prefix positions and document boundaries per G5; table gradient nonzero only on indexed rows and summed for repeated indices (vs `f64` oracle); with AdamW at weight decay 0 and fresh state only indexed rows change after one step (with the default decay and momentum, other rows legitimately change); nonzero discretizer gradients on the G5 toy task; route entropy / key utilization / code entropy per script emitted (§3.3, §11.5) | M6 |
+| `lngram` | address round trip, no aliasing in the declared space, prefix positions and document boundaries per G5; table gradient nonzero only on indexed rows and summed for repeated indices (vs `f64` oracle); with AdamW at weight decay 0 and fresh state only indexed rows change after one step (with the default decay and momentum, other rows legitimately change); discretizer gradient equal under §8.1 to an independent `f64` implementation of the G5 surrogate (no finite differences through the discrete addressing); finite-difference checks only for the table/readout/projection paths with addresses held fixed; nonzero discretizer gradients on the G5 toy task; route entropy / key utilization / code entropy per script emitted (§3.3, §11.5) | M6 |
 | `gdn2` | kernel vs `f64` reference forward and backward (§8.1); gate shapes `α,b: [B,T,4,32]`, `w: [B,T,4,64]` per direction; channel decay and separate erase/write present (§15.2); reset and padding; forward/reverse alignment; `T` up to 4096; FP16 tolerance only if D1 picks it (§3.4, §11.7) | M0b, M7 |
 | `backbone_contract` | 15 stages, schedule `[L,W,N,D,F]×3`, 3 Lngram, 3 SwiGLU, 4 streams, `d=512`, banks at stages 5 and 15 (§2, §15.2) | M8 |
 | `config_contract` | every §0 baseline dimension and §13 YAML value in the default config | M8 |
 | `module_shapes` | every parameter shape follows its formula under a non-default config | M8 |
 | `stream_diversity`, `ohc_gradient_norms` | streams stay pairwise distinct after training steps (metric reported per stage); gradient norms 1-stream vs 4-stream reported (§0.2 table, §11.4) | M8 |
-| `no_text_head` | (1) typed model outputs are only relation `[B,M,R]`, pointer `[B,M,E+1]`, evidence `[B,M,T]` with distinct axis types; (2) with `V=4099`, a fusion observer (§8.2) over forward + backward sees `V`-sized axes only on `[V,256]` table, gradient and optimizer tensors, and no matmul with any `V`-sized operand (catches a tied-embedding output); (3) no module other than the token table has a `V`-sized parameter (§6.6, §15.2) | M8, M9 |
+| `no_text_head` | `V=4099`, a size no other axis of the test config has. (1) typed model outputs are only relation `[B,M,R]`, pointer `[B,M,E+1]`, evidence `[B,M,T]` with distinct axis types; (2) a fusion observer (§8.2) around forward + backward of the model (oracles excluded) sees `V`-sized axes only on the `[V,256]` table, its gradient and optimizer tensors, and no matmul with any `V`-sized operand (catches a tied-embedding output); custom ops are opaque to the observer, so their allocation logs must contain no `V`-sized buffer and their source review no vocabulary input; (3) no module other than the token table has a `V`-sized parameter (§6.6, §15.2) | M8, M9 |
 | `denoiser_contract` | two independent reads, `Q [B,8,M,64]`, `K,V [B,8,T,64]`; banks bitwise identical across steps (§6.4, §15.2) | M9 |
 | `global_read_addressability` | for every valid position `t` of a `T=777` document, a query built to match key `t` puts its largest weight on `t`; padded positions get zero weight (§11.8) | M9 |
 | `distant_needle` | evidence beyond radius 128 recovered on the synthetic task (§11.8) | M9 |
@@ -399,11 +412,11 @@ values, so shape contracts cannot pass by accident.
 | `source_immutability` | source sha256 and `input_ids` unchanged after every step (§6.6, §15.2) | M1, M9 |
 | `corruption` | training noise changes only annotation fields (§15.2) | M9 |
 | `self_conditioning` | first pass contributes no gradient; fraction 0 before the convergence criterion, then follows the schedule (§8.1) | M9 |
-| `large_m` | `M∈{65, 200, 1000}` with chunk sizes `{1, 7, 64}`: every ordered pair processed exactly once; chunked = unchunked under §8.1, including slots whose graph neighbors lie in other chunks (§0, §5, §6.2) | M9 |
+| `large_m` | all-pairs enumeration with `n∈{9,15,33}` provided entities (`M=n(n−1)∈{72,210,1056}`): every ordered pair present exactly once. Supplied candidate lists of `M∈{65,200,1000}` for the tensor path. Both with chunk sizes `{1,7,64}`: chunked = unchunked under §8.1, including slots whose graph neighbors lie in other chunks (§0, §5, §6.2) | M9 |
 | `span_proposer` | span bank in raw byte offsets; recall reported; confidence reaches `φ` (§1.3) | M10 |
 | `pointer_mode` | pointer logits `[B,M,E+1]` with `NONE`; pointer loss only on unobserved fields; observed pointers never change; recovered text only by slicing the source (§0.1, §6.2, §8.1) | M10 |
 | `mode_separation` | provided-entity and pointer modes produce separately labeled results (§6.2) | M10 |
-| `long_documents` | `T∈{4096, 4097, 10000}`: each position owned exactly once; entities and evidence crossing window overlaps map to original byte offsets; no duplicate spans or relations; global reads cover all positions (D5) | M11 |
+| `long_documents` | `T∈{4096, 4097, 10000}`: each position owned exactly once, ties to the earlier window; window boundary rules of D5 (attention limits, GDN-2 resets, wavelet/Lngram edges); entities and evidence crossing window overlaps map to original byte offsets; no span or relation duplicated by window overlap; global reads cover all positions (D5) | M11 |
 | `output_grounding` | offsets refer to the original UTF-8 source; no generated surface strings (§9, §15.2) | M1, M12 |
 | `cli_end_to_end` | raw bytes to §9 JSON in both modes, mixed scripts, long input (§11.11) | M12 |
 | `energy_rank_loss` | ranking loss values vs hand-computed cases (§8.1) | M13 |
@@ -413,34 +426,67 @@ values, so shape contracts cannot pass by accident.
 
 ### 8.1 Numerical comparison rules
 - Elementwise pass condition `|x − ref| ≤ atol + rtol·|ref|`, with `ref` the CPU `f64` oracle. FP32 defaults:
-  `rtol = 1e-4`, `atol = 1e-5·rms(ref)`. A test may change them only with a recorded reason based on the error of
-  a plain FP32 tensor-op version of the same computation against the same `f64` oracle.
-- Every comparison reports max absolute error, max relative error over elements with `|ref| > atol`, and the
-  p50/p99 of `|x − ref| / (atol + rtol·|ref|)`.
-- Gradients: first the `f64` oracle's analytic gradient is checked by central differences in `f64` along random
-  directions `v` (`⟨∇f, v⟩` vs `(f(x+hv) − f(x−hv)) / 2h`, `h = 1e-6`, relative difference ≤ `1e-6`), which avoids
-  per-element relative error near zero; then GPU gradients are compared with the oracle gradients under the rule
-  above.
+  `rtol = 1e-4`, `atol = 1e-5·max(rms(ref), s₀)`, where `s₀ > 0` is the test's declared scale for that quantity
+  (default: its rms on the test's non-degenerate fixture), so `atol > 0` even when `ref` is all zero. A test may
+  change the defaults only with a recorded reason based on the error of a plain FP32 tensor-op version of the same
+  computation against the same `f64` oracle. Elements the design defines as exactly zero (padded rows, gradients
+  of masked positions) must be exactly 0.
+- Every comparison reports max absolute error; max relative error over elements with `|ref| > atol`, or "none:
+  all `|ref| ≤ atol`" when no element qualifies; and the p50/p99 of `|x − ref| / (atol + rtol·|ref|)` (denominator
+  always positive).
+- **Differentiable paths.** The `f64` oracle's analytic gradient is checked by central differences in `f64` along
+  ≥8 random unit directions `v`: pass if `|⟨∇f, v⟩ − d| ≤ 1e-7·‖∇f‖₂ + 1e-6·|d|` with
+  `d = (f(x+hv) − f(x−hv)) / 2h`, `h = 1e-6·max(rms(x), 1)`. The absolute term scales with the full gradient
+  norm, so a direction with a near-zero derivative cannot fail on relative error alone. Inputs are drawn away
+  from points where the function is not differentiable (e.g. clamp edges). GPU gradients are then compared with
+  the oracle gradients under the elementwise rule.
+- **Discrete paths** (Lngram bits and addresses, any hard threshold). Finite differences are not used through
+  them: the true derivative there is zero or undefined, while the G5 surrogate is intentionally nonzero. The GPU
+  surrogate gradient is compared under the elementwise rule with an independent `f64` implementation of the
+  surrogate written from the G5 reference note (and with the official implementation's output on a fixture if
+  G5 finds a runnable release). The surrogate is never altered to pass a finite-difference check.
 
 ### 8.2 Measuring time and memory
 - **Time:** wall clock between `device.sync()` calls (`burn-tensor-0.22.0/src/device.rs:619`); 3 discarded warm
   passes, then 20 timed; median and p10/p90 reported; first pass reported separately.
-- **Required bytes:** computed from shapes for every tensor an op saves for backward and every scratch buffer
-  it allocates; this is the number the linear-in-`T` criteria use.
-- **Observed shapes:** a `burn::backend::fusion::observer::FusionObserver` installed with `FusionObservation::new`
-  sees every registered operation, forward and backward, with its input/output tensor shapes
+- **Required bytes:** computed from shapes for every retained input, saved output and scratch buffer of an op;
+  this is the number the linear-in-`T` criteria use.
+- **Allocation log (custom ops).** Each custom op's `CubeBackend` code creates every buffer through one helper of
+  ours that, under a test feature, records op, buffer name, axis names, shape and bytes. It is the only view of a
+  custom op's internals: fusion sees a custom op as one node with its declared inputs and outputs
+  (`burn-ir-0.22.0/src/operation.rs:31–45`, `burn-fusion-0.22.0/src/custom.rs:1–7`). Kernel source review
+  (M4, M7) confirms that every allocation goes through the helper and that no inner loop spans two token axes.
+- **Observed shapes.** A `burn::backend::fusion::observer::FusionObserver` installed with `FusionObservation::new`
+  sees every operation registered with fusion, forward and backward, with its input/output shapes
   (`burn-fusion-0.22.0/src/observer.rs:42–56,95`; `OperationIr::nodes`, `burn-ir-0.22.0/src/operation.rs:2209`).
-  Used by `attention_kernel` (no tensor with two `T`-sized axes) and `no_text_head`. The observer is
-  process-wide, so these tests run in their own test binary or with `--test-threads=1`.
-- **Reserved device memory:** i915 DRM fdinfo `drm-total-system0` / `drm-resident-system0` of the process's
-  render-node file descriptor (present on this machine), read after `sync`. It includes allocator pools, autotune
-  buffers, weights and optimizer state; weights and optimizer state are read once before the first step and
-  reported separately. Reported, not used as a pass/fail criterion.
+  Procedure: `sync`, install, run only the implementation under test (oracles run outside this window), `sync`,
+  drop (`observer.rs:69–73`). Checks identify an axis by a size no other axis of the test configuration has
+  (`T=777`, `V=4099`), never by sizes that can coincide (e.g. `T=1`). The observer is process-wide, so these
+  tests run in their own test binary or with `--test-threads=1`.
+- **Logical live-bytes peak.** From the same observer: an output's bytes are added at registration and removed at
+  `OperationIr::Drop` (`burn-ir-0.22.0/src/operation.rs:137`) or at a `ReadWrite` input use, where the op takes
+  over the buffer (`burn-ir-0.22.0/src/tensor.rs:19–26`); custom-op scratch from the allocation log is added for
+  the op's duration. It excludes allocator padding and may count fused intermediates that are never
+  materialized, so it is a lifetime model, not a device reading.
+- **Peak reserved device memory** (the spec §10 "peak device memory"). `ComputeClient::memory_report(MemoryScope::Device)`
+  (`cubecl-runtime-0.11.0/src/client.rs:1497`; types re-exported through `burn::cubecl`,
+  `cubecl-core-0.11.0/src/lib.rs:50–53`) gives per pool its kind and `pages_peak`, the most device allocations
+  held at once (`cubecl-runtime-0.11.0/src/memory_management/base.rs:101–153`). Peak = Σ `pages_peak·page_size`
+  over sliced pools (exact) + Σ `pages_peak·largest_alloc` over the other pools (upper bound), reported per pool
+  and with auxiliary memories. Peaks cannot be reset, so each measured configuration runs in a fresh process
+  after an earlier process has warmed the persistent autotune cache (`cubecl-runtime-0.11.0/src/tune/tune_cache.rs:116,181`);
+  otherwise tuning scratch counts toward the peaks (`base.rs:169–171`). The client comes from `Runtime::client`
+  (`cubecl-runtime-0.11.0/src/runtime.rs:19`) or a `CubeTensor`'s `client` field
+  (`burn-cubecl-0.22.0/src/tensor/base.rs:22`); M0 confirms the report reflects allocations Burn makes on the
+  device.
+- **Post-step snapshots.** i915 DRM fdinfo `drm-total-system0` / `drm-resident-system0` of the process's
+  render-node file descriptor (present on this machine), read after `sync`. Labeled as snapshots, never reported
+  as peak; weights and optimizer state are read once before the first step and reported separately.
 
 ### 8.3 Other notes
 - **Shared memory with the CPU.** The GPU allocates from system RAM (~26 GiB available per `free -g` when
-  measured). Training logs reserved device memory per step (spec §10) and picks `B×T` buckets from M8
-  measurements, not estimates.
+  measured). Training logs the post-step snapshot and the process-lifetime peak reserved device memory (spec §10)
+  and picks `B×T` buckets from M8 measurements, not estimates.
 - **First-pass cost.** The first-ever pass took 26 s and later first passes ~1.4 s, which points to shader
   compilation/caching (not yet profiled). Benchmarks report the first pass separately from warm medians.
 - **Kernel launch count.** Per-token loops in tensor ops (GDN-2 reference) are test oracles only; the training

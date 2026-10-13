@@ -38,6 +38,12 @@
   the model-cost gate); milestones re-ordered to M0–M14 (one-stream baseline M5, span proposer/pointer mode M10,
   long documents M11, constraints M13 before ablations M14); named acceptance tests per milestone (§7);
   atol+rtol comparison and time/memory measurement rules (§8.1–8.2); NFC segment semantics; probe wording fixed.
+  Second review (`PlanReview2`, 5 major + 3 minor): f64 finite differences only on differentiable paths, Lngram
+  surrogate checked against an independent f64 surrogate, zero-reference tolerance floor; fusion observer limited
+  to fusion-visible ops, plus a custom-op allocation log and kernel source review; `large_m` uses `n(n−1)` counts;
+  D6 gates required before comparison experiments; peak reserved memory from CubeCL `memory_report` `pages_peak`
+  (DRM fdinfo only as post-step snapshots); attention retains Q/K/V; separate forward/backward tile sizes
+  ((64,32) backward = 56.5 KiB); D5 window boundaries and ownership tie-break; `gdn2` test name in M0b.
 - **Dependencies/blockers:** none for M0–M1; tokenizer production model needs D3.
 
 Signature: claude-opus-5-5 (omp)
