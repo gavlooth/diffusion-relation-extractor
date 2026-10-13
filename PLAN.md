@@ -195,6 +195,7 @@ src/eval/metrics_language_slices.rs
 src/bin/{gpu_probe, extract, train, param_count, bench}.rs
 tests/   # §7 acceptance tests
 references/manifest.json   # per-component reference versions and oracle hashes (M5)
+vendor/cubecl-wgpu/        # cubecl-wgpu 0.11.0 + device-memory high-water counter (§8.2), via [patch.crates-io]
 ```
 
 Configuration: one `#[derive(Config)]` tree mirroring spec §13 YAML; checkpoint contents are defined in M5.
@@ -212,8 +213,9 @@ measurement rules are §8.1–8.2.
   Autodiff, Fusion)]`, `#[fusion(meta = …)]` per method, `impl … for CubeBackend`, handwritten `Autodiff<B, C>`
   with a backward method, `Tensor` wrapper. Run it between ordinary tensor ops so fusion is active.
 - Accept: `custom_op_spike` — forward and gradients match the `f64` oracle under §8.1; the oracle's own
-  gradients pass the finite-difference check; the shader/autotune cache is reused between runs; the §8.2 memory
-  report grows when the op allocates a known buffer size on the device, and the allocation log records it.
+  gradients pass the finite-difference check; the shader/autotune cache is reused between runs; the §8.2
+  device-memory counter rises by the expected bytes when a known buffer is allocated, its delta agrees with the
+  DRM fdinfo delta, `reset_peak()` works, and the allocation log records the op's buffers.
 
 ### M0b — Kernel feasibility gate (before M3)
 Measures the two custom kernels at the spec's training shape. It does **not** measure the 15-stage model; the
@@ -308,7 +310,7 @@ The spec's one-stream baseline: factorized embedding → one residual stream of 
    M0b; FP32 state and decay accumulation; padded positions leave the state unchanged; state resets per document.
 4. Reverse direction = same op on the reversed valid prefix, outputs realigned; concatenate to `[B,T,512]`.
 5. A chunked parallel form only after G6 confirms the official chunked algorithm and it matches step 3 under §8.1.
-- Accept: `gdn2`; kernel source review (§8.2): no buffer indexed by two token axes, every buffer allocated
+- Accept: `gdn2`; kernel source review (§8.2): no buffer with two full-length token axes, every buffer allocated
   through the allocation log.
 
 ### M8 — Full encoder, phase-1 baseline, model-cost gate (spec §2, §8.2 phase 1; tests §11.3–4)
@@ -389,7 +391,7 @@ values, so shape contracts cannot pass by accident.
 | `ohc` | `QᵀQ≈I`, `det Q≈1` at init and for random gates (§2.1, §15.2) | M3 |
 | `swiglu` | `W_g,W_v: 512×1024`, `W_o: 1024×512`, 1,572,864 weights per stage (§3.5) | M3 |
 | `schedule_builder` | refuses missing operator kinds | M3 |
-| `attention_kernel` | forward and `dQ,dK,dV` vs `f64` oracle (§8.1) at `T∈{1, 100, 256, 257, 777, 2048, 4096, 4097}`; query/key tile edges, document edges in packed rows, padded rows (gradients exactly 0); allocation log: no buffer with two token axes, every buffer grows at most 2× from `T=2048` to `T=4096`; fusion observer around the kernel call only, at `T=777, B=2` (no other axis of size 777): no tensor with two 777-sized axes (§8.2) | M0b, M4 |
+| `attention_kernel` | forward and `dQ,dK,dV` vs `f64` oracle (§8.1) at `T∈{1, 100, 256, 257, 777, 2048, 4096, 4097}`; query/key tile edges, document edges in packed rows, padded rows (gradients exactly 0); allocation log: no buffer with two full-length token axes (`[Bq,Bk]` tiles allowed), every buffer grows at most 2× from `T=2048` to `T=4096`; fusion observer around the kernel call only, at `T=777, B=2` (no other axis of size 777): no tensor with two 777-sized axes (§8.2) | M0b, M4 |
 | `wavelet` | five `[B,T,512]` bands; G4 reconstruction identity; boundaries incl. `T` < filter support; finite gradients vs `f64` oracle; sigmoid gate activation and G4 initialization; measured receptive field vs §3.2 estimate (§3.2, §11.6, §15.2) | M4 |
 | `local_copy` | synthetic local copy learned (§0.2 table) | M4 |
 | `mention_pool` | multi-mention attention pooling; directed pairs differ under swap (§1.3, §5) | M5 |
@@ -435,11 +437,13 @@ values, so shape contracts cannot pass by accident.
   all `|ref| ≤ atol`" when no element qualifies; and the p50/p99 of `|x − ref| / (atol + rtol·|ref|)` (denominator
   always positive).
 - **Differentiable paths.** The `f64` oracle's analytic gradient is checked by central differences in `f64` along
-  ≥8 random unit directions `v`: pass if `|⟨∇f, v⟩ − d| ≤ 1e-7·‖∇f‖₂ + 1e-6·|d|` with
-  `d = (f(x+hv) − f(x−hv)) / 2h`, `h = 1e-6·max(rms(x), 1)`. The absolute term scales with the full gradient
-  norm, so a direction with a near-zero derivative cannot fail on relative error alone. Inputs are drawn away
-  from points where the function is not differentiable (e.g. clamp edges). GPU gradients are then compared with
-  the oracle gradients under the elementwise rule.
+  ≥8 random unit directions `v`: pass if `|⟨∇f, v⟩ − d| ≤ 1e-7·max(‖∇f‖₂, g₀) + 1e-6·|d|` with
+  `d = (f(x+hv) − f(x−hv)) / 2h`, `h = 1e-6·max(rms(x), 1)`. `g₀ > 0` is the test's declared derivative scale
+  (default: `‖∇f‖₂` at the test's non-degenerate fixture, the same fixture that sets `s₀`), so a correct gradient
+  at a stationary point (e.g. `f = x² + x³` at `x = 0`: `d ≈ 1e-12`) passes, and a near-zero directional
+  derivative cannot fail on relative error alone. Inputs are drawn away from points where the function is not
+  differentiable (e.g. clamp edges). GPU gradients are then compared with the oracle gradients under the
+  elementwise rule.
 - **Discrete paths** (Lngram bits and addresses, any hard threshold). Finite differences are not used through
   them: the true derivative there is zero or undefined, while the G5 surrogate is intentionally nonzero. The GPU
   surrogate gradient is compared under the elementwise rule with an independent `f64` implementation of the
@@ -455,7 +459,10 @@ values, so shape contracts cannot pass by accident.
   ours that, under a test feature, records op, buffer name, axis names, shape and bytes. It is the only view of a
   custom op's internals: fusion sees a custom op as one node with its declared inputs and outputs
   (`burn-ir-0.22.0/src/operation.rs:31–45`, `burn-fusion-0.22.0/src/custom.rs:1–7`). Kernel source review
-  (M4, M7) confirms that every allocation goes through the helper and that no inner loop spans two token axes.
+  (M4, M7) confirms that every allocation goes through the helper, that no buffer has two full-length token axes,
+  and that pair loops never cover all query–key pairs of a document: `[Bq,Bk]` tiles and loops limited to the
+  §2.2 window tiles are allowed (attention work per head about `T·(Bq + 256 + Bk)·64` multiply-adds, storage
+  linear in `T`).
 - **Observed shapes.** A `burn::backend::fusion::observer::FusionObserver` installed with `FusionObservation::new`
   sees every operation registered with fusion, forward and backward, with its input/output shapes
   (`burn-fusion-0.22.0/src/observer.rs:42–56,95`; `OperationIr::nodes`, `burn-ir-0.22.0/src/operation.rs:2209`).
@@ -463,30 +470,47 @@ values, so shape contracts cannot pass by accident.
   drop (`observer.rs:69–73`). Checks identify an axis by a size no other axis of the test configuration has
   (`T=777`, `V=4099`), never by sizes that can coincide (e.g. `T=1`). The observer is process-wide, so these
   tests run in their own test binary or with `--test-threads=1`.
-- **Logical live-bytes peak.** From the same observer: an output's bytes are added at registration and removed at
-  `OperationIr::Drop` (`burn-ir-0.22.0/src/operation.rs:137`) or at a `ReadWrite` input use, where the op takes
-  over the buffer (`burn-ir-0.22.0/src/tensor.rs:19–26`); custom-op scratch from the allocation log is added for
-  the op's duration. It excludes allocator padding and may count fused intermediates that are never
-  materialized, so it is a lifetime model, not a device reading.
-- **Peak reserved device memory** (the spec §10 "peak device memory"). `ComputeClient::memory_report(MemoryScope::Device)`
+- **Logical live-bytes peak** (a model on the registration timeline, separate from the device peak). Walking the
+  observed operations in registration order: tensors that exist before the observation window (parameters,
+  optimizer state, inputs) are a constant computed from their shapes; each operation adds its outputs' bytes,
+  adds its scratch bytes (custom ops: the op's required-bytes formula, which the allocation log validates), then
+  removes the scratch and every input for which this is the last use (`OperationIr::Drop`,
+  `burn-ir-0.22.0/src/operation.rs:137`, or a `ReadWrite` use, `burn-ir-0.22.0/src/tensor.rs:19–26`).
+  `ReadWrite` only marks the tensor as consumable; in-place reuse is not assumed. Execution order, allocator
+  padding and fusion that never materializes intermediates are not modeled.
+- **Peak reserved device memory** (the spec §10 "peak device memory"). No device-wide high-water counter exists
+  in the installed sources: CubeCL's storage keeps only a current byte count (`WgpuStorage.allocated`,
+  `cubecl-wgpu-0.11.0/src/compute/storage.rs:157,167`; `ComputeStorage::bytes_allocated`,
+  `cubecl-runtime-0.11.0/src/storage/base.rs:105`), and wgpu's `InternalCounters.hal.buffer_memory` is also a
+  current value (`wgpu-types-30.0.1/src/counters.rs:9–75,127`; `wgpu-30.0.1/src/api/device.rs:620`). Added
+  instrumentation, built in M0: a vendored copy of `cubecl-wgpu` 0.11.0 under `vendor/cubecl-wgpu`, selected with
+  `[patch.crates-io]`, whose `WgpuStorage::alloc` / `dealloc` (`storage.rs:144–170`) also update a process-wide
+  atomic current-bytes counter (the created buffer's `buffer.size()` on both alloc and dealloc) and its
+  high-water mark, with `device_memory() -> (current, peak)` and
+  `reset_peak()` (peak := current). Every CubeCL buffer on this device passes through that path: the main pool
+  memory, the staging buffers and the uniform buffers (`cubecl-wgpu-0.11.0/src/compute/mem_manager.rs:31,76,92`),
+  so pool pages, page padding and the auxiliary memories are included. Not included: Vulkan memory-requirement
+  rounding below the buffer size, timestamp query buffers (`compute/timings.rs:230,239`), pipelines and driver
+  internals; and a released buffer counts as freed when CubeCL drops it, while wgpu destroys it only after queued
+  work using it finishes. M0 compares counter deltas with DRM fdinfo deltas for known allocations. Measurement:
+  warm passes, `sync`, `reset_peak()`, measured passes, `sync`, read the peak.
+- **Per-pool report (supplementary).** `Client::memory_report(MemoryScope::Device)`
   (`cubecl-runtime-0.11.0/src/client.rs:1497`; types re-exported through `burn::cubecl`,
-  `cubecl-core-0.11.0/src/lib.rs:50–53`) gives per pool its kind and `pages_peak`, the most device allocations
-  held at once (`cubecl-runtime-0.11.0/src/memory_management/base.rs:101–153`). Peak = Σ `pages_peak·page_size`
-  over sliced pools (exact) + Σ `pages_peak·largest_alloc` over the other pools (upper bound), reported per pool
-  and with auxiliary memories. Peaks cannot be reset, so each measured configuration runs in a fresh process
-  after an earlier process has warmed the persistent autotune cache (`cubecl-runtime-0.11.0/src/tune/tune_cache.rs:116,181`);
-  otherwise tuning scratch counts toward the peaks (`base.rs:169–171`). The client comes from `Runtime::client`
+  `cubecl-core-0.11.0/src/lib.rs:50–53`) lists per pool its kind, usage and `pages_peak`
+  (`cubecl-runtime-0.11.0/src/memory_management/base.rs:101–153`). Reported as per-pool evidence only; per-pool
+  maxima are not summed into a device peak. The client comes from `Runtime::client`
   (`cubecl-runtime-0.11.0/src/runtime.rs:19`) or a `CubeTensor`'s `client` field
-  (`burn-cubecl-0.22.0/src/tensor/base.rs:22`); M0 confirms the report reflects allocations Burn makes on the
-  device.
+  (`burn-cubecl-0.22.0/src/tensor/base.rs:22`).
 - **Post-step snapshots.** i915 DRM fdinfo `drm-total-system0` / `drm-resident-system0` of the process's
   render-node file descriptor (present on this machine), read after `sync`. Labeled as snapshots, never reported
   as peak; weights and optimizer state are read once before the first step and reported separately.
+- Benchmarks keep CubeCL's persistent autotune cache enabled (`cubecl-runtime-0.11.0/src/tune/tune_cache.rs:165–195`)
+  and record whether it was loaded.
 
 ### 8.3 Other notes
 - **Shared memory with the CPU.** The GPU allocates from system RAM (~26 GiB available per `free -g` when
-  measured). Training logs the post-step snapshot and the process-lifetime peak reserved device memory (spec §10)
-  and picks `B×T` buckets from M8 measurements, not estimates.
+  measured). Training logs the post-step snapshot and the peak reserved device memory per step (`reset_peak()` at
+  each step start, §8.2) and picks `B×T` buckets from M8 measurements, not estimates.
 - **First-pass cost.** The first-ever pass took 26 s and later first passes ~1.4 s, which points to shader
   compilation/caching (not yet profiled). Benchmarks report the first pass separately from warm medians.
 - **Kernel launch count.** Per-token loops in tensor ops (GDN-2 reference) are test oracles only; the training

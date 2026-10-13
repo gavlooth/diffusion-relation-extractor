@@ -41,9 +41,14 @@
   Second review (`PlanReview2`, 5 major + 3 minor): f64 finite differences only on differentiable paths, Lngram
   surrogate checked against an independent f64 surrogate, zero-reference tolerance floor; fusion observer limited
   to fusion-visible ops, plus a custom-op allocation log and kernel source review; `large_m` uses `n(n−1)` counts;
-  D6 gates required before comparison experiments; peak reserved memory from CubeCL `memory_report` `pages_peak`
-  (DRM fdinfo only as post-step snapshots); attention retains Q/K/V; separate forward/backward tile sizes
-  ((64,32) backward = 56.5 KiB); D5 window boundaries and ownership tie-break; `gdn2` test name in M0b.
+  D6 gates required before comparison experiments; DRM fdinfo only as post-step snapshots; attention retains
+  Q/K/V; separate forward/backward tile sizes ((64,32) backward = 56.5 KiB); D5 window boundaries and ownership
+  tie-break; `gdn2` test name in M0b.
+  Third review (`PlanReview3`, 1 major + 3 minor): no device-wide allocation high-water counter exists in
+  cubecl 0.11 / wgpu 30 (only current byte counts), so the plan adds one in a vendored `cubecl-wgpu` 0.11.0
+  (`WgpuStorage::alloc/dealloc`, `[patch.crates-io]`, built in M0); `Client::memory_report` is per-pool
+  supplementary evidence only; directional gradient check gets a declared derivative-scale floor `g₀`; logical
+  live-bytes metric defined on the registration timeline only; `[Bq,Bk]` tiles explicitly allowed.
 - **Dependencies/blockers:** none for M0–M1; tokenizer production model needs D3.
 
 Signature: claude-opus-5-5 (omp)
