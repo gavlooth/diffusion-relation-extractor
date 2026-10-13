@@ -1353,6 +1353,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2097,8 +2106,6 @@ dependencies = [
 [[package]]
 name = "cubecl-wgpu"
 version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b8c6f4eb4af39ed3bbb3e4126373d8132cbe018e669172d8d4f1c775b828497"
 dependencies = [
  "ash",
  "bytemuck",
@@ -2475,6 +2482,7 @@ name = "diffusion-relation-extractor"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "dre-core",
 ]
 
 [[package]]
@@ -2563,6 +2571,98 @@ name = "downcast-rs"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
+
+[[package]]
+name = "dre-attention"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "cubecl",
+ "dre-core",
+]
+
+[[package]]
+name = "dre-core"
+version = "0.1.0"
+dependencies = [
+ "burn",
+]
+
+[[package]]
+name = "dre-encoder"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "dre-attention",
+ "dre-core",
+ "dre-gdn2",
+ "dre-lngram",
+ "dre-ohc",
+ "dre-wavelet",
+]
+
+[[package]]
+name = "dre-gdn2"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "burn-cubecl",
+ "cubecl",
+ "dre-core",
+]
+
+[[package]]
+name = "dre-gpu-check"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "dre-core",
+]
+
+[[package]]
+name = "dre-lngram"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "dre-core",
+]
+
+[[package]]
+name = "dre-ohc"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "dre-core",
+]
+
+[[package]]
+name = "dre-relations"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "dre-core",
+ "rand 0.9.5",
+]
+
+[[package]]
+name = "dre-text"
+version = "0.1.0"
+dependencies = [
+ "prost",
+ "sentencepiece",
+ "serde",
+ "serde_json",
+ "sha2",
+ "unicode-normalization",
+]
+
+[[package]]
+name = "dre-wavelet"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "dre-core",
+]
 
 [[package]]
 name = "dyn-clone"
@@ -5971,6 +6071,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
+name = "sentencepiece"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "199cd424616675812f71a43866e2fb6e4725538dd7cee7d537fea81c0d66c102"
+dependencies = [
+ "libc",
+ "num-derive",
+ "num-traits",
+ "prost",
+ "prost-derive",
+ "sentencepiece-sys",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sentencepiece-sys"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1f4f7b039e2b80f69283f56211f9457ea3f4a8d3045b9ba4282326b446fa3a9a"
+dependencies = [
+ "cc",
+ "cmake",
+ "pkg-config",
+]
+
+[[package]]
 name = "seq-macro"
 version = "0.3.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6672,6 +6798,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinyvec"
+version = "1.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
 name = "tokio"
 version = "1.53.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7126,6 +7258,15 @@ name = "unicode-ident"
 version = "1.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+
+[[package]]
+name = "unicode-normalization"
+version = "0.1.25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5fd4f6878c9cb28d874b009da9e8d183b5abc80117c40bbd187a1fde336be6e8"
+dependencies = [
+ "tinyvec",
+]
 
 [[package]]
 name = "unicode-segmentation"

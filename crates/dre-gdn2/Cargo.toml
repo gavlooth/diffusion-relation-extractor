@@ -1,0 +1,13 @@
+[package]
+name = "dre-gdn2"
+description = "Bidirectional channel-wise Gated DeltaNet-2 with a custom CubeCL scan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+burn.workspace = true
+burn-cubecl = "=0.22.0"
+cubecl = "=0.11.0"
+dre-core.workspace = true

@@ -1,0 +1,10 @@
+[package]
+name = "dre-core"
+description = "Shared sequence layout and device helpers for the relation extractor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+burn.workspace = true

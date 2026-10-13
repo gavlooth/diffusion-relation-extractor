@@ -1,14 +1,55 @@
-[package]
-name = "diffusion-relation-extractor"
+[workspace]
+resolver = "3"
+# One crate per component so parallel work compiles independently; the root package assembles the model,
+# training and inference.
+members = [
+    ".",
+    "crates/dre-core",
+    "crates/dre-text",
+    "crates/dre-ohc",
+    "crates/dre-attention",
+    "crates/dre-wavelet",
+    "crates/dre-lngram",
+    "crates/dre-gdn2",
+    "crates/dre-relations",
+    "crates/dre-encoder",
+    "crates/dre-gpu-check",
+]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Source-anchored multilingual diffusion relation extractor (Burn, Vulkan GPU)"
 license = "MIT OR Apache-2.0"
 
-[dependencies]
+[workspace.dependencies]
 # `vulkan` pins the wgpu backend to Vulkan/SPIR-V (Intel Arc via Mesa ANV on this machine).
 # Default features already bring `std`, `optim` and `autodiff`.
 # `extension` exposes `burn::backend` (`#[backend_extension]`, `CubeBackend`, `Autodiff`, fusion custom ops),
 # `cubecl` exposes `burn::cubecl` for kernels, `store` exposes the burnpack snapshot stores.
 burn = { version = "0.22", features = ["vulkan", "fusion", "autotune", "extension", "cubecl", "store"] }
+dre-core = { path = "crates/dre-core" }
+dre-text = { path = "crates/dre-text" }
+dre-ohc = { path = "crates/dre-ohc" }
+dre-attention = { path = "crates/dre-attention" }
+dre-wavelet = { path = "crates/dre-wavelet" }
+dre-lngram = { path = "crates/dre-lngram" }
+dre-gdn2 = { path = "crates/dre-gdn2" }
+dre-relations = { path = "crates/dre-relations" }
+dre-encoder = { path = "crates/dre-encoder" }
+dre-gpu-check = { path = "crates/dre-gpu-check" }
+
+[patch.crates-io]
+cubecl-wgpu = { path = "vendor/cubecl-wgpu" }
+
+[package]
+name = "diffusion-relation-extractor"
+description = "Source-anchored multilingual diffusion relation extractor (Burn, Vulkan GPU)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+burn.workspace = true
+dre-core.workspace = true

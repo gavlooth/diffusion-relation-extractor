@@ -1,0 +1,323 @@
+use burn::backend::{Backend, AutodiffBackend, backend_extension, autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients, ops::{Backward, Ops, OpsKind}}, cubecl::dtype_to_storage_type, fusion::custom::TensorSpec, ops::FloatTensorOps, tensor::{FloatTensor, IntTensor}, wgpu::{CubeBackend, CubeTensor}};
+use burn::backend::TensorMetadata;
+use burn::cubecl::prelude::*;
+use burn::prelude::Shape;
+use cubecl::frontend::{Array, Shared, Tensor as CubeTensorView};
+
+fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec) -> (TensorSpec, TensorSpec) {
+    (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], q.shape[2]]), q.dtype))
+}
+fn backward_meta(q: &TensorSpec, k: &TensorSpec, v: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _o: &TensorSpec, _lse: &TensorSpec, _do: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec) {
+    (q.clone(), k.clone(), v.clone())
+}
+
+#[backend_extension(Cube, Autodiff, Fusion)]
+pub(crate) trait AttentionKernelOps: Backend {
+    #[fusion(meta = forward_meta)]
+    fn attention_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
+    #[fusion(meta = backward_meta)]
+    fn attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, o: FloatTensor<Self>, lse: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
+}
+
+
+#[cube(launch)]
+fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &mut CubeTensorView<F>, lse: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
+    let heads = q.shape(1); let tokens = q.shape(2);
+    let tiles = (tokens + 31usize) / 32usize;
+    let cube = CUBE_POS_X as usize;
+    let b = cube / (heads * tiles);
+    let head = (cube / tiles) % heads;
+    let tile = cube % tiles;
+    let query_base = tile * 32usize;
+    let query = query_base + UNIT_POS_X as usize;
+    let query_valid = query < tokens;
+    let mut start = I::cast_from(0u32);
+    let mut end = I::cast_from(0u32);
+    if query_valid {
+        start = I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]);
+        end = I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]);
+    }
+    let mut shared_k = Shared::<[F]>::new_slice(32usize * 64usize);
+    let mut shared_v = Shared::<[F]>::new_slice(32usize * 64usize);
+    let window_lo = if query_base > 128usize { query_base - 128usize } else { 0usize };
+    let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
+    let window_hi = if last_query + 128usize < tokens { last_query + 128usize } else { tokens - 1usize };
+    let mut acc = Array::<F>::new(64usize);
+    let mut dim = 0usize;
+    while dim < 64usize { acc[dim] = F::new(0.0_f32); dim += 1usize; }
+    let mut maximum = F::new(-1.0e30_f32);
+    let mut total = F::new(0.0_f32);
+    let mut key_base = window_lo;
+    while key_base <= window_hi {
+        let mut load = UNIT_POS_X as usize;
+        while load < 32usize * 64usize {
+            let key = key_base + load / 64usize;
+            let component = load % 64usize;
+            let offset = b * k.stride(0) + head * k.stride(1) + key * k.stride(2) + component * k.stride(3);
+            let value_offset = b * v.stride(0) + head * v.stride(1) + key * v.stride(2) + component * v.stride(3);
+            if key < tokens {
+                shared_k[load] = k[offset];
+                shared_v[load] = v[value_offset];
+            } else {
+                shared_k[load] = F::new(0.0_f32);
+                shared_v[load] = F::new(0.0_f32);
+            }
+            load += CUBE_DIM_X as usize;
+        }
+        sync_cube();
+        let mut tile_key = 0usize;
+        while tile_key < 32usize {
+            let key = key_base + tile_key;
+            if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + 128usize >= query && query + 128usize >= key {
+                let query_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
+                let mut dot = F::new(0.0_f32);
+                dim = 0usize;
+                while dim < 64usize { dot += q[query_offset + dim * q.stride(3)] * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
+                let score = dot * F::new(0.125_f32);
+                let next_max = if score > maximum { score } else { maximum };
+                let alpha = (maximum - next_max).exp();
+                let probability = (score - next_max).exp();
+                total = total * alpha + probability;
+                dim = 0usize;
+                while dim < 64usize { acc[dim] = acc[dim] * alpha + probability * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
+                maximum = next_max;
+            }
+            tile_key += 1usize;
+        }
+        sync_cube();
+        key_base += 32usize;
+    }
+    if query_valid {
+        let row = (b * heads + head) * tokens + query;
+        let output = row * 64usize;
+        if end < start {
+            dim = 0usize; while dim < 64usize { o[output + dim] = F::new(0.0_f32); dim += 1usize; }
+            lse[row] = F::new(0.0_f32);
+        } else {
+            dim = 0usize; while dim < 64usize { o[output + dim] = acc[dim] / total; dim += 1usize; }
+            lse[row] = maximum + total.ln();
+        }
+    }
+}
+
+#[cube(launch)]
+fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, lse: &CubeTensorView<F>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
+    let heads = q.shape(1); let tokens = q.shape(2);
+    let tiles = (tokens + 31usize) / 32usize;
+    let cube = CUBE_POS_X as usize;
+    let b = cube / (heads * tiles);
+    let head = (cube / tiles) % heads;
+    let query_tile = cube % tiles;
+    let query_base = query_tile * 32usize;
+    let query = query_base + UNIT_POS_X as usize;
+    let query_valid = query < tokens;
+    let mut start = I::cast_from(0u32);
+    let mut end = I::cast_from(0u32);
+    if query_valid {
+        start = I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]);
+        end = I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]);
+    }
+    let mut shared_k = Shared::<[F]>::new_slice(32usize * 64usize);
+    let mut shared_v = Shared::<[F]>::new_slice(32usize * 64usize);
+    let row = (b * heads + head) * tokens + query;
+    let go = row * 64usize;
+    let mut correction = F::new(0.0_f32);
+    let mut dim = 0usize;
+    if query_valid {
+        while dim < 64usize { correction += grad[go + dim] * o[go + dim]; dim += 1usize; }
+    }
+    let window_lo = if query_base > 128usize { query_base - 128usize } else { 0usize };
+    let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
+    let window_hi = if last_query + 128usize < tokens { last_query + 128usize } else { tokens - 1usize };
+    let mut accum = Array::<F>::new(64usize);
+    dim = 0usize; while dim < 64usize { accum[dim] = F::new(0.0_f32); dim += 1usize; }
+    let mut key_base = window_lo;
+    while key_base <= window_hi {
+        let mut load = UNIT_POS_X as usize;
+        while load < 32usize * 64usize {
+            let key = key_base + load / 64usize;
+            let component = load % 64usize;
+            let offset = b * k.stride(0) + head * k.stride(1) + key * k.stride(2) + component * k.stride(3);
+            let value_offset = b * v.stride(0) + head * v.stride(1) + key * v.stride(2) + component * v.stride(3);
+            if key < tokens { shared_k[load] = k[offset]; shared_v[load] = v[value_offset]; }
+            else { shared_k[load] = F::new(0.0_f32); shared_v[load] = F::new(0.0_f32); }
+            load += CUBE_DIM_X as usize;
+        }
+        sync_cube();
+        let mut tile_key = 0usize;
+        while tile_key < 32usize {
+            let key = key_base + tile_key;
+            if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + 128usize >= query && query + 128usize >= key {
+                let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
+                let mut dot = F::new(0.0_f32); dim = 0usize;
+                while dim < 64usize { dot += q[qo + dim * q.stride(3)] * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
+                let probability = (dot * F::new(0.125_f32) - lse[row]).exp();
+                let mut dv = F::new(0.0_f32); dim = 0usize;
+                while dim < 64usize { dv += grad[go + dim] * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
+                let ds = probability * (dv - correction) * F::new(0.125_f32);
+                dim = 0usize;
+                while dim < 64usize { accum[dim] += ds * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
+            }
+            tile_key += 1usize;
+        }
+        sync_cube();
+        key_base += 32usize;
+    }
+    if query_valid { dim = 0usize; while dim < 64usize { dq[row * 64usize + dim] = accum[dim]; dim += 1usize; } }
+}
+
+#[cube(launch)]
+fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, lse: &CubeTensorView<F>, grad: &CubeTensorView<F>, dk: &mut CubeTensorView<F>, dv: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
+    let heads = q.shape(1); let tokens = q.shape(2);
+    let tiles = (tokens + 31usize) / 32usize;
+    let cube = CUBE_POS_X as usize;
+    let b = cube / (heads * tiles);
+    let head = (cube / tiles) % heads;
+    let key_tile = cube % tiles;
+    let key_base = key_tile * 32usize;
+    let token = key_base + UNIT_POS_X as usize;
+    let key_valid = token < tokens;
+    let mut key_vector = Array::<F>::new(64usize);
+    let mut value_vector = Array::<F>::new(64usize);
+    let mut dim = 0usize;
+    while dim < 64usize {
+        key_vector[dim] = F::new(0.0_f32);
+        value_vector[dim] = F::new(0.0_f32);
+        if key_valid {
+            let offset = b * k.stride(0) + head * k.stride(1) + token * k.stride(2) + dim * k.stride(3);
+            let value_offset = b * v.stride(0) + head * v.stride(1) + token * v.stride(2) + dim * v.stride(3);
+            key_vector[dim] = k[offset];
+            value_vector[dim] = v[value_offset];
+        }
+        dim += 1usize;
+    }
+    let mut shared_q = Shared::<[F]>::new_slice(32usize * 64usize);
+    let mut shared_o = Shared::<[F]>::new_slice(32usize * 64usize);
+    let mut shared_grad = Shared::<[F]>::new_slice(32usize * 64usize);
+    let mut accum_k = Array::<F>::new(64usize);
+    let mut accum_v = Array::<F>::new(64usize);
+    dim = 0usize;
+    while dim < 64usize { accum_k[dim] = F::new(0.0_f32); accum_v[dim] = F::new(0.0_f32); dim += 1usize; }
+    let query_lo = if key_base > 128usize { key_base - 128usize } else { 0usize };
+    let last_key = if key_base + 31usize < tokens { key_base + 31usize } else { tokens - 1usize };
+    let query_hi = if last_key + 128usize < tokens { last_key + 128usize } else { tokens - 1usize };
+    let mut query_base = query_lo;
+    while query_base <= query_hi {
+        let mut load = UNIT_POS_X as usize;
+        while load < 32usize * 64usize {
+            let query = query_base + load / 64usize;
+            let component = load % 64usize;
+            if query < tokens {
+                let q_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2) + component * q.stride(3);
+                let row = (b * heads + head) * tokens + query;
+                shared_q[load] = q[q_offset];
+                shared_o[load] = o[row * 64usize + component];
+                shared_grad[load] = grad[row * 64usize + component];
+            } else {
+                shared_q[load] = F::new(0.0_f32);
+                shared_o[load] = F::new(0.0_f32);
+                shared_grad[load] = F::new(0.0_f32);
+            }
+            load += CUBE_DIM_X as usize;
+        }
+        sync_cube();
+        let mut query_lane = 0usize;
+        while query_lane < 32usize {
+            let query = query_base + query_lane;
+            let row = (b * heads + head) * tokens + query;
+            if key_valid && query < tokens && token + 128usize >= query && query + 128usize >= token && I::cast_from(token as u32) >= I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]) && I::cast_from(token as u32) <= I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]) {
+                let mut dot = F::new(0.0_f32);
+                let mut correction = F::new(0.0_f32);
+                let mut grad_value = F::new(0.0_f32);
+                dim = 0usize;
+                while dim < 64usize {
+                    dot += shared_q[query_lane * 64usize + dim] * key_vector[dim];
+                    correction += shared_grad[query_lane * 64usize + dim] * shared_o[query_lane * 64usize + dim];
+                    grad_value += shared_grad[query_lane * 64usize + dim] * value_vector[dim];
+                    dim += 1usize;
+                }
+                let probability = (dot * F::new(0.125_f32) - lse[row]).exp();
+                let ds = probability * (grad_value - correction) * F::new(0.125_f32);
+                dim = 0usize;
+                while dim < 64usize {
+                    accum_k[dim] += ds * shared_q[query_lane * 64usize + dim];
+                    accum_v[dim] += probability * shared_grad[query_lane * 64usize + dim];
+                    dim += 1usize;
+                }
+            }
+            query_lane += 1usize;
+        }
+        sync_cube();
+        query_base += 32usize;
+    }
+    if key_valid {
+        let output = ((b * heads + head) * tokens + token) * 64usize;
+        dim = 0usize;
+        while dim < 64usize { dk[output + dim] = accum_k[dim]; dv[output + dim] = accum_v[dim]; dim += 1usize; }
+    }
+}
+
+fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor, ends: CubeTensor) -> (CubeTensor, CubeTensor) {
+    let [batch, heads, tokens, width] = q.shape().dims::<4>();
+    assert_eq!(width, 64);
+    let groups = batch * heads * tokens.div_ceil(32);
+    let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
+    let int_dtype = starts.dtype;
+    let output = CubeBackend::float_zeros(q.shape(), &device, dtype.into());
+    let lse = CubeBackend::float_zeros(Shape::new([batch, heads, tokens]), &device, dtype.into());
+    let count = CubeCount::new_1d(groups as u32); let dim = CubeDim::new_1d(32);
+    forward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), output.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)]);
+    (output, lse)
+}
+fn backward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor, ends: CubeTensor, o: CubeTensor, lse: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) {
+    let [batch, heads, tokens, width] = q.shape().dims::<4>(); assert_eq!(width, 64);
+    let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
+    let dq = CubeBackend::float_zeros(q.shape(), &device, dtype.into()); let dk = CubeBackend::float_zeros(k.shape(), &device, dtype.into()); let dv = CubeBackend::float_zeros(v.shape(), &device, dtype.into());
+    let groups = batch * heads * tokens.div_ceil(32);
+    let count = CubeCount::new_1d(groups as u32); let dim = CubeDim::new_1d(32); let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(starts.dtype)];
+    query_backward_kernel::launch(&client, count.clone(), dim, q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(), o.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), types);
+    key_backward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), o.into_tensor_arg(), lse.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types);
+    (dq, dk, dv)
+}
+
+impl AttentionKernelOps for CubeBackend {
+    fn attention_forward(q: CubeTensor, k: CubeTensor, v: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor) -> (CubeTensor, CubeTensor) { forward_cube(q, k, v, doc_start, doc_end) }
+    fn attention_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, o: CubeTensor, lse: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) { backward_cube(q, k, v, doc_start, doc_end, o, lse, grad) }
+}
+
+impl<B: Backend + AttentionKernelOps, C: CheckpointStrategy> AttentionKernelOps for Autodiff<B, C> {
+    fn attention_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>) {
+        #[derive(Debug)] struct AttentionBackward;
+        impl<B: Backend + AttentionKernelOps> Backward<B, 3> for AttentionBackward {
+            type State = (B::FloatTensorPrimitive, B::FloatTensorPrimitive, B::FloatTensorPrimitive, B::IntTensorPrimitive, B::IntTensorPrimitive, B::FloatTensorPrimitive, B::FloatTensorPrimitive);
+            fn backward(self, ops: Ops<Self::State, 3>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
+                let [nq, nk, nv] = ops.parents; let grad = grads.consume::<B>(&ops.node);
+                let (q, k, v, starts, ends, o, lse) = ops.state;
+                let (dq, dk, dv) = B::attention_backward(q, k, v, starts, ends, o, lse, grad);
+                if let Some(n) = nq { grads.register::<B>(n.id, dq); }
+                if let Some(n) = nk { grads.register::<B>(n.id, dk); }
+                if let Some(n) = nv { grads.register::<B>(n.id, dv); }
+            }
+        }
+        let nq = q.node(); let nk = k.node(); let nv = v.node();
+        let (q, k, v) = (q.into_primitive(), k.into_primitive(), v.into_primitive());
+        let (o, lse) = B::attention_forward(q.clone(), k.clone(), v.clone(), doc_start.clone(), doc_end.clone());
+        let state = (q, k, v, doc_start, doc_end, o.clone(), lse.clone());
+        match AttentionBackward.prepare::<C>([nq, nk, nv]).compute_bound().stateful() {
+            OpsKind::Tracked(prep) => (prep.finish(state, o), <Autodiff<B, C> as AutodiffBackend>::from_inner(lse)),
+            OpsKind::UnTracked(prep) => (prep.finish(o), <Autodiff<B, C> as AutodiffBackend>::from_inner(lse)),
+        }
+    }
+    fn attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, o: FloatTensor<Self>, lse: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
+        let q = <Self as AutodiffBackend>::inner(q); let k = <Self as AutodiffBackend>::inner(k); let v = <Self as AutodiffBackend>::inner(v);
+        let o = <Self as AutodiffBackend>::inner(o); let lse = <Self as AutodiffBackend>::inner(lse); let grad = <Self as AutodiffBackend>::inner(grad);
+        let (dq, dk, dv) = B::attention_backward(q, k, v, doc_start, doc_end, o, lse, grad);
+        (<Self as AutodiffBackend>::from_inner(dq), <Self as AutodiffBackend>::from_inner(dk), <Self as AutodiffBackend>::from_inner(dv))
+    }
+}
+
+pub(crate) fn run_attention(q: burn::Tensor<4>, k: burn::Tensor<4>, v: burn::Tensor<4>, layout: &dre_core::BatchLayout, radius: usize) -> (burn::Tensor<4>, burn::Tensor<3>) {
+    assert_eq!(radius, 128, "the local attention kernel uses radius 128");
+    let (output, lse) = <burn::backend::Dispatch as AttentionKernelOps>::attention_forward(q.into_dispatch(), k.into_dispatch(), v.into_dispatch(), layout.doc_start.clone().into_dispatch(), layout.doc_end.clone().into_dispatch());
+    (burn::Tensor::from_dispatch(output), burn::Tensor::from_dispatch(lse))
+}

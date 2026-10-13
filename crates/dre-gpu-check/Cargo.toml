@@ -1,0 +1,11 @@
+[package]
+name = "dre-gpu-check"
+description = "Deterministic GPU correctness regression checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+burn.workspace = true
+dre-core.workspace = true

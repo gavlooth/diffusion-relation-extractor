@@ -1,0 +1,61 @@
+//! Factorized token embedding (spec §1.2): `E: [V, 256]` lookup, then `P: 256 → 512` projection.
+//!
+//! ```text
+//! ids [B,T] → E[ids] [B,T,256] → · P [B,T,512] → × valid
+//! ```
+//!
+//! `P` has no bias, so the module holds exactly `V·d_emb + d_emb·d` weights (33,685,504 at the spec sizes).
+//! No absolute position table: position information comes from rotary encoding inside local attention
+//! (spec §1.2). There is no vocabulary-sized output head anywhere in the encoder.
+//!
+//! Initialization: Burn defaults, `E ~ N(0, 1)` and `P ~ U(−1/√d_emb, 1/√d_emb)`.
+
+use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig};
+use burn::prelude::*;
+use dre_core::BatchLayout;
+
+#[derive(Config, Debug)]
+pub struct FactorizedEmbeddingConfig {
+    /// Tokenizer vocabulary size `V`, including specials and byte-fallback pieces.
+    #[config(default = 131072)]
+    pub vocab_size: usize,
+    /// Lookup width `d_emb`.
+    #[config(default = 256)]
+    pub embedding_dim: usize,
+    /// Model width `d`.
+    #[config(default = 512)]
+    pub d_model: usize,
+}
+
+impl FactorizedEmbeddingConfig {
+    pub fn init(&self, device: &Device) -> FactorizedEmbedding {
+        FactorizedEmbedding {
+            table: EmbeddingConfig::new(self.vocab_size, self.embedding_dim).init(device),
+            projection: LinearConfig::new(self.embedding_dim, self.d_model).with_bias(false).init(device),
+        }
+    }
+}
+
+#[derive(Module, Debug)]
+pub struct FactorizedEmbedding {
+    /// `E: [V, d_emb]`.
+    pub table: Embedding,
+    /// `P: [d_emb, d]`, no bias.
+    pub projection: Linear,
+}
+
+impl FactorizedEmbedding {
+    /// `[B, T]` token ids to `[B, T, d]` features, exactly 0 at padded positions.
+    ///
+    /// The ids are borrowed and only read: the lookup works on a new handle to the same values, and nothing in
+    /// the encoder writes token ids (spec §0.1, §13 `forbid_mutating_source_ids`). Every id must be below `V`.
+    pub fn forward(&self, input_ids: &Tensor<2, Int>, layout: &BatchLayout) -> Tensor<3> {
+        let [batch, tokens] = input_ids.dims();
+        assert_eq!(
+            [batch, tokens],
+            [layout.host.batch(), layout.host.tokens()],
+            "input ids [B, T] differ from the batch layout"
+        );
+        self.projection.forward(self.table.forward(input_ids.clone())) * layout.valid.clone()
+    }
+}

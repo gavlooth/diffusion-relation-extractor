@@ -1,0 +1,48 @@
+//! Standalone SwiGLU stage `F` (spec §3.5), stages 5, 10 and 15 only:
+//!
+//! ```text
+//! F(x) = W_o (SiLU(x W_g) ⊙ (x W_v)),   W_g, W_v: [d, d_ff],  W_o: [d_ff, d]
+//! ```
+//!
+//! No biases, so a stage has exactly `3 · d · d_ff` weights (1,572,864 at `d = 512`, `d_ff = 1024`). `W_g` is
+//! `nn::SwiGlu::linear_inner` (the SiLU branch), `W_v` is `nn::SwiGlu::linear_outer`. Initialization is the
+//! Burn default of both modules: `U(−1/√fan_in, 1/√fan_in)`.
+
+use burn::nn::{Linear, LinearConfig, SwiGlu, SwiGluConfig};
+use burn::prelude::*;
+use dre_core::BatchLayout;
+
+#[derive(Config, Debug)]
+pub struct SwiGluStageConfig {
+    /// Input and output width `d`.
+    #[config(default = 512)]
+    pub d_model: usize,
+    /// Intermediate width `d_ff`.
+    #[config(default = 1024)]
+    pub d_ff: usize,
+}
+
+impl SwiGluStageConfig {
+    pub fn init(&self, device: &Device) -> SwiGluStage {
+        SwiGluStage {
+            gate_value: SwiGluConfig::new(self.d_model, self.d_ff).with_bias(false).init(device),
+            output: LinearConfig::new(self.d_ff, self.d_model).with_bias(false).init(device),
+        }
+    }
+}
+
+/// `[B, T, d] → [B, T, d]`, applied per position.
+#[derive(Module, Debug)]
+pub struct SwiGluStage {
+    /// `W_g` (`linear_inner`) and `W_v` (`linear_outer`), both `[d, d_ff]`.
+    pub gate_value: SwiGlu,
+    /// `W_o: [d_ff, d]`.
+    pub output: Linear,
+}
+
+impl SwiGluStage {
+    /// Padded positions of the output are exactly 0.
+    pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
+        self.output.forward(self.gate_value.forward(u)) * layout.valid.clone()
+    }
+}

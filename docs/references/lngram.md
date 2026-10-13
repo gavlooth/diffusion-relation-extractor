@@ -1,0 +1,160 @@
+# Lngram reference (gate G5)
+
+## Sources
+
+- Paper: Zheng, Xia, Wang & Ren, *Lngram: N-gram Conditional Memory in Latent Space*, arXiv:2605.24869v1
+  (24 May 2026), §2.2–2.5 and Appendix A: <https://arxiv.org/html/2605.24869v1>.
+- Official implementation: <https://github.com/zyaaa-ux/Lngram>, commit `50a5d57b2d048ba8b1727563972aaf9ab525181c`
+  (HEAD read 2026-10-13). Files read: `Single_table_Lngram.py` (module, readout, convolution, local exact
+  surrogate), `Approximate_gradient_backpropagation.py` (one-bit surrogate), `README.md` ("start the reproduction
+  with a single-table lngram combined with approximate gradient backpropagation").
+- Implementation: `crates/dre-lngram/src/lib.rs` (module), `src/statistics.rs` (code statistics),
+  `tests/lngram/oracle.rs` (independent `f64` oracle), `tests/lngram/main.rs` (acceptance test `lngram`).
+
+## Equations implemented
+
+Notation per position `t` of one document, input `u_t ∈ R^d` (the oHC read), `R` routes, `m` bits per route,
+`K = 2^m`, table row width `d_m`, orders `N`. Spec values: `d=512, R=64, m=4, K=16, d_m=8, N={2,3}`.
+
+Discretization (§2.2):
+
+```text
+z_t = RMSNorm_q(u_t) W_q                     W_q: [d, R·m], no bias
+b_{t,r,j} = 1[z_{t, r·m+j} > 0]
+a_{t,r}  = Σ_j 2^j b_{t,r,j}                 ∈ {0..K-1}
+```
+
+Exact suffix address and lookup (§2.3), one table per order `E^(n): [R·K^n, d_m]`:
+
+```text
+g^(n)_{t,r} = r·K^n + Σ_{i=0}^{n-1} a_{t-n+1+i, r} K^i      (oldest symbol has weight K^0, as in the code)
+e^(n)_t     = Concat_r E^(n)[g^(n)_{t,r}]                    [R·d_m]
+e^(n)_t     = 0 when the n-gram ending at t is not complete (see "Prefix positions")
+```
+
+Context-aware readout (§2.4, single-table version, `inject` in `Single_table_Lngram.py`):
+
+```text
+k^(n)_t = W_K e^(n)_t + b_K,   v^(n)_t = W_V e^(n)_t + b_V      W_K, W_V: [R·d_m, d], shared across orders
+α^(n)_t = σ( RMSNorm_query(u_t) · RMSNorm_key(k^(n)_t) / √d )
+V_t     = Σ_n α^(n)_t v^(n)_t
+```
+
+Smoothing (adaptation of the §2.4 short convolution, see below), optional (`smoothing`, default on):
+
+```text
+x = RMSNorm_conv(V)
+Y_t = V_t + SiLU( w_- ⊙ x_{t-δ} + w_0 ⊙ x_t + w_+ ⊙ x_{t+δ} )     taps outside the document read 0
+```
+
+Output `Y_t` at valid positions, exactly `0` at padding. The module returns `Y`; the residual add `H ← H + Y` of
+the paper is done by the oHC write-back of the stage.
+
+Counterfactual surrogate gradient (§2.5, App. A). Only the discretizer logits get a replaced gradient; tables,
+projections, norms and smoothing get the ordinary chain rule. With `g = ∂L/∂e^(n)_{t,r}` (the `d_m` slice of the
+lookup at an output position with a full n-gram), the slot `i` of that n-gram at position `s = t-n+1+i`,
+`p_j = σ(τ z_{s,r·m+j})`:
+
+```text
+one-bit (App. A.3, default):     ∂L/∂z_{s,r,j} += λ τ p_j (1-p_j) ⟨g, E_j^(1) − E_j^(0)⟩
+local expectation (App. A.2):    ∂L/∂z_{s,r,j} += λ τ Σ_c P(c|z_s) (β_j(c) − p_j) ⟨g, E_c⟩,
+                                 P(c|z) = Π_j p_j^{β_j(c)} (1-p_j)^{1-β_j(c)}
+```
+
+summed over orders, output positions and slots. `E_j^(1/0)` is the row reached when bit `j` of the slot symbol is
+forced to 1/0 (other slots and routes unchanged); `E_c` is the row reached with the slot symbol replaced by `c`.
+Rows are read from the detached table (`table_weight.detach()` in the code). Defaults `τ = λ = 1` as in the
+official configuration (`q_surrogate_temp`, `q_surrogate_scale`).
+
+### How the surrogate is built in Burn
+
+No custom backward op is needed. For each order, the forward adds a term whose value is exactly zero and whose
+derivative w.r.t. the logits is the surrogate:
+
+```text
+memory = gather(E, g) + λ (X − detach(X)),   then × full-n-gram mask
+one-bit:            X = Σ_slot Σ_j p_{slot,j} · detach(E_j^(1) − E_j^(0))
+local expectation:  X = Σ_slot Σ_c P(c | z_slot) · detach(E_c)
+```
+
+`∂⟨g, X⟩/∂z_j` is `τ p_j(1-p_j)⟨g, E_j^(1)−E_j^(0)⟩` resp. `τ Σ_c P(c|z)(β_j(c)−p_j)⟨g,E_c⟩`, identical to the
+formulas above; `X − detach(X)` is exactly `0` in the forward, and the detached rows give the tables no extra
+gradient. The one-bit term reuses the current row, so it needs one extra gather per (slot, bit): `E^(1)−E^(0) =
+sign·(E_current − E_flipped)`, `sign = +1` if the bit is set. The terms are built only when the logits are tracked
+by autodiff (training); inference does no extra work. Cost per order and slot, retained for backward:
+`[B,T,R,m,d_m]` (one-bit) or `[B,T,R,K,d_m]` (local expectation) floats.
+
+The tables are gathered per route (`[R, K^n, d_m]`, gather along axis 1) instead of `embedding`/`select`: Burn's
+`select_assign` backward runs one GPU thread per row column (8 threads walking all `B·T·R` indices), the gather
+backward scatters with `R·d_m` threads. Both sum repeated indices.
+
+## Prefix positions, document limits and padding
+
+The paper sets `e^(n)_t = 0` when `t < n` (1-based), the code masks the first `n−1` positions of the sequence
+(`_build_global_indices`, `valid[:, n-1:] = True`). The reference has no packing or padding handling (it runs on
+whole sequences, `attention_mask` is not used by the Lngram branch). Our rule applies the same prefix rule per
+**document**: `e^(n)_t = 0` unless `t − doc_start(t) ≥ n−1` and `t` is not padding. So:
+
+- an n-gram never spans two documents or padding; the first `n−1` tokens of each document read no row;
+- as in the reference, those positions still produce `Σ_n α^(n) b_V` through the projection biases;
+- the surrogate only uses positions with a full n-gram, so no gradient crosses documents;
+- smoothing taps outside `[doc_start, doc_end]` read zero (the reference's causal convolution zero-pads the
+  sequence start);
+- the output is multiplied by the valid mask, so padded outputs are exactly `0` and padded inputs get exactly
+  zero gradient (checked in the test).
+
+D5 window boundaries therefore behave like document starts/ends.
+
+## Adaptations of the paper (spec §3.3 wins on dimensions)
+
+| Item | Paper / official code | Here | Why |
+|---|---|---|---|
+| Discretizer | `W_q: d×d` (`R = d/m`) | `W_q: 512×256`, `R=64` | spec compact code |
+| Row width | `memory_dim = 16` (code default) | `d_m = 8` | spec |
+| Discretizer norm | `U = RMSNorm(H)`, code reuses the base layer's `input_layernorm` | own `RMSNorm_q` on the oHC read `u` | no base layer around the stage |
+| Gate query | `query_norm(H)` of the residual stream | `RMSNorm_query(u)` | the stage only receives `u` |
+| Short convolution | causal depthwise, kernel 4, dilation `max N`, RMSNorm → conv → SiLU, zero-init, no bias | bidirectional 3 taps `t−δ, t, t+δ`, `δ = max N = 3` by default, same RMSNorm/SiLU/zero-init/no bias | spec: "optional depthwise 3-tap bidirectional smoothing" for an encoder; dilation follows the paper |
+| Residual | `H ← H + Y` inside the layer | module returns `Y`; oHC writes it back | spec §2.1 |
+| Lookup dropout | `dropout` option, default 0 | not present | default 0 |
+| Prefix | sequence start | each packed document start | packing (spec §8.3, D5) |
+
+Kept from the code: tables start at zero (`table_init_mode="zeros"`), `W_q`, `W_K`, `W_V` from `N(0, 0.02)`
+(`initializer_range`), biases zero, RMSNorm `eps = 1e-6`, one sigmoid gate per order (the softmax fusion is the
+multi-table version, not used).
+
+Training notes for the optimizer owner (official `build_lngram_optimizer_param_groups`): tables use learning rate
+× 5 (`table_lr_multiplier = 5.0`) and weight decay 0 (`table_weight_decay = 0.0`). With the spec AdamW default
+decay 0.05 the unused rows would decay toward 0 every step; this module does not set optimizer groups.
+
+## Discrepancies and open points
+
+- Spec §3.3 says "context-aware readout gates and final projection to `[B,T,512]`". Neither the paper nor the
+  code has a projection after the gated sum: `W_V` already maps to `d`. No extra projection was added; the spec
+  phrase is read as `W_V` (plus the oHC write). If a separate output projection is wanted, it is an architecture
+  addition, not a paper internal.
+- The official release is PyTorch; it was not run here (no working `torch` on this machine), so the GPU surrogate
+  is compared with the independent `f64` oracle only (PLAN §8.1 "if G5 finds a runnable release").
+- A plain straight-through estimator is not implemented (PLAN M6 allows it only as a labeled comparison).
+- With zero-initialized tables the surrogate is exactly 0 at the first step (all counterfactual rows are equal);
+  the discretizer starts learning once the tables move. This is the reference behavior, shown in the toy task.
+
+## G5 toy task
+
+`d=32, R=8, m=4, d_m=4, N={2,3}`, reference initialization. Inputs are embeddings of 6 random token ids in packed
+rows `[[10,14],[24],[7,9,8],[24]]`; the target at positions with a full bigram is a random vector per
+(previous id, id) pair; loss is the masked mean squared error; AdamW (lr 1e-2, decay 0), 30 steps. Measured
+(2026-10-13, Arc iGPU): `|∂L/∂W_q|` = 0 at step 0, 1.2e-3 at step 1, rising to 0.19; loss 1.039 → 0.609.
+
+## Test coverage (`cargo test --release -p dre-lngram --test lngram`)
+
+- `lngram_address_space_round_trip`: spec sizes; every suffix of the declared space for `n=2` (16,384) and `n=3`
+  (262,144) once, decoded back to route and symbols; rows cover `[0, R·K^n)` exactly; prefix and padding give `-1`.
+- `lngram_matches_f64_oracle_one_bit_surrogate`, `..._local_expectation_surrogate`: non-default sizes
+  (`d=24, R=4, d_m=3, T=11`, packed `[[4,1,6],[7]]`, repeated `ABABAB` document). Oracle gradients checked by central
+  differences (8 directions per parameter group, addresses fixed); GPU output and every gradient (input, `W_q` and
+  its RMSNorm through the surrogate, tables, projections, norms, smoothing) against the oracle under §8.1; table
+  gradients exactly 0 on rows not indexed and summed on repeated rows; padded outputs and input gradients exactly 0.
+- `lngram_packed_rows_equal_separate_documents`: spec sizes, both surrogates; packed = one document per row, and
+  padding filled with values of size 1e3 changes nothing beyond rounding.
+- `lngram_adamw_step_changes_only_indexed_rows`, `lngram_toy_task_discretizer_gradient`, `lngram_code_statistics`
+  (route entropy, symbol and key utilization, hit entropy, code entropy; per script group).

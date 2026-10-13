@@ -1,0 +1,16 @@
+[package]
+name = "dre-encoder"
+description = "Factorized embedding, SwiGLU and the 15-stage oHC backbone"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+burn.workspace = true
+dre-core.workspace = true
+dre-ohc.workspace = true
+dre-attention.workspace = true
+dre-wavelet.workspace = true
+dre-lngram.workspace = true
+dre-gdn2.workspace = true
