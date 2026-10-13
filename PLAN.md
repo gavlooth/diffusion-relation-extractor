@@ -44,7 +44,7 @@ compared against something that is not themselves.
 | SentencePiece Unigram + byte fallback (§1.1) | none; tokenizer runs on CPU outside Burn | no | G2 |
 | Factorized embedding 131072→256→512 (§1.2) | `nn::Embedding` + `nn::Linear` | no | — |
 | oHC 4-stream SO(4) wrapper (§2.1) | `nn::RmsNorm`, `nn::Linear`, tensor `matmul`/`stack` on `[B,T,4,4]×[B,T,4,512]` | no | G3 |
-| Local attention, radius 128 (§3.1) | `burn::tensor::module::attention` (mask + additive bias), `nn::RotaryEncoding`; exact window via query blocks against padded key blocks | decided by the M0b benchmark: tensor-op blocked version first, CubeCL kernel if it fails M0b; either must match the dense oracle exactly | — |
+| Local attention, radius 128 (§3.1) | `nn::RotaryEncoding` and Q/K/V/O projections via `nn::Linear`; the windowed attention itself | **yes**: windowed attention kernel, forward + backward, as one `#[backend_extension]` op with autodiff (reason below the table) | — |
 | Dynamic undecimated wavelet (§3.2) | `burn::tensor::module::conv1d` with fixed (non-`Param`) depthwise filters and dilation, `Tensor::pad(PadMode::Reflect)`, `sigmoid` gates | no | G4 |
 | Lngram, 3 modules (§3.3) | `nn::Linear` discretizer, integer address arithmetic on `Int` tensors, `nn::Embedding` tables `[16384,8]` and `[262144,8]` | no for lookup; surrogate gradient decided by G5 | G5 |
 | Bidirectional GDN-2 (§3.4) | projections via `nn::Linear`; the recurrence itself | **yes**: forward scan + backward scan as one `#[backend_extension]` op with autodiff | G6 |
@@ -55,6 +55,25 @@ compared against something that is not themselves.
 | Energy / exact constraints (§7) | tensor ops (energy); CPU solver for small factor components | no | after Phase 3 |
 | Training (§8) | `optim::AdamWConfig`, `lr_scheduler` (warmup + cosine), `grad_clipping` (norm 1.0), `nn::loss::CrossEntropyLoss`; own training loop (self-conditioning needs two passes per step) | no | G1 |
 | Checkpoints (§8.3) | `burn::store` (burnpack / safetensors) + JSON manifest | no | — |
+
+**Why local attention needs its own kernel.** In Burn 0.22 the window can only be expressed as a mask applied
+after the scores are computed:
+- With autodiff on (training), `attention` lowers to `attention_fallback`
+  (`burn-autodiff-0.22.0/src/ops/module.rs:2031`). It builds the full `[B,H,T,T]` score matrix, masks it, takes
+  the softmax, and keeps it for the backward pass. At T=2048 only 257 of every 2048 scores per query are inside
+  the window, so about 87% of the compute and memory is spent on scores that are then masked away.
+- Without autodiff (inference), the CubeCL flash kernels (`burn-cubecl-0.22.0/src/kernel/attention/base.rs`)
+  avoid storing the full matrix but still visit every key tile and only read the mask per tile. Their sole
+  structural option is `is_causal`; there is no sliding window.
+- A blocked tensor-op version (128-query blocks against 384-key slices) cuts the waste to about 1.5× but still
+  stores the block score tensors and masks their edges after computing them.
+
+The kernel computes only the in-window scores: each query tile loops over the key tiles that intersect
+`[t-128, t+128]`, with the softmax computed incrementally in FP32 (no stored score matrix). Document and padding
+limits are index bounds, not a mask tensor. The backward pass recomputes the scores per tile from the saved
+per-query log-sum-exp. The dense masked version and the blocked tensor-op version stay as test oracles. The
+denoiser's two cross-attention reads (§6.4) are different: their query length is `M` (8–64), so Burn's
+`attention` with a padding mask is enough there.
 
 ## 3. Decisions the user must make and proposed deviations
 
@@ -126,14 +145,15 @@ Order follows spec §11 and §15.1. Each milestone ends with its acceptance test
 ### M0b — GPU feasibility go/no-go at T=2048 (before M3)
 The dense probe does not show whether the two dominant sequence operators run acceptably on this GPU. Before the
 backbone is built, measure them at the spec's training shape:
-- Blocked radius-128 local attention (tensor ops, §3.1 shapes) at `B∈{1,4}`, `T∈{512,1024,2048}`, forward +
-  backward, checked against the dense masked oracle at `T=1024`.
-- A GDN-2 scan kernel implementing the §3.4 compact recurrence (forward + backward, one direction), checked against
-  a CPU `f64` reference. Exact gate parameterization still waits for G6; this measures cost, not semantics.
-- Record warm median step time (first pass reported separately) and peak memory for each shape.
-- Accept: numbers recorded in `docs/benchmarks/m0b.md`; the user decides whether the measured cost per 15-stage
-  forward/backward is acceptable, or whether local attention needs a CubeCL kernel, or the training shape must
-  change (the last one is a spec deviation, EXP format). No expansion past M2 until this decision is recorded.
+- Windowed local-attention kernel spike (forward + backward) at `B∈{1,4}`, `T∈{512,1024,2048}`, compared with
+  the blocked tensor-op version and the dense masked oracle at `T=1024`.
+- A GDN-2 scan kernel (forward + backward, one direction) implementing Eqs. (8–12) exactly as confirmed by gate G6,
+  which is completed before this item, checked against a CPU `f64` reference of the same equations.
+- Record warm median step time (first pass reported separately) and peak memory for each shape and variant.
+- Accept: numbers recorded in `docs/benchmarks/m0b.md`, including how much the windowed kernel saves over the
+  blocked tensor-op version; the user decides whether the measured cost per 15-stage forward/backward is
+  acceptable or the training shape must change (a spec deviation, EXP format). No expansion past M2 until this
+  decision is recorded.
 
 ### M1 — Source and annotation semantics (spec §0.1, §6.1, §9; tests §11.1)
 - Immutable source snapshot type (owned bytes + sha256), half-open byte spans, annotation overlay structs with
@@ -160,11 +180,13 @@ backbone is built, measure them at the spec's training shape:
   3 SwiGLU, 4 streams, `d=512`; finite gradients for every stream; gradient-norm comparison 1-stream vs 4-stream.
 
 ### M4 — Local attention and wavelet (spec §3.1, §3.2; gate G4; tests §11.6)
-- Local attention: exact radius-128 window with padding mask and RoPE; implemented with query blocks attending
-  to padded key blocks so memory is linear in `T`; dense masked attention (as in `gpu_probe`) is the test oracle.
+- Local attention: the windowed kernel described in §2 plus RoPE and padding bounds. Tile sizes are tuned on this
+  GPU (48 KiB shared memory, subgroups of 8–32).
 - Wavelet: per G4. Fixed filters are constants, not parameters; sigmoid gates `[B,T,5,8]` broadcast over 64
   channels; value branch and output projection per §3.2.
-- Accept: blocked vs dense attention equal within 1e-5 on random inputs incl. padding; synthetic local-copy test;
+- Accept: kernel forward and gradients match the dense masked oracle within 1e-5 (f32) on random inputs incl.
+  padding, short documents (`T` < 257) and document edges; peak memory grows linearly in `T` from 512 to 2048;
+  synthetic local-copy test;
   wavelet band shapes `[B,T,512]` ×5, the reconstruction identity chosen in G4, boundary behavior, measured
   receptive-field support vs the §3.2 estimate.
 
@@ -241,7 +263,8 @@ backbone is built, measure them at the spec's training shape:
 - **First-pass cost.** The first-ever pass took 26 s and later first passes ~1.4 s, which points to shader
   compilation/caching (not yet profiled). Benchmarks report the first pass separately from warm medians.
 - **Kernel launch count.** Per-token loops in tensor ops (GDN-2 reference) are test oracles only; the training
-  path uses the M6 kernel. Whether other operators need kernels is decided by M0b measurements, not assumed.
+  path uses the M6 kernel. Local attention uses the M4 windowed kernel; the other operators get kernels only if
+  M0b or later profiling shows a need.
 - **Fusion.** Keep `fusion` on; M0 checks that custom ops coexist with it.
 - **Dtype.** All modules are generic over the float dtype chosen in config so D1 is a config change plus tests,
   not a rewrite.

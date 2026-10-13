@@ -25,6 +25,10 @@
   go/no-go benchmark at T=2048 (blocked local attention + GDN-2 scan, fwd+bwd, warm median + peak memory) —
   `gpu_probe` is a dense-mask smoke test only and says nothing about model speed; M1 source immutability /
   offset map; reference gates G2–G6 before each component.
+- **Decision (user, same session):** local attention gets a custom windowed CubeCL kernel (forward + backward).
+  Reason verified in sources: under autodiff Burn's `attention` is `attention_fallback`
+  (`burn-autodiff-0.22.0/src/ops/module.rs:2031`), which builds and stores the full `[B,H,T,T]` scores and masks
+  them afterwards; the inference flash kernels only support `is_causal`, no window. PLAN.md §2, M0b, M4 updated.
 - **Dependencies/blockers:** none for M0–M1; tokenizer production model needs D3.
 
 Signature: claude-opus-5-5 (omp)
