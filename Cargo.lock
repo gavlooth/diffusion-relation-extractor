@@ -611,6 +611,7 @@ dependencies = [
  "burn-store",
  "burn-train",
  "burn-vision",
+ "cubecl",
 ]
 
 [[package]]

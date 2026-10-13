@@ -7,7 +7,8 @@
 - **Workspace:** `/home/heefoo/Documents/code/diffusion-relation-extractor` (new non-colocated jj repo; jj 0.46
   offers only the Git store backend, so "standalone" here means no `.git` in the working tree).
 - **Changes:** `docs/SPEC.md` (byte-identical spec copy, sha256 `5c4699b1…eb349e88`), `PLAN.md`, `README.md`,
-  `Cargo.toml` (burn 0.22 `vulkan`,`fusion`,`autotune`), `src/bin/gpu_probe.rs`, `.gitignore`.
+  `Cargo.toml` (burn 0.22 `vulkan`,`fusion`,`autotune`,`extension`,`cubecl`,`store`), `src/bin/gpu_probe.rs`,
+  `.gitignore`.
 - **Implementation coverage:** ~2% of the spec — platform probe only (M0 partially done); no model components.
 - **Commands:** `vulkaninfo`, `nvidia-smi`, `lspci`, `free -g`, `cargo run --release --bin gpu_probe` (×3).
 - **Key results:** GPU = Intel Arc Graphics (MTL), Mesa 26.2.4 ANV, Vulkan 1.4.354; no NVIDIA device.
@@ -20,15 +21,23 @@
   (hidden path); read `~/.cargo/registry/src/index.crates.io-*/burn-*-0.22.0` directly.
 - **Recommendation:** spec locks BF16 training; this GPU cannot run BF16 → deviation EXP-001 proposed
   (FP32 or explicit FP16 + FP32 master), awaiting user decision D1. Build everything dtype-generic in FP32.
-- **Unresolved:** D1 precision, D2 dataset (MultiTACRED is LDC-licensed), D3 tokenizer corpus, D4 teacher model.
-- **Next actions:** M0 custom CubeCL op + autodiff spike via `#[backend_extension(Autodiff, Wgpu)]`; M0b
-  go/no-go benchmark at T=2048 (blocked local attention + GDN-2 scan, fwd+bwd, warm median + peak memory) —
+- **Unresolved:** D1 precision, D2 dataset (MultiTACRED is LDC-licensed), D3 tokenizer corpus, D4 teacher model,
+  D5 long-document window overlap/retrieval semantics, D6 success gates.
+- **Next actions:** M0 custom CubeCL op + autodiff spike via `#[backend_extension(Cube, Autodiff, Fusion)]`
+  (`impl … for CubeBackend`, handwritten `Autodiff<B, C>` backward; `Wgpu` is not a selector); M0b kernel
+  feasibility gate (windowed attention + GDN-2 scan variants, fwd+bwd, measured per PLAN §8.2) —
   `gpu_probe` is a dense-mask smoke test only and says nothing about model speed; M1 source immutability /
   offset map; reference gates G2–G6 before each component.
 - **Decision (user, same session):** local attention gets a custom windowed CubeCL kernel (forward + backward).
   Reason verified in sources: under autodiff Burn's `attention` is `attention_fallback`
   (`burn-autodiff-0.22.0/src/ops/module.rs:2031`), which builds and stores the full `[B,H,T,T]` scores and masks
   them afterwards; the inference flash kernels only support `is_causal`, no window. PLAN.md §2, M0b, M4 updated.
+- **Plan revision (same session, after Astra review `PlanReview`, 17 findings):** corrected custom-op pattern and
+  Burn features (`cargo check --release` passes); attention kernel window predicate, atomics-free backward and
+  shared-memory budget; GDN-2 geometry/checkpoint/replay measurements in M0b (now a kernel feasibility gate; M8 is
+  the model-cost gate); milestones re-ordered to M0–M14 (one-stream baseline M5, span proposer/pointer mode M10,
+  long documents M11, constraints M13 before ablations M14); named acceptance tests per milestone (§7);
+  atol+rtol comparison and time/memory measurement rules (§8.1–8.2); NFC segment semantics; probe wording fixed.
 - **Dependencies/blockers:** none for M0–M1; tokenizer production model needs D3.
 
 Signature: claude-opus-5-5 (omp)

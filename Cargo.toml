@@ -9,4 +9,6 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 # `vulkan` pins the wgpu backend to Vulkan/SPIR-V (Intel Arc via Mesa ANV on this machine).
 # Default features already bring `std`, `optim` and `autodiff`.
-burn = { version = "0.22", features = ["vulkan", "fusion", "autotune"] }
+# `extension` exposes `burn::backend` (`#[backend_extension]`, `CubeBackend`, `Autodiff`, fusion custom ops),
+# `cubecl` exposes `burn::cubecl` for kernels, `store` exposes the burnpack snapshot stores.
+burn = { version = "0.22", features = ["vulkan", "fusion", "autotune", "extension", "cubecl", "store"] }
