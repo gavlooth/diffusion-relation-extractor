@@ -3,10 +3,10 @@
 //! grounded: entity spans are the provided ones, every relation points at provided entity ids with an ontology
 //! label other than `NO_RELATION`, every evidence span slices the original bytes on character boundaries, and
 //! `source_text_unchanged` is true. The verification report shows the source and token ids unchanged after each
-//! of the `K_diff` steps. Input from a file and from stdin give the same JSON; a missing `--entities` is refused.
+//! of the `K_diff` steps. File and stdin input give the same JSON; explicit provided-entity mode requires mentions.
 //!
-//! Not covered here: end-to-end (span proposer) mode (PLAN M10) and documents longer than 4096 tokens (PLAN
-//! D5 / M11), which are not implemented.
+//! Span proposal and masked-pointer modes have their own `pointer_modes` acceptance test. Long-document
+//! reconciliation (PLAN D5 / M11) is outside this regression.
 
 use std::collections::HashSet;
 use std::io::Write;
@@ -66,6 +66,18 @@ fn cli_end_to_end() {
         .status()
         .expect("train runs");
     assert!(status.success(), "train failed");
+    let refused = Command::new(env!("CARGO_BIN_EXE_extract"))
+        .args(["--bundle",bundle.to_str().unwrap()]).output().expect("extract runs");
+    assert!(!refused.status.success(),"phase-1 bundles are not deployable");
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("non-deployable"));
+    let phase2 = root.join("phase2");
+    let status = Command::new(env!("CARGO_BIN_EXE_train"))
+        .args(["--phase","2","--steps","1","--batch","1","--max-tokens","64","--warmup","1"])
+        .args(["--train-documents","32","--heldout-documents","4","--eval-interval","0","--quiet"])
+        .args(["--init",bundle.to_str().unwrap(),"--output",phase2.to_str().unwrap()])
+        .status().expect("phase-2 train runs");
+    assert!(status.success());
+    let bundle=phase2;
 
     let input = root.join("mixed.txt");
     let entities_path = root.join("entities.json");
@@ -99,8 +111,9 @@ fn cli_end_to_end() {
         let object = relation["object_entity_id"].as_str().unwrap();
         assert!(ids.contains(subject) && ids.contains(object) && subject != object, "{relation}");
         assert!(labels.contains(&relation["predicate_id"].as_str().unwrap()), "{relation}");
-        let confidence = relation["confidence"].as_f64().unwrap();
-        assert!((0.0..=1.0).contains(&confidence));
+        assert!(relation.get("confidence").is_none(), "uncalibrated bundles must not label raw scores calibrated");
+        let raw_score = relation["raw_score"].as_f64().unwrap();
+        assert!((0.0..=1.0).contains(&raw_score));
         assert_eq!(relation["fields_resolved_from_masks"], serde_json::json!(["predicate", "evidence"]));
         let evidence = relation["evidence"].as_array().unwrap();
         assert_eq!(evidence.len(), 1, "one evidence span per relation");
@@ -133,12 +146,12 @@ fn cli_end_to_end() {
     assert_eq!(piped_json["entities"], json["entities"]);
     assert_eq!(piped_json["relations"].as_array().unwrap().len(), json["relations"].as_array().unwrap().len());
 
-    // Without entity mentions the extractor refuses (no span proposer yet).
+    // Explicit provided-entity mode still requires mentions, while proposed mode may omit them.
     let refused = Command::new(env!("CARGO_BIN_EXE_extract"))
-        .args(["--bundle", bundle.to_str().unwrap(), "--input", input.to_str().unwrap()])
+        .args(["--bundle", bundle.to_str().unwrap(), "--input", input.to_str().unwrap(), "--mode", "provided_entities"])
         .output()
         .unwrap();
-    assert_eq!(refused.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("--entities is required"));
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("requires entity mentions"));
     std::fs::remove_dir_all(&root).unwrap();
 }

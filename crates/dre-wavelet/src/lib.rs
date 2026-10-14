@@ -153,6 +153,8 @@ pub fn undecimated_bands(v: Tensor<3>, layout: &DocumentLayout, levels: usize) -
 /// Configuration of [`WaveletDyn`]; defaults are the spec §3.2 values.
 #[derive(Config, Debug)]
 pub struct WaveletDynConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     /// Model width `d`.
     #[config(default = 512)]
     pub d_model: usize,
@@ -196,6 +198,7 @@ impl WaveletDynConfig {
         gate.bias = Some(Param::from_data(TensorData::new(bias, [bands * self.groups]), device));
 
         WaveletDyn {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             input: projection(),
             gate,
             value: projection(),
@@ -209,6 +212,7 @@ impl WaveletDynConfig {
 /// Dynamic undecimated wavelet mixer, `[B, T, d] -> [B, T, d]` (spec §3.2, WNet-Dyn Eqs. 6–7).
 #[derive(Module, Debug)]
 pub struct WaveletDyn {
+    mixed: bool,
     /// `W_i`: projection read by the wavelet bands, no bias.
     pub input: Linear,
     /// `W_g` and `b`: gate logits, `d -> (levels + 1) * groups`, band-major.
@@ -225,7 +229,7 @@ impl WaveletDyn {
     /// Scale gates `σ(U W_g + b)`, `[B, T, levels + 1, groups]`; band `0` is `A_J`, band `j > 0` is `D_{J+1-j}`.
     pub fn gates(&self, u: Tensor<3>) -> Tensor<4> {
         let [batch, tokens, _] = u.dims();
-        sigmoid(self.gate.forward(u)).reshape([batch, tokens, self.levels + 1, self.groups])
+        sigmoid(dre_core::project(&self.gate, u, self.mixed)).reshape([batch, tokens, self.levels + 1, self.groups])
     }
 
     /// Mixes `u: [B, T, d]` within each document of `layout`; padded positions of the output are exactly 0.
@@ -235,7 +239,7 @@ impl WaveletDyn {
         let padding = layout.valid.clone().lower_elem(0.5).expand([batch, tokens, channels]);
         let u = u.mask_fill(padding, 0.0);
 
-        let bands = undecimated_bands(self.input.forward(u.clone()), &layout.host, self.levels);
+        let bands = undecimated_bands(dre_core::project(&self.input, u.clone(), self.mixed), &layout.host, self.levels);
         let gates = self.gates(u.clone());
         let mixed = bands
             .into_iter()
@@ -248,6 +252,6 @@ impl WaveletDyn {
             .expect("at least one band")
             .reshape([batch, tokens, channels]);
 
-        self.output.forward(mixed * self.value.forward(u))
+        dre_core::project(&self.output, mixed * dre_core::project(&self.value, u, self.mixed), self.mixed)
     }
 }

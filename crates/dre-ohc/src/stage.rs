@@ -43,6 +43,8 @@ const GATE_CHANNELS: usize = 2 * STREAMS + ROTATION_LOGITS;
 
 #[derive(Config, Debug)]
 pub struct OhcStageConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     /// Width of each stream and of the stage operator.
     #[config(default = 512)]
     pub d_model: usize,
@@ -64,6 +66,7 @@ impl OhcStageConfig {
         // module keeps the 16 outputs oHC reads (4 read, 4 write, 8 rotation logits).
         let limit = (6.0 / (flat + STREAMS * STREAMS + 2 * STREAMS) as f64).sqrt();
         OhcStage {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             d_model: self.d_model,
             gate_projection: LinearConfig::new(flat, GATE_CHANNELS)
                 .with_bias(false)
@@ -100,6 +103,7 @@ impl OhcStageConfig {
 /// [`write`](OhcStage::write) the operator output back.
 #[derive(Module, Debug)]
 pub struct OhcStage {
+    mixed: bool,
     pub d_model: usize,
     /// `W: [4d, 16]`, shared source of read, write and rotation gates.
     pub gate_projection: Linear,
@@ -148,11 +152,11 @@ impl OhcStage {
             self.d_model
         );
 
-        let flat = streams.clone().reshape([batch, tokens, STREAMS * width]);
+        let flat = streams.clone().cast(burn::tensor::DType::F32).reshape([batch, tokens, STREAMS * width]);
         let inverse_rms = (flat.clone().square().mean_dim(2) + GATE_NORM_EPSILON)
             .sqrt()
             .recip();
-        let projected = self.gate_projection.forward(flat) * inverse_rms;
+        let projected = dre_core::project(&self.gate_projection, flat, self.mixed) * inverse_rms;
 
         let read_weights = sigmoid(
             projected.clone().narrow(2, 0, STREAMS) * self.read_scale.val().unsqueeze::<3>()
@@ -167,7 +171,7 @@ impl OhcStage {
             + self.mix_bias.val().unsqueeze::<3>();
         let mix = self.rotation.rotation(mix_logits);
 
-        let work = (self.stream_norm.forward(streams.clone())
+        let work = (self.stream_norm.forward(streams.clone().cast(burn::tensor::DType::F32))
             * read_weights.clone().unsqueeze_dim::<4>(3))
         .sum_dim(2)
         .squeeze_dim::<3>(2);
@@ -187,10 +191,11 @@ impl OhcStage {
             read.work.dims(),
             "operator output must have the shape of its input"
         );
-        let mixed = read.mix.matmul(read.streams);
+        let mixed = read.mix.matmul(read.streams.cast(burn::tensor::DType::F32));
         let write =
             read.write_weights.unsqueeze_dim::<4>(3) * self.write_scale.val().unsqueeze::<4>();
-        mixed + write * operator_output.unsqueeze_dim::<4>(2)
+        let streams = mixed + write * operator_output.unsqueeze_dim::<4>(2);
+        if self.mixed { streams.cast(burn::tensor::DType::BF16) } else { streams }
     }
 
     /// Read, apply `operator` to `u`, write.

@@ -11,6 +11,8 @@ mod relay;
 pub use layer::{LocalAttention, LocalAttentionConfig};
 pub use relay::{LocalGlobalRelayAttention, LocalGlobalRelayAttentionConfig};
 
+#[cfg(all(test, feature = "cuda"))]
+mod bf16_tests;
 #[cfg(test)]
 mod relay_tests;
 #[cfg(test)]

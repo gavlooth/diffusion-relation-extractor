@@ -5,6 +5,8 @@ use dre_core::BatchLayout;
 /// Dimensions for the document-local attention mixer.
 #[derive(Config, Debug)]
 pub struct LocalAttentionConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     /// Number of attention heads.
     #[config(default = 8)]
     pub heads: usize,
@@ -24,6 +26,7 @@ impl LocalAttentionConfig {
     pub fn init(&self, device: &Device) -> LocalAttention {
         assert_eq!(self.d, self.heads * self.head_dim, "model width must equal heads times head width");
         LocalAttention {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             query: LinearConfig::new(self.d, self.d).init(device),
             key: LinearConfig::new(self.d, self.d).init(device),
             value: LinearConfig::new(self.d, self.d).init(device),
@@ -40,6 +43,7 @@ impl LocalAttentionConfig {
 /// Multi-head bidirectional local attention.
 #[derive(Module, Debug)]
 pub struct LocalAttention {
+    mixed: bool,
     query: Linear,
     key: Linear,
     value: Linear,
@@ -58,14 +62,17 @@ impl LocalAttention {
         assert_eq!([batch, tokens, width], [layout.host.batch(), layout.host.tokens(), self.d]);
         assert_eq!(self.heads * self.head_dim, self.d);
         let shape = [batch, tokens, self.heads, self.head_dim];
-        let q = self.query.forward(u.clone()).reshape(shape).swap_dims(1, 2);
-        let k = self.key.forward(u.clone()).reshape(shape).swap_dims(1, 2);
-        let v = self.value.forward(u).reshape(shape).swap_dims(1, 2);
+        let q = dre_core::project(&self.query, u.clone(), self.mixed).reshape(shape).swap_dims(1, 2);
+        let k = dre_core::project(&self.key, u.clone(), self.mixed).reshape(shape).swap_dims(1, 2);
+        let v = dre_core::project(&self.value, u, self.mixed).reshape(shape).swap_dims(1, 2);
         let q = self.rotate_documents(q, layout);
         let k = self.rotate_documents(k, layout);
+        // BF16 local-kernel storage failed the original f64 cancellation fixture.
+        // Keep just this kernel boundary FP32; the dense projections remain mixed.
+        // See docs/references/precision.md for the measured gate.
         let attended = crate::kernel::windowed_attention(q, k, v, layout, self.radius);
         let merged = attended.swap_dims(1, 2).reshape([batch, tokens, self.d]);
-        self.output.forward(merged) * layout.valid.clone()
+        dre_core::project(&self.output, merged, self.mixed) * layout.valid.clone()
     }
 
     fn rotate_documents(&self, x: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {

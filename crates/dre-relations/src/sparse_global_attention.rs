@@ -10,9 +10,9 @@
 //!
 //! The queries are the `C` relation slots of one chunk (`C = M` unchunked). The keys are **every** position of the
 //! row; positions outside the slot's own document (padding, other packed documents) get `-inf` before the
-//! softmax. There is no key pruning, the scores have the logical shape `[B, heads, C, T]` and are computed by
-//! Burn's fused `attention` (never a `[T, T]` matrix), and source tokens never attend to the slots. A bank holds
-//! source positions only: the encoder's relays are not part of `H_early`/`H_final`.
+//! softmax. There is no key pruning. FP32 matmuls and masked softmax materialize per-chunk scores
+//! `[B, heads, C, T]` (never a `[T, T]` matrix), and source tokens never attend to the slots. A bank holds source
+//! positions only: the encoder's relays are not part of `H_early`/`H_final`.
 //!
 //! The two layers are separate types with the same code; neither shares parameters with the other.
 //!
@@ -23,6 +23,7 @@
 
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
+use dre_core::{Precision, project};
 
 use crate::read::{exact_read, merge_heads, read_weights, split_heads};
 
@@ -35,6 +36,8 @@ pub struct SparseGlobalAttentionConfig {
     pub heads: usize,
     #[config(default = 64)]
     pub head_dim: usize,
+    #[config(default = "Precision::Fp32")]
+    pub precision: Precision,
 }
 
 /// Name, bank stage and widths of one layer instance (spec §15.2 assertions).
@@ -75,6 +78,7 @@ macro_rules! sparse_global_attention {
             pub output: Linear,
             heads: usize,
             head_dim: usize,
+            mixed: bool,
         }
 
         impl $name {
@@ -93,6 +97,7 @@ macro_rules! sparse_global_attention {
                     output: LinearConfig::new(width, config.hidden).init(device),
                     heads: config.heads,
                     head_dim: config.head_dim,
+                    mixed: config.precision == Precision::Bf16Mixed,
                 }
             }
 
@@ -121,14 +126,14 @@ macro_rules! sparse_global_attention {
             /// them first so they carry no stale values.
             pub fn project_bank(&self, h: Tensor<3>) -> SourceBank {
                 SourceBank {
-                    key: split_heads(self.key.forward(h.clone()), self.heads),
-                    value: split_heads(self.value.forward(h), self.heads),
+                    key: split_heads(project(&self.key, h.clone(), self.mixed), self.heads),
+                    value: split_heads(project(&self.value, h, self.mixed), self.heads),
                 }
             }
 
             /// `Q = split_heads(RMSNorm(x) W_Q)`, `[B, heads, C, head_dim]`.
             pub fn query_heads(&self, x: Tensor<3>) -> Tensor<4> {
-                split_heads(self.query.forward(self.norm.forward(x)), self.heads)
+                split_heads(project(&self.query, self.norm.forward(x), self.mixed), self.heads)
             }
 
             /// `x + W_O · read`, `x: [B, C, h]`; `outside: [B, C, T]` is `true` at keys outside each slot's
@@ -136,11 +141,10 @@ macro_rules! sparse_global_attention {
             pub fn forward(&self, x: Tensor<3>, bank: &SourceBank, outside: Tensor<3, Bool>) -> Tensor<3> {
                 let q = self.query_heads(x.clone());
                 let read = merge_heads(exact_read(q, bank.key.clone(), bank.value.clone(), outside));
-                x + self.output.forward(read)
+                x + project(&self.output, read, self.mixed)
             }
 
-            /// The attention weights of [`Self::forward`], materialized as `[B, heads, C, T]` for validation
-            /// (masked keys get exactly 0). The forward pass itself never stores them.
+            /// The FP32 attention weights of [`Self::forward`], `[B, heads, C, T]` (masked keys get exactly 0).
             pub fn weights(&self, x: Tensor<3>, bank: &SourceBank, outside: Tensor<3, Bool>) -> Tensor<4> {
                 read_weights(self.query_heads(x), bank.key.clone(), outside)
             }

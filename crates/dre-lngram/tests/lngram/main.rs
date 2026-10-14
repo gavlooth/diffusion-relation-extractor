@@ -76,10 +76,11 @@ fn rms(values: &[f64]) -> f64 {
 /// with `s₀` the fixture's rms of the quantity unless declared. Prints the required report.
 fn compare(name: &str, actual: &[f64], reference: &[f64], declared_scale: Option<f64>) {
     assert_eq!(actual.len(), reference.len(), "{name}: length");
-    let rtol = 1e-4;
+    let bf16 = std::env::var_os("DRE_BF16_GATE").is_some();
+    let rtol = if bf16 { 1e-2 } else { 1e-4 };
     let scale = declared_scale.unwrap_or_else(|| rms(reference));
     assert!(scale > 0.0, "{name}: degenerate fixture (rms 0) without a declared scale");
-    let atol = 1e-5 * rms(reference).max(scale);
+    let atol = if bf16 { 1e-2 } else { 1e-5 } * rms(reference).max(scale);
     let mut max_abs = 0.0f64;
     let mut max_rel: Option<f64> = None;
     let mut ratios = Vec::with_capacity(actual.len());
@@ -110,6 +111,7 @@ fn compare(name: &str, actual: &[f64], reference: &[f64], declared_scale: Option
 
 fn config_of(model: &Model) -> LngramConfig {
     LngramConfig::new()
+        .with_precision(if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 })
         .with_d_model(model.d_model)
         .with_routes(model.routes)
         .with_bits_per_route(model.bits)

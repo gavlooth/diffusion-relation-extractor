@@ -377,8 +377,9 @@ pub fn rms(values: &[f64]) -> f64 {
 pub fn assert_close(name: &str, actual: &[f32], reference: &[f64], scale: f64) {
     assert_eq!(actual.len(), reference.len(), "{name}: length mismatch");
     assert!(scale > 0.0, "{name}: declared scale must be positive");
-    let rtol = 1e-4;
-    let atol = 1e-5 * rms(reference).max(scale);
+    let bf16 = std::env::var_os("DRE_BF16_GATE").is_some();
+    let rtol = if bf16 { 1e-2 } else { 1e-4 };
+    let atol = if bf16 { 1e-2 } else { 1e-5 } * rms(reference).max(scale);
     let mut max_abs = 0.0f64;
     let mut max_rel: Option<f64> = None;
     let mut ratios = Vec::with_capacity(actual.len());

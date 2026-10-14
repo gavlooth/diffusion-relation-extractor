@@ -23,7 +23,7 @@ use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
 use burn::prelude::*;
 use dre_core::gpu_device;
 use dre_relations::{
-    PairFeatures, PlanError, SelfConditioningSchedule, TokenSpan, TrainingInputs, decode, relation_loss,
+    PairFeatures, PlanError, PointerBank, PointerTargets, SelfConditioningSchedule, SpanTargets, TokenSpan, TrainingInputs, decode, relation_loss, span_proposal_loss,
 };
 use dre_text::SentencePieceTokenizer;
 use rand::SeedableRng;
@@ -292,7 +292,7 @@ pub fn evaluate(
     batch: usize,
     settings: &BatchSettings,
     device: &Device,
-) -> Result<RelationMetrics, PlanError> {
+) -> Result<RelationMetrics, TrainError> {
     let no_relation = config.no_relation_label();
     let labels = config.ontology.labels.len();
     let mut order: Vec<usize> = (0..examples.len()).collect();
@@ -321,11 +321,16 @@ pub fn evaluate(
                 }
             }
             Phase::Denoiser => {
-                let output = model.denoise(&encoded, &inputs.layout, &inputs.plan, &inputs.slots, &config.schedule());
-                let predictions = decode(&inputs.plan, &output.state, no_relation, 1.0);
+                let pairs=model.pair_features(&encoded,&inputs.slots);
+                let cache=model.denoiser.prepare(encoded.h_early.clone(),encoded.h_final.clone(),&inputs.layout);
+                let output=crate::guidance::run_guided_episode(model,config,&inputs.plan,&inputs.slots,&pairs,&cache,None,
+                    &crate::guidance::unknown_facts(&inputs.plan), |_|{}).map_err(TrainError::Options)?;
+                let predictions = decode(&inputs.plan, &output.state, usize::MAX, 1.0);
                 let mut next_in_row = vec![0usize; inputs.plan.batch()];
-                for prediction in predictions {
+                for mut prediction in predictions {
                     let flat = prediction.row * m + next_in_row[prediction.row];
+                    prediction.label=output.decision.labels[flat];
+                    if prediction.label==no_relation{prediction.evidence=None;}
                     next_in_row[prediction.row] += 1;
                     let gold = batch.targets.label(flat);
                     let example = batch.example(&refs, prediction.row, prediction.document);
@@ -533,13 +538,30 @@ pub fn train(options: &TrainOptions) -> Result<TrainReport, TrainError> {
         let batch = Batch::new(&examples, &settings, &device)?;
         let inputs = &batch.inputs;
         let learning_rate = optimizer_config.learning_rate_at(step, options.steps);
+        // Synthetic templates annotate their complete mention inventory. Packing offsets are applied before
+        // boundary supervision; padding stays unobserved.
+        let [b,t]=inputs.input_ids.dims();
+        let mut mentions=Vec::new();let mut span_weights=vec![0.0;b*t];
+        for (row,documents) in batch.placement.iter().enumerate() {
+            let mut first=0;
+            for &index in documents {
+                let example=examples[index];
+                span_weights[row*t+first..row*t+first+example.tokens()].fill(1.0);
+                for entity in &example.entities {for span in entity {
+                    mentions.push((row,TokenSpan::new(first+span.start,first+span.end),None));
+                }}
+                first+=example.tokens();
+            }
+        }
+        let span_targets=SpanTargets::new(b,t,&mentions,span_weights,&device);
 
         let (loss, relation, evidence, self_conditioned) = match options.phase {
             Phase::Baseline => {
                 let encoded = model.encode(&inputs.input_ids, &inputs.layout);
                 let logits = model.baseline_logits(&encoded, &inputs.layout, &inputs.slots, config.train.slot_chunk);
-                let loss = relation_loss(logits, &batch.targets.tensors(&device), 1.0);
-                (loss.clone(), loss, None, false)
+                let relation = relation_loss(logits, &batch.targets.tensors(&device), 1.0);
+                let span = span_proposal_loss(&model.span_proposer.forward(encoded.h_final),&span_targets);
+                (relation.clone()+span*config.train.span_loss_weight, relation, None, false)
             }
             Phase::Denoiser => {
                 // Encoder and pair encoder are frozen: run them without autodiff, feed their outputs as constants.
@@ -548,24 +570,32 @@ pub fn train(options: &TrainOptions) -> Result<TrainReport, TrainError> {
                 let pair_encoder = model.pairs.valid();
                 let encoded = encoder.forward(&frozen.input_ids, &frozen.layout);
                 let pairs = pair_encoder.forward(encoded.h_final.clone(), &frozen.slots);
+                let proposal = (config.guidance.energy_enabled && config.train.energy_rank_weight > 0.0).then(|| {
+                    burn::tensor::activation::softmax(model.baseline.valid().forward(&pairs,encoded.h_final.clone(),
+                        &frozen.layout,&frozen.slots,config.train.slot_chunk),2).autodiff()
+                });
                 let pairs = PairFeatures { entities: pairs.entities.autodiff(), pairs: pairs.pairs.autodiff() };
-                let cache = model.denoiser.prepare(encoded.h_early.autodiff(), encoded.h_final.autodiff(), &inputs.layout);
-                let self_condition = self_conditioning.sample(&mut rng);
-                let loss = model.denoiser.training_loss(
-                    TrainingInputs {
-                        plan: &inputs.plan,
-                        slots: &inputs.slots,
-                        pairs: &pairs,
-                        cache: &cache,
-                        targets: &batch.targets,
-                        relation_prior: None,
-                    },
-                    &schedule,
-                    &config.train.denoiser,
-                    self_condition,
-                    &mut rng,
-                );
-                (loss.total, loss.relation, Some(loss.evidence), loss.self_conditioned)
+                let h_final=encoded.h_final.autodiff();
+                let span=span_proposal_loss(&model.span_proposer.forward(h_final.clone()),&span_targets);
+                let cache = model.denoiser.prepare(encoded.h_early.autodiff(), h_final, &inputs.layout);
+                let training=TrainingInputs {plan:&inputs.plan,slots:&inputs.slots,pairs:&pairs,cache:&cache,targets:&batch.targets,relation_prior:None};
+                let energy = if config.guidance.energy_enabled && config.train.energy_rank_weight > 0.0 {
+                    crate::guidance::energy_training_loss(&model,&config,&inputs.plan,&pairs,&batch.targets.tensors(&device),proposal.expect("enabled energy proposal"),&mut rng)
+                        .map_err(TrainError::Options)? * config.train.energy_rank_weight
+                } else { Tensor::<1>::zeros([1],&device) };
+                if config.train.masked_pointer_training {
+                    let bank=PointerBank::from_plan(&inputs.plan,&pairs,model.denoiser.pointer_head.none.val());
+                    let pointer_targets=PointerTargets::from_pairs(&inputs.plan,&bank,batch.targets.tensors(&device).weights);
+                    let steps=match config.train.denoiser.refinement_chain_steps {0=>model.denoiser.max_refinement_steps(),steps=>steps};
+                    let loss=model.denoiser.pointer_training_loss_with_policy(training,&bank,&pointer_targets,&schedule,steps,
+                        config.train.pointer_loss_weight,config.train.denoiser.evidence_loss_weight,&mut rng,&config.refinement_policy());
+                    (loss.total+span*config.train.span_loss_weight+energy,loss.relation,Some(loss.evidence),steps>1)
+                } else {
+                    let self_condition = self_conditioning.sample(&mut rng);
+                    let loss=model.denoiser.training_loss_with_policy(training,&schedule,&config.train.denoiser,
+                        self_condition,&mut rng,&config.refinement_policy());
+                    (loss.total+span*config.train.span_loss_weight+energy,loss.relation,Some(loss.evidence),loss.self_conditioned)
+                }
             }
         };
 

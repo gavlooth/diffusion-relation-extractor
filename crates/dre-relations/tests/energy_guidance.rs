@@ -1,0 +1,135 @@
+use burn::module::Param;
+use burn::prelude::*;
+use burn::tensor::TensorData;
+use dre_core::{DocumentLayout, gpu_device};
+use dre_relations::{Candidates, DocumentEntities, Entity, SlotPlan, TokenSpan};
+use dre_relations::energy_guidance::*;
+use rand::{SeedableRng, rngs::StdRng};
+
+fn plan() -> SlotPlan {
+    let entities = |n| DocumentEntities { entities: (0..n).map(|i| Entity::provided(vec![TokenSpan::new(i,i+1)])).collect() };
+    SlotPlan::new(&DocumentLayout::packed(vec![vec![3,2],vec![2]],5),
+        &[vec![entities(3),entities(2)],vec![entities(2)]], &Candidates::AllOrderedPairs).unwrap()
+}
+fn host<const D:usize>(x: Tensor<D>) -> Vec<f64> { x.to_data().try_to_vec_as::<f32>().unwrap().into_iter().map(f64::from).collect() }
+fn close(actual: &[f64], expected: &[f64]) {
+    let rms = (expected.iter().map(|x| x*x).sum::<f64>() / expected.len() as f64).sqrt();
+    for (i,(&a,&b)) in actual.iter().zip(expected).enumerate() {
+        assert!((a-b).abs() <= 1e-5*rms.max(1e-3)+1e-4*b.abs(), "{i}: {a} != {b}");
+    }
+}
+#[test]
+fn energy_gradient_finite_difference_and_autodiff() {
+    let device = gpu_device().autodiff();
+    let plan = plan();
+    let topology = EnergyTopology::from_plan(&plan,&device);
+    let model = EnergyGuidanceConfig::new(2,3).init(&device);
+    let (b,m) = (plan.batch(),plan.slots_per_row());
+    let x: Vec<f32> = (0..b*m*2).map(|i| (i as f32 * 0.31).sin()).collect();
+    let z: Vec<f32> = (0..b*m*3).map(|i| 0.2 + (i%3) as f32 * 0.13).collect();
+    let context = Tensor::from_data(TensorData::new(x.clone(),[b,m,2]),&device).require_grad();
+    let state = Tensor::from_data(TensorData::new(z.clone(),[b,m,3]),&device).require_grad();
+    let w = host(model.local.weight.val());
+    let bias = host(model.local.bias.as_ref().unwrap().val());
+    let pair = host(model.interaction.weight.val());
+    let reference = |values: &[f64]| {
+        let mut result = vec![0.0;topology.documents.len()];
+        for (row,slots) in plan.rows().iter().enumerate() {
+            for (k,slot) in slots.iter().enumerate() {
+                let i=row*m+k;
+                let d=topology.documents.iter().position(|key| *key==(row,slot.document)).unwrap();
+                for r in 0..3 {
+                    let local=bias[r]+(0..2).map(|h| x[i*2+h] as f64*w[h*3+r]).sum::<f64>();
+                    result[d]+=local*values[i*3+r];
+                }
+                for &j in plan.neighbors(i).iter().filter(|&&j| j>i) {
+                    for r in 0..3 { for s in 0..3 {
+                        result[d]+=values[i*3+r]*0.5*(pair[r*3+s]+pair[s*3+r])*values[j*3+s];
+                    }}
+                }
+            }
+        }
+        result
+    };
+    let values: Vec<f64> = z.into_iter().map(f64::from).collect();
+    let energy=model.forward(context.clone(),state.clone(),&topology);
+    close(&host(energy.clone()),&reference(&values));
+    let gradient=host(model.gradient(context.clone(),state.clone(),&topology));
+    let mut finite=vec![0.0;values.len()];
+    for i in 0..values.len() {
+        let mut plus=values.clone(); let mut minus=values.clone();
+        plus[i]+=1e-6; minus[i]-=1e-6;
+        finite[i]=(reference(&plus).iter().sum::<f64>()-reference(&minus).iter().sum::<f64>())/2e-6;
+    }
+    close(&gradient,&finite);
+    let grads=energy.sum().backward();
+    close(&host(state.grad(&grads).unwrap()),&finite);
+    assert!(host(context.grad(&grads).unwrap()).iter().any(|x| x.abs()>1e-6));
+    let logits=Tensor::<3>::zeros([b,m,3],&device);
+    let corrected=host(model.correct_logits(context,state,logits,&topology,0.2));
+    let expected: Vec<_> = finite.chunks(3).flat_map(|g| { let e:Vec<_>=g.iter().map(|x|(-0.2*x).exp()).collect(); let s:f64=e.iter().sum(); e.into_iter().map(move |x| x/s) }).collect();
+    close(&corrected,&expected);
+    println!("energy: independent f64 sums, central differences, autodiff, correction and padding agree");
+}
+
+#[test]
+fn energy_rank_loss_decreases_on_toy_set() {
+    let device=gpu_device().autodiff();
+    let plan=plan(); let topology=EnergyTopology::from_plan(&plan,&device);
+    let (b,m)=(plan.batch(),plan.slots_per_row());
+    let mut model=EnergyGuidanceConfig::new(2,3).init(&device);
+    model.local.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
+    model.local.bias=Some(Param::from_tensor(Tensor::zeros([3],&device)));
+    model.interaction.weight=Param::from_tensor(Tensor::zeros([3,3],&device));
+    let context=Tensor::<3>::zeros([b,m,2],&device);
+    let graph=|label| { let mut values=vec![0.0;b*m*3]; for (row,slots) in plan.rows().iter().enumerate() {for k in 0..slots.len(){values[(row*m+k)*3+label]=1.0;}} Tensor::from_data(TensorData::new(values,[b,m,3]),&device) };
+    let gold=graph(1); let negative=graph(2);
+    let eligible=Tensor::<1>::ones([topology.documents.len()],&device);
+    let loss=|model:&EnergyGuidance| energy_rank_loss(model.forward(context.clone(),gold.clone(),&topology),model.forward(context.clone(),negative.clone(),&topology),eligible.clone(),1.0);
+    let initial=host(loss(&model))[0];
+    for _ in 0..30 {
+        let grads=loss(&model).backward();
+        let bias=model.local.bias.as_ref().unwrap().val();
+        model.local.bias=Some(Param::from_tensor((bias.clone()-bias.grad(&grads).unwrap().mul_scalar(0.05)).detach()));
+        let w=model.interaction.weight.val();
+        model.interaction.weight=Param::from_tensor((w.clone()-w.grad(&grads).unwrap().mul_scalar(0.05)).detach());
+    }
+    let final_loss=host(loss(&model))[0];
+    assert!(final_loss<initial*0.1,"rank loss {initial} -> {final_loss}");
+    assert_eq!(model.rerank(context,&[negative,gold],&topology),vec![1;topology.documents.len()]);
+    println!("energy_rank_loss: {initial:.6} -> {final_loss:.6}");
+}
+
+#[test]
+fn energy_corruption_respects_unknown_and_multilabel_targets() {
+    let plan=plan(); let labels=3; let n=plan.batch()*plan.slots_per_row();
+    let mut gold=vec![0.0;n*labels]; let proposal=vec![1.0;n*labels]; let mut known=vec![false;n];
+    gold[0]=0.5;gold[1]=0.5;known[0]=true;
+    let mut rng=StdRng::seed_from_u64(42);
+    let (negative,eligible)=corrupt_plausible_graph(&plan,&gold,&proposal,&known,labels,&mut rng);
+    assert_eq!(&negative[..3],&[0.0,0.0,1.0]);
+    assert_eq!(&negative[3..],&gold[3..]);
+    assert_eq!(eligible,vec![1.0,0.0,0.0]);
+}
+
+#[test]
+fn soft_constraint_energy_features_match_f64_gradient() {
+    let device=gpu_device().autodiff();
+    let factors=SoftConstraintFactors::new(&[
+        SoftFactor{document:0,left:0,right:None,feature:0},
+        SoftFactor{document:0,left:1,right:Some(2),feature:1},
+        SoftFactor{document:0,left:0,right:Some(3),feature:2},
+        SoftFactor{document:0,left:1,right:Some(3),feature:3},
+    ],1,4,&device);
+    let z=Tensor::<3>::from_data(TensorData::new(vec![0.2,0.8,0.7,0.3],[1,2,2]),&device).require_grad();
+    let weights=Tensor::<1>::from_floats([0.3,-0.2,0.8,0.4],&device).require_grad();
+    let values=host(z.clone());let w=host(weights.clone());
+    let reference=|x:&[f64]|w[0]*x[0]+w[1]*x[1]*x[2]+w[2]*x[0]*x[3]+w[3]*x[1]*x[3];
+    let finite:Vec<_>=(0..4).map(|i|{let mut p=values.clone();let mut m=values.clone();p[i]+=1e-6;m[i]-=1e-6;(reference(&p)-reference(&m))/2e-6}).collect();
+    let energy=factors.energy(z.clone(),weights.clone());
+    close(&host(energy.clone()),&[reference(&values)]);
+    close(&host(factors.gradient(z.clone(),weights.clone())),&finite);
+    let grads=energy.backward();
+    close(&host(z.grad(&grads).unwrap()),&finite);
+    close(&host(weights.grad(&grads).unwrap()),&[values[0],values[1]*values[2],values[0]*values[3],values[1]*values[3]]);
+}

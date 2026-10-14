@@ -180,7 +180,7 @@ handled by slot chunking (M9).
 
 | ID | Topic | Why it is open | Default until answered |
 |---|---|---|---|
-| D1 / EXP-001 | **Training precision.** Spec §0, §8.3 and §13 lock BF16 activations with FP32 sensitive ops. The local Intel Arc cannot execute BF16 in Burn (`supports_dtype(BF16) == false`). | **Decided (user, 14 Oct 2026): FP32 everywhere for now.** EXP-001 is accepted as the working baseline (status `ACCEPTED_AS_WORKING_BASELINE`). The BF16 conformance path comes later on the DGX Spark GB10, which exposes `VK_KHR_shader_bfloat16` and cooperative-matrix support (user-reported; check `supports_dtype(BF16)` in Burn there before planning it). | All modules stay dtype-generic; every correctness test and every training run uses FP32 and is labeled `precision: fp32 (EXP-001)`, not spec-conformant BF16. BF16 work items: §6 M15. |
+| D1 / EXP-001 | **Training precision.** Spec §0, §8.3 and §13 require BF16 activations with FP32 sensitive ops; the local Intel Arc cannot execute BF16 in Burn. | **Decided (user, 15 Oct 2026): CUDA on the DGX Spark GB10, BF16 mixed precision for components passing the independent f64 gates, FP32 for any failing component.** Vulkan remains the default local backend, with FP32 available everywhere. | `train.precision = bf16_mixed | fp32`; explicit casts, FP32 norms/softmax/LSE/GDN-2 state/decay/losses/master weights. Kernel, component, Xid and timing evidence is recorded in [`docs/references/precision.md`](docs/references/precision.md). |
 | D2 | Training / evaluation data | MultiTACRED (spec ref [13]) is LDC licensed; no dataset is in this repo. | Synthetic tasks (M5, M14) until data is provided. |
 | D3 | Tokenizer training corpus | Spec §1.1 requires script-stratified multilingual text. | Tokenizer code + tests land with a small fixture model; the 131072-piece production model waits for the corpus. |
 | D4 | Pretrained multilingual teacher (§8.2) | Optional distillation source; choice and licence are the user's. | Train from scratch. |
@@ -191,13 +191,22 @@ handled by slot chunking (M9).
 deviation_id: EXP-001
 baseline_component: training precision (spec §0 dtype, §8.3, §13 train.precision)
 original_reference: bf16_plus_fp32_sensitive_ops
-exact_proposed_change: FP32 everywhere (parameters, activations, gradients, optimizer state) on the local Intel Arc and on the DGX Spark GB10, via Burn/Vulkan
-reason_published_algorithm_cannot_be_used: Intel Arc (Mesa ANV) reports supports_dtype(BF16) == false and exposes no VK_KHR_shader_bfloat16; one precision on both machines keeps results comparable until the BF16 path is built
+exact_proposed_change: per-component BF16 mixed precision on Spark CUDA; FP32 for failed BF16 gates and for sensitive operations; default Vulkan remains available without CUDA
+reason_published_algorithm_cannot_be_used: local Intel Arc lacks BF16; Spark Vulkan training previously produced NVIDIA Xid 109, so production Spark execution uses CUDA
 shape_and_parameter_delta: none
-correctness_tests: all tests run at FP32 against the f64 oracles (PLAN §8.1)
-controlled_quality_and_cost_ablation: later BF16 conformance run on the GB10 (VK_KHR_shader_bfloat16, cooperative matrix) vs FP32 on the same seeds and data (M15)
-decision: user, 14 Oct 2026 — FP32 everywhere for now; BF16 later on the GB10
-status: ACCEPTED_AS_WORKING_BASELINE
+correctness_tests: independent original f64 references; FP32 rule in section 8.1, BF16 rule and error statistics in docs/references/precision.md
+controlled_quality_and_cost_ablation: same-device FP32 and BF16 mixed encoder forward/backward timing at B=4 T=2048, with compilation/autotuning separated from warm time
+decision: user, 15 Oct 2026 — BF16 components only when their f64 gate passes; otherwise FP32 for those components
+status: USER_SELECTED_COMPONENT_GATED_PRECISION
+bf16_gate: rtol=1e-2; atol=1e-2*max(reference_RMS,declared_scale); original unquantized f64 oracle
+spark_capabilities: BF16 supported; warp=32; shared_memory_per_block=101376 bytes; SMs=48
+fp32_component_fallbacks: oHC controller/readout/writes; wavelet; GDN-2; sparse-global reads; pure-local attention kernel storage only (dense projections remain mixed)
+passing_bf16_components: embedding; SwiGLU; Lngram (both surrogate gradients); source-relay kernels; relation dense projections and mention pooling; denoiser forward
+observed_xid_counts: every executed gate 21 -> 21 (zero new Xids)
+encoder_step_b4_t2048_fp32_seconds: 13.029763
+encoder_step_b4_t2048_validated_bf16_mixed_seconds: 23.706729
+encoder_timing_result: validated mixed policy is 1.82x slower in one synchronized warm forward+backward comparison; no optimizer/data loading
+cuda_acceptance: matmul/reduce/attention/relay/split/GDN/encoder-gradients/packing/root-smoke PASS; root smoke baseline loss 1.6808->0.9110 and denoiser 8.6369->4.6743; all Xid 21->21
 ```
 
 ## 4. Reference gates (spec §0.2 and §15.1: read the source before coding the component)
@@ -464,14 +473,15 @@ The spec's one-stream baseline: factorized embedding → one residual stream of 
 - Accept: `relay_budget_ablation` (§7).
 
 ### M15 — BF16 conformance path on the DGX Spark GB10 (decision D1, EXP-001)
-Starts after the FP32 model is complete; FP32 stays the working baseline until then.
-- Check on the GB10 that Burn reports `supports_dtype(BF16)` and which CubeCL paths use `VK_KHR_shader_bfloat16`
-  and cooperative matrix; record the result in `docs/references/bf16_gb10.md`.
-- BF16 activations/matmuls with FP32 norms, softmax/`LSE`, GDN-2 decay/state and optimizer state (spec §8.3) in the
-  two custom kernels (windowed + relay attention, GDN-2 scan) and the Burn modules; explicit casts, since Burn has
-  no autocast.
-- No training on the Spark until NVIDIA Xid 109 (session report 2026-10-13/14) is resolved; until then only
-  forward/backward correctness tests run there.
+- CUDA is selected by `--features cuda`; Vulkan remains the default build. The Spark aarch64 target uses
+  lld to resolve backward references in bundled LLVM static archives.
+- `dre_core::Precision` and `EncoderConfig::with_precision` make casts explicit. BF16 storage/matmuls keep
+  FP32 norm/softmax/LSE accumulation, GDN-2 gates/state/checkpoints/adjoints, losses and optimizer masters.
+- The BF16 comparison is against the original unquantized f64 reference. The tolerance, component decisions,
+  error statistics and B=4 T=2048 synchronized encoder forward/backward timings are in
+  [`docs/references/precision.md`](docs/references/precision.md).
+- `scripts/cuda_gates.sh` serializes Spark tests, checks Xid counts around every group and applies a 600-second
+  deadline with SIGKILL escalation. Existing shared inference services are never stopped.
 - Accept: `bf16_tolerance` (§7).
 
 ## 7. Acceptance tests
@@ -642,9 +652,9 @@ values, so shape contracts cannot pass by accident.
   path uses the M7 kernel. Local attention uses the M4 kernel, and stages 6 and 11 its relay extension (M4b);
   other operators get kernels only if M8 profiling shows a need.
 - **Fusion.** Keep `fusion` on; every custom op provides its `Fusion` implementation (§1).
-- **Dtype.** D1 is decided: FP32 everywhere for now (EXP-001 accepted as the working baseline). All modules stay
-  generic over the float dtype chosen in config, so the BF16 path on the GB10 (M15) is a config change plus casts
-  and tests, not a rewrite.
+- **Dtype.** D1 selects component-gated BF16 mixed precision on Spark CUDA, retaining FP32 for sensitive
+  arithmetic and failed component gates. `fp32` remains available on both backends. Explicit module-boundary
+  casts and independent f64 gate evidence are documented in `docs/references/precision.md`.
 
 ## 9. Commands
 

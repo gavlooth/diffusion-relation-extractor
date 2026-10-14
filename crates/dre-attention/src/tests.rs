@@ -97,14 +97,16 @@ fn attention_kernel() {
         let q: Vec<f32> = (0..tokens * 64).map(|i| ((i * 7 + 3) as f32 * 0.013).sin()).collect();
         let k: Vec<f32> = (0..tokens * 64).map(|i| ((i * 11 + 5) as f32 * 0.009).cos()).collect();
         let v: Vec<f32> = (0..tokens * 64).map(|i| ((i * 17 + 1) as f32 * 0.007).sin()).collect();
+        let bf16 = std::env::var_os("DRE_BF16_GATE").is_some();
+        let dtype = if bf16 { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
         let tq = Tensor::<4>::from_data(TensorData::new(q.clone(), [1, 1, tokens, 64]), &device);
         let tk = Tensor::<4>::from_data(TensorData::new(k.clone(), [1, 1, tokens, 64]), &device);
         let tv = Tensor::<4>::from_data(TensorData::new(v.clone(), [1, 1, tokens, 64]), &device);
         let started = std::time::Instant::now();
-        let (output, lse) = crate::attention_kernel::run_attention(tq.clone(), tk.clone(), tv.clone(), &layout, 128);
+        let (output, lse) = crate::attention_kernel::run_attention(tq.clone().cast(dtype), tk.clone().cast(dtype), tv.clone().cast(dtype), &layout, 128);
         device.sync().unwrap();
         println!("attention forward T={tokens}: {:?}", started.elapsed());
-        let got = output.into_data().try_to_vec::<f32>().unwrap();
+        let got = output.cast(burn::tensor::DType::F32).into_data().try_to_vec::<f32>().unwrap();
         let got_lse = lse.into_data().try_to_vec::<f32>().unwrap();
         if tokens == 100 {
             let oracle = crate::oracle::oracle_windowed_attention(tq, tk, tv, &layout, 128).into_data().try_to_vec::<f32>().unwrap();
@@ -123,13 +125,24 @@ fn attention_kernel() {
             let weights: Vec<f64> = scores.iter().map(|score| (score - max).exp()).collect();
             let total: f64 = weights.iter().sum();
             if query == 0 && tokens == 100 {
-                assert!((got_lse[0] as f64 - (max + total.ln())).abs() < 5e-4, "CubeCL LSE {} expected {}", got_lse[0], max + total.ln());
+                let tolerance = if bf16 { 1e-2 } else { 5e-4 };
+                assert!((got_lse[0] as f64 - (max + total.ln())).abs() < tolerance, "CubeCL LSE {} expected {}", got_lse[0], max + total.ln());
             }
             for d in 0..64 {
                 expected[query * 64 + d] = weights.iter().enumerate().map(|(i, weight)| weight * v[(lo + i) * 64 + d] as f64).sum::<f64>() / total;
             }
         }
-        for (index, (actual, reference)) in got.iter().zip(expected).enumerate() { assert!((*actual as f64 - reference).abs() < 5e-4, "tokens={tokens}, index={index}: got {actual}, expected {reference}"); }
+        let scale = (expected.iter().map(|x| x*x).sum::<f64>() / expected.len() as f64).sqrt();
+        let mut max_abs = 0.0f64;
+        let mut max_ratio = 0.0f64;
+        for (index, (actual, reference)) in got.iter().zip(expected).enumerate() {
+            let error = (*actual as f64 - reference).abs();
+            let tolerance = if bf16 { 1e-2 * (scale + reference.abs()) } else { 5e-4 };
+            max_abs = max_abs.max(error);
+            max_ratio = max_ratio.max(error / tolerance);
+            assert!(error <= tolerance, "tokens={tokens}, index={index}: got {actual}, expected {reference}, error/tol={}", error/tolerance);
+        }
+        println!("attention f64 BF16={bf16} T={tokens}: max_abs={max_abs:.6e} max_error_ratio={max_ratio:.6e}");
     }
 
     let selected_lengths = std::env::var("DRE_ATTN_T").ok().map(|lengths| {

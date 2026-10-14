@@ -25,6 +25,14 @@ const HEADS: usize = 4;
 const HEAD_DIM: usize = 6;
 const LABELS: usize = 17;
 
+fn precision() -> dre_core::Precision {
+    if std::env::var_os("DRE_BF16_GATE").is_some() {
+        dre_core::Precision::Bf16Mixed
+    } else {
+        dre_core::Precision::Fp32
+    }
+}
+
 fn host(tensor: &Tensor<3>) -> Vec<f32> {
     tensor.to_data().try_to_vec_as::<f32>().expect("float data")
 }
@@ -46,9 +54,11 @@ fn random_tensor<const D: usize>(shape: [usize; D], rng: &mut StdRng, device: &D
 /// PLAN §8.1 elementwise check; prints the required error report.
 fn assert_close(name: &str, actual: &[f32], reference: &[f64], scale: f64) {
     assert_eq!(actual.len(), reference.len(), "{name}: length");
-    let rms = (reference.iter().map(|r| r * r).sum::<f64>() / reference.len().max(1) as f64).sqrt();
-    let rtol = 1e-4;
-    let atol = 1e-5 * rms.max(scale);
+    let finite = reference.iter().filter(|r| r.is_finite());
+    let rms = (finite.clone().map(|r| r * r).sum::<f64>() / finite.count().max(1) as f64).sqrt();
+    let mixed = precision() == dre_core::Precision::Bf16Mixed;
+    let rtol = if mixed { 1e-2 } else { 1e-4 };
+    let atol = if mixed { 1e-2 } else { 1e-5 } * rms.max(scale);
     let mut max_abs = 0.0f64;
     let mut max_rel: Option<f64> = None;
     let mut ratios = Vec::with_capacity(actual.len());
@@ -105,6 +115,7 @@ fn small_denoiser_config() -> AnnotationDenoiserConfig {
         .with_head_dim(HEAD_DIM)
         .with_graph_hidden(HIDDEN)
         .with_labels(LABELS)
+        .with_precision(precision())
 }
 
 struct Fixture {
@@ -152,7 +163,7 @@ fn mention_pool() {
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 11, &device);
-    let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).with_distance_features(8).init(&device);
+    let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).with_distance_features(8).with_precision(precision()).init(&device);
     let features = encoder.forward(f.h_final.clone(), &f.slots);
 
     // f64 oracle of ẽ = W_e[h_start; h_end; AttnPool(span)] and e = MentionPool(ẽ).
@@ -538,7 +549,10 @@ fn sparse_global_reference() {
     let device = gpu_device().autodiff();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 17, &device);
-    let denoiser = small_denoiser_config().init(&device);
+    // Test the standalone candidate explicitly, not the production FP32 fallback.
+    let sparse = small_denoiser_config().sparse_global_attention().with_precision(precision());
+    let s1 = SparseGlobalAttention1::new(&sparse, &device);
+    let s2 = SparseGlobalAttention2::new(&sparse, &device);
     let (b, c) = (2, f.plan.slots_per_row());
     let mut rng = StdRng::seed_from_u64(18);
     let x = random_tensor([b, c, HIDDEN], &mut rng, &device);
@@ -548,12 +562,11 @@ fn sparse_global_reference() {
     let h_final = f.h_final.clone().require_grad();
 
     // Both layers on packed documents with padding (row 0: 20 + 12 tokens and 5 padding positions).
-    let s1 = &denoiser.sparse_global_attention_1;
-    let s2 = &denoiser.sparse_global_attention_2;
-    let cache = denoiser.prepare(h_early.clone(), h_final.clone(), &f.layout);
+    let early_bank = s1.project_bank(h_early.clone() * f.layout.valid.clone());
+    let final_bank = s2.project_bank(h_final.clone() * f.layout.valid.clone());
     let outside = f.slots.outside_document(0..c);
-    let out_early = s1.forward(x.clone(), &cache.early_bank, outside.clone());
-    let out_final = s2.forward(x.clone(), &cache.final_bank, outside.clone());
+    let out_early = s1.forward(x.clone(), &early_bank, outside.clone());
+    let out_final = s2.forward(x.clone(), &final_bank, outside.clone());
     let loss = (out_early.clone() * g_early.clone()).sum() + (out_final.clone() * g_final.clone()).sum();
     let grads = loss.backward();
 
@@ -739,6 +752,11 @@ fn config_contract() {
     // projections; spec §15.2 names and bank stages.
     let device = gpu_device();
     let config = AnnotationDenoiserConfig::new();
+    assert_eq!(
+        config.clone().with_precision(dre_core::Precision::Bf16Mixed).sparse_global_attention().precision,
+        dre_core::Precision::Fp32,
+        "production sparse-global projections must retain their failed-component FP32 fallback",
+    );
     assert_eq!((config.hidden, config.heads, config.head_dim), (512, 8, 64));
     let sparse = config.sparse_global_attention();
     assert_eq!((sparse.hidden, sparse.heads, sparse.head_dim), (512, 8, 64));
@@ -972,7 +990,8 @@ fn corruption() {
         targets: &targets,
         relation_prior: None,
     };
-    let loss = denoiser.training_loss(inputs, &schedule, &DenoiserTrainingConfig::new(CorruptionConfig::new()), false, &mut rng);
+    let training = DenoiserTrainingConfig::new(CorruptionConfig::new()).with_unroll_refinement(false);
+    let loss = denoiser.training_loss(inputs, &schedule, &training, false, &mut rng);
     let value: f32 = loss.total.into_scalar();
     assert!(value.is_finite());
     assert_eq!(before, (host(&f.h_final), host_any(&cache.final_bank.key), host(&cache.evidence_values)));
@@ -1029,9 +1048,9 @@ fn large_m() {
             let mut rng = StdRng::seed_from_u64(99);
             let x = random_tensor([3, m, HIDDEN], &mut rng, &device);
             let adjacency = Tensor::<3, Bool>::from_data(TensorData::new(f.plan.dense_adjacency(), [3, m, m]), &device);
-            let gathered = denoiser.graph.forward(x.clone(), f.slots.neighbors.clone(), f.slots.neighbor_missing.clone());
+            let gathered = denoiser.graph.forward(x.clone(), &f.slots);
             let dense = denoiser.graph.forward_dense(x, adjacency);
-            assert_close("graph gather vs dense", &host(&gathered), &as_f64(&host(&dense)), 1.0);
+            assert_close("graph CSR vs dense", &host(&gathered), &as_f64(&host(&dense)), 1.0);
         }
 
         let full = DenoiseSchedule { slot_chunk: m, ..config.schedule() };
@@ -1175,7 +1194,8 @@ fn self_conditioning() {
     let config = small_denoiser_config();
     let denoiser = config.init(&device);
     let schedule = config.schedule();
-    let training = DenoiserTrainingConfig::new(CorruptionConfig::new()).with_self_condition_temperature(1.5);
+    let training = DenoiserTrainingConfig::new(CorruptionConfig::new())
+        .with_unroll_refinement(false).with_self_condition_temperature(1.5);
     let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
     let target_tensors = targets.tensors(&device);
 
@@ -1306,4 +1326,347 @@ fn self_conditioning_gate_requires_plateau() {
         noisy.record_loss(loss);
     }
     assert_eq!(noisy.converged_at(), Some(6), "small rise within tolerance is a plateau");
+}
+
+#[test]
+fn corruption_preserves_source_and_includes_inference_start() {
+    let device = gpu_device();
+    let (layout, documents) = small_batch();
+    let f = fixture(layout, &documents, 92, &device);
+    let source = Tensor::<2, Int>::from_data(
+        TensorData::new((0..2 * TOKENS).map(|i| (i % 4099) as i32).collect::<Vec<_>>(), [2, TOKENS]),
+        &device,
+    );
+    let before = (host_int(&source), host(&f.h_early), host(&f.h_final));
+    let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
+    let schedule = small_denoiser_config().with_refinement_steps(8).schedule();
+    let config = CorruptionConfig::new().with_prior_probability(1.0).with_label_flip_probability(1.0);
+    let mut rng = StdRng::seed_from_u64(93);
+    for prior in [None, Some((0..LABELS).map(|i| (i + 1) as f32).collect::<Vec<_>>())] {
+        let initial = SoftState::initial(&f.plan, &f.slots, LABELS, prior.as_deref(), &device);
+        let state = corrupt(
+            &f.plan, &f.slots, &targets, LABELS, prior.as_deref(), &schedule, 7, &config, &mut rng, &device,
+        );
+        assert_eq!(host(&state.relation), host(&initial.relation));
+        assert_eq!(host(&state.evidence_start), host(&initial.evidence_start));
+        assert_eq!(host(&state.evidence_end), host(&initial.evidence_end));
+        assert_eq!(host(&state.visibility), host(&initial.visibility));
+        assert_eq!(host_int(&state.step), host_int(&initial.step));
+        assert_eq!(host_int(&state.subject), host_int(&initial.subject));
+        assert_eq!(host_int(&state.object), host_int(&initial.object));
+    }
+    assert_eq!(before, (host_int(&source), host(&f.h_early), host(&f.h_final)));
+}
+
+#[test]
+fn self_conditioning_from_optimizer_step_zero() {
+    let mut schedule = SelfConditioningSchedule::new(
+        SelfConditioningConfig::new()
+            .with_wait_for_plateau(false)
+            .with_initial_fraction(0.5)
+            .with_final_fraction(1.0)
+            .with_ramp_steps(4),
+    );
+    assert_eq!(schedule.fraction(), 0.5);
+    for (step, expected) in [0.625, 0.75, 0.875, 1.0, 1.0].into_iter().enumerate() {
+        schedule.record_loss(10.0 + step as f64);
+        assert_eq!(schedule.fraction(), expected, "ramp must not wait for convergence");
+    }
+}
+
+#[test]
+fn unrolled_loss_scores_every_refinement() {
+    let device = gpu_device().autodiff();
+    let (layout, documents) = small_batch();
+    let f = fixture(layout, &documents, 94, &device);
+    let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
+    let pairs = encoder.forward(f.h_final.clone(), &f.slots);
+    let denoiser = small_denoiser_config().init(&device);
+    let schedule = small_denoiser_config().schedule();
+    let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
+    let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
+    let target_tensors = targets.tensors(&device);
+    let mut state = SoftState::initial(&f.plan, &f.slots, LABELS, None, &device);
+    let mut expected = 0.0;
+    for _ in 0..schedule.steps {
+        let output = denoiser.step(&pairs, &cache, &f.slots, &state, schedule.slot_chunk);
+        let loss = relation_loss(output.relation.clone(), &target_tensors, schedule.temperature)
+            + evidence_loss(output.evidence_start.clone(), output.evidence_end.clone(), &target_tensors);
+        expected += loss.into_scalar::<f32>() / schedule.steps as f32;
+        state = state.update(&output, &schedule);
+    }
+    for detach in [true, false] {
+        // Burn consumes the tape on backward; each comparison needs fresh pair/cache projections.
+        let pairs = encoder.forward(f.h_final.clone(), &f.slots);
+        let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
+        let inputs = TrainingInputs {
+            plan: &f.plan, slots: &f.slots, pairs: &pairs, cache: &cache, targets: &targets, relation_prior: None,
+        };
+        let training = DenoiserTrainingConfig::new(CorruptionConfig::new())
+            .with_unroll_refinement(true)
+            .with_refinement_chain_steps(schedule.steps)
+            .with_detach_between_steps(detach);
+        let loss = denoiser.training_loss(inputs, &schedule, &training, false, &mut StdRng::seed_from_u64(95));
+        assert!((loss.total.clone().into_scalar::<f32>() - expected).abs() < 1e-5);
+        let grads = loss.total.backward();
+        assert!(denoiser.relation_head.weight.val().grad(&grads).is_some());
+        assert!(denoiser.step_embedding.weight.val().grad(&grads).is_some());
+    }
+    let training = DenoiserTrainingConfig::new(CorruptionConfig::new());
+    assert!(training.unroll_refinement && training.detach_between_steps && !training.randomize_chain_length);
+    let pairs = encoder.forward(f.h_final.clone(), &f.slots);
+    let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
+    let inputs = TrainingInputs {
+        plan: &f.plan, slots: &f.slots, pairs: &pairs, cache: &cache, targets: &targets, relation_prior: None,
+    };
+    let loss = denoiser.training_loss(inputs, &schedule, &training, false, &mut StdRng::seed_from_u64(96));
+    let grads = loss.total.backward();
+    let steps = denoiser.step_embedding.weight.val().grad(&grads).expect("step embedding gradient");
+    let steps = host_any(&steps);
+    assert!(steps[7 * HIDDEN..8 * HIDDEN].iter().any(|&g| g != 0.0),
+        "the default must train the last supported step even when inference is configured for four steps");
+}
+
+#[test]
+fn multilabel_targets_keep_all_labels_and_evidence() {
+    let device = gpu_device();
+    let (layout, documents) = small_batch();
+    let f = fixture(layout, &documents, 96, &device);
+    let first = GoldRelation {
+        row: 0, document: 0, subject: 0, object: 1, label: 3, evidence: Some(TokenSpan::new(2, 4)),
+    };
+    let second = GoldRelation { label: 7, evidence: Some(TokenSpan::new(8, 10)), ..first.clone() };
+    let targets = RelationTargets::new(&f.plan, &[first, second], LABELS, 0, 0.25).unwrap();
+    let flat = f.plan.rows()[0].iter().position(|slot| slot.subject == 0 && slot.object == 1).unwrap();
+    assert_eq!(targets.labels(flat), &[3, 7]);
+    assert_eq!(targets.evidence_spans(flat), &[(2, 3), (8, 9)]);
+    assert_eq!(targets.candidate_recall(), 1.0);
+    let tensors = targets.tensors(&device);
+    let distribution = host(&tensors.relation_distribution);
+    let target = &distribution[flat * LABELS..(flat + 1) * LABELS];
+    assert_eq!(target[3], 0.5);
+    assert_eq!(target[7], 0.5);
+    assert_eq!(target.iter().sum::<f32>(), 1.0);
+    let mut rng = StdRng::seed_from_u64(97);
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..64 {
+        let tensors = targets.sampled_tensors(&device, &mut rng);
+        seen.insert((host_int(&tensors.evidence_start)[flat], host_int(&tensors.evidence_end)[flat]));
+    }
+    assert_eq!(seen, [(2, 3), (8, 9)].into_iter().collect());
+    let logits = Tensor::<3>::zeros([2, f.plan.slots_per_row(), LABELS], &device);
+    let loss = relation_loss(logits, &tensors, 1.0).into_scalar::<f32>();
+    assert!((loss - (LABELS as f32).ln()).abs() < 1e-5);
+}
+
+/// The unquantized FP32 master weights and inputs are the f64 reference, including input/weight gradients.
+/// Every distinct relation projection is exercised, not just a convenient stand-in linear layer.
+#[test]
+fn precision_projection_reference() {
+    let device = gpu_device().autodiff();
+    let mixed = precision() == dre_core::Precision::Bf16Mixed;
+    let denoiser = small_denoiser_config().init(&device);
+    let pair = PairEncoderConfig::new().with_hidden(HIDDEN).with_distance_features(8).with_precision(precision()).init(&device);
+    let baseline = BaselineHeadConfig::new().with_hidden(HIDDEN).with_labels(LABELS)
+        .with_heads(HEADS).with_head_dim(HEAD_DIM).with_precision(precision()).init(&device);
+    let mut layers = vec![
+        ("pair span score", &pair.span_score), ("pair mention projection", &pair.mention_projection),
+        ("pair mention score", &pair.mention_score), ("pair projection", &pair.pair_projection),
+        ("evidence source", &denoiser.evidence_source), ("evidence start key", &denoiser.evidence_start_key),
+        ("evidence end key", &denoiser.evidence_end_key), ("relation field", &denoiser.relation_field),
+        ("subject field", &denoiser.subject_field), ("object field", &denoiser.object_field),
+        ("evidence start field", &denoiser.evidence_start_field), ("evidence end field", &denoiser.evidence_end_field),
+        ("relation head", &denoiser.relation_head), ("evidence start query", &denoiser.evidence_start_query),
+        ("evidence end query", &denoiser.evidence_end_query), ("graph query", &denoiser.graph.query),
+        ("graph key", &denoiser.graph.key), ("graph value", &denoiser.graph.value),
+        ("graph output", &denoiser.graph.output), ("graph update in", &denoiser.graph.update_in),
+        ("graph update out", &denoiser.graph.update_out), ("baseline output", &baseline.output),
+    ];
+    let s1 = &denoiser.sparse_global_attention_1;
+    let s2 = &denoiser.sparse_global_attention_2;
+    layers.extend([
+        ("S1 query", &s1.query), ("S1 key", &s1.key), ("S1 value", &s1.value), ("S1 output", &s1.output),
+        ("S2 query", &s2.query), ("S2 key", &s2.key), ("S2 value", &s2.value), ("S2 output", &s2.output),
+    ]);
+    let mut rng = StdRng::seed_from_u64(98);
+    for (name, layer) in layers {
+        let (weight, input, output, _) = linear_host(layer);
+        let x = random_tensor([7, input], &mut rng, &device).require_grad();
+        let g = random_tensor([7, output], &mut rng, &device);
+        let x_host = as_f64(&host_any(&x));
+        let g_host = as_f64(&host_any(&g));
+        let reference: Vec<f64> = x_host.chunks(input).flat_map(|row| apply(&linear_host(layer), row)).collect();
+        let actual = dre_core::project(layer, x.clone(), mixed);
+        assert_eq!(actual.dtype(), burn::tensor::DType::F32);
+        assert_eq!(layer.weight.val().dtype(), burn::tensor::DType::F32);
+        assert_close(&format!("{name} forward"), &host_any(&actual), &reference, 1.0);
+        let grads = (actual * g).sum().backward();
+        let dx: Vec<f64> = (0..7 * input).map(|flat| {
+            let row = flat / input;
+            let i = flat % input;
+            (0..output).map(|o| g_host[row * output + o] * weight[i * output + o]).sum()
+        }).collect();
+        let dw: Vec<f64> = (0..input * output).map(|flat| {
+            let i = flat / output;
+            let o = flat % output;
+            (0..7).map(|row| x_host[row * input + i] * g_host[row * output + o]).sum()
+        }).collect();
+        let actual_dx = x.grad(&grads).expect("input gradient");
+        let actual_dw = layer.weight.val().grad(&grads).expect("FP32 master gradient");
+        assert_eq!(actual_dx.dtype(), burn::tensor::DType::F32);
+        assert_eq!(actual_dw.dtype(), burn::tensor::DType::F32);
+        assert_close(&format!("{name} input gradient"), &host_any(&actual_dx), &dx, 0.0);
+        assert_close(&format!("{name} weight gradient"), &host_any(&actual_dw), &dw, 0.0);
+    }
+}
+
+fn rms64(norm: &burn::nn::RmsNorm, input: &[f64]) -> Vec<f64> {
+    let gamma = as_f64(&host_any(&norm.gamma.val()));
+    let rms = (input.iter().map(|v| v * v).sum::<f64>() / input.len() as f64 + norm.epsilon).sqrt();
+    input.iter().zip(gamma).map(|(v, gamma)| v * gamma / rms).collect()
+}
+
+fn graph64(graph: &GraphMixer, input: &[f64], slots: &SlotTensors) -> Vec<f64> {
+    let n = slots.batch * slots.slots_per_row;
+    let offsets = host_int(&slots.graph_offsets);
+    let neighbors = host_int(&slots.graph_edges);
+    let hidden = graph.norm.gamma.dims()[0];
+    let normed: Vec<_> = input.chunks(hidden).map(|row| rms64(&graph.norm, row)).collect();
+    let project_rows = |layer: &burn::nn::Linear| {
+        let layer = linear_host(layer);
+        normed.iter().map(|row| apply(&layer, row)).collect::<Vec<_>>()
+    };
+    let q = project_rows(&graph.query);
+    let k = project_rows(&graph.key);
+    let v = project_rows(&graph.value);
+    let output = linear_host(&graph.output);
+    let update_in = linear_host(&graph.update_in);
+    let update_out = linear_host(&graph.update_out);
+    let mut result = Vec::with_capacity(input.len());
+    for flat in 0..n {
+        let allowed: Vec<_> = neighbors[offsets[flat] as usize..offsets[flat + 1] as usize].iter()
+            .map(|&j| j as usize).collect();
+        let mut message = vec![0.0; HEADS * HEAD_DIM];
+        for head in 0..HEADS {
+            let channels = head * HEAD_DIM..(head + 1) * HEAD_DIM;
+            let scores: Vec<_> = allowed.iter().map(|&j| {
+                channels.clone().map(|d| q[flat][d] * k[j][d]).sum::<f64>() / (HEAD_DIM as f64).sqrt()
+            }).collect();
+            let weights = softmax64(&scores);
+            for d in channels {
+                message[d] = allowed.iter().zip(&weights).map(|(&j, w)| w * v[j][d]).sum();
+            }
+        }
+        let residual: Vec<_> = input[flat * hidden..(flat + 1) * hidden].iter()
+            .zip(apply(&output, &message)).map(|(x, y)| x + y).collect();
+        let hidden = apply(&update_in, &rms64(&graph.update_norm, &residual));
+        let hidden: Vec<_> = hidden.iter().map(|x| x / (1.0 + (-x).exp())).collect();
+        result.extend(residual.iter().zip(apply(&update_out, &hidden)).map(|(x, y)| x + y));
+    }
+    result
+}
+
+/// Complete query -> S1 -> graph -> S2 -> relation/evidence heads against unquantized f64 arithmetic.
+#[test]
+fn denoiser_precision_reference() {
+    let device = gpu_device();
+    let (layout, documents) = small_batch();
+    let f = fixture(layout, &documents, 99, &device);
+    let denoiser = small_denoiser_config().init(&device);
+    let pairs = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device).forward(f.h_final.clone(), &f.slots);
+    let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
+    let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
+    let state = corrupt(&f.plan, &f.slots, &targets, LABELS, None, &small_denoiser_config().schedule(), 3,
+        &CorruptionConfig::new(), &mut StdRng::seed_from_u64(100), &device);
+    let actual = denoiser.step(&pairs, &cache, &f.slots, &state, 64);
+    let (b, m) = (f.plan.batch(), f.plan.slots_per_row());
+    let h = as_f64(&host(&f.h_final));
+    let valid = as_f64(&host_any(&f.layout.valid));
+    let h: Vec<_> = h.chunks(HIDDEN).zip(&valid).flat_map(|(row, valid)| row.iter().map(move |x| x * valid)).collect();
+    let project_tokens = |layer: &burn::nn::Linear| {
+        let layer = linear_host(layer);
+        h.chunks(HIDDEN).map(|row| apply(&layer, row)).collect::<Vec<_>>()
+    };
+    let values = project_tokens(&denoiser.evidence_source);
+    let start_keys = project_tokens(&denoiser.evidence_start_key);
+    let end_keys = project_tokens(&denoiser.evidence_end_key);
+    let pair = as_f64(&host(&pairs.pairs));
+    let entities = as_f64(&host_any(&pairs.entities));
+    let subject = host_int(&f.slots.subject);
+    let object = host_int(&f.slots.object);
+    let relation = as_f64(&host(&state.relation));
+    let start = as_f64(&host(&state.evidence_start));
+    let end = as_f64(&host(&state.evidence_end));
+    let rho = as_f64(&host(&state.visibility));
+    let step = host_int(&state.step);
+    let labels = as_f64(&host_any(&denoiser.relation_labels.val()));
+    let embedding = as_f64(&host_any(&denoiser.step_embedding.weight.val()));
+    let relation_mask = as_f64(&host_any(&denoiser.relation_mask.val()));
+    let start_mask = as_f64(&host_any(&denoiser.evidence_start_mask.val()));
+    let end_mask = as_f64(&host_any(&denoiser.evidence_end_mask.val()));
+    let fields = [&denoiser.relation_field, &denoiser.subject_field, &denoiser.object_field,
+        &denoiser.evidence_start_field, &denoiser.evidence_end_field].map(linear_host);
+    let mut queries = Vec::with_capacity(b * m * HIDDEN);
+    for flat in 0..b * m {
+        let row = flat / m;
+        let rel: Vec<_> = (0..HIDDEN).map(|d| {
+            let expected: f64 = (0..LABELS).map(|r| relation[flat * LABELS + r] * labels[r * HIDDEN + d]).sum();
+            (1.0 - rho[flat * FIELDS + RELATION]) * relation_mask[d] + rho[flat * FIELDS + RELATION] * expected
+        }).collect();
+        let boundary = |distribution: &[f64], mask: &[f64]| -> Vec<f64> {
+            (0..HIDDEN).map(|d| {
+                let expected: f64 = (0..TOKENS).map(|t| distribution[flat * TOKENS + t] * values[row * TOKENS + t][d]).sum();
+                (1.0 - rho[flat * FIELDS + EVIDENCE]) * mask[d] + rho[flat * FIELDS + EVIDENCE] * expected
+            }).collect()
+        };
+        let subject = &entities[subject[flat] as usize * HIDDEN..(subject[flat] as usize + 1) * HIDDEN];
+        let object = &entities[object[flat] as usize * HIDDEN..(object[flat] as usize + 1) * HIDDEN];
+        let contributions = [
+            apply(&fields[0], &rel), apply(&fields[1], subject), apply(&fields[2], object),
+            apply(&fields[3], &boundary(&start, &start_mask)), apply(&fields[4], &boundary(&end, &end_mask)),
+        ];
+        let query: Vec<_> = (0..HIDDEN).map(|d| pair[flat * HIDDEN + d]
+            + embedding[step[flat] as usize * HIDDEN + d] + contributions.iter().map(|x| x[d]).sum::<f64>()).collect();
+        queries.extend(rms64(&denoiser.query_norm, &query));
+    }
+    assert_close("denoiser queries", &host(&denoiser.queries(&pairs, &cache, &f.slots, &state)), &queries, 1.0);
+    let outside = f.slots.outside_document(0..m);
+    let outside: Vec<bool> = outside.to_data().iter::<bool>().collect();
+    let s1 = &denoiser.sparse_global_attention_1;
+    let s2 = &denoiser.sparse_global_attention_2;
+    let input = |x| ReferenceInputs { x, valid: &valid, outside: &outside, batch: b, slots: m, tokens: TOKENS };
+    let early = LayerReference::new(&s1.norm, [&s1.query, &s1.key, &s1.value, &s1.output], HEADS, HEAD_DIM)
+        .forward(&input(&queries), &as_f64(&host(&f.h_early)));
+    let graph = graph64(&denoiser.graph, &early, &f.slots);
+    let final_ = LayerReference::new(&s2.norm, [&s2.query, &s2.key, &s2.value, &s2.output], HEADS, HEAD_DIM)
+        .forward(&input(&graph), &as_f64(&host(&f.h_final)));
+    let relation_head = linear_host(&denoiser.relation_head);
+    let start_query = linear_host(&denoiser.evidence_start_query);
+    let end_query = linear_host(&denoiser.evidence_end_query);
+    let slot_valid = as_f64(&host_any(&f.slots.slot_valid));
+    let mut rel = Vec::new();
+    let mut start_logits = Vec::new();
+    let mut end_logits = Vec::new();
+    for flat in 0..b * m {
+        let normed = rms64(&denoiser.head_norm, &final_[flat * HIDDEN..(flat + 1) * HIDDEN]);
+        rel.extend(apply(&relation_head, &normed).iter().map(|x| x * slot_valid[flat]));
+        for (linear, keys, output) in [(&start_query, &start_keys, &mut start_logits), (&end_query, &end_keys, &mut end_logits)] {
+            let q = apply(linear, &normed);
+            for t in 0..TOKENS {
+                output.push(if outside[flat * TOKENS + t] {
+                    f64::NEG_INFINITY
+                } else {
+                    q.iter().zip(&keys[flat / m * TOKENS + t]).map(|(q, k)| q * k).sum::<f64>()
+                        / (HIDDEN as f64).sqrt() * slot_valid[flat]
+                });
+            }
+        }
+    }
+    assert_close("full denoiser relation", &host(&actual.relation), &rel, 1.0);
+    assert_close("full denoiser evidence start", &host(&actual.evidence_start), &start_logits, 1.0);
+    assert_close("full denoiser evidence end", &host(&actual.evidence_end), &end_logits, 1.0);
+    let updated = state.update(&actual, &small_denoiser_config().schedule());
+    for tensor in [&updated.relation, &updated.evidence_start, &updated.evidence_end, &updated.visibility] {
+        assert_eq!(tensor.dtype(), burn::tensor::DType::F32);
+    }
 }

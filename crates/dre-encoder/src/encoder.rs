@@ -13,6 +13,8 @@ use crate::schedule::{Schedule, ScheduleError};
 /// Encoder configuration; defaults are the spec §0 / §13 values.
 #[derive(Config, Debug)]
 pub struct EncoderConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     /// Longest document the encoder accepts (spec §13 `text.max_tokens`; longer inputs are split into windows
     /// before the encoder, PLAN D5).
     #[config(default = 4096)]
@@ -66,9 +68,9 @@ impl EncoderConfig {
     pub fn init(&self, device: &Device) -> Result<Encoder, EncoderConfigError> {
         self.validate()?;
         Ok(Encoder {
-            embedding: self.embedding.init(device),
-            stream_init: self.stream_init.init(device),
-            backbone: self.backbone.init(device)?,
+            embedding: self.embedding.clone().with_precision(self.precision).init(device),
+            stream_init: self.stream_init.clone().with_precision(self.precision).init(device),
+            backbone: self.backbone.clone().with_precision(self.precision).init(device)?,
             max_tokens: self.max_tokens,
         })
     }

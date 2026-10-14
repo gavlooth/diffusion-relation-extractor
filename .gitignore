@@ -1,2 +1,6 @@
 /target
 /runs
+/data/llm_eval/batches/
+/data/llm_eval/verdicts/
+/data/llm_eval/candidates/
+/data/llm_eval/checked/

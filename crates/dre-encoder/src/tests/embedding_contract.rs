@@ -33,8 +33,9 @@ fn embedding_contract_spec_sizes() {
 fn embedding_contract_matches_f64_oracle_and_zeroes_padding() {
     let device = gpu_device();
     let (vocab, d_emb, d) = (4099, 40, 24);
+    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
     let embedding =
-        FactorizedEmbeddingConfig::new().with_vocab_size(vocab).with_embedding_dim(d_emb).with_d_model(d).init(&device);
+        FactorizedEmbeddingConfig::new().with_precision(precision).with_vocab_size(vocab).with_embedding_dim(d_emb).with_d_model(d).init(&device);
     assert_eq!(embedding.table.weight.val().dims(), [vocab, d_emb]);
     assert_eq!(embedding.projection.weight.val().dims(), [d_emb, d]);
 

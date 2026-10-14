@@ -8,8 +8,9 @@ use burn::prelude::*;
 use dre_encoder::{EncoderConfig, FactorizedEmbeddingConfig};
 use dre_relations::{
     AnnotationDenoiserConfig, BaselineHeadConfig, DenoiseSchedule, DenoiserTrainingConfig, PairEncoderConfig,
-    SelfConditioningConfig,
+    SelfConditioningConfig, SpanProposerConfig, RefinementPolicy, AdaptiveConfig,
 };
+use dre_relations::energy_guidance::EnergyGuidanceConfig;
 use dre_text::{Ontology, OverlayError};
 
 /// Relation labels of the synthetic task, `NO_RELATION` first (label index 0).
@@ -127,6 +128,27 @@ pub struct SamplingConfig {
     pub pool_batches: usize,
 }
 
+/// Inference graph guidance; ontology definitions travel with the checkpoint.
+#[derive(Config, Debug)]
+pub struct GuidanceConfig {
+    #[config(default = true)]
+    pub energy_enabled: bool,
+    #[config(default = 4)]
+    pub energy_rerank_candidates: usize,
+    #[config(default = false)]
+    pub energy_step_guidance: bool,
+    #[config(default = 0.1)]
+    pub energy_lambda: f64,
+    #[config(default = true)]
+    pub constraints_enabled: bool,
+    #[config(default = "crate::guidance::builtin_constraint_specs()")]
+    pub constraint_specs: Vec<dre_relations::factor_constraints::OntologyConstraints>,
+    #[config(default = 10)]
+    pub max_component_slots: usize,
+    #[config(default = 1_000_000)]
+    pub max_assignments: usize,
+}
+
 /// spec §13 `train` plus the run settings saved with each bundle.
 #[derive(Config, Debug)]
 pub struct TrainConfig {
@@ -137,6 +159,20 @@ pub struct TrainConfig {
     /// Corruption of annotation fields, evidence loss weight, `NO_RELATION` weight (spec §8.1).
     #[config(default = "DenoiserTrainingConfig::new(dre_relations::CorruptionConfig::new())")]
     pub denoiser: DenoiserTrainingConfig,
+    /// Train categorical subject/object pointers in addition to relation/evidence fields.
+    #[config(default = true)]
+    pub masked_pointer_training: bool,
+    #[config(default = 1.0)]
+    pub pointer_loss_weight: f64,
+    #[config(default = 1.0)]
+    pub span_loss_weight: f64,
+    #[config(default = 0.1)]
+    pub energy_rank_weight: f64,
+    #[config(default = 1.0)]
+    pub energy_rank_margin: f64,
+    /// Fixed remains selected until the native held-out adaptive stopping gate passes.
+    #[config(default = false)]
+    pub adaptive_refinement: bool,
     /// Self-conditioned fraction: 0 until the loss plateaus, then a linear ramp (spec §8.1).
     #[config(
         default = "SelfConditioningConfig::new().with_final_fraction(0.5).with_window(25).with_ramp_steps(100)"
@@ -158,7 +194,7 @@ pub struct TrainConfig {
     pub train_documents: usize,
     #[config(default = 96)]
     pub heldout_documents: usize,
-    /// Longest synthetic document in tokens (documents are shortened to fit).
+    /// Maximum training-document tokens; production skips longer records with an explicit count.
     #[config(default = 128)]
     pub max_document_tokens: usize,
     /// Slots per chunk in the relation reads.
@@ -172,7 +208,7 @@ pub struct TrainConfig {
     /// Capacity of a packed row in tokens (at least `max_document_tokens`, at most the encoder's `max_tokens`).
     #[config(default = 256)]
     pub packed_row_tokens: usize,
-    /// spec §13 `train.precision` is `bf16_plus_fp32_sensitive_ops`; this GPU has no BF16 (PLAN D1 / EXP-001).
+    /// Recorded execution precision. Vulkan remains FP32; production CUDA can select mixed BF16 after checks.
     #[config(default = "\"fp32 (PLAN D1 / EXP-001 default)\".to_string()")]
     pub precision: String,
 }
@@ -191,6 +227,12 @@ pub struct RelationExtractorConfig {
     /// spec §13 `denoiser`.
     pub denoiser: AnnotationDenoiserConfig,
     pub train: TrainConfig,
+    #[config(default = "SpanProposerConfig::new()")]
+    pub span_proposer: SpanProposerConfig,
+    #[config(default = "EnergyGuidanceConfig::new(512, 5)")]
+    pub energy: EnergyGuidanceConfig,
+    #[config(default = "GuidanceConfig::new()")]
+    pub guidance: GuidanceConfig,
     #[config(default = "\"multilingual_diffusion_relation_extractor_v1_1_agent_locked\".to_string()")]
     pub model: String,
 }
@@ -235,7 +277,7 @@ impl RelationExtractorConfig {
             BaselineHeadConfig::new().with_labels(labels),
             AnnotationDenoiserConfig::new().with_labels(labels),
             train,
-        )
+        ).with_energy(EnergyGuidanceConfig::new(512, labels))
     }
 
     /// Checks that every section agrees on widths, vocabulary and label count.
@@ -249,9 +291,15 @@ impl RelationExtractorConfig {
         check("pair encoder width", d, self.pairs.hidden)?;
         check("baseline head width", d, self.baseline.hidden)?;
         check("denoiser width", d, self.denoiser.hidden)?;
+        check("span proposer width", d, self.span_proposer.hidden)?;
+        check("energy width", d, self.energy.hidden)?;
+        if self.span_proposer.entity_types > 0 {
+            check("proposer vs pair entity types", self.pairs.entity_types, self.span_proposer.entity_types)?;
+        }
         let labels = self.ontology.labels.len();
         check("baseline head labels", labels, self.baseline.labels)?;
         check("denoiser labels", labels, self.denoiser.labels)?;
+        check("energy labels", labels, self.energy.labels)?;
         self.ontology.ontology().map_err(|error| ConfigError::Ontology(error.to_string()))?;
         let no_relation = self.ontology.no_relation_index().expect("checked by Ontology::new");
         check("NO_RELATION label index", no_relation, self.train.denoiser.no_relation_label)?;
@@ -264,12 +312,29 @@ impl RelationExtractorConfig {
                 )));
             }
         }
+        if !(2..=8).contains(&self.guidance.energy_rerank_candidates)
+            || self.guidance.max_component_slots == 0 || self.guidance.max_assignments == 0
+            || !self.guidance.energy_lambda.is_finite() || self.guidance.energy_lambda < 0.0 {
+            return Err(ConfigError::Train("invalid guidance candidates, solver limits or energy scale".into()));
+        }
+        for (name, weight) in [("pointer", self.train.pointer_loss_weight), ("span", self.train.span_loss_weight),
+            ("energy", self.train.energy_rank_weight), ("energy margin", self.train.energy_rank_margin)] {
+            if !weight.is_finite() || weight < 0.0 { return Err(ConfigError::Train(format!("invalid {name} weight {weight}"))); }
+        }
+        for spec in &self.guidance.constraint_specs {
+            spec.compile(&self.ontology.labels, no_relation).map_err(ConfigError::Ontology)?;
+        }
         Ok(())
     }
 
     /// Inference and training refinement schedule (`K_diff`, `η`, `τ`, slot chunk).
     pub fn schedule(&self) -> DenoiseSchedule {
         DenoiseSchedule { slot_chunk: self.train.slot_chunk, ..self.denoiser.schedule() }
+    }
+
+    pub fn refinement_policy(&self) -> RefinementPolicy {
+        if self.train.adaptive_refinement { RefinementPolicy::Adaptive(AdaptiveConfig::default()) }
+        else { RefinementPolicy::Fixed }
     }
 
     pub fn no_relation_label(&self) -> usize {
@@ -279,5 +344,26 @@ impl RelationExtractorConfig {
     /// Longest padded batch row of training and evaluation batches.
     pub fn row_tokens(&self) -> usize {
         if self.train.pack_documents { self.train.packed_row_tokens } else { self.train.max_document_tokens }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn production_feature_config_round_trip_and_invariants() {
+        let mut config = RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
+        assert_eq!(config.refinement_policy(),RefinementPolicy::Fixed);
+        config.train.adaptive_refinement = true;
+        let json = serde_json::to_string(&config).unwrap();
+        let restored: RelationExtractorConfig = serde_json::from_str(&json).unwrap();
+        restored.validate().unwrap();
+        assert!(matches!(restored.refinement_policy(),RefinementPolicy::Adaptive(_)));
+        config.span_proposer.entity_types = config.pairs.entity_types + 1;
+        assert!(matches!(config.validate(),Err(ConfigError::Mismatch {what:"proposer vs pair entity types",..})));
+        config.span_proposer.entity_types = 0;
+        config.energy.labels += 1;
+        assert!(matches!(config.validate(),Err(ConfigError::Mismatch {what:"energy labels",..})));
     }
 }

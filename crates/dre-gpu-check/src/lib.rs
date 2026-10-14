@@ -8,6 +8,23 @@ mod tests {
     };
     use dre_core::{BatchLayout, DocumentLayout, gpu_device};
 
+    #[cfg(feature = "cuda")]
+    #[test]
+    fn gpu_bf16_supported() {
+        use burn::tensor::DType;
+        let device = gpu_device();
+        let supported = device.supports_dtype(DType::BF16);
+        println!("CUDA={} supports_dtype(BF16)={supported}", cfg!(feature = "cuda"));
+        assert!(supported, "BF16 mixed precision requires native BF16 support");
+        #[cfg(feature = "cuda")]
+        {
+            let client = burn::cubecl::Device::cuda(0).unwrap().client();
+            println!("CUDA hardware: {:?}", client.properties().hardware);
+            assert_eq!(client.properties().hardware.plane_size_min, 32);
+            assert_eq!(client.properties().hardware.plane_size_max, 32);
+            assert!(client.properties().hardware.max_shared_memory_size >= 24 * 1024);
+        }
+    }
     const SHAPES_M: [usize; 2] = [8, 40];
     const SHAPES_K: [usize; 4] = [16, 32, 64, 512];
     const SHAPES_N: [usize; 4] = [4, 40, 64, 512];

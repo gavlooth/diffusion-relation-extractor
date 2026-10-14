@@ -25,7 +25,7 @@
 use burn::module::Param;
 use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use dre_core::BatchLayout;
+use dre_core::{BatchLayout, Precision, project};
 
 use crate::entities::PairFeatures;
 use crate::graph::{GraphMixer, GraphMixerConfig};
@@ -34,6 +34,8 @@ use crate::sparse_global_attention::{
     SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig, SparseGlobalAttentionInfo,
 };
 use crate::state::{DenoiseSchedule, EVIDENCE, RELATION, SoftState, StepOutput};
+use crate::read::mixed_matmul;
+use crate::pointer::{PointerBank, PointerHead, PointerLogits, PointerState, PointerStepOutput};
 
 #[derive(Config, Debug)]
 pub struct AnnotationDenoiserConfig {
@@ -66,12 +68,16 @@ pub struct AnnotationDenoiserConfig {
     /// Slots per chunk for the reads and heads.
     #[config(default = 64)]
     pub slot_chunk: usize,
+    #[config(default = "Precision::Fp32")]
+    pub precision: Precision,
 }
 
 impl AnnotationDenoiserConfig {
-    /// Widths of the two sparse global-attention layers.
+    /// Widths of the two sparse global-attention layers. Their BF16 query-weight gradient failed the f64 gate,
+    /// so production source reads retain FP32 projections even when other denoiser projections are mixed.
     pub fn sparse_global_attention(&self) -> SparseGlobalAttentionConfig {
-        SparseGlobalAttentionConfig::new().with_hidden(self.hidden).with_heads(self.heads).with_head_dim(self.head_dim)
+        SparseGlobalAttentionConfig::new()
+            .with_hidden(self.hidden).with_heads(self.heads).with_head_dim(self.head_dim).with_precision(Precision::Fp32)
     }
 
     pub fn schedule(&self) -> DenoiseSchedule {
@@ -115,15 +121,18 @@ impl AnnotationDenoiserConfig {
                 .with_heads(self.heads)
                 .with_head_dim(self.head_dim)
                 .with_graph_hidden(self.graph_hidden)
+                .with_precision(self.precision)
                 .init(device),
             sparse_global_attention_2: SparseGlobalAttention2::new(&sparse, device),
             head_norm: RmsNormConfig::new(h).init(device),
             relation_head: LinearConfig::new(h, self.labels).init(device),
             evidence_start_query: square(),
             evidence_end_query: square(),
+            pointer_head: PointerHead::new(h, device),
             hidden: h,
             labels: self.labels,
             max_refinement_steps: self.max_refinement_steps,
+            mixed: self.precision == Precision::Bf16Mixed,
         }
     }
 }
@@ -159,9 +168,11 @@ pub struct AnnotationDenoiser {
     pub relation_head: Linear,
     pub evidence_start_query: Linear,
     pub evidence_end_query: Linear,
+    pub pointer_head: PointerHead,
     hidden: usize,
     labels: usize,
     max_refinement_steps: usize,
+    mixed: bool,
 }
 
 /// Everything derived from the document once per batch and reused at every refinement step.
@@ -192,7 +203,7 @@ impl DocumentCache {
 /// Result of a full inference episode.
 #[derive(Debug, Clone)]
 pub struct DenoiseOutput {
-    /// State after the last update (`rho = 1` for every field).
+    /// State after the last update; adaptive episodes may retain partial or re-masked visibility.
     pub state: SoftState,
     /// Logits of the last step.
     pub last: StepOutput,
@@ -222,14 +233,27 @@ impl AnnotationDenoiser {
         DocumentCache {
             early_bank: self.sparse_global_attention_1.project_bank(h_early),
             final_bank: self.sparse_global_attention_2.project_bank(h_final.clone()),
-            evidence_values: self.evidence_source.forward(h_final.clone()),
-            evidence_start_keys: self.evidence_start_key.forward(h_final.clone()),
-            evidence_end_keys: self.evidence_end_key.forward(h_final),
+            evidence_values: project(&self.evidence_source, h_final.clone(), self.mixed),
+            evidence_start_keys: project(&self.evidence_start_key, h_final.clone(), self.mixed),
+            evidence_end_keys: project(&self.evidence_end_key, h_final, self.mixed),
         }
     }
 
     /// `q_s` for every slot, `[B, M, h]` (§6.3).
     pub fn queries(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors, state: &SoftState) -> Tensor<3> {
+        self.queries_impl(pairs, cache, slots, state, None)
+    }
+
+    /// Pointer-mode query assembly for compact active-slot inference.
+    pub fn queries_pointer(
+        &self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
+        state: &SoftState, pointers: &PointerState, bank: &PointerBank,
+    ) -> Tensor<3> {
+        self.queries_impl(pairs, cache, slots, state, Some((pointers, bank)))
+    }
+
+    fn queries_impl(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors, state: &SoftState,
+        pointers: Option<(&PointerState, &PointerBank)>) -> Tensor<3> {
         let (b, m, h) = (slots.batch, slots.slots_per_row, self.hidden);
         let labels = self.labels;
         let visible = |field: usize| state.visibility.clone().slice([0..b, 0..m, field..field + 1]);
@@ -238,26 +262,35 @@ impl AnnotationDenoiser {
             hidden + rho * expected
         };
 
-        let relation_expected = state.relation.clone().reshape([b * m, labels]).matmul(self.relation_labels.val()).reshape([b, m, h]);
+        let relation_expected = mixed_matmul(
+            state.relation.clone().reshape([b * m, labels]), self.relation_labels.val(), self.mixed,
+        ).reshape([b, m, h]);
         let relation = soft(&self.relation_mask, visible(RELATION), relation_expected);
         let evidence_rho = visible(EVIDENCE);
         let start = soft(
             &self.evidence_start_mask,
             evidence_rho.clone(),
-            state.evidence_start.clone().matmul(cache.evidence_values.clone()),
+            mixed_matmul(state.evidence_start.clone(), cache.evidence_values.clone(), self.mixed),
         );
-        let end = soft(&self.evidence_end_mask, evidence_rho, state.evidence_end.clone().matmul(cache.evidence_values.clone()));
-        let subject = pairs.entities.clone().select(0, slots.subject.clone()).reshape([b, m, h]);
-        let object = pairs.entities.clone().select(0, slots.object.clone()).reshape([b, m, h]);
+        let end = soft(&self.evidence_end_mask, evidence_rho, mixed_matmul(
+            state.evidence_end.clone(), cache.evidence_values.clone(), self.mixed,
+        ));
+        let (subject, object) = match pointers {
+            Some((state, bank)) => self.pointer_head.fields(state, bank),
+            None => (
+                pairs.entities.clone().select(0, slots.subject.clone()).reshape([b, m, h]),
+                pairs.entities.clone().select(0, slots.object.clone()).reshape([b, m, h]),
+            ),
+        };
         let step = self.step_embedding.forward(state.step.clone());
 
         self.query_norm.forward(
             pairs.pairs.clone()
-                + self.relation_field.forward(relation)
-                + self.subject_field.forward(subject)
-                + self.object_field.forward(object)
-                + self.evidence_start_field.forward(start)
-                + self.evidence_end_field.forward(end)
+                + project(&self.relation_field, relation, self.mixed)
+                + project(&self.subject_field, subject, self.mixed)
+                + project(&self.object_field, object, self.mixed)
+                + project(&self.evidence_start_field, start, self.mixed)
+                + project(&self.evidence_end_field, end, self.mixed)
                 + step,
         )
     }
@@ -272,16 +305,33 @@ impl AnnotationDenoiser {
         state: &SoftState,
         slot_chunk: usize,
     ) -> StepOutput {
+        self.step_impl(pairs, cache, slots, state, slot_chunk, None).0
+    }
+
+    pub fn step_pointer(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
+        state: &SoftState, pointers: &PointerState, bank: &PointerBank, slot_chunk: usize) -> PointerStepOutput {
+        let (annotations, pointers) = self.step_impl(pairs, cache, slots, state, slot_chunk, Some((pointers, bank)));
+        PointerStepOutput { annotations, pointers: pointers.expect("pointer heads requested") }
+    }
+
+    fn step_impl(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
+        state: &SoftState, slot_chunk: usize, pointers: Option<(&PointerState, &PointerBank)>)
+        -> (StepOutput, Option<PointerLogits>) {
         assert!(slot_chunk > 0, "slot_chunk must be positive");
         let (b, m, t) = (slots.batch, slots.slots_per_row, slots.tokens);
         if m == 0 {
-            return self.empty_output(b, t, &cache.evidence_values.device());
+            let output = self.empty_output(b, t, &cache.evidence_values.device());
+            let pointer = pointers.map(|(_, bank)| PointerLogits {
+                subject: Tensor::empty([b, 0, bank.none + 1], &cache.evidence_values.device()),
+                object: Tensor::empty([b, 0, bank.none + 1], &cache.evidence_values.device()),
+            });
+            return (output, pointer);
         }
         let chunks: Vec<std::ops::Range<usize>> =
             (0..m).step_by(slot_chunk).map(|start| start..(start + slot_chunk).min(m)).collect();
         let outside: Vec<Tensor<3, Bool>> = chunks.iter().map(|range| slots.outside_document(range.clone())).collect();
 
-        let q = self.queries(pairs, cache, slots, state);
+        let q = self.queries_impl(pairs, cache, slots, state, pointers);
         let a = Tensor::cat(
             chunks
                 .iter()
@@ -296,12 +346,14 @@ impl AnnotationDenoiser {
                 .collect(),
             1,
         );
-        let a = self.graph.forward(a, slots.neighbors.clone(), slots.neighbor_missing.clone());
+        let a = self.graph.forward(a, slots);
 
         let scale = 1.0 / (self.hidden as f64).sqrt();
         let mut relation = Vec::with_capacity(chunks.len());
         let mut evidence_start = Vec::with_capacity(chunks.len());
         let mut evidence_end = Vec::with_capacity(chunks.len());
+        let mut pointer_subject = Vec::new();
+        let mut pointer_object = Vec::new();
         for (range, outside) in chunks.iter().zip(outside) {
             let c = range.len();
             let b_chunk = self.sparse_global_attention_2.forward(
@@ -311,11 +363,16 @@ impl AnnotationDenoiser {
             );
             let valid = slots.slot_valid.clone().slice([0..b, range.clone()]).unsqueeze_dim::<3>(2);
             let normed = self.head_norm.forward(b_chunk);
-            relation.push(self.relation_head.forward(normed.clone()) * valid.clone());
+            if let Some((_, bank)) = pointers {
+                let logits = self.pointer_head.logits(normed.clone(), bank, range.clone());
+                pointer_subject.push(logits.subject);
+                pointer_object.push(logits.object);
+            }
+            relation.push(project(&self.relation_head, normed.clone(), self.mixed) * valid.clone());
             let boundary = |query: &Linear, keys: &Tensor<3>| {
-                query
-                    .forward(normed.clone())
-                    .matmul(keys.clone().swap_dims(1, 2))
+                mixed_matmul(
+                    project(query, normed.clone(), self.mixed), keys.clone().swap_dims(1, 2), self.mixed,
+                )
                     .mul_scalar(scale)
                     .mul(valid.clone().expand([b, c, t]))
                     .mask_fill(outside.clone(), f32::NEG_INFINITY)
@@ -323,11 +380,15 @@ impl AnnotationDenoiser {
             evidence_start.push(boundary(&self.evidence_start_query, &cache.evidence_start_keys));
             evidence_end.push(boundary(&self.evidence_end_query, &cache.evidence_end_keys));
         }
-        StepOutput {
+        let pointers = pointers.map(|_| PointerLogits {
+            subject: Tensor::cat(pointer_subject, 1),
+            object: Tensor::cat(pointer_object, 1),
+        });
+        (StepOutput {
             relation: Tensor::cat(relation, 1),
             evidence_start: Tensor::cat(evidence_start, 1),
             evidence_end: Tensor::cat(evidence_end, 1),
-        }
+        }, pointers)
     }
 
     /// Logits of a batch without slots: `[B, 0, R]`, `[B, 0, T]`, `[B, 0, T]`.

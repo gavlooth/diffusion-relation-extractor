@@ -45,6 +45,7 @@ fn tensor<const D: usize>(values: &[f64], shape: [usize; D], device: &Device) ->
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
     tensor
+        .cast(burn::tensor::DType::F32)
         .into_data()
         .try_to_vec::<f32>()
         .unwrap()
@@ -61,8 +62,9 @@ fn rms(values: &[f64]) -> f64 {
 /// prints max absolute error, max relative error and p50/p99 of the error ratio.
 fn assert_close(name: &str, got: &[f64], reference: &[f64], scale: f64) {
     assert_eq!(got.len(), reference.len(), "{name}: length differs");
-    let rtol = 1e-4;
-    let atol = 1e-5 * rms(reference).max(scale);
+    let bf16 = std::env::var_os("DRE_BF16_GATE").is_some();
+    let rtol = if bf16 { 1e-2 } else { 1e-4 };
+    let atol = if bf16 { 1e-2 } else { 1e-5 } * rms(reference).max(scale);
     let mut max_abs = 0.0f64;
     let mut max_rel: Option<f64> = None;
     let mut ratios = Vec::with_capacity(got.len());
@@ -443,13 +445,14 @@ fn ohc_stage_stream_init_and_readout_match_f64_oracle() {
     let device = gpu_device();
     let mut rng = HostRng(14);
     let d = 24;
+    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
     let (batch, tokens) = (2, 5);
     let layout = BatchLayout::new(
         DocumentLayout::one_document_per_row(&[5, 5], tokens),
         &device,
     );
 
-    let init = StreamInitConfig::new().with_d_model(d).init(&device);
+    let init = StreamInitConfig::new().with_precision(precision).with_d_model(d).init(&device);
     let features_host = rng.normals(batch * tokens * d, 1.0);
     let streams = init.forward(tensor(&features_host, [batch, tokens, d], &device), &layout);
     let scales = host(init.scales.val());
@@ -472,12 +475,12 @@ fn ohc_stage_stream_init_and_readout_match_f64_oracle() {
     for (label, stage) in [
         (
             "init gates",
-            OhcStageConfig::new().with_d_model(d).init(&device),
+            OhcStageConfig::new().with_precision(precision).with_d_model(d).init(&device),
         ),
         (
             "random gates",
             randomize_gates(
-                OhcStageConfig::new().with_d_model(d).init(&device),
+                OhcStageConfig::new().with_precision(precision).with_d_model(d).init(&device),
                 &mut rng,
                 &device,
             ),
@@ -494,7 +497,7 @@ fn ohc_stage_stream_init_and_readout_match_f64_oracle() {
         assert_close(&format!("{label}: write X'"), &out, &out_reference, 1.0);
     }
 
-    let readout = OhcReadoutConfig::new().with_d_model(d).init(&device);
+    let readout = OhcReadoutConfig::new().with_precision(precision).with_d_model(d).init(&device);
     let bank = host(readout.readout(streams.clone()));
     assert_close(
         "readout",

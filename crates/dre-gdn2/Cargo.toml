@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+cuda = ["burn/cuda", "dre-core/cuda"]
+
 [dependencies]
 burn.workspace = true
 burn-cubecl = "=0.22.0"

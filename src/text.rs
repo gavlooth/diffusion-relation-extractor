@@ -5,13 +5,15 @@
 //! at the character start, the last piece spans the whole character.
 
 use dre_relations::TokenSpan;
-use dre_text::{ByteSpan, Encoding, SentencePieceTokenizer, SourceText, TokenOffsets, TokenizerError, normalize_nfc};
+use dre_text::{ByteSpan, Encoding, NormalizedText, SentencePieceTokenizer, SourceText, TokenOffsets, TokenizerError, normalize_nfc};
 
 /// A source snapshot with its token ids and per-token raw offsets.
 #[derive(Debug, Clone)]
 pub struct TokenizedSource {
     pub source: SourceText,
     pub encoding: Encoding,
+    /// NFC training view and its raw-byte alignment map; source bytes remain authoritative.
+    pub normalized: NormalizedText,
 }
 
 impl TokenizedSource {
@@ -19,7 +21,7 @@ impl TokenizedSource {
     pub fn new(tokenizer: &SentencePieceTokenizer, source: SourceText) -> Result<Self, TokenizerError> {
         let normalized = normalize_nfc(&source);
         let encoding = tokenizer.encode(&normalized)?;
-        Ok(Self { source, encoding })
+        Ok(Self { source, encoding, normalized })
     }
 
     pub fn ids(&self) -> &[u32] {

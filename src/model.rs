@@ -1,12 +1,12 @@
-//! The assembled extractor: encoder → pair features → phase-1 baseline head and the phase-2 annotation denoiser.
+//! The assembled extractor: encoder → pair features → baseline/annotation heads and factorized graph energy.
 
 use burn::module::ParamId;
 use burn::prelude::*;
 use dre_core::BatchLayout;
 use dre_encoder::{EARLY_BANK_STAGE, Encoder, EncoderOutput, FINAL_BANK_STAGE, StageOperator};
 use dre_relations::{
-    AnnotationDenoiser, BaselineRelationHead, DenoiseOutput, DenoiseSchedule, PairEncoder, PairFeatures, SlotPlan,
-    SlotTensors, SparseGlobalAttention1, SparseGlobalAttention2,
+    AnnotationDenoiser, BaselineRelationHead, PairEncoder, PairFeatures, SlotTensors,
+    SparseGlobalAttention1, SparseGlobalAttention2,
 };
 
 use crate::config::{ConfigError, RelationExtractorConfig};
@@ -21,6 +21,8 @@ pub struct RelationExtractor {
     pub pairs: PairEncoder,
     pub baseline: BaselineRelationHead,
     pub denoiser: AnnotationDenoiser,
+    pub span_proposer: dre_relations::SpanProposer,
+    pub energy: dre_relations::energy_guidance::EnergyGuidance,
 }
 
 impl RelationExtractorConfig {
@@ -32,6 +34,8 @@ impl RelationExtractorConfig {
             pairs: self.pairs.init(device),
             baseline: self.baseline.init(device),
             denoiser: self.denoiser.init(device),
+            span_proposer: self.span_proposer.init(device),
+            energy: self.energy.init(device),
         })
     }
 }
@@ -71,19 +75,5 @@ impl RelationExtractor {
     /// Pair features of the slots.
     pub fn pair_features(&self, encoded: &EncoderOutput, slots: &SlotTensors) -> PairFeatures {
         self.pairs.forward(encoded.h_final.clone(), slots)
-    }
-
-    /// Full inference episode of the denoiser from the uniform prior (spec §6.5, §9).
-    pub fn denoise(
-        &self,
-        encoded: &EncoderOutput,
-        layout: &BatchLayout,
-        plan: &SlotPlan,
-        slots: &SlotTensors,
-        schedule: &DenoiseSchedule,
-    ) -> DenoiseOutput {
-        let pairs = self.pair_features(encoded, slots);
-        let cache = self.denoiser.prepare(encoded.h_early.clone(), encoded.h_final.clone(), layout);
-        self.denoiser.run(plan, &pairs, &cache, slots, schedule, None)
     }
 }

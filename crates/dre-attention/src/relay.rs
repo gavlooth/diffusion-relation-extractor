@@ -8,6 +8,8 @@ use dre_core::BatchLayout;
 
 #[derive(Config, Debug)]
 pub struct LocalGlobalRelayAttentionConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     #[config(default = 8)]
     pub heads: usize,
     #[config(default = 64)]
@@ -22,6 +24,7 @@ impl LocalGlobalRelayAttentionConfig {
     pub fn init(&self, device: &Device) -> LocalGlobalRelayAttention {
         assert_eq!(self.d, self.heads * self.head_dim);
         LocalGlobalRelayAttention {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             source_query: LinearConfig::new(self.d, self.d).init(device),
             source_key: LinearConfig::new(self.d, self.d).init(device),
             source_value: LinearConfig::new(self.d, self.d).init(device),
@@ -43,6 +46,7 @@ impl LocalGlobalRelayAttentionConfig {
 /// is linear in source length and never forms a source `T×T` matrix. Relay queries use per-document Burn attention.
 #[derive(Module, Debug)]
 pub struct LocalGlobalRelayAttention {
+    mixed: bool,
     source_query: Linear,
     source_key: Linear,
     source_value: Linear,
@@ -71,19 +75,21 @@ impl LocalGlobalRelayAttention {
         assert_eq!(self.heads * self.head_dim, self.d);
 
         let shape = [batch, tokens, self.heads, self.head_dim];
-        let source_q = self.source_query.forward(source.clone()).reshape(shape).swap_dims(1, 2);
-        let source_k = self.source_key.forward(source.clone()).reshape(shape).swap_dims(1, 2);
-        let source_v = self.source_value.forward(source).reshape(shape).swap_dims(1, 2);
+        let source_q = dre_core::project(&self.source_query, source.clone(), self.mixed).reshape(shape).swap_dims(1, 2);
+        let source_k = dre_core::project(&self.source_key, source.clone(), self.mixed).reshape(shape).swap_dims(1, 2);
+        let source_v = dre_core::project(&self.source_value, source, self.mixed).reshape(shape).swap_dims(1, 2);
         let relay_shape = [documents, relay_count, self.heads, self.head_dim];
         let source_q = self.rotate_documents(source_q, layout);
         let source_k = self.rotate_documents(source_k, layout);
-        let relay_q = self.relay_query.forward(relays.clone()).reshape(relay_shape).swap_dims(1, 2);
-        let relay_k = self.relay_key.forward(relays.clone()).reshape(relay_shape).swap_dims(1, 2);
-        let relay_v = self.relay_value.forward(relays).reshape(relay_shape).swap_dims(1, 2);
+        let relay_q = dre_core::project(&self.relay_query, relays.clone(), self.mixed).reshape(relay_shape).swap_dims(1, 2);
+        let relay_k = dre_core::project(&self.relay_key, relays.clone(), self.mixed).reshape(relay_shape).swap_dims(1, 2);
+        let relay_v = dre_core::project(&self.relay_value, relays, self.mixed).reshape(relay_shape).swap_dims(1, 2);
 
         assert_eq!(self.radius, 128);
+        let dtype = if self.mixed { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
         let (source_outputs, _) = crate::relay_attention_kernel::run_relay_windowed_attention(
-            source_q.clone(), source_k.clone(), source_v.clone(), relay_k.clone(), relay_v.clone(), layout,
+            source_q.clone().cast(dtype), source_k.clone().cast(dtype), source_v.clone().cast(dtype),
+            relay_k.clone().cast(dtype), relay_v.clone().cast(dtype), layout,
         );
         let mut relay_outputs = Vec::with_capacity(documents);
         let mut document_index = 0;
@@ -103,10 +109,10 @@ impl LocalGlobalRelayAttention {
                 start = end;
             }
         }
-        let source_merged = source_outputs.swap_dims(1, 2).reshape([batch, tokens, self.d]);
-        let source_output = self.source_output.forward(source_merged) * layout.valid.clone();
+        let source_merged = source_outputs.cast(burn::tensor::DType::F32).swap_dims(1, 2).reshape([batch, tokens, self.d]);
+        let source_output = dre_core::project(&self.source_output, source_merged, self.mixed) * layout.valid.clone();
         let relay_merged = Tensor::cat(relay_outputs, 0).swap_dims(1, 2).reshape([documents, relay_count, self.d]);
-        (source_output, self.relay_output.forward(relay_merged))
+        (source_output, dre_core::project(&self.relay_output, relay_merged, self.mixed))
     }
 
     fn rotate_documents(&self, x: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {

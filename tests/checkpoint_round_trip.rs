@@ -1,4 +1,4 @@
-//! `checkpoint_round_trip` (PLAN §7, M5): train a few phase-1 steps, save the bundle, then
+//! `checkpoint_round_trip` (PLAN §7, M5): train phase 1 and phase 2, save a deployable bundle, then
 //! (1) every spec §8.3 artifact is present and loadable: config (dimensions, ontology version and label order,
 //!     corruption and self-conditioning schedules, optimizer, seeds), the exact tokenizer model with matching
 //!     checksums, Burnpack weights, manifest checksums;
@@ -103,7 +103,7 @@ fn checkpoint_round_trip() {
         max_tokens: 64,
         pack_documents: None,
         packed_row_tokens: None,
-        output: bundle_dir.clone(),
+        output: root.join("phase1"),
         init: None,
         tokenizer: fixture_tokenizer_config(),
         warmup_steps: 1,
@@ -115,7 +115,9 @@ fn checkpoint_round_trip() {
         verbose: false,
         export_heldout: 0,
     };
-    let report = train(&options).expect("training writes a bundle");
+    train(&options).expect("baseline training writes a bundle");
+    let report=train(&TrainOptions {phase:Phase::Denoiser,steps:1,init:Some(options.output.clone()),
+        output:bundle_dir.clone(),..options}).expect("denoiser training writes a deployable bundle");
     let trained = report.model.valid();
 
     // (1) Artifacts.
@@ -139,8 +141,8 @@ fn checkpoint_round_trip() {
     assert_eq!(bundle.config.denoiser.refinement_steps, 4);
     assert_eq!(bundle.config.train.model_seed, report.config.train.model_seed);
     assert!(bundle.config.text.alignment_code_version.starts_with("dre-text "));
-    assert_eq!(bundle.manifest.phase, 1);
-    assert_eq!(bundle.manifest.optimizer_steps, 4);
+    assert_eq!(bundle.manifest.phase, 2);
+    assert_eq!(bundle.manifest.optimizer_steps, 1);
     assert_eq!(bundle.manifest.files.len(), 4, "every bundle file has a checksum");
     assert_eq!(bundle.tokenizer.vocab_sha256_hex(), tokenizer_config.vocab_sha256);
 

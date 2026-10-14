@@ -9,7 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use burn::backend::fusion::observer::{BlockOperations, FusionObservation, FusionObserver};
-use burn::backend::ir::{ModuleOperationIr, OperationIr};
+use burn::backend::ir::{FloatOperationIr, OperationIr};
 use burn::prelude::*;
 use burn::tensor::TensorData;
 use dre_core::{BatchLayout, DocumentLayout, gpu_device};
@@ -25,22 +25,22 @@ const LABELS: usize = 17;
 const STEPS: usize = 3;
 const CHUNK: usize = 5;
 
-/// Shapes of one attention call.
+/// Shapes of one score or weighted-value matrix product.
 #[derive(Debug, Clone)]
-struct AttentionCall {
-    query: Vec<usize>,
-    key: Vec<usize>,
-    value: Vec<usize>,
-    mask: Option<Vec<usize>>,
+struct ReadMatmul {
+    lhs: Vec<usize>,
+    rhs: Vec<usize>,
     out: Vec<usize>,
 }
 
 #[derive(Default)]
 struct Observed {
     operations: usize,
-    attention: Vec<AttentionCall>,
+    scores: Vec<ReadMatmul>,
+    values: Vec<ReadMatmul>,
     /// Shapes with two or more `T`-sized axes, with the operation that carried them.
     two_token_axes: Vec<String>,
+    largest_float_elements: usize,
 }
 
 #[derive(Default)]
@@ -52,16 +52,22 @@ impl FusionObserver for Recorder {
     fn registered(&self, operation: &OperationIr) {
         let mut observed = self.observed.lock().expect("observer lock");
         observed.operations += 1;
-        if let OperationIr::Module(ModuleOperationIr::Attention(call)) = operation {
-            observed.attention.push(AttentionCall {
-                query: call.query.shape.to_vec(),
-                key: call.key.shape.to_vec(),
-                value: call.value.shape.to_vec(),
-                mask: call.mask.as_ref().map(|mask| mask.shape.to_vec()),
-                out: call.out.shape.to_vec(),
-            });
+        if let OperationIr::Float(_, FloatOperationIr::Matmul(call)) = operation {
+            if call.out.shape.len() == 4 && call.lhs.shape.len() == 4 && call.rhs.shape.len() == 4 {
+                let matrix = || ReadMatmul {
+                    lhs: call.lhs.shape.to_vec(), rhs: call.rhs.shape.to_vec(), out: call.out.shape.to_vec(),
+                };
+                if call.out.shape[3] == T {
+                    observed.scores.push(matrix());
+                } else if call.lhs.shape[3] == T && call.out.shape[3] == HEAD_DIM {
+                    observed.values.push(matrix());
+                }
+            }
         }
         for node in operation.nodes() {
+            if matches!(node.dtype, burn::tensor::DType::F32 | burn::tensor::DType::F16 | burn::tensor::DType::BF16) {
+                observed.largest_float_elements = observed.largest_float_elements.max(node.shape.iter().product());
+            }
             if node.shape.iter().filter(|&&size| size == T).count() >= 2 {
                 let mut name = format!("{operation:?}");
                 name.truncate(160);
@@ -145,24 +151,23 @@ fn sparse_global_budget() {
         assert_eq!(output.steps, STEPS);
     });
     println!(
-        "inference: {} operations, {} attention calls, {} shapes with two T axes",
-        observed.operations,
-        observed.attention.len(),
-        observed.two_token_axes.len()
+        "inference: {} operations, {} score products, {} shapes with two T axes",
+        observed.operations, observed.scores.len(), observed.two_token_axes.len()
     );
     assert!(observed.two_token_axes.is_empty(), "two T-sized axes: {:#?}", observed.two_token_axes);
-    assert_eq!(observed.attention.len(), 2 * STEPS * chunks, "one S1 and one S2 call per chunk and step");
+    assert_eq!(observed.scores.len(), 2 * STEPS * chunks, "one S1 and one S2 score product per chunk and step");
+    assert_eq!(observed.values.len(), observed.scores.len(), "each score product must have a weighted-value read");
     let mut score_work = 0;
-    // Per step: S1 over every chunk, then S2 over every chunk; each layer's chunks cover all M slots.
-    for (index, layer_calls) in observed.attention.chunks(chunks).enumerate() {
+    for (index, (scores, values)) in observed.scores.chunks(chunks).zip(observed.values.chunks(chunks)).enumerate() {
         let mut queries = 0;
-        for call in layer_calls {
-            let c = call.query[2];
-            assert_eq!(call.query, [b, HEADS, c, HEAD_DIM], "call {index}: query");
-            assert_eq!(call.key, [b, HEADS, T, HEAD_DIM], "call {index}: keys cover all T positions");
-            assert_eq!(call.value, [b, HEADS, T, HEAD_DIM], "call {index}: values cover all T positions");
-            assert_eq!(call.mask.as_deref(), Some(&[b, HEADS, c, T][..]), "call {index}: scores [B, heads, C, T]");
-            assert_eq!(call.out, [b, HEADS, c, HEAD_DIM], "call {index}: output");
+        for (scores, values) in scores.iter().zip(values) {
+            let c = scores.lhs[2];
+            assert_eq!(scores.lhs, [b, HEADS, c, HEAD_DIM], "call {index}: query");
+            assert_eq!(scores.rhs, [b, HEADS, HEAD_DIM, T], "call {index}: keys cover all T positions");
+            assert_eq!(scores.out, [b, HEADS, c, T], "call {index}: scores");
+            assert_eq!(values.lhs, scores.out, "call {index}: attention weights");
+            assert_eq!(values.rhs, [b, HEADS, T, HEAD_DIM], "call {index}: values cover all T positions");
+            assert_eq!(values.out, [b, HEADS, c, HEAD_DIM], "call {index}: read output");
             assert!(c <= CHUNK && c != T, "call {index}: query length {c}");
             queries += c;
             score_work += b * HEADS * c * T;
@@ -185,7 +190,7 @@ fn sparse_global_budget() {
         let output = denoiser.run(&lonely, &lonely_pairs, &cache, &lonely_slots, &schedule, None);
         assert_eq!((output.steps, output.last.relation.dims()), (0, [b, 0, LABELS]));
     });
-    assert!(observed.attention.is_empty(), "M = 0 ran {} attention calls", observed.attention.len());
+    assert!(observed.scores.is_empty() && observed.values.is_empty(), "M = 0 ran source reads");
 
     // Training step with self-conditioning, forward and backward, on the autodiff device.
     let autodiff = device.clone().autodiff();
@@ -198,7 +203,7 @@ fn sparse_global_budget() {
     let trained_encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&autodiff);
     let h_early = Tensor::<3>::from_data(h_early.to_data(), &autodiff).require_grad();
     let h_final = Tensor::<3>::from_data(h_final.to_data(), &autodiff).require_grad();
-    let training = DenoiserTrainingConfig::new(CorruptionConfig::new());
+    let training = DenoiserTrainingConfig::new(CorruptionConfig::new()).with_unroll_refinement(false);
     let layout = BatchLayout::new(layout.host.clone(), &autodiff);
     let observed = observe(&autodiff, || {
         let slots = plan.tensors(&autodiff);
@@ -213,4 +218,28 @@ fn sparse_global_budget() {
     println!("training step: {} operations, {} shapes with two T axes", observed.operations, observed.two_token_axes.len());
     assert!(observed.operations > 0);
     assert!(observed.two_token_axes.is_empty(), "two T-sized axes: {:#?}", observed.two_token_axes);
+}
+
+#[test]
+fn graph_attention_memory_scales_with_slots_not_edges_times_channels() {
+    let device = gpu_device().autodiff();
+    let host = DocumentLayout::packed(vec![vec![80]], 80);
+    let documents = vec![vec![DocumentEntities { entities: (0..40).map(|i| entity(i, i + 1)).collect() }]];
+    let plan = SlotPlan::new(&host, &documents, &Candidates::AllOrderedPairs).unwrap();
+    let slots = plan.tensors(&device);
+    let n = plan.slots_per_row();
+    let edges = plan.edge_count() + n;
+    let graph = GraphMixerConfig::new().with_hidden(HIDDEN).with_heads(HEADS).with_head_dim(HEAD_DIM)
+        .with_graph_hidden(HIDDEN).init(&device);
+    let x = random_tensor([1, n, HIDDEN], &mut StdRng::seed_from_u64(302), &device).require_grad();
+    let observed = observe(&device, || {
+        let output = graph.forward(x.clone(), &slots);
+        let grads = output.square().mean().backward();
+        assert!(x.grad(&grads).is_some());
+    });
+    println!("graph: slots={n}, edges={edges}, largest_float_elements={}, old_gather_elements={}",
+        observed.largest_float_elements, edges * HIDDEN);
+    assert_eq!(slots.graph_edges.dims(), [edges], "every true edge must remain in CSR");
+    assert!(observed.largest_float_elements <= n * HIDDEN,
+        "graph forward/backward expanded neighbors across channels: {}", observed.largest_float_elements);
 }

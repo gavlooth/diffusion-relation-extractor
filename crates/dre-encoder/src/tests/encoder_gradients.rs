@@ -23,7 +23,7 @@ fn zero_gradient_paths(config: &EncoderConfig, seed: u64) -> (Encoder, Vec<Strin
     let output = encoder.forward(&ids, &layout);
     let loss = (output.h_early * tensor(&rng.normals(batch * tokens * d, 1.0), [batch, tokens, d], &device)).sum()
         + (output.h_final * tensor(&rng.normals(batch * tokens * d, 1.0), [batch, tokens, d], &device)).sum()
-        + output.relays_final.sum();
+        + output.relays_final.cast(burn::tensor::DType::F32).sum();
     let grads = loss.backward();
     assert_eq!(host_ids(&ids), ids_before, "input ids must be unchanged");
 
@@ -60,7 +60,8 @@ fn lngram_stage_prefixes(encoder: &Encoder) -> Vec<String> {
 /// Default configuration (spec sizes, reference initialization).
 #[test]
 fn encoder_gradients_default_encoder() {
-    let (encoder, zero) = zero_gradient_paths(&EncoderConfig::new(), 51);
+    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    let (encoder, zero) = zero_gradient_paths(&EncoderConfig::new().with_precision(precision), 51);
     // The reference initialization makes every Lngram table zero, so every Lngram output `f` is exactly 0 for
     // any input. Then at step 0 no gradient reaches what only shapes a Lngram stage's input (read bias, read
     // scale and stream RMSNorm gain of its oHC wrapper), what only scales its output (`b` gate bias and scale,

@@ -19,6 +19,11 @@ pub struct EntityOutput {
     /// All mentions when there is more than one (spec §1.3); omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mentions: Option<Vec<ByteSpan>>,
+    /// Calibrated span probability in proposed-entity mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub confidence: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_score: Option<f32>,
 }
 
 /// One relation in the output.
@@ -27,10 +32,28 @@ pub struct RelationOutput {
     pub subject_entity_id: String,
     pub predicate_id: String,
     pub object_entity_id: String,
+    /// Validation-calibrated probability. Absent until an extraction calibration is applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
+    /// Model probability before post-hoc calibration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_score: Option<f32>,
     pub evidence: Vec<ByteSpan>,
     pub fields_resolved_from_masks: Vec<&'static str>,
+}
+
+/// Exact-solver diagnostics. A fallback is an independent Level-1 decision, not an exact result.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConstraintComponentOutput {
+    pub slots: Vec<usize>,
+    pub status: String,
+    pub assignments: usize,
+}
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ConstraintOutput {
+    pub namespace: String,
+    pub fallback: bool,
+    pub components: Vec<ConstraintComponentOutput>,
 }
 
 /// The §9 document.
@@ -38,8 +61,12 @@ pub struct RelationOutput {
 pub struct ExtractionOutput {
     pub source_id: String,
     pub source_text_unchanged: bool,
+    /// Confidence provenance is explicit even when all confidence fields are absent.
+    pub calibration_status: String,
     pub entities: Vec<EntityOutput>,
     pub relations: Vec<RelationOutput>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub constraints: Vec<ConstraintOutput>,
 }
 
 impl ExtractionOutput {
@@ -84,6 +111,8 @@ impl AnnotationOverlay {
                 id: entity.id().to_owned(),
                 span: mentions[0],
                 mentions: (mentions.len() > 1).then(|| mentions.to_vec()),
+                confidence: None,
+                raw_score: None,
             });
         }
         let mut relations = Vec::new();
@@ -103,7 +132,8 @@ impl AnnotationOverlay {
                 subject_entity_id: self.entity(subject).id().to_owned(),
                 predicate_id: self.ontology().label(predicate).to_owned(),
                 object_entity_id: self.entity(object).id().to_owned(),
-                confidence: slot.confidence(),
+                confidence: None,
+                raw_score: slot.confidence(),
                 evidence: evidence.clone(),
                 fields_resolved_from_masks: slot.fields_resolved_from_masks().into_iter().map(FieldName::as_str).collect(),
             });
@@ -111,8 +141,10 @@ impl AnnotationOverlay {
         Ok(ExtractionOutput {
             source_id: source_id.to_owned(),
             source_text_unchanged: source.matches(text_raw),
+            calibration_status: "uncalibrated_missing".into(),
             entities,
             relations,
+            constraints: Vec::new(),
         })
     }
 }

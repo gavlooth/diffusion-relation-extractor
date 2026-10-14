@@ -11,7 +11,7 @@
 
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use dre_core::BatchLayout;
+use dre_core::{BatchLayout, Precision, project};
 
 use crate::entities::PairFeatures;
 use crate::plan::SlotTensors;
@@ -27,15 +27,20 @@ pub struct BaselineHeadConfig {
     pub head_dim: usize,
     #[config(default = 64)]
     pub labels: usize,
+    #[config(default = "Precision::Fp32")]
+    pub precision: Precision,
 }
 
 impl BaselineHeadConfig {
     pub fn init(&self, device: &Device) -> BaselineRelationHead {
-        let read = SparseGlobalAttentionConfig::new().with_hidden(self.hidden).with_heads(self.heads).with_head_dim(self.head_dim);
+        // The shared sparse-global component failed its BF16 f64 gradient gate; keep its projections FP32.
+        let read = SparseGlobalAttentionConfig::new()
+            .with_hidden(self.hidden).with_heads(self.heads).with_head_dim(self.head_dim).with_precision(Precision::Fp32);
         BaselineRelationHead {
             read: SparseGlobalAttention2::new(&read, device),
             norm: RmsNormConfig::new(self.hidden).init(device),
             output: LinearConfig::new(self.hidden, self.labels).init(device),
+            mixed: self.precision == Precision::Bf16Mixed,
         }
     }
 }
@@ -45,6 +50,7 @@ pub struct BaselineRelationHead {
     pub read: SparseGlobalAttention2,
     pub norm: RmsNorm,
     pub output: Linear,
+    mixed: bool,
 }
 
 impl BaselineRelationHead {
@@ -72,7 +78,7 @@ impl BaselineRelationHead {
                 slots.outside_document(range.clone()),
             );
             let valid = slots.slot_valid.clone().slice([0..b, range]).unsqueeze_dim::<3>(2);
-            self.output.forward(self.norm.forward(read)) * valid
+            project(&self.output, self.norm.forward(read), self.mixed) * valid
         });
         Tensor::cat(chunks.collect(), 1)
     }

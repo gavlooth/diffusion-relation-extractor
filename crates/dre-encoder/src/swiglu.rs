@@ -14,6 +14,8 @@ use dre_core::BatchLayout;
 
 #[derive(Config, Debug)]
 pub struct SwiGluStageConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     /// Input and output width `d`.
     #[config(default = 512)]
     pub d_model: usize,
@@ -25,6 +27,7 @@ pub struct SwiGluStageConfig {
 impl SwiGluStageConfig {
     pub fn init(&self, device: &Device) -> SwiGluStage {
         SwiGluStage {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             gate_value: SwiGluConfig::new(self.d_model, self.d_ff).with_bias(false).init(device),
             output: LinearConfig::new(self.d_ff, self.d_model).with_bias(false).init(device),
         }
@@ -34,6 +37,7 @@ impl SwiGluStageConfig {
 /// `[B, T, d] → [B, T, d]`, applied per position.
 #[derive(Module, Debug)]
 pub struct SwiGluStage {
+    mixed: bool,
     /// `W_g` (`linear_inner`) and `W_v` (`linear_outer`), both `[d, d_ff]`.
     pub gate_value: SwiGlu,
     /// `W_o: [d_ff, d]`.
@@ -43,7 +47,9 @@ pub struct SwiGluStage {
 impl SwiGluStage {
     /// Padded positions of the output are exactly 0.
     pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
-        let product = self.gate_value.forward(u);
-        self.output.forward(product) * layout.valid.clone()
+        let gate = dre_core::project(&self.gate_value.linear_inner, u.clone(), self.mixed);
+        let value = dre_core::project(&self.gate_value.linear_outer, u, self.mixed);
+        let product = burn::tensor::activation::silu(gate) * value;
+        dre_core::project(&self.output, product, self.mixed) * layout.valid.clone()
     }
 }

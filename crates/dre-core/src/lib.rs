@@ -5,25 +5,77 @@
 //! and padded positions must not influence any valid position.
 
 use burn::prelude::*;
-use burn::tensor::{DeviceKind, TensorData};
+use burn::tensor::{DType, TensorData};
+#[cfg(not(feature = "cuda"))]
+use burn::tensor::DeviceKind;
 
-/// Vulkan adapter 0 reported as an integrated GPU, without gradient tracking.
+/// Selects storage and projection arithmetic; sensitive reductions remain FP32.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Precision {
+    #[default]
+    Fp32,
+    Bf16Mixed,
+}
+
+impl Precision {
+    pub fn dtype(self) -> DType {
+        match self {
+            Self::Fp32 => DType::F32,
+            Self::Bf16Mixed => DType::BF16,
+        }
+    }
+}
+
+/// Explicit mixed projection with FP32 master parameters and bias/reduction boundary.
+/// The casts remain in the autodiff graph, so gradients return to the FP32 parameters.
+pub fn project<const D: usize>(layer: &burn::nn::Linear, input: Tensor<D>, mixed: bool) -> Tensor<D> {
+    if !mixed {
+        return layer.forward(input);
+    }
+    let output = burn::tensor::module::linear(
+        input.cast(DType::BF16),
+        layer.weight.val().cast(DType::BF16),
+        None,
+    ).cast(DType::F32);
+    match &layer.bias {
+        Some(bias) => output + bias.val().unsqueeze(),
+        None => output,
+    }
+}
+
+/// CUDA device 0 with `cuda`; otherwise the default Vulkan integrated adapter.
 pub fn gpu_device() -> Device {
     static CUBECL_ENVIRONMENT: std::sync::Once = std::sync::Once::new();
     CUBECL_ENVIRONMENT.call_once(|| {
         use burn::cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
 
-        // The available plane width changed, so don't reuse persisted tuning choices made
-        // for subgroup-dependent kernels. Keep using persistent tuning in a new namespace.
+        // Kernel selection changed: never reuse Vulkan subgroup choices or CUDA
+        // matmul tuning that silently lowered FP32 operands to TF32.
+        let suffix = if cfg!(feature = "cuda") { "-dre-cuda-ieee-f32-v1" } else { "-dre-plane-width-1" };
         let mut config = CubeClRuntimeConfig::from_current_dir().override_from_env();
-        config.environment.name.push_str("-dre-plane-width-1");
+        #[cfg(feature = "cuda")]
+        {
+            // One backing allocator only: CUDA's async pool can reserve memory
+            // outside the byte count enforced by our CubeCL allocation budget.
+            config.memory.cuda.allocator = burn::cubecl::config::memory::CudaAllocator::Sync;
+        }
+        config.environment.name.push_str(suffix);
         if !CubeClRuntimeConfig::try_set(config) {
+            #[cfg(feature = "cuda")]
+            assert!(
+                matches!(CubeClRuntimeConfig::get().memory.cuda.allocator, burn::cubecl::config::memory::CudaAllocator::Sync),
+                "CUDA allocation safety requires the synchronous backing allocator before runtime initialization"
+            );
             let mut name = CubeClRuntimeConfig::get().environment.name.clone();
-            name.push_str("-dre-plane-width-1");
+            name.push_str(suffix);
             burn::cubecl::environment::activate(name);
         }
     });
-    Device::vulkan(DeviceKind::IntegratedGpu(0))
+    #[cfg(feature = "cuda")]
+    { Device::cuda(0) }
+    #[cfg(not(feature = "cuda"))]
+    { Device::vulkan(DeviceKind::IntegratedGpu(0)) }
 }
 
 /// Document layout of a `[B, T]` batch, kept both on the host (for kernels and planners) and on the device.

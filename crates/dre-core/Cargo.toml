@@ -6,5 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
+[features]
+default = []
+cuda = ["burn/cuda"]
+
 [dependencies]
 burn.workspace = true
+serde = { version = "=1.0.229", features = ["derive"] }

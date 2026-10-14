@@ -20,6 +20,8 @@ use crate::STREAMS;
 
 #[derive(Config, Debug)]
 pub struct OhcReadoutConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     #[config(default = 512)]
     pub d_model: usize,
     /// `ε` of the gate RMS, the gate floor and the output RMSNorm (reference `layernorm_epsilon`).
@@ -33,6 +35,7 @@ impl OhcReadoutConfig {
         // Xavier-uniform limit of the reference `hc_head_fn: [n, n·C]`.
         let limit = (6.0 / (flat + STREAMS) as f64).sqrt();
         OhcReadout {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             d_model: self.d_model,
             epsilon: self.epsilon,
             gate_projection: LinearConfig::new(flat, STREAMS)
@@ -54,6 +57,7 @@ impl OhcReadoutConfig {
 /// Learned contraction of the four streams followed by RMSNorm.
 #[derive(Module, Debug)]
 pub struct OhcReadout {
+    mixed: bool,
     pub d_model: usize,
     pub epsilon: f64,
     /// `W_c: [4d, 4]`.
@@ -68,6 +72,7 @@ pub struct OhcReadout {
 impl OhcReadout {
     /// `[B, T, 4, d] → [B, T, d]`.
     pub fn readout(&self, streams: Tensor<4>) -> Tensor<3> {
+        let streams = streams.cast(burn::tensor::DType::F32);
         let [batch, tokens, stream_count, width] = streams.dims();
         assert_eq!(
             stream_count, STREAMS,
@@ -84,7 +89,7 @@ impl OhcReadout {
             .sqrt()
             .recip();
         let weights = sigmoid(
-            self.gate_projection.forward(flat)
+            dre_core::project(&self.gate_projection, flat, self.mixed)
                 * inverse_rms
                 * self.gate_scale.val().unsqueeze::<3>()
                 + self.gate_bias.val().unsqueeze::<3>(),

@@ -377,6 +377,20 @@ impl SlotPlan {
         self.entities.len()
     }
 
+    /// Number of source documents packed into one row.
+    pub fn documents_in_row(&self, row: usize) -> usize {
+        self.document_ranges[row].len()
+    }
+
+    /// Number of entities (span candidates in pointer mode) belonging to one document.
+    pub fn document_entity_count(&self, row: usize, document: usize) -> usize {
+        let start = self.entity_offsets[row][document];
+        let end = self.entity_offsets[row].get(document + 1).copied()
+            .or_else(|| self.entity_offsets.get(row + 1).and_then(|offsets| offsets.first()).copied())
+            .unwrap_or(self.entities.len());
+        end - start
+    }
+
     /// Number of mentions in the batch.
     pub fn mention_count(&self) -> usize {
         self.mentions.len()
@@ -465,15 +479,14 @@ impl SlotPlan {
             }
         }
 
-        let degree = self.neighbors.iter().map(Vec::len).max().unwrap_or(1);
-        let mut neighbors = vec![0i32; n * degree];
-        let mut neighbor_missing = vec![true; n * degree];
-        for (flat, list) in self.neighbors.iter().enumerate() {
-            for (k, &other) in list.iter().enumerate() {
-                neighbors[flat * degree + k] = other as i32;
-                neighbor_missing[flat * degree + k] = false;
-            }
+        let mut graph_offsets = Vec::with_capacity(n + 1);
+        let mut graph_edges = Vec::with_capacity(self.neighbors.iter().map(Vec::len).sum());
+        graph_offsets.push(0i32);
+        for list in &self.neighbors {
+            graph_edges.extend(list.iter().map(|&other| i32::try_from(other).expect("graph slot index fits i32")));
+            graph_offsets.push(i32::try_from(graph_edges.len()).expect("graph edge count fits i32"));
         }
+        let edges = graph_edges.len();
 
         let mention_count = self.mentions.len();
         let span = self.mentions.iter().map(|mention| mention.last - mention.first + 1).max().unwrap_or(1);
@@ -523,8 +536,8 @@ impl SlotPlan {
             distance_bucket: int(bucket, [n], device),
             direction: int(direction, [n], device),
             confidence: float(confidence, [n, 2], device),
-            neighbors: int(neighbors, [n, degree], device),
-            neighbor_missing: boolean(neighbor_missing, [n, degree], device),
+            graph_offsets: int(graph_offsets, [n + 1], device),
+            graph_edges: int(graph_edges, [edges], device),
             mention_tokens: int(mention_tokens, [mention_count * span], device),
             mention_token_missing: boolean(mention_token_missing, [mention_count, span], device),
             mention_start: int(mention_start, [mention_count], device),
@@ -572,10 +585,10 @@ pub struct SlotTensors {
     pub direction: Tensor<1, Int>,
     /// Subject and object entity confidence, `[N, 2]`.
     pub confidence: Tensor<2>,
-    /// Neighbor flat slot indices `[N, D]` (`D` = largest neighbor count incl. the slot itself) and the
-    /// `true`-means-absent mask `[N, D]`.
-    pub neighbors: Tensor<2, Int>,
-    pub neighbor_missing: Tensor<2, Bool>,
+    /// Exact symmetric entity-sharing adjacency, including self edges, in CSR form.
+    /// Offsets `[N+1]`, flattened neighbor slot indices `[E]`; no maximum-degree padding.
+    pub graph_offsets: Tensor<1, Int>,
+    pub graph_edges: Tensor<1, Int>,
     /// Flat token positions of every mention, `[N_m · L]` (`L` = longest mention), and absent entries `[N_m, L]`.
     pub mention_tokens: Tensor<1, Int>,
     pub mention_token_missing: Tensor<2, Bool>,
@@ -617,8 +630,8 @@ impl SlotTensors {
             distance_bucket: self.distance_bucket.clone().inner(),
             direction: self.direction.clone().inner(),
             confidence: self.confidence.clone().inner(),
-            neighbors: self.neighbors.clone().inner(),
-            neighbor_missing: self.neighbor_missing.clone().inner(),
+            graph_offsets: self.graph_offsets.clone().inner(),
+            graph_edges: self.graph_edges.clone().inner(),
             mention_tokens: self.mention_tokens.clone().inner(),
             mention_token_missing: self.mention_token_missing.clone().inner(),
             mention_start: self.mention_start.clone().inner(),

@@ -6,17 +6,18 @@
 //! â  = a' + W_2 · SiLU(W_1 · RMSNorm(a'))                             W_1: [h, d_graph], W_2: [d_graph, h]
 //! ```
 //!
-//! `N(i)` is the explicit neighbor list of the slot plan: every slot of the same document that shares the subject
-//! or the object entity with slot `i`, `i` included. It is gathered, so the cost is `O(M · degree · h)`; there is no
-//! neighbor cap. The graph runs over all slots of the batch at once, so slot chunking never cuts an edge.
+//! `N(i)` is the exact symmetric entity-sharing graph of the slot plan, with self edges. Fused CSR attention
+//! costs `O(edges · h)` without expanding keys/values to `[slots,degree,h]`. Backward recomputes probabilities
+//! from FP32 LSE and retains only projected Q/K/V, output and LSE. There is no neighbor cap or dropped edge.
 
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use burn::tensor::activation::{silu, softmax};
-use burn::tensor::module::attention;
-use burn::tensor::ops::AttentionModuleOptions;
+use burn::tensor::activation::silu;
+use dre_core::{Precision, project};
 
-use crate::read::{merge_heads, split_heads};
+use crate::read::{exact_read, merge_heads, split_heads};
+use crate::graph_attention::entity_graph_attention;
+use crate::plan::SlotTensors;
 
 #[derive(Config, Debug)]
 pub struct GraphMixerConfig {
@@ -29,6 +30,8 @@ pub struct GraphMixerConfig {
     /// `d_graph`: width of the nonlinear relation update.
     #[config(default = 512)]
     pub graph_hidden: usize,
+    #[config(default = "Precision::Fp32")]
+    pub precision: Precision,
 }
 
 impl GraphMixerConfig {
@@ -45,6 +48,7 @@ impl GraphMixerConfig {
             update_out: LinearConfig::new(self.graph_hidden, self.hidden).init(device),
             heads: self.heads,
             head_dim: self.head_dim,
+            mixed: self.precision == Precision::Bf16Mixed,
         }
     }
 }
@@ -61,41 +65,69 @@ pub struct GraphMixer {
     pub update_out: Linear,
     heads: usize,
     head_dim: usize,
+    mixed: bool,
 }
 
 impl GraphMixer {
-    /// `x: [B, M, h]`; `neighbors: [B·M, D]` flat slot indices, `neighbor_missing: [B·M, D]` (`true` = absent).
-    pub fn forward(&self, x: Tensor<3>, neighbors: Tensor<2, Int>, neighbor_missing: Tensor<2, Bool>) -> Tensor<3> {
+    /// `x: [B, M, h]`; the slot plan provides the exact symmetric entity-sharing CSR graph.
+    pub fn forward(&self, x: Tensor<3>, slots: &SlotTensors) -> Tensor<3> {
         let [b, m, h] = x.dims();
-        let [n, degree] = neighbors.dims();
-        let (heads, head_dim) = (self.heads, self.head_dim);
+        let n = b * m;
         let normed = self.norm.forward(x.clone()).reshape([n, h]);
-        let q = self.query.forward(normed.clone()).reshape([n, 1, heads, head_dim]);
-        let flat_neighbors = neighbors.reshape([n * degree]);
-        let k = self.key.forward(normed.clone()).select(0, flat_neighbors.clone()).reshape([n, degree, heads, head_dim]);
-        let v = self.value.forward(normed).select(0, flat_neighbors).reshape([n, degree, heads, head_dim]);
+        let q = project(&self.query, normed.clone(), self.mixed).reshape([n, self.heads, self.head_dim]);
+        let k = project(&self.key, normed.clone(), self.mixed).reshape([n, self.heads, self.head_dim]);
+        let v = project(&self.value, normed, self.mixed).reshape([n, self.heads, self.head_dim]);
+        let message = entity_graph_attention(q, k, v, slots).reshape([b, m, self.heads * self.head_dim]);
+        self.update(x + project(&self.output, message, self.mixed))
+    }
 
-        let scores = (q * k).sum_dim(3).reshape([n, degree, heads]).mul_scalar(1.0 / (head_dim as f64).sqrt());
-        let mask = neighbor_missing.unsqueeze_dim::<3>(2).expand([n, degree, heads]);
-        let weights = softmax(scores.mask_fill(mask, f32::NEG_INFINITY), 1).unsqueeze_dim::<4>(3);
-        let message = (weights * v).sum_dim(1).reshape([b, m, heads * head_dim]);
-        self.update(x + self.output.forward(message))
+    /// Active-query inference with cached keys/values for every original slot. CSR edges retain their
+    /// original flat slot indices, including stopped neighbors; only active projections are refreshed.
+    /// This is inference-only because asymmetric CSR requires a different backward transpose.
+    pub fn forward_active(
+        &self,
+        x: Tensor<3>,
+        original_indices: Tensor<1, Int>,
+        offsets: Tensor<1, Int>,
+        edges: Tensor<1, Int>,
+        cached_keys: &mut Tensor<3>,
+        cached_values: &mut Tensor<3>,
+    ) -> Tensor<3> {
+        use crate::graph_attention::EntityGraphOps;
+        assert!(!x.device().is_autodiff(), "active graph is inference-only");
+        let [b, m, h] = x.dims();
+        let normed = self.norm.forward(x.clone()).reshape([b * m, h]);
+        let q = project(&self.query, normed.clone(), self.mixed).reshape([b * m, self.heads, self.head_dim]);
+        let k = project(&self.key, normed.clone(), self.mixed).reshape([b * m, self.heads, self.head_dim]);
+        let v = project(&self.value, normed, self.mixed).reshape([b * m, self.heads, self.head_dim]);
+        *cached_keys = cached_keys.clone().select_assign(0, original_indices.clone(), k, burn::tensor::IndexingUpdateOp::Assign);
+        *cached_values = cached_values.clone().select_assign(0, original_indices, v, burn::tensor::IndexingUpdateOp::Assign);
+        let (message, _) = <burn::backend::Dispatch as EntityGraphOps>::entity_graph_forward(
+            q.into_dispatch(), cached_keys.clone().into_dispatch(), cached_values.clone().into_dispatch(),
+            offsets.into_dispatch(), edges.into_dispatch(),
+        );
+        let message = Tensor::<3>::from_dispatch(message).reshape([b, m, self.heads * self.head_dim]);
+        self.update(x + project(&self.output, message, self.mixed))
+    }
+
+    /// Shape of a full graph cache for an adaptive episode.
+    pub fn active_cache(&self, slots: usize, device: &Device) -> (Tensor<3>, Tensor<3>) {
+        let shape = [slots, self.heads, self.head_dim];
+        (Tensor::zeros(shape, device), Tensor::zeros(shape, device))
     }
 
     /// Dense masked version (`[B, M, M]` neighbor matrix, `true` = neighbor). A small-`M` test oracle only.
     pub fn forward_dense(&self, x: Tensor<3>, adjacency: Tensor<3, Bool>) -> Tensor<3> {
-        let [b, m, _] = x.dims();
         let normed = self.norm.forward(x.clone());
-        let q = split_heads(self.query.forward(normed.clone()), self.heads);
-        let k = split_heads(self.key.forward(normed.clone()), self.heads);
-        let v = split_heads(self.value.forward(normed), self.heads);
-        let mask = adjacency.bool_not().unsqueeze_dim::<4>(1).expand([b, self.heads, m, m]);
-        let message = merge_heads(attention(q, k, v, Some(mask), None, AttentionModuleOptions::default()));
-        self.update(x + self.output.forward(message))
+        let q = split_heads(project(&self.query, normed.clone(), self.mixed), self.heads);
+        let k = split_heads(project(&self.key, normed.clone(), self.mixed), self.heads);
+        let v = split_heads(project(&self.value, normed, self.mixed), self.heads);
+        let message = merge_heads(exact_read(q, k, v, adjacency.bool_not()));
+        self.update(x + project(&self.output, message, self.mixed))
     }
 
     fn update(&self, x: Tensor<3>) -> Tensor<3> {
-        let hidden = silu(self.update_in.forward(self.update_norm.forward(x.clone())));
-        x + self.update_out.forward(hidden)
+        let hidden = silu(project(&self.update_in, self.update_norm.forward(x.clone()), self.mixed));
+        x + project(&self.update_out, hidden, self.mixed)
     }
 }

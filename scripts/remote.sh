@@ -11,8 +11,13 @@ repo_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 remote_dir='~/code/diffusion-relation-extractor'
 
 # `--delete` makes the remote copy mirror the local tree. Excluded paths (build output, VCS) are kept, and so is
-# `runs/`: training runs on the remote write their bundles and logs there.
-rsync -az --delete --filter='P /runs/' --exclude='/target/' --exclude='/.jj/' "$repo_root/" "dgx-christos:${remote_dir}/"
+# `runs/` (excluded, so neither copied nor deleted): training runs on the remote write their bundles and logs there.
+# Several agents call this script at once; concurrent `--delete` syncs remove each other's temporary files, so
+# only one sync runs at a time. The remote command itself runs outside the lock.
+(
+  flock 9
+  rsync -az --delete --exclude='/runs/' --exclude='/target/' --exclude='/.jj/' "$repo_root/" "dgx-christos:${remote_dir}/"
+) 9>"${TMPDIR:-/tmp}/dre-remote-sync.lock"
 
 printf -v remote_command '%q ' "$@"
 ssh dgx-christos "cd ${remote_dir} && CARGO_BUILD_JOBS=12 ${remote_command}"

@@ -20,6 +20,7 @@ fn relation_rows(model: &RelationExtractor) {
     let pairs = &model.pairs;
     row("pair encoder (mention/entity pooling, pair features)", pairs.num_params());
     row("baseline head (phase 1)", model.baseline.num_params());
+    row("graph energy (local, pair and soft-rule coefficients)", model.energy.num_params());
     let denoiser = &model.denoiser;
     row(
         "denoiser: evidence value/key projections",

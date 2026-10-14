@@ -16,6 +16,8 @@ use dre_core::BatchLayout;
 
 #[derive(Config, Debug)]
 pub struct FactorizedEmbeddingConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     /// Tokenizer vocabulary size `V`, including specials and byte-fallback pieces.
     #[config(default = 131072)]
     pub vocab_size: usize,
@@ -30,6 +32,7 @@ pub struct FactorizedEmbeddingConfig {
 impl FactorizedEmbeddingConfig {
     pub fn init(&self, device: &Device) -> FactorizedEmbedding {
         FactorizedEmbedding {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             table: EmbeddingConfig::new(self.vocab_size, self.embedding_dim).init(device),
             projection: LinearConfig::new(self.embedding_dim, self.d_model).with_bias(false).init(device),
         }
@@ -38,6 +41,7 @@ impl FactorizedEmbeddingConfig {
 
 #[derive(Module, Debug)]
 pub struct FactorizedEmbedding {
+    mixed: bool,
     /// `E: [V, d_emb]`.
     pub table: Embedding,
     /// `P: [d_emb, d]`, no bias.
@@ -56,6 +60,6 @@ impl FactorizedEmbedding {
             [layout.host.batch(), layout.host.tokens()],
             "input ids [B, T] differ from the batch layout"
         );
-        self.projection.forward(self.table.forward(input_ids.clone())) * layout.valid.clone()
+        dre_core::project(&self.projection, self.table.forward(input_ids.clone()), self.mixed) * layout.valid.clone()
     }
 }

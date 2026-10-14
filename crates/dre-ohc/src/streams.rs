@@ -11,6 +11,8 @@ use crate::STREAMS;
 
 #[derive(Config, Debug)]
 pub struct StreamInitConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     #[config(default = 512)]
     pub d_model: usize,
     /// Standard deviation of the initial perturbation of scales (around 1) and offsets (around 0).
@@ -21,6 +23,7 @@ pub struct StreamInitConfig {
 impl StreamInitConfig {
     pub fn init(&self, device: &Device) -> StreamInit {
         StreamInit {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             scales: Initializer::Normal {
                 mean: 1.0,
                 std: self.perturbation_std,
@@ -38,6 +41,7 @@ impl StreamInitConfig {
 /// `[B, T, d] → [B, T, 4, d]` stream initialization.
 #[derive(Module, Debug)]
 pub struct StreamInit {
+    mixed: bool,
     /// `[4, d]`.
     pub scales: Param<Tensor<2>>,
     /// `[4, d]`.
@@ -52,8 +56,9 @@ impl StreamInit {
             width, d_model,
             "feature width {width} differs from the configured {d_model}"
         );
-        let streams = features.unsqueeze_dim::<4>(2) * self.scales.val().unsqueeze::<4>()
+        let streams = features.cast(burn::tensor::DType::F32).unsqueeze_dim::<4>(2) * self.scales.val().unsqueeze::<4>()
             + self.offsets.val().unsqueeze::<4>();
-        streams * layout.valid.clone().unsqueeze_dim::<4>(3)
+        let streams = streams * layout.valid.clone().unsqueeze_dim::<4>(3);
+        if self.mixed { streams.cast(burn::tensor::DType::BF16) } else { streams }
     }
 }

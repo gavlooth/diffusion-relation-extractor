@@ -116,3 +116,53 @@ Signature: claude-opus-5-5 (omp)
   `src/extract.rs` explicit empty-source error.
 
 Signature: claude-opus-5-5 (omp)
+
+## 2026-10-14 — v1.3 relay attention implemented, Astra code review cycles, production data plan
+
+- **Code:** stages 6/11 hybrid local + 16 per-document relays (CubeCL kernel; relay state `[docs,16,4,512]`
+  passed through elsewhere); `SparseGlobalAttention1/2` named modules; encoder 59,370,551 parameters.
+- **Astra code review:** cycle 1 NOT CLEAN (6: attention backward ignored gradient strides, relay grad
+  layout, dispatch limits, clone-only relay test, self-conditioning gate, loose GDN tolerances) → cycle 2 NOT
+  CLEAN (4: excess workgroups, duplicate GDN writes across plane units, attention dispatch overflow, empty
+  baseline batch) → cycle 3 NOT CLEAN (forced-split test ordering) → cycle 4 **CLEAN**. Fix tests ran on the
+  Spark, one process each; Xid count stable at 21.
+- **Spark notes:** stale `encoder_gradients` processes from earlier sessions held a wedged context and
+  blocked runs (killed). Unfiltered `attention_kernel` in one process still triggers Xid 109; per-size runs
+  pass. Re-run unfiltered `attention_kernel` and `encoder_gradients_default_encoder` on the local Intel GPU
+  when the user is away.
+- **Data:** `docs/data_sources.md` — own 131,072 Unigram on FineWeb-2 + FineWeb + Wikipedia (no existing LLM
+  tokenizer fits: Gemma is BPE, umT5 has 256k pieces + dummy prefix); XLM-R base teacher; SREDFM silver +
+  REDFM, Re-DocRED, KLUE-RE, WebRED gold. Licence decisions pending (its §5.5).
+- **Next:** user licence decisions; then tokenizer training, data pipeline, phase-0 pretraining.
+
+Signature: claude-opus-5-5 (omp)
+
+## 2026-10-14/15 — Production data, tokenizer, new features, CUDA, production training launched
+
+- **Data:** 12.05M documents / 49.6M relations prepared on the Spark (`docs/relations_data.md`, manifests);
+  LLM-checked (GPT-6 Luna agents) silver eval sets for 11 languages, 10,359 supported relations.
+- **Tokenizer:** 131,072-piece Unigram in `models/tokenizer/`, all spec contract checks pass.
+- **Features added before training (user requirement):** span proposer + masked-pointer mode (M10), energy
+  guidance + Wikidata-mandatory exact constraints (M13), confidence-based refinement + adaptive stopping (A8,
+  off by default until real-data evidence), calibration bound to weights and posterior policy.
+- **Backend:** `cuda` feature for the Spark (Vulkan stays default); FP32 (BF16 failed gates and was slower);
+  vendored fixes: cubecl-cuda allocator cap (70 GB / 30 GB reserve), cubek-matmul and burn-cubecl FP32
+  precision, burn-cubecl-fusion fused-Select broadcast index bug (caused CUDA 700 / Xid 31 on real data).
+- **Spark:** kernel rolled back 7.0.0-1019 → 6.17.0-1032 (known GB10 memory regression; CMA restored), 7.0
+  meta-packages held; parallax-vision, parallax-whisper, classifier llama-server/shim and gliner disabled by
+  user request. Earlier OOM reboot was caused by the dense graph step (fixed with CSR graph attention).
+- **Astra review:** cycle 5 NOT CLEAN (validation ≠ extraction path, phase-1 best, pointer-loss
+  normalization, calibration policy binding, evidence alternatives, self-conditioning schedule) → fixed →
+  CLEAN at source level; all GPU regressions pass on the Spark.
+- **Production run:** `dre-prod-training.service` started 2026-10-15 11:57 UTC; shape row 512, 128 docs,
+  no accumulation; phase 1 42.76M tokens (5/6 SREDFM warm-start, 1/6 gold consolidation), phase 2 42.76M;
+  estimated end 2026-10-17 11:56 UTC. First hour: loss 8.40 → 2.16, ~1,000 tokens/s, 0 restarts, CUDA pool
+  peak 63.3 GB, min MemAvailable 56.7 GB. At step 250: loss 2.15, native-validation F1 0.10 (phase 1).
+  Only `latest/` and `best/` kept; `best/` only from phase-2 extraction-path evaluation.
+  Status: `ssh dgx-christos 'cd ~/code/diffusion-relation-extractor && python3 scripts/prod_service.py status'`;
+  stop: `... prod_service.py stop`.
+- **Risks:** CUDA pool peak (63.3 GB) is close to the 70 GB cap — an allocation refusal crashes the step and
+  the service resumes from `latest/` (≤15 min lost). Adaptive refinement not yet validated on real data.
+- **Not done:** long documents (M11), evaluation suite/ablations (M14), XLM-R phase-0 pretraining.
+
+Signature: claude-opus-5-5 (omp)

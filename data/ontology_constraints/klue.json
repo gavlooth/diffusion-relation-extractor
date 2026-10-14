@@ -1,0 +1,183 @@
+{
+  "version": 1,
+  "namespace": "klue",
+  "rules": [],
+  "candidates": [
+    {
+      "rule": {
+        "kind": "type_domain_range",
+        "label": "klue:org:alternate_names",
+        "domain": [
+          "ORG"
+        ],
+        "range": [
+          "DAT",
+          "LOC",
+          "NOH",
+          "ORG",
+          "PER",
+          "POH"
+        ]
+      },
+      "support": 1314,
+      "opportunities": 1314,
+      "violations": 0,
+      "active": false,
+      "source": "decontaminated training only; ontology review required"
+    },
+    {
+      "rule": {
+        "kind": "type_domain_range",
+        "label": "klue:org:member_of",
+        "domain": [
+          "ORG"
+        ],
+        "range": [
+          "DAT",
+          "LOC",
+          "NOH",
+          "ORG",
+          "PER",
+          "POH"
+        ]
+      },
+      "support": 1854,
+      "opportunities": 1854,
+      "violations": 0,
+      "active": false,
+      "source": "decontaminated training only; ontology review required"
+    },
+    {
+      "rule": {
+        "kind": "type_domain_range",
+        "label": "klue:org:place_of_headquarters",
+        "domain": [
+          "ORG",
+          "PER"
+        ],
+        "range": [
+          "DAT",
+          "LOC",
+          "NOH",
+          "ORG",
+          "PER",
+          "POH"
+        ]
+      },
+      "support": 1194,
+      "opportunities": 1194,
+      "violations": 0,
+      "active": false,
+      "source": "decontaminated training only; ontology review required"
+    },
+    {
+      "rule": {
+        "kind": "type_domain_range",
+        "label": "klue:org:top_members/employees",
+        "domain": [
+          "ORG",
+          "PER"
+        ],
+        "range": [
+          "LOC",
+          "NOH",
+          "ORG",
+          "PER",
+          "POH"
+        ]
+      },
+      "support": 4270,
+      "opportunities": 4270,
+      "violations": 0,
+      "active": false,
+      "source": "decontaminated training only; ontology review required"
+    },
+    {
+      "rule": {
+        "kind": "type_domain_range",
+        "label": "klue:per:date_of_birth",
+        "domain": [
+          "PER"
+        ],
+        "range": [
+          "DAT",
+          "NOH"
+        ]
+      },
+      "support": 1125,
+      "opportunities": 1125,
+      "violations": 0,
+      "active": false,
+      "source": "decontaminated training only; ontology review required"
+    },
+    {
+      "rule": {
+        "kind": "type_domain_range",
+        "label": "klue:per:employee_of",
+        "domain": [
+          "PER"
+        ],
+        "range": [
+          "DAT",
+          "LOC",
+          "NOH",
+          "ORG",
+          "PER",
+          "POH"
+        ]
+      },
+      "support": 3541,
+      "opportunities": 3541,
+      "violations": 0,
+      "active": false,
+      "source": "decontaminated training only; ontology review required"
+    },
+    {
+      "rule": {
+        "kind": "type_domain_range",
+        "label": "klue:per:origin",
+        "domain": [
+          "PER"
+        ],
+        "range": [
+          "DAT",
+          "LOC",
+          "NOH",
+          "ORG",
+          "PER",
+          "POH"
+        ]
+      },
+      "support": 1230,
+      "opportunities": 1230,
+      "violations": 0,
+      "active": false,
+      "source": "decontaminated training only; ontology review required"
+    },
+    {
+      "rule": {
+        "kind": "type_domain_range",
+        "label": "klue:per:title",
+        "domain": [
+          "PER"
+        ],
+        "range": [
+          "DAT",
+          "LOC",
+          "NOH",
+          "ORG",
+          "PER",
+          "POH"
+        ]
+      },
+      "support": 2100,
+      "opportunities": 2100,
+      "violations": 0,
+      "active": false,
+      "source": "decontaminated training only; ontology review required"
+    }
+  ],
+  "notes": [
+    "KLUE has no published mandatory ontology rules; empirical candidates remain inactive."
+  ]
+}

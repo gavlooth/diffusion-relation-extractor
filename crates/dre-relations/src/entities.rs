@@ -15,6 +15,7 @@
 use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::softmax;
+use dre_core::{Precision, project};
 
 use crate::plan::{DISTANCE_BUCKETS, SlotTensors};
 
@@ -29,6 +30,8 @@ pub struct PairEncoderConfig {
     /// Number of known entity types; 0 disables type embeddings.
     #[config(default = 0)]
     pub entity_types: usize,
+    #[config(default = "Precision::Fp32")]
+    pub precision: Precision,
 }
 
 impl PairEncoderConfig {
@@ -44,6 +47,7 @@ impl PairEncoderConfig {
             pair_projection: LinearConfig::new(3 * h + self.distance_features + 2, h).init(device),
             hidden: h,
             entity_types: self.entity_types,
+            mixed: self.precision == Precision::Bf16Mixed,
         }
     }
 }
@@ -63,6 +67,7 @@ pub struct PairEncoder {
     pub pair_projection: Linear,
     hidden: usize,
     entity_types: usize,
+    mixed: bool,
 }
 
 /// Entity vectors and the pair features of every slot.
@@ -89,9 +94,7 @@ impl PairEncoder {
         let [mention_count, span] = slots.mention_token_missing.dims();
 
         let tokens = flat.clone().select(0, slots.mention_tokens.clone()).reshape([mention_count, span, h]);
-        let scores = self
-            .span_score
-            .forward(tokens.clone())
+        let scores = project(&self.span_score, tokens.clone(), self.mixed)
             .reshape([mention_count, span])
             .mask_fill(slots.mention_token_missing.clone(), f32::NEG_INFINITY);
         let weights = softmax(scores, 1).unsqueeze_dim::<3>(2);
@@ -99,7 +102,7 @@ impl PairEncoder {
 
         let start = flat.clone().select(0, slots.mention_start.clone());
         let end = flat.select(0, slots.mention_end.clone());
-        self.mention_projection.forward(Tensor::cat(vec![start, end, pooled], 1))
+        project(&self.mention_projection, Tensor::cat(vec![start, end, pooled], 1), self.mixed)
     }
 
     /// `e_i` for every entity, `[N_e, h]`, from mention vectors `[N_m, h]`.
@@ -107,9 +110,7 @@ impl PairEncoder {
         let [entity_count, per_entity] = slots.entity_mention_missing.dims();
         let h = self.hidden;
         let gathered = mentions.select(0, slots.entity_mentions.clone()).reshape([entity_count, per_entity, h]);
-        let scores = self
-            .mention_score
-            .forward(gathered.clone())
+        let scores = project(&self.mention_score, gathered.clone(), self.mixed)
             .reshape([entity_count, per_entity])
             .mask_fill(slots.entity_mention_missing.clone(), f32::NEG_INFINITY);
         let weights = softmax(scores, 1).unsqueeze_dim::<3>(2);
@@ -139,7 +140,7 @@ impl PairEncoder {
             + self.direction_embedding.weight.val().select(0, slots.direction.clone());
         let product = subject.clone() * object.clone();
         let input = Tensor::cat(vec![subject, object, product, distance, slots.confidence.clone()], 1);
-        self.pair_projection.forward(input).reshape([b, m, h]) * slots.slot_valid.clone().unsqueeze_dim::<3>(2)
+        project(&self.pair_projection, input, self.mixed).reshape([b, m, h]) * slots.slot_valid.clone().unsqueeze_dim::<3>(2)
     }
 
     /// Entity vectors and pair features from `H_final: [B, T, h]`.

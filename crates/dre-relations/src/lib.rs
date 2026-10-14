@@ -17,20 +17,32 @@
 pub mod baseline;
 pub mod decode;
 pub mod denoiser;
+pub mod diffusion_scheduler;
 pub mod entities;
+pub mod energy_guidance;
+pub mod factor_constraints;
 pub mod graph;
+mod graph_attention;
 pub mod plan;
+pub mod pointer;
 pub mod read;
 pub mod sparse_global_attention;
+pub mod span_proposer;
 pub mod state;
 pub mod training;
+
+#[cfg(test)]
+mod graph_attention_tests;
 
 pub use baseline::{BaselineHeadConfig, BaselineRelationHead};
 pub use decode::{SlotPrediction, decode};
 pub use denoiser::{AnnotationDenoiser, AnnotationDenoiserConfig, DenoiseOutput, DocumentCache};
+pub use diffusion_scheduler::{AdaptiveConfig, RefinementPolicy, ScheduledOutput, ScheduledPointerOutput, StopTracker};
 pub use entities::{PairEncoder, PairEncoderConfig, PairFeatures};
 pub use graph::{GraphMixer, GraphMixerConfig};
 pub use plan::{Candidates, DocumentEntities, Entity, PlanError, Slot, SlotPlan, SlotTensors, TokenSpan};
+pub use pointer::{PointerBank, PointerDenoiseOutput, PointerHead, PointerLogits, PointerState, PointerStepOutput, PointerTargets, PointerTrainingLoss, pointer_loss};
+pub use span_proposer::{ProposalDocument, SpanBank, SpanProposal, SpanProposer, SpanProposerConfig, SpanScores, SpanTargets, proposal_entities, span_proposal_loss, threshold_for_recall};
 pub use sparse_global_attention::{
     SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig, SparseGlobalAttentionInfo,
 };

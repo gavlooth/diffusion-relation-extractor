@@ -41,7 +41,8 @@ fn oracle(x: &[f64], wg: &[f64], wv: &[f64], wo: &[f64], d: usize, d_ff: usize) 
 fn swiglu_matches_f64_oracle() {
     let device = gpu_device().autodiff();
     let (d, d_ff) = (24, 56);
-    let stage = SwiGluStageConfig::new().with_d_model(d).with_d_ff(d_ff).init(&device);
+    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    let stage = SwiGluStageConfig::new().with_precision(precision).with_d_model(d).with_d_ff(d_ff).init(&device);
     assert_eq!(stage.num_params(), 3 * d * d_ff);
     let (wg, wv, wo) = (
         host(stage.gate_value.linear_inner.weight.val()),

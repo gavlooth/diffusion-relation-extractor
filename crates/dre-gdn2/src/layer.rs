@@ -9,9 +9,12 @@ use dre_core::BatchLayout;
 use crate::reference::{HEADS, KEY_DIM, VALUE_DIM};
 
 const WIDTH: usize = 512;
+const DEFAULT_SCAN: &str = "chunked";
 
 #[derive(Config, Debug)]
 pub struct Gdn2BidirectionalConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     #[config(default = 512)]
     pub d_model: usize,
     #[config(default = 4)]
@@ -24,6 +27,11 @@ pub struct Gdn2BidirectionalConfig {
     pub conv_width: usize,
     #[config(default = 32)]
     pub checkpoint_interval: usize,
+    /// `serial` retains the tokenwise oracle; `chunked` enables chunkwise WY.
+    /// Optional storage lets checkpoints written before this switch load without
+    /// changing their parameter records. Omission uses the gated default.
+    #[config(default = "Some(DEFAULT_SCAN.to_string())")]
+    pub scan: Option<String>,
     #[config(default = 1e-5)]
     pub norm_epsilon: f64,
 }
@@ -36,27 +44,35 @@ impl Gdn2BidirectionalConfig {
         assert_eq!(self.value_dim, VALUE_DIM);
         assert!(self.conv_width > 0);
         assert!(self.checkpoint_interval > 0);
+        let scan = self.scan.as_deref().unwrap_or(DEFAULT_SCAN);
+        assert!(matches!(scan, "serial" | "chunked"), "gdn2.scan must be serial or chunked");
         let direction = || Direction::init(self, device);
         Gdn2Bidirectional {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             forward: direction(),
             reverse: direction(),
             output: linear(self.d_model, self.d_model, false).init(device),
             checkpoint_interval: self.checkpoint_interval,
+            chunked: scan == "chunked",
         }
     }
 }
 
 #[derive(Module, Debug)]
 pub struct Gdn2Bidirectional {
+    mixed: bool,
     forward: Direction,
     reverse: Direction,
     output: Linear,
     #[module(skip)]
     checkpoint_interval: usize,
+    #[module(skip)]
+    chunked: bool,
 }
 
 #[derive(Module, Debug)]
 struct Direction {
+    mixed: bool,
     q: Linear,
     k: Linear,
     v: Linear,
@@ -98,6 +114,7 @@ impl Direction {
             })
             .collect();
         Self {
+            mixed: config.precision == dre_core::Precision::Bf16Mixed,
             q: linear(config.d_model, key_width, false).init(device),
             k: linear(config.d_model, key_width, false).init(device),
             v: linear(config.d_model, value_width, false).init(device),
@@ -126,19 +143,19 @@ impl Direction {
     ) -> (Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>) {
         let [batch, tokens, _] = input.dims();
         let q = burn::tensor::activation::silu(causal_depthwise(
-            self.q.forward(input.clone()),
+            dre_core::project(&self.q, input.clone(), self.mixed),
             self.q_conv.val(),
             layout,
             self.conv_width,
         ));
         let k = burn::tensor::activation::silu(causal_depthwise(
-            self.k.forward(input.clone()),
+            dre_core::project(&self.k, input.clone(), self.mixed),
             self.k_conv.val(),
             layout,
             self.conv_width,
         ));
         let v = burn::tensor::activation::silu(causal_depthwise(
-            self.v.forward(input.clone()),
+            dre_core::project(&self.v, input.clone(), self.mixed),
             self.v_conv.val(),
             layout,
             self.conv_width,
@@ -146,18 +163,17 @@ impl Direction {
         let q = normalize_heads(q.reshape([batch, tokens, HEADS, KEY_DIM]));
         let k = normalize_heads(k.reshape([batch, tokens, HEADS, KEY_DIM]));
         let v = v.reshape([batch, tokens, HEADS, VALUE_DIM]);
-        let decay = self
-            .decay
-            .forward(self.decay_hidden.forward(input.clone()))
-            .reshape([batch, tokens, HEADS, KEY_DIM]);
+        let decay = dre_core::project(
+            &self.decay, dre_core::project(&self.decay_hidden, input.clone(), self.mixed), self.mixed,
+        ).reshape([batch, tokens, HEADS, KEY_DIM]);
         let a_log = self.a_log.val().exp().reshape([1, 1, HEADS, 1]);
         let dt = self.dt_bias.val().reshape([1, 1, HEADS, KEY_DIM]);
         let alpha = (a_log * burn::tensor::activation::softplus(decay + dt, 1.0))
             .neg()
             .exp();
-        let erase = burn::tensor::activation::sigmoid(self.erase.forward(input.clone()))
+        let erase = burn::tensor::activation::sigmoid(dre_core::project(&self.erase, input.clone(), self.mixed))
             .reshape([batch, tokens, HEADS, KEY_DIM]);
-        let write = burn::tensor::activation::sigmoid(self.write.forward(input))
+        let write = burn::tensor::activation::sigmoid(dre_core::project(&self.write, input, self.mixed))
             .reshape([batch, tokens, HEADS, VALUE_DIM]);
         (q, k, v, alpha, erase, write)
     }
@@ -166,16 +182,18 @@ impl Direction {
         let [batch, tokens, _, _] = recurrent.dims();
         let values = self
             .output_norm
-            .forward(recurrent)
+            .forward(recurrent.cast(burn::tensor::DType::F32))
             .reshape([batch, tokens, HEADS * VALUE_DIM]);
-        let gate_values = self.output_gate_hidden.forward(input);
-        let gate = burn::tensor::activation::silu(self.output_gate.forward(gate_values))
+        let gate_values = dre_core::project(&self.output_gate_hidden, input, self.mixed);
+        let gate = burn::tensor::activation::silu(dre_core::project(&self.output_gate, gate_values, self.mixed))
             .reshape([batch, tokens, HEADS * VALUE_DIM]);
         values * gate
     }
 
-    fn forward(&self, input: Tensor<3>, layout: &BatchLayout, interval: usize) -> Tensor<4> {
+    fn forward(&self, input: Tensor<3>, layout: &BatchLayout, interval: usize, chunked: bool) -> Tensor<4> {
         let (q, k, v, alpha, erase, write) = self.gates(input, layout);
+        let dtype = if self.mixed { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
+        let (q, k, v) = (q.cast(dtype), k.cast(dtype), v.cast(dtype));
         crate::ops::gdn2_scan(
             q,
             k,
@@ -186,6 +204,7 @@ impl Direction {
             layout.doc_start.clone(),
             layout.doc_end.clone(),
             interval,
+            chunked,
         )
     }
 }
@@ -193,12 +212,12 @@ impl Direction {
 impl Gdn2Bidirectional {
     pub fn forward(&self, input: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         let reversed_input = reverse_within_documents(input.clone(), layout);
-        let forward = self.forward.forward(input.clone(), layout, self.checkpoint_interval);
-        let reverse = self.reverse.forward(reversed_input.clone(), layout, self.checkpoint_interval);
+        let forward = self.forward.forward(input.clone(), layout, self.checkpoint_interval, self.chunked);
+        let reverse = self.reverse.forward(reversed_input.clone(), layout, self.checkpoint_interval, self.chunked);
         let forward = self.forward.finish(forward, input);
         let reverse = self.reverse.finish(reverse, reversed_input);
         let reverse = reverse_within_documents(reverse, layout);
-        self.output.forward(Tensor::cat(vec![forward, reverse], 2)) * layout.valid.clone()
+        dre_core::project(&self.output, Tensor::cat(vec![forward, reverse], 2), self.mixed) * layout.valid.clone()
     }
 }
 
@@ -822,7 +841,18 @@ mod tests {
 
     #[test]
     fn gdn2_layer_matches_f64() {
+        check_layer_matches_f64("serial");
+    }
+
+    #[test]
+    fn gdn2_chunked_layer_matches_f64() {
+        check_layer_matches_f64("chunked");
+    }
+
+    fn check_layer_matches_f64(scan: &str) {
         let device = dre_core::gpu_device().autodiff();
+        let bf16 = scan == "serial" && std::env::var_os("DRE_BF16_GATE").is_some();
+        let precision = if bf16 { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
         for tokens in [5usize, 33] {
             let first = (tokens - 1) / 2;
             let second = tokens - first - 1;
@@ -844,7 +874,7 @@ mod tests {
                 TensorData::new(input_values.clone(), [1, tokens, 512]),
                 &device,
             ).require_grad();
-            let mut layer = Gdn2BidirectionalConfig::new().init(&device);
+            let mut layer = Gdn2BidirectionalConfig::new().with_precision(precision).with_scan(Some(scan.to_string())).init(&device);
             fill_model(&mut layer, &device);
             let oracle = FModel::from_gpu(&layer);
             let expected = oracle.forward(&input_f64, tokens, &starts, &ends);
@@ -866,7 +896,7 @@ mod tests {
             }
             let rms = (squared / valid_count as f64).sqrt();
             let s0 = (baseline_squared / valid_count as f64).sqrt();
-            let atol = 1e-5 * rms.max(s0);
+            let atol = if bf16 { 1e-2 } else { 1e-5 } * rms.max(s0);
             let mut max_abs = 0.0f64;
             let mut max_rel = 0.0f64;
             let mut passed = true;
@@ -875,7 +905,7 @@ mod tests {
                 let error = (f64::from(actual) - reference).abs();
                 max_abs = max_abs.max(error);
                 if reference.abs() > atol { max_rel = max_rel.max(error / reference.abs()); }
-                passed &= error <= atol + 1e-4 * reference.abs();
+                passed &= error <= atol + if bf16 { 1e-2 } else { 1e-4 } * reference.abs();
             }
             println!("GDN2 layer f64 T={tokens}: max_abs={max_abs:.3e}, max_rel={max_rel:.3e}, rms={rms:.3e}, s0={s0:.3e}, atol={atol:.3e}");
             assert!(passed, "T={tokens}, full-layer output differs from f64 oracle");
@@ -901,7 +931,9 @@ mod tests {
                     - oracle.forward(&minus, tokens, &starts, &ends).iter().sum::<f64>()) / (2.0 * h);
                 let gpu_directional = input_grad.iter().zip(&vector)
                     .map(|(&g, &v)| f64::from(g) * v).sum::<f64>();
-                let tolerance = 1e-7 * gradient_norm + 1e-6 * derivative.abs();
+                let tolerance = if bf16 { 1e-2 } else { 1e-7 } * gradient_norm
+                    + if bf16 { 1e-2 } else { 1e-6 } * derivative.abs();
+                println!("GDN2 directional T={tokens} BF16={bf16} direction={direction} error={:.3e} tolerance={tolerance:.3e}", (gpu_directional - derivative).abs());
                 assert!((gpu_directional - derivative).abs() <= tolerance,
                     "T={tokens}, input direction {direction}: gpu={gpu_directional}, f64={derivative}, tolerance={tolerance}");
             }
@@ -946,7 +978,9 @@ mod tests {
                     - minus.forward(&input_f64, tokens, &starts, &ends).iter().sum::<f64>()) / (2.0 * h);
                 let gradient_rms = (gradient.iter().map(|&x| f64::from(x).powi(2)).sum::<f64>()
                     / gradient.len() as f64).sqrt();
-                let tolerance = 1e-5 * gradient_rms + 1e-4 * numerical.abs();
+                let tolerance = if bf16 { 1e-2 } else { 1e-5 } * gradient_rms
+                    + if bf16 { 1e-2 } else { 1e-4 } * numerical.abs();
+                println!("GDN2 parameter T={tokens} BF16={bf16} group={group} error={:.3e} tolerance={tolerance:.3e}", (f64::from(gradient[index]) - numerical).abs());
                 assert!((f64::from(gradient[index]) - numerical).abs() <= tolerance,
                     "T={tokens}, parameter group {group}[{index}] gpu={}, f64={numerical}, tolerance={tolerance}", gradient[index]);
             }

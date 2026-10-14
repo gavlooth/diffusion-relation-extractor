@@ -29,6 +29,8 @@ pub const FINAL_BANK_STAGE: usize = STAGE_COUNT;
 
 #[derive(Config, Debug)]
 pub struct Backbone15Config {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     /// Width `d` of every stream, operator and bank.
     #[config(default = 512)]
     pub d_model: usize,
@@ -92,22 +94,24 @@ impl Backbone15Config {
             .kinds()
             .iter()
             .map(|&kind| BackboneStage {
-                ohc: self.ohc.init(device),
+                // These standalone mixed candidates failed their original f64 gates.
+                // Keep their FP32 paths without downgrading the passing operators.
+                ohc: self.ohc.clone().with_precision(dre_core::Precision::Fp32).init(device),
                 operator: match kind {
-                    OperatorKind::LocalAttention => StageOperator::LocalAttention(self.local_attention.init(device)),
-                    OperatorKind::LocalGlobalRelaySparse => StageOperator::LocalGlobalRelaySparse(self.relay_attention.init(device)),
-                    OperatorKind::Wavelet => StageOperator::Wavelet(self.wavelet.init(device)),
-                    OperatorKind::Lngram => StageOperator::Lngram(self.lngram.init(device)),
-                    OperatorKind::Gdn2 => StageOperator::Gdn2(self.gdn2.init(device)),
-                    OperatorKind::SwiGlu => StageOperator::SwiGlu(self.swiglu.init(device)),
+                    OperatorKind::LocalAttention => StageOperator::LocalAttention(self.local_attention.clone().with_precision(self.precision).init(device)),
+                    OperatorKind::LocalGlobalRelaySparse => StageOperator::LocalGlobalRelaySparse(self.relay_attention.clone().with_precision(self.precision).init(device)),
+                    OperatorKind::Wavelet => StageOperator::Wavelet(self.wavelet.clone().with_precision(dre_core::Precision::Fp32).init(device)),
+                    OperatorKind::Lngram => StageOperator::Lngram(self.lngram.clone().with_precision(self.precision).init(device)),
+                    OperatorKind::Gdn2 => StageOperator::Gdn2(self.gdn2.clone().with_precision(dre_core::Precision::Fp32).init(device)),
+                    OperatorKind::SwiGlu => StageOperator::SwiGlu(self.swiglu.clone().with_precision(self.precision).init(device)),
                 },
             })
             .collect();
         Ok(Backbone15 {
             stages,
-            relay_init: self.relay_init.init(device),
-            early_readout: self.readout.init(device),
-            final_readout: self.readout.init(device),
+            relay_init: self.relay_init.clone().with_precision(self.precision).init(device),
+            early_readout: self.readout.clone().with_precision(dre_core::Precision::Fp32).init(device),
+            final_readout: self.readout.clone().with_precision(dre_core::Precision::Fp32).init(device),
         })
     }
 }

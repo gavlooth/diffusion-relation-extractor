@@ -1,4 +1,4 @@
-//! Synthetic multilingual relation documents (PLAN D2: no licensed data yet).
+//! Synthetic multilingual regression documents; production training uses prepared released relation records.
 //!
 //! Each document is a few template sentences in one of six scripts (Latin, Greek, Arabic, Devanagari, Han,
 //! Cyrillic) about invented people, organizations and places. Relation sentences carry a gold label

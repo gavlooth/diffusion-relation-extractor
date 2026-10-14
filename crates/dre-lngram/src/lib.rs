@@ -32,6 +32,8 @@ pub enum SurrogateGradient {
 /// Configuration of one Lngram module. Defaults are the spec §3.3 / §13 values.
 #[derive(Config, Debug)]
 pub struct LngramConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     /// Width of the input and output features.
     #[config(default = 512)]
     pub d_model: usize,
@@ -111,6 +113,7 @@ impl LngramConfig {
             dilation: self.smoothing_dilation.unwrap_or(sorted[sorted.len() - 1]),
         });
         Lngram {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             discretizer_norm: norm(),
             discretizer: LinearConfig::new(self.d_model, self.routes * self.bits_per_route)
                 .with_bias(false)
@@ -144,6 +147,7 @@ impl LngramConfig {
 /// One Lngram module: discretizer, one exact table per order, context-aware readout, optional smoothing.
 #[derive(Module, Debug)]
 pub struct Lngram {
+    mixed: bool,
     /// RMSNorm in front of the discretizer (paper: `U = RMSNorm(H)`).
     pub discretizer_norm: RmsNorm,
     /// `W_q: [d_model, routes · bits_per_route]`, no bias.
@@ -263,8 +267,8 @@ impl Lngram {
             self.routes * self.memory_dim,
         ]);
 
-        let key = self.key_norm.forward(self.key.forward(memory.clone()));
-        let value = self.value.forward(memory);
+        let key = self.key_norm.forward(dre_core::project(&self.key, memory.clone(), self.mixed));
+        let value = dre_core::project(&self.value, memory, self.mixed);
         let query = self.query_norm.forward(u).unsqueeze_dim::<4>(2);
         let gates = sigmoid((query * key).sum_dim(3).div_scalar((d_model as f64).sqrt()));
         let readout: Tensor<3> = (gates * value).sum_dim(2).reshape([batch, tokens, d_model]);

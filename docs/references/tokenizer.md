@@ -46,12 +46,21 @@ Files checked in the vendored 0.2.1 sources: `src/sentencepiece_processor.cc` (`
 The first five are the spec's literal flags. The special tokens are the §1.1 list in id order 0–4. `<doc>` is a
 **control** symbol (not user-defined): per the SentencePiece special-symbols doc, control symbols are never
 matched in input text, which keeps "special tokens never come from the source" true; the test encodes the literal
-text `<doc> <bos> <pad>` and checks no special id appears. All other trainer options keep SentencePiece defaults.
+text `<doc> <bos> <pad>` and checks no special id appears.
 
-Training binary (`crates/dre-text/src/bin/train_tokenizer.rs`): NFC-normalizes the corpus (spec
-`externally_normalize_to: NFC`) into a temporary file, runs `spm_train` with the flags above, deletes the temporary
-corpus and the `.vocab` listing, loads the model through the runtime contract check, and writes `<name>.json`
+Training binary (`crates/dre-text/src/bin/train_tokenizer.rs`): streams NFC normalization into a temporary
+file, so the 10-million-line production corpus is not copied into memory. In addition to the flags above,
+it sets `hard_vocab_limit=true`, `allow_whitespace_only_pieces=true`, `split_by_unicode_script=true`,
+`split_by_whitespace=true`, `input_sentence_size=0`, `shuffle_input_sentence=false`,
+`seed_sentencepiece_size=4000000`, and `max_sentence_length=16384`. `--threads` defaults to 12 and
+accepts only 1–12. It removes the temporary corpus, retains the `.vocab` listing, loads the model through
+the runtime contract check, checks the requested piece count, and writes `<name>.json`
 (`TokenizerConfig`: model file, vocab size, model sha256, vocab sha256, special tokens, flags used).
+
+`check_tokenizer <config.json> <heldout.jsonl> <report.json>` checks a production 131,072-ID artifact
+through that same loader, checks all 256 byte pieces, checks whitespace/special/Unicode edge cases and
+raw-offset coverage, and reports bytes/token, characters/token, and byte-fallback share by language and
+script. It requires at least 200 real held-out lines for every §1.1 regression language.
 
 ```sh
 cd crates/dre-text

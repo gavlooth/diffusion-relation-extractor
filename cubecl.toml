@@ -1,0 +1,3 @@
+# Reuse compiled kernels across throughput trials and exact-state service restarts.
+[compilation]
+cache = true

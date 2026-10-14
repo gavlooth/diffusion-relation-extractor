@@ -87,7 +87,8 @@ fn wavelet_filter_and_contract_constants() {
 #[test]
 fn wavelet_shapes_and_forward_match_reference() {
     let device = gpu_device();
-    let config = WaveletDynConfig::new();
+    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    let config = WaveletDynConfig::new().with_precision(precision);
     assert_eq!((config.d_model, config.levels, config.groups), (512, 4, 8));
     let shape = Shape { documents: vec![vec![5, 300, 19, 400], vec![777]], tokens: 777, d: 512, groups: 8, levels: 4 };
     let layout = batch_layout(&shape, &device);
@@ -230,7 +231,8 @@ fn wavelet_gradients_match_reference() {
     let device = gpu_device().autodiff();
     let shape = Shape { documents: vec![vec![3, 40, 9], vec![61]], tokens: 70, d: 128, groups: 8, levels: 4 };
     let layout = batch_layout(&shape, &device);
-    let module = WaveletDynConfig::new().with_d_model(128).init(&device);
+    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    let module = WaveletDynConfig::new().with_precision(precision).with_d_model(128).init(&device);
     let weights = weights_of(&module);
 
     let mut rng = Rng::new(97);

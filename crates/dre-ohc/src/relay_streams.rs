@@ -8,6 +8,8 @@ use crate::STREAMS;
 
 #[derive(Config, Debug)]
 pub struct RelayStreamInitConfig {
+    #[config(default = "dre_core::Precision::Fp32")]
+    pub precision: dre_core::Precision,
     #[config(default = 16)]
     pub relay_slots: usize,
     #[config(default = 512)]
@@ -19,6 +21,7 @@ pub struct RelayStreamInitConfig {
 impl RelayStreamInitConfig {
     pub fn init(&self, device: &Device) -> RelayStreamInit {
         RelayStreamInit {
+            mixed: self.precision == dre_core::Precision::Bf16Mixed,
             relay_vectors: Initializer::Normal { mean: 0.0, std: 0.02 }
                 .init([self.relay_slots, self.d_model], device),
             scales: Initializer::Normal { mean: 1.0, std: self.perturbation_std }
@@ -32,6 +35,7 @@ impl RelayStreamInitConfig {
 /// Trainable relay vectors and trainable four-stream initialization parameters.
 #[derive(Module, Debug)]
 pub struct RelayStreamInit {
+    mixed: bool,
     /// `[16, d]`, independent of source token or position embeddings.
     pub relay_vectors: Param<Tensor<2>>,
     /// `[4, d]` trainable stream scaling.
@@ -47,6 +51,7 @@ impl RelayStreamInit {
         let streams = self.relay_vectors.val().unsqueeze_dim::<3>(1)
             * self.scales.val().unsqueeze_dim::<3>(0)
             + self.offsets.val().unsqueeze_dim::<3>(0);
-        streams.unsqueeze_dim::<4>(0).expand([documents, slots, STREAMS, width])
+        let streams = streams.unsqueeze_dim::<4>(0).expand([documents, slots, STREAMS, width]);
+        if self.mixed { streams.cast(burn::tensor::DType::BF16) } else { streams }
     }
 }

@@ -107,12 +107,16 @@ struct Comparison {
 /// declared scale `s₀` is the reference rms on this non-degenerate fixture. Elements flagged in `exact_zero`
 /// (padding positions) must be exactly 0.
 fn compare(name: &str, actual: &[f32], reference: &[f64], exact_zero: &[bool]) -> Comparison {
+    compare_precision(name, actual, reference, exact_zero, std::env::var_os("DRE_BF16_GATE").is_some())
+}
+
+fn compare_precision(name: &str, actual: &[f32], reference: &[f64], exact_zero: &[bool], bf16: bool) -> Comparison {
     assert_eq!(actual.len(), reference.len(), "{name}: length");
     assert_eq!(exact_zero.len(), reference.len(), "{name}: mask length");
     let scale = rms(reference);
     assert!(scale > 0.0, "{name}: degenerate fixture, the reference is all zero");
-    let rtol = 1e-4;
-    let atol = 1e-5 * scale;
+    let rtol = if bf16 { 1e-2 } else { 1e-4 };
+    let atol = if bf16 { 1e-2 } else { 1e-5 } * scale;
     let mut max_abs = 0.0f64;
     let mut max_rel: Option<f64> = None;
     let mut ratios = Vec::with_capacity(reference.len());
@@ -237,6 +241,10 @@ struct GroupGradient {
 /// gradients with the f64 oracle under PLAN §8.1, with padding positions exactly 0. `starts`/`ends` are row-major
 /// `[B, T]`.
 fn check_gpu_scan(name: &str, batch: usize, tokens: usize, starts: &[i32], ends: &[i32], interval: usize, seed: u64) -> Vec<GroupGradient> {
+    check_gpu_scan_mode(name, batch, tokens, starts, ends, interval, seed, false, false)
+}
+
+fn check_gpu_scan_mode(name: &str, batch: usize, tokens: usize, starts: &[i32], ends: &[i32], interval: usize, seed: u64, chunked: bool, reverse: bool) -> Vec<GroupGradient> {
     use burn::prelude::*;
     use dre_core::gpu_device;
 
@@ -252,7 +260,25 @@ fn check_gpu_scan(name: &str, batch: usize, tokens: usize, starts: &[i32], ends:
             values.extend(group(&token, index).iter().map(|&x| x as f32));
         }
     }
-    let upstream: Vec<f32> = (0..cells * VALUE_DIM).map(|_| rng.signed() as f32).collect();
+    let mut upstream: Vec<f32> = (0..cells * VALUE_DIM).map(|_| rng.signed() as f32).collect();
+    if reverse {
+        for b in 0..batch {
+            for t in 0..tokens {
+                let st = starts[b*tokens+t];
+                let en = ends[b*tokens+t];
+                if st == t as i32 && en >= st {
+                    for offset in 0..(en-st+1) as usize / 2 {
+                        let left = b*tokens+t+offset;
+                        let right = b*tokens+en as usize-offset;
+                        for (values, width) in data.iter_mut().zip(WIDTHS) {
+                            for channel in 0..HEADS*width { values.swap(left*HEADS*width+channel, right*HEADS*width+channel); }
+                        }
+                        for channel in 0..HEADS*VALUE_DIM { upstream.swap(left*HEADS*VALUE_DIM+channel, right*HEADS*VALUE_DIM+channel); }
+                    }
+                }
+            }
+        }
+    }
     let inputs: Vec<Tensor<4>> = data
         .iter()
         .zip(WIDTHS)
@@ -262,10 +288,13 @@ fn check_gpu_scan(name: &str, batch: usize, tokens: usize, starts: &[i32], ends:
         .collect();
     let doc_start = Tensor::<2, Int>::from_data(TensorData::new(starts.to_vec(), [batch, tokens]), &device);
     let doc_end = Tensor::<2, Int>::from_data(TensorData::new(ends.to_vec(), [batch, tokens]), &device);
+    let bf16 = !chunked && std::env::var_os("DRE_BF16_GATE").is_some();
+    let dtype = if bf16 { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
     let output = crate::ops::gdn2_scan(
-        inputs[0].clone(), inputs[1].clone(), inputs[2].clone(), inputs[3].clone(), inputs[4].clone(), inputs[5].clone(),
-        doc_start, doc_end, interval,
-    );
+        inputs[0].clone().cast(dtype), inputs[1].clone().cast(dtype), inputs[2].clone().cast(dtype),
+        inputs[3].clone(), inputs[4].clone(), inputs[5].clone(),
+        doc_start, doc_end, interval, chunked,
+    ).cast(burn::tensor::DType::F32);
     let actual_output = output.clone().into_data().try_to_vec::<f32>().unwrap();
     let upstream_tensor = Tensor::<4>::from_data(TensorData::new(upstream.clone(), [batch, tokens, HEADS, VALUE_DIM]), &device);
     let grads = (output * upstream_tensor).sum().backward();
@@ -314,7 +343,7 @@ fn check_gpu_scan(name: &str, batch: usize, tokens: usize, starts: &[i32], ends:
             })
             .collect()
     };
-    let mut comparisons = vec![compare(&format!("{name} output"), &actual_output, &expected_output, &padding(VALUE_DIM))];
+    let mut comparisons = vec![compare_precision(&format!("{name} output"), &actual_output, &expected_output, &padding(VALUE_DIM), bf16)];
     let gradients: Vec<GroupGradient> = actual
         .into_iter()
         .zip(expected)
@@ -322,7 +351,7 @@ fn check_gpu_scan(name: &str, batch: usize, tokens: usize, starts: &[i32], ends:
         .map(|((actual, expected), width)| GroupGradient { actual, expected, padding: padding(width) })
         .collect();
     for (index, gradient) in gradients.iter().enumerate() {
-        comparisons.push(compare(&format!("{name} d{}", GROUPS[index]), &gradient.actual, &gradient.expected, &gradient.padding));
+        comparisons.push(compare_precision(&format!("{name} d{}", GROUPS[index]), &gradient.actual, &gradient.expected, &gradient.padding, bf16));
     }
     assert_all_pass(&comparisons);
     gradients
@@ -403,7 +432,7 @@ fn gdn2_m0b_warm_forward_backward_timing() {
         let measure = || {
             let output = crate::ops::gdn2_scan(
                 q.clone(), k.clone(), v.clone(), alpha.clone(), erase.clone(), write.clone(),
-                layout.doc_start.clone(), layout.doc_end.clone(), 32,
+                layout.doc_start.clone(), layout.doc_end.clone(), 32, false,
             );
             let grads = output.sum().backward();
             let _ = q.grad(&grads).unwrap();
@@ -438,7 +467,7 @@ fn gdn2_kernel_scaling_timing() {
         let measure = || {
             let output = crate::ops::gdn2_scan(
                 q.clone(), k.clone(), v.clone(), alpha.clone(), erase.clone(), write.clone(),
-                layout.doc_start.clone(), layout.doc_end.clone(), 32,
+                layout.doc_start.clone(), layout.doc_end.clone(), 32, false,
             );
             let grads = output.sum().backward();
             let _ = q.grad(&grads).unwrap();
@@ -489,4 +518,78 @@ fn gdn2_scan_batch16_split_dispatch_matches_f64() {
         ends.extend(row_ends);
     }
     check_gpu_scan("B=16 T=64", batch, tokens, &starts, &ends, interval, 0x6764_6e32_0005);
+}
+
+#[test]
+fn gdn2_chunked_packed_both_directions_f64_gate() {
+    for tokens in [5usize, 33, 64, 257, 2048] {
+        let first = (tokens / 3).max(1);
+        let (starts, ends) = row_limits(&[(true, first), (false, 1), (true, tokens-first-2), (false, 1)]);
+        // Reverse each document independently, not the packed row. Mirroring the
+        // seeded fixture's traversal produces independent forward/reverse inputs.
+        for direction in 0..2 {
+            check_gpu_scan_mode(&format!("chunked direction={direction} T={tokens}"), 1, tokens, &starts, &ends, 32,
+                0x6764_6e32_1000 + tokens as u64, true, direction == 1);
+        }
+    }
+}
+
+#[test]
+fn gdn2_chunked_vs_serial_m0b_timing() {
+    use burn::prelude::*;
+    use dre_core::{BatchLayout, DocumentLayout, gpu_device};
+    use std::time::Instant;
+    let device = gpu_device().autodiff();
+    let (batch, tokens) = (4usize, 2048usize);
+    let mut rng = SplitMix(0x6764_6e32_2000);
+    let mut data: Vec<Vec<f32>> = WIDTHS.iter().map(|&width| Vec::with_capacity(batch*tokens*HEADS*width)).collect();
+    for _ in 0..batch*tokens*HEADS {
+        let token = fixture_token(&mut rng);
+        for (index, values) in data.iter_mut().enumerate() { values.extend(group(&token,index).iter().map(|&x| x as f32)); }
+    }
+    let inputs: Vec<Tensor<4>> = data.into_iter().zip(WIDTHS).map(|(values,width)|
+        Tensor::<4>::from_data(TensorData::new(values,[batch,tokens,HEADS,width]),&device).require_grad()).collect();
+    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![tokens];batch],tokens),&device);
+    let upstream = Tensor::<4>::from_data(TensorData::new(
+        (0..batch*tokens*HEADS*VALUE_DIM).map(|_| rng.signed() as f32).collect::<Vec<_>>(),
+        [batch,tokens,HEADS,VALUE_DIM]),&device);
+    for chunked in [false,true] {
+        let measure = || {
+            let output = crate::ops::gdn2_scan(inputs[0].clone(),inputs[1].clone(),inputs[2].clone(),
+                inputs[3].clone(),inputs[4].clone(),inputs[5].clone(),
+                layout.doc_start.clone(),layout.doc_end.clone(),32,chunked);
+            let grads = (output*upstream.clone()).sum().backward();
+            for input in &inputs { let _ = input.grad(&grads).unwrap(); }
+            device.sync().unwrap();
+        };
+        for _ in 0..3 { measure(); }
+        let mut times = Vec::new();
+        for _ in 0..5 {
+            let start = Instant::now();
+            measure();
+            times.push(start.elapsed().as_secs_f64()*1000.0);
+        }
+        println!("GDN-2 scan={} B=4 T=2048 one direction fwd+bwd {times:?} ms", if chunked { "chunked" } else { "serial" });
+    }
+}
+
+#[test]
+fn gdn2_scan_config_old_checkpoints_load() {
+    use burn::config::Config;
+    // Burn's Config derive supplies constructor defaults, not serde defaults.
+    // This is the complete pre-switch GDN config from a checkpoint.
+    let old = crate::Gdn2BidirectionalConfig::load_binary(br#"{
+        "precision":"fp32","d_model":512,"heads":4,"key_dim":32,"value_dim":64,
+        "conv_width":4,"checkpoint_interval":32,"norm_epsilon":0.00001
+    }"#).unwrap();
+    assert!(old.scan.is_none());
+    let default = crate::Gdn2BidirectionalConfig::new();
+    assert_eq!(default.scan.as_deref(), Some("chunked"));
+    let chunked = crate::Gdn2BidirectionalConfig::load_binary(default.to_string().as_bytes()).unwrap();
+    assert_eq!(chunked.scan.as_deref(), Some("chunked"));
+    let serial = default.with_scan(Some("serial".to_string()));
+    assert_eq!(crate::Gdn2BidirectionalConfig::load_binary(serial.to_string().as_bytes()).unwrap().scan.as_deref(), Some("serial"));
+    assert_eq!(chunked.heads, old.heads);
+    assert_eq!(chunked.key_dim, old.key_dim);
+    assert_eq!(chunked.value_dim, old.value_dim);
 }

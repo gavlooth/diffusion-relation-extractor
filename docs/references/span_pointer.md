@@ -1,0 +1,46 @@
+# Source-span proposal and masked pointers (M10)
+
+Normative source: `docs/SPEC.md` v1.3, §0.1, §1.3, §5, §6.2–6.5 and §8.1; acceptance criteria: `PLAN.md` M10. This is the spec's discriminative source-pointer adaptation, not a text-generation implementation or a reproduction of a paper's token scheduler. The proposer/pointer choices below are local choices where the spec leaves the implementation open; no additional backbone layer or text decoder is introduced.
+
+## Proposals and byte grounding
+
+`SpanProposer` applies independent learned start/end linear heads to the cached `H_final`, plus an optional type head. Enumerate document-relative contiguous token intervals up to `max_span_tokens` (default 32). Confidence is the geometric mean of sigmoid start/end scores. Type is the start token's highest type logit when enabled. Training uses stable independent Bernoulli boundary negative log likelihood, summed for start and end, and optional type cross entropy at annotated starts. This permits several mentions/boundaries per document instead of forcing a single global start/end.
+
+`ProposalDocument` carries only that document's source-token range and original UTF-8 bytes. Each candidate's raw half-open byte endpoints must slice those bytes at character boundaries. Empty leading byte-fallback pieces are allowed inside an interval but an empty mention is not. Equal raw spans from alternate byte-fallback endpoints are deduplicated using the highest score. Padding and encoder relays are never enumerated. NFC views are not output surfaces: raw tokenizer offsets remain the source of endpoints.
+
+Selection sorts confidence descending with byte-offset tie breaks, applies `min_confidence` (default .05), and retains at most `max_spans` (default 64; zero disables the cap). These are explicit tunable pruning parameters, not a guarantee of corpus recall. `threshold_for_recall` chooses the largest threshold reaching `recall_target` (default .99) on heldout gold mentions; gold mentions absent due to length, pruning or offsets count as misses. An unreachable target returns an error rather than reporting successful recall. Tune threshold, length and cap together on native validation data, never on test data. A target must not be represented as a measured result before evaluation.
+
+`SpanBank::from_documents` materializes `S_span [B,E,2]` as raw-byte Int endpoints with confidence, document index, and validity arrays. Packed documents use their own raw-byte coordinate systems; the document index is therefore required. Padded span entries are -1/invalid. Both entity representations and pair feature φ use the existing mention pooling path; proposal confidence is preserved as `Entity.confidence`, then `SlotTensors.confidence` into φ.
+
+## Pointer slots and fields
+
+The simplest complete slot policy is all ordered distinct proposed-entity pairs; both pointer fields are then masked and revisable. The proposed pair provides the fixed seed pair feature, not an observed pointer. This does not require a learned set-query bank, matching algorithm, or extra slot-count prediction. The same span can occur in several relation slots and several labels may supervise a pair using the existing uniform label-set relation targets. Candidate counts are explicit and reads retain exact slot chunking. The pointer mode's span bank can also be supplied by the caller to compare label-only and pointer-plus-label inference at identical entity availability.
+
+`PointerBank` collects each packed row's document spans in entity order, with one final learned NONE embedding. `outside [B,M,E+1]` masks every other document and padded span; NONE remains legal even for padded slots. `PointerHead` scores independent learned subject/object query projections against the existing span representations, scaled by sqrt(hidden). There is no avoidable per-step source-key projection. Heads execute on the post-S2 normalized slot vectors. Field inputs are `(1-rho) E_MASK + rho Z H_span`, projected through the existing subject/object field projections; relation/evidence field behavior is unchanged.
+
+`PointerState` owns subject/object distributions, two visibilities and observation indicators independently of `SoftState`, preserving the provided-entity interface without allocating categorical pointer states there. Legal priors are uniform over the slot's document spans and NONE. `update` implements the exact fixed η=.5 / progressive δ schedule. Observed fields have effective η=δ=0, rho=1 and unchanged categorical values. `update_with_policy` uses the same field-local adaptive update as the annotation scheduler and reapplies observation masks.
+
+The separate `step_pointer` / `run_pointer` APIs cannot identify their task as the provided-entity baseline. In extraction, NONE and self-pair pointer decisions are absent annotations: they are not replaced with seed entities or generated text. Resolved subject/object fields begin masked in the text overlay, so output records their resolution correctly.
+
+## Training and source annotation semantics
+
+`SpanTargets::new` receives gold token mention endpoints after packing; its per-token `negative_supervision` weights are nonzero only for exhaustively annotated source tokens. Gold starts and ends independently receive positive supervision even on partially annotated corpora: a known start never turns an unknown end into a negative, or vice versa. Padding stays unsupervised. `mask_observed` removes visible boundary/type fields from the objective, including positive endpoints. Gold targets include every prepared mention, including mentions not retained by proposal pruning; nothing silently clips them to the maximum candidate span length.
+
+`PointerTargets` carries full target distributions (uniform over matching gold mention alternatives when needed) and per-field weights. `from_pairs` is the direct constructor for a training bank containing the annotated entities; it uses each annotated pair's subject/object indices and the loader's supervision weights. Unknown pairs have zero weight, not NONE targets. `pointer_loss` excludes all observed fields and masks illegal zero-target log probabilities before multiplication, avoiding 0×-inf. Explicit empty annotations can use the bank's NONE entry. `pointer_training_loss` supervises relation, evidence and pointers across the full configured unrolled training chain (production default eight steps), averaging each component over steps; it never performs a text-token reconstruction loss. The root training loader is responsible for source-specific supervision masks: SREDFM/REDFM absence is unknown; WebRED negatives require human-rated candidates; Re-DocRED is exhaustive. Multi-label relation targets remain uniform label sets.
+
+## Inference and calibration
+
+`Extractor::extract_mode` runs the encoder once, then optionally the proposer on `H_final`, then the annotation loop. Modes are `provided_entities`, `proposed_entities`, and `masked_pointer`. Supplied entities retain confidence 1; absent entities run the proposer. `extract` remains the provided-entities API for existing callers, including explicitly empty candidate lists. The CLI's optional `--entities` chooses proposed entities when absent unless `--mode` is explicit; an explicit provided-entities mode requires supplied mentions. CLI JSON and the verification report identify the selected mode. Every pointer resolves to registered byte-grounded entity spans, and source hashes/input IDs are checked after every iteration.
+
+Raw mention confidence and full subject/object distributions are exposed in slot reports for the calibration implementation. Raw scores are not described as calibrated confidence. Namespace/language heldout calibration is separate from the proposal pruning recall target.
+
+## Tests
+
+`crates/dre-relations/tests/span_pointer.rs`: `span_recall_target_cpu`, `span_proposer` (independent f64 sigmoid/likelihood references, partial annotation and observed-field masks, Unicode byte slicing), `pointer_mode` (simplex, observed freeze, visibility, independent categorical CE), `packed_row_isolation`, `mode_separation`, and `pointer_unrolled_training` (eight-step joint training backward through pointer projections, proposer gradients, four-step inference). GPU tests must execute on the Spark with CUDA, a fresh CubeCL environment, a 600-second deadline, and no concurrent GPU test process. Vulkan remains the default compilation backend; all heads/state transitions use FP32 tensors.
+
+`tests/pointer_modes.rs::mode_separation` exercises the assembled extractor on mixed scripts and combining characters with supplied entities, absent entities, and masked pointers. It checks the selected mode, per-iteration input preservation, pointer report availability, raw-byte grounding, and invalid mode/entity combinations.
+
+Observed verification (15 October 2026):
+
+- `cargo check --release -p dre-relations` passed on the default Vulkan build.
+- `./scripts/remote.sh env CUBECL_ENVIRONMENT=span-pointer-20261015-e timeout 600 cargo test --release -p dre-relations --features cuda --test span_pointer -- --test-threads=1 --nocapture` passed all six tests on the Spark (35.08 seconds test execution). Earlier test iterations found and fixed scalar type inference and CUDA's U8 boolean host conversion.

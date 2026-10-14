@@ -25,6 +25,30 @@ The recurrence op uses 32-token dispatch segments; backward runs one value colum
 
 The short-shape scaling test `gdn2_kernel_scaling_timing` also measured B=1 forward-plus-backward at T=8, 32, and 128: 4.195 ms, 8.084 ms, and 26.394 ms, respectively (one warm run, one timed run, and device synchronization for each size).
 
+### Chunkwise WY comparison
+
+The default `backbone.gdn2.scan = "chunked"` path uses 16-token WY chunks, with only boundary state/adjoint recurrence. It was promoted after the f64 forward/all-six-gradient gates passed on both local Vulkan and Spark CUDA and the complete bidirectional layer passed its local f64 gate. `scan = "serial"` retains the oracle. Parameters and recurrence equations are identical; see [the equation and gate record](../references/gdn2.md#chunkwise-wy-forward-and-backward).
+
+The current comparison uses **one direction**, B=4,T=2048, deterministic nonzero q/k/v/decay/erase/write inputs and nonuniform output gradients, three warm-up forward/backward runs and five synchronized timed runs for each scan. Compilation and first-use shader setup are excluded from warm timing. Run one GPU process at a time:
+
+```sh
+cargo test --release -p dre-gdn2 --lib gdn2_chunked_packed_both_directions_f64_gate -- --nocapture
+cargo test --release -p dre-gdn2 --lib gdn2_chunked_vs_serial_m0b_timing -- --nocapture
+```
+
+For the orchestrator's Spark run, add `--features cuda` to the same commands. CUDA timing and gate execution must not overlap the production training GPU reservation. The earlier serial timing fixture used zero q/k, so use the new side-by-side test for a controlled comparison rather than treating historical device/session numbers as its baseline.
+
+Local Intel Arc iGPU, Vulkan/Mesa ANV, FP32, 15 Oct 2026:
+
+| Scan | Five warm one-direction forward + backward runs (ms) | Median (ms) |
+| --- | --- | ---: |
+| serial | 424.271, 413.247, 425.944, 451.367, 423.477 | 424.271 |
+| chunked | 283.516, 315.495, 288.256, 283.393, 294.094 | 288.256 |
+
+The median speedup is **1.472×**, or **32.1% less time** for the raw one-direction recurrence forward/backward. This is not a complete-encoder or complete-bidirectional-layer timing. Spark CUDA correctness passed (orchestrator report: 2.62 s test time, Xid count 21→21); its performance timing is still to be measured by the orchestrator.
+
+
+
 ## Vulkan on GB10
 
 The DGX Spark exposes the NVIDIA GB10 as Vulkan adapter 0 with `PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU`; llvmpipe is adapter 1 and reports as a CPU. `dre_core::gpu_device()` selects `DeviceKind::IntegratedGpu(0)`, matching the local Intel iGPU and the Spark GB10. The GB10 reports a fixed Vulkan subgroup size of 32 (`minSubgroupSize = maxSubgroupSize = 32`), so the vendored CubeCL workaround for variable subgroup widths does not change its plane settings.

@@ -17,7 +17,7 @@ use burn::config::Config;
 use burn::module::Module;
 use burn::prelude::Device;
 use burn::store::{BurnpackStore, ModuleSnapshot};
-use dre_text::source::{sha256, sha256_hex};
+use dre_text::source::sha256_hex;
 use dre_text::{SentencePieceTokenizer, TokenizerConfig, TokenizerError};
 use serde::{Deserialize, Serialize};
 
@@ -125,12 +125,12 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         "one document per row".to_string()
     };
     [
-        ("entity_mode", "provided_entity_spans"),
-        ("masked_pointer_fields", "off"),
-        ("energy_guidance", "disabled"),
-        ("exact_constraints", "none"),
+        ("entity_mode", "provided/proposed/masked_pointer"),
+        ("masked_pointer_fields", if config.train.masked_pointer_training { "trained" } else { "disabled" }),
+        ("energy_guidance", if config.guidance.energy_enabled { "trained_rank_and_inference" } else { "disabled" }),
+        ("exact_constraints", if config.guidance.constraints_enabled { "embedded_ontology_definitions" } else { "disabled" }),
         ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
-        ("confidence_adaptive_updates", "off (fixed eta, progressive visibility)"),
+        ("confidence_adaptive_updates", if config.train.adaptive_refinement { "adaptive_rates_full_chain_training_inference_stopping" } else { "fixed" }),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -138,9 +138,18 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
     .collect()
 }
 
-fn checksum(path: &Path) -> Result<String, BundleError> {
-    let bytes = std::fs::read(path).map_err(io(path))?;
-    Ok(sha256_hex(&sha256(&bytes)))
+pub(crate) fn checksum(path: &Path) -> Result<String, BundleError> {
+    use std::io::Read;
+    use sha2::{Digest, Sha256};
+    let mut file = std::fs::File::open(path).map_err(io(path))?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65536];
+    loop {
+        let count = file.read(&mut buffer).map_err(io(path))?;
+        if count == 0 { break; }
+        hash.update(&buffer[..count]);
+    }
+    Ok(sha256_hex(&hash.finalize().into()))
 }
 
 /// Writes a bundle into `dir` (created if needed; existing bundle files are replaced).
@@ -152,6 +161,15 @@ pub fn save_bundle(
     state: BundleState,
 ) -> Result<BundleManifest, BundleError> {
     std::fs::create_dir_all(dir).map_err(io(dir))?;
+    // A calibration belongs to exact weight bytes, never to a reused directory name.
+    for name in ["calibration.json", "calibration_report.json"] {
+        let path = dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {},
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(io(&path)(error)),
+        }
+    }
     let config_path = dir.join(CONFIG_FILE);
     config.save(&config_path).map_err(io(&config_path))?;
 

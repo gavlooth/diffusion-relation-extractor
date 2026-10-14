@@ -15,7 +15,6 @@
 //! Observed fields use `η = δ = 0`. Nothing here touches source text or token ids.
 
 use burn::prelude::*;
-use burn::tensor::activation::softmax;
 
 use crate::plan::{SlotPlan, SlotTensors, float, int};
 
@@ -145,23 +144,7 @@ impl SoftState {
 
     /// One §6.5 update from the step's logits.
     pub fn update(&self, output: &StepOutput, schedule: &DenoiseSchedule) -> Self {
-        let eta = schedule.eta;
-        let blend = |state: &Tensor<3>, logits: &Tensor<3>| {
-            state.clone().mul_scalar(1.0 - eta) + softmax(logits.clone().div_scalar(schedule.temperature), 2).mul_scalar(eta)
-        };
-        let device = self.visibility.device();
-        let increment = Tensor::<1>::from_floats(MASKED_FIELDS, &device)
-            .mul_scalar(schedule.visibility_step())
-            .reshape([1, 1, FIELDS]);
-        Self {
-            relation: blend(&self.relation, &output.relation),
-            evidence_start: blend(&self.evidence_start, &output.evidence_start),
-            evidence_end: blend(&self.evidence_end, &output.evidence_end),
-            visibility: (self.visibility.clone() + increment).clamp(0.0, 1.0),
-            subject: self.subject.clone(),
-            object: self.object.clone(),
-            step: self.step.clone().add_scalar(1),
-        }
+        crate::diffusion_scheduler::fixed(self, output, schedule)
     }
 
     pub fn without_autodiff(&self) -> Self {

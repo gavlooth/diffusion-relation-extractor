@@ -5,3 +5,9 @@ jobs = 17
 [env]
 RUST_TEST_THREADS = "1"
 RAYON_NUM_THREADS = "4"
+
+# LLVM's bundled static archives are referenced by pliron after their archive appears
+# on the link line. lld resolves those backward references; GNU ld leaves ORC/native
+# target symbols unresolved on the Spark's aarch64 CUDA build.
+[target.aarch64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
