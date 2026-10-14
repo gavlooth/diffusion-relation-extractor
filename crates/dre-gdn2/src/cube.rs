@@ -6,9 +6,10 @@ use cubecl::frontend::Tensor as CubeTensorView;
 const DK: usize = 32;
 const DV: usize = 64;
 
-/// Workgroup count for `cubes` single-unit cubes. X holds at most 65,535 cubes (the per-dimension limit of WGPU
-/// adapters, and lower if the device says so) and the rest goes to Y; kernels read the flattened `CUBE_POS` and
-/// stop cubes past the end.
+/// Workgroup count for `cubes` cubes, one logical task each. X holds at most 65,535 cubes (the per-dimension limit
+/// of WGPU adapters, and lower if the device says so) and the rest goes to Y; kernels read the flattened `CUBE_POS`
+/// and stop cubes past the end. `CubeDim::new(&client, 1)` still yields a full plane, so every kernel also stops
+/// all units except unit 0, which alone owns the task's writes.
 fn cube_count(client: &Client, cubes: usize) -> CubeCount {
     let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
     let x = cubes.min(max_x.min(u16::MAX as u32) as usize);
@@ -33,7 +34,7 @@ fn scan_kernel<F: Float, I: Int>(
     let group = item / DV;
     let b = group / q.shape(2);
     let h = group - b * q.shape(2);
-    if b >= q.shape(0) { terminate!(); }
+    if b >= q.shape(0) || UNIT_POS != 0 { terminate!(); }
     let out_s0 = out.stride(0); let out_s1 = out.stride(1); let out_s2 = out.stride(2); let out_s3 = out.stride(3);
     let cp_s0 = checkpoints.stride(0); let cp_s1 = checkpoints.stride(1); let cp_s2 = checkpoints.stride(2); let cp_s3 = checkpoints.stride(3); let cp_s4 = checkpoints.stride(4);
     let mut state = Array::<F>::new(DK);
@@ -120,7 +121,7 @@ fn backward_kernel<F: Float, I: Int>(
     let group = item / DV;
     let b = group / q.shape(2);
     let h = group - b * q.shape(2);
-    if b >= q.shape(0) || UNIT_POS_X != 0 { terminate!(); }
+    if b >= q.shape(0) || UNIT_POS != 0 { terminate!(); }
     let sequence = q.shape(1);
     let segment_count = (sequence + interval - 1) / interval;
     let cp_s0 = checkpoints.stride(0); let cp_s1 = checkpoints.stride(1); let cp_s2 = checkpoints.stride(2); let cp_s3 = checkpoints.stride(3); let cp_s4 = checkpoints.stride(4);
@@ -289,7 +290,7 @@ fn reduce_gradient_kernel<F: Float>(
     let t = local_t + token_start as usize;
     let h = index / key_width % dq.shape(2);
     let b = index / (key_width * dq.shape(2) * chunk_tokens as usize);
-    if b >= dq.shape(0) || t >= tokens as usize { terminate!(); }
+    if b >= dq.shape(0) || t >= tokens as usize || UNIT_POS != 0 { terminate!(); }
     let i = index % key_width;
     let mut q_sum = F::new(0.0f32);
     let mut k_sum = F::new(0.0f32);

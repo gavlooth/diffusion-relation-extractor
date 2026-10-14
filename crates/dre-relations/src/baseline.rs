@@ -48,7 +48,8 @@ pub struct BaselineRelationHead {
 }
 
 impl BaselineRelationHead {
-    /// Relation logits `[B, M, R]`; the read runs over slot chunks of `slot_chunk`.
+    /// Relation logits `[B, M, R]`; the read runs over slot chunks of `slot_chunk`. A batch without candidate
+    /// slots (`M = 0`) returns `[B, 0, R]` without reading the bank.
     pub fn forward(
         &self,
         pairs: &PairFeatures,
@@ -59,6 +60,9 @@ impl BaselineRelationHead {
     ) -> Tensor<3> {
         assert!(slot_chunk > 0, "slot_chunk must be positive");
         let (b, m) = (slots.batch, slots.slots_per_row);
+        if m == 0 {
+            return Tensor::empty([b, 0, self.output.weight.dims()[1]], &h_final.device());
+        }
         let bank = self.read.project_bank(h_final * layout.valid.clone());
         let chunks = (0..m).step_by(slot_chunk).map(|start| {
             let range = start..(start + slot_chunk).min(m);

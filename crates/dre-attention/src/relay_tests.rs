@@ -179,6 +179,63 @@ fn relay_backward_matches_mult_head_transposed_layout_oracle() {
 }
 
 #[test]
+fn relay_backward_512_documents_matches_oracle_through_last_gradient() {
+    let device = gpu_device().autodiff();
+    let (documents, tokens, heads) = (512usize, 1024usize, 8usize);
+    let layout = BatchLayout::new(
+        DocumentLayout::packed(vec![vec![2usize; documents]], tokens),
+        &device,
+    );
+    let make = |n: usize, seed: usize| -> Vec<f32> {
+        (0..n).map(|i| ((i * 31 + seed) as f32 * 0.0021).sin()).collect()
+    };
+    let source = |seed| Tensor::<4>::from_data(
+        TensorData::new(make(tokens * heads * 64, seed), [1, heads, tokens, 64]),
+        &device,
+    ).require_grad();
+    let relay = |seed| Tensor::<4>::from_data(
+        TensorData::new(make(documents * heads * 16 * 64, seed), [documents, heads, 16, 64]),
+        &device,
+    ).require_grad();
+    let q = source(1);
+    let k = source(2);
+    let v = source(3);
+    let rk = relay(4);
+    let rv = relay(5);
+    let q_ref = source(1);
+    let k_ref = source(2);
+    let v_ref = source(3);
+    let rk_ref = relay(4);
+    let rv_ref = relay(5);
+    let upstream = Tensor::<4>::from_data(
+        TensorData::new(make(tokens * heads * 64, 17), [1, heads, tokens, 64]),
+        &device,
+    );
+    let (actual, _) = crate::relay_attention_kernel::run_relay_windowed_attention(
+        q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+    );
+    let expected = burn_source_oracle(
+        q_ref.clone(), k_ref.clone(), v_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout,
+    );
+    let actual_grads = (actual * upstream.clone()).sum().backward();
+    let expected_grads = (expected * upstream).sum().backward();
+    device.sync().unwrap();
+    for (name, actual, expected) in [
+        ("relay_k", rk.grad(&actual_grads).unwrap(), rk_ref.grad(&expected_grads).unwrap()),
+        ("relay_v", rv.grad(&actual_grads).unwrap(), rv_ref.grad(&expected_grads).unwrap()),
+    ] {
+        let actual = actual.into_data().try_to_vec::<f32>().unwrap();
+        let expected = expected.into_data().try_to_vec::<f32>().unwrap();
+        assert_eq!(actual.len(), documents * heads * 16 * 64);
+        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            assert!((actual - expected).abs() < 8e-4, "{name}[{index}]: {actual} != {expected}");
+        }
+        let last = actual.len() - 1;
+        assert!((actual[last] - expected[last]).abs() < 8e-4, "{name}[{last}]: {} != {}", actual[last], expected[last]);
+    }
+}
+
+#[test]
 fn relay_attention_packed_documents_match_separate_and_propagate_gradients() {
     let device = gpu_device().autodiff();
     let layer = LocalGlobalRelayAttentionConfig::new().init(&device);

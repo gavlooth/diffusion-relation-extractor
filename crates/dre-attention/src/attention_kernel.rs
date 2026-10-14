@@ -4,6 +4,31 @@ use burn::cubecl::prelude::*;
 use burn::prelude::Shape;
 use cubecl::frontend::{Array, Shared, Tensor as CubeTensorView};
 
+fn attention_cube_count_with_limits(cubes: usize, max_x: u32, max_y: u32) -> CubeCount {
+    let x = cubes.min(max_x.min(u16::MAX as u32) as usize);
+    let y = if x == 0 { 1 } else { cubes.div_ceil(x) };
+    assert!(y <= max_y as usize, "attention dispatch of {cubes} cubes exceeds the device workgroup limits");
+    CubeCount::Static(x as u32, y as u32, 1)
+}
+
+#[cfg(test)]
+static TEST_MAX_X: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[cfg(test)]
+pub(crate) fn set_test_dispatch_x_limit(limit: Option<u32>) {
+    TEST_MAX_X.store(limit.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(super) fn attention_cube_count(client: &Client, cubes: usize) -> CubeCount {
+    let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
+    #[cfg(test)]
+    let max_x = {
+        let test_limit = TEST_MAX_X.load(std::sync::atomic::Ordering::Relaxed);
+        if test_limit == 0 { max_x } else { max_x.min(test_limit) }
+    };
+    attention_cube_count_with_limits(cubes, max_x, max_y)
+}
+
 fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec) -> (TensorSpec, TensorSpec) {
     (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], q.shape[2]]), q.dtype))
 }
@@ -24,7 +49,9 @@ pub(crate) trait AttentionKernelOps: Backend {
 fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &mut CubeTensorView<F>, lse: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2);
     let tiles = (tokens + 31usize) / 32usize;
-    let cube = CUBE_POS_X as usize;
+    let cube = CUBE_POS as usize;
+    let groups = q.shape(0) * heads * tiles;
+    if cube >= groups { terminate!(); }
     let b = cube / (heads * tiles);
     let head = (cube / tiles) % heads;
     let tile = cube % tiles;
@@ -104,7 +131,9 @@ fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>
 fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, lse: &CubeTensorView<F>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2);
     let tiles = (tokens + 31usize) / 32usize;
-    let cube = CUBE_POS_X as usize;
+    let cube = CUBE_POS as usize;
+    let groups = q.shape(0) * heads * tiles;
+    if cube >= groups { terminate!(); }
     let b = cube / (heads * tiles);
     let head = (cube / tiles) % heads;
     let query_tile = cube % tiles;
@@ -171,7 +200,9 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
 pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, lse: &CubeTensorView<F>, grad: &CubeTensorView<F>, dk: &mut CubeTensorView<F>, dv: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2);
     let tiles = (tokens + 31usize) / 32usize;
-    let cube = CUBE_POS_X as usize;
+    let cube = CUBE_POS as usize;
+    let groups = q.shape(0) * heads * tiles;
+    if cube >= groups { terminate!(); }
     let b = cube / (heads * tiles);
     let head = (cube / tiles) % heads;
     let key_tile = cube % tiles;
@@ -267,7 +298,7 @@ fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor,
     let int_dtype = starts.dtype;
     let output = CubeBackend::float_zeros(q.shape(), &device, dtype.into());
     let lse = CubeBackend::float_zeros(Shape::new([batch, heads, tokens]), &device, dtype.into());
-    let count = CubeCount::new_1d(groups as u32); let dim = CubeDim::new_1d(32);
+    let count = attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32);
     forward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), output.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)]);
     (output, lse)
 }
@@ -276,7 +307,7 @@ fn backward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
     let dq = CubeBackend::float_zeros(q.shape(), &device, dtype.into()); let dk = CubeBackend::float_zeros(k.shape(), &device, dtype.into()); let dv = CubeBackend::float_zeros(v.shape(), &device, dtype.into());
     let groups = batch * heads * tokens.div_ceil(32);
-    let count = CubeCount::new_1d(groups as u32); let dim = CubeDim::new_1d(32); let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(starts.dtype)];
+    let count = attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32); let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(starts.dtype)];
     query_backward_kernel::launch(&client, count.clone(), dim, q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(), o.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), types);
     key_backward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), o.into_tensor_arg(), lse.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types);
     (dq, dk, dv)
@@ -322,4 +353,19 @@ pub(crate) fn run_attention(q: burn::Tensor<4>, k: burn::Tensor<4>, v: burn::Ten
     assert_eq!(radius, 128, "the local attention kernel uses radius 128");
     let (output, lse) = <burn::backend::Dispatch as AttentionKernelOps>::attention_forward(q.into_dispatch(), k.into_dispatch(), v.into_dispatch(), layout.doc_start.clone().into_dispatch(), layout.doc_end.clone().into_dispatch());
     (burn::Tensor::from_dispatch(output), burn::Tensor::from_dispatch(lse))
+}
+#[cfg(test)]
+mod dispatch_tests {
+    use burn::cubecl::prelude::CubeCount;
+    use super::attention_cube_count_with_limits;
+
+    #[test]
+    fn source_attention_dispatch_splits_at_65535_workgroups() {
+        let logical_workgroups = 65_536usize;
+        let count = attention_cube_count_with_limits(logical_workgroups, 65_535, 65_535);
+        assert!(matches!(count, CubeCount::Static(65_535, 2, 1)));
+        let launched = 65_535usize * 2;
+        assert!(launched > logical_workgroups);
+        assert_eq!(launched - logical_workgroups, 65_534);
+    }
 }

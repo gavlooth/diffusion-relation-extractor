@@ -337,3 +337,34 @@ fn m0b_attention_timing() {
         println!("Burn dense masked attention B=4 T=2048: {:.3} ms", dense_run(4, 2048, &device).as_secs_f64() * 1000.0);
     }
 }
+
+#[test]
+fn local_source_attention_guards_dispatch_padding_across_injected_x_limit() {
+    use dre_core::{BatchLayout, DocumentLayout};
+
+    let device = gpu_device();
+    let tokens = 32usize;
+    let heads = 3usize;
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
+    let values = |seed| (0..heads * tokens * 64)
+        .map(|i| ((i * 31 + seed) as f32 * 0.0021).sin())
+        .collect::<Vec<_>>();
+    let tensor = |seed| Tensor::<4>::from_data(
+        TensorData::new(values(seed), [1, heads, tokens, 64]),
+        &device,
+    );
+    let q = tensor(1);
+    let k = tensor(2);
+    let v = tensor(3);
+    let expected = crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+    crate::attention_kernel::set_test_dispatch_x_limit(Some(2));
+    let (output, _) = crate::attention_kernel::run_attention(q, k, v, &layout, 128);
+    crate::attention_kernel::set_test_dispatch_x_limit(None);
+    device.sync().unwrap();
+    let output = output.into_data().try_to_vec::<f32>().unwrap();
+    let expected = expected.into_data().try_to_vec::<f32>().unwrap();
+    assert_eq!(output.len(), heads * tokens * 64);
+    for (index, (actual, expected)) in output.iter().zip(&expected).enumerate() {
+        assert!((actual - expected).abs() < 8e-4, "output[{index}]: {actual} != {expected}");
+    }
+}

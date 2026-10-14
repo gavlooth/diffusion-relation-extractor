@@ -348,6 +348,37 @@ fn denoiser_contract() {
 }
 
 #[test]
+fn baseline_head_slots() {
+    let device = gpu_device();
+    let head = BaselineHeadConfig::new().with_hidden(HIDDEN).with_heads(HEADS).with_head_dim(HEAD_DIM).with_labels(LABELS).init(&device);
+    let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
+
+    // Slots read in chunks of 3 cover all M; padded slots are exactly zero.
+    let (layout, documents) = small_batch();
+    let f = fixture(layout, &documents, 13, &device);
+    let m = f.plan.slots_per_row();
+    let pairs = encoder.forward(f.h_final.clone(), &f.slots);
+    let logits = head.forward(&pairs, f.h_final.clone(), &f.layout, &f.slots, 3);
+    assert_eq!(logits.dims(), [2, m, LABELS]);
+    let values = host(&logits);
+    for (row, slots) in f.plan.rows().iter().enumerate() {
+        for k in slots.len()..m {
+            assert!(values[(row * m + k) * LABELS..(row * m + k + 1) * LABELS].iter().all(|&v| v == 0.0), "padded slot {row}/{k}");
+        }
+    }
+
+    // No candidate slot (M = 0): empty logits [B, 0, R] instead of a panic.
+    let lonely = DocumentLayout::packed(vec![vec![20, 12], vec![30]], TOKENS);
+    let lonely_documents =
+        vec![vec![DocumentEntities { entities: vec![entity(&[(1, 3)])] }, DocumentEntities::default()], vec![DocumentEntities::default()]];
+    let lonely = fixture(lonely, &lonely_documents, 14, &device);
+    assert_eq!(lonely.plan.slots_per_row(), 0);
+    let lonely_pairs = PairFeatures { entities: Tensor::zeros([1, HIDDEN], &device), pairs: Tensor::zeros([2, 0, HIDDEN], &device) };
+    let empty = head.forward(&lonely_pairs, lonely.h_final.clone(), &lonely.layout, &lonely.slots, 3);
+    assert_eq!(empty.dims(), [2, 0, LABELS]);
+}
+
+#[test]
 fn global_read_addressability() {
     const T: usize = 777;
     let device = gpu_device();

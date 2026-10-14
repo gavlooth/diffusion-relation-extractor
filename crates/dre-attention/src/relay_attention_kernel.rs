@@ -45,7 +45,9 @@ fn relay_forward_kernel<F: Float, I: Int>(
     let heads = q.shape(1);
     let tokens = q.shape(2);
     let tiles = (tokens + 31usize) / 32usize;
-    let cube = CUBE_POS_X as usize;
+    let cube = CUBE_POS as usize;
+    let groups = q.shape(0) * heads * tiles;
+    if cube >= groups { terminate!(); }
     let b = cube / (heads * tiles);
     let head = (cube / tiles) % heads;
     let query = (cube % tiles) * 32usize + UNIT_POS_X as usize;
@@ -124,7 +126,9 @@ fn relay_forward_kernel<F: Float, I: Int>(
 
 #[cube(launch)]
 fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_id: &CubeTensorView<I>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, lse: &CubeTensorView<F>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
-    let heads = q.shape(1); let tokens = q.shape(2); let tiles = (tokens + 31usize) / 32usize; let cube = CUBE_POS_X as usize;
+    let heads = q.shape(1); let tokens = q.shape(2); let tiles = (tokens + 31usize) / 32usize; let cube = CUBE_POS as usize;
+    let groups = q.shape(0) * heads * tiles;
+    if cube >= groups { terminate!(); }
     let b = cube / (heads * tiles); let head = (cube / tiles) % heads; let query = (cube % tiles) * 32usize + UNIT_POS_X as usize;
     if query < tokens {
         let doc = u32::cast_from(doc_id[b * doc_id.stride(0) + query * doc_id.stride(1)]) as usize; let start = I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]); let end = I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]);
@@ -157,7 +161,10 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
 
 #[cube(launch)]
 fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, o: &CubeTensorView<F>, grad: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_row: &CubeTensorView<I>, relay_start: &CubeTensorView<I>, relay_end: &CubeTensorView<I>, lse: &CubeTensorView<F>, drk: &mut CubeTensorView<F>, drv: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
-    let heads = q.shape(1); let tokens = q.shape(2); let group = CUBE_POS_X as usize + CUBE_POS_Y as usize * CUBE_COUNT_X as usize; let slot = group % 16usize; let head = (group / 16usize) % heads; let document = group / (16usize * heads);
+    let heads = q.shape(1); let tokens = q.shape(2); let group = CUBE_POS as usize;
+    let groups = rk.shape(0) * heads * 16usize;
+    if group >= groups { terminate!(); }
+    let slot = group % 16usize; let head = (group / 16usize) % heads; let document = group / (16usize * heads);
     let row = u32::cast_from(doc_row[document * doc_row.stride(0)]) as usize;
     let start = u32::cast_from(relay_start[document * relay_start.stride(0)]) as usize;
     let end = u32::cast_from(relay_end[document * relay_end.stride(0)]) as usize;
@@ -205,7 +212,7 @@ fn relay_forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, rk: CubeTenso
     let output = CubeBackend::float_zeros(q.shape(), &device, dtype.into());
     let lse = CubeBackend::float_zeros(Shape::new([batch, heads, tokens]), &device, dtype.into());
     relay_forward_kernel::launch(
-        &client, CubeCount::new_1d(groups as u32), CubeDim::new_1d(32),
+        &client, super::attention_kernel::attention_cube_count(&client, groups), CubeDim::new_1d(32),
         q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
         ids.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
         output.clone().into_tensor_arg(), lse.clone().into_tensor_arg(),
@@ -229,7 +236,7 @@ fn relay_backward_cube(
     let drk = CubeBackend::float_zeros(rk.shape(), &device, dtype.into());
     let drv = CubeBackend::float_zeros(rv.shape(), &device, dtype.into());
     let groups = batch * heads * tokens.div_ceil(32);
-    let count = CubeCount::new_1d(groups as u32); let dim = CubeDim::new_1d(32);
+    let count = super::attention_kernel::attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32);
     let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)];
     relay_query_backward_kernel::launch(
         &client, count.clone(), dim,
@@ -243,7 +250,7 @@ fn relay_backward_cube(
         o.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types,
     );
     relay_key_backward_kernel::launch(
-        &client, CubeCount::new_2d((documents * heads * 16).min(u16::MAX as usize) as u32, (documents * heads * 16).div_ceil(u16::MAX as usize) as u32), dim,
+        &client, super::attention_kernel::attention_cube_count(&client, documents * heads * 16), dim,
         q.into_tensor_arg(), o.into_tensor_arg(), grad.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
         rows.into_tensor_arg(), relay_starts.into_tensor_arg(), relay_ends.into_tensor_arg(), lse.into_tensor_arg(),
         drk.clone().into_tensor_arg(), drv.clone().into_tensor_arg(), types,

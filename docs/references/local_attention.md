@@ -27,6 +27,8 @@ The CubeCL forward kernel performs online FP32 softmax and saves output plus log
 
 Backward reads the upstream gradient through its tensor strides because layer composition can provide transposed views. The `attention_kernel` test accepts `DRE_ATTN_T` as a comma-separated size selector and prints forward/backward timings for diagnosis. On the DGX Spark, isolated attention tests at T=257, 777, 2048, and 4097 passed with unchanged Xid counts; the unfiltered test hung during backward after earlier forward cases and produced Xid 109. The same large-size case passed alone. This multi-case Spark failure is recorded as a platform Xid issue; rerun the unfiltered test on the local Intel GPU.
 
+Attention launches cap the X grid dimension to both the adapter limit and 65,535, place remaining workgroups on Y, and flatten the grid in each kernel. Excess workgroups terminate before reading document metadata or entering barrier-bearing work. A small-X injected dispatch regression exercises the local source-attention path; a separate dispatch test covers the 65,535-workgroup boundary.
+
 ## Differences from the publication
 
 Longformer combines local window attention with task-selected global tokens; this encoder component has no global tokens. The paper also describes optional dilation and experiments with autoregressive attention. Neither is used here: the spec requires bidirectional non-dilated local attention. The paper does not specify document packing, padding behavior, per-document RoPE resets, the radius-128 configuration, or the exact offset-streaming implementation. These are explicit project adaptations, not claims of exact Longformer reproduction.

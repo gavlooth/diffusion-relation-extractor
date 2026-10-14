@@ -48,8 +48,22 @@ The B=4, T=2048 timings measure forward plus backward, with three warm-ups and f
 
 ### GDN-2
 
-The raw recurrence op covers one direction only (not both directions or the full bidirectional layer). B=4, T=2048, three warm-ups and five timed forward-plus-backward runs (milliseconds):
+The raw recurrence op covers one direction only (not both directions or the full bidirectional layer). T=2048, three warm-ups and five timed forward-plus-backward runs, each in its own process with a fresh `CUBECL_ENVIRONMENT` (milliseconds).
 
-| Timed runs (ms) |
-|---|
-| 1320.847, 1320.644, 1318.872, 1319.107, 1318.344 |
+The scan, backward, and reduction kernels launch one logical task per cube, and `CubeDim::new(&client, 1)` gives a full 32-unit plane. All three kernels now stop every unit except unit 0, so exactly one unit owns each write. Before this change only backward did; in scan and reduction all 32 units repeated the same task and wrote the same addresses. Current kernels, two runs:
+
+| Batch | Timed runs (ms) |
+| ---: | --- |
+| 1 | 536.958, 536.713, 389.999, 429.276, 449.452 |
+| 1 | 462.204, 469.128, 471.331, 458.180, 465.063 |
+| 4 | 1548.004, 1525.993, 1488.710, 1509.274, 1509.366 |
+| 4 | 1512.378, 1571.024, 1382.116, 1281.237, 1283.513 |
+
+The same session also ran a build without the unit-0 guard in scan and reduction (the previous kernels):
+
+| Batch | Timed runs (ms) |
+| ---: | --- |
+| 1 | 409.268, 424.369, 425.615, 416.182, 409.081 |
+| 4 | 1315.511, 1320.853, 1310.667, 1429.069, 1437.111 |
+
+An earlier session measured the previous kernels at B=4 as 1320.847, 1320.644, 1318.872, 1319.107, and 1318.344 ms. The ranges overlap, so on the GB10 the duplicated work cost no measurable time and the guard brings no measurable speedup. A likely reason (not measured) is that a plane runs its units in lockstep, so 31 duplicate units take about as long as one. Run-to-run spread across sessions (about 390–540 ms at B=1, 1280–1570 ms at B=4) is larger than any difference between the two builds.
