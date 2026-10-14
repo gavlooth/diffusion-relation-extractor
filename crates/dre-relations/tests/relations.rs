@@ -1233,3 +1233,46 @@ fn self_conditioning() {
     }
     assert_eq!(fractions, [0.125, 0.25, 0.375, 0.5, 0.5]);
 }
+
+#[test]
+fn self_conditioning_gate_requires_plateau() {
+    let schedule = || {
+        SelfConditioningSchedule::new(
+            SelfConditioningConfig::new().with_final_fraction(0.5).with_ramp_steps(4).with_window(3).with_min_relative_improvement(0.05),
+        )
+    };
+
+    // Earlier window mean 1, latest window mean 2: a doubling loss must not count as convergence.
+    let mut doubled = schedule();
+    for loss in [1.0, 1.0, 1.0, 2.0, 2.0, 2.0] {
+        doubled.record_loss(loss);
+    }
+    assert_eq!(doubled.converged_at(), None, "doubled loss treated as converged");
+
+    // Loss growing 10 % per step (about 33 % between window means) never converges and never starts the ramp.
+    let mut rising = schedule();
+    for step in 0..200 {
+        rising.record_loss(1.1f64.powi(step));
+        assert_eq!(rising.fraction(), 0.0, "self-conditioning on rising loss at step {step}");
+    }
+    assert_eq!(rising.converged_at(), None, "rising loss treated as converged");
+
+    // Non-finite losses are not a plateau.
+    let mut diverged = schedule();
+    for _ in 0..12 {
+        diverged.record_loss(f64::NAN);
+    }
+    assert_eq!(diverged.converged_at(), None, "NaN loss treated as converged");
+    let mut overflowed = schedule();
+    for _ in 0..12 {
+        overflowed.record_loss(f64::INFINITY);
+    }
+    assert_eq!(overflowed.converged_at(), None, "infinite loss treated as converged");
+
+    // A change within the tolerance in either direction is a plateau: earlier mean 4.0, latest 4.1 (2.5 % < 5 %).
+    let mut noisy = schedule();
+    for loss in [4.0, 4.0, 4.0, 4.1, 4.1, 4.1] {
+        noisy.record_loss(loss);
+    }
+    assert_eq!(noisy.converged_at(), Some(6), "small rise within tolerance is a plateau");
+}

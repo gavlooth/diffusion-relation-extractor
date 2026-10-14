@@ -130,6 +130,55 @@ fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
 }
 
 #[test]
+fn relay_backward_matches_mult_head_transposed_layout_oracle() {
+    let device = gpu_device().autodiff();
+    let (tokens, heads, documents) = (6usize, 8usize, 2usize);
+    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 3]], tokens), &device);
+    let make = |n: usize, seed: usize| -> Vec<f32> {
+        (0..n).map(|i| ((i * 31 + seed) as f32 * 0.0021).sin()).collect()
+    };
+    let source = |seed| Tensor::<4>::from_data(
+        TensorData::new(make(tokens * heads * 64, seed), [1, tokens, heads, 64]), &device,
+    ).swap_dims(1, 2).require_grad();
+    let relay = |seed| Tensor::<4>::from_data(
+        TensorData::new(make(documents * 16 * heads * 64, seed), [documents, 16, heads, 64]), &device,
+    ).swap_dims(1, 2).require_grad();
+    let q = source(1);
+    let k = source(2);
+    let v = source(3);
+    let rk = relay(4);
+    let rv = relay(5);
+    let q_ref = source(1);
+    let k_ref = source(2);
+    let v_ref = source(3);
+    let rk_ref = relay(4);
+    let rv_ref = relay(5);
+    let upstream = Tensor::<4>::from_data(
+        TensorData::new(make(tokens * heads * 64, 17), [1, tokens, heads, 64]), &device,
+    ).swap_dims(1, 2);
+    let (actual, _) = crate::relay_attention_kernel::run_relay_windowed_attention(
+        q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+    );
+    let expected = burn_source_oracle(q_ref.clone(), k_ref.clone(), v_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout);
+    let actual_grads = (actual * upstream.clone()).sum().backward();
+    let expected_grads = (expected * upstream).sum().backward();
+    device.sync().unwrap();
+    for (name, actual, expected) in [
+        ("q", q.grad(&actual_grads).unwrap(), q_ref.grad(&expected_grads).unwrap()),
+        ("k", k.grad(&actual_grads).unwrap(), k_ref.grad(&expected_grads).unwrap()),
+        ("v", v.grad(&actual_grads).unwrap(), v_ref.grad(&expected_grads).unwrap()),
+        ("relay_k", rk.grad(&actual_grads).unwrap(), rk_ref.grad(&expected_grads).unwrap()),
+        ("relay_v", rv.grad(&actual_grads).unwrap(), rv_ref.grad(&expected_grads).unwrap()),
+    ] {
+        let actual = actual.into_data().try_to_vec::<f32>().unwrap();
+        let expected = expected.into_data().try_to_vec::<f32>().unwrap();
+        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            assert!((actual - expected).abs() < 8e-4, "{name}[{index}]: {actual} != {expected}");
+        }
+    }
+}
+
+#[test]
 fn relay_attention_packed_documents_match_separate_and_propagate_gradients() {
     let device = gpu_device().autodiff();
     let layer = LocalGlobalRelayAttentionConfig::new().init(&device);
@@ -163,7 +212,8 @@ fn relay_stage_pair_carries_far_token_information_across_two_hops() {
     let device = gpu_device();
     let tokens = 258usize;
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
-    let layer = LocalGlobalRelayAttentionConfig::new().init(&device);
+    let stage_six = LocalGlobalRelayAttentionConfig::new().init(&device);
+    let stage_eleven = LocalGlobalRelayAttentionConfig::new().init(&device);
     let source_a: Vec<f32> = (0..tokens * 512).map(|i| ((i * 19 + 1) as f32 * 0.0013).sin()).collect();
     let mut source_b = source_a.clone();
     for value in &mut source_b[257 * 512..258 * 512] { *value += 4.0; }
@@ -171,13 +221,10 @@ fn relay_stage_pair_carries_far_token_information_across_two_hops() {
     let run = |source: Vec<f32>| {
         let source = Tensor::<3>::from_data(TensorData::new(source, [1, tokens, 512]), &device);
         let relay = Tensor::<3>::from_data(TensorData::new(relay.clone(), [1, 16, 512]), &device);
-        let (mut source, mut relay) = layer.forward(source, relay, &layout);
+        let (source, relay) = stage_six.forward(source, relay, &layout);
         let first = source.clone().slice([0..1, 0..1, 0..512]).into_data().try_to_vec::<f32>().unwrap();
-        for _ in 0..4 {
-            source = source.clone();
-            relay = relay.clone();
-        }
-        let (source, _) = layer.forward(source, relay, &layout);
+        // The intervening source operators are identity here; the relay sidecar is passed intact.
+        let (source, _) = stage_eleven.forward(source, relay, &layout);
         let second = source.slice([0..1, 0..1, 0..512]).into_data().try_to_vec::<f32>().unwrap();
         (first, second)
     };

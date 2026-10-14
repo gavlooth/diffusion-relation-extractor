@@ -6,6 +6,17 @@ use cubecl::frontend::Tensor as CubeTensorView;
 const DK: usize = 32;
 const DV: usize = 64;
 
+/// Workgroup count for `cubes` single-unit cubes. X holds at most 65,535 cubes (the per-dimension limit of WGPU
+/// adapters, and lower if the device says so) and the rest goes to Y; kernels read the flattened `CUBE_POS` and
+/// stop cubes past the end.
+fn cube_count(client: &Client, cubes: usize) -> CubeCount {
+    let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
+    let x = cubes.min(max_x.min(u16::MAX as u32) as usize);
+    let y = if x == 0 { 1 } else { cubes.div_ceil(x) };
+    assert!(y <= max_y as usize, "GDN-2 dispatch of {cubes} cubes exceeds the device workgroup limits");
+    CubeCount::Static(x as u32, y as u32, 1)
+}
+
 #[cube(launch)]
 fn scan_kernel<F: Float, I: Int>(
     q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>,
@@ -17,7 +28,7 @@ fn scan_kernel<F: Float, I: Int>(
     token_start: u32, token_end: u32,
     #[define(F, I)] _dtypes: [ElemType; 2],
 ) {
-    let item = CUBE_POS_X as usize;
+    let item = CUBE_POS;
     let j = item % DV;
     let group = item / DV;
     let b = group / q.shape(2);
@@ -104,7 +115,7 @@ fn backward_kernel<F: Float, I: Int>(
     checkpoint_start: u32, checkpoint_end: u32, token_start: u32,
     #[define(F, I)] _dtypes: [ElemType; 2],
 ) {
-    let item = CUBE_POS_X as usize;
+    let item = CUBE_POS;
     let j = item % DV;
     let group = item / DV;
     let b = group / q.shape(2);
@@ -239,6 +250,17 @@ fn backward_kernel<F: Float, I: Int>(
                         adjoint[i] = alpha[ai] * ds;
                         i += 1;
                     }
+                } else {
+                    // Padding contributes nothing; the partial buffers are reused across segments.
+                    let local_t = t - token_start as usize;
+                    i = 0usize;
+                    while i < DK {
+                        dq_part[b * dq_s0 + local_t * dq_s1 + h * dq_s2 + j * dq_s3 + i * dq_s4] = F::new(0.0f32);
+                        dk_part[b * dk_s0 + local_t * dk_s1 + h * dk_s2 + j * dk_s3 + i * dk_s4] = F::new(0.0f32);
+                        de_part[b * de_s0 + local_t * de_s1 + h * de_s2 + j * de_s3 + i * de_s4] = F::new(0.0f32);
+                        da_part[b * da_s0 + local_t * da_s1 + h * da_s2 + j * da_s3 + i * da_s4] = F::new(0.0f32);
+                        i += 1;
+                    }
                 }
                 }
             }
@@ -259,7 +281,7 @@ fn reduce_gradient_kernel<F: Float>(
     token_start: u32, chunk_tokens: u32, tokens: u32,
     #[define(F)] _dtype: ElemType,
 ) {
-    let index = CUBE_POS_X as usize;
+    let index = CUBE_POS;
     let key_width = dq.shape(3);
     let values = dq_part.shape(3);
     // The final dispatch segment can be shorter than the checkpoint interval.
@@ -302,8 +324,8 @@ pub(crate) fn run_scan(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: CubeT
     let output = CubeBackend::float_zeros(v.shape(), &device, dtype.into());
     let checkpoint_count = (tokens + interval - 1) / interval;
     let checkpoint = CubeBackend::float_zeros(Shape::new([batch, heads, checkpoint_count, DK, DV]), &device, dtype.into());
-    let count = CubeCount::new_1d((batch * heads * DV) as u32);
     let dim = CubeDim::new(&client, 1);
+    let count = cube_count(&client, batch * heads * DV);
     let state_shape = Shape::new([batch, heads, DK, DV]);
     let mut state_in = CubeBackend::float_zeros(state_shape.clone(), &device, dtype.into());
     let mut state_out = CubeBackend::float_zeros(state_shape, &device, dtype.into());
@@ -343,8 +365,8 @@ pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: C
     let da_part = CubeBackend::float_zeros(partial_shape.clone(), &device, dtype.into());
     let de_part = CubeBackend::float_zeros(partial_shape, &device, dtype.into());
     let scratch = CubeBackend::float_zeros(Shape::new([batch, heads, value_width, interval, key_width]), &device, dtype.into());
-    let count = CubeCount::new_1d((batch * heads * value_width) as u32);
     let dim = CubeDim::new(&client, 1);
+    let count = cube_count(&client, batch * heads * value_width);
     let adjoint_shape = Shape::new([batch, heads, value_width, key_width]);
     let mut adjoint_in = CubeBackend::float_zeros(adjoint_shape.clone(), &device, dtype.into());
     let mut adjoint_out = CubeBackend::float_zeros(adjoint_shape, &device, dtype.into());
@@ -365,7 +387,7 @@ pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: C
             checkpoint_start as u32, checkpoint_end as u32, token_start as u32,
             [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)],
         );
-        let reduce_count = CubeCount::new_1d((batch * chunk_tokens * heads * key_width) as u32);
+        let reduce_count = cube_count(&client, batch * chunk_tokens * heads * key_width);
         reduce_gradient_kernel::launch(&client, reduce_count, dim, dq_part.clone().into_tensor_arg(), dk_part.clone().into_tensor_arg(), da_part.clone().into_tensor_arg(), de_part.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), da.clone().into_tensor_arg(), de.clone().into_tensor_arg(), token_start as u32, chunk_tokens as u32, tokens as u32, dtype_to_storage_type(dtype));
         core::mem::swap(&mut adjoint_in, &mut adjoint_out);
         checkpoint_end = checkpoint_start;

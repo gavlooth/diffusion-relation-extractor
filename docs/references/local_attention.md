@@ -25,6 +25,8 @@ The current implementation computes the exact bidirectional radius-128 window fr
 
 The CubeCL forward kernel performs online FP32 softmax and saves output plus log-sum-exp. Its backward uses a query-owned dQ pass and a key-owned dK/dV pass without floating-point atomics. It uses per-thread register arrays and no shared-memory tiles, so its shared-memory use is zero. The CPU f64 oracle and tensor-op oracle are in the attention crate for testing.
 
+Backward reads the upstream gradient through its tensor strides because layer composition can provide transposed views. The `attention_kernel` test accepts `DRE_ATTN_T` as a comma-separated size selector and prints forward/backward timings for diagnosis. On the DGX Spark, isolated attention tests at T=257, 777, 2048, and 4097 passed with unchanged Xid counts; the unfiltered test hung during backward after earlier forward cases and produced Xid 109. The same large-size case passed alone. This multi-case Spark failure is recorded as a platform Xid issue; rerun the unfiltered test on the local Intel GPU.
+
 ## Differences from the publication
 
 Longformer combines local window attention with task-selected global tokens; this encoder component has no global tokens. The paper also describes optional dilation and experiments with autoregressive attention. Neither is used here: the spec requires bidirectional non-dilated local attention. The paper does not specify document packing, padding behavior, per-document RoPE resets, the radius-128 configuration, or the exact offset-streaming implementation. These are explicit project adaptations, not claims of exact Longformer reproduction.

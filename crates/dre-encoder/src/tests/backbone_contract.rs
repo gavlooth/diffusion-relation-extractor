@@ -114,6 +114,67 @@ fn backbone_contract_default_encoder() {
     }
 }
 
+#[test]
+fn actual_backbone_hybrid_stages_preserve_relays_and_propagate_two_hop_gradients() {
+    let device = gpu_device().autodiff();
+    let encoder = EncoderConfig::new().init(&device).expect("default configuration");
+    let backbone = &encoder.backbone;
+    let tokens = 6usize;
+    let layout = layout(vec![vec![tokens]], tokens, &device);
+    let source = Tensor::<4>::from_data(
+        TensorData::new(
+            (0..tokens * STREAMS * 512).map(|i| ((i * 13 + 3) as f32 * 0.0017).sin()).collect(),
+            [1, tokens, STREAMS, 512],
+        ),
+        &device,
+    );
+    let relay_init = backbone.relay_init.forward(1);
+    let (streams, relay_after_six) =
+        backbone.stages[5].forward_with_relays(source, relay_init.clone(), &layout);
+    let stage_six_streams = streams;
+    let mut streams = stage_six_streams.clone().detach();
+    let captured_relay = relay_after_six.clone().detach().require_grad();
+    let mut relays = captured_relay.clone();
+    for stage in &backbone.stages[6..10] {
+        let previous = relays.clone().into_data().try_to_vec::<f32>().unwrap();
+        (streams, relays) = stage.forward_with_relays(streams, relays, &layout);
+        let current = relays.clone().into_data().try_to_vec::<f32>().unwrap();
+        assert_eq!(current, previous, "stages 7–10 must preserve relay state exactly");
+    }
+    let (streams, relays) = backbone.stages[10].forward_with_relays(streams, relays, &layout);
+    let stream_weights = Tensor::<4>::from_data(
+        TensorData::new(
+            (0..tokens * STREAMS * 512).map(|i| ((i * 7 + 11) as f32 * 0.0031).cos()).collect(),
+            [1, tokens, STREAMS, 512],
+        ),
+        &device,
+    );
+    let relay_weights = Tensor::<4>::from_data(
+        TensorData::new(
+            (0..16 * STREAMS * 512).map(|i| ((i * 5 + 19) as f32 * 0.0023).sin()).collect(),
+            [1, 16, STREAMS, 512],
+        ),
+        &device,
+    );
+    let state_gradients = ((streams * stream_weights.clone()).sum() + (relays * relay_weights.clone()).sum()).backward();
+    device.sync().unwrap();
+    let state_gradient = captured_relay.grad(&state_gradients)
+        .expect("stage-11 loss reaches the detached stage-6 relay state");
+    assert!(state_gradient.into_data().try_to_vec::<f32>().unwrap().iter().any(|value| value.abs() > 1e-10));
+
+    let mut init_streams = stage_six_streams;
+    let mut init_relays = relay_after_six;
+    for stage in &backbone.stages[6..10] {
+        (init_streams, init_relays) = stage.forward_with_relays(init_streams, init_relays, &layout);
+    }
+    let (init_streams, init_relays) = backbone.stages[10].forward_with_relays(init_streams, init_relays, &layout);
+    let init_gradients = ((init_streams * stream_weights).sum() + (init_relays * relay_weights).sum()).backward();
+    device.sync().unwrap();
+    let initialization_gradient = backbone.relay_init.relay_vectors.val().grad(&init_gradients)
+        .expect("stage-11 loss reaches learned relay initialization");
+    assert!(initialization_gradient.into_data().try_to_vec::<f32>().unwrap().iter().any(|value| value.abs() > 1e-10));
+}
+
 /// Spec §12.1 grounded arithmetic, recomputed from the built default encoder.
 #[test]
 fn backbone_contract_spec_parameter_subtotals() {

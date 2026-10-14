@@ -46,6 +46,47 @@ fn custom_op_spike() {
 }
 
 #[test]
+fn attention_backward_tiny() {
+    use crate::kernel::windowed_attention;
+    use dre_core::{BatchLayout, DocumentLayout};
+
+    let device = gpu_device().autodiff();
+    let tokens = 8usize;
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
+    let make = |seed: usize| (0..tokens * 64)
+        .map(|i| ((i * 31 + seed) as f32 * 0.0021).sin())
+        .collect::<Vec<_>>();
+    let input = |seed| Tensor::<4>::from_data(
+        TensorData::new(make(seed), [1, 1, tokens, 64]), &device,
+    ).require_grad();
+    let q = input(1);
+    let k = input(2);
+    let v = input(3);
+    let q_ref = input(1);
+    let k_ref = input(2);
+    let v_ref = input(3);
+    let upstream = Tensor::<4>::from_data(
+        TensorData::new(make(17), [1, tokens, 1, 64]), &device,
+    ).swap_dims(1, 2);
+    let actual = windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+    let expected = crate::oracle::oracle_windowed_attention(q_ref.clone(), k_ref.clone(), v_ref.clone(), &layout, 128);
+    let actual_grads = (actual * upstream.clone()).sum().backward();
+    let expected_grads = (expected * upstream).sum().backward();
+    device.sync().unwrap();
+    for (name, actual, expected) in [
+        ("q", q.grad(&actual_grads).unwrap(), q_ref.grad(&expected_grads).unwrap()),
+        ("k", k.grad(&actual_grads).unwrap(), k_ref.grad(&expected_grads).unwrap()),
+        ("v", v.grad(&actual_grads).unwrap(), v_ref.grad(&expected_grads).unwrap()),
+    ] {
+        let actual = actual.into_data().try_to_vec::<f32>().unwrap();
+        let expected = expected.into_data().try_to_vec::<f32>().unwrap();
+        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            assert!((actual - expected).abs() < 8e-4, "{name}[{index}]: {actual} != {expected}");
+        }
+    }
+}
+
+#[test]
 fn attention_kernel() {
     use crate::kernel::windowed_attention;
     use dre_core::{BatchLayout, DocumentLayout};
@@ -59,8 +100,10 @@ fn attention_kernel() {
         let tq = Tensor::<4>::from_data(TensorData::new(q.clone(), [1, 1, tokens, 64]), &device);
         let tk = Tensor::<4>::from_data(TensorData::new(k.clone(), [1, 1, tokens, 64]), &device);
         let tv = Tensor::<4>::from_data(TensorData::new(v.clone(), [1, 1, tokens, 64]), &device);
+        let started = std::time::Instant::now();
         let (output, lse) = crate::attention_kernel::run_attention(tq.clone(), tk.clone(), tv.clone(), &layout, 128);
         device.sync().unwrap();
+        println!("attention forward T={tokens}: {:?}", started.elapsed());
         let got = output.into_data().try_to_vec::<f32>().unwrap();
         let got_lse = lse.into_data().try_to_vec::<f32>().unwrap();
         if tokens == 100 {
@@ -89,8 +132,13 @@ fn attention_kernel() {
         for (index, (actual, reference)) in got.iter().zip(expected).enumerate() { assert!((*actual as f64 - reference).abs() < 5e-4, "tokens={tokens}, index={index}: got {actual}, expected {reference}"); }
     }
 
-    for tokens in [1, 100, 256, 257, 777, 2048] { check(tokens); }
-    let tokens = 4097;
+    let selected_lengths = std::env::var("DRE_ATTN_T").ok().map(|lengths| {
+        lengths.split(',').map(|length| length.parse::<usize>().expect("DRE_ATTN_T must be comma-separated token counts")).collect::<Vec<_>>()
+    });
+    let defaults = [1usize, 100, 256, 257, 777, 2048];
+    let forward_lengths = selected_lengths.as_deref().unwrap_or(&defaults);
+    for &tokens in forward_lengths { check(tokens); }
+    let tokens = selected_lengths.as_ref().and_then(|lengths| lengths.last()).copied().unwrap_or(4097);
     let device = gpu_device().autodiff();
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
     let data: Vec<f32> = (0..tokens * 64).map(|i| ((i * 3 + 2) as f32 * 0.005).sin()).collect();
@@ -98,8 +146,14 @@ fn attention_kernel() {
     let q = Tensor::<4>::from_data(TensorData::new(data.clone(), [1, 1, tokens, 64]), &device).require_grad();
     let k = Tensor::<4>::from_data(TensorData::new(data.clone(), [1, 1, tokens, 64]), &device).require_grad();
     let v = Tensor::<4>::from_data(TensorData::new(data, [1, 1, tokens, 64]), &device).require_grad();
+    let started = std::time::Instant::now();
     let output = windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+    device.sync().unwrap();
+    println!("attention autodiff forward T={tokens}: {:?}", started.elapsed());
+    let started = std::time::Instant::now();
     let gradients = output.clone().sum().backward();
+    device.sync().unwrap();
+    println!("attention backward T={tokens}: {:?}", started.elapsed());
     device.sync().unwrap();
     let got_output = output.into_data().try_to_vec::<f32>().unwrap();
     let got_dq = q.grad(&gradients).unwrap().into_data().try_to_vec::<f32>().unwrap();

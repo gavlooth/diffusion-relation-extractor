@@ -120,11 +120,12 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
     let mut shared_k = Shared::<[F]>::new_slice(32usize * 64usize);
     let mut shared_v = Shared::<[F]>::new_slice(32usize * 64usize);
     let row = (b * heads + head) * tokens + query;
-    let go = row * 64usize;
+    let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
+    let oo = row * 64usize;
     let mut correction = F::new(0.0_f32);
     let mut dim = 0usize;
     if query_valid {
-        while dim < 64usize { correction += grad[go + dim] * o[go + dim]; dim += 1usize; }
+        while dim < 64usize { correction += grad[go + dim * grad.stride(3)] * o[oo + dim]; dim += 1usize; }
     }
     let window_lo = if query_base > 128usize { query_base - 128usize } else { 0usize };
     let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
@@ -153,7 +154,7 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
                 while dim < 64usize { dot += q[qo + dim * q.stride(3)] * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
                 let probability = (dot * F::new(0.125_f32) - lse[row]).exp();
                 let mut dv = F::new(0.0_f32); dim = 0usize;
-                while dim < 64usize { dv += grad[go + dim] * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
+                while dim < 64usize { dv += grad[go + dim * grad.stride(3)] * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
                 let ds = probability * (dv - correction) * F::new(0.125_f32);
                 dim = 0usize;
                 while dim < 64usize { accum[dim] += ds * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
@@ -208,11 +209,12 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
             let query = query_base + load / 64usize;
             let component = load % 64usize;
             if query < tokens {
-                let q_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2) + component * q.stride(3);
                 let row = (b * heads + head) * tokens + query;
+                let q_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2) + component * q.stride(3);
+                let grad_base = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
                 shared_q[load] = q[q_offset];
                 shared_o[load] = o[row * 64usize + component];
-                shared_grad[load] = grad[row * 64usize + component];
+                shared_grad[load] = grad[grad_base + component * grad.stride(3)];
             } else {
                 shared_q[load] = F::new(0.0_f32);
                 shared_o[load] = F::new(0.0_f32);

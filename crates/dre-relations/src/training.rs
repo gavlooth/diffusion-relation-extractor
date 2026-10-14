@@ -404,8 +404,9 @@ pub struct SelfConditioningConfig {
     /// Number of recorded losses per window of the convergence criterion.
     #[config(default = 200)]
     pub window: usize,
-    /// Supervised training counts as converged once the mean loss of the latest window is lower than the mean
-    /// of the window before it by less than this fraction.
+    /// Supervised training counts as converged once the mean losses of the latest window and the window before it
+    /// are finite and differ by less than this fraction of the earlier mean, in either direction: a plateau.
+    /// Rising loss is not convergence.
     #[config(default = 0.01)]
     pub min_relative_improvement: f64,
 }
@@ -440,7 +441,10 @@ impl SelfConditioningSchedule {
         if self.recent.len() == 2 * window {
             let earlier: f64 = self.recent.iter().take(window).sum::<f64>() / window as f64;
             let latest: f64 = self.recent.iter().skip(window).sum::<f64>() / window as f64;
-            if earlier - latest < self.config.min_relative_improvement * earlier.abs() {
+            let plateau = earlier.is_finite()
+                && latest.is_finite()
+                && (earlier - latest).abs() < self.config.min_relative_improvement * earlier.abs();
+            if plateau {
                 self.converged_at = Some(self.steps);
             }
         }

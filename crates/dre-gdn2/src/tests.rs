@@ -1,15 +1,170 @@
-use crate::reference::{KEY_DIM, Token, VALUE_DIM, backward, scan};
+use crate::reference::{HEADS, KEY_DIM, Token, VALUE_DIM, backward, scan};
 
-fn token(seed: usize) -> Token {
-    let val = |i: usize| (((seed * 97 + i * 31 + 13) % 101) as f64 - 50.0) / 250.0;
-    Token::new(
-        (0..KEY_DIM).map(val).collect(),
-        (0..KEY_DIM).map(|i| val(i + 1)).collect(),
-        (0..VALUE_DIM).map(|i| val(i + 2)).collect(),
-        (0..KEY_DIM).map(|i| 0.85 + 0.1 * (val(i + 3) + 0.2)).collect(),
-        (0..KEY_DIM).map(|i| 0.4 + val(i + 4) * 0.2).collect(),
-        (0..VALUE_DIM).map(|i| 0.4 + val(i + 5) * 0.2).collect(),
-    )
+const GROUPS: [&str; 6] = ["q", "k", "v", "alpha", "erase", "write"];
+const WIDTHS: [usize; 6] = [KEY_DIM, KEY_DIM, VALUE_DIM, KEY_DIM, KEY_DIM, VALUE_DIM];
+
+/// SplitMix64: deterministic fixtures and directions without an external generator.
+struct SplitMix(u64);
+
+impl SplitMix {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    /// Uniform in [0, 1).
+    fn uniform(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Uniform in [-1, 1).
+    fn signed(&mut self) -> f64 {
+        2.0 * self.uniform() - 1.0
+    }
+
+    /// Standard normal (Box-Muller).
+    fn normal(&mut self) -> f64 {
+        let radius = (-2.0 * (1.0 - self.uniform()).ln()).sqrt();
+        radius * (std::f64::consts::TAU * self.uniform()).cos()
+    }
+}
+
+fn draw(rng: &mut SplitMix, width: usize, center: f64, spread: f64) -> Vec<f64> {
+    (0..width).map(|_| center + spread * rng.signed()).collect()
+}
+
+/// One token of the shared fixture. Keys and values are large enough that the state carries real content into
+/// later tokens, so the erase and decay gradients are a material share of the gradient (checked by
+/// `assert_erase_decay_nondegenerate`); `Σ erase·k²` averages about 1.1, below 2, the stability limit of the delta
+/// update.
+fn fixture_token(rng: &mut SplitMix) -> Token {
+    let q = draw(rng, KEY_DIM, 0.0, 0.5);
+    let k = draw(rng, KEY_DIM, 0.0, 0.45);
+    let v = draw(rng, VALUE_DIM, 0.0, 1.0);
+    let alpha = draw(rng, KEY_DIM, 0.875, 0.075);
+    let erase = draw(rng, KEY_DIM, 0.5, 0.2);
+    let write = draw(rng, VALUE_DIM, 0.75, 0.25);
+    Token::new(q, k, v, alpha, erase, write)
+}
+
+fn group(token: &Token, index: usize) -> &[f64] {
+    match index {
+        0 => &token.q,
+        1 => &token.k,
+        2 => &token.v,
+        3 => &token.alpha,
+        4 => &token.erase,
+        5 => &token.write,
+        _ => unreachable!("GDN-2 has six input groups"),
+    }
+}
+
+fn group_mut(token: &mut Token, index: usize) -> &mut [f64] {
+    match index {
+        0 => &mut token.q,
+        1 => &mut token.k,
+        2 => &mut token.v,
+        3 => &mut token.alpha,
+        4 => &mut token.erase,
+        5 => &mut token.write,
+        _ => unreachable!("GDN-2 has six input groups"),
+    }
+}
+
+fn rms(values: &[f64]) -> f64 {
+    (values.iter().map(|x| x * x).sum::<f64>() / values.len() as f64).sqrt()
+}
+
+/// Host `(doc_start, doc_end)` for one row built from `(is_document, length)` pieces; padding has `end < start`.
+fn row_limits(pieces: &[(bool, usize)]) -> (Vec<i32>, Vec<i32>) {
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    let mut position = 0usize;
+    for &(document, length) in pieces {
+        for t in position..position + length {
+            if document {
+                starts.push(position as i32);
+                ends.push((position + length - 1) as i32);
+            } else {
+                starts.push(t as i32);
+                ends.push(t as i32 - 1);
+            }
+        }
+        position += length;
+    }
+    (starts, ends)
+}
+
+/// Outcome of one PLAN §8.1 elementwise comparison, with the required error report.
+struct Comparison {
+    pass: bool,
+    report: String,
+}
+
+/// PLAN §8.1: `|x − ref| ≤ atol + rtol·|ref|` with `rtol = 1e-4` and `atol = 1e-5·max(rms(ref), s₀)`, where the
+/// declared scale `s₀` is the reference rms on this non-degenerate fixture. Elements flagged in `exact_zero`
+/// (padding positions) must be exactly 0.
+fn compare(name: &str, actual: &[f32], reference: &[f64], exact_zero: &[bool]) -> Comparison {
+    assert_eq!(actual.len(), reference.len(), "{name}: length");
+    assert_eq!(exact_zero.len(), reference.len(), "{name}: mask length");
+    let scale = rms(reference);
+    assert!(scale > 0.0, "{name}: degenerate fixture, the reference is all zero");
+    let rtol = 1e-4;
+    let atol = 1e-5 * scale;
+    let mut max_abs = 0.0f64;
+    let mut max_rel: Option<f64> = None;
+    let mut ratios = Vec::with_capacity(reference.len());
+    let mut outside = 0usize;
+    let mut worst: Option<(usize, f64)> = None;
+    let mut nonzero_masked = 0usize;
+    for (index, ((&x, &r), &zero)) in actual.iter().zip(reference).zip(exact_zero).enumerate() {
+        let error = (f64::from(x) - r).abs();
+        let ratio = error / (atol + rtol * r.abs());
+        max_abs = max_abs.max(error);
+        if r.abs() > atol {
+            max_rel = Some(max_rel.unwrap_or(0.0).max(error / r.abs()));
+        }
+        ratios.push(ratio);
+        if zero {
+            assert_eq!(r, 0.0, "{name}[{index}]: the oracle is nonzero at a masked element");
+            if x != 0.0 {
+                nonzero_masked += 1;
+            }
+        } else if !(ratio <= 1.0) {
+            outside += 1;
+            if worst.map_or(true, |(_, largest)| ratio > largest) {
+                worst = Some((index, ratio));
+            }
+        }
+    }
+    ratios.sort_by(f64::total_cmp);
+    let percentile = |p: f64| ratios[((ratios.len() - 1) as f64 * p).round() as usize];
+    let relative = max_rel.map_or_else(|| "none: all |ref| ≤ atol".to_string(), |value| format!("{value:.3e}"));
+    let mut report = format!(
+        "{name}: max abs err {max_abs:.3e}, max rel err {relative}, err/tol p50 {:.3e} p99 {:.3e} (atol {atol:.3e}, rtol {rtol:.0e})",
+        percentile(0.5),
+        percentile(0.99),
+    );
+    if let Some((index, ratio)) = worst {
+        report += &format!(
+            "; {outside} elements outside tolerance, worst [{index}] got {} expected {} ({ratio:.2}x tolerance)",
+            actual[index], reference[index],
+        );
+    }
+    if nonzero_masked > 0 {
+        report += &format!("; {nonzero_masked} masked elements not exactly 0");
+    }
+    Comparison { pass: outside == 0 && nonzero_masked == 0, report }
+}
+
+fn assert_all_pass(comparisons: &[Comparison]) {
+    for comparison in comparisons {
+        println!("{}", comparison.report);
+    }
+    let failed: Vec<&str> = comparisons.iter().filter(|c| !c.pass).map(|c| c.report.as_str()).collect();
+    assert!(failed.is_empty(), "PLAN §8.1 comparison failed:\n{}", failed.join("\n"));
 }
 
 fn objective(tokens: &[Token], starts: &[i32], ends: &[i32], grad: &[Vec<f64>]) -> f64 {
@@ -17,118 +172,205 @@ fn objective(tokens: &[Token], starts: &[i32], ends: &[i32], grad: &[Vec<f64>]) 
     output.iter().zip(grad).flat_map(|(o, g)| o.iter().zip(g)).map(|(o, g)| o * g).sum()
 }
 
-#[test]
-fn gdn2_reference_reset_padding_and_gradients() {
-    let tokens = vec![token(0), token(1), token(2), token(3), token(4)];
-    let starts = [0, 0, 2, 2, 4];
-    let ends = [1, 1, 3, 3, 3];
-    let result = scan(&tokens, &starts, &ends);
-    assert!(result.output[4].iter().all(|&x| x == 0.0));
-    assert!(result.states[4].iter().all(|&x| x == 0.0));
-
-    let grad: Vec<Vec<f64>> = (0..tokens.len())
-        .map(|t| (0..VALUE_DIM).map(|j| (((t * 13 + j * 7 + 1) % 23) as f64 - 11.0) / 19.0).collect())
-        .collect();
-    let analytic = backward(&tokens, &starts, &ends, &grad);
-    let h = 1e-6;
-    let mut minus = tokens.clone();
-    let mut plus = tokens.clone();
-    let (token_index, feature_index) = (1, 7);
-    plus[token_index].q[feature_index] += h;
-    minus[token_index].q[feature_index] -= h;
-    let numerical = (objective(&plus, &starts, &ends, &grad) - objective(&minus, &starts, &ends, &grad)) / (2.0 * h);
-    assert!((analytic[token_index].q[feature_index] - numerical).abs() < 1e-7);
-
-    let separate = scan(&tokens[2..4], &[0, 0], &[1, 1]);
-    for t in 0..2 {
-        for j in 0..VALUE_DIM {
-            assert!((result.output[t + 2][j] - separate.output[t][j]).abs() < 1e-12);
+/// PLAN §8.1 differentiable-path check of the oracle's analytic gradient. For every input group, central
+/// differences along 8 random unit directions over all of that group's entries must match `⟨∇f, v⟩` within
+/// `1e-7·max(‖∇f‖₂, g₀) + 1e-6·|d|`, where `g₀` is the group's gradient norm on this fixture (asserted positive).
+fn check_oracle_directions(tokens: &[Token], starts: &[i32], ends: &[i32], grad: &[Vec<f64>], rng: &mut SplitMix) -> Vec<Token> {
+    let analytic = backward(tokens, starts, ends, grad);
+    for (index, name) in GROUPS.iter().enumerate() {
+        let point: Vec<f64> = tokens.iter().flat_map(|token| group(token, index).iter().copied()).collect();
+        let gradient: Vec<f64> = analytic.iter().flat_map(|token| group(token, index).iter().copied()).collect();
+        let norm = gradient.iter().map(|g| g * g).sum::<f64>().sqrt();
+        assert!(norm > 0.0, "oracle d{name}: degenerate fixture, the analytic gradient is zero");
+        let step = 1e-6 * rms(&point).max(1.0);
+        for direction_index in 0..8 {
+            let mut direction: Vec<f64> = (0..point.len()).map(|_| rng.normal()).collect();
+            let length = direction.iter().map(|x| x * x).sum::<f64>().sqrt();
+            direction.iter_mut().for_each(|x| *x /= length);
+            let shifted = |sign: f64| {
+                let mut moved = tokens.to_vec();
+                let mut offset = 0;
+                for token in &mut moved {
+                    for value in group_mut(token, index) {
+                        *value += sign * step * direction[offset];
+                        offset += 1;
+                    }
+                }
+                objective(&moved, starts, ends, grad)
+            };
+            let numerical = (shifted(1.0) - shifted(-1.0)) / (2.0 * step);
+            let projected: f64 = gradient.iter().zip(&direction).map(|(g, v)| g * v).sum();
+            let error = (projected - numerical).abs();
+            let tolerance = 1e-7 * norm + 1e-6 * numerical.abs();
+            println!(
+                "oracle d{name} direction {direction_index}: <grad, v> {projected:.9e}, central difference {numerical:.9e}, error {error:.3e} (tolerance {tolerance:.3e})"
+            );
+            assert!(error <= tolerance, "oracle d{name} direction {direction_index}: error {error:.3e} exceeds {tolerance:.3e}");
         }
     }
+    analytic
+}
+
+/// The erase and decay gradients must be a material share of the gradient, so that a wrong or zero erase/decay
+/// gradient cannot hide under the tolerance set by the larger groups.
+fn assert_erase_decay_nondegenerate(label: &str, group_rms: [f64; 6]) {
+    let largest = group_rms.iter().copied().fold(0.0, f64::max);
+    println!("{label}: gradient rms per group {:?}", GROUPS.iter().zip(group_rms).collect::<Vec<_>>());
+    for index in [3, 4] {
+        assert!(
+            group_rms[index] >= 1e-2 * largest,
+            "{label}: d{} rms {:.3e} is below 1% of the largest group rms {largest:.3e}",
+            GROUPS[index],
+            group_rms[index],
+        );
+    }
+}
+
+/// GPU and oracle values of one input-gradient group, `[B, T, H, width]` order, with the padding mask.
+struct GroupGradient {
+    actual: Vec<f32>,
+    expected: Vec<f64>,
+    padding: Vec<bool>,
+}
+
+/// Runs the GPU scan on fixture tokens with a nonuniform upstream gradient and compares the output and all six input
+/// gradients with the f64 oracle under PLAN §8.1, with padding positions exactly 0. `starts`/`ends` are row-major
+/// `[B, T]`.
+fn check_gpu_scan(name: &str, batch: usize, tokens: usize, starts: &[i32], ends: &[i32], interval: usize, seed: u64) -> Vec<GroupGradient> {
+    use burn::prelude::*;
+    use dre_core::gpu_device;
+
+    assert_eq!(starts.len(), batch * tokens);
+    assert_eq!(ends.len(), batch * tokens);
+    let device = gpu_device().autodiff();
+    let cells = batch * tokens * HEADS;
+    let mut rng = SplitMix(seed);
+    let mut data: Vec<Vec<f32>> = WIDTHS.iter().map(|&width| Vec::with_capacity(cells * width)).collect();
+    for _ in 0..cells {
+        let token = fixture_token(&mut rng);
+        for (index, values) in data.iter_mut().enumerate() {
+            values.extend(group(&token, index).iter().map(|&x| x as f32));
+        }
+    }
+    let upstream: Vec<f32> = (0..cells * VALUE_DIM).map(|_| rng.signed() as f32).collect();
+    let inputs: Vec<Tensor<4>> = data
+        .iter()
+        .zip(WIDTHS)
+        .map(|(values, width)| {
+            Tensor::<4>::from_data(TensorData::new(values.clone(), [batch, tokens, HEADS, width]), &device).require_grad()
+        })
+        .collect();
+    let doc_start = Tensor::<2, Int>::from_data(TensorData::new(starts.to_vec(), [batch, tokens]), &device);
+    let doc_end = Tensor::<2, Int>::from_data(TensorData::new(ends.to_vec(), [batch, tokens]), &device);
+    let output = crate::ops::gdn2_scan(
+        inputs[0].clone(), inputs[1].clone(), inputs[2].clone(), inputs[3].clone(), inputs[4].clone(), inputs[5].clone(),
+        doc_start, doc_end, interval,
+    );
+    let actual_output = output.clone().into_data().try_to_vec::<f32>().unwrap();
+    let upstream_tensor = Tensor::<4>::from_data(TensorData::new(upstream.clone(), [batch, tokens, HEADS, VALUE_DIM]), &device);
+    let grads = (output * upstream_tensor).sum().backward();
+    let actual: Vec<Vec<f32>> = inputs
+        .iter()
+        .map(|input| input.grad(&grads).expect("input gradient").into_data().try_to_vec::<f32>().unwrap())
+        .collect();
+
+    let slice = |values: &[f32], cell: usize, width: usize| -> Vec<f64> {
+        values[cell * width..(cell + 1) * width].iter().map(|&x| f64::from(x)).collect()
+    };
+    let mut expected_output = vec![0.0f64; cells * VALUE_DIM];
+    let mut expected: Vec<Vec<f64>> = WIDTHS.iter().map(|&width| vec![0.0; cells * width]).collect();
+    for b in 0..batch {
+        let row = b * tokens..(b + 1) * tokens;
+        for h in 0..HEADS {
+            let cell = |t: usize| (b * tokens + t) * HEADS + h;
+            let host_tokens: Vec<Token> = (0..tokens)
+                .map(|t| {
+                    let c = cell(t);
+                    Token::new(
+                        slice(&data[0], c, KEY_DIM), slice(&data[1], c, KEY_DIM), slice(&data[2], c, VALUE_DIM),
+                        slice(&data[3], c, KEY_DIM), slice(&data[4], c, KEY_DIM), slice(&data[5], c, VALUE_DIM),
+                    )
+                })
+                .collect();
+            let row_grad: Vec<Vec<f64>> = (0..tokens).map(|t| slice(&upstream, cell(t), VALUE_DIM)).collect();
+            let forward = scan(&host_tokens, &starts[row.clone()], &ends[row.clone()]);
+            let gradient = backward(&host_tokens, &starts[row.clone()], &ends[row.clone()], &row_grad);
+            for t in 0..tokens {
+                let c = cell(t);
+                expected_output[c * VALUE_DIM..(c + 1) * VALUE_DIM].copy_from_slice(&forward.output[t]);
+                for (index, values) in expected.iter_mut().enumerate() {
+                    let width = WIDTHS[index];
+                    values[c * width..(c + 1) * width].copy_from_slice(group(&gradient[t], index));
+                }
+            }
+        }
+    }
+
+    let padding = |width: usize| -> Vec<bool> {
+        (0..cells * width)
+            .map(|element| {
+                let position = element / (HEADS * width);
+                ends[position] < starts[position]
+            })
+            .collect()
+    };
+    let mut comparisons = vec![compare(&format!("{name} output"), &actual_output, &expected_output, &padding(VALUE_DIM))];
+    let gradients: Vec<GroupGradient> = actual
+        .into_iter()
+        .zip(expected)
+        .zip(WIDTHS)
+        .map(|((actual, expected), width)| GroupGradient { actual, expected, padding: padding(width) })
+        .collect();
+    for (index, gradient) in gradients.iter().enumerate() {
+        comparisons.push(compare(&format!("{name} d{}", GROUPS[index]), &gradient.actual, &gradient.expected, &gradient.padding));
+    }
+    assert_all_pass(&comparisons);
+    gradients
+}
+
+#[test]
+fn gdn2_reference_reset_padding_and_gradients() {
+    let mut rng = SplitMix(0x6764_6e32_0001);
+    let tokens: Vec<Token> = (0..6).map(|_| fixture_token(&mut rng)).collect();
+    // A four-token document, a one-token document, then one padding position.
+    let (starts, ends) = row_limits(&[(true, 4), (true, 1), (false, 1)]);
+    let result = scan(&tokens, &starts, &ends);
+    assert!(result.output[5].iter().all(|&x| x == 0.0));
+    assert!(result.states[5].iter().all(|&x| x == 0.0));
+    for (range, (doc_starts, doc_ends)) in [(0..4, row_limits(&[(true, 4)])), (4..5, row_limits(&[(true, 1)]))] {
+        let separate = scan(&tokens[range.clone()], &doc_starts, &doc_ends);
+        for (t, output) in range.zip(&separate.output) {
+            for j in 0..VALUE_DIM {
+                assert!((result.output[t][j] - output[j]).abs() < 1e-12, "document reset changes output[{t}][{j}]");
+            }
+        }
+    }
+
+    let grad: Vec<Vec<f64>> = (0..tokens.len()).map(|_| (0..VALUE_DIM).map(|_| rng.signed()).collect()).collect();
+    let analytic = check_oracle_directions(&tokens, &starts, &ends, &grad, &mut rng);
+    for (index, name) in GROUPS.iter().enumerate() {
+        assert!(group(&analytic[5], index).iter().all(|&g| g == 0.0), "padding d{name} is not exactly 0");
+    }
+    let group_rms = std::array::from_fn(|index| {
+        rms(&analytic.iter().flat_map(|token| group(token, index).iter().copied()).collect::<Vec<_>>())
+    });
+    assert_erase_decay_nondegenerate("oracle fixture", group_rms);
 }
 
 #[test]
 fn gdn2_scan_gpu_matches_f64_and_gradients() {
-    use burn::prelude::*;
-    use dre_core::{BatchLayout, DocumentLayout, gpu_device};
-
-    let device = gpu_device().autodiff();
-    let (batch, tokens, heads) = (1usize, 4usize, 4usize);
-    let data = |length: usize, shift: usize| -> Vec<f32> {
-        (0..length).map(|i| (((i * 37 + shift * 19 + 11) % 97) as f32 - 48.0) / 250.0).collect()
-    };
-    let qd = data(batch * tokens * heads * KEY_DIM, 0);
-    let kd = data(batch * tokens * heads * KEY_DIM, 1);
-    let vd = data(batch * tokens * heads * VALUE_DIM, 2);
-    let ad: Vec<f32> = data(batch * tokens * heads * KEY_DIM, 3).into_iter().map(|x| 0.87 + x * 0.1).collect();
-    let ed: Vec<f32> = data(batch * tokens * heads * KEY_DIM, 4).into_iter().map(|x| 0.4 + x * 0.2).collect();
-    let wd: Vec<f32> = data(batch * tokens * heads * VALUE_DIM, 5).into_iter().map(|x| 0.4 + x * 0.2).collect();
-    let q = Tensor::<4>::from_data(TensorData::new(qd.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-    let k = Tensor::<4>::from_data(TensorData::new(kd.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-    let v = Tensor::<4>::from_data(TensorData::new(vd.clone(), [batch, tokens, heads, VALUE_DIM]), &device).require_grad();
-    let alpha = Tensor::<4>::from_data(TensorData::new(ad.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-    let erase = Tensor::<4>::from_data(TensorData::new(ed.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-    let write = Tensor::<4>::from_data(TensorData::new(wd.clone(), [batch, tokens, heads, VALUE_DIM]), &device).require_grad();
-    let v_readback = v.clone().into_data().try_to_vec::<f32>().unwrap();
-    assert_eq!(v_readback, vd, "input transfer changed values");
-    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 1]], tokens), &device);
-    let out = crate::ops::gdn2_scan(q.clone(), k.clone(), v.clone(), alpha.clone(), erase.clone(), write.clone(), layout.doc_start.clone(), layout.doc_end.clone(), 2);
-    device.sync().unwrap();
-    let actual = out.clone().into_data().try_to_vec::<f32>().unwrap();
-    let grads = out.clone().sum().backward();
-    device.sync().unwrap();
-
-    let starts = vec![0i32, 0, 2, 3];
-    let ends = vec![1i32, 1, 2, 2];
-    let mut expected = vec![0.0f64; tokens * heads * VALUE_DIM];
-    let mut expected_grads = vec![
-        vec![0.0f64; tokens * heads * KEY_DIM],
-        vec![0.0f64; tokens * heads * KEY_DIM],
-        vec![0.0f64; tokens * heads * VALUE_DIM],
-        vec![0.0f64; tokens * heads * KEY_DIM],
-        vec![0.0f64; tokens * heads * KEY_DIM],
-        vec![0.0f64; tokens * heads * VALUE_DIM],
-    ];
-    let ones = vec![vec![1.0; VALUE_DIM]; tokens];
-    for h in 0..heads {
-        let mut host_tokens = Vec::with_capacity(tokens);
-        for t in 0..tokens {
-            let key_offset = (t * heads + h) * KEY_DIM;
-            let value_offset = (t * heads + h) * VALUE_DIM;
-            host_tokens.push(Token::new(
-                qd[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                kd[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                vd[value_offset..value_offset + VALUE_DIM].iter().map(|&x| x as f64).collect(),
-                ad[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                ed[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                wd[value_offset..value_offset + VALUE_DIM].iter().map(|&x| x as f64).collect(),
-            ));
-        }
-        let reference = scan(&host_tokens, &starts, &ends);
-        let reference_grad = backward(&host_tokens, &starts, &ends, &ones);
-        for t in 0..tokens {
-            for j in 0..VALUE_DIM { expected[(t * heads + h) * VALUE_DIM + j] = reference.output[t][j]; }
-            for i in 0..KEY_DIM {
-                expected_grads[0][(t * heads + h) * KEY_DIM + i] = reference_grad[t].q[i];
-                expected_grads[1][(t * heads + h) * KEY_DIM + i] = reference_grad[t].k[i];
-                expected_grads[3][(t * heads + h) * KEY_DIM + i] = reference_grad[t].alpha[i];
-                expected_grads[4][(t * heads + h) * KEY_DIM + i] = reference_grad[t].erase[i];
-            }
-            for j in 0..VALUE_DIM {
-                expected_grads[2][(t * heads + h) * VALUE_DIM + j] = reference_grad[t].v[j];
-                expected_grads[5][(t * heads + h) * VALUE_DIM + j] = reference_grad[t].write[j];
-            }
-        }
-    }
-    for (index, (a, b)) in actual.iter().zip(expected).enumerate() { assert!((*a as f64 - b).abs() < 2e-5, "output[{index}] got {a}, expected {b}"); }
-    let grad_q = q.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap();
-    let grad_k = k.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap();
-    let grad_v = v.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap();
-    let grad_alpha = alpha.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap();
-    let grad_erase = erase.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap();
-    let grad_write = write.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap();
-    for (actual, expected) in [grad_q, grad_k, grad_v, grad_alpha, grad_erase, grad_write].into_iter().zip(expected_grads) {
-        for (a, b) in actual.iter().zip(expected) { assert!((*a as f64 - b).abs() < 4e-4); }
+    // Interval 2 splits the row into three checkpoint segments; the one-token document resets the state.
+    let (starts, ends) = row_limits(&[(true, 4), (true, 1), (false, 1)]);
+    let gradients = check_gpu_scan("B=1 T=6", 1, 6, &starts, &ends, 2, 0x6764_6e32_0002);
+    assert_erase_decay_nondegenerate("GPU fixture", std::array::from_fn(|index| rms(&gradients[index].expected)));
+    // The comparison discriminates: an all-zero gradient fails it for every group, erase and decay included.
+    for (index, gradient) in gradients.iter().enumerate() {
+        let zeros = vec![0.0f32; gradient.expected.len()];
+        assert!(
+            !compare(GROUPS[index], &zeros, &gradient.expected, &gradient.padding).pass,
+            "an all-zero d{} passes the comparison",
+            GROUPS[index],
+        );
     }
 }
 
@@ -211,213 +453,40 @@ fn gdn2_kernel_scaling_timing() {
 
 #[test]
 fn gdn2_scan_gpu_long_packed_rows_match_f64() {
-    use burn::prelude::*;
-    use dre_core::{BatchLayout, DocumentLayout, gpu_device};
-
-    let device = gpu_device().autodiff();
     for tokens in [33usize, 257] {
-        let batch = 1usize;
-        let heads = 4usize;
         let first = tokens / 2;
         let second = tokens - first - 1;
-        let mut starts = vec![0i32; first];
-        starts.extend(vec![first as i32; second]);
-        starts.push(-1);
-        let mut ends = vec![(first - 1) as i32; first];
-        ends.extend(vec![(first + second - 1) as i32; second]);
-        ends.push(-2);
-        let data = |length: usize, shift: usize| -> Vec<f32> {
-            (0..length).map(|i| (((i * 37 + shift * 19 + 11) % 97) as f32 - 48.0) / 250.0).collect()
-        };
-        let qd = data(batch * tokens * heads * KEY_DIM, 0);
-        let kd = data(batch * tokens * heads * KEY_DIM, 1);
-        let vd = data(batch * tokens * heads * VALUE_DIM, 2);
-        let ad = data(batch * tokens * heads * KEY_DIM, 3).into_iter().map(|x| 0.87 + x * 0.1).collect::<Vec<_>>();
-        let ed = data(batch * tokens * heads * KEY_DIM, 4).into_iter().map(|x| 0.4 + x * 0.2).collect::<Vec<_>>();
-        let wd = data(batch * tokens * heads * VALUE_DIM, 5).into_iter().map(|x| 0.4 + x * 0.2).collect::<Vec<_>>();
-        let q = Tensor::<4>::from_data(TensorData::new(qd.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-        let k = Tensor::<4>::from_data(TensorData::new(kd.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-        let v = Tensor::<4>::from_data(TensorData::new(vd.clone(), [batch, tokens, heads, VALUE_DIM]), &device).require_grad();
-        let alpha = Tensor::<4>::from_data(TensorData::new(ad.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-        let erase = Tensor::<4>::from_data(TensorData::new(ed.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-        let write = Tensor::<4>::from_data(TensorData::new(wd.clone(), [batch, tokens, heads, VALUE_DIM]), &device).require_grad();
-        let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![first, second]], tokens), &device);
-        let output = crate::ops::gdn2_scan(
-            q.clone(), k.clone(), v.clone(), alpha.clone(), erase.clone(), write.clone(),
-            layout.doc_start.clone(), layout.doc_end.clone(), 32,
-        );
-        let actual = output.clone().into_data().try_to_vec::<f32>().unwrap();
-        let grads = output.sum().backward();
-        let actual_grads = [
-            q.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-            k.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-            v.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-            alpha.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-            erase.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-            write.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-        ];
-        let mut expected = vec![0.0f64; tokens * heads * VALUE_DIM];
-        let mut expected_grads = [
-            vec![0.0f64; tokens * heads * KEY_DIM],
-            vec![0.0f64; tokens * heads * KEY_DIM],
-            vec![0.0f64; tokens * heads * VALUE_DIM],
-            vec![0.0f64; tokens * heads * KEY_DIM],
-            vec![0.0f64; tokens * heads * KEY_DIM],
-            vec![0.0f64; tokens * heads * VALUE_DIM],
-        ];
-        let grad = vec![vec![1.0; VALUE_DIM]; tokens];
-        for h in 0..heads {
-            let mut host_tokens = Vec::with_capacity(tokens);
-            for t in 0..tokens {
-                let key_offset = (t * heads + h) * KEY_DIM;
-                let value_offset = (t * heads + h) * VALUE_DIM;
-                host_tokens.push(Token::new(
-                    qd[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                    kd[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                    vd[value_offset..value_offset + VALUE_DIM].iter().map(|&x| x as f64).collect(),
-                    ad[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                    ed[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                    wd[value_offset..value_offset + VALUE_DIM].iter().map(|&x| x as f64).collect(),
-                ));
-            }
-            let forward = scan(&host_tokens, &starts, &ends);
-            let backward = backward(&host_tokens, &starts, &ends, &grad);
-            for t in 0..tokens {
-                for j in 0..VALUE_DIM { expected[(t * heads + h) * VALUE_DIM + j] = forward.output[t][j]; }
-                for i in 0..KEY_DIM {
-                    let index = (t * heads + h) * KEY_DIM + i;
-                    expected_grads[0][index] = backward[t].q[i];
-                    expected_grads[1][index] = backward[t].k[i];
-                    expected_grads[3][index] = backward[t].alpha[i];
-                    expected_grads[4][index] = backward[t].erase[i];
-                }
-                for j in 0..VALUE_DIM {
-                    let index = (t * heads + h) * VALUE_DIM + j;
-                    expected_grads[2][index] = backward[t].v[j];
-                    expected_grads[5][index] = backward[t].write[j];
-                }
-            }
-        }
-        for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
-            assert!((*a as f64 - b).abs() < 2e-5, "T={tokens}, output[{i}] differs");
-        }
-        let padding = (tokens - 1) * heads * VALUE_DIM;
-        assert!(actual[padding..].iter().all(|&value| value == 0.0));
-        for (gradient, (actual, expected)) in actual_grads.iter().zip(expected_grads).enumerate() {
-            for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
-                assert!((*a as f64 - b).abs() < 4e-4, "T={tokens}, gradient {gradient}[{i}] differs");
-            }
-        }
+        let (starts, ends) = row_limits(&[(true, first), (true, second), (false, 1)]);
+        check_gpu_scan(&format!("B=1 T={tokens}"), 1, tokens, &starts, &ends, 32, 0x6764_6e32_0003 + tokens as u64);
     }
 }
 
 #[test]
 fn gdn2_scan_partial_chunk_batched_gradients_match_f64() {
-    use burn::prelude::*;
-    use dre_core::{BatchLayout, DocumentLayout, gpu_device};
+    let (batch, tokens) = (3usize, 45usize);
+    let (row_starts, row_ends) = row_limits(&[(true, 17), (true, 27), (false, 1)]);
+    check_gpu_scan("B=3 T=45", batch, tokens, &row_starts.repeat(batch), &row_ends.repeat(batch), 32, 0x6764_6e32_0004);
+}
 
-    let device = gpu_device().autodiff();
-    let (batch, tokens, heads) = (3usize, 45usize, 4usize);
-    let data = |length: usize, shift: usize| -> Vec<f32> {
-        (0..length)
-            .map(|i| (((i * 37 + shift * 19 + 11) % 97) as f32 - 48.0) / 250.0)
-            .collect()
-    };
-    let qd = data(batch * tokens * heads * KEY_DIM, 0);
-    let kd = data(batch * tokens * heads * KEY_DIM, 1);
-    let vd = data(batch * tokens * heads * VALUE_DIM, 2);
-    let ad = data(batch * tokens * heads * KEY_DIM, 3)
-        .into_iter()
-        .map(|x| 0.87 + x * 0.1)
-        .collect::<Vec<_>>();
-    let ed = data(batch * tokens * heads * KEY_DIM, 4)
-        .into_iter()
-        .map(|x| 0.4 + x * 0.2)
-        .collect::<Vec<_>>();
-    let wd = data(batch * tokens * heads * VALUE_DIM, 5)
-        .into_iter()
-        .map(|x| 0.4 + x * 0.2)
-        .collect::<Vec<_>>();
-    let q = Tensor::<4>::from_data(TensorData::new(qd.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-    let k = Tensor::<4>::from_data(TensorData::new(kd.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-    let v = Tensor::<4>::from_data(TensorData::new(vd.clone(), [batch, tokens, heads, VALUE_DIM]), &device).require_grad();
-    let alpha = Tensor::<4>::from_data(TensorData::new(ad.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-    let erase = Tensor::<4>::from_data(TensorData::new(ed.clone(), [batch, tokens, heads, KEY_DIM]), &device).require_grad();
-    let write = Tensor::<4>::from_data(TensorData::new(wd.clone(), [batch, tokens, heads, VALUE_DIM]), &device).require_grad();
-    let layout = BatchLayout::new(
-        DocumentLayout::packed(vec![vec![17, 27]; batch], tokens),
-        &device,
-    );
-    let output = crate::ops::gdn2_scan(
-        q.clone(), k.clone(), v.clone(), alpha.clone(), erase.clone(), write.clone(),
-        layout.doc_start.clone(), layout.doc_end.clone(), 32,
-    );
-    let actual = output.clone().into_data().try_to_vec::<f32>().unwrap();
-    let grads = output.sum().backward();
-    let actual_grads = [
-        q.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-        k.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-        v.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-        alpha.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-        erase.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
-        write.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap(),
+/// At B=16 with the production interval 32, four heads and key width 32, the gradient reduction needs
+/// 16·32·4·32 = 65,536 workgroups, one more than a WGPU dispatch dimension holds, so it is split across X and Y.
+/// Rows also put padding between documents, where the reused partial-gradient buffers must be cleared.
+#[test]
+fn gdn2_scan_batch16_split_dispatch_matches_f64() {
+    let (batch, tokens, interval) = (16usize, 64usize, 32usize);
+    assert!(batch * interval * HEADS * KEY_DIM > u16::MAX as usize);
+    let patterns: [&[(bool, usize)]; 4] = [
+        &[(true, 64)],
+        &[(true, 20), (true, 30), (false, 14)],
+        &[(true, 10), (false, 12), (true, 42)],
+        &[(true, 5), (true, 31), (false, 3), (true, 7), (false, 18)],
     ];
-    let mut expected = vec![0.0f64; batch * tokens * heads * VALUE_DIM];
-    let mut expected_grads = [
-        vec![0.0f64; batch * tokens * heads * KEY_DIM],
-        vec![0.0f64; batch * tokens * heads * KEY_DIM],
-        vec![0.0f64; batch * tokens * heads * VALUE_DIM],
-        vec![0.0f64; batch * tokens * heads * KEY_DIM],
-        vec![0.0f64; batch * tokens * heads * KEY_DIM],
-        vec![0.0f64; batch * tokens * heads * VALUE_DIM],
-    ];
-    let mut doc_starts = vec![0i32; 17];
-    doc_starts.extend(vec![17i32; 27]);
-    doc_starts.push(-1);
-    let mut doc_ends = vec![16i32; 17];
-    doc_ends.extend(vec![43i32; 27]);
-    doc_ends.push(-2);
-    let grad = vec![vec![1.0; VALUE_DIM]; tokens];
-    for b in 0..batch {
-        for h in 0..heads {
-            let mut host_tokens = Vec::with_capacity(tokens);
-            for t in 0..tokens {
-                let key_offset = ((b * tokens + t) * heads + h) * KEY_DIM;
-                let value_offset = ((b * tokens + t) * heads + h) * VALUE_DIM;
-                host_tokens.push(Token::new(
-                    qd[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                    kd[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                    vd[value_offset..value_offset + VALUE_DIM].iter().map(|&x| x as f64).collect(),
-                    ad[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                    ed[key_offset..key_offset + KEY_DIM].iter().map(|&x| x as f64).collect(),
-                    wd[value_offset..value_offset + VALUE_DIM].iter().map(|&x| x as f64).collect(),
-                ));
-            }
-            let forward = scan(&host_tokens, &doc_starts, &doc_ends);
-            let backward = backward(&host_tokens, &doc_starts, &doc_ends, &grad);
-            for t in 0..tokens {
-                for j in 0..VALUE_DIM {
-                    let index = ((b * tokens + t) * heads + h) * VALUE_DIM + j;
-                    expected[index] = forward.output[t][j];
-                    expected_grads[2][index] = backward[t].v[j];
-                    expected_grads[5][index] = backward[t].write[j];
-                }
-                for i in 0..KEY_DIM {
-                    let index = ((b * tokens + t) * heads + h) * KEY_DIM + i;
-                    expected_grads[0][index] = backward[t].q[i];
-                    expected_grads[1][index] = backward[t].k[i];
-                    expected_grads[3][index] = backward[t].alpha[i];
-                    expected_grads[4][index] = backward[t].erase[i];
-                }
-            }
-        }
+    let (mut starts, mut ends) = (Vec::new(), Vec::new());
+    for row in 0..batch {
+        let (row_starts, row_ends) = row_limits(patterns[row % patterns.len()]);
+        assert_eq!(row_starts.len(), tokens);
+        starts.extend(row_starts);
+        ends.extend(row_ends);
     }
-    for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
-        assert!((*a as f64 - b).abs() < 2e-5, "output[{i}] differs");
-    }
-    for (gradient, (actual, expected)) in actual_grads.iter().zip(expected_grads).enumerate() {
-        for (i, (a, b)) in actual.iter().zip(expected).enumerate() {
-            assert!((*a as f64 - b).abs() < 4e-4, "gradient {gradient}[{i}] differs");
-        }
-    }
+    check_gpu_scan("B=16 T=64", batch, tokens, &starts, &ends, interval, 0x6764_6e32_0005);
 }

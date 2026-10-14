@@ -128,15 +128,15 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
     let b = cube / (heads * tiles); let head = (cube / tiles) % heads; let query = (cube % tiles) * 32usize + UNIT_POS_X as usize;
     if query < tokens {
         let doc = u32::cast_from(doc_id[b * doc_id.stride(0) + query * doc_id.stride(1)]) as usize; let start = I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]); let end = I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]);
-        let row = (b * heads + head) * tokens + query; let go = row * 64usize; let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
-        let mut correction = F::new(0.0_f32); let mut d = 0usize; while d < 64usize { correction += grad[go + d] * o[go + d]; d += 1usize; }
+        let row = (b * heads + head) * tokens + query; let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2); let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
+        let mut correction = F::new(0.0_f32); let mut d = 0usize; while d < 64usize { correction += grad[go + d * grad.stride(3)] * o[row * 64usize + d]; d += 1usize; }
         let mut accum = Array::<F>::new(64usize); d = 0usize; while d < 64usize { accum[d] = F::new(0.0_f32); d += 1usize; }
         if end >= start {
             let lo = if query > 128usize { query - 128usize } else { 0usize }; let hi = if query + 128usize < tokens { query + 128usize } else { tokens - 1usize }; let mut key = lo;
             while key <= hi {
                 if I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end {
                     let kb = b * k.stride(0) + head * k.stride(1) + key * k.stride(2); let vb = b * v.stride(0) + head * v.stride(1) + key * v.stride(2); let mut dot = F::new(0.0_f32); let mut gv = F::new(0.0_f32); d = 0usize;
-                    while d < 64usize { dot += q[qo + d * q.stride(3)] * k[kb + d * k.stride(3)]; gv += grad[go + d] * v[vb + d * v.stride(3)]; d += 1usize; }
+                    while d < 64usize { dot += q[qo + d * q.stride(3)] * k[kb + d * k.stride(3)]; gv += grad[go + d * grad.stride(3)] * v[vb + d * v.stride(3)]; d += 1usize; }
                     let p = (dot * F::new(0.125_f32) - lse[row]).exp(); let ds = p * (gv - correction) * F::new(0.125_f32); d = 0usize;
                     while d < 64usize { accum[d] += ds * k[kb + d * k.stride(3)]; d += 1usize; }
                 }
@@ -145,7 +145,7 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
             let mut slot = 0usize;
             while slot < 16usize {
                 let kb = doc * rk.stride(0) + head * rk.stride(1) + slot * rk.stride(2); let vb = doc * rv.stride(0) + head * rv.stride(1) + slot * rv.stride(2); let mut dot = F::new(0.0_f32); let mut gv = F::new(0.0_f32); d = 0usize;
-                while d < 64usize { dot += q[qo + d * q.stride(3)] * rk[kb + d * rk.stride(3)]; gv += grad[go + d] * rv[vb + d * rv.stride(3)]; d += 1usize; }
+                while d < 64usize { dot += q[qo + d * q.stride(3)] * rk[kb + d * rk.stride(3)]; gv += grad[go + d * grad.stride(3)] * rv[vb + d * rv.stride(3)]; d += 1usize; }
                 let p = (dot * F::new(0.125_f32) - lse[row]).exp(); let ds = p * (gv - correction) * F::new(0.125_f32); d = 0usize;
                 while d < 64usize { accum[d] += ds * rk[kb + d * rk.stride(3)]; d += 1usize; }
                 slot += 1usize;
@@ -157,7 +157,7 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
 
 #[cube(launch)]
 fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, o: &CubeTensorView<F>, grad: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_row: &CubeTensorView<I>, relay_start: &CubeTensorView<I>, relay_end: &CubeTensorView<I>, lse: &CubeTensorView<F>, drk: &mut CubeTensorView<F>, drv: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
-    let heads = q.shape(1); let tokens = q.shape(2); let group = CUBE_POS_X as usize; let slot = group % 16usize; let head = (group / 16usize) % heads; let document = group / (16usize * heads);
+    let heads = q.shape(1); let tokens = q.shape(2); let group = CUBE_POS_X as usize + CUBE_POS_Y as usize * CUBE_COUNT_X as usize; let slot = group % 16usize; let head = (group / 16usize) % heads; let document = group / (16usize * heads);
     let row = u32::cast_from(doc_row[document * doc_row.stride(0)]) as usize;
     let start = u32::cast_from(relay_start[document * relay_start.stride(0)]) as usize;
     let end = u32::cast_from(relay_end[document * relay_end.stride(0)]) as usize;
@@ -172,25 +172,30 @@ fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, o: &CubeTe
             let qbase = row * q.stride(0) + head * q.stride(1) + query * q.stride(2);
             let outrow = (row * heads + head) * tokens + query;
             let go = outrow * 64usize;
+            let grad_base = row * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
             let mut dot = F::new(0.0_f32); let mut correction = F::new(0.0_f32); let mut gv = F::new(0.0_f32);
             let mut d = 0usize;
             while d < 64usize {
                 dot += q[qbase + d * q.stride(3)] * rk[kb + d * rk.stride(3)];
-                correction += grad[go + d] * o[go + d];
-                gv += grad[go + d] * rv[vb + d * rv.stride(3)];
+                correction += grad[grad_base + d * grad.stride(3)] * o[go + d];
+                gv += grad[grad_base + d * grad.stride(3)] * rv[vb + d * rv.stride(3)];
                 d += 1usize;
             }
             let p = (dot * F::new(0.125_f32) - lse[outrow]).exp();
             let ds = p * (gv - correction) * F::new(0.125_f32);
             dk0 += ds * q[qbase + lane * q.stride(3)];
             dk1 += ds * q[qbase + (lane + 32usize) * q.stride(3)];
-            dv0 += p * grad[go + lane];
-            dv1 += p * grad[go + lane + 32usize];
+            dv0 += p * grad[grad_base + lane * grad.stride(3)];
+            dv1 += p * grad[grad_base + (lane + 32usize) * grad.stride(3)];
         }
         query += 1usize;
     }
-    drk[kb + lane * rk.stride(3)] = dk0; drk[kb + (lane + 32usize) * rk.stride(3)] = dk1;
-    drv[vb + lane * rv.stride(3)] = dv0; drv[vb + (lane + 32usize) * rv.stride(3)] = dv1;
+    let drk_stride = drk.stride(3);
+    let drv_stride = drv.stride(3);
+    let drk_base = document * drk.stride(0) + head * drk.stride(1) + slot * drk.stride(2);
+    let drv_base = document * drv.stride(0) + head * drv.stride(1) + slot * drv.stride(2);
+    drk[drk_base + lane * drk_stride] = dk0; drk[drk_base + (lane + 32usize) * drk_stride] = dk1;
+    drv[drv_base + lane * drv_stride] = dv0; drv[drv_base + (lane + 32usize) * drv_stride] = dv1;
 }
 fn relay_forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, rk: CubeTensor, rv: CubeTensor, ids: CubeTensor, starts: CubeTensor, ends: CubeTensor, _rows: CubeTensor, _relay_starts: CubeTensor, _relay_ends: CubeTensor) -> (CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>();
@@ -238,7 +243,7 @@ fn relay_backward_cube(
         o.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types,
     );
     relay_key_backward_kernel::launch(
-        &client, CubeCount::new_1d((documents * heads * 16) as u32), dim,
+        &client, CubeCount::new_2d((documents * heads * 16).min(u16::MAX as usize) as u32, (documents * heads * 16).div_ceil(u16::MAX as usize) as u32), dim,
         q.into_tensor_arg(), o.into_tensor_arg(), grad.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
         rows.into_tensor_arg(), relay_starts.into_tensor_arg(), relay_ends.into_tensor_arg(), lse.into_tensor_arg(),
         drk.clone().into_tensor_arg(), drv.clone().into_tensor_arg(), types,
