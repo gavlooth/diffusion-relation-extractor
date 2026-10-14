@@ -90,6 +90,8 @@ pub enum ExtractError {
     InvalidUtf8 { valid_up_to: usize },
     Tokenizer(String),
     Entity(String),
+    /// The source tokenizes to no token (spec §4.1.2): there is no source position to read or annotate.
+    EmptySource,
     /// The document has more tokens than the encoder accepts; long-document windows (PLAN D5 / M11) are not
     /// implemented.
     TooLong { tokens: usize, max_tokens: usize },
@@ -105,6 +107,7 @@ impl fmt::Display for ExtractError {
             Self::InvalidUtf8 { valid_up_to } => write!(f, "input is not valid UTF-8 after byte {valid_up_to}"),
             Self::Tokenizer(error) => write!(f, "tokenizer: {error}"),
             Self::Entity(error) => write!(f, "entity mentions: {error}"),
+            Self::EmptySource => write!(f, "invalid input: the source has no token to annotate"),
             Self::TooLong { tokens, max_tokens } => write!(
                 f,
                 "the document has {tokens} tokens; the encoder accepts {max_tokens} and long-document windows \
@@ -166,6 +169,9 @@ impl Extractor {
             SourceText::from_bytes(text_raw).map_err(|error| ExtractError::InvalidUtf8 { valid_up_to: error.valid_up_to })?;
         let tokenized = TokenizedSource::new(&self.tokenizer, source.clone())
             .map_err(|error| ExtractError::Tokenizer(format!("{error:?}")))?;
+        if tokenized.is_empty() {
+            return Err(ExtractError::EmptySource);
+        }
         let frozen_ids: Vec<u32> = tokenized.ids().to_vec();
         let max_tokens = self.config.encoder.max_tokens;
         if tokenized.len() > max_tokens {

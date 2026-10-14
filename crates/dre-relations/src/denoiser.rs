@@ -6,17 +6,21 @@
 //! u_f  = (1 − rho_f) E_MASK,f + rho_f Σ_v Z_f,v E_f,v           masked fields (relation, evidence start/end)
 //! u_f  = E_f,observed                                            observed subject / object (the entity vector)
 //! q    = RMSNorm(p + Σ_f W_f u_f + E_step(s))
-//! a    = q + CrossAttn_1(q; K_early, V_early)                   per slot chunk
+//! a    = S1(q; K_early, V_early)                                 SparseGlobalAttention1, per slot chunk
 //! â    = GraphMixer(a; entity-sharing neighbor lists)            all slots at once
-//! b    = â + CrossAttn_2(â; K_final, V_final)                   per slot chunk
+//! b    = S2(â; K_final, V_final)                                 SparseGlobalAttention2, per slot chunk
 //! ℓ_rel   = W_rel RMSNorm(b) + c                                 [B, M, R]
 //! ℓ_start = (W_s RMSNorm(b)) · (U_s H_final)ᵀ / √h              [B, M, T], masked to the slot's document
 //! ℓ_end   = (W_e RMSNorm(b)) · (U_e H_final)ᵀ / √h
 //! ```
 //!
+//! `S1` and `S2` ([`crate::sparse_global_attention`], spec §4.1) run at every refinement step, each with its own
+//! `W_Q, W_K, W_V, W_O`; there is no SwiGLU after either. A batch with no candidate slot (`M = 0`) runs neither
+//! layer and gets empty outputs.
+//!
 //! Evidence values are source positions, so their field embedding `E_evidence,t = U_v H_final[t]` is a projection
 //! of the token's own feature, never a vocabulary entry. No output has a vocabulary axis.
-//! The banks and the three token projections are computed once per batch in [`DocumentCache`].
+//! The two banks and the three token projections are computed once per batch in [`DocumentCache`].
 
 use burn::module::Param;
 use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
@@ -26,17 +30,19 @@ use dre_core::BatchLayout;
 use crate::entities::PairFeatures;
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::plan::{SlotPlan, SlotTensors};
-use crate::read::{GlobalRead, GlobalReadConfig, ProjectedBanks, SourceBanks, SourceBanksConfig};
+use crate::sparse_global_attention::{
+    SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig, SparseGlobalAttentionInfo,
+};
 use crate::state::{DenoiseSchedule, EVIDENCE, RELATION, SoftState, StepOutput};
 
 #[derive(Config, Debug)]
 pub struct AnnotationDenoiserConfig {
     #[config(default = 512)]
     pub hidden: usize,
-    /// `h_global`.
+    /// `h_global`: heads of `S1`, `S2` and the graph mixer.
     #[config(default = 8)]
     pub heads: usize,
-    /// `d_global_head`.
+    /// `d_global_head`: head width of `S1`, `S2` and the graph mixer.
     #[config(default = 64)]
     pub head_dim: usize,
     /// `d_graph`.
@@ -63,6 +69,11 @@ pub struct AnnotationDenoiserConfig {
 }
 
 impl AnnotationDenoiserConfig {
+    /// Widths of the two sparse global-attention layers.
+    pub fn sparse_global_attention(&self) -> SparseGlobalAttentionConfig {
+        SparseGlobalAttentionConfig::new().with_hidden(self.hidden).with_heads(self.heads).with_head_dim(self.head_dim)
+    }
+
     pub fn schedule(&self) -> DenoiseSchedule {
         DenoiseSchedule {
             steps: self.refinement_steps,
@@ -82,13 +93,8 @@ impl AnnotationDenoiserConfig {
         let square = || LinearConfig::new(h, h).init(device);
         let field = || LinearConfig::new(h, h).with_bias(false).init(device);
         let embedding = Initializer::Normal { mean: 0.0, std: 0.02 };
-        let read = GlobalReadConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim);
+        let sparse = self.sparse_global_attention();
         AnnotationDenoiser {
-            banks: SourceBanksConfig::new()
-                .with_hidden(h)
-                .with_heads(self.heads)
-                .with_head_dim(self.head_dim)
-                .init(device),
             evidence_source: square(),
             evidence_start_key: square(),
             evidence_end_key: square(),
@@ -103,14 +109,14 @@ impl AnnotationDenoiserConfig {
             evidence_end_field: field(),
             step_embedding: EmbeddingConfig::new(self.max_refinement_steps, h).init(device),
             query_norm: RmsNormConfig::new(h).init(device),
-            read_early: read.init(device),
+            sparse_global_attention_1: SparseGlobalAttention1::new(&sparse, device),
             graph: GraphMixerConfig::new()
                 .with_hidden(h)
                 .with_heads(self.heads)
                 .with_head_dim(self.head_dim)
                 .with_graph_hidden(self.graph_hidden)
                 .init(device),
-            read_final: read.init(device),
+            sparse_global_attention_2: SparseGlobalAttention2::new(&sparse, device),
             head_norm: RmsNormConfig::new(h).init(device),
             relation_head: LinearConfig::new(h, self.labels).init(device),
             evidence_start_query: square(),
@@ -124,7 +130,6 @@ impl AnnotationDenoiserConfig {
 
 #[derive(Module, Debug)]
 pub struct AnnotationDenoiser {
-    pub banks: SourceBanks,
     /// `U_v`: evidence field embedding of a source position.
     pub evidence_source: Linear,
     /// `U_s`, `U_e`: token keys of the evidence boundary heads.
@@ -145,10 +150,11 @@ pub struct AnnotationDenoiser {
     /// `E_step: [max_refinement_steps, h]`.
     pub step_embedding: Embedding,
     pub query_norm: RmsNorm,
-    /// Read A (early bank) and read C (final bank): separate parameters.
-    pub read_early: GlobalRead,
+    /// `S1`: reads the stage-5 bank after the query assembly.
+    pub sparse_global_attention_1: SparseGlobalAttention1,
     pub graph: GraphMixer,
-    pub read_final: GlobalRead,
+    /// `S2`: reads the stage-15 bank after the graph update.
+    pub sparse_global_attention_2: SparseGlobalAttention2,
     pub head_norm: RmsNorm,
     pub relation_head: Linear,
     pub evidence_start_query: Linear,
@@ -161,7 +167,9 @@ pub struct AnnotationDenoiser {
 /// Everything derived from the document once per batch and reused at every refinement step.
 #[derive(Debug, Clone)]
 pub struct DocumentCache {
-    pub banks: ProjectedBanks,
+    /// `S1`'s projection of `H_early` and `S2`'s projection of `H_final`, `[B, heads, T, head_dim]` each.
+    pub early_bank: SourceBank,
+    pub final_bank: SourceBank,
     /// `U_v H_final`, `[B, T, h]`.
     pub evidence_values: Tensor<3>,
     /// `U_s H_final`, `U_e H_final`, `[B, T, h]`.
@@ -172,7 +180,8 @@ pub struct DocumentCache {
 impl DocumentCache {
     pub fn without_autodiff(&self) -> Self {
         Self {
-            banks: self.banks.without_autodiff(),
+            early_bank: self.early_bank.without_autodiff(),
+            final_bank: self.final_bank.without_autodiff(),
             evidence_values: self.evidence_values.clone().inner(),
             evidence_start_keys: self.evidence_start_keys.clone().inner(),
             evidence_end_keys: self.evidence_end_keys.clone().inner(),
@@ -187,7 +196,7 @@ pub struct DenoiseOutput {
     pub state: SoftState,
     /// Logits of the last step.
     pub last: StepOutput,
-    /// Number of refinement steps run.
+    /// Number of refinement steps run (0 when the batch has no slot).
     pub steps: usize,
 }
 
@@ -200,11 +209,19 @@ impl AnnotationDenoiser {
         self.max_refinement_steps
     }
 
-    /// Projects the banks and evidence token features once. `h_early, h_final: [B, T, h]`.
+    /// Names, bank stages and widths of `S1` and `S2`, in execution order (spec §15.2).
+    pub fn sparse_global_attention_layers(&self) -> [SparseGlobalAttentionInfo; 2] {
+        [self.sparse_global_attention_1.info(), self.sparse_global_attention_2.info()]
+    }
+
+    /// Projects both source banks and the evidence token features once. `h_early, h_final: [B, T, h]` are the
+    /// stage-5 and stage-15 readouts; padded positions are zeroed before projecting.
     pub fn prepare(&self, h_early: Tensor<3>, h_final: Tensor<3>, layout: &BatchLayout) -> DocumentCache {
+        let h_early = h_early * layout.valid.clone();
         let h_final = h_final * layout.valid.clone();
         DocumentCache {
-            banks: self.banks.forward(h_early, h_final.clone(), layout.valid.clone()),
+            early_bank: self.sparse_global_attention_1.project_bank(h_early),
+            final_bank: self.sparse_global_attention_2.project_bank(h_final.clone()),
             evidence_values: self.evidence_source.forward(h_final.clone()),
             evidence_start_keys: self.evidence_start_key.forward(h_final.clone()),
             evidence_end_keys: self.evidence_end_key.forward(h_final),
@@ -245,7 +262,8 @@ impl AnnotationDenoiser {
         )
     }
 
-    /// One refinement step (§6.4): read 1 per chunk, one graph update over all slots, read 2 and heads per chunk.
+    /// One refinement step (§6.4): `S1` per chunk, one graph update over all slots, `S2` and the heads per chunk.
+    /// With no slot (`M = 0`) neither layer runs and the outputs are empty, `[B, 0, R]` and `[B, 0, T]`.
     pub fn step(
         &self,
         pairs: &PairFeatures,
@@ -256,6 +274,9 @@ impl AnnotationDenoiser {
     ) -> StepOutput {
         assert!(slot_chunk > 0, "slot_chunk must be positive");
         let (b, m, t) = (slots.batch, slots.slots_per_row, slots.tokens);
+        if m == 0 {
+            return self.empty_output(b, t, &cache.evidence_values.device());
+        }
         let chunks: Vec<std::ops::Range<usize>> =
             (0..m).step_by(slot_chunk).map(|start| start..(start + slot_chunk).min(m)).collect();
         let outside: Vec<Tensor<3, Bool>> = chunks.iter().map(|range| slots.outside_document(range.clone())).collect();
@@ -266,10 +287,9 @@ impl AnnotationDenoiser {
                 .iter()
                 .zip(&outside)
                 .map(|(range, outside)| {
-                    self.read_early.forward(
+                    self.sparse_global_attention_1.forward(
                         q.clone().slice([0..b, range.clone()]),
-                        cache.banks.early_key.clone(),
-                        cache.banks.early_value.clone(),
+                        &cache.early_bank,
                         outside.clone(),
                     )
                 })
@@ -284,10 +304,9 @@ impl AnnotationDenoiser {
         let mut evidence_end = Vec::with_capacity(chunks.len());
         for (range, outside) in chunks.iter().zip(outside) {
             let c = range.len();
-            let b_chunk = self.read_final.forward(
+            let b_chunk = self.sparse_global_attention_2.forward(
                 a.clone().slice([0..b, range.clone()]),
-                cache.banks.final_key.clone(),
-                cache.banks.final_value.clone(),
+                &cache.final_bank,
                 outside.clone(),
             );
             let valid = slots.slot_valid.clone().slice([0..b, range.clone()]).unsqueeze_dim::<3>(2);
@@ -311,7 +330,17 @@ impl AnnotationDenoiser {
         }
     }
 
+    /// Logits of a batch without slots: `[B, 0, R]`, `[B, 0, T]`, `[B, 0, T]`.
+    fn empty_output(&self, batch: usize, tokens: usize, device: &Device) -> StepOutput {
+        StepOutput {
+            relation: Tensor::empty([batch, 0, self.labels], device),
+            evidence_start: Tensor::empty([batch, 0, tokens], device),
+            evidence_end: Tensor::empty([batch, 0, tokens], device),
+        }
+    }
+
     /// Inference episode: `schedule.steps` refinement steps from the prior state (§6.5, §9). Takes no gold input.
+    /// A batch without slots (`M = 0`) runs no step and returns its empty initial state and empty logits.
     pub fn run(
         &self,
         plan: &SlotPlan,
@@ -324,6 +353,10 @@ impl AnnotationDenoiser {
         self.check_schedule(schedule);
         let device = pairs.pairs.device();
         let mut state = SoftState::initial(plan, slots, self.labels, relation_prior, &device);
+        if slots.slots_per_row == 0 {
+            let last = self.empty_output(slots.batch, slots.tokens, &device);
+            return DenoiseOutput { state, last, steps: 0 };
+        }
         let mut last = None;
         for _ in 0..schedule.steps {
             let output = self.step(pairs, cache, slots, &state, schedule.slot_chunk);

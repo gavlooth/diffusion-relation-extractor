@@ -1,12 +1,17 @@
-//! Windowed bidirectional local attention for the document encoder.
+//! Local sliding-window attention and hybrid document-local global-relay sparse attention.
 
 mod layer;
 mod spike;
 pub mod kernel;
 mod attention_kernel;
 mod oracle;
+mod relay_attention_kernel;
+mod relay;
 
 pub use layer::{LocalAttention, LocalAttentionConfig};
+pub use relay::{LocalGlobalRelayAttention, LocalGlobalRelayAttentionConfig};
 
+#[cfg(test)]
+mod relay_tests;
 #[cfg(test)]
 mod tests;

@@ -427,9 +427,10 @@ impl SlotPlan {
         (distance_bucket(distance), direction)
     }
 
-    /// Uploads the index tensors. Panics if the batch has no slot (no document with two entities).
+    /// Uploads the index tensors. A batch without any slot (no document with two entities) gets `M = 0`
+    /// slot tensors, for which [`crate::AnnotationDenoiser::step`] and [`crate::AnnotationDenoiser::run`] return
+    /// empty outputs.
     pub fn tensors(&self, device: &Device) -> SlotTensors {
-        assert!(self.slots_per_row > 0, "the batch has no candidate slot; skip the relation modules for it");
         let (b, m, t) = (self.batch, self.slots_per_row, self.tokens);
         let n = b * m;
 

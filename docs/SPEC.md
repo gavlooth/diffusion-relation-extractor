@@ -1,9 +1,10 @@
 # Multilingual Diffusion Relation Extractor
 
-**Engineering architecture specification — v1.1, agent-locked (13 October 2026)**  
+**Engineering architecture specification — v1.3, agent-locked (14 October 2026)**  
+**Amendment:** v1.3 = v1.2 plus the **normative** correction [`SPEC_v1_3_correction.md`](SPEC_v1_3_correction.md): encoder stages **6 and 11** become hybrid **local-window + 16 global relay** sparse attention; no 16th stage is added. Where v1.2 text conflicted with the correction, this file carries the corrected text.  
 **Scope:** the *small*, bidirectional relation-extraction (RE) model operating on **existing, immutable text**, including text emitted upstream by another model. This is **not** the 48-layer, Set/Block Diffusion general-purpose LLM.
 
-> **Design status.** The component families are backed by publications, but their particular arrangement, small-model dimensions, bidirectional GDN-2 adaptation, oHC integration, and graph-guided relation diffusion are **proposed architecture choices**, not a validated published system. Defaults below are initial experiments, not benchmark-proven optima.
+> **Design status.** The component families are backed by publications, but their particular arrangement, small-model dimensions, bidirectional GDN-2 adaptation, oHC integration, the learned-relay hybrid attention at stages 6 and 11, and graph-guided relation diffusion are **proposed architecture choices**, not a validated published system. Defaults below are initial experiments, not benchmark-proven optima.
 
 ## 0. Executive decisions
 
@@ -20,29 +21,42 @@ SentencePiece Unigram + UTF-8 byte fallback
 factorized embedding 131072 -> 256 -> 512
         |
 4-stream oHC document backbone (15 sublayers total):
-    1  local window attention       6  local window attention      11 local window attention
+    1  local window attention       6  local + 16 global relay      11 local + 16 global relay
     2  dynamic wavelet              7  dynamic wavelet             12 dynamic wavelet
     3  latent n-gram #1             8  latent n-gram #2            13 latent n-gram #3
     4  bidirectional GDN-2          9  bidirectional GDN-2         14 bidirectional GDN-2
     5  SwiGLU #1                   10  SwiGLU #2                   15 SwiGLU #3
+
+  document streams  H ∈ [B,T,4,512]    read/written by all 15 stages
+  relay sidecar     G ∈ [B,16,4,512]   16 learned relays, read/written ONLY at stages 6 and 11;
+                                       passed through unchanged at every other stage;
+                                       not source text, no offsets, never a pointer/evidence candidate
+
+  stage 1:       source -> its ±128 window                                  (no relays)
+  stages 6, 11:  source -> its ±128 window + all 16 relays   (one softmax)
+                 relay  -> all valid source tokens + all 16 relays
         |
-cache early document bank (after stage 5) and final bank (after stage 15)
+cache early document bank (after stage 5) and final bank (after stage 15); source positions only
         |
 entity/mention pooling -> directed candidate annotation slots
         |  [MASK_SUBJECT_POINTER, MASK_RELATION, MASK_OBJECT_POINTER, MASK_EVIDENCE]
         |  fields point ONLY to spans/tokens of already-existing source text
         |
    iterative source-anchored annotation diffusion (4 steps initially; up to 8):
-       (A) cross-attention/global retrieval from early document bank
+       (A) SPARSE GLOBAL ATTENTION #1: relation-query -> all early source tokens (stage-5 bank, not relays)
        (B) small graph interaction and nonlinear relation update
-       (C) cross-attention/global retrieval from final document bank
+       (C) SPARSE GLOBAL ATTENTION #2: relation-query -> all final source tokens (stage-15 bank, not relays)
        (D) masked field logits -> soft annotation update -> energy/constraints
         |
  typed relation triples + calibrated scores + source byte offsets
  (optional displayed text is a substring copied from source, never generated)
 ```
 
-There are **3** local-attention stages, **3** wavelet stages, **3** Lngram modules, **3** bidirectional GDN-2 stages, and **3** SwiGLU stages; **3 Lngram modules is a hard architectural cap**. Two *additional* cross-attention retrieval modules reside in the **small relation denoiser**, which is called several times; they are not folded into an existing document-encoder stage.
+There are **3** local-attention stages (**one local-only** at stage 1 and **two local/global hybrid** stages at 6 and 11), **3** wavelet stages, **3** Lngram modules, **3** bidirectional GDN-2 stages, and **3** SwiGLU stages; **3 Lngram modules is a hard architectural cap**. The two hybrid stages add **16 persistent learned global relay** positions that exchange document-wide context in two hops (stage 6 → stage 11); see §2.1 and §3.1.2. Relays are compressed communication, not exact source lookup. **Two mandatory SPARSE GLOBAL ATTENTION layers** operate on relation queries in the **small relation denoiser** at **every diffusion iteration**. They are *additional dedicated layers*, not a hidden replacement for local attention, not merged into Lngram, not replaced by the encoder relays, and not counted as document-encoder stages. See **§4.1** for their attention pattern, mathematics, tensor contract, and strict acceptance tests.
+
+### Mandatory sparse retrieval layers — at a glance
+
+**SPARSE ATTENTION IS INCLUDED.** There are **two dedicated asymmetric, Longformer/ETC-inspired global attention layers in the repeated relation denoiser**, named `SparseGlobalAttention1` and `SparseGlobalAttention2`. Each uses `M` relation-slot queries to attend to **all `T` source-token keys/values** (so the attention matrix is `M × T`, never `T × T`), from respectively stage-5 and stage-15 source banks. They execute on every soft diffusion iteration. This is the **required sparse mechanism**, not an optional future extension. Their exact implementation contract is **§4.1**; the loop that invokes them is **§6.4**. Their placement **does not expand the 15-stage backbone**.
 
 ### Baseline dimensions
 
@@ -60,6 +74,9 @@ There are **3** local-attention stages, **3** wavelet stages, **3** Lngram modul
 | `d_ff` | each SwiGLU intermediate width | 1024 |
 | `h_local`, `d_head` | local attention heads × head dimension | 8 × 64 |
 | `w` | *radius* of bidirectional local attention | 128 each side (at most 257 positions) |
+| `G_relay` | learned global relay slots at hybrid stages 6 and 11 | **16**, persistent from start to end of the encoder |
+| — | global relay stream bank | `[B,16,4,512]` |
+| `global_relay_heads`, `global_relay_head_dim` | hybrid-stage attention heads × head dimension (source and relay queries) | 8 × 64 |
 | `J` | wavelet decomposition levels | 4 (5 bands) |
 | `g_wave` | wavelet gate groups | 8, each spanning 64 channels |
 | `h_delta_dir` | GDN-2 heads in **each direction** | 4 |
@@ -103,7 +120,7 @@ This file is the **normative target architecture**, including RE-specific adapta
 
 1. **The user's locked requirements and the dimensions/schedules in this file.** Do not change them for paper fidelity.
 2. **Published mathematical definitions and authors' released implementations** for the *internal algorithms* selected below.
-3. **Explicitly labeled task adaptations** in this file (bidirectional scans, smaller Lngram, annotation masking, reduced SwiGLU schedule).
+3. **Explicitly labeled task adaptations** in this file (bidirectional scans, smaller Lngram, annotation masking, reduced SwiGLU schedule, learned global relays at stages 6 and 11).
 4. Only then engineering optimizations that pass reference-equivalence tests and do not alter results.
 
 No agent may silently swap modules, add attention heads/layers/FFNs, change the denoising target, change the tokenizer algorithm, or replace exact retrieval with approximate top-k routing. If a published reference is unavailable, internally inconsistent, or requires a different design, **stop that component, document the discrepancy, and preserve the architecture** rather than inventing a substitute. Research improvements require a separately named experiment and an explicit architecture revision.
@@ -114,17 +131,18 @@ No agent may silently swap modules, add attention heads/layers/FFNs, change the 
 |---|---|---|---|---|
 | Tokenizer **[1,2,15,16]** | SentencePiece **Unigram**, UTF-8 byte fallback, stable offsets | separate NFC/raw-byte alignment, factorized `131072×256→512` | English-specific tokenization, ordinary BPE without byte fallback, generated text | round-trip and raw span tests, measured per-language fragmentation |
 | Source-anchored RE **[14]** | source-span / token-pointer semantics | diffusion over masked source annotations, not prose | seq2seq triple generation or masked-language reconstruction | every predicted surface is a valid substring of original input |
-| oHC **[3,20]** | 4 streams, quaternion-pair `SO(4)` residual mixer | our 15-operator oHC read/write wrapper | Sinkhorn mHC, ordinary residual, xHC in default | `QᵀQ≈I`, `det(Q)≈1`; gradient and stream-diversity tests |
-| Local attention **[22]** | exact local QK/V pair interaction, no global in backbone | window radius 128 on both sides | no-op convolution or approximate cosine scores | synthetic local-copy test, exact mask coverage |
+| oHC **[3,20]** | 4 streams, quaternion-pair `SO(4)` residual mixer | our 15-operator oHC read/write wrapper; a persistent 4-stream relay sidecar `G ∈ [B,16,4,512]` read/written only at stages 6 and 11 (§2.1) | Sinkhorn mHC, ordinary residual, xHC in default, single-stream residuals for the relays | `QᵀQ≈I`, `det(Q)≈1`; gradient and stream-diversity tests, on both source and relay write-backs |
+| Local attention, stage 1 **[22]** | exact local QK/V pair interaction; **local-only**, no relays | window radius 128 on both sides | no-op convolution or approximate cosine scores | synthetic local-copy test, exact mask coverage, no relay keys at stage 1 |
+| Hybrid local + global-relay attention, stages 6 and 11 **[22,23,24]** | Longformer/ETC global-local principle: each source query sees its ±128 window **and** all 16 relays in **one** softmax; each relay query sees all valid source tokens and all relays | **16 added learned relays** (not designated source tokens), separate source and relay Q/K/V/O per stage, relay state persists from stage 6 to stage 11 through oHC (§3.1.2) | random keys (BigBird random blocks), learned or per-query top-k key selection, k-means/hash routing, source-index-designated globals, two independent softmaxes added together, `T×T` encoder attention. **No exact source lookup is delegated to relay tokens**: exact per-position retrieval stays in `SparseGlobalAttention1/2` (§4.1) | dense masked reference on short sequences (forward + backward, with padding), mask-geometry test, two-hop test, relay-gradient test (§3.1.3) |
 | WNet-Dyn **[5,17]** | **undecimated** wavelet bands; per-token/per-group **sigmoid** gates; value modulation | 8 groups, 4 levels, 3 standalone wavelet stages | softmax gates, Haar downsampled isolated blocks, FFT only | compare paper Eqs. (6–7), reconstruct bands, receptive-field test |
 | Lngram **[6,7,18]** | discrete latent symbols, exact suffix-address lookup, context-aware readout, counterfactual surrogate | 3 injection stages; 256-bit compact code; n={2,3} | tokenizer n-gram hash table, naive STE-only learning, >3 injections | exact index tests, nonzero discretizer gradients, table utilization |
 | GDN-2 **[8,19]** | key-channel decay, **separate key-side erase and value-side write**, delta-rule update | independent forward and reverse recurrences, 3 stages | scalar-gated GDN, generic GRU/Mamba, forward-only scan | check Eqs. (8–12), scalar reference vs optimized scan |
 | SwiGLU | 3 standalone `512→1024→512` feature mixers | deliberately **3**, not per-block FFN | 15 hidden SwiGLUs/30-sub-layer design | assert 15 total backbone stages and exactly 3 FFNs |
-| Two global reads **[22]** | exact attention for relation queries over **all** valid source positions | two source banks (stages 5 and 15), read at each refinement step | random sparse edges, centroid-only retrieval, token pooling | distant-evidence needle test, no candidate-index truncation |
+| Two **SPARSE GLOBAL ATTENTION** layers **[22,23,24]** | exact relation-query-to-all-source cross-attention; only `M` query rows, no `T×T` document self-attention | two *separate* layers in each denoiser step; early bank at stage 5 and final bank at stage 15 | replacing with an ordinary Longformer symmetric token-level block, top-k key sampling, pooled tokens, one combined read | compare against dense cross-attention reference, no `T×T` scores, both remote-evidence needle tests |
 | Soft diffusion **[9,10]** | mask/soft-prediction feedback and revisable uncertain states | probability simplexes over masked *annotation fields* | token-generation diffusion, mandatory hard argmax per step | fixed source hashes, no `V`-sized output logits, noisy-label tests |
 | Guidance **[11,12]** | distinguish soft energy bias from hard factor constraints | learned relation-graph energy, exact small-component factors | claiming energy guarantees validity; hard rules from uncertain predictions | solver validity tests and no guidance-induced recall collapse |
 
-**Published vs proposed:** WNet-Dyn, Lngram, GDN-2 and oHC are published components. Their *arrangement*, our **three-FFN schedule**, **bidirectional GDN-2**, **source-anchored soft relation/pointer diffusion**, and our two-pass early/final retrieval are experimental adaptations. Do not label the integrated system as a published, replicated architecture.
+**Published vs proposed:** WNet-Dyn, Lngram, GDN-2 and oHC are published components. Their *arrangement*, our **three-FFN schedule**, **bidirectional GDN-2**, the **learned-relay, two-stage, oHC-wrapped hybrid attention** at stages 6 and 11, **source-anchored soft relation/pointer diffusion**, and our two-pass early/final retrieval are experimental adaptations. Do not label the integrated system as a published, replicated architecture.
 
 ---
 
@@ -204,27 +222,27 @@ Handle multiple mentions by pooling each mention's start/end and interior tokens
 
 ## 2. Backbone tensor contract and layer accounting
 
-The core state is `X_l ∈ R[B,T,4,512]`. **Each row in the next table is exactly one sublayer**, with one hyperconnection read, one operation, and one write-back. A standalone SwiGLU counts as one of those rows; there is *no hidden additional FFN* after every row.
+The core state is `X_l ∈ R[B,T,4,512]`, plus the persistent relay sidecar `G_l ∈ R[B,16,4,512]` (§2.1) that only stages 6 and 11 read and write. **Each row in the next table is exactly one sublayer**, with one hyperconnection read, one operation, and one write-back. A standalone SwiGLU counts as one of those rows; there is *no hidden additional FFN* after every row.
 
-| Stage | Operator | Input/output through oHC read and write | Special role |
-|---:|---|---|---|
-| 1 | Local bidirectional attention | `[B,T,512] -> [B,T,512]` | exact near-token matching |
-| 2 | Dynamic undecimated wavelet | same | multiscale transport |
-| 3 | Lngram #1 | same | latent local-pattern lookup |
-| 4 | Bidirectional GDN-2 | same | compressed contextual associations |
-| 5 | SwiGLU #1 | same | nonlinear channel transformation; save **early** bank |
-| 6 | Local bidirectional attention | same | precision after propagation |
-| 7 | Dynamic undecimated wavelet | same | another scale mix |
-| 8 | Lngram #2 | same | retrieve patterns from deeper features |
-| 9 | Bidirectional GDN-2 | same | recurrent context integration |
-| 10 | SwiGLU #2 | same | nonlinear channel transformation |
-| 11 | Local bidirectional attention | same | final nearby dependency matching |
-| 12 | Dynamic undecimated wavelet | same | wide structured context |
-| 13 | Lngram #3 | same | last latent-pattern lookup |
-| 14 | Bidirectional GDN-2 | same | final bidirectional recurrence |
-| 15 | SwiGLU #3 | same | final channel transform; save **final** bank |
+| Stage | Schedule name | Operator | Input/output through oHC read and write | Special role |
+|---:|---|---|---|---|
+| 1 | `local` | Local bidirectional attention (local-only, no relays) | `[B,T,512] -> [B,T,512]` | exact near-token matching |
+| 2 | `wavelet` | Dynamic undecimated wavelet | same | multiscale transport |
+| 3 | `lngram` | Lngram #1 | same | latent local-pattern lookup |
+| 4 | `gdn2_bidir` | Bidirectional GDN-2 | same | compressed contextual associations |
+| 5 | `swiglu` | SwiGLU #1 | same | nonlinear channel transformation; save **early** bank |
+| 6 | `local_global_relay_sparse` | Hybrid local + global-relay sparse attention #1 | source `[B,T,512] -> [B,T,512]` and relays `[B,16,512] -> [B,16,512]` | precision after propagation; relays gather document-wide context (hop 1) |
+| 7 | `wavelet` | Dynamic undecimated wavelet | same as stage 2; relays pass through | another scale mix |
+| 8 | `lngram` | Lngram #2 | same; relays pass through | retrieve patterns from deeper features |
+| 9 | `gdn2_bidir` | Bidirectional GDN-2 | same; relays pass through | recurrent context integration |
+| 10 | `swiglu` | SwiGLU #2 | same; relays pass through | nonlinear channel transformation |
+| 11 | `local_global_relay_sparse` | Hybrid local + global-relay sparse attention #2 | source and relays, as stage 6 | final nearby dependency matching; relays return document-wide context (hop 2) |
+| 12 | `wavelet` | Dynamic undecimated wavelet | same | wide structured context |
+| 13 | `lngram` | Lngram #3 | same | last latent-pattern lookup |
+| 14 | `gdn2_bidir` | Bidirectional GDN-2 | same | final bidirectional recurrence |
+| 15 | `swiglu` | SwiGLU #3 | same | final channel transform; save **final** bank |
 
-Backbone depth is therefore **12 sequence/memory mixers + 3 FFNs = 15 computational stages**. The 2 global retrieval layers and small graph mixer in the repeatedly executed relation denoiser are counted separately and reported in runtime analysis.
+Backbone depth is therefore **12 sequence/memory mixers + 3 FFNs = 15 computational stages**, exactly as in v1.2: only the operator kind of stages 6 and 11 changes (`local` → `local_global_relay_sparse`), no stage is added, and the three SwiGLUs stay at stages 5, 10 and 15. **Separately, each diffusion iteration contains two dedicated sparse global-attention layers** (`S1` and `S2`) with an intervening graph-mixing operation. Those operations are not folded into any of the 15 document stages and are counted separately in runtime analysis (§4.1, §6.4).
 
 ### 2.1 oHC wrapper (default) — authority [3,20]
 
@@ -255,11 +273,26 @@ X_{l+1,t}=Q_{l,t}X_{l,t}+\gamma_l\,b_{l,t}f_t^\top,
 
 **Alternative research branch:** xHC-like `N=8`, `k=4` active *write* streams, with a dense read from all eight and four selected writes. The paper validates 16 persistent/4 active streams at much larger model scale [4]. Combining xHC active writes with oHC orthogonal mixing of the four selected streams is **our untested hybrid**. Do not enable it in the baseline or treat it as equivalent to published xHC.
 
+#### 2.1.1 Persistent global relay sidecar (stages 6 and 11) — correction §2.2
+
+- `H ∈ R[B,T,4,512]` is the normal document residual-stream bank.
+- `G ∈ R[B,16,4,512]` is the persistent sidecar relay residual-stream bank. Initialize it from **16 learned relay vectors** with trainable stream initialization (`learned_per_slot_four_stream`), broadcast to each document in the minibatch. It is **not** a tokenizer entry, source text, or a hidden appended character.
+- At stages **6 and 11**, oHC reads both `H` and `G` into the work vectors `U_H ∈ R[B,T,512]` and `U_G ∈ R[B,16,512]` and writes the source and relay outputs back through their residual-stream updates (the equations above, applied per document position and per relay position), preserving the four-stream `SO(4)` mixing contract. Record in the oHC reference note whether relay positions use the stage's source controller parameters or their own; either way the `SO(4)` and gradient tests cover both write-backs.
+- At every other stage, pass `G` through **unchanged**. In particular, do **not** run wavelet filters, Lngram lookups, source position encodings, or GDN-2 recurrent scans over the global relays. They are not members of the one-dimensional source sequence.
+- Stage 1 remains **pure local attention**; global relays are not used or updated there.
+- Relay positions may have learned type embeddings or biases distinct from source positions. They do not receive source text offset IDs.
+- Relays are never read out into `H_early` or `H_final`, and never become source-span, entity, evidence, or pointer candidates (§4). They influence `H_final` only through the source states they write into at stages 6 and 11.
+- For the xHC research branch only, relay state must use the same documented stream-count/write-selection contract as source state; do not silently revert relays to single-stream residuals.
+
 ---
 
 ## 3. Mixer implementations
 
-### 3.1 Local attention (`L`) — stages 1, 6, 11 — authority [22]
+### 3.1 Local attention (`L`, stage 1) and hybrid local + global-relay attention (`H`, stages 6 and 11) — authorities [22,23,24]
+
+All three attention stages share the local part: radius **128 on each side** (up to 257 source positions per query), eight heads of width 64, padding masked, no cross-document attention. Stage 1 is **local-only**. Stages 6 and 11 add **16 learned global relays** (§2.1.1) with two-way source↔relay edges in the same attention operation. No encoder stage attends from a source token to a source token outside its window directly; non-local source exchange goes through the relays across stages 6 → 11.
+
+#### 3.1.1 Stage 1: pure sliding-window attention
 
 - Input `U: [B,T,512]`.
 - `Q,K,V`: `[B,8,T,64]`, `W_O: [512,512]`.
@@ -267,13 +300,101 @@ X_{l+1,t}=Q_{l,t}X_{l,t}+\gamma_l\,b_{l,t}f_t^\top,
 - No full-document attention inside the encoder; use fused local/sliding-window kernels when available.
 - Use RoPE or a learned relative position bias consistently; no need for language-specific positions.
 - Mask padding; document/chunk boundary conditions are explicit.
-- The operator can select exact positions **inside its window** but not arbitrarily far outside it.
+- The operator can select exact positions **inside its window** but not arbitrarily far outside it. Stage 1 neither reads nor updates the relays.
 
 \[
 L_t=\operatorname{softmax}\!\left(\frac{Q_tK_{\mathcal W(t)}^\top}{\sqrt{64}}+B_{\mathrm{relative}}\right)V_{\mathcal W(t)}W_O.
 \]
 
 Self-attention interaction cost approximately `O(B*T*(2w+1)*d)` excluding projections.
+
+#### 3.1.2 Stages 6 and 11: hybrid local + global-relay sparse attention — correction §2
+
+Use the **ETC / Longformer global-local principle** [22–24] with **16 added learned relay tokens**, rather than designating 16 source tokens as global. Their purpose is to exchange document-wide context. Added relays have **no source offsets** and can **never** be selected as entity spans, evidence, or relation-output pointers.
+
+For source position `i`, its local support is
+
+\[
+\mathcal W(i)=\{j: \max(0,i-128)\le j\le \min(T-1,i+128)\}
+\]
+
+(restricted to valid positions of the same document). With the 16 relay positions `\mathcal G={g_1,…,g_16}` the attention supports are
+
+\[
+\operatorname{AllowedKeys}(\text{source}_i)=\mathcal W(i)\cup\mathcal G,
+\qquad
+\operatorname{AllowedKeys}(\text{relay}_a)=\{\text{all valid source positions of the document}\}\cup\mathcal G.
+\]
+
+Every ordinary source token sees its sliding window **and** all 16 relays; every relay sees all valid source tokens of its document and all relays (including itself). Non-local source-to-source edges are **not** created directly.
+
+**Forward calculation.** Let `U_H ∈ R[B,T,512]` and `U_G ∈ R[B,16,512]` be the oHC readouts of the source and relay stream banks. Each hybrid stage has **independent learned projections for source and relay tokens** (compare the separate local/global projections of [24]):
+
+\[
+(Q_H,K_H,V_H)=\operatorname{Project}_H(U_H),
+\qquad
+(Q_G,K_G,V_G)=\operatorname{Project}_G(U_G),
+\]
+
+with `Q_H,K_H,V_H: [B,8,T,64]` and `Q_G,K_G,V_G: [B,8,16,64]`; output projections `W_O^H, W_O^G: [512,512]`. Stages 6 and 11 are parameterized independently of each other and of stage 1.
+
+For source query `i`, **one softmax over its local source keys and the relay keys**:
+
+\[
+Y_{H,i}=W_O^H\left(
+  \operatorname{softmax}_{j\in\mathcal W(i)\cup\mathcal G}
+  \left(\frac{q_{H,i}^\top k_j}{\sqrt{64}}+b_{ij}\right)
+  \cdot v_j
+\right).
+\]
+
+For relay query `a`, **one softmax over the full source + relay bank**:
+
+\[
+Y_{G,a}=W_O^G\left(
+  \operatorname{softmax}_{j\in\mathcal D\cup\mathcal G}
+  \left(\frac{q_{G,a}^\top k_j}{\sqrt{64}}+b_{aj}\right)
+  \cdot v_j
+\right),
+\quad \mathcal D=\{\text{valid source positions } 1,\dots,T\}.
+\]
+
+Here `k_j, v_j` come from `K_H, V_H` for source positions and from `K_G, V_G` for relay positions. Each `Y` is the output of **one sequence-mixer operation** in the oHC read/write wrapper (§2.1): `Y_H` is written to `H`, `Y_G` to `G`. **Do not add an FFN to stages 6 or 11.** Relay residual streams persist from stage 6 to stage 11.
+
+**Synchronous semantics.** Source and relay outputs of a stage are both computed from the **same pre-stage** source and relay values. Do **not** first update relays and then let source tokens attend to the freshly updated relays in the same stage; that would add an attention pass. A distant token can enter a relay at stage 6 and influence another source position at stage 11: an explicit two-hop route.
+
+**Padding and numerical requirements.**
+
+- Source padding masks apply to all source-key portions of both attention patterns. Relay slots are always valid.
+- **No cross-document attention** when batching or packing examples: each document has its own relay state, and a relay attends only to its own document's source positions.
+- Local-source and relay logits share **one normalization per query**. Independent softmaxes followed by addition change the mechanism and are **not** the baseline.
+- Keep `radius_each_side=128` (**up to 257 local source positions**), not "window width 128" or radius 64; those would be separate experiments.
+- Include self/source positions and relay–relay positions as specified. The relative-position term `b` (or RoPE) is defined for source–source pairs; relays have no source position. Document the convention used for source–relay and relay–relay pairs (e.g. no rotary phase on relay queries/keys, optional learned relay bias) in the attention reference note.
+- Build windowed/block-sparse score computations; **never allocate** `[B,heads,T,T]` in the encoder in production. A dense masked reference is acceptable only for short correctness tests.
+
+**Cost.** For document length `T`, radius `r=128` and `G=16` relays, the upper bound on attention-score entries **per head** for one hybrid stage is
+
+\[
+T(2r+1+G)+G(T+G)=T(2r+1)+2TG+G^2.
+\]
+
+At `T=2048` this is `592,128` logical comparisons per head (ignoring the smaller neighborhoods at sequence ends), against `526,336` for the pure window. The additional **65,792** per head is about **12.5% more than the local score-count bound** — a score count, **not a latency claim**; across stages 6 and 11 the extra upper bound is twice that. Projections, kernel efficiency and memory traffic are measured separately. With fixed `r` and `G` the cost is `O(T(r+G)+G²)` per hybrid stage, linear in `T`. Relay paths are compressed communication, **not exact arbitrary distant source-to-source retrieval**.
+
+#### 3.1.3 Mandatory tests for the attention stages — correction §6
+
+Build a dense *masked-reference implementation for short sequences* and compare the production sparse implementation against it (forward and backward, with padding) before performance optimization.
+
+1. **Stage count:** exactly 15 backbone operations; stage IDs and kinds match §2; three Lngrams and three SwiGLUs.
+2. **Mask geometry:** at stages 6 and 11, `source_i` sees exactly its ±128 source window and all 16 relays; `relay_a` sees all nonpadding source positions and all relays. Stage 1 sees no relays.
+3. **Single-softmax equivalence:** source attention with local + relay logits matches the dense masked reference with a **single** softmax per query; no averaging of two branches.
+4. **Projection contract:** source Q/K/V/O and relay Q/K/V/O are separately learned within each hybrid stage; stages 6 and 11 are independently parameterized.
+5. **Two-hop communication:** with the intermediate non-attention stages set to identity, a source change at `j` far outside `i`'s window at stage 6 affects the relay state after stage 6 and can affect `i` at stage 11. No same-stage long-distance source-to-source path exists.
+6. **Relay persistence:** gradients from stage 11 to the stage-6 relay state and to the relay learned initialization are nonzero on a constructed task; stages 7–10 pass the relay bank through unchanged.
+7. **oHC:** source and relay write-backs both follow the oHC contract; `SO(4)` mixing orthogonality (mixing term only) and finite gradients.
+8. **No dense allocation:** profile production attention; no `[B,8,T,T]` tensor and no per-query full-document `TopK(T)` scan in the encoder.
+9. **Source validity:** padding cannot influence outputs; tokens of another document cannot influence this document's source or relay states. Relays have no source offset or candidate span identifier.
+
+Denoiser preservation, the non-generative invariant and the budget/ablation items of correction §6 are in §4.1.3, §6.6 and §10.
 
 ### 3.2 Dynamic wavelet (`W`) — stages 2, 7, 12 — authority [5,17]
 
@@ -390,7 +511,7 @@ No hidden FFN follows L/W/N/D stages. This is an intentionally sparse nonlinear 
 
 ## 4. Early/final source feature banks
 
-After stage 5 obtain an oHC readout `H_early ∈ R[B,T,512]`; after stage 15 obtain `H_final ∈ R[B,T,512]`. Cache both for the entire denoising episode.
+After stage 5 obtain an oHC readout `H_early ∈ R[B,T,512]`; after stage 15 obtain `H_final ∈ R[B,T,512]`. Cache both for the entire denoising episode. Both banks are **source-only**: they have exactly `T` positions, one per source token. The 16 encoder relays (§2.1.1) are **not** read out into either bank and are **excluded from all pointer, entity, span and evidence candidates**; their vectors reach the banks only through the source states they wrote at stages 6 and 11.
 
 Prepare **two distinct** global retrieval key/value banks using learned projections:
 
@@ -402,6 +523,96 @@ K_final, V_final  : [B,8,T,64] each
 Their value at source position `t` remains individually addressable. A feature *at that position* may already have mixed context, but the model has **not** pooled all 2048 tokens into one coarse wavelet summary before these reads. Optionally include a skip/concatenated projection of the original input embedding in `K_early,V_early`, which protects spelling and numerical evidence.
 
 The early bank provides less-transformed lexical evidence; the final bank provides higher-level context. Project the banks **once**, do not recreate them on each diffusion step.
+
+### 4.1 Mandatory **SPARSE GLOBAL ATTENTION**: two dedicated layers, not implicit reads — authorities [22,23,24]
+
+**This subsection is normative and MUST be implemented.** The baseline has **two** separate sparse-attention layers inside the relation-annotation denoiser: `SparseGlobalAttention1` and `SparseGlobalAttention2`. They execute **once per diffusion refinement iteration**. The 15-stage document encoder is evaluated once and cached; its attention stages (local-only stage 1 and the hybrid local + relay stages 6 and 11) do **not** provide exact global source-token retrieval. **The encoder relay bank is compressed document-wide communication inside the encoder; `SparseGlobalAttention1/2` are exact per-source-position reads conditioned on the evolving relation hypothesis, and their keys are the original source positions of the stage-5 and stage-15 banks, never the 16 relays.**
+
+**What makes these layers sparse?** It is the *attention-matrix connectivity pattern*, not approximate search. Ordinary full document self-attention generates `T × T` query-key pairs. These two layers give only the `M` relation/annotation slots global query access to all `T` source positions; no document-token row attends globally to the other document tokens. They use standard, **exact softmax attention over the entire source** for those `M` rows. Hence they cost `O(MT)` attention-score work, not `O(T²)` for document self-attention. When `M` grows toward `T`, that cost advantage diminishes; chunk over `M` without dropping relation candidates.
+
+The pattern is inspired by Longformer's designated global tokens [22] and ETC's global-local tokens [23]. **This is our asymmetric, relation-conditioned adaptation**, not a faithful copy of Longformer's *symmetric* global-token attention: document tokens do not attend back to relation queries, and we do not introduce any new source-text tokens. The standard Longformer implementation [24] is for algorithmic comparison, **not** a drop-in replacement for this asymmetric cross-attention.
+
+| Sparse layer | Query positions | Key/value positions | Bank lifecycle | Role |
+|---|---|---|---|---|
+| `S1 = SparseGlobalAttention1` | `M` source-anchored relation slots | **all** non-padding document tokens | stage-5 `K_early,V_early` cached once | direct retrieval of less-transformed lexical/evidence features |
+| `S2 = SparseGlobalAttention2` | `M` graph-updated relation slots | **all** non-padding document tokens | stage-15 `K_final,V_final` cached once | direct retrieval of deeper contextual evidence |
+
+#### 4.1.1 Exact tensor contract, one diffusion iteration
+
+Let `R_s ∈ R[B,M,512]` be the current relation-query states assembled from the current **masked annotation fields** (§6.3), and let the fixed document bank be `H_c ∈ R[B,T,512]`, for `c ∈ {early, final}`. Eight heads of width 64 are mandatory in the baseline.
+
+```text
+Relation-query states R_s            [B, M, 512]
+S1 query projection and split         [B, 8, M, 64]
+S1 early document K,V                 [B, 8, T, 64] each
+S1 attention-score logical shape      [B, 8, M, T]  (NEVER [B,8,T,T])
+S1 output + residual                  [B, M, 512]
+Graph interaction output              [B, M, 512]
+S2 query projection and split         [B, 8, M, 64]
+S2 final document K,V                 [B, 8, T, 64] each
+S2 attention-score logical shape      [B, 8, M, T]  (NEVER [B,8,T,T])
+S2 output + residual                  [B, M, 512]
+```
+
+For `c=early` (layer `S1`) or `c=final` (layer `S2`), independently parameterize `W_Q^c,W_K^c,W_V^c,W_O^c ∈ R[512,512]` (one Q/K/V/O set **per** layer), with eight-head reshaping:
+
+\[
+Q^c = \operatorname{split8}(\operatorname{RMSNorm}(R)W_Q^c),\quad
+K^c = \operatorname{split8}(H_cW_K^c),\quad
+V^c = \operatorname{split8}(H_cW_V^c).
+\]
+
+For head `h`, relation slot `i` and document position `t`, compute **every valid** score:
+
+\[
+S^c_{b,h,i,t}=
+\frac{\langle Q^c_{b,h,i,:},K^c_{b,h,t,:}\rangle}{\sqrt{64}}
++\operatorname{padmask}_{b,t},\qquad
+\operatorname{padmask}_{b,t}\in\{0,-\infty\}.
+\]
+
+Normalize over the **document positions**, not over relation slots:
+
+\[
+A^c_{b,h,i,t}=\operatorname{softmax}_{t}(S^c_{b,h,i,t}),\quad
+\operatorname{GlobalRead}_{c}(R)=
+\operatorname{concat}_{h}\left(\sum_{t=1}^{T}A^c_{b,h,i,t}V^c_{b,h,t,:}\right)W_O^c.
+\]
+
+With residual update `R' = R + GlobalRead_c(R)`, the complete order is:
+
+```text
+R_s  -- S1: exact sparse global read (early bank) --> R_s1
+R_s1 -- small relation-graph interaction ----------> R_sg
+R_sg -- S2: exact sparse global read (final bank) --> R_s2
+R_s2 -- ontology/pointer/evidence heads -----------> next soft annotation state
+```
+
+Do **not** insert a hidden per-layer SwiGLU after `S1` or `S2` without a separately approved architecture revision. The graph interaction between them already has its own nonlinear relation update (§6.4); the 3 standalone backbone SwiGLUs stay exactly 3.
+
+#### 4.1.2 Masks, implementation, and cost
+
+- Use **noncausal cross-attention**: both preceding and following source tokens are eligible, since the RE model processes existing text. Mask **padding** and invalid source positions, not distant tokens. Distinguish attention masks from the **annotation masks** refined by diffusion: neither `S1` nor `S2` corrupts the source tokens.
+- **No key-side pruning** in the baseline: no top-k source key selector, LSH, centroid routing, random BigBird edges, pooled-window shortcuts, or Longformer full document self-attention. Those are separate ablations, not equivalent implementations.
+- Implement the two layers with standard fused/streamed **Q-length-`M`, K/V-length-`T` cross-attention** (e.g. scaled-dot-product-attention); a special block-sparse kernel is **not required**. For attention-validation tests materialize scores of shape `[B,8,M,T]`; in the optimized kernel do not require storing that matrix. No `[B,8,T,T]` allocation is permitted.
+- Prepare each document `K/V` bank **once per encoder run** and reuse it for all diffusion steps. In training, the cached bank must remain attached to autograd; “cache” must not silently mean `detach()`. Do not reuse projections across the two attention layers: they read different features and have separate parameters.
+- If the source is empty/entirely padded, return an explicit invalid-input result; never softmax a row containing only `-∞`. If a sample has `M=0` relation slots, skip both layers and return zero annotations.
+- If candidate count is large, process relation slots in chunks. This reduces memory while preserving all query-key comparisons and stable output ordering; it does **not** change the `O(MT)` arithmetic complexity.
+- Both global layers perform **position-exact addressable reads**, not guaranteed correct factual extraction. All source positions are independently scored, but softmax still forms a weighted combination of the values. Quality must be established with source-pointer/evidence metrics and needle tests.
+
+For `B=1`, `T=2048`, `M=32`, `H=8`, one sparse global layer performs `H*M*T = 524,288` scalar query-key scores (or `65,536` per head). Across **two layers** and **four denoising iterations**, that is `4,194,304` scalar scores in total. This is far cheaper in attention-score arithmetic than `T²` document self-attention per head per layer, but include learned Q/K/V/O projection cost and actual wall-clock kernel overhead in benchmarks. The `M×T` source-pointer/evidence heads (when used) have their own cost; they are **not** counted as additional sparse-attention layers.
+
+#### 4.1.3 Mandatory acceptance tests for S1 and S2 — authorities [22,23]
+
+1. **Shape and connectivity:** for each layer independently assert query length `M`, source key/value length `T`, attention logits `[B,8,M,T]` if materialized, and output `[B,M,512]`. Assert there is no document-token-to-document-token global attention allocation.
+2. **Exact mathematical reference:** compare each layer against a direct unoptimized scaled-dot-product reference on a tiny deterministic example, including masked padding, BF16/FP32 tolerance, gradient propagation to the query projection and both document feature banks.
+3. **Remote needle/evidence retrieval:** put the correct trigger at several positions well outside the local window (early, middle, end of a 2048-token source) and provide relation queries designed to match it. Verify the corresponding source position can receive dominant attention and the correct evidence-pointer index can be returned. This tests access, not end-to-end extraction quality.
+4. **Distinct-layer requirement:** independently perturb `H_early` and `H_final`, and verify only the corresponding sparse-attention read changes before subsequent computation. Disabling either layer must change its associated ablation outcome.
+5. **No dropped candidates:** check identical outputs when `M` slots are processed in one batch versus exact chunks; variable `M`, zero-candidate samples, source padding, and multilingual byte-fallback offsets must be handled correctly.
+6. **Budget regression:** assert attention-score work scales as `2*K_diff*H*M*T` and that the implementation neither creates a `[T,T]` attention matrix nor accidentally performs source-wide global self-attention.
+7. **Source positions only, never relays (v1.3):** both layers run at every diffusion step with independent parameters, read the original stage-5 and stage-15 source banks, and stay source-position exact. Their key/value length is `T` source positions; the 16 encoder relays are never keys, values, pointer targets or evidence candidates.
+
+**Agent stop rule:** if an agent cannot identify **two standalone modules named `SparseGlobalAttention1/2`**, with the source banks, full positional coverage, and per-step invocation demonstrated by tests, **the model is incomplete**. Naming some ordinary cross-attention in prose is insufficient.
 
 ---
 
@@ -488,9 +699,9 @@ q_{s,i}=\operatorname{RMSNorm}\left(p_i + \sum_{f\in\mathrm{masked/observed}}W_f
 
 This adapts **Soft-Masked Diffusion** [9], which mixes a mask embedding with model-predicted token embeddings, to **fields labeling or pointing into fixed source text**. It is *not* the paper's original token-generation objective. Similarity to x-Prediction Flow [10] is at the **revisable/asynchronous partial-progress level only**; do not claim to implement its exact ODE/scheduler unless implementing and separately benchmarking that formulation.
 
-### 6.4 One iteration: two exact evidence reads
+### 6.4 One iteration: two mandatory **sparse global-attention layers** (see §4.1)
 
-**A — Global retrieval #1, early lexical/source evidence:**
+**A — SPARSE GLOBAL ATTENTION #1 (`S1`): early lexical/source evidence (full specification §4.1):**
 
 \[
 a_i=q_i+\operatorname{CrossAttn}_1(q_i,K_{early},V_{early}).
@@ -498,13 +709,15 @@ a_i=q_i+\operatorname{CrossAttn}_1(q_i,K_{early},V_{early}).
 
 **B — small relation-graph interaction:** connect slots sharing an entity or known ontology factor. One graph-neighbor attention/update passes candidate relation features among slots. Limit the neighbor cap only after validating graph coverage. Unlike text generation, this interaction changes the **annotation predictions**, not the document.
 
-**C — Global retrieval #2, deeper contextual evidence:**
+**C — SPARSE GLOBAL ATTENTION #2 (`S2`): deeper contextual evidence (full specification §4.1):**
 
 \[
 b_i=\hat a_i+\operatorname{CrossAttn}_2(\hat a_i,K_{final},V_{final}).
 \]
 
-`K_early/V_early` and `K_final/V_final` each have shape `[B,8,T,64]`; all valid token positions are eligible. These two reads are distinct query-to-source operations, not window attention duplicates or approximate centroid routing. Cache both document banks across diffusion iterations.
+`K_early/V_early` and `K_final/V_final` each have shape `[B,8,T,64]`; all valid token positions are eligible. These are **two dedicated sparse-attention layers** with independent Q/K/V/O parameters, distinct query inputs and banks; they are **not** window attention duplicates, ordinary Longformer source-wide self-attention, or approximate centroid routing. The sparsity lies in which rows get global access (`M` relations, not `T` document tokens). Cache both document banks across diffusion iterations; see normative §4.1.
+
+The encoder's 16 global relays (stages 6 and 11) are **not** a substitute for `S1`/`S2`: relays carry compressed document-wide context into the source states during encoding, while `S1`/`S2` look up individual original source positions at every refinement step; the relays never appear in `K_early/V_early` or `K_final/V_final`.
 
 **D — annotation output heads:**
 
@@ -723,9 +936,11 @@ For the source text `Alice founded Acme.` the entity spans resolve to `Alice` an
 
 ## 10. Evaluation plan and falsifiable ablations
 
-**Primary metrics:** source-grounded subject/object pointer accuracy, annotation-mask recovery accuracy, raw UTF-8 offset exact-match, source-byte immutability (100%), micro/macro precision, recall, F1 (excluding `NO_RELATION`), PR-AUC for rare labels, evidence-span F1, per-language F1, cross-language transfer, calibration (ECE/Brier), candidate-pair recall, and exact consistency-violation rate. Report entity-recognition errors separately in end-to-end mode.
+**Primary metrics:** source-grounded subject/object pointer accuracy, annotation-mask recovery accuracy, raw UTF-8 offset exact-match, source-byte immutability (100%), micro/macro precision, recall, F1 (excluding `NO_RELATION`), PR-AUC for rare labels, evidence-span F1, per-language F1, cross-language transfer, calibration (ECE/Brier), candidate-pair recall, **distant-evidence recall** (evidence or entity pair farther apart than the ±128 local radius), and exact consistency-violation rate. Report entity-recognition errors separately in end-to-end mode.
 
-**Stress slices:** distant mention-pair evidence; relations with >1 supporting sentence; multilingual coreference; negation; quantities/dates; code-switched input; long names in byte-fallback-heavy scripts; truncated context; high entity density; and syntactically similar positive/negative relation triggers.
+**Stress slices:** distant mention-pair evidence (including pairs beyond the ±128 window, where only the stage-6 → stage-11 relay path and `S1`/`S2` connect them); relations with >1 supporting sentence; multilingual coreference; negation; quantities/dates; code-switched input; long names in byte-fallback-heavy scripts; truncated context; high entity density; and syntactically similar positive/negative relation triggers.
+
+**Distant two-hop correctness tests (before any relay ablation):** the §3.1.3 two-hop communication test (a source change outside `i`'s window at stage 6 reaches the relays after stage 6 and can reach `i` at stage 11; no same-stage long-distance source-to-source path) and the relay-persistence test (nonzero gradients from stage 11 to the stage-6 relay state and the relay initialization; stages 7–10 leave the relays unchanged) must pass on the implementation used for A15–A17.
 
 **Controlled ablation table:**
 
@@ -746,6 +961,12 @@ For the source text `Alice founded Acme.` the entity spans resolve to `Alice` an
 | A12 | Lngram order `{2}` vs `{2,3}` | are 3-grams worth memory? |
 | A13 | predicate-only masked annotation vs predicate+subject/object pointers | does pointer diffusion add value over span proposal + label denoising? |
 | A14 | oHC with reference quaternion routine vs a tested equivalent SO(4) implementation | same numerical behavior without changing model semantics? |
+| A15 | `[local, local, local]` vs `[local, hybrid, hybrid]` attention stages (source-only local attention vs relay hybrid), equal train tokens, seeds and controlled compute | do the 16 relays help, especially on distant-evidence recall? |
+| A16 | 8 vs 16 relay slots | is 16 the right relay count? |
+| A17 | one hybrid encoder stage (6 or 11) vs two | is the two-hop route needed? |
+| A18 | standard four-stream oHC vs optional eight-stream xHC with four active writes (relays use the same stream contract) | does the xHC branch earn its cost? |
+
+A4 (one vs two denoiser retrieval layers) remains the ablation for `S1`/`S2`. A15–A18 are **experiments**, not permission to change the default silently; the default stays `[local, hybrid, hybrid]` with 16 relays, two hybrid stages, and four-stream oHC. For A15–A18 additionally record distant-evidence recall and calibration.
 
 Run each comparison with identical training data, seeds (prefer ≥3), batch/token budget, maximum sequence length, and tokenization. Record wall-clock, peak device memory, parameter count, and token/relations per second. Report both *gold entity spans* and *predicted entity spans* so a detection bottleneck is not mistaken for failure of the relation denoiser.
 
@@ -758,11 +979,12 @@ Run each comparison with identical training data, seeds (prefer ≥3), batch/tok
 1. **Source immutability + annotation-mask tests** first: no generation head, no text-token remasking, copied source bytes identical after each diffusion step, predicted subject/object/evidence offsets in original source, no unseen surface strings.
 2. **Tokenizer/offset tests** next: `encode/decode` consistency, Unicode coverage, normalization span mapping, all scripts, RTL, combining marks, and byte fallback.
 3. **One-stream baseline** with simple local attention and a relation classifier; gold entity spans initially.
-4. **15-stage encoder without diffusion**: verify each shape and residual-stream layout; compare gradient norms with and without oHC.
+4. **15-stage encoder without diffusion**: verify each shape and residual-stream layout, including the relay sidecar `[B,16,4,512]`; compare gradient norms with and without oHC.
+   - **Attention-stage tests (v1.3)**: run every §3.1.3 test — dense masked reference (forward + backward, padding) for stage 1 and for the hybrid stages, mask geometry (±128 window + 16 relays for source queries; all valid source + relays for relay queries; no relays at stage 1), single-softmax equivalence, separate source/relay projections per stage, two-hop communication, relay-gradient propagation from stage 11 to stage-6 relay state and relay initialization, relay pass-through at stages 7–10, oHC on both write-backs, no `[B,8,T,T]` allocation, no cross-document or padding influence.
 5. **Lngram exact address tests**: round-trip packed symbols, no address aliasing for distinct codes in declared address space, correct prefix padding, optimizer updates to indexed rows, stable surrogate gradient, hash/code entropy across languages.
 6. **Wavelet tests**: full-resolution band shapes, reconstruction `Σ B_j(V) ≈ V` (for chosen implementation), boundary behavior, finite gradients, measured receptive-field support, and sigmoid gate initialization.
 7. **GDN-2 tests**: state-shape/direction correctness, independent reference scalar implementation vs chunked kernel, FP32/BF16 tolerance, reset at sample boundaries, forward/reverse alignment, channel-gate broadcast shapes.
-8. **Two cross-attention tests**: all text positions addressable; `Q_len=M`, `KV_len=T`; cache identical between refinement iterations; artificial distant trigger/copy evidence recovered without local-window shortcuts.
+8. **Two SPARSE GLOBAL ATTENTION layer tests** [22,23,24]: implement and run every §4.1.3 acceptance test, including full text-position addressability, `[B,8,M,T]` logical score tensor, independent early/final banks, cached bank reuse, and artificial distant needle/evidence retrieval. These are mandatory standalone denoiser layers, not implicit backbone attention.
 9. **Diffusion tests**: no leaked gold labels during inference, `Z` remains normalized/nonnegative, partial-progress monotonicity where intended, bounded computation, stop criteria, batch-equivalence with variable M.
 10. **Constraint tests**: hard rules always obeyed on declared tractable components; known counterexamples/exceptions don't get wrongly excluded; solver fallback behavior is observable.
 11. **End-to-end multilingual tests** on raw bytes with exact evidence spans and no hidden English-only tokenization assumptions.
@@ -775,6 +997,8 @@ text/tokenizer_sentencepiece
 text/multilingual_embedding
 encoder/ohc_streams
 encoder/local_attention
+encoder/local_global_relay_attention
+encoder/global_relay_streams
 encoder/wavelet_dyn
 encoder/lngram_single_table
 encoder/gdn2_bidirectional
@@ -786,7 +1010,8 @@ relations/candidate_pairs
 relations/source_annotation_mask_overlay
 relations/source_span_pointer_heads
 relations/soft_state
-relations/global_cross_attention
+relations/sparse_global_attention_1
+relations/sparse_global_attention_2
 relations/graph_mixer
 relations/diffusion_scheduler
 relations/energy_guidance
@@ -807,22 +1032,24 @@ eval/metrics_language_slices
 |---|---:|---|
 | factorized vocabulary table + projection | **33.69M** | `131072*256 + 256*512` |
 | three SwiGLUs | **4.72M** | `3 * 3*512*1024` |
-| three 8-head local attention projections | **3.15M** | `3 * 4*512*512`, ignoring biases |
+| three 8-head local attention projections (source Q/K/V/O of stages 1, 6, 11) | **3.15M** | `3 * 4*512*512`, ignoring biases |
+| two hybrid-stage relay Q/K/V/O projections (stages 6, 11) | **2.10M** | `2 * 4*512*512`, ignoring biases; separate from the source projections of the same stage |
+| learned global relay initialization | **0.03M** | `16*4*512 = 32,768` (`learned_per_slot_four_stream`); optional relay type embeddings/biases additional |
 | three WNet-Dyn projections/gates | **2.42M** | `3 * (3*512² + (5*8)*512)` |
 | three Lngram lookup tables | **6.68M** | `[64*16²,8]` + `[64*16³,8]` per module |
 | three Lngram discretizers | **0.39M** | `3*512*256`; readout projections additional |
-| two global cross-attention Q/K/V/O projections | **2.10M** | `2 * 4*512²`; bank projections included here |
-| 3 GDN-2 stages, oHC, entity/graph/relation heads | **implementation-dependent** | directional projections, gates, quaternion controllers, ontology |
+| two dedicated sparse global-attention Q/K/V/O projections | **2.10M** | `2 * 4*512²`; bank projections included here; exact relation queries over all valid source tokens |
+| 3 GDN-2 stages, oHC (including any relay-side controller parameters at stages 6 and 11), entity/graph/relation heads | **implementation-dependent** | directional projections, gates, quaternion controllers, ontology |
 
-The *specified known subtotal* is about **53.15M** parameters **before** Lngram readout projections, GDN-2 stages, hyperconnection controllers, entity heads, and graph/energy modules. A reasonable **engineering planning envelope** is **60–75M parameters** for the starting implementation, to be replaced by an actual parameter-count script. This is not a measured trained-model count. Wider Lngram tables or an end-to-end NER head will change it.
+The *specified known subtotal* is about **55.28M** parameters (`55,275,520`: the v1.2 subtotal `53,145,600` plus `2,097,152` relay projections and `32,768` relay initialization) **before** Lngram readout projections, GDN-2 stages, hyperconnection controllers, entity heads, and graph/energy modules. The v1.2 planning envelope of 60–75M is **not** carried forward unchanged: the total for v1.3 is the output of the parameter-count script run on the implemented v1.3 model (with the two relay stages, their relay projections and relay initialization), recorded with the code version. Wider Lngram tables or an end-to-end NER head will change it.
 
 The factorized tokenizer embedding accounts for the majority of parameters. To make the model substantially smaller, compare `V=64K` and `V=128K` while auditing byte-fallback/sequence inflation and rare-script accuracy; do **not** optimize parameters by silently harming languages.
 
 ### 12.2 Runtime
 
-- Document encoder: `O(T*w*d + T*J*m_filter*d + T*H_delta*d_k*d_v + T*Lngram-lookup-cost + T*d*d_ff)` up to projection costs and implementation-specific constants; all are linear in `T` for fixed widths/windows/levels.
+- Document encoder: `O(T*w*d + T*J*m_filter*d + T*H_delta*d_k*d_v + T*Lngram-lookup-cost + T*d*d_ff)` up to projection costs and implementation-specific constants, plus for each of the two hybrid stages `O((2*T*G + G²)*d)` relay attention work and `O(G*d²)` relay projections (`G=16`; score-count bound in §3.1.2); all are linear in `T` for fixed widths/windows/levels/relay count.
 - Candidate-pair construction: potentially `O(n_entity²)` if all directed pairs considered.
-- Relation denoiser per iteration: approximately `O(M*T*d)` for two global cross-attentions, plus `O(M*degree*d)` for sparse graph interaction, plus projections.
+- Relation denoiser per iteration: **two dedicated sparse global-attention** layers, each `O(M*T*d)` for exact relation-query to source attention, plus `O(M*degree*d)` for sparse graph interaction and Q/K/V/O projections. The query-side sparsity (`M` vs. `T`) is the cost reduction; there is no approximate source-key routing.
 - Diffusion: `K_diff` multiplies **the denoiser cost**, not the document encoder cost.
 - Soft guidance with gradients and exact factor decoding incur additional, potentially substantial cost; measure separately.
 
@@ -832,8 +1059,10 @@ The factorized tokenizer embedding accounts for the majority of parameters. To m
 
 ## 13. Configuration snapshot
 
+v1.3: the `backbone` section merges the correction §5 YAML fragment (schedule, `local_attention`, `global_relay_attention`) with the unchanged v1.2 wavelet, Lngram, GDN-2 and SwiGLU settings; the `denoiser.sparse_global_attention` block carries the fragment's keys plus the remaining v1.2 keys; every other section is unchanged from v1.2.
+
 ```yaml
-model: multilingual_diffusion_relation_extractor_v1_1_agent_locked
+model: multilingual_diffusion_relation_extractor_v1_3_agent_locked
 modality: text
 input_mode: immutable_already_existing_utf8_text
 output_mode: source_anchored_annotation_pointers_not_generated_text
@@ -862,14 +1091,52 @@ text:
 
 backbone:
   computational_stages: 15
-  schedule: [local, wavelet, lngram, gdn2_bidir, swiglu,
-             local, wavelet, lngram, gdn2_bidir, swiglu,
-             local, wavelet, lngram, gdn2_bidir, swiglu]
+  schedule:
+    - local
+    - wavelet
+    - lngram
+    - gdn2_bidir
+    - swiglu
+    - local_global_relay_sparse  # stage 6
+    - wavelet
+    - lngram
+    - gdn2_bidir
+    - swiglu
+    - local_global_relay_sparse  # stage 11
+    - wavelet
+    - lngram
+    - gdn2_bidir
+    - swiglu
   residual_streams: 4
   hyperconnections: oHC_SO4
   xhc_8_stream_4_active_experiment: false
   rmsnorm: true
-  local_attention: {heads: 8, head_dim: 64, radius_each_side: 128}
+  local_attention:
+    heads: 8
+    head_dim: 64
+    radius_each_side: 128
+    pure_local_stages: [1]
+    hybrid_local_global_stages: [6, 11]
+  global_relay_attention:
+    enabled: true
+    learned_relay_slots: 16
+    state_shape: [B, 16, 4, 512]
+    heads: 8          # global_relay_heads
+    head_dim: 64      # global_relay_head_dim
+    initialization: learned_per_slot_four_stream
+    persist_relay_state_between_hybrid_stages: true
+    relay_update_stages: [6, 11]
+    relay_other_stages: identity_passthrough
+    bidirectional_source_relay_edges: true
+    source_to_source_outside_window: false
+    global_reads_all_valid_source_tokens: true
+    source_queries_read_all_relays: true
+    include_relay_to_relay_attention: true
+    combined_local_global_softmax: true
+    separate_source_and_relay_qkvo_projections: true
+    noncausal: true
+    permit_global_relays_as_source_pointers: false
+    permit_full_TxT_attention_matrix: false
   wavelet: {levels: 4, bands: 5, gate_groups: 8, gates: sigmoid,
             filter_family: db10, filter_taps: 20, transform: undecimated}
   lngram:
@@ -904,8 +1171,23 @@ denoiser:
   max_refinement_steps: 8
   initial_refinement_steps: 4
   relation_label_count: 64  # includes NO_RELATION, configurable
-  global_reads: 2
-  global_attention: {heads: 8, head_dim: 64, context: complete_document}
+  sparse_global_attention:
+    mandatory: true
+    architecture: exact_relation_query_to_all_source_cross_attention  # v1.3 fragment name; v1.2: asymmetric_relation_query_global_cross_attention (same operation)
+    layers: 2
+    placement: relation_denoiser_every_diffusion_iteration
+    heads: 8
+    head_dim: 64
+    query_count: candidate_relation_slots_M
+    keys: all_valid_source_tokens_T  # original source positions only; never the 16 encoder relays
+    noncausal: true
+    layer_1: {name: SparseGlobalAttention1, source_bank: stage_5_early}
+    layer_2: {name: SparseGlobalAttention2, source_bank: stage_15_final}
+    separate_projections: true
+    source_key_top_k: null  # exact all-position scores; not approximate retrieval
+    update_document_tokens: false
+    allow_TxT_attention_matrix: false
+  global_reads: 2  # compatibility alias for mandatory sparse-global layers
   cache_early_bank_at_stage: 5
   cache_final_bank_at_stage: 15
   graph_neighbor_limit_initial: 16
@@ -951,10 +1233,15 @@ All URLs were checked in the design review. References establish the named **ind
 20. **oHC full methods, §3.6, §5 and quaternion appendix**: https://arxiv.org/html/2609.02672v1
 21. **xHC project / alternative branch**: https://arxiv.org/abs/2607.14530 — never substitute without an explicit ablation.
 22. **Longformer: The Long-Document Transformer** (Beltagy, Peters & Cohan, 2020), global-local attention inspiration: https://arxiv.org/abs/2004.05150 — our *asymmetric relation-query cross-attention* is an adaptation, not an exact Longformer reimplementation.
+23. **ETC: Encoding Long and Structured Inputs in Transformers** (Ainslie et al., EMNLP 2020), dedicated global-local attention roles: https://aclanthology.org/2020.emnlp-main.19/ — architectural inspiration, not a reproduction of its global/local encoder.
+24. **Hugging Face Longformer attention implementation** (reference for separate global Q/K/V handling and masking): https://github.com/huggingface/transformers/blob/main/src/transformers/models/longformer/modeling_longformer.py — reference only: original global-attention update is symmetric, while our relation-to-source read is deliberately one-way.
+25. **Big Bird: Transformers for Longer Sequences** (Zaheer et al., 2020): https://arxiv.org/abs/2007.14062 — **contextual comparison only**: random + local + global sparsity and the distinction between added global tokens and designated source globals. Do **not** implement its random attention blocks, learned token top-k, k-means retrieval, hash routing, or a new block-sparse pattern without a separate architecture revision.
+
+**v1.3 encoder relays [22–25]:** [22] supplies local window attention plus a fixed-size global set (linear-in-length score work); [23] supplies an added global-token bank with global-local attention and distinct global/source roles; [24] is the masked local/global semantics and separate-projection reference, used to check correctness against dense masked attention (its source-token global-mask API is **not** copied: our globals are added relays). Our learned 16-relay sidecar, active only at encoder stages 6 and 11 with four-stream oHC storage and a two-hop route, is a **proposed variant**, not a reproduction of any cited architecture; no source claims the integrated RE architecture is a validated published model.
 
 ### Final interpretation
 
-The model operates only on source-anchored annotation masks; it never generates new text. The model intentionally spends its 15 document-encoder stages on **distinct sequence, memory and channel-mixing operations**. The global retrieval cross-attentions run only on relation slots, so they can revisit exact evidence at each soft denoising iteration without rerunning the encoder. The three Lngrams remain central to the RE design, while oHC maintains four residual streams. Universal UTF-8 *input coverage* comes from byte-fallback tokenization and offset-safe Unicode handling; multilingual *extraction accuracy* must be earned and measured. Energy guidance and exact graph constraints are optional, explicitly costly additions whose benefit must be demonstrated after the baseline works.
+The model operates only on source-anchored annotation masks; it never generates new text. The model intentionally spends its 15 document-encoder stages on **distinct sequence, memory and channel-mixing operations**; stages 6 and 11 add 16 learned global relays that carry compressed document-wide context between distant source positions in two hops, without `T×T` attention. The two **mandatory sparse global-attention layers** (S1/S2, §4.1) run only on relation slots, attending to all original-document positions through cached early/final key/value banks. This lets them revisit exact source positions at each soft denoising iteration without rerunning the encoder. The three Lngrams remain central to the RE design, while oHC maintains four residual streams. Universal UTF-8 *input coverage* comes from byte-fallback tokenization and offset-safe Unicode handling; multilingual *extraction accuracy* must be earned and measured. Energy guidance and exact graph constraints are optional, explicitly costly additions whose benefit must be demonstrated after the baseline works. Report every outcome, including the relay design, as experimental until trained and ablated.
 
 
 ---
@@ -967,12 +1254,13 @@ Implement in this order, checking the cited source **before** coding each compon
 
 1. **Source/annotation semantics** [14,15,16]: immutable raw bytes and token IDs, span-to-byte alignment, annotation overlay, fixed source pointers. Before any neural model, test the example `Alice founded Acme.` with masked subject/predicate/object/evidence fields and exact substring reconstruction.
 2. **Tokenizer** [1,2,15,16]: train or load SentencePiece **Unigram** with byte fallback and identity internal normalization. Verify all declared flags and detect whitespace collapse/offset drift. Save the exact `.model` artifact and vocab checksum.
-3. **15-stage backbone wiring** (this spec, §2): construct exactly `[L,W,N,D,F]×3`. Assert three and only three Lngram modules, three SwiGLUs, 4-stream oHC, and `d=512` everywhere.
+3. **15-stage backbone wiring** (this spec, §2): construct exactly `[L,W,N,D,F,H,W,N,D,F,H,W,N,D,F]` (`L` = local-only attention, `H` = hybrid local + global-relay attention). Assert three and only three Lngram modules, three SwiGLUs, 4-stream oHC, the `[B,16,4,512]` relay sidecar, and `d=512` everywhere.
+   - **Attention stages** [22,23,24], detailed in §3.1: stage 1 local-only; stages 6 and 11 hybrid with 16 learned relays, one softmax per query, separate source/relay projections, synchronous source/relay updates, relay pass-through elsewhere. First build the dense masked reference for short sequences, then the production windowed kernel with relay keys; compare forward and backward with padding before optimizing.
 4. **oHC** [3,20]: reproduce quaternion-pair `SO(4)` residual mixing and test gradients, orthogonality and determinant. Our read/write equation is an adaptation; annotate deviations with mathematical rationale.
 5. **Wavelet** [5,17]: implement full-resolution à trous decomposition, five bands, sigmoid scale selection, multiplicative value branch; compare to Eqs. (6–7) and explicitly test boundary conditions.
 6. **Lngram** [6,7,18]: reproduce discrete route-address packing, exact order-2/3 lookup, context-aware readout and authors' counterfactual-gradient idea; our compact table dimensions are fixed §3.3. Test nonzero effective route-projection learning.
 7. **GDN-2** [8,19]: first test a scalar per-token reference implementation of Eqs. (8–12), then parallel/chunked kernel. Only after equivalence is established add a reverse-direction scan.
-8. **Exact source retrieval** [22]: two independent cross-attention layers over every *valid source position* from cached early/final banks. Do not introduce a search index or cluster selector into the baseline.
+8. **Two mandatory SPARSE GLOBAL ATTENTION layers** [22,23,24], detailed in §4.1: implement `SparseGlobalAttention1` and `SparseGlobalAttention2` as independent, asymmetric relation-query-to-all-source cross-attention modules from the cached early/final banks. Execute **both** at **every** annotation diffusion step. Their keys are original source positions only, never the encoder relays. Do not introduce a search index, cluster selector, approximate key sampling, or a full Longformer document self-attention layer into the baseline.
 9. **Masked annotation diffusion** [9,10,14]: develop a **no-language-generation** denoiser predicting ontology labels, pointers to existing spans, and optional source evidence boundaries. Condition on current annotation masks and soft predictions; evaluate revisability.
 10. **Graph guidance** [11,12]: start with no guidance, add learned energies after baseline, then validated local hard factors. Implement a clear failure/fallback path for intractable exact factor graphs.
 
@@ -986,15 +1274,40 @@ assert source_bytes_after == source_bytes_before
 assert source_token_ids_after == source_token_ids_before
 assert model.has_vocabulary_generation_head is False
 assert model.backbone_stage_count == 15
-assert model.stage_schedule == ["L","W","N","D","F"] * 3
+assert model.stage_schedule == ["L","W","N","D","F","H","W","N","D","F","H","W","N","D","F"]
+assert backbone.stage_names[0] == "local"
+assert backbone.stage_names[5] == "local_global_relay_sparse"
+assert backbone.stage_names[10] == "local_global_relay_sparse"
+assert backbone.pure_local_stages == [1] and backbone.hybrid_local_global_stages == [6, 11]
 assert count_modules("Lngram") == 3
 assert count_modules("SwiGLU") == 3
 assert residual_streams == 4
+assert encoder.global_relay_count == 16
+assert encoder.relay_stream_shape[-3:] == (16, 4, 512)
+assert encoder.relay_heads == 8 and encoder.relay_head_dim == 64
+assert source_local_radius == 128
+assert hybrid_stage_source_masks_are_window_plus_all_relays()   # stage 1: window only, no relays
+assert hybrid_stage_relay_masks_are_all_valid_source_plus_relays()
+assert padding_and_other_documents_do_not_influence_source_or_relay_states()
+assert hybrid_attention_uses_one_softmax_per_query()
+assert hybrid_stages_have_separate_source_and_relay_qkvo() and stage_6_params_independent_of_stage_11()
+assert relays_pass_through_unchanged_at_non_hybrid_stages()
+assert relay_gradients_reach_stage_6_relay_state_and_relay_init_from_stage_11()
+assert encoder_production_does_not_materialize_T_by_T()
+assert relay_slots_are_not_entity_or_evidence_candidates()
 assert all_quaternion_matrices_orthogonal()
 assert gdn2.has_channel_decay_and_separate_erase_write()
 assert wavelet.transform == "undecimated"
 assert wavelet.scale_gate_activation == "sigmoid"
 assert denoiser.global_relation_to_source_reads == 2
+assert denoiser.sparse_global_attention_layers == ["SparseGlobalAttention1", "SparseGlobalAttention2"]
+assert denoiser.S1.source_bank_stage == 5
+assert denoiser.S2.source_bank_stage == 15
+assert denoiser.global_keys_are_original_source_positions()   # never the 16 encoder relays
+assert all(s.query_len == M and s.kv_len == T for s in denoiser.sparse_global_attention_layers)
+assert all(s.heads == 8 and s.head_dim == 64 for s in denoiser.sparse_global_attention_layers)
+assert no_source_key_sampling_or_pooling_in_baseline()
+assert no_source_T_by_T_global_attention_scores()
 assert denoiser.vocab_logits is None
 assert all_annotation_offsets_refer_to_original_utf8_source()
 assert every_generated_surface_string_is_disabled()
@@ -1005,7 +1318,7 @@ These are **design-level assertions**; translate them to framework-specific inte
 
 ### 15.3 Mandatory design deviation log
 
-If an implementation agent proposes changing any of the following, **do not make the change in the baseline**: tokenizer algorithm/size, 15-stage order, count of Lngrams/SwiGLUs, 4-stream oHC, two exact global retrieval reads, immutable-text extraction semantics, GDN-2 gate rule, wavelet sigmoid gate, or relation-annotation diffusion. Instead produce a separate proposal containing:
+If an implementation agent proposes changing any of the following, **do not make the change in the baseline**: tokenizer algorithm/size, 15-stage order (including the local-only stage 1 and hybrid stages 6 and 11), count of Lngrams/SwiGLUs, 4-stream oHC, the 16 learned global relays and their two-way single-softmax attention pattern, the ±128 local radius, two mandatory sparse global-attention layers, immutable-text extraction semantics, GDN-2 gate rule, wavelet sigmoid gate, or relation-annotation diffusion. If the hybrid relay attention cannot be implemented as described, report the obstruction; do not substitute a different sparse-attention algorithm. Instead produce a separate proposal containing:
 
 ```yaml
 deviation_id: EXP-000

@@ -11,11 +11,13 @@ mod readout;
 mod rotation;
 mod stage;
 mod streams;
+mod relay_streams;
 
 pub use readout::{OhcReadout, OhcReadoutConfig};
 pub use rotation::{QUATERNION_EPSILON, QuaternionPair, ROTATION_LOGITS};
 pub use stage::{GATE_NORM_EPSILON, OhcRead, OhcStage, OhcStageConfig, READ_WEIGHT_FLOOR};
 pub use streams::{StreamInit, StreamInitConfig};
+pub use relay_streams::{RelayStreamInit, RelayStreamInitConfig};
 
 /// Number of persistent residual streams (spec §0 `S`); the quaternion-pair mixer is defined for exactly 4.
 pub const STREAMS: usize = 4;

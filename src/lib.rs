@@ -17,7 +17,7 @@ pub mod text;
 pub mod train;
 
 pub use config::{OntologyConfig, OptimizerConfig, RelationExtractorConfig, SamplingConfig, TextConfig, TrainConfig};
-pub use extract::{EntityMentions, EntityMentionsFile, Extraction, Extractor, SpanInput, StepCheck};
+pub use extract::{EntityMentions, EntityMentionsFile, ExtractError, Extraction, Extractor, SpanInput, StepCheck};
 pub use model::RelationExtractor;
 pub use train::checkpoint_bundle::{Bundle, BundleManifest, TokenizerFiles, load_bundle, save_bundle};
 pub use train::training_loop::{Phase, TrainOptions, TrainReport, fixture_tokenizer_config, train};

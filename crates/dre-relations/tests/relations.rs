@@ -1,8 +1,11 @@
 //! GPU acceptance tests of the relation modules (PLAN §7: `mention_pool`, `denoiser_contract`,
-//! `global_read_addressability`, `diffusion_state`, `corruption`, `large_m`, `self_conditioning`).
-//! Comparisons follow PLAN §8.1. Small non-default sizes (`T = 37`, `R = 17`, `h = 24`) besides spec defaults.
+//! `global_read_addressability`, `sparse_global_reference`, `distant_needle`, `sparse_global_isolation`,
+//! `config_contract`, `diffusion_state`, `corruption`, `large_m`, `self_conditioning`; `sparse_global_budget` has
+//! its own test binary). Comparisons follow PLAN §8.1. Small non-default sizes (`T = 37`, `R = 17`, `h = 24`)
+//! besides spec defaults.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 
 use burn::module::Param;
 use burn::prelude::*;
@@ -12,6 +15,7 @@ use dre_relations::plan::distance_bucket;
 use dre_relations::read::{exact_read, read_weights};
 use dre_relations::state::{EVIDENCE, FIELDS, OBJECT, RELATION, SUBJECT};
 use dre_relations::*;
+use dre_text::{SentencePieceTokenizer, SourceText, TokenOffsets, normalize_nfc};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -121,14 +125,17 @@ fn fixture(layout: DocumentLayout, documents: &[Vec<DocumentEntities>], seed: u6
     Fixture { layout: BatchLayout::new(layout, device), plan, slots, h_early, h_final }
 }
 
-fn linear_host(linear: &burn::nn::Linear) -> (Vec<f64>, usize, usize, Vec<f64>) {
+/// Host copy of a `Linear`: weight `[d_in, d_out]` row-major, `d_in`, `d_out`, bias (zeros without bias).
+type LinearHost = (Vec<f64>, usize, usize, Vec<f64>);
+
+fn linear_host(linear: &burn::nn::Linear) -> LinearHost {
     let [d_in, d_out] = linear.weight.val().dims();
     let weight = as_f64(&host_any(&linear.weight.val()));
     let bias = linear.bias.as_ref().map_or(vec![0.0; d_out], |b| as_f64(&host_any(&b.val())));
     (weight, d_in, d_out, bias)
 }
 
-fn apply(linear: &(Vec<f64>, usize, usize, Vec<f64>), x: &[f64]) -> Vec<f64> {
+fn apply(linear: &LinearHost, x: &[f64]) -> Vec<f64> {
     let (weight, d_in, d_out, bias) = linear;
     (0..*d_out).map(|o| bias[o] + (0..*d_in).map(|i| x[i] * weight[i * d_out + o]).sum::<f64>()).collect()
 }
@@ -234,31 +241,37 @@ fn denoiser_contract() {
     let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
     let (b, m) = (2, f.plan.slots_per_row());
 
-    for bank in [&cache.banks.early_key, &cache.banks.early_value, &cache.banks.final_key, &cache.banks.final_value] {
+    let banks = |cache: &DocumentCache| {
+        [&cache.early_bank.key, &cache.early_bank.value, &cache.final_bank.key, &cache.final_bank.value].map(|bank| bank.clone())
+    };
+    for bank in banks(&cache) {
         assert_eq!(bank.dims(), [b, HEADS, TOKENS, HEAD_DIM]);
     }
     let state = SoftState::initial(&f.plan, &f.slots, LABELS, None, &device);
     let q = denoiser.queries(&pairs, &cache, &f.slots, &state);
-    assert_eq!(denoiser.read_early.query_heads(q.clone()).dims(), [b, HEADS, m, HEAD_DIM]);
-    assert_eq!(denoiser.read_final.query_heads(q).dims(), [b, HEADS, m, HEAD_DIM]);
-    assert_ne!(
-        host_any(&denoiser.read_early.query.weight.val()),
-        host_any(&denoiser.read_final.query.weight.val()),
-        "the two reads must have separate parameters"
-    );
+    let s1 = &denoiser.sparse_global_attention_1;
+    let s2 = &denoiser.sparse_global_attention_2;
+    assert_eq!(s1.query_heads(q.clone()).dims(), [b, HEADS, m, HEAD_DIM]);
+    assert_eq!(s2.query_heads(q.clone()).dims(), [b, HEADS, m, HEAD_DIM]);
+    let outside = f.slots.outside_document(0..m);
+    assert_eq!(s1.weights(q.clone(), &cache.early_bank, outside.clone()).dims(), [b, HEADS, m, TOKENS]);
+    assert_eq!(s2.weights(q.clone(), &cache.final_bank, outside.clone()).dims(), [b, HEADS, m, TOKENS]);
+    assert_eq!(s1.forward(q.clone(), &cache.early_bank, outside.clone()).dims(), [b, m, HIDDEN]);
+    assert_eq!(s2.forward(q, &cache.final_bank, outside).dims(), [b, m, HIDDEN]);
+    for (name, first, second) in [
+        ("W_Q", &s1.query.weight, &s2.query.weight),
+        ("W_K", &s1.key.weight, &s2.key.weight),
+        ("W_V", &s1.value.weight, &s2.value.weight),
+        ("W_O", &s1.output.weight, &s2.output.weight),
+    ] {
+        assert_ne!(host_any(&first.val()), host_any(&second.val()), "S1 and S2 share {name}");
+        assert_ne!(first.id, second.id, "S1 and S2 share the {name} parameter");
+    }
 
-    let banks_before: Vec<Vec<f32>> =
-        [&cache.banks.early_key, &cache.banks.early_value, &cache.banks.final_key, &cache.banks.final_value]
-            .iter()
-            .map(|bank| host_any(*bank))
-            .collect();
+    let banks_before: Vec<Vec<f32>> = banks(&cache).iter().map(host_any).collect();
     let schedule = config.schedule();
     let output = denoiser.run(&f.plan, &pairs, &cache, &f.slots, &schedule, None);
-    let banks_after: Vec<Vec<f32>> =
-        [&cache.banks.early_key, &cache.banks.early_value, &cache.banks.final_key, &cache.banks.final_value]
-            .iter()
-            .map(|bank| host_any(*bank))
-            .collect();
+    let banks_after: Vec<Vec<f32>> = banks(&cache).iter().map(host_any).collect();
     assert_eq!(banks_before, banks_after, "banks must stay identical across refinement steps");
     assert_eq!(output.steps, 4);
     assert_eq!(output.last.relation.dims(), [b, m, LABELS]);
@@ -266,17 +279,40 @@ fn denoiser_contract() {
     assert_eq!(output.last.evidence_end.dims(), [b, m, TOKENS]);
     assert_eq!(output.state.relation.dims(), [b, m, LABELS]);
 
-    // Each read contributes: removing its output projection changes the relation logits.
+    // Each layer contributes: removing its output projection changes the relation logits.
     let reference = host(&denoiser.step(&pairs, &cache, &f.slots, &state, 64).relation);
-    for read in ["early", "final"] {
+    for layer in [SparseGlobalAttention1::NAME, SparseGlobalAttention2::NAME] {
         let mut changed = denoiser.clone();
-        let target = if read == "early" { &mut changed.read_early } else { &mut changed.read_final };
-        let zeros = Tensor::zeros(target.output.weight.val().dims(), &device);
-        target.output.weight = Param::from_tensor(zeros);
+        let output = if layer == SparseGlobalAttention1::NAME {
+            &mut changed.sparse_global_attention_1.output
+        } else {
+            &mut changed.sparse_global_attention_2.output
+        };
+        output.weight = Param::from_tensor(Tensor::zeros(output.weight.val().dims(), &device));
         let logits = host(&changed.step(&pairs, &cache, &f.slots, &state, 64).relation);
         let difference = logits.iter().zip(&reference).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
-        assert!(difference > 1e-4, "read {read} has no effect");
+        assert!(difference > 1e-4, "{layer} has no effect");
     }
+
+    // No candidate slot (M = 0): neither layer runs, outputs are empty, no step is counted.
+    let lonely = DocumentLayout::packed(vec![vec![20, 12], vec![30]], TOKENS);
+    let lonely_documents =
+        vec![vec![DocumentEntities { entities: vec![entity(&[(1, 3)])] }, DocumentEntities::default()], vec![DocumentEntities::default()]];
+    let lonely = fixture(lonely, &lonely_documents, 12, &device);
+    assert_eq!(lonely.plan.slots_per_row(), 0);
+    let lonely_pairs = PairFeatures { entities: Tensor::zeros([1, HIDDEN], &device), pairs: Tensor::zeros([b, 0, HIDDEN], &device) };
+    let lonely_cache = denoiser.prepare(lonely.h_early.clone(), lonely.h_final.clone(), &lonely.layout);
+    let lonely_state = SoftState::initial(&lonely.plan, &lonely.slots, LABELS, None, &device);
+    let empty = denoiser.step(&lonely_pairs, &lonely_cache, &lonely.slots, &lonely_state, 64);
+    assert_eq!(empty.relation.dims(), [b, 0, LABELS]);
+    assert_eq!(empty.evidence_start.dims(), [b, 0, TOKENS]);
+    assert_eq!(empty.evidence_end.dims(), [b, 0, TOKENS]);
+    let empty = denoiser.run(&lonely.plan, &lonely_pairs, &lonely_cache, &lonely.slots, &schedule, None);
+    assert_eq!(empty.steps, 0);
+    assert_eq!(empty.last.relation.dims(), [b, 0, LABELS]);
+    assert_eq!(empty.state.relation.dims(), [b, 0, LABELS]);
+    assert_eq!(empty.state.evidence_start.dims(), [b, 0, TOKENS]);
+    assert!(decode(&lonely.plan, &empty.state, 0, 1.0).is_empty(), "zero annotations");
 
     // Spec default sizes: banks [B, 8, T, 64], relation logits [B, M, 64]; no vocabulary axis anywhere.
     let default_config = AnnotationDenoiserConfig::new();
@@ -291,7 +327,18 @@ fn denoiser_contract() {
     let h = random_tensor([2, TOKENS, 512], &mut rng, &device);
     let full_pairs = full_encoder.forward(h.clone(), &f.slots);
     let full_cache = full.prepare(h.clone(), h, &f.layout);
-    assert_eq!(full_cache.banks.early_key.dims(), [2, 8, TOKENS, 64]);
+    for bank in banks(&full_cache) {
+        assert_eq!(bank.dims(), [2, 8, TOKENS, 64]);
+    }
+    let full_state = SoftState::initial(&f.plan, &f.slots, 64, None, &device);
+    let full_q = full.queries(&full_pairs, &full_cache, &f.slots, &full_state);
+    let full_outside = f.slots.outside_document(0..m);
+    let weights_1 = full.sparse_global_attention_1.weights(full_q.clone(), &full_cache.early_bank, full_outside.clone());
+    let weights_2 = full.sparse_global_attention_2.weights(full_q.clone(), &full_cache.final_bank, full_outside.clone());
+    assert_eq!((weights_1.dims(), weights_2.dims()), ([2, 8, m, TOKENS], [2, 8, m, TOKENS]));
+    let read_1 = full.sparse_global_attention_1.forward(full_q.clone(), &full_cache.early_bank, full_outside.clone());
+    let read_2 = full.sparse_global_attention_2.forward(full_q, &full_cache.final_bank, full_outside);
+    assert_eq!((read_1.dims(), read_2.dims()), ([2, m, 512], [2, m, 512]));
     let full_output = full.run(&f.plan, &full_pairs, &full_cache, &f.slots, &default_config.schedule(), None);
     assert_eq!(full_output.last.relation.dims(), [2, m, 64]);
     assert_eq!(full_output.last.evidence_start.dims(), [2, m, TOKENS]);
@@ -360,6 +407,326 @@ fn global_read_addressability() {
         }
     }
     assert_eq!(checked, 2 * (T + 700));
+}
+
+/// Host copy of one sparse global-attention layer with an `f64` forward (spec §4.1.1):
+/// `x + W_O · softmax(Q Kᵀ / √head_dim + mask) V`, `Q = RMSNorm(x) W_Q`, `K, V = (H ⊙ valid) W_{K,V}`.
+#[derive(Clone)]
+struct LayerReference {
+    gamma: Vec<f64>,
+    epsilon: f64,
+    query: LinearHost,
+    key: LinearHost,
+    value: LinearHost,
+    output: LinearHost,
+    heads: usize,
+    head_dim: usize,
+}
+
+/// Shapes of one reference evaluation: `x: [B, C, h]`, `bank: [B, T, h]`, `valid: [B, T]`, `outside: [B, C, T]`.
+struct ReferenceInputs<'a> {
+    x: &'a [f64],
+    valid: &'a [f64],
+    outside: &'a [bool],
+    batch: usize,
+    slots: usize,
+    tokens: usize,
+}
+
+impl LayerReference {
+    fn new(norm: &burn::nn::RmsNorm, linears: [&burn::nn::Linear; 4], heads: usize, head_dim: usize) -> Self {
+        let [query, key, value, output] = linears.map(linear_host);
+        Self { gamma: as_f64(&host_any(&norm.gamma.val())), epsilon: norm.epsilon, query, key, value, output, heads, head_dim }
+    }
+
+    /// Layer output `[B, C, h]`.
+    fn forward(&self, inputs: &ReferenceInputs, bank: &[f64]) -> Vec<f64> {
+        let ReferenceInputs { x, valid, outside, batch, slots, tokens } = *inputs;
+        let h = self.gamma.len();
+        let scale = 1.0 / (self.head_dim as f64).sqrt();
+        let mut out = Vec::with_capacity(batch * slots * h);
+        for row in 0..batch {
+            let project = |linear: &LinearHost| -> Vec<Vec<f64>> {
+                (0..tokens)
+                    .map(|p| {
+                        let flat = row * tokens + p;
+                        let token: Vec<f64> = bank[flat * h..(flat + 1) * h].iter().map(|v| v * valid[flat]).collect();
+                        apply(linear, &token)
+                    })
+                    .collect()
+            };
+            let keys = project(&self.key);
+            let values = project(&self.value);
+            for slot in 0..slots {
+                let flat = row * slots + slot;
+                let state = &x[flat * h..(flat + 1) * h];
+                let rms = (state.iter().map(|v| v * v).sum::<f64>() / h as f64 + self.epsilon).sqrt();
+                let normed: Vec<f64> = state.iter().zip(&self.gamma).map(|(v, g)| v / rms * g).collect();
+                let q = apply(&self.query, &normed);
+                let allowed: Vec<usize> = (0..tokens).filter(|&p| !outside[flat * tokens + p]).collect();
+                let mut read = vec![0.0; self.heads * self.head_dim];
+                for head in 0..self.heads {
+                    let channels = head * self.head_dim..(head + 1) * self.head_dim;
+                    let scores: Vec<f64> =
+                        allowed.iter().map(|&p| channels.clone().map(|d| q[d] * keys[p][d]).sum::<f64>() * scale).collect();
+                    let weights = softmax64(&scores);
+                    for d in channels {
+                        read[d] = allowed.iter().zip(&weights).map(|(&p, w)| w * values[p][d]).sum();
+                    }
+                }
+                out.extend(state.iter().zip(apply(&self.output, &read)).map(|(s, r)| s + r));
+            }
+        }
+        out
+    }
+
+    /// `Σ forward ⊙ g`.
+    fn loss(&self, inputs: &ReferenceInputs, bank: &[f64], g: &[f64]) -> f64 {
+        self.forward(inputs, bank).iter().zip(g).map(|(o, g)| o * g).sum()
+    }
+}
+
+/// Central differences of `loss` at `point`, one entry at a time.
+fn numeric_gradient(point: &[f64], loss: impl Fn(&[f64]) -> f64) -> Vec<f64> {
+    const STEP: f64 = 1e-6;
+    let mut moved = point.to_vec();
+    (0..point.len())
+        .map(|i| {
+            moved[i] = point[i] + STEP;
+            let up = loss(&moved);
+            moved[i] = point[i] - STEP;
+            let down = loss(&moved);
+            moved[i] = point[i];
+            (up - down) / (2.0 * STEP)
+        })
+        .collect()
+}
+
+#[test]
+fn sparse_global_reference() {
+    let device = gpu_device().autodiff();
+    let (layout, documents) = small_batch();
+    let f = fixture(layout, &documents, 17, &device);
+    let denoiser = small_denoiser_config().init(&device);
+    let (b, c) = (2, f.plan.slots_per_row());
+    let mut rng = StdRng::seed_from_u64(18);
+    let x = random_tensor([b, c, HIDDEN], &mut rng, &device);
+    let g_early = random_tensor([b, c, HIDDEN], &mut rng, &device);
+    let g_final = random_tensor([b, c, HIDDEN], &mut rng, &device);
+    let h_early = f.h_early.clone().require_grad();
+    let h_final = f.h_final.clone().require_grad();
+
+    // Both layers on packed documents with padding (row 0: 20 + 12 tokens and 5 padding positions).
+    let s1 = &denoiser.sparse_global_attention_1;
+    let s2 = &denoiser.sparse_global_attention_2;
+    let cache = denoiser.prepare(h_early.clone(), h_final.clone(), &f.layout);
+    let outside = f.slots.outside_document(0..c);
+    let out_early = s1.forward(x.clone(), &cache.early_bank, outside.clone());
+    let out_final = s2.forward(x.clone(), &cache.final_bank, outside.clone());
+    let loss = (out_early.clone() * g_early.clone()).sum() + (out_final.clone() * g_final.clone()).sum();
+    let grads = loss.backward();
+
+    let x_host = as_f64(&host(&x));
+    let valid = as_f64(&host_any(&f.layout.valid));
+    let outside_host: Vec<bool> = outside.to_data().iter::<bool>().collect();
+    assert!(valid.contains(&0.0) && outside_host.contains(&true), "the example has padding and packed documents");
+    let inputs = ReferenceInputs { x: &x_host, valid: &valid, outside: &outside_host, batch: b, slots: c, tokens: TOKENS };
+    let layers = [
+        (
+            SparseGlobalAttention1::NAME,
+            LayerReference::new(&s1.norm, [&s1.query, &s1.key, &s1.value, &s1.output], s1.heads(), s1.head_dim()),
+            &out_early,
+            &g_early,
+            &h_early,
+            s1.query.weight.val(),
+        ),
+        (
+            SparseGlobalAttention2::NAME,
+            LayerReference::new(&s2.norm, [&s2.query, &s2.key, &s2.value, &s2.output], s2.heads(), s2.head_dim()),
+            &out_final,
+            &g_final,
+            &h_final,
+            s2.query.weight.val(),
+        ),
+    ];
+    for (name, reference, out, g, bank, query_weight) in layers {
+        let bank_host = as_f64(&host(bank));
+        let g = as_f64(&host(g));
+        assert_close(&format!("{name} forward"), &host(out), &reference.forward(&inputs, &bank_host), 1.0);
+
+        let query_gradient = numeric_gradient(&reference.query.0, |weight| {
+            let mut moved = reference.clone();
+            moved.query.0 = weight.to_vec();
+            moved.loss(&inputs, &bank_host, &g)
+        });
+        let gpu_query = host_any(&query_weight.grad(&grads).expect("W_Q gradient"));
+        assert_close(&format!("{name} dL/dW_Q"), &gpu_query, &query_gradient, 0.0);
+
+        let bank_gradient = numeric_gradient(&bank_host, |moved| reference.loss(&inputs, moved, &g));
+        let gpu_bank = host_any(&bank.grad(&grads).expect("bank gradient"));
+        assert!(gpu_bank.iter().any(|&v| v != 0.0), "{name}: no gradient reaches its bank");
+        assert_close(&format!("{name} dL/dH_bank"), &gpu_bank, &bank_gradient, 0.0);
+    }
+}
+
+/// `linear.weight = diag(diagonal)` without bias.
+fn diagonal_linear(linear: &mut burn::nn::Linear, diagonal: &[f32], device: &Device) {
+    let n = diagonal.len();
+    let mut weight = vec![0.0f32; n * n];
+    for (i, &d) in diagonal.iter().enumerate() {
+        weight[i * n + i] = d;
+    }
+    linear.weight = Param::from_tensor(Tensor::from_data(TensorData::new(weight, [n, n]), device));
+    linear.bias = None;
+}
+
+#[test]
+fn distant_needle() {
+    const T: usize = 2048;
+    const RADIUS: usize = 128;
+    let device = gpu_device();
+    let config = SparseGlobalAttentionConfig::new();
+    let h = config.hidden;
+    assert_eq!((h, config.heads, config.head_dim), (512, 8, 64));
+
+    // Channel 0 of every source token codes its position; channels 1.. hold content. Three sign patterns are
+    // the triggers, placed early, in the middle and at the end of each source, far outside a ±128 window of each
+    // other. Row 0: one 2048-token source. Row 1: a 1900-token source, then padding holding stronger copies of
+    // the triggers, which must get no weight.
+    let lengths = [T, 1900];
+    let triggers = [[3usize, 1024, 2044], [7, 950, 1899]];
+    for row in triggers {
+        assert!(row.windows(2).all(|pair| pair[1] - pair[0] > 2 * RADIUS));
+    }
+    let mut rng = StdRng::seed_from_u64(31);
+    let patterns: Vec<Vec<f32>> = (0..3)
+        .map(|_| (0..h).map(|d| if d == 0 { 0.0 } else if rng.random_bool(0.5) { 1.0 } else { -1.0 }).collect())
+        .collect();
+    let mut bank = vec![0.0f32; 2 * T * h];
+    for row in 0..2 {
+        for p in 0..T {
+            let token = &mut bank[(row * T + p) * h..(row * T + p + 1) * h];
+            token[0] = p as f32 / T as f32;
+            token[1..].iter_mut().for_each(|v| *v = rng.random_range(-0.1..0.1));
+        }
+        for (pattern, &p) in patterns.iter().zip(&triggers[row]) {
+            bank[(row * T + p) * h + 1..(row * T + p + 1) * h].copy_from_slice(&pattern[1..]);
+        }
+    }
+    for (pattern, p) in patterns.iter().zip([1950usize, 2000, 2047]) {
+        let decoy: Vec<f32> = pattern[1..].iter().map(|v| 3.0 * v).collect();
+        bank[(T + p) * h + 1..(T + p + 1) * h].copy_from_slice(&decoy);
+    }
+    let bank = Tensor::<3>::from_data(TensorData::new(bank, [2, T, h]), &device);
+    // Slot k of each row queries trigger k.
+    let queries: Vec<f32> = (0..2).flat_map(|_| patterns.iter().flatten().copied()).collect();
+    let x = Tensor::<3>::from_data(TensorData::new(queries, [2, 3, h]), &device);
+    let first = Tensor::<2, Int>::from_data(TensorData::new(vec![0i32; 6], [2, 3]), &device);
+    let last: Vec<i32> = lengths.iter().flat_map(|&length| [length as i32 - 1; 3]).collect();
+    let last = Tensor::<2, Int>::from_data(TensorData::new(last, [2, 3]), &device);
+    let outside = dre_relations::plan::document_key_mask(first, last, T);
+
+    // W_Q = W_V = W_O = I; W_K = 4·I except the position channel, so keys match content only.
+    let ones = vec![1.0f32; h];
+    let mut keys = vec![4.0f32; h];
+    keys[0] = 0.0;
+    let mut s1 = SparseGlobalAttention1::new(&config, &device);
+    let mut s2 = SparseGlobalAttention2::new(&config, &device);
+    for (linear, diagonal) in [(&mut s1.query, &ones), (&mut s1.key, &keys), (&mut s1.value, &ones), (&mut s1.output, &ones)] {
+        diagonal_linear(linear, diagonal, &device);
+    }
+    for (linear, diagonal) in [(&mut s2.query, &ones), (&mut s2.key, &keys), (&mut s2.value, &ones), (&mut s2.output, &ones)] {
+        diagonal_linear(linear, diagonal, &device);
+    }
+    let bank_1 = s1.project_bank(bank.clone());
+    let bank_2 = s2.project_bank(bank);
+    let runs = [
+        (
+            SparseGlobalAttention1::NAME,
+            s1.weights(x.clone(), &bank_1, outside.clone()),
+            s1.forward(x.clone(), &bank_1, outside.clone()),
+        ),
+        (
+            SparseGlobalAttention2::NAME,
+            s2.weights(x.clone(), &bank_2, outside.clone()),
+            s2.forward(x.clone(), &bank_2, outside),
+        ),
+    ];
+    for (name, weights, out) in runs {
+        assert_eq!(weights.dims(), [2, 8, 3, T]);
+        let weights = host_any(&weights);
+        let read = host(&(out - x.clone()));
+        for row in 0..2 {
+            for (k, &trigger) in triggers[row].iter().enumerate() {
+                for head in 0..8 {
+                    let w = &weights[((row * 8 + head) * 3 + k) * T..((row * 8 + head) * 3 + k + 1) * T];
+                    let argmax = (0..T).fold(0, |best, p| if w[p] > w[best] { p } else { best });
+                    assert_eq!(argmax, trigger, "{name} row {row} slot {k} head {head}: pointer");
+                    assert!(w[trigger] > 0.999, "{name} row {row} slot {k} head {head}: weight {} on the trigger", w[trigger]);
+                    assert!(w[lengths[row]..].iter().all(|&v| v == 0.0), "{name} row {row}: padding got weight");
+                }
+                // Head 0 reads the position channel back: the read returns the trigger's index.
+                let position = read[(row * 3 + k) * h] * T as f32;
+                assert!((position - trigger as f32).abs() < 0.05, "{name} row {row} slot {k}: read position {position}");
+            }
+        }
+    }
+}
+
+#[test]
+fn sparse_global_isolation() {
+    let device = gpu_device();
+    let (layout, documents) = small_batch();
+    let f = fixture(layout, &documents, 19, &device);
+    let denoiser = small_denoiser_config().init(&device);
+    let m = f.plan.slots_per_row();
+    let mut rng = StdRng::seed_from_u64(20);
+    let x = random_tensor([2, m, HIDDEN], &mut rng, &device);
+    let delta = random_tensor([2, TOKENS, HIDDEN], &mut rng, &device);
+    let outside = f.slots.outside_document(0..m);
+    // The S1 and S2 reads of the same slot states for given banks.
+    let reads = |h_early: Tensor<3>, h_final: Tensor<3>| {
+        let cache = denoiser.prepare(h_early, h_final, &f.layout);
+        let early = denoiser.sparse_global_attention_1.forward(x.clone(), &cache.early_bank, outside.clone());
+        let last = denoiser.sparse_global_attention_2.forward(x.clone(), &cache.final_bank, outside.clone());
+        (host(&early), host(&last))
+    };
+    let max_difference = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+
+    let (s1, s2) = reads(f.h_early.clone(), f.h_final.clone());
+    let (s1_early, s2_early) = reads(f.h_early.clone() + delta.clone(), f.h_final.clone());
+    let (s1_final, s2_final) = reads(f.h_early.clone(), f.h_final.clone() + delta);
+    assert!(max_difference(&s1_early, &s1) > 1e-2, "perturbing H_early does not change S1");
+    assert_close("S2 read under an H_early perturbation", &s2_early, &as_f64(&s2), 1.0);
+    assert!(max_difference(&s2_final, &s2) > 1e-2, "perturbing H_final does not change S2");
+    assert_close("S1 read under an H_final perturbation", &s1_final, &as_f64(&s1), 1.0);
+}
+
+#[test]
+fn config_contract() {
+    // spec §13 `denoiser.sparse_global_attention`: two layers, 8 heads of 64, stage-5 and stage-15 banks, separate
+    // projections; spec §15.2 names and bank stages.
+    let device = gpu_device();
+    let config = AnnotationDenoiserConfig::new();
+    assert_eq!((config.hidden, config.heads, config.head_dim), (512, 8, 64));
+    let sparse = config.sparse_global_attention();
+    assert_eq!((sparse.hidden, sparse.heads, sparse.head_dim), (512, 8, 64));
+    assert_eq!((SparseGlobalAttention1::SOURCE_BANK_STAGE, SparseGlobalAttention2::SOURCE_BANK_STAGE), (5, 15));
+
+    let denoiser = config.init(&device);
+    let layers = denoiser.sparse_global_attention_layers();
+    assert_eq!(layers.map(|layer| layer.name), ["SparseGlobalAttention1", "SparseGlobalAttention2"]);
+    assert_eq!(layers.map(|layer| layer.source_bank_stage), [5, 15]);
+    assert_eq!(
+        (denoiser.sparse_global_attention_1.source_bank_stage(), denoiser.sparse_global_attention_2.source_bank_stage()),
+        (5, 15)
+    );
+    assert!(layers.iter().all(|layer| layer.heads == 8 && layer.head_dim == 64));
+    // Own W_Q, W_K, W_V, W_O of 512×512 per layer (spec §12.1 counts 2·4·512² without biases), plus biases and
+    // the query RMSNorm.
+    let per_layer = 4 * 512 * 512 + 4 * 512 + 512;
+    assert_eq!(denoiser.sparse_global_attention_1.num_params(), per_layer);
+    assert_eq!(denoiser.sparse_global_attention_2.num_params(), per_layer);
 }
 
 fn simplex_check(name: &str, values: &[f32], width: usize) {
@@ -565,7 +932,7 @@ fn corruption() {
     let denoiser = small_denoiser_config().init(&device);
     let pairs = encoder.forward(f.h_final.clone(), &f.slots);
     let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
-    let before = (host(&f.h_final), host_any(&cache.banks.final_key), host(&cache.evidence_values));
+    let before = (host(&f.h_final), host_any(&cache.final_bank.key), host(&cache.evidence_values));
     let inputs = TrainingInputs {
         plan: &f.plan,
         slots: &f.slots,
@@ -577,14 +944,15 @@ fn corruption() {
     let loss = denoiser.training_loss(inputs, &schedule, &DenoiserTrainingConfig::new(CorruptionConfig::new()), false, &mut rng);
     let value: f32 = loss.total.into_scalar();
     assert!(value.is_finite());
-    assert_eq!(before, (host(&f.h_final), host_any(&cache.banks.final_key), host(&cache.evidence_values)));
+    assert_eq!(before, (host(&f.h_final), host_any(&cache.final_bank.key), host(&cache.evidence_values)));
 }
 
 #[test]
 fn large_m() {
     let device = gpu_device();
     for n in [9usize, 15] {
-        // Row 0: an n-entity document (30 tokens) and a 3-entity document (7 tokens); row 1: an n-entity document.
+        // Row 0: an n-entity document (30 tokens) and a 3-entity document (7 tokens); row 1: an n-entity document;
+        // row 2: a one-entity document, so a row without any candidate next to the others.
         let many = |offset: usize| DocumentEntities {
             entities: (0..n)
                 .map(|i| {
@@ -597,13 +965,14 @@ fn large_m() {
                 .collect(),
         };
         let few = DocumentEntities { entities: vec![entity(&[(0, 1)]), entity(&[(2, 4)]), entity(&[(5, 7)])] };
-        let layout = DocumentLayout::packed(vec![vec![30, 7], vec![30]], TOKENS);
-        let documents = vec![vec![many(1), few], vec![many(4)]];
+        let layout = DocumentLayout::packed(vec![vec![30, 7], vec![30], vec![25]], TOKENS);
+        let documents = vec![vec![many(1), few], vec![many(4)], vec![DocumentEntities { entities: vec![entity(&[(3, 5)])] }]];
         let f = fixture(layout, &documents, 15 + n as u64, &device);
 
         let total = n * (n - 1);
         assert_eq!(f.plan.rows()[0].len(), total + 6);
         assert_eq!(f.plan.rows()[1].len(), total);
+        assert!(f.plan.rows()[2].is_empty());
         assert_eq!(f.plan.slots_per_row(), total + 6);
         for (row, slots) in f.plan.rows().iter().enumerate() {
             let mut seen = std::collections::HashSet::new();
@@ -627,8 +996,8 @@ fn large_m() {
         if n == 9 {
             // Gathered neighbor attention equals the dense masked oracle.
             let mut rng = StdRng::seed_from_u64(99);
-            let x = random_tensor([2, m, HIDDEN], &mut rng, &device);
-            let adjacency = Tensor::<3, Bool>::from_data(TensorData::new(f.plan.dense_adjacency(), [2, m, m]), &device);
+            let x = random_tensor([3, m, HIDDEN], &mut rng, &device);
+            let adjacency = Tensor::<3, Bool>::from_data(TensorData::new(f.plan.dense_adjacency(), [3, m, m]), &device);
             let gathered = denoiser.graph.forward(x.clone(), f.slots.neighbors.clone(), f.slots.neighbor_missing.clone());
             let dense = denoiser.graph.forward_dense(x, adjacency);
             assert_close("graph gather vs dense", &host(&gathered), &as_f64(&host(&dense)), 1.0);
@@ -656,6 +1025,14 @@ fn large_m() {
             );
             assert_close(&format!("{label} Z_rel"), &host(&chunked.state.relation), &as_f64(&host(&reference.state.relation)), 1.0);
         }
+        // The zero-candidate row gives exactly zero logits.
+        for (name, values, width) in [
+            ("relation", host(&reference.last.relation), LABELS),
+            ("evidence start", host(&reference.last.evidence_start), TOKENS),
+            ("evidence end", host(&reference.last.evidence_end), TOKENS),
+        ] {
+            assert!(values[2 * m * width..].iter().all(|&v| v == 0.0), "n={n}: zero-candidate row has nonzero {name}");
+        }
 
         let predictions = decode(&f.plan, &reference.state, 0, 1.0);
         assert_eq!(predictions.len(), f.plan.slot_count());
@@ -666,6 +1043,94 @@ fn large_m() {
                 assert!(span.start < span.end && span.end <= last - first + 1);
             }
         }
+    }
+    byte_fallback_offsets(&device);
+}
+
+/// Tokens whose raw bytes overlap `[start, end)`; a byte piece with an empty raw span belongs to the character
+/// starting at its offset (SentencePiece 0.2.1 byte-fallback convention, `docs/references/tokenizer.md`).
+fn covering_tokens(tokens: &[TokenOffsets], start: usize, end: usize) -> TokenSpan {
+    let overlaps = |token: &TokenOffsets| {
+        let raw = token.raw;
+        if raw.is_empty() { start <= raw.start() && raw.start() < end } else { raw.start() < end && raw.end() > start }
+    };
+    let first = tokens.iter().position(overlaps).expect("a token covers the span");
+    let last = tokens.iter().rposition(overlaps).expect("a token covers the span");
+    TokenSpan::new(first, last + 1)
+}
+
+/// Raw bytes of a document-relative token span; a span ending in a leading byte piece extends to its character.
+fn token_bytes(tokens: &[TokenOffsets], span: TokenSpan) -> (usize, usize) {
+    let start = tokens[span.start].raw.start();
+    let mut end = tokens[span.start..span.end].iter().map(|token| token.raw.end()).max().expect("nonempty span");
+    if tokens[span.end - 1].raw.is_empty()
+        && let Some(owner) = tokens[span.end..].iter().find(|token| !token.raw.is_empty())
+    {
+        end = end.max(owner.raw.end());
+    }
+    (start, end)
+}
+
+/// `large_m`, byte-fallback part (spec §4.1.3 test 5): entities on characters the fixture tokenizer splits into
+/// byte pieces, in a document packed behind a 4-token document. The plan keeps their token positions, chunked and
+/// unchunked runs agree, and every decoded evidence span maps to source bytes on character boundaries.
+fn byte_fallback_offsets(device: &Device) {
+    let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dre-text/tests/fixtures/fixture_unigram_4099.json");
+    let (tokenizer, _) = SentencePieceTokenizer::load(&config_path).expect("fixture tokenizer");
+    let text = "🙂 Ꮳ 𓀀 ᏣᎳᎩ 🙃 𐌰𐌱 ꙮ";
+    let surfaces = ["🙂", "Ꮳ", "𓀀", "ᏣᎳᎩ", "🙃", "𐌰𐌱", "ꙮ"];
+    let encoding = tokenizer.encode(&normalize_nfc(&SourceText::new(text))).expect("tokenizes");
+    let tokens = encoding.tokens();
+    assert!(encoding.byte_piece_count() > 0, "the text exercises byte fallback");
+    let spans: Vec<TokenSpan> = surfaces
+        .iter()
+        .map(|surface| {
+            let start = text.find(surface).expect("surface in the text");
+            let span = covering_tokens(tokens, start, start + surface.len());
+            let (first, last) = token_bytes(tokens, span);
+            assert!(first <= start && last >= start + surface.len(), "{surface}: tokens {span:?} miss its bytes");
+            span
+        })
+        .collect();
+    assert!(spans.iter().any(|span| span.end - span.start > 1), "a mention spans several byte pieces");
+
+    const OFFSET: usize = 4;
+    let length = tokens.len();
+    let t = OFFSET + length + 3;
+    let layout = DocumentLayout::packed(vec![vec![OFFSET, length]], t);
+    let mentions = DocumentEntities { entities: spans.iter().map(|span| entity(&[(span.start, span.end)])).collect() };
+    let documents = vec![vec![DocumentEntities::default(), mentions]];
+    let f = fixture(layout, &documents, 41, device);
+    let starts: Vec<i64> = spans.iter().map(|span| (OFFSET + span.start) as i64).collect();
+    let ends: Vec<i64> = spans.iter().map(|span| (OFFSET + span.end - 1) as i64).collect();
+    assert_eq!((host_int(&f.slots.mention_start), host_int(&f.slots.mention_end)), (starts, ends), "mention positions");
+
+    let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(device);
+    let config = small_denoiser_config().with_refinement_steps(2);
+    let denoiser = config.init(device);
+    let pairs = encoder.forward(f.h_final.clone(), &f.slots);
+    let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
+    let m = f.plan.slots_per_row();
+    assert_eq!(m, surfaces.len() * (surfaces.len() - 1));
+    let full = DenoiseSchedule { slot_chunk: m, ..config.schedule() };
+    let reference = denoiser.run(&f.plan, &pairs, &cache, &f.slots, &full, None);
+    // `no_relation_label = LABELS` matches no label, so every slot decodes an evidence span.
+    let evidence = |output: &DenoiseOutput| -> Vec<TokenSpan> {
+        decode(&f.plan, &output.state, LABELS, 1.0).iter().map(|p| p.evidence.expect("evidence span")).collect()
+    };
+    let reference_spans = evidence(&reference);
+    for chunk in [1usize, 7] {
+        let chunked = denoiser.run(&f.plan, &pairs, &cache, &f.slots, &DenoiseSchedule { slot_chunk: chunk, ..full }, None);
+        let label = format!("byte fallback chunk={chunk}");
+        assert_close(&format!("{label} relation"), &host(&chunked.last.relation), &as_f64(&host(&reference.last.relation)), 1.0);
+        assert_close(&format!("{label} Z_start"), &host(&chunked.state.evidence_start), &as_f64(&host(&reference.state.evidence_start)), 1.0);
+        assert_close(&format!("{label} Z_end"), &host(&chunked.state.evidence_end), &as_f64(&host(&reference.state.evidence_end)), 1.0);
+        assert_eq!(evidence(&chunked), reference_spans, "{label}: decoded evidence offsets");
+    }
+    for span in &reference_spans {
+        assert!(span.start < span.end && span.end <= length, "evidence {span:?} outside the document");
+        let (start, end) = token_bytes(tokens, *span);
+        assert!(start < end && text.is_char_boundary(start) && text.is_char_boundary(end), "evidence bytes {start}..{end}");
     }
 }
 

@@ -96,4 +96,7 @@ fn packing_equivalence_full_encoder() {
             assert!(padding.iter().all(|&v| v == 0.0), "{name}: separate row {separate_row} padding is 0");
         }
     }
+    let packed_relays = host(packed.relays_final);
+    let separate_relays = host(separate.relays_final);
+    assert_close("relay sidecar packed vs separate", &packed_relays, &separate_relays, 1.0);
 }

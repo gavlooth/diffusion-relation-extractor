@@ -2,11 +2,12 @@
 //! `input_ids` are compared with their snapshots after every one of the `K_diff` denoising steps; all checks hold,
 //! the output reports `source_text_unchanged: true` computed from the caller's bytes, and every output span slices
 //! the original bytes. The input mixes scripts, a decomposed accent (NFC changes it) and characters the fixture
-//! tokenizer encodes with byte fallback.
+//! tokenizer encodes with byte fallback. An empty source is rejected as invalid input (spec §4.1.2).
 
 use diffusion_relation_extractor::text::TokenizedSource;
 use diffusion_relation_extractor::{
-    EntityMentions, Extractor, OntologyConfig, RelationExtractorConfig, SpanInput, TextConfig, fixture_tokenizer_config,
+    EntityMentions, ExtractError, Extractor, OntologyConfig, RelationExtractorConfig, SpanInput, TextConfig,
+    fixture_tokenizer_config,
 };
 use dre_core::gpu_device;
 use dre_text::source::sha256;
@@ -78,4 +79,18 @@ fn source_immutability() {
         extraction.output.relations.len(),
         extraction.step_checks
     );
+}
+
+#[test]
+fn empty_source_is_invalid_input() {
+    let (tokenizer, _) = SentencePieceTokenizer::load(&fixture_tokenizer_config()).expect("fixture tokenizer");
+    let text = TextConfig::new("fixture_unigram_4099.model".into(), tokenizer.model_sha256_hex(), tokenizer.vocab_size());
+    let config = RelationExtractorConfig::for_tokenizer(text, OntologyConfig::synthetic());
+    let device = gpu_device();
+    let model = config.init(&device).expect("valid config");
+    let extractor = Extractor::new(config, model, tokenizer, device).expect("extractor");
+    for entities in [vec![], vec![EntityMentions { id: "e".to_string(), mentions: vec![SpanInput { start_byte: 0, end_byte: 0 }] }]] {
+        let result = extractor.extract("empty", b"", &entities);
+        assert!(matches!(result, Err(ExtractError::EmptySource)), "{} entities: {result:?}", entities.len());
+    }
 }

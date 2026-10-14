@@ -1,0 +1,188 @@
+use burn::prelude::*;
+use burn::tensor::module::attention;
+use burn::tensor::ops::AttentionModuleOptions;
+use dre_core::{BatchLayout, DocumentLayout, gpu_device};
+
+use super::LocalGlobalRelayAttentionConfig;
+
+fn burn_source_oracle(
+    q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, relay_k: Tensor<4>, relay_v: Tensor<4>, layout: &BatchLayout,
+) -> Tensor<4> {
+    let [batch, heads, tokens, width] = q.dims();
+    let mut output = Tensor::zeros([batch, heads, tokens, width], &q.device());
+    let mut document_index = 0usize;
+    for (row, documents) in layout.host.documents_per_row().iter().enumerate() {
+        let mut start = 0usize;
+        for &length in documents {
+            let end = start + length;
+            let source_k = k.clone().slice([row..row + 1, 0..heads, start..end, 0..width]);
+            let source_v = v.clone().slice([row..row + 1, 0..heads, start..end, 0..width]);
+            let global_k = relay_k.clone().slice([document_index..document_index + 1, 0..heads, 0..16, 0..width]);
+            let global_v = relay_v.clone().slice([document_index..document_index + 1, 0..heads, 0..16, 0..width]);
+            let mut rows = Vec::with_capacity(length);
+            for token in 0..length {
+                let query = q.clone().slice([row..row + 1, 0..heads, start + token..start + token + 1, 0..width]);
+                let lo = token.saturating_sub(128);
+                let hi = (token + 129).min(length);
+                let local_k = source_k.clone().slice([0..1, 0..heads, lo..hi, 0..width]);
+                let local_v = source_v.clone().slice([0..1, 0..heads, lo..hi, 0..width]);
+                rows.push(attention(query, Tensor::cat(vec![local_k, global_k.clone()], 2), Tensor::cat(vec![local_v, global_v.clone()], 2), None, None, AttentionModuleOptions::default()));
+            }
+            output = output.slice_assign([row..row + 1, 0..heads, start..end, 0..width], Tensor::cat(rows, 2));
+            document_index += 1;
+            start = end;
+        }
+    }
+    output * layout.valid.clone().reshape([batch, 1, tokens, 1])
+}
+
+#[test]
+fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
+    let device = gpu_device().autodiff();
+    let (tokens, documents) = (6usize, 2usize);
+    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 3]], tokens), &device);
+    let make = |n: usize, seed: usize| -> Vec<f32> { (0..n).map(|i| ((i * 31 + seed) as f32 * 0.0021).sin()).collect() };
+    let q_data = make(tokens * 64, 1);
+    let k_data = make(tokens * 64, 2);
+    let v_data = make(tokens * 64, 3);
+    let rk_data = make(documents * 16 * 64, 4);
+    let rv_data = make(documents * 16 * 64, 5);
+    let tensor = |data: Vec<f32>, dims| Tensor::<4>::from_data(TensorData::new(data, dims), &device).require_grad();
+    let q = tensor(q_data.clone(), [1, 1, tokens, 64]);
+    let k = tensor(k_data.clone(), [1, 1, tokens, 64]);
+    let v = tensor(v_data.clone(), [1, 1, tokens, 64]);
+    let relay_k = tensor(rk_data.clone(), [documents, 1, 16, 64]);
+    let relay_v = tensor(rv_data.clone(), [documents, 1, 16, 64]);
+    let q_oracle = tensor(q_data, [1, 1, tokens, 64]);
+    let k_oracle = tensor(k_data, [1, 1, tokens, 64]);
+    let v_oracle = tensor(v_data, [1, 1, tokens, 64]);
+    let rk_oracle = tensor(rk_data, [documents, 1, 16, 64]);
+    let rv_oracle = tensor(rv_data, [documents, 1, 16, 64]);
+    let q_dense = tensor(make(tokens * 64, 1), [1, 1, tokens, 64]);
+    let k_dense = tensor(make(tokens * 64, 2), [1, 1, tokens, 64]);
+    let v_dense = tensor(make(tokens * 64, 3), [1, 1, tokens, 64]);
+    let rk_dense = tensor(make(documents * 16 * 64, 4), [documents, 1, 16, 64]);
+    let rv_dense = tensor(make(documents * 16 * 64, 5), [documents, 1, 16, 64]);
+    let (cube, _) = crate::relay_attention_kernel::run_relay_windowed_attention(q.clone(), k.clone(), v.clone(), relay_k.clone(), relay_v.clone(), &layout);
+    let oracle = burn_source_oracle(q_oracle.clone(), k_oracle.clone(), v_oracle.clone(), rk_oracle.clone(), rv_oracle.clone(), &layout);
+    let dense_k = Tensor::cat(vec![k_dense.clone(), rk_dense.clone().reshape([1, 1, documents * 16, 64])], 2);
+    let dense_v = Tensor::cat(vec![v_dense.clone(), rv_dense.clone().reshape([1, 1, documents * 16, 64])], 2);
+    let query_docs = [0i32, 0, 1, 1, 1, -1];
+    let key_docs = [0i32, 0, 1, 1, 1, -1];
+    let mask_data: Vec<bool> = (0..tokens).flat_map(|query| (0..tokens + documents * 16).map(move |key| {
+        let qdoc = query_docs[query];
+        if qdoc < 0 { key != 0 }
+        else if key < tokens { key_docs[key] != qdoc || query.abs_diff(key) > 128 }
+        else { ((key - tokens) / 16) as i32 != qdoc }
+    })).collect();
+    let dense_mask = Tensor::<4, Bool>::from_data(TensorData::new(mask_data, [1, 1, tokens, tokens + documents * 16]), &device);
+    let dense = attention(q_dense.clone(), dense_k, dense_v, Some(dense_mask), None, AttentionModuleOptions::default())
+        * layout.valid.clone().reshape([1, 1, tokens, 1]);
+    let cube_loss = cube.clone().sum();
+    let oracle_loss = oracle.clone().sum();
+    let dense_loss = dense.clone().sum();
+    let cube_grads = cube_loss.backward();
+    let oracle_grads = oracle_loss.backward();
+    let dense_grads = dense_loss.backward();
+    device.sync().unwrap();
+    let cube_values = cube.into_data().try_to_vec::<f32>().unwrap();
+    let oracle_values = oracle.into_data().try_to_vec::<f32>().unwrap();
+    let dense_values = dense.into_data().try_to_vec::<f32>().unwrap();
+    for ((actual, oracle), dense) in cube_values.iter().zip(&oracle_values).zip(dense_values) {
+        assert!((actual - oracle).abs() < 8e-4);
+        assert!((actual - dense).abs() < 8e-4);
+    }
+    for (cube_grad, (oracle_grad, dense_grad)) in [
+        q.grad(&cube_grads).unwrap(), k.grad(&cube_grads).unwrap(), v.grad(&cube_grads).unwrap(),
+        relay_k.grad(&cube_grads).unwrap(), relay_v.grad(&cube_grads).unwrap(),
+    ].into_iter().zip([
+        (q_oracle.grad(&oracle_grads).unwrap(), q_dense.grad(&dense_grads).unwrap()),
+        (k_oracle.grad(&oracle_grads).unwrap(), k_dense.grad(&dense_grads).unwrap()),
+        (v_oracle.grad(&oracle_grads).unwrap(), v_dense.grad(&dense_grads).unwrap()),
+        (rk_oracle.grad(&oracle_grads).unwrap(), rk_dense.grad(&dense_grads).unwrap()),
+        (rv_oracle.grad(&oracle_grads).unwrap(), rv_dense.grad(&dense_grads).unwrap()),
+    ]) {
+        let a = cube_grad.into_data().try_to_vec::<f32>().unwrap();
+        let b = oracle_grad.into_data().try_to_vec::<f32>().unwrap();
+        let c = dense_grad.into_data().try_to_vec::<f32>().unwrap();
+        for ((actual, expected), dense) in a.iter().zip(b).zip(c) {
+            assert!((actual - expected).abs() < 1e-3);
+            assert!((actual - dense).abs() < 1e-3);
+        }
+    }
+
+    let long = 260usize;
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[long], long), &device);
+    let q = Tensor::<4>::from_data(TensorData::new(make(long * 64, 21), [1, 1, long, 64]), &device);
+    let k = Tensor::<4>::from_data(TensorData::new(make(long * 64, 22), [1, 1, long, 64]), &device);
+    let v = Tensor::<4>::from_data(TensorData::new(make(long * 64, 23), [1, 1, long, 64]), &device);
+    let rk = Tensor::<4>::from_data(TensorData::new(make(16 * 64, 24), [1, 1, 16, 64]), &device);
+    let rv = Tensor::<4>::from_data(TensorData::new(make(16 * 64, 25), [1, 1, 16, 64]), &device);
+    let (cube, _) = crate::relay_attention_kernel::run_relay_windowed_attention(q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout);
+    let dense_k = Tensor::cat(vec![k, rk], 2);
+    let dense_v = Tensor::cat(vec![v, rv], 2);
+    let mask_data: Vec<bool> = (0..long).flat_map(|query| (0..long + 16).map(move |key| key < long && query.abs_diff(key) > 128)).collect();
+    let mask = Tensor::<4, Bool>::from_data(TensorData::new(mask_data, [1, 1, long, long + 16]), &device);
+    let dense = attention(q, dense_k, dense_v, Some(mask), None, AttentionModuleOptions::default());
+    let actual = cube.into_data().try_to_vec::<f32>().unwrap();
+    let expected = dense.into_data().try_to_vec::<f32>().unwrap();
+    for (actual, expected) in actual.iter().zip(expected) { assert!((actual - expected).abs() < 8e-4); }
+}
+
+#[test]
+fn relay_attention_packed_documents_match_separate_and_propagate_gradients() {
+    let device = gpu_device().autodiff();
+    let layer = LocalGlobalRelayAttentionConfig::new().init(&device);
+    let mut source_values: Vec<f32> = (0..5 * 512).map(|i| ((i * 13 + 7) as f32 * 0.001).sin()).collect();
+    source_values.extend(std::iter::repeat(0.0).take(512));
+    let relay_values: Vec<f32> = (0..2 * 16 * 512).map(|i| ((i * 17 + 3) as f32 * 0.0007).cos()).collect();
+    let source = Tensor::<3>::from_data(TensorData::new(source_values, [1, 6, 512]), &device).require_grad();
+    let relays = Tensor::<3>::from_data(TensorData::new(relay_values, [2, 16, 512]), &device).require_grad();
+    let packed_layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 3]], 6), &device);
+    let (packed_source, packed_relays) = layer.forward(source.clone(), relays.clone(), &packed_layout);
+    let gradients = (packed_source.clone().sum() + packed_relays.clone().sum()).backward();
+    assert!(source.grad(&gradients).is_some());
+    assert!(relays.grad(&gradients).is_some());
+    device.sync().unwrap();
+    let packed_source = packed_source.into_data().try_to_vec::<f32>().unwrap();
+    let packed_relays = packed_relays.into_data().try_to_vec::<f32>().unwrap();
+    for (document, (start, length)) in [(0usize, 2usize), (2, 3)].into_iter().enumerate() {
+        let input = Tensor::<3>::from_data(TensorData::new(source.clone().slice([0..1, start..start + length, 0..512]).into_data().try_to_vec::<f32>().unwrap(), [1, length, 512]), &device);
+        let relay = relays.clone().slice([document..document + 1, 0..16, 0..512]);
+        let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[length], length), &device);
+        let (separate_source, separate_relays) = layer.forward(input, relay, &layout);
+        let separate_source = separate_source.into_data().try_to_vec::<f32>().unwrap();
+        let separate_relays = separate_relays.into_data().try_to_vec::<f32>().unwrap();
+        for (actual, expected) in separate_source.iter().zip((start * 512..(start + length) * 512).map(|i| packed_source[i])) { assert!((actual - expected).abs() < 2e-4); }
+        for (actual, expected) in separate_relays.iter().zip((document * 16 * 512..(document + 1) * 16 * 512).map(|i| packed_relays[i])) { assert!((actual - expected).abs() < 2e-4); }
+    }
+}
+
+#[test]
+fn relay_stage_pair_carries_far_token_information_across_two_hops() {
+    let device = gpu_device();
+    let tokens = 258usize;
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
+    let layer = LocalGlobalRelayAttentionConfig::new().init(&device);
+    let source_a: Vec<f32> = (0..tokens * 512).map(|i| ((i * 19 + 1) as f32 * 0.0013).sin()).collect();
+    let mut source_b = source_a.clone();
+    for value in &mut source_b[257 * 512..258 * 512] { *value += 4.0; }
+    let relay: Vec<f32> = (0..16 * 512).map(|i| ((i * 7 + 2) as f32 * 0.0009).cos()).collect();
+    let run = |source: Vec<f32>| {
+        let source = Tensor::<3>::from_data(TensorData::new(source, [1, tokens, 512]), &device);
+        let relay = Tensor::<3>::from_data(TensorData::new(relay.clone(), [1, 16, 512]), &device);
+        let (mut source, mut relay) = layer.forward(source, relay, &layout);
+        let first = source.clone().slice([0..1, 0..1, 0..512]).into_data().try_to_vec::<f32>().unwrap();
+        for _ in 0..4 {
+            source = source.clone();
+            relay = relay.clone();
+        }
+        let (source, _) = layer.forward(source, relay, &layout);
+        let second = source.slice([0..1, 0..1, 0..512]).into_data().try_to_vec::<f32>().unwrap();
+        (first, second)
+    };
+    let (a_first, a_second) = run(source_a);
+    let (b_first, b_second) = run(source_b);
+    assert!(a_first.iter().zip(&b_first).all(|(a, b)| (a - b).abs() < 2e-4));
+    assert!(a_second.iter().zip(&b_second).any(|(a, b)| (a - b).abs() > 1e-5));
+}

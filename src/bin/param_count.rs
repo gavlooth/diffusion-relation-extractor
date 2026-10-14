@@ -21,7 +21,6 @@ fn relation_rows(model: &RelationExtractor) {
     row("pair encoder (mention/entity pooling, pair features)", pairs.num_params());
     row("baseline head (phase 1)", model.baseline.num_params());
     let denoiser = &model.denoiser;
-    row("denoiser: early/final K/V banks", denoiser.banks.num_params());
     row(
         "denoiser: evidence value/key projections",
         denoiser.evidence_source.num_params()
@@ -44,9 +43,9 @@ fn relation_rows(model: &RelationExtractor) {
             + denoiser.evidence_end_field.num_params(),
     );
     row("denoiser: step embedding + query norm", denoiser.step_embedding.num_params() + denoiser.query_norm.num_params());
-    row("denoiser: read 1 (early bank)", denoiser.read_early.num_params());
+    row("denoiser: SparseGlobalAttention1 (stage-5 bank, Q/K/V/O)", denoiser.sparse_global_attention_1.num_params());
     row("denoiser: graph mixer", denoiser.graph.num_params());
-    row("denoiser: read 2 (final bank)", denoiser.read_final.num_params());
+    row("denoiser: SparseGlobalAttention2 (stage-15 bank, Q/K/V/O)", denoiser.sparse_global_attention_2.num_params());
     row(
         "denoiser: relation and evidence heads",
         denoiser.head_norm.num_params()

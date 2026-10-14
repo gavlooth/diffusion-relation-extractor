@@ -3,13 +3,17 @@
 use burn::module::ParamId;
 use burn::prelude::*;
 use dre_core::BatchLayout;
-use dre_encoder::{Encoder, EncoderOutput, StageOperator};
+use dre_encoder::{EARLY_BANK_STAGE, Encoder, EncoderOutput, FINAL_BANK_STAGE, StageOperator};
 use dre_relations::{
     AnnotationDenoiser, BaselineRelationHead, DenoiseOutput, DenoiseSchedule, PairEncoder, PairFeatures, SlotPlan,
-    SlotTensors,
+    SlotTensors, SparseGlobalAttention1, SparseGlobalAttention2,
 };
 
 use crate::config::{ConfigError, RelationExtractorConfig};
+
+// `S1` reads the encoder's `H_early` and `S2` its `H_final` (spec §4, §4.1).
+const _: () = assert!(SparseGlobalAttention1::SOURCE_BANK_STAGE == EARLY_BANK_STAGE);
+const _: () = assert!(SparseGlobalAttention2::SOURCE_BANK_STAGE == FINAL_BANK_STAGE);
 
 #[derive(Module, Debug)]
 pub struct RelationExtractor {

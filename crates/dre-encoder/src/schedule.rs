@@ -1,10 +1,10 @@
-//! Backbone schedule (spec §2, §13 `backbone.schedule`, §15.2): exactly 15 stages `[L,W,N,D,F]×3`.
+//! Backbone schedule (spec §2, §13 `backbone.schedule`): exactly 15 stages `[L,W,N,D,F,H,W,N,D,F,H,W,N,D,F`.
 //!
 //! [`Schedule::new`] is the only way to obtain a schedule the backbone accepts. It refuses, in this order:
-//! a schedule that lacks any of the five operator kinds (the error names them), a Lngram count other than 3
+//! a schedule that lacks any of the six operator kinds, a Lngram count other than 3
 //! (spec §0: hard architectural cap), a SwiGLU count other than 3 (spec §3.5: user-locked budget), a stage count
-//! other than 15, and any other order than `[L,W,N,D,F]×3`. Changing the schedule is an architecture revision
-//! (spec §0.2), not a configuration choice.
+//! other than 15, and any other order than the v1.3 correction schedule. Changing the schedule is an architecture
+//! revision (spec §0.2), not a configuration choice.
 
 use std::fmt;
 
@@ -30,19 +30,22 @@ pub enum OperatorKind {
     Gdn2,
     /// `F`: standalone SwiGLU (spec §3.5).
     SwiGlu,
+    /// `H`: local attention plus 16 global relay positions (correction §2).
+    LocalGlobalRelaySparse,
 }
 
 impl OperatorKind {
-    /// The five kinds in schedule order.
-    pub const ALL: [OperatorKind; 5] = [
+    /// All operator kinds that occur in the corrected schedule.
+    pub const ALL: [OperatorKind; 6] = [
         OperatorKind::LocalAttention,
         OperatorKind::Wavelet,
         OperatorKind::Lngram,
         OperatorKind::Gdn2,
         OperatorKind::SwiGlu,
+        OperatorKind::LocalGlobalRelaySparse,
     ];
 
-    /// Letter used in spec §2 and §15.2 (`L`, `W`, `N`, `D`, `F`).
+    /// Letter used in the corrected schedule.
     pub fn letter(self) -> char {
         match self {
             OperatorKind::LocalAttention => 'L',
@@ -50,6 +53,7 @@ impl OperatorKind {
             OperatorKind::Lngram => 'N',
             OperatorKind::Gdn2 => 'D',
             OperatorKind::SwiGlu => 'F',
+            OperatorKind::LocalGlobalRelaySparse => 'H',
         }
     }
 
@@ -61,13 +65,15 @@ impl OperatorKind {
             OperatorKind::Lngram => "lngram",
             OperatorKind::Gdn2 => "gdn2_bidir",
             OperatorKind::SwiGlu => "swiglu",
+            OperatorKind::LocalGlobalRelaySparse => "local_global_relay_sparse",
         }
     }
 }
 
-/// The spec schedule `[L,W,N,D,F]×3`.
+/// The corrected schedule `[L,W,N,D,F,H,W,N,D,F,H,W,N,D,F]`.
 pub fn spec_schedule() -> Vec<OperatorKind> {
-    (0..STAGE_COUNT / OperatorKind::ALL.len()).flat_map(|_| OperatorKind::ALL).collect()
+    use OperatorKind::{Gdn2 as D, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
+    vec![L, W, N, D, F, H, W, N, D, F, H, W, N, D, F]
 }
 
 /// Reason a schedule is refused.
@@ -81,7 +87,7 @@ pub enum ScheduleError {
     SwiGluCount(usize),
     /// The schedule has this many stages instead of 15.
     StageCount(usize),
-    /// Every count is right but the order differs from `[L,W,N,D,F]×3`; holds the schedule letters.
+    /// Every count is right but the order differs from the correction schedule; holds its letters.
     Order(String),
 }
 
@@ -103,7 +109,7 @@ impl fmt::Display for ScheduleError {
                 write!(f, "schedule has {count} stages; exactly {STAGE_COUNT} are required")
             }
             ScheduleError::Order(letters) => {
-                write!(f, "schedule {letters} differs from LWNDFLWNDFLWNDF")
+                write!(f, "schedule {letters} differs from LWNDFHWNDFHWNDF")
             }
         }
     }
@@ -141,7 +147,7 @@ impl Schedule {
         &self.0
     }
 
-    /// Schedule letters, e.g. `LWNDFLWNDFLWNDF`.
+    /// Schedule letters.
     pub fn letters(&self) -> String {
         letters(&self.0)
     }
@@ -155,3 +161,4 @@ impl Schedule {
 fn letters(kinds: &[OperatorKind]) -> String {
     kinds.iter().map(|kind| kind.letter()).collect()
 }
+

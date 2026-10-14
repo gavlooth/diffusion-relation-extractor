@@ -31,6 +31,10 @@ pub enum EncoderConfigError {
     Schedule(ScheduleError),
     /// A component's width differs from `backbone.d_model`.
     Width { component: &'static str, width: usize, d_model: usize },
+    /// Relay attention has a different number of slots than the corrected architecture.
+    RelaySlots(usize),
+    /// Relay attention has a different local radius than the corrected architecture.
+    RelayRadius(usize),
 }
 
 impl fmt::Display for EncoderConfigError {
@@ -40,6 +44,8 @@ impl fmt::Display for EncoderConfigError {
             EncoderConfigError::Width { component, width, d_model } => {
                 write!(f, "{component} has width {width}, but backbone.d_model is {d_model}")
             }
+            EncoderConfigError::RelaySlots(slots) => write!(f, "relay initialization has {slots} slots; exactly 16 are required"),
+            EncoderConfigError::RelayRadius(radius) => write!(f, "relay attention radius is {radius}; exactly 128 is required"),
         }
     }
 }
@@ -68,13 +74,15 @@ impl EncoderConfig {
     }
 }
 
-/// The two source feature banks (spec §4), each `[B, T, d]`, exactly 0 at padded positions.
+/// Source banks plus the persistent global relay stream sidecar.
 #[derive(Debug, Clone)]
 pub struct EncoderOutput {
     /// oHC readout after stage 5.
     pub h_early: Tensor<3>,
     /// oHC readout after stage 15.
     pub h_final: Tensor<3>,
+    /// Relay sidecar after stage 15 `[documents,16,4,d]`.
+    pub relays_final: Tensor<4>,
 }
 
 #[derive(Module, Debug)]
@@ -112,6 +120,6 @@ impl Encoder {
         let streams = self.stream_init.forward(self.embedding.forward(input_ids, layout), layout);
         observe(0, &streams);
         let banks = self.backbone.forward_observed(streams, layout, observe);
-        EncoderOutput { h_early: banks.h_early, h_final: banks.h_final }
+        EncoderOutput { h_early: banks.h_early, h_final: banks.h_final, relays_final: banks.relays_final }
     }
 }

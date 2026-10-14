@@ -22,7 +22,8 @@ fn zero_gradient_paths(config: &EncoderConfig, seed: u64) -> (Encoder, Vec<Strin
 
     let output = encoder.forward(&ids, &layout);
     let loss = (output.h_early * tensor(&rng.normals(batch * tokens * d, 1.0), [batch, tokens, d], &device)).sum()
-        + (output.h_final * tensor(&rng.normals(batch * tokens * d, 1.0), [batch, tokens, d], &device)).sum();
+        + (output.h_final * tensor(&rng.normals(batch * tokens * d, 1.0), [batch, tokens, d], &device)).sum()
+        + output.relays_final.sum();
     let grads = loss.backward();
     assert_eq!(host_ids(&ids), ids_before, "input ids must be unchanged");
 

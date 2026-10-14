@@ -11,11 +11,11 @@
 //! The early bank is read out after stage 5, the final bank after stage 15, each by its own `OhcReadout`.
 
 use burn::prelude::*;
-use dre_attention::{LocalAttention, LocalAttentionConfig};
+use dre_attention::{LocalAttention, LocalAttentionConfig, LocalGlobalRelayAttention, LocalGlobalRelayAttentionConfig};
 use dre_core::BatchLayout;
 use dre_gdn2::{Gdn2Bidirectional, Gdn2BidirectionalConfig};
 use dre_lngram::{Lngram, LngramConfig};
-use dre_ohc::{OhcReadout, OhcReadoutConfig, OhcStage, OhcStageConfig};
+use dre_ohc::{OhcReadout, OhcReadoutConfig, OhcStage, OhcStageConfig, RelayStreamInit, RelayStreamInitConfig};
 use dre_wavelet::{WaveletDyn, WaveletDynConfig};
 
 use crate::encoder::EncoderConfigError;
@@ -43,6 +43,12 @@ pub struct Backbone15Config {
     pub readout: OhcReadoutConfig,
     #[config(default = "LocalAttentionConfig::new()")]
     pub local_attention: LocalAttentionConfig,
+    /// Hybrid local/global-relay operator used at stages 6 and 11.
+    #[config(default = "LocalGlobalRelayAttentionConfig::new()")]
+    pub relay_attention: LocalGlobalRelayAttentionConfig,
+    /// Learned per-document relay sidecar initialization.
+    #[config(default = "RelayStreamInitConfig::new()")]
+    pub relay_init: RelayStreamInitConfig,
     #[config(default = "WaveletDynConfig::new()")]
     pub wavelet: WaveletDynConfig,
     #[config(default = "LngramConfig::new()")]
@@ -57,20 +63,26 @@ impl Backbone15Config {
     /// Checks the schedule and that every component has width `d_model`.
     pub fn validate(&self) -> Result<Schedule, EncoderConfigError> {
         let schedule = Schedule::new(&self.schedule).map_err(EncoderConfigError::Schedule)?;
+        if self.relay_init.relay_slots != 16 {
+            return Err(EncoderConfigError::RelaySlots(self.relay_init.relay_slots));
+        }
+        if self.relay_attention.radius != 128 {
+            return Err(EncoderConfigError::RelayRadius(self.relay_attention.radius));
+        }
         let widths = [
             ("backbone.ohc", self.ohc.d_model),
             ("backbone.readout", self.readout.d_model),
             ("backbone.local_attention", self.local_attention.d),
-            (
-                "backbone.local_attention heads × head_dim",
-                self.local_attention.heads * self.local_attention.head_dim,
-            ),
+            ("backbone.local_attention heads × head_dim", self.local_attention.heads * self.local_attention.head_dim),
+            ("backbone.relay_attention", self.relay_attention.d),
+            ("backbone.relay_attention heads × head_dim", self.relay_attention.heads * self.relay_attention.head_dim),
             ("backbone.wavelet", self.wavelet.d_model),
             ("backbone.lngram", self.lngram.d_model),
             ("backbone.gdn2", self.gdn2.d_model),
             ("backbone.swiglu", self.swiglu.d_model),
         ];
         check_widths(&widths, self.d_model)?;
+        check_widths(&[("backbone.relay_init", self.relay_init.d_model)], self.d_model)?;
         Ok(schedule)
     }
 
@@ -83,6 +95,7 @@ impl Backbone15Config {
                 ohc: self.ohc.init(device),
                 operator: match kind {
                     OperatorKind::LocalAttention => StageOperator::LocalAttention(self.local_attention.init(device)),
+                    OperatorKind::LocalGlobalRelaySparse => StageOperator::LocalGlobalRelaySparse(self.relay_attention.init(device)),
                     OperatorKind::Wavelet => StageOperator::Wavelet(self.wavelet.init(device)),
                     OperatorKind::Lngram => StageOperator::Lngram(self.lngram.init(device)),
                     OperatorKind::Gdn2 => StageOperator::Gdn2(self.gdn2.init(device)),
@@ -92,6 +105,7 @@ impl Backbone15Config {
             .collect();
         Ok(Backbone15 {
             stages,
+            relay_init: self.relay_init.init(device),
             early_readout: self.readout.init(device),
             final_readout: self.readout.init(device),
         })
@@ -109,6 +123,7 @@ pub(crate) fn check_widths(widths: &[(&'static str, usize)], d_model: usize) -> 
 #[derive(Module, Debug)]
 pub enum StageOperator {
     LocalAttention(LocalAttention),
+    LocalGlobalRelaySparse(LocalGlobalRelayAttention),
     Wavelet(WaveletDyn),
     Lngram(Lngram),
     Gdn2(Gdn2Bidirectional),
@@ -119,6 +134,7 @@ impl StageOperator {
     pub fn kind(&self) -> OperatorKind {
         match self {
             StageOperator::LocalAttention(_) => OperatorKind::LocalAttention,
+            StageOperator::LocalGlobalRelaySparse(_) => OperatorKind::LocalGlobalRelaySparse,
             StageOperator::Wavelet(_) => OperatorKind::Wavelet,
             StageOperator::Lngram(_) => OperatorKind::Lngram,
             StageOperator::Gdn2(_) => OperatorKind::Gdn2,
@@ -126,10 +142,10 @@ impl StageOperator {
         }
     }
 
-    /// `[B, T, d] → [B, T, d]`; documents stay separate and padded outputs are exactly 0.
-    pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
+    pub(crate) fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         match self {
             StageOperator::LocalAttention(operator) => operator.forward(u, layout),
+            StageOperator::LocalGlobalRelaySparse(_) => panic!("hybrid attention requires the relay sidecar"),
             StageOperator::Wavelet(operator) => operator.forward(u, layout),
             StageOperator::Lngram(operator) => operator.forward(u, layout),
             StageOperator::Gdn2(operator) => operator.forward(u, layout),
@@ -146,9 +162,27 @@ pub struct BackboneStage {
 }
 
 impl BackboneStage {
-    /// `[B, T, 4, d] → [B, T, 4, d]`.
-    pub fn forward(&self, streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
+    fn forward(&self, streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
         self.ohc.forward(streams, |u| self.operator.forward(u, layout))
+    }
+
+    /// `[B,T,4,d]` plus `[documents,16,4,d]`; non-hybrid stages pass relays through by identity.
+    pub fn forward_with_relays(
+        &self,
+        streams: Tensor<4>,
+        relays: Tensor<4>,
+        layout: &BatchLayout,
+    ) -> (Tensor<4>, Tensor<4>) {
+        match &self.operator {
+            StageOperator::LocalGlobalRelaySparse(operator) => {
+                let source_read = self.ohc.read(streams);
+                let relay_read = self.ohc.read(relays);
+                let (source_result, relay_result) =
+                    operator.forward(source_read.work.clone(), relay_read.work.clone(), layout);
+                (self.ohc.write(source_read, source_result), self.ohc.write(relay_read, relay_result))
+            }
+            _ => (self.forward(streams, layout), relays),
+        }
     }
 }
 
@@ -159,6 +193,8 @@ pub struct BackboneOutput {
     pub h_early: Tensor<3>,
     /// Readout after stage 15.
     pub h_final: Tensor<3>,
+    /// Persistent relay streams after stage 15 `[documents,16,4,d]`.
+    pub relays_final: Tensor<4>,
 }
 
 #[derive(Module, Debug)]
@@ -167,6 +203,8 @@ pub struct Backbone15 {
     pub stages: Vec<BackboneStage>,
     pub early_readout: OhcReadout,
     pub final_readout: OhcReadout,
+    /// Learned relay initialization, broadcast independently to each document.
+    pub relay_init: RelayStreamInit,
 }
 
 impl Backbone15 {
@@ -179,16 +217,29 @@ impl Backbone15 {
         self.forward_observed(streams, layout, |_, _| {})
     }
 
-    /// [`forward`](Self::forward) that also passes the streams after each stage `l = 1..=15` to `observe`.
+    /// Runs the backbone with the trainable relay sidecar initialized once per document.
     pub fn forward_observed(
         &self,
+        streams: Tensor<4>,
+        layout: &BatchLayout,
+        observe: impl FnMut(usize, &Tensor<4>),
+    ) -> BackboneOutput {
+        let documents = layout.host.documents_per_row().iter().map(Vec::len).sum();
+        let relays = self.relay_init.forward(documents);
+        self.forward_observed_with_relays(streams, relays, layout, observe)
+    }
+
+    /// Runs the backbone with an existing relay state that persists across calls.
+    pub fn forward_observed_with_relays(
+        &self,
         mut streams: Tensor<4>,
+        mut relays: Tensor<4>,
         layout: &BatchLayout,
         mut observe: impl FnMut(usize, &Tensor<4>),
     ) -> BackboneOutput {
         let mut h_early = None;
         for (index, stage) in self.stages.iter().enumerate() {
-            streams = stage.forward(streams, layout);
+            (streams, relays) = stage.forward_with_relays(streams, relays, layout);
             let number = index + 1;
             observe(number, &streams);
             if number == EARLY_BANK_STAGE {
@@ -199,6 +250,7 @@ impl Backbone15 {
         BackboneOutput {
             h_early: h_early.expect("the early bank stage is inside the backbone"),
             h_final: self.final_readout.readout(streams),
+            relays_final: relays,
         }
     }
 }

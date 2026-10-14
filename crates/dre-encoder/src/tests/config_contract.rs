@@ -26,12 +26,12 @@ fn config_contract_defaults_are_spec_values() {
     assert_eq!(backbone.schedule.len(), 15);
     let names: Vec<&str> = backbone.schedule.iter().map(|kind| kind.name()).collect();
     let spec_names = [
-        "local", "wavelet", "lngram", "gdn2_bidir", "swiglu", //
-        "local", "wavelet", "lngram", "gdn2_bidir", "swiglu", //
         "local", "wavelet", "lngram", "gdn2_bidir", "swiglu",
+        "local_global_relay_sparse", "wavelet", "lngram", "gdn2_bidir", "swiglu",
+        "local_global_relay_sparse", "wavelet", "lngram", "gdn2_bidir", "swiglu",
     ];
     assert_eq!(names, spec_names);
-    assert_eq!(schedule.letters(), "LWNDF".repeat(3));
+    assert_eq!(schedule.letters(), "LWNDFHWNDFHWNDF");
     assert_eq!(STREAMS, 4, "residual_streams");
     assert_eq!(ROTATION_LOGITS, 8, "hyperconnections: oHC_SO4 (two unit quaternions from 8 logits)");
     assert_eq!(backbone.ohc.d_model, 512);
@@ -42,6 +42,12 @@ fn config_contract_defaults_are_spec_values() {
     assert_eq!(backbone.local_attention.head_dim, 64);
     assert_eq!(backbone.local_attention.radius, 128);
     assert_eq!(backbone.local_attention.d, 512);
+    assert_eq!(backbone.relay_attention.heads, 8);
+    assert_eq!(backbone.relay_attention.head_dim, 64);
+    assert_eq!(backbone.relay_attention.radius, 128);
+    assert_eq!(backbone.relay_attention.d, 512);
+    assert_eq!(backbone.relay_init.relay_slots, 16);
+    assert_eq!(backbone.relay_init.d_model, 512);
 
     // wavelet: {levels: 4, bands: 5, gate_groups: 8, gates: sigmoid, filter_family: db10, filter_taps: 20,
     //           transform: undecimated}; each group spans 64 channels (§0 `g_wave`).

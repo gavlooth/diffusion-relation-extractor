@@ -1,17 +1,22 @@
-//! `schedule_builder` (PLAN §7, M3): the builder accepts only `[L,W,N,D,F]×3` and names what is wrong otherwise.
+//! Schedule acceptance for the corrected 15-stage architecture.
 
 use dre_core::gpu_device;
 
 use crate::{Backbone15Config, EncoderConfig, EncoderConfigError, OperatorKind, Schedule, ScheduleError, spec_schedule};
 
-use OperatorKind::{Gdn2 as D, LocalAttention as L, Lngram as N, SwiGlu as F, Wavelet as W};
+use OperatorKind::{Gdn2 as D, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
 
 #[test]
 fn schedule_builder_accepts_the_spec_schedule() {
     let schedule = Schedule::new(&spec_schedule()).expect("spec schedule");
-    assert_eq!(schedule.letters(), "LWNDFLWNDFLWNDF");
+    assert_eq!(schedule.letters(), "LWNDFHWNDFHWNDF");
     assert_eq!(schedule.kinds().len(), 15);
-    for kind in OperatorKind::ALL {
+    assert_eq!(schedule.kinds()[0], L, "stage 1 has no relay input");
+    assert_eq!(schedule.kinds()[5], H, "stage 6 is relay sparse attention");
+    assert_eq!(schedule.kinds()[10], H, "stage 11 is relay sparse attention");
+    assert_eq!(schedule.count(L), 1);
+    assert_eq!(schedule.count(H), 2);
+    for kind in [W, N, D, F] {
         assert_eq!(schedule.count(kind), 3, "{kind:?}");
     }
 }
@@ -26,7 +31,7 @@ fn schedule_builder_refuses_missing_operator_kinds() {
     assert!(message.contains("D (Gdn2)"), "the error names the missing kind: {message}");
 
     let only_three_kinds: Vec<OperatorKind> = (0..5).flat_map(|_| [L, W, N]).collect();
-    assert_eq!(Schedule::new(&only_three_kinds).unwrap_err(), ScheduleError::MissingKinds(vec![D, F]));
+    assert_eq!(Schedule::new(&only_three_kinds).unwrap_err(), ScheduleError::MissingKinds(vec![D, F, H]));
     assert_eq!(Schedule::new(&[]).unwrap_err(), ScheduleError::MissingKinds(OperatorKind::ALL.to_vec()));
 }
 
@@ -66,7 +71,7 @@ fn schedule_builder_refuses_other_stage_counts_and_orders() {
 
     let mut swapped = spec_schedule();
     swapped.swap(0, 1);
-    assert_eq!(Schedule::new(&swapped).unwrap_err(), ScheduleError::Order("WLNDFLWNDFLWNDF".to_string()));
+    assert_eq!(Schedule::new(&swapped).unwrap_err(), ScheduleError::Order("WLNDFHWNDFHWNDF".to_string()));
 }
 
 #[test]
@@ -79,12 +84,25 @@ fn schedule_builder_refusal_stops_initialization() {
         other => panic!("expected a missing-kind error, got {:?}", other.map(|_| ())),
     }
 
-    let config = Backbone15Config::new().with_schedule(vec![L, W, N, D, F]);
-    assert_eq!(config.init(&device).unwrap_err(), EncoderConfigError::Schedule(ScheduleError::LngramCount(1)));
+    let mut too_few_lngrams = spec_schedule();
+    too_few_lngrams[12] = W;
+    let config = Backbone15Config::new().with_schedule(too_few_lngrams);
+    assert_eq!(config.init(&device).unwrap_err(), EncoderConfigError::Schedule(ScheduleError::LngramCount(2)));
 
     let config = EncoderConfig::new().with_embedding(crate::FactorizedEmbeddingConfig::new().with_d_model(256));
     assert_eq!(
         config.validate().unwrap_err(),
         EncoderConfigError::Width { component: "embedding", width: 256, d_model: 512 }
     );
+    let config = EncoderConfig::new().with_backbone(
+        Backbone15Config::new().with_relay_init(dre_ohc::RelayStreamInitConfig::new().with_relay_slots(8)),
+    );
+    assert_eq!(config.validate().unwrap_err(), EncoderConfigError::RelaySlots(8));
+
+    let config = EncoderConfig::new().with_backbone(
+        Backbone15Config::new().with_relay_attention(
+            dre_attention::LocalGlobalRelayAttentionConfig::new().with_radius(64),
+        ),
+    );
+    assert_eq!(config.validate().unwrap_err(), EncoderConfigError::RelayRadius(64));
 }

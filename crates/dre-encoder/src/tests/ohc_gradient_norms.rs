@@ -18,9 +18,20 @@ fn single_stream(
     final_norm: &RmsNorm,
 ) -> Tensor<3> {
     let mut x = encoder.embedding.forward(ids, layout);
+    let documents = layout.host.documents_per_row().iter().map(Vec::len).sum();
+    let relay_streams = encoder.backbone.relay_init.forward(documents);
+    let mut relays = relay_streams.mean_dim(2).squeeze_dim::<3>(2);
     for (stage, norm) in encoder.backbone.stages.iter().zip(norms) {
-        x = x.clone() + stage.operator.forward(norm.forward(x), layout);
+        let work = norm.forward(x.clone());
+        if let crate::StageOperator::LocalGlobalRelaySparse(operator) = &stage.operator {
+            let (source_update, relay_update) = operator.forward(work, relays, layout);
+            x = x + source_update;
+            relays = relay_update;
+        } else {
+            x = x.clone() + stage.operator.forward(work, layout);
+        }
     }
+    x = x + relays.sum().reshape([1, 1, 1]);
     final_norm.forward(x)
 }
 

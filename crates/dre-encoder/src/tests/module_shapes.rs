@@ -67,6 +67,11 @@ impl Expected {
         self.rms_norm(&format!("{prefix}.norm"), d);
     }
 
+    fn relay_attention(&mut self, prefix: &str, d: usize) {
+        for projection in ["source_query", "source_key", "source_value", "source_output", "relay_query", "relay_key", "relay_value", "relay_output"] {
+            self.linear(&format!("{prefix}.{projection}"), d, d, true);
+        }
+    }
     fn local_attention(&mut self, prefix: &str, config: &LocalAttentionConfig) {
         let d = config.heads * config.head_dim;
         for projection in ["query", "key", "value", "output"] {
@@ -138,15 +143,17 @@ impl Expected {
             self.ohc_stage(&format!("{stage}.ohc"), config.d_model);
             let operator = format!("{stage}.operator");
             match kind {
-                OperatorKind::LocalAttention => {
-                    self.local_attention(&format!("{operator}.LocalAttention"), &config.local_attention)
-                }
+                OperatorKind::LocalAttention => self.local_attention(&format!("{operator}.LocalAttention"), &config.local_attention),
+                OperatorKind::LocalGlobalRelaySparse => self.relay_attention(&format!("{operator}.LocalGlobalRelaySparse"), config.d_model),
                 OperatorKind::Wavelet => self.wavelet(&format!("{operator}.Wavelet"), &config.wavelet),
                 OperatorKind::Lngram => self.lngram(&format!("{operator}.Lngram"), &config.lngram),
                 OperatorKind::Gdn2 => self.gdn2(&format!("{operator}.Gdn2"), &config.gdn2),
                 OperatorKind::SwiGlu => self.swiglu(&format!("{operator}.SwiGlu"), &config.swiglu),
             }
         }
+        self.add(format!("{prefix}.relay_init.relay_vectors"), &[16, config.d_model]);
+        self.add(format!("{prefix}.relay_init.scales"), &[STREAMS, config.d_model]);
+        self.add(format!("{prefix}.relay_init.offsets"), &[STREAMS, config.d_model]);
         self.readout(&format!("{prefix}.early_readout"), config.d_model);
         self.readout(&format!("{prefix}.final_readout"), config.d_model);
     }

@@ -1,18 +1,20 @@
-//! Document encoder: factorized embedding, four-stream oHC backbone of 15 stages, early and final banks.
+//! Document encoder: 15-stage oHC backbone, persistent document relay sidecar and source-only early/final banks.
 //!
 //! ```text
 //! input_ids [B,T] (read only)
-//!   -> FactorizedEmbedding  [V,256] lookup, 256->512 projection        (spec §1.2)
-//!   -> StreamInit           [B,T,4,512]                                (spec §1.2, dre-ohc)
-//!   -> Backbone15           [L,W,N,D,F]x3, each stage oHC read -> operator -> oHC write   (spec §2, §2.1)
-//!        after stage 5:  OhcReadout -> H_early [B,T,512]               (spec §4)
-//!        after stage 15: OhcReadout -> H_final [B,T,512]
+//!   -> FactorizedEmbedding  [V,256] lookup, 256->512 projection
+//!   -> StreamInit           [B,T,4,512]
+//!   -> Backbone15           [L,W,N,D,F,H,W,N,D,F,H,W,N,D,F]
+//!        -> RelayStreamInit [documents,16,4,512] (one relay bank per document)
+//!        H stages 6 and 11 read/write both stream banks through oHC;
+//!        other stages leave relay state unchanged
+//!        after stage 5:  H_early [B,T,512]
+//!        after stage 15: H_final [B,T,512], relays_final [documents,16,4,512]
 //! ```
 //!
-//! Operators: `L` local attention (spec §3.1, `dre-attention`), `W` dynamic undecimated wavelet (§3.2,
-//! `dre-wavelet`), `N` Lngram (§3.3, `dre-lngram`), `D` bidirectional GDN-2 (§3.4, `dre-gdn2`), `F` SwiGLU
-//! (§3.5, [`SwiGluStage`]). The only feed-forward networks are the three `F` stages; no hidden FFN follows any
-//! other stage. Every operator keeps documents of a packed row separate and returns exactly 0 at padding.
+//! Operators: `L` local attention, `H` local + global relay sparse attention, `W` dynamic wavelet,
+//! `N` Lngram, `D` bidirectional GDN-2 and `F` SwiGLU. The three `F` stages are the only FFNs. Attention
+//! and relay keys remain isolated by document, including documents packed into the same row.
 
 mod backbone;
 mod embedding;

@@ -99,6 +99,8 @@ pub struct ParameterCounts {
     pub token_projection: usize,
     /// Four-stream scales and offsets.
     pub stream_init: usize,
+    /// Learned relay slots and four-stream initialization.
+    pub relay_init: usize,
     pub stages: Vec<StageParameterCount>,
     pub early_readout: usize,
     pub final_readout: usize,
@@ -111,6 +113,7 @@ impl ParameterCounts {
             token_table: encoder.embedding.table.num_params(),
             token_projection: encoder.embedding.projection.num_params(),
             stream_init: encoder.stream_init.num_params(),
+            relay_init: backbone.relay_init.num_params(),
             stages: backbone
                 .stages
                 .iter()
@@ -132,9 +135,9 @@ impl ParameterCounts {
         self.stages.iter().filter(|stage| stage.kind == kind).map(|stage| stage.operator).sum()
     }
 
-    /// Sum over every oHC part: stream init, the 15 stage wrappers and both readouts.
+    /// Sum over every oHC part: source/relay initialization, the 15 stage wrappers and both readouts.
     pub fn ohc_total(&self) -> usize {
-        self.stream_init + self.stages.iter().map(|stage| stage.ohc).sum::<usize>() + self.early_readout + self.final_readout
+        self.stream_init + self.relay_init + self.stages.iter().map(|stage| stage.ohc).sum::<usize>() + self.early_readout + self.final_readout
     }
 
     pub fn total(&self) -> usize {
@@ -155,7 +158,8 @@ impl fmt::Display for ParameterCounts {
             line(f, &format!("{} operators ({})", kind.name(), kind.letter()), self.operator_total(kind))?;
         }
         line(f, "oHC (init, 15 stages, readouts)", self.ohc_total())?;
-        line(f, "  stream init", self.stream_init)?;
+        line(f, "  source stream init", self.stream_init)?;
+        line(f, "  relay stream init", self.relay_init)?;
         for stage in &self.stages {
             line(f, &format!("  stage {:>2} {} oHC", stage.stage, stage.kind.letter()), stage.ohc)?;
         }

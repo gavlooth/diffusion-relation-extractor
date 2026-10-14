@@ -25,9 +25,12 @@ Implemented (spec §6.3, normative): `u_f = (1 − rho_f) E_MASK,f + rho_f Σ_v 
 `q = RMSNorm(p + Σ_f W_f u_f + E_step(s))`; update §6.5 `Z_{s+1} = (1 − η) Z_s + η softmax(ℓ/τ)`,
 `rho_{s+1} = clip(rho_s + δ, 0, 1)`, `η = 0.5`, `δ = 1/K_diff`, `K_diff = 4` (≤ 8).
 
-**Global reads.** `a = q + W_O softmax(W_Q RMSNorm(q) K_earlyᵀ / √64 + mask) V_early`; graph update;
-`b = â + (same with K_final, V_final)`. Exact softmax over every valid position of the slot's document; Burn
-`attention` with a `[B,heads,C,T]` mask (`C` = slot chunk).
+**Sparse global attention (`S1`, `S2`, spec §4.1).** Two modules, `SparseGlobalAttention1` (stage-5 bank) and
+`SparseGlobalAttention2` (stage-15 bank) in `src/sparse_global_attention.rs`, each with its own `W_Q,W_K,W_V,W_O`:
+`a = q + W_O softmax(W_Q RMSNorm(q) K_earlyᵀ / √64 + mask) V_early` (`S1`); graph update;
+`b = â + (same with S2's K_final, V_final)` (`S2`). Each module projects its bank once per batch
+(`project_bank`, called by `AnnotationDenoiser::prepare`). Exact softmax over every valid position of the slot's
+document; Burn `attention` with a `[B,heads,C,T]` mask (`C` = slot chunk). `M = 0` runs neither layer.
 
 ## Adaptations of the papers made by the spec (not by this crate)
 
@@ -63,7 +66,8 @@ Implemented (spec §6.3, normative): `u_f = (1 − rho_f) E_MASK,f + rho_f Σ_v 
 - **`NO_RELATION` weighting**: weight 0.25 vs 1 for labeled relations (config), all hard negatives kept.
 - **Decode**: label `argmax Z_rel` of the final state, probability temperature-scaled `Z` (`T_cal = 1` until
   calibration, M14), evidence `argmax_{s≤e} log Z_start[s] + log Z_end[e]` inside the document.
-- **Baseline head** (phase 1): `ℓ = W_rel RMSNorm(p + CrossAttn(p; K_final, V_final))` with its own bank projection.
+- **Baseline head** (phase 1): `ℓ = W_rel RMSNorm(p + CrossAttn(p; K_final, V_final))`, the read being the head's
+  own `SparseGlobalAttention2` instance (separate parameters from the denoiser's).
 - Optional input-embedding skip into `K_early/V_early` (§4 "optionally") is not included: the encoder interface
   provides only `H_early, H_final`.
 

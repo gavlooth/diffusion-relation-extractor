@@ -1,6 +1,5 @@
-//! `backbone_contract` (PLAN §7, spec §2, §15.2): 15 stages, schedule `[L,W,N,D,F]×3`, 3 Lngram, 3 SwiGLU, no
-//! other FFN, 4 streams, `d = 512` everywhere, banks after stages 5 and 15; plus the spec §12.1 parameter
-//! subtotals.
+//! `backbone_contract`: corrected 15-stage schedule, 16 persistent relay slots, 3 Lngram, 3 SwiGLU, no extra FFN,
+//! four-stream oHC, source-only banks and parameter subtotals.
 
 use burn::prelude::*;
 use dre_core::gpu_device;
@@ -22,20 +21,21 @@ fn backbone_contract_default_encoder() {
     // Stage count and schedule.
     assert_eq!(backbone.stages.len(), 15);
     let letters: String = backbone.schedule().iter().map(|kind| kind.letter()).collect();
-    assert_eq!(letters, "LWNDF".repeat(3));
+    assert_eq!(letters, "LWNDFHWNDFHWNDF");
 
     // Module counts on the built module tree (independent of the schedule list).
     for (type_name, count) in [
         ("Lngram", 3),
         ("SwiGlu", 3),
         ("SwiGluStage", 3),
-        ("LocalAttention", 3),
+        ("LocalAttention", 1),
+        ("LocalGlobalRelayAttention", 2),
         ("WaveletDyn", 3),
         ("Gdn2Bidirectional", 3),
         ("OhcStage", 15),
         ("OhcReadout", 2),
         ("StreamInit", 1),
-        ("FactorizedEmbedding", 1),
+        ("RelayStreamInit", 1),
         ("BackboneStage", 15),
     ] {
         assert_eq!(module_count(&encoder, type_name), count, "count_modules({type_name})");
@@ -86,6 +86,7 @@ fn backbone_contract_default_encoder() {
     assert_eq!(observed, expected);
     assert_eq!(output.h_early.dims(), [batch, tokens, d]);
     assert_eq!(output.h_final.dims(), [batch, tokens, d]);
+    assert_eq!(output.relays_final.dims(), [3, 16, STREAMS, d]);
 
     let h_early = host(output.h_early);
     let h_final = host(output.h_final);
@@ -131,8 +132,11 @@ fn backbone_contract_spec_parameter_subtotals() {
     assert_eq!(swiglu, 3 * 3 * 512 * 1024, "three SwiGLUs (4.72M)");
 
     let attention = sum(&|path| path.contains(".operator.LocalAttention.") && path.ends_with(".weight"));
-    assert_eq!(attention, 3 * 4 * 512 * 512, "three local attention projections, ignoring biases (3.15M)");
-    assert_eq!(counts.operator_total(OperatorKind::LocalAttention), attention + 3 * 4 * 512, "plus 4 biases each");
+    assert_eq!(attention, 4 * 512 * 512, "stage-1 local projections");
+    assert_eq!(counts.operator_total(OperatorKind::LocalAttention), attention + 4 * 512, "plus projection biases");
+    let relay_attention = sum(&|path| path.contains(".operator.LocalGlobalRelaySparse.") && path.ends_with(".weight"));
+    assert_eq!(relay_attention, 2 * 8 * 512 * 512, "two stages with separate source and relay Q/K/V/O projections");
+    assert_eq!(counts.operator_total(OperatorKind::LocalGlobalRelaySparse), relay_attention + 2 * 8 * 512, "plus projection biases");
 
     let wavelet = sum(&|path| path.contains(".operator.Wavelet.") && path.ends_with(".weight"));
     assert_eq!(wavelet, 3 * (3 * 512 * 512 + 5 * 8 * 512), "three WNet-Dyn projections/gates (2.42M)");
@@ -144,21 +148,21 @@ fn backbone_contract_spec_parameter_subtotals() {
     let discretizers = sum(&|path| path.contains(".operator.Lngram.discretizer.weight"));
     assert_eq!(discretizers, 3 * 512 * 256, "three Lngram discretizers (0.39M)");
 
-    // The spec's known subtotal adds the denoiser's two global cross-attentions (2 · 4 · 512²), which are not
-    // part of the encoder.
-    let known = embedding + swiglu + attention + wavelet + tables + discretizers;
+    // The denoiser's two global cross-attentions remain separate from encoder relay attention.
+    let known = embedding + swiglu + attention + relay_attention + counts.relay_init + wavelet + tables + discretizers;
     let global_reads = 2 * 4 * 512 * 512;
-    assert_eq!(known + global_reads, 53_145_600);
-    assert_eq!(((known + global_reads) as f64 / 1e4).round() / 100.0, 53.15, "spec §12.1: about 53.15M");
+    assert_eq!(known + global_reads, 55_255_040);
+    assert_eq!(((known + global_reads) as f64 / 1e4).round() / 100.0, 55.26);
 
     print!("{counts}");
     println!("spec §12.1 known subtotal inside the encoder: {known}");
     println!(
-        "not in the spec subtotals: Lngram readouts/norms {}, GDN-2 {}, oHC {}, attention biases {}",
+        "not in the spec subtotals: Lngram readouts/norms {}, GDN-2 {}, oHC {}, attention projection biases {}",
         counts.operator_total(OperatorKind::Lngram) - tables - discretizers,
         counts.operator_total(OperatorKind::Gdn2),
         counts.ohc_total(),
-        counts.operator_total(OperatorKind::LocalAttention) - attention,
+        counts.operator_total(OperatorKind::LocalAttention) - attention
+            + counts.operator_total(OperatorKind::LocalGlobalRelaySparse) - relay_attention,
     );
     assert_eq!(counts.total(), encoder.num_params());
 }

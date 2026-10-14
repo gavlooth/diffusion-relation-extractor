@@ -6,8 +6,8 @@
 //! ℓ = W_rel RMSNorm(b) + c                              [B, M, R], zero at padded slots
 //! ```
 //!
-//! Train with [`crate::training::relation_loss`] at temperature 1. The bank projection is the head's own; the
-//! denoiser of phase 2 has separate banks.
+//! Train with [`crate::training::relation_loss`] at temperature 1. The read is the head's own instance of the
+//! stage-15 layer type [`SparseGlobalAttention2`]; the denoiser of phase 2 has separate layers and parameters.
 
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
@@ -15,7 +15,7 @@ use dre_core::BatchLayout;
 
 use crate::entities::PairFeatures;
 use crate::plan::SlotTensors;
-use crate::read::{GlobalRead, GlobalReadConfig, split_heads};
+use crate::sparse_global_attention::{SparseGlobalAttention2, SparseGlobalAttentionConfig};
 
 #[derive(Config, Debug)]
 pub struct BaselineHeadConfig {
@@ -31,30 +31,20 @@ pub struct BaselineHeadConfig {
 
 impl BaselineHeadConfig {
     pub fn init(&self, device: &Device) -> BaselineRelationHead {
-        let width = self.heads * self.head_dim;
+        let read = SparseGlobalAttentionConfig::new().with_hidden(self.hidden).with_heads(self.heads).with_head_dim(self.head_dim);
         BaselineRelationHead {
-            key: LinearConfig::new(self.hidden, width).init(device),
-            value: LinearConfig::new(self.hidden, width).init(device),
-            read: GlobalReadConfig::new()
-                .with_hidden(self.hidden)
-                .with_heads(self.heads)
-                .with_head_dim(self.head_dim)
-                .init(device),
+            read: SparseGlobalAttention2::new(&read, device),
             norm: RmsNormConfig::new(self.hidden).init(device),
             output: LinearConfig::new(self.hidden, self.labels).init(device),
-            heads: self.heads,
         }
     }
 }
 
 #[derive(Module, Debug)]
 pub struct BaselineRelationHead {
-    pub key: Linear,
-    pub value: Linear,
-    pub read: GlobalRead,
+    pub read: SparseGlobalAttention2,
     pub norm: RmsNorm,
     pub output: Linear,
-    heads: usize,
 }
 
 impl BaselineRelationHead {
@@ -69,15 +59,12 @@ impl BaselineRelationHead {
     ) -> Tensor<3> {
         assert!(slot_chunk > 0, "slot_chunk must be positive");
         let (b, m) = (slots.batch, slots.slots_per_row);
-        let h_final = h_final * layout.valid.clone();
-        let key = split_heads(self.key.forward(h_final.clone()), self.heads);
-        let value = split_heads(self.value.forward(h_final), self.heads);
+        let bank = self.read.project_bank(h_final * layout.valid.clone());
         let chunks = (0..m).step_by(slot_chunk).map(|start| {
             let range = start..(start + slot_chunk).min(m);
             let read = self.read.forward(
                 pairs.pairs.clone().slice([0..b, range.clone()]),
-                key.clone(),
-                value.clone(),
+                &bank,
                 slots.outside_document(range.clone()),
             );
             let valid = slots.slot_valid.clone().slice([0..b, range]).unsqueeze_dim::<3>(2);

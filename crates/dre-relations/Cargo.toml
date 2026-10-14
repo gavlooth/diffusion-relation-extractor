@@ -1,6 +1,6 @@
 [package]
 name = "dre-relations"
-description = "Source-anchored relation slots, global evidence reads and soft annotation diffusion"
+description = "Source-anchored relation slots, the two sparse global-attention layers and soft annotation diffusion"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,3 +10,7 @@ license.workspace = true
 burn.workspace = true
 dre-core.workspace = true
 rand = "=0.9.5"
+
+[dev-dependencies]
+# Fixture tokenizer for the byte-fallback offsets of `large_m`.
+dre-text.workspace = true

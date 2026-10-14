@@ -101,3 +101,18 @@ Signature: claude-opus-5-5 (omp)
   unchecked), D2–D6 still open.
 
 Signature: claude-opus-5-5 (omp)
+
+## 2026-10-14 — Spec v1.2 + v1.3 merge, precision decision D1 (docs only)
+
+- **Changes:** `docs/SPEC.md` is now v1.3 = v1.2 with all 15 edits of `docs/SPEC_v1_3_correction.md` §5 (stages 6
+  and 11 hybrid local + 16 global relay attention; relay sidecar `[B,16,4,512]`; §3.1 split into 3.1.1–3.1.3;
+  A15–A18; CI; §12 subtotal 55,275,520; §13 YAML merged; ref [25]); `docs/SPEC_v1_2.md` removed (sha256
+  `a8d44633…b857`, in history); `docs/spec_v1_2_changes.md` (27 v1.2 changes: 8 docs, 6 implemented, 13 code/test);
+  `PLAN.md` header v1.3, D1 decided (FP32 everywhere, EXP-001 `ACCEPTED_AS_WORKING_BASELINE`, BF16 later on GB10 as
+  M15), §2.3 relay kernel design, gate G7, M4b, v1.2 work items in M9/M12, v1.3 tests in §7. No code or GPU runs.
+- **Code needed besides the relay attention:** `dre-relations` standalone `SparseGlobalAttention1/2` modules
+  owning Q/K/V/O (rename breaks old phase-2 bundles), `M=0` handling, and tests (f64 reference with gradients,
+  `distant_needle` at `T=2048`, bank isolation, score budget/no two-`T`-axis tensor, zero-candidate row); root
+  `src/extract.rs` explicit empty-source error.
+
+Signature: claude-opus-5-5 (omp)
