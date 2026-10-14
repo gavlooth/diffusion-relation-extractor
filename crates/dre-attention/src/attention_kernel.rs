@@ -13,10 +13,59 @@ fn attention_cube_count_with_limits(cubes: usize, max_x: u32, max_y: u32) -> Cub
 
 #[cfg(test)]
 static TEST_MAX_X: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+#[cfg(test)]
+static TEST_SPLIT_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static TEST_LAST_LOGICAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static TEST_LAST_X: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static TEST_LAST_Y: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(test)]
+static TEST_LAST_EXCESS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(test)]
-pub(crate) fn set_test_dispatch_x_limit(limit: Option<u32>) {
-    TEST_MAX_X.store(limit.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TestDispatchGeometry {
+    pub(crate) logical_groups: usize,
+    pub(crate) x: usize,
+    pub(crate) y: usize,
+    pub(crate) excess_groups: usize,
+}
+
+#[cfg(test)]
+pub(crate) struct TestDispatchLimitGuard;
+
+#[cfg(test)]
+impl TestDispatchLimitGuard {
+    pub(crate) fn new(limit: u32) -> Self {
+        TEST_SPLIT_CALLS.store(0, std::sync::atomic::Ordering::Relaxed);
+        TEST_LAST_LOGICAL.store(0, std::sync::atomic::Ordering::Relaxed);
+        TEST_LAST_X.store(0, std::sync::atomic::Ordering::Relaxed);
+        TEST_LAST_Y.store(0, std::sync::atomic::Ordering::Relaxed);
+        TEST_LAST_EXCESS.store(0, std::sync::atomic::Ordering::Relaxed);
+        TEST_MAX_X.store(limit, std::sync::atomic::Ordering::Relaxed);
+        Self
+    }
+
+    pub(crate) fn dispatch_stats(&self) -> (usize, TestDispatchGeometry) {
+        (
+            TEST_SPLIT_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+            TestDispatchGeometry {
+                logical_groups: TEST_LAST_LOGICAL.load(std::sync::atomic::Ordering::Relaxed),
+                x: TEST_LAST_X.load(std::sync::atomic::Ordering::Relaxed),
+                y: TEST_LAST_Y.load(std::sync::atomic::Ordering::Relaxed),
+                excess_groups: TEST_LAST_EXCESS.load(std::sync::atomic::Ordering::Relaxed),
+            },
+        )
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestDispatchLimitGuard {
+    fn drop(&mut self) {
+        TEST_MAX_X.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 pub(super) fn attention_cube_count(client: &Client, cubes: usize) -> CubeCount {
@@ -26,8 +75,23 @@ pub(super) fn attention_cube_count(client: &Client, cubes: usize) -> CubeCount {
         let test_limit = TEST_MAX_X.load(std::sync::atomic::Ordering::Relaxed);
         if test_limit == 0 { max_x } else { max_x.min(test_limit) }
     };
-    attention_cube_count_with_limits(cubes, max_x, max_y)
+    let count = attention_cube_count_with_limits(cubes, max_x, max_y);
+    #[cfg(test)]
+    {
+        let x = cubes.min(max_x.min(u16::MAX as u32) as usize);
+        let y = if x == 0 { 1 } else { cubes.div_ceil(x) };
+        let excess = x * y - cubes;
+        if excess > 0 {
+            TEST_LAST_LOGICAL.store(cubes, std::sync::atomic::Ordering::Relaxed);
+            TEST_LAST_X.store(x, std::sync::atomic::Ordering::Relaxed);
+            TEST_LAST_Y.store(y, std::sync::atomic::Ordering::Relaxed);
+            TEST_LAST_EXCESS.store(excess, std::sync::atomic::Ordering::Relaxed);
+            TEST_SPLIT_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    count
 }
+
 
 fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec) -> (TensorSpec, TensorSpec) {
     (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], q.shape[2]]), q.dtype))

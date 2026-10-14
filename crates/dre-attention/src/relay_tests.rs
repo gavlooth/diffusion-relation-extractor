@@ -290,3 +290,69 @@ fn relay_stage_pair_carries_far_token_information_across_two_hops() {
     assert!(a_first.iter().zip(&b_first).all(|(a, b)| (a - b).abs() < 2e-4));
     assert!(a_second.iter().zip(&b_second).any(|(a, b)| (a - b).abs() > 1e-5));
 }
+
+#[test]
+fn hybrid_source_attention_forced_split_matches_forward_and_backward_oracle() {
+    let device = gpu_device().autodiff();
+    let (tokens, heads, documents) = (32usize, 3usize, 1usize);
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
+    let make = |n: usize, seed: usize| -> Vec<f32> {
+        (0..n).map(|i| ((i * 31 + seed) as f32 * 0.0021).sin()).collect()
+    };
+    let source = |seed| Tensor::<4>::from_data(
+        TensorData::new(make(tokens * heads * 64, seed), [1, heads, tokens, 64]),
+        &device,
+    ).require_grad();
+    let relay = |seed| Tensor::<4>::from_data(
+        TensorData::new(make(documents * heads * 16 * 64, seed), [documents, heads, 16, 64]),
+        &device,
+    ).require_grad();
+    let q = source(1);
+    let k = source(2);
+    let v = source(3);
+    let rk = relay(4);
+    let rv = relay(5);
+    let q_ref = source(1);
+    let k_ref = source(2);
+    let v_ref = source(3);
+    let rk_ref = relay(4);
+    let rv_ref = relay(5);
+    let upstream = Tensor::<4>::from_data(
+        TensorData::new(make(tokens * heads * 64, 17), [1, heads, tokens, 64]),
+        &device,
+    );
+    let expected = burn_source_oracle(
+        q_ref.clone(), k_ref.clone(), v_ref.clone(), rk_ref.clone(), rv_ref.clone(), &layout,
+    );
+    let dispatch = crate::attention_kernel::TestDispatchLimitGuard::new(2);
+    let (actual, _) = crate::relay_attention_kernel::run_relay_windowed_attention(
+        q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+    );
+    let actual_grads = (actual.clone() * upstream.clone()).sum().backward();
+    let expected_grads = (expected.clone() * upstream).sum().backward();
+    device.sync().unwrap();
+
+    let (split_dispatches, geometry) = dispatch.dispatch_stats();
+    assert_eq!(split_dispatches, 2, "expected forward and shared source-backward split launches");
+    assert_eq!(geometry.logical_groups, 3);
+    assert_eq!((geometry.x, geometry.y, geometry.excess_groups), (2, 2, 1));
+
+    let actual_values = actual.into_data().try_to_vec::<f32>().unwrap();
+    let expected_values = expected.into_data().try_to_vec::<f32>().unwrap();
+    for (index, (actual, expected)) in actual_values.iter().zip(&expected_values).enumerate() {
+        assert!((actual - expected).abs() < 8e-4, "output[{index}]: {actual} != {expected}");
+    }
+    for (name, actual, expected) in [
+        ("q", q.grad(&actual_grads).unwrap(), q_ref.grad(&expected_grads).unwrap()),
+        ("k", k.grad(&actual_grads).unwrap(), k_ref.grad(&expected_grads).unwrap()),
+        ("v", v.grad(&actual_grads).unwrap(), v_ref.grad(&expected_grads).unwrap()),
+        ("relay_k", rk.grad(&actual_grads).unwrap(), rk_ref.grad(&expected_grads).unwrap()),
+        ("relay_v", rv.grad(&actual_grads).unwrap(), rv_ref.grad(&expected_grads).unwrap()),
+    ] {
+        let actual = actual.into_data().try_to_vec::<f32>().unwrap();
+        let expected = expected.into_data().try_to_vec::<f32>().unwrap();
+        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            assert!((actual - expected).abs() < 1e-3, "{name}[{index}]: {actual} != {expected}");
+        }
+    }
+}

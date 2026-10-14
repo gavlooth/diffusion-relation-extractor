@@ -339,10 +339,10 @@ fn m0b_attention_timing() {
 }
 
 #[test]
-fn local_source_attention_guards_dispatch_padding_across_injected_x_limit() {
+fn local_source_attention_forced_split_matches_forward_and_backward_oracle() {
     use dre_core::{BatchLayout, DocumentLayout};
 
-    let device = gpu_device();
+    let device = gpu_device().autodiff();
     let tokens = 32usize;
     let heads = 3usize;
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
@@ -352,19 +352,43 @@ fn local_source_attention_guards_dispatch_padding_across_injected_x_limit() {
     let tensor = |seed| Tensor::<4>::from_data(
         TensorData::new(values(seed), [1, heads, tokens, 64]),
         &device,
-    );
+    ).require_grad();
     let q = tensor(1);
     let k = tensor(2);
     let v = tensor(3);
-    let expected = crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
-    crate::attention_kernel::set_test_dispatch_x_limit(Some(2));
-    let (output, _) = crate::attention_kernel::run_attention(q, k, v, &layout, 128);
-    crate::attention_kernel::set_test_dispatch_x_limit(None);
+    let q_ref = tensor(1);
+    let k_ref = tensor(2);
+    let v_ref = tensor(3);
+    let upstream = Tensor::<4>::from_data(
+        TensorData::new(values(17), [1, heads, tokens, 64]),
+        &device,
+    );
+    let expected = crate::oracle::oracle_windowed_attention(q_ref.clone(), k_ref.clone(), v_ref.clone(), &layout, 128);
+    let dispatch = crate::attention_kernel::TestDispatchLimitGuard::new(2);
+    let (actual, _) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+    let actual_grads = (actual.clone() * upstream.clone()).sum().backward();
+    let expected_grads = (expected.clone() * upstream).sum().backward();
     device.sync().unwrap();
-    let output = output.into_data().try_to_vec::<f32>().unwrap();
-    let expected = expected.into_data().try_to_vec::<f32>().unwrap();
-    assert_eq!(output.len(), heads * tokens * 64);
-    for (index, (actual, expected)) in output.iter().zip(&expected).enumerate() {
+
+    let (split_dispatches, geometry) = dispatch.dispatch_stats();
+    assert_eq!(split_dispatches, 2, "expected forward and shared dQ/dK-backward split launches");
+    assert_eq!(geometry.logical_groups, 3);
+    assert_eq!((geometry.x, geometry.y, geometry.excess_groups), (2, 2, 1));
+
+    let actual_values = actual.into_data().try_to_vec::<f32>().unwrap();
+    let expected_values = expected.into_data().try_to_vec::<f32>().unwrap();
+    for (index, (actual, expected)) in actual_values.iter().zip(&expected_values).enumerate() {
         assert!((actual - expected).abs() < 8e-4, "output[{index}]: {actual} != {expected}");
+    }
+    for (name, actual, expected) in [
+        ("q", q.grad(&actual_grads).unwrap(), q_ref.grad(&expected_grads).unwrap()),
+        ("k", k.grad(&actual_grads).unwrap(), k_ref.grad(&expected_grads).unwrap()),
+        ("v", v.grad(&actual_grads).unwrap(), v_ref.grad(&expected_grads).unwrap()),
+    ] {
+        let actual = actual.into_data().try_to_vec::<f32>().unwrap();
+        let expected = expected.into_data().try_to_vec::<f32>().unwrap();
+        for (index, (actual, expected)) in actual.iter().zip(&expected).enumerate() {
+            assert!((actual - expected).abs() < 1e-3, "{name}[{index}]: {actual} != {expected}");
+        }
     }
 }
