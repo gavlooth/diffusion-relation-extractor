@@ -1,7 +1,8 @@
-//! `train_smoke`: a few dozen optimizer steps of phase 1 (encoder + baseline head) and then phase 2 (denoiser) on
+//! `train_smoke`: a few dozen optimizer steps of phase 1 (encoder + baseline head) and then phase 2 (denoiser and
+//! boundary pointer heads on the shared production objective: provided-entity and full-source-query documents) on
 //! the synthetic multilingual task at small `T`, on the GPU, with documents packed into rows of at most 128 tokens
 //! (packing is on by default). Every loss and global gradient norm is finite, packing put several documents into a
-//! row, and the training loss decreases in both phases.
+//! row, every phase-2 step supervised annotation slots, and the training loss decreases in both phases.
 
 use std::path::PathBuf;
 
@@ -60,6 +61,7 @@ fn train_smoke() {
     let denoiser = train(&options(Phase::Denoiser, 30, root.join("phase2"), Some(phase_1))).expect("phase 2 trains");
     check("phase 2", &denoiser, 8);
     assert!(denoiser.steps.iter().all(|s| s.evidence_loss.is_some_and(f64::is_finite)));
+    assert!(denoiser.steps.iter().all(|s| s.slots > 0), "every phase-2 step has provided pairs or source queries");
     assert_eq!(denoiser.manifest.phase, 2);
     std::fs::remove_dir_all(&root).expect("remove the test bundles");
 }

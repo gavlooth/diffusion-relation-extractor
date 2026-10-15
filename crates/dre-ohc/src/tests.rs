@@ -823,3 +823,48 @@ fn ohc_gradients_finite_through_padded_chain() {
         readout.norm.gamma.val().grad(&grads).map(host),
     );
 }
+
+#[test]
+fn exp004_ohc_stream_init_dirty_padding_preserves_parameter_gradients_cpu() {
+    let device=Device::ndarray().autodiff();
+    device.seed(2721);
+    let width=3;
+    let init=StreamInitConfig::new().with_d_model(width).init(&device);
+    for documents in [vec![vec![2,1],vec![1],vec![],vec![]],vec![vec![];4]] {
+        let host_layout=DocumentLayout::packed(documents,4).with_document_padding(4);
+        let valid=host_layout.document_metadata_host().source_valid;
+        let layout=BatchLayout::new(host_layout,&device);
+        let clean=(0..4*4*width).map(|index|if valid[index/width]==0.0 {0.0}
+            else {(index%11) as f32*0.1-0.4}).collect::<Vec<_>>();
+        let sentinels=[f32::NAN,f32::INFINITY,f32::NEG_INFINITY,1e30,-1e30];
+        let dirty=clean.iter().enumerate().map(|(index,&value)|if valid[index/width]==0.0 {
+            sentinels[index%sentinels.len()]
+        } else {value}).collect::<Vec<_>>();
+        let run=|values:&[f32]| {
+            let input=Tensor::<3>::from_data(TensorData::new(values.to_vec(),[4,4,width]),&device).require_grad();
+            let output=init.forward(input.clone(),&layout);
+            let gradients=output.clone().square().sum().backward();
+            (host(output),host(input.grad(&gradients).expect("input gradient")),
+                host(init.scales.val().grad(&gradients).expect("scale gradient")),
+                host(init.offsets.val().grad(&gradients).expect("offset gradient")))
+        };
+        let clean=run(&clean);let dirty=run(&dirty);
+        assert_eq!(dirty,clean,"inactive values must not affect outputs or any trainable gradient");
+        for values in [&dirty.0,&dirty.1,&dirty.2,&dirty.3] {
+            assert!(values.iter().all(|value|value.is_finite()));
+        }
+        for (position,&active) in valid.iter().enumerate() {
+            if active==0.0 {
+                assert!(dirty.0[position*STREAMS*width..(position+1)*STREAMS*width].iter().all(|&value|value==0.0));
+                assert!(dirty.1[position*width..(position+1)*width].iter().all(|&value|value==0.0));
+            }
+        }
+        if valid.iter().all(|&active|active==0.0) {
+            assert!(dirty.2.iter().chain(&dirty.3).all(|&value|value==0.0));
+        } else {
+            assert!(dirty.1.iter().any(|&value|value!=0.0));
+            assert!(dirty.2.iter().any(|&value|value!=0.0));
+            assert!(dirty.3.iter().any(|&value|value!=0.0));
+        }
+    }
+}

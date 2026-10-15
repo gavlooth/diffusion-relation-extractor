@@ -69,16 +69,16 @@ impl BaselineRelationHead {
         if m == 0 {
             return Tensor::empty([b, 0, self.output.weight.dims()[1]], &h_final.device());
         }
-        let bank = self.read.project_bank(h_final * layout.valid.clone());
+        let bank = self.read.project_bank(h_final.mask_fill(layout.valid.clone().lower_elem(0.5),0.0));
         let chunks = (0..m).step_by(slot_chunk).map(|start| {
             let range = start..(start + slot_chunk).min(m);
+            let invalid = slots.slot_valid.clone().slice([0..b,range.clone()]).lower_elem(0.5).unsqueeze_dim::<3>(2);
             let read = self.read.forward(
-                pairs.pairs.clone().slice([0..b, range.clone()]),
+                pairs.pairs.clone().slice([0..b, range.clone()]).mask_fill(invalid.clone(),0.0),
                 &bank,
                 slots.outside_document(range.clone()),
             );
-            let valid = slots.slot_valid.clone().slice([0..b, range]).unsqueeze_dim::<3>(2);
-            project(&self.output, self.norm.forward(read), self.mixed) * valid
+            project(&self.output, self.norm.forward(read.mask_fill(invalid.clone(),0.0)), self.mixed).mask_fill(invalid,0.0)
         });
         Tensor::cat(chunks.collect(), 1)
     }

@@ -142,6 +142,7 @@ impl Direction {
         layout: &BatchLayout,
     ) -> (Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>, Tensor<4>) {
         let [batch, tokens, _] = input.dims();
+        let input=input.mask_fill(layout.valid.clone().lower_elem(0.5),0.0);
         let q = burn::tensor::activation::silu(causal_depthwise(
             dre_core::project(&self.q, input.clone(), self.mixed),
             self.q_conv.val(),
@@ -211,13 +212,17 @@ impl Direction {
 
 impl Gdn2Bidirectional {
     pub fn forward(&self, input: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
+        let invalid=layout.valid.clone().lower_elem(0.5);
+        let input=input.mask_fill(invalid.clone(),0.0);
         let reversed_input = reverse_within_documents(input.clone(), layout);
         let forward = self.forward.forward(input.clone(), layout, self.checkpoint_interval, self.chunked);
         let reverse = self.reverse.forward(reversed_input.clone(), layout, self.checkpoint_interval, self.chunked);
-        let forward = self.forward.finish(forward, input);
-        let reverse = self.reverse.finish(reverse, reversed_input);
+        let recurrent_invalid=invalid.clone().unsqueeze_dim::<4>(3);
+        let forward = self.forward.finish(forward.mask_fill(recurrent_invalid.clone(),0.0), input);
+        let reverse = self.reverse.finish(reverse.mask_fill(recurrent_invalid,0.0), reversed_input);
         let reverse = reverse_within_documents(reverse, layout);
-        dre_core::project(&self.output, Tensor::cat(vec![forward, reverse], 2), self.mixed) * layout.valid.clone()
+        dre_core::project(&self.output, Tensor::cat(vec![forward, reverse], 2).mask_fill(invalid.clone(),0.0), self.mixed)
+            .mask_fill(invalid,0.0)
     }
 }
 
@@ -281,7 +286,7 @@ fn causal_depthwise(x: Tensor<3>, weights: Tensor<2>, layout: &BatchLayout, kern
     let positions = Tensor::<1, Int>::arange(0..tokens as i64, &x.device())
         .reshape([1, tokens, 1])
         .expand([batch, tokens, 1]);
-    let valid = layout.valid.clone();
+    let valid = layout.valid.clone().greater_elem(0.5);
     for lag in 0..kernel {
         let shifted = if lag == 0 {
             x.clone()
@@ -292,15 +297,13 @@ fn causal_depthwise(x: Tensor<3>, weights: Tensor<2>, layout: &BatchLayout, kern
             let body = x.clone().slice([0..batch, 0..tokens - lag, 0..channels]);
             Tensor::cat(vec![zeros, body], 1)
         };
-        let active = (positions.clone() - starts.clone())
-            .greater_equal_scalar(lag as i64)
-            .float()
-            * valid.clone();
+        let inactive = (positions.clone() - starts.clone())
+            .greater_equal_scalar(lag as i64).bool_and(valid.clone()).bool_not();
         let weight = weights
             .clone()
             .slice([lag..lag + 1, 0..channels])
             .reshape([1, 1, channels]);
-        result = result + shifted * active * weight;
+        result = result + shifted.mask_fill(inactive,0.0) * weight;
     }
     result
 }
@@ -308,6 +311,48 @@ fn causal_depthwise(x: Tensor<3>, weights: Tensor<2>, layout: &BatchLayout, kern
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gdn2_causal_depthwise_nan_padding_preserves_values_and_actual_gradients_cpu() {
+        let device=Device::ndarray().autodiff();
+        let layout=BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2,1],vec![]],5),&device);
+        let weights=Param::from_tensor(Tensor::from_data(TensorData::new(
+            vec![0.2f32,-0.3,0.4,0.5,-0.6,0.7],[3,2]),&device).require_grad());
+        let host=|tensor:Tensor<3>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
+        let run=|dirty:bool| {
+            let input=Tensor::<3>::from_data(TensorData::new((0..20).map(|index| {
+                if index>=6 {if dirty {f32::NAN}else{0.0}}else{(index as f32-2.0)/7.0}
+            }).collect::<Vec<_>>(),[2,5,2]),&device).require_grad();
+            // The real production short-convolution producer, not a substituted GDN scan.
+            let output=causal_depthwise(input.clone(),weights.val(),&layout,3);
+            let values=host(output.clone());
+            assert!(values.iter().all(|value|value.is_finite()));
+            assert!(values[6..].iter().all(|&value|value==0.0));
+            let grads=output.square().sum().backward();
+            let input_gradient=host(input.grad(&grads).unwrap());
+            let weight_gradient=weights.val().grad(&grads).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+            assert!(input_gradient.iter().chain(&weight_gradient).all(|value|value.is_finite()));
+            assert!(input_gradient[..6].iter().any(|value|value.abs()>1e-8));
+            assert!(input_gradient[6..].iter().all(|&value|value==0.0));
+            assert!(weight_gradient.iter().any(|value|value.abs()>1e-8));
+            (values,input_gradient,weight_gradient)
+        };
+        let clean=run(false);let dirty=run(true);
+        for (dirty,clean) in [(&dirty.0,&clean.0),(&dirty.1,&clean.1),(&dirty.2,&clean.2)] {
+            assert_eq!(dirty.len(),clean.len());
+            for (&actual,&expected) in dirty.iter().zip(clean) {
+                assert!((actual-expected).abs()<1e-7+1e-6*expected.abs());
+            }
+        }
+        let kernel=[0.2f64,-0.3,0.4,0.5,-0.6,0.7];
+        for token in 0..3 {for channel in 0..2 {
+            let first=if token<2 {0}else{2};
+            let expected=(0..3).filter(|&lag|lag<=token-first).map(|lag| {
+                f64::from(((token-lag)*2+channel) as f32-2.0)/7.0*kernel[lag*2+channel]
+            }).sum::<f64>();
+            assert!((f64::from(dirty.0[token*2+channel])-expected).abs()<1e-7);
+        }}
+    }
 
     #[test]
     fn gdn2_reverse_keeps_document_ranges_and_padding() {

@@ -1,6 +1,6 @@
 # M13 — graph energy and exact ontology rules
 
-Implements SPEC v1.3 §7.1–§7.2, the §8.1 energy ranking objective, and the four independently selectable A9 cases in §10. This is a relation-annotation model, not a text-generation model. All energy tensors and accumulations are FP32 on Vulkan and CUDA.
+Implements SPEC v1.3 §7.1–§7.2, the §8.1 energy ranking objective, and the A9 comparison in §10. The mandatory hard rules are always enabled (user decision, 19 October 2026); only the energy is switchable, so A9 compares energy off and on with the hard rules active. This is a relation-annotation model, not a text-generation model. Differentiable energy tensors and accumulations are FP32 on Vulkan and CUDA; final categorical graph ranking accumulates FP32 model terms in ordered host FP64.
 
 ## Definitions and choices where the spec leaves an option
 
@@ -21,6 +21,35 @@ Soft features are sparse linear or quadratic polynomials. A forbidden known-type
 
 The default energy use is a final ranking pass over four finished graphs (configurable from two to eight). The first proposal uses final posterior MAP scores; the others add independent Gumbel perturbations to final log probabilities. This produces model-plausible alternatives without rerunning the source encoder. Each proposal is first passed through the exact constraints when enabled; the resulting finished graphs are then ranked by energy. Reversing that order would let a subsequent projection erase the energy choice. Duplicated proposals are allowed; they do not invent diversity when the posterior is certain.
 
+Finished energy candidates are categorical one-hot graphs. Their ranking evaluator gathers the selected
+local score and symmetric compatibility entry for each edge, instead of multiplying an `edges × labels`
+one-hot matrix by the dense compatibility matrix. The local projection and compatibility are prepared once
+for all candidates. Final ranking reads back the unreduced FP32 local/edge terms, then sums each document
+on the host in FP64: local terms in slot order, edge terms in topology order, and weighted integer counts
+in feature order. The expanded one-hot reference uses this same final-ranking definition. Equal energies
+select the lowest candidate index. No GPU atomic document sum or FP32 weighted-count rounding decides
+the final graph. Training and optional per-step soft-label guidance retain their differentiable parallel
+GPU reductions. A 256 MiB / 16-entry capped LRU cache
+reuses uploaded soft-factor index templates only for identical declarations, labels, full entity facts,
+packed slot mappings, shape and device; disabling energy bypasses the cache.
+
+Resolved masked pointers may map thousands of distinct query slots to the same endpoint pair. Expanding
+their categorical soft factors would create hundreds of millions of terms. Ranking instead counts active
+features exactly with checked integer statistics: reverse-pair products for antisymmetry, and
+`(total² − sum(bucket_count²))/2` for exclusion (label buckets) or functional cardinality (canonical-target
+buckets). Alias targets, exceptions, duplicate label declarations and every distinct query-slot combination
+retain their original contribution. Expanded categorical factors count active terms by feature before
+applying weights, identically to the grouped shortcut. Counts and FP32 learned coefficients are converted
+to FP64 before multiplication, then added in type/antisymmetry/exclusion/cardinality order.
+Soft-factor lists remain in training and enabled per-step soft guidance, where categorical counts would be wrong.
+The posterior-policy fingerprint records this ranking precision, reduction order and candidate-index
+tie rule, so fits produced under the former FP32 document-ranking policy are not silently reused.
+
+Native validation overlaps independent documents on the same eight-worker nice CPU pool used by exact
+components; nested solves do not create a second pool. Workers share immutable model/tokenizer state and pass
+entity facts per call. Each document still enters the public extraction implementation; ordered aggregation
+preserves the same integer metrics, native subset, three modes and selected-mode F1. No GPU processes are added.
+
 Optional per-step guidance is off by default. The selected live logits receive
 
 ```
@@ -29,7 +58,7 @@ logits_corrected = logits - lambda * temperature * dE/dZ.
 
 The ordinary scheduler then applies its one softmax at `temperature`, giving exactly `softmax(logits/temperature - lambda*dE/dZ)` before its partial-progress blend. Stopped slots are not denoised again; their current posteriors still participate as neighbors in the full energy derivative. This is the spec's approximate logit correction, not exact conditioned sampling.
 
-The energy changes relation labels, not source bytes or entity strings. In masked-pointer inference, the denoiser still learns/revises its separate source-span pointer posteriors. Hard type masks are deferred until pointers resolve. Final energy edges, pair representations and exact factors are rebuilt for the actual resolved source-entity pairs; `NONE` and self-pairs have no emitted relation. The public shared pointer episode expects its inference plan to contain every resolved pair, as the extraction/calibration all-ordered-pair plans do. It reports an absent pair as an error rather than silently reusing another pair's context.
+The energy changes relation labels, not source bytes or entity strings. In the proposed (source-boundary, EXP-004) mode, the refinement rounds fill pointers and relations jointly and no entity masks are applied before the pointers resolve. After the last round, the actual decoded subject/object byte intervals define the mention identities; entity-sharing edges, hard type and exact factors and energy ranking are built from those identities per output triple. Energy pair features for those mentions come from the existing pretrained `PairEncoder` on the cached `H_final`: each decoded interval is aligned to tokens with the same raw-cover/token-overlap rule as provided mention pooling, features are computed once per unique decoded ordered pair (not for all ordered pairs of decoded mentions) and gathered back to every query that decoded it (duplicates kept), and no extra encoder pass runs. Invalid queries get zero energy features and are forced to `NO_RELATION`. In a provided batch with a partially observed slot (a supplied entity next to an unobserved role), only the affected queries use decoded spans for their `FactOutputDecider` energy context; the provided-mode rank loss keeps the original rated pairs, given IDs and native relation labels, computing the original `model.energy.local` projection of the provided pairs once in FP32 when any role is scored (profiled as `original_provided_rank_projection`) and reusing the feature projection when none is. The provided mode uses the same `PairEncoder` features as provided-half training; no energy loss is trained on source-query documents. `NONE` has no emitted relation and invalid queries stay absent. Subject/object equality of span or entity alone never drops a fact; only a relation-specific hard rule can repair it (see "Final hard projection of learned facts"). Identical surface text is never a merge rule: mentions are grouped only by `SameEntityLinker` in the proposed mode (spec §6.2.2) or by the supplied clusters in the provided mode.
 
 ## Training and missing-label semantics
 
@@ -78,7 +107,7 @@ A cached snapshot is reused byte-for-byte. A deliberate refresh requires choosin
 
 A hard type exclusion requires **both** endpoints to have `Gold` or `Provided` provenance and a complete, compatible type closure. `Predicted`, `Unknown`, missing or incomplete types never hard-exclude. Coarse tags such as `PER` are not a complete Wikidata class closure. Canonical identities and class closures are explicit caller-supplied facts; extraction never fills them using fallible world knowledge. A listed exception on either endpoint skips the rule, conservatively retaining legitimate exceptions.
 
-Level 1 supplies additive zero/negative-infinity type masks and categorical per-slot local exclusion. Final masking also removes the prior mass that the partial-progress mixture could retain at a disallowed label. The exact CPU solver constructs components from actual interacting rule factors, not from unrelated type-only or generic entity-sharing links. Each tractable component exhaustively maximizes the sum of supplied FP64 log scores. It never prunes candidate labels to pretend a dense problem is exact. Limits default to 10 slots and 1,000,000 assignments, with checked multiplication for the assignment count.
+Level 1 supplies additive zero/negative-infinity type masks and categorical per-slot local exclusion. Final masking also removes the prior mass that the partial-progress mixture could retain at a disallowed label. The exact CPU solver constructs components from actual interacting rule factors, not from unrelated type-only or generic entity-sharing links. Indexed factor groups preserve the original ascending-neighbor BFS component order, score summation order and exact/fallback tie rules. Each tractable component exhaustively maximizes the sum of supplied FP64 log scores. It never prunes candidate labels to pretend a dense problem is exact. Limits default to 10 slots, 65,536 assignments per component and 65,536 assignments per document/solve call, with checked multiplication for the assignment count. Components reserve their full enumeration cost in stable document order before execution; a component exceeding either budget is visibly `fallback_size_limit`, not a partially searched "exact" result. Separate energy candidates receive the same deterministic solve budget.
 
 The output JSON contains `constraints`, with a namespace, `fallback` boolean, and component entries containing slot indices, assignment count and one of:
 
@@ -88,6 +117,43 @@ The output JSON contains `constraints`, with a namespace, `fallback` boolean, an
 
 The last two statuses set `fallback: true`. Dense fallback is observable in both normal output and the extraction's retained output data; it is not labelled exact.
 
+Independent components execute on a dedicated eight-thread Rayon CPU pool, with Linux per-thread nice at least10. Indexed collection and serial merging retain report order independently of scheduling. Namespace rule compilation is cached by the complete declaration/label content (32 entries), not namespace or object address. Relative soft-factor templates are cached by declarations, labels, candidate topology and full entity facts, with a64MiB total cache bound. Callers' packed slot offsets and document IDs are remapped on every call. Changing canonical identities, type certainty, exceptions, labels or declarations cannot reuse stale factors. Construction groups eligible canonical pairs/anchors instead of scanning all pairs for every rule; each sparse term and its original order are preserved. Both extraction and validation use this same implementation.
+
+### Final hard projection of learned facts (EXP-004-A1)
+
+With the learned output heads (spec §6.2.2), the final hard projection is
+`ConstraintSolver::project_facts(&self, slots: &[ConstraintSlot], entities: &[EntityFacts], group_ids: &[usize], positive_scores: &[Vec<f64>], fact_probabilities: &[f64], limits: SolverLimits) -> Result<FactProjection, String>`.
+`FactProjection` holds `solution: ConstraintSolution`, `repaired: Vec<usize>` (facts changed by a hard repair) and
+`limited_search_conflicts: Vec<usize>`. Invalid metadata returns an error and never panics.
+
+- **Objective, exact components.** Lexicographic: first the sum of `FactOutputDecider` probabilities of the retained
+  facts, then the number of retained facts, then the positive relation posterior/energy score. The model's
+  `NO_RELATION` score is ignored as an objective term; a positive label with score `-inf` (underflow) is still
+  allowed. `NO_RELATION` is used only as a constraint repair: if some all-positive assignment is feasible, the exact
+  solution drops no fact, and positive alternatives are relabelled before any repair.
+- **Dense components.** A greedy pass in order of `FactOutputDecider` probability (descending, then fact index)
+  tries every allowed positive label for each extension; a fact that cannot be added without a conflict is listed
+  in `limited_search_conflicts`. That list means a local extension conflict, not a proof that no global assignment
+  exists. The result is always hard-valid.
+- **Entities and rules.** Structural rules (cardinality, exclusion, antisymmetry) use the union of the learned
+  groups and trusted canonical equivalence: both `project_facts` and `validate_assignments` run one shared
+  union-find over (a) the `group_ids` equivalence (from `SameEntityLinker` or the supplied clusters) and (b) equal
+  trusted `EntityFacts.canonical_id`, with the smallest original entity index of each transitive group as its key.
+  Rules are rechecked after grouping. Public provided IDs and the heads' group outputs are unchanged. Native facts,
+  type certainty and `P2303` exceptions come from the original source facts; predicted types never hard-exclude.
+  Equality of entity or span between subject and object alone does not make a fact invalid: there is no hard
+  self mask.
+- **Helpers.** `validate_assignments` checks the same geometry and groups plus the selected labels and returns
+  `Result<bool, String>`; `allowed_positive_labels` returns a full `R`-length boolean mask with `NO_RELATION` false.
+- **Tests** (CPU, `exp004_project_facts_*`): `ignores_nr_scores_and_keeps_underflowed_positives_and_self_groups`,
+  `hard_conflicts_use_fact_probability_before_relation_score`, `relabels_positive_alternatives_before_any_hard_repair`,
+  `rechecks_final_group_cardinality_and_preserves_native_exceptions`, `hard_types_do_not_use_predicted_types`,
+  `limited_search_is_hard_valid_and_reports_local_conflicts`, `limited_search_tries_every_allowed_positive_extension`,
+  `exact_objective_matches_independent_exhaustive_reference`, `rejects_invalid_metadata_without_panicking`,
+  `rechecks_exclusion_after_learned_subject_grouping`, `preserves_trusted_canonical_cardinality_across_provided_ids`,
+  `preserves_trusted_canonical_antisymmetry_across_provided_ids`, `unions_learned_and_trusted_equivalence_transitively`
+  (13 tests).
+
 ## Shared API and A9 controls
 
 Core modules:
@@ -95,26 +161,38 @@ Core modules:
 - `EnergyGuidanceConfig`, `EnergyGuidance`, `EnergyTopology`, `SoftConstraintFactors`, `energy_rank_loss`, `corrupt_plausible_graph`.
 - `OntologyConstraints::{from_json,compile,compile_many,soft_factors}`, `ConstraintSolver::{allowed_labels,logit_mask,solve}`, `TrainingRuleDeriver`.
 
-The root `guidance::run_guided_episode` is used by extraction, ordinary/production validation, and calibration adapters. It prepares no new encoder pass, invokes fixed/adaptive provided/pointer scheduling with the same transform hook, and returns the final soft state, optional pointers, selected graph labels, exact-solver reports and per-slot refinement counts. `guidance::energy_training_loss` is shared by both training loops. Final energy/solver decisions do **not** replace model probabilities with one-hot values. Calibration is applied to the original final posterior; the reported confidence is the calibrated probability of the selected label, not the maximum probability of a different label. Calibration cannot undo an exact decision.
+**Deployment runner (EXP-004-A1).** Extraction, validation and calibration use `run_pointer_episode` in both modes. Its in-round transform is the identity, so the raw terminal outputs match joint training. Those outputs then go through `BoundaryPairScorer`, the shared `prepare_head_batch` / `decide_outputs` (`FactOutputDecider`, `DuplicateFactDetector`, `SameEntityLinker`), the final mandatory hard projection and energy on the learned groups (`project_facts`, below), and grounding verification. `guidance::run_guided_episode` and the `GuidedInference` type (fields state, decision, steps, average) remain only as the generic annotation-only primitive for synthetic training regressions; they are not the deployment runner. `energy_step_guidance` applies only to that primitive, is not a supported deployment option, and is false in production. Final energy/solver decisions do **not** replace model probabilities with one-hot values. Decisions respect the implemented hard type, exclusion, antisymmetry and maximum-cardinality rules. No calibrated confidence is emitted for EXP-004 facts; `fact_probability` is the raw `FactOutputDecider` sigmoid (`docs/references/calibration.md`).
+
+**Batched energy ranking loss (EXP-004).** `guidance::energy_training_losses(&EnergyGuidance, &RelationExtractorConfig, local: Tensor<3> (attached), &SlotPlan, &RelationTargets, proposal: Tensor<3>, &mut [Rng]) -> Result<Tensor<1>, String>` replaces the earlier `energy_training_loss` and `GuidanceContext.rank_loss`. It builds one rank graph and its factors per physical mode with unknown entity facts, which keeps the earlier rank identity and is separate from the `FactOutputDecider` native canonical graph. When no role is scored (a fully observed provided mode), the `FactOutputDecider` context and the rank context are identical, so the rank loss reuses the prepared attached local projection (`FactOutputDecider` gets detached features only). When roles are scored, the `FactOutputDecider` context uses the actually decoded spans and differs, so the rank loss computes a separate `model.energy.local` forward on the original supplied pairs once per physical mode, still with the shared gold and corrupted graphs. Gold uniform label sets and known masks stay on the host, so there is no GPU round trip for gold; the proposal is read once for the whole batch; each non-empty document continues its existing RNG after the query loss. The function returns the raw per-document loss vector, with zero for ineligible documents; the root computes `sum() · energy_rank_weight / logical document count` (not a mean over eligible documents). If every document is ineligible the loss is a constant zero produced before the energy network runs, so energy parameters get no gradient entries and no Adam weight decay; in a mixed batch eligible rows are selected before the softplus and unknown inputs get zero gradient. `forward_projected`, `forward_projected_with_factors` and `discrete_energies_projected` reuse the cached local scores instead of repeating the same network forward. Tests (CPU, `tests/energy_batching.rs`): `exp004_batched_energy_matches_independent_document_values_gradients_and_rng` (independent `f64` per-document energies and finite differences for the local weights, biases, pair, rule and context terms, with unknown and padded rows masked, advanced RNG, and `loss.sum()/7`), `exp004_batched_energy_unknown_only_is_constant_zero_without_parameter_gradients_or_rng_draws`, `exp004_projected_categorical_energy_reuses_local_scores_with_changed_final_topology`.
 
 Config:
 
 - `energy`: model dimensions, checkpointed parameters;
-- `guidance.energy_enabled`, `energy_rerank_candidates = 4`, `energy_step_guidance = false`, `energy_lambda = 0.1`;
-- `guidance.constraints_enabled`, `constraint_specs`, `max_component_slots = 10`, `max_assignments = 1000000`;
+- `guidance.energy_enabled`, `energy_rerank_candidates = 4`, `energy_step_guidance = false` (synthetic annotation-only primitive only; not a deployment option), `energy_lambda = 0.1`;
+- `guidance.constraint_specs`, `max_component_slots = 10`, `max_assignments = 65536`, `max_total_assignments = 65536` (there is no switch for the hard rules; the earlier `guidance.constraints_enabled` field is removed, and the explicit legacy import strips it from the stopped source config, which itself stays unchanged);
 - `train.energy_rank_weight = 0.1`, `energy_rank_margin = 1.0`.
 
-The extraction CLI accepts `--guidance none|energy|constraints|both` for A9, repeatable `--constraint-spec FILE` to replace the embedded definitions, and `--entity-facts FILE` for an ordered JSON array matching the provided entity IDs. For example:
+Older serialized configs have no `max_total_assignments` field; deserialization retains their former unlimited document budget (`null`), rather than silently changing an exact restart's projection policy. Newly constructed configs default to65536, and the production restart explicitly records65536 in both limits. Calibration's posterior-policy fingerprint includes these settings.
+
+The extraction CLI accepts `--energy on|off` (it replaces the earlier `--guidance` flag, which has no alias), repeatable `--constraint-spec FILE` to replace the embedded definitions, and `--entity-facts FILE` for an ordered JSON array matching the provided entity IDs. No command-line choice disables the hard rules. For example:
 
 ```json
 [{"id":"e1","canonical_id":"Q42","types":["Q5"],"provenance":"provided","types_complete":true}]
 ```
 
-Only mark a closure complete when it really is complete for the required ontology. Enabling the energy on an untrained energy module is not evidence of an extraction quality improvement; A9 must compare trained variants on the true-prior evaluation data.
+Only mark a closure complete when it really is complete for the required ontology. Enabling the energy on an untrained energy module is not evidence of an extraction quality improvement; A9 must compare trained variants, energy off and on with the hard rules active, on the true-prior evaluation data.
 
 ## Acceptance tests and sources
 
 `crates/dre-relations/tests/energy_guidance.rs` contains independent FP64 graph sums, central finite differences, autodiff comparisons, padding/document separation, learned soft-feature derivatives, corruption semantics, and a toy ranking-training test. The final Spark targeted runs passed **13/13 tests**: four energy tests, seven constraint tests and two root integration tests. Toy ranking loss decreased from **1.313262 to 0.073329**. Canonical aliases, multi-label derivation, type-only components and full extraction A9/output behavior passed.
+
+Final-ranking regressions cover the cancellation terms `[16777216, 1, -16777216]` against energy `0.5`,
+seven `0.1f32` factors against local energy `0.7f32`, empty document groups, all supported candidate counts,
+and candidate-index ties. CPU-only helper tests and the GPU expanded/gathered evaluator test compare two
+runs with different Rayon thread counts. Run the CPU-only subset locally with
+`cargo test -p dre-relations --lib final_ranking_tests -- --test-threads=1`; the GPU integration filter is
+`final_categorical_ranking_counterexamples_match_expanded_across_threads`.
+
 
 `constraints.rs` independently enumerates all 729 assignments for a six-slot toy graph across 20 score fixtures; exact scores must match, and hard rules, uncertain types, declared exceptions and fallback statuses are checked. `tests/guidance.rs` checks source snapshot hashes/mandatory status/exception provenance and end-to-end JSON flags and A9 modes. GPU tests run only on the Spark, serially, with `--features cuda`, `timeout 600`, and a fresh `CUBECL_ENVIRONMENT`. Local compilation uses `cargo check --release -p dre-relations` and the root package only.
 

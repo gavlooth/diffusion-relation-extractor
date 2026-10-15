@@ -125,10 +125,14 @@ macro_rules! sparse_global_attention {
             /// `K, V` of the source bank `h: [B, T, h]`. Padded positions are masked in every read; callers zero
             /// them first so they carry no stale values.
             pub fn project_bank(&self, h: Tensor<3>) -> SourceBank {
-                SourceBank {
+                let profile = dre_core::profile::exp004(concat!(stringify!($name), "_project_bank"), &h)
+                    .map(|profile| profile.dimensions(h.dims()[1], 0, 0));
+                let bank = SourceBank {
                     key: split_heads(project(&self.key, h.clone(), self.mixed), self.heads),
                     value: split_heads(project(&self.value, h, self.mixed), self.heads),
-                }
+                };
+                if let Some(profile) = profile { profile.finish_many([&bank.key, &bank.value]); }
+                bank
             }
 
             /// `Q = split_heads(RMSNorm(x) W_Q)`, `[B, heads, C, head_dim]`.
@@ -139,9 +143,22 @@ macro_rules! sparse_global_attention {
             /// `x + W_O · read`, `x: [B, C, h]`; `outside: [B, C, T]` is `true` at keys outside each slot's
             /// document. Every row of `outside` must keep at least one key.
             pub fn forward(&self, x: Tensor<3>, bank: &SourceBank, outside: Tensor<3, Bool>) -> Tensor<3> {
+                let profile = dre_core::profile::exp004(Self::NAME, &x)
+                    .map(|profile| profile.dimensions(bank.key.dims()[2], x.dims()[1], 0));
+                let query_profile = dre_core::profile::exp004(concat!(stringify!($name), "_query"), &x)
+                    .map(|profile| profile.dimensions(bank.key.dims()[2], x.dims()[1], 0));
                 let q = self.query_heads(x.clone());
+                if let Some(profile) = query_profile { profile.finish(&q); }
+                let read_profile = dre_core::profile::exp004(concat!(stringify!($name), "_read"), &q)
+                    .map(|profile| profile.dimensions(bank.key.dims()[2], x.dims()[1], 0));
                 let read = merge_heads(exact_read(q, bank.key.clone(), bank.value.clone(), outside));
-                x + project(&self.output, read, self.mixed)
+                if let Some(profile) = read_profile { profile.finish(&read); }
+                let output_profile = dre_core::profile::exp004(concat!(stringify!($name), "_output"), &read)
+                    .map(|profile| profile.dimensions(bank.key.dims()[2], x.dims()[1], 0));
+                let output = x + project(&self.output, read, self.mixed);
+                if let Some(profile) = output_profile { profile.finish(&output); }
+                if let Some(profile) = profile { profile.finish(&output); }
+                output
             }
 
             /// The FP32 attention weights of [`Self::forward`], `[B, heads, C, T]` (masked keys get exactly 0).

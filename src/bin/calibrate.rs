@@ -7,7 +7,7 @@ use diffusion_relation_extractor::eval::calibration::{Calibration, CalibrationCo
 use diffusion_relation_extractor::train::checkpoint_bundle::{BundleManifest, MANIFEST_FILE, TOKENIZER_CONFIG_FILE, load_bundle};
 use diffusion_relation_extractor::train::production_checkpoint::read_resume;
 use diffusion_relation_extractor::train::production_data::{LoaderState, fixed_native_validation};
-use diffusion_relation_extractor::train::production_loop::calibration_examples;
+use diffusion_relation_extractor::eval::production_validation::calibration_examples;
 
 fn run() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
@@ -39,8 +39,11 @@ fn run() -> Result<(), String> {
     loader.max_tokens = bundle.config.encoder.max_tokens;
     let validation = fixed_native_validation(&loader, &bundle.config.ontology, per_shard)?;
     let pad = bundle.tokenizer.special_id("<pad>").unwrap_or(0);
-    let examples = calibration_examples(&bundle.model.valid(), &bundle.config, &validation.examples,
+    let examples = calibration_examples(&bundle.model.valid(), &bundle.config, &validation.examples, bundle.tokenizer,
         bundle.manifest.phase, &resume.packing, pad, &device)?;
+    if examples.is_empty() {
+        return Err("the native validation sample has no rated decision to calibrate; no calibration was written".into());
+    }
     let hash = model_sha256(&dir)?;
     let calibration = Calibration::fit(&examples, hash, diffusion_relation_extractor::eval::calibration::posterior_policy_sha256(&bundle.config), CalibrationConfig::default())?;
     let report = calibration.report(&examples)?;

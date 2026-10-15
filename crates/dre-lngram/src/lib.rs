@@ -222,6 +222,8 @@ impl Lngram {
     /// padded outputs are exactly zero.
     pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         let [batch, tokens, d_model] = u.dims();
+        let padding=layout.valid.clone().equal_elem(0.0).expand([batch,tokens,d_model]);
+        let u=u.mask_fill(padding.clone(),0.0);
         let logits = self.discretizer_logits(u.clone());
         let bits = self.bits(logits.clone());
         let symbols = self.symbols(bits.clone());
@@ -235,8 +237,10 @@ impl Lngram {
             let rows = self.alphabet().pow(order as u32);
             let local = self.local_addresses(&symbols, order);
             let table = table.weight.val();
+            let missing=full_ngram(layout,order).bool_not().reshape([batch,tokens,1,1]);
             let memory = lookup(table.clone(), local.clone().reshape([batch * tokens, self.routes]), rows)
-                .reshape([batch, tokens, self.routes, self.memory_dim]);
+                .reshape([batch, tokens, self.routes, self.memory_dim])
+                .mask_fill(missing.clone().expand([batch,tokens,self.routes,self.memory_dim]),0.0);
             let memory = match &probabilities {
                 Some(probabilities) => {
                     let surrogate = match self.surrogate {
@@ -247,9 +251,10 @@ impl Lngram {
                             probabilities,
                             memory.clone().detach(),
                             order,
+                            &missing,
                         ),
                         SurrogateGradient::LocalExpectation => {
-                            self.local_expectation_term(table.detach(), &local, &symbols, probabilities, order)
+                            self.local_expectation_term(table.detach(), &local, &symbols, probabilities, order, &missing)
                         }
                     };
                     // Forward value unchanged; the gradient of `surrogate` w.r.t. the logits is the surrogate.
@@ -257,8 +262,7 @@ impl Lngram {
                 }
                 None => memory,
             };
-            let full = full_ngram(layout, order).float().reshape([batch, tokens, 1, 1]);
-            memories.push(memory * full);
+            memories.push(memory);
         }
         let memory: Tensor<4> = Tensor::stack::<5>(memories, 2).reshape([
             batch,
@@ -276,7 +280,7 @@ impl Lngram {
             Some(smoothing) => readout.clone() + smoothing.forward(readout, layout),
             None => readout,
         };
-        output * layout.valid.clone()
+        output.mask_fill(padding,0.0)
     }
 
     /// Discretizer logits `z = RMSNorm(u) W_q`, `[B, T, routes · bits_per_route]`; bit `j` of route `r` is
@@ -287,7 +291,8 @@ impl Lngram {
 
     /// Route symbols and per-order table rows of a batch (no gradient).
     pub fn route_codes(&self, u: Tensor<3>, layout: &BatchLayout) -> RouteCodes {
-        let [batch, tokens, _] = u.dims();
+        let [batch, tokens, d_model] = u.dims();
+        let u=u.mask_fill(layout.valid.clone().equal_elem(0.0).expand([batch,tokens,d_model]),0.0);
         let device = u.device();
         let symbols = self.symbols(self.bits(self.discretizer_logits(u.detach())));
         let addresses = self
@@ -346,6 +351,7 @@ impl Lngram {
         probabilities: &Tensor<4>,
         current: Tensor<4>,
         order: usize,
+        missing:&Tensor<4,Bool>,
     ) -> Tensor<4> {
         let [batch, tokens, routes, width] = bits.dims();
         let rows = self.alphabet().pow(order as u32);
@@ -370,7 +376,8 @@ impl Lngram {
                     rows,
                 )
                 .reshape([batch, tokens, width, routes, self.memory_dim])
-                .swap_dims(2, 3);
+                .swap_dims(2, 3)
+                .mask_fill(missing.clone().unsqueeze_dim::<5>(4).expand([batch,tokens,routes,width,self.memory_dim]),0.0);
                 // E⁽¹⁾ − E⁽⁰⁾ for every bit.
                 let difference =
                     (current.clone().unsqueeze_dim::<5>(3) - flipped_rows) * sign.float().unsqueeze_dim::<5>(4);
@@ -391,6 +398,7 @@ impl Lngram {
         symbols: &Tensor<3, Int>,
         probabilities: &Tensor<4>,
         order: usize,
+        missing:&Tensor<4,Bool>,
     ) -> Tensor<4> {
         let [batch, tokens, routes] = symbols.dims();
         let device = symbols.device();
@@ -419,7 +427,8 @@ impl Lngram {
                     rows,
                 )
                 .reshape([batch, tokens, alphabet, routes, self.memory_dim])
-                .swap_dims(2, 3);
+                .swap_dims(2, 3)
+                .mask_fill(missing.clone().unsqueeze_dim::<5>(4).expand([batch,tokens,routes,alphabet,self.memory_dim]),0.0);
                 // P(c | z) = Π_j (1 − p_j) + β_j(c) (2 p_j − 1), `[B, T, R, K]`.
                 let probability = (0..width)
                     .map(|bit| {
@@ -443,23 +452,24 @@ impl Smoothing {
     pub fn forward(&self, readout: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
         let [batch, tokens, d_model] = readout.dims();
         let device = readout.device();
-        let normed = self.norm.forward(readout);
+        let padding=layout.valid.clone().equal_elem(0.0).expand([batch,tokens,d_model]);
+        let normed = self.norm.forward(readout.mask_fill(padding.clone(),0.0));
         let weight = self.weight.val();
         let tap = |row: usize| weight.clone().slice_dim(0, row..row + 1).reshape([1, 1, d_model]);
         let positions = positions(batch, tokens, &device);
-        let in_document = |offset: i64| {
+        let outside_document = |offset: i64| {
             let source = positions.clone().add_scalar(offset);
             source
                 .clone()
                 .greater_equal(layout.doc_start.clone())
                 .bool_and(source.lower_equal(layout.doc_end.clone()))
-                .float()
-                .unsqueeze_dim::<3>(2)
+                .bool_not()
+                .unsqueeze_dim::<3>(2).expand([batch,tokens,d_model])
         };
         let dilation = self.dilation;
-        let before = shift_later_float(normed.clone(), dilation) * in_document(-(dilation as i64)) * tap(0);
-        let after = shift_earlier_float(normed.clone(), dilation) * in_document(dilation as i64) * tap(2);
-        silu(before + normed * tap(1) + after)
+        let before = shift_later_float(normed.clone(), dilation).mask_fill(outside_document(-(dilation as i64)),0.0) * tap(0);
+        let after = shift_earlier_float(normed.clone(), dilation).mask_fill(outside_document(dilation as i64),0.0) * tap(2);
+        silu(before + normed * tap(1) + after).mask_fill(padding,0.0)
     }
 }
 

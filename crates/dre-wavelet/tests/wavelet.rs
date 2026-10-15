@@ -291,3 +291,41 @@ fn wavelet_packed_rows_equal_separate_documents() {
         );
     }
 }
+
+#[test]
+fn exp004_wavelet_dirty_padding_preserves_all_parameter_gradients_cpu() {
+    let device=Device::ndarray().autodiff();device.seed(2741);
+    let module=WaveletDynConfig::new().with_d_model(4).with_groups(2).with_levels(2).init(&device);
+    for documents in [vec![vec![3,2],vec![2],vec![],vec![]],vec![vec![];4]] {
+        let shape=Shape {documents,tokens:6,d:4,groups:2,levels:2};
+        let layout=batch_layout(&shape,&device);let valid=shape.valid();
+        let clean=(0..shape.rows()*shape.d).map(|index|if valid[index/shape.d] {
+            (index%13) as f64*0.1-0.5
+        } else {0.0}).collect::<Vec<_>>();
+        let sentinels=[f64::NAN,f64::INFINITY,f64::NEG_INFINITY,1e30,-1e30];
+        let dirty=clean.iter().enumerate().map(|(index,&value)|if valid[index/shape.d] {value}
+            else {sentinels[index%sentinels.len()]}).collect::<Vec<_>>();
+        let run=|values:&[f64]| {
+            let input=upload(values,[4,6,4],&device).require_grad();
+            let output=module.forward(input.clone(),&layout);
+            let gradients=output.clone().square().sum().backward();
+            let gradient=|parameter:Tensor<2>|download(parameter.grad(&gradients).expect("parameter gradient"));
+            (download(output),download(input.grad(&gradients).expect("input gradient")),
+                [gradient(module.input.weight.val()),gradient(module.gate.weight.val()),
+                    gradient(module.value.weight.val()),gradient(module.output.weight.val())],
+                download(module.gate.bias.as_ref().unwrap().val().grad(&gradients).expect("gate bias gradient")))
+        };
+        let expected=run(&clean);let actual=run(&dirty);
+        assert_eq!(actual,expected,"wavelet must select inactive inputs before any projection");
+        assert!(actual.0.iter().chain(&actual.1).chain(&actual.3).all(|value|value.is_finite()));
+        assert!(actual.2.iter().flatten().all(|value|value.is_finite()));
+        assert_padding_zero("CPU output",&actual.0,&shape,4);
+        assert_padding_zero("CPU input gradient",&actual.1,&shape,4);
+        if valid.iter().all(|&active|!active) {
+            assert!(actual.2.iter().flatten().chain(&actual.3).all(|&value|value==0.0));
+        } else {
+            assert!(actual.1.iter().any(|&value|value!=0.0));
+            assert!(actual.2.iter().flatten().any(|&value|value!=0.0));
+        }
+    }
+}

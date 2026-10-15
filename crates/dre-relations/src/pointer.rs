@@ -1,252 +1,689 @@
-//! Categorical source-span pointers, never source-token generation (spec §6.2–§6.5).
+//! EXP-004: four full-source token boundaries with exact in-piece UTF-8 byte offsets.
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{log_softmax, softmax};
-use crate::entities::PairFeatures;
-use crate::plan::{SlotPlan, boolean, float, int};
-use crate::state::{DenoiseSchedule, SoftState, StepOutput};
 use crate::denoiser::{AnnotationDenoiser, DocumentCache};
-use crate::plan::SlotTensors;
+use crate::entities::PairFeatures;
+use crate::plan::{SlotPlan, SlotTensors, boolean, float, int};
+use crate::state::{DenoiseSchedule, SoftState, StepOutput};
+
+pub const SUBJECT_START: usize = 0;
+pub const SUBJECT_END: usize = 1;
+pub const OBJECT_START: usize = 2;
+pub const OBJECT_END: usize = 3;
+pub const POINTER_FIELDS: usize = 4;
+
+/// Checks host-built indices before upload; never reads device tensors for diagnostics.
+pub(crate) fn debug_assert_index_bounds(indices: &[i32], axis: usize, site: &str) {
+    debug_assert!(axis.saturating_sub(1) <= i32::MAX as usize, "{site}: axis {axis} exceeds i32 indexing");
+    debug_assert!(indices.iter().all(|&index| index >= 0 && (index as usize) < axis),
+        "{site}: an index is outside axis length {axis}: {indices:?}");
+}
+
+/// A document's original raw-byte token covers, located inside a physical encoder row.
+#[derive(Debug, Clone, Copy)]
+pub struct SourcePointerDocument<'a> {
+    pub row: usize,
+    pub document: usize,
+    pub first_token: usize,
+    pub text: &'a str,
+    pub token_offsets: &'a [(usize, usize)],
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceToken {
+    pub document: usize,
+    pub start: usize,
+    pub end: usize,
+    pub valid_offsets: Vec<usize>,
+}
+
+/// An exact raw boundary: token position in its packed row and byte displacement within its raw cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PointerEndpoint {
+    pub token: usize,
+    pub byte_offset: usize,
+}
+
+/// Source features and legal local byte positions, prepared once and reused by every refinement round.
+/// Token values are `[B,T+1,h]`; the final position is NONE. No source-token square is constructed.
+#[derive(Debug, Clone)]
+pub struct SourcePointerContext {
+    /// Source-only features with physical padding selected to zero before arithmetic.
+    pub h_final: Tensor<3>,
+    pub values: Tensor<3>,
+    pub outside: Tensor<3, Bool>,
+    pub(crate) query_missing: Tensor<3,Bool>,
+    pub prior: Tensor<3>,
+    pub byte_outside: Tensor<3, Bool>,
+    pub offset_features: Tensor<2>,
+    pub token_offsets: std::sync::Arc<Vec<std::sync::Arc<Vec<Option<SourceToken>>>>>,
+    pub slot_documents: std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,
+    pub none: usize,
+    pub byte_classes: usize,
+    row_offsets: Tensor<2, Int>,
+    pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
+}
+
+/// Deterministic position features have no learned table length and impose no query or byte-offset cap.
+pub(crate) fn position_features(position: usize, hidden: usize) -> impl Iterator<Item = f32> {
+    (0..hidden).map(move |channel| {
+        let angle = position as f64 / 10000.0f64.powf((2 * (channel / 2)) as f64 / hidden as f64);
+        if channel % 2 == 0 { angle.sin() as f32 } else { angle.cos() as f32 }
+    })
+}
+
+/// Execution-only byte-axis bucket; every additional class remains masked for every source token.
+pub fn source_byte_bucket(classes: usize) -> usize {
+    classes.max(32).checked_next_power_of_two().expect("byte axis fits usize")
+}
+
+impl SourcePointerContext {
+    pub fn new(plan: &SlotPlan, h_final: Tensor<3>, documents: &[SourcePointerDocument<'_>], none_embedding: Tensor<1>) -> Result<Self, String> {
+        Self::new_with_byte_classes(plan, h_final, documents, none_embedding, None)
+    }
+
+    pub fn new_padded(plan: &SlotPlan, h_final: Tensor<3>, documents: &[SourcePointerDocument<'_>],
+        none_embedding: Tensor<1>, byte_classes: usize) -> Result<Self, String> {
+        Self::new_with_byte_classes(plan, h_final, documents, none_embedding, Some(byte_classes))
+    }
+
+    fn new_with_byte_classes(plan: &SlotPlan, h_final: Tensor<3>, documents: &[SourcePointerDocument<'_>],
+        none_embedding: Tensor<1>, padded_byte_classes: Option<usize>) -> Result<Self, String> {
+        let [b, t, h] = h_final.dims();
+        if (b, t) != (plan.batch(), plan.tokens()) || none_embedding.dims() != [h] {
+            return Err("source pointer feature shape does not match the slot plan".into());
+        }
+        let device = h_final.device();
+        let mut token_offsets = vec![vec![None; t]; b];
+        let mut byte_classes = 1;
+        for document in documents {
+            let Some((first, last)) = plan.try_document_range(document.row, document.document) else {
+                return Err("source pointer document is outside the slot plan".into());
+            };
+            if first != document.first_token || last + 1 - first != document.token_offsets.len() {
+                return Err("source pointer token covers do not match the packed document".into());
+            }
+            for (position, &(start, end)) in document.token_offsets.iter().enumerate() {
+                if start > end || document.text.get(start..end).is_none() {
+                    return Err("source pointer token cover does not slice original UTF-8 bytes".into());
+                }
+                let slot = &mut token_offsets[document.row][first + position];
+                if slot.is_some() { return Err("repeated source pointer document".into()); }
+                let valid_offsets = (start..=end).filter(|&byte| document.text.is_char_boundary(byte)).map(|byte| byte - start).collect();
+                *slot = Some(SourceToken {document: document.document, start, end, valid_offsets});
+                byte_classes = byte_classes.max(end - start + 1);
+            }
+        }
+        for row in 0..b {
+            for document in 0..plan.documents_in_row(row) {
+                let (first, last) = plan.document_range(row, document);
+                if token_offsets[row][first..=last].iter().any(Option::is_none) {
+                    return Err("source pointer document metadata is missing".into());
+                }
+            }
+        }
+        if let Some(padded) = padded_byte_classes {
+            if padded < byte_classes { return Err("byte padding cannot remove legal source offsets".into()); }
+            byte_classes = padded;
+        }
+        let mut byte_outside = vec![true; b * (t + 1) * byte_classes];
+        for row in 0..b {
+            for (token, metadata) in token_offsets[row].iter().enumerate() {
+                if let Some(metadata) = metadata {
+                    for &offset in &metadata.valid_offsets {
+                        byte_outside[(row * (t + 1) + token) * byte_classes + offset] = false;
+                    }
+                }
+            }
+            byte_outside[(row * (t + 1) + t) * byte_classes] = false;
+        }
+        let source_missing=boolean(token_offsets.iter().flat_map(|row|row.iter().map(Option::is_none)).collect(),[b,t,1],&device);
+        let h_final=h_final.mask_fill(source_missing,0.0);
+        let (outside, prior, slot_documents, query_missing) = Self::slot_tensors(plan, &device);
+        let row_offsets:Vec<_>=(0..b).map(|row|(row*(t+1)) as i32).collect();
+        debug_assert_index_bounds(&row_offsets,b*(t+1),"pointer source row offsets");
+        let values = Tensor::cat(vec![h_final.clone(), none_embedding.reshape([1, 1, h]).expand([b, 1, h])], 1);
+        let features = (0..byte_classes).flat_map(|position| position_features(position, h)).collect();
+        Ok(Self {
+            h_final,
+            values,
+            outside,
+            query_missing,
+            prior,
+            byte_outside: boolean(byte_outside, [b, t + 1, byte_classes], &device),
+            offset_features: float(features, [byte_classes, h], &device),
+            token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
+            slot_documents, none: t, byte_classes,
+            row_offsets: int(row_offsets, [b, 1], &device),
+            document_ranges: std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
+                (0..plan.documents_in_row(row)).map(|document| plan.document_range(row, document)).collect())).collect()),
+        })
+    }
+
+    fn slot_tensors(plan: &SlotPlan, device: &Device) -> (Tensor<3, Bool>, Tensor<3>,
+        std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,Tensor<3,Bool>) {
+        let (b, m, t) = (plan.batch(), plan.slots_per_row(), plan.tokens());
+        let mut outside = vec![true; b * m * (t + 1)];
+        let mut prior = vec![0.0; b * m * (t + 1)];
+        let mut documents = vec![vec![None; m]; b];
+        for row in 0..b {
+            for slot in 0..m {
+                let base = (row * m + slot) * (t + 1);
+                let count = if let Some(entry) = plan.slot(row, slot) {
+                    documents[row][slot] = Some(entry.document);
+                    let (first, last) = plan.document_range(row, entry.document);
+                    outside[base + first..=base + last].fill(false);
+                    last - first + 2
+                } else { 1 };
+                outside[base + t] = false;
+                for token in 0..=t { if !outside[base + token] { prior[base + token] = 1.0 / count as f32; } }
+            }
+        }
+        let query_missing=boolean(documents.iter().flat_map(|row|row.iter().map(Option::is_none)).collect(),[b,m,1],device);
+        (boolean(outside, [b, m, t + 1], device), float(prior, [b, m, t + 1], device),
+            std::sync::Arc::new(documents.into_iter().map(std::sync::Arc::new).collect()),query_missing)
+    }
+
+    /// Reuses the encoded source and byte metadata for another slot plan over the identical source layout.
+    pub fn for_plan(&self, plan: &SlotPlan) -> Result<Self, String> {
+        let [b, _, _] = self.values.dims();
+        if plan.batch() != b || plan.tokens() != self.none {
+            return Err("reused source pointer context must preserve the physical source shape".into());
+        }
+        for row in 0..b {
+            if plan.documents_in_row(row) != self.document_ranges[row].len()
+                || self.document_ranges[row].iter().enumerate().any(|(document, &range)| plan.document_range(row, document) != range) {
+                return Err("reused source pointer context must preserve every document range".into());
+            }
+        }
+        let (outside, prior, slot_documents, query_missing) = Self::slot_tensors(plan, &self.values.device());
+        Ok(Self {h_final: self.h_final.clone(), values: self.values.clone(), outside, prior,
+            query_missing,
+            byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
+            token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
+            row_offsets: self.row_offsets.clone(), document_ranges: self.document_ranges.clone()})
+    }
+
+    /// A row/query view retains the original physical source axis and document-local raw-byte coordinates.
+    pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
+        debug_assert!(row < self.values.dims()[0]);
+        debug_assert!(range.start <= range.end && range.end <= self.prior.dims()[1]);
+        Self {h_final: self.h_final.clone().slice([row..row + 1]), values: self.values.clone().slice([row..row + 1]),
+            outside: self.outside.clone().slice([row..row + 1, range.clone()]),
+            query_missing:self.query_missing.clone().slice([row..row+1,range.clone()]),
+            prior: self.prior.clone().slice([row..row + 1, range.clone()]),
+            byte_outside: self.byte_outside.clone().slice([row..row + 1]), offset_features: self.offset_features.clone(),
+            token_offsets: std::sync::Arc::new(vec![self.token_offsets[row].clone()]),
+            slot_documents: std::sync::Arc::new(vec![std::sync::Arc::new(self.slot_documents[row][range].to_vec())]),
+            none: self.none, byte_classes: self.byte_classes, row_offsets: self.row_offsets.clone().slice([0..1]),
+            document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()])}
+    }
+
+    /// Global flat slot indices select one original row's active queries; source token coordinates stay unchanged.
+    pub fn compact(&self, row: usize, indices: &Tensor<1, Int>, active: &[usize]) -> Self {
+        let [b, m, width] = self.prior.dims();
+        debug_assert!(row < b);
+        debug_assert!(active.iter().all(|&flat|flat < b*m && flat <= i32::MAX as usize),
+            "pointer compact indices must address the original B*Q axis");
+        let c = indices.dims()[0];
+        assert_eq!(active.len(), c);
+        assert!(active.iter().all(|&flat| flat / m == row));
+        Self {
+            h_final: self.h_final.clone().slice([row..row + 1]),
+            values: self.values.clone().slice([row..row + 1]),
+            outside: self.outside.clone().reshape([b * m, width]).select(0, indices.clone()).reshape([1, c, width]),
+            query_missing:self.query_missing.clone().reshape([b*m,1]).select(0,indices.clone()).reshape([1,c,1]),
+            prior: self.prior.clone().reshape([b * m, width]).select(0, indices.clone()).reshape([1, c, width]),
+            byte_outside: self.byte_outside.clone().slice([row..row + 1]),
+            offset_features: self.offset_features.clone(),
+            token_offsets: std::sync::Arc::new(vec![self.token_offsets[row].clone()]),
+            slot_documents: std::sync::Arc::new(vec![std::sync::Arc::new(active.iter()
+                .map(|&flat| self.slot_documents[row][flat % m]).collect())]),
+            none: self.none, byte_classes: self.byte_classes,
+            row_offsets: self.row_offsets.clone().slice([0..1]),
+            document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()]),
+        }
+    }
+
+    pub fn without_autodiff(&self) -> Self {
+        let mut context = self.clone();
+        context.h_final = self.h_final.clone().inner();
+        context.values = self.values.clone().inner();
+        context.outside = self.outside.clone().inner();
+        context.query_missing=self.query_missing.clone().inner();
+        context.prior = self.prior.clone().inner();
+        context.byte_outside = self.byte_outside.clone().inner();
+        context.offset_features = self.offset_features.clone().inner();
+        context.row_offsets = self.row_offsets.clone().inner();
+        context
+    }
+
+    pub fn with_autodiff(&self) -> Self {
+        let mut context = self.clone();
+        context.h_final = self.h_final.clone().autodiff();
+        context.values = self.values.clone().autodiff();
+        context.outside = self.outside.clone().autodiff();
+        context.query_missing=self.query_missing.clone().autodiff();
+        context.prior = self.prior.clone().autodiff();
+        context.byte_outside = self.byte_outside.clone().autodiff();
+        context.offset_features = self.offset_features.clone().autodiff();
+        context.row_offsets = self.row_offsets.clone().autodiff();
+        context
+    }
+
+    pub fn endpoints(&self, row: usize, document: usize, raw_byte: usize) -> Vec<PointerEndpoint> {
+        self.token_offsets.get(row).into_iter().flat_map(|tokens| tokens.iter()).enumerate().filter_map(|(token, metadata)| {
+            let metadata = metadata.as_ref()?;
+            if metadata.document != document || raw_byte < metadata.start || raw_byte > metadata.end { return None; }
+            let byte_offset = raw_byte - metadata.start;
+            metadata.valid_offsets.binary_search(&byte_offset).ok().map(|_| PointerEndpoint {token, byte_offset})
+        }).collect()
+    }
+
+    /// Coherent exact span representations shared by teacher observations and target matching.
+    pub fn span_endpoints(&self, row: usize, document: usize, start: usize, end: usize) -> Vec<[PointerEndpoint; 2]> {
+        if start >= end { return Vec::new(); }
+        let starts = self.endpoints(row, document, start);
+        let ends = self.endpoints(row, document, end);
+        let mut representations: Vec<_> = starts.into_iter().flat_map(|start|
+            ends.iter().copied().filter(move |end| start.token <= end.token).map(move |end| [start, end])).collect();
+        representations.sort_unstable();
+        representations.dedup();
+        representations
+    }
+
+    pub fn raw_offset(&self, row: usize, endpoint: PointerEndpoint) -> Option<usize> {
+        let token = self.token_offsets.get(row)?.get(endpoint.token)?.as_ref()?;
+        token.valid_offsets.binary_search(&endpoint.byte_offset).ok()?;
+        Some(token.start + endpoint.byte_offset)
+    }
+
+    fn legal(&self, row: usize, slot: usize, endpoint: PointerEndpoint) -> bool {
+        if endpoint.token == self.none { return endpoint.byte_offset == 0; }
+        let Some(token) = self.token_offsets.get(row).and_then(|tokens| tokens.get(endpoint.token)).and_then(Option::as_ref) else { return false; };
+        self.slot_documents.get(row).and_then(|slots| slots.get(slot)).copied().flatten() == Some(token.document)
+            && token.valid_offsets.binary_search(&endpoint.byte_offset).is_ok()
+    }
+}
 
 #[derive(Module, Debug)]
 pub struct PointerHead {
-    pub subject_query: Linear,
-    pub object_query: Linear,
-    pub subject_mask: Param<Tensor<1>>,
-    pub object_mask: Param<Tensor<1>>,
+    pub subject_start_query: Linear,
+    pub subject_end_query: Linear,
+    pub object_start_query: Linear,
+    pub object_end_query: Linear,
+    pub subject_start_byte_query: Linear,
+    pub subject_end_byte_query: Linear,
+    pub object_start_byte_query: Linear,
+    pub object_end_byte_query: Linear,
+    pub masks: Param<Tensor<2>>,
     pub none: Param<Tensor<1>>,
 }
 impl PointerHead {
-    pub fn new(hidden:usize,device:&Device)->Self {
-        let square=|| LinearConfig::new(hidden,hidden).with_bias(false).init(device);
-        let embedding=|| Initializer::Normal { mean:0.0,std:0.02 }.init([hidden],device);
-        Self {subject_query:square(),object_query:square(),subject_mask:embedding(),object_mask:embedding(),none:embedding()}
+    pub fn new(hidden: usize, device: &Device) -> Self {
+        let square = || LinearConfig::new(hidden, hidden).with_bias(false).init(device);
+        let embedding = Initializer::Normal {mean: 0.0, std: 0.02};
+        Self {
+            subject_start_query: square(), subject_end_query: square(),
+            object_start_query: square(), object_end_query: square(),
+            subject_start_byte_query: square(), subject_end_byte_query: square(),
+            object_start_byte_query: square(), object_end_byte_query: square(),
+            masks: embedding.init([POINTER_FIELDS, hidden], device), none: embedding.init([hidden], device),
+        }
     }
-    pub fn logits(&self, hidden:Tensor<3>, bank:&PointerBank, range:std::ops::Range<usize>) -> PointerLogits {
-        let [b,_,h]=hidden.dims();
-        let mask=bank.outside.clone().slice([0..b,range]);
-        let key=bank.spans.clone().swap_dims(1,2);
-        let score=|head:&Linear| (head.forward(hidden.clone()).matmul(key.clone())/(h as f64).sqrt()).mask_fill(mask.clone(),f32::NEG_INFINITY);
-        PointerLogits {subject:score(&self.subject_query),object:score(&self.object_query)}
+
+    pub fn logits(&self, hidden: Tensor<3>, context: &SourcePointerContext, range: std::ops::Range<usize>) -> PointerLogits {
+        let [b, m, h] = hidden.dims();
+        debug_assert!(range.start <= range.end && range.end-range.start == m && range.end <= context.prior.dims()[1]);
+        debug_assert_eq!(context.values.dims(),[b,context.none+1,h]);
+        debug_assert_eq!(context.outside.dims(),[b,context.prior.dims()[1],context.none+1]);
+        let profile = dre_core::profile::exp004("pointer_heads", &hidden)
+            .map(|profile| profile.dimensions(context.none, m, 0));
+        let token_profile = dre_core::profile::exp004("pointer_token_heads", &hidden)
+            .map(|profile| profile.dimensions(context.none, m, 0));
+        let outside = context.outside.clone().slice([0..b, range.clone()]);
+        let query_missing=context.query_missing.clone().slice([0..b,range]);
+        let hidden=hidden.mask_fill(query_missing.clone(),0.0);
+        let keys = context.values.clone().swap_dims(1, 2);
+        let score = |head: &Linear, query: Tensor<3>| (head.forward(query).matmul(keys.clone()) / (h as f64).sqrt())
+            .mask_fill(outside.clone(), f32::NEG_INFINITY);
+        let subject_start = score(&self.subject_start_query, hidden.clone());
+        let subject_start_embedding = softmax(subject_start.clone(), 2).mask_fill(query_missing.clone(),0.0).matmul(context.values.clone());
+        let subject_end = score(&self.subject_end_query, hidden.clone() + subject_start_embedding);
+        let object_start = score(&self.object_start_query, hidden.clone());
+        let object_start_embedding = softmax(object_start.clone(), 2).mask_fill(query_missing.clone(),0.0).matmul(context.values.clone());
+        let object_end = score(&self.object_end_query, hidden.clone() + object_start_embedding);
+        let token = [subject_start, subject_end, object_start, object_end];
+        if let Some(profile) = token_profile { profile.finish_many(token.iter()); }
+        let byte_profile = dre_core::profile::exp004("pointer_byte_heads", &hidden)
+            .map(|profile| profile.dimensions(context.none, m, 0));
+        let byte_queries = [
+            self.subject_start_byte_query.forward(hidden.clone()), self.subject_end_byte_query.forward(hidden.clone()),
+            self.object_start_byte_query.forward(hidden.clone()), self.object_end_byte_query.forward(hidden),
+        ].map(|query|query.mask_fill(query_missing.clone(),0.0));
+        let byte=std::array::from_fn(|field| {
+            let indices=token[field].clone().argmax(2).reshape([b,m])
+                .mask_fill(query_missing.clone().reshape([b,m]),context.none as i64);
+            self.byte_logits(byte_queries[field].clone(),context,indices).mask_fill(query_missing.clone(),0.0)
+        });
+        let token=token.map(|logits|logits.mask_fill(query_missing.clone(),0.0));
+        if let Some(profile) = byte_profile { profile.finish_many(byte.iter()); }
+        if let Some(profile) = profile { profile.finish_many(token.iter().chain(byte.iter()).chain(byte_queries.iter())); }
+        PointerLogits {token, byte, byte_queries}
     }
-    pub fn fields(&self,state:&PointerState,bank:&PointerBank)->(Tensor<3>,Tensor<3>) {
-        let [b,m,_]=state.subject.dims(); let h=bank.spans.dims()[2];
-        let embed=|distribution:Tensor<3>,rho:Tensor<3>,mask:&Param<Tensor<1>>| {
-            rho.clone().neg().add_scalar(1.0)*mask.val().reshape([1,1,h])+rho*distribution.matmul(bank.spans.clone())
-        };
-        (embed(state.subject.clone(),state.visibility.clone().slice([0..b,0..m,0..1]),&self.subject_mask),
-         embed(state.object.clone(),state.visibility.clone().slice([0..b,0..m,1..2]),&self.object_mask))
+
+    /// Computes only selected-token local offsets, `[B,M,L]`; never all-token local-byte scores.
+    pub fn byte_logits(&self, query: Tensor<3>, context: &SourcePointerContext, token_indices: Tensor<2, Int>) -> Tensor<3> {
+        let [b, m, h] = query.dims();
+        debug_assert_eq!(token_indices.dims(),[b,m]);
+        debug_assert_eq!(context.values.dims(),[b,context.none+1,h]);
+        debug_assert_eq!(context.row_offsets.dims(),[b,1]);
+        let source = (token_indices + context.row_offsets.clone()).reshape([b * m]);
+        self.byte_logits_selected(query.reshape([b*m,h]),context,source).reshape([b,m,context.byte_classes])
+    }
+
+    /// Conditional byte logits for a compact global list of selected source positions.
+    pub fn byte_logits_selected(&self,query:Tensor<2>,context:&SourcePointerContext,source:Tensor<1,Int>)->Tensor<2> {
+        let h=query.dims()[1];
+        let positions=context.values.dims()[0]*(context.none+1);
+        debug_assert_eq!(query.dims()[0],source.dims()[0]);
+        debug_assert_eq!(context.values.dims()[2],h);
+        debug_assert_eq!(context.byte_outside.dims(),[context.values.dims()[0],context.none+1,context.byte_classes]);
+        debug_assert_eq!(context.offset_features.dims(),[context.byte_classes,h]);
+        let values=context.values.clone().reshape([positions,h]).select(0,source.clone());
+        let outside=context.byte_outside.clone().reshape([positions,context.byte_classes]).select(0,source);
+        ((query+values).matmul(context.offset_features.clone().transpose())/(h as f64).sqrt())
+            .mask_fill(outside,f32::NEG_INFINITY)
+    }
+
+    pub fn fields(&self, state: &PointerState, context: &SourcePointerContext) -> (Tensor<3>, Tensor<3>) {
+        let [b, m, h] = [state.visibility.dims()[0], state.visibility.dims()[1], context.values.dims()[2]];
+        let fields: [Tensor<3>; POINTER_FIELDS] = std::array::from_fn(|field| {
+            let rho=state.visibility.clone().slice([0..b,0..m,field..field+1]).mask_fill(context.query_missing.clone(),0.0);
+            let inactive_expected=context.query_missing.clone().bool_or(rho.clone().equal_elem(0.0));
+            let observed=state.observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5)
+                .bool_and(inactive_expected.clone().bool_not());
+            let offsets=state.observed_offsets.clone().slice([0..b,0..m,field..field+1])
+                .mask_fill(observed.clone().bool_not(),0).reshape([b*m]);
+            let byte=context.offset_features.clone().select(0,offsets).reshape([b,m,h])
+                .mask_fill(observed.clone().bool_not(),0.0);
+            let tokens=state.token[field].clone().mask_fill(context.outside.clone(),0.0);
+            let point_indices=tokens.clone().mask_fill(observed.clone().bool_not(),0.0)
+                .argmax(2).reshape([b,m])+context.row_offsets.clone();
+            let point=context.values.clone().reshape([b*(context.none+1),h])
+                .select(0,point_indices.reshape([b*m])).reshape([b,m,h])
+                .mask_fill(observed.clone().bool_not(),0.0);
+            let soft_inactive=inactive_expected.clone().bool_or(observed);
+            let distribution=tokens.mask_fill(soft_inactive.clone(),0.0);
+            let soft=distribution.matmul(context.values.clone()).mask_fill(soft_inactive,0.0);
+            let expected=(soft+point+byte).mask_fill(inactive_expected,0.0);
+            let mask=self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h])
+                .mask_fill(context.query_missing.clone().bool_or(rho.clone().equal_elem(1.0)),0.0);
+            ((rho.clone().neg().add_scalar(1.0))*mask+rho*expected).mask_fill(context.query_missing.clone(),0.0)
+        });
+        ((fields[SUBJECT_START].clone() + fields[SUBJECT_END].clone()) * 0.5,
+            (fields[OBJECT_START].clone() + fields[OBJECT_END].clone()) * 0.5)
+    }
+
+    pub fn conditioned_byte_logits(&self, context: &SourcePointerContext, state: &PointerState, logits: &PointerLogits) -> [Tensor<3>; POINTER_FIELDS] {
+        let [b, m, _] = state.visibility.dims();
+        let positions = Tensor::<1, Int>::arange(0..context.byte_classes as i64, &context.values.device()).reshape([1, 1, context.byte_classes]);
+        std::array::from_fn(|field| {
+            let query = logits.byte_queries[field].clone();
+            let indices = state.token[field].clone().argmax(2).reshape([b, m]);
+            let predicted = self.byte_logits(query, context, indices);
+            let fixed = Tensor::zeros([b, m, context.byte_classes], &context.values.device()).mask_fill(
+                positions.clone().not_equal(state.observed_offsets.clone().slice([0..b, 0..m, field..field + 1])), f32::NEG_INFINITY);
+            predicted.mask_where(state.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5).expand([b, m, context.byte_classes]), fixed)
+        })
+    }
+
+
+    /// Mean alternative CE over token and exact gold-token-conditioned local byte labels.
+    pub fn loss_fields(&self, logits: &PointerLogits, state: &PointerState, context: &SourcePointerContext, targets: &PointerTargets) -> [PointerFieldLoss; POINTER_FIELDS] {
+        let [b, m, _] = state.visibility.dims();
+        let h = context.values.dims()[2];
+        let profile = dre_core::profile::exp004("pointer_boundary_loss", &logits.token[0])
+            .map(|profile| profile.dimensions(context.none, m, 0));
+        let fields = std::array::from_fn(|field| {
+            let target = &targets.fields[field];
+            debug_assert_eq!(target.owners.dims(),[target.count]);
+            debug_assert_eq!(target.token_indices.dims(),[target.count]);
+            debug_assert_eq!(target.source_indices.dims(),[target.count]);
+            debug_assert_eq!(target.byte_indices.dims(),[target.count,1]);
+            let active=targets.weights.clone().slice([0..b,0..m,field..field+1])
+                .mask_fill(context.query_missing.clone(),0.0)
+                .mask_fill(state.observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5),0.0);
+            let mass = active.clone().sum();
+            if target.count == 0 { return PointerFieldLoss {numerator: Tensor::zeros([1], &context.values.device()), mass}; }
+            let inactive=active.clone().equal_elem(0.0);
+            let token=log_softmax(logits.token[field].clone().mask_fill(inactive,0.0),2)
+                .reshape([b*m*(context.none+1)]).select(0,target.token_indices.clone());
+            let weight=active.reshape([b*m]).select(0,target.owners.clone())*target.inverse_counts.clone();
+            let ignored=weight.clone().equal_elem(0.0);
+            let query=logits.byte_queries[field].clone().reshape([b*m,h]).select(0,target.owners.clone())
+                .mask_fill(ignored.clone().unsqueeze_dim::<2>(1),0.0);
+            let values=context.values.clone().reshape([b*(context.none+1),h]).select(0,target.source_indices.clone())
+                .mask_fill(ignored.clone().unsqueeze_dim::<2>(1),0.0);
+            let outside=context.byte_outside.clone().reshape([b*(context.none+1),context.byte_classes]).select(0,target.source_indices.clone());
+            let bytes=((query+values).matmul(context.offset_features.clone().transpose())/(h as f64).sqrt())
+                .mask_fill(outside,f32::NEG_INFINITY).mask_fill(ignored.clone().unsqueeze_dim::<2>(1),0.0);
+            let bytes=log_softmax(bytes,1).gather(1,target.byte_indices.clone()).reshape([target.count]);
+            PointerFieldLoss {numerator:((token+bytes).mask_fill(ignored,0.0)*weight).sum().neg(),mass}
+        });
+        if let Some(profile) = profile {
+            profile.finish_many(fields.iter().flat_map(|field| [&field.numerator, &field.mass]));
+        }
+        fields
     }
 }
-/// One row contains all proposed spans of its packed documents, followed by NONE. A slot may only point into
-/// its own document; NONE is always legal. `span_indices` maps bank entries to the pair encoder entity table.
-#[derive(Debug,Clone)]
-pub struct PointerBank { pub spans:Tensor<3>, pub outside:Tensor<3,Bool>, pub prior:Tensor<3>, pub span_indices:Vec<Vec<usize>>, pub none:usize }
-impl PointerBank {
-    pub fn from_plan(plan:&SlotPlan,pairs:&PairFeatures,none:Tensor<1>)->Self {
-        let (b,m,h)=(plan.batch(),plan.slots_per_row(),pairs.entities.dims()[1]);
-        let device=pairs.entities.device();
-        let indices:Vec<Vec<usize>>=(0..b).map(|row| (0..plan.documents_in_row(row)).flat_map(|d| (0..plan.document_entity_count(row,d)).map(move |e| plan.entity_index(row,d,e))).collect()).collect();
-        let e=indices.iter().map(Vec::len).max().unwrap_or(0);
-        let mut gathered=vec![0i32;b*(e+1)];
-        let mut missing=vec![true;b*(e+1)];
-        for (row,list) in indices.iter().enumerate() { for (k,&i) in list.iter().enumerate() {gathered[row*(e+1)+k]=i as i32;missing[row*(e+1)+k]=false;} }
-        let spans=if plan.entity_count()==0 {Tensor::zeros([b,e+1,h],&device)} else {pairs.entities.clone().select(0,int(gathered,[b*(e+1)],&device)).reshape([b,e+1,h])};
-        let spans=spans.mask_where(boolean(missing,[b,e+1],&device).unsqueeze_dim::<3>(2),none.reshape([1,1,h]).expand([b,e+1,h]));
-        let mut outside=vec![true;b*m*(e+1)]; let mut prior=vec![0.0;b*m*(e+1)];
-        for row in 0..b { for k in 0..m {
-            let base=(row*m+k)*(e+1);
-            let legal:Vec<usize>=match plan.slot(row,k) {
-                Some(slot)=> {let start=(0..slot.document).map(|d|plan.document_entity_count(row,d)).sum::<usize>(); (start..start+plan.document_entity_count(row,slot.document)).chain(std::iter::once(e)).collect()},
-                None=>vec![e],
-            };
-            for &j in &legal {outside[base+j]=false;prior[base+j]=1.0/legal.len() as f32;}
-        }}
-        Self {spans,outside:boolean(outside,[b,m,e+1],&device),prior:float(prior,[b,m,e+1],&device),span_indices:indices,none:e}
+
+
+
+#[derive(Debug, Clone)]
+pub struct PointerLogits {
+    pub token: [Tensor<3>; POINTER_FIELDS],
+    pub byte: [Tensor<3>; POINTER_FIELDS],
+    pub byte_queries: [Tensor<3>; POINTER_FIELDS],
+}
+impl PointerLogits {
+    /// Detaches all output handles without copying their source or annotation storage.
+    pub fn without_autodiff(&self) -> Self {
+        Self {
+            token: std::array::from_fn(|field| self.token[field].clone().inner()),
+            byte: std::array::from_fn(|field| self.byte[field].clone().inner()),
+            byte_queries: std::array::from_fn(|field| self.byte_queries[field].clone().inner()),
+        }
+    }
+
+    pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
+        Self {
+            token: std::array::from_fn(|field| self.token[field].clone().slice([row..row + 1, range.clone()])),
+            byte: std::array::from_fn(|field| self.byte[field].clone().slice([row..row + 1, range.clone()])),
+            byte_queries: std::array::from_fn(|field| self.byte_queries[field].clone().slice([row..row + 1, range.clone()])),
+        }
+    }
+
+    pub fn empty(batch: usize, slots: usize, context: &SourcePointerContext) -> Self {
+        let device = context.values.device();
+        let hidden = context.values.dims()[2];
+        Self {
+            token: std::array::from_fn(|_| Tensor::zeros([batch, slots, context.none + 1], &device)),
+            byte: std::array::from_fn(|_| Tensor::zeros([batch, slots, context.byte_classes], &device)),
+            byte_queries: std::array::from_fn(|_| Tensor::zeros([batch, slots, hidden], &device)),
+        }
+    }
+    pub fn cat(chunks: Vec<Self>) -> Self {
+        Self {
+            token: std::array::from_fn(|field| Tensor::cat(chunks.iter().map(|chunk| chunk.token[field].clone()).collect(), 1)),
+            byte: std::array::from_fn(|field| Tensor::cat(chunks.iter().map(|chunk| chunk.byte[field].clone()).collect(), 1)),
+            byte_queries: std::array::from_fn(|field| Tensor::cat(chunks.iter().map(|chunk| chunk.byte_queries[field].clone()).collect(), 1)),
+        }
     }
 }
-#[derive(Debug,Clone)]
-pub struct PointerLogits { pub subject:Tensor<3>, pub object:Tensor<3> }
-#[derive(Debug,Clone)]
+
+#[derive(Debug, Clone)]
 pub struct PointerState {
-    pub subject:Tensor<3>, pub object:Tensor<3>,
-    /// Subject/object rho, `[B,M,2]`.
-    pub visibility:Tensor<3>,
-    /// Subject/object observation indicators, `[B,M,2]` (1 is immutable).
-    pub observed:Tensor<3>,
+    pub token: [Tensor<3>; POINTER_FIELDS],
+    pub visibility: Tensor<3>,
+    pub observed: Tensor<3>,
+    pub observed_offsets: Tensor<3, Int>,
 }
 impl PointerState {
-    /// Observed bank indices may be supplied independently for each field; all others start at legal priors.
-    pub fn initial(bank:&PointerBank,subject:&[Option<usize>],object:&[Option<usize>])->Self {
-        let [b,m,e]=bank.prior.dims(); assert_eq!(subject.len(),b*m);assert_eq!(object.len(),b*m);
-        let device=bank.spans.device();
-        let outside=bank.outside.clone().into_data().try_to_vec_as::<bool>().expect("pointer mask");
-        let mut visibility=vec![0.0;b*m*2];
-        let mut make=|values:&[Option<usize>],field:usize| {
-            let mut targets=vec![0.0;b*m*e];
-            for (i,value) in values.iter().enumerate() {if let Some(v)=value {assert!(*v<e && !outside[i*e+v],"observed pointer outside its document"); targets[i*e+v]=1.0; visibility[i*2+field]=1.0;}}
-            let mask=float(values.iter().map(|x|if x.is_some(){1.0}else{0.0}).collect(),[b,m,1],&device);
-            bank.prior.clone()*mask.clone().neg().add_scalar(1.0)+float(targets,[b,m,e],&device)*mask
-        };
-        let subject=make(subject,0);let object=make(object,1);
-        let observed=float(visibility,[b,m,2],&device);
-        Self {subject,object,visibility:observed.clone(),observed}
+    pub fn masked(context: &SourcePointerContext) -> Self {
+        let [b, m, _] = context.prior.dims();
+        let device = context.values.device();
+        Self {token: std::array::from_fn(|_| context.prior.clone()), visibility: Tensor::zeros([b, m, POINTER_FIELDS], &device),
+            observed: Tensor::zeros([b, m, POINTER_FIELDS], &device), observed_offsets: int(vec![0; b * m * POINTER_FIELDS], [b, m, POINTER_FIELDS], &device)}
     }
-    pub fn masked(bank:&PointerBank)->Self {
-        let [b,m,_]=bank.prior.dims();
-        let observed=Tensor::zeros([b,m,2],&bank.spans.device());
-        Self {subject:bank.prior.clone(),object:bank.prior.clone(),visibility:observed.clone(),observed}
-    }
-    pub fn update(&self,logits:&PointerLogits,schedule:&DenoiseSchedule)->Self {
-        let [b,m,_]=self.subject.dims();
-        let blend=|old:Tensor<3>,new:Tensor<3>,field:usize| {
-            let eta=self.observed.clone().slice([0..b,0..m,field..field+1]).neg().add_scalar(1.0)*schedule.eta;
-            old*eta.clone().neg().add_scalar(1.0)+softmax(new/schedule.temperature,2)*eta
-        };
-        Self {subject:blend(self.subject.clone(),logits.subject.clone(),0),object:blend(self.object.clone(),logits.object.clone(),1),visibility:(self.visibility.clone()+self.observed.clone().neg().add_scalar(1.0)*schedule.visibility_step()).clamp(0.0,1.0),observed:self.observed.clone()}
-    }
-
-    /// Field-local adaptive transition with the annotation scheduler's margin and regret rules.
-    /// Observed values and rho=1 never change.
-    pub fn update_with_policy(&self, logits: &PointerLogits, schedule: &DenoiseSchedule,
-        policy: &crate::diffusion_scheduler::RefinementPolicy) -> Self {
-        let [b,m,_]=self.subject.dims();
-        let transition=|old:&Tensor<3>,logits:&Tensor<3>,field:usize| {
-            let observed=self.observed.clone().slice([0..b,0..m,field..field+1]);
-            let rho=self.visibility.clone().slice([0..b,0..m,field..field+1]);
-            let (next,visibility)=crate::diffusion_scheduler::update_field(old,logits,&rho,schedule,policy);
-            let masked=observed.clone().neg().add_scalar(1.0);
-            (next*masked.clone()+old.clone()*observed.clone(),visibility*masked+observed)
-        };
-        let (subject,subject_rho)=transition(&self.subject,&logits.subject,0);
-        let (object,object_rho)=transition(&self.object,&logits.object,1);
-        Self {subject,object,visibility:Tensor::cat(vec![subject_rho,object_rho],2),observed:self.observed.clone()}
-    }
-}
-#[derive(Debug,Clone)]
-pub struct PointerStepOutput {pub annotations:StepOutput,pub pointers:PointerLogits}
-#[derive(Debug,Clone)]
-pub struct PointerDenoiseOutput {pub annotations:SoftState,pub pointers:PointerState,pub last:Option<PointerStepOutput>,pub steps:usize}
-impl AnnotationDenoiser {
-    /// All candidate slots retain their proposed-pair features, but both pointer annotations are masked and
-    /// revisable. This entry point cannot be mistaken for provided-entity inference.
-    pub fn run_pointer(&self,plan:&SlotPlan,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,bank:&PointerBank,schedule:&DenoiseSchedule,relation_prior:Option<&[f32]>)->PointerDenoiseOutput {
-        self.check_schedule(schedule);
-        let mut annotations=SoftState::initial(plan,slots,self.labels(),relation_prior,&pairs.pairs.device());
-        let mut pointers=PointerState::masked(bank);let mut last=None;
-        if slots.slots_per_row==0 {return PointerDenoiseOutput {annotations,pointers,last,steps:0};}
-        for _ in 0..schedule.steps {
-            let output=self.step_pointer(pairs,cache,slots,&annotations,&pointers,bank,schedule.slot_chunk);
-            annotations=annotations.update(&output.annotations,schedule);pointers=pointers.update(&output.pointers,schedule);last=Some(output);
+    pub fn initial(context: &SourcePointerContext, observed: &[[Option<PointerEndpoint>; POINTER_FIELDS]]) -> Result<Self, String> {
+        let [b, m, width] = context.prior.dims();
+        debug_assert_eq!(width,context.none+1);
+        if observed.len() != b * m {return Err("observed pointer count does not match query slots".into());}
+        let device = context.values.device();
+        let mut flags = vec![0.0; b * m * POINTER_FIELDS];
+        let mut offsets = vec![0; b * m * POINTER_FIELDS];
+        let mut values: [Vec<f32>; POINTER_FIELDS] = std::array::from_fn(|_| vec![0.0; b * m * width]);
+        for (flat, fields) in observed.iter().enumerate() {
+            for (field, endpoint) in fields.iter().enumerate() {
+                if let Some(endpoint) = endpoint {
+                    if !context.legal(flat / m, flat % m, *endpoint) {return Err("observed pointer is outside its document or UTF-8 byte positions".into());}
+                    flags[flat * POINTER_FIELDS + field] = 1.0;
+                    offsets[flat * POINTER_FIELDS + field] = endpoint.byte_offset as i32;
+                    values[field][flat * width + endpoint.token] = 1.0;
+                }
+            }
         }
-        PointerDenoiseOutput {annotations,pointers,last,steps:schedule.steps}
+        debug_assert_index_bounds(&offsets,context.byte_classes,"pointer observed byte-feature select");
+        let observed = float(flags, [b, m, POINTER_FIELDS], &device);
+        let token = std::array::from_fn(|field| {
+            let mask=observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5);
+            context.prior.clone().mask_where(mask.expand([b,m,width]),
+                float(std::mem::take(&mut values[field]),[b,m,width],&device))
+        });
+        Ok(Self {token, visibility: observed.clone(), observed, observed_offsets: int(offsets, [b, m, POINTER_FIELDS], &device)})
+    }
+    pub fn update(&self, logits: &PointerLogits, schedule: &DenoiseSchedule) -> Self {
+        let [b, m, _] = self.visibility.dims();
+        let transitions: [(Tensor<3>, Tensor<3>); POINTER_FIELDS] = std::array::from_fn(|field| {
+            let observed = self.observed.clone().slice([0..b, 0..m, field..field + 1]);
+            let rho = self.visibility.clone().slice([0..b, 0..m, field..field + 1]);
+            let clean=logits.token[field].clone().mask_fill(observed.clone().greater_elem(0.5),0.0);
+            let (next, visibility) = crate::diffusion_scheduler::normal_field(&self.token[field], &clean, &rho, schedule);
+            let observed = observed.greater_elem(0.5);
+            (next.mask_where(observed.clone().expand(self.token[field].dims()), self.token[field].clone()), visibility.mask_fill(observed, 1.0))
+        });
+        Self {token: std::array::from_fn(|field| transitions[field].0.clone()), visibility: Tensor::cat(transitions.iter().map(|transition| transition.1.clone()).collect(), 2),
+            observed: self.observed.clone(), observed_offsets: self.observed_offsets.clone()}
+    }
+    pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
+        Self {token: std::array::from_fn(|field| self.token[field].clone().slice([row..row + 1, range.clone()])),
+            visibility: self.visibility.clone().slice([row..row + 1, range.clone()]),
+            observed: self.observed.clone().slice([row..row + 1, range.clone()]),
+            observed_offsets: self.observed_offsets.clone().slice([row..row + 1, range])}
+    }
+    pub fn without_autodiff(&self) -> Self {
+        Self {token: std::array::from_fn(|field| self.token[field].clone().inner()), visibility: self.visibility.clone().inner(),
+            observed: self.observed.clone().inner(), observed_offsets: self.observed_offsets.clone().inner()}
+    }
+    pub fn with_autodiff(&self) -> Self {
+        Self {token: std::array::from_fn(|field| self.token[field].clone().autodiff()), visibility: self.visibility.clone().autodiff(),
+            observed: self.observed.clone().autodiff(), observed_offsets: self.observed_offsets.clone().autodiff()}
     }
 }
-/// A field's weighted CE numerator and supervision mass. Keep fields separate when accumulating
-/// physical microbatches: independently observed endpoints need not have the same denominator.
+
 #[derive(Debug, Clone)]
-pub struct PointerFieldLoss {
-    pub numerator: Tensor<1>,
-    pub mass: Tensor<1>,
+pub struct PointerStepOutput {
+    pub annotations: StepOutput,
+    pub pointers: PointerLogits,
+    /// Actual final post-global-read, normalized query hidden, retained without recomputation.
+    pub hidden: Tensor<3>,
 }
+impl PointerStepOutput {
+    pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
+        Self {annotations: self.annotations.slot_view(row, range.clone()),
+            pointers: self.pointers.slot_view(row, range.clone()),
+            hidden: self.hidden.clone().slice([row..row + 1, range])}
+    }
+}
+#[derive(Debug, Clone)]
+pub struct PointerDenoiseOutput {pub annotations: SoftState, pub pointers: PointerState, pub last: Option<PointerStepOutput>, pub steps: usize}
+impl AnnotationDenoiser {
+    pub fn run_pointer(&self, plan: &SlotPlan, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors, context: &SourcePointerContext,
+        schedule: &DenoiseSchedule, relation_prior: Option<&[f32]>) -> PointerDenoiseOutput {
+        self.check_schedule(schedule);
+        let mut annotations = SoftState::initial(plan, slots, self.labels(), relation_prior, &pairs.pairs.device());
+        let mut pointers = PointerState::masked(context);
+        let mut last = None;
+        if slots.slots_per_row == 0 {return PointerDenoiseOutput {annotations, pointers, last, steps: 0};}
+        for _ in 0..schedule.steps {
+            let output = self.step_pointer(pairs, cache, slots, &annotations, &pointers, context, schedule.slot_chunk);
+            annotations = annotations.update(&output.annotations, schedule);
+            pointers = pointers.update(&output.pointers, schedule);
+            last = Some(output);
+        }
+        PointerDenoiseOutput {annotations, pointers, last, steps: schedule.steps}
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PointerFieldLoss {pub numerator: Tensor<1>, pub mass: Tensor<1>}
 impl PointerFieldLoss {
     pub fn mean(&self) -> Tensor<1> {
-        // Only zero mass is replaced. Fractional positive masses must never be floored to one.
-        let zero = self.mass.clone().equal_elem(0.0);
-        self.numerator.clone() / self.mass.clone().mask_fill(zero, 1.0)
+        self.numerator.clone() / self.mass.clone().mask_fill(self.mass.clone().equal_elem(0.0), 1.0)
     }
 }
-
-/// Uniform targets over legal alternatives; unknown and observed fields contribute zero mass.
-pub fn pointer_loss_fields(logits:&PointerLogits,state:&PointerState,subject:Tensor<3>,object:Tensor<3>,weights:Tensor<3>)->[PointerFieldLoss; 2] {
-    let [b,m,_]=state.subject.dims();
-    let active=weights*state.observed.clone().neg().add_scalar(1.0);
-    let ce=|logits:Tensor<3>,target:Tensor<3>,field:usize| {
-        let w=active.clone().slice([0..b,0..m,field..field+1]);
-        let logp=log_softmax(logits,2).mask_fill(target.clone().equal_elem(0.0),0.0);
-        PointerFieldLoss { numerator:(logp*target*w.clone()).sum().neg(), mass:w.sum() }
-    };
-    [ce(logits.subject.clone(),subject,0),ce(logits.object.clone(),object,1)]
+#[derive(Debug, Clone)]
+pub struct PreparedBoundaryTargets {
+    pub owners: Tensor<1, Int>,
+    pub token_indices: Tensor<1, Int>,
+    pub source_indices: Tensor<1, Int>,
+    pub byte_indices: Tensor<2, Int>,
+    pub inverse_counts: Tensor<1>,
+    pub count: usize,
 }
-
-pub fn pointer_loss(logits:&PointerLogits,state:&PointerState,subject:Tensor<3>,object:Tensor<3>,weights:Tensor<3>)->Tensor<1> {
-    let [subject,object]=pointer_loss_fields(logits,state,subject,object,weights);
-    subject.mean()+object.mean()
-}
-
-/// Supervised pointer targets. Build distributions over all matching gold mentions, not a fabricated span.
 #[derive(Debug, Clone)]
 pub struct PointerTargets {
-    pub subject: Tensor<3>,
-    pub object: Tensor<3>,
+    pub fields: [PreparedBoundaryTargets; POINTER_FIELDS],
     pub weights: Tensor<3>,
 }
 impl PointerTargets {
-    /// Targets for a training plan whose entity bank contains the annotated candidate mentions.
-    /// `supervised` is `[B,M]`: pass the prepared loader's relation weights so unknown pairs stay unknown.
-    pub fn from_pairs(plan: &SlotPlan, bank: &PointerBank, supervised: Tensor<2>) -> Self {
-        let (b,m,e)=(plan.batch(),plan.slots_per_row(),bank.none+1);
-        let device=bank.spans.device();
-        let mut subject=vec![0.0;b*m*e]; let mut object=subject.clone();
-        for (row,slots) in plan.rows().iter().enumerate() {
-            for (k,slot) in slots.iter().enumerate() {
-                let first=(0..slot.document).map(|d|plan.document_entity_count(row,d)).sum::<usize>();
-                subject[(row*m+k)*e+first+slot.subject]=1.0;
-                object[(row*m+k)*e+first+slot.object]=1.0;
+    pub fn new(context: &SourcePointerContext, alternatives: &[[Vec<PointerEndpoint>; POINTER_FIELDS]], weights: &[[f32; POINTER_FIELDS]], device: &Device) -> Result<Self, String> {
+        let [b, m, width] = context.prior.dims();
+        debug_assert_eq!(width,context.none+1);
+        if alternatives.len() != b * m || weights.len() != b * m {return Err("pointer targets do not match query slots".into());}
+        let mut normalized_weights = vec![0.0; b * m * POINTER_FIELDS];
+        let mut prepared = Vec::with_capacity(POINTER_FIELDS);
+        for field in 0..POINTER_FIELDS {
+            let mut owners = Vec::new(); let mut token_indices = Vec::new(); let mut source_indices = Vec::new();
+            let mut byte_indices = Vec::new(); let mut inverse_counts = Vec::new();
+            for flat in 0..b * m {
+                let weight = weights[flat][field];
+                if !weight.is_finite() || weight < 0.0 {return Err("pointer target weight must be finite and nonnegative".into());}
+                let choices: std::collections::BTreeSet<_> = alternatives[flat][field].iter().copied().collect();
+                if choices.is_empty() || weight == 0.0 {continue;}
+                normalized_weights[flat * POINTER_FIELDS + field] = weight;
+                let inverse_count = 1.0 / choices.len() as f32;
+                for endpoint in choices {
+                    if !context.legal(flat / m, flat % m, endpoint) {return Err("pointer target is outside its document or legal UTF-8 offsets".into());}
+                    owners.push(flat as i32);
+                    token_indices.push((flat * width + endpoint.token) as i32);
+                    source_indices.push(((flat / m) * width + endpoint.token) as i32);
+                    byte_indices.push(endpoint.byte_offset as i32);
+                    inverse_counts.push(inverse_count);
+                }
             }
+            let count = owners.len();
+            debug_assert_index_bounds(&owners,b*m,"pointer target query owners");
+            debug_assert_index_bounds(&token_indices,b*m*width,"pointer target flattened token labels");
+            debug_assert_index_bounds(&source_indices,b*width,"pointer target source positions including NONE");
+            debug_assert_index_bounds(&byte_indices,context.byte_classes,"pointer target local byte labels");
+            prepared.push(PreparedBoundaryTargets {owners: int(owners, [count], device), token_indices: int(token_indices, [count], device),
+                source_indices: int(source_indices, [count], device), byte_indices: int(byte_indices, [count, 1], device),
+                inverse_counts: float(inverse_counts, [count], device), count});
         }
-        Self { subject:float(subject,[b,m,e],&device), object:float(object,[b,m,e],&device),
-            weights:supervised.unsqueeze_dim::<3>(2).expand([b,m,2]) }
-    }
-}
-#[derive(Debug, Clone)]
-pub struct PointerTrainingLoss {
-    pub total: Tensor<1>, pub relation: Tensor<1>, pub evidence: Tensor<1>, pub pointer: Tensor<1>,
-    pub subject: PointerFieldLoss, pub object: PointerFieldLoss,
-}
-impl AnnotationDenoiser {
-    /// Full unrolled pointer-and-label training. Use the same eight-step training default as the annotation
-    /// trainer; every intermediate prediction receives supervision and remains differentiable.
-    pub fn pointer_training_loss(&self, inputs: crate::training::TrainingInputs<'_>, bank: &PointerBank,
-        targets: &PointerTargets, schedule: &DenoiseSchedule, steps: usize,
-        pointer_weight: f64, evidence_weight: f64, rng: &mut rand::rngs::StdRng) -> PointerTrainingLoss {
-        self.pointer_training_loss_with_policy(inputs,bank,targets,schedule,steps,pointer_weight,evidence_weight,
-            rng,&crate::diffusion_scheduler::RefinementPolicy::Fixed)
-    }
-
-    pub fn pointer_training_loss_with_policy(&self, inputs: crate::training::TrainingInputs<'_>, bank: &PointerBank,
-        targets: &PointerTargets, schedule: &DenoiseSchedule, steps: usize, pointer_weight: f64,
-        evidence_weight: f64, rng: &mut rand::rngs::StdRng, policy: &crate::diffusion_scheduler::RefinementPolicy) -> PointerTrainingLoss {
-        let schedule=DenoiseSchedule {steps,..*schedule}; self.check_schedule(&schedule);
-        let device=bank.spans.device();
-        let mut state=SoftState::initial(inputs.plan,inputs.slots,self.labels(),inputs.relation_prior,&device);
-        let mut pointers=PointerState::masked(bank);
-        let annotation_targets=inputs.targets.sampled_tensors(&device,rng);
-        let mut relation=Tensor::zeros([1],&device);let mut evidence=relation.clone();
-        let zero_field=|| PointerFieldLoss {numerator:Tensor::zeros([1],&device),mass:Tensor::zeros([1],&device)};
-        let mut subject=zero_field();let mut object=zero_field();
-        if inputs.slots.slots_per_row==0 {
-            return PointerTrainingLoss {total:relation.clone(),pointer:relation.clone(),relation,evidence,subject,object};
-        }
-        for step in 0..steps {
-            let output=self.step_pointer(inputs.pairs,inputs.cache,inputs.slots,&state,&pointers,bank,schedule.slot_chunk);
-            relation=relation+crate::training::relation_loss(output.annotations.relation.clone(),&annotation_targets,schedule.temperature);
-            evidence=evidence+crate::training::evidence_loss(output.annotations.evidence_start.clone(),output.annotations.evidence_end.clone(),&annotation_targets);
-            let [s,o]=pointer_loss_fields(&output.pointers,&pointers,targets.subject.clone(),targets.object.clone(),targets.weights.clone());
-            subject.numerator=subject.numerator+s.numerator;
-            object.numerator=object.numerator+o.numerator;
-            subject.mass=s.mass;object.mass=o.mass;
-            if step+1<steps {
-                state=crate::diffusion_scheduler::update(&state,&output.annotations,&schedule,policy);
-                pointers=pointers.update_with_policy(&output.pointers,&schedule,policy);
-            }
-        }
-        let relation=relation/(steps as f64);let evidence=evidence/(steps as f64);
-        subject.numerator=subject.numerator/(steps as f64);
-        object.numerator=object.numerator/(steps as f64);
-        let pointer=subject.mean()+object.mean();
-        let total=relation.clone()+evidence.clone()*evidence_weight+pointer.clone()*pointer_weight;
-        PointerTrainingLoss {total,relation,evidence,pointer,subject,object}
+        Ok(Self {fields: prepared.try_into().expect("four prepared boundary fields"), weights: float(normalized_weights, [b, m, POINTER_FIELDS], device)})
     }
 }

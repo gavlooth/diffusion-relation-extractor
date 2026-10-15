@@ -160,6 +160,10 @@ Sampled driver-resident peak and storage buffer-byte peak (PLAN §8.2) — only 
 
 ## Refinement training controls
 
+**Retired by EXP-004 (2026-10-19).** Synthetic `train --phase 2` now uses the production joint source-pointer
+objective; the separate denoiser loss with gold corruption and the self-conditioning fraction schedule described
+in this section no longer has a training caller. The section and the runs below record the earlier setup.
+
 `dre_relations::DenoiserTrainingConfig` now separates the three training changes:
 
 - `self_condition_from_prior`: self-conditioned inputs are detached model rollouts from the exact inference

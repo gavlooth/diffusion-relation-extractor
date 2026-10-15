@@ -46,6 +46,86 @@ fn custom_op_spike() {
 }
 
 #[test]
+fn attention_extreme_negative_single_key_is_exact() {
+    use dre_core::{BatchLayout, DocumentLayout};
+
+    let device = gpu_device().autodiff();
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[1], 2), &device);
+    let values: Vec<f32> = (0..128).map(|i| if i < 64 { i as f32 - 32.0 } else { 17.0 }).collect();
+    // All scores are finite, but the only eligible score is approximately -8e32.
+    for oracle in [false, true] {
+        let q = Tensor::<4>::full([1, 1, 2, 64], 1e16, &device).require_grad();
+        let k = Tensor::<4>::full([1, 1, 2, 64], -1e16, &device).require_grad();
+        let v = Tensor::<4>::from_data(TensorData::new(values.clone(), [1, 1, 2, 64]), &device).require_grad();
+        let output = if oracle {
+            crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128)
+        } else {
+            let (output, normalization) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+            let normalization = normalization.into_data().try_to_vec::<f32>().unwrap();
+            assert!(normalization[0].is_finite() && normalization[0] < -1e30);
+            assert_eq!(normalization[1], 1.0);
+            assert_eq!(&normalization[2..], &[0.0, 1.0]);
+            output
+        };
+        let actual = output.clone().into_data().try_to_vec::<f32>().unwrap();
+        for (i, &actual) in actual.iter().enumerate() {
+            let expected = if i < 64 { values[i] } else { 0.0 };
+            assert_eq!(actual, expected, "oracle={oracle}, output[{i}]");
+        }
+        let grads = output.sum().backward();
+        for (name, gradient) in [
+            ("q", q.grad(&grads).unwrap()),
+            ("k", k.grad(&grads).unwrap()),
+            ("v", v.grad(&grads).unwrap()),
+        ] {
+            for (i, actual) in gradient.into_data().try_to_vec::<f32>().unwrap().into_iter().enumerate() {
+                let expected = if name == "v" && i < 64 { 1.0 } else { 0.0 };
+                assert_eq!(actual, expected, "oracle={oracle}, d{name}[{i}]");
+            }
+        }
+    }
+}
+
+#[test]
+fn attention_extreme_negative_equal_keys_preserve_backward_normalizer() {
+    use dre_core::{BatchLayout, DocumentLayout};
+
+    let device = gpu_device().autodiff();
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[2], 3), &device);
+    // Each valid query has two equal scores near -8e32. Adding ln(2) to an FP32
+    // score rounds back to that score, so saving only LSE would double every dV.
+    for oracle in [false, true] {
+        let q = Tensor::<4>::full([1, 1, 3, 64], 1e16, &device).require_grad();
+        let k = Tensor::<4>::full([1, 1, 3, 64], -1e16, &device).require_grad();
+        let v = Tensor::<4>::zeros([1, 1, 3, 64], &device).require_grad();
+        let output = if oracle {
+            crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128)
+        } else {
+            let (output, normalization) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+            let normalization = normalization.into_data().try_to_vec::<f32>().unwrap();
+            for row in normalization[..4].chunks_exact(2) {
+                assert!(row[0].is_finite() && row[0] < -1e30);
+                assert_eq!(row[1], 2.0);
+            }
+            assert_eq!(&normalization[4..], &[0.0, 1.0]);
+            output
+        };
+        assert!(output.clone().into_data().try_to_vec::<f32>().unwrap().iter().all(|&value| value == 0.0));
+        let gradients = output.sum().backward();
+        for (name, gradient) in [
+            ("q", q.grad(&gradients).unwrap()),
+            ("k", k.grad(&gradients).unwrap()),
+            ("v", v.grad(&gradients).unwrap()),
+        ] {
+            for (index, value) in gradient.into_data().try_to_vec::<f32>().unwrap().into_iter().enumerate() {
+                let expected = if name == "v" && index < 128 { 1.0 } else { 0.0 };
+                assert_eq!(value, expected, "oracle={oracle}, d{name}[{index}]");
+            }
+        }
+    }
+}
+
+#[test]
 fn attention_backward_tiny() {
     use crate::kernel::windowed_attention;
     use dre_core::{BatchLayout, DocumentLayout};
@@ -103,11 +183,11 @@ fn attention_kernel() {
         let tk = Tensor::<4>::from_data(TensorData::new(k.clone(), [1, 1, tokens, 64]), &device);
         let tv = Tensor::<4>::from_data(TensorData::new(v.clone(), [1, 1, tokens, 64]), &device);
         let started = std::time::Instant::now();
-        let (output, lse) = crate::attention_kernel::run_attention(tq.clone().cast(dtype), tk.clone().cast(dtype), tv.clone().cast(dtype), &layout, 128);
+        let (output, normalization) = crate::attention_kernel::run_attention(tq.clone().cast(dtype), tk.clone().cast(dtype), tv.clone().cast(dtype), &layout, 128);
         device.sync().unwrap();
         println!("attention forward T={tokens}: {:?}", started.elapsed());
         let got = output.cast(burn::tensor::DType::F32).into_data().try_to_vec::<f32>().unwrap();
-        let got_lse = lse.into_data().try_to_vec::<f32>().unwrap();
+        let got_normalization = normalization.into_data().try_to_vec::<f32>().unwrap();
         if tokens == 100 {
             let oracle = crate::oracle::oracle_windowed_attention(tq, tk, tv, &layout, 128).into_data().try_to_vec::<f32>().unwrap();
             let _oracle_first_value = oracle[0];
@@ -126,7 +206,8 @@ fn attention_kernel() {
             let total: f64 = weights.iter().sum();
             if query == 0 && tokens == 100 {
                 let tolerance = if bf16 { 1e-2 } else { 5e-4 };
-                assert!((got_lse[0] as f64 - (max + total.ln())).abs() < tolerance, "CubeCL LSE {} expected {}", got_lse[0], max + total.ln());
+                let got_lse = f64::from(got_normalization[0]) + f64::from(got_normalization[1]).ln();
+                assert!((got_lse - (max + total.ln())).abs() < tolerance, "CubeCL LSE {got_lse} expected {}", max + total.ln());
             }
             for d in 0..64 {
                 expected[query * 64 + d] = weights.iter().enumerate().map(|(i, weight)| weight * v[(lo + i) * 64 + d] as f64).sum::<f64>() / total;
@@ -327,8 +408,9 @@ fn m0b_attention_timing() {
         let shape = [batch, 8, tokens, 64];
         let data = values(batch * 8 * tokens);
         let outside: Vec<bool> = (0..tokens).flat_map(|query| (0..tokens).map(move |key| query.abs_diff(key) > 128)).collect();
-        let mask = Tensor::<4, Bool>::from_data(TensorData::new(outside, [1, 1, tokens, tokens]), device)
-            .expand([batch, 8, tokens, tokens]);
+        let mask = crate::relay::materialized_attention_mask(
+            Tensor::<4, Bool>::from_data(TensorData::new(outside, [1, 1, tokens, tokens]), device),
+            [batch,8,tokens,tokens]);
         let q = Tensor::<4>::from_data(TensorData::new(data.clone(), shape), device).require_grad();
         let k = Tensor::<4>::from_data(TensorData::new(data.clone(), shape), device).require_grad();
         let v = Tensor::<4>::from_data(TensorData::new(data, shape), device).require_grad();

@@ -19,6 +19,38 @@ def evaluation_id(record):
     return record['source'] + ':' + record['language'] + ':' + record['id']
 
 
+def judged_input(record):
+    uid = evaluation_id(record)
+    relations = [{'id': uid + ':' + str(i), 'subject': relation['subject'], 'object': relation['object'],
+                  'label': relation['label'], 'predicate': relation['label'].split(':', 1)[1]}
+                 for i, relation in enumerate(record['relations'])]
+    return {'evaluation_id': uid, 'language': record['language'], 'text': record['text'],
+            'entities': record['entities'], 'candidate_relations': relations}
+
+
+def verified_candidates(directory, input_documents):
+    """Freeze all candidates in memory and compare them before publishing any shard."""
+    samples = {}
+    seen = {}
+    for language in LANGUAGES:
+        samples[language] = list(lines(directory / (language + '.candidates.jsonl')))
+        for record in samples[language]:
+            uid = evaluation_id(record)
+            if record['language'] != language:
+                raise ValueError('sampled document in wrong language shard: ' + uid)
+            if uid not in input_documents:
+                raise ValueError('extra sampled document: ' + uid)
+            if judged_input(record) != input_documents[uid]:
+                raise ValueError('sampled document differs from judged input: ' + uid)
+            if uid in seen and seen[uid] != record:
+                raise ValueError('conflicting duplicate sampled document: ' + uid)
+            seen[uid] = record
+    missing = input_documents.keys() - seen.keys()
+    if missing:
+        raise ValueError('missing sampled documents: ' + ', '.join(sorted(missing)))
+    return samples
+
+
 def prepare(args):
     directory = args.work / 'batches'
     directory.mkdir(parents=True, exist_ok=True)
@@ -26,12 +58,7 @@ def prepare(args):
     records = []
     for language in LANGUAGES:
         for record in lines(args.candidates / (language + '.candidates.jsonl')):
-            uid = evaluation_id(record)
-            relations = [{'id': uid + ':' + str(i), 'subject': relation['subject'], 'object': relation['object'],
-                          'label': relation['label'], 'predicate': relation['label'].split(':', 1)[1]}
-                         for i, relation in enumerate(record['relations'])]
-            records.append({'evaluation_id': uid, 'language': language, 'text': record['text'],
-                            'entities': record['entities'], 'candidate_relations': relations})
+            records.append(judged_input(record))
     batches = []
     for i, start in enumerate(range(0, len(records), 100)):
         batch = records[start:start + 100]
@@ -141,13 +168,14 @@ def aggregate(args):
                 verdicts[uid] = decisions
         if seen != set(expected):
             raise ValueError('missing document decisions: ' + str(output))
+    samples = verified_candidates(args.candidates, input_documents)
     stats = {}
     args.output.mkdir(parents=True, exist_ok=True)
     for language in LANGUAGES:
         count = collections.Counter()
         source_records = {}
         with (args.output / (language + '.jsonl')).open('w') as out:
-            for record in lines(args.candidates / (language + '.candidates.jsonl')):
+            for record in samples[language]:
                 uid = evaluation_id(record)
                 count['sampled_rows'] += 1
                 if uid in source_records:

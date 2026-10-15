@@ -651,6 +651,7 @@ fn select_indices<C: Numeric, N: Size>(
     // The index coordinate belongs to this select, not the reference output.
     // Input registration left-pads ranks, so axis zero need not be the index axis.
     let indices_length = global_len(inputs, pos_indices);
+    let stride_indices_vector = global_stride(inputs, config.rank - 1, pos_indices);
 
     let stride_input_dim = global_stride(inputs, dim, pos_input);
 
@@ -695,7 +696,7 @@ fn select_indices<C: Numeric, N: Size>(
             inputs,
             &*locals,
             pos_indices,
-            coordinate_dim,
+            coordinate_dim * stride_indices_vector,
             LayoutInfo::IsRef,
             config,
             None,
@@ -757,7 +758,7 @@ fn select_indices<C: Numeric, N: Size>(
                 inputs,
                 &*locals,
                 pos_indices,
-                coordinate_dim,
+                coordinate_dim * stride_indices_vector,
                 LayoutInfo::IsRef,
                 config,
                 None,

@@ -13,3 +13,6 @@ cuda = ["burn/cuda"]
 [dependencies]
 burn.workspace = true
 serde = { version = "=1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+burn = { workspace = true, features = ["ndarray"] }

@@ -4,9 +4,10 @@ use cubecl_environment::backtrace::BackTrace;
 #[cfg(target_os = "linux")]
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
 
-pub(super) const MAX_ALLOCATION_BYTES: u64 = 70_000_000_000;
-pub(super) const MIN_RESERVE_BYTES: u64 = 30_000_000_000;
+pub(super) const MAX_ALLOCATION_BYTES: u64 = 80_000_000_000;
+pub(super) const MIN_RESERVE_BYTES: u64 = 27_000_000_000;
 static PROCESS_ACCOUNTING: MemoryAccounting = MemoryAccounting::new();
 
 /// Process-wide CubeCL CUDA backing-page accounting, not total physical GPU memory.
@@ -91,11 +92,20 @@ impl Drop for AllocationReservation<'_> {
     }
 }
 
+/// Opt-in attribution of refused requests; retain OutOfMemory so reclaim/retry behavior is unchanged.
+pub(super) fn allocation_diagnostic(message: std::fmt::Arguments<'_>) {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("DRE_CUDA_BUDGET_DIAGNOSTICS").is_some());
+    if *ENABLED { eprintln!("DRE CUDA allocation: {message}"); }
+}
+
 fn reserve_counter(counter: &MemoryAccounting, limit: u64, requested: u64) -> Result<AllocationReservation<'_>, IoError> {
     let mut current = counter.reserved.load(Ordering::Relaxed);
     loop {
         let next = current.checked_add(requested).filter(|total| *total <= limit)
-            .ok_or_else(|| out_of_memory(requested))?;
+            .ok_or_else(|| {
+                allocation_diagnostic(format_args!("process_cap reserved={current} requested={requested} limit={limit}"));
+                out_of_memory(requested)
+            })?;
         match counter.reserved.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => {
                 counter.peak_reserved.fetch_max(next, Ordering::Relaxed);
@@ -130,6 +140,7 @@ impl AllocationBudget {
 
     pub(super) fn check(&mut self, allocated: u64, requested: u64) -> Result<(), IoError> {
         if allocated.checked_add(requested).is_none_or(|total| total > self.limit) {
+            allocation_diagnostic(format_args!("storage_cap allocated={allocated} requested={requested} limit={}", self.limit));
             return Err(out_of_memory(requested));
         }
         if requested == 0 {
@@ -144,6 +155,7 @@ impl AllocationBudget {
             let available = parse_available(&self.meminfo)
                 .ok_or_else(|| unavailable("Cannot enforce CUDA host reserve: invalid or missing MemAvailable".into()))?;
             if !reserve_allows(available, requested, self.reserve) {
+                allocation_diagnostic(format_args!("host_reserve available={available} requested={requested} reserve={}", self.reserve));
                 return Err(out_of_memory(requested));
             }
         }
@@ -189,6 +201,21 @@ fn parse_available(meminfo: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exclusive_training_policy_retains_the_new_cap_and_host_floor() {
+        assert_eq!(MAX_ALLOCATION_BYTES, 80_000_000_000);
+        assert_eq!(MIN_RESERVE_BYTES, 27_000_000_000);
+        let counter = MemoryAccounting::new();
+        let working = reserve_counter(&counter, MAX_ALLOCATION_BYTES, 72_000_000_000).unwrap();
+        let margin = reserve_counter(&counter, MAX_ALLOCATION_BYTES, 8_000_000_000).unwrap();
+        assert!(matches!(reserve_counter(&counter, MAX_ALLOCATION_BYTES, 1), Err(IoError::OutOfMemory { size: 1, .. })));
+        drop(margin);
+        drop(working);
+        assert_eq!(counter.reserved.load(Ordering::Relaxed), 0);
+        assert!(reserve_allows(31_000_000_000, 4_000_000_000, MIN_RESERVE_BYTES));
+        assert!(!reserve_allows(30_999_999_999, 4_000_000_000, MIN_RESERVE_BYTES));
+    }
 
     #[test]
     fn cap_and_counter_overflow_refuse_before_host_or_driver_access() {

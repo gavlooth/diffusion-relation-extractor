@@ -617,8 +617,6 @@ dependencies = [
 [[package]]
 name = "burn-autodiff"
 version = "0.22.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1db9c1868928b1c33b176f9004c38c8a782e905aab6e89bad7f91eab8ea455ae"
 dependencies = [
  "burn-backend",
  "burn-std",
@@ -734,6 +732,7 @@ dependencies = [
  "cubecl",
  "cubek",
  "derive-new",
+ "half",
  "hashbrown 0.16.1",
  "serde",
  "spin",
@@ -1230,6 +1229,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "caseless"
+version = "0.2.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6fd507454086c8edfd769ca6ada439193cdb209c7681712ef6275cccbfe5d8"
+dependencies = [
+ "unicode-normalization",
+]
+
+[[package]]
 name = "castaway"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1711,6 +1719,7 @@ dependencies = [
  "pliron",
  "serde",
  "serde_json",
+ "tracing",
  "variadics_please",
 ]
 
@@ -1778,6 +1787,7 @@ dependencies = [
  "half",
  "log",
  "serde",
+ "tracing",
 ]
 
 [[package]]
@@ -1811,6 +1821,7 @@ dependencies = [
  "serde_json",
  "spin",
  "toml",
+ "tracing",
  "turso",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -1838,6 +1849,7 @@ dependencies = [
  "log",
  "paste",
  "serde",
+ "tracing",
 ]
 
 [[package]]
@@ -2024,6 +2036,7 @@ dependencies = [
  "smallvec",
  "thiserror 2.0.21",
  "toml",
+ "tracing",
  "wasm-bindgen-futures",
 ]
 
@@ -2054,6 +2067,7 @@ dependencies = [
  "serde_json",
  "smallvec",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -2126,6 +2140,7 @@ dependencies = [
  "sanitize-filename",
  "thiserror 2.0.21",
  "tracel-ash",
+ "tracing",
  "wasm-bindgen-futures",
  "wgpu",
 ]
@@ -2479,7 +2494,9 @@ dependencies = [
  "dre-encoder",
  "dre-relations",
  "dre-text",
+ "parking_lot",
  "rand 0.9.5",
+ "rayon",
  "serde",
  "serde_json",
  "sha2",
@@ -2579,6 +2596,7 @@ name = "dre-attention"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "burn-std",
  "cubecl",
  "dre-core",
 ]
@@ -2619,6 +2637,7 @@ name = "dre-gpu-check"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "burn-cubecl",
  "dre-core",
 ]
 
@@ -2643,10 +2662,14 @@ name = "dre-relations"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "caseless",
  "cubecl",
  "dre-core",
  "dre-text",
+ "libc",
+ "parking_lot",
  "rand 0.9.5",
+ "rayon",
  "serde",
  "serde_json",
 ]

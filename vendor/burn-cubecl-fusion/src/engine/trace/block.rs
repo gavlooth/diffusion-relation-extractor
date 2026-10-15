@@ -40,6 +40,7 @@ pub struct FuseBlockBuilder {
     reads: BTreeMap<TensorId, Vec<FuseOp>>,
     // Only for global registers.
     writes: BTreeMap<TensorId, Vec<FuseOp>>,
+    num_exports: usize,
     // Output declared in this block alone.
     outputs: RegisteredTensors,
     pub outputs_unhandled: Vec<FuseArg>,
@@ -66,6 +67,7 @@ impl FuseBlockBuilder {
             ops: Default::default(),
             reads: Default::default(),
             writes: Default::default(),
+            num_exports: 0,
             outputs: Default::default(),
             outputs_unhandled: Default::default(),
             local_inputs: Default::default(),
@@ -118,11 +120,31 @@ impl FuseBlockBuilder {
             }
         };
 
+        // Repeated consumers share an export of the same kind. Local and global
+        // exports retain separate slots, counted independently of the tensor map:
+        // more than one export can belong to the same tensor.
+        if let Some(ops) = self.writes.get(&tensor.id) {
+            for op in ops {
+                if let FuseOp::Assign(op) = op
+                    && matches!((&op.out, global),
+                        (FuseArg::MultiBlockGlobal(..), true) | (FuseArg::MultiBlockLocal(..), false))
+                {
+                    if std::env::var("DRE_DIAG_FUSION_EXPORTS").as_deref() == Ok("1") {
+                        eprintln!(
+                            "fusion_export_reuse trace_build_only=true block={} tensor={:?} existing={} old_next_slot={}",
+                            block_pos, tensor.id, op.out, self.writes.len(),
+                        );
+                    }
+                    return Some(op.out.clone());
+                }
+            }
+        }
+
         let arg = if global {
             FuseArg::MultiBlockGlobal(
                 MultiBlockPos {
                     block_pos,
-                    block_local_pos: self.writes.len(),
+                    block_local_pos: self.num_exports,
                 },
                 val.precision(),
             )
@@ -130,11 +152,12 @@ impl FuseBlockBuilder {
             FuseArg::MultiBlockLocal(
                 MultiBlockPos {
                     block_pos,
-                    block_local_pos: self.writes.len(),
+                    block_local_pos: self.num_exports,
                 },
                 val.precision(),
             )
         };
+        self.num_exports += 1;
 
         let ops = match self.writes.get_mut(&tensor.id) {
             Some(ops) => ops,
@@ -531,6 +554,116 @@ impl LocalVariablePool {
         FuseArg::BlockLocal {
             pos: new_index,
             ty: precision,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn repeated_exports(global: bool) -> (FuseBlockBuilder, FuseResources, [FuseArg; 3]) {
+        let mut block = FuseBlockBuilder::new(FuseSettings::default());
+        let mut resources = FuseResources::default();
+        let tensor = |id| TensorIr {
+            id: TensorId::new(id),
+            shape: Shape::new([5, 1]),
+            status: TensorStatus::ReadWrite,
+            dtype: DType::F32,
+        };
+        let a = tensor(0);
+        let b = tensor(1);
+        for (tensor, value) in [(&a, 2), (&b, 7)] {
+            let out = block.output(tensor, &mut resources).unwrap();
+            block.ops.push(FuseOp::Assign(UnaryFuseArgs {
+                input: FuseArg::Literal(value, FuseType::F32),
+                out,
+            }));
+        }
+        let first = block.multi_block_variable(0, &a, global).unwrap();
+        let repeated = block.multi_block_variable(0, &a, global).unwrap();
+        let distinct = block.multi_block_variable(0, &b, global).unwrap();
+        (block, resources, [first, repeated, distinct])
+    }
+
+    #[test]
+    fn fusion_repeated_multiblock_exports_keep_stable_distinct_slots_cpu() {
+        for global in [false, true] {
+            let (block, _, [first, repeated, distinct]) = repeated_exports(global);
+            assert_eq!(first, repeated, "one tensor must retain one export slot");
+            assert_ne!(repeated, distinct, "distinct tensors must not share an export slot");
+            assert_eq!(block.writes.len(), 2);
+            assert!(block.writes.values().all(|writes| writes.len() == 1),
+                "repeated consumers must not add duplicate source writes");
+            let mut cloned = block.clone();
+            let a = TensorIr {id: TensorId::new(0), shape: Shape::new([5, 1]),
+                status: TensorStatus::ReadWrite, dtype: DType::F32};
+            assert_eq!(cloned.multi_block_variable(0, &a, global), Some(first.clone()));
+            let other_kind = cloned.multi_block_variable(0, &a, !global).unwrap();
+            assert_eq!(cloned.multi_block_variable(0, &a, !global), Some(other_kind.clone()));
+            assert_ne!(first, other_kind, "local/global export arguments retain their kind");
+            let b = TensorIr {id: TensorId::new(1), ..a};
+            let other_tensor = cloned.multi_block_variable(0, &b, !global).unwrap();
+            let key = |arg: &FuseArg| match arg {
+                FuseArg::MultiBlockLocal(key, _) | FuseArg::MultiBlockGlobal(key, _) => key.clone(),
+                _ => panic!("expected export"),
+            };
+            assert_ne!(key(&first), key(&other_kind));
+            assert_ne!(key(&distinct), key(&other_tensor));
+            assert_ne!(key(&other_kind), key(&other_tensor));
+            assert_eq!(cloned.num_exports, 4);
+        }
+    }
+
+    #[test]
+    fn fusion_repeated_multiblock_exports_preserve_cuda_values() {
+        use crate::{
+            CubeFusionHandle,
+            engine::{
+                codegen::{ir::{BinaryFuseArgs, FuseBlockConfig, GlobalArgsLaunch, RefLayout},
+                    tensor::GlobalTensorArg},
+                launch::runner::TraceRunner,
+                trace::RegisteredTensors,
+            },
+            optim::elemwise::ElemwiseRunner,
+        };
+        let device = cubecl::Device::cuda(0).expect("export regression requires CUDA device 0");
+        let client = device.client();
+        for scope in 0..3 {
+            let (mut builder, resources, mut exports) = repeated_exports(scope == 1);
+            if scope == 2 {
+                let a = TensorIr {id: TensorId::new(0), shape: Shape::new([5, 1]),
+                    status: TensorStatus::ReadWrite, dtype: DType::F32};
+                let b = TensorIr {id: TensorId::new(1), ..a.clone()};
+                let global_a = builder.multi_block_variable(0, &a, true).unwrap();
+                exports[1] = builder.multi_block_variable(0, &a, true).unwrap();
+                assert_eq!(exports[1], global_a);
+                exports[2] = builder.multi_block_variable(0, &b, true).unwrap();
+            }
+            let [first, repeated, distinct] = exports;
+            let block = builder.build(&resources, &mut RegisteredTensors::default(), &mut Vec::new());
+            // Execute the generated source writes and consumer reads through the actual
+            // fusion compiler, without autotuning being able to choose an unfused fallback.
+            let mut ops = block.ops;
+            ops.extend(block.writes.into_values().flatten());
+            let temporary = FuseArg::BlockLocal {pos: 2, ty: FuseType::F32};
+            ops.push(FuseOp::Add(BinaryFuseArgs {lhs: first, rhs: repeated, out: temporary.clone()}));
+            ops.push(FuseOp::Add(BinaryFuseArgs {lhs: temporary, rhs: distinct,
+                out: FuseArg::Output(0, FuseType::F32, LayoutInfo::IsRef)}));
+            let config = FuseBlockConfig {rank: 2, width: 1, vector_axis: 1,
+                ref_layout: RefLayout::Concrete(FuseArg::Output(0, FuseType::F32, LayoutInfo::IsRef)), ops};
+            let shape = Shape::new([5, 1]);
+            let handle = CubeFusionHandle {client: client.clone(), device: device.clone(),
+                handle: client.empty(5 * core::mem::size_of::<f32>()),
+                strides: burn_std::strides![1, 1], dtype: DType::F32, tiles: None, qparams: None};
+            let mut outputs = GlobalArgsLaunch::default();
+            outputs.tensors.push(GlobalTensorArg::new(handle.clone().into_tensor_arg(shape.clone()),
+                FuseType::F32.into_type(1), false, handle.required_address_type()));
+            ElemwiseRunner.run(&client, GlobalArgsLaunch::default(), outputs, &[config]).unwrap();
+            let data = client.read_one(handle.handle).unwrap();
+            let actual = burn_std::TensorData::from_bytes(data, shape, DType::F32)
+                .try_to_vec::<f32>().unwrap();
+            assert_eq!(actual, vec![11.0; 5], "2 + 2 + 7 must not become 2 + 7 + 7");
         }
     }
 }

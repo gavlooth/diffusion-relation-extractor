@@ -14,10 +14,13 @@ use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, Tokenizer
 
 pub const RESUME_FILE: &str = "resume.json";
 pub const OPTIMIZER_FILE: &str = "optimizer.bpk";
+pub const NONFINITE_GRADIENT_RETRY_EXHAUSTED:&str="nonfinite gradient retry exhausted:";
+pub const INVALID_PROBABILITY_OUTPUT:&str="invalid probability output:";
 
 /// The RNG stream is indexed by (seed, optimizer step, microbatch), not by process lifetime.
 /// Reseeding both host and device before each microbatch makes the saved next-step index sufficient.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ResumeState {
     pub version: u32,
     pub next_step: usize,
@@ -39,13 +42,171 @@ pub struct ResumeState {
     pub selection_mode: crate::extract::ExtractionMode,
     pub latest_f1: Option<f64>,
     pub loader: serde_json::Value,
-    pub self_conditioning: dre_relations::SelfConditioningSchedule,
     pub validation_identity: String,
     pub validation_per_shard: usize,
     pub token_budget_schedule: bool,
+    #[serde(default)]
+    pub batch_tokens: usize,
+    /// Append-only deliberate schedule changes; phase-1 counters/history remain untouched.
+    #[serde(default)]
+    pub schedule_changes: Vec<ScheduleChange>,
+    #[serde(default)]
+    pub recorded_options: serde_json::Value,
+    #[serde(default)]
+    pub nonfinite_gradient_retries:u64,
+    #[serde(default)]
+    pub nonfinite_gradient_failures:u64,
+    #[serde(default)]
+    pub nonfinite_gradient_batch:Option<NonfiniteGradientBatch>,
+    #[serde(default)]
+    pub nonfinite_gradient_recovery_changes:Vec<NonfiniteGradientRecoveryChange>,
+}
+
+#[derive(Debug,Clone,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NonfiniteGradientBatch {
+    pub step:usize,pub batch_hash:String,pub failed_attempts:u8,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub plan_identity:Option<String>,
+}
+
+#[derive(Debug,Clone,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NonfiniteGradientRecoveryChange {
+    pub step:usize,pub previous_enabled:bool,pub enabled:bool,pub approval:String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleChange {
+    pub step: usize,
+    pub phase1_finished_at: usize,
+    pub reason: String,
+    pub checkpoint: String,
+    pub old_options: serde_json::Value,
+    pub new_options: serde_json::Value,
+    pub remaining_tokens: u64,
+    pub phase2_steps: usize,
+    pub initial_learning_rate: f64,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub token_learning_rate: Option<TokenLearningRateSchedule>,
+    /// Relocation-only boundary: the preceding LR segment retains its original token index.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub continue_learning_rate: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenLearningRateSchedule {
+    pub start_consumed_tokens: u64,
+    pub peak_learning_rate: f64,
+    pub warmup_tokens: u64,
 }
 
 impl ResumeState {
+    /// An ordinary native resume may enable this policy only when every other recorded option matches.
+    pub fn enable_nonfinite_gradient_recovery(&mut self,current:&serde_json::Value)->Result<bool,String> {
+        fn enabled(options:&serde_json::Value)->Result<bool,String> {
+            match options.get("retry_nonfinite_gradient_once") {
+                None=>Ok(false),Some(serde_json::Value::Bool(value))=>Ok(*value),
+                Some(_)=>Err("recorded retry_nonfinite_gradient_once must be boolean".into()),
+            }
+        }
+        let previous=enabled(&self.recorded_options)?;let next=enabled(current)?;
+        if previous==next {return Ok(false);}
+        if previous||!next {return Err("ordinary resume may only enable the approved single nonfinite-gradient retry".into());}
+        let old=self.recorded_options.as_object().ok_or("checkpoint lacks recorded production options")?;
+        let new=current.as_object().ok_or("current production options are not an object")?;
+        let key="retry_nonfinite_gradient_once";
+        if old.len()-usize::from(old.contains_key(key))!=new.len()-usize::from(new.contains_key(key))
+            ||old.iter().any(|(name,value)|name!=key&&new.get(name)!=Some(value)) {
+            return Err("nonfinite-gradient recovery authorization requires a flag-only option change".into());
+        }
+        self.nonfinite_gradient_recovery_changes.push(NonfiniteGradientRecoveryChange {step:self.next_step,
+            previous_enabled:false,enabled:true,approval:"Main-approved single recomputation of the same batch, plans and seeds; second nonfinite attempt stops".into()});
+        self.recorded_options=current.clone();
+        Ok(true)
+    }
+
+    /// A checked side report may be disabled on ordinary resume only by changing this flag alone.
+    /// Native validation, selection and all training state remain unchanged.
+    pub fn disable_checked_diagnostics(&mut self,current:&serde_json::Value)->Result<bool,String> {
+        fn enabled(options:&serde_json::Value)->Result<bool,String> {
+            match options.get("checked_diagnostics") {
+                None=>Ok(true),Some(serde_json::Value::Bool(value))=>Ok(*value),
+                Some(_)=>Err("recorded checked_diagnostics must be boolean".into()),
+            }
+        }
+        let previous=enabled(&self.recorded_options)?;let next=enabled(current)?;
+        if previous==next {return Ok(false);}
+        if !previous||next {return Err("ordinary resume may only disable checked diagnostics".into());}
+        let old=self.recorded_options.as_object().ok_or("checkpoint lacks recorded production options")?;
+        let new=current.as_object().ok_or("current production options are not an object")?;
+        let key="checked_diagnostics";
+        if old.len()-usize::from(old.contains_key(key))!=new.len()-usize::from(new.contains_key(key))
+            ||old.iter().any(|(name,value)|name!=key&&new.get(name)!=Some(value)) {
+            return Err("disabling checked diagnostics requires a flag-only option change".into());
+        }
+        self.recorded_options=current.clone();
+        Ok(true)
+    }
+
+    /// The approved ordinary-resume cadence change is 50 to 150 global optimizer steps only.
+    pub fn extend_evaluation_interval(&mut self,current:&serde_json::Value)->Result<bool,String> {
+        fn interval(options:&serde_json::Value)->Result<u64,String> {
+            options.get("eval_interval").and_then(serde_json::Value::as_u64).filter(|&value|value>0)
+                .ok_or_else(||"recorded eval_interval must be a positive integer".into())
+        }
+        let previous=interval(&self.recorded_options)?;let next=interval(current)?;
+        if previous==next {return Ok(false);}
+        if previous!=50||next!=150 {
+            return Err("ordinary resume may only extend eval_interval from 50 to 150".into());
+        }
+        let old=self.recorded_options.as_object().ok_or("checkpoint lacks recorded production options")?;
+        let new=current.as_object().ok_or("current production options are not an object")?;
+        let key="eval_interval";
+        if old.len()!=new.len()||old.iter().any(|(name,value)|name!=key&&new.get(name)!=Some(value)) {
+            return Err("extending eval_interval requires an option-only change".into());
+        }
+        self.recorded_options=current.clone();
+        Ok(true)
+    }
+
+    pub fn validate_gradient_batch(&self,batch_hash:&str,retry_enabled:bool)->Result<(),String> {
+        if let Some(pending)=&self.nonfinite_gradient_batch {
+            if !retry_enabled||pending.step!=self.next_step||pending.batch_hash!=batch_hash
+                ||pending.failed_attempts!=1 {
+                return Err(format!("{NONFINITE_GRADIENT_RETRY_EXHAUSTED} pending failure state cannot start another attempt"));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn record_nonfinite_gradient(&mut self,batch_hash:&str,retry_enabled:bool)->Result<bool,String> {
+        self.validate_gradient_batch(batch_hash,retry_enabled)?;
+        self.nonfinite_gradient_failures=self.nonfinite_gradient_failures.checked_add(1).ok_or("gradient failure counter overflow")?;
+        if !retry_enabled {return Ok(false);}
+        let pending=self.nonfinite_gradient_batch.get_or_insert_with(||NonfiniteGradientBatch {
+            step:self.next_step,batch_hash:batch_hash.into(),failed_attempts:0,plan_identity:None});
+        pending.failed_attempts+=1;
+        if pending.failed_attempts==1 {
+            self.nonfinite_gradient_retries=self.nonfinite_gradient_retries.checked_add(1).ok_or("gradient retry counter overflow")?;
+            Ok(true)
+        } else {Ok(false)}
+    }
+
+    pub fn clear_gradient_batch(&mut self) {self.nonfinite_gradient_batch=None;}
+
+    pub fn bind_gradient_plans(&mut self,identity:&str)->Result<(),String> {
+        if let Some(pending)=&mut self.nonfinite_gradient_batch {
+            match &pending.plan_identity {
+                Some(expected) if expected!=identity=>return Err(format!(
+                    "{NONFINITE_GRADIENT_RETRY_EXHAUSTED} physical plans or seeds changed after the failed attempt")),
+                None=>pending.plan_identity=Some(identity.into()),
+                Some(_)=>{},
+            }
+        }
+        Ok(())
+    }
+
     pub fn phase(&self) -> u8 {
         let end = self.phase1_finished_at.unwrap_or(if self.token_budget_schedule {usize::MAX} else {self.phase1_steps});
         if self.next_step <= end {1} else {2}
@@ -63,6 +224,31 @@ impl ResumeState {
         self.best_f1 = Some(f1);
         self.selection_phase = Some(2);
         true
+    }
+
+    pub fn learning_rate(&self, optimizer: &crate::config::OptimizerConfig, step: usize) -> f64 {
+        match self.schedule_changes.iter().rev().find(|change|!change.continue_learning_rate) {
+            Some(change) => {
+                if let Some(schedule)=&change.token_learning_rate {
+                    let elapsed=self.consumed_tokens.saturating_sub(schedule.start_consumed_tokens);
+                    if elapsed<schedule.warmup_tokens {
+                        return change.initial_learning_rate+(schedule.peak_learning_rate-change.initial_learning_rate)
+                            * elapsed as f64/schedule.warmup_tokens as f64;
+                    }
+                    let progress=(elapsed-schedule.warmup_tokens) as f64
+                        / change.remaining_tokens.saturating_sub(schedule.warmup_tokens).max(1) as f64;
+                    let floor=optimizer.learning_rate*optimizer.final_learning_rate_fraction;
+                    return floor+(schedule.peak_learning_rate-floor)*0.5
+                        *(1.0+(std::f64::consts::PI*progress.min(1.0)).cos());
+                }
+                let elapsed = step.saturating_sub(change.step);
+                let progress = elapsed as f64 / change.phase2_steps.max(1) as f64;
+                let floor = optimizer.learning_rate * optimizer.final_learning_rate_fraction;
+                floor + (change.initial_learning_rate - floor) * 0.5
+                    * (1.0 + (std::f64::consts::PI * progress.min(1.0)).cos())
+            }
+            None => optimizer.learning_rate_at(step, self.total_steps),
+        }
     }
 }
 
@@ -84,7 +270,10 @@ pub fn read_resume(dir: &Path) -> Result<ResumeState, BundleError> {
     let path = dir.join(RESUME_FILE);
     let state: ResumeState = serde_json::from_slice(&std::fs::read(&path).map_err(|e| error(&path, e))?)
         .map_err(|e| BundleError::Json(path, e.to_string()))?;
-    if state.version != 4 { return Err(BundleError::Format(format!("resume version {} (expected 4: extraction-path selection and shared conditioning state)", state.version))); }
+    if state.version != 5 {return Err(BundleError::Format(format!("resume version {} (expected 5: EXP-004 source-query training)",state.version)));}
+    if state.packing_policy != super::production_packing::PACKING_POLICY {
+        return Err(BundleError::Format("checkpoint physical planning/RNG policy differs from this executable".into()));
+    }
     Ok(state)
 }
 
@@ -130,7 +319,6 @@ pub fn save_production_bundle(
     let phase = resume.phase();
     let mut manifest = save_bundle(&temp, model, config, tokenizer, BundleState {
         phase, optimizer_steps: resume.next_step,
-        self_conditioning_converged_at: resume.self_conditioning.converged_at(),
     })?;
     let optimizer_path = temp.join(OPTIMIZER_FILE);
     optimizer.save(&optimizer_path).map_err(|e| BundleError::Weights(format!("optimizer: {e:?}")))?;
@@ -147,6 +335,10 @@ pub fn save_production_bundle(
     manifest.ablation_switches.insert("selection_mode".into(),
         serde_json::to_value(resume.selection_mode).expect("mode serializes").as_str().expect("mode string").into());
     manifest.ablation_switches.insert("selection_metric".into(),"native_validation_extraction_rated_pair_f1".into());
+    manifest.ablation_switches.insert("pointer_candidates".into(),"any_source_byte_boundary".into());
+    manifest.ablation_switches.insert("source_query_formula".into(),format!("max({},ceil(tokens*{}/{}))",
+        config.denoiser.source_queries.minimum,config.denoiser.source_queries.density_numerator,
+        config.denoiser.source_queries.density_denominator));
     for name in [OPTIMIZER_FILE, RESUME_FILE] {
         let path = temp.join(name);
         manifest.files.push(FileChecksum { file: name.into(), sha256: checksum(&path)? });

@@ -2,6 +2,54 @@
 use super::*;
 use burn::module::Module;
 use crate::train::production_data::prepare_example;
+use crate::extract::{EntityMentions,Extractor,SpanInput};
+use crate::eval::production_validation::calibration_examples;
+
+#[test]
+fn exp004_fact_training_positive_rate_pools_known_counts_and_serializes_empty_as_null_cpu() {
+    let known=[1usize,9];let positive=[1usize,0];
+    let metrics=fact_output_supervision(known.iter().sum(),positive.iter().sum(),true);
+    assert_eq!(metrics["known"],10);
+    assert_eq!(metrics["positive"],1);
+    assert_eq!(metrics["positive_rate"],0.1);
+    assert_eq!(metrics["has_gradient_tensor"],true);
+    assert_ne!(metrics["positive_rate"].as_f64().unwrap(),
+        (positive[0] as f64/known[0] as f64+positive[1] as f64/known[1] as f64)/2.0);
+    let empty=fact_output_supervision(0,0,false);
+    assert_eq!(empty["known"],0);
+    assert_eq!(empty["positive"],0);
+    assert!(empty["positive_rate"].is_null());
+}
+
+#[test]
+fn exp004_checked_diagnostics_default_preserves_legacy_options_and_fixed_cohort_identity_cpu() {
+    let options=ProductionOptions::default();
+    assert!(options.checked_diagnostics);
+    assert!(options.run_checked_diagnostics(88));
+    assert!(!options.run_checked_diagnostics(0));
+    let legacy=serde_json::to_value(&options).unwrap();
+    assert!(legacy.get("checked_diagnostics").is_none(),"default must not change old recorded options");
+    let restored:ProductionOptions=serde_json::from_value(legacy.clone()).unwrap();
+    assert!(restored.checked_diagnostics);
+    assert_eq!(serde_json::to_value(&restored).unwrap(),legacy);
+    let mut disabled=restored.clone();disabled.checked_diagnostics=false;
+    assert!(!disabled.run_checked_diagnostics(88));
+    assert_eq!(serde_json::to_value(&disabled).unwrap()["checked_diagnostics"],false);
+    assert_eq!(serde_json::to_value(options.loader_config()).unwrap(),serde_json::to_value(disabled.loader_config()).unwrap(),
+        "checked records must still be loaded with the identical native/checked cohort and RNG configuration");
+    assert_eq!(options.validation_per_shard,disabled.validation_per_shard);
+    assert_eq!(options.selection_mode,disabled.selection_mode);
+    let (files,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let config=fixture_config(&files,&tokenizer);
+    let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+    let native=vec![prepare_example(fixture_record("validation",0),&tokenizer,&labels,4096).unwrap().unwrap()];
+    let checked=vec![prepare_example(fixture_record("test",1),&tokenizer,&labels,4096).unwrap().unwrap()];
+    let legacy_identity=dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(
+        &native.iter().chain(&checked).map(|example|&example.record).collect::<Vec<_>>()).unwrap()));
+    assert_eq!(fixed_validation_identity(&native,&checked).unwrap(),legacy_identity);
+    assert_ne!(fixed_validation_identity(&native,&[]).unwrap(),legacy_identity,
+        "disabling execution must not remove checked records from the cohort identity");
+}
 
 fn fixture_config(files:&TokenizerFiles,tokenizer:&dre_text::SentencePieceTokenizer)->RelationExtractorConfig {
     let mut c=RelationExtractorConfig::for_tokenizer(TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
@@ -12,12 +60,10 @@ fn fixture_config(files:&TokenizerFiles,tokenizer:&dre_text::SentencePieceTokeni
     c.encoder.backbone.lngram.routes=4;c.encoder.backbone.lngram.bits_per_route=4;c.encoder.backbone.lngram.memory_dim=8;
     c.encoder.backbone.swiglu.d_ff=64;
     c.pairs.distance_features=8;
-    c.denoiser.refinement_steps=2;c.train.denoiser.refinement_chain_steps=2;
-    c.span_proposer.max_spans=2;c.span_proposer.max_span_tokens=8;c.span_proposer.min_confidence=0.0;
+    c.denoiser.refinement_steps=8;c.denoiser.max_refinement_steps=8;
+    c.denoiser.source_queries=dre_relations::SourceQueryConfig::new().with_minimum(2).with_density_numerator(1).with_density_denominator(32);
     c.guidance.constraint_specs.clear();
     c.train.energy_rank_margin=100.0;
-    c.train.self_conditioning=dre_relations::SelfConditioningConfig::new().with_initial_fraction(0.25)
-        .with_final_fraction(0.75).with_wait_for_plateau(false).with_ramp_steps(8);
     c
 }
 
@@ -43,29 +89,46 @@ fn validation_and_extraction_share_full_graph_and_pointer_endpoint_scoring() {
     model.energy.local.weight=Param::from_tensor(Tensor::zeros([hidden,3],&device));
     model.energy.local.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,-1.0,1.0],&device)));
     model.energy.interaction.weight=Param::from_tensor(Tensor::zeros([3,3],&device));
-    // Uniform endpoint logits deterministically select NONE, so endpoint mistakes must cost recall.
-    model.denoiser.pointer_head.subject_query.weight=Param::from_tensor(Tensor::zeros([hidden,hidden],&device));
-    model.denoiser.pointer_head.object_query.weight=Param::from_tensor(Tensor::zeros([hidden,hidden],&device));
+    model.fact_output_decider.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
+    model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_floats([10.0],&device)));
+    model.duplicate_fact_detector.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
+    model.duplicate_fact_detector.output.bias=Some(Param::from_tensor(Tensor::from_floats([-10.0],&device)));
+    model.remask_decider.output.weight=Param::from_tensor(Tensor::zeros([512,7],&device));
+    model.remask_decider.output.bias=Some(Param::from_tensor(Tensor::full([7],-10.0,&device)));
+    // A uniform start distribution cannot identify the gold object in this fixture.
+    for query in [&mut model.denoiser.pointer_head.subject_start_query,&mut model.denoiser.pointer_head.subject_end_query,
+        &mut model.denoiser.pointer_head.object_start_query,&mut model.denoiser.pointer_head.object_end_query] {
+        query.weight=Param::from_tensor(Tensor::zeros([hidden,hidden],&device));
+    }
     let labels=config.ontology.labels.iter().cloned().enumerate().map(|(i,s)|(s,i)).collect();
     let example=prepare_example(fixture_record("validation",0),&tokenizer,&labels,4096).unwrap().unwrap();
     assert_eq!(example.candidate_pairs,vec![(0,1)]);
     let provided=vec![EntityMentions {id:"e0".into(),mentions:vec![SpanInput {start_byte:0,end_byte:5}]},EntityMentions {id:"e1".into(),mentions:vec![SpanInput {start_byte:14,end_byte:18}]}];
-    for adaptive in [false,true] {
-        config.train.adaptive_refinement=adaptive;
         let (_,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
         let mut extractor=Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).unwrap();
         extractor.entity_facts=Some(crate::guidance::record_facts(&example.record));
         let extraction=extractor.extract_mode("same",example.record.text.as_bytes(),Some(&provided),ExtractionMode::ProvidedEntities).unwrap();
         assert_eq!(extraction.slots.len(),2,"the unrated reverse pair must remain in the inference graph");
-        let validated=validation_extraction(&mut extractor,&example,ExtractionMode::ProvidedEntities).unwrap();
+        let validated=extractor.extract_mode("same",example.record.text.as_bytes(),Some(&provided),ExtractionMode::ProvidedEntities).unwrap();
         assert_eq!(validated.slots,extraction.slots,"validation and extraction must agree even on the unrated reverse decision");
         assert_eq!(extraction_counts(&example,&extraction,&config),[1,0,0],"the unknown reverse prediction is not a negative");
+        use rayon::prelude::*;
+        let parallel = dre_relations::factor_constraints::inference_cpu_pool().install(|| {
+            (0..2).into_par_iter().map(|_|extractor.extract_mode("same",example.record.text.as_bytes(),Some(&provided),ExtractionMode::ProvidedEntities).unwrap()).collect::<Vec<_>>()
+        });
+        assert!(parallel.iter().all(|output| output.slots == extraction.slots),"parallel extraction preserves every posterior/report");
         let (_,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
-        let report=extraction_validation(&model,&config,std::slice::from_ref(&example),tokenizer,ExtractionMode::ProvidedEntities,&device).unwrap();
-        assert_eq!(report["counts"],json!(extraction_counts(&example,&extraction,&config)));
-        assert_eq!(report["modes"]["masked_pointer"]["counts"],json!([0,0,1]),"incorrect/NONE endpoints must miss the gold triple");
+        let report=crate::eval::production_validation::extraction_validation(&model,&config,&[example.clone(),example.clone()],tokenizer,ExtractionMode::ProvidedEntities,&device).unwrap();
+        let counts=extraction_counts(&example,&extraction,&config);
+        assert_eq!(report["counts"],json!(counts.map(|n|n*2)));
         assert!(report["modes"].get("proposed_entities").is_some());
-    }
+            let limits=ProductionOptions::default().packing_limits(&config);
+            let tokenizer=||TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap().1;
+            let serial=calibration_examples(&model,&config,std::slice::from_ref(&example),tokenizer(),2,&limits,3,&device).unwrap();
+            let parallel=calibration_examples(&model,&config,&[example.clone(),example.clone()],tokenizer(),2,&limits,3,&device).unwrap();
+            let expected:Vec<_>=serial.iter().chain(&serial).collect();
+            assert_eq!(serde_json::to_value(parallel).unwrap(),serde_json::to_value(expected).unwrap(),
+                "parallel calibration preserves row order and every raw posterior");
 }
 
 struct ParameterSnapshot {path:Vec<String>,values:BTreeMap<String,Vec<f32>>}
@@ -78,34 +141,30 @@ fn parameters(model:&RelationExtractor)->BTreeMap<String,Vec<f32>> {
     let mut snapshot=ParameterSnapshot {path:vec![],values:BTreeMap::new()};model.visit(&mut snapshot);snapshot.values
 }
 
-fn replay_step(model:RelationExtractor,mut optimizer:ModuleOptimizer,config:&RelationExtractorConfig,
+fn replay_step(mut model:RelationExtractor,mut optimizer:ModuleOptimizer,config:&RelationExtractorConfig,
     loader:&mut Loader,state:&mut ResumeState,device:&Device)->(RelationExtractor,ModuleOptimizer,Vec<f32>) {
+    model.pairs=pair_parameters_for_phase(model.pairs,2);
     let examples=loader.next_batch(2).unwrap();assert!(!examples.is_empty());
-    let physical=physical_plans(&examples,&state.packing).unwrap();assert_eq!(physical.len(),1);
-    let micro_seed=seed(state.rng_seed,state.next_step,0);device.seed(micro_seed);
-    let mut rng=StdRng::seed_from_u64(micro_seed);
-    let batch=make_batch(&examples,config,&physical[0],3,device).unwrap();
-    let plain=device.clone().without_autodiff();
-    let layout=BatchLayout::new(batch.inputs.layout.host.clone(),&plain);
-    let encoded=model.encoder.valid().forward(&batch.inputs.input_ids.clone().inner(),&layout);
-    let span=proposer_training_loss(&model,encoded.h_final.clone().autodiff(),&examples,batch.placement,examples.len(),device);
-    let objective=phase2_objective(&model,config,&batch,encoded,&model.pairs.valid(),&state.self_conditioning,&mut rng,device).unwrap();
-    let (subject,object)=objective.pointer.expect("pointer objective enabled");
-    let pointer=subject.mean()+object.mean();let energy=objective.energy.expect("energy objective enabled");
-    let loss=objective.relation.clone()+objective.evidence.clone()*config.train.denoiser.evidence_loss_weight+
-        pointer.clone()*config.train.pointer_loss_weight+span.clone()*config.train.span_loss_weight+energy.clone()*config.train.energy_rank_weight;
-    let parts=host(Tensor::cat(vec![loss.clone().inner(),objective.relation.inner(),objective.evidence.inner(),pointer.inner(),span.inner(),energy.inner()],0));
-    assert!(parts.iter().all(|x|x.is_finite() && *x>0.0),"all real training heads contribute: {parts:?}");
+    let physical=phase2_plans(&examples,config,&state.packing,state.next_step,state.rng_seed).unwrap();assert_eq!(physical.len(),1);
+    device.seed(seed(state.rng_seed,state.next_step,0));
+    let objective=phase2_objective(&model,config,&examples,&physical[0],state.next_step,state.rng_seed,3,examples.len(),device).unwrap();
+    let loss=objective.total;
+    let parts=host(Tensor::cat(vec![loss.clone().inner(),objective.relation.inner(),objective.evidence.inner(),
+        objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),objective.boundary_pair.inner(),
+        objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner()],0));
+    assert!(parts.iter().all(|value|value.is_finite()) && parts[0]>0.0);
     let gradients=GradientsParams::from_grads(loss.backward(),&model);
     let (gradients,_,norm)=clip_and_split(&model,gradients,&HashSet::new(),1.0);assert!(norm.is_finite() && norm>0.0);
-    let model=optimizer.step(config.train.optimizer.learning_rate_at(state.next_step,state.total_steps),model,gradients);
-    state.self_conditioning.record_loss(f64::from(parts[0]));state.next_step+=1;
-    state.consumed_tokens+=batch.tokens as u64;
+    let lr=config.train.optimizer.learning_rate_at(state.next_step,state.total_steps);
+    let rate=super::super::production_import::module_learning_rate(lr,1e-5,config.train.optimizer.learning_rate);
+    let model=optimizer.step(rate,model,gradients);
+    state.next_step+=1;
+    state.consumed_tokens+=objective.tokens as u64;
     (model,optimizer,parts)
 }
 
 #[test]
-fn pointer_proposer_energy_resume_replays_next_loss_and_every_parameter() {
+fn source_pointer_energy_resume_replays_next_loss_and_every_parameter() {
     let root=std::env::temp_dir().join(format!("dre-review-replay-{}",std::process::id()));
     let data=root.join("prepared/klue/en");std::fs::create_dir_all(&data).unwrap();
     let records:String=(0..12).map(|id|serde_json::to_string(&fixture_record("train",id)).unwrap()+"\n").collect();
@@ -113,23 +172,43 @@ fn pointer_proposer_energy_resume_replays_next_loss_and_every_parameter() {
     let (files,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
     let config=fixture_config(&files,&tokenizer);
     let loader_config=LoaderConfig {prepared_root:root.join("prepared"),checked_root:root.join("checked"),tokenizer_config:crate::fixture_tokenizer_config(),
-        max_tokens:4096,documents_per_batch:2,workers:1,seed:17,warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000};
+        allocation_recovery:None,
+        max_tokens:4096,documents_per_batch:2,tokens_per_batch:0,workers:1,seed:17,warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000};
     let mut loader=Loader::new(loader_config,&config.ontology).unwrap();
     let device=gpu_device().autodiff();device.seed(8081);
     let mut model=config.init(&device).unwrap();model.visit(&mut InitializeParameters);
     let initial=parameters(&model);
     let mut optimizer:ModuleOptimizer=AdamWConfig::new().with_weight_decay(0.05).init();
-    let mut state=ResumeState {version:4,next_step:0,total_steps:8,phase1_steps:0,phase1_finished_at:Some(0),elapsed_seconds:0.0,
+    let mut state=ResumeState {version:5,next_step:0,total_steps:8,phase1_steps:0,phase1_finished_at:Some(0),elapsed_seconds:0.0,
         consumed_tokens:0,rng_seed:8081,accumulation:1,batch_documents:2,
+        batch_tokens:0,schedule_changes:vec![],recorded_options:Value::Null,
+        nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
         packing:MicrobatchLimits {row_tokens:128,row_slots:64,max_padded_tokens:512,max_padded_slots:128,length_bucket:32,max_document_tokens:4096},
-        packing_policy:PACKING_POLICY.into(),best_f1:None,baseline_best_f1:Some(0.99),selection_phase:None,selection_mode:ExtractionMode::MaskedPointer,latest_f1:None,
-        loader:Value::Null,self_conditioning:dre_relations::SelfConditioningSchedule::new(config.train.self_conditioning.clone()),
+        packing_policy:PACKING_POLICY.into(),best_f1:None,baseline_best_f1:Some(0.99),selection_phase:None,selection_mode:ExtractionMode::ProposedEntities,latest_f1:None,
+        loader:Value::Null,
         validation_identity:"review-replay-native-validation".into(),validation_per_shard:1,token_budget_schedule:false};
     for _ in 0..2 {(model,optimizer,_)=replay_step(model,optimizer,&config,&mut loader,&mut state,&device);}
     let trained=parameters(&model);
-    for prefix in ["denoiser.pointer_head.subject_query","span_proposer.start","energy.local"] {
+    for (path,value) in &trained {
+        if path.starts_with("pairs.") {assert_eq!(value,&initial[path],"phase2 pair parameters must stay fixed: {path}");}
+    }
+    for prefix in ["denoiser.pointer_head.subject_start_query","encoder","denoiser.relation_head"] {
         assert!(trained.iter().any(|(path,value)|path.starts_with(prefix) && initial[path]!=*value),"real updates required for {prefix}");
     }
+    let labels=config.ontology.labels.iter().cloned().enumerate().map(|(i,label)|(label,i)).collect();
+    let diagnostic_examples=vec![prepare_example(fixture_record("train",0),&tokenizer,&labels,4096).unwrap().unwrap()];
+    let diagnostic_plans=phase2_plans(&diagnostic_examples,&config,&state.packing,state.next_step,state.rng_seed).unwrap();
+    let recovery=super::super::production_recovery::AllocationRecovery::install(root.join("diagnostic-allocation.json"),Default::default());
+    let mut component_metrics=File::create(root.join("component-gradients.jsonl")).unwrap();
+    let diagnostic=gradient_diagnostics::component_norms(&model,&config,&diagnostic_examples,&diagnostic_plans,
+        &state,3,&recovery,&device,&mut component_metrics).unwrap();
+    for component in gradient_diagnostics::COMPONENTS {
+        let norm=diagnostic[component]["gradient_norm"].as_f64().unwrap();
+        assert!(norm.is_finite() && norm>=0.0,"component gradient must be finite: {diagnostic}");
+    }
+    assert!(diagnostic["relation"]["gradient_norm"].as_f64().unwrap()>0.0);
+    assert_eq!(trained,parameters(&model),"automatic diagnostics must not update any model parameter");
+    drop(recovery);
     assert!(!state.record_selection(1,0.99));
     assert!(state.record_selection(2,0.2),"a lower phase-2 extraction score must beat the non-deployable baseline");
     state.loader=loader_snapshot(&loader,&root.join("latest/tokenizer.json")).unwrap();
@@ -137,7 +216,7 @@ fn pointer_proposer_energy_resume_replays_next_loss_and_every_parameter() {
     let selected=load_bundle(&root.join("best"),&device).unwrap();
     assert_eq!(selected.manifest.phase,2);
     assert_eq!(selected.manifest.ablation_switches["selection_phase"],"2");
-    assert_eq!(selected.manifest.ablation_switches["selection_mode"],"masked_pointer");
+    assert_eq!(selected.manifest.ablation_switches["selection_mode"],"proposed_entities");
     assert_eq!(read_resume(&root.join("best")).unwrap().best_f1,Some(0.2));
     state.loader=loader_snapshot(&loader,&root.join("latest/tokenizer.json")).unwrap();
     save_production_bundle(&root,"latest",&model,&config,&files,&optimizer,&state,None).unwrap();
@@ -152,6 +231,412 @@ fn pointer_proposer_energy_resume_replays_next_loss_and_every_parameter() {
     assert_eq!(loss,replayed_loss,"step N+1 total and every component must replay exactly");
     assert_eq!(parameters(&uninterrupted),parameters(&resumed),"every parameter, not only one baseline tensor, must replay exactly");
     assert_eq!(loader.snapshot().pending,restored_loader.snapshot().pending);
-    assert_eq!(serde_json::to_value(&state.self_conditioning).unwrap(),serde_json::to_value(&restored_state.self_conditioning).unwrap());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Source selection reads real resume metadata, but must not initialize a model or GPU.
+fn write_source_selection_resume(options:&ProductionOptions,applied:Option<&Phase2Restart>) {
+    let mut state=ResumeState {
+        version:5,next_step:120,total_steps:200,phase1_steps:100,phase1_finished_at:Some(100),
+        elapsed_seconds:12.0,consumed_tokens:1000,rng_seed:options.seed,
+        accumulation:options.accumulation,batch_documents:options.batch_documents,
+        packing:MicrobatchLimits {row_tokens:512,row_slots:512,max_padded_tokens:8192,max_padded_slots:2048,
+            length_bucket:32,max_document_tokens:4096},
+        packing_policy:PACKING_POLICY.into(),best_f1:Some(0.2),baseline_best_f1:Some(0.4),
+        selection_phase:Some(2),selection_mode:options.selection_mode,latest_f1:Some(0.2),
+        loader:Value::Null,
+        validation_identity:"source-selection-cpu-fixture".into(),validation_per_shard:options.validation_per_shard,
+        token_budget_schedule:!options.trial,batch_tokens:options.batch_tokens,
+        schedule_changes:vec![],recorded_options:serde_json::to_value(options).unwrap(),
+        nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
+    };
+    if let Some(restart)=applied {
+        state.schedule_changes.push(super::super::production_checkpoint::ScheduleChange {
+            step:100,phase1_finished_at:100,reason:restart.reason.clone(),
+            checkpoint:restart.checkpoint.display().to_string(),old_options:Value::Null,
+            new_options:json!({"phase2_restart":restart}),remaining_tokens:restart.remaining_tokens,
+            phase2_steps:100,initial_learning_rate:2e-4,
+            token_learning_rate:None,
+            continue_learning_rate:false,
+        });
+    }
+    let latest=options.output.join("latest");
+    std::fs::create_dir_all(&latest).unwrap();
+    std::fs::write(latest.join(super::super::production_checkpoint::RESUME_FILE),
+        serde_json::to_vec(&state).unwrap()).unwrap();
+}
+
+#[test]
+fn resume_source_selection_new_explicit_checkpoint_wins_existing_latest() {
+    let root=std::env::temp_dir().join(format!("dre-new-resume-source-{}",std::process::id()));
+    let source=root.join("preserved-phase2");
+    let options=ProductionOptions {
+        output:root.clone(),phase2_restart:Some(Phase2Restart {
+            checkpoint:source.clone(),reason:"use preserved phase-2 state".into(),remaining_tokens:10000,trial_steps:None,
+        }),..Default::default()
+    };
+    write_source_selection_resume(&options,None);
+    assert!(select_resume_checkpoint(&options).is_err(),"an existing latest must not hide a missing explicit source");
+    std::fs::write(&source,b"not a checkpoint directory").unwrap();
+    assert!(select_resume_checkpoint(&options).is_err(),"an explicit regular file is not a checkpoint directory");
+    std::fs::remove_file(&source).unwrap();
+    std::fs::create_dir(&source).unwrap();
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),source,
+        "a new restart must load its explicit source, not the already existing output/latest");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn resume_source_selection_applied_request_uses_latest_after_historical_source_is_gone() {
+    let root=std::env::temp_dir().join(format!("dre-applied-resume-source-{}",std::process::id()));
+    let source=root.join("retired-source");
+    let mut options=ProductionOptions {
+        output:root.clone(),phase2_restart:Some(Phase2Restart {
+            checkpoint:source.clone(),reason:"already applied restart".into(),remaining_tokens:10000,trial_steps:None,
+        }),..Default::default()
+    };
+    write_source_selection_resume(&options,options.phase2_restart.as_ref());
+    assert!(!source.exists());
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),root.join("latest"),
+        "an identical applied request must resume new progress without reopening the historical source");
+    options.phase2_restart.as_mut().unwrap().remaining_tokens+=1;
+    assert!(select_resume_checkpoint(&options).is_err(),"changing the request creates a new restart even at the same source path");
+    std::fs::create_dir(&source).unwrap();
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),source,
+        "a changed request must select its source instead of continuing latest");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn resume_source_selection_without_request_uses_output_latest() {
+    let root=std::env::temp_dir().join(format!("dre-ordinary-resume-source-{}",std::process::id()));
+    let options=ProductionOptions {output:root.clone(),..Default::default()};
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),root.join("latest"),
+        "a fresh run without a request keeps the ordinary latest path");
+    let historical=Phase2Restart {
+        checkpoint:root.join("retired-source"),reason:"historical restart".into(),remaining_tokens:10000,trial_steps:None,
+    };
+    write_source_selection_resume(&options,Some(&historical));
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),root.join("latest"),
+        "historical restart metadata must not override an ordinary latest resume");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn production_rejects_unimplemented_lngram_reference_optimizer_group() {
+    let mut optimizer=crate::config::OptimizerConfig::new();
+    optimizer.gradient_clip_norm=0.25;
+    validate_production_optimizer(&optimizer).unwrap();
+    optimizer.lngram_tables_reference_rule=true;
+    assert!(validate_production_optimizer(&optimizer).unwrap_err().contains("lngram_tables_reference_rule"));
+}
+
+#[test]
+fn resume_loader_tokenizer_rebind_uses_selected_bundle_without_changing_loader_progress() {
+    let root=std::env::temp_dir().join(format!("dre-loader-tokenizer-rebind-{}",std::process::id()));
+    let data=root.join("prepared/klue/en");
+    std::fs::create_dir_all(&data).unwrap();
+    let records:String=(0..8).map(|id|serde_json::to_string(&fixture_record("train",id)).unwrap()+"\n").collect();
+    std::fs::write(data.join("train.jsonl"),records).unwrap();
+    let options=ProductionOptions {output:root.join("output"),..Default::default()};
+    write_source_selection_resume(&options,None);
+    let mut state=read_resume(&options.output.join("latest")).unwrap();
+    let ontology=OntologyConfig::new(vec!["NO_RELATION".into(),"klue:works".into(),"klue:other".into()],"NO_RELATION".into());
+    let loader_config=LoaderConfig {
+        prepared_root:root.join("prepared"),checked_root:root.join("checked"),
+        tokenizer_config:crate::fixture_tokenizer_config(),allocation_recovery:None,
+        max_tokens:4096,documents_per_batch:2,tokens_per_batch:0,workers:1,seed:17,
+        warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000,
+    };
+    let mut loader=Loader::new(loader_config,&ontology).unwrap();
+    assert_eq!(loader.next_batch(2).unwrap().len(),2);
+    let mut saved_loader=loader.snapshot();
+    assert!(!saved_loader.pending.is_empty(),"rebind must retain a real pending bucketing pool");
+    saved_loader.config.tokenizer_config=root.join("removed-original-bundle/tokenizer.json");
+    assert!(!saved_loader.config.tokenizer_config.exists());
+    state.loader=serde_json::to_value(&saved_loader).unwrap();
+    let before=serde_json::to_value(&state).unwrap();
+
+    // Copy and verify tokenizer artifacts only: this fixture never creates model tensors.
+    let selected=root.join("selected-bundle");
+    std::fs::create_dir(&selected).unwrap();
+    let (files,_)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let model_name=files.model_file_name();
+    std::fs::write(selected.join(&model_name),&files.model_bytes).unwrap();
+    let mut tokenizer_config=files.config.clone();
+    tokenizer_config.model_file=model_name;
+    let selected_tokenizer=selected.join(TOKENIZER_CONFIG_FILE);
+    std::fs::write(&selected_tokenizer,serde_json::to_vec(&tokenizer_config).unwrap()).unwrap();
+    TokenizerFiles::read(&selected_tokenizer).expect("selected tokenizer artifacts satisfy their checksum contract");
+
+    rebind_loader_tokenizer(&mut state,&selected_tokenizer).unwrap();
+    let mut expected=before;
+    expected["loader"]["config"]["tokenizer_config"]=json!(&selected_tokenizer);
+    assert_eq!(serde_json::to_value(&state).unwrap(),expected,
+        "rebind may change only the loader tokenizer path, not resume, RNG, schedule or pending metadata");
+    let rebound:LoaderState=serde_json::from_value(state.loader).unwrap();
+    let mut restored=Loader::restore(rebound.config.clone(),&ontology,rebound).unwrap();
+    let expected_batch=loader.next_batch(2).unwrap();
+    let actual_batch=restored.next_batch(2).unwrap();
+    assert_eq!(actual_batch.len(),expected_batch.len());
+    for (actual,expected) in actual_batch.iter().zip(&expected_batch) {
+        assert_eq!(actual.record,expected.record);
+        assert_eq!(actual.tokenized.ids(),expected.tokenized.ids());
+        assert_eq!(actual.entities,expected.entities);
+        assert_eq!(actual.gold,expected.gold);
+        assert_eq!(actual.candidate_pairs,expected.candidate_pairs);
+    }
+    let mut expected_progress=loader.snapshot();
+    expected_progress.config.tokenizer_config=selected_tokenizer;
+    assert_eq!(restored.snapshot(),expected_progress,"relocation must preserve the next delivered batch and loader state");
+    drop(loader);
+    drop(restored);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn experiment_request_selection_is_separate_and_exclusive_cpu() {
+    let root=std::env::temp_dir().join(format!("dre-experiment-source-{}",std::process::id()));
+    let source=root.join("source/latest");
+    std::fs::create_dir_all(&source).unwrap();
+    let mut options=ProductionOptions {output:root.join("runs/exp/arm"),experiment_start:Some(Phase2Restart {
+        checkpoint:source.clone(),reason:"joint source pointer experiment".into(),remaining_tokens:2_000_000,trial_steps:None,
+    }),selection_mode:ExtractionMode::ProposedEntities,..Default::default()};
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),source);
+    write_source_selection_resume(&options,None);
+    let latest=options.output.join("latest");
+    let mut state=read_resume(&latest).unwrap();
+    state.schedule_changes.push(super::super::production_checkpoint::ScheduleChange {
+        step:120,phase1_finished_at:100,reason:"recorded objective".into(),
+        checkpoint:source.display().to_string(),old_options:Value::Null,
+        new_options:serde_json::to_value(&options).unwrap(),remaining_tokens:2_000_000,
+        phase2_steps:62,initial_learning_rate:1e-4,
+        token_learning_rate:None,
+        continue_learning_rate:false,
+    });
+    std::fs::write(latest.join(super::super::production_checkpoint::RESUME_FILE),serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),latest);
+    options.output=root.join("runs/exp/../prod");
+    assert!(select_resume_checkpoint(&options).unwrap_err().contains("outside runs/exp"));
+    for name in ["latest","best","preserved-2428"] {
+        options.output=root.join("runs/prod").join(name);
+        assert!(select_resume_checkpoint(&options).is_err(),"protected destination {name}");
+    }
+    options.output=root.join("runs/prod/e2e-new");
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),source);
+    #[cfg(unix)] {
+        let alias=root.join("runs/prod/e2e-alias");
+        std::os::unix::fs::symlink(root.join("source"),&alias).unwrap();
+        options.output=alias;
+        assert!(select_resume_checkpoint(&options).unwrap_err().contains("resolves outside"));
+    }
+    options.output=root.join("runs/exp/arm");
+    options.phase2_restart=options.experiment_start.clone();
+    assert!(select_resume_checkpoint(&options).unwrap_err().contains("mutually exclusive"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn exp004_options_have_no_shortlist_or_old_pointer_mode() {
+    let options=ProductionOptions::default();
+    let value=serde_json::to_value(&options).unwrap();
+    for name in ["span_loss_weight","span_balance_exhaustive","joint_span_scorer","proposal_max_spans",
+        "proposal_min_confidence","masked_pointer_training","selection_proposal_max_spans","bank_aware_adaptation"] {
+        assert!(value.get(name).is_none());
+        let mut obsolete=value.clone();obsolete[name]=json!(true);
+        assert!(serde_json::from_value::<ProductionOptions>(obsolete).is_err());
+    }
+    assert_eq!(options.source_queries.count(4096),1413);
+    assert_eq!(options.encoder_learning_rate,1e-5);
+}
+
+#[test]
+fn experiment_lr_restart_is_token_indexed_cpu() {
+    let root=std::env::temp_dir().join(format!("dre-token-lr-{}",std::process::id()));
+    let options=ProductionOptions {output:root.clone(),..Default::default()};
+    write_source_selection_resume(&options,None);
+    let mut state=read_resume(&root.join("latest")).unwrap();
+    let mut optimizer=crate::config::OptimizerConfig::new();
+    optimizer.learning_rate=2e-4;
+    optimizer.final_learning_rate_fraction=0.1;
+    let request=LearningRateRestart {peak_learning_rate:2e-4,warmup_tokens:100};
+    request.validate(1000,2e-5).unwrap();
+    assert!(LearningRateRestart {warmup_tokens:0,..request.clone()}.validate(1000,2e-5).is_err());
+    assert!(LearningRateRestart {warmup_tokens:1000,..request.clone()}.validate(1000,2e-5).is_err());
+    state.schedule_changes.push(super::super::production_checkpoint::ScheduleChange {
+        step:120,phase1_finished_at:100,reason:"explicit token LR reset".into(),checkpoint:"copied".into(),
+        old_options:Value::Null,new_options:json!({"experiment_learning_rate_restart":request}),
+        remaining_tokens:1000,phase2_steps:10,initial_learning_rate:2e-5,
+        continue_learning_rate:false,
+        token_learning_rate:Some(super::super::production_checkpoint::TokenLearningRateSchedule {
+            start_consumed_tokens:5000,peak_learning_rate:2e-4,warmup_tokens:100,
+        }),
+    });
+    for (tokens,expected) in [(5000,2e-5),(5050,1.1e-4),(5100,2e-4),(5550,1.1e-4),(6000,2e-5),(6100,2e-5)] {
+        state.consumed_tokens=tokens;
+        assert!((state.learning_rate(&optimizer,120)-expected).abs()<1e-15);
+        assert_eq!(state.learning_rate(&optimizer,120),state.learning_rate(&optimizer,9999),"tokens, not estimated steps, index the reset");
+        let restored:ResumeState=serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+        assert_eq!(restored.learning_rate(&optimizer,120),state.learning_rate(&optimizer,120));
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+
+#[test]
+fn update_checkpoint_interval_overrides_minutes_and_keeps_legacy_records_cpu() {
+    let mut options=ProductionOptions {checkpoint_minutes:1.0,..Default::default()};
+    assert!(!options.checkpoint_due(25,59.0));
+    assert!(options.checkpoint_due(1,60.0));
+    let legacy=serde_json::to_value(&options).unwrap();
+    assert!(legacy.get("checkpoint_steps").is_none());
+    options.checkpoint_steps=Some(25);
+    assert!(!options.checkpoint_due(24,3600.0));
+    assert!(options.checkpoint_due(25,0.0));
+    let restored:ProductionOptions=serde_json::from_value(serde_json::to_value(&options).unwrap()).unwrap();
+    assert_eq!(restored.checkpoint_steps,Some(25));
+    assert_eq!(serde_json::from_value::<ProductionOptions>(legacy).unwrap().checkpoint_steps,None);
+}
+
+#[test]
+#[allow(deprecated)]
+fn bank_episode_separate_backward_matches_combined_cpu() {
+    let device=Device::ndarray().autodiff();
+    device.seed(20261017);
+    let model=burn::nn::LinearConfig::new(3,4).init(&device);
+    let episode=|observed:bool| {
+        let inputs=if observed {[[0.7,-0.3,0.2],[0.1,0.8,-0.4]]}
+            else {[[-0.2,0.4,0.9],[0.5,-0.6,0.3]]};
+        let prediction:Tensor<2>=model.forward(Tensor::from_floats(inputs,&device)).tanh();
+        let targets=Tensor::from_floats([[0.0,1.0,-0.4,0.7],[0.2,-0.3,0.9,0.0]],&device);
+        // Independent eligibility/denominators: unknown fields have exactly zero weight.
+        let weights=Tensor::from_floats([[0.5/3.0,0.0,0.5/2.0,0.0],[0.5/3.0,0.5/5.0,0.0,0.5/7.0]],&device);
+        let annotation=((prediction.clone()-targets).powf_scalar(2.0)*weights).sum();
+        if observed {annotation} else {
+            // Pointer, proposer and energy terms occur once, not once per endpoint episode.
+            annotation+prediction.clone().slice([0..2,2..3]).powf_scalar(2.0).sum()*0.5
+                +prediction.clone().slice([0..1,0..1]).exp().sum()*0.1
+                +prediction.slice([1..2,3..4]).powf_scalar(2.0).sum()*0.2
+        }
+    };
+    let combined=GradientsParams::from_grads((episode(false)+episode(true)).backward(),&model);
+    let mut serial=GradientsAccumulator::new();
+    let mut scalar_sum=0.0f64;
+    for observed in [false,true] {
+        let loss=episode(observed);
+        scalar_sum+=f64::from(loss.clone().into_scalar::<f32>());
+        serial.accumulate(&model,GradientsParams::from_grads(loss.backward(),&model));
+    }
+    let serial=serial.grads();
+    let combined_value=f64::from((episode(false)+episode(true)).into_scalar::<f32>());
+    assert!((scalar_sum-combined_value).abs()<1e-6);
+    for (name,expected,actual) in [
+        ("weight",host(combined.get::<2>(model.weight.id).unwrap()),host(serial.get::<2>(model.weight.id).unwrap())),
+        ("bias",host(combined.get::<1>(model.bias.as_ref().unwrap().id).unwrap()),host(serial.get::<1>(model.bias.as_ref().unwrap().id).unwrap())),
+    ] {
+        assert!(expected.iter().any(|value|value.abs()>1e-7),"{name} has a real gradient");
+        for (expected,actual) in expected.into_iter().zip(actual) {
+            assert!((expected-actual).abs()<2e-6,"{name}: combined={expected}, serial={actual}");
+        }
+    }
+}
+
+#[test]
+fn experiment_lr_continuation_preserves_token_curve_without_new_warmup_cpu() {
+    let root=std::env::temp_dir().join(format!("dre-token-lr-continue-{}",std::process::id()));
+    let mut options=ProductionOptions {output:root.clone(),..Default::default()};
+    assert!(serde_json::to_value(&options).unwrap().get("experiment_learning_rate_continue").is_none());
+    write_source_selection_resume(&options,None);
+    let mut source=read_resume(&root.join("latest")).unwrap();
+    let mut optimizer=crate::config::OptimizerConfig::new();
+    optimizer.learning_rate=2e-4;optimizer.final_learning_rate_fraction=0.1;
+    source.consumed_tokens=5350;
+    source.schedule_changes.push(super::super::production_checkpoint::ScheduleChange {
+        step:100,phase1_finished_at:100,reason:"existing token curve".into(),checkpoint:"source".into(),
+        old_options:Value::Null,new_options:Value::Null,remaining_tokens:1000,phase2_steps:100,
+        initial_learning_rate:2e-5,continue_learning_rate:false,
+        token_learning_rate:Some(super::super::production_checkpoint::TokenLearningRateSchedule {
+            start_consumed_tokens:5000,peak_learning_rate:2e-4,warmup_tokens:100,
+        }),
+    });
+    options.experiment_learning_rate_continue=true;
+    assert!(options.restart_request().is_err());
+    options.experiment_start=Some(Phase2Restart {checkpoint:root.join("latest"),reason:"new output, same curve".into(),
+        remaining_tokens:650,trial_steps:None});
+    assert!(options.restart_request().is_ok());
+    assert!(options.validate_learning_rate_continuation(&source,650).is_ok());
+    assert!(options.validate_learning_rate_continuation(&source,651).is_err());
+    options.experiment_learning_rate_restart=Some(LearningRateRestart {peak_learning_rate:2e-4,warmup_tokens:10});
+    assert!(options.restart_request().is_err());
+    options.experiment_learning_rate_restart=None;
+    let mut continued=source.clone();
+    continued.schedule_changes.push(super::super::production_checkpoint::ScheduleChange {
+        step:120,phase1_finished_at:100,reason:"new output, same curve".into(),checkpoint:"copied".into(),
+        old_options:Value::Null,new_options:serde_json::to_value(&options).unwrap(),remaining_tokens:650,
+        phase2_steps:65,initial_learning_rate:source.learning_rate(&optimizer,120),
+        continue_learning_rate:true,token_learning_rate:None,
+    });
+    for tokens in [5350,5400,5550,5999,6000,6100] {
+        source.consumed_tokens=tokens;continued.consumed_tokens=tokens;
+        assert_eq!(source.learning_rate(&optimizer,120),continued.learning_rate(&optimizer,9999));
+        let restored:ResumeState=serde_json::from_value(serde_json::to_value(&continued).unwrap()).unwrap();
+        assert_eq!(source.learning_rate(&optimizer,120),restored.learning_rate(&optimizer,130));
+    }
+    let mut legacy=serde_json::to_value(&source.schedule_changes[0]).unwrap();
+    assert!(legacy.get("continue_learning_rate").is_none());
+    legacy.as_object_mut().unwrap().remove("token_learning_rate");
+    assert!(!serde_json::from_value::<super::super::production_checkpoint::ScheduleChange>(legacy).unwrap().continue_learning_rate);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn exp004_normal_resume_rejects_legacy_and_retired_schedule_state() {
+    let root=std::env::temp_dir().join(format!("dre-exp004-resume-{}",std::process::id()));
+    let options=ProductionOptions {output:root.clone(),..Default::default()};
+    write_source_selection_resume(&options,None);
+    let path=root.join("latest").join(super::super::production_checkpoint::RESUME_FILE);
+    let mut value:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    value["version"]=json!(4);
+    std::fs::write(&path,serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(read_resume(&root.join("latest")).unwrap_err().to_string().contains("expected 5"));
+    value["version"]=json!(5);
+    value["self_conditioning"]=json!({});
+    std::fs::write(&path,serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(read_resume(&root.join("latest")).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn exp004_production_options_reject_removed_adaptive_refinement_switch_cpu() {
+    let error=serde_json::from_value::<ProductionOptions>(json!({"adaptive_refinement":false})).unwrap_err();
+    assert!(error.to_string().contains("adaptive_refinement"));
+}
+
+#[test]
+fn exp004_document_cap_options_are_recorded_and_checked_on_native_resume_cpu() {
+    let root=std::env::temp_dir().join(format!("dre-document-cap-options-{}",std::process::id()));
+    let mut options=ProductionOptions {output:root.clone(),batch_tokens:8192,..Default::default()};
+    assert_eq!(options.max_documents_per_microbatch,None);
+    assert!(serde_json::to_value(&options).unwrap().get("max_documents_per_microbatch").is_none());
+    assert!(options.validate_document_cap_resume(&json!({})).is_ok(),"older uncapped native options remain uncapped");
+    options.max_documents_per_microbatch=Some(0);
+    assert!(options.restart_request().unwrap_err().contains("max_documents_per_microbatch"));
+    options.max_documents_per_microbatch=Some(64);
+    assert!(options.restart_request().is_ok());
+    let encoded=serde_json::to_value(&options).unwrap();
+    assert_eq!(encoded["max_documents_per_microbatch"],64);assert_eq!(encoded["batch_tokens"],8192);
+    let decoded:ProductionOptions=serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(decoded.max_documents_per_microbatch,Some(64));assert_eq!(decoded.batch_tokens,8192);
+    assert!(decoded.validate_document_cap_resume(&encoded).is_ok());
+    write_source_selection_resume(&options,None);
+    let restored=read_resume(&root.join("latest")).unwrap();
+    assert_eq!(restored.recorded_options["max_documents_per_microbatch"],64);
+    assert!(options.validate_document_cap_resume(&restored.recorded_options).is_ok());
+    options.max_documents_per_microbatch=Some(32);
+    assert!(options.validate_document_cap_resume(&restored.recorded_options).is_err());
+    options.max_documents_per_microbatch=None;
+    assert!(options.validate_document_cap_resume(&restored.recorded_options).is_err());
+    assert!(decoded.validate_document_cap_resume(&json!({})).is_err(),
+        "enabling a cap is a recorded restart, not a silent exact-resume layout change");
     std::fs::remove_dir_all(root).unwrap();
 }

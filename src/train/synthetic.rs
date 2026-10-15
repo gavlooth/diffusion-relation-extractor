@@ -11,7 +11,7 @@
 
 use std::fmt;
 
-use dre_relations::TokenSpan;
+use dre_relations::{GoldRelation, TokenSpan};
 use dre_text::{ByteSpan, SentencePieceTokenizer, SourceText, TokenizerError};
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -19,7 +19,9 @@ use rand::{Rng, SeedableRng};
 use serde::Serialize;
 
 use crate::config::OntologyConfig;
+use crate::data::{Entity as RecordEntity, Record, Relation as RecordRelation, Span};
 use crate::text::{TokenizedSource, raw_to_tokens};
+use crate::train::production_data::ProductionExample;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 pub enum Language {
@@ -302,6 +304,113 @@ impl Example {
     pub fn candidate_count(&self) -> usize {
         let n = self.entities.len();
         n * n.saturating_sub(1)
+    }
+
+    /// The document as a production training example for the shared phase-2 objective.
+    ///
+    /// The generator knows the true label of every ordered pair of distinct entities, so every pair is rated
+    /// exactly once, both in `record.relations` and in `gold`, in `candidate_pairs` order: annotated pairs carry
+    /// their label and trigger evidence, every other pair is an explicit `NO_RELATION` rating without evidence.
+    /// The record keeps its own source name `synthetic`; it never takes on another corpus's annotation rules (no
+    /// unlisted pair is assumed negative — all are listed).
+    ///
+    /// This is an internal, non-native record view for the shared objective: it never passes through the native
+    /// record loader or `Record::validate`, and it keeps the generator's existing ontology label strings
+    /// (`FOUNDED`, …) rather than source-namespaced native labels. Every `NO_RELATION` rating is derived 1:1 from
+    /// the generator's own `gold` inventory; none is invented.
+    pub fn production_example(&self, split: &str, ontology: &OntologyConfig) -> ProductionExample {
+        let no_relation_label = ontology.no_relation_index().expect("ontology with NO_RELATION");
+        let document = &self.document;
+        let span = |span: &ByteSpan| Span {
+            start: span.start(),
+            end: span.end(),
+            text: document.text[span.start()..span.end()].to_string(),
+            annotation_surfaceform: None,
+        };
+        let entities = document
+            .entities
+            .iter()
+            .enumerate()
+            .map(|(id, entity)| RecordEntity {
+                id,
+                mentions: entity.mentions.iter().map(span).collect(),
+                entity_type: entity.kind.name().to_string(),
+                source_id: None,
+            })
+            .collect();
+        let n = self.entities.len();
+        let candidate_pairs: Vec<(usize, usize)> =
+            (0..n).flat_map(|s| (0..n).filter(move |&o| o != s).map(move |o| (s, o))).collect();
+        let annotated = |subject: usize, object: usize| {
+            let index = document.relations.iter().position(|r| r.subject == subject && r.object == object)?;
+            Some((&document.relations[index], &self.relations[index]))
+        };
+        let mut relations = Vec::with_capacity(candidate_pairs.len());
+        let mut gold = Vec::with_capacity(candidate_pairs.len());
+        for &(subject, object) in &candidate_pairs {
+            match annotated(subject, object) {
+                Some((raw, tokens)) => {
+                    relations.push(RecordRelation {
+                        subject,
+                        object,
+                        label: raw.label.clone(),
+                        evidence: vec![span(&raw.evidence)],
+                        evidence_granularity: Some("trigger_words".to_string()),
+                        metadata: serde_json::Value::Null,
+                    });
+                    gold.push(GoldRelation {
+                        row: 0,
+                        document: 0,
+                        subject,
+                        object,
+                        label: tokens.label,
+                        evidence: Some(tokens.evidence),
+                    });
+                }
+                None => {
+                    relations.push(RecordRelation {
+                        subject,
+                        object,
+                        label: ontology.no_relation.clone(),
+                        evidence: Vec::new(),
+                        evidence_granularity: None,
+                        metadata: serde_json::Value::Null,
+                    });
+                    gold.push(GoldRelation { row: 0, document: 0, subject, object, label: no_relation_label, evidence: None });
+                }
+            }
+        }
+        let record = Record {
+            id: document.id.clone(),
+            text: document.text.clone(),
+            entities,
+            relations,
+            language: document.language.code().to_string(),
+            source: SYNTHETIC_SOURCE.to_string(),
+            split: split.to_string(),
+            licence: "generated by this repository".to_string(),
+            annotation_quality: "exhaustive_template".to_string(),
+            text_origin: "synthetic_template".to_string(),
+            source_id: None,
+            source_title: None,
+            converter_version: SYNTHETIC_CONVERTER_VERSION.to_string(),
+        };
+        ProductionExample { record, tokenized: self.tokenized.clone(), entities: self.entities.clone(), gold, candidate_pairs }
+    }
+}
+
+/// `Record::source` of converted synthetic documents.
+pub const SYNTHETIC_SOURCE: &str = "synthetic";
+/// `Record::converter_version` of converted synthetic documents.
+pub const SYNTHETIC_CONVERTER_VERSION: &str = "dre-synthetic-1";
+
+impl EntityKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            EntityKind::Person => "person",
+            EntityKind::Organization => "organization",
+            EntityKind::Place => "place",
+        }
     }
 }
 

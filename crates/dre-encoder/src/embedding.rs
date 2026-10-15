@@ -1,7 +1,7 @@
 //! Factorized token embedding (spec §1.2): `E: [V, 256]` lookup, then `P: 256 → 512` projection.
 //!
 //! ```text
-//! ids [B,T] → E[ids] [B,T,256] → · P [B,T,512] → × valid
+//! ids [B,T] → E[ids] [B,T,256] → select valid → · P [B,T,512] → select valid
 //! ```
 //!
 //! `P` has no bias, so the module holds exactly `V·d_emb + d_emb·d` weights (33,685,504 at the spec sizes).
@@ -60,6 +60,14 @@ impl FactorizedEmbedding {
             [layout.host.batch(), layout.host.tokens()],
             "input ids [B, T] differ from the batch layout"
         );
-        dre_core::project(&self.projection, self.table.forward(input_ids.clone()), self.mixed) * layout.valid.clone()
+        // Select before the trainable projection: multiplying a dirty lookup by zero afterward
+        // leaves NaNs in both the output and the projection's weight gradient.
+        let invalid = layout.valid.clone().equal_elem(0.0);
+        let embedded = self.table.forward(input_ids.clone());
+        let shape = embedded.dims();
+        let embedded = embedded.mask_fill(invalid.clone().expand(shape), 0.0);
+        let features = dre_core::project(&self.projection, embedded, self.mixed);
+        let shape = features.dims();
+        features.mask_fill(invalid.expand(shape), 0.0)
     }
 }

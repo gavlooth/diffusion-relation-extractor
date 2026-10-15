@@ -5,7 +5,7 @@ use dre_core::{BatchLayout, DocumentLayout, gpu_device};
 
 use super::LocalGlobalRelayAttentionConfig;
 
-fn burn_source_oracle(
+pub(crate) fn burn_source_oracle(
     q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, relay_k: Tensor<4>, relay_v: Tensor<4>, layout: &BatchLayout,
 ) -> Tensor<4> {
     let [batch, heads, tokens, width] = q.dims();
@@ -34,6 +34,84 @@ fn burn_source_oracle(
         }
     }
     output * layout.valid.clone().reshape([batch, 1, tokens, 1])
+}
+
+#[test]
+fn relay_attention_extreme_negative_single_effective_key_is_exact() {
+    let device = gpu_device().autodiff();
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[1], 2), &device);
+    let q = Tensor::<4>::full([1, 1, 2, 64], 1e16, &device).require_grad();
+    let k = Tensor::<4>::full([1, 1, 2, 64], -1e16, &device).require_grad();
+    let values: Vec<f32> = (0..128).map(|i| if i < 64 { i as f32 - 32.0 } else { 17.0 }).collect();
+    let v = Tensor::<4>::from_data(TensorData::new(values.clone(), [1, 1, 2, 64]), &device).require_grad();
+    // Source score -8e32, relay scores -1.6e33: all are below the old sentinel,
+    // and every relay's relative weight underflows to zero, leaving exactly V_source.
+    let rk = Tensor::<4>::full([1, 1, 16, 64], -2e16, &device).require_grad();
+    let rv = Tensor::<4>::full([1, 1, 16, 64], 23.0, &device).require_grad();
+    let (output, normalization) = crate::relay_attention_kernel::run_relay_windowed_attention(
+        q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+    );
+    let normalization = normalization.into_data().try_to_vec::<f32>().unwrap();
+    assert!(normalization[0].is_finite() && normalization[0] < -1e30);
+    assert_eq!(normalization[1], 1.0);
+    assert_eq!(&normalization[2..], &[0.0, 1.0]);
+    for (i, actual) in output.clone().into_data().try_to_vec::<f32>().unwrap().into_iter().enumerate() {
+        assert_eq!(actual, if i < 64 { values[i] } else { 0.0 }, "output[{i}]");
+    }
+    let grads = output.sum().backward();
+    for (name, gradient) in [
+        ("q", q.grad(&grads).unwrap()),
+        ("k", k.grad(&grads).unwrap()),
+        ("v", v.grad(&grads).unwrap()),
+        ("rk", rk.grad(&grads).unwrap()),
+        ("rv", rv.grad(&grads).unwrap()),
+    ] {
+        for (i, actual) in gradient.into_data().try_to_vec::<f32>().unwrap().into_iter().enumerate() {
+            let expected = if name == "v" && i < 64 { 1.0 } else { 0.0 };
+            assert_eq!(actual, expected, "d{name}[{i}]");
+        }
+    }
+}
+
+#[test]
+fn relay_attention_extreme_negative_equal_keys_preserve_backward_normalizer() {
+    let device = gpu_device().autodiff();
+    let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[2], 2), &device);
+    // Two source keys plus sixteen relay keys have identical scores near -8e32.
+    // A loss on just the first query must send exactly 1/18 to every value.
+    for oracle in [false, true] {
+        let q = Tensor::<4>::full([1, 1, 2, 64], 1e16, &device).require_grad();
+        let k = Tensor::<4>::full([1, 1, 2, 64], -1e16, &device).require_grad();
+        let v = Tensor::<4>::zeros([1, 1, 2, 64], &device).require_grad();
+        let rk = Tensor::<4>::full([1, 1, 16, 64], -1e16, &device).require_grad();
+        let rv = Tensor::<4>::zeros([1, 1, 16, 64], &device).require_grad();
+        let output = if oracle {
+            burn_source_oracle(q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout)
+        } else {
+            let (output, normalization) = crate::relay_attention_kernel::run_relay_windowed_attention(
+                q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout,
+            );
+            for row in normalization.into_data().try_to_vec::<f32>().unwrap().chunks_exact(2) {
+                assert!(row[0].is_finite() && row[0] < -1e30);
+                assert_eq!(row[1], 18.0);
+            }
+            output
+        };
+        assert!(output.clone().into_data().try_to_vec::<f32>().unwrap().iter().all(|&value| value == 0.0));
+        let gradients = output.slice([0..1, 0..1, 0..1, 0..64]).sum().backward();
+        for (name, gradient) in [
+            ("q", q.grad(&gradients).unwrap()),
+            ("k", k.grad(&gradients).unwrap()),
+            ("v", v.grad(&gradients).unwrap()),
+            ("rk", rk.grad(&gradients).unwrap()),
+            ("rv", rv.grad(&gradients).unwrap()),
+        ] {
+            let expected = if name == "v" || name == "rv" { 1.0 / 18.0 } else { 0.0 };
+            for (index, value) in gradient.into_data().try_to_vec::<f32>().unwrap().into_iter().enumerate() {
+                assert!((value - expected).abs() < 1e-7, "oracle={oracle}, d{name}[{index}]: {value} != {expected}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -75,7 +153,9 @@ fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
         else if key < tokens { key_docs[key] != qdoc || query.abs_diff(key) > 128 }
         else { ((key - tokens) / 16) as i32 != qdoc }
     })).collect();
-    let dense_mask = Tensor::<4, Bool>::from_data(TensorData::new(mask_data, [1, 1, tokens, tokens + documents * 16]), &device);
+    let dense_mask = crate::relay::materialized_attention_mask(
+        Tensor::<4, Bool>::from_data(TensorData::new(mask_data, [1, 1, tokens, tokens + documents * 16]), &device),
+        [1,1,tokens,tokens+documents*16]);
     let dense = attention(q_dense.clone(), dense_k, dense_v, Some(dense_mask), None, AttentionModuleOptions::default())
         * layout.valid.clone().reshape([1, 1, tokens, 1]);
     let cube_loss = cube.clone().sum();
@@ -122,7 +202,9 @@ fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
     let dense_k = Tensor::cat(vec![k, rk], 2);
     let dense_v = Tensor::cat(vec![v, rv], 2);
     let mask_data: Vec<bool> = (0..long).flat_map(|query| (0..long + 16).map(move |key| key < long && query.abs_diff(key) > 128)).collect();
-    let mask = Tensor::<4, Bool>::from_data(TensorData::new(mask_data, [1, 1, long, long + 16]), &device);
+    let mask = crate::relay::materialized_attention_mask(
+        Tensor::<4, Bool>::from_data(TensorData::new(mask_data, [1, 1, long, long + 16]), &device),
+        [1,1,long,long+16]);
     let dense = attention(q, dense_k, dense_v, Some(mask), None, AttentionModuleOptions::default());
     let actual = cube.into_data().try_to_vec::<f32>().unwrap();
     let expected = dense.into_data().try_to_vec::<f32>().unwrap();

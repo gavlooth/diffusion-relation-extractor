@@ -141,7 +141,7 @@ fn actual_backbone_hybrid_stages_preserve_relays_and_propagate_two_hop_gradients
         let current = relays.clone().into_data().try_to_vec::<f32>().unwrap();
         assert_eq!(current, previous, "stages 7–10 must preserve relay state exactly");
     }
-    let (streams, relays) = backbone.stages[10].forward_with_relays(streams, relays, &layout);
+    let (streams, _) = backbone.stages[10].forward_with_relays(streams, relays, &layout);
     let stream_weights = Tensor::<4>::from_data(
         TensorData::new(
             (0..tokens * STREAMS * 512).map(|i| ((i * 7 + 11) as f32 * 0.0031).cos()).collect(),
@@ -149,30 +149,31 @@ fn actual_backbone_hybrid_stages_preserve_relays_and_propagate_two_hop_gradients
         ),
         &device,
     );
-    let relay_weights = Tensor::<4>::from_data(
-        TensorData::new(
-            (0..16 * STREAMS * 512).map(|i| ((i * 5 + 19) as f32 * 0.0023).sin()).collect(),
-            [1, 16, STREAMS, 512],
-        ),
-        &device,
-    );
-    let state_gradients = ((streams * stream_weights.clone()).sum() + (relays * relay_weights.clone()).sum()).backward();
+    // A relay-output loss could reach the captured state through the sidecar's residual
+    // path even if stage 11 stopped reading relays into source outputs.
+    let state_gradients = (streams * stream_weights.clone()).sum().backward();
     device.sync().unwrap();
     let state_gradient = captured_relay.grad(&state_gradients)
-        .expect("stage-11 loss reaches the detached stage-6 relay state");
-    assert!(state_gradient.into_data().try_to_vec::<f32>().unwrap().iter().any(|value| value.abs() > 1e-10));
+        .expect("stage-11 source-only loss reaches the detached stage-6 relay state");
+    let state_gradient = state_gradient.into_data().try_to_vec::<f32>().unwrap();
+    assert!(state_gradient.iter().all(|value| value.is_finite()), "stage-6 relay gradient is finite");
+    assert!(state_gradient.iter().any(|value| value.abs() > 1e-10), "stage-11 source outputs depend on stage-6 relays");
 
-    let mut init_streams = stage_six_streams;
+    // Cut the stage-6 source path in this branch too: initialization gradients must
+    // travel through the preserved relay graph, not stage-6 source outputs.
+    let mut init_streams = stage_six_streams.detach();
     let mut init_relays = relay_after_six;
     for stage in &backbone.stages[6..10] {
         (init_streams, init_relays) = stage.forward_with_relays(init_streams, init_relays, &layout);
     }
-    let (init_streams, init_relays) = backbone.stages[10].forward_with_relays(init_streams, init_relays, &layout);
-    let init_gradients = ((init_streams * stream_weights).sum() + (init_relays * relay_weights).sum()).backward();
+    let (init_streams, _) = backbone.stages[10].forward_with_relays(init_streams, init_relays, &layout);
+    let init_gradients = (init_streams * stream_weights).sum().backward();
     device.sync().unwrap();
     let initialization_gradient = backbone.relay_init.relay_vectors.val().grad(&init_gradients)
-        .expect("stage-11 loss reaches learned relay initialization");
-    assert!(initialization_gradient.into_data().try_to_vec::<f32>().unwrap().iter().any(|value| value.abs() > 1e-10));
+        .expect("stage-11 source-only loss reaches learned relay initialization through the relay sidecar");
+    let initialization_gradient = initialization_gradient.into_data().try_to_vec::<f32>().unwrap();
+    assert!(initialization_gradient.iter().all(|value| value.is_finite()), "relay initialization gradient is finite");
+    assert!(initialization_gradient.iter().any(|value| value.abs() > 1e-10), "source-only loss trains relay initialization");
 }
 
 /// Spec §12.1 grounded arithmetic, recomputed from the built default encoder.

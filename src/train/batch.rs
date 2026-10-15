@@ -69,12 +69,7 @@ impl BatchInputs {
     /// The same batch on the plain (non-autodiff) device.
     pub fn without_autodiff(&self) -> Self {
         Self {
-            layout: BatchLayout {
-                host: self.layout.host.clone(),
-                doc_start: self.layout.doc_start.clone().inner(),
-                doc_end: self.layout.doc_end.clone().inner(),
-                valid: self.layout.valid.clone().inner(),
-            },
+            layout: self.layout.without_autodiff(),
             input_ids: self.input_ids.clone().inner(),
             host_ids: self.host_ids.clone(),
             plan: self.plan.clone(),

@@ -35,6 +35,12 @@ modulus. The index coordinate belongs to that select, not to the common referenc
 axis zero would incorrectly report length 1 for a seven-index vector fused into a rank-3 block.
 Physical row padding must not contribute indices either.
 
+The logical coordinate must also be converted into a **physical index-buffer offset**. Both
+Select branches multiply it by the index vector's actual trailing-axis stride, as Gather does.
+The trailing axis is required because fusion left-pads rank-one index tensors. Legal expanded
+indices have stride zero and retain a singleton backing allocation; legal index views may also
+have a non-unit stride. Neither view may be read as a contiguous index vector.
+
 This changes no model parameters, input validation, dtype, loss, scheduling or fusion eligibility.
 It does not disable fusion, clamp user-provided indices, catch/suppress CUDA errors, or special-case
 the production batch.
@@ -47,8 +53,30 @@ the production batch.
 2. Backward through paired document-gradient additive accumulations with repeated valid indices.
 3. All three axes of a `[2,512,6]` tensor, paired singleton/long index vectors of lengths 7, 11 and
    89, including CUDA pitched rows. All values are exactly representable, so comparisons are exact.
+4. Expanded singleton indices of logical length 1024 (physical stride zero) and extension-created
+   legal rank-one views (physical stride two), selecting each axis of a rank-three source and adding
+   one to force a fused consumer. Both are compared exactly against direct, unfused CubeBackend
+   Select operations on the same GPU and against a host indexing reference. The raw index-view
+   stride is asserted, so materializing a contiguous test input cannot silently weaken coverage.
+   The extension changes only metadata over real index storage: public slice/reshape currently
+   materializes these views, so using those operations would fail to exercise non-unit strides.
 
-The guarded Spark regression process passed **3/3**. The same tests under CUDA 13 Compute Sanitizer
+The complete guarded CUDA suite passed **5/5** on the Spark, including both physical-stride
+regressions, using fresh environment `fixvendor-select-strides-20261016-d` and the 74G/80G
+memory guard shown below (systemd scope `run-u1198.scope`). Comparisons are exact; no tolerances were
+relaxed. This newer result is separate from the original broadcast-only replay below.
+
+Run the complete Select suite on the Spark with a fresh environment name:
+
+```sh
+./scripts/remote.sh systemd-run --user --scope \
+  -p MemoryHigh=74G -p MemoryMax=80G -p MemorySwapMax=0 \
+  timeout --kill-after=10s 600 env CUBECL_ENVIRONMENT=select-strides-fresh \
+  cargo test --release --features cuda -p dre-gpu-check --test fused_select \
+  -- --nocapture --test-threads=1
+```
+
+The original broadcast-only guarded Spark regression process passed **3/3**. Those tests under CUDA 13 Compute Sanitizer
 memcheck passed **3/3**, with **ERROR SUMMARY: 0 errors**. NVIDIA Xid remained **4 -> 4**. Each used
 `MemoryHigh=65G`, `MemoryMax=70G`, `MemorySwapMax=0`, the 70 GB backing cap / 30 GB host reserve,
 a 35 GB host-memory watchdog and timeout 600 with kill escalation.
@@ -76,3 +104,59 @@ RNG. Only its termination-policy metadata and copied-tokenizer path were amended
 than 200 updates beyond the original short trial. The original checkpoint/source remained
 untouched. Recorded results and the amendment are `replay-results.json` and
 `replay-control-amendment.json`; full explanation is in `docs/references/guidance.md`.
+
+## EXP-004 broadcast-reduction candidate reuse
+
+`src/optim/reduce_broadcasted/fuser/base.rs::ReduceBroadcastedFuser::fuse` already clones its state,
+applies an operation to the candidate, and validates the candidate's full/fallback coverage. The
+accepted path now commits that validated candidate instead of repeating `fuse_no_check` on the
+original state. Closed/aborted early returns, readiness checks, consistency validation, and the
+rejected-candidate transition to `Closed` are unchanged. No fusion eligibility, arithmetic, model
+parameters, execution configuration, or kernel limit is changed.
+
+The focused `reduce_broadcast_candidate_commit_matches_replay_gpu` unit regression follows the
+existing real-device workflow fixture. At every operation it compares candidate reuse with the
+previous replay implementation: status, operation count, internal block operation lists, readiness,
+score, and complete serialized optimization state. Only map-entry order is normalized for the
+serialized-state comparison; all operation/resource sequences retain their original order. The
+workflow includes reduction, broadcast, a second reduction, an unsupported operation, and the
+closed-state early return. This test initializes the actual Cube device/client and is GPU-only,
+not a CPU-only metadata test. It has not been executed by the patch author; central verification
+must run the focused regression on the Spark.
+
+## Repeated multi-block export slots (20 October 2026)
+
+`engine/trace/block.rs::FuseBlockBuilder::multi_block_variable` assigned an export slot using
+`writes.len()`, the number of distinct source tensors. Exporting tensor A twice added two writes
+under one map entry, assigning slots 0 and 1 without increasing the map length after the second
+write. Exporting tensor B next assigned slot 1 again. The two source tensors then addressed the
+same generated `RuntimeCell`; a consumer could read B where it requested A.
+
+Exports now reuse their existing slot for the same tensor and local/global kind. A separate slot
+counter keeps different kinds and different tensors distinct, without adding duplicate source
+writes for repeated consumers. The pure CPU metadata regression checks repeated exports, distinct
+tensors, both kinds, mixed kinds and cloned builders. The CUDA regression executes the generated
+source writes and consumer reads through the real elementwise fusion compiler, without an
+autotuner selecting an unfused alternative. Its exact expected value is `2 + 2 + 7 = 11`; the old
+slot assignment instead aliases the latter two arguments and computes `2 + 7 + 7 = 16`.
+
+Targeted filters in the `burn-cubecl-fusion` library tests:
+
+- `engine::trace::block::tests::fusion_repeated_multiblock_exports_keep_stable_distinct_slots_cpu`
+- `engine::trace::block::tests::fusion_repeated_multiblock_exports_preserve_cuda_values`
+
+`DRE_DIAG_FUSION_EXPORTS=1` logs repeated source-export requests, their source block/tensor,
+reused slot and the old next-slot expression. Each message explicitly says `trace_build_only=true`:
+candidate construction is not proof that the candidate's kernel was selected or executed.
+Production's `fusion.beam_search.max_blocks = 1` limits search blocks, not the internal blocks
+created by `ReduceBroadcastedFuser`, so it does not exclude this source path.
+
+Both targeted regressions passed with the correction. In a controlled old-method build retaining
+the same tests, the CPU case failed because the first and repeated export keys were 0 and 1.
+The actual CUDA case returned `[16; 5]` instead of `[11; 5]`. The corrected source was restored
+byte-for-byte after those comparisons; the old-method source and test executables were preserved.
+
+This is independent of the logarithm adjoint correction and recovery changes. The corrected
+exact-update-5527 clean-process replay completed with finite gradients and zero
+`DRE_DIAG_FUSION_EXPORTS=1` reuse events. The original update-5527 failure has not been reproduced
+in a clean process, and this export defect is not established as its cause.

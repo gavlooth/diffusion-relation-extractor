@@ -673,3 +673,134 @@ fn lngram_code_statistics() {
     let by_script = host_codes.statistics_by_group(&scripts);
     assert!(by_script[&1].route_entropy_mean < by_script[&0].route_entropy_mean, "concentrated script has lower entropy");
 }
+
+fn cpu_padding_lngram(device:&Device,surrogate:SurrogateGradient,orders:Vec<usize>)->Lngram {
+    let mut module=LngramConfig::new().with_d_model(4).with_routes(2).with_bits_per_route(1).with_memory_dim(2)
+        .with_orders(orders).with_surrogate(surrogate).with_smoothing_dilation(Some(1)).with_init_std(0.2)
+        .with_table_initializer(Initializer::Normal {mean:0.0,std:0.3}).init(device);
+    module.key.bias=Some(Param::from_tensor(tensor(&[0.1;4],[4],device)));
+    module.value.bias=Some(Param::from_tensor(tensor(&[0.2;4],[4],device)));
+    module.smoothing.as_mut().unwrap().weight=Param::from_tensor(tensor(&[0.125;12],[3,4],device));
+    module
+}
+
+fn cpu_lngram_pass(module:&Lngram,layout:&BatchLayout,values:&[f64],device:&Device)
+    ->(Vec<f64>,Vec<f64>,Vec<(u64,Vec<f64>)>) {
+    use burn::module::{Module,ModuleVisitor};
+    struct ParameterGradients<'a> {gradients:&'a Gradients,values:Vec<(u64,Vec<f64>)>}
+    impl ModuleVisitor for ParameterGradients<'_> {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            self.values.push((param.id.val(),param_grad(param,self.gradients)));
+        }
+    }
+    let input=tensor(values,[layout.host.batch(),layout.host.tokens(),4],device).require_grad();
+    let output=module.forward(input.clone(),layout);
+    let gradients=output.clone().square().sum().backward();
+    let mut parameters=ParameterGradients {gradients:&gradients,values:Vec::new()};
+    module.visit(&mut parameters);
+    (host(&output),host(&input.grad(&gradients).expect("input gradient")),parameters.values)
+}
+
+#[test]
+fn exp004_lngram_dirty_padding_preserves_all_parameter_gradients_cpu() {
+    let device=Device::ndarray().autodiff();device.seed(2731);
+    for surrogate in [SurrogateGradient::OneBit,SurrogateGradient::LocalExpectation] {
+        let module=cpu_padding_lngram(&device,surrogate,vec![2,3]);
+        for documents in [vec![vec![3,2],vec![2],vec![],vec![]],vec![vec![];4]] {
+            let host_layout=DocumentLayout::packed(documents,6).with_document_padding(4);
+            let valid=host_layout.document_metadata_host().source_valid;
+            let layout=BatchLayout::new(host_layout,&device);
+            let clean=(0..4*6*4).map(|index|if valid[index/4]==0.0 {0.0}
+                else {(index%17) as f64*0.1-0.6}).collect::<Vec<_>>();
+            let sentinels=[f64::NAN,f64::INFINITY,f64::NEG_INFINITY,1e30,-1e30];
+            let dirty=clean.iter().enumerate().map(|(index,&value)|if valid[index/4]==0.0 {
+                sentinels[index%sentinels.len()]
+            } else {value}).collect::<Vec<_>>();
+            let expected=cpu_lngram_pass(&module,&layout,&clean,&device);
+            let actual=cpu_lngram_pass(&module,&layout,&dirty,&device);
+            assert_eq!(actual,expected,"dirty inactive inputs changed the {surrogate:?} graph");
+            assert!(actual.0.iter().chain(&actual.1).all(|value|value.is_finite()));
+            for (_,gradient) in &actual.2 {assert!(gradient.iter().all(|value|value.is_finite()));}
+            for (position,&active) in valid.iter().enumerate() {
+                if active==0.0 {
+                    assert!(actual.0[position*4..(position+1)*4].iter().all(|&value|value==0.0));
+                    assert!(actual.1[position*4..(position+1)*4].iter().all(|&value|value==0.0));
+                }
+            }
+            if valid.iter().all(|&active|active==0.0) {
+                assert!(actual.2.iter().all(|(_,gradient)|gradient.iter().all(|&value|value==0.0)));
+            } else {
+                assert!(actual.2.iter().any(|(_,gradient)|gradient.iter().any(|&value|value!=0.0)));
+            }
+        }
+    }
+}
+
+#[test]
+fn exp004_lngram_incomplete_ngrams_select_poisoned_lookup_rows_before_surrogate_arithmetic_cpu() {
+    let device=Device::ndarray().autodiff();device.seed(2732);
+    let host_layout=DocumentLayout::packed(vec![vec![1,2],vec![2],vec![],vec![]],5).with_document_padding(4);
+    let valid=host_layout.document_metadata_host().source_valid;
+    let layout=BatchLayout::new(host_layout,&device);
+    let clean=(0..4*5*4).map(|index|if valid[index/4]==0.0 {0.0}
+        else {(index%13) as f64*0.1+0.1}).collect::<Vec<_>>();
+    let dirty=clean.iter().enumerate().map(|(index,&value)|
+        if valid[index/4]==0.0 {f64::NAN} else {value}).collect::<Vec<_>>();
+    for surrogate in [SurrogateGradient::OneBit,SurrogateGradient::LocalExpectation] {
+        let clean_module=cpu_padding_lngram(&device,surrogate,vec![3]);
+        let mut dirty_module=clean_module.clone();
+        for table in &mut dirty_module.tables {
+            table.weight=Param::from_tensor(Tensor::<2>::full(table.weight.dims(),f32::NAN,&device));
+        }
+        let expected=cpu_lngram_pass(&clean_module,&layout,&clean,&device);
+        let actual=cpu_lngram_pass(&dirty_module,&layout,&dirty,&device);
+        assert_eq!(actual.0,expected.0,"projection biases at real short-document positions must be preserved");
+        assert_eq!(actual.1,expected.1);
+        assert!(actual.0.iter().any(|&value|value!=0.0));
+        for ((_,actual),(_,expected)) in actual.2.iter().zip(&expected.2) {
+            assert!(actual.iter().all(|value|value.is_finite()));
+            assert_eq!(actual,expected,"inactive lookup values changed a real parameter gradient");
+        }
+        for table in &dirty_module.tables {
+            let gradient=&actual.2.iter().find(|(id,_)|*id==table.weight.id.val()).unwrap().1;
+            assert!(gradient.iter().all(|&value|value==0.0),"an incomplete n-gram must not train any table row");
+        }
+    }
+}
+
+#[test]
+fn exp004_lngram_smoothing_dirty_padding_preserves_input_and_parameter_gradients_cpu() {
+    let device=Device::ndarray().autodiff();device.seed(2733);
+    let module=cpu_padding_lngram(&device,SurrogateGradient::OneBit,vec![2]);
+    let smoothing=module.smoothing.as_ref().unwrap();
+    for documents in [vec![vec![2,1],vec![1],vec![],vec![]],vec![vec![];4]] {
+        let host_layout=DocumentLayout::packed(documents,6).with_document_padding(4);
+        let valid=host_layout.document_metadata_host().source_valid;
+        let layout=BatchLayout::new(host_layout,&device);
+        let clean=(0..4*6*4).map(|index|if valid[index/4]==0.0 {0.0}
+            else {(index%11) as f64*0.1-0.4}).collect::<Vec<_>>();
+        let sentinels=[f64::NAN,f64::INFINITY,f64::NEG_INFINITY,1e30,-1e30];
+        let dirty=clean.iter().enumerate().map(|(index,&value)|if valid[index/4]==0.0 {
+            sentinels[index%sentinels.len()]
+        } else {value}).collect::<Vec<_>>();
+        let run=|values:&[f64]| {
+            let input=tensor(values,[4,6,4],&device).require_grad();
+            let output=smoothing.forward(input.clone(),&layout);
+            let gradients=output.clone().square().sum().backward();
+            (host(&output),host(&input.grad(&gradients).unwrap()),
+                param_grad(&smoothing.norm.gamma,&gradients),param_grad(&smoothing.weight,&gradients))
+        };
+        let expected=run(&clean);let actual=run(&dirty);
+        assert_eq!(actual,expected);
+        for values in [&actual.0,&actual.1,&actual.2,&actual.3] {assert!(values.iter().all(|value|value.is_finite()));}
+        for (position,&active) in valid.iter().enumerate() {
+            if active==0.0 {
+                assert!(actual.0[position*4..(position+1)*4].iter().all(|&value|value==0.0));
+                assert!(actual.1[position*4..(position+1)*4].iter().all(|&value|value==0.0));
+            }
+        }
+        if valid.iter().all(|&active|active==0.0) {
+            assert!(actual.2.iter().chain(&actual.3).all(|&value|value==0.0));
+        }
+    }
+}

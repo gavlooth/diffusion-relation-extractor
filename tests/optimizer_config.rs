@@ -32,6 +32,6 @@ fn optimizer_config() {
     assert_eq!(model.train.optimizer.learning_rate, 2e-4);
     assert_eq!(model.encoder.embedding.vocab_size, 4099, "vocabulary from the tokenizer");
     assert_eq!(model.denoiser.labels, 5);
-    assert_eq!(model.denoiser.refinement_steps, 4, "K_diff");
+    assert_eq!(model.denoiser.refinement_steps, 8, "K_diff: eight refinement rounds by default");
     assert_eq!(model.no_relation_label(), 0);
 }

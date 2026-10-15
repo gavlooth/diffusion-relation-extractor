@@ -1,7 +1,8 @@
 //! `source_immutability` (PLAN §7, spec §6.6, §9): during extraction the raw source bytes (sha256) and the device
-//! `input_ids` are compared with their snapshots after every one of the `K_diff` denoising steps; all checks hold,
-//! the output reports `source_text_unchanged: true` computed from the caller's bytes, and every output span slices
-//! the original bytes. The input mixes scripts, a decomposed accent (NFC changes it) and characters the fixture
+//! `input_ids` are compared with their snapshots after every executed refinement round (1..=8: the learned decider
+//! may settle every slot early); all checks hold, the output reports `source_text_unchanged: true` computed from
+//! the caller's bytes, and every output span slices the original bytes. The input mixes scripts, a decomposed accent
+//! (NFC changes it) and characters the fixture
 //! tokenizer encodes with byte fallback. An empty source is rejected as invalid input (spec §4.1.2).
 
 use diffusion_relation_extractor::text::TokenizedSource;
@@ -10,6 +11,7 @@ use diffusion_relation_extractor::{
     fixture_tokenizer_config,
 };
 use dre_core::gpu_device;
+use dre_relations::REFINEMENT_ROUNDS;
 use dre_text::source::sha256;
 use dre_text::{SentencePieceTokenizer, SourceText};
 
@@ -48,11 +50,21 @@ fn source_immutability() {
     let before = sha256(&text_raw);
     let extraction = extractor.extract("mixed-001", &text_raw, &entities).expect("extraction succeeds");
 
-    assert_eq!(extraction.step_checks.len(), config.denoiser.refinement_steps, "one check per denoising step");
+    // The learned decider may settle every slot before the last round, so the episode runs 1..=8 rounds; every
+    // executed round is checked, and no slot ran more rounds than were checked.
+    let executed = extraction.step_checks.len();
+    assert!((1..=REFINEMENT_ROUNDS).contains(&executed), "{executed} executed rounds");
+    assert_eq!(extraction.slot_steps.iter().copied().max(), Some(executed), "one check per executed round");
     for (index, check) in extraction.step_checks.iter().enumerate() {
         assert_eq!(check.step, index + 1);
         assert!(check.source_unchanged && check.input_ids_unchanged, "step {}: {check:?}", check.step);
     }
+    let refinement = &extraction.refinement;
+    assert_eq!(
+        refinement.settled_count + refinement.unsettled_at_limit,
+        refinement.slots,
+        "every real slot either settled or ran to the round limit"
+    );
     assert_eq!(sha256(&text_raw), before, "caller bytes unchanged");
     assert_eq!(extraction.input_ids, reference.ids(), "ids are the tokenizer's ids of the original text");
     assert!(extraction.output.source_text_unchanged);

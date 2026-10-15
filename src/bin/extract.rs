@@ -1,4 +1,4 @@
-//! Source-anchored relation extraction (spec §9) with supplied or proposed entities and masked pointers.
+//! Source-anchored extraction with supplied entities or full-source boundary queries (EXP-004).
 //!
 //! ```sh
 //! cargo run --release --bin extract -- --bundle runs/p2 --entities mentions.json --input document.txt
@@ -7,7 +7,7 @@
 //!
 //! The input is raw UTF-8 (a file or stdin, read as bytes). `--entities` is a JSON file
 //! `{"entities": [{"id": "e1", "mentions": [{"start_byte": 0, "end_byte": 5}]}, ...]}` with spans in raw byte
-//! offsets of the input. Without `--entities` the span proposer runs on the cached final source bank.
+//! offsets of the input. Without `--entities`, learned relation queries resolve boundaries in the source.
 //! The spec §9 JSON goes to stdout; `--report FILE` writes the verification report (per-step source and token-id
 //! checks, every candidate slot's distribution).
 //! `--guidance none|energy|constraints|both` selects A9; `--constraint-spec` replaces embedded definitions.
@@ -28,22 +28,20 @@ struct Options {
     report: Option<PathBuf>,
     namespace: Option<String>,
     language: Option<String>,
-    guidance: Option<String>,
-    constraint_specs: Vec<PathBuf>,
+    energy:Option<bool>,
     entity_facts: Option<PathBuf>,
 }
 
 fn usage() -> &'static str {
-    "usage: extract --bundle DIR [--entities MENTIONS.json] [--mode provided_entities|proposed_entities|masked_pointer] [--namespace NAME] [--language CODE] [--guidance none|energy|constraints|both] [--constraint-spec RULES.json ...] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
+    "usage: extract --bundle DIR [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--namespace NAME] [--language CODE] [--energy on|off] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
      (reads stdin when --input is absent)"
 }
 
-fn parse() -> Result<Options, String> {
-    let mut args = std::env::args().skip(1);
+fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
     let (mut bundle, mut entities, mut input, mut source_id, mut report) = (None, None, None, None, None);
     let mut mode = None;
     let (mut namespace, mut language) = (None, None);
-    let (mut guidance,mut constraint_specs,mut entity_facts)=(None,Vec::new(),None);
+    let (mut energy,mut entity_facts)=(None,None);
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
@@ -54,16 +52,13 @@ fn parse() -> Result<Options, String> {
             "--report" => report = Some(PathBuf::from(value)),
             "--namespace" => namespace = Some(value),
             "--language" => language = Some(value),
-            "--guidance" => {
-                if !matches!(value.as_str(),"none"|"energy"|"constraints"|"both"){return Err(format!("unknown guidance mode {value}"));}
-                guidance=Some(value);
-            },
-            "--constraint-spec" => constraint_specs.push(PathBuf::from(value)),
+            "--energy"=>energy=Some(match value.as_str(){
+                "on"=>true,"off"=>false,_=>return Err(format!("energy must be on or off, got {value}")),
+            }),
             "--entity-facts" => entity_facts=Some(PathBuf::from(value)),
             "--mode" => mode = Some(match value.as_str() {
                 "provided_entities" => diffusion_relation_extractor::extract::ExtractionMode::ProvidedEntities,
                 "proposed_entities" => diffusion_relation_extractor::extract::ExtractionMode::ProposedEntities,
-                "masked_pointer" => diffusion_relation_extractor::extract::ExtractionMode::MaskedPointer,
                 _ => return Err(format!("unknown extraction mode {value}")),
             }),
             _ => return Err(format!("unknown option {flag}")),
@@ -78,8 +73,7 @@ fn parse() -> Result<Options, String> {
         report,
         namespace,
         language,
-        guidance,
-        constraint_specs,
+        energy,
         entity_facts,
     })
 }
@@ -105,16 +99,8 @@ fn run(options: Options) -> Result<(), String> {
     let mut extractor = Extractor::from_bundle(&options.bundle).map_err(|e| e.to_string())?;
     extractor.calibration_namespace = options.namespace;
     extractor.calibration_language = options.language;
-    if let Some(mode)=options.guidance {
-        extractor.config.guidance.energy_enabled=matches!(mode.as_str(),"energy"|"both");
-        extractor.config.guidance.constraints_enabled=matches!(mode.as_str(),"constraints"|"both");
-    }
-    if !options.constraint_specs.is_empty(){
-        extractor.config.guidance.constraint_specs=options.constraint_specs.iter().map(|path|{
-            let json=std::fs::read_to_string(path).map_err(|e|format!("{}: {e}",path.display()))?;
-            dre_relations::factor_constraints::OntologyConstraints::from_json(&json)
-        }).collect::<Result<Vec<_>,String>>()?;
-    }
+    extractor.capture_diagnostics=options.report.is_some();
+    if let Some(energy)=options.energy{extractor.config.guidance.energy_enabled=energy;}
     if let Some(path)=options.entity_facts {
         let json=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
         extractor.entity_facts=Some(serde_json::from_str(&json).map_err(|e|format!("{}: {e}",path.display()))?);
@@ -135,7 +121,7 @@ fn run(options: Options) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let options = match parse() {
+    let options=match parse(std::env::args().skip(1)){
         Ok(options) => options,
         Err(message) => {
             eprintln!("{message}\n{}", usage());
@@ -148,5 +134,24 @@ fn main() -> ExitCode {
             eprintln!("extract failed: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn args(values:&[&str])->impl Iterator<Item=String>{values.iter().map(|value|(*value).to_owned()).collect::<Vec<_>>().into_iter()}
+    #[test]
+    fn exp004_cli_has_only_energy_control_and_no_hard_rule_override(){
+        assert_eq!(parse(args(&["--bundle","bundle","--energy","off"])).unwrap().energy,Some(false));
+        assert_eq!(parse(args(&["--bundle","bundle","--energy","on"])).unwrap().energy,Some(true));
+        for values in [
+            ["--bundle","bundle","--guidance","none"],
+            ["--bundle","bundle","--guidance","energy"],
+            ["--bundle","bundle","--constraint-spec","rules.json"],
+        ]{
+            assert!(parse(args(&values)).err().unwrap().contains("unknown option"));
+        }
+        assert!(parse(args(&["--bundle","bundle","--energy","maybe"])).err().unwrap().contains("on or off"));
     }
 }

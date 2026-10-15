@@ -72,6 +72,8 @@ fn source_overlay_all_fields_masked() {
             "subject_entity_id": "e1",
             "predicate_id": "FOUNDED",
             "object_entity_id": "e2",
+            "subject_span":{"start_byte":0,"end_byte":5},
+            "object_span":{"start_byte":14,"end_byte":18},
             "raw_score": 0.91,
             "evidence": [{"start_byte": 6, "end_byte": 13}],
             "fields_resolved_from_masks": ["subject", "predicate", "object", "evidence"]
@@ -142,6 +144,8 @@ fn source_overlay_provided_entities() {
             "subject_entity_id": "e1",
             "predicate_id": "FOUNDED",
             "object_entity_id": "e2",
+            "subject_span":{"start_byte":0,"end_byte":5},
+            "object_span":{"start_byte":14,"end_byte":18},
             "raw_score": 0.91,
             "evidence": [{"start_byte": 6, "end_byte": 13}],
             "fields_resolved_from_masks": ["predicate", "evidence"]

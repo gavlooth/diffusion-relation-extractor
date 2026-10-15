@@ -1,10 +1,9 @@
-//! Training objective of the relation modules (spec §8.1): gold targets per slot, the `NO_RELATION`-weighted
-//! cross-entropy, evidence boundary loss, annotation-field corruption and self-conditioning.
-//!
-//! Corruption touches only the annotation state (`Z`, `rho`, step index) of masked fields. Its inputs are the slot
-//! plan and the gold targets; it never sees token ids or document features, so it cannot alter the source.
+//! Training targets and losses of the relation modules (spec §8.1): gold targets per slot, the
+//! `NO_RELATION`-weighted cross-entropy and the evidence boundary loss. The denoiser's training chain is
+//! [`query_chain`] (joint source-pointer refinement from the inference prior); there is no separate
+//! gold-corruption or self-conditioning path.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use burn::prelude::*;
 use burn::tensor::activation::log_softmax;
@@ -12,10 +11,12 @@ use burn::tensor::DType;
 use rand::Rng;
 use rand::rngs::StdRng;
 
-use crate::denoiser::{AnnotationDenoiser, DocumentCache};
-use crate::entities::PairFeatures;
-use crate::plan::{PlanError, SlotPlan, SlotTensors, TokenSpan, float, int};
-use crate::state::{DenoiseSchedule, FIELDS, HostPriors, MASKED_FIELDS, SoftState};
+use crate::plan::{PlanError, SlotPlan, TokenSpan, float, int};
+
+#[path = "training_query.rs"]
+pub mod query;
+#[path = "training_query_chain.rs"]
+pub mod query_chain;
 
 /// One gold annotation: a directed entity pair of a document, its label and optional evidence span
 /// (document-relative tokens).
@@ -29,8 +30,8 @@ pub struct GoldRelation {
     pub evidence: Option<TokenSpan>,
 }
 
-/// Per-slot targets on the host. Real slots without a gold relation are `NO_RELATION` hard negatives; none is
-/// dropped, they are down-weighted by `no_relation_weight`.
+/// Per-slot host targets. `new` assumes every real candidate is source-rated; absent facts are
+/// down-weighted NO_RELATION. Inference-like graphs must use `new_with_eligibility` for unknown context.
 #[derive(Debug, Clone)]
 pub struct RelationTargets {
     batch: usize,
@@ -44,8 +45,20 @@ pub struct RelationTargets {
     evidence_sets: Vec<Vec<(usize, usize)>>,
     /// First position of each slot's document (index used where a slot has no evidence target).
     document_first: Vec<i32>,
-    gold_relations: usize,
-    gold_in_candidates: usize,
+    eligibility: Option<TargetEligibility>,
+}
+
+/// Explicit field eligibility for inference-like graphs. False means unknown/unavailable,
+/// never an absence label. Arrays include physical padding and are indexed row*M+slot.
+#[derive(Debug,Clone,PartialEq)]
+pub struct TargetEligibility {
+    pub relation:Vec<bool>, pub evidence:Vec<bool>, pub subject:Vec<bool>, pub object:Vec<bool>,
+}
+impl TargetEligibility {
+    pub fn none(plan:&SlotPlan)->Self {
+        let n=plan.batch()*plan.slots_per_row();
+        Self {relation:vec![false;n],evidence:vec![false;n],subject:vec![false;n],object:vec![false;n]}
+    }
 }
 
 /// Device copy of [`RelationTargets`].
@@ -65,8 +78,8 @@ pub struct TargetTensors {
 }
 
 impl RelationTargets {
-    /// Maps gold relations onto the plan's slots. Relations whose pair is not a candidate count against
-    /// candidate recall instead of being silently dropped from the report.
+    /// Maps validated gold relations onto the plan's real slots. A relation whose pair has no candidate slot is
+    /// still validated but has no target; callers that need coverage of their gold inventory count it themselves.
     pub fn new(
         plan: &SlotPlan,
         gold: &[GoldRelation],
@@ -93,7 +106,6 @@ impl RelationTargets {
         }
         let mut evidence = vec![None; n];
         let mut seen = std::collections::HashSet::new();
-        let mut gold_in_candidates = 0;
         for relation in gold {
             if relation.row >= plan.batch() || relation.document >= plan_documents(plan, relation.row) {
                 return Err(PlanError::GoldRelationOutsideBatch { row: relation.row, document: relation.document });
@@ -120,7 +132,6 @@ impl RelationTargets {
             let Some(&flat) = slot_of.get(&(relation.row, relation.document, relation.subject, relation.object)) else {
                 continue;
             };
-            gold_in_candidates += 1;
             if label_sets[flat].is_empty() {
                 target_labels[flat] = relation.label as i32;
             }
@@ -152,14 +163,28 @@ impl RelationTargets {
             evidence,
             evidence_sets,
             document_first,
-            gold_relations: gold.len(),
-            gold_in_candidates,
+            eligibility: None,
         })
     }
 
-    /// Fraction of gold relations whose pair is a candidate slot (1 when there is no gold relation).
-    pub fn candidate_recall(&self) -> f64 {
-        if self.gold_relations == 0 { 1.0 } else { self.gold_in_candidates as f64 / self.gold_relations as f64 }
+    /// Default-negative construction is safe only after the explicit source-rated mask is applied.
+    pub fn new_with_eligibility(plan:&SlotPlan,gold:&[GoldRelation],labels:usize,no_relation:usize,
+        negative_weight:f32,eligibility:TargetEligibility)->Result<Self,PlanError> {
+        let mut targets=Self::new(plan,gold,labels,no_relation,negative_weight)?;
+        let n=targets.weights.len();
+        for field in [&eligibility.relation,&eligibility.evidence,&eligibility.subject,&eligibility.object] {
+            assert_eq!(field.len(),n,"field eligibility shape");
+        }
+        for (weight,&eligible) in targets.weights.iter_mut().zip(&eligibility.relation) {
+            if !eligible { *weight=0.0; }
+        }
+        targets.eligibility=Some(eligibility);
+        Ok(targets)
+    }
+    pub fn eligibility(&self)->Option<&TargetEligibility> { self.eligibility.as_ref() }
+    pub fn relation_weight(&self,flat:usize)->f32 { self.weights[flat] }
+    pub fn evidence_weight(&self,flat:usize)->f32 {
+        if self.evidence[flat].is_some() && self.eligibility.as_ref().is_none_or(|mask|mask.evidence[flat]) {1.0} else {0.0}
     }
 
     /// First gold label of flat slot `row · M + m`; use [`Self::labels`] for set-aware evaluation.
@@ -202,7 +227,7 @@ impl RelationTargets {
             weights: float(self.weights.clone(), shape, device),
             evidence_start: int(start, shape, device),
             evidence_end: int(end, shape, device),
-            evidence_weights: float(self.evidence.iter().map(|span| f32::from(u8::from(span.is_some()))).collect(), shape, device),
+            evidence_weights: float((0..self.evidence.len()).map(|flat|self.evidence_weight(flat)).collect(), shape, device),
         }
     }
 
@@ -244,400 +269,23 @@ pub fn evidence_loss(start: Tensor<3>, end: Tensor<3>, targets: &TargetTensors) 
     (total * targets.evidence_weights.clone()).sum().neg() / targets.evidence_weights.clone().sum().clamp_min(1.0)
 }
 
-#[derive(Config, Debug)]
-pub struct CorruptionConfig {
-    /// Probability that the corrupted label/boundary centre is replaced by a different random value
-    /// (teaches revision of wrong intermediate states).
-    #[config(default = 0.1)]
-    pub label_flip_probability: f64,
-    /// Upper limit of the per-slot noise share `κ ~ U(0, max_noise)`.
-    #[config(default = 1.0)]
-    pub max_noise: f64,
-    /// Extra probability of sampling the exact inference start, independent of the random step.
-    /// Zero retains uniform step sampling; one trains only from the prior.
-    #[config(default = 0.0)]
-    pub prior_probability: f64,
-}
-
-/// Samples a partially denoised training state (§8.1 "corrupting/masking annotation fields").
-///
-/// For each real slot: step `s ~ U{0..=latest_step}`, prior weight `w = (1 − η)^s` (the share of the start state
-/// that survives `s` updates), noise share `κ ~ U(0, max_noise)`, centre `y` = gold value, replaced by another
-/// random value with `label_flip_probability`, and `π ~ Dirichlet(1)`:
-///
-/// ```text
-/// Z_s = w · prior + (1 − w) · ((1 − κ) onehot(y) + κ π),    rho_s = s / K_diff on masked fields
-/// ```
-///
-/// Evidence uses the same rule over the slot's document positions when the slot has gold evidence, and stays at
-/// the document-uniform prior otherwise. Observed pointers and padded slots keep their initial values.
-#[allow(clippy::too_many_arguments)]
-pub fn corrupt(
-    plan: &SlotPlan,
-    slots: &SlotTensors,
-    targets: &RelationTargets,
-    labels: usize,
-    relation_prior: Option<&[f32]>,
-    schedule: &DenoiseSchedule,
-    latest_step: usize,
-    config: &CorruptionConfig,
-    rng: &mut StdRng,
-    device: &Device,
-) -> SoftState {
-    assert!(latest_step < schedule.steps, "corruption step must be below K_diff");
-    assert!((0.0..=1.0).contains(&config.prior_probability), "prior_probability must be in [0, 1]");
-    let priors = HostPriors::new(plan, labels, relation_prior);
-    let (b, m, t) = (plan.batch(), plan.slots_per_row(), plan.tokens());
-    let mut relation: Vec<f32> = priors.relation.iter().copied().cycle().take(b * m * labels).collect();
-    let mut start = priors.evidence.clone();
-    let mut end = priors.evidence;
-    let mut visibility: Vec<f32> = MASKED_FIELDS.iter().map(|&masked| 1.0 - masked).cycle().take(b * m * FIELDS).collect();
-    let mut step = vec![0i32; b * m];
-
-    for (row, row_slots) in plan.rows().iter().enumerate() {
-        for (k, slot) in row_slots.iter().enumerate() {
-            let flat = row * m + k;
-            let s = if config.prior_probability > 0.0 && rng.random_bool(config.prior_probability) {
-                0
-            } else {
-                rng.random_range(0..=latest_step)
-            };
-            let keep = (1.0 - schedule.eta).powi(s as i32) as f32;
-            step[flat] = s as i32;
-            let rho = schedule.visibility_at(s) as f32;
-            for (field, &masked) in MASKED_FIELDS.iter().enumerate() {
-                if masked > 0.0 {
-                    visibility[flat * FIELDS + field] = rho;
-                }
-            }
-
-            let gold_labels = targets.labels(flat);
-            let gold = gold_labels[if gold_labels.len() == 1 { 0 } else { rng.random_range(0..gold_labels.len()) }];
-            let mixed = noisy_one_hot(gold, labels, config, rng);
-            for (value, noisy) in relation[flat * labels..(flat + 1) * labels].iter_mut().zip(mixed) {
-                *value = keep * *value + (1.0 - keep) * noisy;
-            }
-
-            let spans = targets.evidence_spans(flat);
-            let evidence = if spans.is_empty() {
-                None
-            } else {
-                Some(spans[if spans.len() == 1 { 0 } else { rng.random_range(0..spans.len()) }])
-            };
-            if let Some((gold_start, gold_end)) = evidence {
-                let (first, last) = plan.document_range(row, slot.document);
-                let width = last - first + 1;
-                for (boundary, state) in [(gold_start, &mut start), (gold_end, &mut end)] {
-                    let mixed = noisy_one_hot(boundary - first, width, config, rng);
-                    let base = flat * t + first;
-                    for (value, noisy) in state[base..base + width].iter_mut().zip(mixed) {
-                        *value = keep * *value + (1.0 - keep) * noisy;
-                    }
-                }
-            }
-        }
-    }
-
-    SoftState {
-        relation: float(relation, [b, m, labels], device),
-        evidence_start: float(start, [b, m, t], device),
-        evidence_end: float(end, [b, m, t], device),
-        visibility: float(visibility, [b, m, FIELDS], device),
-        subject: slots.subject_pointer.clone(),
-        object: slots.object_pointer.clone(),
-        step: int(step, [b, m], device),
-    }
-}
-
-/// `(1 − κ) onehot(y) + κ π` over `size` values, `y` = `centre` or (with the flip probability) another value.
-fn noisy_one_hot(centre: usize, size: usize, config: &CorruptionConfig, rng: &mut StdRng) -> Vec<f32> {
-    let centre = if size > 1 && rng.random_bool(config.label_flip_probability) {
-        let other = rng.random_range(0..size - 1);
-        if other >= centre { other + 1 } else { other }
-    } else {
-        centre
-    };
-    let noise_share = rng.random_range(0.0..=config.max_noise) as f32;
-    let draws: Vec<f32> = (0..size).map(|_| -(1.0 - rng.random::<f32>()).ln()).collect();
-    let total: f32 = draws.iter().sum();
-    draws
-        .iter()
-        .enumerate()
-        .map(|(value, draw)| {
-            let hot = if value == centre { 1.0 - noise_share } else { 0.0 };
-            hot + noise_share * draw / total
-        })
-        .collect()
-}
-
+/// Loss weights of the denoiser's joint refinement chain ([`query_chain`]); the chain always runs
+/// [`crate::REFINEMENT_ROUNDS`] rounds.
 #[derive(Config, Debug)]
 pub struct DenoiserTrainingConfig {
-    pub corruption: CorruptionConfig,
     /// `λ_span` for the evidence boundary loss.
     #[config(default = 1.0)]
     pub evidence_loss_weight: f64,
-    /// Temperature applied to the no-gradient first prediction before it is mixed into the state; values above 1
-    /// soften it.
-    #[config(default = 1.0)]
-    pub self_condition_temperature: f64,
     /// `ω` of `NO_RELATION` slots relative to 1 for labeled relations.
     #[config(default = 0.25)]
     pub no_relation_weight: f32,
     #[config(default = 0)]
     pub no_relation_label: usize,
-    /// Start detached self-conditioning rollouts at the inference prior instead of gold-corrupted states.
-    #[config(default = false)]
-    pub self_condition_from_prior: bool,
-    /// Train every step of a complete inference chain, starting at the prior (selected by the FP32 ablation).
-    #[config(default = true)]
-    pub unroll_refinement: bool,
     /// Stop gradients through intermediate states while retaining the loss of every step.
     #[config(default = true)]
     pub detach_between_steps: bool,
-    /// Sample a chain length uniformly in 1..=K_diff (covers different visibility increments).
-    #[config(default = false)]
-    pub randomize_chain_length: bool,
-    /// Fixed training horizon. Zero uses the denoiser's maximum supported step count, so all step embeddings
-    /// are trained even when the configured inference episode is shorter.
-    #[config(default = 0)]
-    pub refinement_chain_steps: usize,
 }
 
-/// Inputs of one denoiser training step.
-#[derive(Debug, Clone, Copy)]
-pub struct TrainingInputs<'a> {
-    pub plan: &'a SlotPlan,
-    pub slots: &'a SlotTensors,
-    pub pairs: &'a PairFeatures,
-    pub cache: &'a DocumentCache,
-    pub targets: &'a RelationTargets,
-    pub relation_prior: Option<&'a [f32]>,
-}
-
-/// Loss terms of one denoiser training step.
-#[derive(Debug, Clone)]
-pub struct DenoiserLoss {
-    pub total: Tensor<1>,
-    pub relation: Tensor<1>,
-    pub evidence: Tensor<1>,
-    /// Whether this step trained a refinement of a no-gradient first prediction.
-    pub self_conditioned: bool,
-}
-
-impl AnnotationDenoiser {
-    /// One training step of the denoiser (§8.1).
-    ///
-    /// Each switch is independent: random gold corruption, detached model rollouts from the prior,
-    /// or mean supervision at every step of an inference chain. A randomized chain length also
-    /// exposes the model to the visibility schedules used by shorter inference episodes.
-    pub fn training_loss(
-        &self,
-        inputs: TrainingInputs<'_>,
-        schedule: &DenoiseSchedule,
-        config: &DenoiserTrainingConfig,
-        self_condition: bool,
-        rng: &mut StdRng,
-    ) -> DenoiserLoss {
-        self.training_loss_with_policy(inputs, schedule, config, self_condition, rng, &crate::RefinementPolicy::Fixed)
-    }
-
-    /// Same complete training chain as `training_loss`, with the inference update policy.
-    /// Early stopping is deliberately disabled so all eight default steps receive supervision.
-    pub fn training_loss_with_policy(
-        &self,
-        inputs: TrainingInputs<'_>,
-        schedule: &DenoiseSchedule,
-        config: &DenoiserTrainingConfig,
-        self_condition: bool,
-        rng: &mut StdRng,
-        policy: &crate::RefinementPolicy,
-    ) -> DenoiserLoss {
-        self.check_schedule(schedule);
-        if config.unroll_refinement {
-            return self.refinement_chain_loss(inputs, schedule, config, rng, policy);
-        }
-        let device = inputs.pairs.pairs.device();
-        let self_conditioned = self_condition && schedule.steps >= 2;
-        let latest_step = if self_conditioned { schedule.steps - 2 } else { schedule.steps - 1 };
-        let from_prior = self_conditioned && config.self_condition_from_prior;
-        let corrupted = if from_prior {
-            SoftState::initial(inputs.plan, inputs.slots, self.labels(), inputs.relation_prior, &device)
-        } else {
-            corrupt(
-                inputs.plan,
-                inputs.slots,
-                inputs.targets,
-                self.labels(),
-                inputs.relation_prior,
-                schedule,
-                latest_step,
-                &config.corruption,
-                rng,
-                &device,
-            )
-        };
-        let state = if self_conditioned {
-            let frozen = self.valid();
-            let mut refined = corrupted.without_autodiff();
-            let pairs = inputs.pairs.without_autodiff();
-            let cache = inputs.cache.without_autodiff();
-            let slots = inputs.slots.without_autodiff();
-            let softened = DenoiseSchedule { temperature: config.self_condition_temperature, ..*schedule };
-            let depth = if from_prior { rng.random_range(1..schedule.steps) } else { 1 };
-            for _ in 0..depth {
-                let first = frozen.step(&pairs, &cache, &slots, &refined, schedule.slot_chunk);
-                refined = crate::diffusion_scheduler::update(&refined, &first, &softened, policy);
-            }
-            if device.is_autodiff() { refined.with_autodiff() } else { refined }
-        } else {
-            corrupted
-        };
-
-        let output = self.step(inputs.pairs, inputs.cache, inputs.slots, &state, schedule.slot_chunk);
-        let targets = inputs.targets.sampled_tensors(&device, rng);
-        let relation = relation_loss(output.relation, &targets, schedule.temperature);
-        let evidence = evidence_loss(output.evidence_start, output.evidence_end, &targets);
-        DenoiserLoss {
-            total: relation.clone() + evidence.clone().mul_scalar(config.evidence_loss_weight),
-            relation,
-            evidence,
-            self_conditioned,
-        }
-    }
-
-    fn refinement_chain_loss(
-        &self,
-        inputs: TrainingInputs<'_>,
-        schedule: &DenoiseSchedule,
-        config: &DenoiserTrainingConfig,
-        rng: &mut StdRng,
-        policy: &crate::RefinementPolicy,
-    ) -> DenoiserLoss {
-        let steps = if config.refinement_chain_steps == 0 {
-            self.max_refinement_steps()
-        } else {
-            config.refinement_chain_steps
-        };
-        let mut schedule = DenoiseSchedule { steps, ..*schedule };
-        self.check_schedule(&schedule);
-        if config.randomize_chain_length {
-            schedule.steps = rng.random_range(1..=steps);
-        }
-        let device = inputs.pairs.pairs.device();
-        let targets = inputs.targets.sampled_tensors(&device, rng);
-        let mut state = SoftState::initial(inputs.plan, inputs.slots, self.labels(), inputs.relation_prior, &device);
-        let mut relation = Tensor::zeros([1], &device);
-        let mut evidence = Tensor::zeros([1], &device);
-        for step in 0..schedule.steps {
-            let output = self.step(inputs.pairs, inputs.cache, inputs.slots, &state, schedule.slot_chunk);
-            relation = relation + relation_loss(output.relation.clone(), &targets, schedule.temperature);
-            evidence = evidence + evidence_loss(output.evidence_start.clone(), output.evidence_end.clone(), &targets);
-            if step + 1 < schedule.steps {
-                state = crate::diffusion_scheduler::update(&state, &output, &schedule, policy);
-                if config.detach_between_steps && device.is_autodiff() {
-                    state = state.without_autodiff().with_autodiff();
-                }
-            }
-        }
-        let relation = relation.div_scalar(schedule.steps as f64);
-        let evidence = evidence.div_scalar(schedule.steps as f64);
-        DenoiserLoss {
-            total: relation.clone() + evidence.clone().mul_scalar(config.evidence_loss_weight),
-            relation,
-            evidence,
-            self_conditioned: schedule.steps > 1,
-        }
-    }
-}
-
-#[derive(Config, Debug)]
-pub struct SelfConditioningConfig {
-    /// Fraction of self-conditioned minibatches at the end of the ramp; 0 disables self-conditioning.
-    #[config(default = 0.0)]
-    pub final_fraction: f64,
-    /// Optimizer steps after convergence over which the fraction rises linearly to `final_fraction`.
-    #[config(default = 1000)]
-    pub ramp_steps: usize,
-    /// Number of recorded losses per window of the convergence criterion.
-    #[config(default = 200)]
-    pub window: usize,
-    /// Supervised training counts as converged once the mean losses of the latest window and the window before it
-    /// are finite and differ by less than this fraction of the earlier mean, in either direction: a plateau.
-    /// Rising loss is not convergence.
-    #[config(default = 0.01)]
-    pub min_relative_improvement: f64,
-    /// Initial fraction, including optimizer step zero. With a zero ramp this is replaced by final_fraction.
-    #[config(default = 0.0)]
-    pub initial_fraction: f64,
-    /// Wait for a loss plateau before ramping; false starts the fraction schedule at optimizer step zero.
-    #[config(default = true)]
-    pub wait_for_plateau: bool,
-}
-
-/// Serializable self-conditioning policy and runtime state, shared by all training entry points.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct SelfConditioningSchedule {
-    config: SelfConditioningConfig,
-    recent: VecDeque<f64>,
-    steps: usize,
-    converged_at: Option<usize>,
-}
-
-impl SelfConditioningSchedule {
-    pub fn new(config: SelfConditioningConfig) -> Self {
-        assert!(config.window > 0, "window must be positive");
-        assert!((0.0..=1.0).contains(&config.final_fraction), "final_fraction must be in [0, 1]");
-        assert!((0.0..=1.0).contains(&config.initial_fraction), "initial_fraction must be in [0, 1]");
-        let converged_at = if config.wait_for_plateau { None } else { Some(0) };
-        Self { recent: VecDeque::with_capacity(2 * config.window), config, steps: 0, converged_at }
-    }
-
-    /// Records the supervised loss of one optimizer step.
-    pub fn record_loss(&mut self, loss: f64) {
-        self.steps += 1;
-        if self.converged_at.is_some() {
-            return;
-        }
-        let window = self.config.window;
-        if self.recent.len() == 2 * window {
-            self.recent.pop_front();
-        }
-        self.recent.push_back(loss);
-        if self.recent.len() == 2 * window {
-            let earlier: f64 = self.recent.iter().take(window).sum::<f64>() / window as f64;
-            let latest: f64 = self.recent.iter().skip(window).sum::<f64>() / window as f64;
-            let plateau = earlier.is_finite()
-                && latest.is_finite()
-                && (earlier - latest).abs() < self.config.min_relative_improvement * earlier.abs();
-            if plateau {
-                self.converged_at = Some(self.steps);
-            }
-        }
-    }
-
-    /// Optimizer step at which convergence was detected.
-    pub fn converged_at(&self) -> Option<usize> {
-        self.converged_at
-    }
-
-    /// Current fraction of self-conditioned minibatches.
-    pub fn fraction(&self) -> f64 {
-        match self.converged_at {
-            None => self.config.initial_fraction,
-            Some(at) => {
-                let progress = if self.config.ramp_steps == 0 {
-                    1.0
-                } else {
-                    ((self.steps - at) as f64 / self.config.ramp_steps as f64).min(1.0)
-                };
-                self.config.initial_fraction + (self.config.final_fraction - self.config.initial_fraction) * progress
-            }
-        }
-    }
-
-    /// Draws whether the next minibatch is self-conditioned.
-    pub fn sample(&self, rng: &mut StdRng) -> bool {
-        let fraction = self.fraction();
-        fraction > 0.0 && rng.random_bool(fraction)
-    }
-}
+#[cfg(test)]
+#[path = "eligibility_tests.rs"]
+mod eligibility_tests;

@@ -72,10 +72,14 @@ No custom backward op is needed. For each order, the forward adds a term whose v
 derivative w.r.t. the logits is the surrogate:
 
 ```text
-memory = gather(E, g) + λ (X − detach(X)),   then × full-n-gram mask
+active_rows = select(full_ngram, gather(E, g), 0)
+memory = active_rows + λ (X − detach(X))
 one-bit:            X = Σ_slot Σ_j p_{slot,j} · detach(E_j^(1) − E_j^(0))
 local expectation:  X = Σ_slot Σ_c P(c | z_slot) · detach(E_c)
 ```
+
+Every gathered row used inside `X` is also selected to zero at incomplete n-grams before subtraction or
+probability multiplication. Selecting only the final result would leave `0·NaN` in surrogate gradients.
 
 `∂⟨g, X⟩/∂z_j` is `τ p_j(1-p_j)⟨g, E_j^(1)−E_j^(0)⟩` resp. `τ Σ_c P(c|z)(β_j(c)−p_j)⟨g,E_c⟩`, identical to the
 formulas above; `X − detach(X)` is exactly `0` in the forward, and the detached rows give the tables no extra
@@ -97,11 +101,12 @@ whole sequences, `attention_mask` is not used by the Lngram branch). Our rule ap
 
 - an n-gram never spans two documents or padding; the first `n−1` tokens of each document read no row;
 - as in the reference, those positions still produce `Σ_n α^(n) b_V` through the projection biases;
-- the surrogate only uses positions with a full n-gram, so no gradient crosses documents;
-- smoothing taps outside `[doc_start, doc_end]` read zero (the reference's causal convolution zero-pads the
-  sequence start);
-- the output is multiplied by the valid mask, so padded outputs are exactly `0` and padded inputs get exactly
-  zero gradient (checked in the test).
+- input padding is selected to zero before discretizer/query normalization and projections;
+- the surrogate only uses positions with a full n-gram; current and alternative gathered rows are selected
+  before arithmetic, so inactive row values cannot affect discretizer or table gradients;
+- smoothing first selects input padding before RMSNorm, then selects taps outside `[doc_start, doc_end]`
+  before multiplying by the trainable kernel (the reference's causal convolution zero-pads the sequence start);
+- padded outputs are selected to exactly `0`, and padded inputs have exactly zero gradient.
 
 D5 window boundaries therefore behave like document starts/ends.
 
@@ -158,3 +163,10 @@ rows `[[10,14],[24],[7,9,8],[24]]`; the target at positions with a full bigram i
   padding filled with values of size 1e3 changes nothing beyond rounding.
 - `lngram_adamw_step_changes_only_indexed_rows`, `lngram_toy_task_discretizer_gradient`, `lngram_code_statistics`
   (route entropy, symbol and key utilization, hit entropy, code entropy; per script group).
+- CPU dirty-padding regressions compare actual input and parameter gradients with a clean run, using NaN,
+  positive/negative infinity and large finite sentinels, including empty rows and all-inactive inputs:
+  `exp004_lngram_dirty_padding_preserves_all_parameter_gradients_cpu` and
+  `exp004_lngram_smoothing_dirty_padding_preserves_input_and_parameter_gradients_cpu`.
+- `exp004_lngram_incomplete_ngrams_select_poisoned_lookup_rows_before_surrogate_arithmetic_cpu` puts NaN in
+  unused table rows for documents shorter than the n-gram order. Both surrogate modes must retain finite,
+  unchanged input/parameter gradients and the real prefix-position projection biases, with zero table gradients.

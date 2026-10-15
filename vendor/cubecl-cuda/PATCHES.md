@@ -13,9 +13,9 @@ reserves its bytes atomically before the driver call; failure rolls the reservat
 free releases its bytes; a failed free keeps them charged. The existing per-storage counter is
 retained as an additional check, but is not mistaken for an aggregate cross-stream cap.
 
-- `DRE_CUDA_MEMORY_LIMIT_BYTES`: default **70,000,000,000 bytes** (decimal 70 GB). May be lowered,
-  including to zero, but values above the safety ceiling fail at storage initialization.
-- `DRE_CUDA_MEMORY_RESERVE_BYTES`: default **30,000,000,000 bytes** (decimal 30 GB). May be raised;
+- `DRE_CUDA_MEMORY_LIMIT_BYTES`: default and compiled maximum **80,000,000,000 bytes** (decimal 80 GB).
+  May be lowered, including to zero, but values above that ceiling fail at storage initialization.
+- `DRE_CUDA_MEMORY_RESERVE_BYTES`: default and minimum **27,000,000,000 bytes** (decimal 27 GB). May be raised;
   values below the safety floor fail at initialization.
 - A checked addition rejects a backing allocation if `allocated + requested` overflows or exceeds
   the configured limit. Rejection returns `IoError::OutOfMemory` before calling the CUDA driver.
@@ -24,6 +24,15 @@ retained as an additional check, but is not mistaken for an aggregate cross-stre
   underflow. Missing, malformed or unreadable `MemAvailable` fails closed with `IoError::Unknown`.
   The input buffer is reused between checks. The host-reserve check is Linux-specific; other
   CUDA hosts still enforce the backing-page cap.
+- `DRE_CUDA_BUDGET_DIAGNOSTICS=1` reports whether a refusal came from the per-storage cap,
+  aggregate process cap, host reserve, or CUDA driver. It leaves the original `OutOfMemory`
+  variants and reclaim/retry behavior intact and is disabled during ordinary production.
+
+These limits were updated on 16 Oct 2026 for exclusive Spark training. The project guard checkpoints
+and stops below 30GB MemAvailable and hard-exits below 27GB. Finalists must complete 30 continuous
+updates with CUDA peak at most 72GB and minimum MemAvailable at least 32GB. Trial/service host scopes
+use MemoryHigh=74G, MemoryMax=80G and no swap. Host watchdog policies are independent; see
+`docs/benchmarks/prod_training.md` for the operator's watchdog changes and rollback command.
 
 `dre_core::gpu_device()` explicitly selects the synchronous CUDA backing allocator. CUDA's separate
 asynchronous allocator pool can retain driver allocations beyond CubeCL's tracked backing pages;

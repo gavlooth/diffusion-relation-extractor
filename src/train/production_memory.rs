@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use serde::Serialize;
 
-pub const MINIMUM_RESERVE_BYTES: u64 = 30_000_000_000;
-const CHECKPOINT_MARGIN_BYTES: u64 = 5_000_000_000;
+pub const MINIMUM_RESERVE_BYTES: u64 = 27_000_000_000;
+pub const CHECKPOINT_MARGIN_BYTES: u64 = 3_000_000_000;
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct MemorySnapshot {
@@ -77,7 +77,7 @@ pub struct MemoryGuard {
 
 impl MemoryGuard {
     pub fn start(reserve: u64, stop_training: &'static AtomicBool) -> Result<Self, String> {
-        if reserve < MINIMUM_RESERVE_BYTES { return Err("production memory reserve must be at least30GB".into()); }
+        if reserve < MINIMUM_RESERVE_BYTES { return Err("production memory reserve must be at least27GB".into()); }
         let initial = memory_available().ok_or("cannot read MemAvailable; refusing unprotected training")?;
         if initial < reserve { return Err("insufficient MemAvailable before training".into()); }
         let minimum = Arc::new(AtomicU64::new(initial));
@@ -129,8 +129,8 @@ mod tests {
     #[test]
     fn memory_pressure_stops_before_the_reserve_is_consumed() {
         let reserve = MINIMUM_RESERVE_BYTES;
-        assert_eq!(pressure(reserve + 5_000_000_000, reserve), Pressure::Normal);
-        assert_eq!(pressure(reserve + 4_999_999_999, reserve), Pressure::Checkpoint);
+        assert_eq!(pressure(30_000_000_000, reserve), Pressure::Normal);
+        assert_eq!(pressure(29_999_999_999, reserve), Pressure::Checkpoint);
         assert_eq!(pressure(reserve, reserve), Pressure::Checkpoint);
         assert_eq!(pressure(reserve - 1, reserve), Pressure::Exit);
     }

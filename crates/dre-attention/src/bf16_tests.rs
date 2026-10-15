@@ -76,12 +76,12 @@ fn check(include_relays: bool) {
     }
     let upload = |data: &[f64], shape| Tensor::<4>::from_data(TensorData::new(data.iter().map(|x| *x as f32).collect::<Vec<_>>(), shape), &device).require_grad();
     let inputs = [upload(&q, [1, heads, tokens, 64]), upload(&k, [1, heads, tokens, 64]), upload(&v, [1, heads, tokens, 64]), upload(&rk, [documents, heads, 16, 64]), upload(&rv, [documents, heads, 16, 64])];
-    let (actual, lse) = if include_relays {
+    let (actual, normalization) = if include_relays {
         super::relay_attention_kernel::run_relay_windowed_attention(inputs[0].clone().cast(DType::BF16), inputs[1].clone().cast(DType::BF16), inputs[2].clone().cast(DType::BF16), inputs[3].clone().cast(DType::BF16), inputs[4].clone().cast(DType::BF16), &layout)
     } else {
         super::attention_kernel::run_attention(inputs[0].clone().cast(DType::BF16), inputs[1].clone().cast(DType::BF16), inputs[2].clone().cast(DType::BF16), &layout, 128)
     };
-    assert_eq!(lse.dtype(), DType::F32);
+    assert_eq!(normalization.dtype(), DType::F32);
     compare("output", actual.clone(), &output);
     let grads = (actual.cast(DType::F32)*upload(&upstream, [1, heads, tokens, 64])).sum().backward();
     for (index, (input, expected)) in inputs.into_iter().zip(&gradients).take(if include_relays { 5 } else { 3 }).enumerate() {

@@ -14,6 +14,7 @@ members = [
     "crates/dre-relations",
     "crates/dre-encoder",
     "crates/dre-gpu-check",
+    "vendor/burn-cubecl-fusion",
 ]
 
 [workspace.package]
@@ -45,6 +46,7 @@ cubek-matmul = { path = "vendor/cubek-matmul" }
 burn-cubecl = { path = "vendor/burn-cubecl" }
 cubecl-cuda = { path = "vendor/cubecl-cuda" }
 burn-cubecl-fusion = { path = "vendor/burn-cubecl-fusion" }
+burn-autodiff = { path = "vendor/burn-autodiff" }
 
 [package]
 name = "diffusion-relation-extractor"
@@ -66,8 +68,13 @@ dre-encoder.workspace = true
 dre-relations.workspace = true
 # Same pinned versions as dre-relations / dre-text: `StdRng` is the generator type of `dre_relations::corrupt`.
 rand = "=0.9.5"
+parking_lot = "=0.12.5"
+rayon = "=1.12.0"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 unicode-normalization = "=0.1.25"
 unicode-script = "=0.5.8"
 sha2 = "=0.10.9"
+
+[dev-dependencies]
+burn = { workspace = true, features = ["ndarray"] }

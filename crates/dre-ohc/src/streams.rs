@@ -50,15 +50,18 @@ pub struct StreamInit {
 
 impl StreamInit {
     pub fn forward(&self, features: Tensor<3>, layout: &BatchLayout) -> Tensor<4> {
-        let [_, _, width] = features.dims();
+        let [batch,tokens,width] = features.dims();
         let [_, d_model] = self.scales.dims();
         assert_eq!(
             width, d_model,
             "feature width {width} differs from the configured {d_model}"
         );
+        let padding=layout.valid.clone().equal_elem(0.0);
+        // Select before trainable multiplication: zero upstream gradients cannot cancel NaN inputs.
+        let features=features.mask_fill(padding.clone().expand([batch,tokens,width]),0.0);
         let streams = features.cast(burn::tensor::DType::F32).unsqueeze_dim::<4>(2) * self.scales.val().unsqueeze::<4>()
             + self.offsets.val().unsqueeze::<4>();
-        let streams = streams * layout.valid.clone().unsqueeze_dim::<4>(3);
+        let streams=streams.mask_fill(padding.unsqueeze_dim::<4>(3).expand([batch,tokens,STREAMS,width]),0.0);
         if self.mixed { streams.cast(burn::tensor::DType::BF16) } else { streams }
     }
 }

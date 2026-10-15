@@ -3,9 +3,10 @@
 //! grounded: entity spans are the provided ones, every relation points at provided entity ids with an ontology
 //! label other than `NO_RELATION`, every evidence span slices the original bytes on character boundaries, and
 //! `source_text_unchanged` is true. The verification report shows the source and token ids unchanged after each
-//! of the `K_diff` steps. File and stdin input give the same JSON; explicit provided-entity mode requires mentions.
+//! executed learned-refinement round (at most eight). File and stdin input give the same JSON;
+//! explicit provided-entity mode requires mentions.
 //!
-//! Span proposal and masked-pointer modes have their own `pointer_modes` acceptance test. Long-document
+//! Full-source boundary-query extraction has its own `pointer_modes` acceptance test. Long-document
 //! reconciliation (PLAN D5 / M11) is outside this regression.
 
 use std::collections::HashSet;
@@ -97,12 +98,15 @@ fn cli_end_to_end() {
 
     assert_eq!(json["source_id"], "mixed");
     assert_eq!(json["source_text_unchanged"], Value::Bool(true));
+    assert_eq!(json["calibration_status"],"uncalibrated_fact_head");
     let output_entities = json["entities"].as_array().expect("entities");
     assert_eq!(output_entities.len(), expected.len());
     let mut ids = HashSet::new();
     for (entity, (id, mentions)) in output_entities.iter().zip(&expected) {
         assert_eq!(entity["id"], id.as_str());
         assert_eq!(span(&entity["span"]), mentions[0], "{id}: first mention as provided");
+        let actual:Vec<_>=entity["mentions"].as_array().expect("every group exposes member spans").iter().map(span).collect();
+        assert_eq!(&actual,mentions,"provided entity groups and aliases remain fixed");
         ids.insert(id.clone());
     }
     let labels = ["FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
@@ -112,6 +116,14 @@ fn cli_end_to_end() {
         assert!(ids.contains(subject) && ids.contains(object) && subject != object, "{relation}");
         assert!(labels.contains(&relation["predicate_id"].as_str().unwrap()), "{relation}");
         assert!(relation.get("confidence").is_none(), "uncalibrated bundles must not label raw scores calibrated");
+        let fact_probability=relation["fact_probability"].as_f64().expect("raw learned fact score");
+        assert!((0.5..=1.0).contains(&fact_probability));
+        for (id,field) in [(subject,"subject_span"),(object,"object_span")]{
+            let selected=span(&relation[field]);
+            let supplied=&expected.iter().find(|(entity,_)|entity==id).unwrap().1;
+            assert!(supplied.contains(&selected),"fact endpoints must be selected source mentions, not just group IDs");
+            assert!(DOCUMENT.get(selected.0..selected.1).is_some());
+        }
         let raw_score = relation["raw_score"].as_f64().unwrap();
         assert!((0.0..=1.0).contains(&raw_score));
         assert_eq!(relation["fields_resolved_from_masks"], serde_json::json!(["predicate", "evidence"]));
@@ -123,13 +135,23 @@ fn cli_end_to_end() {
 
     let report: Value = serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
     let checks = report["step_checks"].as_array().expect("step checks");
-    assert_eq!(checks.len(), 4, "K_diff = 4 denoising steps");
+    assert!((1..=8).contains(&checks.len()),"learned inference exits only on all-settled or the eight-round limit");
     for check in checks {
         assert_eq!(check["source_unchanged"], Value::Bool(true));
         assert_eq!(check["input_ids_unchanged"], Value::Bool(true));
     }
     let n = expected.len();
     assert_eq!(report["slots"].as_array().unwrap().len(), n * (n - 1));
+    let refinement=&report["refinement"];
+    assert_eq!(refinement["slots"],n*(n-1));
+    assert_eq!(refinement["settled_count"].as_u64().unwrap()+refinement["unsettled_at_round8"].as_u64().unwrap(),(n*(n-1)) as u64);
+    assert_eq!(refinement["rounds"].as_array().unwrap().len(),8);
+    for round in refinement["rounds"].as_array().unwrap(){
+        for field in 1..5{
+            assert_eq!(round["eligible"][field],0,"provided boundaries are never eligible for remasking");
+            assert!(round["remask_rate"][field].is_null());
+        }
+    }
 
     // stdin gives the same JSON (source id "stdin" aside).
     let mut child = Command::new(env!("CARGO_BIN_EXE_extract"))

@@ -96,14 +96,13 @@ pub struct FileChecksum {
 
 /// Bundle facts that are not configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BundleManifest {
     pub format: String,
     /// 0 = initialized, not trained; 1 = encoder + baseline head trained; 2 = denoiser trained on top.
     pub phase: u8,
     /// Optimizer steps of the run that wrote the bundle.
     pub optimizer_steps: usize,
-    /// Optimizer step at which the self-conditioning convergence criterion held (phase 2), if it did.
-    pub self_conditioning_converged_at: Option<usize>,
     /// Initial relation distribution of masked predicate fields at inference.
     pub relation_prior: String,
     pub ablation_switches: BTreeMap<String, String>,
@@ -115,7 +114,6 @@ pub struct BundleManifest {
 pub struct BundleState {
     pub phase: u8,
     pub optimizer_steps: usize,
-    pub self_conditioning_converged_at: Option<usize>,
 }
 
 fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, String> {
@@ -125,12 +123,13 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         "one document per row".to_string()
     };
     [
-        ("entity_mode", "provided/proposed/masked_pointer"),
-        ("masked_pointer_fields", if config.train.masked_pointer_training { "trained" } else { "disabled" }),
+        ("entity_mode", "provided_entities/proposed_source_pointers"),
+        ("pointer_candidates", "any_source_byte_boundary (EXP-004)"),
         ("energy_guidance", if config.guidance.energy_enabled { "trained_rank_and_inference" } else { "disabled" }),
-        ("exact_constraints", if config.guidance.constraints_enabled { "embedded_ontology_definitions" } else { "disabled" }),
+        ("exact_constraints", "embedded_ontology_definitions"),
         ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
-        ("confidence_adaptive_updates", if config.train.adaptive_refinement { "adaptive_rates_full_chain_training_inference_stopping" } else { "fixed" }),
+        ("learned_remask_updates", "learned_settled_or_eight_rounds"),
+        ("learned_output_policy", crate::config::LEARNED_OUTPUT_POLICY),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -192,7 +191,6 @@ pub fn save_bundle(
         format: BUNDLE_FORMAT.to_string(),
         phase: state.phase,
         optimizer_steps: state.optimizer_steps,
-        self_conditioning_converged_at: state.self_conditioning_converged_at,
         relation_prior: "uniform".to_string(),
         ablation_switches: ablation_switches(config),
         files,
@@ -214,28 +212,58 @@ pub struct Bundle {
     pub manifest: BundleManifest,
 }
 
-/// Loads and verifies a bundle: file checksums, tokenizer contract and checksums, config consistency, and that
-/// the weights fill every parameter of the configured model exactly.
-pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
+/// Verify recorded files before any configuration or model is loaded.
+pub fn verified_bundle_manifest(dir: &Path) -> Result<BundleManifest, BundleError> {
+    verified_manifest(dir,false).map(|(manifest,_)|manifest)
+}
+
+/// Only the explicit source5250 import may discard the retired manifest state.
+pub(crate) fn verified_legacy_bundle_manifest(dir:&Path) -> Result<(BundleManifest,Option<serde_json::Value>),BundleError> {
+    verified_manifest(dir,true)
+}
+
+fn verified_manifest(dir:&Path,legacy:bool) -> Result<(BundleManifest,Option<serde_json::Value>),BundleError> {
     let manifest_path = dir.join(MANIFEST_FILE);
     let manifest_json = std::fs::read_to_string(&manifest_path).map_err(io(&manifest_path))?;
-    let manifest: BundleManifest = serde_json::from_str(&manifest_json)
+    let mut value:serde_json::Value=serde_json::from_str(&manifest_json)
+        .map_err(|error|BundleError::Json(manifest_path.clone(),error.to_string()))?;
+    let removed=if legacy {
+        value.as_object_mut().and_then(|object|object.remove("self_conditioning_converged_at"))
+    } else {None};
+    let manifest: BundleManifest = serde_json::from_value(value)
         .map_err(|error| BundleError::Json(manifest_path.clone(), error.to_string()))?;
     if manifest.format != BUNDLE_FORMAT {
         return Err(BundleError::Format(format!("{} is not {BUNDLE_FORMAT}", manifest.format)));
     }
+    let mut members = std::collections::BTreeSet::new();
     for entry in &manifest.files {
+        if entry.file.is_empty() || !Path::new(&entry.file).components().all(|part| matches!(part,std::path::Component::Normal(_)))
+            || !members.insert(entry.file.as_str()) {
+            return Err(BundleError::Format(format!("invalid or duplicate bundle member {}",entry.file)));
+        }
         let actual = checksum(&dir.join(&entry.file))?;
         if actual != entry.sha256 {
             return Err(BundleError::Checksum { file: entry.file.clone(), expected: entry.sha256.clone(), actual });
         }
     }
 
-    let config_path = dir.join(CONFIG_FILE);
-    let config = RelationExtractorConfig::load(&config_path)
-        .map_err(|error| BundleError::Json(config_path.clone(), format!("{error:?}")))?;
-    config.validate().map_err(|error| BundleError::Config(error.to_string()))?;
+    for required in [CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE] {
+        if !members.contains(required) {
+            return Err(BundleError::Format(format!("bundle is missing checksum for {required}")));
+        }
+    }
+    Ok((manifest,removed))
+}
 
+pub(crate) fn load_bundle_tokenizer(dir: &Path, config: &RelationExtractorConfig, manifest: &BundleManifest)
+    -> Result<(TokenizerFiles,SentencePieceTokenizer),BundleError> {
+    let path = dir.join(TOKENIZER_CONFIG_FILE);
+    let json = std::fs::read_to_string(&path).map_err(io(&path))?;
+    let tokenizer_config: TokenizerConfig = serde_json::from_str(&json)
+        .map_err(|error|BundleError::Json(path,error.to_string()))?;
+    if !manifest.files.iter().any(|entry|entry.file == tokenizer_config.model_file) {
+        return Err(BundleError::Format("bundle is missing tokenizer model checksum".into()));
+    }
     let (tokenizer_files, tokenizer) = TokenizerFiles::read(&dir.join(TOKENIZER_CONFIG_FILE))?;
     if tokenizer.model_sha256_hex() != config.text.tokenizer_model_sha256 {
         return Err(BundleError::Checksum {
@@ -251,6 +279,21 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
             config.text.vocab_size
         )));
     }
+    Ok((tokenizer_files,tokenizer))
+}
+
+/// Load the current architecture with every parameter present and no extra weights.
+pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
+    let manifest = verified_bundle_manifest(dir)?;
+    if manifest.ablation_switches.get("learned_output_policy").map(String::as_str)
+        != Some(crate::config::LEARNED_OUTPUT_POLICY) {
+        return Err(BundleError::Format("native checkpoint lacks the required learned output heads; use the approved source5250 experiment import".into()));
+    }
+    let config_path = dir.join(CONFIG_FILE);
+    let config = RelationExtractorConfig::load(&config_path)
+        .map_err(|error| BundleError::Json(config_path.clone(),format!("{error:?}")))?;
+    config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
+    let (tokenizer_files,tokenizer) = load_bundle_tokenizer(dir,&config,&manifest)?;
 
     let mut model = config.init(device).map_err(|error| BundleError::Config(error.to_string()))?;
     let weights_path = dir.join(WEIGHTS_FILE);
@@ -260,4 +303,54 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
         return Err(BundleError::Weights(format!("{result}")));
     }
     Ok(Bundle { dir: dir.to_owned(), config, model, tokenizer, tokenizer_files, manifest })
+}
+
+#[cfg(test)]
+mod learned_output_tests {
+    use super::*;
+
+    struct TestDirectory(PathBuf);
+    impl Drop for TestDirectory {
+        fn drop(&mut self) {let _=std::fs::remove_dir_all(&self.0);}
+    }
+
+    #[test]
+    fn exp004_native_manifest_has_no_self_conditioning_state() {
+        let manifest=BundleManifest {format:BUNDLE_FORMAT.into(),phase:2,optimizer_steps:5250,
+            relation_prior:"uniform".into(),ablation_switches:BTreeMap::new(),files:Vec::new()};
+        let mut value=serde_json::to_value(manifest).unwrap();
+        assert!(value.get("self_conditioning_converged_at").is_none());
+        value["self_conditioning_converged_at"]=serde_json::Value::Null;
+        assert!(serde_json::from_value::<BundleManifest>(value).is_err(),
+            "retired source state is accepted only by the explicit legacy import");
+    }
+
+    #[test]
+    fn exp004_native_pre_heads_checkpoint_is_rejected_before_model_initialization() {
+        let root=std::env::temp_dir().join(format!("dre-native-learned-policy-{}-{}",std::process::id(),burn::module::ParamId::new().val()));
+        std::fs::create_dir(&root).unwrap();
+        let cleanup=TestDirectory(root.clone());
+        let mut files=Vec::new();
+        for (name,bytes) in [
+            (CONFIG_FILE,br#"{"model":"multilingual_diffusion_relation_extractor_exp004"}"#.as_slice()),
+            (WEIGHTS_FILE,b"unread old weight fixture".as_slice()),
+            (TOKENIZER_CONFIG_FILE,b"{}".as_slice()),
+        ] {
+            let path=root.join(name);
+            std::fs::write(&path,bytes).unwrap();
+            files.push(serde_json::json!({"file":name,"sha256":checksum(&path).unwrap()}));
+        }
+        for policy in [None,Some("learned_output_heads_v1")] {
+            let mut switches=serde_json::json!({});
+            if let Some(policy)=policy {switches["learned_output_policy"]=serde_json::Value::String(policy.into());}
+            let manifest=serde_json::json!({"format":BUNDLE_FORMAT,"phase":2,"optimizer_steps":5251,
+                "relation_prior":"uniform","ablation_switches":switches,"files":files});
+            std::fs::write(root.join(MANIFEST_FILE),serde_json::to_vec(&manifest).unwrap()).unwrap();
+            match load_bundle(&root,&Device::ndarray()) {
+                Err(BundleError::Format(message))=>assert!(message.contains("learned output heads")),
+                other=>panic!("old native policy must fail before model/config fallback: {other:?}"),
+            }
+        }
+        drop(cleanup);
+    }
 }

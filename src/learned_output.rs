@@ -1,0 +1,811 @@
+//! Shared, source-grounded feature assembly for training and inference of the four output heads.
+//! Gold identities may select loss-eligible pair rows, but never enter a neural feature.
+use std::collections::BTreeMap;
+use burn::prelude::*;
+use burn::tensor::IndexingUpdateOp;
+use dre_relations::{DocumentEntities,Entity,PairFeatures,SlotPlan,TokenSpan};
+use dre_relations::boundary_pair::{BoundaryCandidates,BoundaryPairOutput,BoundaryRole};
+use dre_relations::pointer::{PointerStepOutput,SourcePointerContext,SourcePointerDocument};
+use dre_relations::fact_output::FactOutputFeatures;
+use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry,within_document_fact_pairs};
+use dre_relations::same_entity::{LinkBatch,LinkMention};
+use dre_relations::factor_constraints::{EntityFacts,TypeProvenance};
+use dre_relations::learned_output::probability_entropy;
+use crate::{RelationExtractor,RelationExtractorConfig};
+
+#[derive(Clone,Debug)]
+pub struct ProvidedEntity {
+    pub row:usize,pub document:usize,pub entity:usize,pub id:String,
+    pub mentions:Vec<(usize,usize)>,pub facts:Option<EntityFacts>,
+}
+#[derive(Clone,Debug)]
+pub struct FactRow {
+    pub row:usize,pub document:usize,pub document_index:usize,pub query:usize,
+    pub subject_span:Option<(usize,usize)>,pub object_span:Option<(usize,usize)>,
+    pub subject_mention:Option<usize>,pub object_mention:Option<usize>,pub positive_label:usize,
+}
+/// These callbacks only select pair rows with known training identities. Their return values are
+/// not concatenated into model features. Inference supplies no selector and scores every pair.
+pub struct HeadPairSelection<'a> {
+    pub mention:&'a dyn Fn(&LinkMention)->bool,
+    pub fact:&'a dyn Fn(&FactRow)->bool,
+}
+pub struct PreparedOutputHeads {
+    pub fact_rows:Vec<FactRow>,pub fact:FactOutputFeatures,pub duplicate_base:Tensor<2>,
+    pub duplicate_left:Tensor<1,Int>,pub duplicate_right:Tensor<1,Int>,pub duplicate_geometry:Tensor<2>,
+    pub duplicate_pairs:Vec<(usize,usize)>,pub fact_locations:Vec<Option<FactLocation>>,
+    pub link_batch:LinkBatch,pub observed_entities:Vec<Option<(usize,usize,usize)>>,
+    pub prelink_pairs:Vec<Option<(usize,usize)>>,
+    pub prelink_facts:Vec<Vec<Vec<EntityFacts>>>,pub query_indices:Vec<usize>,
+    pub full_local_energy:Tensor<3>,
+    pub full_relation_probabilities:Tensor<3>,
+}
+fn gpu_index(value:usize,axis_len:usize)->i32{
+    debug_assert!(value<axis_len,"host index {value} exceeds source axis {axis_len}");
+    debug_assert!(value<=i32::MAX as usize,"host index {value} exceeds the GPU i32 index range");
+    value as i32
+}
+fn int(values:Vec<i32>,axis_len:usize,device:&Device)->Tensor<1,Int>{
+    debug_assert!(values.iter().all(|&value|value>=0&&(value as usize)<axis_len),"GPU indices contain a negative sentinel or exceed source axis {axis_len}");
+    let n=values.len();Tensor::from_data(TensorData::new(values,[n]),device)
+}
+fn matrix(values:Vec<f32>,rows:usize,width:usize,device:&Device)->Tensor<2>{Tensor::from_data(TensorData::new(values,[rows,width]),device)}
+fn unknown(id:String)->EntityFacts{EntityFacts{id,canonical_id:None,types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false}}
+fn aligned(doc:&SourcePointerDocument<'_>,span:(usize,usize))->Result<TokenSpan,String>{
+    let raw=dre_text::ByteSpan::new(span.0,span.1).map_err(|e|e.to_string())?;
+    if span.1>doc.text.len()||!doc.text.is_char_boundary(span.0)||!doc.text.is_char_boundary(span.1){return Err("output mention is not source-grounded UTF-8".into());}
+    dre_relations::plan::raw_covers_to_tokens(doc.token_offsets.iter().copied(),raw.start(),raw.end()).ok_or("output mention has no source-token overlap".into())
+}
+fn mention(doc:&SourcePointerDocument<'_>,span:(usize,usize))->Result<LinkMention,String>{
+    let tokens=aligned(doc,span)?;
+    Ok(LinkMention{row:doc.row,document:doc.document,token_start:doc.first_token+tokens.start,
+        token_end:doc.first_token+tokens.end,byte_start:span.0,byte_end:span.1,text:doc.text[span.0..span.1].to_owned()})
+}
+
+fn pointer_entropy(probabilities:Tensor<3>,outside:Tensor<3,Bool>,observed:Tensor<3,Bool>)->Tensor<3>{
+    let [b,m,k]=probabilities.dims();
+    debug_assert_eq!(outside.dims(),[b,m,k]);debug_assert_eq!(observed.dims(),[b,m,1]);
+    // Invalid channels and supplied fields are not predicted entropy inputs. Select them
+    // before the log, then select the exact supplied-field constant after the reduction.
+    let probabilities=probabilities.mask_fill(outside,0.0).mask_fill(observed.clone().expand([b,m,k]),0.0);
+    probability_entropy(probabilities.reshape([b*m,k])).reshape([b,m,1]).mask_fill(observed,0.0)
+}
+
+/// Pool only actual decoded ordered span pairs. Reusing identical neural inputs is a computation
+/// optimization, not an entity link or an output deduplication decision.
+fn decoded_pair_context(model:&RelationExtractor,plan:&SlotPlan,context:&SourcePointerContext,
+    rows:&[FactRow],documents:&BTreeMap<(usize,usize),&SourcePointerDocument<'_>>,selected:Option<&[bool]>)->Result<Tensor<3>,String>{
+    let source=context.h_final.clone().inner();let device=source.device();let [b,_,h]=source.dims();
+    debug_assert_eq!(b,plan.batch());debug_assert_eq!(context.h_final.dims()[1],plan.tokens());
+    let mut pooled=Vec::with_capacity(b);let mut candidates=Vec::with_capacity(b);let mut lengths=Vec::with_capacity(b);
+    let mut keys=BTreeMap::new();
+    for row in 0..b{
+        let mut row_entities=Vec::new();let mut row_pairs=Vec::new();let mut row_lengths=Vec::new();
+        for document in 0..plan.documents_in_row(row){
+            let doc=documents.get(&(row,document)).ok_or("missing decoded energy source document")?;
+            debug_assert_eq!(doc.first_token,plan.document_range(row,document).0);
+            debug_assert_eq!(doc.token_offsets.len(),plan.document_range(row,document).1-plan.document_range(row,document).0+1);
+            row_lengths.push(doc.token_offsets.len());
+            let mut spans=BTreeMap::new();let mut entities=Vec::new();let mut pairs=Vec::new();let mut pair_indices=BTreeMap::new();
+            for fact in rows.iter().filter(|fact|fact.row==row&&fact.document==document
+                &&selected.is_none_or(|mask|mask[fact.row*plan.slots_per_row()+fact.query])){
+                let (Some(subject),Some(object))=(fact.subject_span,fact.object_span)else{continue;};
+                let mut pool=|span|->Result<usize,String>{
+                    if let Some(&index)=spans.get(&span){return Ok(index);}
+                    let index=entities.len();entities.push(Entity::provided(vec![aligned(doc,span)?]));spans.insert(span,index);Ok(index)
+                };
+                let pair=(pool(subject)?,pool(object)?);
+                let next=pairs.len();let index=*pair_indices.entry(pair).or_insert_with(||{pairs.push(pair);next});
+                keys.insert((row,fact.query),(document,index));
+            }
+            row_entities.push(DocumentEntities{entities});row_pairs.push(pairs);
+        }
+        pooled.push(row_entities);candidates.push(row_pairs);lengths.push(row_lengths);
+    }
+    let layout=dre_core::DocumentLayout::packed(lengths,plan.tokens());
+    let pooled_plan=SlotPlan::new_resolved(&layout,&pooled,candidates).map_err(|e|e.to_string())?;
+    if pooled_plan.slot_count()==0{return Ok(Tensor::zeros([b,plan.slots_per_row(),h],&device));}
+    let projected=model.pairs.valid().forward(source,&pooled_plan.tensors(&device)).pairs;
+    let width=pooled_plan.slots_per_row();let mut lookups=Vec::with_capacity(b);
+    for slots in pooled_plan.rows(){
+        let mut within=BTreeMap::new();let mut counts=BTreeMap::<usize,usize>::new();
+        for (query,slot) in slots.iter().enumerate(){let index=counts.entry(slot.document).or_default();within.insert((slot.document,*index),query);*index+=1;}
+        lookups.push(within);
+    }
+    let mut queries=Vec::new();let mut pool_indices=Vec::new();
+    for ((row,query),pair) in keys{
+        queries.push(gpu_index(row*plan.slots_per_row()+query,b*plan.slots_per_row()));
+        pool_indices.push(gpu_index(row*width+lookups[row][&pair],b*width));
+    }
+    debug_assert_eq!(projected.dims(),[b,width,h]);
+    let count=queries.len();let updates=projected.reshape([b*width,h]).select(0,int(pool_indices,b*width,&device));
+    Ok(Tensor::<2>::zeros([b*plan.slots_per_row(),h],&device)
+        .select_assign(0,int(queries,b*plan.slots_per_row(),&device),updates.reshape([count,h]),IndexingUpdateOp::Assign)
+        .reshape([b,plan.slots_per_row(),h]))
+}
+
+pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
+    context:&SourcePointerContext,last:&PointerStepOutput,
+    candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source_docs:&[SourcePointerDocument<'_>],
+    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>)->Result<PreparedOutputHeads,String>{
+    let device=last.annotations.relation.device();let [b,m,r]=last.annotations.relation.dims();let h=config.denoiser.hidden;
+    debug_assert_eq!([b,m],[plan.batch(),plan.slots_per_row()]);
+    debug_assert_eq!(context.h_final.dims(),[b,plan.tokens(),h]);
+    debug_assert_eq!(context.none,plan.tokens());
+    debug_assert_eq!(pairs.pairs.dims(),[b,m,h]);
+    debug_assert_eq!(boundary.selected_span_features.dims(),[2*plan.slot_count(),h]);
+    debug_assert_eq!(candidates.scored_roles.len(),boundary.selected_indices.dims()[0]);
+    debug_assert!(candidates.scored_roles.iter().all(|&role|role<candidates.owners.len()));
+    debug_assert_eq!(candidates.field_observed.dims(),[b,m,4]);
+    let docs:BTreeMap<_,_>=source_docs.iter().map(|doc|((doc.row,doc.document),doc)).collect();
+    let doc_indices:BTreeMap<_,_>=docs.keys().copied().enumerate().map(|(index,key)|(key,index)).collect();
+    let n=plan.slot_count();
+    if candidates.owners.len()!=2*n||boundary.chosen.len()!=2*n||last.hidden.dims()!=[b,m,h]
+        ||last.pointers.token.iter().any(|field|field.dims()!=[b,m,context.none+1]){
+        return Err("learned output batch does not match terminal query layout".into());
+    }
+    let mut facts:Vec<Vec<Vec<EntityFacts>>>=(0..b).map(|row|(0..plan.documents_in_row(row)).map(|_|Vec::new()).collect()).collect();
+    let mut inventory=Vec::new();let mut observed=Vec::new();let mut provided_lookup=BTreeMap::new();
+    if let Some(bank)=provided{
+        let mut bank:Vec<_>=bank.iter().collect();bank.sort_by_key(|entity|(entity.row,entity.document,entity.entity));
+        for entity in bank{
+            let doc=docs.get(&(entity.row,entity.document)).ok_or("missing provided source document")?;
+            let entities=&mut facts[entity.row][entity.document];
+            if entity.entity!=entities.len(){return Err("provided entity indices are not contiguous within their source document".into());}
+            entities.push(entity.facts.clone().unwrap_or_else(||unknown(entity.id.clone())));
+            for &span in &entity.mentions{
+                let index=inventory.len();inventory.push(mention(doc,span)?);observed.push(Some((entity.row,entity.document,entity.entity)));
+                provided_lookup.entry((entity.row,entity.document,entity.entity,span)).or_insert(index);
+            }
+        }
+    }
+    let mut rows=Vec::with_capacity(n);let mut query_indices=Vec::with_capacity(n);let mut prelink_pairs=vec![None;b*m];
+    let mut geometry=Vec::with_capacity(n*3);
+    let mut scored_roles=candidates.scored_roles.iter().copied().peekable();
+    for (index,owners) in candidates.owners.chunks_exact(2).enumerate(){
+        let (subject,object)=(&owners[0],&owners[1]);
+        if subject.role!=BoundaryRole::Subject||object.role!=BoundaryRole::Object||subject.row!=object.row||subject.query!=object.query||subject.document!=object.document{return Err("boundary roles are not paired in query order".into());}
+        let (row,document,query)=(subject.row,subject.document,subject.query);
+        debug_assert!(row<b&&query<m&&document<plan.documents_in_row(row));
+        let doc=docs.get(&(row,document)).ok_or("missing learned-output source document")?;
+        let spans=[boundary.chosen[2*index],boundary.chosen[2*index+1]];
+        let slot=plan.slot(row,query).ok_or("boundary owner does not identify a real query")?;
+        if slot.document!=document{return Err("boundary owner does not match its query source document".into());}
+        let mut mentions=[None;2];let mut logical=[None;2];
+        for role in 0..2{
+            let predicted=scored_roles.next_if_eq(&(2*index+role)).is_some();
+            let Some(span)=spans[role]else{continue;};
+            if provided.is_some()&&!predicted{
+                let entity=if role==0{slot.subject}else{slot.object};
+                mentions[role]=Some(*provided_lookup.get(&(row,document,entity,span)).ok_or("fixed boundary is not an observed provided mention")?);
+                logical[role]=Some(entity);
+            }else{
+                let mention_index=inventory.len();inventory.push(mention(doc,span)?);observed.push(None);mentions[role]=Some(mention_index);
+                logical[role]=Some(facts[row][document].len());facts[row][document].push(unknown(format!("mention_{mention_index}")));
+            }
+        }
+        let flat=row*m+query;query_indices.push(flat);
+        if let (Some(subject),Some(object))=(logical[0],logical[1]){prelink_pairs[flat]=Some((subject,object));}
+        if doc.text.is_empty(){return Err("real learned query has an empty source document".into());}
+        let lengths=spans.map(|span|span.map_or(0.0,|span|((span.1-span.0) as f32).ln_1p()));
+        let gap=match(spans[0],spans[1]){
+            (Some(subject),Some(object))=>{let gap=object.0 as f64-subject.1 as f64;(gap.signum()*gap.abs().ln_1p()) as f32},
+            _=>0.0,
+        };
+        geometry.extend([lengths[0],lengths[1],gap]);
+        rows.push(FactRow{row,document,document_index:doc_indices[&(row,document)],query,subject_span:spans[0],object_span:spans[1],
+            subject_mention:mentions[0],object_mention:mentions[1],positive_label:config.no_relation_label()});
+    }
+    let query_index=int(query_indices.iter().map(|&index|gpu_index(index,b*m)).collect(),b*m,&device);
+    let full_relation_probabilities=burn::tensor::activation::softmax(last.annotations.relation.clone().cast(burn::tensor::DType::F32),2);
+    let relation=full_relation_probabilities.clone().reshape([b*m,r]).select(0,query_index.clone());
+    let graph=crate::guidance::output_head_graph(config,plan,&prelink_pairs,&facts,&device)?;
+    let allowed:Vec<_>=query_indices.iter().map(|&flat|graph.allowed_positive[flat].clone()).collect();
+    let forbidden:Vec<bool>=allowed.iter().flat_map(|mask|mask.iter().map(|&allowed|!allowed)).collect();
+    let nr=config.no_relation_label();
+    let mut nr_mask=vec![false;r];nr_mask[nr]=true;
+    let nr_mask=Tensor::<1,Bool>::from_data(TensorData::new(nr_mask,[r]),&device).reshape([1,r]).expand([n,r]);
+    let positive=relation.clone().mask_fill(nr_mask,-1.0);
+    let raw_argmax=positive.clone().argmax(1).reshape([n]).to_data().try_to_vec_as::<i32>().map_err(|e|e.to_string())?;
+    let allowed_mask=Tensor::<2,Bool>::from_data(TensorData::new(forbidden,[n,r]),&device);
+    let allowed_argmax=positive.mask_fill(allowed_mask,-1.0).argmax(1).reshape([n]).to_data().try_to_vec_as::<i32>().map_err(|e|e.to_string())?;
+    debug_assert!(raw_argmax.iter().chain(&allowed_argmax).all(|&label|label>=0&&(label as usize)<r),"relation argmax index outside the ontology");
+    let mut labels=vec![nr;b*m];
+    for index in 0..n{
+        let any=allowed[index].iter().any(|&value|value);let raw=raw_argmax[index] as usize;
+        let label=if any{allowed_argmax[index] as usize}else{raw};rows[index].positive_label=label;
+        if prelink_pairs[query_indices[index]].is_some(){labels[query_indices[index]]=label;}
+    }
+    let pair_context=if provided.is_none(){decoded_pair_context(model,plan,context,&rows,&docs,None)?}
+        else if candidates.scored_roles.is_empty(){pairs.pairs.clone()}
+        else{
+            let mut predicted=vec![false;b*m];
+            for &role in &candidates.scored_roles{
+                let owner=&candidates.owners[role];predicted[owner.row*m+owner.query]=true;
+            }
+            let decoded=decoded_pair_context(model,plan,context,&rows,&docs,Some(&predicted))?;
+            let decoded=if pairs.pairs.device().is_autodiff(){decoded.autodiff()}else{decoded};
+            let predicted=Tensor::<3,Bool>::from_data(TensorData::new(predicted,[b,m,1]),&device).expand(pairs.pairs.dims());
+            pairs.pairs.clone().mask_where(predicted,decoded)
+        };
+    let categorical_indices=int(labels.iter().enumerate().map(|(flat,&label)|{
+        debug_assert!(label<r);gpu_index(flat*r+label,b*m*r)
+    }).collect(),b*m*r,&pair_context.device());
+    let categorical=Tensor::<1>::zeros([b*m*r],&pair_context.device())
+        .select_assign(0,categorical_indices,Tensor::ones([b*m],&pair_context.device()),IndexingUpdateOp::Assign).reshape([b,m,r]);
+    let (local,terms)=if provided.is_some(){model.energy.output_features(pair_context.clone(),categorical,&graph.topology,&graph.factors)}
+        else{model.energy.valid().output_features(pair_context.clone(),categorical,&graph.topology,&graph.factors)};
+    let full_local_energy=local.clone();
+    let compact=|value:Tensor<3>,width|value.reshape([b*m,width]).select(0,query_index.clone());
+    let query_hidden=compact(last.hidden.clone(),h);
+    debug_assert!(n==0||2*(n-1)+1<boundary.selected_span_features.dims()[0]);
+    let roles=int((0..n).map(|index|gpu_index(2*index,2*n)).collect(),2*n,&device);
+    let subject=boundary.selected_span_features.clone().select(0,roles.clone());
+    let object=boundary.selected_span_features.clone().select(0,roles.add_scalar(1));
+    let duplicate_base=Tensor::cat(vec![query_hidden.clone(),subject,object,relation.clone()],1);
+    let token_entropies=if candidates.scored_roles.is_empty(){Tensor::zeros([n,4],&device)}else{
+        let mut entropies=Vec::with_capacity(4);
+        for (field,probabilities) in candidates.token_probabilities.iter().enumerate(){
+            if !candidates.scored_roles.iter().any(|role|role%2==field/2){
+                entropies.push(Tensor::zeros([n,1],&device));continue;
+            }
+            let observed=candidates.field_observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5);
+            entropies.push(compact(pointer_entropy(probabilities.clone(),context.outside.clone(),observed),1));
+        }
+        Tensor::cat(entropies,1)
+    };
+    let relation_entropy=probability_entropy(relation.clone()).reshape([n,1]);
+    let fact=FactOutputFeatures{query_hidden,relation_probabilities:relation,span_probabilities:boundary.selected_probability.clone().reshape([n,2]),
+        none_probabilities:boundary.none_probability.clone().reshape([n,2]),byte_probabilities:boundary.selected_byte_probability.clone().reshape([n,4]),
+        entropies:Tensor::cat(vec![relation_entropy,boundary.entropies.clone().reshape([n,2]),token_entropies,boundary.selected_byte_entropies.clone().reshape([n,4])],1),
+        local_energy:compact(local,r),energy_terms:compact(terms,5),geometry:matrix(geometry,n,3,&device)};
+    let mut mention_documents=BTreeMap::<(usize,usize),Vec<usize>>::new();
+    for (index,mention) in inventory.iter().enumerate(){
+        if selection.is_none_or(|selection|(selection.mention)(mention)){mention_documents.entry((mention.row,mention.document)).or_default().push(index);}
+    }
+    let mut link_pairs=Vec::new();
+    for mentions in mention_documents.values(){for left in 0..mentions.len(){for right in left+1..mentions.len(){link_pairs.push((mentions[left],mentions[right]));}}}
+    let link_batch=LinkBatch::with_pairs(inventory,link_pairs).map_err(|e|e.to_string())?;
+    let fact_locations:Vec<_>=rows.iter().map(|fact|{
+        let (Some(subject),Some(object))=(fact.subject_span,fact.object_span)else{return None;};
+        Some(FactLocation{document:fact.document_index,subject,object,relation:fact.positive_label,
+            document_bytes:docs[&(fact.row,fact.document)].text.len(),source_index:fact.row*m+fact.query})
+    }).collect();
+    let selected_facts:Vec<_>=fact_locations.iter().enumerate().filter_map(|(index,fact)|{
+        fact.filter(|_|selection.is_none_or(|selection|(selection.fact)(&rows[index]))).map(|fact|(index,fact))
+    }).collect();
+    let selected_locations:Vec<_>=selected_facts.iter().map(|(_,fact)|*fact).collect();
+    let local_pairs=within_document_fact_pairs(&selected_locations);
+    let duplicate_geometry=duplicate_geometry(&selected_locations,&local_pairs,&device);
+    let duplicate_pairs:Vec<_>=local_pairs.iter().map(|&(left,right)|(selected_facts[left].0,selected_facts[right].0)).collect();
+    let duplicate_left=int(duplicate_pairs.iter().map(|&(left,_)|gpu_index(left,n)).collect(),n,&device);
+    let duplicate_right=int(duplicate_pairs.iter().map(|&(_,right)|gpu_index(right,n)).collect(),n,&device);
+    Ok(PreparedOutputHeads{fact_rows:rows,fact,duplicate_base,duplicate_left,duplicate_right,duplicate_geometry,duplicate_pairs,
+        fact_locations,link_batch,observed_entities:observed,prelink_pairs,prelink_facts:facts,query_indices,
+        full_local_energy,full_relation_probabilities})
+}
+
+#[derive(Clone,Debug)]
+pub struct OutputEntityGroup {
+    pub row:usize,pub document:usize,pub mentions:Vec<usize>,pub provided_entity:Option<usize>,
+}
+pub struct OutputDecisions {
+    pub labels:Vec<usize>,pub emitted:Vec<bool>,pub fact_probabilities:Vec<f32>,
+    pub entity_of_mention:Vec<usize>,pub entity_groups:Vec<OutputEntityGroup>,
+    pub duplicate_representative_for:Vec<Option<usize>>,
+    pub hard_repaired:Vec<bool>,pub limited_search_conflicts:Vec<bool>,
+    pub relation_probabilities:Vec<f32>,pub constraints:Vec<crate::guidance::DocumentConstraintReport>,
+    pub energy_candidates:usize,pub duplicate_pairs_scored:usize,pub same_entity_pairs_scored:usize,
+    pub duplicate_links:Vec<(usize,usize,f32)>,pub same_entity_links:Vec<(usize,usize,f32)>,
+}
+
+pub const DEBUG_INVALID_FACT_INPUTS_ENV:&str="DRE_DEBUG_INVALID_FACT_INPUTS";
+
+fn fact_input_diagnostic(features:&FactOutputFeatures,failed_row:usize)->serde_json::Value{
+    use serde_json::json;
+    let mut groups=Vec::with_capacity(9);
+    for (name,tensor) in [
+        ("query_hidden",&features.query_hidden),("relation_probabilities",&features.relation_probabilities),
+        ("span_probabilities",&features.span_probabilities),("none_probabilities",&features.none_probabilities),
+        ("byte_probabilities",&features.byte_probabilities),("entropies",&features.entropies),
+        ("local_energy",&features.local_energy),("energy_terms",&features.energy_terms),("geometry",&features.geometry),
+    ]{
+        let [rows,width]=tensor.dims();
+        let values=match tensor.to_data().try_to_vec_as::<f32>(){
+            Ok(values)=>values,Err(error)=>{groups.push(json!({"group":name,"dimensions":[rows,width],"read_error":error.to_string()}));continue;}
+        };
+        if values.len()!=rows*width||failed_row>=rows{
+            groups.push(json!({"group":name,"dimensions":[rows,width],"elements":values.len(),"read_error":"failed output row does not match this input tensor"}));continue;
+        }
+        let row=&values[failed_row*width..(failed_row+1)*width];
+        let first=row.iter().position(|value|!value.is_finite()).map(|column|json!({
+            "row":failed_row,"column":column,"flat_index":failed_row*width+column,"value":format!("{:?}",row[column])}));
+        let minimum=row.iter().copied().filter(|value|value.is_finite()).reduce(f32::min);
+        let maximum=row.iter().copied().filter(|value|value.is_finite()).reduce(f32::max);
+        groups.push(json!({"group":name,"dimensions":[rows,width],"failed_row":failed_row,
+            "matrix_nonfinite_count":values.iter().filter(|value|!value.is_finite()).count(),
+            "nonfinite_in_failed_row":row.iter().filter(|value|!value.is_finite()).count(),
+            "first_nonfinite_in_failed_row":first,"minimum_finite_in_failed_row":minimum,"maximum_finite_in_failed_row":maximum}));
+    }
+    let first=groups.iter().find(|group|!group["first_nonfinite_in_failed_row"].is_null()).map(|group|json!({
+        "group":group["group"],"dimensions":group["dimensions"],"location":group["first_nonfinite_in_failed_row"]}));
+    let all_finite=groups.iter().all(|group|group["read_error"].is_null()&&group["nonfinite_in_failed_row"]==0);
+    json!({"failed_output_index":failed_row,"all_failed_row_inputs_finite":all_finite,"first_invalid_input":first,"groups":groups})
+}
+
+fn pointer_row_diagnostic(probabilities:&Tensor<3>,outside:&[bool],shape:[usize;3],row:usize,query:usize)->serde_json::Value{
+    use serde_json::json;
+    if probabilities.dims()!=shape||row>=shape[0]||query>=shape[1]||outside.len()!=shape.iter().product::<usize>(){
+        return json!({"read_error":"pointer row or outside-mask dimensions do not match","dimensions":probabilities.dims(),"outside_dimensions":shape});
+    }
+    let values=match probabilities.to_data().try_to_vec_as::<f32>(){
+        Ok(values)=>values,Err(error)=>return json!({"read_error":error.to_string(),"dimensions":shape}),
+    };
+    if values.len()!=outside.len(){return json!({"read_error":"pointer tensor element count differs from mask","dimensions":shape});}
+    let start=(row*shape[1]+query)*shape[2];
+    let values=&values[start..start+shape[2]];let outside=&outside[start..start+shape[2]];
+    let term=|value:f32|{let value=f64::from(value);if value==0.0{0.0}else{-(value*value.ln())}};
+    let entropy: f64=values.iter().zip(outside).map(|(&value,&outside)|if outside{0.0}else{term(value)}).sum();
+    let unmasked: f64=values.iter().copied().map(term).sum();
+    let one_hot=values.iter().zip(outside).filter(|(_,outside)|!**outside).all(|(&value,_)|value==0.0||value==1.0)
+        &&values.iter().zip(outside).filter(|(value,outside)|!**outside&&**value==1.0).count()==1;
+    json!({"dimensions":shape,"physical_row":row,"query":query,"one_hot_on_valid_channels":one_hot,
+        "valid_nonfinite_count":values.iter().zip(outside).filter(|(value,outside)|!**outside&&!value.is_finite()).count(),
+        "outside_nonfinite_count":values.iter().zip(outside).filter(|(value,outside)|**outside&&!value.is_finite()).count(),
+        "cpu_masked_entropy_f64":format!("{entropy:?}"),"cpu_unmasked_entropy_f64":format!("{unmasked:?}"),
+        "probabilities":values.iter().map(|value|format!("{value:?}")).collect::<Vec<_>>(),"outside":outside})
+}
+
+struct FactFailureInputs<'a>{
+    prepared:&'a PreparedOutputHeads,context:&'a SourcePointerContext,candidates:&'a BoundaryCandidates,
+}
+fn debug_fact_inputs_after_failure(head:&str,inputs:FactFailureInputs<'_>,index:usize,value:f32){
+    // Release-capable, debug-only opt-in. Never read features before an ordinary head fails:
+    // such a barrier could hide a history-sensitive fusion/ownership error.
+    if std::env::var(DEBUG_INVALID_FACT_INPUTS_ENV).as_deref()!=Ok("1"){return;}
+    let FactFailureInputs{prepared,context,candidates}=inputs;
+    let mut report=fact_input_diagnostic(&prepared.fact,index);
+    report["kind"]=serde_json::json!("invalid_fact_input_diagnostic");
+    report["head"]=serde_json::json!(head);
+    report["first_bad_output_value"]=serde_json::json!(format!("{value:?}"));
+    report["query_context"]=serde_json::json!(prepared.fact_rows.get(index).map(|row|serde_json::json!({
+        "physical_row":row.row,"document":row.document,"document_index":row.document_index,"query":row.query,
+        "subject_span":row.subject_span,"object_span":row.object_span,"positive_label":row.positive_label,
+        "subject_mention":row.subject_mention,"object_mention":row.object_mention})));
+    report["pointer_entropy_rows"]=if let Some(row)=prepared.fact_rows.get(index){
+        match context.outside.to_data().try_to_vec_as::<bool>(){
+            Ok(outside)=>serde_json::json!((0..4).map(|field|{
+                let mut pointer=pointer_row_diagnostic(&candidates.token_probabilities[field],&outside,context.outside.dims(),row.row,row.query);
+                pointer["field"]=serde_json::json!(["subject_start","subject_end","object_start","object_end"][field]);
+                pointer["fact_entropy_column"]=serde_json::json!(3+field);
+                pointer["role_fully_observed"]=serde_json::json!(candidates.scored_roles.binary_search(&(2*index+field/2)).is_err());
+                pointer
+            }).collect::<Vec<_>>()),
+            Err(error)=>serde_json::json!({"read_error":error.to_string()}),
+        }
+    }else{serde_json::json!({"read_error":"no source query metadata for failed Fact row"})};
+    eprintln!("{report}");
+}
+
+fn probabilities(head:&str,values:Tensor<1>,failed_fact_inputs:Option<FactFailureInputs<'_>>)->Result<Vec<f32>,String>{
+    let values=values.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
+    if let Some((index,value))=values.iter().enumerate().find(|(_,value)|!value.is_finite()||!(0.0..=1.0).contains(*value)){
+        if let Some(inputs)=failed_fact_inputs{debug_fact_inputs_after_failure(head,inputs,index,*value);}
+        return Err(format!("{} head={head}; first_bad_index={index}; first_bad_value={value:?}",
+            crate::train::production_checkpoint::INVALID_PROBABILITY_OUTPUT));
+    }
+    Ok(values)
+}
+fn fact_eligible(probability:f32,subject:Option<(usize,usize)>,object:Option<(usize,usize)>)->bool{
+    probability>=0.5&&subject.is_some()&&object.is_some()
+}
+
+/// Neural calls use one flattened physical-mode list. Host operations only construct graph
+/// metadata and apply learned links; neither byte equality nor a NO_RELATION argmax omits a fact.
+pub fn decide_outputs(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,
+    context:&SourcePointerContext,candidates:&BoundaryCandidates,prepared:&PreparedOutputHeads,capture:bool)->Result<OutputDecisions,String>{
+    use dre_relations::duplicate_fact::duplicate_groups;
+    use dre_relations::same_entity::link_groups;
+    use dre_relations::factor_constraints::{ConstraintSlot,OntologyConstraints,SolverLimits};
+    use rand::{Rng,SeedableRng,rngs::StdRng};
+    let n=prepared.fact_rows.len();let r=config.ontology.labels.len();let nr=config.no_relation_label();
+    let fact_probabilities=probabilities("fact_output_decider",model.fact_output_decider.probabilities(&prepared.fact),
+        Some(FactFailureInputs{prepared,context,candidates}))?;
+    let relation_probabilities=prepared.fact.relation_probabilities.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
+    let mut entity_of_mention=vec![0;prepared.link_batch.mentions().len()];let mut entity_groups=Vec::new();
+    let mut same_entity_links=Vec::new();let mut same_entity_pairs_scored=0;
+    if prepared.observed_entities.iter().any(Option::is_some){
+        if prepared.observed_entities.iter().any(Option::is_none){return Err("provided and proposed mentions mixed in one output mode".into());}
+        let mut groups=BTreeMap::<(usize,usize,usize),Vec<usize>>::new();
+        for (index,entity) in prepared.observed_entities.iter().enumerate(){groups.entry(entity.ok_or("missing observed entity")?).or_default().push(index);}
+        for ((row,document,entity),mentions) in groups{
+            let group=entity_groups.len();for &mention in &mentions{entity_of_mention[mention]=group;}
+            entity_groups.push(OutputEntityGroup{row,document,mentions,provided_entity:Some(entity)});
+        }
+    }else{
+        let links=probabilities("same_entity_linker",burn::tensor::activation::sigmoid(model.same_entity_linker.forward(context.h_final.clone(),&prepared.link_batch,None)),None)?;
+        same_entity_pairs_scored=links.len();
+        let groups=link_groups(&prepared.link_batch,&links);
+        entity_of_mention=groups.entity_of_mention;
+        for group in groups.entities{entity_groups.push(OutputEntityGroup{
+            row:group.row,document:group.document,mentions:group.mentions,provided_entity:None,
+        });}
+        if capture{same_entity_links=prepared.link_batch.pairs().iter().zip(&links).filter_map(|(&(a,b),&p)|(p>=0.5).then_some((a,b,p))).collect();}
+    }
+    let active:Vec<_>=prepared.fact_rows.iter().enumerate().filter_map(|(index,row)|
+        fact_eligible(fact_probabilities[index],row.subject_span,row.object_span).then_some(index)).collect();
+    let mut active_index=vec![None;n];for (index,&row) in active.iter().enumerate(){active_index[row]=Some(index);}
+    let mut selected_pairs=Vec::new();let mut duplicate_pairs=Vec::new();
+    for (index,&(left,right)) in prepared.duplicate_pairs.iter().enumerate(){
+        debug_assert!(left<n&&right<n);
+        if let (Some(a),Some(b))=(active_index[left],active_index[right]){selected_pairs.push(gpu_index(index,prepared.duplicate_pairs.len()));duplicate_pairs.push((a,b));}
+    }
+    debug_assert_eq!(prepared.duplicate_left.dims(),[prepared.duplicate_pairs.len()]);
+    debug_assert_eq!(prepared.duplicate_right.dims(),[prepared.duplicate_pairs.len()]);
+    debug_assert_eq!(prepared.duplicate_geometry.dims()[0],prepared.duplicate_pairs.len());
+    let indices=int(selected_pairs,prepared.duplicate_pairs.len(),&prepared.duplicate_base.device());
+    let links=probabilities("duplicate_fact_detector",model.duplicate_fact_detector.probabilities(prepared.duplicate_base.clone(),
+        prepared.duplicate_left.clone().select(0,indices.clone()),prepared.duplicate_right.clone().select(0,indices.clone()),
+        prepared.duplicate_geometry.clone().select(0,indices)),None)?;
+    let active_locations:Vec<_>=active.iter().map(|&row|prepared.fact_locations[row].ok_or("eligible fact has no grounded location")).collect::<Result<_,_>>()?;
+    let active_probabilities:Vec<_>=active.iter().map(|&row|fact_probabilities[row]).collect();
+    let duplicate=duplicate_groups(&active_locations,&active_probabilities,&duplicate_pairs,&links);
+    let mut duplicate_representative_for=vec![None;n];
+    for (index,&representative) in duplicate.representative_for.iter().enumerate(){
+        duplicate_representative_for[active[index]]=Some(active[representative]);
+    }
+    let representatives:Vec<_>=duplicate.representatives.iter().map(|&index|active[index]).collect();
+    let duplicate_links=if capture{duplicate_pairs.iter().zip(&links).filter_map(|(&(a,b),&p)|
+        (p>=0.5).then_some((active[a],active[b],p))).collect()}else{Vec::new()};
+    let mut result=OutputDecisions{labels:prepared.fact_rows.iter().map(|row|row.positive_label).collect(),
+        emitted:vec![false;n],fact_probabilities,entity_of_mention,entity_groups,duplicate_representative_for,
+        hard_repaired:vec![false;n],limited_search_conflicts:vec![false;n],relation_probabilities,constraints:Vec::new(),
+        energy_candidates:0,duplicate_pairs_scored:links.len(),same_entity_pairs_scored,duplicate_links,same_entity_links};
+    if representatives.is_empty(){return Ok(result);}
+    let mut ids:Vec<Vec<Vec<Option<usize>>>>=prepared.prelink_facts.iter().map(|documents|
+        documents.iter().map(|entities|vec![None;entities.len()]).collect()).collect();
+    let mut source_counts=BTreeMap::<(usize,usize),usize>::new();
+    for (mention,metadata) in prepared.link_batch.mentions().iter().enumerate(){
+        let local=if let Some((_,_,entity))=prepared.observed_entities[mention]{entity}else{
+            let count=source_counts.entry((metadata.row,metadata.document)).or_default();let index=*count;*count+=1;index
+        };
+        ids[metadata.row][metadata.document][local]=Some(result.entity_of_mention[mention]);
+    }
+    let ids:Vec<Vec<Vec<usize>>>=ids.into_iter().map(|documents|documents.into_iter().map(|entities|
+        entities.into_iter().map(|entity|entity.ok_or("entity facts have no actual mention group"))
+            .collect::<Result<Vec<_>,_>>()).collect::<Result<Vec<_>,_>>()).collect::<Result<Vec<_>,_>>()?;
+    // Output group IDs are batch-global; every energy document needs its own compact entity axis.
+    // Provided groups retain their supplied facts. Proposed groups contain only unknown facts.
+    let mut grouped_facts:Vec<Vec<Vec<EntityFacts>>>=prepared.prelink_facts.iter().map(|documents|
+        documents.iter().map(|_|Vec::new()).collect()).collect();
+    let mut local_groups=BTreeMap::new();
+    for (row,documents) in prepared.prelink_facts.iter().enumerate(){for (document,entities) in documents.iter().enumerate(){
+        for (entity,facts) in entities.iter().enumerate(){
+            let group=ids[row][document][entity];
+            local_groups.entry((row,document,group)).or_insert_with(||{
+                let output=&mut grouped_facts[row][document];let local=output.len();
+                let mut facts=facts.clone();facts.id=format!("entity_group_{group}");output.push(facts);local
+            });
+        }
+    }}
+    let mut final_pairs=vec![None;plan.batch()*plan.slots_per_row()];
+    let mut documents=BTreeMap::<(usize,usize),Vec<usize>>::new();
+    for &index in &representatives{
+        let row=&prepared.fact_rows[index];let flat=prepared.query_indices[index];
+        let (subject,object)=prepared.prelink_pairs[flat].ok_or("retained fact has no real endpoint pair")?;
+        let local=|entity|local_groups.get(&(row.row,row.document,ids[row.row][row.document][entity])).copied()
+            .ok_or("retained fact has no document-local output entity group");
+        final_pairs[flat]=Some((local(subject)?,local(object)?));
+        documents.entry((row.row,row.document)).or_default().push(index);
+    }
+    for rows in documents.values_mut(){rows.sort_by_key(|&index|prepared.query_indices[index]);}
+    let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,nr)?;
+    let limits=SolverLimits{max_component_slots:config.guidance.max_component_slots,max_assignments:config.guidance.max_assignments,
+        max_total_assignments:config.guidance.max_total_assignments.unwrap_or(usize::MAX)};
+    struct Candidate{labels:Vec<usize>,reports:BTreeMap<(usize,usize),crate::guidance::DocumentConstraintReport>,
+        repairs:Vec<bool>,limited:Vec<bool>,retained:BTreeMap<(usize,usize),(f64,usize,f64)>,counts:Vec<[u64;4]>}
+    let count=if config.guidance.energy_enabled{config.guidance.energy_rerank_candidates}else{1};
+    let mut rng=StdRng::seed_from_u64(config.train.sampling_seed);let mut candidates=Vec::with_capacity(count);
+    let graph=crate::guidance::output_head_graph(config,plan,&final_pairs,&grouped_facts,&context.h_final.device())?;
+    for candidate in 0..count{
+        let mut labels=vec![nr;plan.batch()*plan.slots_per_row()];let mut reports=BTreeMap::new();
+        let mut repairs=vec![false;n];let mut limited=vec![false;n];let mut retained=BTreeMap::new();
+        for (&(row,document),rows) in &documents{
+            let slots:Vec<_>=rows.iter().map(|&index|{
+                let (subject,object)=prepared.prelink_pairs[prepared.query_indices[index]].expect("retained grounded query");
+                ConstraintSlot{subject,object}
+            }).collect();
+            let scores:Vec<Vec<f64>>=rows.iter().map(|&index|(0..r).map(|label|{
+                let probability=f64::from(result.relation_probabilities[index*r+label]);
+                let noise=if candidate==0{0.0}else{-(-rng.random::<f64>().clamp(1e-12,1.0-1e-12).ln()).ln()};
+                probability.ln()+noise
+            }).collect()).collect();
+            let fact:Vec<_>=rows.iter().map(|&index|f64::from(result.fact_probabilities[index])).collect();
+            let projected=solver.project_facts(&slots,&prepared.prelink_facts[row][document],&ids[row][document],&scores,&fact,limits)?;
+            if !solver.validate_assignments(&slots,&prepared.prelink_facts[row][document],&ids[row][document],&projected.solution.labels)?{
+                return Err("learned output projection violated a mandatory hard rule".into());
+            }
+            let mut mass=0.0;let mut kept=0;let mut posterior=0.0;
+            for (&index,&label) in rows.iter().zip(&projected.solution.labels){
+                labels[prepared.query_indices[index]]=label;
+                if label!=nr{mass+=f64::from(result.fact_probabilities[index]);kept+=1;posterior+=f64::from(result.relation_probabilities[index*r+label]).ln();}
+            }
+            for local in projected.repaired{repairs[rows[local]]=true;}
+            for local in projected.limited_search_conflicts{limited[rows[local]]=true;}
+            retained.insert((row,document),(mass,kept,posterior));
+            reports.insert((row,document),crate::guidance::DocumentConstraintReport{row,document,report:projected.solution.report});
+        }
+        let mut feature_counts=Vec::with_capacity(graph.topology.documents.len());
+        for &(row,document) in &graph.topology.documents{
+            let rows=documents.get(&(row,document)).map(Vec::as_slice).unwrap_or(&[]);
+            let slots:Vec<_>=rows.iter().map(|&index|{let (subject,object)=final_pairs[prepared.query_indices[index]].expect("retained grouped query");ConstraintSlot{subject,object}}).collect();
+            let selected:Vec<_>=rows.iter().map(|&index|labels[prepared.query_indices[index]]).collect();
+            let mut features=[0u64;4];
+            for spec in &config.guidance.constraint_specs{
+                for (feature,value) in features.iter_mut().zip(spec.discrete_features(&slots,&grouped_facts[row][document],&config.ontology.labels,nr,&selected)?){
+                    *feature=feature.checked_add(value).ok_or("soft factor feature count overflow")?;
+                }
+            }
+            feature_counts.push(features);
+        }
+        candidates.push(Candidate{labels,reports,repairs,limited,retained,counts:feature_counts});
+    }
+    let energy=if config.guidance.energy_enabled{
+        let labels:Vec<_>=candidates.iter().map(|candidate|candidate.labels.as_slice()).collect();
+        let counts:Vec<_>=candidates.iter().map(|candidate|candidate.counts.clone()).collect();
+        model.energy.discrete_energies_projected(&prepared.full_local_energy,&labels,&graph.topology,&counts)
+    }else{vec![vec![0.0;graph.topology.documents.len()];count]};
+    result.energy_candidates=count;
+    for (document_index,&(row,document)) in graph.topology.documents.iter().enumerate(){
+        let Some(rows)=documents.get(&(row,document))else{continue;};
+        let mut best=0;
+        for candidate in 1..count{
+            let a=candidates[candidate].retained[&(row,document)];let b=candidates[best].retained[&(row,document)];
+            let order=a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then_with(||{
+                if config.guidance.energy_enabled{energy[best][document_index].total_cmp(&energy[candidate][document_index])}else{a.2.total_cmp(&b.2)}
+            });
+            if order.is_gt(){best=candidate;}
+        }
+        let chosen=&candidates[best];
+        for &index in rows{
+            let label=chosen.labels[prepared.query_indices[index]];
+            result.emitted[index]=label!=nr;
+            if label!=nr{result.labels[index]=label;}
+            result.hard_repaired[index]=chosen.repairs[index];result.limited_search_conflicts[index]=chosen.limited[index];
+        }
+        result.constraints.push(chosen.reports[&(row,document)].clone());
+    }
+    Ok(result)
+}
+
+#[cfg(test)]
+mod probability_error_tests{
+    use super::*;
+    #[test]
+    fn exp004_probability_error_reports_actual_head_first_index_and_value_without_clamping_cpu(){
+        let device=Device::ndarray();
+        let tensor=|values:Vec<f32>|{let n=values.len();Tensor::<1>::from_data(TensorData::new(values,[n]),&device)};
+        assert_eq!(probabilities("fact_output_decider",tensor(vec![0.0,0.5,1.0]),None).unwrap(),vec![0.0,0.5,1.0]);
+        for (head,values,index,value) in [
+            ("fact_output_decider",vec![0.4,f32::NAN,1.2],1,"NaN"),
+            ("duplicate_fact_detector",vec![0.5,1.0684011,f32::NAN],1,"1.0684011"),
+            ("same_entity_linker",vec![-0.1,0.8],0,"-0.1"),
+        ]{
+            let error=probabilities(head,tensor(values),None).unwrap_err();
+            assert!(error.starts_with(crate::train::production_checkpoint::INVALID_PROBABILITY_OUTPUT));
+            assert!(error.contains(&format!("head={head}")));
+            assert!(error.contains(&format!("first_bad_index={index}")));
+            assert!(error.contains(&format!("first_bad_value={value}")));
+        }
+    }
+    #[test]
+    fn exp004_pointer_entropy_selects_dirty_inactive_channels_before_arithmetic_and_has_finite_gradients_cpu(){
+        let device=Device::ndarray().autodiff();
+        let probabilities=Tensor::<3>::from_data([[[0.5f32,f32::NAN,0.5,f32::INFINITY],
+            [f32::NAN,f32::NEG_INFINITY,f32::NAN,1.0]]],&device).require_grad();
+        let outside=Tensor::<3,Bool>::from_data([[[false,true,false,true],[true,true,true,false]]],&device);
+        let entropy=pointer_entropy(probabilities.clone(),outside,Tensor::from_data([[[false],[false]]],&device));
+        let values=entropy.to_data().try_to_vec_as::<f32>().unwrap();
+        assert!((values[0]-std::f32::consts::LN_2).abs()<1e-6);assert_eq!(values[1],0.0);
+        let gradients=entropy.reshape([2]).select(0,int(vec![0],2,&device)).sum().backward();
+        let gradient=probabilities.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(gradient.iter().all(|value|value.is_finite()));
+        let expected=-(0.5f32.ln()+1.0);
+        assert!((gradient[0]-expected).abs()<1e-6);assert!((gradient[2]-expected).abs()<1e-6);
+        for index in [1,3,4,5,6,7]{assert_eq!(gradient[index],0.0,"inactive entropy input must have zero derivative");}
+        let plain=Device::ndarray();
+        let valid_nan=pointer_entropy(Tensor::from_data([[[f32::NAN,1.0]]],&plain),
+            Tensor::from_data([[[false,false]]],&plain),Tensor::from_data([[[false]]],&plain));
+        assert!(valid_nan.to_data().try_to_vec_as::<f32>().unwrap()[0].is_nan(),"real input NaNs must not be hidden");
+    }
+    #[test]
+    fn exp004_failed_fact_input_diagnostic_reads_actual_groups_at_the_failed_row_cpu(){
+        let device=Device::ndarray();
+        let mut features=FactOutputFeatures{
+            query_hidden:matrix(vec![f32::INFINITY,0.0,1.0,2.0],2,2,&device),
+            relation_probabilities:matrix(vec![1.0,0.0,0.0,1.0,0.0,0.0],2,3,&device),
+            span_probabilities:matrix(vec![1.0;4],2,2,&device),none_probabilities:matrix(vec![0.0;4],2,2,&device),
+            byte_probabilities:matrix(vec![1.0;8],2,4,&device),entropies:matrix(vec![0.0;22],2,11,&device),
+            local_energy:matrix(vec![0.0,0.0,0.0,1.0,f32::NAN,2.0],2,3,&device),
+            energy_terms:matrix(vec![0.0;10],2,5,&device),geometry:matrix(vec![0.0;6],2,3,&device)};
+        let report=fact_input_diagnostic(&features,1);
+        assert_eq!(report["groups"].as_array().unwrap().len(),9);
+        assert_eq!(report["first_invalid_input"]["group"],"local_energy");
+        assert_eq!(report["first_invalid_input"]["dimensions"],serde_json::json!([2,3]));
+        assert_eq!(report["first_invalid_input"]["location"]["row"],1);
+        assert_eq!(report["first_invalid_input"]["location"]["column"],1);
+        assert_eq!(report["first_invalid_input"]["location"]["flat_index"],4);
+        assert_eq!(report["first_invalid_input"]["location"]["value"],"NaN");
+        assert_eq!(report["groups"][0]["matrix_nonfinite_count"],1);
+        assert_eq!(report["groups"][0]["nonfinite_in_failed_row"],0,"unrelated rows must not be reported as the failed row");
+        features.local_energy=matrix(vec![0.0;6],2,3,&device);
+        let report=fact_input_diagnostic(&features,1);
+        assert_eq!(report["all_failed_row_inputs_finite"],true);assert!(report["first_invalid_input"].is_null());
+    }
+    #[test]
+    fn exp004_root_compact_selectors_preserve_physical_batch_padding_full_roles_and_assignments_cpu(){
+        let device=Device::ndarray();let (b,m,r)=(2,4,3);
+        let queries=vec![0,1,4,5,6];let n=queries.len();
+        let payload:Vec<_>=(0..b*m).flat_map(|row|(0..r).map(move|label|(100*row+label) as f32)).collect();
+        let full=Tensor::<3>::from_data(TensorData::new(payload.clone(),[b,m,r]),&device).reshape([b*m,r]);
+        let selected=int(queries.iter().map(|&row|gpu_index(row,b*m)).collect(),b*m,&device);
+        let compact=full.select(0,selected.clone());
+        let expected:Vec<_>=queries.iter().flat_map(|&row|(0..r).map(move|label|(100*row+label) as f32)).collect();
+        assert_eq!(compact.dims(),[n,r]);assert_eq!(compact.to_data().try_to_vec_as::<f32>().unwrap(),expected);
+        let scattered=Tensor::<2>::zeros([b*m,r],&device).select_assign(0,selected,compact,IndexingUpdateOp::Assign);
+        let values=scattered.to_data().try_to_vec_as::<f32>().unwrap();
+        for row in 0..b*m{for label in 0..r{assert_eq!(values[row*r+label],if queries.contains(&row){payload[row*r+label]}else{0.0});}}
+        let role_values:Vec<_>=(0..2*n).map(|role|role as f32).collect();
+        let roles=matrix(role_values,2*n,1,&device);
+        let subject=int((0..n).map(|row|gpu_index(2*row,2*n)).collect(),2*n,&device);
+        assert_eq!(roles.clone().select(0,subject.clone()).to_data().try_to_vec_as::<f32>().unwrap(),
+            (0..n).map(|row|(2*row) as f32).collect::<Vec<_>>());
+        assert_eq!(roles.select(0,subject.add_scalar(1)).to_data().try_to_vec_as::<f32>().unwrap(),
+            (0..n).map(|row|(2*row+1) as f32).collect::<Vec<_>>());
+        let labels=[0,1,2,0,2,1,0,0];
+        let categorical=int(labels.iter().enumerate().map(|(row,&label)|gpu_index(row*r+label,b*m*r)).collect(),b*m*r,&device);
+        let values=Tensor::<1>::zeros([b*m*r],&device).select_assign(0,categorical,Tensor::ones([b*m],&device),IndexingUpdateOp::Assign)
+            .to_data().try_to_vec_as::<f32>().unwrap();
+        for row in 0..b*m{for label in 0..r{assert_eq!(values[row*r+label],if labels[row]==label{1.0}else{0.0});}}
+    }
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected="host index")]
+    fn exp004_root_host_index_rejects_usize_sentinel_before_cast_cpu(){let _=gpu_index(usize::MAX,8);}
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected="GPU i32 index range")]
+    fn exp004_root_host_index_rejects_i32_overflow_before_cast_cpu(){
+        let _=gpu_index(i32::MAX as usize+1,i32::MAX as usize+2);
+    }
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected="negative sentinel")]
+    fn exp004_root_host_index_rejects_negative_sentinel_before_upload_cpu(){
+        let _=int(vec![-1],8,&Device::ndarray());
+    }
+    #[test]
+    fn exp004_failed_pointer_row_capture_preserves_actual_values_mask_and_cpu_entropy_reference_cpu(){
+        let device=Device::ndarray();
+        let probabilities=Tensor::<3>::from_data([[[0.5f32,f32::INFINITY,0.5,0.0],[0.0,0.0,1.0,0.0]]],&device);
+        let outside=Tensor::<3,Bool>::from_data([[[false,true,false,false],[false,true,false,false]]],&device);
+        let mask=outside.to_data().try_to_vec_as::<bool>().unwrap();
+        let diagnostic=pointer_row_diagnostic(&probabilities,&mask,outside.dims(),0,0);
+        assert_eq!(diagnostic["probabilities"][1],"inf");assert_eq!(diagnostic["outside"][1],true);
+        assert_eq!(diagnostic["valid_nonfinite_count"],0);assert_eq!(diagnostic["outside_nonfinite_count"],1);
+        let entropy=diagnostic["cpu_masked_entropy_f64"].as_str().unwrap().parse::<f64>().unwrap();
+        assert!((entropy-std::f64::consts::LN_2).abs()<1e-12);
+        assert_eq!(diagnostic["cpu_unmasked_entropy_f64"],"-inf");
+        let point=pointer_row_diagnostic(&probabilities,&mask,outside.dims(),0,1);
+        assert_eq!(point["one_hot_on_valid_channels"],true);
+        assert_eq!(point["cpu_masked_entropy_f64"].as_str().unwrap().parse::<f64>().unwrap(),0.0);
+        let invalid=Tensor::<3>::from_data([[[f32::NAN,0.0,1.0,0.0],[0.0,0.0,1.0,0.0]]],&device);
+        let invalid=pointer_row_diagnostic(&invalid,&mask,outside.dims(),0,0);
+        assert_eq!(invalid["valid_nonfinite_count"],1);assert_eq!(invalid["cpu_masked_entropy_f64"],"NaN");
+    }
+    #[test]
+    fn exp004_root_pointer_entropy_observed_flags_are_exact_with_awkward_tail_and_finite_gradients_cpu(){
+        let device=Device::ndarray().autodiff();let (rows,keys)=(240,189);
+        let mut values=vec![0.0f32;rows*keys];let mut observed=vec![false;rows];
+        for row in 0..rows{
+            values[row*keys+row%keys]=1.0;observed[row]=row%2==0;
+        }
+        // Values from an observed field are not predicted inputs; its supplied entropy is zero.
+        values[0]=f32::NAN;values[1]=f32::INFINITY;
+        values[(rows-1)*keys..].fill(1.0/keys as f32);
+        let probabilities=Tensor::<3>::from_data(TensorData::new(values,[1,rows,keys]),&device).require_grad();
+        let entropy=pointer_entropy(probabilities.clone(),Tensor::from_data(TensorData::new(vec![false;rows*keys],[1,rows,keys]),&device),
+            Tensor::from_data(TensorData::new(observed.clone(),[1,rows,1]),&device));
+        let actual=entropy.to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(actual[..rows-1].iter().all(|&value|value==0.0));
+        assert!((actual[rows-1]-(keys as f32).ln()).abs()<1e-5);
+        let gradients=entropy.sum().backward();
+        let gradient=probabilities.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(gradient.iter().all(|value|value.is_finite()));
+        for row in 0..rows{
+            if observed[row]{assert!(gradient[row*keys..(row+1)*keys].iter().all(|&value|value==0.0));}
+        }
+    }
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="Spark only: set DRE_TEST_GPU=1"]
+    fn exp004_cuda_root_onehot_entropy_and_mixed_fact_features_are_exact_and_finite(){
+        use burn::module::Param;
+        use dre_relations::{Candidates,StepOutput,pointer::PointerState};
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device().autodiff();device.seed(20261020);
+        let (h,r,entities,t,m)=(512,942,16,188,240);
+        let labels=(0..r).map(|index|if index==0{"NO_RELATION".into()}else{format!("R{index}")}).collect();
+        let config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(),"a".repeat(64),32),
+            crate::OntologyConfig::new(labels,"NO_RELATION".into()));
+        let mut model=config.init(&device).unwrap();
+        model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros([h,r],&device));
+        let mut bias=vec![-1024.0f32;r];bias[r-1]=0.0;
+        model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(bias,[r]),&device)));
+        model.denoiser.pointer_head.none=Param::from_tensor(Tensor::zeros([h],&device));
+        let text=(0..t).map(|token|format!("t{token:03}")).collect::<Vec<_>>().join(" ");
+        let offsets:Vec<_>=(0..t).map(|token|(5*token,5*token+4)).collect();
+        let entity_tokens:Vec<_>=(0..entities).map(|entity|entity*(t-1)/(entities-1)).collect();
+        let documents=vec![DocumentEntities{entities:entity_tokens.iter().map(|&token|Entity::provided(vec![TokenSpan{start:token,end:token+1}])).collect()}];
+        let layout=dre_core::DocumentLayout::one_document_per_row(&[t],t);
+        let plan=SlotPlan::new(&layout,&[documents],&Candidates::AllOrderedPairs).unwrap();
+        assert_eq!(plan.slots_per_row(),m);
+        let source=Tensor::<3>::from_data(TensorData::new((0..t).flat_map(|token|vec![(token+1) as f32/t as f32;h]).collect::<Vec<_>>(),[1,t,h]),&device).require_grad();
+        let docs=[SourcePointerDocument{row:0,document:0,first_token:0,text:&text,token_offsets:&offsets}];
+        let context=SourcePointerContext::new(&plan,source.clone(),&docs,model.denoiser.pointer_head.none.val()).unwrap();
+        let pairs=model.pairs.forward(source.clone(),&plan.tensors(&device));
+        let supplied:Vec<_>=entity_tokens.iter().enumerate().map(|(entity,&token)|ProvidedEntity{
+            row:0,document:0,entity,id:format!("e{entity}"),mentions:vec![offsets[token]],facts:None}).collect();
+        let initial:Vec<_>=plan.rows()[0].iter().map(|slot|{
+            let endpoint=|entity:usize|{let span=offsets[entity_tokens[entity]];context.span_endpoints(0,0,span.0,span.1)[0]};
+            let subject=endpoint(slot.subject);let object=endpoint(slot.object);
+            [Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])]
+        }).collect();
+        for case in 0..3{
+            model.denoiser.pointer_head.object_end_query.weight=Param::from_tensor(if case==2{
+                Tensor::zeros([h,h],&device)}else{Tensor::eye(h,&device).mul_scalar(1000.0)});
+            let mut observations=initial.clone();if case>0{observations[m-1][3]=None;}
+            let state=PointerState::initial(&context,&observations).unwrap();
+            let hidden=Tensor::ones([1,m,h],&device);
+            let last=PointerStepOutput{annotations:StepOutput{
+                relation:model.denoiser.relation_head.forward(hidden.clone()),
+                evidence_start:Tensor::zeros([1,m,t],&device),evidence_end:Tensor::zeros([1,m,t],&device)},
+                pointers:model.denoiser.pointer_head.logits(hidden.clone(),&context,0..m),hidden};
+            let candidates=if case==0{BoundaryCandidates::fixed(&context,&state,&last)}
+                else{model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,&context,&state,&last)};
+            let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}
+                else{model.boundary_pair_scorer.forward(&candidates,&vec![false;candidates.scored_roles.len()])};
+            let prepared=prepare_head_batch(&model,&config,&plan,&pairs,&context,&last,&candidates,&boundary,&docs,Some(&supplied),None).unwrap();
+            let entropy=prepared.fact.entropies.to_data().try_to_vec_as::<f32>().unwrap();
+            assert!(entropy.iter().all(|value|value.is_finite()));
+            assert!(entropy[..(m-1)*11].iter().all(|&value|value==0.0),"earlier fully observed rows retain exact zero entropy");
+            if case==0{
+                assert!(entropy.iter().all(|&value|value==0.0));
+                assert!(prepared.fact.span_probabilities.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==1.0));
+                assert!(prepared.fact.none_probabilities.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
+                assert!(prepared.fact.byte_probabilities.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==1.0));
+            }else{
+                assert_eq!(candidates.scored_roles,vec![2*(m-1)+1]);
+                let flags=candidates.field_observed.to_data().try_to_vec_as::<f32>().unwrap();
+                assert_eq!(&flags[(m-1)*4..m*4],&[1.0,1.0,1.0,0.0]);
+                let last_row=&entropy[(m-1)*11..m*11];
+                for column in [0,1,3,4,5,7,8,9]{assert_eq!(last_row[column],0.0,"observed field remains its exact constant");}
+                if case==1{
+                    let actual=candidates.token_probabilities[3].to_data().try_to_vec_as::<f32>().unwrap();
+                    let actual=&actual[(m-1)*(t+1)..m*(t+1)];
+                    assert_eq!(actual[t-1],1.0,"computed unobserved OE selects the last source token");
+                    assert!(actual.iter().enumerate().all(|(key,&value)|key==t-1||value==0.0),"computed distribution is genuinely one-hot, including NONE");
+                    assert_eq!(last_row[6],0.0,"actual unobserved one-hot entropy, 240x189 awkward tail");
+                }
+                else{assert!((last_row[6]-((t+1) as f32).ln()).abs()<1e-5,"unobserved uniform entropy must be computed, never replaced by zero");}
+            }
+            let probabilities=model.fact_output_decider.probabilities(&prepared.fact);
+            assert!(probabilities.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|value|value.is_finite()&&(0.0..=1.0).contains(value)));
+            let gradients=probabilities.sum().backward();
+            let gradient=model.fact_output_decider.output.weight.val().grad(&gradients).unwrap();
+            let gradient=gradient.to_data().try_to_vec_as::<f32>().unwrap();
+            assert!(gradient.iter().all(|value|value.is_finite()));assert!(gradient.iter().any(|&value|value!=0.0));
+            assert!(source.grad(&gradients).is_none(),"Fact inputs remain detached");
+        }
+    }
+}

@@ -10,15 +10,16 @@ Burn 0.22 implementation of the source-anchored multilingual diffusion relation 
   relation modules) at `V = 131072` and at the fixture tokenizer's `V = 4099`.
 - `cargo run --release --bin train -- --phase 1 --steps N --batch B --max-tokens T --output DIR`: trains on the
   synthetic multilingual task (phase 1: encoder + baseline head; phase 2 with `--init <phase-1 bundle>`: the
-  annotation denoiser) and writes a checkpoint bundle (`config.json`, `model.bpk`, tokenizer model + config,
+  annotation denoiser and boundary pointer heads on the same objective as production training, with
+  provided-entity and full-source-query documents) and writes a checkpoint bundle (`config.json`, `model.bpk`, tokenizer model + config,
   `manifest.json` with checksums) and `metrics.jsonl`. Documents are packed several per row (rows of
   `--packed-row-tokens`, default 256; documents stay separate through the batch layout); `--no-packing` puts one
   document per row.
-- `cargo run --release --bin extract -- --bundle DIR --entities MENTIONS.json [--input FILE] [--report FILE]`:
-  raw UTF-8 (file or stdin) plus entity mentions in raw byte offsets → spec §9 JSON; source bytes and token ids
-  are checked after every denoising step. Extraction requires a phase-2 bundle; phase-1 baseline bundles are
-  rejected. Confidence is emitted only for a fit bound to both the weights and the active posterior policy;
-  JSON includes an explicit `calibration_status`.
+- `cargo run --release --features cuda --bin extract -- --bundle DIR [--entities MENTIONS.json] [--input FILE] [--report FILE] [--energy on|off]`:
+  raw UTF-8 → spec §9 JSON. With no entity file, `proposed_entities` finds its own source mentions;
+  supplied entities select the fixed-input `provided_entities` diagnostic. Source bytes and token IDs
+  are checked after every refinement round. A phase-2 bundle must contain the current learned output
+  policy and all of its heads; baseline-only or obsolete native bundles are rejected.
 - [`docs/benchmarks/train_smoke.md`](docs/benchmarks/train_smoke.md): recorded train + extract run.
 - `cargo run --release --bin prod_train -- --config runs/prod/options.json`: streaming real-data, two-phase
   training, resuming `runs/prod/latest/` automatically. Spark builds select `--features cuda`; Vulkan remains
@@ -28,3 +29,104 @@ Burn 0.22 implementation of the source-anchored multilingual diffusion relation 
   measured run settings.
   Spark production started2026-10-15 at11:57UTC as `dre-prod-training.service`; do not start a second GPU process
   while it is active. Check it with `./scripts/remote.sh python3 scripts/prod_service.py status`.
+
+## Extraction and grounded outputs
+
+The default proposed mode refines length-scaled relation queries against the full source, not a
+candidate entity shortlist. A learned joint scorer chooses a valid start/end pair or NONE from
+65 options for each subject and object. In-piece UTF-8 byte offsets preserve exact raw boundaries.
+Supplied boundaries and entity IDs remain observed and fixed in provided mode. Observed roles
+skip candidate generation, learned byte prediction and boundary scoring: their downstream span
+and byte probabilities are one, NONE probability and entropies zero (or NONE probability one
+for an observed NONE). Their source-span pooling remains differentiable during training.
+
+The learned RemaskDecider refines relation, subject start/end, object start/end and evidence for
+at most eight rounds. Settled slots retain their raw distributions, visibility and hidden state;
+inference exits early only when every real slot is settled. Training uses all eight rounds.
+
+The learned fact head's sigmoid decides whether to emit a fact. A `NO_RELATION` preference in the
+relation posterior cannot independently discard an accepted fact. Learned duplicate links form
+components whose highest-fact-probability representative survives; learned same-entity links form
+proposed entity groups. Equal text or equal byte intervals do not themselves link or deduplicate
+outputs. All valid boundary mentions remain in the entity inventory, including those belonging to
+queries whose fact head declines to emit.
+Final energy factors use compact document-local learned groups; group IDs from other source rows
+or cached refinement rounds never become indices into that document's entity facts.
+
+Mandatory frozen ontology rules are always enforced after learned grouping and duplicate selection.
+They may choose another positive predicate or repair an infeasible fact set. The configured limited
+search reports its hard-valid priority fallback explicitly; it does not establish global
+infeasibility. Energy can be switched on or off, but neither a CLI switch nor an external rule-file
+replacement can disable the bundled hard rules.
+
+Every relation carries its actual `subject_span` and `object_span` in raw bytes. Its entity-group
+references are separate from those selected mentions; every group's `mentions` list preserves its
+member intervals. Grounding checks UTF-8 boundaries and membership of each fact span in its
+referenced group. `fact_probability` is the raw learned fact-correctness score; `raw_score` is the
+selected predicate's last-step relation probability. No temperature is fitted to the output heads,
+so primary JSON reports `calibration_status: "uncalibrated_fact_head"` and omits `confidence`.
+Optional relation-temperature distributions are report diagnostics only.
+
+`--report` includes query decisions, raw fact scores, selected boundary options, predicted duplicate
+and entity links, group membership, hard repairs, actual six-field remask rates and settlement
+counts (with eight-round censoring). It observes the same decisions as ordinary
+extraction. Runtime controls are `--energy on|off`; the retired `--guidance` and `--constraint-spec`
+options are rejected.
+Entries in `boundary_selected_options` are null for supplied roles and hold an actual 65-option
+index only for learned roles; an observed span never gets a synthetic candidate index.
+Probability-range failures are errors, never clamped scores. Learned-head errors identify the
+head and first invalid value/index; invalid emitted relation scores identify the query and
+predicate. Production validation captures the current model, Adam and loader state and stops
+on the marked error instead of retrying inference or restarting past it.
+Set `DRE_DEBUG_INVALID_FACT_INPUTS=1` to inspect the stored nine Fact feature groups at the
+first invalid Fact output row. This debug-only path runs **after** the ordinary head has failed:
+it reports group dimensions, nonfinite positions/values and query context without recomputing
+feature producers or adding input-readback barriers to healthy inference.
+It also records the actual token-probability rows and outside masks, host FP64 entropy
+references, and fully-observed-role metadata; it does not replay the pointer producer.
+Entropy selects zero mass before taking the log, without clamping positive probabilities.
+Metadata-invalid token channels are selected to zero before arithmetic. Supplied pointer fields
+have exact zero entropy from their observation flags, including partially observed roles;
+unobserved fields use their actual terminal distributions and retain invalid values as errors.
+Debug builds check host-built gather/scatter indices against the physical source axis and GPU
+`i32` range before upload, and verify cached-round batch/query padding metadata before stacking.
+These checks do not introduce GPU index-value readbacks.
+
+## Native validation
+
+On the Spark, after reserving its sole GPU with the training owner:
+
+```sh
+target/release/eval_modes --bundle BUNDLE --documents 216 \
+  --output REPORT.json --bootstrap 2000 --bootstrap-seed 20261016 --threads 4
+```
+
+For serial execution use `--threads 1`; it runs each document inline on the model's caller thread.
+Production validation uses `DRE_VALIDATION_DOCUMENT_WORKERS` (default 4); set it explicitly to
+`1` for the same caller-thread path without changing checkpoint options. Reports record the
+actual worker count, execution path and measured wall time. This is an execution control, not
+a correction to model scores or evidence that a backend concurrency fault is fixed.
+
+Validation is the default; `--documents 1000` selects the larger fixed native-validation cohort.
+Both modes report strict source-rated TP/FP/FN, precision, recall, F1, canonical-document bootstrap
+95% intervals, decoded mention recall, relation-pair coverage, error partitions, source/language
+slices and timing. Each fact is matched to gold using its own selected byte spans, never the union of
+its learned group's mentions. Unknown/unmapped pairs are unscored rather than invented negatives.
+The explicit frozen `--split test` action is not used for fitting or model selection.
+Existing production checked sets use a separate, explicitly non-selection diagnostic route.
+It uses the same worker control but never produces per-round gold curves or contributes to
+native cohorts, calibration, fitting or champion selection. The native entry still rejects
+non-validation split metadata; checked records are neither filtered nor relabelled as validation.
+
+Validation also reports strict proposed F1 after each of the eight refinement rounds. The four
+output heads read cached executed rounds in one batch; they never feed back into refinement or
+trigger another encoder/denoiser pass. When the whole episode stops early, later curve points
+reuse its final lightweight readout. Throughput counts source tokens once and includes this
+validation-only readout time. Per-field remask rates divide actual visibility resets by active,
+real, unobserved fields before that round; a round with no eligible execution has a null rate,
+not zero. Mean settled round excludes censored slots, which are reported separately.
+
+Use `compare_modes --control A.json --treatment B.json --output PAIRED.json` for CPU-only paired
+document comparisons with matching evaluator, cohort and query-count rule. See the benchmark
+documents for immutable historical measurements; results from an older output policy do not
+describe the current heads.

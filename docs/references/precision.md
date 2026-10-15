@@ -283,3 +283,116 @@ zero errors, and **299 real-data optimizer steps from checkpoint 72 to 371**. Po
 [`guidance.md`](guidance.md#cuda-700-investigation) and
 [`vendor/burn-cubecl-fusion/PATCHES.md`](../../vendor/burn-cubecl-fusion/PATCHES.md) for the actual
 specialization, argument sizes, preserved legacy source and replay-control amendment.
+
+## Non-finite entropy from a finite one-hot input (EXP-004, 19 October 2026)
+
+After the relay-mask materialization fix (`relay_attention.md`), the dense-mask CUDA probe ran under
+`compute-sanitizer --tool memcheck` with **0 errors**
+(`runs/exp/exp004-heads-20261019/materialized-mask-probe.json`). The following ordinary, sanitizer-free
+full serial validation over the native-216 cohort (one document worker, step-5298 bundle) then failed
+after **450.721 s** (`runs/exp/exp004-heads-20261019/native216-worker1-materialized-mask-run.json`;
+stderr capture on the Spark at `runs/exp/exp004-heads-20261019/native216-worker1-materialized-mask.stderr`).
+The failing case was provided mode, source `sredfm`, language `nl`, document `4570897`, `FactOutputDecider`
+row 239. The opt-in failed-row capture showed the object-end entropy input as **−Inf**, while the actual
+token-probability row for that boundary was a finite one-hot vector whose CPU `f64` entropy is **0**;
+every other `FactOutputDecider` input was finite.
+
+This is a different symptom from the earlier relay-mask out-of-bounds read: the GPU result for that
+entropy differs from the value its own inputs give on the CPU. It is consistent with a problem in the
+fused GPU evaluation of the entropy expression, but no specific kernel or fusion pattern has been
+identified. The user approved computing the entropy with explicit selection and using constant values
+for observed boundaries.
+
+**Workaround and result.** The shared `learned_output::probability_entropy` now removes zero entries before the
+log (exact `−p·log p` for every positive entry, no clamp), the boundary, root and `RemaskDecider` entropies use it,
+and observed fields enter as exact constants. Its CPU tests passed
+(`runs/exp/exp004-heads-20261019/cpu-selected-entropy.json`) and both CUDA tests passed
+(`runs/exp/exp004-heads-20261019/selected-entropy-probe.json`). The ordinary full serial native-216 validation
+(216 documents, one inline worker, the immutable step-5298 bundle, evaluator `8705baf4…`) then passed in
+**1465.371 s** (`runs/exp/exp004-heads-20261019/native216-worker1-selected-entropy-verified.json`, output sha256
+`37fce44b43aeef083720ebd3683ba6b556a70d8d4fd94eb85be3b20dc09f1ded`). The change avoids the failing evaluation; it
+does not show which kernel or fusion pattern produced the −Inf, which remains unproven. The first production validation at step 5300 also completed without an invalid probability and its `best/`
+bundle was verified (`runs/exp/exp004-heads-20261019/first-validation.json`).
+
+## Logarithm adjoints for positive subnormal probabilities (EXP-004, 20 October 2026)
+
+The numerical-source audit found a separate finite-forward, invalid-gradient case in the existing
+vendored `burn-autodiff`: logarithm backward formed `reciprocal(input) * upstream`. For a positive
+FP32 mass near `exp(-90)` (about `8.2e-40`), the reciprocal overflows although both the entropy
+`-p log(p)` and its derivative `-(log(p) + 1)` are finite. A zero upstream also becomes `0 * Inf`.
+Selecting exact zero before the logarithm does not remove these positive masses.
+
+The logarithm adjoint now computes `upstream / input` directly. This preserves the operation and
+its derivative without clipping probabilities, changing masks, detaching features, or changing
+loss weights. Added regressions cover direct nonzero/zero upstream quotients, exact entropy
+derivatives at `1e-40`, and real `RemaskDecider` forward/loss/backward with masked token/byte
+softmaxes, supplied endpoints and physical padding. The remask fixture requires an actual positive
+subnormal softmax output rather than accepting a rounded zero as evidence.
+
+For a saved-batch diagnostic, `DRE_DIAG_ENTROPY_INPUTS=1` enables read-only entropy-input summaries
+with call location, shape, exact-zero count, reciprocal-overflow mass count and first index,
+minimum positive mass, maximum mass and negative/NaN/Inf counts. This opt-in reads device values
+and changes synchronization timing; ordinary training does not perform those readbacks.
+
+Controlled old-versus-corrected regressions passed the corrected CPU and actual CUDA cases.
+Restoring only the old logarithm backward made both direct-log regressions fail with
+`finite log quotient became inf`; the corrected tests retain exact stored subnormal-input checks.
+
+This establishes the independent arithmetic defect, not the cause of update 5527. A faithful
+clean-process replay with the original adjoint had finite gradients and 285 entropy-input samples
+with no reciprocal-overflow mass (minimum positive mass approximately `5.995453e-28`).
+The original production failure remains unexplained by that replay. Neither result establishes
+a backend race or replaces the earlier measured mask-memory correction.
+
+## Open: CUDA_ERROR_INVALID_PTX in the checked side report (EXP-004, 19 October 2026)
+
+**Observed.** After the step-5300 native-216 validation passed and `best/` was verified, the LLM-checked side
+report failed on the Spark. `runs/prod/exp004-heads-20261019/service.log` (lines 4–37) records process 1070654
+panicking at `src/learned_output.rs:391` during the `FactOutputDecider` probability readback
+(`learned_output::probabilities` → `decide_outputs` → `Extractor::extract_mode_with_facts_observed` →
+`production_validation::extraction_evaluation` → `production_loop::validation`) with
+`Unable to load the PTX: DriverError(CUDA_ERROR_INVALID_PTX, "a PTX JIT compilation failed")`. The log also shows
+a skipped `ElemwiseFuse` that needed memory `ManagedMemoryId 9322175`, carrying failure #5957711; that fusion is a
+downstream consumer, not an identified failed compilation. The log does not name the checked document or the
+failing kernel. The user then switched the checked side report off for this run (`PLAN.md` EXP-004-A1,
+`checked_diagnostics_option`); native-216 validation passed twice and is unchanged.
+
+**What the existing cache can and cannot show.** The cache database
+`target/environment/dre-exp004-heads-selected-entropy-0d8eec8d163c4d67bd3ae883988337e6-dre-cuda-ieee-f32-v1.db`
+(namespace `cuda/0.11.0/ptx_sm121-llvm-ptx90`; failed session 1792420571066709956, restart session
+1792422662172323242) was inspected read-only. Its last successful compilation in the failed session is sequence
+6357, `ReduceKernel<TensorArgs>` (key `b86e5f508e36cfa25b41c1696b6a48b7`); this is **not** identified as the
+failed kernel. In CubeCL 0.11 a failed compilation trip records nothing (`cubecl-server` `compiler.rs:83–85,
+125–129`), and the LLVM route loads PTX before inserting it into the cache (`cubecl-cuda` `context.rs:287–313`),
+so rejected PTX is in neither the cache nor the compilation records. The failing kernel and shape cannot be
+recovered from these files. A byte-for-byte copy of the database with its `-wal` and `-tshm` companions (copied
+after its producer had stopped, without opening, checkpointing or migrating SQLite) is kept on the Spark at
+`runs/exp/exp004-heads-20261019/c4-invalid-ptx-cache/` with a `manifest.json`; the audit
+`runs/exp/exp004-heads-20261019/c4-invalid-ptx-cache-preserved.json` (on the Spark and locally) records matching
+SHA-256, sizes and nanosecond modification times for all three files (303,465,536 bytes in total). Keep both copies
+read-only and do not reuse the namespace for a probe.
+
+**Controls in the installed CubeCL 0.11 for one future guarded probe** (deferred by the main agent until after the
+active production run; not to be started now).
+
+- `CUBECL_CUDA_DUMP_PTX=/absolute/dir` writes `<KernelId>.ptx` immediately before the driver load, including PTX
+  the driver then rejects (best effort; write errors are ignored, file names come from the kernel ID display).
+- A `cubecl.toml` in the probe's own working directory with `[compilation.logger] level = "full"` and an absolute
+  log file, `[environment.records] level = "full"`, a separate `[environment] path`, and the production
+  `cache = true`, `check_mode = "auto"` and `persistent_memory = "size-match"`. Use this instead of
+  `CUBECL_DEBUG_LOG` or `CUBECL_DEBUG_OPTION=debug*`, which also turn on profiling and autotune logging.
+- `CUBECL_ENVIRONMENT=<new unique name>`, `CUBECL_ENVIRONMENT_RECORDS=full`, `CUBECL_CUDA_BACKEND=llvm` (the
+  default; switching to `cpp` would be a different experiment), `RUST_BACKTRACE=full`. `CUBECL_CUDA_DEBUGINFO=1`
+  is optional and may be ignored by the LLVM route.
+
+**Prerequisites before that probe can run.** There is no command that runs the checked side report on its own:
+`eval_modes` covers native validation and test only, and native-216 or resumed training do not reproduce it. A
+standalone checked entry point must load the immutable verified step-5300 bundle with the same loader options,
+select the non-validation records of `production_data::fixed_validation(…, per_shard = 8)`, sort them exactly as
+`production_loop.rs` does, and call `production_validation::extraction_diagnostics`. To capture the shape, it must
+log on the host, before the failing readback, the document ID, source, language and mode, the token and query
+counts, and the `.dims()` of every `FactOutputDecider` input group and of its output, without any tensor data
+readback (`debug_fact_inputs_after_failure` and `DRE_EXP004_PROFILE=1` do not serve this purpose). The probe runs
+once, with no other GPU process present, in one transient scope with `timeout 600`, the existing memory limits, a
+fresh output directory and no automatic retry, and does not touch the production service. A timeout is not
+evidence that the failure is absent. The cause of the invalid PTX is not identified.

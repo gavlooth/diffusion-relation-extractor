@@ -1,18 +1,20 @@
-//! Soft annotation state of the slots (spec §6.2, §6.3, §6.5) in provided-entity mode.
+//! Relation/evidence annotation state shared by supplied pairs and source-query extraction.
 //!
 //! Fields per slot, in the visibility order of [`FIELDS`]:
-//! - subject and object pointers: observed (the provided pair), `rho = 1`, never updated;
+//! - supplied subject/object entity IDs: observed constants; source-query slots leave these IDs absent;
 //! - relation label: masked, `Z_rel: [B, M, R]` on the probability simplex;
 //! - evidence span: masked, start and end distributions `Z_start, Z_end: [B, M, T]` over the slot's own
 //!   document positions (zero elsewhere), sharing one visibility.
 //!
-//! Update rule for each masked field (§6.5), with fixed `eta` and progressive visibility `delta = 1 / K_diff`:
+//! Normal update before learned visibility resets (§6.5), with mixing `eta` and gain `delta = 1 / K_diff`:
 //!
 //! ```text
 //! Ẑ_s = softmax(ℓ_s / τ),   Z_{s+1} = (1 − η) Z_s + η Ẑ_s,   rho_{s+1} = clip(rho_s + δ, 0, 1)
 //! ```
 //!
 //! Observed fields use `η = δ = 0`. Nothing here touches source text or token ids.
+//! EXP-004's four source-token boundaries and fixed observed byte offsets live in [`crate::pointer::PointerState`].
+//! Its observation/progress columns are separate from this relation/evidence overlay.
 
 use burn::prelude::*;
 
@@ -31,7 +33,7 @@ pub const MASKED_FIELDS: [f32; FIELDS] = [0.0, 1.0, 0.0, 1.0];
 /// Refinement schedule of one denoising episode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DenoiseSchedule {
-    /// `K_diff`: refinement steps (spec default 4; never more than the denoiser's `max_refinement_steps`).
+    /// `K_diff`: refinement steps (production default 8; never more than the denoiser's step table).
     pub steps: usize,
     /// `η`: fixed mixing weight of a new prediction into the state.
     pub eta: f64,
@@ -63,6 +65,14 @@ pub struct StepOutput {
     pub evidence_end: Tensor<3>,
 }
 
+impl StepOutput {
+    pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
+        Self {relation: self.relation.clone().slice([row..row + 1, range.clone()]),
+            evidence_start: self.evidence_start.clone().slice([row..row + 1, range.clone()]),
+            evidence_end: self.evidence_end.clone().slice([row..row + 1, range])}
+    }
+}
+
 /// The annotation state `(Z, rho)` of every slot at the input of a refinement step.
 #[derive(Debug, Clone)]
 pub struct SoftState {
@@ -73,7 +83,7 @@ pub struct SoftState {
     pub evidence_end: Tensor<3>,
     /// `rho`, `[B, M, FIELDS]`.
     pub visibility: Tensor<3>,
-    /// Observed pointers (document entity indices, `-1` at padded slots), `[B, M]`.
+    /// Supplied entity IDs, `[B,M]`; `-1` for source-query slots and padded slots.
     pub subject: Tensor<2, Int>,
     pub object: Tensor<2, Int>,
     /// Refinement step index `s` of each slot, `[B, M]`.
@@ -144,7 +154,19 @@ impl SoftState {
 
     /// One §6.5 update from the step's logits.
     pub fn update(&self, output: &StepOutput, schedule: &DenoiseSchedule) -> Self {
-        crate::diffusion_scheduler::fixed(self, output, schedule)
+        crate::diffusion_scheduler::normal_update(self, output, schedule)
+    }
+
+    pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
+        Self {
+            relation: self.relation.clone().slice([row..row + 1, range.clone()]),
+            evidence_start: self.evidence_start.clone().slice([row..row + 1, range.clone()]),
+            evidence_end: self.evidence_end.clone().slice([row..row + 1, range.clone()]),
+            visibility: self.visibility.clone().slice([row..row + 1, range.clone()]),
+            subject: self.subject.clone().slice([row..row + 1, range.clone()]),
+            object: self.object.clone().slice([row..row + 1, range.clone()]),
+            step: self.step.clone().slice([row..row + 1, range]),
+        }
     }
 
     pub fn without_autodiff(&self) -> Self {

@@ -1,5 +1,6 @@
-//! Exact FP32 attention over the symmetric entity-sharing CSR graph. Backward recomputes probabilities;
+//! Production FP32 attention over the symmetric entity-sharing CSR graph. Backward recomputes probabilities;
 //! neither direction materializes gathered keys/values or an edge-by-channel activation tensor.
+//! CPU unit tests use the existing dense masked-attention oracle with the same complete CSR edge set.
 use burn::backend::{Backend, AutodiffBackend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients, ops::{Backward, Ops, OpsKind}},
     cubecl::dtype_to_storage_type, fusion::custom::TensorSpec, ops::FloatTensorOps,
@@ -255,6 +256,28 @@ pub(crate) fn entity_graph_attention(q: burn::Tensor<3>, k: burn::Tensor<3>, v: 
     assert_eq!(slots.graph_offsets.dims(), [n + 1]);
     for tensor in [&q, &k, &v] {
         assert_eq!(tensor.dtype(), burn::tensor::DType::F32, "entity graph reductions require FP32");
+    }
+    // CPU unit tests retain the complete graph through the existing exact masked-attention oracle.
+    // Production execution continues through fused CSR attention without a dense adjacency allocation.
+    #[cfg(test)]
+    if q.device()==burn::tensor::Device::ndarray() {
+        let (batch,slots_per_row)=(slots.batch,slots.slots_per_row);
+        let offsets=slots.graph_offsets.to_data().try_to_vec_as::<i32>().expect("CPU graph offsets");
+        let edges=slots.graph_edges.to_data().try_to_vec_as::<i32>().expect("CPU graph edges");
+        let mut outside=vec![true;batch*slots_per_row*slots_per_row];
+        for query in 0..n {
+            let row=query/slots_per_row;
+            for &key in &edges[offsets[query] as usize..offsets[query+1] as usize] {
+                let key=key as usize;
+                assert_eq!(key/slots_per_row,row,"graph edge must stay in its physical row");
+                outside[query*slots_per_row+key%slots_per_row]=false;
+            }
+        }
+        let outside=burn::Tensor::<3,burn::tensor::Bool>::from_data(
+            burn::tensor::TensorData::new(outside,[batch,slots_per_row,slots_per_row]),&q.device());
+        let split=|tensor:burn::Tensor<3>|tensor.reshape([batch,slots_per_row,heads,width]).swap_dims(1,2);
+        return crate::read::exact_read(split(q),split(k),split(v),outside)
+            .swap_dims(1,2).reshape([n,heads,width]);
     }
     let (output, _) = <burn::backend::Dispatch as EntityGraphOps>::entity_graph_forward(
         q.into_dispatch(), k.into_dispatch(), v.into_dispatch(),

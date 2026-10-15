@@ -8,6 +8,6 @@ pub fn windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, layout: &Bat
     let [batch, heads, tokens, width] = q.dims();
     assert_eq!(width, 64);
     assert_eq!(k.dims(), [batch, heads, tokens, width]);
-    let (output, _lse) = super::attention_kernel::run_attention(q, k, v, layout, radius);
+    let (output, _) = super::attention_kernel::run_attention(q, k, v, layout, radius);
     output
 }

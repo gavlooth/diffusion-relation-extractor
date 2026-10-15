@@ -99,8 +99,9 @@ impl Encoder {
     /// Encodes a batch whose documents are described by `layout`.
     ///
     /// `input_ids` (`[B, T]`) is borrowed and never modified (spec §0.1, §6.6): the encoder only reads it through
-    /// the embedding lookup. Ids at padded positions are ignored. Every document must have at most `max_tokens`
-    /// positions.
+    /// the embedding lookup. Ids at padded positions are ignored. Inactive features/streams are selected
+    /// away before trainable operations, so padding cannot contaminate real-position gradients even when
+    /// its lookup values are non-finite. Every document must have at most `max_tokens` positions.
     pub fn forward(&self, input_ids: &Tensor<2, Int>, layout: &BatchLayout) -> EncoderOutput {
         self.forward_observed(input_ids, layout, |_, _| {})
     }

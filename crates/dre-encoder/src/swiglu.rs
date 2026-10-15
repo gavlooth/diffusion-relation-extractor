@@ -47,9 +47,15 @@ pub struct SwiGluStage {
 impl SwiGluStage {
     /// Padded positions of the output are exactly 0.
     pub fn forward(&self, u: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
+        // Invalid positions must not enter projections or SiLU, even when their input is NaN.
+        let invalid = layout.valid.clone().equal_elem(0.0);
+        let shape = u.dims();
+        let u = u.mask_fill(invalid.clone().expand(shape), 0.0);
         let gate = dre_core::project(&self.gate_value.linear_inner, u.clone(), self.mixed);
         let value = dre_core::project(&self.gate_value.linear_outer, u, self.mixed);
         let product = burn::tensor::activation::silu(gate) * value;
-        dre_core::project(&self.output, product, self.mixed) * layout.valid.clone()
+        let output = dre_core::project(&self.output, product, self.mixed);
+        let shape = output.dims();
+        output.mask_fill(invalid.expand(shape), 0.0)
     }
 }

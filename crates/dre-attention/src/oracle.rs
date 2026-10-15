@@ -13,7 +13,7 @@ pub(crate) fn oracle_windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>
         }
     }
     let device = q.device();
-    let mut maximum = Tensor::full([batch, heads, tokens, 1], -1.0e30f32, &device);
+    let mut maximum = Tensor::zeros([batch, heads, tokens, 1], &device);
     let mut normalizer = Tensor::zeros([batch, heads, tokens, 1], &device);
     let mut accumulator = Tensor::zeros([batch, heads, tokens, width], &device);
     for offset in -(radius as isize)..=radius as isize {
@@ -30,19 +30,25 @@ pub(crate) fn oracle_windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>
             for query in query_start..query_end {
                 let key = (query as isize + offset) as usize;
                 let same_document = document_ids[b][query].is_some() && document_ids[b][query] == document_ids[b][key];
-                let padded_self = document_ids[b][query].is_none() && query == key;
-                valid.push(same_document || padded_self);
+                valid.push(same_document);
             }
         }
         let valid = Tensor::<3, Bool>::from_data(TensorData::new(valid, [batch, query_end - query_start, 1]), &device)
             .reshape([batch, 1, query_end - query_start, 1])
             .expand([batch, heads, query_end - query_start, 1]);
-        let score = ((q_piece * k_piece).sum_dim(3) * (1.0f32 / (width as f32).sqrt())).mask_fill(!valid, -1.0e30f32);
+        let score = (q_piece * k_piece).sum_dim(3) * (1.0f32 / (width as f32).sqrt());
         let old_max = maximum.clone().slice([0..batch, 0..heads, query_start..query_end, 0..1]);
-        let new_max = old_max.clone().max_pair(score.clone());
-        let alpha = (old_max - new_max.clone()).exp();
-        let probability = (score - new_max.clone()).exp();
         let old_sum = normalizer.clone().slice([0..batch, 0..heads, query_start..query_end, 0..1]);
+        let first = old_sum.clone().equal_elem(0.0);
+        let new_max = old_max.clone().max_pair(score.clone())
+            .mask_where(first.clone(), score.clone())
+            .mask_where(valid.clone().bool_not(), old_max.clone());
+        // Avoid evaluating exp(0 - first_score) before multiplying by the empty accumulator.
+        let alpha = (old_max - new_max.clone()).mask_fill(first, 0.0).exp();
+        let probability = (score - new_max.clone())
+            .mask_fill(valid.clone().bool_not(), 0.0)
+            .exp()
+            .mask_fill(valid.bool_not(), 0.0);
         let new_sum = alpha.clone() * old_sum + probability.clone();
         let old_acc = accumulator.clone().slice([0..batch, 0..heads, query_start..query_end, 0..width]);
         let new_acc = old_acc * alpha.expand([batch, heads, query_end - query_start, width])
@@ -51,5 +57,7 @@ pub(crate) fn oracle_windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>
         normalizer = normalizer.slice_assign([0..batch, 0..heads, query_start..query_end, 0..1], new_sum);
         accumulator = accumulator.slice_assign([0..batch, 0..heads, query_start..query_end, 0..width], new_acc);
     }
-    accumulator / normalizer.expand([batch, heads, tokens, width])
+    // Padding has no eligible keys, so keep its zero accumulator and avoid 0 / 0.
+    let empty = normalizer.clone().equal_elem(0.0);
+    accumulator / normalizer.mask_fill(empty, 1.0).expand([batch, heads, tokens, width])
 }

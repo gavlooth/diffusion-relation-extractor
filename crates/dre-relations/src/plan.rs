@@ -17,6 +17,23 @@ use dre_core::DocumentLayout;
 /// then one bucket per power of two (5–7, 8–15, …, 512–1023), and 1024 or more share the last bucket.
 pub const DISTANCE_BUCKETS: usize = 14;
 
+/// Positions outside the union of requested source ranges. Empty half-open ranges add no positions.
+pub(crate) fn source_union_missing(batch:usize,tokens:usize,
+    ranges:impl IntoIterator<Item=(usize,usize,usize)>,device:&Device)->Tensor<3,Bool> {
+    let mut difference=vec![0isize;batch*(tokens+1)];
+    for (row,start,end) in ranges {
+        assert!(row<batch&&start<=end&&end<=tokens,"source range is outside its physical row");
+        difference[row*(tokens+1)+start]+=1;
+        difference[row*(tokens+1)+end]-=1;
+    }
+    let mut missing=Vec::with_capacity(batch*tokens);
+    for row in 0..batch {
+        let mut count=0isize;
+        for token in 0..tokens {count+=difference[row*(tokens+1)+token];missing.push(count==0);}
+    }
+    boolean(missing,[batch,tokens,1],device)
+}
+
 /// Half-open token span `[start, end)` relative to the first token of its document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TokenSpan {
@@ -36,6 +53,19 @@ impl TokenSpan {
     pub fn is_empty(&self) -> bool {
         self.end <= self.start
     }
+}
+
+/// Smallest token interval covering the nonempty raw interval.
+/// Leading empty byte pieces belong to the character beginning at their raw position.
+pub fn raw_covers_to_tokens(covers:impl Iterator<Item=(usize,usize)>,start:usize,end:usize)->Option<TokenSpan> {
+    if start>=end {return None;}
+    let mut overlapping=covers.enumerate().filter(|&(_, (cover_start,cover_end))| {
+        if cover_start==cover_end {start<=cover_start&&cover_start<end}
+        else {cover_start<end&&cover_end>start}
+    });
+    let first=overlapping.next()?.0;
+    let last=overlapping.last().map_or(first,|(index,_)|index);
+    Some(TokenSpan::new(first,last+1))
 }
 
 /// One provided entity: one or more mention spans, an optional known type and the confidence that it exists
@@ -162,6 +192,11 @@ struct PlannedMention {
     last: usize,
 }
 
+/// Execution-only query-axis padding. Real query counts remain in `SlotPlan::rows`.
+pub fn query_axis_bucket(queries: usize) -> usize {
+    if queries == 0 { 0 } else { queries.max(64).checked_next_power_of_two().expect("query axis fits usize") }
+}
+
 /// The slot layout of one batch. Built once on the host; [`SlotPlan::tensors`] uploads its index tensors.
 #[derive(Debug, Clone)]
 pub struct SlotPlan {
@@ -177,15 +212,24 @@ pub struct SlotPlan {
     mentions: Vec<PlannedMention>,
     /// Per flat slot `row * M + m`: flat indices of the slots sharing an entity with it, itself included.
     neighbors: Vec<Vec<usize>>,
+    source_queries: bool,
 }
 
 impl SlotPlan {
-    /// Builds the slots of a batch. `documents[row][document]` must match `layout.documents_per_row()`.
-    pub fn new(
-        layout: &DocumentLayout,
-        documents: &[Vec<DocumentEntities>],
-        candidates: &Candidates,
-    ) -> Result<Self, PlanError> {
+    /// Builds supplied-entity candidates. `documents` must match the packed layout.
+    pub fn new(layout:&DocumentLayout,documents:&[Vec<DocumentEntities>],candidates:&Candidates)->Result<Self,PlanError>{
+        Self::build(layout,documents,candidates,false)
+    }
+
+    /// Actual decoded pairs may name the same entity twice; only declared relation rules
+    /// decide whether such a fact is allowed. Duplicate compute pairs remain an input error.
+    pub fn new_resolved(layout:&DocumentLayout,documents:&[Vec<DocumentEntities>],
+        pairs:Vec<Vec<Vec<(usize,usize)>>>)->Result<Self,PlanError>{
+        Self::build(layout,documents,&Candidates::Supplied(pairs),true)
+    }
+
+    fn build(layout:&DocumentLayout,documents:&[Vec<DocumentEntities>],candidates:&Candidates,
+        allow_self:bool)->Result<Self,PlanError>{
         let layout_rows = layout.documents_per_row();
         if documents.len() != layout_rows.len() {
             return Err(PlanError::RowCount { expected: layout_rows.len(), found: documents.len() });
@@ -273,7 +317,7 @@ impl SlotPlan {
                                     entities: count,
                                 });
                             }
-                            if subject == object {
+                            if subject == object && !allow_self {
                                 return Err(PlanError::CandidateSamePair { row, document, entity: subject });
                             }
                             if !seen.insert((subject, object)) {
@@ -302,7 +346,61 @@ impl SlotPlan {
             entities,
             mentions,
             neighbors,
+            source_queries: false,
         })
+    }
+
+    /// Entity-independent annotation queries. Counts are per document, with no source-length truncation.
+    pub fn queries(layout: &DocumentLayout, counts: &[Vec<usize>]) -> Result<Self, PlanError> {
+        let lengths = layout.documents_per_row();
+        if counts.len() != lengths.len() {
+            return Err(PlanError::RowCount {expected: lengths.len(), found: counts.len()});
+        }
+        let mut rows = Vec::with_capacity(lengths.len());
+        let mut document_ranges = Vec::with_capacity(lengths.len());
+        for (row, (documents, counts)) in lengths.iter().zip(counts).enumerate() {
+            if documents.len() != counts.len() {
+                return Err(PlanError::DocumentCount {row, expected: documents.len(), found: counts.len()});
+            }
+            let mut first = 0;
+            let mut slots = Vec::new();
+            let mut ranges = Vec::with_capacity(documents.len());
+            for (document, (&length, &count)) in documents.iter().zip(counts).enumerate() {
+                ranges.push((first, first + length - 1));
+                first += length;
+                slots.extend((0..count).map(|_| Slot {row, document, subject: usize::MAX, object: usize::MAX}));
+            }
+            rows.push(slots);
+            document_ranges.push(ranges);
+        }
+        let slots_per_row = rows.iter().map(Vec::len).max().unwrap_or(0);
+        let neighbors = Self::neighbor_lists(&rows, slots_per_row);
+        Ok(Self {
+            batch: layout.batch(), tokens: layout.tokens(), slots_per_row, rows, document_ranges,
+            entity_offsets: lengths.iter().map(|documents| vec![0; documents.len()]).collect(),
+            entities: Vec::new(), mentions: Vec::new(), neighbors, source_queries: true,
+        })
+    }
+
+    pub fn is_source_query_plan(&self) -> bool {
+        self.source_queries
+    }
+
+    /// Enlarges only the physical slot axis, retaining every real slot and its exact CSR neighbors.
+    pub fn with_slot_padding(mut self, slots_per_row: usize) -> Self {
+        assert!(slots_per_row >= self.slots_per_row, "slot padding cannot remove real queries");
+        if slots_per_row == self.slots_per_row { return self; }
+        let previous = self.slots_per_row;
+        let mut neighbors: Vec<Vec<usize>> = (0..self.batch * slots_per_row).map(|slot| vec![slot]).collect();
+        for (row, slots) in self.rows.iter().enumerate() {
+            for slot in 0..slots.len() {
+                neighbors[row * slots_per_row + slot] = self.neighbors[row * previous + slot].iter()
+                    .map(|&neighbor| (neighbor / previous) * slots_per_row + neighbor % previous).collect();
+            }
+        }
+        self.slots_per_row = slots_per_row;
+        self.neighbors = neighbors;
+        self
     }
 
     /// Slots sharing a subject or object entity with slot `i` (same document), `i` itself included. No cap.
@@ -369,6 +467,9 @@ impl SlotPlan {
 
     /// Flat entity index (row of the entity table built by the pair encoder) of a document's entity.
     pub fn entity_index(&self, row: usize, document: usize, entity: usize) -> usize {
+        debug_assert!(!self.source_queries,"source queries have no entity indices");
+        debug_assert!(entity<self.entities.len()-self.entity_offsets[row][document],
+            "document entity index is outside the flat entity bank");
         self.entity_offsets[row][document] + entity
     }
 
@@ -447,12 +548,13 @@ impl SlotPlan {
     pub fn tensors(&self, device: &Device) -> SlotTensors {
         let (b, m, t) = (self.batch, self.slots_per_row, self.tokens);
         let n = b * m;
+        debug_assert!(t<=i32::MAX as usize&&n<=i32::MAX as usize&&b*t<=i32::MAX as usize,
+            "physical token and slot indices must fit the uploaded integer type");
 
         let mut slot_valid = vec![0.0f32; n];
         let mut slot_first = vec![0i32; n];
         let mut slot_last = vec![t as i32 - 1; n];
-        let mut subject = vec![0i32; n];
-        let mut object = vec![0i32; n];
+        let mut pair_entities = vec![0i32; n * 2];
         let mut subject_pointer = vec![-1i32; n];
         let mut object_pointer = vec![-1i32; n];
         let mut bucket = vec![0i32; n];
@@ -461,21 +563,26 @@ impl SlotPlan {
         for (row, slots) in self.rows.iter().enumerate() {
             for (k, slot) in slots.iter().enumerate() {
                 let flat = row * m + k;
+                debug_assert!(k<m&&slot.row==row,"slot owner is outside its physical row");
                 let (first, last) = self.document_range(row, slot.document);
-                let s = self.entity_index(row, slot.document, slot.subject);
-                let o = self.entity_index(row, slot.document, slot.object);
-                let (distance_bucket, slot_direction) = self.distance_feature(slot);
+                debug_assert!(first<=last&&last<t,"slot document range is outside its source bank");
                 slot_valid[flat] = 1.0;
                 slot_first[flat] = first as i32;
                 slot_last[flat] = last as i32;
-                subject[flat] = s as i32;
-                object[flat] = o as i32;
-                subject_pointer[flat] = slot.subject as i32;
-                object_pointer[flat] = slot.object as i32;
-                bucket[flat] = distance_bucket as i32;
-                direction[flat] = slot_direction as i32;
-                confidence[flat * 2] = self.entities[s].confidence;
-                confidence[flat * 2 + 1] = self.entities[o].confidence;
+                if !self.source_queries {
+                    let s = self.entity_index(row, slot.document, slot.subject);
+                    let o = self.entity_index(row, slot.document, slot.object);
+                    debug_assert!(s<self.entities.len()&&o<self.entities.len(),"pair endpoint is outside the flat entity bank");
+                    let (distance_bucket, slot_direction) = self.distance_feature(slot);
+                    pair_entities[flat * 2] = s as i32;
+                    pair_entities[flat * 2 + 1] = o as i32;
+                    subject_pointer[flat] = slot.subject as i32;
+                    object_pointer[flat] = slot.object as i32;
+                    bucket[flat] = distance_bucket as i32;
+                    direction[flat] = slot_direction as i32;
+                    confidence[flat * 2] = self.entities[s].confidence;
+                    confidence[flat * 2 + 1] = self.entities[o].confidence;
+                }
             }
         }
 
@@ -483,28 +590,34 @@ impl SlotPlan {
         let mut graph_edges = Vec::with_capacity(self.neighbors.iter().map(Vec::len).sum());
         graph_offsets.push(0i32);
         for list in &self.neighbors {
+            debug_assert!(list.iter().all(|&other|other<n),"graph neighbor is outside the physical slot bank");
             graph_edges.extend(list.iter().map(|&other| i32::try_from(other).expect("graph slot index fits i32")));
             graph_offsets.push(i32::try_from(graph_edges.len()).expect("graph edge count fits i32"));
         }
         let edges = graph_edges.len();
 
         let mention_count = self.mentions.len();
+        debug_assert!(mention_count<=i32::MAX as usize,"mention indices must fit the uploaded integer type");
         let span = self.mentions.iter().map(|mention| mention.last - mention.first + 1).max().unwrap_or(1);
         let mut mention_tokens = vec![0i32; mention_count * span];
         let mut mention_token_missing = vec![true; mention_count * span];
-        let mut mention_start = Vec::with_capacity(mention_count);
-        let mut mention_end = Vec::with_capacity(mention_count);
+        let mut mention_boundaries = vec![0i32; mention_count * 2];
         for (index, mention) in self.mentions.iter().enumerate() {
+            debug_assert!(mention.row<b&&mention.first<=mention.last&&mention.last<t,
+                "mention gather is outside its physical source row");
             let base = mention.row * t;
             for (k, position) in (mention.first..=mention.last).enumerate() {
                 mention_tokens[index * span + k] = (base + position) as i32;
                 mention_token_missing[index * span + k] = false;
             }
-            mention_start.push((base + mention.first) as i32);
-            mention_end.push((base + mention.last) as i32);
+            mention_boundaries[index * 2] = (base + mention.first) as i32;
+            mention_boundaries[index * 2 + 1] = (base + mention.last) as i32;
         }
+        let mention_source_missing=(mention_count>0).then(||source_union_missing(b,t,
+            self.mentions.iter().map(|mention|(mention.row,mention.first,mention.last+1)),device));
 
         let entity_count = self.entities.len();
+        debug_assert!(entity_count<=i32::MAX as usize,"entity indices must fit the uploaded integer type");
         let per_entity = self.entities.iter().map(|entity| entity.mentions.len()).max().unwrap_or(1);
         let mut entity_mentions = vec![0i32; entity_count * per_entity];
         let mut entity_mention_missing = vec![true; entity_count * per_entity];
@@ -512,10 +625,12 @@ impl SlotPlan {
         let mut entity_type_known = vec![0.0f32; entity_count];
         for (index, entity) in self.entities.iter().enumerate() {
             for (k, &mention) in entity.mentions.iter().enumerate() {
+                debug_assert!(mention<mention_count,"entity mention gather is outside the mention bank");
                 entity_mentions[index * per_entity + k] = mention as i32;
                 entity_mention_missing[index * per_entity + k] = false;
             }
             if let Some(kind) = entity.entity_type {
+                debug_assert!(kind<=i32::MAX as usize,"entity type index must fit the uploaded integer type");
                 entity_type[index] = kind as i32;
                 entity_type_known[index] = 1.0;
             }
@@ -525,12 +640,12 @@ impl SlotPlan {
             batch: b,
             slots_per_row: m,
             tokens: t,
+            source_queries: self.source_queries,
             largest_entity_type: self.entities.iter().filter_map(|entity| entity.entity_type).max(),
             slot_valid: float(slot_valid, [b, m], device),
             slot_first: int(slot_first, [b, m], device),
             slot_last: int(slot_last, [b, m], device),
-            subject: int(subject, [n], device),
-            object: int(object, [n], device),
+            pair_entities: int(pair_entities, [n, 2], device),
             subject_pointer: int(subject_pointer, [b, m], device),
             object_pointer: int(object_pointer, [b, m], device),
             distance_bucket: int(bucket, [n], device),
@@ -540,8 +655,8 @@ impl SlotPlan {
             graph_edges: int(graph_edges, [edges], device),
             mention_tokens: int(mention_tokens, [mention_count * span], device),
             mention_token_missing: boolean(mention_token_missing, [mention_count, span], device),
-            mention_start: int(mention_start, [mention_count], device),
-            mention_end: int(mention_end, [mention_count], device),
+            mention_boundaries: int(mention_boundaries, [mention_count, 2], device),
+            mention_source_missing,
             entity_mentions: int(entity_mentions, [entity_count * per_entity], device),
             entity_mention_missing: boolean(entity_mention_missing, [entity_count, per_entity], device),
             entity_type: int(entity_type, [entity_count], device),
@@ -566,6 +681,8 @@ pub struct SlotTensors {
     pub batch: usize,
     pub slots_per_row: usize,
     pub tokens: usize,
+    /// Source-query plans use learned boundary fields; supplied-pair plans retain pooled entity inputs.
+    pub source_queries: bool,
     /// Largest known entity type in the batch, checked against the pair encoder's type table.
     pub largest_entity_type: Option<usize>,
     /// `1` for real slots, `0` for padded slots, `[B, M]`.
@@ -574,9 +691,9 @@ pub struct SlotTensors {
     /// their attention rows are never empty (their outputs are zeroed).
     pub slot_first: Tensor<2, Int>,
     pub slot_last: Tensor<2, Int>,
-    /// Flat entity index of the subject / object, `[N]` (padded slots point at entity 0).
-    pub subject: Tensor<1, Int>,
-    pub object: Tensor<1, Int>,
+    /// Interleaved flat subject/object entity indices, `[N, 2]`; padding points at entity 0.
+    /// Keeping both fields together enables a single entity-table gather per invocation.
+    pub pair_entities: Tensor<2, Int>,
     /// Observed subject / object pointers as document entity indices, `[B, M]`, `-1` for padded slots.
     pub subject_pointer: Tensor<2, Int>,
     pub object_pointer: Tensor<2, Int>,
@@ -592,9 +709,10 @@ pub struct SlotTensors {
     /// Flat token positions of every mention, `[N_m · L]` (`L` = longest mention), and absent entries `[N_m, L]`.
     pub mention_tokens: Tensor<1, Int>,
     pub mention_token_missing: Tensor<2, Bool>,
-    /// Flat positions of each mention's first and last token, `[N_m]`.
-    pub mention_start: Tensor<1, Int>,
-    pub mention_end: Tensor<1, Int>,
+    /// Interleaved flat first/last token positions for each mention, `[N_m, 2]`.
+    pub mention_boundaries: Tensor<2, Int>,
+    /// Source positions unused by every mention, `[B,T,1]`; absent when there are no mentions.
+    pub mention_source_missing:Option<Tensor<3,Bool>>,
     /// Mention indices of each entity `[N_e · K]` (`K` = most mentions of an entity) and absent entries `[N_e, K]`.
     pub entity_mentions: Tensor<1, Int>,
     pub entity_mention_missing: Tensor<2, Bool>,
@@ -604,6 +722,19 @@ pub struct SlotTensors {
 }
 
 impl SlotTensors {
+    /// Gathers both endpoint entity vectors in one operation, retaining subject/object order.
+    pub fn gather_pair_entities(&self, entities: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
+        let n = self.batch * self.slots_per_row;
+        let h = entities.dims()[1];
+        if n==0||entities.dims()[0]==0 {let zero=Tensor::zeros([n,h],&entities.device());return (zero.clone(),zero);}
+        let endpoints = entities.select(0, self.pair_entities.clone().reshape([n * 2])).reshape([n, 2, h])
+            .mask_fill(self.slot_valid.clone().lower_elem(0.5).reshape([n,1,1]).expand([n,2,h]),0.0);
+        (
+            endpoints.clone().slice([0..n, 0..1]).reshape([n, h]),
+            endpoints.slice([0..n, 1..2]).reshape([n, h]),
+        )
+    }
+
     /// `true` at token positions outside each slot's document, `[B, M', T]` for slots `range` of the slot axis.
     pub fn outside_document(&self, range: std::ops::Range<usize>) -> Tensor<3, Bool> {
         document_key_mask(
@@ -619,12 +750,12 @@ impl SlotTensors {
             batch: self.batch,
             slots_per_row: self.slots_per_row,
             tokens: self.tokens,
+            source_queries: self.source_queries,
             largest_entity_type: self.largest_entity_type,
             slot_valid: self.slot_valid.clone().inner(),
             slot_first: self.slot_first.clone().inner(),
             slot_last: self.slot_last.clone().inner(),
-            subject: self.subject.clone().inner(),
-            object: self.object.clone().inner(),
+            pair_entities: self.pair_entities.clone().inner(),
             subject_pointer: self.subject_pointer.clone().inner(),
             object_pointer: self.object_pointer.clone().inner(),
             distance_bucket: self.distance_bucket.clone().inner(),
@@ -634,8 +765,8 @@ impl SlotTensors {
             graph_edges: self.graph_edges.clone().inner(),
             mention_tokens: self.mention_tokens.clone().inner(),
             mention_token_missing: self.mention_token_missing.clone().inner(),
-            mention_start: self.mention_start.clone().inner(),
-            mention_end: self.mention_end.clone().inner(),
+            mention_boundaries: self.mention_boundaries.clone().inner(),
+            mention_source_missing:self.mention_source_missing.as_ref().map(|missing|missing.clone().inner()),
             entity_mentions: self.entity_mentions.clone().inner(),
             entity_mention_missing: self.entity_mention_missing.clone().inner(),
             entity_type: self.entity_type.clone().inner(),
@@ -669,9 +800,45 @@ pub(crate) fn boolean<const D: usize>(values: Vec<bool>, shape: [usize; D], devi
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exp004_decoded_self_pairs_are_valid_features_without_changing_supplied_pair_policy(){
+        let layout=DocumentLayout::one_document_per_row(&[2],2);
+        let documents=vec![vec![DocumentEntities{entities:vec![Entity::provided(vec![TokenSpan::new(0,1)])]}]];
+        let pairs=vec![vec![vec![(0,0)]]];
+        assert!(matches!(SlotPlan::new(&layout,&documents,&Candidates::Supplied(pairs.clone())),Err(PlanError::CandidateSamePair{..})));
+        let resolved=SlotPlan::new_resolved(&layout,&documents,pairs).unwrap();
+        assert_eq!(resolved.slot_count(),1);
+        assert_eq!((resolved.rows()[0][0].subject,resolved.rows()[0][0].object),(0,0));
+        assert!(matches!(SlotPlan::new_resolved(&layout,&documents,vec![vec![vec![(0,0),(0,0)]]]),Err(PlanError::CandidateRepeated{..})));
+    }
 
     fn entity(spans: &[(usize, usize)]) -> Entity {
         Entity::provided(spans.iter().map(|&(start, end)| TokenSpan::new(start, end)).collect())
+    }
+
+    #[test]
+    fn exp004_source_query_upload_keeps_sentinels_out_of_entity_gathers_with_padded_rows_cpu() {
+        let device=Device::ndarray();
+        let layout=DocumentLayout::packed(vec![vec![3],vec![],vec![2,2],vec![]],8).with_document_padding(8);
+        let plan=SlotPlan::queries(&layout,&[vec![2],vec![],vec![1,2],vec![]]).unwrap().with_slot_padding(8);
+        let slots=plan.tensors(&device);
+        assert!(plan.rows().iter().flatten().all(|slot|slot.subject==usize::MAX&&slot.object==usize::MAX));
+        for pointers in [&slots.subject_pointer,&slots.object_pointer] {
+            assert!(pointers.to_data().try_to_vec_as::<i32>().unwrap().iter().all(|&index|index==-1));
+        }
+        assert!(slots.pair_entities.to_data().try_to_vec_as::<i32>().unwrap().iter().all(|&index|index==0));
+        assert!(slots.graph_edges.to_data().try_to_vec_as::<i32>().unwrap().iter().all(|&index|(0..32).contains(&index)));
+        for (row,queries) in plan.rows().iter().enumerate() {
+            for (query,owner) in queries.iter().enumerate() {
+                assert!(plan.neighbors(row*8+query).iter().all(|&neighbor|
+                    neighbor/8==row&&plan.rows()[row][neighbor%8].document==owner.document));
+            }
+        }
+        let (subject,object)=slots.gather_pair_entities(Tensor::zeros([0,4],&device));
+        for endpoint in [subject,object] {
+            assert_eq!(endpoint.dims(),[32,4]);
+            assert!(endpoint.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
+        }
     }
 
     #[test]

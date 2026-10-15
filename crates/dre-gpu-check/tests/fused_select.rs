@@ -3,6 +3,25 @@
 use burn::prelude::*;
 use burn::tensor::{DType, IndexingUpdateOp};
 use dre_core::gpu_device;
+use burn::backend::{Backend, backend_extension, tensor::IntTensor, wgpu::{CubeBackend, CubeTensor}};
+
+// Public slice/reshape operations currently materialize these views. Construct the legal
+// rank-one stride-two view through the same extension boundary used by model kernels.
+#[backend_extension(Cube, Fusion)]
+trait StridedIndexViewOps: Backend {
+    #[fusion(dtype = input, shape = Shape::new([input[0] / 2]))]
+    fn every_other_index(input: IntTensor<Self>) -> IntTensor<Self>;
+}
+
+impl StridedIndexViewOps for CubeBackend {
+    fn every_other_index(mut input: CubeTensor) -> CubeTensor {
+        let length = input.meta.shape()[0];
+        assert_eq!(length % 2, 0);
+        input.meta.shape = Shape::new([length / 2]);
+        input.meta.strides[0] *= 2;
+        input
+    }
+}
 
 fn values<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
     tensor.cast(DType::F32).into_data().try_to_vec().unwrap()
@@ -91,4 +110,71 @@ fn gpu_fused_select_packed_shape_axes() {
             }
         }
     }
+}
+
+/// Compare the fused graph with CubeBackend operations, which bypass Fusion entirely.
+fn check_strided_indices(expanded: bool) {
+    use burn::backend::{
+        ops::{FloatTensorOps, IntTensorOps},
+        wgpu::CubeBackend,
+    };
+    use burn_cubecl::ops::into_data_sync;
+
+    let device = gpu_device();
+    let raw_device = device.as_dispatch().clone();
+    let burn::backend::DispatchDevice::Cube(raw_device) = raw_device else {
+        panic!("select regression requires a CubeCL GPU");
+    };
+    let shape = [2, 6, 8];
+    let data: Vec<f32> = (0..shape.iter().product::<usize>()).map(|i| i as f32).collect();
+    for dim in 0..3 {
+        let count = if expanded { 1024 } else { 7 };
+        let logical: Vec<usize> = (0..count)
+            .map(|i| if expanded { shape[dim] - 1 } else { (i * 3 + 1) % shape[dim] })
+            .collect();
+        let (indices, raw_indices) = if expanded {
+            let values = TensorData::new(vec![logical[0] as i32], [1]);
+            (
+                Tensor::<1, Int>::from_data(values.clone(), &device).expand([count]),
+                CubeBackend::int_expand(CubeBackend::int_from_data(values, &raw_device), Shape::new([count])),
+            )
+        } else {
+            // Interleaved entries differ to expose accidental stride-one reads.
+            let storage: Vec<i32> = logical.iter()
+                .flat_map(|&index| [index as i32, ((index + 1) % shape[dim]) as i32])
+                .collect();
+            let values = TensorData::new(storage, [count * 2]);
+            let raw = CubeBackend::every_other_index(CubeBackend::int_from_data(values.clone(), &raw_device));
+            let tensor = Tensor::<1, Int>::from_data(values, &device);
+            let indices = Tensor::from_dispatch(
+                <burn::backend::Dispatch as StridedIndexViewOps>::every_other_index(tensor.into_dispatch()),
+            );
+            (
+                indices,
+                raw,
+            )
+        };
+        let stride = raw_indices.meta.strides()[0];
+        assert!(if expanded { stride == 0 } else { stride > 1 }, "index view stride: {stride}");
+        let source = Tensor::<3>::from_data(TensorData::new(data.clone(), shape), &device);
+        let actual = values(source.select(dim, indices) + 1.0);
+        let raw_source = CubeBackend::float_from_data(TensorData::new(data.clone(), shape), &raw_device);
+        let selected = CubeBackend::float_select(raw_source, dim, raw_indices);
+        let expected: Vec<f32> = into_data_sync(CubeBackend::float_add_scalar(selected, 1.0.into()))
+            .try_to_vec().unwrap();
+        let exact: Vec<f32> = selected_reference(&data, shape, dim, &logical)
+            .into_iter().map(|value| value + 1.0).collect();
+        assert_eq!(expected, exact, "unfused reference, axis {dim}");
+        assert_eq!(actual, expected, "expanded={expanded}, axis {dim}");
+    }
+}
+
+#[test]
+fn gpu_fused_select_expanded_zero_stride_indices() {
+    check_strided_indices(true);
+}
+
+#[test]
+fn gpu_fused_select_nonunit_stride_indices() {
+    check_strided_indices(false);
 }

@@ -11,8 +11,8 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-RESERVE_BYTES = 30_000_000_000
-STOP_BYTES = 35_000_000_000
+RESERVE_BYTES = 27_000_000_000
+STOP_BYTES = 32_000_000_000
 
 
 def available_memory():
@@ -23,18 +23,18 @@ def available_memory():
     raise RuntimeError("MemAvailable is unavailable; refusing an unprotected GPU trial")
 
 
-def run_guarded(command, log, unit):
+def run_guarded(command, log, unit, timeout_seconds=600):
     minimum = available_memory()
     if minimum < STOP_BYTES:
-        raise RuntimeError("Less than35GB available before trial; do not start the GPU")
+        raise RuntimeError("Less than32GB available before trial; do not start the GPU")
     scoped = ["systemd-run", "--user", "--scope", "--quiet", "--unit", unit,
-              "-p", "MemoryHigh=65G", "-p", "MemoryMax=70G", "-p", "MemorySwapMax=0",
+              "-p", "MemoryHigh=74G", "-p", "MemoryMax=80G", "-p", "MemorySwapMax=0",
               "nice", "-n", "10", *command]
-    environment = dict(os.environ, DRE_CUDA_MEMORY_LIMIT_BYTES="70000000000",
+    environment = dict(os.environ, DRE_CUDA_MEMORY_LIMIT_BYTES="80000000000",
                        DRE_CUDA_MEMORY_RESERVE_BYTES=str(RESERVE_BYTES))
     process = subprocess.Popen(scoped, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                                start_new_session=True, env=environment)
-    deadline = time.monotonic() + 600
+    deadline = time.monotonic() + timeout_seconds
     peak = 0
     cgroup = None
     reason = None
@@ -68,11 +68,11 @@ def run_guarded(command, log, unit):
                 except (OSError, ValueError):
                     pass
             if minimum < STOP_BYTES:
-                reason = "MemAvailable below35GB"
+                reason = "MemAvailable below32GB"
                 stop_owned_scope()
                 return 137, {"minimum_available_bytes": minimum, "cgroup_peak_bytes": peak, "stop_reason": reason, "command": scoped}
             if time.monotonic() >= deadline:
-                reason = "timeout600"
+                reason = f"timeout{timeout_seconds}"
                 stop_owned_scope()
                 return 124, {"minimum_available_bytes": minimum, "cgroup_peak_bytes": peak, "stop_reason": reason, "command": scoped}
             try:

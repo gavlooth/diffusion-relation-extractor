@@ -1,0 +1,298 @@
+//! Explicit opt-in production replay at a separately selected weight bundle, or an isolated capture trial.
+//! Run serially on the Spark; every backward owns a fresh graph, so components cannot consume each other's tape.
+use super::*;
+
+struct GradientGroups<'a> {
+    grads: &'a GradientsParams,
+    path: Vec<String>,
+    squared: BTreeMap<String, Tensor<1>>,
+    raw: Option<BTreeMap<String, (f64, f32)>>,
+}
+impl ModuleVisitor for GradientGroups<'_> {
+    fn enter_module(&mut self, name: &str, _container: &str) { self.path.push(name.into()); }
+    fn exit_module(&mut self, _name: &str, _container: &str) { self.path.pop(); }
+    fn visit_float<const D: usize>(&mut self, parameter: &Param<Tensor<D>>) {
+        if let Some(gradient) = self.grads.get::<D>(parameter.id) {
+            let group = self.path.iter().take(2).cloned().collect::<Vec<_>>().join(".");
+            if let Some(raw) = &mut self.raw {
+                let entry = raw.entry(group).or_default();
+                for value in host(gradient) {
+                    entry.0 += f64::from(value).powi(2);
+                    entry.1 = entry.1.max(value.abs());
+                }
+                return;
+            }
+            let value = gradient.square().sum();
+            let value = self.squared.remove(&group).map_or_else(|| value.clone(), |old| old + value.clone());
+            self.squared.insert(group, value);
+        }
+    }
+}
+fn gradient_groups(model: &RelationExtractor, grads: &GradientsParams) -> Value {
+    let mut visitor = GradientGroups { grads, path: vec![], squared: BTreeMap::new(),
+        raw: std::env::var_os("DRE_DIAG_CPU_NORMS").map(|_|BTreeMap::new()) };
+    model.visit(&mut visitor);
+    if let Some(raw) = visitor.raw {
+        let total = raw.values().map(|value|value.0).sum::<f64>().sqrt();
+        let groups: BTreeMap<_,_> = raw.iter().map(|(name,value)|(name,value.0.sqrt())).collect();
+        let maxima: BTreeMap<_,_> = raw.iter().map(|(name,value)|(name,value.1)).collect();
+        return json!({"total":gradient_diagnostics::diagnostic_number(total),"groups":groups.iter().map(|(name,value)|(name,gradient_diagnostics::diagnostic_number(*value))).collect::<BTreeMap<_,_>>(),"maximum_absolute_gradient":maxima,"reduction":"host_f64_from_actual_fp32_gradient_elements"});
+    }
+    let mut total = 0.0;
+    let groups: BTreeMap<_, _> = visitor.squared.into_iter().map(|(name, value)| {
+        let square = f64::from(value.into_scalar::<f32>()); total += square;
+        (name, square.sqrt())
+    }).collect();
+    json!({"total": total.sqrt(), "groups": groups})
+}
+
+fn evidence_head_gradients(model: &RelationExtractor, grads: &GradientsParams) -> BTreeMap<String,Vec<f32>> {
+    let mut values = BTreeMap::new();
+    for (name,head) in [
+        ("start_key",&model.denoiser.evidence_start_key),("end_key",&model.denoiser.evidence_end_key),
+        ("start_query",&model.denoiser.evidence_start_query),("end_query",&model.denoiser.evidence_end_query),
+    ] {
+        if let Some(gradient) = grads.get::<2>(head.weight.id) { values.insert(format!("{name}.weight"),host(gradient)); }
+        if let Some(bias) = &head.bias {
+            if let Some(gradient) = grads.get::<1>(bias.id) { values.insert(format!("{name}.bias"),host(gradient)); }
+        }
+    }
+    values
+}
+
+/// Inspect serialized FP32 model/Adam tensors without constructing a GPU graph.
+fn bundle_finiteness(weights:&Path)->Value {
+    use burn::store::{BurnpackStore,ModuleStore};
+    let mut files=serde_json::Map::new();
+    for name in ["model.bpk",OPTIMIZER_FILE] {
+        let mut store=BurnpackStore::from_file(weights.join(name));
+        let mut tensors=0usize;let mut elements=0usize;let mut bad=Vec::new();
+        for (path,tensor) in store.get_all_tensors().unwrap() {
+            let data=burn::store::bridge::to_data(tensor).unwrap();
+            assert_eq!(data.dtype(),burn::tensor::DType::F32,"diagnosis expects native FP32 tensors");
+            let values=data.as_slice::<f32>().unwrap();
+            tensors+=1;elements+=values.len();
+            let nan=values.iter().filter(|x|x.is_nan()).count();
+            let infinite=values.iter().filter(|x|x.is_infinite()).count();
+            if nan+infinite>0 {bad.push(json!({"path":path,"nan_elements":nan,"infinite_elements":infinite}));}
+        }
+        files.insert(name.into(),json!({"tensors":tensors,"elements":elements,"nonfinite_tensors":bad}));
+    }
+    Value::Object(files)
+}
+
+#[test]
+#[ignore = "requires an explicitly selected immutable production bundle"]
+fn production_bundle_finiteness() {
+    let weights=PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").unwrap());
+    let report=PathBuf::from(std::env::var("DRE_DIAG_REPORT").unwrap());
+    assert!(report.starts_with("runs/exp/gradient-repair-5527"));
+    let result=bundle_finiteness(&weights);
+    std::fs::write(report,serde_json::to_vec_pretty(&result).unwrap()).unwrap();
+    for file in result.as_object().unwrap().values() {
+        assert!(file["nonfinite_tensors"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn exp004_saved_tensor_finiteness_reports_nonfinite_values_without_a_device_cpu() {
+    use burn::store::{BurnpackStore,ModuleSnapshot};
+    #[derive(Module,Debug)]
+    struct Fixture {weight:Param<Tensor<1>>}
+    let device=Device::ndarray();
+    let fixture=Fixture {weight:Param::from_tensor(Tensor::from_floats([1.0,f32::NAN,f32::INFINITY],&device))};
+    let root=std::env::temp_dir().join(format!("dre-saved-finiteness-{}",std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["model.bpk",OPTIMIZER_FILE] {
+        fixture.save_into(&mut BurnpackStore::from_file(root.join(name)).overwrite(true)).unwrap();
+    }
+    let report=bundle_finiteness(&root);
+    for file in report.as_object().unwrap().values() {
+        assert_eq!(file["tensors"],1);assert_eq!(file["elements"],3);
+        assert_eq!(file["nonfinite_tensors"][0]["path"],"weight");
+        assert_eq!(file["nonfinite_tensors"][0]["nan_elements"],1);
+        assert_eq!(file["nonfinite_tensors"][0]["infinite_elements"],1);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "requires a production bundle and explicit Spark-only guarded invocation"]
+fn production_component_gradient_replay() {
+    let weights = PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").expect("DRE_DIAG_WEIGHTS"));
+    let resume = PathBuf::from(std::env::var("DRE_DIAG_STATE").expect("DRE_DIAG_STATE"));
+    let report = PathBuf::from(std::env::var("DRE_DIAG_REPORT").expect("DRE_DIAG_REPORT"));
+    assert!(report.starts_with("runs/prod/diagnosis") || report.starts_with("runs/exp/gradient-repair-5527"),
+        "diagnosis must not replace production evidence");
+    let steps: usize = std::env::var("DRE_DIAG_STEPS").unwrap_or("1".into()).parse().unwrap();
+    let hashes: HashSet<String> = std::env::var("DRE_DIAG_HASHES").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    let components = std::env::var("DRE_DIAG_COMPONENTS")
+        .unwrap_or_else(|_| gradient_diagnostics::COMPONENTS.iter().copied().chain(["total"]).collect::<Vec<_>>().join(","));
+    assert!(components.split(',').all(|c|c=="total" || gradient_diagnostics::COMPONENTS.contains(&c)));
+    let update = std::env::var_os("DRE_DIAG_UPDATE").is_some();
+    assert!(!update || (components=="total" && hashes.is_empty() && weights==resume),
+        "capture trials require the weight bundle's own loader and unfiltered total objective");
+    let device = if std::env::var_os("DRE_DIAG_CPU").is_some() { Device::ndarray().autodiff() } else { gpu_device().autodiff() };
+    let bundle = load_bundle(&weights, &device).unwrap();
+    let mut state: ResumeState = if resume.is_dir() { read_resume(&resume).unwrap() } else {
+        serde_json::from_slice(&std::fs::read(&resume).unwrap()).unwrap()
+    };
+    rebind_loader_tokenizer(&mut state, &weights.join(TOKENIZER_CONFIG_FILE)).unwrap();
+    let snapshot: LoaderState = serde_json::from_value(state.loader.clone()).unwrap();
+    let mut loader = Loader::restore(snapshot.config.clone(), &bundle.config.ontology, snapshot).unwrap();
+    let recovery = super::super::production_recovery::AllocationRecovery::install(
+        report.parent().unwrap().join("allocation-recovery.json"),loader.allocation_recovery().clone());
+    let mut out = OpenOptions::new().create(true).append(true).open(&report).unwrap();
+    let initial_finiteness=bundle_finiteness(&weights);
+    log(&mut out,json!({"kind":"bundle_finiteness","weights":weights,"files":initial_finiteness})).unwrap();
+    for file in initial_finiteness.as_object().unwrap().values() {
+        assert!(file["nonfinite_tensors"].as_array().unwrap().is_empty(),"saved model/Adam must be finite");
+    }
+    // The replay runs the phase-2 objective, so the pair encoder is frozen as in phase-2 training (its inputs
+    // still receive gradients); reported norms and capture-trial updates then match production.
+    let mut model = bundle.model;
+    model.pairs = pair_parameters_for_phase(model.pairs,2);
+    let config = bundle.config;
+    let mut optimizer: Option<ModuleOptimizer> = update.then(|| AdamWConfig::new()
+        .with_beta_1(config.train.optimizer.beta_1 as f32).with_beta_2(config.train.optimizer.beta_2 as f32)
+        .with_epsilon(config.train.optimizer.epsilon as f32).with_weight_decay(config.train.optimizer.weight_decay as f32)
+        .init().load(weights.join(OPTIMIZER_FILE)).unwrap());
+    let mut matched = 0;
+    for offset in 0..steps {
+        let before = loader.snapshot();
+        let started = Instant::now();
+        let examples = loader.next_batch(2).unwrap();
+        assert!(!examples.is_empty());
+        let hash = super::super::production_recovery::batch_identity(&examples);
+        if let Some(pending) = &state.nonfinite_gradient_batch {
+            assert_eq!(pending.step,state.next_step,"pending batch step differs");
+            assert_eq!(pending.batch_hash,hash,"diagnosis must start at the exact pending batch");
+        }
+        if !hashes.is_empty() && !hashes.contains(&hash) { continue; }
+        matched += 1;
+        let step = state.next_step + offset;
+        let mut batch_state = state.clone();
+        batch_state.loader = serde_json::to_value(before).unwrap();
+        batch_state.next_step = step;
+        let batch_state_path = report.parent().unwrap().join(format!("batch-{hash}.resume.json"));
+        std::fs::write(batch_state_path,serde_json::to_vec_pretty(&batch_state).unwrap()).unwrap();
+        let plans = phase2_plans(&examples,&config,&state.packing,step,state.rng_seed).unwrap();
+        let physical_plans=gradient_diagnostics::physical_plans(&plans,state.rng_seed,step);
+        let plan_identity=gradient_diagnostics::plan_identity(&physical_plans).unwrap();
+        state.bind_gradient_plans(&plan_identity).unwrap();
+        let pad = bundle.tokenizer.special_id("<pad>").unwrap_or(0);
+        let plain = device.clone().without_autodiff();
+        log(&mut out,json!({"kind":"replay_batch","loader_step":step,"batch_hash":hash,"plan_identity":plan_identity,"physical_plans":physical_plans,"weights":weights,"state":resume,"documents":examples.len(),"physical_microbatches":plans.len(),"method":if update {"isolated AdamW trial; capture pre-update weights and loader on norm >100"} else {"fixed current weights, deterministic historical loader and step seeds; no optimizer updates"}})).unwrap();
+        let mut head_reference = BTreeMap::<String,Vec<f32>>::new();
+        for component in components.split(',') {
+            let mut accumulator = GradientsAccumulator::<RelationExtractor>::new();
+            let mut value = 0.0;
+            log(&mut out,json!({"kind":"component_begin","loader_step":step,"batch_hash":hash,"component":component})).unwrap();
+            for (micro, physical) in plans.iter().enumerate() {
+                recovery.enter(&hash,step,physical,&examples);
+                if std::env::var_os("DRE_DIAG_FEATURES").is_some() {
+                    let (ids,layout,_) = physical_input_data(&examples,physical,pad,true,&plain);
+                    let shape = [layout.host.batch(),layout.host.tokens()];
+                    let ids = Tensor::<2,Int>::from_data(burn::tensor::TensorData::new(ids,shape),&plain);
+                    let features = host(model.encoder.valid().forward(&ids,&layout).h_final);
+                    let max = features.iter().fold(0.0f32,|m,x|m.max(x.abs()));
+                    let rms = (features.iter().map(|&x|f64::from(x).powi(2)).sum::<f64>()/features.len() as f64).sqrt();
+                    log(&mut out,json!({"kind":"source_features","component":component,"batch_hash":hash,"microbatch":micro,"maximum_absolute":max,"rms":rms})).unwrap();
+                }
+                device.seed(seed(state.rng_seed,step,micro));
+                let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,pad,examples.len(),&device).unwrap();
+                let (loss,weighted_loss)=gradient_diagnostics::replay_objective(objective,component).unwrap();
+                value+=weighted_loss;
+                if !loss.is_tracked() {recovery.leave();continue;}
+                let fresh=GradientsParams::from_grads(loss.backward(),&model);
+                super::super::production_recovery::assert_gradient_shapes(&model,&fresh);
+                accumulator.accumulate(&model,fresh);
+                let accumulated = accumulator.grads();
+                recovery.finish_microbatch(&model,&accumulated);
+                accumulator.accumulate(&model,accumulated);
+            }
+            let gradients = accumulator.grads();
+            let production_norm = super::super::training_loop::global_gradient_norm(&model,&gradients);
+            let norms = gradient_groups(&model,&gradients);
+            let nonfinite=gradient_diagnostics::nonfinite_parameters(&model,&gradients).unwrap();
+            log(&mut out,json!({"kind":"component_gradient","loader_step":step,"batch_hash":hash,"component":component,"loss":gradient_diagnostics::diagnostic_number(value),"production_gradient_norm":gradient_diagnostics::diagnostic_number(production_norm),"norms":norms,"nonfinite_gradients":nonfinite})).unwrap();
+            println!("step={step} component={component} loss={value} norm={}",norms["total"]);
+            if std::env::var_os("DRE_DIAG_COMPARE_HEADS").is_some() {
+                if component=="evidence" { head_reference = evidence_head_gradients(&model,&gradients); }
+                if component=="total" && !head_reference.is_empty() {
+                    let actual = evidence_head_gradients(&model,&gradients);
+                    let differences: BTreeMap<_,_> = actual.iter().map(|(name,values)| {
+                        let reference = &head_reference[name];
+                        let (index,maximum) = values.iter().zip(reference).enumerate().map(|(i,(&a,&b))|(i,(f64::from(a)-f64::from(b)).abs()))
+                            .max_by(|a,b|a.1.total_cmp(&b.1)).unwrap();
+                        (name,json!({"maximum_absolute_difference":maximum,"index":index,"evidence":reference[index],"total":values[index],
+                            "l2_difference":values.iter().zip(reference).map(|(&a,&b)|(f64::from(a)-f64::from(b)).powi(2)).sum::<f64>().sqrt()}))
+                    }).collect();
+                    log(&mut out,json!({"kind":"direct_head_adjoint_comparison","batch_hash":hash,"differences":differences})).unwrap();
+                }
+            }
+            if update {
+                assert!(value.is_finite() && production_norm.is_finite(),"nonfinite objective or norm must not reach AdamW");
+                assert_eq!(nonfinite["nan_elements"],0,"NaN gradients must not reach AdamW");
+                assert_eq!(nonfinite["infinite_elements"],0,"infinite gradients must not reach AdamW");
+                let (gradients,_,norm) = clip_and_split(&model,gradients,&HashSet::new(),config.train.optimizer.gradient_clip_norm);
+                if production_norm > 100.0 || norms["total"].as_f64().unwrap() > 100.0 {
+                    let capture = report.parent().unwrap().join(format!("captured-step-{}",batch_state.next_step));
+                    save_production_bundle(&capture,"latest",&model,&config,&bundle.tokenizer_files,
+                        optimizer.as_ref().unwrap(),&batch_state,None).unwrap();
+                    log(&mut out,json!({"kind":"captured_spike","step":batch_state.next_step,"gradient_norm":production_norm,"post_readback_gradient_norm":norm,"checkpoint":capture.join("latest")})).unwrap();
+                }
+                let encoder_learning_rate=state.recorded_options["encoder_learning_rate"].as_f64().expect("recorded encoder learning rate");
+                let rate=super::super::production_import::module_learning_rate(
+                    state.learning_rate(&config.train.optimizer,step),encoder_learning_rate,config.train.optimizer.learning_rate);
+                model = optimizer.as_mut().unwrap().step(rate,model,gradients);
+                recovery.finish_optimizer(&model);
+                state.consumed_tokens += examples.iter().map(|e|e.tokenized.len() as u64).sum::<u64>();
+                state.clear_gradient_batch();
+                let mut after = state.clone();
+                after.next_step = step+1;
+                after.loader = serde_json::to_value(loader.snapshot()).unwrap();
+                save_production_bundle(&report.parent().unwrap().join("capture-trial"),"latest",&model,&config,
+                    &bundle.tokenizer_files,optimizer.as_ref().unwrap(),&after,None).unwrap();
+                let checkpoint=report.parent().unwrap().join("capture-trial/latest");
+                let finiteness=bundle_finiteness(&checkpoint);
+                log(&mut out,json!({"kind":"bundle_finiteness","weights":checkpoint,"files":finiteness})).unwrap();
+                for file in finiteness.as_object().unwrap().values() {
+                    assert!(file["nonfinite_tensors"].as_array().unwrap().is_empty(),"updated model/Adam must remain finite");
+                }
+                log(&mut out,json!({"kind":"trial_step","step":after.next_step,"gradient_norm":norm,
+                    "tokens_per_second":examples.iter().map(|e|e.tokenized.len()).sum::<usize>() as f64/started.elapsed().as_secs_f64()})).unwrap();
+            }
+        }
+    }
+    assert!(matched > 0, "no requested batch hash matched the historical loader replay");
+}
+
+#[test]
+#[ignore = "requires a production bundle and explicit Spark-only guarded invocation"]
+fn production_native_mode_validation() {
+    let weights = PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").expect("DRE_DIAG_WEIGHTS"));
+    let report = PathBuf::from(std::env::var("DRE_DIAG_REPORT").expect("DRE_DIAG_REPORT"));
+    assert!(report.starts_with("runs/prod/diagnosis"));
+    let mode: ExtractionMode = serde_json::from_value(json!(std::env::var("DRE_DIAG_MODE").expect("DRE_DIAG_MODE"))).unwrap();
+    let device = gpu_device();
+    let bundle = load_bundle(&weights,&device).unwrap();
+    let mut state = read_resume(&weights).unwrap();
+    rebind_loader_tokenizer(&mut state,&weights.join(TOKENIZER_CONFIG_FILE)).unwrap();
+    let snapshot: LoaderState = serde_json::from_value(state.loader).unwrap();
+    let validation = fixed_validation(&snapshot.config,&bundle.config.ontology,8).unwrap();
+    let examples: Vec<_> = validation.examples.into_iter().filter(|e|e.record.split=="validation").collect();
+    let total_documents = examples.len();
+    let start: usize = std::env::var("DRE_DIAG_START").unwrap_or("0".into()).parse().unwrap();
+    let count: usize = std::env::var("DRE_DIAG_COUNT").unwrap_or_else(|_|total_documents.to_string()).parse().unwrap();
+    let end = start.saturating_add(count).min(total_documents);
+    assert!(start<end,"validation shard must contain native documents");
+    let examples = &examples[start..end];
+    // The production selection report: both modes through the deployed extractor; `mode` picks the primary one.
+    let validation = crate::eval::production_validation::extraction_validation(&bundle.model,&bundle.config,examples,
+        bundle.tokenizer,mode,&device).unwrap();
+    let mut out = OpenOptions::new().create(true).append(true).open(report).unwrap();
+    log(&mut out,json!({"kind":"native_mode_validation","mode":mode,"weights":weights,"validation":validation,
+        "document_range":[start,end],"validation_documents":total_documents,
+        "policy":"same extraction/graph/guidance/scoring entry points as production; native validation only; no fitting"})).unwrap();
+}

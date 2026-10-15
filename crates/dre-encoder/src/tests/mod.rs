@@ -1,9 +1,10 @@
 //! Encoder acceptance tests (PLAN §7: `embedding_contract`, `swiglu`, `schedule_builder`, `backbone_contract`,
 //! `config_contract`, `module_shapes`, `stream_diversity`, `ohc_gradient_norms`, `packing_equivalence`, plus
-//! forward and backward through the whole encoder). All tensors live on the Vulkan GPU.
+//! forward and backward through the whole encoder). Operator gates use the GPU; EXP-004 padding-helper tests use ndarray CPU.
 
 mod backbone_contract;
 mod config_contract;
+mod dirty_padding;
 mod embedding_contract;
 mod encoder_gradients;
 mod module_shapes;

@@ -1,6 +1,6 @@
 //! One configuration tree for the whole extractor, mirroring spec §13 (`text`, `backbone`, `denoiser`, `train`)
 //! plus the ontology. It is saved as `config.json` in every checkpoint bundle, so a bundle alone rebuilds the
-//! model, the label order, the corruption schedule and the training settings that produced it (spec §8.3).
+//! model, the label order, the refinement schedule and the training settings that produced it (spec §8.3).
 
 use std::fmt;
 
@@ -8,7 +8,6 @@ use burn::prelude::*;
 use dre_encoder::{EncoderConfig, FactorizedEmbeddingConfig};
 use dre_relations::{
     AnnotationDenoiserConfig, BaselineHeadConfig, DenoiseSchedule, DenoiserTrainingConfig, PairEncoderConfig,
-    SelfConditioningConfig, SpanProposerConfig, RefinementPolicy, AdaptiveConfig,
 };
 use dre_relations::energy_guidance::EnergyGuidanceConfig;
 use dre_text::{Ontology, OverlayError};
@@ -16,6 +15,8 @@ use dre_text::{Ontology, OverlayError};
 /// Relation labels of the synthetic task, `NO_RELATION` first (label index 0).
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
+/// Native EXP-004 bundles contain all five jointly learned output and refinement modules.
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v2";
 
 /// spec §13 `text`.
 #[derive(Config, Debug)]
@@ -139,14 +140,15 @@ pub struct GuidanceConfig {
     pub energy_step_guidance: bool,
     #[config(default = 0.1)]
     pub energy_lambda: f64,
-    #[config(default = true)]
-    pub constraints_enabled: bool,
     #[config(default = "crate::guidance::builtin_constraint_specs()")]
     pub constraint_specs: Vec<dre_relations::factor_constraints::OntologyConstraints>,
     #[config(default = 10)]
     pub max_component_slots: usize,
-    #[config(default = 1_000_000)]
+    #[config(default = 65_536)]
     pub max_assignments: usize,
+    /// Absent only in older checkpoints, whose exact resume retains the unbounded document budget.
+    #[config(default = "Some(65_536)")]
+    pub max_total_assignments: Option<usize>,
 }
 
 /// spec §13 `train` plus the run settings saved with each bundle.
@@ -156,28 +158,18 @@ pub struct TrainConfig {
     pub optimizer: OptimizerConfig,
     #[config(default = "SamplingConfig::new()")]
     pub sampling: SamplingConfig,
-    /// Corruption of annotation fields, evidence loss weight, `NO_RELATION` weight (spec §8.1).
-    #[config(default = "DenoiserTrainingConfig::new(dre_relations::CorruptionConfig::new())")]
+    /// Evidence boundary loss weight and `NO_RELATION` weighting for the refinement objective.
+    #[config(default = "DenoiserTrainingConfig::new()")]
     pub denoiser: DenoiserTrainingConfig,
-    /// Train categorical subject/object pointers in addition to relation/evidence fields.
-    #[config(default = true)]
-    pub masked_pointer_training: bool,
     #[config(default = 1.0)]
     pub pointer_loss_weight: f64,
+    /// Re-DocRED-only auxiliary loss over every annotated mention boundary.
     #[config(default = 1.0)]
-    pub span_loss_weight: f64,
+    pub mention_boundary_loss_weight: f64,
     #[config(default = 0.1)]
     pub energy_rank_weight: f64,
     #[config(default = 1.0)]
     pub energy_rank_margin: f64,
-    /// Fixed remains selected until the native held-out adaptive stopping gate passes.
-    #[config(default = false)]
-    pub adaptive_refinement: bool,
-    /// Self-conditioned fraction: 0 until the loss plateaus, then a linear ramp (spec §8.1).
-    #[config(
-        default = "SelfConditioningConfig::new().with_final_fraction(0.5).with_window(25).with_ramp_steps(100)"
-    )]
-    pub self_conditioning: SelfConditioningConfig,
     /// Seed of parameter initialization.
     #[config(default = 17)]
     pub model_seed: u64,
@@ -187,7 +179,7 @@ pub struct TrainConfig {
     /// Seed of the held-out synthetic split.
     #[config(default = 2)]
     pub heldout_seed: u64,
-    /// Seed of batch sampling, annotation corruption and self-conditioning draws.
+    /// Seed of batch sampling and the training refinement horizon.
     #[config(default = 3)]
     pub sampling_seed: u64,
     #[config(default = 4000)]
@@ -227,14 +219,14 @@ pub struct RelationExtractorConfig {
     /// spec §13 `denoiser`.
     pub denoiser: AnnotationDenoiserConfig,
     pub train: TrainConfig,
-    #[config(default = "SpanProposerConfig::new()")]
-    pub span_proposer: SpanProposerConfig,
     #[config(default = "EnergyGuidanceConfig::new(512, 5)")]
     pub energy: EnergyGuidanceConfig,
     #[config(default = "GuidanceConfig::new()")]
     pub guidance: GuidanceConfig,
-    #[config(default = "\"multilingual_diffusion_relation_extractor_v1_1_agent_locked\".to_string()")]
+    #[config(default = "\"multilingual_diffusion_relation_extractor_exp004\".to_string()")]
     pub model: String,
+    #[config(default = "LEARNED_OUTPUT_POLICY.to_string()")]
+    pub learned_output_policy: String,
 }
 
 /// An inconsistent configuration.
@@ -267,7 +259,7 @@ impl RelationExtractorConfig {
         let encoder = EncoderConfig::new()
             .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(text.vocab_size));
         let train = TrainConfig::new().with_denoiser(
-            DenoiserTrainingConfig::new(dre_relations::CorruptionConfig::new()).with_no_relation_label(no_relation),
+            DenoiserTrainingConfig::new().with_no_relation_label(no_relation),
         );
         Self::new(
             text,
@@ -275,27 +267,31 @@ impl RelationExtractorConfig {
             encoder,
             PairEncoderConfig::new(),
             BaselineHeadConfig::new().with_labels(labels),
-            AnnotationDenoiserConfig::new().with_labels(labels),
+            AnnotationDenoiserConfig::new().with_labels(labels).with_refinement_steps(8),
             train,
         ).with_energy(EnergyGuidanceConfig::new(512, labels))
     }
 
     /// Checks that every section agrees on widths, vocabulary and label count.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.model != "multilingual_diffusion_relation_extractor_exp004" {
+            return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
+        }
+        if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
+            return Err(ConfigError::Train("checkpoint does not contain the current learned output architecture".into()));
+        }
         self.encoder.validate().map_err(|error| ConfigError::Encoder(error.to_string()))?;
         let check = |what, expected: usize, found: usize| {
             if expected == found { Ok(()) } else { Err(ConfigError::Mismatch { what, expected, found }) }
         };
         check("encoder vocabulary vs tokenizer", self.text.vocab_size, self.encoder.embedding.vocab_size)?;
+        check("refinement rounds",8,self.denoiser.refinement_steps)?;
+        check("maximum refinement rounds",8,self.denoiser.max_refinement_steps)?;
         let d = self.encoder.backbone.d_model;
         check("pair encoder width", d, self.pairs.hidden)?;
         check("baseline head width", d, self.baseline.hidden)?;
         check("denoiser width", d, self.denoiser.hidden)?;
-        check("span proposer width", d, self.span_proposer.hidden)?;
         check("energy width", d, self.energy.hidden)?;
-        if self.span_proposer.entity_types > 0 {
-            check("proposer vs pair entity types", self.pairs.entity_types, self.span_proposer.entity_types)?;
-        }
         let labels = self.ontology.labels.len();
         check("baseline head labels", labels, self.baseline.labels)?;
         check("denoiser labels", labels, self.denoiser.labels)?;
@@ -303,6 +299,10 @@ impl RelationExtractorConfig {
         self.ontology.ontology().map_err(|error| ConfigError::Ontology(error.to_string()))?;
         let no_relation = self.ontology.no_relation_index().expect("checked by Ontology::new");
         check("NO_RELATION label index", no_relation, self.train.denoiser.no_relation_label)?;
+        if self.denoiser.source_queries.minimum == 0 || self.denoiser.source_queries.density_numerator == 0
+            || self.denoiser.source_queries.density_denominator == 0 {
+            return Err(ConfigError::Train("source query minimum and density numerator/denominator must be positive".into()));
+        }
         if self.train.pack_documents {
             let row = self.train.packed_row_tokens;
             if row < self.train.max_document_tokens || row > self.encoder.max_tokens {
@@ -314,10 +314,11 @@ impl RelationExtractorConfig {
         }
         if !(2..=8).contains(&self.guidance.energy_rerank_candidates)
             || self.guidance.max_component_slots == 0 || self.guidance.max_assignments == 0
+            || self.guidance.max_total_assignments == Some(0)
             || !self.guidance.energy_lambda.is_finite() || self.guidance.energy_lambda < 0.0 {
             return Err(ConfigError::Train("invalid guidance candidates, solver limits or energy scale".into()));
         }
-        for (name, weight) in [("pointer", self.train.pointer_loss_weight), ("span", self.train.span_loss_weight),
+        for (name, weight) in [("pointer", self.train.pointer_loss_weight), ("mention boundary", self.train.mention_boundary_loss_weight),
             ("energy", self.train.energy_rank_weight), ("energy margin", self.train.energy_rank_margin)] {
             if !weight.is_finite() || weight < 0.0 { return Err(ConfigError::Train(format!("invalid {name} weight {weight}"))); }
         }
@@ -332,10 +333,6 @@ impl RelationExtractorConfig {
         DenoiseSchedule { slot_chunk: self.train.slot_chunk, ..self.denoiser.schedule() }
     }
 
-    pub fn refinement_policy(&self) -> RefinementPolicy {
-        if self.train.adaptive_refinement { RefinementPolicy::Adaptive(AdaptiveConfig::default()) }
-        else { RefinementPolicy::Fixed }
-    }
 
     pub fn no_relation_label(&self) -> usize {
         self.train.denoiser.no_relation_label
@@ -354,16 +351,92 @@ mod tests {
     fn production_feature_config_round_trip_and_invariants() {
         let mut config = RelationExtractorConfig::for_tokenizer(
             TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
-        assert_eq!(config.refinement_policy(),RefinementPolicy::Fixed);
-        config.train.adaptive_refinement = true;
+        assert_eq!(config.denoiser.refinement_steps,8);
+        assert_eq!(config.denoiser.max_refinement_steps,8);
         let json = serde_json::to_string(&config).unwrap();
         let restored: RelationExtractorConfig = serde_json::from_str(&json).unwrap();
         restored.validate().unwrap();
-        assert!(matches!(restored.refinement_policy(),RefinementPolicy::Adaptive(_)));
-        config.span_proposer.entity_types = config.pairs.entity_types + 1;
-        assert!(matches!(config.validate(),Err(ConfigError::Mismatch {what:"proposer vs pair entity types",..})));
-        config.span_proposer.entity_types = 0;
+        assert_eq!(restored.schedule().steps,8);
+        for (rounds,maximum,what) in [(4,8,"refinement rounds"),(8,4,"maximum refinement rounds")] {
+            let mut invalid=config.clone();
+            invalid.denoiser.refinement_steps=rounds;
+            invalid.denoiser.max_refinement_steps=maximum;
+            assert!(matches!(invalid.validate(),Err(ConfigError::Mismatch {what:found,..}) if found==what));
+        }
         config.energy.labels += 1;
         assert!(matches!(config.validate(),Err(ConfigError::Mismatch {what:"energy labels",..})));
     }
+
+    #[test]
+    fn exp004_source_query_configuration_round_trip_and_positive_inputs() {
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
+        config.denoiser.source_queries.minimum=64;
+        config.denoiser.source_queries.density_numerator=1;
+        config.denoiser.source_queries.density_denominator=16;
+        let restored:RelationExtractorConfig=serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.denoiser.source_queries.count(1025),65);
+        config.denoiser.source_queries.density_denominator=0;
+        assert!(matches!(config.validate(),Err(ConfigError::Train(_))));
+    }
+
+    #[test]
+    fn exp004_normal_loading_rejects_legacy_architecture() {
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
+        config.validate().unwrap();
+        config.model="legacy".into();
+        assert!(matches!(config.validate(),Err(ConfigError::Train(message)) if message.contains("explicit EXP-004 import")));
+    }
+
+    #[test]
+    fn exp004_learned_output_policy_is_required_and_exact_on_native_configs() {
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
+        assert_eq!(config.learned_output_policy,LEARNED_OUTPUT_POLICY);
+        let mut value=serde_json::to_value(&config).unwrap();
+        value.as_object_mut().unwrap().remove("learned_output_policy");
+        assert!(serde_json::from_value::<RelationExtractorConfig>(value).is_err(),"old native architecture must not initialize new heads silently");
+        config.learned_output_policy="learned_output_heads_v1".into();
+        assert!(matches!(config.validate(),Err(ConfigError::Train(_))),"four-head bundles must not initialize the fifth head");
+        config.learned_output_policy="pre_learned_outputs".into();
+        assert!(matches!(config.validate(),Err(ConfigError::Train(_))));
+        config.learned_output_policy=LEARNED_OUTPUT_POLICY.into();
+        config.validate().unwrap();
+    }
+
+    #[test]
+    fn exp004_guidance_has_no_optional_hard_constraint_switch() {
+        let expected=serde_json::to_value(GuidanceConfig::new()).unwrap();
+        assert!(expected.get("constraints_enabled").is_none());
+        for obsolete_value in [false,true] {
+            let mut legacy=expected.clone();
+            legacy["constraints_enabled"]=serde_json::Value::Bool(obsolete_value);
+            let config:GuidanceConfig=serde_json::from_value(legacy).unwrap();
+            assert_eq!(serde_json::to_value(config).unwrap(),expected);
+        }
+    }
+
+    #[test]
+    fn exp004_training_config_contains_only_active_refinement_controls() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),
+            OntologyConfig::synthetic(),
+        );
+        config.validate().unwrap();
+        let serialized=serde_json::to_value(&config).unwrap();
+        for field in ["corruption","self_condition_temperature","self_condition_from_prior",
+            "unroll_refinement","randomize_chain_length","refinement_chain_steps"] {
+            assert!(serialized["train"]["denoiser"].get(field).is_none(),"retired field {field}");
+        }
+        assert!(serialized["train"].get("self_conditioning").is_none());
+        assert!(serialized["train"].get("adaptive_refinement").is_none());
+        let restored:RelationExtractorConfig=serde_json::from_value(serialized).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.schedule().steps,8);
+        assert_eq!(restored.train.denoiser.detach_between_steps,config.train.denoiser.detach_between_steps);
+        assert_eq!(restored.train.denoiser.no_relation_label,config.train.denoiser.no_relation_label);
+    }
+
 }

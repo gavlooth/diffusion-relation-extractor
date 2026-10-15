@@ -46,7 +46,11 @@ X'_t  = Q_t X_t + γ_l b_t f_tᵀ
 ```
 
 **Stream init** (spec §1.2): `X_ts = scale_s ⊙ e_t + offset_s`, `scale, offset ∈ R[4, d]` trainable,
-initialized `N(1, 0.02²)` and `N(0, 0.02²)`; multiplied by the valid mask so padding is exactly 0.
+initialized `N(1, 0.02²)` and `N(0, 0.02²)`. Padded input features are selected to zero before the
+trainable multiplication; initialized padded streams are then selected to zero again, removing the offsets.
+This keeps inactive NaN/Inf values out of scale gradients rather than relying on multiplication by zero.
+The CPU regression `exp004_ohc_stream_init_dirty_padding_preserves_parameter_gradients_cpu` compares clean
+and dirty padding through the actual initializer, including empty physical rows and all-inactive inputs.
 
 **Readout** for `H_early` / `H_final` (spec §4; Megatron hybrid stack `learned_output_contract` followed by the final norm):
 

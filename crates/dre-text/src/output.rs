@@ -32,6 +32,12 @@ pub struct RelationOutput {
     pub subject_entity_id: String,
     pub predicate_id: String,
     pub object_entity_id: String,
+    /// The actual mention intervals used for this fact, independently of entity grouping.
+    pub subject_span:ByteSpan,
+    pub object_span:ByteSpan,
+    /// Raw learned fact-correctness probability, never a relation temperature.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub fact_probability:Option<f32>,
     /// Validation-calibrated probability. Absent until an extraction calibration is applied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f32>,
@@ -132,6 +138,9 @@ impl AnnotationOverlay {
                 subject_entity_id: self.entity(subject).id().to_owned(),
                 predicate_id: self.ontology().label(predicate).to_owned(),
                 object_entity_id: self.entity(object).id().to_owned(),
+                subject_span:self.entity(subject).mentions()[0],
+                object_span:self.entity(object).mentions()[0],
+                fact_probability:None,
                 confidence: None,
                 raw_score: slot.confidence(),
                 evidence: evidence.clone(),

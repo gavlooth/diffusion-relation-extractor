@@ -1,0 +1,391 @@
+//! Rare-spike and fatal-gradient diagnostics never change the training objective or optimizer update.
+//! Two nonfatal pre-step bundles are retained; a fatal failure always preserves its own replay state.
+use super::*;
+use std::collections::VecDeque;
+use std::io::{Read, Seek, SeekFrom};
+
+const WINDOW: usize = 31;
+const MULTIPLIER: f64 = 50.0;
+const SNAPSHOTS: usize = 2;
+
+pub(super) struct GradientDiagnostics {
+    history: VecDeque<f64>,
+    root: PathBuf,
+}
+impl GradientDiagnostics {
+    pub(super) fn new(output: &Path, next_step: usize) -> Result<Self,String> {
+        let mut history = VecDeque::with_capacity(WINDOW);
+        let path = output.join("metrics.jsonl");
+        match File::open(&path) {
+            Ok(mut file) => {
+                // Read recent bytes at cold start; a leading partial JSON line is intentionally ignored.
+                let length = file.metadata().map_err(|e|e.to_string())?.len();
+                file.seek(SeekFrom::Start(length.saturating_sub(256*1024))).map_err(|e|e.to_string())?;
+                let mut bytes = Vec::with_capacity(length.min(256*1024) as usize);
+                file.read_to_end(&mut bytes).map_err(|e|e.to_string())?;
+                let mut seen = HashSet::new();
+                for line in String::from_utf8_lossy(&bytes).lines().rev() {
+                    let Ok(row) = serde_json::from_str::<Value>(line) else {continue;};
+                    let Some(step) = row["step"].as_u64() else {continue;};
+                    if row["kind"]!="step" || row["phase"]!=2 || step>next_step as u64 || !seen.insert(step) {continue;}
+                    if let Some(norm) = row["gradient_norm"].as_f64().filter(|n|n.is_finite() && *n>=0.0) {
+                        history.push_front(norm);
+                        if history.len()==WINDOW {break;}
+                    }
+                }
+            }
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound => {},
+            Err(error) => return Err(format!("{}: {error}",path.display())),
+        }
+        Ok(Self {history,root:output.join("diagnosis")})
+    }
+
+    pub(super) fn baseline(&self, norm: f64) -> Option<f64> {
+        if self.history.is_empty() || !norm.is_finite() {return None;}
+        let mut sorted = [0.0;WINDOW];
+        let n = self.history.len();
+        for (target,&value) in sorted.iter_mut().zip(&self.history) {*target=value;}
+        sorted[..n].sort_unstable_by(f64::total_cmp);
+        let median = if n%2==0 {(sorted[n/2-1]+sorted[n/2])*0.5} else {sorted[n/2]};
+        (norm>median*MULTIPLIER).then_some(median)
+    }
+
+    pub(super) fn record(&mut self,norm:f64) {
+        if norm.is_finite() && norm>=0.0 {
+            if self.history.len()==WINDOW {self.history.pop_front();}
+            self.history.push_back(norm);
+        }
+    }
+
+    pub(super) fn snapshot_root(&self) -> Option<PathBuf> {
+        (0..SNAPSHOTS).map(|i|self.root.join(format!("gradient-spike-{i}")))
+            .find(|path|!path.join("latest").is_dir())
+    }
+
+    pub(super) fn failure_snapshot_root(&self,step:usize)->PathBuf {
+        if let Some(root)=self.snapshot_root() {return root;}
+        for suffix in 0usize.. {
+            let root=self.root.join(format!("gradient-nonfinite-{step}-{suffix}"));
+            if !root.exists() {return root;}
+        }
+        unreachable!("a finite directory inventory cannot occupy every usize suffix")
+    }
+}
+
+struct GroupNorms<'a> {
+    gradients: &'a GradientsParams,
+    path: Vec<String>,
+    squares: BTreeMap<String,Tensor<1>>,
+}
+impl ModuleVisitor for GroupNorms<'_> {
+    fn enter_module(&mut self,name:&str,_container:&str) {self.path.push(name.into());}
+    fn exit_module(&mut self,_name:&str,_container:&str) {self.path.pop();}
+    fn visit_float<const D:usize>(&mut self,parameter:&Param<Tensor<D>>) {
+        if let Some(gradient)=self.gradients.get::<D>(parameter.id) {
+            let name=self.path.iter().take(2).cloned().collect::<Vec<_>>().join(".");
+            let square=gradient.square().sum();
+            let square=match self.squares.remove(&name) {Some(old)=>old+square,None=>square};
+            self.squares.insert(name,square);
+        }
+    }
+}
+
+/// Weighted terms of [`JointObjective`], in the order they are reported; their sum is the training loss.
+pub(super) const COMPONENTS: [&str; 11] = [
+    "relation", "evidence", "pointer", "mention", "energy",
+    "boundary_pair", "fact_output", "duplicate_fact", "same_entity", "remask", "settled",
+];
+
+/// One reported term of the objective (`"total"` is the training loss itself).
+pub(super) fn objective_component(objective: &JointObjective, component: &str) -> Tensor<1> {
+    match component {
+        "relation" => objective.relation.clone(),
+        "evidence" => objective.evidence.clone(),
+        "pointer" => objective.pointer.clone(),
+        "mention" => objective.mention.clone(),
+        "energy" => objective.energy.clone(),
+        "boundary_pair" => objective.boundary_pair.clone(),
+        "fact_output" => objective.fact_output.clone(),
+        "duplicate_fact" => objective.duplicate_fact.clone(),
+        "same_entity" => objective.same_entity.clone(),
+        "remask" => objective.remask.clone(),
+        "settled" => objective.settled.clone(),
+        "total" => objective.total.clone(),
+        other => panic!("unknown objective component {other}"),
+    }
+}
+/// Match the production pre-backward readback, including release of unrelated objective handles.
+pub(super) fn replay_objective(objective:JointObjective,component:&str)->Result<(Tensor<1>,f64),String> {
+    let loss=objective_component(&objective,component);
+    let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.relation.inner(),
+        objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
+        objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
+        objective.remask.inner(),objective.settled.inner(),objective.policy_metric_counts.inner().flatten::<1>(0,1),
+        objective.fact_output_soft_f1.inner()],0));
+    drop(objective.total);
+    if values.iter().any(|value|!value.is_finite()) {return Err(format!("nonfinite objective readback: {values:?}"));}
+    let index=if component=="total" {0}else{1+COMPONENTS.iter().position(|&name|name==component).unwrap()};
+    Ok((loss,f64::from(values[index])))
+}
+
+
+pub(super) fn diagnostic_number(value:f64)->Value {
+    if value.is_nan() {json!("NaN")}
+    else if value==f64::INFINITY {json!("+Infinity")}
+    else if value==f64::NEG_INFINITY {json!("-Infinity")}
+    else {json!(value)}
+}
+
+pub(super) fn loss_values(total:f64,components:[f64;COMPONENTS.len()])->Value {
+    let mut values=serde_json::Map::new();values.insert("total".into(),diagnostic_number(total));
+    for (&component,value) in COMPONENTS.iter().zip(components) {
+        values.insert(component.into(),diagnostic_number(value));
+    }
+    Value::Object(values)
+}
+
+pub(super) fn physical_plans(plans:&[PlannedMicrobatch],rng_seed:u64,step:usize)->Vec<Value> {
+    plans.iter().enumerate().map(|(micro,physical)|json!({
+        "microbatch":micro,"seed":seed(rng_seed,step,micro),"placement":physical.placement,
+        "tokens_per_row":physical.tokens,"queries_per_row":physical.slots_per_row,
+        "oversized_document":physical.oversized_document})).collect()
+}
+
+pub(super) fn plan_identity(plans:&[Value])->Result<String,String> {
+    let bytes=serde_json::to_vec(plans).map_err(|error|error.to_string())?;
+    Ok(dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes)))
+}
+
+pub(super) fn invalid_probability_snapshot_root(output:&Path,step:usize)->PathBuf {
+    let diagnosis=output.join("diagnosis");
+    for suffix in 0usize.. {
+        let root=diagnosis.join(format!("invalid-probability-{step}-{suffix}"));
+        if !root.exists() {return root;}
+    }
+    unreachable!("a finite directory inventory cannot occupy every usize suffix")
+}
+
+/// Preserve only the typed invalid-probability failure; all other validation errors pass unchanged.
+pub(super) fn capture_invalid_probability(error:String,capture:impl FnOnce(&str)->Result<PathBuf,String>)->String {
+    let prefix=crate::train::production_checkpoint::INVALID_PROBABILITY_OUTPUT;
+    if !error.contains(prefix) {return error;}
+    match capture(&error) {
+        Ok(path)=>format!("{prefix} {error}; exact evaluation checkpoint: {}",path.display()),
+        Err(failure)=>format!("{prefix} {error}; evaluation checkpoint capture failed: {failure}"),
+    }
+}
+
+/// Inspect raw gradient values only on a diagnostic path, with one scalar-count readback.
+pub(super) fn nonfinite_parameters(model:&impl Module,gradients:&GradientsParams)->Result<Value,String> {
+    struct Visitor<'a> {
+        gradients:&'a GradientsParams,path:Vec<String>,metadata:Vec<(String,String,Vec<usize>)>,
+        counts:Vec<Tensor<1,Int>>,
+    }
+    impl ModuleVisitor for Visitor<'_> {
+        fn enter_module(&mut self,name:&str,_container:&str) {self.path.push(name.into());}
+        fn exit_module(&mut self,_name:&str,_container:&str) {self.path.pop();}
+        fn visit_float<const D:usize>(&mut self,parameter:&Param<Tensor<D>>) {
+            let Some(gradient)=self.gradients.get::<D>(parameter.id) else {return;};
+            self.metadata.push((self.path.join("."),parameter.id.val().to_string(),gradient.dims().to_vec()));
+            self.counts.push(gradient.clone().is_nan().int().sum());
+            self.counts.push(gradient.is_inf().int().sum());
+        }
+    }
+    let mut visitor=Visitor {gradients,path:Vec::new(),metadata:Vec::new(),counts:Vec::new()};
+    model.visit(&mut visitor);
+    let checked=visitor.metadata.len();
+    let counts=if visitor.counts.is_empty() {Vec::new()}else{
+        Tensor::cat(visitor.counts,0).into_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?
+    };
+    let mut offending=Vec::new();let mut nan_elements=0u64;let mut infinite_elements=0u64;
+    for ((path,id,shape),counts) in visitor.metadata.into_iter().zip(counts.chunks_exact(2)) {
+        let nan=counts[0] as u64;let infinite=counts[1] as u64;
+        nan_elements+=nan;infinite_elements+=infinite;
+        if nan+infinite>0 {
+            let end=path.match_indices('.').nth(1).map_or(path.len(),|(index,_)|index);
+            offending.push(json!({"path":path,"parameter_group":&path[..end],"parameter_id":id,"shape":shape,
+                "nan_elements":nan,"infinite_elements":infinite}));
+        }
+    }
+    Ok(json!({"checked_parameters":checked,"nonfinite_parameters":offending,
+        "nan_elements":nan_elements,"infinite_elements":infinite_elements}))
+}
+
+/// Recompute one attached graph per component and physical microbatch, never reusing a consumed tape.
+/// Only one component's gradients stay live; each completed report is flushed before the next forward.
+/// The caller either applies its original clipped gradients or aborts, never these diagnostic gradients.
+pub(super) fn component_norms(
+    model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
+    plans:&[PlannedMicrobatch],state:&ResumeState,pad:u32,
+    recovery:&super::super::production_recovery::AllocationRecovery,device:&Device,metrics:&mut File,
+)->Result<Value,String> {
+    let hash=super::super::production_recovery::batch_identity(examples);
+    let mut report=serde_json::Map::new();
+    for &component in &COMPONENTS {
+        let mut accumulated=GradientsAccumulator::<RelationExtractor>::new();let mut value=0.0;let mut active=false;
+        for (micro,physical) in plans.iter().enumerate() {
+            log(metrics,json!({"kind":"gradient_component_begin","step":state.next_step,
+                "batch_hash":hash,"component":component,"microbatch":micro}))?;
+            recovery.enter(&hash,state.next_step,physical,examples);
+            device.seed(seed(state.rng_seed,state.next_step,micro));
+            let objective=phase2_objective(model,config,examples,physical,state.next_step,state.rng_seed,pad,examples.len(),device)?;
+            let (loss,weighted_loss)=replay_objective(objective,component)?;
+            value+=weighted_loss;
+            if !loss.is_tracked() {recovery.leave();continue;}
+            active=true;
+            let fresh=GradientsParams::from_grads(loss.backward(),model);
+            super::super::production_recovery::assert_gradient_shapes(model,&fresh);
+            accumulated.accumulate(model,fresh);
+            let gradients=accumulated.grads();
+            recovery.finish_microbatch(model,&gradients);
+            accumulated.accumulate(model,gradients);
+        }
+        let entry=if !active {
+            json!({"weighted_loss":diagnostic_number(value),"gradient_norm":0.0,"parameter_groups":{}})
+        } else {
+            let gradients=accumulated.grads();
+            let norm=super::super::training_loop::global_gradient_norm(model,&gradients);
+            let nonfinite=if norm.is_finite() {None}else{Some(nonfinite_parameters(model,&gradients)?)};
+            let mut groups=GroupNorms {gradients:&gradients,path:Vec::new(),squares:BTreeMap::new()};
+            model.visit(&mut groups);
+            let groups:BTreeMap<_,_>=groups.squares.into_iter().map(|(name,square)|
+                (name,diagnostic_number(f64::from(square.into_scalar::<f32>()).sqrt()))).collect();
+            json!({"weighted_loss":diagnostic_number(value),"gradient_norm":diagnostic_number(norm),
+                "parameter_groups":groups,"nonfinite_gradients":nonfinite})
+        };
+        log(metrics,json!({"kind":"gradient_component","step":state.next_step,
+            "batch_hash":hash,"component":component,"diagnostics":entry}))?;
+        report.insert(component.into(),entry);
+    }
+    Ok(Value::Object(report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn median_excludes_current_and_resists_outliers() {
+        let mut diagnostic=GradientDiagnostics {history:VecDeque::new(),root:PathBuf::new()};
+        assert_eq!(diagnostic.baseline(10000.0),None);
+        for norm in [1.0,2.0,3.0,4.0,5.0] {diagnostic.record(norm);}
+        assert_eq!(diagnostic.baseline(150.0),None);
+        assert_eq!(diagnostic.baseline(151.0),Some(3.0));
+        diagnostic.record(10000.0);
+        assert_eq!(diagnostic.baseline(176.0),Some(3.5));
+        for _ in 0..WINDOW {diagnostic.record(2.0);}
+        assert_eq!(diagnostic.history.len(),WINDOW);
+        assert_eq!(diagnostic.baseline(101.0),Some(2.0));
+    }
+    #[test]
+    fn resume_history_uses_last_committed_branch_and_ignores_future_rows() {
+        let root=std::env::temp_dir().join(format!("dre-gradient-history-{}",std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let rows=[
+            json!({"kind":"step","phase":1,"step":1,"gradient_norm":9999.0}),
+            json!({"kind":"step","phase":2,"step":2,"gradient_norm":2.0}),
+            json!({"kind":"step","phase":2,"step":3,"gradient_norm":3000.0}),
+            json!({"kind":"step","phase":2,"step":3,"gradient_norm":4.0}),
+            json!({"kind":"step","phase":2,"step":4,"gradient_norm":9999.0}),
+        ];
+        let text=rows.iter().map(|row|format!("{row}\n")).collect::<String>();
+        std::fs::write(root.join("metrics.jsonl"),text).unwrap();
+        let diagnostic=GradientDiagnostics::new(&root,3).unwrap();
+        assert_eq!(diagnostic.history,VecDeque::from([2.0,4.0]));
+        assert_eq!(diagnostic.baseline(151.0),Some(3.0));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn snapshot_inventory_never_overwrites_two_retained_bundles() {
+        let root=std::env::temp_dir().join(format!("dre-gradient-inventory-{}",std::process::id()));
+        let diagnostic=GradientDiagnostics {history:VecDeque::new(),root:root.clone()};
+        let first=diagnostic.snapshot_root().unwrap();
+        std::fs::create_dir_all(first.join("latest")).unwrap();
+        let second=diagnostic.snapshot_root().unwrap();
+        assert_ne!(first,second);
+        std::fs::create_dir_all(second.join("latest")).unwrap();
+        assert_eq!(diagnostic.snapshot_root(),None);
+        assert!(first.join("latest").is_dir());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exp004_fatal_gradient_snapshot_preserves_existing_spike_evidence_cpu() {
+        let root=std::env::temp_dir().join(format!("dre-fatal-gradient-inventory-{}",std::process::id()));
+        let diagnostic=GradientDiagnostics {history:VecDeque::new(),root:root.clone()};
+        let first=diagnostic.failure_snapshot_root(5267);std::fs::create_dir_all(first.join("latest")).unwrap();
+        let second=diagnostic.failure_snapshot_root(5267);std::fs::create_dir_all(second.join("latest")).unwrap();
+        assert_ne!(first,second);assert_eq!(diagnostic.snapshot_root(),None);
+        let fatal=diagnostic.failure_snapshot_root(5267);std::fs::create_dir_all(fatal.join("latest")).unwrap();
+        let next=diagnostic.failure_snapshot_root(5267);
+        assert_ne!(fatal,next);assert_ne!(fatal,first);assert_ne!(fatal,second);
+        assert!(first.join("latest").is_dir()&&second.join("latest").is_dir()&&fatal.join("latest").is_dir());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn exp004_nonfinite_gradient_report_identifies_exact_parameter_paths_and_counts_cpu() {
+        #[derive(Module,Debug)]
+        struct Head {weight:Param<Tensor<2>>,bias:Param<Tensor<1>>}
+        #[derive(Module,Debug)]
+        struct Model {head:Head}
+        let device=Device::ndarray();
+        let model=Model {head:Head {weight:Param::from_tensor(Tensor::zeros([2,2],&device)),
+            bias:Param::from_tensor(Tensor::zeros([2],&device))}};
+        let mut gradients=GradientsParams::new();
+        gradients.register(model.head.weight.id,Tensor::<2>::from_data(
+            TensorData::new(vec![f32::NAN,f32::INFINITY,f32::NEG_INFINITY,2.0],[2,2]),&device));
+        gradients.register(model.head.bias.id,Tensor::<1>::from_floats([f32::MAX,1.0],&device));
+        let report=nonfinite_parameters(&model,&gradients).unwrap();
+        assert_eq!(report["checked_parameters"],2);assert_eq!(report["nan_elements"],1);
+        assert_eq!(report["infinite_elements"],2);
+        let bad=report["nonfinite_parameters"].as_array().unwrap();assert_eq!(bad.len(),1);
+        assert_eq!(bad[0]["path"],"head.weight");assert_eq!(bad[0]["shape"],json!([2,2]));
+        assert_eq!(bad[0]["parameter_group"],"head.weight");
+        assert_eq!(bad[0]["parameter_id"],model.head.weight.id.val().to_string());
+        assert_eq!(bad[0]["nan_elements"],1);assert_eq!(bad[0]["infinite_elements"],2);
+        let original=host(gradients.get::<2>(model.head.weight.id).unwrap());
+        assert!(original[0].is_nan());assert_eq!(original[1],f32::INFINITY);
+        assert_eq!(original[2],f32::NEG_INFINITY);assert_eq!(original[3],2.0);
+        let empty=nonfinite_parameters(&model,&GradientsParams::new()).unwrap();
+        assert_eq!(empty["checked_parameters"],0);assert_eq!(empty["nonfinite_parameters"],json!([]));
+    }
+
+    #[test]
+    fn exp004_diagnostic_nonfinite_numbers_never_disappear_as_json_null_cpu() {
+        assert_eq!(diagnostic_number(f64::NAN),json!("NaN"));
+        assert_eq!(diagnostic_number(f64::INFINITY),json!("+Infinity"));
+        assert_eq!(diagnostic_number(f64::NEG_INFINITY),json!("-Infinity"));
+        assert_eq!(diagnostic_number(3.5),json!(3.5));
+        let mut components=[0.0;COMPONENTS.len()];components[0]=f64::NAN;components[10]=f64::INFINITY;
+        let losses=loss_values(2.0,components);
+        assert_eq!(losses.as_object().unwrap().len(),12);assert_eq!(losses["total"],2.0);
+        assert_eq!(losses["relation"],"NaN");assert_eq!(losses["settled"],"+Infinity");assert_eq!(losses["pointer"],0.0);
+    }
+
+    #[test]
+    fn exp004_invalid_probability_capture_is_narrow_and_always_terminal_cpu() {
+        let ordinary="validation data file is missing".to_owned();
+        assert_eq!(capture_invalid_probability(ordinary.clone(),|_|panic!("unrelated errors must not create captures")),ordinary);
+        let prefix=crate::train::production_checkpoint::INVALID_PROBABILITY_OUTPUT;
+        let typed=format!("ProvidedEntities/doc: {prefix} output: confidence 1.0684011 is not in [0, 1]");
+        let calls=std::cell::Cell::new(0);
+        let result=capture_invalid_probability(typed.clone(),|reason| {
+            calls.set(calls.get()+1);assert_eq!(reason,typed);
+            Ok(PathBuf::from("diagnosis/exact-evaluation/latest"))
+        });
+        assert_eq!(calls.get(),1);assert!(result.starts_with(prefix));
+        assert!(result.contains("1.0684011")&&result.contains("exact-evaluation/latest"));
+        let failed=capture_invalid_probability(typed,|_|Err("disk write failed".into()));
+        assert!(failed.starts_with(prefix)&&failed.contains("disk write failed"));
+    }
+
+    #[test]
+    fn exp004_invalid_probability_snapshot_never_overwrites_an_earlier_capture_cpu() {
+        let output=std::env::temp_dir().join(format!("dre-invalid-probability-capture-{}",std::process::id()));
+        let first=invalid_probability_snapshot_root(&output,5300);std::fs::create_dir_all(first.join("latest")).unwrap();
+        std::fs::write(first.join("evidence"),b"keep").unwrap();
+        let second=invalid_probability_snapshot_root(&output,5300);
+        assert_ne!(first,second);assert!(!second.exists());assert_eq!(std::fs::read(first.join("evidence")).unwrap(),b"keep");
+        std::fs::remove_dir_all(output).unwrap();
+    }
+}

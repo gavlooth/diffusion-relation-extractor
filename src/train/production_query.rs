@@ -1,0 +1,739 @@
+//! EXP-004 source-query and fixed-endpoint training, with one encoder pass per physical batch.
+use super::*;
+use std::collections::BTreeSet;
+use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
+use dre_relations::training::query::{QueryGold,QueryMatching,QuerySupervision,SpanTarget,MentionBoundaryDocument,match_queries};
+use dre_relations::training::query_chain::{QueryForwardInputs,QueryLossDocument,QueryScoreCache};
+
+#[path="production_head_targets.rs"]
+mod head_targets;
+#[path="production_learned_heads.rs"]
+mod learned_heads;
+#[path="production_remask_targets.rs"]
+mod remask_targets;
+
+pub(crate) struct JointObjective {
+    pub total:Tensor<1>,pub relation:Tensor<1>,pub evidence:Tensor<1>,pub pointer:Tensor<1>,
+    pub mention:Tensor<1>,pub energy:Tensor<1>,
+    pub boundary_pair:Tensor<1>,pub fact_output:Tensor<1>,pub duplicate_fact:Tensor<1>,pub same_entity:Tensor<1>,
+    pub remask:Tensor<1>,pub settled:Tensor<1>,
+    /// Diagnostic only: same physical-mode/document-weighted sum as the Fact loss, not a pooled F1.
+    pub fact_output_soft_f1:Tensor<1>,
+    pub head_known:[usize;6],pub head_positive:[usize;6],pub tokens:usize,pub slots:usize,
+    pub remask_known:[[usize;6];8],pub remask_positive:[[usize;6];8],
+    pub settled_known:[usize;8],pub settled_positive:[usize;8],pub policy_metric_counts:Tensor<2>,
+    pub matched:usize,pub overflow:usize,pub unavailable:usize,pub supervised:usize,
+    pub unavailable_mentions:usize,
+    pub proposed_documents:usize,pub provided_documents:usize,
+}
+
+impl JointObjective {
+    fn zero(device:&Device,tokens:usize)->Self {
+        let zero=||Tensor::zeros([1],device);
+        Self {total:zero(),relation:zero(),evidence:zero(),pointer:zero(),mention:zero(),energy:zero(),
+            boundary_pair:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),remask:zero(),settled:zero(),
+            fact_output_soft_f1:zero(),
+            head_known:[0;6],head_positive:[0;6],remask_known:[[0;6];8],remask_positive:[[0;6];8],
+            settled_known:[0;8],settled_positive:[0;8],policy_metric_counts:Tensor::zeros([8,14],device),
+            tokens,slots:0,matched:0,overflow:0,unavailable:0,unavailable_mentions:0,supervised:0,
+            proposed_documents:0,provided_documents:0}
+    }
+}
+
+fn empty_partial_batch(examples:&[ProductionExample],physical:&PlannedMicrobatch,device:&Device)->Option<JointObjective> {
+    if !physical.placement.iter().flatten().all(|&index|examples[index].record.source!="redocred"
+        && examples[index].record.relations.is_empty()&&examples[index].record.entities.is_empty()) {return None;}
+    let mut result=JointObjective::zero(device,physical.placement.iter().flatten().map(|&index|examples[index].tokenized.len()).sum());
+    result.proposed_documents=physical.placement.iter().flatten().count();
+    Some(result)
+}
+
+fn provided_episode(example:&ProductionExample,step:usize,rng_seed:u64)->bool {
+    if example.candidate_pairs.is_empty() {return false;}
+    let identity=dre_text::source::sha256(example.record.id.as_bytes());
+    (u64::from(identity[0])^rng_seed^step as u64)&1==0
+}
+
+pub(super) fn phase2_slot_count(example:&ProductionExample,config:&RelationExtractorConfig,step:usize,rng_seed:u64)->usize {
+    if provided_episode(example,step,rng_seed) {example.candidate_pairs.len()}
+    else {config.denoiser.source_queries.count(example.tokenized.len())}
+}
+
+pub(crate) fn phase2_plans(examples:&[ProductionExample],config:&RelationExtractorConfig,limits:&MicrobatchLimits,
+    step:usize,rng_seed:u64)->Result<Vec<PlannedMicrobatch>,String> {
+    let lengths=examples.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>();
+    let queries=examples.iter().map(|example|phase2_slot_count(example,config,step,rng_seed)).collect::<Vec<_>>();
+    plan_query_microbatches(&lengths,&queries,limits)
+}
+
+fn exact_span(context:&SourcePointerContext,row:usize,document:usize,start:usize,end:usize)->Vec<SpanTarget> {
+    context.span_endpoints(row,document,start,end).into_iter().map(|[start,end]|SpanTarget {start,end}).collect()
+}
+
+fn entity_spans(example:&ProductionExample,context:&SourcePointerContext,row:usize,document:usize)->Vec<Vec<SpanTarget>> {
+    example.record.entities.iter().map(|entity|entity.mentions.iter().flat_map(|mention|
+        exact_span(context,row,document,mention.start,mention.end)).collect()).collect()
+}
+
+fn provided_observation(entities:&[Vec<SpanTarget>],subject:usize,object:usize)->([Option<PointerEndpoint>;4],bool) {
+    let subject=entities[subject].first();let object=entities[object].first();
+    ([subject.map(|span|span.start),subject.map(|span|span.end),
+        object.map(|span|span.start),object.map(|span|span.end)],subject.is_none()||object.is_none())
+}
+
+fn released_gold(example:&ProductionExample,entities:&[Vec<SpanTarget>],config:&RelationExtractorConfig,first_token:usize)
+    ->(Vec<head_targets::GoldTriple>,Vec<QueryGold>) {
+    let released=example.record.relations.iter().map(|relation|(relation.subject,relation.object,relation.label.as_str())).collect::<BTreeSet<_>>();
+    let mut targets=std::collections::BTreeMap::<(usize,usize,usize),Vec<(usize,usize)>>::new();
+    for target in &example.gold {
+        let key=(target.subject,target.object,target.label);
+        if !released.contains(&(target.subject,target.object,config.ontology.labels[target.label].as_str())) {continue;}
+        let evidence=targets.entry(key).or_default();
+        if let Some(span)=target.evidence {
+            let span=(first_token+span.start,first_token+span.end-1);
+            if !evidence.contains(&span) {evidence.push(span);}
+        }
+    }
+    targets.into_iter().map(|((subject,object,label),evidence)|(head_targets::GoldTriple {subject,object,label},QueryGold {
+        label,subject:entities[subject].clone(),object:entities[object].clone(),evidence,
+    })).unzip()
+}
+
+fn mention_documents(example:&ProductionExample,context:&SourcePointerContext,row:usize,document:usize,queries:usize)->(Vec<MentionBoundaryDocument>,usize) {
+    if example.record.source!="redocred" || queries==0 {return (Vec::new(),0);}
+    let all=example.record.entities.iter().flat_map(|entity|entity.mentions.iter().map(|mention|(mention.start,mention.end)))
+        .collect::<BTreeSet<_>>();
+    let mut unavailable=0;
+    let mentions=all.into_iter().filter_map(|(start,end)| {
+        let spans=exact_span(context,row,document,start,end);
+        if spans.is_empty() {unavailable+=1;None} else {Some(spans)}
+    }).collect();
+    (vec![MentionBoundaryDocument {row:0,queries:(0,queries),mentions}],unavailable)
+}
+
+struct PackedDocument {
+    example:usize,row:usize,document:usize,first_token:usize,
+    queries:std::ops::Range<usize>,provided:bool,
+}
+
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
+    physical:&PlannedMicrobatch,step:usize,rng_seed:u64,pad:u32,logical_documents:usize,device:&Device)->Result<JointObjective,String> {
+    if let Some(empty)=empty_partial_batch(examples,physical,device) {return Ok(empty);}
+    let placement=&physical.placement;
+    let real_documents=placement.iter().map(Vec::len).sum::<usize>();
+    let batch_context=profile::Context {step:Some(step),rows:Some(placement.len()),
+        documents:Some(real_documents),document_capacity:Some(real_documents.next_power_of_two()),
+        tokens:Some(physical.tokens),queries:Some(physical.slots_per_row),
+        mode:Some("physical_batch"),..Default::default()};
+    let input_profile=profile::begin("encoder_input_prepare",batch_context);
+    let (ids,layout,tokens)=physical_input_data(examples,physical,pad,true,device);
+    let input_ids=Tensor::<2,Int>::from_data(TensorData::new(ids,[placement.len(),physical.tokens]),device);
+    profile::finish_host(input_profile);
+    let encoder_profile=profile::begin("encoder_forward",batch_context);
+    let encoded=model.encode(&input_ids,&layout);
+    profile::finish(encoder_profile,|buffers| {
+        buffers.push(encoded.h_early.clone());buffers.push(encoded.h_final.clone());
+        buffers.push(encoded.relays_final.clone());
+    });
+    let mut result=JointObjective::zero(device,tokens);
+    let plan_profile=profile::begin("document_layout_and_plan",batch_context);
+    let mut documents=Vec::new();
+    let mut source_counts=Vec::new();let mut given_entities=Vec::new();let mut given_pairs=Vec::new();
+    let mut given_gold=Vec::new();
+    for (row,indices) in placement.iter().enumerate() {
+        let mut first_token=0;let mut source_query=0;let mut given_query=0;
+        let mut counts=Vec::new();let mut entities=Vec::new();let mut pairs=Vec::new();
+        for (document,&index) in indices.iter().enumerate() {
+            let example=&examples[index];
+            let provided=provided_episode(example,step,rng_seed);
+            result.provided_documents+=usize::from(provided);result.proposed_documents+=usize::from(!provided);
+            let active=provided || example.record.source=="redocred" || !example.record.relations.is_empty() || !example.record.entities.is_empty();
+            let queries=if !active {0} else if provided {example.candidate_pairs.len()}
+                else {config.denoiser.source_queries.count(example.tokenized.len())};
+            let first_query=if provided {given_query} else {source_query};
+            if provided {
+                given_query+=queries;
+                entities.push(DocumentEntities {entities:example.entities.iter().cloned().map(Entity::provided).collect()});
+                pairs.push(example.candidate_pairs.clone());
+                given_gold.extend(example.gold.iter().map(|gold|GoldRelation {row,document,..gold.clone()}));
+            } else {
+                source_query+=queries;entities.push(DocumentEntities::default());pairs.push(Vec::new());
+            }
+            counts.push(if provided {0} else {queries});
+            documents.push(PackedDocument {example:index,row,document,first_token,
+                queries:first_query..first_query+queries,provided});
+            first_token+=example.tokenized.len();
+            result.slots+=queries;
+        }
+        source_counts.push(counts);given_entities.push(entities);given_pairs.push(pairs);
+    }
+    let source_plan=SlotPlan::queries(&layout.host,&source_counts).map_err(|error|error.to_string())?;
+    let source_axis=dre_relations::query_axis_bucket(source_plan.slots_per_row());
+    let source_plan=source_plan.with_slot_padding(source_axis);
+    let provided_plan=SlotPlan::new(&layout.host,&given_entities,&Candidates::Supplied(given_pairs))
+        .map_err(|error|error.to_string())?;
+    let provided_axis=dre_relations::query_axis_bucket(provided_plan.slots_per_row());
+    let provided_plan=provided_plan.with_slot_padding(provided_axis);
+    profile::finish_host(plan_profile);
+    let offsets=documents.iter().map(|document|examples[document.example].tokenized.tokens().iter()
+        .map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let source_documents=documents.iter().zip(&offsets).map(|(document,offsets)|SourcePointerDocument {
+        row:document.row,document:document.document,first_token:document.first_token,
+        text:&examples[document.example].record.text,token_offsets:offsets,
+    }).collect::<Vec<_>>();
+    let byte_classes=dre_relations::source_byte_bucket(offsets.iter().flatten().map(|&(start,end)|end-start+1).max().unwrap_or(1));
+    let features_profile=profile::begin("pair_features_and_source_banks",batch_context);
+    let cache=model.denoiser.prepare(encoded.h_early.clone(),encoded.h_final.clone(),&layout);
+    profile::finish(features_profile,|buffers| {
+        buffers.push(cache.early_bank.key.clone());buffers.push(cache.early_bank.value.clone());
+        buffers.push(cache.final_bank.key.clone());buffers.push(cache.final_bank.value.clone());
+        buffers.push(cache.evidence_values.clone());buffers.push(cache.evidence_start_keys.clone());
+        buffers.push(cache.evidence_end_keys.clone());
+    });
+    let mut shared_context:Option<SourcePointerContext>=None;
+    for provided in [false,true] {
+        let plan=if provided {&provided_plan} else {&source_plan};
+        if plan.slot_count()==0 {continue;}
+        let mode_context=profile::Context {queries:Some(plan.slots_per_row()),byte_classes:Some(byte_classes),
+            mode:Some(if provided {"provided_entities"} else {"proposed_entities"}),..batch_context};
+        let context_profile=profile::begin("source_pointer_context",mode_context);
+        let context=if let Some(context)=&shared_context {context.for_plan(plan)?} else {
+            let context=SourcePointerContext::new_padded(plan,encoded.h_final.clone(),&source_documents,
+                model.denoiser.pointer_head.none.val(),byte_classes)?;
+            shared_context=Some(context.clone());context
+        };
+        profile::finish(context_profile,|buffers| {
+            buffers.push(context.values.clone());buffers.push(context.prior.clone());
+            buffers.push(context.offset_features.clone());
+        });
+        let slots=plan.tensors(device);
+        let features_profile=profile::begin("pair_features_and_source_banks",mode_context);
+        let pairs=if provided {model.pair_features(&encoded,&slots)} else {model.denoiser.source_pairs(plan)};
+        profile::finish(features_profile,|buffers| {
+            buffers.push(pairs.entities.clone());buffers.push(pairs.pairs.clone());
+        });
+        let gold_profile=profile::begin("gold_and_observed_prepare",mode_context);
+        let mut observed=vec![[None;4];placement.len()*plan.slots_per_row()];
+        if provided {
+            for document in documents.iter().filter(|document|document.provided) {
+                let entities=entity_spans(&examples[document.example],&context,document.row,document.document);
+                for query in document.queries.clone() {
+                    let slot=&plan.rows()[document.row][query];
+                    let (fields,unavailable)=provided_observation(&entities,slot.subject,slot.object);
+                    observed[document.row*plan.slots_per_row()+query]=fields;
+                    result.unavailable+=usize::from(unavailable);
+                }
+            }
+        }
+        profile::finish_host(gold_profile);
+        let chain_profile=profile::begin("refinement_chain_forward",mode_context);
+        let refinement=model.denoiser.joint_query_forward(QueryForwardInputs {plan,slots:&slots,pairs:&pairs,
+            cache:&cache,context:&context,observed:&observed},&config.schedule(),&config.train.denoiser,
+            &model.remask_decider,config.no_relation_label())?;
+        profile::finish(chain_profile,|buffers| {
+            for round in &refinement.rounds {
+                let output=&round.output;
+                buffers.push(round.remask.field_logits.clone());buffers.push(round.remask.settled_logits.clone());
+                buffers.push(output.annotations.relation.clone());buffers.push(output.annotations.evidence_start.clone());
+                buffers.push(output.annotations.evidence_end.clone());
+                for field in 0..4 {
+                    buffers.push(output.pointers.token[field].clone());buffers.push(output.pointers.byte[field].clone());
+                    buffers.push(output.pointers.byte_queries[field].clone());
+                }
+            }
+        });
+        let mut supervision=vec![QuerySupervision::default();placement.len()*plan.slots_per_row()];
+        let mut boundary_gold=learned_heads::BoundaryGoldSpans::new();
+        let mut omitted_gold=learned_heads::OmittedGold::new();
+        let mut packed_indices=Vec::new();let mut loss_documents=Vec::new();
+        for (packed,document) in documents.iter().enumerate().filter(|(_,document)|document.provided==provided&&!document.queries.is_empty()) {
+            let example=&examples[document.example];let queries=document.queries.len();
+            debug_assert!(document.row<plan.batch()&&document.queries.start<=document.queries.end
+                &&document.queries.end<=plan.slots_per_row(),"loss document queries are outside the physical query bank");
+            debug_assert!(document.queries.clone().all(|query|plan.slot(document.row,query)
+                .is_some_and(|slot|slot.document==document.document)),"loss query range crosses a packed document");
+            let doc_context=profile::Context {document:Some(document.example),source_tokens:Some(example.tokenized.len()),
+                queries:Some(queries),..mode_context};
+            let supervision_profile=profile::begin("assignment_and_supervision",doc_context);
+            let mut alternatives=vec![std::array::from_fn(|_|Vec::<PointerEndpoint>::new());queries];
+            let mut pointer_weights=vec![[0.0;4];queries];
+            if !provided {
+                let entities=entity_spans(example,&context,document.row,document.document);
+                let (gold_identities,gold)=released_gold(example,&entities,config,document.first_token);
+                let matching=if gold.iter().any(|target|!target.subject.is_empty()&&!target.object.is_empty()) {
+                    let output=&refinement.rounds.last().expect("eight refinement rounds").output;
+                    let detached=output.pointers.without_autodiff().slot_view(document.row,document.queries.clone());
+                    let detached_context=context.without_autodiff().slot_view(document.row,document.queries.clone());
+                    let head=model.denoiser.pointer_head.valid();
+                    let scores_profile=profile::begin("matching_scores_and_gold_byte_readbacks",doc_context);
+                    let scores=QueryScoreCache::new(&head,output.annotations.relation.clone().inner()
+                        .slice([document.row..document.row+1,document.queries.clone()]),&detached,&detached_context,&gold,config.train.slot_chunk);
+                    profile::finish_host(scores_profile);
+                    let hungarian_profile=profile::begin("hungarian_cpu",doc_context);
+                    let matching=match_queries(&gold,&(0..queries).collect::<Vec<_>>(),
+                        |query,label|scores.relation_nll(query,label),|query,field,endpoint|scores.endpoint_nll(query,field,endpoint))?;
+                    profile::finish_host(hungarian_profile);matching
+                } else {QueryMatching {unavailable_gold:gold.len(),..Default::default()}};
+                result.matched+=matching.matches.len();result.overflow+=matching.overflow_gold;result.unavailable+=matching.unavailable_gold;
+                if matching.overflow_gold>0 {
+                    omitted_gold.insert((document.row,document.document),learned_heads::omitted_identities(&gold_identities,&gold,&matching));
+                }
+                let start=document.row*plan.slots_per_row()+document.queries.start;
+                let document_supervision=&mut supervision[start..start+queries];
+                if example.record.source=="redocred" && matching.unavailable_gold==0 {
+                    for target in document_supervision.iter_mut() {
+                        target.labels=vec![config.no_relation_label()];target.relation_weight=config.train.denoiser.no_relation_weight;
+                    }
+                }
+                for matched in matching.matches {
+                    debug_assert!(matched.gold<gold.len()&&matched.query<queries,
+                        "Hungarian result must use document-local query and gold indices");
+                    let target=&gold[matched.gold];let query=matched.query;
+                    debug_assert!(target.label<config.ontology.labels.len(),"matched relation label is outside the ontology");
+                    debug_assert!(target.subject.contains(&matched.subject)&&target.object.contains(&matched.object),
+                        "matched endpoints must come from the annotated mention alternatives");
+                    debug_assert!([matched.subject.start,matched.subject.end,matched.object.start,matched.object.end].iter().all(|endpoint|
+                        endpoint.token<context.none&&endpoint.byte_offset<context.byte_classes
+                            &&context.token_offsets[document.row][endpoint.token].as_ref()
+                                .is_some_and(|token|token.document==document.document)),
+                        "matched endpoints are outside their packed source document");
+                    let weight=if target.label==config.no_relation_label() {config.train.denoiser.no_relation_weight} else {1.0};
+                    document_supervision[query]=QuerySupervision {labels:vec![target.label],evidence:target.evidence.clone(),relation_weight:weight};
+                    alternatives[query]=[vec![matched.subject.start],vec![matched.subject.end],vec![matched.object.start],vec![matched.object.end]];
+                    pointer_weights[query]=[weight;4];
+                    boundary_gold.insert((document.row,document.queries.start+query,0),
+                        learned_heads::raw_gold_spans(&context,document.row,&target.subject));
+                    boundary_gold.insert((document.row,document.queries.start+query,1),
+                        learned_heads::raw_gold_spans(&context,document.row,&target.object));
+                }
+                result.supervised+=document_supervision.iter().filter(|target|target.relation_weight>0.0).count();
+            }
+            let (mentions,unavailable_mentions)=if config.train.mention_boundary_loss_weight>0.0 {
+                mention_documents(example,&context,document.row,document.document,queries)
+            } else {(Vec::new(),0)};
+            result.unavailable_mentions+=unavailable_mentions;
+            result.supervised+=mentions.iter().map(|document|document.mentions.len()).sum::<usize>();
+            packed_indices.push(packed);
+            loss_documents.push(QueryLossDocument {row:document.row,queries:document.queries.clone(),
+                pointer_alternatives:alternatives,pointer_weights,
+                mentions:mentions.into_iter().flat_map(|document|document.mentions).collect()});
+            profile::finish_host(supervision_profile);
+        }
+        let targets_profile=profile::begin("pointer_and_mention_targets",mode_context);
+        let targets=if provided {
+            RelationTargets::new(plan,&given_gold,config.ontology.labels.len(),config.no_relation_label(),
+                config.train.denoiser.no_relation_weight).map_err(|error|error.to_string())?
+        } else {RelationTargets::from_queries(plan,&supervision,config.ontology.labels.len(),config.no_relation_label())};
+        if provided {
+            result.supervised+=packed_indices.iter().map(|&packed| {
+                let document=&documents[packed];
+                document.queries.clone().filter(|&query| {
+                    let flat=document.row*plan.slots_per_row()+query;
+                    targets.relation_weight(flat)>0.0||targets.evidence_weight(flat)>0.0
+                }).count()
+            }).sum::<usize>();
+        }
+        let mut rngs=packed_indices.iter().map(|&packed|StdRng::seed_from_u64(
+            seed(rng_seed,step,documents[packed].example))).collect::<Vec<_>>();
+        profile::finish_host(targets_profile);
+        let policy_gold=remask_targets::gold_fields(&context,&targets,&loss_documents,&packed_indices,&documents,
+            examples,&observed,plan.slots_per_row());
+        let policy=remask_targets::objective(&refinement,&context,&slots,&policy_gold,mode_context)?;
+        let heads=learned_heads::objective(learned_heads::LearnedHeadInputs {model,config,plan,pairs:&pairs,context:&context,
+            refinement:&refinement,examples,documents:&documents,source_documents:&source_documents,boundary_gold:&boundary_gold,omitted_gold:&omitted_gold,
+            provided,profile_context:mode_context})?;
+        let head_weight=packed_indices.len() as f64/logical_documents.max(1) as f64;
+        result.boundary_pair=result.boundary_pair+heads.boundary*head_weight;
+        result.fact_output=result.fact_output+heads.fact*head_weight;
+        result.fact_output_soft_f1=result.fact_output_soft_f1+heads.fact_soft_f1*head_weight;
+        result.duplicate_fact=result.duplicate_fact+heads.duplicate*head_weight;
+        result.same_entity=result.same_entity+heads.entity*head_weight;
+        result.remask=result.remask+policy.remask*head_weight;
+        result.settled=result.settled+policy.settled*head_weight;
+        result.policy_metric_counts=result.policy_metric_counts+policy.metric_counts;
+        for index in 0..2 {result.head_known[4+index]+=policy.known[index];result.head_positive[4+index]+=policy.positive[index];}
+        for round in 0..8 {
+            result.settled_known[round]+=policy.settled_known[round];result.settled_positive[round]+=policy.settled_positive[round];
+            for field in 0..6 {result.remask_known[round][field]+=policy.known_by_round[round][field];
+                result.remask_positive[round][field]+=policy.positive_by_round[round][field];}
+        }
+        result.supervised+=policy.known.iter().sum::<usize>();
+        for index in 0..4 {result.head_known[index]+=heads.known[index];result.head_positive[index]+=heads.positive[index];}
+        result.supervised+=heads.known.iter().sum::<usize>();
+        let loss_profile=profile::begin("joint_query_losses",mode_context);
+        let objective=model.denoiser.joint_query_batch_loss(refinement,&context,&targets,&loss_documents,
+            &config.schedule(),&mut rngs,SOURCE_BOUNDARY_LOSS_CHUNK);
+        profile::finish(loss_profile,|buffers| {
+            buffers.push(objective.relation.clone());buffers.push(objective.evidence.clone());
+            buffers.push(objective.pointer.clone());buffers.push(objective.mention.clone());
+        });
+        let weight=1.0/logical_documents.max(1) as f64;
+        result.relation=result.relation+objective.relation*weight;
+        result.evidence=result.evidence+objective.evidence*(weight*config.train.denoiser.evidence_loss_weight);
+        result.pointer=result.pointer+objective.pointer*(weight*config.train.pointer_loss_weight);
+        result.mention=result.mention+objective.mention*(weight*config.train.mention_boundary_loss_weight);
+        if let Some(cache)=heads.rank_cache {
+            let energy_profile=profile::begin("energy_ranking",profile::Context {
+                documents:Some(packed_indices.len()),pairs:Some(plan.slot_count()),..mode_context});
+            let energy=crate::guidance::energy_training_losses(&model.energy,config,cache.local_energy,plan,&targets,cache.proposal,&mut rngs)?;
+            result.energy=result.energy+energy.sum()*(weight*config.train.energy_rank_weight);
+            profile::finish(energy_profile,|buffers|buffers.push(result.energy.clone()));
+        }
+    }
+    result.total=result.relation.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
+        +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
+        +result.remask.clone()+result.settled.clone();
+    Ok(result)
+}
+
+#[cfg(test)]
+mod exp004_tests {
+    use super::*;
+    use crate::train::production_data::prepare_example;
+
+    fn record()->crate::data::Record {
+        serde_json::from_value(json!({"id":"exp004-query-data","text":"Alice founded Acme. Bob.",
+            "entities":[{"id":0,"mentions":[{"start":1,"end":4,"text":"lic"}],"entity_type":"PER","source_id":null},
+                {"id":1,"mentions":[{"start":14,"end":18,"text":"Acme"}],"entity_type":"ORG","source_id":null},
+                {"id":2,"mentions":[{"start":20,"end":23,"text":"Bob"}],"entity_type":"PER","source_id":null}],
+            "relations":[{"subject":0,"object":1,"label":"redocred:r","evidence":[],"evidence_granularity":null,"metadata":null}],
+            "language":"en","source":"redocred","split":"train","licence":"fixture","annotation_quality":"human",
+            "text_origin":"released_raw_text","source_id":null,"source_title":null,"converter_version":"exp004-test"})).unwrap()
+    }
+
+    pub(super) fn example()->(ProductionExample,RelationExtractorConfig) {
+        let (files,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+        let config=RelationExtractorConfig::for_tokenizer(TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
+            OntologyConfig::new(vec!["NO_RELATION".into(),"redocred:r".into()],"NO_RELATION".into()));
+        let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+        (prepare_example(record(),&tokenizer,&labels,4096).unwrap().unwrap(),config)
+    }
+
+    #[test]
+    fn exp004_provided_observation_preparer_preserves_each_available_role_and_counts_queries_cpu() {
+        let (example,config)=example();let original=serde_json::to_value(&example.record).unwrap();
+        let device=Device::ndarray();let layout=DocumentLayout::one_document_per_row(&[3],3);
+        // The two incomplete source pieces overlap their supplied mentions but cannot represent
+        // either exact raw endpoint. The first entity's raw alias remains fully representable.
+        let offsets=[(0,5),(15,17),(21,22)];
+        let entities=vec![DocumentEntities {entities:(0..3).map(|token|
+            Entity::provided(vec![dre_relations::TokenSpan::new(token,token+1)])).collect()}];
+        let plan=SlotPlan::new(&layout,&[entities],
+            &Candidates::Supplied(vec![vec![vec![(0,1),(1,0),(1,2)]]])).unwrap();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,3,4],&device),
+            &[SourcePointerDocument {row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets}],
+            Tensor::zeros([4],&device)).unwrap();
+        let spans=entity_spans(&example,&context,0,0);
+        assert!(!spans[0].is_empty());assert!(spans[1].is_empty()&&spans[2].is_empty());
+        let mut observations=Vec::new();let mut unavailable=0;
+        for slot in &plan.rows()[0] {
+            let (fields,missing)=provided_observation(&spans,slot.subject,slot.object);
+            observations.push(fields);unavailable+=usize::from(missing);
+        }
+        let start=Some(PointerEndpoint {token:0,byte_offset:1});let end=Some(PointerEndpoint {token:0,byte_offset:4});
+        assert_eq!(observations,vec![[start,end,None,None],[None,None,start,end],[None;4]]);
+        assert_eq!(unavailable,3,"one unavailable count per affected query, including when both roles are missing");
+        let state=dre_relations::pointer::PointerState::initial(&context,&observations).unwrap();
+        assert_eq!(host(state.observed),vec![1.0,1.0,0.0,0.0,0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.0]);
+        let targets=RelationTargets::new(&plan,&example.gold,config.ontology.labels.len(),
+            config.no_relation_label(),config.train.denoiser.no_relation_weight).unwrap();
+        assert_eq!(targets.labels(0),&[1]);assert_eq!(targets.labels(1),&[config.no_relation_label()]);
+        for query in 0..3 {assert!(targets.relation_weight(query)>0.0);}
+        assert_eq!(serde_json::to_value(&example.record).unwrap(),original);
+    }
+
+    #[test]
+    fn exp004_fixed_batch_and_document_axes_keep_real_inputs_queries_and_none_masks_cpu() {
+        let (example,config)=example();let examples=vec![example.clone();3];let device=Device::ndarray();
+        let step=(0..2).find(|&step|!provided_episode(&example,step,17)).unwrap();
+        let limits=MicrobatchLimits {row_tokens:example.tokenized.len(),row_slots:128,max_padded_tokens:1024,
+            max_padded_slots:1024,length_bucket:32,max_document_tokens:4096};
+        let plans=phase2_plans(&examples,&config,&limits,step,17).unwrap();
+        assert_eq!(plans.len(),1);let physical=&plans[0];
+        assert_eq!(physical.placement.len(),4);assert!(physical.placement[3].is_empty());
+        let (ids,layout,used)=physical_input_data(&examples,physical,3,true,&device);
+        assert_eq!(used,3*example.tokenized.len());assert_eq!(ids.len(),4*256);
+        assert_eq!((layout.host.document_count(),layout.host.document_capacity()),(3,4));
+        assert_eq!(layout.host.documents_per_row(),&[vec![example.tokenized.len()],vec![example.tokenized.len()],
+            vec![example.tokenized.len()],Vec::new()]);
+        for (row,indices) in physical.placement.iter().enumerate().take(3) {
+            let expected=examples[indices[0]].tokenized.ids().iter().map(|&id|id as i32).collect::<Vec<_>>();
+            assert_eq!(&ids[row*256..row*256+expected.len()],expected.as_slice());
+            assert!(ids[row*256+expected.len()..(row+1)*256].iter().all(|&id|id==3));
+        }
+        assert!(ids[3*256..].iter().all(|&id|id==3));
+        assert!(host(layout.valid.clone())[3*256..].iter().all(|&valid|valid==0.0));
+        let (_,unpadded_documents,_)=physical_input_data(&examples,physical,3,false,&device);
+        assert_eq!(unpadded_documents.host.document_capacity(),3,"phase-1 input construction must not pad document capacity");
+        let counts=physical.placement.iter().map(|row|row.iter().map(|_|64).collect()).collect::<Vec<Vec<_>>>();
+        let plan=SlotPlan::queries(&layout.host,&counts).unwrap().with_slot_padding(64);
+        assert_eq!(plan.slot_count(),192);assert!(plan.rows()[3].is_empty());assert_eq!(plan.documents_in_row(3),0);
+        let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+        let documents=(0..3).map(|row|SourcePointerDocument {row,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets})
+            .collect::<Vec<_>>();
+        let context=SourcePointerContext::new_padded(&plan,Tensor::zeros([4,256,4],&device),
+            &documents,Tensor::zeros([4],&device),32).unwrap();
+        assert_eq!(context.none,256);assert!(context.slot_documents[3].iter().all(Option::is_none));
+        let prior=host(context.prior.clone());
+        for probabilities in prior[3*64*257..].chunks_exact(257) {
+            assert!(probabilities[..256].iter().all(|&value|value==0.0));assert_eq!(probabilities[256],1.0);
+        }
+        for row in 0..3 {assert!(!context.span_endpoints(row,0,1,4).is_empty());}
+    }
+
+    #[test]
+    fn exp004_packed_second_document_keeps_raw_bytes_evidence_and_unknown_slots() {
+        let (mut example,config)=example();
+        let first=example.tokenized.len();
+        example.gold.iter_mut().filter(|gold|gold.label!=config.no_relation_label())
+            .for_each(|gold|gold.evidence=Some(dre_relations::TokenSpan::new(1,3)));
+        let device=Device::ndarray();
+        let layout=DocumentLayout::packed(vec![vec![first,first]],256);
+        let plan=SlotPlan::queries(&layout,&[vec![64,64]]).unwrap().with_slot_padding(128);
+        let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+        let documents=[
+            SourcePointerDocument {row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets},
+            SourcePointerDocument {row:0,document:1,first_token:first,text:&example.record.text,token_offsets:&offsets},
+        ];
+        let context=SourcePointerContext::new_padded(&plan,Tensor::zeros([1,256,4],&device),
+            &documents,Tensor::zeros([4],&device),32).unwrap();
+        let entities=entity_spans(&example,&context,0,1);
+        let (_,gold)=released_gold(&example,&entities,&config,first);
+        assert_eq!(gold.len(),1);assert_eq!(gold[0].evidence,vec![(first+1,first+2)]);
+        let view=context.slot_view(0,64..128);
+        assert_eq!(view.none,256);assert_eq!(view.values.dims(),[1,257,4]);
+        assert!(view.slot_documents[0].iter().all(|&document|document==Some(1)));
+        for span in &gold[0].subject {
+            assert!(span.start.token>=first&&span.end.token>=first);
+            assert_eq!(view.raw_offset(0,span.start),Some(1));
+            assert_eq!(view.raw_offset(0,span.end),Some(4));
+        }
+        assert_eq!(entity_spans(&example,&view,0,1),entities);
+        let (mentions,unavailable)=mention_documents(&example,&context,0,1,64);
+        assert_eq!(unavailable,0);assert_eq!(mentions[0].queries,(0,64));
+        assert!(mentions[0].mentions.iter().flatten().all(|span|span.start.token>=first));
+        let mut supervision=vec![QuerySupervision::default();128];
+        supervision[64]=QuerySupervision {labels:vec![gold[0].label],evidence:gold[0].evidence.clone(),relation_weight:1.0};
+        let targets=RelationTargets::from_queries(&plan,&supervision,config.ontology.labels.len(),config.no_relation_label());
+        assert!((0..64).all(|query|targets.relation_weight(query)==0.0));
+        let target_view=targets.slot_view(0,64..128);
+        assert_eq!(target_view.evidence_spans(0),&[(first+1,first+2)]);
+        assert_eq!(target_view.relation_weight(0),1.0);
+        assert!((1..64).all(|query|target_view.relation_weight(query)==0.0));
+        assert!(target_view.eligibility().unwrap().relation[1..].iter().all(|&known|!known));
+        let given=SlotPlan::new(&layout,&[vec![DocumentEntities::default(),DocumentEntities {
+            entities:example.entities.iter().cloned().map(Entity::provided).collect()}]],
+            &Candidates::Supplied(vec![vec![Vec::new(),example.candidate_pairs.clone()]])).unwrap().with_slot_padding(64);
+        let mapped=example.gold.iter().map(|gold|GoldRelation {row:0,document:1,..gold.clone()}).collect::<Vec<_>>();
+        let provided_targets=RelationTargets::new(&given,&mapped,config.ontology.labels.len(),config.no_relation_label(),
+            config.train.denoiser.no_relation_weight).unwrap();
+        let provided_view=provided_targets.slot_view(0,0..example.candidate_pairs.len());
+        let positive=example.candidate_pairs.iter().position(|&pair|pair==(0,1)).unwrap();
+        assert_eq!(provided_view.evidence_spans(positive),&[(first+1,first+2)]);
+        let fallback=provided_view.tensors(&device).evidence_start.into_data().try_to_vec_as::<i32>().unwrap();
+        assert!(fallback.iter().all(|&token|token>=first as i32));
+        assert!((example.candidate_pairs.len()..64).all(|query|provided_targets.relation_weight(query)==0.0));
+    }
+
+    #[test]
+    fn exp004_raw_targets_and_unlinked_mentions_are_not_query_limited() {
+        let (example,config)=example();
+        assert_eq!(example.candidate_pairs.len(),6);
+        assert_eq!(example.gold.len(),6);
+        let device=Device::ndarray();
+        let layout=DocumentLayout::one_document_per_row(&[example.tokenized.len()],example.tokenized.len());
+        let plan=SlotPlan::queries(&layout,&[vec![2]]).unwrap();
+        let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,example.tokenized.len(),4],&device),
+            &[SourcePointerDocument {row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets}],
+            Tensor::zeros([4],&device)).unwrap();
+        let entities=entity_spans(&example,&context,0,0);
+        let (_,gold)=released_gold(&example,&entities,&config,0);
+        assert_eq!(gold.len(),1,"synthesized exhaustive absent pairs are not matching targets");
+        assert!(!gold[0].subject.is_empty());
+        for span in &gold[0].subject {
+            assert_eq!(context.raw_offset(0,span.start),Some(1));
+            assert_eq!(context.raw_offset(0,span.end),Some(4));
+        }
+        let (documents,unavailable)=mention_documents(&example,&context,0,0,2);
+        assert_eq!(unavailable,0);
+        assert_eq!(documents[0].mentions.len(),3,"all mentions, including relation-unlinked Bob, train even with only two queries");
+        let mut explicit=example;
+        let mut no_relation=explicit.record.relations[0].clone();
+        no_relation.subject=1;no_relation.object=2;no_relation.label="NO_RELATION".into();
+        explicit.record.relations.push(no_relation);
+        explicit.gold.push(GoldRelation {row:0,document:0,subject:1,object:2,label:config.no_relation_label(),evidence:None});
+        let (_,gold)=released_gold(&explicit,&entities,&config,0);
+        assert_eq!(gold.len(),2);
+        assert_eq!(gold.iter().filter(|target|target.label==config.no_relation_label()).count(),1);
+    }
+
+    #[test]
+    fn exp004_recovery_splits_preserve_source_query_counts_and_mix() {
+        let (example,config)=example();
+        let mut counts=[phase2_slot_count(&example,&config,0,17),phase2_slot_count(&example,&config,1,17)];
+        counts.sort_unstable();
+        assert_eq!(counts,[6,64]);
+        let step=(0..2).find(|&step|!provided_episode(&example,step,17)).unwrap();
+        let examples=vec![example.clone(),example];
+        let limits=MicrobatchLimits {row_tokens:512,row_slots:128,max_padded_tokens:8192,max_padded_slots:4096,
+            length_bucket:32,max_document_tokens:4096};
+        let plans=phase2_plans(&examples,&config,&limits,step,17).unwrap();
+        let recovery=super::super::super::production_recovery::BatchRecovery {step,max_documents:1,reason:"test physical split".into()};
+        let plans=super::super::super::production_recovery::constrain_plans(plans,&examples,&limits,Some(&recovery),None,
+            |index|phase2_slot_count(&examples[index],&config,step,17),plan_query_microbatches).unwrap();
+        assert_eq!(plans.len(),2);
+        assert!(plans.iter().all(|plan|plan.slots_per_row==64));
+        assert!(plans.iter().all(|plan|plan.tokens%256==0));
+        assert_eq!(plans.iter().map(|plan|plan.placement.iter().flatten().count()).sum::<usize>(),2);
+    }
+
+    #[test]
+    fn exp004_regrouping_and_recovery_preserve_document_identity_mix_and_evidence_rng() {
+        use rand::Rng;
+        let (mut example,config)=example();let step=31;let rng_seed=17;
+        let positive=example.gold.iter().position(|gold|gold.label!=config.no_relation_label()).unwrap();
+        example.gold[positive].evidence=Some(dre_relations::TokenSpan::new(0,1));
+        let mut alternate=example.gold[positive].clone();alternate.evidence=Some(dre_relations::TokenSpan::new(1,2));
+        example.gold.push(alternate);
+        let examples=(0..7).map(|index| {
+            let mut item=example.clone();
+            for attempt in 0.. {
+                item.record.id=format!("exp004-regroup-rng-{index}-{attempt}");
+                if provided_episode(&item,step,rng_seed)==(index%2==0) {break;}
+            }
+            item
+        }).collect::<Vec<_>>();
+        let identity=super::super::super::production_recovery::batch_identity(&examples);
+        let limits=MicrobatchLimits {row_tokens:example.tokenized.len(),row_slots:2048,max_padded_tokens:8192,
+            max_padded_slots:8192,length_bucket:32,max_document_tokens:4096};
+        let plans=phase2_plans(&examples,&config,&limits,step,rng_seed).unwrap();
+        assert_eq!(plans.len(),1);assert_eq!(plans[0].placement.len(),8);
+        assert_eq!(plans[0].placement.iter().filter(|row|!row.is_empty()).count(),7);
+        assert!(plans[0].placement[7].is_empty(),"execution padding must not create a document or RNG stream");
+        let recovery=super::super::super::production_recovery::BatchRecovery {
+            step,max_documents:2,reason:"test regrouped physical recovery".into()};
+        let split=super::super::super::production_recovery::constrain_plans(plans.clone(),&examples,&limits,Some(&recovery),None,
+            |index|phase2_slot_count(&examples[index],&config,step,rng_seed),plan_query_microbatches).unwrap();
+        assert_eq!(split.len(),4);
+        assert!(split.iter().all(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()<=2));
+        let device=Device::ndarray();
+        let layout=DocumentLayout::one_document_per_row(&[example.tokenized.len()],example.tokenized.len());
+        let provided=SlotPlan::new(&layout,&[vec![DocumentEntities {
+            entities:example.entities.iter().cloned().map(Entity::provided).collect()}]],
+            &Candidates::Supplied(vec![vec![example.candidate_pairs.clone()]])).unwrap();
+        let targets=RelationTargets::new(&provided,&example.gold,config.ontology.labels.len(),config.no_relation_label(),
+            config.train.denoiser.no_relation_weight).unwrap();
+        let signature=|plans:&[PlannedMicrobatch]| {
+            plans.iter().flat_map(|plan|plan.placement.iter().flatten()).map(|&index| {
+                let mut rng=StdRng::seed_from_u64(seed(rng_seed,step,index));
+                let sampled=targets.sampled_tensors(&device,&mut rng);
+                let evidence=sampled.evidence_start.into_data().try_to_vec_as::<i32>().unwrap();
+                (index,(examples[index].record.id.clone(),provided_episode(&examples[index],step,rng_seed),
+                    phase2_slot_count(&examples[index],&config,step,rng_seed),evidence,rng.random::<u64>()))
+            }).collect::<std::collections::BTreeMap<_,_>>()
+        };
+        let original=signature(&plans);assert_eq!(original.len(),7);assert_eq!(original,signature(&split));
+        assert_eq!(original.values().filter(|value|value.1).count(),4);
+        assert_eq!(identity,super::super::super::production_recovery::batch_identity(&examples));
+        let replay=super::super::super::production_recovery::constrain_plans(plans,&examples,&limits,Some(&recovery),None,
+            |index|phase2_slot_count(&examples[index],&config,step,rng_seed),plan_query_microbatches).unwrap();
+        assert_eq!(split,replay);
+    }
+
+    #[test]
+    fn exp004_configured_document_cap_replans_real_shapes_without_losing_supervision_cpu() {
+        use super::super::super::production_recovery::{BatchRecovery,RecoveryJournal,constrain_plans};
+        let (example,config)=example();let step=31;let rng_seed=17;
+        let examples=(0..171).map(|index| {
+            let mut item=example.clone();item.record.id=format!("exp004-document-cap-{index}");item
+        }).collect::<Vec<_>>();
+        let limits=MicrobatchLimits {row_tokens:512,row_slots:512,max_padded_tokens:8192,
+            max_padded_slots:16_384,length_bucket:32,max_document_tokens:4096};
+        let planned=phase2_plans(&examples,&config,&limits,step,rng_seed).unwrap();
+        assert!(planned.iter().any(|plan|plan.placement.iter().flatten().count()>64),
+            "the real planner must produce a document-heavy physical batch before the cap is applied");
+        let signature=|plans:&[PlannedMicrobatch]|plans.iter().flat_map(|plan|plan.placement.iter().flatten()).map(|&index| {
+            let example=&examples[index];
+            let gold=example.gold.iter().map(|target|(target.subject,target.object,target.label,
+                target.evidence.map(|span|(span.start,span.end)))).collect::<Vec<_>>();
+            (index,(example.record.id.clone(),example.tokenized.ids().to_vec(),
+                phase2_slot_count(example,&config,step,rng_seed),serde_json::to_value(&example.record).unwrap(),gold))
+        }).collect::<BTreeMap<_,_>>();
+        let original=signature(&planned);assert_eq!(original.len(),171);
+        let journal=RecoveryJournal::default();let journal_before=serde_json::to_value(&journal).unwrap();
+        let capped=constrain_plans(planned.clone(),&examples,&limits,None,Some(64),
+            |index|phase2_slot_count(&examples[index],&config,step,rng_seed),plan_query_microbatches).unwrap();
+        assert_eq!(signature(&capped),original,"every original document ID, token, query count and annotation must remain");
+        let device=Device::ndarray();let mut total_tokens=0;let mut total_queries=0;
+        for physical in &capped {
+            let (ids,layout,tokens)=physical_input_data(&examples,physical,3,true,&device);
+            assert!(layout.host.document_count()<=64);assert!(layout.host.document_capacity()<=64);
+            assert_eq!(layout.host.document_capacity(),layout.host.document_count().next_power_of_two());
+            total_tokens+=tokens;
+            let mut counts=Vec::new();
+            for (row,indices) in physical.placement.iter().enumerate() {
+                let mut cursor=row*physical.tokens;let mut row_counts=Vec::new();
+                for &index in indices {
+                    let example=&examples[index];let count=phase2_slot_count(example,&config,step,rng_seed);
+                    let expected=example.tokenized.ids().iter().map(|&id|id as i32).collect::<Vec<_>>();
+                    assert_eq!(&ids[cursor..cursor+expected.len()],expected.as_slice());cursor+=expected.len();
+                    row_counts.push(count);total_queries+=count;
+                }
+                counts.push(row_counts);
+            }
+            let queries=SlotPlan::queries(&layout.host,&counts).unwrap();
+            assert_eq!(queries.slot_count(),counts.iter().flatten().sum::<usize>());
+            assert!(queries.slots_per_row()<=physical.slots_per_row);
+        }
+        assert_eq!(total_tokens,examples.iter().map(|example|example.tokenized.len()).sum::<usize>());
+        assert_eq!(total_queries,original.values().map(|value|value.2).sum::<usize>());
+        assert_eq!(serde_json::to_value(&journal).unwrap(),journal_before,
+            "configured planning must not invent or persist an allocation failure");
+        for (configured,recovered,effective) in [(Some(64),85,64),(Some(85),32,32),(None,85,85)] {
+            let recovery=BatchRecovery {step,max_documents:recovered,reason:"actual recorded refusal fixture".into()};
+            let split=constrain_plans(planned.clone(),&examples,&limits,Some(&recovery),configured,
+                |index|phase2_slot_count(&examples[index],&config,step,rng_seed),plan_query_microbatches).unwrap();
+            let expected=constrain_plans(planned.clone(),&examples,&limits,None,Some(effective),
+                |index|phase2_slot_count(&examples[index],&config,step,rng_seed),plan_query_microbatches).unwrap();
+            assert_eq!(split,expected);assert_eq!(signature(&split),original);
+        }
+        assert!(constrain_plans(planned,&examples,&limits,None,Some(0),
+            |index|phase2_slot_count(&examples[index],&config,step,rng_seed),plan_query_microbatches).is_err());
+    }
+}
+
+#[cfg(test)]
+mod exp004_empty_tests {
+    use super::*;
+    #[test]
+    fn exp004_unrated_partial_batch_has_no_targets_or_backward_work() {
+        let (mut example,_)=super::exp004_tests::example();
+        example.record.source="klue".into();
+        example.record.relations.clear();example.gold.clear();example.candidate_pairs.clear();
+        example.record.entities.clear();example.entities.clear();
+        example.record.validate().unwrap();
+        let device=Device::ndarray().autodiff();
+        let physical=PlannedMicrobatch {placement:vec![vec![0]],tokens:example.tokenized.len(),slots_per_row:64,oversized_document:false};
+        let result=empty_partial_batch(&[example],&physical,&device).unwrap();
+        assert_eq!(result.supervised,0,"the optimizer loop must not call backward for an unrated partial batch");
+        assert_eq!(result.matched,0);
+        assert_eq!(result.slots,0);
+        assert_eq!(host(result.total),vec![0.0]);
+        for field in [result.relation,result.evidence,result.pointer,result.mention,result.energy,
+            result.boundary_pair,result.fact_output,result.fact_output_soft_f1,result.duplicate_fact,result.same_entity] {
+            assert_eq!(host(field),vec![0.0]);
+        }
+    }
+
+    #[test]
+    fn exp004_partial_known_entities_without_relations_keep_decoded_link_supervision_available_cpu() {
+        let (mut example,_)=super::exp004_tests::example();example.record.source="klue".into();
+        example.record.relations.clear();example.gold.clear();example.candidate_pairs.clear();
+        let physical=PlannedMicrobatch {placement:vec![vec![0]],tokens:256,slots_per_row:64,oversized_document:false};
+        assert!(empty_partial_batch(&[example],&physical,&Device::ndarray()).is_none(),
+            "known entity identities may supervise decoded links even when every relation pair is unknown");
+    }
+}

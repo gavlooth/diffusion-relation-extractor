@@ -8,24 +8,40 @@ use crate::train::checkpoint_bundle::{BundleManifest, FileChecksum, MANIFEST_FIL
 
 pub const CALIBRATION_FILE: &str = "calibration.json";
 pub const REPORT_FILE: &str = "calibration_report.json";
+pub const CALIBRATION_FORMAT_VERSION:u32=4;
+
 
 /// Fingerprint the complete posterior policy, not only the model bytes. The version also binds
-/// non-configurable inference conventions (all ordered pairs and deterministic reranking).
+/// non-configurable inference conventions (full-source boundary queries and deterministic reranking).
 pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
     let schedule=config.schedule();
-    let refinement=match config.refinement_policy() {
-        dre_relations::RefinementPolicy::Fixed=>serde_json::json!({"mode":"fixed"}),
-        dre_relations::RefinementPolicy::Adaptive(c)=>serde_json::json!({"mode":"adaptive",
-            "eta_min":c.eta_min,"eta_max":c.eta_max,"visibility_min":c.visibility_min,"visibility_max":c.visibility_max,
-            "change_epsilon":c.change_epsilon,"stable_steps":c.stable_steps,"minimum_steps":c.minimum_steps,
-            "stop_margin":c.stop_margin,"margin_change_epsilon":c.margin_change_epsilon,"regret_drop":c.regret_drop}),
-    };
+    let refinement=serde_json::json!({"mode":"learned_remask_and_settled","rounds":8,
+        "features":"raw_field_probability_summaries_changes_other_fields_query_hidden_and_round_embedding;aggregate_fact_summaries",
+        "summary_width":90,"round_embedding":512,"hidden_layers":2,"width":512,"activation":"GELU_LN_dropout_0.1",
+        "observed_summaries":"top1_one_margin_one_entropy_zero_none_zero_change_zero",
+        "remask":"sigmoid_ge_half_resets_only_unobserved_visibility",
+        "settled":"sigmoid_ge_half_freezes_base_fields_visibilities_outputs_and_hidden;global_graph_readouts_remain_dynamic",
+        "training":"all_eight_rounds","inference":"all_slots_settled_or_eight;cached_round_readouts_batched_without_encoder_or_denoiser_replay"});
     let definitions=serde_json::to_vec(&config.guidance.constraint_specs).expect("constraint definitions serialize");
-    let policy=serde_json::json!({"version":1,"candidate_policy":"all_ordered_pairs",
+    let policy=serde_json::json!({"version":6,"learned_output_policy":config.learned_output_policy,
+        "candidate_policy":"length_scaled_learned_queries_exp004_heads_20261019",
         "refinement":refinement,"schedule":{"steps":schedule.steps,"eta":schedule.eta,"temperature":schedule.temperature,"slot_chunk":schedule.slot_chunk},
-        "guidance":config.guidance,"constraint_definitions_sha256":sha256_hex(&sha256(&definitions)),
-        "proposal_policy":config.span_proposer,"ontology":config.ontology,
+        "guidance":{"energy_enabled":config.guidance.energy_enabled,"energy_rerank_candidates":config.guidance.energy_rerank_candidates,
+            "max_component_slots":config.guidance.max_component_slots,"max_assignments":config.guidance.max_assignments,
+            "max_total_assignments":config.guidance.max_total_assignments},
+        "constraint_definitions_sha256":sha256_hex(&sha256(&definitions)),
+        "pointer_policy":"unobserved_top8_start_x_top8_end_plus_none_65_joint_span_argmax;masked_invalid_utf8_or_order;observed_roles_bypass_candidates_byte_heads_and_scorer;fixed_source_span_one_hot_probability_one_none_zero_byte_one_entropy_zero;observed_none_probability_one",
+        "entropy_policy":"exact_zero_mass_selection_before_log;positive_probabilities_unclamped;invalid_nonfinite_inputs_preserved;observed_pointer_field_entropy_constant_zero",
+        "output_heads":{"width":512,"mlp_layers":3,"fact_feature_scalars":27,"probability_convention":"last_step_relation_softmax_and_boundary_head_probabilities;no_duplicate_logits",
+            "fact":"sigmoid_ge_half;positive_label_argmax;no_NR_posterior_gate;no_head_temperature",
+            "duplicate":"predicted_symmetric_links_ge_half;connected_components;maximum_fact_probability_then_source_index",
+            "same_entity":"predicted_symmetric_links_ge_half;connected_components;no_byte_or_string_equality_merge;provided_groups_observed"},
+        "energy_context":"pre_link_endpoint_instances_or_provided_clusters_for_fact_features;actual_learned_groups_after_duplicate_selection_for_final_ranking;cached_textual_pair_encoder_local_terms",
+        "hard_projection":"mandatory_hard_rules_always_on;trusted_canonical_equivalence_union_predicted_groups;fact_mass_then_count_then_positive_scores;reported_hard_valid_priority_fallback;no_blanket_self_drop",
+        "grounding":"each_fact_selected_raw_spans_are_members_of_its_referenced_entity_groups",
+        "ontology":config.ontology,
         "text":config.text,"encoder":config.encoder,"pairs":config.pairs,"denoiser":config.denoiser,"energy":config.energy,
+        "energy_ranking":"categorical_host_f64_local_then_edges_then_feature_counts_candidate_index_v1",
         "rerank_rng_seed":config.train.sampling_seed});
     sha256_hex(&sha256(&serde_json::to_vec(&policy).expect("posterior policy serializes")))
 }
@@ -47,10 +63,11 @@ pub fn dominant_script(text: &str) -> String {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CalibrationField { Relation, ProposedRelation, MaskedRelation, Pointer, Span }
+pub enum CalibrationField { Relation, ProposedRelation }
 
 /// One *rated* candidate. Unknown pairs must never be supplied as negatives.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CalibrationExample {
     pub split: String,
     pub native_validation: bool,
@@ -63,9 +80,6 @@ pub struct CalibrationExample {
     pub probabilities: Vec<f64>,
     /// Unique labels on this pair; the fitting/Brier target is uniform over this set.
     pub gold_labels: Vec<usize>,
-    /// Product of subject/object mention confidences; absent for provided entities.
-    pub mention_confidence: Option<f64>,
-    pub no_relation: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,11 +172,6 @@ fn validate_targets(p: &[f64], labels: &[usize]) -> Result<()> {
 fn validate_example(example: &CalibrationExample) -> Result<()> {
     let p = &example.probabilities;
     validate_targets(p, &example.gold_labels)?;
-    if example.mention_confidence.is_some_and(|v| !v.is_finite() || !(0.0..=1.0).contains(&v))
-        || example.no_relation.is_some_and(|i| i >= p.len())
-        || (example.mention_confidence.is_some() && example.no_relation.is_none()) {
-        return Err("mention confidence needs a valid NO_RELATION index and probability".into());
-    }
     Ok(())
 }
 
@@ -177,34 +186,19 @@ pub fn temperature_scale(probabilities: &[f64], temperature: f64) -> Result<Vec<
     Ok(scaled)
 }
 
-/// Propagate mention uncertainty into relation calibration without changing the model state.
-pub fn mention_adjusted(probabilities: &[f64], confidence: Option<f64>, no_relation: Option<usize>) -> Result<Vec<f64>> {
-    validate_distribution(probabilities)?;
-    let sum: f64 = probabilities.iter().sum();
-    let mut p: Vec<_> = probabilities.iter().map(|p| p / sum).collect();
-    if let Some(confidence) = confidence {
-        if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) { return Err("invalid mention confidence".into()); }
-        let none = no_relation.filter(|&i| i < p.len()).ok_or("mention confidence requires NO_RELATION")?;
-        for (i, value) in p.iter_mut().enumerate() { if i != none { *value *= confidence; } }
-        p[none] = (1.0 - p.iter().enumerate().filter(|(i, _)| *i != none).map(|(_, v)| v).sum::<f64>()).max(0.0);
-    }
-    Ok(p)
-}
-fn argmax(p: &[f64]) -> usize {
+pub(crate) fn argmax(p: &[f64]) -> usize {
     p.iter().enumerate().max_by(|(i, a), (j, b)| a.total_cmp(b).then_with(|| j.cmp(i))).unwrap().0
 }
 fn nll(p: &[f64], gold: &[usize]) -> f64 {
     -gold.iter().map(|&i| p[i].max(1e-300).ln()).sum::<f64>() / gold.len() as f64
 }
-fn adjusted(example: &CalibrationExample) -> Result<Vec<f64>> {
-    mention_adjusted(&example.probabilities, example.mention_confidence, example.no_relation)
-}
 
 fn fit_temperature(examples: &[&CalibrationExample]) -> Result<(f64, f64, f64)> {
-    let data: Vec<_> = examples.iter().map(|e| adjusted(e).map(|p| {
-        let max = p.iter().copied().fold(0.0, f64::max).ln();
-        (p.iter().map(|p| p.ln() - max).collect::<Vec<_>>(), &e.gold_labels)
-    })).collect::<Result<_>>()?;
+    let data: Vec<_> = examples.iter().map(|example| {
+        let probabilities=&example.probabilities;
+        let max=probabilities.iter().copied().fold(0.0,f64::max).ln();
+        (probabilities.iter().map(|p|p.ln()-max).collect::<Vec<_>>(),&example.gold_labels)
+    }).collect();
     let objective = |log_t: f64| -> f64 {
         let inverse = (-log_t).exp();
         data.iter().map(|(logits, gold)| {
@@ -254,11 +248,11 @@ impl Calibration {
             temperatures.push(Temperature { namespace: namespace.into(), language: language.map(str::to_owned), field,
                 temperature, candidates: group.len(), nll_before, nll_after });
         }
-        Ok(Self { version: 2, model_sha256, posterior_policy_sha256, fit_split: "native_validation".into(), config, temperatures })
+        Ok(Self {version:CALIBRATION_FORMAT_VERSION,model_sha256,posterior_policy_sha256,fit_split:"native_validation".into(),config,temperatures})
     }
 
     pub fn matches_policy(&self,config:&crate::RelationExtractorConfig)->bool {
-        self.posterior_policy_sha256==posterior_policy_sha256(config)
+        self.version==CALIBRATION_FORMAT_VERSION && self.posterior_policy_sha256==posterior_policy_sha256(config)
     }
 
     /// A namespace is input context, not a value guessed from the predicted label.
@@ -282,14 +276,14 @@ impl Calibration {
     }
 
     pub fn apply(&self, namespace: &str, language: Option<&str>, field: CalibrationField,
-        probabilities: &[f64], mention_confidence: Option<f64>, no_relation: Option<usize>) -> Result<Vec<f64>> {
-        temperature_scale(&mention_adjusted(probabilities, mention_confidence, no_relation)?, self.temperature(namespace, language, field)?)
+        probabilities: &[f64]) -> Result<Vec<f64>> {
+        temperature_scale(probabilities, self.temperature(namespace, language, field)?)
     }
 
     pub fn report(&self, examples: &[CalibrationExample]) -> Result<CalibrationReport> {
         let compare = |rows: &[&CalibrationExample]| -> Result<MetricComparison> {
             let raw: Vec<_> = rows.iter().map(|e| e.probabilities.clone()).collect();
-            let calibrated: Vec<_> = rows.iter().map(|e| self.apply(&e.namespace, Some(&e.language), e.field, &e.probabilities, e.mention_confidence, e.no_relation)).collect::<Result<_>>()?;
+            let calibrated: Vec<_> = rows.iter().map(|e| self.apply(&e.namespace, Some(&e.language), e.field, &e.probabilities)).collect::<Result<_>>()?;
             let gold: Vec<_> = rows.iter().map(|e| e.gold_labels.clone()).collect();
             Ok(MetricComparison { raw: metrics(&raw, &gold, self.config.bins)?, calibrated: metrics(&calibrated, &gold, self.config.bins)? })
         };
@@ -386,7 +380,7 @@ pub fn read_bundle(dir: &Path) -> Result<Option<Calibration>> {
     let expected = manifest.files.iter().find(|e| e.file == CALIBRATION_FILE).ok_or("calibration missing from bundle checksums")?;
     if expected.sha256 != sha256_hex(&sha256(&bytes)) { return Err("calibration checksum mismatch".into()); }
     let model_hash = model_sha256(dir)?;
-    if calibration.version != 2 || calibration.fit_split != "native_validation" || calibration.model_sha256 != model_hash
+    if calibration.version!=CALIBRATION_FORMAT_VERSION || calibration.fit_split!="native_validation" || calibration.model_sha256!=model_hash
         || calibration.posterior_policy_sha256.len()!=64 || calibration.temperatures.is_empty() || calibration.config.bins == 0
         || calibration.temperatures.iter().any(|t| !t.temperature.is_finite() || !(0.01..=100.0).contains(&t.temperature) || t.candidates == 0) {
         return Err("invalid or stale calibration metadata".into());
@@ -394,17 +388,26 @@ pub fn read_bundle(dir: &Path) -> Result<Option<Calibration>> {
     Ok(Some(calibration))
 }
 
-/// Binary span confidence can use the same categorical fitter with [1-p, p].
-pub fn calibrate_binary(calibration: &Calibration, namespace: &str, language: Option<&str>, field: CalibrationField, probability: f64) -> Result<f64> {
-    Ok(calibration.apply(namespace, language, field, &[1.0 - probability, probability], None, None)?[1])
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     fn example(label: usize) -> CalibrationExample {
         CalibrationExample { split: "validation".into(), native_validation: true, namespace: "test".into(), language: "en".into(), script: "Latn".into(), source: "test".into(), field: CalibrationField::Relation,
-            probabilities: vec![0.9, 0.1], gold_labels: vec![label], mention_confidence: None, no_relation: Some(1) }
+            probabilities: vec![0.9, 0.1], gold_labels: vec![label] }
+    }
+    #[test]
+    fn exp004_calibration_rows_reject_obsolete_adjustment_fields() {
+        let mut row=serde_json::to_value(example(0)).unwrap();
+        row["mention_confidence"]=serde_json::json!(0.25);
+        assert!(serde_json::from_value::<CalibrationExample>(row).is_err());
+        let config=crate::RelationExtractorConfig::for_tokenizer(
+            crate::TextConfig::new("fixture.model".into(),"fixture".into(),4099),crate::OntologyConfig::synthetic());
+        let mut fit=Calibration::fit(&[example(0),example(1)],"weights".into(),posterior_policy_sha256(&config),
+            CalibrationConfig::default()).unwrap();
+        assert!(fit.matches_policy(&config));
+        fit.version=2;
+        assert!(!fit.matches_policy(&config));
     }
     #[test]
     fn temperature_recovers_known_value() {
@@ -412,7 +415,7 @@ mod tests {
         let data = vec![example(0), example(0), example(0), example(1)];
         let cal = Calibration::fit(&data, "model".into(), "0".repeat(64), CalibrationConfig::default()).unwrap();
         assert!((cal.temperatures[0].temperature - 2.0).abs() < 1e-6);
-        let p = cal.apply("test", None, CalibrationField::Relation, &[0.9,0.1], None,None).unwrap();
+        let p = cal.apply("test", None, CalibrationField::Relation, &[0.9,0.1]).unwrap();
         assert!((p[0] - 0.75).abs() < 1e-8);
     }
     #[test]
@@ -447,7 +450,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let weights=b"independent calibration fixture weights";
         std::fs::write(dir.join(WEIGHTS_FILE),weights).unwrap();
-        let manifest=BundleManifest { format:crate::train::checkpoint_bundle::BUNDLE_FORMAT.into(),phase:2,optimizer_steps:1,self_conditioning_converged_at:None,relation_prior:"uniform".into(),ablation_switches:BTreeMap::new(),files:vec![] };
+        let manifest=BundleManifest {format:crate::train::checkpoint_bundle::BUNDLE_FORMAT.into(),phase:2,optimizer_steps:1,relation_prior:"uniform".into(),ablation_switches:BTreeMap::new(),files:vec![]};
         std::fs::write(dir.join(MANIFEST_FILE),serde_json::to_vec(&manifest).unwrap()).unwrap();
         let rows=vec![example(0),example(1)];
         let cal=Calibration::fit(&rows,sha256_hex(&sha256(weights)),"0".repeat(64),CalibrationConfig::default()).unwrap();
@@ -463,9 +466,14 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
-    fn mention_uncertainty_reaches_relation_distribution() {
-        let p=mention_adjusted(&[0.2,0.8],Some(0.25),Some(0)).unwrap();
-        assert!((p[0]-0.8).abs()<1e-12 && (p[1]-0.2).abs()<1e-12);
+    fn exp004_temperature_changes_confidence_not_raw_distribution_or_winner() {
+        let probabilities=[0.2,0.8,0.0];
+        for temperature in [0.01,1.0,100.0] {
+            let calibrated=temperature_scale(&probabilities,temperature).unwrap();
+            assert_eq!(argmax(&calibrated),1);
+            assert_eq!(calibrated[2],0.0);
+            assert_eq!(probabilities,[0.2,0.8,0.0]);
+        }
     }
     #[test]
     fn language_fit_requires_enough_correct_and_incorrect_candidates() {
@@ -479,17 +487,17 @@ mod tests {
         assert_eq!(cal.temperature("test",Some("unknown"),CalibrationField::Relation).unwrap(), cal.temperature("test",None,CalibrationField::Relation).unwrap());
     }
     #[test]
-    fn binary_temperature_and_namespace_selection_are_explicit() {
+    fn exp004_relation_diagnostic_temperature_and_mode_namespace_are_explicit() {
         let mut rows = vec![example(0),example(0),example(0),example(1)];
-        for row in &mut rows { row.field=CalibrationField::Span; }
+        for row in &mut rows{row.field=CalibrationField::ProposedRelation;}
         let mut cal=Calibration::fit(&rows,"model".into(),"0".repeat(64),CalibrationConfig::default()).unwrap();
-        assert!((calibrate_binary(&cal,"test",None,CalibrationField::Span,0.1).unwrap()-0.25).abs()<1e-8);
-        assert_eq!(cal.resolve_namespace(None,CalibrationField::Span).unwrap(),Some("test"));
-        assert_eq!(cal.resolve_namespace(None,CalibrationField::Pointer).unwrap(),None);
+        assert!((cal.apply("test",None,CalibrationField::ProposedRelation,&[0.9,0.1]).unwrap()[1]-0.25).abs()<1e-8);
+        assert_eq!(cal.resolve_namespace(None,CalibrationField::ProposedRelation).unwrap(),Some("test"));
+        assert_eq!(cal.resolve_namespace(None,CalibrationField::Relation).unwrap(),None);
         let mut second=cal.temperatures[0].clone(); second.namespace="other".into();
         cal.temperatures.push(second);
-        assert!(cal.resolve_namespace(None,CalibrationField::Span).is_err());
-        assert_eq!(cal.resolve_namespace(Some("test"),CalibrationField::Span).unwrap(),Some("test"));
+        assert!(cal.resolve_namespace(None,CalibrationField::ProposedRelation).is_err());
+        assert_eq!(cal.resolve_namespace(Some("test"),CalibrationField::ProposedRelation).unwrap(),Some("test"));
     }
     #[test]
     fn scripts_are_measured_from_actual_source_characters() {
@@ -500,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn posterior_policy_fingerprint_binds_refinement_guidance_constraints_and_proposals() {
+    fn exp004_policy_fingerprint_binds_learned_remask_output_rules_and_queries_not_generic_controls() {
         let config=crate::RelationExtractorConfig::for_tokenizer(
             crate::TextConfig::new("fixture.model".into(),"fixture".into(),4099),crate::OntologyConfig::synthetic());
         let hash=posterior_policy_sha256(&config);
@@ -508,15 +516,16 @@ mod tests {
         assert!(fit.matches_policy(&config));
         let restored:Calibration=serde_json::from_slice(&serde_json::to_vec(&fit).unwrap()).unwrap();
         assert!(restored.matches_policy(&config));
-        let mut changed=config.clone();changed.train.adaptive_refinement=!changed.train.adaptive_refinement;
+        let mut changed=config.clone();changed.learned_output_policy.push_str("_different");
         assert!(!restored.matches_policy(&changed));
         changed=config.clone();changed.guidance.energy_step_guidance=true;
-        assert!(!restored.matches_policy(&changed));
+        assert!(restored.matches_policy(&changed),"annotation-only generic controls do not change deployment inference");
         changed=config.clone();changed.guidance.constraint_specs[0].rules.clear();
         assert_ne!(posterior_policy_sha256(&changed),hash,"constraint definitions are part of provenance");
-        changed=config.clone();changed.span_proposer.max_spans+=1;
+        changed=config.clone();changed.denoiser.source_queries.minimum+=1;
         assert!(!restored.matches_policy(&changed));
         changed=config.clone();changed.denoiser.refinement_steps+=1;
         assert!(!restored.matches_policy(&changed));
     }
+
 }

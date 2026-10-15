@@ -2,6 +2,9 @@
 
 **Engineering architecture specification — v1.3, agent-locked (14 October 2026)**  
 **Amendment:** v1.3 = v1.2 plus the **normative** correction [`SPEC_v1_3_correction.md`](SPEC_v1_3_correction.md): encoder stages **6 and 11** become hybrid **local-window + 16 global relay** sparse attention; no 16th stage is added. Where v1.2 text conflicted with the correction, this file carries the corrected text.  
+**Recorded deviation EXP-004 (approved by the user, 18 October 2026; record in `PLAN.md` §3):** subject/object pointers no longer select entries of a proposed span bank. `pointer_candidates` changes from `existing_source_span_bank_only` to `any_source_byte_boundary`: each relation query points at a start and an end boundary anywhere in the source document (§6.2.1). The span proposer, its trainable scorer, the 64/96 candidate cap and the old masked-pointer mode are removed. The provided-entities mode is unchanged.  
+**Amendment EXP-004-A1 (approved by the user, 19 October 2026; record in `PLAN.md` §3):** four learned output heads (`BoundaryPairScorer`, `FactOutputDecider`, `DuplicateFactDetector`, `SameEntityLinker`) replace the decoder's fixed span, output, de-duplication and no-grouping rules and train jointly with EXP-004 (§6.2.2).  
+**Amendment EXP-004-A2 (approved by the user, 19 October 2026; record in `PLAN.md` §3):** a fifth learned head, `RemaskDecider`, replaces the hand-set remasking and early-stop rules of the refinement policy, and extraction and validation default to 8 rounds (§6.2.3, §6.5).  
 **Scope:** the *small*, bidirectional relation-extraction (RE) model operating on **existing, immutable text**, including text emitted upstream by another model. This is **not** the 48-layer, Set/Block Diffusion general-purpose LLM.
 
 > **Design status.** The component families are backed by publications, but their particular arrangement, small-model dimensions, bidirectional GDN-2 adaptation, oHC integration, the learned-relay hybrid attention at stages 6 and 11, and graph-guided relation diffusion are **proposed architecture choices**, not a validated published system. Defaults below are initial experiments, not benchmark-proven optima.
@@ -17,7 +20,7 @@ Multilingual UTF-8 text
         |
 SentencePiece Unigram + UTF-8 byte fallback
         |             immutable source bytes + offset map
-        |             optional entity span proposer
+        |             optional supplied entity mentions (provided-entities mode)
 factorized embedding 131072 -> 256 -> 512
         |
 4-stream oHC document backbone (15 sublayers total):
@@ -81,7 +84,7 @@ There are **3** local-attention stages (**one local-only** at stage 1 and **two 
 | `g_wave` | wavelet gate groups | 8, each spanning 64 channels |
 | `h_delta_dir` | GDN-2 heads in **each direction** | 4 |
 | `d_k_delta`, `d_v_delta` | key/value widths per recurrent head | 32, 64 |
-| `M` | candidate directed relation slots | variable; typical 8–64; process all candidates in chunks if more |
+| `M` | relation query slots | provided entities: all ordered candidate pairs, chunked if many; source-boundary mode (EXP-004): `M(T) = max(64, ceil(10·T/29))` per document (64 at `T ≤ 185`, 177 at `T=512`, 707 at `T=2048`, 1413 at `T=4096`), measured on training data (§6.2.1) |
 | `R` | relation labels including `NO_RELATION` | example 64; ontology-dependent |
 | `h_global`, `d_global_head` | relation-to-document attention | 8 × 64 |
 | `K_diff` | relation denoising iterations | 4 initially; compare 6, 8 |
@@ -109,12 +112,12 @@ The question marks are **fields over this source**, not `[MASK]` replacements fo
 
 Two source-anchored operating modes are required:
 
-1. **Provided/proposed entities (baseline).** Source span endpoints are known or supplied by an entity-span proposer. Create ordered `(subject_entity_id, object_entity_id)` candidates, mask the **predicate** and optionally **evidence** annotations. Subject/object pointer fields are visible constants, never re-generated. The denoiser revises relation-label distributions over these candidate links.
-2. **Masked span-pointer annotations (extension, same immutable source).** For annotation slots without a known pair, additionally mask subject and object **pointers into spans of the existing source**. Use a high-recall span candidate bank and predict categorical pointer distributions over its entries. Recovered subject/object text, if requested, is obtained by slicing the immutable source at the selected byte offsets. Do not introduce a sequence decoder.
+1. **Provided entities (baseline).** Source span endpoints are supplied with the input. Create ordered `(subject_entity_id, object_entity_id)` candidates, mask the **predicate** and optionally **evidence** annotations. Subject/object pointer fields are visible constants, never re-generated. The denoiser revises relation-label distributions over these candidate links.
+2. **Masked source-boundary pointers (EXP-004, same immutable source).** Without supplied entities, each of `M` relation queries additionally masks subject start, subject end, object start and object end. Each boundary is predicted over every source token of the document plus `NONE`, then refined to a raw UTF-8 byte boundary inside the chosen token piece (§6.2.1). Recovered subject/object text, if requested, is obtained by slicing the immutable source at the selected byte offsets. Do not introduce a sequence decoder.
 
 A third mode (free-form verbalization, writing relation triples as prose, rewriting masked source words, or generating unseen entity names) is **explicitly out of scope**. `NO_RELATION` or `EMPTY_SLOT` denotes a missing relation; never hallucinate a text surface to fill it.
 
-### 0.2 Frozen architecture decisions and authority order for coding agents
+### 0.2 Frozen architecture decisions and source precedence for coding agents
 
 This file is the **normative target architecture**, including RE-specific adaptations. Papers specify *how a named component works*, **not** which components or how many to place in our model. Use this precedence whenever there is a conflict:
 
@@ -130,7 +133,7 @@ No agent may silently swap modules, add attention heads/layers/FFNs, change the 
 | Component / reference | MUST reproduce or preserve | Our explicitly proposed adaptation | MUST NOT substitute | Acceptance evidence |
 |---|---|---|---|---|
 | Tokenizer **[1,2,15,16]** | SentencePiece **Unigram**, UTF-8 byte fallback, stable offsets | separate NFC/raw-byte alignment, factorized `131072×256→512` | English-specific tokenization, ordinary BPE without byte fallback, generated text | round-trip and raw span tests, measured per-language fragmentation |
-| Source-anchored RE **[14]** | source-span / token-pointer semantics | diffusion over masked source annotations, not prose | seq2seq triple generation or masked-language reconstruction | every predicted surface is a valid substring of original input |
+| Source-anchored RE **[14]** | source-span / token-pointer semantics | diffusion over masked source annotations, not prose; EXP-004: factorized start-then-end boundary pointers over every source token plus an in-piece byte boundary | seq2seq triple generation or masked-language reconstruction; `T×T` span matrices | every predicted surface is a valid substring of original input |
 | oHC **[3,20]** | 4 streams, quaternion-pair `SO(4)` residual mixer | our 15-operator oHC read/write wrapper; a persistent 4-stream relay sidecar `G ∈ [B,16,4,512]` read/written only at stages 6 and 11 (§2.1) | Sinkhorn mHC, ordinary residual, xHC in default, single-stream residuals for the relays | `QᵀQ≈I`, `det(Q)≈1`; gradient and stream-diversity tests, on both source and relay write-backs |
 | Local attention, stage 1 **[22]** | exact local QK/V pair interaction; **local-only**, no relays | window radius 128 on both sides | no-op convolution or approximate cosine scores | synthetic local-copy test, exact mask coverage, no relay keys at stage 1 |
 | Hybrid local + global-relay attention, stages 6 and 11 **[22,23,24]** | Longformer/ETC global-local principle: each source query sees its ±128 window **and** all 16 relays in **one** softmax; each relay query sees all valid source tokens and all relays | **16 added learned relays** (not designated source tokens), separate source and relay Q/K/V/O per stage, relay state persists from stage 6 to stage 11 through oHC (§3.1.2) | random keys (BigBird random blocks), learned or per-query top-k key selection, k-means/hash routing, source-index-designated globals, two independent softmaxes added together, `T×T` encoder attention. **No exact source lookup is delegated to relay tokens**: exact per-position retrieval stays in `SparseGlobalAttention1/2` (§4.1) | dense masked reference on short sequences (forward + backward, with padding), mask-geometry test, two-hop test, relay-gradient test (§3.1.3) |
@@ -140,7 +143,7 @@ No agent may silently swap modules, add attention heads/layers/FFNs, change the 
 | SwiGLU | 3 standalone `512→1024→512` feature mixers | deliberately **3**, not per-block FFN | 15 hidden SwiGLUs/30-sub-layer design | assert 15 total backbone stages and exactly 3 FFNs |
 | Two **SPARSE GLOBAL ATTENTION** layers **[22,23,24]** | exact relation-query-to-all-source cross-attention; only `M` query rows, no `T×T` document self-attention | two *separate* layers in each denoiser step; early bank at stage 5 and final bank at stage 15 | replacing with an ordinary Longformer symmetric token-level block, top-k key sampling, pooled tokens, one combined read | compare against dense cross-attention reference, no `T×T` scores, both remote-evidence needle tests |
 | Soft diffusion **[9,10]** | mask/soft-prediction feedback and revisable uncertain states | probability simplexes over masked *annotation fields* | token-generation diffusion, mandatory hard argmax per step | fixed source hashes, no `V`-sized output logits, noisy-label tests |
-| Guidance **[11,12]** | distinguish soft energy bias from hard factor constraints | learned relation-graph energy, exact small-component factors | claiming energy guarantees validity; hard rules from uncertain predictions | solver validity tests and no guidance-induced recall collapse |
+| Guidance **[11,12]** | distinguish soft energy bias from hard factor constraints | learned relation-graph energy, exact small-component factors | stating that energy guarantees validity; hard rules from uncertain predictions | solver validity tests and no guidance-induced recall collapse |
 
 **Published vs proposed:** WNet-Dyn, Lngram, GDN-2 and oHC are published components. Their *arrangement*, our **three-FFN schedule**, **bidirectional GDN-2**, the **learned-relay, two-stage, oHC-wrapped hybrid attention** at stages 6 and 11, **source-anchored soft relation/pointer diffusion**, and our two-pass early/final retrieval are experimental adaptations. Do not label the integrated system as a published, replicated architecture.
 
@@ -175,7 +178,7 @@ tokenizer:
   relation_mask_embedding: separate_from_text_tokenizer
 ```
 
-**Normalization rule:** NFC is a policy choice, not a universally safe semantic equivalence. Preserve original input bytes. Supply a reversible *alignment map* from raw UTF-8 offsets to normalized character and token offsets. Do **not** apply blanket NFKC, case-folding, accent removal, translation, or script romanization to the authoritative source text. These can change entity spellings or destroy exact offsets.
+**Normalization rule:** NFC is a policy choice, not a universally safe semantic equivalence. Preserve original input bytes. Supply a reversible *alignment map* from raw UTF-8 offsets to normalized character and token offsets. Do **not** apply blanket NFKC, case-folding, accent removal, translation, or script romanization to the original source text. These can change entity spellings or destroy exact offsets.
 
 Use half-open byte offsets `[start_byte, end_byte)` for annotation/output. Also expose Unicode code-point/grapheme offsets to applications if useful. For Arabic/Hebrew bidirectional display, keep offset semantics in **logical source order**, never visual screen order.
 
@@ -214,7 +217,7 @@ For oHC initialization, use four trainable stream offsets/scales plus the projec
 Two explicit operation modes:
 
 1. **Gold/provided-entities mode (recommended first):** input gives entity IDs, types if known, and one or more mention spans in raw-text byte offsets. Measure pure relation-extraction quality without confounding entity detection.
-2. **End-to-end mode:** add a small span proposal head on the encoded tokens. It predicts starts, ends, and optional types without language-specific word tokenization. Candidate span maximum (e.g. 32 subwords) is tunable: byte-heavy scripts may need longer spans. Retain mention confidence and propagate it into relation calibration.
+2. **End-to-end mode (EXP-004):** no span proposal stage. The relation queries of §6.2.1 point directly at subject/object start and end boundaries over the whole document, so mention detection and relation extraction are one diffusion problem. There is no span length cap and no candidate cap.
 
 Handle multiple mentions by pooling each mention's start/end and interior tokens, then attention-pooling the mentions into an entity representation. Do not assume every entity consists of one contiguous short phrase.
 
@@ -244,7 +247,7 @@ The core state is `X_l ∈ R[B,T,4,512]`, plus the persistent relay sidecar `G_l
 
 Backbone depth is therefore **12 sequence/memory mixers + 3 FFNs = 15 computational stages**, exactly as in v1.2: only the operator kind of stages 6 and 11 changes (`local` → `local_global_relay_sparse`), no stage is added, and the three SwiGLUs stay at stages 5, 10 and 15. **Separately, each diffusion iteration contains two dedicated sparse global-attention layers** (`S1` and `S2`) with an intervening graph-mixing operation. Those operations are not folded into any of the 15 document stages and are counted separately in runtime analysis (§4.1, §6.4).
 
-### 2.1 oHC wrapper (default) — authority [3,20]
+### 2.1 oHC wrapper (default) — sources [3,20]
 
 For one document position, write its residual streams as `X_t ∈ R[4,512]`. The layer first obtains one 512-dimensional work vector:
 
@@ -269,7 +272,7 @@ X_{l+1,t}=Q_{l,t}X_{l,t}+\gamma_l\,b_{l,t}f_t^\top,
 
 **Hard agent test [3,20]:** construct quaternion-pair `Q` and verify `QᵀQ≈I`, `det(Q)≈1` at initialization and for random gates; do not use Sinkhorn or a row-normalized matrix as an "equivalent" replacement.
 
-**Guarantee boundary:** `||QX||_F = ||X||_F` for the orthogonal mixing term **alone**; adding `γ b fᵀ` does not preserve norm. Check residual growth empirically. This expression is a clean *implementation contract*, not a claim that it duplicates the authors' exact kernels.
+**Guarantee boundary:** `||QX||_F = ||X||_F` for the orthogonal mixing term **alone**; adding `γ b fᵀ` does not preserve norm. Check residual growth empirically. This expression is a clean *implementation contract*, not a statement that it duplicates the authors' exact kernels.
 
 **Alternative research branch:** xHC-like `N=8`, `k=4` active *write* streams, with a dense read from all eight and four selected writes. The paper validates 16 persistent/4 active streams at much larger model scale [4]. Combining xHC active writes with oHC orthogonal mixing of the four selected streams is **our untested hybrid**. Do not enable it in the baseline or treat it as equivalent to published xHC.
 
@@ -288,7 +291,7 @@ X_{l+1,t}=Q_{l,t}X_{l,t}+\gamma_l\,b_{l,t}f_t^\top,
 
 ## 3. Mixer implementations
 
-### 3.1 Local attention (`L`, stage 1) and hybrid local + global-relay attention (`H`, stages 6 and 11) — authorities [22,23,24]
+### 3.1 Local attention (`L`, stage 1) and hybrid local + global-relay attention (`H`, stages 6 and 11) — sources [22,23,24]
 
 All three attention stages share the local part: radius **128 on each side** (up to 257 source positions per query), eight heads of width 64, padding masked, no cross-document attention. Stage 1 is **local-only**. Stages 6 and 11 add **16 learned global relays** (§2.1.1) with two-way source↔relay edges in the same attention operation. No encoder stage attends from a source token to a source token outside its window directly; non-local source exchange goes through the relays across stages 6 → 11.
 
@@ -378,7 +381,7 @@ Here `k_j, v_j` come from `K_H, V_H` for source positions and from `K_G, V_G` fo
 T(2r+1+G)+G(T+G)=T(2r+1)+2TG+G^2.
 \]
 
-At `T=2048` this is `592,128` logical comparisons per head (ignoring the smaller neighborhoods at sequence ends), against `526,336` for the pure window. The additional **65,792** per head is about **12.5% more than the local score-count bound** — a score count, **not a latency claim**; across stages 6 and 11 the extra upper bound is twice that. Projections, kernel efficiency and memory traffic are measured separately. With fixed `r` and `G` the cost is `O(T(r+G)+G²)` per hybrid stage, linear in `T`. Relay paths are compressed communication, **not exact arbitrary distant source-to-source retrieval**.
+At `T=2048` this is `592,128` logical comparisons per head (ignoring the smaller neighborhoods at sequence ends), against `526,336` for the pure window. The additional **65,792** per head is about **12.5% more than the local score-count bound** — a score count, **not a latency figure**; across stages 6 and 11 the extra upper bound is twice that. Projections, kernel efficiency and memory traffic are measured separately. With fixed `r` and `G` the cost is `O(T(r+G)+G²)` per hybrid stage, linear in `T`. Relay paths are compressed communication, **not exact arbitrary distant source-to-source retrieval**.
 
 #### 3.1.3 Mandatory tests for the attention stages — correction §6
 
@@ -396,7 +399,7 @@ Build a dense *masked-reference implementation for short sequences* and compare 
 
 Denoiser preservation, the non-generative invariant and the budget/ablation items of correction §6 are in §4.1.3, §6.6 and §10.
 
-### 3.2 Dynamic wavelet (`W`) — stages 2, 7, 12 — authority [5,17]
+### 3.2 Dynamic wavelet (`W`) — stages 2, 7, 12 — sources [5,17]
 
 **Required reading [5,17]:** WNet §4.1–4.2, especially Eqs. (6–7) and the à trous decomposition. Follow the paper's **independent sigmoid gates** and gated value product; softmax scale competition is not the baseline.
 
@@ -420,7 +423,7 @@ For a 20-tap filter over four dyadic dilation levels, a coarse branch can have s
 
 WNet's results are from small bidirectional language encoders; effectiveness as an RE component requires ablation [5].
 
-### 3.3 Latent n-grams (`N`) — stages 3, 8, 13 — authority [6,7,18]
+### 3.3 Latent n-grams (`N`) — stages 3, 8, 13 — sources [6,7,18]
 
 Use exactly **three independent Lngram modules**. Crucially, “three Lngrams” refers to the number of *injection stages*, not to the highest n-gram order. Each module can look up both latent 2-grams and 3-grams.
 
@@ -457,11 +460,11 @@ The table therefore has `64*16^n` addressable keys for that order. Different *ac
 
 **Memory arithmetic:** table entries/module = `16,384 + 262,144 = 278,528`; ×8 values = **2,228,224 parameters/module**, or **6,684,672** table weights across three modules. With projections/readout, real Lngram parameter cost is higher. At BF16, table weights alone occupy about **12.75 MiB** for all three modules; optimizer states and training gradients increase this substantially.
 
-**Mandatory gradient rule [6,7,18]:** the paper reports that a naive straight-through estimator can fail to learn the discrete addressing path. Use the authors' counterfactual approximate surrogate gradient or implement its documented analytic counterpart and verify it against a small toy example. Do not claim an ordinary STE is the published technique.
+**Mandatory gradient rule [6,7,18]:** the paper reports that a naive straight-through estimator can fail to learn the discrete addressing path. Use the authors' counterfactual approximate surrogate gradient or implement its documented analytic counterpart and verify it against a small toy example. Do not present an ordinary STE as the published technique.
 
 The paper recommends beginning with *single-table* and approximate gradients; complex multi-table training is not the first implementation target [6,7]. Test whether 2-grams alone capture much of the RE benefit before committing to 3-gram table cost. Treat `n=4` as a later memory-budget experiment, not an automatic escalation.
 
-### 3.4 Bidirectional channel-wise Gated DeltaNet-2 (`D`) — stages 4, 9, 14 — authority [8,19]
+### 3.4 Bidirectional channel-wise Gated DeltaNet-2 (`D`) — stages 4, 9, 14 — sources [8,19]
 
 This is **key- and value-channel-gated associative memory**, not one scalar independent recurrent memory per hidden feature.
 
@@ -487,7 +490,7 @@ o_t &= S_t^\top q_t.
 
 Here all shapes are consistent: `k,e,α,b ∈ R^32`, `v,z,r,o,w ∈ R^64`, `S ∈ R[32,64]`.
 
-Perform a second, independent scan over the reversed token order and reverse-align outputs to the original positions. This **bidirectional use is our adaptation**, not a benchmark established by the original causal LLM paper. Share or separate projections between directions as an ablation; start with independent direction-specific gates but permit shared token input projection when it meaningfully saves compute.
+Perform a second, independent scan over the reversed token order and reverse-align outputs to the original positions. This **bidirectional use is our adaptation**, not a benchmark established by the original causal LLM paper. Share or separate projections between directions as an ablation; start with independent direction-specific gates but allow a shared token input projection when it meaningfully saves compute.
 
 Use short depthwise convolutions/SiLU and L2-normalized queries/keys if reproducing the paper's full token mixer [8]. Carry state only **inside a document** and reset per sample; prevent padded positions from affecting recurrence. Compute log-decay/critical recurrence accumulations in FP32 as needed. Fixed recurrent state per layer is `2*4*32*64 = 16,384` scalar values per document (ignoring kernel workspace).
 
@@ -505,7 +508,7 @@ Matrix dimensions: `W_g,W_v ∈ R[512,1024]`, `W_o ∈ R[1024,512]`. Parameters 
 
 **Agent rule:** do not insert an implicit FFN from the reference WNet/Transformer block after L/W/N/D. Our architecture intentionally has only three standalone SwiGLUs. Cite WNet as the source for the wavelet *operator*, not its original FFN schedule.
 
-No hidden FFN follows L/W/N/D stages. This is an intentionally sparse nonlinear channel-mixing schedule to control model size. It must be ablated against 6 narrower FFNs and 3 wider FFNs; the claim that 3 suffice remains unverified.
+No hidden FFN follows L/W/N/D stages. This is an intentionally sparse nonlinear channel-mixing schedule to control model size. It must be ablated against 6 narrower FFNs and 3 wider FFNs; whether 3 suffice remains unverified.
 
 ---
 
@@ -524,7 +527,7 @@ Their value at source position `t` remains individually addressable. A feature *
 
 The early bank provides less-transformed lexical evidence; the final bank provides higher-level context. Project the banks **once**, do not recreate them on each diffusion step.
 
-### 4.1 Mandatory **SPARSE GLOBAL ATTENTION**: two dedicated layers, not implicit reads — authorities [22,23,24]
+### 4.1 Mandatory **SPARSE GLOBAL ATTENTION**: two dedicated layers, not implicit reads — sources [22,23,24]
 
 **This subsection is normative and MUST be implemented.** The baseline has **two** separate sparse-attention layers inside the relation-annotation denoiser: `SparseGlobalAttention1` and `SparseGlobalAttention2`. They execute **once per diffusion refinement iteration**. The 15-stage document encoder is evaluated once and cached; its attention stages (local-only stage 1 and the hybrid local + relay stages 6 and 11) do **not** provide exact global source-token retrieval. **The encoder relay bank is compressed document-wide communication inside the encoder; `SparseGlobalAttention1/2` are exact per-source-position reads conditioned on the evolving relation hypothesis, and their keys are the original source positions of the stage-5 and stage-15 banks, never the 16 relays.**
 
@@ -594,7 +597,7 @@ Do **not** insert a hidden per-layer SwiGLU after `S1` or `S2` without a separat
 
 - Use **noncausal cross-attention**: both preceding and following source tokens are eligible, since the RE model processes existing text. Mask **padding** and invalid source positions, not distant tokens. Distinguish attention masks from the **annotation masks** refined by diffusion: neither `S1` nor `S2` corrupts the source tokens.
 - **No key-side pruning** in the baseline: no top-k source key selector, LSH, centroid routing, random BigBird edges, pooled-window shortcuts, or Longformer full document self-attention. Those are separate ablations, not equivalent implementations.
-- Implement the two layers with standard fused/streamed **Q-length-`M`, K/V-length-`T` cross-attention** (e.g. scaled-dot-product-attention); a special block-sparse kernel is **not required**. For attention-validation tests materialize scores of shape `[B,8,M,T]`; in the optimized kernel do not require storing that matrix. No `[B,8,T,T]` allocation is permitted.
+- Implement the two layers with standard fused/streamed **Q-length-`M`, K/V-length-`T` cross-attention** (e.g. scaled-dot-product-attention); a special block-sparse kernel is **not required**. For attention-validation tests materialize scores of shape `[B,8,M,T]`; in the optimized kernel do not require storing that matrix. No `[B,8,T,T]` allocation is allowed.
 - Prepare each document `K/V` bank **once per encoder run** and reuse it for all diffusion steps. In training, the cached bank must remain attached to autograd; “cache” must not silently mean `detach()`. Do not reuse projections across the two attention layers: they read different features and have separate parameters.
 - If the source is empty/entirely padded, return an explicit invalid-input result; never softmax a row containing only `-∞`. If a sample has `M=0` relation slots, skip both layers and return zero annotations.
 - If candidate count is large, process relation slots in chunks. This reduces memory while preserving all query-key comparisons and stable output ordering; it does **not** change the `O(MT)` arithmetic complexity.
@@ -602,7 +605,7 @@ Do **not** insert a hidden per-layer SwiGLU after `S1` or `S2` without a separat
 
 For `B=1`, `T=2048`, `M=32`, `H=8`, one sparse global layer performs `H*M*T = 524,288` scalar query-key scores (or `65,536` per head). Across **two layers** and **four denoising iterations**, that is `4,194,304` scalar scores in total. This is far cheaper in attention-score arithmetic than `T²` document self-attention per head per layer, but include learned Q/K/V/O projection cost and actual wall-clock kernel overhead in benchmarks. The `M×T` source-pointer/evidence heads (when used) have their own cost; they are **not** counted as additional sparse-attention layers.
 
-#### 4.1.3 Mandatory acceptance tests for S1 and S2 — authorities [22,23]
+#### 4.1.3 Mandatory acceptance tests for S1 and S2 — sources [22,23]
 
 1. **Shape and connectivity:** for each layer independently assert query length `M`, source key/value length `T`, attention logits `[B,8,M,T]` if materialized, and output `[B,M,512]`. Assert there is no document-token-to-document-token global attention allocation.
 2. **Exact mathematical reference:** compare each layer against a direct unoptimized scaled-dot-product reference on a tiny deterministic example, including masked padding, BF16/FP32 tolerance, gradient propagation to the query projection and both document feature banks.
@@ -633,15 +636,15 @@ p_{ij}=W_p[e_i;e_j;e_i\odot e_j;\phi(i,j)]\in\mathbb R^{512},
 
 where `φ` encodes mention distance, direction, confidence, and (optional) known entity types. Swapping `(i,j)` must change the pair representation for directed relations.
 
-Build candidate slots only for permitted/likely pairs, but never silently cap the dataset to 16 queries. If all ordered pairs are possible, `M=n(n-1)`; candidate generation can be quadratic in entity count even if the attention layer is cheap. Use a *high-recall* pair proposer, evaluate candidate recall before denoising, and chunk pairs in microbatches for large `M`.
+Build candidate slots only for allowed/likely pairs, but never silently cap the dataset to 16 queries. In provided-entities mode, if all ordered pairs are possible, `M=n(n-1)`; candidate generation can be quadratic in entity count even if the attention layer is cheap. Evaluate candidate recall before denoising and chunk pairs in microbatches for large `M`. In source-boundary mode (§6.2.1) slots are relation queries, not entity pairs, and their count follows the length formula.
 
-**Masked-pointer annotation contract [14] (required in end-to-end mode):** construct a source span bank `S_span: [B,E,2]` of `(start_byte,end_byte)` pairs. An unresolved subject/object field is a **mask in the annotation overlay**, followed by categorical pointers `P_subject, P_object: [B,M,E+1]` (`+1` = `NONE`). If the candidate pair is known, these pointers are observed/deterministic and must not be resampled. Relation label state is `P_relation: [B,M,R]`. Optional trigger/evidence boundaries are predicted as `[B,M,T]` start/end logits and then mapped back to raw bytes. No field is allowed to hold a newly generated text string. An end-to-end pointer mode must not masquerade as the provided-entity baseline; test it separately.
+**Masked-pointer annotation contract [14] (end-to-end mode, EXP-004):** an unresolved subject/object field is a **mask in the annotation overlay** over four boundary pointers (subject start/end, object start/end), each a categorical distribution over the document's `T` source tokens plus `NONE`, followed by an in-piece byte boundary (§6.2.1). If the entities are supplied, these pointers are observed/deterministic and must not be resampled. Relation label state is `P_relation: [B,M,R]`. Optional trigger/evidence boundaries are predicted as `[B,M,T]` start/end logits and then mapped back to raw bytes. No field is allowed to hold a newly generated text string. An end-to-end pointer mode must not masquerade as the provided-entity baseline; test it separately.
 
 **Default label space:** `R=64` labels inclusive of `NO_RELATION`, configurable by ontology. This design assumes mutually exclusive labels per directed pair. For multi-label schemas, replace categorical softmax with independent Bernoulli predictions and adapt constraints/state update accordingly. For open-schema extraction, replace a fixed class head with relation-description embeddings; that is a separate research variant and requires its own calibration.
 
 ---
 
-## 6. Masked annotation diffusion **over already-existing text** — authority [9,10,14]
+## 6. Masked annotation diffusion **over already-existing text** — sources [9,10,14]
 
 ### 6.1 What is masked and what never changes
 
@@ -656,7 +659,7 @@ Construct `M` annotation slots **attached to that source**. Each slot can have t
 | Object | one source entity/span | `MASK_OBJ_PTR` or observed pointer | source span/entity ID |
 | Evidence | source token/span indices | `MASK_EVIDENCE` or soft boundary probabilities | original UTF-8 byte offsets |
 
-In *provided-entities mode*, subject and object pointers are known; diffusion needs to fill the **predicate** and optionally evidence. In end-to-end extraction, the span proposal network produces a source-span bank and diffusion may also refine **masked subject/object pointers**, but only by selecting existing spans. This follows the **source-anchored token/span-linking perspective** of TPLinker [14]; **TPLinker itself is not a diffusion model**.
+In *provided-entities mode*, subject and object pointers are known; diffusion needs to fill the **predicate** and optionally evidence. In end-to-end extraction (EXP-004), diffusion fills **subject start/end, relation, object start/end and evidence together** over 4–8 refinement rounds, choosing boundaries among existing source positions only. This follows the **source-anchored token/span-linking perspective** of TPLinker [14]; **TPLinker itself is not a diffusion model**.
 
 The mask symbols above are **internal embeddings/control flags for an annotation field**, never tokenizer special tokens and never replacements for input text. Do not construct a vocabulary-sized decoder or language-model loss.
 
@@ -666,19 +669,58 @@ The mask symbols above are **internal embeddings/control flags for an annotation
 immutable input_ids                    [B,T]           never decoded by RE model
 source document features H_early       [B,T,512]       encoded once
 source document features H_final       [B,T,512]       encoded once
-candidate source spans S_span          [B,E,2]         byte start/end, half-open
+source boundaries                      T tokens + NONE  every raw UTF-8 boundary of the piece selectable (§6.2.1)
 annotation slots M                     variable         directed candidates
-known/proposed pair features P         [B,M,512]       fixed baseline candidates
+known pair features P (provided mode)  [B,M,512]       fixed candidate pairs
+query features P (source-boundary)    [B,M,512]       query-index features, no entity pair (§6.2.1)
 predicate state Z_rel(s)               [B,M,R]         soft distribution
-subject pointer Z_subj(s)              [B,M,E+1]       only if unobserved
-object pointer Z_obj(s)                [B,M,E+1]       only if unobserved
+boundary pointers Z_b(s), b∈{subject start, subject end, object start, object end}
+  token part                           [B,M,T+1]       only if unobserved; index T = NONE
+  byte part                            [B,M,L]         L = longest raw piece in bytes + 1
 annotation visibility rho(s)           [B,M,F]         F=1..4 field-specific
 relation query Q(s)                    [B,M,512]       refreshed each diffusion step
 predicted relation logits              [B,M,R]         never [B,T,131072]
 evidence boundary logits (optional)    [B,M,T]×2       select only source positions
 ```
+For fully known entity IDs, the boundary pointers are observed and need not be scored. Never change the actual source bytes, silently truncate gold spans, or substitute generative decoding to avoid pointer scaling.
 
-If `E` is large, use pruned high-recall span proposals and chunk candidate slots; never change the actual source bytes, silently truncate gold spans, or substitute generative decoding to avoid pointer scaling. For fully known entity IDs, `Z_subj/Z_obj` need not be materialized.
+#### 6.2.1 Source-boundary pointers (EXP-004)
+
+- **Four heads, whole document.** For each relation query, four pointer heads (subject start, subject end, object start, object end) score every valid source token of the query's document plus a learned `NONE`. Every query scores the full document: no ±128 windows, no key sampling, no candidate shortlist (§15.1 item 8). Score work is `O(M·T)` per head per refinement round; the measured cost is recorded with the experiment (`docs/benchmarks/exp004.md`).
+- **Factorized start then end.** The end-head query adds the embedding of the start (the soft start distribution during refinement), so each subject or object span is scored start-then-end, never as a `T×T` matrix.
+- **Boundaries inside a token piece.** A byte-offset head scores the raw UTF-8 byte boundaries of the chosen token piece (`L` = longest raw piece in bytes + 1 classes, invalid boundaries masked, including the empty offset of a byte-fallback piece) from the query, the chosen token's hidden state and sinusoidal per-byte position features. Training conditions it on the gold token; inference on the predicted token. The output is always a valid byte offset into the immutable source, and any surface text is sliced from that source. `NONE` is token index `T` with byte 0.
+- **Query count.** `M(T) = max(64, ceil(T·10/29))` per document (`denoiser.source_queries`: `minimum = 64`, `density_numerator = 10`, `density_denominator = 29`; exact integer ceiling, no upper cap). `10/29` is the nearest-rank 99.9th percentile of the gold-relation count per source token, measured on training data only (11,915,691 training rows, exact production NFC + SentencePiece lengths; 125 over-length rows excluded, none empty, 11,915,566 eligible). Coverage is 11,914,889 / 11,915,566 = 99.9943%; 677 training documents exceed the rule and their 79,608 extra gold triples get zero loss, never negative targets. Counts: 64 for `T ≤ 185`, 177 at `T=512`, 707 at `T=2048`, 1413 at `T=4096`. A floor-aware alternative `35/1691` (64 queries up to 3,092 tokens) was considered and rejected because it stays near 64 for typical lengths. Record: `PLAN.md` EXP-004 and `runs/exp/exp004-20261018/query-distribution.json`. Query inputs are fixed sin/cos features of the query index through a learned projection plus a common learned vector, so there is no fixed-size learned query table.
+- **Unchanged structure.** The encoder and both `SparseGlobalAttention1/2` layers are structurally unchanged; the pointer heads read `H_final` after `S2`.
+- **Provided entities on the same path.** The provided-entities mode runs the same four boundary fields, all observed and fixed (`rho = 1`) to the token and in-piece offsets of the first mention of each supplied entity; its pair features keep all-mention pooling, outputs keep the supplied entity IDs and mention alternatives, and trusted entity facts and type masks apply in every round and at the end. The proposed mode uses learned query features with all four fields masked and builds its final mention graph from the resolved byte intervals. There is no separate entity-bank pointer branch.
+- **Repeated mentions.** Mentions are never merged because their text is identical (distinct entities can share a name). Outputs are mention-level triples with byte offsets; which facts are output, which output facts are duplicates and which mentions belong to one entity are decided by the learned heads of §6.2.2. Scoring maps mentions to gold entities with the exact alias matcher; energy and ontology (Wikidata) rules apply per output triple.
+- **Training.** Queries are matched one-to-one to gold triples by Hungarian matching on relation NLL + four boundary-token NLLs + four gold-token-conditioned byte NLLs, computed from the final refinement round's outputs (detached for the matching); the matched losses are then taken on those same outputs of the single attached 4–8 round chain. Gold is the set of unique positive `(subject entity, object entity, label)` triples with evidence alternatives collapsed, plus explicitly rated `NO_RELATION` labels from any source (absent Re-DocRED pairs are not synthesized). For each entity the cost takes the minimum over its exact annotated mentions, with start and end always taken from the same mention, and the winning mention is the target of the matched query's start, end and byte-offset losses; relation and evidence losses complete the matched query. Unmatched queries get `NO_RELATION` relation loss only on exhaustively annotated Re-DocRED documents (pointer and evidence losses zero) and zero loss elsewhere; if a gold endpoint cannot be represented as a byte boundary, that document's unmatched negatives are disabled (a missed gold relation is never a negative) and the case is logged. Gold relations beyond the query count have zero loss. An auxiliary mention-boundary loss on Re-DocRED (weight 1) uses every raw annotated mention, linked to a relation or not: each mention's likelihood is the average, over all queries and both roles (subject, object), of the probability that the four pointer heads produce its exact start token, start byte, end token (conditioned on the start) and end byte (§8.1). Other sources get no mention-boundary loss and no absence targets. Losses are per-document means divided by the logical document count. Training documents are assigned deterministically, half to the provided-entities mode (pointers as fixed inputs) and half to source-boundary queries. The joint loss feeds the model's own predictions back into every refinement round, which is how this training meets the §8.1 exposure-bias requirement; it uses no separate self-conditioning fraction ramp.
+- **Trainable parameters (phase 2).** The text encoder trains at learning rate `1e-5` and the denoiser, relation head, new pointer heads and the §6.2.2 output heads at `2e-4`. The pair encoder (provided mention and pair-feature parameters) stays frozen, as in earlier phase-2 training, while gradients still pass through its features to the encoder; the energy model remains trainable. Phase-1 pair training is unchanged.
+
+#### 6.2.2 Learned output heads (EXP-004-A1, approved by the user on 19 October 2026)
+
+Four learned heads replace four fixed output rules of the source-boundary decoder. They train jointly with the §6.2.1 objective in phase 2, at the denoiser learning rate, and `extract` and `eval_modes` use them by default. Each is an MLP with two hidden layers of width 512, GELU, LayerNorm and dropout 0.1. Its inputs use probabilities or logits, never both. Every decision is a learned sigmoid at 0.5 or a softmax argmax; there are no hand-set cutoffs. Unknown targets have exactly zero loss and gradient: explicit `NO_RELATION` from any source is a known label, unlabelled pairs are known negatives only on exhaustive Re-DocRED documents, and an ambiguous or unknown alias mapping never becomes a negative. All head work runs as batched tensor operations over one flattened list per physical mode (candidates, facts or mention pairs, gathered by flat indices; fixed execution tiles allowed). There are no per-document or per-pair neural forwards and no `[Q,Q,width]` tensors.
+
+| Head | Replaces | Inputs | Output and decision | Training target |
+|---|---|---|---|---|
+| `BoundaryPairScorer` | independent start/end argmax, with end-before-start pairs dropped | per query and role (subject, object): top-8 start × top-8 end source tokens = 64 candidate spans plus `NONE`; reversed, cross-document and invalid raw/UTF-8 spans masked. Per candidate: final query hidden state (after the graph and global reads), start- and end-token hidden states, mean interior hidden state (prefix sums), start/end log-probabilities, width-bucket embedding, byte-offset head probabilities | two hidden layers of 512 per candidate, then one 4-head width-512 self-attention layer over the 65 candidates of the query and role (`[B·Q·2, 65, 512]`, masks on keys and outputs), residual + LayerNorm, score projection, softmax over 65 options; the decoder takes the argmax | marginal cross-entropy of the gold-span event, `−log Σ p(option)` over every option that matches a raw gold span, so any correct representation suffices; zero loss when none matches or the target is unknown (never a `NONE` target). Gradients may reach the encoder. Provided-mode boundaries stay fixed |
+| `FactOutputDecider` | "output if relation ≠ `NO_RELATION` and no pointer is `NONE`" | query hidden state, full native relation probability vector, actual local energy per native relation, chosen `BoundaryPairScorer` option probability and `NONE` mass for both spans (fixed one-hot values for supplied boundaries), byte probabilities, entropies, energy terms, span widths and distance; all detached from the main graph (input width `H + 2R + 27`) | sigmoid; output the fact when ≥ 0.5 | 1 if the decoded fact matches a gold triple exactly (alias level); 0 if known wrong (wrong relation on a rated pair, or any unmatched output on an exhaustive Re-DocRED document); zero loss if unknown. Loss: BCE plus a per-batch soft-F1 term, so the operating point is learned |
+| `DuplicateFactDetector` | "merge only if byte spans and relation are identical" | pairs of a document's output facts: symmetric features `[a+b, abs(a−b), a⊙b]` of per-fact representations (query hidden state, pooled span hidden states, relation probabilities), plus subject/object span IoU, byte distance and a same-relation flag | sigmoid ≥ 0.5 links the pair; linked facts form connected components and each keeps the fact with the highest `FactOutputDecider` probability (ties to the lower source index) | 1 if both outputs match the same gold triple; 0 if they match different known gold triples; zero loss otherwise |
+| `SameEntityLinker` | "never group mentions" | pairs of a document's output mentions: symmetric features of the pooled span representations (start, end, interior mean), plus exact match, case-folded match, character 3-gram Jaccard, initials/acronym match, token distance and type probabilities when present | sigmoid ≥ 0.5 links the pair; connected components become entity IDs on every output fact, and each mention keeps its own byte offsets | Re-DocRED entity clusters (exhaustive: same cluster 1, different 0); other sources: two mentions mapped to the same gold entity 1, to different known entities 0, otherwise zero loss |
+
+`NONE` remains an explicit answer, so no learned decision can invent a source span; byte grounding, source immutability, the hard Wikidata rules and the source-only global reads (§4.1) are unchanged. The pairwise heads are exactly symmetric under swapping the pair. Parameter counts are recorded with the experiment (`docs/benchmarks/exp004.md`). Deviation record: `PLAN.md` §3 EXP-004-A1.
+
+**Modes.** `FactOutputDecider` and `DuplicateFactDetector` run in both modes. `SameEntityLinker` runs at inference only in the proposed mode; in the provided-entities mode the supplied entity IDs and clusters stay fixed. There is no implicit merge, link or triple de-duplication by byte equality: connected components of the pairwise heads decide. Subject/object equality of span or entity alone never drops a fact; only a relation-specific hard rule can repair it (final projection, `docs/references/guidance.md`). **Output.** Every output fact carries the raw byte spans of its subject and object mentions (`subject_span`, `object_span`; §9). In the proposed mode these are the spans `BoundaryPairScorer` chose. In the provided-entities mode the boundaries stay fixed at the existing input pointer state, i.e. the first supplied mention of the entity that has an ordered raw token representation (normally its first mention); (explicit user decision under EXP-004-A1) these observed roles get no candidates and no `BoundaryPairScorer` or byte network forward: the supplied source span enters directly with fixed one-hot values (option probability 1, `NONE` mass 0, byte probability 1, entropy 0; an observed `NONE` gets `NONE` mass 1), its source pooling keeps its gradients, no alias is selected, and no learned confidence is produced for a supplied boundary (in the extraction report, each slot's `boundary_selected_options` (one entry per role, subject and object) is null for an observed role and holds the 65-option index only for a learned role). The entity's other mentions stay in the entity inventory for grouping and the `SameEntityLinker` loss. Entity groups are listed separately with all their member mentions, and grounding verification checks that each fact span belongs to the entity group it references. **Partial roles in training.** A supplied entity bank can sit next to an unobserved role (when the teacher endpoint is unavailable). The subject and object roles are observed independently: each available supplied span fixes its own start and end, even when the other role is unavailable, and an affected query is counted once as unavailable even when both are missing (no `NONE` negative or alignment fallback). Only the roles that are actually observed bind provided aliases and facts. An unobserved role is still predicted and creates its own source mention with unknown entity facts; it is never forced to `NONE` or to the original slot's entity ID. For the affected queries the `FactOutputDecider` energy pair context uses the actually decoded spans; fully observed provided context is unchanged. The provided-mode energy ranking keeps the original rated pairs, given IDs and native relation supervision: when any role is scored it computes the original local energy projection of the provided pairs once (in FP32), separately from the decoded-span context, and when no role is scored it reuses the feature projection. No label is dropped and no substitute network path is added. **Scorer training.** Only unobserved roles are scored. The cross-entropy uses a per-scored-role known mask: roles with a known target run the scorer with gradients, and unobserved roles with an unknown target (still needed so the other three heads can decode) run without recorded gradients on the same training device, with dropout kept.
+
+#### 6.2.3 Learned refinement policy: `RemaskDecider` (EXP-004-A2, approved by the user on 19 October 2026)
+
+`RemaskDecider` decides, per slot, per masked field (relation, the four boundary fields, evidence) and per round, whether to remask the field, and per slot whether the fact is settled. Its inputs are the field summary (top probability, top-2 margin, entropy, `NONE` mass where present), the change since the previous round (L1 distance, whether the argmax changed), a round-index embedding (so it can learn when remasking helps instead of following a fixed schedule), the query hidden state, and the same summaries of the slot's other fields. The settled output additionally reads fact-level aggregates of those per-field values only (product of the per-field top probabilities, entropies, `NONE` masses and changes); `FactOutputDecider` does not run inside the rounds. It is an MLP with two hidden layers of 512, GELU, LayerNorm and dropout 0.1, with two sigmoid outputs (decisions at 0.5):
+
+- **Remask** (per field): the field's visibility `rho` goes to 0; otherwise the normal visibility gain applies. Observed source fields are never remasked.
+- **Settled** (per slot): the slot keeps its state for the remaining rounds. At extraction and validation the episode ends when every slot is settled or after round 8. In training all 8 rounds always run on every slot (the loss needs every round), with the decider's own remask decisions, batched across all slots; training never stops early.
+
+The four heads of §6.2.2 train on the final state only. At validation they can read the cached states of all 8 rounds, batched across rounds, without extra encoder or denoiser passes; a settled slot's frozen state fills its later-round readouts unchanged.
+
+Targets, on matched queries only: remask = 1 when the field's current decision is wrong against gold, 0 when right (boundary token and conditional byte choices must identify the same coherent gold span; evidence must match one complete annotated start/end pair); supplied fields are not remask-supervised. Settled = 1 only when every field is known correct at that round and stays known correct through round 8 under the model's own rollout; any known wrong field makes it 0; otherwise, if a field is unknown, the target is unknown. For unmatched queries on exhaustive Re-DocRED documents only the relation field is known (its correct value is `NO_RELATION`); all other unmatched or partially annotated cases have zero loss. Loss: BCE on known rows for every round. The hand-set adaptive policy (regret remasking, visibility limits, stability and margin thresholds) and the four-round inference default are removed. Validation records, in the same pass and without extra forwards, strict proposed-mode F1 after each round 1–8, the remask rate per round and field, the mean settle round and extraction tokens per second. EXP-004 validation additionally reports, without changing any decision: the distribution of the raw `FactOutputDecider` probability over proposed slots (mean, median, 90th and 99th percentiles, fraction above 0.5); a strict F1 under a raw gate that outputs a slot when its relation argmax is not `NO_RELATION` and neither boundary is `NONE`, read from the same final state with no extra forward; and the positive rate of known `FactOutputDecider` targets with its soft-F1 loss component from training. Checkpoint selection keeps the normal strict proposed-mode F1, and nothing is fitted on test data. The learned-output policy marker becomes `learned_output_heads_v2` (§13). Implementation details (the 90-value feature layout, freezing of settled slots, padding guards): `docs/references/refinement.md`.
 
 ### 6.3 Soft embedding of masked annotation fields
 
@@ -689,7 +731,7 @@ u_{s,i,f}=(1-\rho_{s,i,f})E_{\mathrm{MASK},f}
 +\rho_{s,i,f}\sum_v Z_{s,i,f,v}E_{f,v}.
 \]
 
-`f=relation` uses ontology-label embeddings `E_rel[R,512]`; `f=subject/object` uses embeddings **of existing source-span candidates**, not subword-vocabulary entries. Observed fields use `rho=1` and are immutable. Masked fields can progress from `rho=0` to `rho=1` while remaining revisable.
+`f=relation` uses ontology-label embeddings `E_rel[R,512]`; `f=subject/object boundary` uses the expected `H_final` feature of the source token under the current boundary distribution (`NONE` has a learned embedding), not subword-vocabulary entries. Observed fields use `rho=1` and are immutable. Masked fields can progress from `rho=0` to `rho=1` while remaining revisable.
 
 The relation-query embedding is:
 
@@ -697,7 +739,7 @@ The relation-query embedding is:
 q_{s,i}=\operatorname{RMSNorm}\left(p_i + \sum_{f\in\mathrm{masked/observed}}W_f u_{s,i,f}+E_{\mathrm{step}}(s)\right).
 \]
 
-This adapts **Soft-Masked Diffusion** [9], which mixes a mask embedding with model-predicted token embeddings, to **fields labeling or pointing into fixed source text**. It is *not* the paper's original token-generation objective. Similarity to x-Prediction Flow [10] is at the **revisable/asynchronous partial-progress level only**; do not claim to implement its exact ODE/scheduler unless implementing and separately benchmarking that formulation.
+This adapts **Soft-Masked Diffusion** [9], which mixes a mask embedding with model-predicted token embeddings, to **fields labeling or pointing into fixed source text**. It is *not* the paper's original token-generation objective. Similarity to x-Prediction Flow [10] is at the **revisable/asynchronous partial-progress level only**; do not describe this as implementing its exact ODE/scheduler unless implementing and separately benchmarking that formulation.
 
 ### 6.4 One iteration: two mandatory **sparse global-attention layers** (see §4.1)
 
@@ -725,7 +767,7 @@ The encoder's 16 global relays (stages 6 and 11) are **not** a substitute for `S
 \ell^{rel}_{s,i}=W_{rel}\operatorname{RMSNorm}(b_i)+c, \qquad \ell^{rel}\in\mathbb R^{B\times M\times R}.
 \]
 
-When pointer fields are unresolved, compute span scores using `b_i` against source-span representations `H_span[B,E,512]`, yielding `[B,M,E+1]`. Evidence start/end scores compare `b_i` against *source tokens* and return `[B,M,T]` per boundary. No text-string distribution is ever produced.
+When pointer fields are unresolved, the four boundary heads of §6.2.1 score `b_i` against every source token plus `NONE`, yielding `[B,M,T+1]` per boundary, followed by the in-piece byte head `[B,M,L]`. Evidence start/end scores compare `b_i` against *source tokens* and return `[B,M,T]` per boundary. No text-string distribution is ever produced.
 
 ### 6.5 Masked-field partial progress and uncertainty
 
@@ -742,13 +784,14 @@ Z_{s+1,i,f}=(1-\eta_{s,i,f})Z_{s,i,f}+\eta_{s,i,f}\hat Z_{s,i,f},
 
 The updates are over **relation labels and source pointers**; it is never a reverse process predicting missing text tokens. For observed pointers, use `eta=delta=0`, `rho=1`, and freeze values. At inference initialize masked fields from legal priors or `MASK` embeddings; do **not** reveal gold annotations.
 
-Baseline: four refinement passes, fixed `eta=0.5` and progressive visibility. Ablate 6/8 iterations, confidence-adaptive field updates, and regret-remasking only in the annotation overlay. Do not prematurely freeze an annotation solely because its top-1 score is high; compare revisable and stabilized policies.
+Baseline (EXP-004-A2): progressive visibility with `eta=0.5`, the learned `RemaskDecider` of §6.2.3 deciding per round and field whether to remask and per slot whether to settle, and 8 rounds in training, extraction and validation (fewer at extraction only when every slot settles). Do not prematurely freeze an annotation solely because its top-1 score is high; the settled decision is learned from whether the slot stays correct through round 8.
 
 ### 6.6 Invariant and performance requirements
 
 - **Exact input invariant:** `sha256(text_raw_before)==sha256(text_raw_after)` and `input_ids` unchanged across *all* denoising passes.
-- **No text head:** output logits may be `[B,M,R]`, `[B,M,E+1]`, `[B,M,T]`, but never `[B,T,V]` with `V=131072` for text generation.
+- **No text head:** output logits may be `[B,M,R]`, `[B,M,T+1]`, `[B,M,L]`, `[B,M,T]`, but never `[B,T,V]` with `V=131072` for text generation.
 - **Grounding invariant:** every subject, object, or evidence pointer refers to a valid span in the **original source bytes**; ungrounded entities must be rejected or marked absent, never verbalized.
+- **Padding and inactive values (numerical contract, EXP-004):** padded, inactive, unused or fully hidden positions and branches are replaced by finite zeros (or skipped) **before** any projection, matrix product, normalization, prefix sum, log or entropy, never by multiplying with a zero mask afterwards, because `0 × NaN` and `0 × Inf` are not zero. Decisions use boolean masks, not numeric mask products. Real, active values are never clamped or replaced, and an invalid real probability stops the run instead of being repaired. This applies to the encoder (oHC stream initialization, wavelet, Lngram, local and relay attention, GDN-2), entity and pair features, the denoiser and its update, `RemaskDecider`, the pointer entropy, the learned output heads and the energy terms; the per-component tests are in `PLAN.md` §7.
 - **Runtime:** `T=2048`, `M=32`, `K_diff=4` implies `32*2048=65,536` scores per head per global read; `2*4*65,536=524,288` per head across denoising. Count projection cost and 8 heads separately.
 - **Ablation:** compare annotation-label-only denoising with pointer+label denoising under identical gold/predicted entity availability.
 
@@ -758,7 +801,7 @@ This is a discriminative, source-anchored, iterative extraction system. Its use 
 
 ## 7. Energy guidance versus exact constraints
 
-These are different, independently configurable mechanisms. Begin without either, then add them one at a time.
+These are different mechanisms. Begin without the energy, then add it. **Decision (user, 19 October 2026, EXP-004):** the mandatory hard rules of §7.2 (validated source rules with their declared exceptions) are always enabled and cannot be switched off by configuration or command line; only the soft energy of §7.1 is switchable (on/off).
 
 ### 7.1 Soft graph energy
 
@@ -814,14 +857,14 @@ Given gold source-anchored annotation labels `r*` and fixed input text, train by
 
 Use strong class-imbalance handling for `NO_RELATION` (negative sampling/weighting) **without removing informative hard negatives**. Evaluate on the true class prevalence, not an artificially balanced dev set.
 
-For end-to-end masked pointer slots (not the baseline), additionally optimize supervised source-span pointer log-likelihoods and optional evidence-boundary losses:
+For end-to-end source-boundary slots (EXP-004, §6.2.1), additionally optimize boundary pointer log-likelihoods for matched queries and a mention-boundary loss:
 
 \[
-\mathcal L_{ptr}=-\sum_{i\in U_{subj}}\log P(s_i^*\mid X)-\sum_{i\in U_{obj}}\log P(o_i^*\mid X),\qquad
-\mathcal L_{span}=-\log P(start^*,end^*\mid X),
+\mathcal L_{ptr}=-\sum_{i\in U}\sum_{b}\Big[\log P_b(t^*_{i,b}\mid X)+\log P_b(y^*_{i,b}\mid t^*_{i,b},X)\Big],\qquad
+\mathcal L_{span}=\frac{1}{N_{\mathrm{doc}}}\sum_{\mathrm{doc}}\frac{1}{|\mathcal M_{\mathrm{doc}}|}\sum_{m\in\mathcal M_{\mathrm{doc}}}-\log\Big[\frac{1}{2Q}\sum_{q}\sum_{r\in\{\mathrm{subj},\mathrm{obj}\}}\sum_{(t_s,y_s,t_e,y_e)\in A_m}P^{r}_{q,\mathrm{start}}(t_s)\,P^{r}_{q,\mathrm{start}}(y_s\mid t_s)\,P^{r}_{q,\mathrm{end}}(t_e\mid \mathrm{start})\,P^{r}_{q,\mathrm{end}}(y_e\mid t_e)\Big],
 \]
 
-where `U_subj`, `U_obj` contain only **unobserved annotation fields**; the pointer vocabulary is the bank of existing source spans. Do not add any autoregressive next-token / vocabulary reconstruction loss to the RE objective.
+where `U` contains only matched queries with **unobserved** fields, `b` runs over subject/object start/end, `(t*, y*)` are the token and in-piece byte of the winning gold mention (the exact mention with the lowest matching cost, start and end from the same mention). In `L_span`, `M_doc` is every raw annotated mention of an exhaustively annotated Re-DocRED document (linked to a relation or not), `A_m` its valid exact token/byte representations, `Q` the document's query count, and `N_doc` the logical document count; the sum is computed with a stable log-sum-exp over the existing pointer heads. Do not add any autoregressive next-token / vocabulary reconstruction loss to the RE objective.
 
 Optional terms after the base model works:
 
@@ -835,7 +878,7 @@ The energy ranking loss can compare a gold graph with corrupted, plausible-looki
 \mathcal L_{energy\ rank}=\operatorname{softplus}\left(m+E_\phi(R_{gold})-E_\phi(R_{neg})\right).
 \]
 
-**Noise/data mismatch warning:** training only with perfect gold partial states but inferring on previous model predictions causes exposure bias. Include self-conditioned training: during some minibatches run a first no-gradient prediction, corrupt/soften it, and train a later refinement step on that realistic intermediate state. Schedule the fraction of self-conditioned examples upward only after supervised convergence.
+**Noise/data mismatch warning:** training only with perfect gold partial states but inferring on previous model predictions causes exposure bias. Include self-conditioned training: during some minibatches run a first no-gradient prediction, corrupt/soften it, and train a later refinement step on that realistic intermediate state. Schedule the fraction of self-conditioned examples upward only after supervised convergence. (EXP-004 replaces this schedule: its phase-2 objective, used by production training and by synthetic `train --phase 2`, feeds the model's own predictions back into every refinement round of the joint loss, §6.2.1. No training path uses the fraction schedule.)
 
 ### 8.2 Suggested phases
 
@@ -861,7 +904,7 @@ If a **pretrained multilingual encoder** is available, compare using it as a fro
 
 ---
 
-## 9. Non-generative inference contract and output — authority [14]
+## 9. Non-generative inference contract and output — source [14]
 
 The model is explicitly **post-hoc / source-anchored**: it can read text that has already been emitted by an upstream LLM or any other source. It must not produce replacement text. ``extract_relations`` returns **annotation pointers and labels**; optional human-readable snippets are produced only by slicing the preserved raw UTF-8 bytes.
 
@@ -873,34 +916,37 @@ function extract_relations(text_raw, optional_entity_mentions, ontology):
     frozen_ids = copy(input_ids)
 
     H_early, H_final = encoder_once(input_ids)  # exactly 15 computational stages
-    entity_spans = optional_entity_mentions or predict_source_spans(H_final)
-    assert every_span_points_to_immutable_snapshot(entity_spans)
-    entities = pool_mentions(H_final, entity_spans, offset_map)
-    candidate_pairs = high_recall_directed_pair_proposer(entities)
-    annotation_slots = make_masked_annotation_overlay(candidate_pairs)
+    if optional_entity_mentions:
+        assert every_span_points_to_immutable_snapshot(optional_entity_mentions)
+        entities = pool_mentions(H_final, optional_entity_mentions, offset_map)
+        annotation_slots = make_masked_annotation_overlay(directed_pairs(entities))
+    else:
+        annotation_slots = make_source_boundary_queries(M(T))   # EXP-004, §6.2.1
     # Each overlay slot contains pointers into original text + masked label/evidence fields.
 
     K1,V1 = project_and_cache(H_early)
     K2,V2 = project_and_cache(H_final)
-    pair_base = encode_candidate_pair_features(entities, candidate_pairs)
+    pair_base = encode_pair_or_query_features(annotation_slots)
     Z = init_masked_annotation_distributions(annotation_slots, ontology)
     rho = init_field_visibility(annotation_slots)  # observed pointers visible/frozen
 
     for step in 1..K_diff:
         q = build_queries_from_pair_features_and_soft_annotation_masks(pair_base, Z, rho, step)
         q = pre_norm_residual(q, cross_attention_all_source_positions(q,K1,V1))
-        q = graph_neighbor_interaction(q, candidate_pairs)
+        q = graph_neighbor_interaction(q, annotation_slots)
         q = pre_norm_residual(q, cross_attention_all_source_positions(q,K2,V2))
         rel_logits = ontology_label_head(q)              # [B,M,R], NOT text tokens
-        if unresolved_span_pointer_fields(annotation_slots):
-            ptr_logits = score_existing_span_candidates(q, H_final)  # [B,M,E+1]
+        if unresolved_boundary_pointer_fields(annotation_slots):
+            ptr_logits = boundary_heads_all_source_tokens(q, H_final)  # 4 × [B,M,T+1], start-conditioned end, + in-piece byte [B,M,L]
         evidence_logits = optional_source_evidence_boundary_heads(q, H_final)
         Z, rho = update_masked_annotation_fields(Z, rho, rel_logits, ptr_logits,
                                                  evidence_logits, step)
         Z = optionally_apply_graph_energy_and_validated_constraints(Z)
 
-    graph = decode_source_anchored_annotations(Z, annotation_slots, ontology)
-    graph = optionally_enforce_exact_factors_on_tractable_components(graph)
+    graph = decode_source_anchored_annotations(Z, annotation_slots, ontology)  # source-boundary mode: §6.2.2 heads choose spans
+                                                                               # (BoundaryPairScorer), output facts (FactOutputDecider),
+                                                                               # link duplicates (DuplicateFactDetector) and group
+                                                                               # mentions into entities (SameEntityLinker)
     assert bytes(text_raw) == immutable_snapshot
     assert input_ids == frozen_ids
     assert all_mention_and_evidence_spans_slice_from(immutable_snapshot, graph)
@@ -914,15 +960,19 @@ function extract_relations(text_raw, optional_entity_mentions, ontology):
   "source_id": "doc-001",
   "source_text_unchanged": true,
   "entities": [
-    {"id": "e1", "span": {"start_byte": 0, "end_byte": 5}},
-    {"id": "e2", "span": {"start_byte": 14, "end_byte": 18}}
+    {"id": "e1", "span": {"start_byte": 0, "end_byte": 5}, "mentions": [{"start_byte": 0, "end_byte": 5}]},
+    {"id": "e2", "span": {"start_byte": 14, "end_byte": 18}, "mentions": [{"start_byte": 14, "end_byte": 18}]}
   ],
   "relations": [
     {
       "subject_entity_id": "e1",
+      "subject_span": {"start_byte": 0, "end_byte": 5},
       "predicate_id": "FOUNDED",
       "object_entity_id": "e2",
-      "confidence": 0.91,
+      "object_span": {"start_byte": 14, "end_byte": 18},
+      "fact_probability": 0.91,
+      "raw_score": 0.87,
+      "calibration_status": "uncalibrated_fact_head",
       "evidence": [{"start_byte": 6, "end_byte": 13}],
       "fields_resolved_from_masks": ["predicate", "evidence"]
     }
@@ -930,7 +980,7 @@ function extract_relations(text_raw, optional_entity_mentions, ontology):
 }
 ```
 
-For the source text `Alice founded Acme.` the entity spans resolve to `Alice` and `Acme`, and evidence `[6,13)` resolves to `founded`. The example is a schema illustration, not a predicted output or calibrated confidence. `source_text_unchanged` must be verified, not merely asserted by a model. No text decoder is used at any step.
+For the source text `Alice founded Acme.` the entity spans resolve to `Alice` and `Acme`, and evidence `[6,13)` resolves to `founded`. Each entity lists all its member mentions under `mentions` (always present, primary span first). `subject_span` and `object_span` are the mentions this fact actually uses; each must belong to the entity it references (§6.2.2). Under EXP-004-A1, `fact_probability` is the raw `FactOutputDecider` sigmoid, `raw_score` is the selected relation label's probability, and no calibrated `confidence` is emitted (`docs/references/calibration.md`). The example is a schema illustration, not a predicted output. `source_text_unchanged` must be verified, not merely asserted by a model. No text decoder is used at any step.
 
 ---
 
@@ -954,12 +1004,12 @@ For the source text `Alice founded Acme.` the entity spans resolve to `Alice` an
 | A5 | 3 SwiGLUs vs 6 narrower SwiGLUs, same parameter budget | is channel mixing underprovided? |
 | A6 | single residual stream vs four-stream oHC | do hyperconnections earn their overhead? |
 | A7 | categorical hard masking vs soft state feedback | does soft diffusion improve quality per step? |
-| A8 | fixed progress vs confidence-asynchronous progress | does adaptive refinement help? |
-| A9 | no guidance vs energy vs local exact rules vs both | do joint constraints improve the precision/recall frontier? |
-| A10 | 4 vs 6 vs 8 denoising steps, full runtime | does iteration pay off? |
+| A8 | fixed progress vs confidence-asynchronous progress (superseded by the learned `RemaskDecider`, EXP-004-A2, §6.2.3; the fixed-versus-adaptive evaluator and its pilot are historical) | does adaptive refinement help? |
+| A9 | energy off vs energy on, with the mandatory hard rules always enabled (§7) | does the learned energy improve the precision/recall frontier? |
+| A10 | 4 vs 6 vs 8 denoising steps, full runtime (under EXP-004-A2 configs must use exactly 8 rounds; the per-round strict F1 recorded for rounds 1–8 in the same validation pass, §6.2.3, gives the iteration curve) | does iteration pay off? |
 | A11 | compact 256-bit Lngram discretizer vs paper-style 512-bit | does compact routing lose crucial capacity? |
 | A12 | Lngram order `{2}` vs `{2,3}` | are 3-grams worth memory? |
-| A13 | predicate-only masked annotation vs predicate+subject/object pointers | does pointer diffusion add value over span proposal + label denoising? |
+| A13 | predicate-only masked annotation (provided entities) vs predicate + subject/object boundary pointers (EXP-004) | does boundary-pointer diffusion add value over label denoising alone? |
 | A14 | oHC with reference quaternion routine vs a tested equivalent SO(4) implementation | same numerical behavior without changing model semantics? |
 | A15 | `[local, local, local]` vs `[local, hybrid, hybrid]` attention stages (source-only local attention vs relay hybrid), equal train tokens, seeds and controlled compute | do the 16 relays help, especially on distant-evidence recall? |
 | A16 | 8 vs 16 relay slots | is 16 the right relay count? |
@@ -985,7 +1035,7 @@ Run each comparison with identical training data, seeds (prefer ≥3), batch/tok
 6. **Wavelet tests**: full-resolution band shapes, reconstruction `Σ B_j(V) ≈ V` (for chosen implementation), boundary behavior, finite gradients, measured receptive-field support, and sigmoid gate initialization.
 7. **GDN-2 tests**: state-shape/direction correctness, independent reference scalar implementation vs chunked kernel, FP32/BF16 tolerance, reset at sample boundaries, forward/reverse alignment, channel-gate broadcast shapes.
 8. **Two SPARSE GLOBAL ATTENTION layer tests** [22,23,24]: implement and run every §4.1.3 acceptance test, including full text-position addressability, `[B,8,M,T]` logical score tensor, independent early/final banks, cached bank reuse, and artificial distant needle/evidence retrieval. These are mandatory standalone denoiser layers, not implicit backbone attention.
-9. **Diffusion tests**: no leaked gold labels during inference, `Z` remains normalized/nonnegative, partial-progress monotonicity where intended, bounded computation, stop criteria, batch-equivalence with variable M.
+9. **Diffusion tests**: no leaked gold labels during inference, `Z` remains normalized/nonnegative, partial-progress monotonicity where intended, computation within the fixed step limit, stop criteria, batch-equivalence with variable M.
 10. **Constraint tests**: hard rules always obeyed on declared tractable components; known counterexamples/exceptions don't get wrongly excluded; solver fallback behavior is observable.
 11. **End-to-end multilingual tests** on raw bytes with exact evidence spans and no hidden English-only tokenization assumptions.
 
@@ -1004,11 +1054,11 @@ encoder/lngram_single_table
 encoder/gdn2_bidirectional
 encoder/swiglu
 encoder/backbone_15
-entities/span_proposer
 entities/mention_pool
 relations/candidate_pairs
 relations/source_annotation_mask_overlay
-relations/source_span_pointer_heads
+relations/source_boundary_pointer_heads
+relations/output_heads (boundary_pair_scorer, fact_output_decider, duplicate_fact_detector, same_entity_linker, remask_decider)
 relations/soft_state
 relations/sparse_global_attention_1
 relations/sparse_global_attention_2
@@ -1053,7 +1103,7 @@ The factorized tokenizer embedding accounts for the majority of parameters. To m
 - Diffusion: `K_diff` multiplies **the denoiser cost**, not the document encoder cost.
 - Soft guidance with gradients and exact factor decoding incur additional, potentially substantial cost; measure separately.
 
-**No blanket “O(T)” claim** applies to the *entire end-to-end system* unless entity count and candidate-pair/constraint costs are controlled. Token-sequence mixing is linear-time in `T` under fixed settings, but pair enumeration and some graph solvers are not.
+**No blanket “O(T)” statement** applies to the *entire end-to-end system* unless entity count and candidate-pair/constraint costs are controlled. Token-sequence mixing is linear-time in `T` under fixed settings, but pair enumeration and some graph solvers are not.
 
 ---
 
@@ -1066,6 +1116,7 @@ model: multilingual_diffusion_relation_extractor_v1_3_agent_locked
 modality: text
 input_mode: immutable_already_existing_utf8_text
 output_mode: source_anchored_annotation_pointers_not_generated_text
+learned_output_policy: learned_output_heads_v2  # EXP-004-A1/A2 (§6.2.2, §6.2.3): the four learned output heads plus RemaskDecider; required in saved configs and in the manifest's ablation_switches, checked exactly on load (pre-heads and learned_output_heads_v1 are rejected); no per-head switches or hyperparameter fields
 agent_contract:
   enforce_reference_matrix: true
   forbid_undocumented_substitutions: true
@@ -1135,8 +1186,8 @@ backbone:
     combined_local_global_softmax: true
     separate_source_and_relay_qkvo_projections: true
     noncausal: true
-    permit_global_relays_as_source_pointers: false
-    permit_full_TxT_attention_matrix: false
+    allow_global_relays_as_source_pointers: false
+    allow_full_TxT_attention_matrix: false
   wavelet: {levels: 4, bands: 5, gate_groups: 8, gates: sigmoid,
             filter_family: db10, filter_taps: 20, transform: undecimated}
   lngram:
@@ -1164,12 +1215,14 @@ denoiser:
   immutable_source_text: true
   mask_input_subword_ids: false
   sample_vocabulary_text_tokens: false
-  annotation_fields: [subject_span_pointer, ontology_relation_label, object_span_pointer, evidence_span]
-  baseline_masked_fields: [ontology_relation_label, evidence_span]
-  optional_masked_pointer_fields: [subject_span_pointer, object_span_pointer]
-  pointer_candidates: existing_source_span_bank_only
-  max_refinement_steps: 8
-  initial_refinement_steps: 4
+  annotation_fields: [subject_start, subject_end, ontology_relation_label, object_start, object_end, evidence_span]
+  baseline_masked_fields: [ontology_relation_label, evidence_span]  # provided entities: boundary fields observed; source-boundary mode masks all six
+  pointer_candidates: any_source_byte_boundary  # EXP-004 (user approved 2026-10-18); v1.3: existing_source_span_bank_only
+  pointer_heads: [subject_start, subject_end, object_start, object_end]  # every source token + NONE; end conditioned on start
+  pointer_byte_boundary_head: true  # raw UTF-8 boundary inside the chosen piece
+  source_queries: {minimum: 64, density_numerator: 10, density_denominator: 29}  # count = max(64, ceil(T*10/29)), no upper cap; measured, PLAN EXP-004
+  max_refinement_steps: 8  # EXP-004-A2: config validation requires exactly 8
+  refinement_steps: 8  # EXP-004-A2: training, extraction and validation run 8 rounds (validation requires exactly 8); RemaskDecider may settle slots earlier at extraction and validation
   relation_label_count: 64  # includes NO_RELATION, configurable
   sparse_global_attention:
     mandatory: true
@@ -1194,7 +1247,7 @@ denoiser:
   soft_state: {uses_probabilities: true, uses_mask_visibility: true,
                initially_revisable: true}
   energy_guidance: disabled_for_baseline
-  exact_constraints: local_validated_rules_first
+  exact_constraints: mandatory_hard_rules_always_on  # §7 decision; not switchable
 
 train:
   data_modes: [provided_entity_spans, optional_joint_ner]
@@ -1237,7 +1290,7 @@ All URLs were checked in the design review. References establish the named **ind
 24. **Hugging Face Longformer attention implementation** (reference for separate global Q/K/V handling and masking): https://github.com/huggingface/transformers/blob/main/src/transformers/models/longformer/modeling_longformer.py — reference only: original global-attention update is symmetric, while our relation-to-source read is deliberately one-way.
 25. **Big Bird: Transformers for Longer Sequences** (Zaheer et al., 2020): https://arxiv.org/abs/2007.14062 — **contextual comparison only**: random + local + global sparsity and the distinction between added global tokens and designated source globals. Do **not** implement its random attention blocks, learned token top-k, k-means retrieval, hash routing, or a new block-sparse pattern without a separate architecture revision.
 
-**v1.3 encoder relays [22–25]:** [22] supplies local window attention plus a fixed-size global set (linear-in-length score work); [23] supplies an added global-token bank with global-local attention and distinct global/source roles; [24] is the masked local/global semantics and separate-projection reference, used to check correctness against dense masked attention (its source-token global-mask API is **not** copied: our globals are added relays). Our learned 16-relay sidecar, active only at encoder stages 6 and 11 with four-stream oHC storage and a two-hop route, is a **proposed variant**, not a reproduction of any cited architecture; no source claims the integrated RE architecture is a validated published model.
+**v1.3 encoder relays [22–25]:** [22] supplies local window attention plus a fixed-size global set (linear-in-length score work); [23] supplies an added global-token bank with global-local attention and distinct global/source roles; [24] is the masked local/global semantics and separate-projection reference, used to check correctness against dense masked attention (its source-token global-mask API is **not** copied: our globals are added relays). Our learned 16-relay sidecar, active only at encoder stages 6 and 11 with four-stream oHC storage and a two-hop route, is a **proposed variant**, not a reproduction of any cited architecture; no source states that the integrated RE architecture is a validated published model.
 
 ### Final interpretation
 

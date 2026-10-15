@@ -1,4 +1,4 @@
-//! M13: pinned mandatory ontology provenance and observable inference constraints/A9 switches.
+//! Pinned mandatory ontology provenance and learned-output hard projection with energy on/off.
 use burn::module::Param;
 use burn::prelude::*;
 use diffusion_relation_extractor::{EntityMentions,Extractor,OntologyConfig,RelationExtractorConfig,SpanInput,TextConfig,fixture_tokenizer_config};
@@ -37,36 +37,57 @@ fn guidance_pinned_rules_are_mandatory_and_snapshots_match_checksums() {
 }
 
 #[test]
-fn guidance_extract_hard_rules_fallback_and_a9_modes() {
+fn exp004_mandatory_hard_projection_keeps_positive_facts_with_energy_on_or_off_gpu() {
     let (tokenizer,_)=SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
     let text_config=TextConfig::new("fixture_unigram_4099.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size());
     let ontology=OntologyConfig::new(vec!["NO_RELATION".into(),"toy:a".into(),"toy:b".into()],"NO_RELATION".into());
     let mut config=RelationExtractorConfig::for_tokenizer(text_config,ontology);
-    config.denoiser.refinement_steps=1;
     config.guidance.constraint_specs=vec![OntologyConstraints::from_json(r#"{"version":1,"namespace":"toy","rules":[{"id":"a-direction","hard":true,"source":"explicit test ontology","kind":"antisymmetric","label":"toy:a"}]}"#).unwrap()];
     let device=dre_core::gpu_device();device.seed(803);
     let mut model=config.init(&device).unwrap();
     model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros(model.denoiser.relation_head.weight.val().dims(),&device));
     model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,12.0,-4.0],&device)));
+    model.fact_output_decider.output.weight=Param::from_tensor(Tensor::zeros(model.fact_output_decider.output.weight.val().dims(),&device));
+    model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_floats([8.0],&device)));
+    model.duplicate_fact_detector.output.weight=Param::from_tensor(Tensor::zeros(model.duplicate_fact_detector.output.weight.val().dims(),&device));
+    model.duplicate_fact_detector.output.bias=Some(Param::from_tensor(Tensor::from_floats([-8.0],&device)));
+    model.remask_decider.output.weight=Param::from_tensor(Tensor::zeros(model.remask_decider.output.weight.val().dims(),&device));
+    model.remask_decider.output.bias=Some(Param::from_tensor(Tensor::from_floats([-8.0;7],&device)));
     model.energy.local.weight=Param::from_tensor(Tensor::zeros([512,3],&device));
     model.energy.local.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,-1.0,1.0],&device)));
     model.energy.interaction.weight=Param::from_tensor(Tensor::zeros([3,3],&device));
     let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
     let mentions=vec![EntityMentions{id:"alice".into(),mentions:vec![SpanInput{start_byte:0,end_byte:5}]},
         EntityMentions{id:"acme".into(),mentions:vec![SpanInput{start_byte:6,end_byte:10}]}];
-    for (energy,constraints) in [(false,false),(true,false),(false,true),(true,true)]{
-        extractor.config.guidance.energy_enabled=energy;extractor.config.guidance.constraints_enabled=constraints;
+    for energy in [false,true]{
+        extractor.config.guidance.energy_enabled=energy;
         let output=extractor.extract("toy","Alice Acme".as_bytes(),&mentions).unwrap();
         let positive=output.slots.iter().filter(|slot|slot.predicate_id=="toy:a").count();
-        if constraints{assert_eq!(positive,1);assert!(!output.output.constraints[0].fallback);}else{assert_eq!(positive,2);}
+        assert_eq!(positive,1);assert_eq!(output.output.relations.len(),2);
+        assert!(!output.output.constraints[0].fallback);
+        assert!(output.slots.iter().all(|slot|slot.emitted&&!slot.hard_constraint_repair));
         assert_eq!(output.energy_candidates,if energy{4}else{1});
         assert!(output.output.source_text_unchanged);assert!(output.step_checks.iter().all(|s|s.source_unchanged&&s.input_ids_unchanged));
-        assert_eq!(output.average_refinement_steps,1.0);
+        assert_eq!(output.average_refinement_steps,8.0);
     }
-    extractor.config.guidance.energy_enabled=false;extractor.config.guidance.constraints_enabled=true;
+    extractor.config.guidance.energy_enabled=false;
     extractor.config.guidance.max_component_slots=1;
     let fallback=extractor.extract("dense","Alice Acme".as_bytes(),&mentions).unwrap();
     let json=serde_json::to_value(&fallback.output).unwrap();
     assert_eq!(json["constraints"][0]["fallback"],true);
     assert_eq!(json["constraints"][0]["components"][0]["status"],"fallback_size_limit");
+}
+
+#[test]
+fn guidance_document_budget_preserves_legacy_decode_and_records_new_policy() {
+    use diffusion_relation_extractor::config::GuidanceConfig;
+    let config = GuidanceConfig::new();
+    assert_eq!(config.max_assignments, 65_536);
+    assert_eq!(config.max_total_assignments, Some(65_536));
+    let mut legacy = serde_json::to_value(&config).unwrap();
+    legacy.as_object_mut().unwrap().remove("max_total_assignments");
+    legacy["max_assignments"] = serde_json::json!(1_000_000);
+    let decoded: GuidanceConfig = serde_json::from_value(legacy).unwrap();
+    assert_eq!(decoded.max_total_assignments, None);
+    assert_eq!(decoded.max_assignments, 1_000_000);
 }

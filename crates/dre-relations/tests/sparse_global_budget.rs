@@ -1,7 +1,8 @@
 //! `sparse_global_budget` (PLAN §7, spec §4.1.3 test 6, §15.2): over one inference episode the denoiser runs
 //! exactly `2·K_diff` sparse global-attention calls per slot chunk, each with query length `C`, key/value length
 //! `T` and logical scores `[B, heads, C, T]`, for a total score work of `2·K_diff·B·heads·M·T`; no operation of the
-//! episode, nor of a self-conditioned training step's forward and backward, has a tensor with two `T`-sized axes.
+//! episode, nor of a joint refinement training step's forward and backward (relation, evidence and source-boundary
+//! pointer losses over every refinement round), has a tensor with two `T`-sized axes.
 //!
 //! Observed with the fusion observer (PLAN §8.2), which sees every operation registered on the device. It is
 //! process-wide, so this test has its own binary. `T = 777` is a size no other axis of the configuration has.
@@ -14,6 +15,7 @@ use burn::prelude::*;
 use burn::tensor::TensorData;
 use dre_core::{BatchLayout, DocumentLayout, gpu_device};
 use dre_relations::*;
+use dre_relations::training::query_chain::{QueryForwardInputs, QueryLossDocument};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
@@ -22,7 +24,8 @@ const HIDDEN: usize = 24;
 const HEADS: usize = 4;
 const HEAD_DIM: usize = 6;
 const LABELS: usize = 17;
-const STEPS: usize = 3;
+/// `K_diff`: the joint training chain always runs exactly this many rounds, and so does the inference episode here.
+const STEPS: usize = REFINEMENT_ROUNDS;
 const CHUNK: usize = 5;
 
 /// Shapes of one score or weighted-value matrix product.
@@ -101,18 +104,32 @@ fn entity(start: usize, end: usize) -> Entity {
     Entity::provided(vec![TokenSpan::new(start, end)])
 }
 
+/// Mention token spans `[row][document][entity]`, document-relative and end-exclusive.
+const SPANS: [&[&[(usize, usize)]]; 2] = [
+    &[&[(3, 5), (140, 141), (300, 304), (480, 482)], &[(10, 12), (190, 199)]],
+    &[&[(0, 2), (390, 393), (770, 777)]],
+];
+/// Document lengths `[row][document]`.
+const LENGTHS: [&[usize]; 2] = [&[500, 200], &[T]];
+
 /// Row 0: documents of 500 and 200 tokens and 77 padding positions; row 1: one 777-token document.
 /// `M = 14` slots (12 + 2 in row 0, 6 in row 1).
 fn batch() -> (DocumentLayout, Vec<Vec<DocumentEntities>>) {
-    let layout = DocumentLayout::packed(vec![vec![500, 200], vec![T]], T);
-    let documents = vec![
-        vec![
-            DocumentEntities { entities: vec![entity(3, 5), entity(140, 141), entity(300, 304), entity(480, 482)] },
-            DocumentEntities { entities: vec![entity(10, 12), entity(190, 199)] },
-        ],
-        vec![DocumentEntities { entities: vec![entity(0, 2), entity(390, 393), entity(770, 777)] }],
-    ];
+    let layout = DocumentLayout::packed(LENGTHS.iter().map(|row| row.to_vec()).collect(), T);
+    let documents = SPANS
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|entities| DocumentEntities { entities: entities.iter().map(|&(s, e)| entity(s, e)).collect() })
+                .collect()
+        })
+        .collect();
     (layout, documents)
+}
+
+/// One byte per token: document text and document-relative token offsets.
+fn source_text(tokens: usize) -> (String, Vec<(usize, usize)>) {
+    ("a".repeat(tokens), (0..tokens).map(|token| (token, token + 1)).collect())
 }
 
 fn config() -> AnnotationDenoiserConfig {
@@ -123,6 +140,7 @@ fn config() -> AnnotationDenoiserConfig {
         .with_graph_hidden(HIDDEN)
         .with_labels(LABELS)
         .with_refinement_steps(STEPS)
+        .with_max_refinement_steps(STEPS)
 }
 
 #[test]
@@ -192,7 +210,8 @@ fn sparse_global_budget() {
     });
     assert!(observed.scores.is_empty() && observed.values.is_empty(), "M = 0 ran source reads");
 
-    // Training step with self-conditioning, forward and backward, on the autodiff device.
+    // Joint refinement training step (every round from the inference prior, relation + evidence + source-boundary
+    // pointer losses), forward and backward, on the autodiff device.
     let autodiff = device.clone().autodiff();
     let gold = vec![
         GoldRelation { row: 0, document: 0, subject: 0, object: 3, label: 5, evidence: Some(TokenSpan::new(470, 482)) },
@@ -203,21 +222,74 @@ fn sparse_global_budget() {
     let trained_encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&autodiff);
     let h_early = Tensor::<3>::from_data(h_early.to_data(), &autodiff).require_grad();
     let h_final = Tensor::<3>::from_data(h_final.to_data(), &autodiff).require_grad();
-    let training = DenoiserTrainingConfig::new(CorruptionConfig::new()).with_unroll_refinement(false);
+    let training = DenoiserTrainingConfig::new();
+    let decider = RemaskDecider::new(HIDDEN, REFINEMENT_ROUNDS, &autodiff);
     let layout = BatchLayout::new(layout.host.clone(), &autodiff);
-    let observed = observe(&autodiff, || {
+    let texts: Vec<Vec<(String, Vec<(usize, usize)>)>> =
+        LENGTHS.iter().map(|row| row.iter().map(|&tokens| source_text(tokens)).collect()).collect();
+    let sources: Vec<SourcePointerDocument<'_>> = texts
+        .iter()
+        .enumerate()
+        .flat_map(|(row, documents)| {
+            documents.iter().enumerate().map(move |(document, (text, offsets))| SourcePointerDocument {
+                row,
+                document,
+                first_token: LENGTHS[row][..document].iter().sum(),
+                text,
+                token_offsets: offsets,
+            })
+        })
+        .collect();
+    // Provided entities: each slot's subject/object boundaries are its first mention's first and last tokens.
+    let endpoints = |row: usize, document: usize, entity: usize| {
+        let first = LENGTHS[row][..document].iter().sum::<usize>();
+        let (start, end) = SPANS[row][document][entity];
+        [PointerEndpoint { token: first + start, byte_offset: 0 }, PointerEndpoint { token: first + end - 1, byte_offset: 1 }]
+    };
+    let mut observed = vec![[None; POINTER_FIELDS]; b * m];
+    let mut loss_documents = Vec::new();
+    for (row, slots) in plan.rows().iter().enumerate() {
+        let mut start = 0;
+        while start < slots.len() {
+            let document = slots[start].document;
+            let end = start + slots[start..].iter().take_while(|slot| slot.document == document).count();
+            let mut alternatives = Vec::new();
+            for (query, slot) in slots.iter().enumerate().take(end).skip(start) {
+                let [subject_start, subject_end] = endpoints(row, document, slot.subject);
+                let [object_start, object_end] = endpoints(row, document, slot.object);
+                let fields = [subject_start, subject_end, object_start, object_end];
+                observed[row * m + query] = fields.map(Some);
+                alternatives.push(fields.map(|endpoint| vec![endpoint]));
+            }
+            loss_documents.push(QueryLossDocument {
+                row,
+                queries: start..end,
+                pointer_weights: vec![[1.0; POINTER_FIELDS]; end - start],
+                pointer_alternatives: alternatives,
+                mentions: Vec::new(),
+            });
+            start = end;
+        }
+    }
+    let mut rngs: Vec<StdRng> = (0..loss_documents.len()).map(|index| StdRng::seed_from_u64(31 + index as u64)).collect();
+    let observed_ops = observe(&autodiff, || {
         let slots = plan.tensors(&autodiff);
         let pairs = trained_encoder.forward(h_final.clone(), &slots);
         let cache = trained.prepare(h_early.clone(), h_final.clone(), &layout);
-        let inputs = TrainingInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, targets: &targets, relation_prior: None };
-        let loss = trained.training_loss(inputs, &schedule, &training, true, &mut rng);
-        assert!(loss.self_conditioned);
-        let grads = loss.total.backward();
+        let context = SourcePointerContext::new(&plan, h_final.clone(), &sources, trained.pointer_head.none.val())
+            .expect("source pointer context");
+        let inputs = QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, observed: &observed };
+        let refinement =
+            trained.joint_query_forward(inputs, &schedule, &training, &decider, 0).expect("joint refinement");
+        assert_eq!(refinement.rounds.len(), STEPS, "every refinement round is trained");
+        let loss = trained.joint_query_batch_loss(refinement, &context, &targets, &loss_documents, &schedule, &mut rngs, 65_536);
+        let total = loss.relation + loss.evidence + loss.pointer + loss.mention;
+        let grads = total.backward();
         assert!(h_early.grad(&grads).is_some() && h_final.grad(&grads).is_some(), "both banks receive gradients");
     });
-    println!("training step: {} operations, {} shapes with two T axes", observed.operations, observed.two_token_axes.len());
-    assert!(observed.operations > 0);
-    assert!(observed.two_token_axes.is_empty(), "two T-sized axes: {:#?}", observed.two_token_axes);
+    println!("training step: {} operations, {} shapes with two T axes", observed_ops.operations, observed_ops.two_token_axes.len());
+    assert!(observed_ops.operations > 0);
+    assert!(observed_ops.two_token_axes.is_empty(), "two T-sized axes: {:#?}", observed_ops.two_token_axes);
 }
 
 #[test]

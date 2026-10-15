@@ -1,12 +1,91 @@
 //! Shared training/inference guidance context. Source bytes and token IDs are not inputs.
 use burn::prelude::*;
-use burn::tensor::activation::softmax;
+use burn::tensor::{IndexingUpdateOp, activation::{softmax,softplus}};
 use dre_relations::{SlotPlan, SoftState, StepOutput};
-use dre_relations::energy_guidance::{EnergyTopology, SoftConstraintFactors, energy_rank_loss, corrupt_plausible_graph};
+use dre_relations::energy_guidance::{EnergyGuidance,EnergyTopology,SoftConstraintFactors,corrupt_plausible_graph_per_document};
 use dre_relations::factor_constraints::{ConstraintReport, ConstraintSlot, ConstraintSolver, EntityFacts, OntologyConstraints, SolverLimits, TypeProvenance};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use crate::{config::RelationExtractorConfig, model::RelationExtractor};
+use std::collections::VecDeque;
+use std::sync::LazyLock;
+use parking_lot::Mutex;
+
+static SOFT_TEMPLATES: LazyLock<Mutex<VecDeque<(Vec<u8>, SoftConstraintFactors)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+const SOFT_TEMPLATE_BYTES: usize = 256 * 1024 * 1024;
+
+fn soft_templates(config: &RelationExtractorConfig,
+    documents: &[(Vec<usize>,Vec<ConstraintSlot>,Vec<EntityFacts>)], shape: [usize;3],
+    device: &Device) -> Result<SoftConstraintFactors,String> {
+    if !config.guidance.energy_enabled {
+        return Ok(SoftConstraintFactors::new(&[],documents.len(),shape.iter().product(),device));
+    }
+    let key = serde_json::to_vec(&(&config.guidance.constraint_specs,&config.ontology.labels,
+        config.no_relation_label(),documents,shape,format!("{device:?}"))).map_err(|e|e.to_string())?;
+    {
+        let mut cache = SOFT_TEMPLATES.lock();
+        if let Some(index) = cache.iter().position(|(k,_)| *k == key) {
+            let entry = cache.remove(index).expect("soft template cache position");
+            let result = entry.1.clone();
+            cache.push_back(entry);
+            return Ok(result);
+        }
+    }
+    let mut terms = Vec::new();
+    if config.guidance.energy_enabled {
+        for (d,(flats,slots,entities)) in documents.iter().enumerate() {
+            for spec in &config.guidance.constraint_specs {
+                terms.extend(spec.soft_factors(slots,entities,&config.ontology.labels,config.no_relation_label(),flats,d)?);
+            }
+        }
+    }
+    let result = SoftConstraintFactors::new(&terms,documents.len(),shape.iter().product(),device);
+    let bytes = key.len()+result.index_bytes();
+    if bytes <= SOFT_TEMPLATE_BYTES {
+        let mut cache = SOFT_TEMPLATES.lock();
+        let mut used: usize = cache.iter().map(|(k,v)|k.len()+v.index_bytes()).sum();
+        while used+bytes > SOFT_TEMPLATE_BYTES || cache.len() >= 16 {
+            if let Some((k,v)) = cache.pop_front() { used -= k.len()+v.index_bytes(); }
+            else { break; }
+        }
+        cache.push_back((key,result.clone()));
+    }
+    Ok(result)
+}
+
+pub(crate) struct OutputHeadGraph {
+    pub topology:EnergyTopology,
+    pub factors:SoftConstraintFactors,
+    pub allowed_positive:Vec<Vec<bool>>,
+}
+
+/// Pre-link graph metadata for the shared training/inference output-head features. Proposed
+/// endpoint instances are not merged here; supplied entity clusters remain observed inputs.
+pub(crate) fn output_head_graph(config:&RelationExtractorConfig,plan:&SlotPlan,
+    pairs:&[Option<(usize,usize)>],facts:&[Vec<Vec<EntityFacts>>],device:&Device)->Result<OutputHeadGraph,String>{
+    let topology=EnergyTopology::from_resolved_pairs(plan,pairs,device);
+    let r=config.ontology.labels.len();let nr=config.no_relation_label();
+    let mut allowed_positive=vec![vec![false;r];plan.batch()*plan.slots_per_row()];
+    let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,nr)?;
+    let mut documents=Vec::with_capacity(topology.documents.len());
+    for &(row,document) in &topology.documents{
+        let entities=facts.get(row).and_then(|documents|documents.get(document)).ok_or("missing output-head facts")?.clone();
+        let mut flats=Vec::new();let mut slots=Vec::new();
+        for (query,_) in plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document){
+            let flat=row*plan.slots_per_row()+query;
+            if let Some((subject,object))=pairs[flat]{
+                if subject>=entities.len()||object>=entities.len(){return Err("output-head pair has missing entity facts".into());}
+                flats.push(flat);slots.push(ConstraintSlot{subject,object});
+            }
+        }
+        let masks=solver.allowed_positive_labels(&slots,&entities)?;
+        for (&flat,mask) in flats.iter().zip(masks){allowed_positive[flat]=mask;}
+        documents.push((flats,slots,entities));
+    }
+    let factors=soft_templates(config,&documents,[plan.batch(),plan.slots_per_row(),r],device)?;
+    Ok(OutputHeadGraph{topology,factors,allowed_positive})
+}
 
 /// Frozen per-namespace definitions are copied into config.json, so checkpoint execution does
 /// not depend on a writable external ontology path or on live Wikidata responses.
@@ -35,11 +114,35 @@ pub struct GuidanceDecision {
     pub constraints: Vec<DocumentConstraintReport>,
     pub energy_candidates: usize,
 }
+
+/// Optional attribution of terminal decisions on the exact same posterior and feasible graphs.
+#[derive(Clone,Debug,Serialize)]
+pub struct GuidanceDiagnostics {
+    pub pre_terminal_probabilities: Vec<f32>,
+    pub base_labels: Vec<usize>,
+    pub constrained_labels: Vec<usize>,
+    pub posterior_labels: Vec<usize>,
+    pub candidate_labels: Vec<Vec<usize>>,
+    pub candidate_constraints: Vec<Vec<DocumentConstraintReport>>,
+    pub posterior_log_scores: Vec<Vec<Option<f64>>>,
+    pub energy_scores: Vec<Vec<f64>>,
+    pub soft_feature_counts: Vec<Vec<[u64;4]>>,
+    pub energy_features: dre_relations::energy_guidance::DiscreteEnergyDiagnostics,
+    pub selected_energy_candidates: Vec<usize>,
+    pub selected_posterior_candidates: Vec<usize>,
+    pub document_flats: Vec<Vec<usize>>,
+    pub forbidden_labels: Vec<Vec<usize>>,
+}
+
+fn posterior_candidates(scores:&[Vec<f64>])->Vec<usize> {
+    (0..scores[0].len()).map(|document|(0..scores.len()).max_by(|&a,&b|
+        scores[a][document].total_cmp(&scores[b][document]).then(b.cmp(&a))).unwrap()).collect()
+}
 #[derive(Debug)]
 pub struct GuidanceContext {
     pub topology: EnergyTopology,
     pub soft_factors: SoftConstraintFactors,
-    solver: Option<ConstraintSolver>,
+    solver:ConstraintSolver,
     documents: Vec<(Vec<usize>,Vec<ConstraintSlot>,Vec<EntityFacts>)>,
     mask: Option<Tensor<3>>,
     shape: [usize;3],
@@ -47,38 +150,32 @@ pub struct GuidanceContext {
 impl GuidanceContext {
     /// `facts[row][document][entity]`. If unavailable, use `unknown_facts`: no type exclusion.
     pub fn new(config: &RelationExtractorConfig, plan: &SlotPlan, facts: &[Vec<Vec<EntityFacts>>], device: &Device) -> Result<Self,String> {
-        Self::new_resolved(config,plan,facts,None,device)
+        Self::new_with_soft_energy(config,plan,facts,true,device)
     }
-    fn new_resolved(config: &RelationExtractorConfig, plan: &SlotPlan, facts: &[Vec<Vec<EntityFacts>>],
-        resolved:Option<&[Option<(usize,usize)>]>,device:&Device)->Result<Self,String>{
-        let topology=resolved.map_or_else(||EnergyTopology::from_plan(plan,device),|pairs|EnergyTopology::from_resolved_pairs(plan,pairs,device));
+    fn new_with_soft_energy(config:&RelationExtractorConfig,plan:&SlotPlan,facts:&[Vec<Vec<EntityFacts>>],
+        soft_energy:bool,device:&Device)->Result<Self,String>{
+        let topology=EnergyTopology::from_plan(plan,device);
         let r=config.ontology.labels.len(); let shape=[plan.batch(),plan.slots_per_row(),r];
-        let solver=config.guidance.constraints_enabled.then(||OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,config.no_relation_label())).transpose()?;
-        let mut documents=Vec::new(); let mut mask:Option<Vec<f32>>=None; let mut terms=Vec::new();
-        for (d,&(row,document)) in topology.documents.iter().enumerate() {
+        let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,config.no_relation_label())?;
+        let mut documents=Vec::new(); let mut mask:Option<Vec<f32>>=None;
+        for &(row,document) in &topology.documents {
             let entities=facts.get(row).and_then(|docs|docs.get(document)).ok_or("missing guidance document facts")?.clone();
             let mut flats=Vec::new();let mut slots=Vec::new();
             for (k,slot) in plan.rows()[row].iter().enumerate().filter(|(_,s)|s.document==document) {
                 let flat=row*shape[1]+k;
-                let pair=resolved.map_or(Some((slot.subject,slot.object)),|pairs|pairs[flat]);
-                let (subject,object)=pair.unwrap_or((0,0));
-                if subject>=entities.len() || object>=entities.len(){return Err("missing guidance entity facts".into());}
-                if pair.is_none(){for label in 0..r{if label!=config.no_relation_label(){mask.get_or_insert_with(||vec![0.0;shape.iter().product()])[flat*r+label]=f32::NEG_INFINITY;}}}
+                let (subject,object)=(slot.subject,slot.object);
+                if subject>=entities.len()||object>=entities.len(){return Err("missing guidance entity facts".into());}
                 flats.push(flat);slots.push(ConstraintSlot{subject,object});
             }
-            if let Some(solver)=&solver {
-                for (&flat,allowed) in flats.iter().zip(solver.allowed_labels(&slots,&entities)) {
-                    for (label,allowed) in allowed.into_iter().enumerate(){if !allowed{mask.get_or_insert_with(||vec![0.0;shape.iter().product()])[flat*r+label]=f32::NEG_INFINITY;}}
-                }
-            }
-            if config.guidance.energy_enabled {
-                for spec in &config.guidance.constraint_specs {
-                    terms.extend(spec.soft_factors(&slots,&entities,&config.ontology.labels,config.no_relation_label(),&flats,d)?);
+            for (&flat,allowed) in flats.iter().zip(solver.allowed_labels(&slots,&entities)){
+                for (label,allowed) in allowed.into_iter().enumerate(){
+                    if !allowed{mask.get_or_insert_with(||vec![0.0;shape.iter().product()])[flat*r+label]=f32::NEG_INFINITY;}
                 }
             }
             documents.push((flats,slots,entities));
         }
-        let soft_factors=SoftConstraintFactors::new(&terms,topology.documents.len(),shape.iter().product(),device);
+        let soft_factors=if soft_energy {soft_templates(config,&documents,shape,device)?}
+            else {SoftConstraintFactors::new(&[],documents.len(),shape.iter().product(),device)};
         Ok(Self{topology,soft_factors,solver,documents,mask:mask.map(|values|Tensor::from_data(TensorData::new(values,shape),device)),shape})
     }
     /// Full-state derivative includes stopped neighbors; only selected active output logits are
@@ -87,9 +184,14 @@ impl GuidanceContext {
         let energy=config.guidance.energy_enabled&&config.guidance.energy_step_guidance;
         if !energy&&self.mask.is_none(){return output;}
         let device=output.relation.device(); let n=active.len();
+        debug_assert!(active.iter().all(|&index|index<self.shape[0]*self.shape[1]&&index<=i32::MAX as usize),
+            "guidance active index outside full physical query axis");
+        debug_assert_eq!(output.relation.dims()[0]*output.relation.dims()[1],n);
+        debug_assert_eq!(output.relation.dims()[2],self.shape[2]);
         let indices=Tensor::<1,Int>::from_data(TensorData::new(active.iter().map(|&i|i as i32).collect::<Vec<_>>(),[n]),&device);
         let output_shape=output.relation.dims();
-        let select=|x:Tensor<3>|x.reshape([self.shape[0]*self.shape[1],self.shape[2]]).select(0,indices.clone()).reshape(output_shape);
+        let select=|x:Tensor<3>|{debug_assert_eq!(x.dims(),self.shape);
+            x.reshape([self.shape[0]*self.shape[1],self.shape[2]]).select(0,indices.clone()).reshape(output_shape)};
         if energy {
             let gradient=model.energy.gradient_with_factors(context,state.relation.clone(),&self.topology,&self.soft_factors);
             output.relation=output.relation.clone()-select(gradient).mul_scalar(config.guidance.energy_lambda*config.schedule().temperature);
@@ -105,49 +207,90 @@ impl GuidanceContext {
     /// This ordering prevents a later unconstrained energy choice from undoing exact rules.
     /// Gumbel perturbations provide plausible alternatives from the same final posterior.
     pub fn finish(&self, config:&RelationExtractorConfig, model:&RelationExtractor, context:Tensor<3>, state:&mut SoftState, seed:u64) -> Result<GuidanceDecision,String> {
+        self.finish_observed(config,model,context,state,seed,false).map(|(decision,_)|decision)
+    }
+
+    /// The capture flag records host features only; all candidate/solver/ranking decisions are shared.
+    pub fn finish_observed(&self,config:&RelationExtractorConfig,model:&RelationExtractor,context:Tensor<3>,
+        state:&mut SoftState,seed:u64,capture:bool)->Result<(GuidanceDecision,Option<GuidanceDiagnostics>),String> {
+        let pre_terminal=capture.then(||state.relation.to_data().try_to_vec_as::<f32>().expect("pre-terminal FP32 posterior"));
         state.relation=self.mask_posterior(state.relation.clone());
         let probabilities=state.relation.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
+        let probabilities: Vec<f64> = probabilities.into_iter().map(|p| f64::from(p).ln()).collect();
         let count=if config.guidance.energy_enabled{config.guidance.energy_rerank_candidates}else{1};
         if config.guidance.energy_enabled && !(2..=8).contains(&count){return Err("energy rerank candidates must be 2–8".into());}
-        let mut rng=StdRng::seed_from_u64(seed);let mut candidates=Vec::new();let mut decisions=Vec::new();
-        let labels=self.shape[2];let device=state.relation.device();
+        let mut rng=StdRng::seed_from_u64(seed);let mut decisions=Vec::new();
+        let labels=self.shape[2];
         for candidate in 0..count {
             let mut selected=vec![config.no_relation_label();self.shape[0]*self.shape[1]];let mut reports=Vec::new();
             for (d,(flats,slots,entities)) in self.documents.iter().enumerate() {
                 let scores:Vec<Vec<f64>>=flats.iter().map(|&flat| (0..labels).map(|r|{
-                    let base=f64::from(probabilities[flat*labels+r]);
-                    if base==0.0{return f64::NEG_INFINITY;}
+                    let base=probabilities[flat*labels+r];
+                    if base==f64::NEG_INFINITY{return base;}
                     let noise=if candidate==0{0.0}else{-(-rng.random::<f64>().clamp(1e-12,1.0-1e-12).ln()).ln()};
-                    base.ln()+noise
+                    base+noise
                 }).collect()).collect();
-                let assigned=if let Some(solver)=&self.solver {
-                    let solution=solver.solve(slots,entities,&scores,SolverLimits{max_component_slots:config.guidance.max_component_slots,max_assignments:config.guidance.max_assignments})?;
-                    let (row,document)=self.topology.documents[d];reports.push(DocumentConstraintReport{row,document,report:solution.report});solution.labels
-                }else{scores.iter().map(|s|s.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).unwrap().0).collect()};
+                let solution=self.solver.solve(slots,entities,&scores,SolverLimits{
+                    max_component_slots:config.guidance.max_component_slots,max_assignments:config.guidance.max_assignments,
+                    max_total_assignments:config.guidance.max_total_assignments.unwrap_or(usize::MAX)})?;
+                let (row,document)=self.topology.documents[d];
+                reports.push(DocumentConstraintReport{row,document,report:solution.report});let assigned=solution.labels;
                 for (&flat,r) in flats.iter().zip(assigned){selected[flat]=r;}
-            }
-            if count>1{
-                let mut graph=vec![0.0;probabilities.len()];for (flat,&r) in selected.iter().enumerate(){graph[flat*labels+r]=1.0;}
-                candidates.push(Tensor::<3>::from_data(TensorData::new(graph,self.shape),&device));
             }
             decisions.push(GuidanceDecision{labels:selected,constraints:reports,energy_candidates:count});
         }
-        if count==1{return Ok(decisions.remove(0));}
-        let energies:Vec<Vec<f32>>=candidates.into_iter().map(|graph|model.energy.forward_with_factors(context.clone(),graph,&self.topology,&self.soft_factors).to_data().try_to_vec_as::<f32>().expect("FP32 energy")).collect();
+        if count==1 && !capture {return Ok((decisions.remove(0),None));}
+        let candidates: Vec<_> = decisions.iter().map(|d| d.labels.as_slice()).collect();
+        let feature_counts = decisions.iter().map(|decision| {
+            self.documents.iter().map(|(flats,slots,entities)| {
+                let selected: Vec<_> = flats.iter().map(|&flat| decision.labels[flat]).collect();
+                let mut counts = [0u64;4];
+                for spec in &config.guidance.constraint_specs {
+                    let features = spec.discrete_features(slots,entities,&config.ontology.labels,config.no_relation_label(),&selected)?;
+                    for (total,value) in counts.iter_mut().zip(features) {
+                        *total = total.checked_add(value).ok_or("soft factor count overflow")?;
+                    }
+                }
+                Ok(counts)
+            }).collect::<Result<Vec<_>,String>>()
+        }).collect::<Result<Vec<_>,_>>()?;
+        let (energies,energy_features)=model.energy.discrete_energies_observed(context,&candidates,&self.topology,&feature_counts,capture);
+        let selected=if count==1 {vec![0;self.documents.len()]} else {
+            dre_relations::energy_guidance::select_energy_candidates(&energies)
+        };
         let mut result=GuidanceDecision{labels:vec![config.no_relation_label();self.shape[0]*self.shape[1]],constraints:Vec::new(),energy_candidates:count};
         for (d,(flats,_,_)) in self.documents.iter().enumerate(){
-            let best=(0..count).min_by(|&a,&b|energies[a][d].total_cmp(&energies[b][d])).unwrap();
+            let best = selected[d];
             for &flat in flats{result.labels[flat]=decisions[best].labels[flat];}
-            if self.solver.is_some(){result.constraints.push(decisions[best].constraints[d].clone());}
+            result.constraints.push(decisions[best].constraints[d].clone());
         }
-        Ok(result)
-    }
-    pub fn rank_loss<R:Rng+?Sized>(&self, model:&RelationExtractor, context:Tensor<3>, plan:&SlotPlan, gold:Tensor<3>, proposal:Tensor<3>, known:&[bool], margin:f64,rng:&mut R)->Tensor<1>{
-        let values=gold.to_data().try_to_vec_as::<f32>().expect("gold FP32");let proposal=proposal.to_data().try_to_vec_as::<f32>().expect("proposal FP32");
-        let (negative,eligible)=corrupt_plausible_graph(plan,&values,&proposal,known,self.shape[2],rng);let device=gold.device();
-        let negative=Tensor::from_data(TensorData::new(negative,self.shape),&device);
-        let eligible=Tensor::from_data(TensorData::new(eligible,[self.topology.documents.len()]),&device);
-        energy_rank_loss(model.energy.forward_with_factors(context.clone(),gold,&self.topology,&self.soft_factors),model.energy.forward_with_factors(context,negative,&self.topology,&self.soft_factors),eligible,margin)
+        let diagnostics=if let Some(pre_terminal_probabilities)=pre_terminal {
+            let base_labels=pre_terminal_probabilities.chunks(labels).map(|p|
+                p.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).expect("label posterior").0).collect();
+            let posterior_scores:Vec<Vec<f64>>=decisions.iter().map(|decision|self.documents.iter().map(|(flats,_,_)|
+                flats.iter().map(|&flat|probabilities[flat*labels+decision.labels[flat]]).sum()).collect()).collect();
+            let posterior_selected=posterior_candidates(&posterior_scores);
+            let mut posterior_labels=vec![config.no_relation_label();self.shape[0]*self.shape[1]];
+            for (d,(flats,_,_)) in self.documents.iter().enumerate() {
+                for &flat in flats {posterior_labels[flat]=decisions[posterior_selected[d]].labels[flat];}
+            }
+            let forbidden_labels=match &self.mask {
+                Some(mask)=>mask.to_data().try_to_vec_as::<f32>().expect("hard label mask").chunks(labels)
+                    .map(|row|row.iter().enumerate().filter(|(_,value)|!value.is_finite()).map(|(label,_)|label).collect()).collect(),
+                None=>vec![Vec::new();self.shape[0]*self.shape[1]],
+            };
+            Some(GuidanceDiagnostics {
+                pre_terminal_probabilities,base_labels,constrained_labels:decisions[0].labels.clone(),posterior_labels,
+                candidate_constraints:decisions.iter().map(|d|d.constraints.clone()).collect(),
+                candidate_labels:decisions.into_iter().map(|d|d.labels).collect(),
+                posterior_log_scores:posterior_scores.into_iter().map(|scores|scores.into_iter().map(|v|v.is_finite().then_some(v)).collect()).collect(),
+                energy_scores:energies,soft_feature_counts:feature_counts,
+                energy_features:energy_features.expect("requested categorical energy features"),
+                selected_energy_candidates:selected,selected_posterior_candidates:posterior_selected,
+                document_flats:self.documents.iter().map(|(flats,_,_)|flats.clone()).collect(),forbidden_labels,
+            })
+        } else {None};
+        Ok((result,diagnostics))
     }
 }
 
@@ -168,86 +311,104 @@ pub fn record_facts(record:&crate::data::Record)->Vec<EntityFacts>{
         types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false}).collect()
 }
 
-/// Shared ordinary/production training term. A zero target weight marks unknown silver or
-/// unrated candidate supervision and cannot become an energy negative.
-pub fn energy_training_loss<R:Rng+?Sized>(model:&RelationExtractor, config:&RelationExtractorConfig,
-    plan:&SlotPlan, pairs:&dre_relations::PairFeatures, targets:&dre_relations::TargetTensors,
-    proposal_probabilities:Tensor<3>, rng:&mut R)->Result<Tensor<1>,String>{
-    let device=proposal_probabilities.device();
-    let facts=unknown_facts(plan);
-    let context=GuidanceContext::new(config,plan,&facts,&device)?;
-    let known=targets.weights.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?.into_iter().map(|w|w>0.0).collect::<Vec<_>>();
-    Ok(context.rank_loss(model,pairs.pairs.clone(),plan,targets.relation_distribution.clone(),
-        proposal_probabilities,&known,config.train.energy_rank_margin,rng))
+fn splice_unknown_relation_context(gold:&mut [f32],posterior:&[f32],known:&[bool],labels:usize) {
+    assert_eq!(gold.len(),posterior.len());assert_eq!(gold.len(),known.len()*labels);
+    for (slot,&known) in known.iter().enumerate() {
+        if !known {gold[slot*labels..(slot+1)*labels].copy_from_slice(&posterior[slot*labels..(slot+1)*labels]);}
+    }
+}
+
+/// One ranking loss per real document in a physical mode, in row/document order. Targets must
+/// come from this plan. Gold label sets and eligibility stay on the host; only the detached
+/// proposal is read back, once for the entire mode. Each RNG continues its existing document
+/// stream after the query losses have consumed it.
+///
+/// `local_energy` is the attached projection of the original supplied-pair context. Reuse the
+/// learned-output feature builder's projection only when its pair context is identical; partially
+/// observed output boundaries may instead require a separate physical-mode projection.
+/// The ranking graph deliberately retains the previous unknown-fact identity semantics instead
+/// of reusing the output heads' trusted-canonical graph. No eligible corruption means a true
+/// constant zero: energy parameters receive no gradient entry or optimizer decay from this loss.
+pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtractorConfig,
+    local_energy:Tensor<3>,plan:&SlotPlan,targets:&dre_relations::RelationTargets,
+    proposal_probabilities:Tensor<3>,rngs:&mut[R])->Result<Tensor<1>,String>{
+    let [b,m,r]=local_energy.dims();
+    if [b,m]!=[plan.batch(),plan.slots_per_row()] || r!=config.ontology.labels.len()
+        || proposal_probabilities.dims()!=[b,m,r] {
+        return Err("batched energy projection/proposal shape mismatch".into());
+    }
+    let documents=plan.rows().iter().map(|slots|usize::from(!slots.is_empty())
+        +slots.windows(2).filter(|pair|pair[0].document!=pair[1].document).count()).sum::<usize>();
+    if rngs.len()!=documents{return Err("one energy RNG is required per real document".into());}
+    let eligibility=targets.eligibility();
+    if eligibility.is_some_and(|mask|mask.relation.len()!=b*m){
+        return Err("energy relation eligibility shape mismatch".into());
+    }
+    let mut gold=vec![0.0;b*m*r];
+    let mut known=vec![false;b*m];
+    for flat in 0..b*m {
+        let labels=targets.labels(flat);
+        for &label in labels {
+            if label>=r{return Err("energy gold label outside ontology".into());}
+            gold[flat*r+label]=1.0/labels.len() as f32;
+        }
+        known[flat]=targets.relation_weight(flat)>0.0
+            &&eligibility.is_none_or(|mask|mask.relation[flat]);
+    }
+    let proposal=proposal_probabilities.to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string())?;
+    if eligibility.is_some(){splice_unknown_relation_context(&mut gold,&proposal,&known,r);}
+    let (negative,eligible)=corrupt_plausible_graph_per_document(plan,&gold,&proposal,&known,r,rngs);
+    debug_assert_eq!(eligible.len(),documents);
+    let active:Vec<i32>=eligible.iter().enumerate().filter_map(|(index,&weight)|{
+        if weight>0.0{
+            debug_assert!(index<documents&&index<=i32::MAX as usize,"energy rank index outside document axis");
+            Some(index as i32)
+        }else{None}
+    }).collect();
+    let device=local_energy.device();
+    if active.is_empty(){return Ok(Tensor::zeros([documents],&device));}
+    let context=GuidanceContext::new(config,plan,&unknown_facts(plan),&device)?;
+    let gold=Tensor::from_data(TensorData::new(gold,[b,m,r]),&device);
+    let negative=Tensor::from_data(TensorData::new(negative,[b,m,r]),&device);
+    let good=energy.forward_projected_with_factors(local_energy.clone(),gold,&context.topology,&context.soft_factors);
+    let bad=energy.forward_projected_with_factors(local_energy,negative,&context.topology,&context.soft_factors);
+    debug_assert_eq!(good.dims(),[documents]);debug_assert_eq!(bad.dims(),[documents]);
+    let count=active.len();
+    let indices=Tensor::<1,Int>::from_data(TensorData::new(active,[count]),&device);
+    let losses=softplus(good.select(0,indices.clone())-bad.select(0,indices.clone())
+        +config.train.energy_rank_margin,1.0);
+    Ok(Tensor::<1>::zeros([documents],&device).select_assign(0,indices,losses,IndexingUpdateOp::Assign))
 }
 
 #[derive(Debug)]
 pub struct GuidedInference {
-    pub state: SoftState,
-    pub pointers: Option<dre_relations::PointerState>,
-    pub decision: GuidanceDecision,
-    pub slot_steps: Vec<usize>,
-    pub average_steps: f64,
+    pub state:SoftState,
+    pub decision:GuidanceDecision,
+    pub slot_steps:Vec<usize>,
+    pub average_steps:f64,
 }
 
-/// Shared extraction, calibration and validation episode. Encoder banks and pair features are
-/// prepared by the caller exactly once. The observer runs after each actual scheduler iteration.
-pub fn run_guided_episode(model:&RelationExtractor, config:&RelationExtractorConfig, plan:&SlotPlan,
-    slots:&dre_relations::SlotTensors, pairs:&dre_relations::PairFeatures, cache:&dre_relations::DocumentCache,
-    pointer_bank:Option<&dre_relations::PointerBank>, facts:&[Vec<Vec<EntityFacts>>],
-    observe:impl FnMut(usize))->Result<GuidedInference,String>{
-    let device=pairs.pairs.device();
-    let mut context=GuidanceContext::new(config,plan,facts,&device)?;
-    // A masked pointer is not its original candidate endpoint. Apply hard type rules only
-    // after pointers resolve; final factors below use the actual source-entity assignments.
-    if pointer_bank.is_some(){context.mask=None;}
+/// Annotation-only synthetic regression episode. Deployment extraction uses the joint pointer
+/// episode followed by the shared learned output decisions.
+pub fn run_guided_episode(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,
+    slots:&dre_relations::SlotTensors,pairs:&dre_relations::PairFeatures,cache:&dre_relations::DocumentCache,
+    facts:&[Vec<Vec<EntityFacts>>],observe:impl FnMut(usize))->Result<GuidedInference,String>{
+    let context=GuidanceContext::new_with_soft_energy(config,plan,facts,config.guidance.energy_step_guidance,&pairs.pairs.device())?;
     let transform=|state:&SoftState,output,active:&[usize]|context.transform(config,model,pairs.pairs.clone(),state,output,active);
-    let schedule=config.schedule();let policy=config.refinement_policy();
-    let (mut state,pointers,slot_steps,average_steps)=if let Some(bank)=pointer_bank {
-        let output=model.denoiser.run_pointer_with_policy_hooks(plan,pairs,cache,slots,bank,None,&schedule,None,&policy,transform,observe);
-        (output.output.annotations,Some(output.output.pointers),output.slot_steps,output.average_steps)
-    }else{
-        let output=model.denoiser.run_with_policy_hooks(plan,pairs,cache,slots,&schedule,None,&policy,transform,observe);
-        (output.output.state,None,output.slot_steps,output.average_steps)
-    };
-    let mut resolved=pointers.as_ref().map(|p|{
-        let subject=p.subject.to_data().try_to_vec_as::<f32>().expect("FP32 subject pointers");
-        let object=p.object.to_data().try_to_vec_as::<f32>().expect("FP32 object pointers");
-        let e=p.subject.dims()[2];let none=pointer_bank.unwrap().none;
-        let argmax=|p:&[f32]|p.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1)).unwrap().0;
-        subject.chunks(e).zip(object.chunks(e)).map(|(s,o)|{
-            let (s,o)=(argmax(s),argmax(o));(s!=none&&o!=none&&s!=o).then_some((s,o))
-        }).collect::<Vec<_>>()
-    });
-    if let Some(resolved)=&mut resolved{
-        for (row,entries) in plan.rows().iter().enumerate(){for (k,slot) in entries.iter().enumerate(){
-            let flat=row*plan.slots_per_row()+k;
-            if let Some((subject,object))=&mut resolved[flat]{
-                let first=(0..slot.document).map(|d|plan.document_entity_count(row,d)).sum::<usize>();
-                let end=first+plan.document_entity_count(row,slot.document);
-                if !(first..end).contains(subject)||!(first..end).contains(object){return Err("resolved pointer is outside its source document".into());}
-                *subject-=first;*object-=first;
-            }
-        }}
-    }
-    let final_context=if let Some(resolved)=&resolved {GuidanceContext::new_resolved(config,plan,facts,Some(resolved),&device)?}else{context};
-    let final_pairs=if let Some(resolved)=&resolved {
-        let [b,m,h]=pairs.pairs.dims();let mut indices=(0..b*m).map(|i|i as i32).collect::<Vec<_>>();
-        for (row,entries) in plan.rows().iter().enumerate(){
-            for (k,slot) in entries.iter().enumerate(){
-                let flat=row*m+k;
-                if let Some((subject,object))=resolved[flat]{
-                    let target=entries.iter().position(|s|s.document==slot.document&&s.subject==subject&&s.object==object)
-                        .ok_or("resolved pointer pair is absent from the inference candidate plan")?;
-                    indices[flat]=(row*m+target) as i32;
-                }
-            }
-        }
-        let indices=Tensor::<1,Int>::from_data(TensorData::new(indices,[b*m]),&device);
-        pairs.pairs.clone().reshape([b*m,h]).select(0,indices).reshape([b,m,h])
-    }else{pairs.pairs.clone()};
-    let decision=final_context.finish(config,model,final_pairs,&mut state,config.train.sampling_seed)?;
-    Ok(GuidedInference{state,pointers,decision,slot_steps,average_steps})
+    let result=model.denoiser.run_annotation_with_hooks(plan,pairs,cache,slots,&config.schedule(),None,transform,observe);
+    let mut state=result.output.state;
+    let decision=context.finish(config,model,pairs.pairs.clone(),&mut state,config.train.sampling_seed)?;
+    Ok(GuidedInference{state,decision,slot_steps:result.slot_steps,average_steps:result.average_steps})
+}
+
+/// Match training's raw joint terminal output. Hard rule projection happens after learned
+/// boundaries, output decisions, duplicate links and entity links have all resolved.
+pub(crate) fn run_pointer_episode(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,
+    slots:&dre_relations::SlotTensors,pairs:&dre_relations::PairFeatures,cache:&dre_relations::DocumentCache,
+    context:&dre_relations::SourcePointerContext,initial:Option<&dre_relations::PointerState>,
+    observe:impl FnMut(usize))->dre_relations::ScheduledPointerOutput{
+    model.denoiser.run_pointer_with_remask_hooks(plan,pairs,cache,slots,context,initial,&config.schedule(),
+        None,&model.remask_decider,config.no_relation_label(),|_,output,_|output,observe)
 }
 
 pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::output::ConstraintOutput>{
@@ -259,4 +420,56 @@ pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::ou
             status:match c.status{ComponentStatus::Exact=>"exact",ComponentStatus::FallbackSizeLimit=>"fallback_size_limit",ComponentStatus::NoFeasibleAssignment=>"no_feasible_assignment"}.into(),
         }).collect(),
     }).collect()
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+    #[test]
+    fn unknown_energy_context_uses_posterior_without_changing_known_label_sets() {
+        let mut gold=vec![0.0,0.5,0.5,1.0,0.0,0.0];
+        splice_unknown_relation_context(&mut gold,&[0.8,0.1,0.1,0.2,0.3,0.5],&[true,false],3);
+        assert_eq!(gold,vec![0.0,0.5,0.5,0.2,0.3,0.5]);
+    }
+    #[test]
+    fn posterior_candidate_ties_keep_first_feasible_graph_cpu() {
+        assert_eq!(posterior_candidates(&[vec![-3.0,-1.0],vec![-2.0,-1.0]]),vec![1,0]);
+    }
+    #[test]
+    fn guidance_capture_is_decision_and_posterior_identical_cpu() {
+        use crate::{TextConfig,OntologyConfig};
+        use dre_relations::{Candidates,DocumentEntities,Entity,TokenSpan};
+        let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("fixture.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
+            OntologyConfig::new(vec!["NO_RELATION".into(),"toy:a".into(),"toy:b".into()],"NO_RELATION".into()));
+        config.guidance.constraint_specs=vec![OntologyConstraints::from_json(
+            r#"{"version":1,"namespace":"toy","rules":[{"id":"antisymmetric","hard":true,"source":"test","kind":"antisymmetric","label":"toy:a"}]}"#).unwrap()];
+        let device=Device::ndarray();
+        let model=config.init(&device).unwrap();
+        let document=DocumentEntities {entities:(0..2).map(|i|Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::one_document_per_row(&[2],2),
+            &[vec![document]],&Candidates::AllOrderedPairs).unwrap();
+        let slots=plan.tensors(&device);
+        let facts=unknown_facts(&plan);
+        for energy in [false,true] {
+            config.guidance.energy_enabled=energy;
+            let context=GuidanceContext::new(&config,&plan,&facts,&device).unwrap();
+            let mut state=SoftState::initial(&plan,&slots,3,None,&device);
+            state.relation=Tensor::from_data(TensorData::new(vec![0.1,0.8,0.1,0.2,0.7,0.1],[1,2,3]),&device);
+            let pair_features=Tensor::zeros([1,2,config.energy.hidden],&device);
+            let mut ordinary_state=state.clone();let mut observed_state=state.clone();
+            let ordinary=context.finish(&config,&model,pair_features.clone(),&mut ordinary_state,17).unwrap();
+            let (off,absent)=context.finish_observed(&config,&model,pair_features.clone(),&mut state,17,false).unwrap();
+            let (on,present)=context.finish_observed(&config,&model,pair_features,&mut observed_state,17,true).unwrap();
+            assert_eq!(ordinary.labels,off.labels);assert_eq!(ordinary.labels,on.labels);assert!(absent.is_none());
+            assert_eq!(serde_json::to_value(&ordinary.constraints).unwrap(),serde_json::to_value(&on.constraints).unwrap());
+            let bits=|state:&SoftState|state.relation.to_data().try_to_vec_as::<f32>().unwrap().into_iter().map(f32::to_bits).collect::<Vec<_>>();
+            assert_eq!(bits(&ordinary_state),bits(&observed_state));assert_eq!(bits(&ordinary_state),bits(&state));
+            let trace=present.unwrap();assert_eq!(trace.base_labels,vec![1,1]);
+            assert_eq!(trace.candidate_labels.len(),if energy {config.guidance.energy_rerank_candidates}else{1});
+            assert_eq!(trace.energy_features.local_logits.len(),6);
+            assert!(trace.candidate_labels.iter().all(|labels|labels.iter().filter(|&&label|label==1).count()<=1));
+        }
+    }
 }

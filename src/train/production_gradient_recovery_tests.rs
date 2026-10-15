@@ -1,0 +1,426 @@
+//! CPU tests of the single nonfinite-gradient retry (EXP-004): the real `ResumeState` policy methods, a tiny
+//! `Linear` model and the production AdamW `ModuleOptimizer` on the ndarray autodiff device.
+//!
+//! A nonfinite global gradient norm on the first attempt of a batch leaves the weights and the AdamW state exactly
+//! as they were and asks for one recomputation of the same batch; the recomputed finite gradients then produce
+//! exactly the update a fresh optimizer step from the pre-failure snapshot produces. A second nonfinite attempt on
+//! the same batch, a pending failure carried through a resume, or a disabled policy never starts another attempt.
+
+use burn::nn::{Linear, LinearConfig};
+use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
+use burn::prelude::*;
+use serde_json::{Value, json};
+
+use crate::extract::ExtractionMode;
+use crate::train::production_checkpoint::{
+    NONFINITE_GRADIENT_RETRY_EXHAUSTED, NonfiniteGradientRecoveryChange, ResumeState,
+};
+use crate::train::production_packing::{MicrobatchLimits, PACKING_POLICY, PlannedMicrobatch};
+use crate::train::training_loop::global_gradient_norm;
+
+const LEARNING_RATE: f64 = 1e-2;
+const BATCH: &str = "batch-0123";
+const OTHER_BATCH: &str = "batch-4567";
+
+fn state(next_step: usize, recorded_options: Value) -> ResumeState {
+    ResumeState {
+        version: 5,
+        next_step,
+        total_steps: 100,
+        phase1_steps: 10,
+        phase1_finished_at: Some(10),
+        elapsed_seconds: 1.0,
+        consumed_tokens: 4096,
+        rng_seed: 77,
+        accumulation: 1,
+        batch_documents: 2,
+        packing: MicrobatchLimits {
+            row_tokens: 128,
+            row_slots: 64,
+            max_padded_tokens: 512,
+            max_padded_slots: 128,
+            length_bucket: 32,
+            max_document_tokens: 4096,
+        },
+        packing_policy: PACKING_POLICY.into(),
+        best_f1: None,
+        baseline_best_f1: None,
+        selection_phase: None,
+        selection_mode: ExtractionMode::ProposedEntities,
+        latest_f1: None,
+        loader: json!({"rng_state": 5, "committed_byte_offset": 91}),
+        validation_identity: "gradient-recovery-cpu".into(),
+        validation_per_shard: 1,
+        token_budget_schedule: false,
+        batch_tokens: 0,
+        schedule_changes: vec![],
+        recorded_options,
+        nonfinite_gradient_retries: 0,
+        nonfinite_gradient_failures: 0,
+        nonfinite_gradient_batch: None,
+        nonfinite_gradient_recovery_changes: vec![],
+    }
+}
+
+/// The production optimizer family (decoupled weight decay) on the tiny model.
+fn optimizer() -> ModuleOptimizer {
+    AdamWConfig::new().with_weight_decay(0.05).init()
+}
+
+fn device() -> Device {
+    let device = Device::ndarray().autodiff();
+    device.seed(4242);
+    device
+}
+
+fn batch(device: &Device) -> Tensor<2> {
+    Tensor::from_floats([[1.0, -2.0, 0.5], [0.25, 3.0, -1.5]], device)
+}
+
+/// One attempt of the same batch: same input, same parameters, fresh backward graph.
+fn gradients(model: &Linear, input: &Tensor<2>) -> GradientsParams {
+    let loss = model.forward(input.clone()).square().mean();
+    GradientsParams::from_grads(loss.backward(), model)
+}
+
+/// The first attempt's gradients with every weight element turned into NaN.
+fn nonfinite_gradients(model: &Linear, input: &Tensor<2>) -> GradientsParams {
+    let mut grads = gradients(model, input);
+    let weight = grads.remove::<2>(model.weight.id).expect("weight gradient");
+    grads.register(model.weight.id, weight.add_scalar(f32::NAN));
+    grads
+}
+
+fn parameters(model: &Linear) -> Vec<Vec<u32>> {
+    let bits = |data: burn::tensor::TensorData| {
+        data.try_to_vec_as::<f32>().expect("float parameter").into_iter().map(f32::to_bits).collect()
+    };
+    let mut values = vec![bits(model.weight.val().into_data())];
+    if let Some(bias) = &model.bias {
+        values.push(bits(bias.val().into_data()));
+    }
+    values
+}
+
+/// A model that already took one finite step, so the AdamW moments are not empty.
+fn trained(device: &Device) -> (Linear, ModuleOptimizer, Tensor<2>) {
+    let model = LinearConfig::new(3, 2).init(device);
+    let input = batch(device);
+    let mut optimizer = optimizer();
+    let grads = gradients(&model, &input);
+    let model = optimizer.step(LEARNING_RATE, model, grads);
+    (model, optimizer, input)
+}
+
+#[test]
+fn exp004_nonfinite_retry_keeps_weights_and_adam_then_applies_exactly_one_update_cpu() {
+    let device = device();
+    let (mut model, mut optimizer, input) = trained(&device);
+    let mut state = state(12, json!({"retry_nonfinite_gradient_once": true}));
+    let weights_before = parameters(&model);
+    let adam_before = optimizer.into_bytes().expect("optimizer bytes");
+    let snapshot = model.clone();
+
+    // First attempt: nonfinite norm; the policy asks for one retry and no update is applied.
+    state.validate_gradient_batch(BATCH, true).expect("a fresh batch may start");
+    let grads = nonfinite_gradients(&model, &input);
+    assert!(!global_gradient_norm(&model, &grads).is_finite(), "injected NaN must make the norm nonfinite");
+    drop(grads);
+    assert!(state.record_nonfinite_gradient(BATCH, true).expect("first failure is recorded"), "one retry is allowed");
+    assert_eq!((state.nonfinite_gradient_failures, state.nonfinite_gradient_retries), (1, 1));
+    let pending = state.nonfinite_gradient_batch.clone().expect("pending failure");
+    assert_eq!((pending.step, pending.batch_hash.as_str(), pending.failed_attempts), (12, BATCH, 1));
+    assert_eq!(parameters(&model), weights_before, "a nonfinite attempt must not change any weight");
+    assert_eq!(optimizer.into_bytes().expect("optimizer bytes"), adam_before, "a nonfinite attempt must not touch AdamW");
+
+    // Only the same batch at the same step may be recomputed.
+    let error = state.validate_gradient_batch(OTHER_BATCH, true).unwrap_err();
+    assert!(error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED), "{error}");
+    let mut next_step = state.clone();
+    next_step.next_step += 1;
+    assert!(next_step.validate_gradient_batch(BATCH, true).is_err(), "the retry must use the failed step");
+    state.validate_gradient_batch(BATCH, true).expect("the failed batch may be recomputed once");
+
+    // Retry: fresh finite backward of the same batch, exactly one optimizer update, then the pending state clears.
+    let grads = gradients(&model, &input);
+    assert!(global_gradient_norm(&model, &grads).is_finite());
+    model = optimizer.step(LEARNING_RATE, model, grads);
+    state.clear_gradient_batch();
+    assert!(state.nonfinite_gradient_batch.is_none());
+    assert_eq!((state.nonfinite_gradient_failures, state.nonfinite_gradient_retries), (1, 1), "counters are cumulative");
+
+    // Reference: one step from the pre-failure snapshot with a freshly loaded copy of the pre-failure AdamW state.
+    let mut reference_optimizer = optimizer_from(adam_before.clone());
+    let reference_grads = gradients(&snapshot, &input);
+    let reference = reference_optimizer.step(LEARNING_RATE, snapshot, reference_grads);
+    assert_ne!(parameters(&model), weights_before, "the finite retry must update the weights");
+    assert_eq!(parameters(&model), parameters(&reference), "the retry is exactly one update");
+    assert_eq!(adam_state(&optimizer), adam_state(&reference_optimizer), "AdamW advanced exactly once");
+}
+
+fn optimizer_from(bytes: burn::tensor::Bytes) -> ModuleOptimizer {
+    optimizer().from_bytes(bytes).expect("optimizer state loads")
+}
+
+/// AdamW state as named values: every scalar (step counts, parameter ranks), every parameter path, and every state
+/// tensor (moments) by name with its parameter id, dtype, shape and exact element bytes. Container layout (tensor
+/// order and alignment padding inside the burnpack buffer) is not part of the state.
+#[derive(Debug, PartialEq)]
+struct AdamState {
+    scalars: std::collections::BTreeMap<String, burn::store::burn_pack::Scalar>,
+    paths: std::collections::BTreeMap<String, String>,
+    tensors: Vec<(String, Option<u64>, String, Vec<u8>)>,
+}
+
+fn adam_state(optimizer: &ModuleOptimizer) -> AdamState {
+    let reader = burn::store::burn_pack::Reader::from_bytes(optimizer.into_bytes().expect("optimizer bytes"))
+        .expect("optimizer burnpack");
+    let scalars = reader.scalars().clone();
+    let paths = reader.metadata().clone();
+    let mut tensors: Vec<_> = reader
+        .into_tensors()
+        .expect("optimizer tensors")
+        .into_iter()
+        .map(|tensor| {
+            let (name, dtype, shape, param_id, bytes) = tensor.into_parts().expect("optimizer tensor");
+            let layout = format!("{dtype:?} {shape:?}");
+            let data = burn::tensor::TensorData::from_bytes(bytes, shape, dtype);
+            let length = data.num_elements() * dtype.size();
+            (name, param_id, layout, data.as_bytes()[..length].to_vec())
+        })
+        .collect();
+    tensors.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
+    assert!(!tensors.is_empty() && !scalars.is_empty(), "AdamW state must hold moments and step counts");
+    AdamState { scalars, paths, tensors }
+}
+
+#[test]
+fn exp004_second_nonfinite_on_same_batch_exhausts_retry_budget_cpu() {
+    let device = device();
+    let (model, optimizer, input) = trained(&device);
+    let mut state = state(30, json!({"retry_nonfinite_gradient_once": true}));
+    let weights_before = parameters(&model);
+    let adam_before = optimizer.into_bytes().expect("optimizer bytes");
+
+    for attempt in 1..=2u8 {
+        state.validate_gradient_batch(BATCH, true).expect("first attempt and its single retry may start");
+        let grads = nonfinite_gradients(&model, &input);
+        assert!(!global_gradient_norm(&model, &grads).is_finite());
+        let retry = state.record_nonfinite_gradient(BATCH, true).expect("failure is recorded before stopping");
+        assert_eq!(retry, attempt == 1, "attempt {attempt}");
+        assert_eq!(state.nonfinite_gradient_batch.as_ref().map(|pending| pending.failed_attempts), Some(attempt));
+    }
+    assert_eq!((state.nonfinite_gradient_failures, state.nonfinite_gradient_retries), (2, 1));
+    // The exhausted state is kept (so it can be saved with the failure capture) and blocks every further attempt.
+    for (hash, enabled) in [(BATCH, true), (OTHER_BATCH, true), (BATCH, false)] {
+        let error = state.validate_gradient_batch(hash, enabled).unwrap_err();
+        assert!(error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED), "{error}");
+    }
+    let error = state.record_nonfinite_gradient(BATCH, true).unwrap_err();
+    assert!(error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED), "{error}");
+    assert_eq!(state.nonfinite_gradient_failures, 2, "a refused attempt is not another failure");
+    assert_eq!(parameters(&model), weights_before);
+    assert_eq!(optimizer.into_bytes().expect("optimizer bytes"), adam_before);
+}
+
+#[test]
+fn exp004_disabled_retry_records_failure_without_retry_cpu() {
+    let mut state = state(8, json!({"retry_nonfinite_gradient_once": false}));
+    state.validate_gradient_batch(BATCH, false).expect("a fresh batch may start");
+    assert!(!state.record_nonfinite_gradient(BATCH, false).expect("failure is recorded"), "no retry when disabled");
+    assert_eq!((state.nonfinite_gradient_failures, state.nonfinite_gradient_retries), (1, 0));
+    assert!(state.nonfinite_gradient_batch.is_none(), "a disabled policy keeps no pending retry");
+}
+
+#[test]
+fn exp004_pending_nonfinite_batch_survives_resume_serialization_cpu() {
+    let mut state = state(44, json!({"retry_nonfinite_gradient_once": true}));
+    assert!(state.record_nonfinite_gradient(BATCH, true).unwrap());
+    let json = serde_json::to_value(&state).expect("resume state serializes");
+    assert_eq!(json["nonfinite_gradient_batch"], json!({"step": 44, "batch_hash": BATCH, "failed_attempts": 1}));
+    let mut restored: ResumeState = serde_json::from_value(json).expect("resume state deserializes");
+    assert_eq!((restored.nonfinite_gradient_failures, restored.nonfinite_gradient_retries), (1, 1));
+    restored.validate_gradient_batch(BATCH, true).expect("the restored pending batch may be recomputed once");
+    assert!(restored.validate_gradient_batch(OTHER_BATCH, true).is_err(), "a resume must recompute the same batch");
+    assert!(restored.validate_gradient_batch(BATCH, false).is_err(), "disabling the policy cannot drop a pending failure");
+    assert!(!restored.record_nonfinite_gradient(BATCH, true).unwrap(), "the retry budget survives the resume");
+    assert_eq!((restored.nonfinite_gradient_failures, restored.nonfinite_gradient_retries), (2, 1));
+
+    // A version-5 resume file written before these fields existed loads with an empty recovery state.
+    let mut old = serde_json::to_value(self::state(3, json!({}))).unwrap();
+    let object = old.as_object_mut().unwrap();
+    for key in ["nonfinite_gradient_retries", "nonfinite_gradient_failures", "nonfinite_gradient_batch",
+        "nonfinite_gradient_recovery_changes"] {
+        object.remove(key);
+    }
+    let old: ResumeState = serde_json::from_value(old).expect("pre-recovery v5 resume loads");
+    assert_eq!((old.nonfinite_gradient_failures, old.nonfinite_gradient_retries), (0, 0));
+    assert!(old.nonfinite_gradient_batch.is_none() && old.nonfinite_gradient_recovery_changes.is_empty());
+
+    // Unknown fields inside the pending record are refused.
+    let mut unknown = serde_json::to_value(&restored).unwrap();
+    unknown["nonfinite_gradient_batch"]["extra"] = json!(1);
+    assert!(serde_json::from_value::<ResumeState>(unknown).is_err());
+}
+
+fn planned(placement: Vec<Vec<usize>>, tokens: usize, slots_per_row: usize) -> PlannedMicrobatch {
+    PlannedMicrobatch { placement, tokens, slots_per_row, oversized_document: false }
+}
+
+fn identity(plans: &[PlannedMicrobatch], rng_seed: u64, step: usize) -> String {
+    super::gradient_diagnostics::plan_identity(&super::gradient_diagnostics::physical_plans(plans, rng_seed, step))
+        .expect("plan identity")
+}
+
+#[test]
+fn exp004_retry_rejects_changed_physical_plans_or_seeds_after_resume_cpu() {
+    let (seed, step) = (77, 61);
+    let plans = vec![planned(vec![vec![0, 2], vec![1]], 256, 64), planned(vec![vec![3]], 512, 128)];
+    let frozen = identity(&plans, seed, step);
+    assert_eq!(identity(&plans.clone(), seed, step), frozen, "the same frozen plans and seed give the same identity");
+
+    let mut state = state(step, json!({"retry_nonfinite_gradient_once": true}));
+    state.bind_gradient_plans(&frozen).expect("without a pending failure binding is a no-op");
+    assert!(state.nonfinite_gradient_batch.is_none());
+    assert!(state.record_nonfinite_gradient(BATCH, true).unwrap());
+    assert_eq!(state.nonfinite_gradient_batch.as_ref().unwrap().plan_identity, None, "recording does not bind");
+    state.bind_gradient_plans(&frozen).expect("the failed attempt binds its plans");
+
+    let json = serde_json::to_value(&state).unwrap();
+    assert_eq!(json["nonfinite_gradient_batch"]["plan_identity"], json!(frozen));
+    let mut restored: ResumeState = serde_json::from_value(json).unwrap();
+    let counts = (restored.nonfinite_gradient_failures, restored.nonfinite_gradient_retries);
+    assert_eq!(counts, (1, 1));
+    restored.validate_gradient_batch(BATCH, true).expect("the pending batch may be recomputed");
+    restored.bind_gradient_plans(&frozen).expect("identical plans and seeds after a resume are accepted");
+
+    let mut moved = plans.clone();
+    moved[0].placement = vec![vec![0], vec![1, 2]];
+    let mut queries = plans.clone();
+    queries[1].slots_per_row = 64;
+    let mut tokens = plans.clone();
+    tokens[0].tokens = 512;
+    let changed = [
+        ("placement", identity(&moved, seed, step)),
+        ("query axis", identity(&queries, seed, step)),
+        ("token axis", identity(&tokens, seed, step)),
+        ("seed", identity(&plans, seed + 1, step)),
+        ("step seeds", identity(&plans, seed, step + 1)),
+        ("dropped microbatch", identity(&plans[..1], seed, step)),
+    ];
+    for (what, other) in &changed {
+        assert_ne!(other, &frozen, "{what} must change the identity");
+        let mut attempt = restored.clone();
+        let error = attempt.bind_gradient_plans(other).unwrap_err();
+        assert!(error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED), "{what}: {error}");
+        assert_eq!(attempt.nonfinite_gradient_batch.as_ref().unwrap().plan_identity.as_deref(), Some(frozen.as_str()));
+        assert_eq!((attempt.nonfinite_gradient_failures, attempt.nonfinite_gradient_retries), counts, "{what}");
+    }
+}
+
+#[test]
+fn exp004_resume_may_enable_retry_only_by_a_flag_only_change_cpu() {
+    let options = json!({"steps": 100, "batch_documents": 2, "learning_rate": 2e-4, "retry_nonfinite_gradient_once": false});
+    let mut enabled = options.clone();
+    enabled["retry_nonfinite_gradient_once"] = json!(true);
+    let original = state(57, options.clone());
+
+    // Successful authorization: only the flag and its audit record change.
+    let mut resumed = original.clone();
+    assert!(resumed.enable_nonfinite_gradient_recovery(&enabled).expect("flag-only enable"));
+    assert_eq!(resumed.recorded_options, enabled);
+    assert_eq!(resumed.nonfinite_gradient_recovery_changes.len(), 1);
+    let NonfiniteGradientRecoveryChange { step, previous_enabled, enabled: now, approval } =
+        resumed.nonfinite_gradient_recovery_changes[0].clone();
+    assert_eq!((step, previous_enabled, now), (57, false, true));
+    assert!(!approval.is_empty());
+    let mut expected = serde_json::to_value(&original).unwrap();
+    let mut actual = serde_json::to_value(&resumed).unwrap();
+    for value in [&mut expected, &mut actual] {
+        let object = value.as_object_mut().unwrap();
+        object.remove("recorded_options");
+        object.remove("nonfinite_gradient_recovery_changes");
+    }
+    assert_eq!(actual, expected, "learning-rate schedule, loader, counters and every other field stay unchanged");
+    // The same options again are not another change.
+    assert!(!resumed.enable_nonfinite_gradient_recovery(&enabled).unwrap());
+    assert_eq!(resumed.nonfinite_gradient_recovery_changes.len(), 1);
+
+    // Rejected: another option changes together with the flag, the flag is turned off, or it is not a boolean.
+    let mut other = enabled.clone();
+    other["learning_rate"] = json!(3e-4);
+    let mut rejected = original.clone();
+    assert!(rejected.enable_nonfinite_gradient_recovery(&other).is_err());
+    assert_eq!(rejected.recorded_options, options);
+    assert!(rejected.nonfinite_gradient_recovery_changes.is_empty());
+    let mut reverse = resumed.clone();
+    assert!(reverse.enable_nonfinite_gradient_recovery(&options).is_err(), "the retry cannot be disabled on resume");
+    assert_eq!(reverse.recorded_options, enabled);
+    let mut malformed = enabled.clone();
+    malformed["retry_nonfinite_gradient_once"] = json!("yes");
+    assert!(original.clone().enable_nonfinite_gradient_recovery(&malformed).is_err());
+}
+
+#[test]
+fn exp004_resume_may_disable_checked_diagnostics_only_by_flag_only_change_cpu() {
+    let options=serde_json::to_value(crate::train::production_loop::ProductionOptions::default()).unwrap();
+    let mut disabled=options.clone();disabled["checked_diagnostics"]=json!(false);
+    let mut original=state(57,options.clone());
+    original.record_selection(2,0.25);
+    original.validation_identity="native-and-checked-identity".into();
+    let mut resumed=original.clone();
+    assert!(resumed.disable_checked_diagnostics(&disabled).unwrap());
+    assert_eq!(resumed.recorded_options,disabled);
+    let mut expected=serde_json::to_value(&original).unwrap();
+    let mut actual=serde_json::to_value(&resumed).unwrap();
+    expected.as_object_mut().unwrap().remove("recorded_options");
+    actual.as_object_mut().unwrap().remove("recorded_options");
+    assert_eq!(actual,expected,"LR schedule, loader, native cohort identity, selection, counters and every other field stay unchanged");
+    assert!(!resumed.disable_checked_diagnostics(&disabled).unwrap(),"the same options are an exact resume");
+    let mut explicit=original.clone();explicit.recorded_options["checked_diagnostics"]=json!(true);
+    assert!(explicit.disable_checked_diagnostics(&disabled).unwrap());
+    for key in ["learning_rate","encoder_learning_rate","selection_mode","checked_root","batch_tokens","retry_nonfinite_gradient_once"] {
+        let mut changed=disabled.clone();changed[key]=json!("different");
+        let mut rejected=original.clone();
+        assert!(rejected.disable_checked_diagnostics(&changed).is_err(),"{key} must remain unchanged");
+        assert_eq!(rejected.recorded_options,options);
+    }
+    assert!(resumed.clone().disable_checked_diagnostics(&options).is_err(),"ordinary resume cannot reenable diagnostics");
+    let mut malformed=disabled.clone();malformed["checked_diagnostics"]=json!("false");
+    assert!(original.clone().disable_checked_diagnostics(&malformed).is_err());
+}
+
+#[test]
+fn exp004_resume_extends_evaluation_interval_only_from_50_to_150_without_other_changes_cpu() {
+    let mut options=serde_json::to_value(crate::train::production_loop::ProductionOptions::default()).unwrap();
+    options["eval_interval"]=json!(50);options["checked_diagnostics"]=json!(false);
+    let mut extended=options.clone();extended["eval_interval"]=json!(150);
+    let mut original=state(5450,options.clone());original.total_steps=10_000;
+    original.record_selection(2,0.25);original.validation_identity="native216-and-checked88".into();
+    let mut resumed=original.clone();
+    assert!(resumed.extend_evaluation_interval(&extended).unwrap());
+    assert_eq!(resumed.recorded_options,extended);
+    let mut expected=serde_json::to_value(&original).unwrap();
+    let mut actual=serde_json::to_value(&resumed).unwrap();
+    expected.as_object_mut().unwrap().remove("recorded_options");
+    actual.as_object_mut().unwrap().remove("recorded_options");
+    assert_eq!(actual,expected,"weights-independent resume state, LR schedule, loader and native selection remain exact");
+    assert!(!resumed.extend_evaluation_interval(&extended).unwrap(),"a subsequent exact resume records no second change");
+    let current:crate::train::production_loop::ProductionOptions=serde_json::from_value(resumed.recorded_options.clone()).unwrap();
+    assert!(!current.checked_diagnostics);
+    let evaluations=(resumed.next_step+1..=5700).filter(|step|step%current.eval_interval==0).collect::<Vec<_>>();
+    assert_eq!(evaluations,vec![5550,5700],"cadence uses global steps, not a relative offset from 5450");
+    for key in ["learning_rate","encoder_learning_rate","checked_diagnostics","selection_mode","batch_tokens","retry_nonfinite_gradient_once"] {
+        let mut changed=extended.clone();changed[key]=json!("different");
+        let mut rejected=original.clone();
+        assert!(rejected.extend_evaluation_interval(&changed).is_err(),"{key} must remain unchanged");
+        assert_eq!(rejected.recorded_options,options);
+    }
+    for interval in [json!(0),json!(-1),json!(150.5),json!("150"),json!(100)] {
+        let mut changed=options.clone();changed["eval_interval"]=interval;
+        let mut rejected=original.clone();
+        assert!(rejected.extend_evaluation_interval(&changed).is_err());
+        assert_eq!(rejected.recorded_options,options);
+    }
+    assert!(resumed.clone().extend_evaluation_interval(&options).is_err(),"reverse cadence change is not approved");
+}

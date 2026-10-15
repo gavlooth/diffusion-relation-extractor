@@ -17,6 +17,8 @@ Run CPU work with `nice -n 10`, at most 12 build jobs, and no GPU:
 
 The download driver records the resolved source URL, immutable revision, licence, size and SHA-256 for every source shard. It checks all pinned publisher file sizes and, for the 57 LFS-backed assets, verifies the publisher's pinned SHA-256 before admitting the file. Interrupted large transfers resume only with a matching HTTP range; incomplete responses are not published as complete files. GitHub LFS files use the pinned media endpoint, not the small Git LFS pointer. Publisher Python loaders are separately labelled Apache-2.0 rather than inheriting the dataset's CC BY-SA licence. Preparation writes `/prepared/SOURCE/LANGUAGE/SPLIT.jsonl`, per-shard `/reports/SOURCE/LANGUAGE/SPLIT.json`, `/conversion_manifest.json`, and `/heldout_texts.jsonl` under the same data root. No large source or prepared shard belongs in the repository.
 
+Before creating directories or files, the Rust preparation CLI checks every input and output path, including the `.jsonl.part` temporary output, optional heldout index, predicate inventory, and exclusion indices. Write destinations must not alias any input or another output; checks resolve lexical/parent-symlink aliases and existing Unix hard links. Dangling symlinks are refused rather than followed into an unchecked destination.
+
 ## Common format and offset contract
 
 `src/data/` exports the serializable `Record`, `Entity`, `Relation` and `Span` types. A record contains immutable UTF-8 `text`; sequential entity IDs with one or more half-open byte-offset mentions and their exact `text` slices; directed relations with subject/object entity IDs, namespaced native labels, optional evidence spans; language, source, original split, licence, annotation quality, source identity/title, text origin and converter version.
@@ -47,6 +49,8 @@ The preparation driver selects the 200 smallest SHA-256 ranks for each language 
 The selected languages are **ca, el, hi, ja, ko, nl, pl, pt, ru, sv, vi**. Korean has gold KLUE public dev but no public independent gold test. Section 5.4's other uncovered languages **fi, hu, tr, fa, uk, eu, he, ur, bn, ta, th, lo, km, am, hy, ka** have no SREDFM language partitions: this source cannot supply test documents for them. No generated translations or synthetic templates are substituted.
 
 LLM checking is a **filtered silver diagnostic, not human gold**, and is not exhaustive annotation of every relation or true-negative pair in a document. Each original silver assertion must receive a supported/unsupported verdict based only on the supplied text. Only supported assertions enter the filtered relation list; source text and spans remain immutable. Documents with no supported assertions remain traceable and must not be reinterpreted as exhaustive negatives. Support rate measures agreement with silver assertions, not extraction F1 or human inter-annotator agreement. A model-routed calibration run with `openrouter/typesafe/jev-1.13-20260917` was discarded because it was not the user-approved Luna model.
+
+Aggregation verifies current candidates against the checksum-frozen judged batches **before opening any checked output shard**. The document set, language, exact text, entities/mentions and ordered directed candidate labels must match; changed, missing or extra assertions/documents are errors. Candidate records are retained in memory after this comparison, so publication cannot reread a regenerated candidate file and accidentally attach an old positional verdict to a different assertion.
 
 ### Checked evaluation results
 
@@ -98,6 +102,8 @@ Ontology and counts are cached under `$XDG_CACHE_HOME/dre/production-data/` (oth
 `fixed_validation(config, ontology, per_shard)` returns `ValidationSet { examples, skipped }` and takes the lowest deterministic seeded identity-hash ranks independently from each native validation and checked-language shard. It never opens native test shards; the explicitly approved LLM-checked diagnostics retain their original `split: test` provenance. Selection is independent of JSONL order and training RNG; checked empty-relation documents remain present. The size parameter is an upper bound per shard. Selected documents over encoder capacity are omitted, never truncated, and counted under `skipped["over_encoder_max_tokens"]`. CPU-only fixture coverage is in `tests/production_data.rs` (span/NFC mapping, exact serialized resume with a nonempty pool through a stage boundary, token/language mixture tolerance, source-specific negative semantics, checked/native validation isolation, training/validation overlength accounting, 20-pass exhaustion, checksum-cache invalidation and multi-label preservation).
 
 The returned collection contains two reporting strata, not a combined checkpoint-selection score: the training loop uses only native `split: validation` records to select checkpoints. The TEST-derived LLM-checked records are diagnostic-only and are evaluated when a new native-validation best checkpoint is saved. They do not influence stopping, thresholds, hyperparameters or model selection and are not described as an untouched independent test.
+
+The separate final-report evaluator can explicitly open native test shards through `eval_modes --split test`; this never changes `fixed_validation`, `fixed_native_validation`, ontology discovery, or training selection. Its canonical-hash sample, timing-only size rule, diagnostic overlap disclosure, once-only execution and the cap96 proposed-mode policy of that pre-EXP-004 run are recorded in [`benchmarks/final_test.md`](benchmarks/final_test.md); after EXP-004 the proposed mode uses the source-boundary pointers and has no candidate cap. CPU fixtures cover test-only path isolation, hash-order invariance, split metadata rejection, and overlength exclusions without replacements.
 
 ### Physical token/candidate microbatches
 
@@ -167,6 +173,12 @@ Several native relations can label the same directed pair. The categorical basel
 per pair and uses the uniform distribution over all distinct annotated labels as its cross-entropy target.
 Annotation corruption can select any label in that set. Disjoint evidence annotations remain separate and
 training samples annotated evidence rather than inventing one interval spanning unannotated text.
+Distinct raw evidence annotations can map to the same token interval after normalization widens their
+boundaries. The loader coalesces identical mapped `(subject, object, label, token evidence span)` targets
+before constructing losses; different mapped evidence intervals and co-labels remain distinct, and the
+immutable record retains every original raw-byte evidence annotation.
+Checkpoint pending entries store source positions rather than mapped gold annotations; restore rereads
+the immutable records through the same preparation path, including this coalescing step.
 At validation a single predicted gold label is one true positive; other gold positive labels for that pair
 remain false negatives. A wrong positive contributes one false positive and all gold labels remain false
 negatives. This does not turn the model into the spec's optional Bernoulli multi-label architecture.

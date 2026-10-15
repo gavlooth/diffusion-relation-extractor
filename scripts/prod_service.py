@@ -6,21 +6,22 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
 
 SERVICE = "dre-prod-training.service"
 ROOT = Path(__file__).resolve().parents[1]
-RUN = ROOT / "runs" / "prod"
+VALIDATION_WORKERS_ENV = "DRE_VALIDATION_DOCUMENT_WORKERS"
 
 
 def systemctl(*args):
     return subprocess.run(["systemctl", "--user", *args], check=True, text=True)
 
 
-def last_metrics():
-    path = RUN / "metrics.jsonl"
+def last_metrics(run):
+    path = run / "metrics.jsonl"
     if not path.exists():
         print("No production metrics yet")
         return
@@ -46,7 +47,7 @@ def last_metrics():
             print(json.dumps(row, ensure_ascii=False, indent=2))
 
 
-def probe(label):
+def probe(label, run):
     results = []
     for name, port in (("classifier", 8899), ("gliner", 8792)):
         url = f"http://127.0.0.1:{port}/health"
@@ -61,8 +62,8 @@ def probe(label):
         row["seconds"] = time.monotonic() - started
         results.append(row)
         print(json.dumps(row))
-    RUN.mkdir(parents=True, exist_ok=True)
-    with (RUN / "shared_service_health.jsonl").open("a") as output:
+    run.mkdir(parents=True, exist_ok=True)
+    with (run / "shared_service_health.jsonl").open("a") as output:
         for row in results:
             output.write(json.dumps(row) + "\n")
 
@@ -71,14 +72,87 @@ def quote(value):
     return '"' + str(value).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%") + '"'
 
 
-def install(config):
-    config = config.resolve(strict=True)
-    binary = ROOT / "target" / "release" / "prod_train"
+def selected_run(config):
+    try:
+        config = config.resolve(strict=True)
+        options = json.loads(config.read_text())
+    except (OSError, ValueError) as error:
+        raise SystemExit(f"Cannot read training config {config}: {error}") from error
+    if not isinstance(options, dict):
+        raise SystemExit(f"Training config {config} must be a JSON object")
+    output = options.get("output", "runs/prod")
+    if not isinstance(output, str) or not output:
+        raise SystemExit(f"Training config {config} needs a nonempty output path")
+    run = Path(output)
+    return config, (run if run.is_absolute() else ROOT / run).resolve()
+
+
+def parse_validation_document_workers(raw):
+    try:
+        raw.encode("utf-8")
+    except UnicodeEncodeError as error:
+        raise SystemExit(f"{VALIDATION_WORKERS_ENV} must be UTF-8") from error
+    digits = raw[1:] if raw.startswith("+") else raw
+    message = f"{VALIDATION_WORKERS_ENV} must be a positive integer"
+    if not raw.isascii() or not digits.isdecimal():
+        raise SystemExit(message)
+    try:
+        workers = int(raw)
+    except ValueError as error:
+        raise SystemExit(message) from error
+    if not 0 < workers <= 2 * sys.maxsize + 1:
+        raise SystemExit(message)
+    return workers
+
+
+def configure_validation_workers(workers):
+    unit = Path.home() / ".config" / "systemd" / "user" / SERVICE
+    try:
+        current = unit.read_text()
+    except OSError as error:
+        raise SystemExit(f"Install {SERVICE} before starting it: {error}") from error
+    lines = current.splitlines(keepends=True)
+    if lines.count("[Service]\n") != 1:
+        raise SystemExit(f"Installed unit {unit} needs one [Service] section")
+    prefix = f"Environment={VALIDATION_WORKERS_ENV}="
+    if workers is None:
+        installed = [line[len(prefix):].removesuffix("\n") for line in lines if line.startswith(prefix)]
+        if len(installed) > 1:
+            raise SystemExit(f"Installed unit {unit} has multiple {VALIDATION_WORKERS_ENV} settings")
+        workers = parse_validation_document_workers(installed[0] if installed else "4")
+    setting = f"{prefix}{workers}\n"
+    updated = []
+    found = False
+    for line in lines:
+        if line.startswith(prefix):
+            if not found:
+                updated.append(setting)
+            found = True
+        else:
+            updated.append(line)
+    if not found:
+        updated.insert(updated.index("[Service]\n") + 1, setting)
+    text = "".join(updated)
+    if text != current:
+        unit.write_text(text)
+        systemctl("daemon-reload")
+    return workers
+
+
+def install(config, run):
+    environment = os.environ.get("CUBECL_ENVIRONMENT")
+    if not environment or not environment.strip() or any(character in environment for character in "\n\r\0"):
+        raise SystemExit("Set an explicit fresh CUBECL_ENVIRONMENT before installing the service")
+    workers = parse_validation_document_workers(os.environ.get(VALIDATION_WORKERS_ENV, "4"))
+    binary = run / "executables" / "prod_train"
+    if not binary.exists():
+        binary = ROOT / "target" / "release" / "prod_train"
     if not binary.is_file():
         raise SystemExit(f"Build {binary} before installing the service")
     unit = Path.home() / ".config" / "systemd" / "user" / SERVICE
     unit.parent.mkdir(parents=True, exist_ok=True)
-    RUN.mkdir(parents=True, exist_ok=True)
+    run.mkdir(parents=True, exist_ok=True)
+    service_log = str(run / "service.log").replace("%", "%%")
     unit.write_text(f"""[Unit]
 Description=Production source-anchored relation extractor training
 After=default.target
@@ -87,23 +161,28 @@ StartLimitBurst=3
 
 [Service]
 Type=simple
+Environment={VALIDATION_WORKERS_ENV}={workers}
 WorkingDirectory={str(ROOT).replace("%", "%%")}
 ExecStart={quote(binary)} --config {quote(config)}
 Restart=on-failure
 RestartSec=30
+RestartPreventExitStatus=78
 Nice=10
 CPUWeight=20
 IOWeight=20
-MemoryHigh=65G
-MemoryMax=70G
+MemoryHigh=74G
+MemoryMax=80G
 MemorySwapMax=0
 Environment=RUST_BACKTRACE=1
-Environment=DRE_CUDA_MEMORY_LIMIT_BYTES=70000000000
-Environment=DRE_CUDA_MEMORY_RESERVE_BYTES=30000000000
-Environment={quote("CUBECL_ENVIRONMENT=" + os.environ.get("CUBECL_ENVIRONMENT", "dre-prod"))}
-StandardOutput=append:{RUN}/service.log
-StandardError=append:{RUN}/service.log
-TimeoutStopSec=900
+Environment=CARGO_BUILD_JOBS=12
+Environment=BURN_DEVICE=cuda
+Environment=DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000
+Environment=DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000
+Environment={quote("CUBECL_ENVIRONMENT=" + environment)}
+StandardOutput=append:{service_log}
+StandardError=append:{service_log}
+TimeoutStopSec=1800
+KillMode=mixed
 KillSignal=SIGTERM
 
 [Install]
@@ -111,49 +190,57 @@ WantedBy=default.target
 """)
     systemctl("daemon-reload")
     systemctl("enable", SERVICE)
-    print(f"Installed {SERVICE}; start with: python3 scripts/prod_service.py start")
+    print(f"Installed {SERVICE} with --config {config}; use the same --config for start, status and watch")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("install", "start", "stop", "status", "probe", "watch"))
-    parser.add_argument("--config", type=Path, default=RUN / "options.json")
+    parser.add_argument("--config", type=Path, default=ROOT / "runs" / "prod" / "options.json")
     parser.add_argument("--label", default="manual")
     parser.add_argument("--minutes", type=float, default=60)
     parser.add_argument("--no-probes", action="store_true", help="Do not query services the user has disabled")
     args = parser.parse_args()
+    if args.action == "stop":
+        systemctl("stop", SERVICE)
+        return
+    config, run = selected_run(args.config)
     if args.action == "install":
-        install(args.config)
+        install(config, run)
     elif args.action == "start":
-        busy = subprocess.run(["pgrep", "-af", "target/release"], capture_output=True, text=True)
+        raw_workers = os.environ.get(VALIDATION_WORKERS_ENV)
+        workers = parse_validation_document_workers(raw_workers) if raw_workers is not None else None
+        busy = subprocess.run(["pgrep", "-af", "target/release|/executables/prod_train([[:space:]]|$)"], capture_output=True, text=True)
         if busy.returncode == 0:
             raise SystemExit(f"A GPU executable is already running; do not overlap:\n{busy.stdout}")
+        workers = configure_validation_workers(workers)
         if not args.no_probes:
-            probe("before")
+            probe("before", run)
         systemctl("start", SERVICE)
         launched = datetime.datetime.now(datetime.timezone.utc)
-        tuning_path = RUN / "tuning.json"
+        launch = {"service": SERVICE, "config": str(config), "output": str(run), "started_at": launched.isoformat(),
+                  "validation_document_workers": workers}
+        tuning_path = run / "tuning.json"
         if tuning_path.exists():
             tuning = json.loads(tuning_path.read_text())
             elapsed = 0
-            resume_path = RUN / "latest/resume.json"
+            resume_path = run / "latest/resume.json"
             if resume_path.exists():
                 elapsed = json.loads(resume_path.read_text()).get("elapsed_seconds", 0)
             remaining = max(0, tuning["planned_seconds"] - elapsed)
-            launch = {"service": SERVICE, "started_at": launched.isoformat(),
-                      "estimated_end": (launched + datetime.timedelta(seconds=remaining)).isoformat(),
-                      "remaining_measured_schedule_seconds": remaining}
-            (RUN / "launch.json").write_text(json.dumps(launch, indent=2) + "\n")
-            print(json.dumps(launch, indent=2))
-    elif args.action == "stop":
-        systemctl("stop", SERVICE)
+            launch.update(estimated_end=(launched + datetime.timedelta(seconds=remaining)).isoformat(),
+                          remaining_measured_schedule_seconds=remaining)
+        run.mkdir(parents=True, exist_ok=True)
+        (run / "launch.json").write_text(json.dumps(launch, indent=2) + "\n")
+        print(json.dumps(launch, indent=2))
     elif args.action == "status":
         subprocess.run(["systemctl", "--user", "show", SERVICE, "-p", "ActiveState", "-p", "SubState", "-p", "NRestarts", "-p", "MainPID"])
-        last_metrics()
-        if (RUN / "launch.json").exists():
-            print((RUN / "launch.json").read_text(), end="")
+        last_metrics(run)
+        if (run / "launch.json").exists():
+            print((run / "launch.json").read_text(), end="")
     elif args.action == "probe":
-        probe(args.label)
+        if not args.no_probes:
+            probe(args.label, run)
     else:
         started_at = time.time()
         end = time.monotonic() + args.minutes * 60
@@ -165,14 +252,14 @@ def main():
             fields = dict(line.split("=", 1) for line in status.stdout.splitlines() if "=" in line)
             max_restarts = max(max_restarts, int(fields.get("NRestarts", "0")))
             states.append(fields.get("ActiveState"))
-            last_metrics()
+            last_metrics(run)
             if states[-1] not in ("active", "activating") or time.monotonic() >= end:
                 break
             time.sleep(min(60, end - time.monotonic()))
         if not args.no_probes:
-            probe("after-watch")
+            probe("after-watch", run)
         metrics = []
-        path = RUN / "metrics.jsonl"
+        path = run / "metrics.jsonl"
         if path.exists():
             for line in path.read_text().splitlines():
                 try:
@@ -199,7 +286,7 @@ def main():
             "cuda_pool_peak_bytes": max((r.get("gpu", {}).get("cuda_pool_peak_bytes", 0) or 0 for r in metrics), default=0),
             "minimum_available_bytes": min((r["minimum_available_bytes"] for r in metrics if "minimum_available_bytes" in r), default=None),
         }
-        (RUN / "first_hour_report.json").write_text(json.dumps(report, indent=2) + "\n")
+        (run / "first_hour_report.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report, indent=2), flush=True)
         if states[-1] not in ("active", "activating") or max_restarts:
             raise SystemExit("Training stopped or restarted during observation; inspect service.log")

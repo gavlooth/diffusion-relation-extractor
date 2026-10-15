@@ -9,6 +9,9 @@
 //! ```
 //!
 //! The early bank is read out after stage 5, the final bank after stage 15, each by its own `OhcReadout`.
+//!
+//! Padding is selected away before every oHC read/readout and before writing operator branches.
+//! This is a forward and adjoint contract: arithmetic `NaN * 0` masking after a projection is too late.
 
 use burn::prelude::*;
 use dre_attention::{LocalAttention, LocalAttentionConfig, LocalGlobalRelayAttention, LocalGlobalRelayAttentionConfig};
@@ -26,6 +29,25 @@ use crate::swiglu::{SwiGluStage, SwiGluStageConfig};
 pub const EARLY_BANK_STAGE: usize = 5;
 /// Stage after which `H_final` is read out (spec §4, §13 `cache_final_bank_at_stage`).
 pub const FINAL_BANK_STAGE: usize = STAGE_COUNT;
+
+/// Source padding is excluded before oHC normalization and trainable mixing.
+fn mask_source_streams(streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
+    let shape = streams.dims();
+    streams.mask_fill(layout.valid.clone().equal_elem(0.0).unsqueeze_dim::<4>(3).expand(shape), 0.0)
+}
+
+fn mask_source_work(work: Tensor<3>, layout: &BatchLayout) -> Tensor<3> {
+    let shape = work.dims();
+    work.mask_fill(layout.valid.clone().equal_elem(0.0).expand(shape), 0.0)
+}
+
+/// Inactive relay documents have no trainable contribution, including learned initialization offsets.
+pub(crate) fn mask_relay_streams(streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
+    assert_eq!(streams.dims()[0], layout.host.document_capacity());
+    if layout.host.document_count() == layout.host.document_capacity() { return streams; }
+    let shape = streams.dims();
+    streams.mask_fill(layout.document_valid.clone().equal_elem(0.0).unsqueeze_dim::<4>(3).expand(shape), 0.0)
+}
 
 #[derive(Config, Debug)]
 pub struct Backbone15Config {
@@ -167,7 +189,9 @@ pub struct BackboneStage {
 
 impl BackboneStage {
     fn forward(&self, streams: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
-        self.ohc.forward(streams, |u| self.operator.forward(u, layout))
+        let streams = mask_source_streams(streams, layout);
+        let output = self.ohc.forward(streams, |u| mask_source_work(self.operator.forward(u, layout), layout));
+        mask_source_streams(output, layout)
     }
 
     /// `[B,T,4,d]` plus `[documents,16,4,d]`; non-hybrid stages pass relays through by identity.
@@ -177,13 +201,22 @@ impl BackboneStage {
         relays: Tensor<4>,
         layout: &BatchLayout,
     ) -> (Tensor<4>, Tensor<4>) {
+        let relays = mask_relay_streams(relays, layout);
         match &self.operator {
             StageOperator::LocalGlobalRelaySparse(operator) => {
-                let source_read = self.ohc.read(streams);
+                let source_read = self.ohc.read(mask_source_streams(streams, layout));
                 let relay_read = self.ohc.read(relays);
                 let (source_result, relay_result) =
                     operator.forward(source_read.work.clone(), relay_read.work.clone(), layout);
-                (self.ohc.write(source_read, source_result), self.ohc.write(relay_read, relay_result))
+                let source_result = mask_source_work(source_result, layout);
+                let relay_shape = relay_result.dims();
+                let relay_result = relay_result.mask_fill(
+                    layout.document_valid.clone().equal_elem(0.0).expand(relay_shape), 0.0,
+                );
+                (
+                    mask_source_streams(self.ohc.write(source_read, source_result), layout),
+                    mask_relay_streams(self.ohc.write(relay_read, relay_result), layout),
+                )
             }
             _ => (self.forward(streams, layout), relays),
         }
@@ -228,7 +261,7 @@ impl Backbone15 {
         layout: &BatchLayout,
         observe: impl FnMut(usize, &Tensor<4>),
     ) -> BackboneOutput {
-        let documents = layout.host.documents_per_row().iter().map(Vec::len).sum();
+        let documents = layout.host.document_capacity();
         let relays = self.relay_init.forward(documents);
         self.forward_observed_with_relays(streams, relays, layout, observe)
     }
@@ -241,19 +274,24 @@ impl Backbone15 {
         layout: &BatchLayout,
         mut observe: impl FnMut(usize, &Tensor<4>),
     ) -> BackboneOutput {
+        relays = mask_relay_streams(relays, layout);
         let mut h_early = None;
         for (index, stage) in self.stages.iter().enumerate() {
             (streams, relays) = stage.forward_with_relays(streams, relays, layout);
             let number = index + 1;
             observe(number, &streams);
             if number == EARLY_BANK_STAGE {
-                h_early = Some(self.early_readout.readout(streams.clone()));
+                h_early = Some(mask_source_work(
+                    self.early_readout.readout(mask_source_streams(streams.clone(), layout)), layout,
+                ));
             }
         }
         assert_eq!(self.stages.len(), FINAL_BANK_STAGE, "the backbone has {FINAL_BANK_STAGE} stages");
         BackboneOutput {
             h_early: h_early.expect("the early bank stage is inside the backbone"),
-            h_final: self.final_readout.readout(streams),
+            h_final: mask_source_work(
+                self.final_readout.readout(mask_source_streams(streams, layout)), layout,
+            ),
             relays_final: relays,
         }
     }

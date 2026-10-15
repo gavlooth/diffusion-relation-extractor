@@ -1,8 +1,8 @@
 //! GPU acceptance tests of the relation modules (PLAN §7: `mention_pool`, `denoiser_contract`,
 //! `global_read_addressability`, `sparse_global_reference`, `distant_needle`, `sparse_global_isolation`,
-//! `config_contract`, `diffusion_state`, `corruption`, `large_m`, `self_conditioning`; `sparse_global_budget` has
-//! its own test binary). Comparisons follow PLAN §8.1. Small non-default sizes (`T = 37`, `R = 17`, `h = 24`)
-//! besides spec defaults.
+//! `config_contract`, `diffusion_state`, `large_m`; `sparse_global_budget` has its own test binary) and of the
+//! joint refinement training chain. Comparisons follow PLAN §8.1. Small non-default sizes (`T = 37`, `R = 17`,
+//! `h = 24`) besides spec defaults.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -15,6 +15,8 @@ use dre_relations::plan::distance_bucket;
 use dre_relations::read::{exact_read, read_weights};
 use dre_relations::state::{EVIDENCE, FIELDS, OBJECT, RELATION, SUBJECT};
 use dre_relations::*;
+use dre_relations::denoiser::DocumentCache;
+use dre_relations::training::query_chain::{QueryForwardInputs, QueryLossDocument, QueryRefinement};
 use dre_text::{SentencePieceTokenizer, SourceText, TokenOffsets, normalize_nfc};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
@@ -240,6 +242,81 @@ fn mention_pool() {
     assert_eq!(distance_bucket(5000), 13);
 }
 
+/// Interleaving endpoint indices changes neither the directed values nor the repeated-index adjoints.
+/// The fixture has packed documents, multiple mentions, reversed pairs and padded candidate slots.
+#[test]
+fn packed_gather_equivalence() {
+    use burn::tensor::activation::softmax;
+    let device = gpu_device().autodiff();
+    let (layout, documents) = small_batch();
+    let f = fixture(layout, &documents, 112, &device);
+    let mut rng = StdRng::seed_from_u64(113);
+    let entities = random_tensor([f.plan.entity_count(), HIDDEN], &mut rng, &device).require_grad();
+    let values = host_any(&entities);
+    let indices = host_int(&f.slots.pair_entities);
+    let (subject, object) = f.slots.gather_pair_entities(entities.clone());
+    let n = f.plan.batch() * f.plan.slots_per_row();
+    assert_eq!(f.slots.pair_entities.dims(), [n, 2]);
+    for row in 0..f.plan.batch() {
+        for k in 0..f.plan.slots_per_row() {
+            let expected = f.plan.slot(row, k).map_or([0, 0], |slot| [
+                f.plan.entity_index(row, slot.document, slot.subject) as i64,
+                f.plan.entity_index(row, slot.document, slot.object) as i64,
+            ]);
+            let flat = row * f.plan.slots_per_row() + k;
+            assert_eq!(&indices[flat * 2..flat * 2 + 2], &expected);
+        }
+    }
+    let expected = |field: usize| indices.chunks_exact(2).enumerate()
+        .flat_map(|(slot,pair)| {
+            let real=f.plan.slot(slot/f.plan.slots_per_row(),slot%f.plan.slots_per_row()).is_some();
+            values[pair[field] as usize * HIDDEN..(pair[field] as usize + 1) * HIDDEN]
+                .iter().map(move |&x|if real {f64::from(x)}else{0.0})
+        }).collect::<Vec<_>>();
+    assert_close("packed subject gather", &host_any(&subject), &expected(0), 1.0);
+    assert_close("packed object gather", &host_any(&object), &expected(1), 1.0);
+    let subject_weight = random_tensor([n, HIDDEN], &mut rng, &device);
+    let object_weight = random_tensor([n, HIDDEN], &mut rng, &device);
+    let sw = host_any(&subject_weight);
+    let ow = host_any(&object_weight);
+    let grads = ((subject * subject_weight).sum() + (object * object_weight).sum()).backward();
+    let mut reference = vec![0.0f64; values.len()];
+    for (slot, pair) in indices.chunks_exact(2).enumerate() {
+        if f.plan.slot(slot/f.plan.slots_per_row(),slot%f.plan.slots_per_row()).is_none() {continue;}
+        for channel in 0..HIDDEN {
+            reference[pair[0] as usize * HIDDEN + channel] += f64::from(sw[slot * HIDDEN + channel]);
+            reference[pair[1] as usize * HIDDEN + channel] += f64::from(ow[slot * HIDDEN + channel]);
+        }
+    }
+    assert_close("packed pair gather input gradient", &host_any(&entities.grad(&grads).expect("pair gather gradient")), &reference, 1.0);
+
+    // Independent old two-gather mention implementation, with unchanged pooling/projection arithmetic.
+    let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).with_distance_features(8)
+        .with_precision(precision()).init(&device);
+    let source = f.h_final.clone().require_grad();
+    let actual = encoder.mentions(source.clone(), &f.slots);
+    let old_source = Tensor::<3>::from_data(source.to_data(), &device).require_grad();
+    let flat = old_source.clone().reshape([f.plan.batch() * TOKENS, HIDDEN]);
+    let [mentions, span] = f.slots.mention_token_missing.dims();
+    let tokens = flat.clone().select(0, f.slots.mention_tokens.clone()).reshape([mentions, span, HIDDEN]);
+    let mixed = precision() == dre_core::Precision::Bf16Mixed;
+    let scores = dre_core::project(&encoder.span_score, tokens.clone(), mixed).reshape([mentions, span])
+        .mask_fill(f.slots.mention_token_missing.clone(), f32::NEG_INFINITY);
+    let pooled = (tokens * softmax(scores, 1).unsqueeze_dim::<3>(2)).sum_dim(1).reshape([mentions, HIDDEN]);
+    let boundaries = host_int(&f.slots.mention_boundaries);
+    let index = |field: usize| Tensor::<1, Int>::from_data(
+        TensorData::new(boundaries.chunks_exact(2).map(|pair| pair[field] as i32).collect::<Vec<_>>(), [mentions]), &device);
+    let start = flat.clone().select(0, index(0));
+    let end = flat.select(0, index(1));
+    let old = dre_core::project(&encoder.mention_projection, Tensor::cat(vec![start, end, pooled], 1), mixed);
+    assert_close("packed mention endpoints", &host_any(&actual), &as_f64(&host_any(&old)), 1.0);
+    let upstream = random_tensor([mentions, HIDDEN], &mut rng, &device);
+    let actual_grad = (actual * upstream.clone()).sum().backward();
+    let old_grad = (old * upstream).sum().backward();
+    assert_close("packed mention endpoint gradient", &host(&source.grad(&actual_grad).expect("packed source gradient")),
+        &as_f64(&host(&old_source.grad(&old_grad).expect("old source gradient"))), 1.0);
+}
+
 #[test]
 fn denoiser_contract() {
     let device = gpu_device();
@@ -331,7 +408,7 @@ fn denoiser_contract() {
         (default_config.hidden, default_config.heads, default_config.head_dim, default_config.labels),
         (512, 8, 64, 64)
     );
-    assert_eq!((default_config.refinement_steps, default_config.max_refinement_steps, default_config.eta), (4, 8, 0.5));
+    assert_eq!((default_config.refinement_steps, default_config.max_refinement_steps, default_config.eta), (8, 8, 0.5));
     let full = default_config.init(&device);
     let full_encoder = PairEncoderConfig::new().init(&device);
     let mut rng = StdRng::seed_from_u64(3);
@@ -899,102 +976,133 @@ fn gold_for_small_batch() -> Vec<GoldRelation> {
     ]
 }
 
+/// One byte per token for every document of `small_batch`: `(row, document, first token, text, offsets)`.
+fn small_texts() -> Vec<(usize, usize, usize, String, Vec<(usize, usize)>)> {
+    [(0, 0, 0, 20), (0, 1, 20, 12), (1, 0, 0, 30)]
+        .into_iter()
+        .map(|(row, document, first, tokens)| {
+            (row, document, first, "a".repeat(tokens), (0..tokens).map(|token| (token, token + 1)).collect())
+        })
+        .collect()
+}
+
+/// Denoiser configuration of the joint chain tests: the chain always runs `REFINEMENT_ROUNDS` rounds.
+fn chain_config() -> AnnotationDenoiserConfig {
+    small_denoiser_config().with_refinement_steps(REFINEMENT_ROUNDS).with_max_refinement_steps(REFINEMENT_ROUNDS)
+}
+
+/// The joint refinement chain of `small_batch` with the provided entities' boundaries observed (first mention),
+/// and one loss document per `(row, document)`.
+#[allow(clippy::too_many_arguments)]
+fn joint_chain(
+    denoiser: &AnnotationDenoiser,
+    decider: &RemaskDecider,
+    f: &Fixture,
+    documents: &[Vec<DocumentEntities>],
+    pairs: &PairFeatures,
+    cache: &DocumentCache,
+    schedule: &DenoiseSchedule,
+    training: &DenoiserTrainingConfig,
+) -> (QueryRefinement, Vec<QueryLossDocument>, SourcePointerContext) {
+    let texts = small_texts();
+    let sources: Vec<SourcePointerDocument<'_>> = texts
+        .iter()
+        .map(|(row, document, first, text, offsets)| SourcePointerDocument {
+            row: *row,
+            document: *document,
+            first_token: *first,
+            text,
+            token_offsets: offsets,
+        })
+        .collect();
+    let context = SourcePointerContext::new(&f.plan, f.h_final.clone(), &sources, denoiser.pointer_head.none.val())
+        .expect("source pointer context");
+    let m = f.plan.slots_per_row();
+    let boundary = |row: usize, document: usize, entity: usize| {
+        let first = f.plan.document_range(row, document).0;
+        let mention = documents[row][document].entities[entity].mentions[0];
+        [
+            PointerEndpoint { token: first + mention.start, byte_offset: 0 },
+            PointerEndpoint { token: first + mention.end - 1, byte_offset: 1 },
+        ]
+    };
+    let mut observed = vec![[None; POINTER_FIELDS]; f.plan.batch() * m];
+    let mut loss_documents = Vec::new();
+    for (row, slots) in f.plan.rows().iter().enumerate() {
+        let mut start = 0;
+        while start < slots.len() {
+            let document = slots[start].document;
+            let end = start + slots[start..].iter().take_while(|slot| slot.document == document).count();
+            let mut alternatives = Vec::new();
+            for (query, slot) in slots.iter().enumerate().take(end).skip(start) {
+                let [subject_start, subject_end] = boundary(row, document, slot.subject);
+                let [object_start, object_end] = boundary(row, document, slot.object);
+                let fields = [subject_start, subject_end, object_start, object_end];
+                observed[row * m + query] = fields.map(Some);
+                alternatives.push(fields.map(|endpoint| vec![endpoint]));
+            }
+            loss_documents.push(QueryLossDocument {
+                row,
+                queries: start..end,
+                pointer_weights: vec![[1.0; POINTER_FIELDS]; end - start],
+                pointer_alternatives: alternatives,
+                mentions: Vec::new(),
+            });
+            start = end;
+        }
+    }
+    let inputs = QueryForwardInputs { plan: &f.plan, slots: &f.slots, pairs, cache, context: &context, observed: &observed };
+    let refinement = denoiser.joint_query_forward(inputs, schedule, training, decider, 0).expect("joint refinement");
+    (refinement, loss_documents, context)
+}
+
+/// A joint training step reads token ids, document features and banks but never changes them, and observed
+/// (provided) entity boundaries stay observed through every refinement round.
 #[test]
-fn corruption() {
+fn joint_training_step_preserves_source_and_observed_boundaries() {
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 14, &device);
+    let source = Tensor::<2, Int>::from_data(
+        TensorData::new((0..2 * TOKENS).map(|i| (i % 4099) as i32).collect::<Vec<_>>(), [2, TOKENS]),
+        &device,
+    );
     let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
-    assert_eq!(targets.candidate_recall(), 1.0);
-    let schedule = small_denoiser_config().schedule();
-    let m = f.plan.slots_per_row();
-    let initial = SoftState::initial(&f.plan, &f.slots, LABELS, None, &device);
-
-    // No noise, no flips: Z_s = w prior + (1 - w) onehot(gold), w = (1 - eta)^s, rho = s / K.
-    let exact = CorruptionConfig::new().with_label_flip_probability(0.0).with_max_noise(0.0);
-    let mut rng = StdRng::seed_from_u64(21);
-    let state = corrupt(&f.plan, &f.slots, &targets, LABELS, None, &schedule, schedule.steps - 1, &exact, &mut rng, &device);
-    let relation = host(&state.relation);
-    let start = host(&state.evidence_start);
-    let rho = host(&state.visibility);
-    let steps = host_int(&state.step);
-    let initial_relation = host(&initial.relation);
-    let initial_start = host(&initial.evidence_start);
-    let initial_rho = host(&initial.visibility);
-    let mut expected = Vec::new();
-    for row in 0..2 {
-        for k in 0..m {
-            let flat = row * m + k;
-            let Some(slot) = f.plan.slot(row, k) else {
-                assert_eq!(&relation[flat * LABELS..(flat + 1) * LABELS], &initial_relation[flat * LABELS..(flat + 1) * LABELS]);
-                assert_eq!(&rho[flat * FIELDS..(flat + 1) * FIELDS], &initial_rho[flat * FIELDS..(flat + 1) * FIELDS]);
-                assert_eq!(steps[flat], 0);
-                expected.extend(initial_relation[flat * LABELS..(flat + 1) * LABELS].iter().map(|&v| f64::from(v)));
-                continue;
-            };
-            let s = steps[flat] as usize;
-            assert!(s < schedule.steps);
-            let keep = 0.5f64.powi(s as i32);
-            let gold = targets.label(flat);
-            expected.extend((0..LABELS).map(|v| keep / LABELS as f64 + (1.0 - keep) * f64::from(u8::from(v == gold))));
-            let visible = s as f32 / schedule.steps as f32;
-            assert_eq!(&rho[flat * FIELDS..(flat + 1) * FIELDS], &[1.0, visible, 1.0, visible]);
-            let (first, last) = f.plan.document_range(row, slot.document);
-            let z = &start[flat * TOKENS..(flat + 1) * TOKENS];
-            assert!((0..TOKENS).filter(|p| *p < first || *p > last).all(|p| z[p] == 0.0));
-            match targets.evidence(flat) {
-                Some((gold_start, _)) => {
-                    let width = (last - first + 1) as f64;
-                    assert!((f64::from(z[gold_start]) - (keep / width + 1.0 - keep)).abs() < 1e-6);
-                }
-                None => assert_eq!(z, &initial_start[flat * TOKENS..(flat + 1) * TOKENS]),
-            }
-        }
-    }
-    assert_close("corrupted relation state", &relation, &expected, 1.0);
-    assert_eq!(host_int(&state.subject), host_int(&initial.subject), "corruption changed an observed pointer");
-    assert_eq!(host_int(&state.object), host_int(&initial.object), "corruption changed an observed pointer");
-
-    // Default noise: still on the simplex; flips happen; the step index never exceeds the requested limit.
-    let mut rng = StdRng::seed_from_u64(22);
-    let mut flipped = 0;
-    for _ in 0..20 {
-        let noisy = corrupt(&f.plan, &f.slots, &targets, LABELS, None, &schedule, 1, &CorruptionConfig::new(), &mut rng, &device);
-        simplex_check("noisy Z_rel", &host(&noisy.relation), LABELS);
-        simplex_check("noisy Z_start", &host(&noisy.evidence_start), TOKENS);
-        assert!(host_int(&noisy.step).into_iter().all(|s| s <= 1));
-        let z = host(&noisy.relation);
-        let steps = host_int(&noisy.step);
-        flipped += (0..2 * m)
-            .filter(|&flat| f.plan.slot(flat / m, flat % m).is_some() && steps[flat] > 0)
-            .filter(|&flat| {
-                let row = &z[flat * LABELS..(flat + 1) * LABELS];
-                let top = (0..LABELS).fold(0, |best, v| if row[v] > row[best] { v } else { best });
-                top != targets.label(flat)
-            })
-            .count();
-    }
-    assert!(flipped > 0, "corruption never produced a wrong intermediate label");
-
-    // A training step leaves the document features and the banks untouched.
+    let schedule = chain_config().schedule();
     let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
-    let denoiser = small_denoiser_config().init(&device);
+    let denoiser = chain_config().init(&device);
+    let decider = RemaskDecider::new(HIDDEN, REFINEMENT_ROUNDS, &device);
     let pairs = encoder.forward(f.h_final.clone(), &f.slots);
     let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
-    let before = (host(&f.h_final), host_any(&cache.final_bank.key), host(&cache.evidence_values));
-    let inputs = TrainingInputs {
-        plan: &f.plan,
-        slots: &f.slots,
-        pairs: &pairs,
-        cache: &cache,
-        targets: &targets,
-        relation_prior: None,
-    };
-    let training = DenoiserTrainingConfig::new(CorruptionConfig::new()).with_unroll_refinement(false);
-    let loss = denoiser.training_loss(inputs, &schedule, &training, false, &mut rng);
-    let value: f32 = loss.total.into_scalar();
+    let before = (
+        host_int(&source),
+        host(&f.h_early),
+        host(&f.h_final),
+        host_any(&cache.final_bank.key),
+        host(&cache.evidence_values),
+    );
+    let (refinement, loss_documents, context) =
+        joint_chain(&denoiser, &decider, &f, &documents, &pairs, &cache, &schedule, &DenoiserTrainingConfig::new());
+    assert_eq!(refinement.rounds.len(), REFINEMENT_ROUNDS);
+    let m = f.plan.slots_per_row();
+    let observed = host(&refinement.initial_pointers.observed);
+    for (row, slots) in f.plan.rows().iter().enumerate() {
+        for query in 0..slots.len() {
+            let flat = row * m + query;
+            assert!(observed[flat * POINTER_FIELDS..(flat + 1) * POINTER_FIELDS].iter().all(|&v| v == 1.0));
+        }
+    }
+    for (index, round) in refinement.rounds.iter().enumerate() {
+        assert_eq!(host(&round.pointers.observed), observed, "round {index}: observed boundaries stay observed");
+    }
+    let mut rngs: Vec<StdRng> = (0..loss_documents.len()).map(|index| StdRng::seed_from_u64(21 + index as u64)).collect();
+    let loss = denoiser.joint_query_batch_loss(refinement, &context, &targets, &loss_documents, &schedule, &mut rngs, 4096);
+    let value: f32 = (loss.relation + loss.evidence + loss.pointer + loss.mention).into_scalar();
     assert!(value.is_finite());
-    assert_eq!(before, (host(&f.h_final), host_any(&cache.final_bank.key), host(&cache.evidence_values)));
+    assert_eq!(
+        before,
+        (host_int(&source), host(&f.h_early), host(&f.h_final), host_any(&cache.final_bank.key), host(&cache.evidence_values))
+    );
 }
 
 #[test]
@@ -1153,7 +1261,8 @@ fn byte_fallback_offsets(device: &Device) {
     let f = fixture(layout, &documents, 41, device);
     let starts: Vec<i64> = spans.iter().map(|span| (OFFSET + span.start) as i64).collect();
     let ends: Vec<i64> = spans.iter().map(|span| (OFFSET + span.end - 1) as i64).collect();
-    assert_eq!((host_int(&f.slots.mention_start), host_int(&f.slots.mention_end)), (starts, ends), "mention positions");
+    let expected: Vec<_> = starts.into_iter().zip(ends).flat_map(|(start, end)| [start, end]).collect();
+    assert_eq!(host_int(&f.slots.mention_boundaries), expected, "mention positions");
 
     let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(device);
     let config = small_denoiser_config().with_refinement_steps(2);
@@ -1185,246 +1294,82 @@ fn byte_fallback_offsets(device: &Device) {
 }
 
 #[test]
-fn self_conditioning() {
-    let device = gpu_device().autodiff();
-    let (layout, documents) = small_batch();
-    let f = fixture(layout, &documents, 16, &device);
-    let h_final = f.h_final.clone().require_grad();
-    let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
-    let config = small_denoiser_config();
-    let denoiser = config.init(&device);
-    let schedule = config.schedule();
-    let training = DenoiserTrainingConfig::new(CorruptionConfig::new())
-        .with_unroll_refinement(false).with_self_condition_temperature(1.5);
-    let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
-    let target_tensors = targets.tensors(&device);
-
-    let gradients = |self_conditioned_manual: Option<bool>| {
-        let pairs = encoder.forward(h_final.clone(), &f.slots);
-        let cache = denoiser.prepare(f.h_early.clone(), h_final.clone(), &f.layout);
-        let mut rng = StdRng::seed_from_u64(77);
-        let loss = match self_conditioned_manual {
-            None => {
-                let inputs = TrainingInputs {
-                    plan: &f.plan,
-                    slots: &f.slots,
-                    pairs: &pairs,
-                    cache: &cache,
-                    targets: &targets,
-                    relation_prior: None,
-                };
-                let loss = denoiser.training_loss(inputs, &schedule, &training, true, &mut rng);
-                assert!(loss.self_conditioned);
-                loss.total
-            }
-            Some(cut) => {
-                let corrupted = corrupt(
-                    &f.plan,
-                    &f.slots,
-                    &targets,
-                    LABELS,
-                    None,
-                    &schedule,
-                    schedule.steps - 2,
-                    &training.corruption,
-                    &mut rng,
-                    &device,
-                );
-                let first = denoiser.step(&pairs, &cache, &f.slots, &corrupted, schedule.slot_chunk);
-                let softened = DenoiseSchedule { temperature: 1.5, ..schedule };
-                let mut state = corrupted.update(&first, &softened);
-                if cut {
-                    // Round trip through host data: the first pass becomes a constant.
-                    let constant = |x: &Tensor<3>| Tensor::<3>::from_data(x.to_data(), &device);
-                    state.relation = constant(&state.relation);
-                    state.evidence_start = constant(&state.evidence_start);
-                    state.evidence_end = constant(&state.evidence_end);
-                    state.visibility = constant(&state.visibility);
-                }
-                let output = denoiser.step(&pairs, &cache, &f.slots, &state, schedule.slot_chunk);
-                relation_loss(output.relation, &target_tensors, schedule.temperature)
-                    + evidence_loss(output.evidence_start, output.evidence_end, &target_tensors)
-            }
-        };
-        let grads = loss.backward();
-        let input = h_final.grad(&grads).expect("H_final gradient");
-        let head = denoiser.relation_head.weight.val().grad(&grads).expect("head gradient");
-        (host_any(&input), host_any(&head))
-    };
-
-    let (trained_input, trained_head) = gradients(None);
-    let (constant_input, constant_head) = gradients(Some(true));
-    let (through_input, _) = gradients(Some(false));
-    assert!(trained_input.iter().any(|&g| g != 0.0));
-    assert_close("H_final gradient vs constant first pass", &trained_input, &as_f64(&constant_input), 0.0);
-    assert_close("head gradient vs constant first pass", &trained_head, &as_f64(&constant_head), 0.0);
-    let leak = through_input.iter().zip(&constant_input).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-    assert!(leak > 1e-5, "control: a first pass with gradient must change H_final's gradient ({leak})");
-
-    // Fraction: 0 by default and before convergence, then a linear ramp to the final fraction.
-    let mut default_schedule = SelfConditioningSchedule::new(SelfConditioningConfig::new());
-    (0..1000).for_each(|_| default_schedule.record_loss(1.0));
-    assert_eq!(default_schedule.fraction(), 0.0);
-    let mut ramp = SelfConditioningSchedule::new(
-        SelfConditioningConfig::new().with_final_fraction(0.5).with_ramp_steps(4).with_window(3).with_min_relative_improvement(0.05),
-    );
-    for loss in [10.0, 9.0, 8.0, 7.0, 6.0, 5.0, 4.0] {
-        ramp.record_loss(loss);
-        assert_eq!(ramp.fraction(), 0.0, "self-conditioning before convergence");
-    }
-    for _ in 0..5 {
-        ramp.record_loss(4.0);
-    }
-    let converged = ramp.converged_at().expect("flat loss converges");
-    assert_eq!(converged, 12);
-    let mut fractions = Vec::new();
-    for _ in 0..5 {
-        ramp.record_loss(4.0);
-        fractions.push(ramp.fraction());
-    }
-    assert_eq!(fractions, [0.125, 0.25, 0.375, 0.5, 0.5]);
-}
-
-#[test]
-fn self_conditioning_gate_requires_plateau() {
-    let schedule = || {
-        SelfConditioningSchedule::new(
-            SelfConditioningConfig::new().with_final_fraction(0.5).with_ramp_steps(4).with_window(3).with_min_relative_improvement(0.05),
-        )
-    };
-
-    // Earlier window mean 1, latest window mean 2: a doubling loss must not count as convergence.
-    let mut doubled = schedule();
-    for loss in [1.0, 1.0, 1.0, 2.0, 2.0, 2.0] {
-        doubled.record_loss(loss);
-    }
-    assert_eq!(doubled.converged_at(), None, "doubled loss treated as converged");
-
-    // Loss growing 10 % per step (about 33 % between window means) never converges and never starts the ramp.
-    let mut rising = schedule();
-    for step in 0..200 {
-        rising.record_loss(1.1f64.powi(step));
-        assert_eq!(rising.fraction(), 0.0, "self-conditioning on rising loss at step {step}");
-    }
-    assert_eq!(rising.converged_at(), None, "rising loss treated as converged");
-
-    // Non-finite losses are not a plateau.
-    let mut diverged = schedule();
-    for _ in 0..12 {
-        diverged.record_loss(f64::NAN);
-    }
-    assert_eq!(diverged.converged_at(), None, "NaN loss treated as converged");
-    let mut overflowed = schedule();
-    for _ in 0..12 {
-        overflowed.record_loss(f64::INFINITY);
-    }
-    assert_eq!(overflowed.converged_at(), None, "infinite loss treated as converged");
-
-    // A change within the tolerance in either direction is a plateau: earlier mean 4.0, latest 4.1 (2.5 % < 5 %).
-    let mut noisy = schedule();
-    for loss in [4.0, 4.0, 4.0, 4.1, 4.1, 4.1] {
-        noisy.record_loss(loss);
-    }
-    assert_eq!(noisy.converged_at(), Some(6), "small rise within tolerance is a plateau");
-}
-
-#[test]
-fn corruption_preserves_source_and_includes_inference_start() {
-    let device = gpu_device();
-    let (layout, documents) = small_batch();
-    let f = fixture(layout, &documents, 92, &device);
-    let source = Tensor::<2, Int>::from_data(
-        TensorData::new((0..2 * TOKENS).map(|i| (i % 4099) as i32).collect::<Vec<_>>(), [2, TOKENS]),
-        &device,
-    );
-    let before = (host_int(&source), host(&f.h_early), host(&f.h_final));
-    let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
-    let schedule = small_denoiser_config().with_refinement_steps(8).schedule();
-    let config = CorruptionConfig::new().with_prior_probability(1.0).with_label_flip_probability(1.0);
-    let mut rng = StdRng::seed_from_u64(93);
-    for prior in [None, Some((0..LABELS).map(|i| (i + 1) as f32).collect::<Vec<_>>())] {
-        let initial = SoftState::initial(&f.plan, &f.slots, LABELS, prior.as_deref(), &device);
-        let state = corrupt(
-            &f.plan, &f.slots, &targets, LABELS, prior.as_deref(), &schedule, 7, &config, &mut rng, &device,
-        );
-        assert_eq!(host(&state.relation), host(&initial.relation));
-        assert_eq!(host(&state.evidence_start), host(&initial.evidence_start));
-        assert_eq!(host(&state.evidence_end), host(&initial.evidence_end));
-        assert_eq!(host(&state.visibility), host(&initial.visibility));
-        assert_eq!(host_int(&state.step), host_int(&initial.step));
-        assert_eq!(host_int(&state.subject), host_int(&initial.subject));
-        assert_eq!(host_int(&state.object), host_int(&initial.object));
-    }
-    assert_eq!(before, (host_int(&source), host(&f.h_early), host(&f.h_final)));
-}
-
-#[test]
-fn self_conditioning_from_optimizer_step_zero() {
-    let mut schedule = SelfConditioningSchedule::new(
-        SelfConditioningConfig::new()
-            .with_wait_for_plateau(false)
-            .with_initial_fraction(0.5)
-            .with_final_fraction(1.0)
-            .with_ramp_steps(4),
-    );
-    assert_eq!(schedule.fraction(), 0.5);
-    for (step, expected) in [0.625, 0.75, 0.875, 1.0, 1.0].into_iter().enumerate() {
-        schedule.record_loss(10.0 + step as f64);
-        assert_eq!(schedule.fraction(), expected, "ramp must not wait for convergence");
-    }
-}
-
-#[test]
-fn unrolled_loss_scores_every_refinement() {
+fn joint_chain_scores_every_refinement() {
     let device = gpu_device().autodiff();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 94, &device);
     let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
-    let pairs = encoder.forward(f.h_final.clone(), &f.slots);
-    let denoiser = small_denoiser_config().init(&device);
-    let schedule = small_denoiser_config().schedule();
-    let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
+    let denoiser = chain_config().init(&device);
+    let decider = RemaskDecider::new(HIDDEN, REFINEMENT_ROUNDS, &device);
+    let schedule = chain_config().schedule();
     let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
-    let target_tensors = targets.tensors(&device);
-    let mut state = SoftState::initial(&f.plan, &f.slots, LABELS, None, &device);
-    let mut expected = 0.0;
-    for _ in 0..schedule.steps {
-        let output = denoiser.step(&pairs, &cache, &f.slots, &state, schedule.slot_chunk);
-        let loss = relation_loss(output.relation.clone(), &target_tensors, schedule.temperature)
-            + evidence_loss(output.evidence_start.clone(), output.evidence_end.clone(), &target_tensors);
-        expected += loss.into_scalar::<f32>() / schedule.steps as f32;
-        state = state.update(&output, &schedule);
-    }
+    let m = f.plan.slots_per_row();
+    let log_softmax = |values: &[f32]| -> Vec<f64> {
+        let max = f64::from(values.iter().copied().fold(f32::NEG_INFINITY, f32::max));
+        let total: f64 = values.iter().map(|&v| (f64::from(v) - max).exp()).sum();
+        values.iter().map(|&v| f64::from(v) - max - total.ln()).collect()
+    };
     for detach in [true, false] {
-        // Burn consumes the tape on backward; each comparison needs fresh pair/cache projections.
+        // Burn consumes the tape on backward; each run needs fresh pair/cache projections.
         let pairs = encoder.forward(f.h_final.clone(), &f.slots);
         let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
-        let inputs = TrainingInputs {
-            plan: &f.plan, slots: &f.slots, pairs: &pairs, cache: &cache, targets: &targets, relation_prior: None,
-        };
-        let training = DenoiserTrainingConfig::new(CorruptionConfig::new())
-            .with_unroll_refinement(true)
-            .with_refinement_chain_steps(schedule.steps)
-            .with_detach_between_steps(detach);
-        let loss = denoiser.training_loss(inputs, &schedule, &training, false, &mut StdRng::seed_from_u64(95));
-        assert!((loss.total.clone().into_scalar::<f32>() - expected).abs() < 1e-5);
-        let grads = loss.total.backward();
+        let training = DenoiserTrainingConfig::new().with_detach_between_steps(detach);
+        let (refinement, loss_documents, context) =
+            joint_chain(&denoiser, &decider, &f, &documents, &pairs, &cache, &schedule, &training);
+        assert_eq!(refinement.rounds.len(), REFINEMENT_ROUNDS, "one training round per refinement step");
+        // Reference: every round's document-normalized relation and evidence NLL, averaged over the rounds.
+        let mut expected = 0.0f64;
+        for round in &refinement.rounds {
+            let output = &round.output;
+            let relation = host(&output.annotations.relation);
+            let start = host(&output.annotations.evidence_start);
+            let end = host(&output.annotations.evidence_end);
+            for document in &loss_documents {
+                let flats: Vec<usize> = document.queries.clone().map(|query| document.row * m + query).collect();
+                let mass: f64 = flats.iter().map(|&flat| f64::from(targets.relation_weight(flat))).sum();
+                let evidence_mass =
+                    flats.iter().map(|&flat| f64::from(targets.evidence_weight(flat))).sum::<f64>().max(1.0);
+                for &flat in &flats {
+                    let scores: Vec<f32> =
+                        relation[flat * LABELS..(flat + 1) * LABELS].iter().map(|&v| v / schedule.temperature as f32).collect();
+                    let log_p = log_softmax(&scores);
+                    let labels = targets.labels(flat);
+                    let nll: f64 = labels.iter().map(|&label| -log_p[label] / labels.len() as f64).sum();
+                    expected += nll * f64::from(targets.relation_weight(flat)) / mass / REFINEMENT_ROUNDS as f64;
+                    if let Some((gold_start, gold_end)) = targets.evidence(flat) {
+                        let start_p = log_softmax(&start[flat * TOKENS..(flat + 1) * TOKENS]);
+                        let end_p = log_softmax(&end[flat * TOKENS..(flat + 1) * TOKENS]);
+                        expected -= (start_p[gold_start] + end_p[gold_end]) * f64::from(targets.evidence_weight(flat))
+                            / evidence_mass
+                            / REFINEMENT_ROUNDS as f64;
+                    }
+                }
+            }
+        }
+        let mut rngs: Vec<StdRng> =
+            (0..loss_documents.len()).map(|index| StdRng::seed_from_u64(95 + index as u64)).collect();
+        let loss =
+            denoiser.joint_query_batch_loss(refinement, &context, &targets, &loss_documents, &schedule, &mut rngs, 4096);
+        let total = loss.relation + loss.evidence;
+        let actual = f64::from(total.clone().into_scalar::<f32>());
+        assert!((actual - expected).abs() < 1e-4 * expected.abs().max(1.0), "chain loss {actual} vs reference {expected}");
+        let grads = total.backward();
         assert!(denoiser.relation_head.weight.val().grad(&grads).is_some());
         assert!(denoiser.step_embedding.weight.val().grad(&grads).is_some());
     }
-    let training = DenoiserTrainingConfig::new(CorruptionConfig::new());
-    assert!(training.unroll_refinement && training.detach_between_steps && !training.randomize_chain_length);
+    let training = DenoiserTrainingConfig::new();
+    assert!(training.detach_between_steps);
     let pairs = encoder.forward(f.h_final.clone(), &f.slots);
     let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
-    let inputs = TrainingInputs {
-        plan: &f.plan, slots: &f.slots, pairs: &pairs, cache: &cache, targets: &targets, relation_prior: None,
-    };
-    let loss = denoiser.training_loss(inputs, &schedule, &training, false, &mut StdRng::seed_from_u64(96));
-    let grads = loss.total.backward();
+    let (refinement, loss_documents, context) =
+        joint_chain(&denoiser, &decider, &f, &documents, &pairs, &cache, &schedule, &training);
+    let mut rngs: Vec<StdRng> = (0..loss_documents.len()).map(|index| StdRng::seed_from_u64(96 + index as u64)).collect();
+    let loss = denoiser.joint_query_batch_loss(refinement, &context, &targets, &loss_documents, &schedule, &mut rngs, 4096);
+    let grads = (loss.relation + loss.evidence).backward();
     let steps = denoiser.step_embedding.weight.val().grad(&grads).expect("step embedding gradient");
     let steps = host_any(&steps);
-    assert!(steps[7 * HIDDEN..8 * HIDDEN].iter().any(|&g| g != 0.0),
-        "the default must train the last supported step even when inference is configured for four steps");
+    assert!(steps[(REFINEMENT_ROUNDS - 1) * HIDDEN..REFINEMENT_ROUNDS * HIDDEN].iter().any(|&g| g != 0.0),
+        "every round, including the last, trains its step embedding");
 }
 
 #[test]
@@ -1440,7 +1385,6 @@ fn multilabel_targets_keep_all_labels_and_evidence() {
     let flat = f.plan.rows()[0].iter().position(|slot| slot.subject == 0 && slot.object == 1).unwrap();
     assert_eq!(targets.labels(flat), &[3, 7]);
     assert_eq!(targets.evidence_spans(flat), &[(2, 3), (8, 9)]);
-    assert_eq!(targets.candidate_recall(), 1.0);
     let tensors = targets.tensors(&device);
     let distribution = host(&tensors.relation_distribution);
     let target = &distribution[flat * LABELS..(flat + 1) * LABELS];
@@ -1575,9 +1519,13 @@ fn denoiser_precision_reference() {
     let denoiser = small_denoiser_config().init(&device);
     let pairs = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device).forward(f.h_final.clone(), &f.slots);
     let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
-    let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
-    let state = corrupt(&f.plan, &f.slots, &targets, LABELS, None, &small_denoiser_config().schedule(), 3,
-        &CorruptionConfig::new(), &mut StdRng::seed_from_u64(100), &device);
+    // A partially refined inference state (three updates from the prior) exercises masks and visibilities.
+    let schedule = small_denoiser_config().schedule();
+    let mut state = SoftState::initial(&f.plan, &f.slots, LABELS, None, &device);
+    for _ in 0..3 {
+        let output = denoiser.step(&pairs, &cache, &f.slots, &state, schedule.slot_chunk);
+        state = state.update(&output, &schedule);
+    }
     let actual = denoiser.step(&pairs, &cache, &f.slots, &state, 64);
     let (b, m) = (f.plan.batch(), f.plan.slots_per_row());
     let h = as_f64(&host(&f.h_final));
@@ -1592,8 +1540,9 @@ fn denoiser_precision_reference() {
     let end_keys = project_tokens(&denoiser.evidence_end_key);
     let pair = as_f64(&host(&pairs.pairs));
     let entities = as_f64(&host_any(&pairs.entities));
-    let subject = host_int(&f.slots.subject);
-    let object = host_int(&f.slots.object);
+    let pair_entities = host_int(&f.slots.pair_entities);
+    let subject: Vec<_> = pair_entities.chunks_exact(2).map(|pair| pair[0]).collect();
+    let object: Vec<_> = pair_entities.chunks_exact(2).map(|pair| pair[1]).collect();
     let relation = as_f64(&host(&state.relation));
     let start = as_f64(&host(&state.evidence_start));
     let end = as_f64(&host(&state.evidence_end));

@@ -16,3 +16,4 @@ dre-core.workspace = true
 
 [dev-dependencies]
 burn = { workspace = true, features = ["flex"] }
+burn-cubecl = "=0.22.0"

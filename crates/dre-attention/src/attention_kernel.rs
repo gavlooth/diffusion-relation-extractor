@@ -96,9 +96,9 @@ pub(super) fn attention_cube_count(client: &Client, cubes: usize) -> CubeCount {
 
 
 fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec) -> (TensorSpec, TensorSpec) {
-    (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], q.shape[2]]), burn::tensor::DType::F32))
+    (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], q.shape[2], 2]), burn::tensor::DType::F32))
 }
-fn backward_meta(q: &TensorSpec, k: &TensorSpec, v: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _o: &TensorSpec, _lse: &TensorSpec, _do: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec) {
+fn backward_meta(q: &TensorSpec, k: &TensorSpec, v: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _o: &TensorSpec, _normalization: &TensorSpec, _do: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec) {
     (q.clone(), k.clone(), v.clone())
 }
 
@@ -107,12 +107,12 @@ pub(crate) trait AttentionKernelOps: Backend {
     #[fusion(meta = forward_meta)]
     fn attention_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
     #[fusion(meta = backward_meta)]
-    fn attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, o: FloatTensor<Self>, lse: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
+    fn attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, o: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
 }
 
 
 #[cube(launch)]
-fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &mut CubeTensorView<F>, lse: &mut CubeTensorView<f32>, #[define(F, I)] _dtypes: [ElemType; 2]) {
+fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &mut CubeTensorView<F>, normalization: &mut CubeTensorView<f32>, #[define(F, I)] _dtypes: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2);
     let tiles = (tokens + 31usize) / 32usize;
     let cube = CUBE_POS as usize;
@@ -138,7 +138,8 @@ fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>
     let mut acc = Array::<f32>::new(64usize);
     let mut dim = 0usize;
     while dim < 64usize { acc[dim] = f32::cast_from(0.0_f32); dim += 1usize; }
-    let mut maximum = f32::cast_from(-1.0e30_f32);
+    // The first eligible score initializes the maximum; no finite score floor is valid.
+    let mut maximum = f32::cast_from(0.0_f32);
     let mut total = f32::cast_from(0.0_f32);
     let mut key_base = window_lo;
     while key_base <= window_hi {
@@ -167,8 +168,8 @@ fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>
                 dim = 0usize;
                 while dim < 64usize { dot += f32::cast_from(q[query_offset + dim * q.stride(3)]) * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
                 let score = dot * f32::cast_from(0.125_f32);
-                let next_max = if score > maximum { score } else { maximum };
-                let alpha = (maximum - next_max).exp();
+                let next_max = if total == f32::cast_from(0.0_f32) || score > maximum { score } else { maximum };
+                let alpha = if total == f32::cast_from(0.0_f32) { f32::cast_from(0.0_f32) } else { (maximum - next_max).exp() };
                 let probability = (score - next_max).exp();
                 total = total * alpha + probability;
                 dim = 0usize;
@@ -182,19 +183,24 @@ fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>
     }
     if query_valid {
         let row = (b * heads + head) * tokens + query;
+        let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
+        let total_offset = normalization_offset + normalization.stride(3);
         let output = row * 64usize;
         if end < start {
             dim = 0usize; while dim < 64usize { o[output + dim] = F::cast_from(f32::cast_from(0.0_f32)); dim += 1usize; }
-            lse[row] = f32::cast_from(0.0_f32);
+            normalization[normalization_offset] = f32::cast_from(0.0_f32);
+            normalization[total_offset] = f32::cast_from(1.0_f32);
         } else {
             dim = 0usize; while dim < 64usize { o[output + dim] = F::cast_from(acc[dim] / total); dim += 1usize; }
-            lse[row] = maximum + total.ln();
+            // Keep the small normalizer separate: maximum + ln(total) loses it at extreme scores.
+            normalization[normalization_offset] = maximum;
+            normalization[total_offset] = total;
         }
     }
 }
 
 #[cube(launch)]
-fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, lse: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
+fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2);
     let tiles = (tokens + 31usize) / 32usize;
     let cube = CUBE_POS as usize;
@@ -215,6 +221,7 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
     let mut shared_k = Shared::<[f32]>::new_slice(32usize * 64usize);
     let mut shared_v = Shared::<[f32]>::new_slice(32usize * 64usize);
     let row = (b * heads + head) * tokens + query;
+    let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
     let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
     let oo = row * 64usize;
     let mut correction = f32::cast_from(0.0_f32);
@@ -247,7 +254,7 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
                 let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
                 let mut dot = f32::cast_from(0.0_f32); dim = 0usize;
                 while dim < 64usize { dot += f32::cast_from(q[qo + dim * q.stride(3)]) * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
-                let probability = (dot * f32::cast_from(0.125_f32) - lse[row]).exp();
+                let probability = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)];
                 let mut dv = f32::cast_from(0.0_f32); dim = 0usize;
                 while dim < 64usize { dv += f32::cast_from(grad[go + dim * grad.stride(3)]) * shared_v[tile_key * 64usize + dim]; dim += 1usize; }
                 let ds = probability * (dv - correction) * f32::cast_from(0.125_f32);
@@ -263,7 +270,7 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
 }
 
 #[cube(launch)]
-pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, lse: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dk: &mut CubeTensorView<F>, dv: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
+pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dk: &mut CubeTensorView<F>, dv: &mut CubeTensorView<F>, #[define(F, I)] _dtypes: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2);
     let tiles = (tokens + 31usize) / 32usize;
     let cube = CUBE_POS as usize;
@@ -323,8 +330,8 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
         let mut query_lane = 0usize;
         while query_lane < 32usize {
             let query = query_base + query_lane;
-            let row = (b * heads + head) * tokens + query;
             if key_valid && query < tokens && token + 128usize >= query && query + 128usize >= token && I::cast_from(token as u32) >= I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]) && I::cast_from(token as u32) <= I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]) {
+                let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
                 let mut dot = f32::cast_from(0.0_f32);
                 let mut correction = f32::cast_from(0.0_f32);
                 let mut grad_value = f32::cast_from(0.0_f32);
@@ -335,7 +342,7 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
                     grad_value += shared_grad[query_lane * 64usize + dim] * value_vector[dim];
                     dim += 1usize;
                 }
-                let probability = (dot * f32::cast_from(0.125_f32) - lse[row]).exp();
+                let probability = (dot * f32::cast_from(0.125_f32) - normalization[normalization_offset]).exp() / normalization[normalization_offset + normalization.stride(3)];
                 let ds = probability * (grad_value - correction) * f32::cast_from(0.125_f32);
                 dim = 0usize;
                 while dim < 64usize {
@@ -363,25 +370,25 @@ fn forward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor,
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
     let int_dtype = starts.dtype;
     let output = CubeBackend::float_zeros(q.shape(), &device, dtype.into());
-    let lse = CubeBackend::float_zeros(Shape::new([batch, heads, tokens]), &device, burn::tensor::DType::F32.into());
+    let normalization = CubeBackend::float_zeros(Shape::new([batch, heads, tokens, 2]), &device, burn::tensor::DType::F32.into());
     let count = attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32);
-    forward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), output.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)]);
-    (output, lse)
+    forward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), output.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)]);
+    (output, normalization)
 }
-fn backward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor, ends: CubeTensor, o: CubeTensor, lse: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) {
+fn backward_cube(q: CubeTensor, k: CubeTensor, v: CubeTensor, starts: CubeTensor, ends: CubeTensor, o: CubeTensor, normalization: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) {
     let [batch, heads, tokens, width] = q.shape().dims::<4>(); assert_eq!(width, 64);
     let client = q.client.clone(); let device = q.device.clone(); let dtype = q.dtype;
     let dq = CubeBackend::float_zeros(q.shape(), &device, dtype.into()); let dk = CubeBackend::float_zeros(k.shape(), &device, dtype.into()); let dv = CubeBackend::float_zeros(v.shape(), &device, dtype.into());
     let groups = batch * heads * tokens.div_ceil(32);
     let count = attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32); let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(starts.dtype)];
-    query_backward_kernel::launch(&client, count.clone(), dim, q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(), o.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), types);
-    key_backward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), o.into_tensor_arg(), lse.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types);
+    query_backward_kernel::launch(&client, count.clone(), dim, q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(), o.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), types);
+    key_backward_kernel::launch(&client, count, dim, q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(), o.into_tensor_arg(), normalization.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types);
     (dq, dk, dv)
 }
 
 impl AttentionKernelOps for CubeBackend {
     fn attention_forward(q: CubeTensor, k: CubeTensor, v: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor) -> (CubeTensor, CubeTensor) { forward_cube(q, k, v, doc_start, doc_end) }
-    fn attention_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, o: CubeTensor, lse: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) { backward_cube(q, k, v, doc_start, doc_end, o, lse, grad) }
+    fn attention_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, o: CubeTensor, normalization: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) { backward_cube(q, k, v, doc_start, doc_end, o, normalization, grad) }
 }
 
 impl<B: Backend + AttentionKernelOps, C: CheckpointStrategy> AttentionKernelOps for Autodiff<B, C> {
@@ -391,8 +398,8 @@ impl<B: Backend + AttentionKernelOps, C: CheckpointStrategy> AttentionKernelOps 
             type State = (B::FloatTensorPrimitive, B::FloatTensorPrimitive, B::FloatTensorPrimitive, B::IntTensorPrimitive, B::IntTensorPrimitive, B::FloatTensorPrimitive, B::FloatTensorPrimitive);
             fn backward(self, ops: Ops<Self::State, 3>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
                 let [nq, nk, nv] = ops.parents; let grad = grads.consume::<B>(&ops.node);
-                let (q, k, v, starts, ends, o, lse) = ops.state;
-                let (dq, dk, dv) = B::attention_backward(q, k, v, starts, ends, o, lse, grad);
+                let (q, k, v, starts, ends, o, normalization) = ops.state;
+                let (dq, dk, dv) = B::attention_backward(q, k, v, starts, ends, o, normalization, grad);
                 if let Some(n) = nq { grads.register::<B>(n.id, dq); }
                 if let Some(n) = nk { grads.register::<B>(n.id, dk); }
                 if let Some(n) = nv { grads.register::<B>(n.id, dv); }
@@ -400,25 +407,26 @@ impl<B: Backend + AttentionKernelOps, C: CheckpointStrategy> AttentionKernelOps 
         }
         let nq = q.node(); let nk = k.node(); let nv = v.node();
         let (q, k, v) = (q.into_primitive(), k.into_primitive(), v.into_primitive());
-        let (o, lse) = B::attention_forward(q.clone(), k.clone(), v.clone(), doc_start.clone(), doc_end.clone());
-        let state = (q, k, v, doc_start, doc_end, o.clone(), lse.clone());
+        let (o, normalization) = B::attention_forward(q.clone(), k.clone(), v.clone(), doc_start.clone(), doc_end.clone());
+        let state = (q, k, v, doc_start, doc_end, o.clone(), normalization.clone());
         match AttentionBackward.prepare::<C>([nq, nk, nv]).compute_bound().stateful() {
-            OpsKind::Tracked(prep) => (prep.finish(state, o), <Autodiff<B, C> as AutodiffBackend>::from_inner(lse)),
-            OpsKind::UnTracked(prep) => (prep.finish(o), <Autodiff<B, C> as AutodiffBackend>::from_inner(lse)),
+            OpsKind::Tracked(prep) => (prep.finish(state, o), <Autodiff<B, C> as AutodiffBackend>::from_inner(normalization)),
+            OpsKind::UnTracked(prep) => (prep.finish(o), <Autodiff<B, C> as AutodiffBackend>::from_inner(normalization)),
         }
     }
-    fn attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, o: FloatTensor<Self>, lse: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
+    fn attention_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, doc_start: IntTensor<Self>, doc_end: IntTensor<Self>, o: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
         let q = <Self as AutodiffBackend>::inner(q); let k = <Self as AutodiffBackend>::inner(k); let v = <Self as AutodiffBackend>::inner(v);
-        let o = <Self as AutodiffBackend>::inner(o); let lse = <Self as AutodiffBackend>::inner(lse); let grad = <Self as AutodiffBackend>::inner(grad);
-        let (dq, dk, dv) = B::attention_backward(q, k, v, doc_start, doc_end, o, lse, grad);
+        let o = <Self as AutodiffBackend>::inner(o); let normalization = <Self as AutodiffBackend>::inner(normalization); let grad = <Self as AutodiffBackend>::inner(grad);
+        let (dq, dk, dv) = B::attention_backward(q, k, v, doc_start, doc_end, o, normalization, grad);
         (<Self as AutodiffBackend>::from_inner(dq), <Self as AutodiffBackend>::from_inner(dk), <Self as AutodiffBackend>::from_inner(dv))
     }
 }
 
-pub(crate) fn run_attention(q: burn::Tensor<4>, k: burn::Tensor<4>, v: burn::Tensor<4>, layout: &dre_core::BatchLayout, radius: usize) -> (burn::Tensor<4>, burn::Tensor<3>) {
+/// Returns output and FP32 `[row maximum, sum(exp(score - maximum))]` per query.
+pub(crate) fn run_attention(q: burn::Tensor<4>, k: burn::Tensor<4>, v: burn::Tensor<4>, layout: &dre_core::BatchLayout, radius: usize) -> (burn::Tensor<4>, burn::Tensor<4>) {
     assert_eq!(radius, 128, "the local attention kernel uses radius 128");
-    let (output, lse) = <burn::backend::Dispatch as AttentionKernelOps>::attention_forward(q.into_dispatch(), k.into_dispatch(), v.into_dispatch(), layout.doc_start.clone().into_dispatch(), layout.doc_end.clone().into_dispatch());
-    (burn::Tensor::from_dispatch(output), burn::Tensor::from_dispatch(lse))
+    let (output, normalization) = <burn::backend::Dispatch as AttentionKernelOps>::attention_forward(q.into_dispatch(), k.into_dispatch(), v.into_dispatch(), layout.doc_start.clone().into_dispatch(), layout.doc_end.clone().into_dispatch());
+    (burn::Tensor::from_dispatch(output), burn::Tensor::from_dispatch(normalization))
 }
 #[cfg(test)]
 mod dispatch_tests {

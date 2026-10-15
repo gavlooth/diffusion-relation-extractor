@@ -1,4 +1,4 @@
-//! Deterministic, bounded-memory input for the prepared relation corpus.
+//! Deterministic input for the prepared relation corpus using fixed-capacity CPU queues.
 //!
 //! Checkpoints describe committed records only. Speculative CPU work is discarded on restore,
 //! then reproduced from byte/line offsets; thread scheduling never determines output order.
@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::config::OntologyConfig;
 use crate::data::Record;
 use crate::text::{TokenizedSource, raw_to_tokens};
+use super::production_recovery::{RecoveryJournal, document_identity};
 
 pub type Result<T, E = String> = std::result::Result<T, E>;
 const SOURCES: [(&str, f64); 5] = [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)];
@@ -45,6 +46,9 @@ pub struct LoaderConfig {
     pub tokenizer_config: PathBuf,
     pub max_tokens: usize,
     pub documents_per_batch: usize,
+    /// Zero retains document-count batches. Otherwise whole documents fill this token ceiling.
+    #[serde(default)]
+    pub tokens_per_batch: usize,
     pub workers: usize,
     pub seed: u64,
     /// Phase-1 unique silver warm-start token budget; zero explicitly skips this stage.
@@ -53,6 +57,9 @@ pub struct LoaderConfig {
     pub phase1_consolidation_tokens: u64,
     /// Phase-2 all-source consolidation token budget; no second silver warm-start.
     pub phase2_consolidation_tokens: u64,
+    /// Durable allocation-recovery sidecar; known irreducible inputs are excluded like overlength inputs.
+    #[serde(default)]
+    pub allocation_recovery: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -123,6 +130,8 @@ pub struct LoaderState {
     pub next_sequence: u64,
     pub emitted_documents: u64,
     pub emitted_tokens: u64,
+    #[serde(default)]
+    pub allocation_recovery: RecoveryJournal,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -245,6 +254,9 @@ pub fn prepare_example(
     }
     // Stable grouping also lets realized multi-label counts avoid a per-record map allocation.
     gold.sort_unstable_by_key(|gold| (gold.subject, gold.object, gold.label, gold.evidence.map(|span| (span.start, span.end))));
+    // Distinct raw annotations can widen to the same token span after normalization.
+    // Coalesce only identical mapped supervision; the original record remains unchanged.
+    gold.dedup();
     // Other sources expose only released annotated/rated pairs, never inverse/cartesian negatives.
     Ok(Some(ProductionExample { record, tokenized, entities, gold, candidate_pairs: pairs.into_iter().collect() }))
 }
@@ -399,7 +411,7 @@ struct Pending {
 
 type BatchMessage = Result<(Vec<ProductionExample>, LoaderState)>;
 
-/// Background CPU producer, bounded to one ready batch plus one in flight and a 16-batch bucket.
+/// Background CPU producer with one ready batch, one in flight and a 16-batch bucket.
 /// Only delivered batch snapshots become visible to the training/checkpoint caller.
 pub struct Loader {
     state: LoaderState,
@@ -431,6 +443,7 @@ impl Loader {
 
     pub fn snapshot(&self) -> LoaderState { self.state.clone() }
     pub fn realized_mix(&self) -> &RealizedMix { &self.state.realized }
+    pub fn allocation_recovery(&self) -> &RecoveryJournal { &self.state.allocation_recovery }
 
     pub fn next_batch(&mut self, phase: u8) -> Result<Vec<ProductionExample>> {
         if let Some(error) = &self.failure { return Err(error.clone()); }
@@ -503,7 +516,7 @@ impl LoaderCore {
         let shards = cached_inventory(&config)?.0;
         if shards.is_empty() { return Err("no prepared training shards".into()); }
         let positions = (0..shards.len()).map(|shard_index| ShardPosition { shard_index, ..Default::default() }).collect();
-        let state = LoaderState { version: 2, rng_state: config.seed, config, labels: ontology.labels.clone(), shards, positions, phase: 0, stage: 0, phase_documents: 0, phase_tokens: 0, stage_documents: 0, stage_tokens: 0, realized: RealizedMix::default(), pending: Vec::new(), next_sequence: 0, emitted_documents: 0, emitted_tokens: 0 };
+        let state = LoaderState { version: 2, rng_state: config.seed, config, labels: ontology.labels.clone(), shards, positions, phase: 0, stage: 0, phase_documents: 0, phase_tokens: 0, stage_documents: 0, stage_tokens: 0, realized: RealizedMix::default(), pending: Vec::new(), next_sequence: 0, emitted_documents: 0, emitted_tokens: 0, allocation_recovery:RecoveryJournal::default() };
         Self::restore_state(state, ontology)
     }
 
@@ -518,6 +531,8 @@ impl LoaderCore {
             return Err("incompatible loader checkpoint/ontology".into());
         }
         if cached_inventory(&state.config)?.0 != state.shards { return Err("prepared shard checksums differ from checkpoint".into()); }
+        let recovered = RecoveryJournal::read(state.config.allocation_recovery.as_deref())?;
+        state.allocation_recovery.merge(recovered)?;
         let mut readers = Vec::new();
         for (i, (shard, position)) in state.shards.iter().zip(&state.positions).enumerate() {
             if position.shard_index != i || position.byte_offset > shard.bytes || position.line_offset > shard.records {
@@ -584,6 +599,28 @@ impl LoaderCore {
             let example = reply.recv().map_err(|_| "bucket restore worker stopped")??.ok_or("buffered document became overlong")?;
             bucket.push(BufferedExample { position, example });
         }
+        if !state.allocation_recovery.skipped_documents.is_empty() {
+            let mut retained = Vec::with_capacity(bucket.len());
+            for item in bucket {
+                if !record_allocation_skip(&mut state, &item.example) {
+                    retained.push(item);
+                    continue;
+                }
+                let tokens = item.example.tokenized.len() as u64;
+                if item.position.phase == state.phase {
+                    state.phase_documents = state.phase_documents.checked_sub(1).ok_or("invalid pending phase document count")?;
+                    state.phase_tokens = state.phase_tokens.checked_sub(tokens).ok_or("invalid pending phase token count")?;
+                }
+                if item.position.phase == state.phase && item.position.stage == state.stage {
+                    let position = &mut state.positions[item.position.shard_index];
+                    position.documents = position.documents.checked_sub(1).ok_or("invalid pending shard document count")?;
+                    position.tokens = position.tokens.checked_sub(tokens).ok_or("invalid pending shard token count")?;
+                    state.stage_documents = state.stage_documents.checked_sub(1).ok_or("invalid pending stage document count")?;
+                    state.stage_tokens = state.stage_tokens.checked_sub(tokens).ok_or("invalid pending stage token count")?;
+                }
+            }
+            bucket = retained;
+        }
         Ok(Self { state, readers, queues, pool, warm_quotas, language_weights, failed: false, bucket, cancelled: Arc::new(AtomicBool::new(false)) })
     }
 
@@ -598,8 +635,10 @@ impl LoaderCore {
     fn next_batch(&mut self, phase: u8) -> Result<Vec<ProductionExample>> {
         if self.failed { return Err("loader stopped after previous input error".into()); }
         if self.state.phase != phase { self.bucket.clear(); }
-        let capacity = self.state.config.documents_per_batch * 16;
-        let sampled = self.draw_samples(phase, capacity - self.bucket.len());
+        let capacity = (self.state.config.documents_per_batch * 16).max(self.state.config.tokens_per_batch / 16);
+        // A deliberate batching restart can lower the target below the saved pool size.
+        // Preserve those committed draws and drain them before replenishing the pool.
+        let sampled = self.draw_samples(phase, capacity.saturating_sub(self.bucket.len()));
         let sampled = match sampled {
             Ok(sampled) => sampled,
             Err(error) => { self.failed = true; return Err(error); }
@@ -616,7 +655,20 @@ impl LoaderCore {
             item.example.candidate_pairs.len().div_ceil(16).abs_diff(candidates),
             item.position.sequence,
         ));
-        let count = self.state.config.documents_per_batch.min(self.bucket.len());
+        let count = if self.state.config.tokens_per_batch == 0 {
+            self.state.config.documents_per_batch.min(self.bucket.len())
+        } else {
+            let mut tokens = 0usize;
+            let mut count = 0;
+            for item in &self.bucket {
+                let length = item.example.tokenized.len();
+                if count > 0 && length > self.state.config.tokens_per_batch.saturating_sub(tokens) { break; }
+                tokens += length;
+                count += 1;
+                if tokens >= self.state.config.tokens_per_batch { break; }
+            }
+            count
+        };
         let mut batch = Vec::with_capacity(count);
         for item in self.bucket.drain(..count) {
             let example = item.example;
@@ -717,13 +769,14 @@ impl LoaderCore {
             if example.record.source != self.state.shards[index].source || example.record.language != self.state.shards[index].language || example.record.split != "train" {
                 return Err("record source/language/split does not match training shard".into());
             }
-            if example.candidate_pairs.is_empty() {
+            if example.candidate_pairs.is_empty() && !(phase==2 && example.record.source=="redocred") {
                 *self.state.realized.skipped.entry("no_annotated_candidates_unknown_not_negative".into()).or_default() += 1;
                 continue;
             }
+            if record_allocation_skip(&mut self.state, &example) { continue; }
             let tokens = example.tokenized.len() as u64;
-            position.documents += 1;
-            position.tokens += tokens;
+            self.state.positions[index].documents += 1;
+            self.state.positions[index].tokens += tokens;
             self.state.phase_documents += 1;
             self.state.phase_tokens += tokens;
             self.state.stage_documents += 1;
@@ -787,6 +840,16 @@ impl LoaderCore {
         }
         selected
     }
+}
+
+fn record_allocation_skip(state: &mut LoaderState, example: &ProductionExample) -> bool {
+    if state.allocation_recovery.skipped_documents.is_empty() { return false; }
+    let hash = document_identity(example);
+    let Some(reason) = state.allocation_recovery.skipped_documents.get(&hash) else { return false; };
+    eprintln!("{}", serde_json::json!({"kind":"oom_document_skip","document_hash":hash,"reason":reason,
+        "source":example.record.source,"language":example.record.language,"tokens":example.tokenized.len()}));
+    *state.realized.skipped.entry("allocator_refusal_single_document".into()).or_default() += 1;
+    true
 }
 
 /// Water filling at n^0.3, with unavailable unique records and language caps removed first.
@@ -888,4 +951,52 @@ fn fixed_validation_impl(config: &LoaderConfig, ontology: &OntologyConfig, per_s
         }
     }
     Ok(ValidationSet { examples, skipped })
+}
+
+/// Native-test sampling is explicit and isolated from every training/validation loader.
+/// Rank canonical records before tokenization; overlength rows are not replaced.
+#[derive(Debug)]
+pub struct NativeTestShard {
+    pub path: PathBuf,
+    pub source: String,
+    pub language: String,
+    pub selected_hashes: Vec<String>,
+    pub examples: Vec<ProductionExample>,
+}
+
+pub fn fixed_native_test(config: &LoaderConfig, ontology: &OntologyConfig, per_shard: usize) -> Result<Vec<NativeTestShard>> {
+    check_config(config)?;
+    if per_shard == 0 { return Err("test sample per shard must be positive".into()); }
+    let (tokenizer, _) = SentencePieceTokenizer::load(&config.tokenizer_config).map_err(|e| format!("{e:?}"))?;
+    let labels = ontology.labels.iter().cloned().enumerate().map(|(i, label)| (label, i)).collect();
+    let mut shards = Vec::new();
+    for (path, source, language) in prepared_paths(&config.prepared_root, "test")? {
+        let mut ranked = BTreeMap::new();
+        for line in BufReader::new(File::open(&path).map_err(|e| e.to_string())?).lines() {
+            let line = line.map_err(|e| e.to_string())?;
+            let record: Record = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            if record.split != "test" || record.source != source || record.language != language {
+                return Err("native test shard metadata differs from its source/language/test path".into());
+            }
+            let hash = dre_text::source::sha256_hex(&dre_text::source::sha256(
+                &serde_json::to_vec(&record).map_err(|e| e.to_string())?));
+            if ranked.contains_key(&hash) { continue; }
+            if ranked.len() < per_shard || ranked.last_key_value().is_some_and(|(largest, _)| &hash < largest) {
+                ranked.insert(hash, line);
+                if ranked.len() > per_shard { ranked.pop_last(); }
+            }
+        }
+        let mut selected_hashes = Vec::new();
+        let mut examples = Vec::new();
+        for (hash, line) in ranked {
+            selected_hashes.push(hash);
+            let record = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            if let Some(example) = prepare_example(record, &tokenizer, &labels, config.max_tokens)? {
+                examples.push(example);
+            }
+        }
+        shards.push(NativeTestShard {path, source, language, selected_hashes, examples});
+    }
+    if shards.is_empty() { return Err("no native test shards found".into()); }
+    Ok(shards)
 }

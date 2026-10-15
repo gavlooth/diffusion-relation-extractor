@@ -144,8 +144,7 @@ impl OperationFuser<CubeOptimization> for ReduceBroadcastedFuser {
             return;
         }
 
-        // We first need to simulate the fusion to check the consistency, then we perform the
-        // fusion.
+        // Simulate the operation once, then retain that candidate if its coverage checks succeed.
         let mut next = self.clone();
         next.fuse_no_check(operation);
 
@@ -154,8 +153,8 @@ impl OperationFuser<CubeOptimization> for ReduceBroadcastedFuser {
             // Fusions that lead to inconsistent trace are closed.
             self.state = ReduceBroadcastedStatus::Closed;
         } else {
-            // Normal path.
-            self.fuse_no_check(operation);
+            // The candidate already includes this operation; do not analyze and fuse it a second time.
+            *self = next;
         }
     }
 
@@ -368,6 +367,94 @@ mod tests {
         assert!(fuser.properties().ready,);
 
         let _optimization = fuser.finish();
+    }
+
+    /// Uses the actual Cube device/client like the existing workflow tests; run on the GPU test host.
+    #[test]
+    fn reduce_broadcast_candidate_commit_matches_replay_gpu() {
+        let initial = ReduceBroadcastedFuser::new(cubecl::Device::cuda(0).expect("candidate reuse regression requires CUDA device 0"));
+        let mut candidate = initial.clone();
+        let mut replay = initial;
+        let (a_out, a) = tensor(0, &[1, 2], TensorStatus::ReadWrite);
+        let (sum_out, sum) = tensor(1, &[1, 0], TensorStatus::ReadWrite);
+        let (_, existing_sum) = tensor(2, &[1, 0], TensorStatus::ReadWrite);
+        let (added_out, added) = tensor(3, &[1, 0], TensorStatus::ReadWrite);
+        let (_, existing_full) = tensor(4, &[1, 2], TensorStatus::ReadWrite);
+        let (broadcast_out, broadcast) = tensor(5, &[1, 2], TensorStatus::ReadWrite);
+        let (last_out, last) = tensor(6, &[1, 0], TensorStatus::ReadWrite);
+        let operations = [
+            OperationIr::BaseFloat(BaseOperationIr::Ones(CreationOpIr {out: a_out})),
+            OperationIr::NumericFloat(DType::F32, burn_ir::NumericOperationIr::SumDim(ReduceDimOpIr {
+                input: a, out: sum_out, axis: 1, accumulator_len: 1,
+            })),
+            OperationIr::NumericFloat(DType::F32, burn_ir::NumericOperationIr::Add(BinaryOpIr {
+                lhs: sum, rhs: existing_sum, out: added_out,
+            })),
+            OperationIr::NumericFloat(DType::F32, burn_ir::NumericOperationIr::Add(BinaryOpIr {
+                lhs: added, rhs: existing_full, out: broadcast_out,
+            })),
+            OperationIr::NumericFloat(DType::F32, burn_ir::NumericOperationIr::SumDim(ReduceDimOpIr {
+                input: broadcast, out: last_out, axis: 1, accumulator_len: 1,
+            })),
+            OperationIr::Custom(burn_ir::CustomOpIr::new("unsupported_by_reduce_broadcast", &[last], &[])),
+        ];
+        for operation in &operations {
+            candidate.fuse(operation);
+            fuse_with_prior_replay(&mut replay, operation);
+            assert_eq!(candidate.status(), replay.status());
+            assert_eq!(candidate.len(), replay.len());
+            assert_eq!(format!("{:?}", candidate.state), format!("{:?}", replay.state));
+            let actual = candidate.properties();
+            let expected = replay.properties();
+            assert_eq!((actual.ready, actual.score), (expected.ready, expected.score));
+            assert_eq!(candidate.blocks.len(), replay.blocks.len());
+            for (actual, expected) in candidate.blocks.iter().zip(&replay.blocks) {
+                assert_eq!(actual.ops, expected.ops);
+            }
+            if actual.ready {
+                let actual = candidate.clone().finish();
+                let expected = replay.clone().finish();
+                assert_eq!(actual.num_ops_fused(), expected.num_ops_fused());
+                assert_eq!(actual.name(), expected.name());
+                assert_eq!(canonical_state(actual.to_state().decode()), canonical_state(expected.to_state().decode()));
+            }
+        }
+        assert_eq!(candidate.status(), FuserStatus::Closed);
+        let length = candidate.len();
+        candidate.fuse(&operations[0]);
+        assert_eq!(candidate.len(), length, "a closed candidate must not absorb another operation");
+    }
+
+    fn fuse_with_prior_replay(fuser: &mut ReduceBroadcastedFuser, operation: &OperationIr) {
+        if matches!(&fuser.state, ReduceBroadcastedStatus::Closed | ReduceBroadcastedStatus::Abort) { return; }
+        let mut next = fuser.clone();
+        next.fuse_no_check(operation);
+        if next.properties().ready && !next.is_consistent() {
+            fuser.state = ReduceBroadcastedStatus::Closed;
+        } else {
+            fuser.fuse_no_check(operation);
+        }
+    }
+
+    /// Map entry order is not trace semantics; retain every sequence's operation/resource order.
+    fn canonical_state(value: ciborium::value::Value) -> ciborium::value::Value {
+        use ciborium::value::Value;
+        match value {
+            Value::Map(entries) => {
+                let mut entries: Vec<_> = entries.into_iter().map(|(key, value)| {
+                    let key = canonical_state(key);
+                    let value = canonical_state(value);
+                    let mut bytes = Vec::new();
+                    ciborium::into_writer(&key, &mut bytes).unwrap();
+                    (bytes, (key, value))
+                }).collect();
+                entries.sort_by(|left, right| left.0.cmp(&right.0));
+                Value::Map(entries.into_iter().map(|(_, entry)| entry).collect())
+            }
+            Value::Array(values) => Value::Array(values.into_iter().map(canonical_state).collect()),
+            Value::Tag(tag, value) => Value::Tag(tag, Box::new(canonical_state(*value))),
+            value => value,
+        }
     }
 
     fn tensor(id: u64, shape: &[usize], status: TensorStatus) -> (TensorIr, TensorIr) {

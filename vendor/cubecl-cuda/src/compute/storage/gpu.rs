@@ -1,4 +1,4 @@
-use super::budget::{AllocationBudget, release_process_bytes};
+use super::budget::{AllocationBudget, allocation_diagnostic, release_process_bytes};
 use crate::compute::uninit_vec;
 use cubecl_core::server::IoError;
 use cubecl_environment::backtrace::BackTrace;
@@ -226,6 +226,7 @@ impl ComputeStorage for GpuStorage {
             // never fit, and `Command::reserve` skips its reclaim-and-retry
             // when it sees it. A full device is a moment, not a verdict.
             Err(DriverError(cudarc::driver::sys::CUresult::CUDA_ERROR_OUT_OF_MEMORY)) => {
+                allocation_diagnostic(format_args!("driver_oom allocated={} requested={size}", self.allocated));
                 return Err(IoError::OutOfMemory {
                     size,
                     backtrace: BackTrace::capture(),

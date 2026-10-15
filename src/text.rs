@@ -5,6 +5,7 @@
 //! at the character start, the last piece spans the whole character.
 
 use dre_relations::TokenSpan;
+use dre_relations::plan::raw_covers_to_tokens;
 use dre_text::{ByteSpan, Encoding, NormalizedText, SentencePieceTokenizer, SourceText, TokenOffsets, TokenizerError, normalize_nfc};
 
 /// A source snapshot with its token ids and per-token raw offsets.
@@ -44,22 +45,9 @@ impl TokenizedSource {
 /// Smallest token span covering every token whose raw bytes overlap `span`; `None` for an empty span or one
 /// that no token reaches.
 pub fn raw_to_tokens(tokens: &[TokenOffsets], span: ByteSpan) -> Option<TokenSpan> {
-    if span.is_empty() {
-        return None;
-    }
-    let overlaps = |token: &TokenOffsets| {
-        let raw = token.raw;
-        if raw.is_empty() {
-            // A leading byte piece of a character: it belongs to the character starting at `raw.start()`.
-            span.start() <= raw.start() && raw.start() < span.end()
-        } else {
-            raw.start() < span.end() && raw.end() > span.start()
-        }
-    };
-    let first = tokens.iter().position(overlaps)?;
-    let last = tokens.iter().rposition(overlaps)?;
-    Some(TokenSpan::new(first, last + 1))
+    raw_covers_to_tokens(tokens.iter().map(|token|(token.raw.start(),token.raw.end())),span.start(),span.end())
 }
+
 
 /// Raw byte span covered by the tokens `span` (half-open, document-relative token indices). When the span ends
 /// inside a character split into byte pieces, it is extended to that character's end, so the result always
@@ -77,4 +65,17 @@ pub fn tokens_to_raw(tokens: &[TokenOffsets], span: TokenSpan) -> ByteSpan {
         end = end.max(token.raw.end());
     }
     ByteSpan::new(start, end.max(start)).expect("start <= end by construction")
+}
+
+#[cfg(test)]
+mod exp004_tests{
+    use super::*;
+    #[test]
+    fn exp004_raw_cover_alignment_matches_fixed_and_decoded_mentions(){
+        let covers=[(0,5),(5,6),(6,9)];
+        assert_eq!(raw_covers_to_tokens(covers.into_iter(),6,9),Some(TokenSpan::new(2,3)));
+        assert_eq!(raw_covers_to_tokens([(0,0),(0,0),(0,3),(3,4)].into_iter(),0,3),Some(TokenSpan::new(0,3)));
+        assert_eq!(raw_covers_to_tokens(covers.into_iter(),1,4),Some(TokenSpan::new(0,1)));
+        assert_eq!(raw_covers_to_tokens(covers.into_iter(),4,4),None);
+    }
 }

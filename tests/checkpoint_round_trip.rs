@@ -137,8 +137,9 @@ fn checkpoint_round_trip() {
     assert_eq!(bundle.config.ontology.labels, OntologyConfig::synthetic().labels, "label order");
     assert_eq!(bundle.config.ontology.version, "synthetic-v1");
     assert_eq!(bundle.config.text.tokenizer_model_sha256, tokenizer_config.model_sha256);
-    assert_eq!(bundle.config.train.denoiser.corruption.label_flip_probability, 0.1);
-    assert_eq!(bundle.config.denoiser.refinement_steps, 4);
+    assert_eq!(bundle.config.train.denoiser.no_relation_weight, 0.25);
+    assert_eq!(bundle.config.train.denoiser.evidence_loss_weight, 1.0);
+    assert_eq!(bundle.config.denoiser.refinement_steps, 8);
     assert_eq!(bundle.config.train.model_seed, report.config.train.model_seed);
     assert!(bundle.config.text.alignment_code_version.starts_with("dre-text "));
     assert_eq!(bundle.manifest.phase, 2);

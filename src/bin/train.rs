@@ -152,12 +152,7 @@ fn summarize(report: &TrainReport) {
     for evaluation in &report.evaluations {
         println!("held-out after step {}: {}", evaluation.step, evaluation.metrics.summary());
     }
-    println!(
-        "bundle: {} (phase {}, self-conditioning converged at {:?})",
-        report.bundle.display(),
-        report.manifest.phase,
-        report.manifest.self_conditioning_converged_at
-    );
+    println!("bundle: {} (phase {})", report.bundle.display(), report.manifest.phase);
 }
 
 fn main() -> ExitCode {
