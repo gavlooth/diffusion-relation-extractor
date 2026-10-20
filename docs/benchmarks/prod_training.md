@@ -2,10 +2,11 @@
 
 ## Current EXP-004 amendments, approved19 October 2026
 
-**Current status,20 October:** production is stopped after the gradient-repair
-run's native5700 `CUDA_ERROR_INVALID_PTX`; its original latest5697 and all run
-artifacts remain unchanged. The saved-data reconstruction is not identical to
-the original unsaved5700 weights.
+**Current status,20 October:** the repaired continuation launched at18:51:40UTC
+in `runs/prod/exp004-heads-ptx-repair-20261020`, from verified5702. The previous
+gradient-repair run stopped at native5700 with `CUDA_ERROR_INVALID_PTX`;
+its original latest5697 and all run artifacts remain unchanged. The saved-data
+reconstruction is not identical to the original unsaved5700 weights.
 
 The captured native rejection is now reproduced and repaired: an actual fused
 entry used47,192 bytes of kernel parameters, above CUDA's32,764-byte limit.
@@ -20,8 +21,8 @@ The repaired original failing record passed with identical6,806 queries and
 6,895,041 duplicate readouts. Full native216 then passed in1,492.97 seconds,
 with all216 cohort occurrences completed in original order in **each** mode:
 proposed TP50/FP22/FN1359, F1**0.067521944632**; provided TP552/FP468/FN857,
-F1**0.454508027995**. This is reconstruction-checkpoint validation, not an
-original5700 quality result or production relaunch. Detailed negative controls,
+F1**0.454508027995**. This is reconstruction-checkpoint validation, not the
+original5700 quality result.
 PTX/JIT evidence, source fixes and guarded commands are in
 `docs/benchmarks/exp004.md` and Spark `runs/exp/ptx-repair-5700`.
 
@@ -36,7 +37,22 @@ endpoint; next head/encoder rates0.00019744248422419984/
 0.000009872124211209992. Counters remain six gradient failures/five retries,
 pending null. The frozen final trainer is
 `4a4caf87d610a28f4d0b68ed9fe244934a7f7e4074a93b3a84c4ea2944fdc847`.
-Production relaunch and service observation remain the parent's separate action.
+The production service uses that frozen executable, a fresh CubeCL environment,
+serial validation and the unchanged token learning-rate curve. Its
+`CUBECL_PTX_FAILURE_DIR` saves rejected modules and JIT diagnostics under the new
+run's `ptx-failures/` directory. All seven source files, the executable and the
+allocation journal were hash-verified before launch; the journal contains22
+batch recoveries and zero excluded documents. `repair-provenance.json` records
+the source hashes, full-validation result and continuation budget.
+
+Post-launch observation reached saved step5713 with no service restart. The
+first five minutes had no completed update; a permitted stack capture located
+startup work inside CUDA driver PTX compilation/loading, not data loading.
+The following ten-minute window completed nine updates, with173.85tok/s
+reported update throughput and118.16tok/s wall throughput. CUDA backing peak
+was47,076,198,912bytes. `latest` was saved at5713; no production validation had
+yet completed in this continuation. The next scheduled validation is5850.
+This demonstrates active continuation, not long-run stability.
 
 
 The earlier run `runs/prod/exp004-heads-20261019` launched at**08:50:31UTC on
