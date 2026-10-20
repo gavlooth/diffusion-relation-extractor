@@ -1,4 +1,6 @@
-# Learned remasking and settlement — EXP-004
+# Structured refinement: current implementation and planned changes
+
+## Current implementation — EXP-004-A2
 
 The 2026-10-19 approved amendment replaces the hand confidence-adaptive/regret/stopping policy with a jointly trained `RemaskDecider`. Production extraction, validation and joint training use an eight-round horizon. There is no `AdaptiveConfig`, `RefinementPolicy`, `StopTracker`, fixed delayed start, change threshold, margin threshold or consecutive-stability rule in this policy.
 
@@ -15,7 +17,7 @@ For each categorical factor, the head receives six FP32 statistics:
 5. L1 change from the preceding round;
 6. whether its argmax changed.
 
-On the first round the last two statistics are zero: no earlier prediction exists. There is no special first-round stopping restriction or remasking delay; the learned round embedding supplies timing information.
+On the first round the last two statistics are zero: no earlier prediction exists. There is no special first-round stopping restriction or remasking delay. The round embedding supplies timing information, but the current wrong-now labels do not supervise whether remasking improves a later answer.
 
 Supplied boundary factors select exact `[top probability 1, margin 1, entropy 0, NONE mass 0, L1 change 0, argmax change 0]` summaries before any fact-level reduction or controller input. Computed prediction summaries never contribute for those factors. Unobserved entropy uses the shared exact `-sum(p * log(p))` definition with zero-mass terms selected out: the logarithm sees one instead of zero only on the unused zero-mass branch, which also has zero gradient. Positive masses are not clipped, and invalid probabilities are not hidden.
 
@@ -41,7 +43,7 @@ When `detach_between_steps` is true on an autodiff device, the normal update and
 
 Root supervision supplies separate remask and settled BCE terms:
 
-- A matched, known field is remask-positive when its current categorical decision is wrong and negative when correct. Boundary token and conditional-byte choices must identify the same coherent gold span; evidence must match one complete annotated start/end pair.
+- A matched, known field is remask-positive when its current categorical decision is wrong and negative when correct. The current implementation compares boundary endpoints separately against the first stored alternative; it does not implement the intended coherent-span/all-valid-mentions comparison. Evidence matches a complete annotated start/end pair. The planned change below replaces the boundary comparison and the wrong-now remasking objective.
 - Supplied fields are not remask-supervised.
 - Settled is positive only when every field is known correct now and remains known correct through round eight under this same rollout. A known wrong field makes the target negative; absent that, any unknown field makes the target unknown.
 - Unknown/unmatched queries on partial sources contribute no invented negatives. Exhaustive unmatched Re-DocRED queries supply only the known NO_RELATION target; their boundary/evidence labels remain unknown.
@@ -119,3 +121,114 @@ Training boundary losses begin with the original `4 * B * M` field-query axis an
 Both sparse global reads use the shared `read_weights` factory. Its logical outside mask `[B, C, T]` is expanded and physically materialized as `[B, heads, C, T]` before `mask_fill` and softmax; flattening and restoring the shape removes zero-stride head broadcasts, as in relay attention. The same full mask is retained by autodiff for backward. This preserves every query and key, the exact mask values, FP32 scores and normalization; it is an explicitly requested layout safeguard, not an identified cause of the step-5438 training failure.
 
 Authored targets: `exp004_s1_s2_eight_head_masks_are_dense_and_read_gradients_match_oracle_cpu` and `exp004_cuda_s1_s2_dense_masks_preserve_full_read_values_and_gradients`. They use eight heads of width 64 with different per-row/per-query document intervals, check full logical mask values and physical strides, and compare actual read outputs and all Q/K/V gradients against an independent dense-mask tensor oracle; values also have an independent f64 reference. The CUDA target checks resolved mask storage size and contiguity. No owner builds, tests or GPU jobs were run.
+
+## Planned change — LED-style retained answers and outcome-trained remasking
+
+Status: implementation plan, not current runtime behavior. The user requested LED-style refinement and then clarified that the proposal/retained-answer design should stay while remasking changes from detecting errors to predicting whether the action improves the next proposal. The running EXP-004 training job, checkpoints and configuration are unchanged.
+
+### What the papers establish
+
+- [LED, arXiv:2610.23122v1](https://arxiv.org/pdf/2610.23122), §4 and Algorithms 1–2, separates an editable proposal from committed text. Its commitments are irreversible and use a fixed confidence sampler; learned reversible acceptance is our structured adaptation, not the published algorithm. LED's extra lookahead passes are not imported as nested loops.
+- [Diffusion Language Models as Open Quantum Systems, arXiv:2610.21672v1](https://arxiv.org/pdf/2610.21672), §4.2 and Appendices E.4/G, enables its remasking rule from an onset until generation ends. Starting halfway through its 1,024-step unconditional generation gave tie-inclusive Qwen3-32B preference scores of 62.0%, 62.4% and 61.8% against the respective no-remasking runs. Early onset improved perplexity but increased repetition. These are not extraction accuracy measurements or evidence for starting at round four here.
+- That remasking paper uses extra leave-one-out evaluations and no training. We borrow the distinction between current confidence and the consequence of an edit, not its sampler, onset constants or quantum formulation.
+
+The existing head answers “is this field wrong now?” A round embedding cannot turn those labels into evidence that remasking helps. The planned head compares expected next-proposal correctness after keeping versus hiding the field. It learns from actions actually taken during training, including randomized alternatives; it does not observe both outcomes for the same state or guarantee an optimal final eight-round answer.
+
+### Remasking objective and action order
+
+For editable field `f` after call `k`, estimate two probabilities:
+
+```text
+q_keep(state, k, f)   = P(next raw proposal is correct | keep visible)
+q_remask(state, k, f) = P(next raw proposal is correct | hide for next call)
+policy_remask        = q_remask > q_keep
+```
+
+Equal predictions choose keep. These are learned outcome estimates, not the current field's confidence. Both arms predict the same next-call target, so their difference estimates improvement relative to keeping. They do not estimate final relation F1 or the best action sequence.
+
+The order within an episode is:
+
+1. Run the denoiser on the current proposal, retained context and visibility.
+2. Read the new raw proposal; acceptance/replacement may update retained values.
+3. Build remasking features from that updated buffer and the current raw proposal.
+4. After calls 1–7, select keep/remask; the action affects call `k+1`. After call 8, only acceptance/replacement and final readout remain.
+
+Remasking hides both the provisional field and any retained value used as input for that field. It does **not** erase the retained answer or change external observations. Otherwise, remasking a retained field would do nothing. The raw next-call proposal supplies the outcome target; the protected output does not, because retention could hide whether the proposal improved.
+
+The six action fields remain relation, subject start/end, object start/end and evidence. Each has a keep/remask pair of logits. Subject start/end share a coherent whole-subject-span outcome, and object start/end share a whole-object-span outcome; correctness never combines endpoints from different gold mentions. Evidence likewise uses a complete start/end pair. All valid raw-byte mention alternatives of the assigned entity count as correct. Supplied endpoints are fixed, not action targets.
+
+### Learning from actions taken
+
+- Training flips each eligible policy decision independently with probability **0.05** after calls 1–7. This is an explicit engineering default, not a value from LED or QIR and not a measured optimum. Each action therefore has probability at least 0.05 given the policy decision. Independent flips keep the distribution of the other sampled field actions the same for either arm; a single-flip-per-slot rule would couple them.
+- Sampling uses a separate reproducible stream keyed by the recorded update/example occurrence, document, slot, round and field. Padding, packing order and unrelated evidence sampling must not consume this stream. Save the exploration setting and reproduce the taken actions on retry/resume. Extraction has no exploration.
+- Record the policy action, taken action, flip flag, and the exact pre-action buffer/visibility features. Train BCE on **only the taken action's logit**, using the next raw proposal's known correctness. The untaken arm has no fabricated label. Reduce each arm over its own known weighted samples before combining the arm losses; an empty arm contributes zero.
+- The target assignment for these outcome losses comes from call 1, before the first action, and remains fixed for the episode. Content losses retain their existing final-call assignment. This avoids selecting outcome targets based on the actions being judged, but introduces a query-identity limitation: a proposal that switches to another true fact can be wrong for its initially assigned target. Report this as target tracking, not whole-output factual correctness.
+- Unknown/unrated fields and padding contribute exactly zero loss and gradient. A missing annotation is not a negative. Unmatched queries receive NO_RELATION supervision only on exhaustive Re-DocRED; explicitly rated negative pairs retain their existing negative supervision. Unknown role/evidence targets remain unknown even when the relation is known absent.
+- Content losses continue to train every raw proposal, including proposals conditioned on an incorrect retained answer. Hard sampled decisions are detached; there is no invented gradient through an action or through gold target construction.
+
+The estimand is a one-call, per-field expected outcome under the current acceptance and other-field action policies. Field and graph interactions, finite exploration, changing policies and sparse positive outcomes limit its accuracy. Randomization supplies alternative-action evidence, not paired counterfactuals for each state. No claim of globally optimal timing, final-F1 improvement or a learned equivalent of QIR's onset follows without observed results.
+
+### Proposal and retained-answer state
+
+Keep the existing soft annotation/pointer proposal and normal convex updates. Add one rolling `RetainedAnswer`, with four decision fields: relation, subject span, object span and evidence span.
+
+| Tensor | Shape | Meaning |
+|---|---|---|
+| `filled` | `[B,M,4]` Boolean | A model-chosen value is retained |
+| `value` | `[B,M,11]` integer | Relation; four token/byte endpoint pairs; evidence start/end |
+| `age` | `[B,M,4]` | Calls since acceptance/replacement, normalized by eight |
+| `factor_stats` | `[B,M,72]` | Writing-call factor statistics, selected by field when written |
+| `relation_posterior` | `[B,M,R]` | Writing-call relation distribution, not an invented one-hot confidence |
+
+An empty buffer contributes no input. Supplied boundaries remain separately observed and immutable. Filled fields supply gathered source/label embeddings and exact byte-offset features, plus four zero-initialized learned marker vectors `[4,H]` identifying model-retained context. They never set external `observed` flags. Input priority is: supplied observation; previous action's mask; retained value; ordinary soft proposal. A retained field hidden for one call becomes visible again on the next call unless remasked again.
+
+Acceptance and replacement operate on complete subject/object/evidence spans. A role is eligible only when both endpoints are NONE or both describe an ordered valid span in the owning document. Ordering uses actual raw offsets and valid UTF-8 boundaries, not assumed token/byte lexicographic order.
+
+- **Accept:** when empty, store the current coherent choice if its acceptance logit is nonnegative.
+- **Replace:** when filled and the current coherent choice differs, replace only if its replacement logit is nonnegative.
+- **Hold:** otherwise leave the value and its writing-call statistics unchanged.
+
+Acceptance targets are current correctness against the fixed policy assignment. Replacement has a positive target when the new choice is correct and the retained choice wrong, a negative target for the reverse, and no target when both are correct, both wrong or either unknown. These are comparison labels, not causal action-benefit labels. A wrong retained value can be hidden and replaced; there is no additional release/erase action.
+
+### Learned modules and execution
+
+Replace `RemaskDecider` with `RefinementDecider`. Retain the existing two hidden layers of width 512, GELU, LayerNorm and dropout 0.1, plus eight round embeddings of width 512. Use two projections: eight acceptance/replacement logits and twelve keep/remask outcome logits.
+
+The shared trunk receives the actual post-S2 query vector, the round embedding and **112 features**: the existing 90 summaries/observation flags; six current visibilities; and four values per retained field (`filled`, exact agreement, normalized age, current support for the retained value). Relation support is its probability; span/evidence support is the mean of the two endpoint token probabilities, explicitly not a joint span probability. Exact agreement includes the bytes.
+
+Run the acceptance projection on the pre-update buffer features, apply its decisions, then run the outcome projection on features rebuilt from the updated buffer. Sharing weights does not mean pretending these are the same input. This requires **eight acceptance forwards and seven outcome forwards**, but still exactly **eight denoiser calls**. Initialize paired outcome rows identically at zero so the untrained policy ties and keeps; training exploration supplies both actions. Acceptance uses ordinary initialization, not a hand-biased acceptance threshold.
+
+Derived module size is `512H + 599,060` parameters (861,204 at `H=512`), plus `4H` retained-context marker parameters. The hidden depth is unchanged; the new capacity is in the inputs and separate decision outputs, not another hidden layer.
+
+One shared rollout serves training, extraction and validation. Every real slot receives both global source reads and fresh graph interaction in every call. Remove the settled head, frozen-slot execution, stale neighbour caches and synthetic frozen-tail readouts. Encoder/source banks are still computed once. “Retained” does not mean “correct” or “stop computing.”
+
+Existing raw proposal/content losses remain on all eight calls. Terminal heads run on the final readout described below. Round-eight acceptance can retain or replace the last proposal; round-eight remasking has neither an action nor a loss.
+
+### Final readout preserves the four learned output heads
+
+The rule is: **a terminal head may reject a retained answer, but cannot silently replace it with another value.**
+
+- Empty fields use the final proposal and existing decoding.
+- A retained subject/object remains a *scored*, unobserved role. In the existing 65-option `BoundaryPairScorer` layout, only its exact retained span and NONE are valid; a retained NONE uses only the NONE option. Source pooling/width features are computed normally. Pointer probabilities and entropies come from the writing-call statistics, not fabricated supplied-span constants. The scorer still runs once per episode.
+- Preserve the scorer's supervision rule: marginalize over valid gold candidates; if no candidate matches a known gold span, give zero candidate loss. A gold span outside this restricted candidate set is **not** a NONE target. The raw boundary losses and acceptance/replacement losses continue to teach the missing correction.
+- A retained non-NO_RELATION label fixes the fact label. `FactOutputDecider` consumes its stored relation distribution and genuine candidate features, and may decline emission. It cannot select another relation. A retained NO_RELATION supplies no fact row; the proposal can still replace it in later calls.
+- Retained evidence supplies its exact pair. `DuplicateFactDetector`, `SameEntityLinker` and hard ontology constraints retain their jobs. No source text or source offsets are generated or rewritten.
+
+The same assembled readout feeds terminal training and extraction. All four output-head parameter sets remain trainable; model-retained spans never enter the externally supplied-span bypass. Retained values/statistics are detached, while ordinary terminal source-feature paths remain differentiable.
+
+Readout limitations: the retained-span/NONE probability is not established as calibrated, especially because a wrong retained span with no gold candidate gets no boundary-scorer loss. Last-call acceptance can also lock in an argmax span where the unrestricted candidate scorer would have selected a better combination. Writing-call statistics prevent substituting fabricated certainty, but final hidden/source-query features still contain the later context; they are not independent evidence. Preserve these distinctions in reporting. Cached factor probabilities must use exactly the same document/UTF-8 masks and normalization as the terminal candidate producer.
+
+### Cost, migration and implementation order
+
+The additional retained storage is one rolling `[B,M,R]` relation posterior plus 91 per-slot Boolean/integer/float entries. It does not duplicate full source-token distributions. Compact per-round choices/actions/statistics support losses and readouts; do not retain eight copies of the relation-posterior cache. Training also stores the seven sampled action masks and performs the extra first-call target matching. The two small-head evaluations per decision are real additional work. Full-slot extraction gives up potential early-exit savings; neither paper establishes this adaptation's speed or quality.
+
+Use policy marker `learned_output_heads_v3` for the implementation. Strict native loading must not silently reinterpret a v2 checkpoint. Provide an explicit manifest-verified import into a new output directory: preserve compatible encoder, pair, denoiser, pointer, energy and four output-head weights and Adam moments; remove the old remasking module/state; initialize the replacement module and marker vectors with fresh optimizer state. Preserve the source loader position, token/LR schedule and learning-rate groups. No implicit warmup restart. Persist the exploration setting and seed contract with the new policy and update calibration/checkpoint fingerprints.
+
+Implementation order and owners in the code:
+
+1. **State and common rollout:** `crates/dre-relations/src/{diffusion_scheduler,training_query_chain,denoiser,pointer,graph}.rs`. Introduce the retained input separately from observations, effective masking and eight live calls. Remove obsolete active-only/frozen-state paths after every caller moves.
+2. **Decisions and labels:** replace `remask.rs`'s old head contract; update `src/train/{production_remask_targets,production_query}.rs`. Add acceptance/replacement, paired outcome logits, the independent action stream, first-call policy assignment and coherent all-mention targets. Record how often policy and content assignments differ.
+3. **One terminal readout:** `crates/dre-relations/src/boundary_pair.rs`, `src/learned_output.rs`, `src/train/production_learned_heads.rs`, `src/extract.rs` and `src/extract/rounds.rs`. Preserve genuine confidence features, learned rejection, partial-label rules and immutable offsets.
+4. **Complete the cutover:** model/configuration, import/checkpoint bundle, parameter inventory, gradient-loss diagnostics, guidance callers, calibration identity, validation reporting and existing behavior checks must use the new contract. Remove obsolete settled losses/metrics rather than keeping compatibility aliases. Update the runtime specification and reference documentation when implementation lands, not before.
+
+Required observable invariants are eight actual calls, identical transition rules in training/extraction apart from dropout/exploration, untouched supplied observations, retained values changed only by acceptance/replacement, masks that really hide retained context, only taken-arm outcome supervision, zero unknown loss, and terminal rejection without unapproved substitution. This document records the design; no implementation, performance result or training restart is implied.

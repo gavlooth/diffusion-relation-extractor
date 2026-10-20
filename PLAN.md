@@ -391,6 +391,21 @@ decision: user, 19 October 2026
 status: APPROVED_BY_USER
 ```
 
+```yaml
+amendment_of: EXP-004
+amendment_id: EXP-004-A3
+status: PLANNED_NOT_IMPLEMENTED
+user_direction: "Keep LED-style proposal and retained-answer refinement; change remasking from wrong-now classification to expected improvement after remasking now. Eight denoiser calls total."
+design_contract: "docs/references/refinement.md — Planned change: LED-style retained answers and outcome-trained remasking"
+paper_scope: "Structured adaptation of LED (arXiv:2610.23122v1), not its exact sampler: retained answers remain replaceable, acceptance is learned, and there is no nested lookahead loop. QIR (arXiv:2610.21672v1) motivates action timing but supplies neither extraction results nor an eight-round onset."
+separate_decisions: "Acceptance/replacement protects retained annotation values; remasking changes what the next proposal sees without deleting the retained answer. Keep both mechanisms."
+remasking_objective: "Predict next-proposal correctness for keep and remask separately; choose the better predicted outcome. Train only the action taken, with seeded randomized alternatives during training and known annotations only. No remasking action after call eight."
+unchanged: "Immutable source bytes, encoder, source query coverage, four learned output heads, hard ontology constraints and partial-label semantics. No logic-guidance expansion."
+execution: "Every real slot receives eight actual proposal evaluations in training and extraction. No settled-slot freezing or stale graph context; no claim of equal runtime to early-exit inference."
+migration: "New learned-output policy and explicit import into a separate output directory; shared compatible weights and Adam state retained. The current service, checkpoint, data order and learning-rate schedule are not changed by this plan."
+implementation_order: "Shared proposal/retained state and readout; learned acceptance/replacement; action-conditioned remasking and its on-policy outcome targets; checkpoint/import and all extraction/training/report callers. Detailed interfaces and invariants are in the linked design contract."
+```
+
 EXP-002 and EXP-003 above are historical records. After EXP-004 the span proposer, the joint scorer, the 64/96
 candidate cap, bank-aware adaptation and the old masked-pointer mode no longer exist in the code; their numbers
 describe runs made before the change.
