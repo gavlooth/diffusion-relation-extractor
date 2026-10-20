@@ -129,6 +129,15 @@ fn exp004_native_relation_probability_integrity_gpu(){
     let uninterrupted=decide_outputs(&extractor.model,&extractor.config,&plan,&context,&candidates,&prepared,false);
     let after_terminal=host(&prepared.fact.relation_probabilities);
     let raw=host(&last.annotations.relation);let relations=extractor.config.ontology.labels.len();
+    if let Some(path)=std::env::var_os("DRE_PROBABILITY_REPLAY"){
+        let path=std::path::PathBuf::from(path);
+        assert!(path.starts_with("runs/exp/ptx-repair-5700"));
+        let capture=json!({"shape":last.annotations.relation.dims().to_vec(),"logits":raw,
+            "document":example.record.id,"source":example.record.source,"language":example.record.language,
+            "record_sha256":dre_text::source::sha256_hex(&sha256(&serde_json::to_vec(&example.record).unwrap())),
+            "bundle":bundle,"queries":prepared.query_indices,"actual":after_terminal});
+        std::fs::write(path,serde_json::to_vec(&capture).unwrap()).unwrap();
+    }
     // Inspect actual flags only after the uninterrupted pass, without introducing an early GPU barrier.
     let observed_flags=host(&episode.output.pointers.observed);
     assert_eq!(observed_flags.len(),4*plan.slot_count());
@@ -187,4 +196,52 @@ fn exp004_native_relation_probability_integrity_gpu(){
         "terminal readouts must not mutate raw cached relation logits, including nonfinite bit patterns");
     assert!(uninterrupted.is_ok()&&staged_result.is_ok(),"terminal-head execution errors are printed above");
     assert!(summaries.iter().all(healthy),"relation distributions must be finite, normalized, within[0,1] and agree with raw-logit f64 softmax; stage reports above");
+}
+
+#[test]
+#[ignore="Spark only: exact captured logits, set DRE_TEST_GPU=1 and DRE_PROBABILITY_REPLAY"]
+fn exp004_captured_relation_softmax_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let path=std::path::PathBuf::from(std::env::var_os("DRE_PROBABILITY_REPLAY").expect("captured logits"));
+    assert!(path.starts_with("runs/exp/ptx-repair-5700"));
+    let capture:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let shape:[usize;3]=std::array::from_fn(|axis|capture["shape"][axis].as_u64().unwrap() as usize);
+    let raw:Vec<f32>=serde_json::from_value(capture["logits"].clone()).unwrap();
+    let device=dre_core::gpu_device();
+    let logits=Tensor::<3>::from_data(TensorData::new(raw.clone(),shape),&device);
+    let values=host(&burn::tensor::activation::softmax(logits,2));
+    let queries:Vec<_>=(0..shape[0]*shape[1]).collect();
+    let summary=summarize("captured_logits_standalone_softmax",&values,&raw,&queries,shape[2]);
+    eprintln!("{}",json!({"kind":"captured_relation_softmax","input":path,"shape":shape,"summary":summary}));
+    if let Some(trace_path)=std::env::var_os("DRE_PROBABILITY_OPERATOR_TRACE"){
+        let trace_path=std::path::PathBuf::from(trace_path);
+        assert!(trace_path.starts_with("runs/exp/ptx-repair-5700"));
+        let logits=Tensor::<3>::from_data(TensorData::new(raw.clone(),shape),&device);
+        let maximum=logits.clone().max_dim(2);let maximum_values=host(&maximum);
+        let shifted=logits-maximum;let shifted_values=host(&shifted);
+        let exponential=shifted.exp();let exponential_values=host(&exponential);
+        let sum=exponential.clone().sum_dim(2);let sum_values=host(&sum);
+        let normalized=host(&(exponential/sum));
+        let expected_maximum:Vec<f64>=raw.chunks_exact(shape[2]).map(|row|
+            row.iter().copied().map(f64::from).fold(f64::NEG_INFINITY,f64::max)).collect();
+        let expected_shifted:Vec<f64>=raw.chunks_exact(shape[2]).zip(&expected_maximum)
+            .flat_map(|(row,&maximum)|row.iter().map(move |&value|f64::from(value)-maximum)).collect();
+        let expected_exponential:Vec<f64>=expected_shifted.iter().map(|value|value.exp()).collect();
+        let expected_sum:Vec<f64>=expected_exponential.chunks_exact(shape[2]).map(|row|row.iter().sum()).collect();
+        let expected_normalized:Vec<f64>=expected_exponential.chunks_exact(shape[2]).zip(&expected_sum)
+            .flat_map(|(row,&sum)|row.iter().map(move |value|value/sum)).collect();
+        let mut traces=Vec::new();
+        for (name,actual,expected) in [("maximum",maximum_values,expected_maximum),
+            ("shifted",shifted_values,expected_shifted),("exponential",exponential_values,expected_exponential),
+            ("sum",sum_values,expected_sum),("normalized",normalized,expected_normalized)]{
+            let (index,error)=actual.iter().zip(&expected).enumerate().map(|(index,(&actual,&expected))|
+                (index,(f64::from(actual)-expected).abs())).max_by(|a,b|a.1.total_cmp(&b.1)).unwrap();
+            let summary=json!({"operator":name,"maximum_absolute_error":error,
+                "index":index,"actual":actual[index],"expected":expected[index]});
+            eprintln!("{}",json!({"kind":"captured_softmax_operator","summary":summary}));
+            traces.push(json!({"summary":summary,"actual":actual,"expected":expected}));
+        }
+        std::fs::write(trace_path,serde_json::to_vec(&traces).unwrap()).unwrap();
+    }
+    assert!(healthy(&summary),"exact captured-logit softmax must match CPU f64 reference");
 }

@@ -122,7 +122,7 @@ fn production_component_gradient_replay() {
     let weights = PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").expect("DRE_DIAG_WEIGHTS"));
     let resume = PathBuf::from(std::env::var("DRE_DIAG_STATE").expect("DRE_DIAG_STATE"));
     let report = PathBuf::from(std::env::var("DRE_DIAG_REPORT").expect("DRE_DIAG_REPORT"));
-    assert!(report.starts_with("runs/prod/diagnosis") || report.starts_with("runs/exp/gradient-repair-5527"),
+    assert!(report.starts_with("runs/prod/diagnosis") || report.starts_with("runs/exp/gradient-repair-5527") || report.starts_with("runs/exp/ptx-repair-5700"),
         "diagnosis must not replace production evidence");
     let steps: usize = std::env::var("DRE_DIAG_STEPS").unwrap_or("1".into()).parse().unwrap();
     let hashes: HashSet<String> = std::env::var("DRE_DIAG_HASHES").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
@@ -176,7 +176,11 @@ fn production_component_gradient_replay() {
         batch_state.next_step = step;
         let batch_state_path = report.parent().unwrap().join(format!("batch-{hash}.resume.json"));
         std::fs::write(batch_state_path,serde_json::to_vec_pretty(&batch_state).unwrap()).unwrap();
-        let plans = phase2_plans(&examples,&config,&state.packing,step,state.rng_seed).unwrap();
+        let planned = phase2_plans(&examples,&config,&state.packing,step,state.rng_seed).unwrap();
+        let plans=super::super::production_recovery::constrain_plans(planned,&examples,&state.packing,
+            loader.allocation_recovery().batches.get(&hash),
+            state.recorded_options.get("max_documents_per_microbatch").and_then(Value::as_u64).map(|n|n as usize),
+            |index|phase2_slot_count(&examples[index],&config,step,state.rng_seed),plan_query_microbatches).unwrap();
         let physical_plans=gradient_diagnostics::physical_plans(&plans,state.rng_seed,step);
         let plan_identity=gradient_diagnostics::plan_identity(&physical_plans).unwrap();
         state.bind_gradient_plans(&plan_identity).unwrap();
@@ -273,25 +277,34 @@ fn production_component_gradient_replay() {
 fn production_native_mode_validation() {
     let weights = PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").expect("DRE_DIAG_WEIGHTS"));
     let report = PathBuf::from(std::env::var("DRE_DIAG_REPORT").expect("DRE_DIAG_REPORT"));
-    assert!(report.starts_with("runs/prod/diagnosis"));
+    assert!(report.starts_with("runs/prod/diagnosis") || report.starts_with("runs/exp/ptx-repair-5700"));
     let mode: ExtractionMode = serde_json::from_value(json!(std::env::var("DRE_DIAG_MODE").expect("DRE_DIAG_MODE"))).unwrap();
     let device = gpu_device();
     let bundle = load_bundle(&weights,&device).unwrap();
     let mut state = read_resume(&weights).unwrap();
     rebind_loader_tokenizer(&mut state,&weights.join(TOKENIZER_CONFIG_FILE)).unwrap();
     let snapshot: LoaderState = serde_json::from_value(state.loader).unwrap();
-    let validation = fixed_validation(&snapshot.config,&bundle.config.ontology,8).unwrap();
-    let examples: Vec<_> = validation.examples.into_iter().filter(|e|e.record.split=="validation").collect();
+    let validation = fixed_validation(&snapshot.config,&bundle.config.ontology,state.validation_per_shard).unwrap();
+    let (mut examples,mut checked):(Vec<_>,Vec<_>)=validation.examples.into_iter().partition(|e|e.record.split=="validation");
+    let order=|example:&ProductionExample|(example.tokenized.len()/32,example.candidate_pairs.len()/32);
+    examples.sort_by_key(order);checked.sort_by_key(order);
+    let identity=fixed_validation_identity(&examples,&checked).unwrap();
+    assert_eq!(identity,state.validation_identity,"replay must retain production cohort and stable document ordering");
     let total_documents = examples.len();
     let start: usize = std::env::var("DRE_DIAG_START").unwrap_or("0".into()).parse().unwrap();
     let count: usize = std::env::var("DRE_DIAG_COUNT").unwrap_or_else(|_|total_documents.to_string()).parse().unwrap();
     let end = start.saturating_add(count).min(total_documents);
     assert!(start<end,"validation shard must contain native documents");
     let examples = &examples[start..end];
+    let mut out = OpenOptions::new().create(true).append(true).open(&report).unwrap();
+    log(&mut out,json!({"kind":"native_validation_begin","weights":weights,"next_step":state.next_step,
+        "validation_identity":identity,"document_range":[start,end],"validation_documents":total_documents,
+        "documents":examples.iter().enumerate().map(|(offset,e)|json!({"index":start+offset,
+            "id":e.record.id,"source":e.record.source,"language":e.record.language,
+            "tokens":e.tokenized.len(),"candidate_pairs":e.candidate_pairs.len()})).collect::<Vec<_>>()})).unwrap();
     // The production selection report: both modes through the deployed extractor; `mode` picks the primary one.
     let validation = crate::eval::production_validation::extraction_validation(&bundle.model,&bundle.config,examples,
         bundle.tokenizer,mode,&device).unwrap();
-    let mut out = OpenOptions::new().create(true).append(true).open(report).unwrap();
     log(&mut out,json!({"kind":"native_mode_validation","mode":mode,"weights":weights,"validation":validation,
         "document_range":[start,end],"validation_documents":total_documents,
         "policy":"same extraction/graph/guidance/scoring entry points as production; native validation only; no fitting"})).unwrap();

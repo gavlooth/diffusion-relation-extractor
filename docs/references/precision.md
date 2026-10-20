@@ -396,3 +396,113 @@ readback (`debug_fact_inputs_after_failure` and `DRE_EXP004_PROFILE=1` do not se
 once, with no other GPU process present, in one transient scope with `timeout 600`, the existing memory limits, a
 fresh output directory and no automatic retry, and does not touch the production service. A timeout is not
 evidence that the failure is absent. The cause of the invalid PTX is not identified.
+
+## Module-load failure capture (EXP-004 native validation, 20 October 2026)
+
+Native validation at update 5700 also stopped with `CUDA_ERROR_INVALID_PTX`; unlike the older
+checked side report, native validation remains required. The last saved checkpoint is update
+5697. The training-batch identity in the existing CUDA failure JSON is not evidence of which
+validation document or refinement round failed.
+
+The vendored `cubecl-cuda 0.11.0` loader now calls `cuModuleLoadDataEx` with only the driver
+error-log options. Target selection and optimization settings are unchanged. Its 16 KiB stack
+buffer avoids a heap allocation for successful loads; successful PTX is not logged or written.
+On failure, the compilation error includes the kernel ID, entry point, selected backend,
+device architecture, configured PTX version, actual `.version`/`.target` directives, cache
+origin, build ID, PTX byte count/hash, driver version/result, and driver JIT error log.
+
+Set `CUBECL_PTX_FAILURE_DIR` to an absolute directory beneath
+`runs/exp/ptx-repair-5700/` for a diagnosis run. Only failed loads write
+`rejected-ptx-PID-SEQUENCE.ptx` and `.metadata.txt`; freshly generated modules also retain
+their `.ll` or `.cpp` source. The `.ptx` file preserves the exact supplied bytes, including
+the trailing NUL. Existing evidence is never overwritten. Capture I/O errors are reported
+without replacing the original CUDA error, and there is no module-load retry or backend
+substitution. A cached load records `persistent-cache` or `second-line-cache`; new code
+records `fresh-llvm` or `fresh-nvrtc`.
+
+The focused CPU-only regression group is
+`cargo test -p cubecl-cuda --lib compute::ptx_failure::tests` on a CUDA-capable build host,
+with `RUST_TEST_THREADS=1`. It checks empty/terminated/full JIT logs, exact non-UTF-8 PTX byte
+preservation, source and metadata retention, header extraction, and refusal to overwrite an
+artifact. These tests do not load a CUDA module or require a GPU. For an actual rejection,
+retain the driver log and assemble the original PTX with the installed `ptxas -v` into a new
+diagnosis output file, recording its version and stderr. Matching syntax/type errors support
+a code-generation defect; acceptance by `ptxas` alone does not prove driver compatibility.
+No specific root cause follows from `CUDA_ERROR_INVALID_PTX` without those artifacts.
+
+The vendored `cubecl-llvm 0.11.0` starts from crate checksum
+`697df4fd08a5a03d8b5b8c544175bbee9f3e68041c67624ae46dd53208baba6d`.
+Its retained `.cargo_vcs_info.json` identifies CubeCL revision
+`52c5086d3c5e73e56b3ee4cb711bdda495a360f0`, path `crates/cubecl-llvm`.
+The dependency lock also identifies `llvm-sys 231.0.1`,
+`tracel-llvm-bundler 23.1.0-3`, `pliron`/`pliron-llvm 0.19.0`, and `cudarc 0.19.10`.
+An upstream reproduction should include the rejected PTX and pre-optimization LLVM IR,
+driver/JIT and standalone assembler output, selected architecture/PTX version, and the
+exact frozen executable/source hashes from the diagnosis preservation manifest.
+
+Driver API references: [module loading and JIT options](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__MODULE.html)
+and [JIT error-buffer option types and sizes](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__TYPES.html).
+
+## Packed FP32 reduction carry repair (20 October 2026)
+
+The isolated saved-data diagnosis also exposed a separate numerical failure:
+softmax on exact finite `[1, 30, 942]` relation logits produced values above one.
+The retained input is `runs/exp/ptx-repair-5700/captured-doc1-logits.json`
+(SHA-256 `0afdfec61025dd6b92a5544bc8a5e5dd49e67234afa918bb38b6886b103463ff`).
+Reusing the failed experiment's autotune choice reproduces the fault without
+the model or earlier GPU work. Fresh tuning can choose a different kernel and
+therefore is not an adequate old/new comparison.
+
+The selected `cube_vectorized_parallel_reduce` SUM packs two row results.
+Its exact LLVM IR, Cube IR, compilation record, and PTX are retained as
+`captured-doc1-softmax/sum-outsize2.*`. The original PTX SHA-256 is
+`6eee68a9c9005a6744da83e4721feb2b6ff98de8b43d878d4780940235095ab5`.
+Direct driver execution of that module, and execution of its separately
+assembled CUDA 13.0 cubin, both replace every even output with the sum of
+even-indexed columns from the following row. Odd outputs remain correct.
+The failure occurs independently of Burn's graph and allocator. The observed
+environment is NVIDIA GB10 `sm_121a`, driver `580.178.04`, driver API `13000`,
+and `ptxas` CUDA 13.0 V13.0.88; this does not establish a defect in every packed
+instruction or every toolkit.
+
+The printed LLVM IR and PTX carry the completed first result through the next
+reduction in a packed register. A one-instruction diagnostic change carries
+the completed scalar directly instead of extracting that register's low half
+after the second reduction. With the same module ABI, inputs, grid, threads,
+and shared memory, the original maximum SUM error is `5.948221532353273`
+versus `4.6524837671313435e-7` for that diagnostic variant. Row-constant input
+has errors `13188` versus `0`. Reports are `packed-sum-driver/report.json`,
+`packed-sum-offline-cubin/report.json`, and `packed-sum-first-scalar/report.json`.
+
+The source repair uses LLVM's supported
+[`nvptx-no-f32x2` option](https://github.com/llvm/llvm-project/blob/main/llvm/lib/Target/NVPTX/NVPTXSubtarget.cpp)
+to keep FP32 lanes in scalar registers. LLVM, fusion, tensor vectorization,
+the selected reduction algorithm, and floating-point operations remain in use.
+This is not a runtime retry, alternate backend, probability clamp, or a
+change to model/data/training settings. The option is required to exist in the
+pinned LLVM rather than silently ignored. The LLVM cache namespace becomes
+`ptx_sm121-llvm-scalar-f32x2-v1-ptx90` on the observed device so previously
+accepted but incorrect packed PTX cannot be loaded as repaired code.
+
+The CPU-only compiler regression
+`nvptx::codegen::tests::packed_sum_carry_uses_scalar_fp32_registers`
+compiles the exact retained LLVM IR and checks the original architecture,
+PTX version and launch dimensions, scalar FP32 addition, and absence of
+packed FP32 instructions. The targeted compiler regression passed once on the
+build host. The source-built captured-logit comparison also passed using the
+retained strategy index `2` (`cube_vectorized_parallel_reduce`), not fresh
+autotuning: zero invalid probabilities, maximum CPU-f64 error
+`1.021167e-7`, and maximum row-mass error `1.576719e-7`.
+
+The actual repaired SUM still has input and output vector sizes `2`, the same
+64-byte shared-memory requirement, and a fresh compilation in
+`cuda/0.11.0/ptx_sm121-llvm-scalar-f32x2-v1-ptx90`. Its PTX contains no `.f32x2`
+instructions and retains scalar FP32 additions. The repaired module SHA-256 is
+`0077d0222ca7edb4ba5e9af0fc8be5738b06414cbf4dfde02a17fa16cce9589c`.
+Source, PTX and compilation records are retained under
+`captured-doc1-fixed/sum-outsize2-fixed.*`; the resolved strategy/cache/module
+comparison is `captured-doc1-fixed/compiler-comparison-resolved.json`.
+This verifies the source repair on the isolated captured-strategy regression,
+not full native validation. The original `CUDA_ERROR_INVALID_PTX` remains
+separate and unattributed until its rejected module and driver log are captured.
+

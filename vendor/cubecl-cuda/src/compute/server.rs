@@ -860,12 +860,11 @@ impl CudaServer {
         stream_id: StreamId,
     ) -> Result<(), ServerError> {
         let address_type = kernel_id.address_type;
-        let grid_constants = self
-            .ctx
-            .compilation_options
-            .cpp
-            .supports_features
-            .grid_constants;
+        let grid_constants = self.ctx.uses_grid_constants(
+            bindings.resources.len(),
+            bindings.info.dynamic_metadata_offset * size_of::<u64>(),
+            bindings.info.dynamic_metadata_offset < bindings.info.data.len(),
+        );
         let mut command = self.command(stream_id, bindings.buffers())?;
 
         let (info_const, info_binding) = if grid_constants {

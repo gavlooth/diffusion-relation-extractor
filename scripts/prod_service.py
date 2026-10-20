@@ -179,6 +179,7 @@ Environment=BURN_DEVICE=cuda
 Environment=DRE_CUDA_MEMORY_LIMIT_BYTES=80000000000
 Environment=DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000
 Environment={quote("CUBECL_ENVIRONMENT=" + environment)}
+Environment={quote("CUBECL_PTX_FAILURE_DIR=" + str(run / "ptx-failures"))}
 StandardOutput=append:{service_log}
 StandardError=append:{service_log}
 TimeoutStopSec=1800

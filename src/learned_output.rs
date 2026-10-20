@@ -388,6 +388,11 @@ fn debug_fact_inputs_after_failure(head:&str,inputs:FactFailureInputs<'_>,index:
 }
 
 fn probabilities(head:&str,values:Tensor<1>,failed_fact_inputs:Option<FactFailureInputs<'_>>)->Result<Vec<f32>,String>{
+    if std::env::var("DRE_VALIDATION_PROFILE").as_deref()==Ok("1"){
+        eprintln!("{}",serde_json::json!({"kind":"validation_probability_readback","head":head,
+            "dimensions":values.dims(),"thread":format!("{:?}",std::thread::current().id()),
+            "provenance":"lazy graph synchronization; head label does not identify the rejected kernel"}));
+    }
     let values=values.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
     if let Some((index,value))=values.iter().enumerate().find(|(_,value)|!value.is_finite()||!(0.0..=1.0).contains(*value)){
         if let Some(inputs)=failed_fact_inputs{debug_fact_inputs_after_failure(head,inputs,index,*value);}

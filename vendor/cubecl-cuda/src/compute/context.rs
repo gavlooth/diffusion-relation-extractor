@@ -61,6 +61,7 @@ pub(crate) struct CudaContext {
     pub compilation_options: CudaCompilationOptions,
     pub properties: DeviceProperties,
     build_id: StableHash,
+    backend: CudaBackend,
 }
 
 #[derive(Debug)]
@@ -93,6 +94,9 @@ pub struct PtxCacheEntry {
 /// load and run happily under the other -- tests passing while measuring nothing. The LLVM
 /// backend's PTX version follows the driver, so it is in the key too: after a driver downgrade,
 /// PTX newer than the driver loads would otherwise be read back and refused.
+/// LLVM code-generation compatibility changes also need a new namespace: a
+/// previously accepted packed-FP32 module can be numerically wrong even though
+/// the driver loads it successfully.
 fn cache_namespace(
     fingerprint: &str,
     backend: CudaBackend,
@@ -100,8 +104,12 @@ fn cache_namespace(
 ) -> String {
     match (backend, ptx_version) {
         (CudaBackend::Cpp, _) => format!("{fingerprint}-cpp"),
-        (CudaBackend::Llvm, None) => format!("{fingerprint}-llvm"),
-        (CudaBackend::Llvm, Some(ptx_version)) => format!("{fingerprint}-llvm-{ptx_version}"),
+        (CudaBackend::Llvm, None) => {
+            format!("{fingerprint}-llvm-scalar-f32x2-v1-metadata-abi-v2")
+        }
+        (CudaBackend::Llvm, Some(ptx_version)) => {
+            format!("{fingerprint}-llvm-scalar-f32x2-v1-metadata-abi-v2-{ptx_version}")
+        }
     }
 }
 
@@ -134,6 +142,7 @@ impl CudaContext {
             compilation_options,
             properties,
             build_id: build_id_hash(),
+            backend,
         }
     }
 
@@ -151,6 +160,23 @@ impl CudaContext {
         self.modules.contains(kernel_id)
     }
 
+    /// Match LLVM's per-kernel ABI decision, including persistent-cache loads.
+    /// C++ keeps its existing device-wide metadata ABI.
+    pub(crate) fn uses_grid_constants(
+        &self,
+        buffer_count: usize,
+        static_metadata_bytes: usize,
+        has_dynamic_metadata: bool,
+    ) -> bool {
+        self.compilation_options.cpp.supports_features.grid_constants
+            && (self.backend != CudaBackend::Llvm
+                || cubecl_llvm::nvptx::abi::grid_constants_fit(
+                    buffer_count,
+                    static_metadata_bytes,
+                    has_dynamic_metadata,
+                ))
+    }
+
     /// Switches the current CUDA context to this context.
     pub fn unsafe_set_current(&self) -> Result<(), DriverError> {
         // SAFETY: `self.context` is a valid CUDA context obtained from `primary_ctx::retain`
@@ -161,6 +187,7 @@ impl CudaContext {
     fn try_load_cached(
         &mut self,
         kernel_id: &KernelId,
+        origin: &'static str,
     ) -> Result<Result<(), Option<KernelCacheKey>>, CompilationError> {
         let key = if let Some(cache) = self.ptx_cache.as_mut() {
             let key = KernelCacheKey::new(kernel_id, self.build_id);
@@ -175,6 +202,8 @@ impl CudaContext {
                     kernel_id.cube_dim.into(),
                     entry.shared_mem_bytes,
                     entry.io.map(Arc::from),
+                    origin,
+                    None,
                 )?;
                 return Ok(Ok(()));
             }
@@ -193,7 +222,7 @@ impl CudaContext {
         logger: Arc<ServerLogger>,
     ) -> Result<(), LaunchError> {
         let mut recording = CompilationRecording::new(kernel_id);
-        let key = match self.try_load_cached(kernel_id)? {
+        let key = match self.try_load_cached(kernel_id, "persistent-cache")? {
             Ok(()) => {
                 recording.loaded();
                 return Ok(());
@@ -291,6 +320,8 @@ impl CudaContext {
             jitc_kernel.cube_dim,
             shared_mem_bytes,
             io.clone().map(Arc::from),
+            "fresh-llvm",
+            Some(("ll", &jitc_kernel.source)),
         )?;
 
         // Cached after the load, so PTX the driver rejects is not handed back on the next run.
@@ -343,7 +374,7 @@ impl CudaContext {
                 log::trace!("Using second-line PTX cache");
                 let stored = store_compiled(cache, key, entry);
                 store_compiled(second_line_cache, cpp_hash, key);
-                self.try_load_cached(kernel_id)?
+                self.try_load_cached(kernel_id, "second-line-cache")?
                     .expect("Should be cached now");
                 recording.rekeyed(stored);
                 return Ok(());
@@ -395,6 +426,8 @@ impl CudaContext {
             cube_dim,
             shared_mem_bytes,
             io.map(Arc::from),
+            "fresh-nvrtc",
+            Some(("cpp", &jitc_kernel.source)),
         )?;
         recording.compiled(stored);
         Ok(())
@@ -470,19 +503,39 @@ impl CudaContext {
         cube_dim: CubeDim,
         shared_mem_bytes: usize,
         io: Option<Arc<[BufferIOAttr]>>,
+        origin: &'static str,
+        source: Option<(&str, &str)>,
     ) -> Result<(), CompilationError> {
         let func_name = CString::new(entrypoint_name).unwrap();
-        // SAFETY: `ptx` is a valid null-terminated PTX binary from NVRTC. `func_name` is a
-        // null-terminated `CString` matching the kernel entry point in the compiled module.
+        // SAFETY: `ptx` is the null-terminated image produced by NVRTC/LLVM or its cache.
+        // `func_name` matches the compiled module's entry point.
         let func = unsafe {
-            let module = cudarc::driver::result::module::load_data(ptx.as_ptr() as *const _)
-                .map_err(|err| match poisons_device(err.0) {
-                    true => driver_error("cuModuleLoadData", err).into(),
+            let module = super::ptx_failure::load_module(&ptx).map_err(|failure| {
+                let mut driver_version = 0;
+                let version_result = cudarc::driver::sys::cuDriverGetVersion(&mut driver_version);
+                let metadata = format!(
+                    "cubecl-cuda=0.11.0\ncubecl-llvm=0.11.0\nkernel_id={kernel_id:?}\n\
+                     entrypoint={}\nbackend={:?}\narchitecture=sm_{}\n\
+                     configured_ptx_version={:?}\ncache_origin={origin}\n\
+                     build_id={:?}\nptx_bytes={}\nptx_stable_hash={:?}\n\
+                     driver_version={driver_version}\ndriver_version_result={version_result:?}\n\
+                     driver_error={:?}\nshared_mem_bytes={shared_mem_bytes}\ncube_dim={cube_dim:?}\n\
+                     {}\n[JIT error log; capacity=16384 bytes]\n{}\n",
+                    func_name.to_string_lossy(), self.backend, self.arch.version,
+                    self.compilation_options.ptx_version, self.build_id, ptx.len(),
+                    StableHasher::hash_one(&ptx), failure.error,
+                    super::ptx_failure::ptx_header(&ptx), failure.jit_log,
+                );
+                let artifact = super::ptx_failure::capture_failure(&ptx, &metadata, source);
+                log::error!("CUDA module load failed\n{metadata}{artifact}");
+                match poisons_device(failure.error.0) {
+                    true => driver_error("cuModuleLoadDataEx", failure.error).into(),
                     false => CompilationError::Generic {
-                        reason: format!("Unable to load the PTX: {err}"),
+                        reason: format!("Unable to load the PTX: {}\n{metadata}{artifact}", failure.error),
                         backtrace: BackTrace::capture(),
                     },
-                })?;
+                }
+            })?;
 
             cudarc::driver::result::module::get_function(module, func_name).map_err(|err| {
                 CompilationError::Generic {
@@ -603,6 +656,26 @@ mod tests {
         assert_ne!(
             cache_namespace("ptx_sm86", CudaBackend::Llvm, PtxVersion::for_driver(12080)),
             cache_namespace("ptx_sm86", CudaBackend::Llvm, PtxVersion::for_driver(12090)),
+        );
+    }
+
+    #[test]
+    fn cache_namespace_excludes_previous_packed_fp32_modules() {
+        assert_eq!(
+            cache_namespace("ptx_sm121", CudaBackend::Llvm, PtxVersion::for_driver(13000)),
+            "ptx_sm121-llvm-scalar-f32x2-v1-metadata-abi-v2-ptx90",
+        );
+        assert_ne!(
+            cache_namespace("ptx_sm121", CudaBackend::Llvm, None),
+            "ptx_sm121-llvm",
+        );
+        assert_eq!(
+            cache_namespace("ptx_sm121", CudaBackend::Cpp, None),
+            "ptx_sm121-cpp",
+        );
+        assert_ne!(
+            cache_namespace("ptx_sm121", CudaBackend::Llvm, PtxVersion::for_driver(13000)),
+            "ptx_sm121-llvm-scalar-f32x2-v1-ptx90",
         );
     }
 }

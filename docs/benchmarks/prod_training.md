@@ -2,6 +2,43 @@
 
 ## Current EXP-004 amendments, approved19 October 2026
 
+**Current status,20 October:** production is stopped after the gradient-repair
+run's native5700 `CUDA_ERROR_INVALID_PTX`; its original latest5697 and all run
+artifacts remain unchanged. The saved-data reconstruction is not identical to
+the original unsaved5700 weights.
+
+The captured native rejection is now reproduced and repaired: an actual fused
+entry used47,192 bytes of kernel parameters, above CUDA's32,764-byte limit.
+Compiler and host now share a per-kernel budget decision and use the existing
+device metadata buffer only when by-value metadata would exceed the limit.
+Fusion, all records, the native policy, eight rounds, serial document execution,
+eval150 and checked-side-off remain unchanged. A separate independently
+reproduced packed-FP32 SUM error is corrected through LLVM's scalar-FP32
+code-generation option.
+
+The repaired original failing record passed with identical6,806 queries and
+6,895,041 duplicate readouts. Full native216 then passed in1,492.97 seconds,
+with all216 cohort occurrences completed in original order in **each** mode:
+proposed TP50/FP22/FN1359, F1**0.067521944632**; provided TP552/FP468/FN857,
+F1**0.454508027995**. This is reconstruction-checkpoint validation, not an
+original5700 quality result or production relaunch. Detailed negative controls,
+PTX/JIT evidence, source fixes and guarded commands are in
+`docs/benchmarks/exp004.md` and Spark `runs/exp/ptx-repair-5700`.
+
+Updates5701 and5702 then completed with finite saved model/Adam and finite
+gradients, including a separate-process restore before5702. Raw pre-clip norms
+were24.1537787788 and11.1943413472; reconstructed5700's finite1106.983909
+spike remains captured and unexplained, not stability evidence.
+The handoff checkpoint is
+`runs/exp/ptx-repair-5700/metadata-abi-resume5702/capture-trial/latest`:
+73,079,377 consumed tokens,39,143,444 remaining to the unchanged112,222,821
+endpoint; next head/encoder rates0.00019744248422419984/
+0.000009872124211209992. Counters remain six gradient failures/five retries,
+pending null. The frozen final trainer is
+`4a4caf87d610a28f4d0b68ed9fe244934a7f7e4074a93b3a84c4ea2944fdc847`.
+Production relaunch and service observation remain the parent's separate action.
+
+
 The earlier run `runs/prod/exp004-heads-20261019` launched at**08:50:31UTC on
 19 October2026**, through `experiment_start` from the read-only, hash-verified
 step5250 copy at `runs/exp/exp004-20261018/source`. The previous `exp004-20261019` run was stopped by
@@ -28,6 +65,27 @@ completion. The source copy is hash-verified and read-only; launch evidence is
 `repair-provenance.json` in the new run directory. Verification below includes
 five finite updates and a separate-process restore, not a long-run stability
 guarantee. The original5439 CUDA failure and immutable5438 are also preserved.
+
+The first300-second service observation completed two production updates,
+5532–5533, and saved both checkpoints with no service restart. The last update
+took88.56s for7,711 tokens(87.07tok/s); the startup-inclusive observation measured
+52.56tok/s. Neither is a warmed long-run throughput estimate. CUDA backing peak
+was48,593,697,792bytes. No new validation completed during that observation;
+the next scheduled validation remains5550. Evidence: `first_hour_report.json`
+in the new run directory(the filename is historical; this observation was5minutes).
+
+
+### Verification after gradient repair
+
+The repaired continuation remained active with zero service restarts. Native
+validation at5550 completed in1,231.92s and wrote `best/` at step5550.
+Proposed strict F1 was0.0492813 (TP36/FP16/FN1373); supplied-entity F1 was
+0.4584. There were1,183 emitted positive slots, of which1,131 were on unknown
+or unmapped pairs; those remain unscored rather than false positives. This is
+early training output, not a final quality result. At step5552 the trainer was
+active with no retry on that update; the checkpoint source remains5531.
+GPU memory observed was approximately50,443MiB. Per-round details are not
+available in the current eval record.
 Full serial native216 qualification completed successfully in
 1,465.371s. First production5300 validation and all`best/` hashes were verified
 at15:00:48UTC: proposed F1=0 (TP0/FP0/FN1,409), supplied F1=0.463366

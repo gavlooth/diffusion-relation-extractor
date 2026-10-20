@@ -276,6 +276,7 @@ impl Extractor {
         supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,capture:bool)
         ->Result<Extraction,ExtractError>{
         use crate::learned_output::{ProvidedEntity,prepare_head_batch,decide_outputs};
+        let profile=std::env::var("DRE_VALIDATION_PROFILE").as_deref()==Ok("1");
         if (mode==ExtractionMode::ProvidedEntities)!=provided.is_some(){
             return Err(ExtractError::Entity("provided_entities requires mentions; proposed_entities accepts source text only".into()));
         }
@@ -347,6 +348,9 @@ impl Extractor {
                 Some(dre_relations::PointerState::initial(&context,&observed).map_err(ExtractError::Entity)?)
             }else{None};
             let episode=crate::guidance::run_pointer_episode(&self.model,&self.config,&plan,&slots,&pairs,&cache,&context,initial.as_ref(),|step|{
+                if profile {eprintln!("{}",serde_json::json!({"kind":"validation_round","id":source_id,
+                    "mode":mode,"round":step,"tokens":t,"queries":plan.slot_count(),
+                    "provenance":"host refinement callback, not kernel origin"}));}
                 step_checks.push(StepCheck{step,source_unchanged:sha256(text_raw)==snapshot&&source.matches(text_raw),
                     input_ids_unchanged:read_ids(&input_ids)==frozen_device_ids&&tokenized.ids()==frozen_ids.as_slice()});
             });
@@ -372,6 +376,12 @@ impl Extractor {
             }).collect::<Vec<_>>());
             let prepared=prepare_head_batch(&self.model,&self.config,head_plan,head_pairs,head_context,head_last,
                 &candidates,&boundary,head_docs,provided_bank.as_deref(),None).map_err(ExtractError::Output)?;
+            if profile {eprintln!("{}",serde_json::json!({"kind":"validation_output_heads","id":source_id,
+                "mode":mode,"tokens":t,"queries":plan.slot_count(),"head_queries":head_plan.slot_count(),
+                "head_rows":head_context.h_final.dims()[0],"final_row":final_row,
+                "fact_rows":prepared.fact_rows.len(),"duplicate_pairs":prepared.duplicate_pairs.len(),
+                "link_pairs":prepared.link_batch.pairs().len(),
+                "provenance":"host graph boundary without device readback; pending kernels may predate this label"}));}
             let decided=decide_outputs(&self.model,&self.config,head_plan,head_context,&candidates,&prepared,capture).map_err(ExtractError::Output)?;
             if batched.is_some(){round_readouts=rounds::readouts(&prepared,&decided,&self.config.ontology.labels,final_row+1).map_err(ExtractError::Output)?;}
             let mut references=vec![None;decided.entity_groups.len()];let mut ids=vec![String::new();decided.entity_groups.len()];let mut local_group=0;

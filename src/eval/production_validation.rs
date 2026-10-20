@@ -67,6 +67,11 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
     let provided=mode==ExtractionMode::ProvidedEntities;
     let profile=std::env::var("DRE_VALIDATION_PROFILE").is_ok_and(|value|value=="1");
     let documents=document_map(dre_relations::factor_constraints::inference_cpu_pool(),examples,workers,&|example| {
+        if profile {eprintln!("{}",json!({"kind":"validation_document_begin","mode":mode,
+            "id":example.record.id,"source":example.record.source,"language":example.record.language,
+            "split":example.record.split,"tokens":example.tokenized.len(),
+            "source_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes())),
+            "provenance":"host dispatch; lazy CUDA failures can originate before the named readback"}));}
         let entities:Vec<_>=if provided {example.record.entities.iter().map(|entity|EntityMentions {
             id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|span|SpanInput {
                 start_byte:span.start,end_byte:span.end,
