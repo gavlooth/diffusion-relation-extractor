@@ -220,8 +220,8 @@ alias matcher; energy and ontology rules apply per output triple (`docs/referenc
 - **Execution.** `output_row_logits(&LearnedOutputMlp, &Linear, input: Tensor<2>) -> Tensor<2>` (`[N, K]`) runs
   over one flat global row list in tiles of 4096 rows; the last tile is zero-padded to a power of two before the MLP
   and the projection, and the padding is removed before the loss. `binary_output_logits` is the `K = 1` case;
-  `RemaskDecider` uses `K = 7`. `exp004_binary_execution_padding_preserves_values_and_input_parameter_gradients`
-  covers both widths.
+  `RefinementDecider` uses separate `K = 8` acceptance/replacement and `K = 12` keep/remask outcome projections.
+  `exp004_binary_execution_padding_preserves_values_and_input_parameter_gradients` checks the shared tiled operation.
 - **Unknown targets.** Rows with unknown targets are selected out before any neural work. When every row of a head
   is unknown, its loss is a constant zero with no head gradient, so the optimizer's momentum and weight decay
   do not move that head's parameters.
@@ -245,15 +245,20 @@ alias matcher; energy and ontology rules apply per output triple (`docs/referenc
   logits ±1000 and 0 for both labels against an independent `f64` reference; the loss uses Burn 0.22's existing
   `softplus`, which masks the exponential above a threshold of 20 before it can overflow and uses `log1p`).
 
-### `RemaskDecider` (`remask.rs`, EXP-004-A2)
+### `RefinementDecider` (`remask.rs`, EXP-004-A3)
 
-`RemaskDecider::new(hidden, rounds, device)` with `rounds == 8` (asserted; the root calls it with the source hidden
-width and 8). There is no separate config type. It has an `8 × 512` round-index embedding, input width
-`F = H + 602` (the post-`S2` query hidden state `H`, the 512-wide round embedding, and 90 features: 6 fields × 2
-factors × 6 statistics, 12 slot-level aggregates and 6 observed-field flags; details in
-`docs/references/refinement.md`), the shared two-layer 512 MLP and a `512 → 7` output: six per-field remask logits
-(relation, four boundary fields, evidence) and one settled logit. Parameter count from the declarations:
-`512·H + 581,127` (843,271 at `H = 512`); the measured count is recorded with the experiment.
+`RefinementDecider::new(hidden, 8, device)` has an `8 × 512` round embedding, input width `H + 624`
+(query hidden, embedding and 112 features), a shared two-layer width-512 MLP, and separate eight-output
+acceptance/replacement and twelve-output keep/remask outcome projections. Parameter count:
+`512H + 599060` (861,204 at H=512), with four retained-context markers adding `4H` in the denoiser.
+Every real slot receives eight calls; acceptance runs after each, outcomes after calls one through seven.
+There is no settled head or slot freezing. Full state, targets, exploration and import contracts:
+[`refinement.md`](refinement.md).
+
+Retained roles remain scored, not supplied: only their exact span and NONE are valid candidates.
+Writing-call probabilities/entropies stay genuine, a missing gold candidate gives zero loss rather than
+a NONE label, and source-token-gap spans are invalid. Retained relation/evidence may be rejected but
+not silently replaced by terminal decisions or hard rules. All four output heads remain trainable.
 
 ### `FactOutputDecider` (`fact_output.rs`)
 
@@ -400,10 +405,10 @@ adjacent pair of boundaries forms a span that can be supplied as an observed bou
 
 `training::query_chain::packed_tests::
 exp004_source_chain_slot_chunks_match_values_and_gradients` (`training_query_packed_tests.rs`) runs a source chain
-with 65 real queries padded to 128, `T=256`, the real `RemaskDecider` (two 512-wide layers, `H`, 8 rounds) and all 8
+with 65 real queries padded to 128, `T=256`, the real `RefinementDecider` (two 512-wide layers, `H`, 8 rounds) and all 8
 rounds, and checks that slot chunk 64 (two tiles) and chunks 256/512/2048 (one tile) give the same outputs, losses,
 RNG continuation and gradients, with zero gradients on padding. With the other two packed chain tests it captures
-the actual remask logits, features, actions and argmax plus all categorical outputs, asserts that training runs 8
+the actual acceptance/outcome logits, features, taken actions and argmax plus all categorical outputs, asserts that training runs 8
 rounds with every real slot active (no early stop), and compares loss, leaf and network parameter gradients and RNG
 with references. Only dropout is turned off in these equivalence fixtures. It is a correctness check, not
 performance evidence.

@@ -223,7 +223,7 @@ fn sparse_global_budget() {
     let h_early = Tensor::<3>::from_data(h_early.to_data(), &autodiff).require_grad();
     let h_final = Tensor::<3>::from_data(h_final.to_data(), &autodiff).require_grad();
     let training = DenoiserTrainingConfig::new();
-    let decider = RemaskDecider::new(HIDDEN, REFINEMENT_ROUNDS, &autodiff);
+    let decider = RefinementDecider::new(HIDDEN, REFINEMENT_ROUNDS, &autodiff);
     let layout = BatchLayout::new(layout.host.clone(), &autodiff);
     let texts: Vec<Vec<(String, Vec<(usize, usize)>)>> =
         LENGTHS.iter().map(|row| row.iter().map(|&tokens| source_text(tokens)).collect()).collect();
@@ -278,7 +278,7 @@ fn sparse_global_budget() {
         let cache = trained.prepare(h_early.clone(), h_final.clone(), &layout);
         let context = SourcePointerContext::new(&plan, h_final.clone(), &sources, trained.pointer_head.none.val())
             .expect("source pointer context");
-        let inputs = QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, observed: &observed };
+        let inputs = QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, observed: &observed, exploration_flips: None };
         let refinement =
             trained.joint_query_forward(inputs, &schedule, &training, &decider, 0).expect("joint refinement");
         assert_eq!(refinement.rounds.len(), STEPS, "every refinement round is trained");

@@ -1,9 +1,13 @@
 //! Joint relation, evidence and exact source-boundary refinement training.
 use super::*;
-use crate::{AnnotationDenoiser, DenoiseSchedule, PairFeatures, SlotTensors, SoftState};
+use crate::{AnnotationDenoiser, DenoiseSchedule, PairFeatures, SlotTensors};
 use crate::pointer::{PointerLogits, PointerState, PointerStepOutput, SourcePointerContext};
-use crate::diffusion_scheduler::{advance_with_remask, RefinementRound};
-use crate::remask::{RemaskDecider, RemaskFrame, REFINEMENT_ROUNDS};
+#[cfg(test)]
+use crate::SoftState;
+use crate::diffusion_scheduler::RefinementRound;
+#[cfg(test)]
+use crate::diffusion_scheduler::{advance_with_remask,advance_query_training_state};
+use crate::remask::{RefinementDecider, RetainedAnswer, REFINEMENT_ROUNDS};
 #[cfg(test)]
 use crate::pointer::PointerTargets;
 use crate::denoiser::DocumentCache;
@@ -21,11 +25,13 @@ pub struct QueryForwardInputs<'a> {
     pub cache:&'a DocumentCache,
     pub context:&'a SourcePointerContext,
     pub observed:&'a [[Option<crate::pointer::PointerEndpoint>;4]],
+    pub exploration_flips:Option<&'a Tensor<4>>,
 }
 
 pub struct QueryRefinement {
     pub rounds:Vec<RefinementRound>,
     pub initial_pointers:PointerState,
+    pub retained:RetainedAnswer,
 }
 
 impl QueryRefinement {
@@ -34,7 +40,8 @@ impl QueryRefinement {
     pub fn slot_view(&self,row:usize,queries:std::ops::Range<usize>)->Self {
         Self {
             rounds:self.rounds.iter().map(|round|round.slot_view(row,queries.clone())).collect(),
-            initial_pointers:self.initial_pointers.slot_view(row,queries),
+            initial_pointers:self.initial_pointers.slot_view(row,queries.clone()),
+            retained:self.retained.slot_view(row,queries),
         }
     }
 }
@@ -51,34 +58,11 @@ pub struct JointDenoiserLoss {
     pub last:PointerStepOutput,
 }
 
-/// The detached rollout must not register update operations that no training loss can reach.
-/// Raw denoiser/controller outputs stay on the original graph; only the next input is a constant.
-#[allow(clippy::too_many_arguments)]
-fn advance_query_training_state(annotations:&SoftState,pointers:&PointerState,output:&PointerStepOutput,
-    schedule:&DenoiseSchedule,remasked:&Tensor<3>,active:&Tensor<2>,detach_between_steps:bool)
-    ->(SoftState,PointerState) {
-    if detach_between_steps&&annotations.relation.device().is_autodiff() {
-        let output=PointerStepOutput {
-            annotations:crate::state::StepOutput {
-                relation:output.annotations.relation.clone().inner(),
-                evidence_start:output.annotations.evidence_start.clone().inner(),
-                evidence_end:output.annotations.evidence_end.clone().inner(),
-            },
-            pointers:output.pointers.without_autodiff(),
-            hidden:output.hidden.clone().inner(),
-        };
-        let (next,next_pointers)=advance_with_remask(&annotations.without_autodiff(),
-            &pointers.without_autodiff(),&output,schedule,&remasked.clone().inner(),&active.clone().inner());
-        (next.with_autodiff(),next_pointers.with_autodiff())
-    } else {
-        advance_with_remask(annotations,pointers,output,schedule,remasked,active)
-    }
-}
 
 impl AnnotationDenoiser {
     /// Retain the actual refinement outputs for assignment and subsequent supervised losses.
     pub fn joint_query_forward(&self,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
-        config:&DenoiserTrainingConfig,decider:&RemaskDecider,no_relation:usize)->Result<QueryRefinement,String> {
+        config:&DenoiserTrainingConfig,decider:&RefinementDecider,no_relation:usize)->Result<QueryRefinement,String> {
         if schedule.steps!=REFINEMENT_ROUNDS {
             return Err("EXP-004 joint training runs exactly eight refinement rounds".into());
         }
@@ -91,32 +75,11 @@ impl AnnotationDenoiser {
         debug_assert_eq!(inputs.context.prior.dims(),[inputs.slots.batch,inputs.slots.slots_per_row,inputs.slots.tokens+1]);
         debug_assert!(schedule.steps<=self.step_embedding.weight.dims()[0]);
         debug_assert!(no_relation<self.labels());
-        let device=inputs.pairs.pairs.device();
-        let mut annotations=SoftState::initial(inputs.plan,inputs.slots,self.labels(),None,&device);
         let initial_pointers=PointerState::initial(inputs.context,inputs.observed)?;
-        let mut pointers=initial_pointers.clone();
-        let mut previous:Option<RemaskFrame>=None;
-        let mut rounds=Vec::with_capacity(REFINEMENT_ROUNDS);
-        for round in 0..REFINEMENT_ROUNDS {
-            debug_assert!(round<self.step_embedding.weight.dims()[0]);
-            let output=self.step_pointer(inputs.pairs,inputs.cache,inputs.slots,&annotations,&pointers,inputs.context,schedule.slot_chunk);
-            let evaluated=decider.evaluate_round(&output,&pointers,previous.as_ref(),no_relation,
-                inputs.context.none,&inputs.slots.slot_valid,round);
-            let (next,next_pointers)=advance_query_training_state(&annotations,&pointers,&output,schedule,
-                &evaluated.decisions.remasked,&inputs.slots.slot_valid,config.detach_between_steps);
-            let argmaxes=evaluated.frame.argmaxes();
-            previous=Some(if config.detach_between_steps&&device.is_autodiff() {
-                evaluated.frame.detached()
-            } else {evaluated.frame});
-            rounds.push(RefinementRound {output,annotations:next.clone(),pointers:next_pointers.clone(),
-                remask:evaluated.remask,active:inputs.slots.slot_valid.clone(),
-                remasked:evaluated.decisions.remasked,settled:evaluated.decisions.settled,
-                features:evaluated.features,observed:evaluated.observed,argmaxes});
-            // Settlement is a supervised output only in training: every real slot executes all rounds.
-            annotations=next;
-            pointers=next_pointers;
-        }
-        Ok(QueryRefinement {rounds,initial_pointers})
+        let rollout=self.refinement_rollout(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,initial_pointers.clone(),
+            schedule,None,decider,no_relation,inputs.exploration_flips,config.detach_between_steps,
+            |_,output,_|output,|_|{});
+        Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,retained:rollout.retained})
     }
 
     /// Independent per-document reference for the physical-batch loss regression tests.
@@ -388,39 +351,6 @@ mod detached_transition_tests {
         }
     }
 
-    /// Former production implementation: AD transition first, detach only the next round's inputs.
-    /// Keep this independent of advance_query_training_state, including the pre-detach snapshots.
-    fn former_forward(model:&AnnotationDenoiser,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
-        config:&DenoiserTrainingConfig,decider:&RemaskDecider)->QueryRefinement {
-        let device=inputs.pairs.pairs.device();
-        let mut annotations=SoftState::initial(inputs.plan,inputs.slots,model.labels(),None,&device);
-        let initial_pointers=PointerState::initial(inputs.context,inputs.observed).unwrap();
-        let mut pointers=initial_pointers.clone();
-        let mut previous:Option<RemaskFrame>=None;
-        let mut rounds=Vec::new();
-        for round in 0..REFINEMENT_ROUNDS {
-            let output=model.step_pointer(inputs.pairs,inputs.cache,inputs.slots,&annotations,&pointers,
-                inputs.context,schedule.slot_chunk);
-            let evaluated=decider.evaluate_round(&output,&pointers,previous.as_ref(),0,inputs.context.none,
-                &inputs.slots.slot_valid,round);
-            let (next,next_pointers)=advance_with_remask(&annotations,&pointers,&output,schedule,
-                &evaluated.decisions.remasked,&inputs.slots.slot_valid);
-            let argmaxes=evaluated.frame.argmaxes();
-            previous=Some(if config.detach_between_steps&&device.is_autodiff() {
-                evaluated.frame.detached()
-            } else {evaluated.frame});
-            rounds.push(RefinementRound {output,annotations:next.clone(),pointers:next_pointers.clone(),
-                remask:evaluated.remask,active:inputs.slots.slot_valid.clone(),
-                remasked:evaluated.decisions.remasked,settled:evaluated.decisions.settled,
-                features:evaluated.features,observed:evaluated.observed,argmaxes});
-            annotations=next;pointers=next_pointers;
-            if config.detach_between_steps&&device.is_autodiff() {
-                annotations=annotations.without_autodiff().with_autodiff();
-                pointers=pointers.without_autodiff().with_autodiff();
-            }
-        }
-        QueryRefinement {rounds,initial_pointers}
-    }
 
     struct Snapshot {
         floats:Vec<Vec<f32>>,
@@ -436,15 +366,15 @@ mod detached_transition_tests {
             assert_eq!(ints(&state.step),vec![(index+1) as i32,(index+1) as i32,0,0]);
             assert_eq!(ints(&pointers.observed_offsets),vec![0,1,0,1,0,2,0,0,0,0,0,0,0,0,0,0]);
             for value in [&state.relation,&state.evidence_start,&state.evidence_end,&state.visibility,
-                &pointers.visibility,&pointers.observed,&round.features,&round.observed,
-                &round.remasked,&round.remask.field_logits,&output.hidden] {
+                &pointers.visibility,&pointers.observed,&round.acceptance_features,&round.observed,
+                &round.remasked,&round.acceptance_logits,&output.hidden] {
                 let values=host(value);
                 assert!(values.iter().all(|value|value.is_finite()),"saved state/features must be finite");
                 floats.push(values);
             }
-            for value in [&round.active,&round.settled,&round.remask.settled_logits] {
+            for value in [&round.active] {
                 let values=host(value);
-                assert!(values.iter().all(|value|value.is_finite()),"saved active/settled values must be finite");
+                assert!(values.iter().all(|value|value.is_finite()),"saved valid masks must be finite");
                 floats.push(values);
             }
             for value in [&output.annotations.relation,&output.annotations.evidence_start,&output.annotations.evidence_end] {
@@ -474,10 +404,7 @@ mod detached_transition_tests {
         }
     }
 
-    fn run(model:&AnnotationDenoiser,decider:&RemaskDecider,detach:bool,former:bool,device:&Device)->Snapshot {
-        run_with_padding(model,decider,detach,former,device,false)
-    }
-    fn run_with_padding(model:&AnnotationDenoiser,decider:&RemaskDecider,detach:bool,former:bool,
+    fn run_with_padding(model:&AnnotationDenoiser,decider:&RefinementDecider,detach:bool,
         device:&Device,dirty_padding:bool)->Snapshot {
         let batch=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2],vec![1]],4),device);
         let plan=SlotPlan::queries(&batch.host,&[vec![1,1],vec![0]]).unwrap();
@@ -505,19 +432,18 @@ mod detached_transition_tests {
         let observed=[gold[0].map(Some),[None,Some(gold[1][1]),None,None],[None;4],[None;4]];
         let schedule=DenoiseSchedule {steps:REFINEMENT_ROUNDS,eta:0.5,temperature:1.0,slot_chunk:1};
         let config=DenoiserTrainingConfig::new().with_detach_between_steps(detach);
-        let inputs=QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed};
-        let refinement=if former {former_forward(model,inputs,&schedule,&config,decider)}
-            else {model.joint_query_forward(inputs,&schedule,&config,decider,0).unwrap()};
+        let inputs=QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,exploration_flips:None};
+        let refinement=model.joint_query_forward(inputs,&schedule,&config,decider,0).unwrap();
         let (floats,integers)=capture(&refinement);
         let mut total=Tensor::<1>::zeros([1],device);
         for round in &refinement.rounds {
-            let flags=host(&round.observed);
-            let mut labels=vec![0.0;4*7];let mut weights=vec![0.0;4*7];
-            for query in 0..2 {for field in 0..7 {
-                labels[query*7+field]=((query+field)%2) as f32;
-                weights[query*7+field]=if field==6 {1.0}else{1.0-flags[query*6+field]};
+            let mut labels=vec![0.0;4*8];let mut weights=vec![0.0;4*8];
+            for query in 0..2 {for field in 0..8 {
+                labels[query*8+field]=((query+field)%2) as f32;
+                weights[query*8+field]=1.0;
             }}
-            total=total+decider.loss(&round.remask,&KnownBinaryTargets {labels,weights})/REFINEMENT_ROUNDS as f64;
+            total=total+crate::learned_output::binary_bce(round.acceptance_logits.clone().reshape([4*8]),
+                &KnownBinaryTargets {labels,weights})/REFINEMENT_ROUNDS as f64;
         }
         let targets=RelationTargets::from_queries(&plan,&[
             QuerySupervision {labels:vec![1,2],evidence:vec![(0,1)],relation_weight:1.0},
@@ -545,54 +471,24 @@ mod detached_transition_tests {
             ("token head",host(&model.pointer_head.subject_start_query.weight.val().grad(&gradients).unwrap())),
             ("byte head",host(&model.pointer_head.subject_start_byte_query.weight.val().grad(&gradients).unwrap())),
             ("remask trunk",host(&decider.mlp.first.weight.val().grad(&gradients).unwrap())),
-            ("remask logits",host(&decider.output.weight.val().grad(&gradients).unwrap())),
+            ("acceptance logits",host(&decider.acceptance_output.weight.val().grad(&gradients).unwrap())),
             ("round embedding",host(&decider.round_embedding.weight.val().grad(&gradients).unwrap())),
         ] {assert!(values.iter().any(|value|value.abs()>1e-8),"{name} must keep its AD loss path");}
         visitor.values.extend([Some(early_gradient),Some(final_gradient)]);
         Snapshot {floats,integers,loss,gradients:visitor.values}
     }
 
-    #[test]
-    fn exp004_detached_transition_eight_round_values_losses_and_gradients_match_former_cpu() {
-        let device=Device::ndarray().autodiff();device.seed(7291);
-        let model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
-            .with_graph_hidden(4).with_labels(3).init(&device);
-        let mut decider=RemaskDecider::new(HIDDEN,REFINEMENT_ROUNDS,&device);
-        // Disable stochastic masks only in this paired numerical reference, never in production.
-        decider.mlp.first_dropout.prob=0.0;decider.mlp.second_dropout.prob=0.0;
-        for detach in [true,false] {
-            let actual=run(&model,&decider,detach,false,&device);
-            let expected=run(&model,&decider,detach,true,&device);
-            assert_eq!(actual.integers,expected.integers);
-            assert_eq!(actual.floats.len(),expected.floats.len());
-            for (actual,expected) in actual.floats.iter().zip(&expected.floats) {
-                assert_eq!(actual.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
-                    expected.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
-                    "all saved round values, masks and UTF-8 offsets must be exact (detach={detach})");
-                assert!(actual.iter().all(|value|!value.is_nan()));
-            }
-            close(&[actual.loss],&[expected.loss],"combined supervised loss");
-            assert_eq!(actual.gradients.len(),expected.gradients.len());
-            for (index,(actual,expected)) in actual.gradients.iter().zip(&expected.gradients).enumerate() {
-                match (actual,expected) {
-                    (Some(actual),Some(expected))=>close(actual,expected,&format!("parameter/input gradient {index}")),
-                    (None,None)=>{},
-                    _=>panic!("gradient presence changed for parameter/input {index}"),
-                }
-            }
-        }
-    }
 
     #[test]
     fn exp004_denoiser_nan_source_and_query_padding_preserves_eight_round_outputs_and_gradients_cpu() {
         let device=Device::ndarray().autodiff();device.seed(7293);
         let model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
             .with_graph_hidden(4).with_labels(3).init(&device);
-        let mut decider=RemaskDecider::new(HIDDEN,REFINEMENT_ROUNDS,&device);
+        let mut decider=RefinementDecider::new(HIDDEN,REFINEMENT_ROUNDS,&device);
         decider.mlp.first_dropout.prob=0.0;decider.mlp.second_dropout.prob=0.0;
         for detach in [true,false] {
-            let clean=run_with_padding(&model,&decider,detach,false,&device,false);
-            let dirty=run_with_padding(&model,&decider,detach,false,&device,true);
+            let clean=run_with_padding(&model,&decider,detach,&device,false);
+            let dirty=run_with_padding(&model,&decider,detach,&device,true);
             assert_eq!(dirty.integers,clean.integers);
             for (dirty,clean) in dirty.floats.iter().zip(&clean.floats) {
                 assert_eq!(dirty.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),

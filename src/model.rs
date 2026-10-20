@@ -9,7 +9,7 @@ use dre_relations::{
     SparseGlobalAttention1, SparseGlobalAttention2,
     BoundaryPairScorer, FactOutputDecider, DuplicateFactDetector, SameEntityLinker, SameEntityLinkerConfig,
 };
-use dre_relations::remask::RemaskDecider;
+use dre_relations::remask::RefinementDecider;
 use serde::Serialize;
 
 use crate::config::{ConfigError, RelationExtractorConfig};
@@ -29,7 +29,7 @@ pub struct RelationExtractor {
     pub fact_output_decider: FactOutputDecider,
     pub duplicate_fact_detector: DuplicateFactDetector,
     pub same_entity_linker: SameEntityLinker,
-    pub remask_decider: RemaskDecider,
+    pub refinement_decider: RefinementDecider,
 }
 
 /// Native module shape counts; no forward computation or parameter data is read.
@@ -39,12 +39,14 @@ pub struct ParameterInventory {
     pub pairs: usize,
     pub baseline: usize,
     pub denoiser: usize,
+    /// Included in `denoiser`; exposed separately so refinement capacity is auditable.
+    pub retained_context_markers: usize,
     pub energy: usize,
     pub boundary_pair_scorer: usize,
     pub fact_output_decider: usize,
     pub duplicate_fact_detector: usize,
     pub same_entity_linker: usize,
-    pub remask_decider: usize,
+    pub refinement_decider: usize,
     pub learned_output_total: usize,
     pub total: usize,
 }
@@ -63,7 +65,7 @@ impl RelationExtractorConfig {
             fact_output_decider: FactOutputDecider::new(self.denoiser.hidden,self.denoiser.labels,device),
             duplicate_fact_detector: DuplicateFactDetector::new(self.denoiser.hidden,self.denoiser.labels,device),
             same_entity_linker: SameEntityLinkerConfig::new().with_source_hidden(self.denoiser.hidden).init(device),
-            remask_decider: RemaskDecider::new(self.denoiser.hidden,8,device),
+            refinement_decider: RefinementDecider::new(self.denoiser.hidden,8,device),
         })
     }
 }
@@ -79,10 +81,11 @@ impl RelationExtractor {
         let fact_output_decider=self.fact_output_decider.num_params();
         let duplicate_fact_detector=self.duplicate_fact_detector.num_params();
         let same_entity_linker=self.same_entity_linker.num_params();
-        let remask_decider=self.remask_decider.num_params();
-        let learned_output_total=boundary_pair_scorer+fact_output_decider+duplicate_fact_detector+same_entity_linker+remask_decider;
-        ParameterInventory {encoder,pairs,baseline,denoiser,energy,boundary_pair_scorer,fact_output_decider,
-            duplicate_fact_detector,same_entity_linker,remask_decider,learned_output_total,total:encoder+pairs+baseline+denoiser+energy+learned_output_total}
+        let refinement_decider=self.refinement_decider.num_params();
+        let learned_output_total=boundary_pair_scorer+fact_output_decider+duplicate_fact_detector+same_entity_linker+refinement_decider;
+        ParameterInventory {encoder,pairs,baseline,denoiser,retained_context_markers:self.denoiser.retained_markers.num_params(),
+            energy,boundary_pair_scorer,fact_output_decider,duplicate_fact_detector,same_entity_linker,
+            refinement_decider,learned_output_total,total:encoder+pairs+baseline+denoiser+energy+learned_output_total}
     }
 
     /// Parameter ids of every Lngram n-gram table (trained with their own learning-rate multiplier and decay).
@@ -122,49 +125,3 @@ impl RelationExtractor {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{OntologyConfig,TextConfig};
-    use dre_relations::fact_output::{FACT_SCALAR_FEATURES,fact_output_feature_width};
-    use dre_relations::duplicate_fact::duplicate_fact_feature_width;
-    use dre_relations::learned_output::LEARNED_OUTPUT_WIDTH;
-
-    fn mlp_count(input:usize)->usize {
-        let width=512;
-        input*width+width+2*width+width*width+width+2*width
-    }
-    fn binary_count(input:usize)->usize {mlp_count(input)+512+1}
-
-    #[test]
-    fn exp004_all_output_heads_have_the_fixed_architecture_parameter_inventory() {
-        let device=Device::ndarray();
-        assert_eq!(LEARNED_OUTPUT_WIDTH,512);
-        assert_eq!(FACT_SCALAR_FEATURES,27);
-        for (hidden,relations) in [(2,3),(512,942)] {
-            let boundary=BoundaryPairScorer::new(hidden,&device);
-            let fact=FactOutputDecider::new(hidden,relations,&device);
-            let duplicate=DuplicateFactDetector::new(hidden,relations,&device);
-            let link_config=SameEntityLinkerConfig::new().with_source_hidden(hidden);
-            let linker=link_config.init(&device);
-            let remask=RemaskDecider::new(hidden,8,&device);
-            let width=512;
-            let attention=4*(width*width+width);
-            assert_eq!(fact_output_feature_width(hidden,relations),hidden+2*relations+27);
-            assert_eq!(boundary.num_params(),mlp_count(4*hidden+32+5)+65*32+attention+2*width+width+1);
-            assert_eq!(fact.num_params(),binary_count(fact_output_feature_width(hidden,relations)));
-            assert_eq!(duplicate.num_params(),binary_count(duplicate_fact_feature_width(hidden,relations)));
-            assert_eq!(linker.num_params(),binary_count(link_config.input_width()));
-            assert_eq!(remask.num_params(),mlp_count(hidden+602)+8*512+512*7+7);
-            assert_eq!(remask.num_params(),512*hidden+581_127);
-        }
-        let config=RelationExtractorConfig::for_tokenizer(
-            TextConfig::new("count-only.model".into(),"0".repeat(64),32),OntologyConfig::synthetic());
-        let model=config.init(&device).unwrap();
-        let inventory=model.parameter_inventory();
-        assert_eq!(inventory.total,model.num_params());
-        assert_eq!(inventory.learned_output_total,inventory.boundary_pair_scorer+inventory.fact_output_decider+
-            inventory.duplicate_fact_detector+inventory.same_entity_linker+inventory.remask_decider);
-        assert!(inventory.learned_output_total>0);
-    }
-}

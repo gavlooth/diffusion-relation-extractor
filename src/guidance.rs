@@ -408,7 +408,7 @@ pub(crate) fn run_pointer_episode(model:&RelationExtractor,config:&RelationExtra
     context:&dre_relations::SourcePointerContext,initial:Option<&dre_relations::PointerState>,
     observe:impl FnMut(usize))->dre_relations::ScheduledPointerOutput{
     model.denoiser.run_pointer_with_remask_hooks(plan,pairs,cache,slots,context,initial,&config.schedule(),
-        None,&model.remask_decider,config.no_relation_label(),|_,output,_|output,observe)
+        None,&model.refinement_decider,config.no_relation_label(),|_,output,_|output,observe)
 }
 
 pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::output::ConstraintOutput>{

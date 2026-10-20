@@ -55,7 +55,7 @@ fn boundary_choices(head:&PointerHead,context:&SourcePointerContext,state:&Point
         pointers:logits.clone(),hidden:Tensor::zeros([batch,queries,hidden],&device),
     };
     let scorer=dre_relations::boundary_pair::BoundaryPairScorer::new(hidden,&device);
-    let candidates=scorer.candidates(head,context,state,&step);
+    let candidates=scorer.candidates(head,context,state,&step,None);
     if candidates.scored_roles.is_empty() {candidates.fixed_output()}
     else {scorer.forward(&candidates,&vec![false;candidates.scored_roles.len()])}
 }

@@ -36,6 +36,7 @@ use crate::sparse_global_attention::{
 use crate::state::{DenoiseSchedule, EVIDENCE, RELATION, SoftState, StepOutput};
 use crate::read::mixed_matmul;
 use crate::pointer::{SourcePointerContext, PointerHead, PointerLogits, PointerState, PointerStepOutput, position_features};
+use crate::remask::RetainedAnswer;
 
 /// Query density is recorded in each checkpoint. Production fills its ratio from training-only counts.
 #[derive(Config, Debug)]
@@ -158,6 +159,7 @@ impl AnnotationDenoiserConfig {
             pointer_head: PointerHead::new(h, device),
             source_query: embedding.init([h], device),
             source_query_position: LinearConfig::new(h, h).with_bias(false).init(device),
+            retained_markers: Initializer::Zeros.init([4,h], device),
             hidden: h,
             labels: self.labels,
             max_refinement_steps: self.max_refinement_steps,
@@ -200,6 +202,8 @@ pub struct AnnotationDenoiser {
     pub pointer_head: PointerHead,
     pub source_query: Param<Tensor<1>>,
     pub source_query_position: Linear,
+    /// Distinguishes model-retained context from externally supplied observations.
+    pub retained_markers: Param<Tensor<2>>,
     hidden: usize,
     labels: usize,
     max_refinement_steps: usize,
@@ -308,19 +312,24 @@ impl AnnotationDenoiser {
 
     /// `q_s` for every slot, `[B, M, h]` (§6.3).
     pub fn queries(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors, state: &SoftState) -> Tensor<3> {
-        self.queries_impl(pairs, cache, slots, state, None)
+        self.queries_impl(pairs, cache, slots, state, None, None)
     }
 
-    /// Pointer-mode query assembly for compact active-slot inference.
+    /// Ordinary pointer-mode query assembly, without model-retained context.
     pub fn queries_pointer(
         &self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
         state: &SoftState, pointers: &PointerState, bank: &SourcePointerContext,
     ) -> Tensor<3> {
-        self.queries_impl(pairs, cache, slots, state, Some((pointers, bank)))
+        self.queries_impl(pairs, cache, slots, state, Some((pointers, bank)), None)
+    }
+
+    pub fn queries_pointer_retained(&self,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,
+        state:&SoftState,pointers:&PointerState,bank:&SourcePointerContext,retained:&RetainedAnswer,masked:&Tensor<3>)->Tensor<3> {
+        self.queries_impl(pairs,cache,slots,state,Some((pointers,bank)),Some((retained,masked)))
     }
 
     fn queries_impl(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors, state: &SoftState,
-        pointers: Option<(&PointerState, &SourcePointerContext)>) -> Tensor<3> {
+        pointers: Option<(&PointerState, &SourcePointerContext)>,retained:Option<(&RetainedAnswer,&Tensor<3>)>) -> Tensor<3> {
         let (b, m, h) = (slots.batch, slots.slots_per_row, self.hidden);
         let labels = self.labels;
         debug_assert_eq!(pairs.pairs.dims(),[b,m,h]);
@@ -348,19 +357,40 @@ impl AnnotationDenoiser {
             state.relation.clone().mask_fill(relation_rho.clone().equal_elem(0.0), 0.0)
                 .reshape([b * m, labels]), self.relation_labels.val(), self.mixed,
         ).reshape([b, m, h]);
-        let relation = soft(&self.relation_mask, relation_rho, relation_expected);
+        let mut relation = soft(&self.relation_mask, relation_rho, relation_expected);
         let evidence_rho = visible(EVIDENCE);
         let hidden_evidence = evidence_rho.clone().equal_elem(0.0);
-        let start = soft(
+        let mut start = soft(
             &self.evidence_start_mask,
             evidence_rho.clone(),
             mixed_matmul(state.evidence_start.clone().mask_fill(hidden_evidence.clone(), 0.0), cache.evidence_values.clone(), self.mixed),
         );
-        let end = soft(&self.evidence_end_mask, evidence_rho, mixed_matmul(
+        let mut end = soft(&self.evidence_end_mask, evidence_rho, mixed_matmul(
             state.evidence_end.clone().mask_fill(hidden_evidence, 0.0), cache.evidence_values.clone(), self.mixed,
         ));
+        if let Some((retained,masked))=retained {
+            let visible=|field:usize,action:usize|retained.filled.clone().slice([0..b,0..m,field..field+1])
+                .bool_and(masked.clone().slice([0..b,0..m,action..action+1]).lower_elem(0.5)).bool_and(invalid.clone().bool_not());
+            let marker=|field:usize|self.retained_markers.val().slice([field..field+1]).reshape([1,1,h]);
+            let shown=visible(0,0);
+            let labels=retained.value.clone().slice([0..b,0..m,0..1]).mask_fill(shown.clone().bool_not(),0).reshape([b*m]);
+            let value=self.relation_labels.val().select(0,labels).reshape([b,m,h])+marker(0);
+            relation=relation.mask_where(shown.expand([b,m,h]),value);
+            let shown=visible(3,5);
+            let rows=Tensor::<1,Int>::arange(0..b as i64,&pairs.pairs.device()).reshape([b,1]).mul_scalar(slots.tokens as i64);
+            let evidence=|factor:usize| {
+                let token=retained.value.clone().slice([0..b,0..m,factor..factor+1])
+                    .mask_fill(shown.clone().bool_not(),0).reshape([b,m])+rows.clone();
+                cache.evidence_values.clone().reshape([b*slots.tokens,h]).select(0,token.reshape([b*m])).reshape([b,m,h])+marker(3)
+            };
+            start=start.mask_where(shown.clone().expand([b,m,h]),evidence(9));
+            end=end.mask_where(shown.clone().expand([b,m,h]),evidence(10));
+        }
         let (subject, object) = match pointers {
-            Some((state, bank)) if slots.source_queries => self.pointer_head.fields(state, bank),
+            Some((state, bank)) if slots.source_queries => match retained {
+                Some((retained,masked))=>self.pointer_head.fields_retained(state,bank,retained,masked,&self.retained_markers.val()),
+                None=>self.pointer_head.fields(state,bank),
+            },
             _ => {
                 let (subject, object) = slots.gather_pair_entities(pairs.entities.clone());
                 (subject.reshape([b, m, h]), object.reshape([b, m, h]))
@@ -392,17 +422,24 @@ impl AnnotationDenoiser {
         state: &SoftState,
         slot_chunk: usize,
     ) -> StepOutput {
-        self.step_impl(pairs, cache, slots, state, slot_chunk, None).0
+        self.step_impl(pairs, cache, slots, state, slot_chunk, None, None).0
     }
 
     pub fn step_pointer(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
         state: &SoftState, pointers: &PointerState, bank: &SourcePointerContext, slot_chunk: usize) -> PointerStepOutput {
-        let (annotations, pointers, hidden) = self.step_impl(pairs, cache, slots, state, slot_chunk, Some((pointers, bank)));
+        let (annotations, pointers, hidden) = self.step_impl(pairs, cache, slots, state, slot_chunk, Some((pointers, bank)), None);
         PointerStepOutput { annotations, pointers: pointers.expect("pointer heads requested"), hidden: hidden.expect("pointer hidden requested") }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_pointer_retained(&self,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,state:&SoftState,
+        pointers:&PointerState,bank:&SourcePointerContext,retained:&RetainedAnswer,masked:&Tensor<3>,slot_chunk:usize)->PointerStepOutput {
+        let (annotations,pointers,hidden)=self.step_impl(pairs,cache,slots,state,slot_chunk,Some((pointers,bank)),Some((retained,masked)));
+        PointerStepOutput {annotations,pointers:pointers.expect("pointer heads requested"),hidden:hidden.expect("pointer hidden requested")}
+    }
+
     fn step_impl(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
-        state: &SoftState, slot_chunk: usize, pointers: Option<(&PointerState, &SourcePointerContext)>)
+        state: &SoftState, slot_chunk: usize, pointers: Option<(&PointerState, &SourcePointerContext)>,retained:Option<(&RetainedAnswer,&Tensor<3>)>)
         -> (StepOutput, Option<PointerLogits>, Option<Tensor<3>>) {
         assert!(slot_chunk > 0, "slot_chunk must be positive");
         let _profile = dre_core::profile::component("denoiser_forward", || cache.evidence_values.device());
@@ -429,7 +466,7 @@ impl AnnotationDenoiser {
         let query_profile = dre_core::profile::component("denoiser_queries", || cache.evidence_values.device());
         let query_profile_exp004 = dre_core::profile::exp004("denoiser_query_fields", &pairs.pairs)
             .map(|profile| profile.dimensions(t, m, slots.graph_edges.dims()[0]));
-        let q = self.queries_impl(pairs, cache, slots, state, pointers);
+        let q = self.queries_impl(pairs, cache, slots, state, pointers, retained);
         if let Some(profile) = query_profile_exp004 { profile.finish(&q); }
         drop(query_profile);
         let attention_profile = dre_core::profile::component("sparse_attention_early", || cache.evidence_values.device());

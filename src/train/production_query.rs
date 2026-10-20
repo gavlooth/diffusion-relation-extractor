@@ -11,30 +11,38 @@ mod head_targets;
 mod learned_heads;
 #[path="production_remask_targets.rs"]
 mod remask_targets;
+#[path="production_refinement_rng.rs"]
+mod refinement_rng;
+
+pub(super) const POLICY_METRIC_COLUMNS:usize=remask_targets::POLICY_METRIC_COLUMNS;
 
 pub(crate) struct JointObjective {
     pub total:Tensor<1>,pub relation:Tensor<1>,pub evidence:Tensor<1>,pub pointer:Tensor<1>,
     pub mention:Tensor<1>,pub energy:Tensor<1>,
     pub boundary_pair:Tensor<1>,pub fact_output:Tensor<1>,pub duplicate_fact:Tensor<1>,pub same_entity:Tensor<1>,
-    pub remask:Tensor<1>,pub settled:Tensor<1>,
+    pub acceptance:Tensor<1>,pub replacement:Tensor<1>,pub keep_outcome:Tensor<1>,pub remask_outcome:Tensor<1>,
     /// Diagnostic only: same physical-mode/document-weighted sum as the Fact loss, not a pooled F1.
     pub fact_output_soft_f1:Tensor<1>,
-    pub head_known:[usize;6],pub head_positive:[usize;6],pub tokens:usize,pub slots:usize,
-    pub remask_known:[[usize;6];8],pub remask_positive:[[usize;6];8],
-    pub settled_known:[usize;8],pub settled_positive:[usize;8],pub policy_metric_counts:Tensor<2>,
+    pub head_known:[usize;8],pub head_positive:[usize;8],pub tokens:usize,pub slots:usize,
+    pub acceptance_known:[[usize;4];8],pub acceptance_positive:[[usize;4];8],
+    pub replacement_known:[[usize;4];8],pub replacement_positive:[[usize;4];8],
+    pub outcome_known:[[[usize;6];2];7],pub outcome_positive:[[[usize;6];2];7],pub policy_metric_counts:Tensor<2>,
+    pub policy_assignment_mismatches:usize,pub policy_assignment_queries:usize,
     pub matched:usize,pub overflow:usize,pub unavailable:usize,pub supervised:usize,
     pub unavailable_mentions:usize,
     pub proposed_documents:usize,pub provided_documents:usize,
 }
 
 impl JointObjective {
-    fn zero(device:&Device,tokens:usize)->Self {
+    pub(super) fn zero(device:&Device,tokens:usize)->Self {
         let zero=||Tensor::zeros([1],device);
         Self {total:zero(),relation:zero(),evidence:zero(),pointer:zero(),mention:zero(),energy:zero(),
-            boundary_pair:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),remask:zero(),settled:zero(),
+            boundary_pair:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),
+            acceptance:zero(),replacement:zero(),keep_outcome:zero(),remask_outcome:zero(),
             fact_output_soft_f1:zero(),
-            head_known:[0;6],head_positive:[0;6],remask_known:[[0;6];8],remask_positive:[[0;6];8],
-            settled_known:[0;8],settled_positive:[0;8],policy_metric_counts:Tensor::zeros([8,14],device),
+            head_known:[0;8],head_positive:[0;8],acceptance_known:[[0;4];8],acceptance_positive:[[0;4];8],
+            replacement_known:[[0;4];8],replacement_positive:[[0;4];8],outcome_known:[[[0;6];2];7],outcome_positive:[[[0;6];2];7],
+            policy_metric_counts:Tensor::zeros([8,POLICY_METRIC_COLUMNS],device),policy_assignment_mismatches:0,policy_assignment_queries:0,
             tokens,slots:0,matched:0,overflow:0,unavailable:0,unavailable_mentions:0,supervised:0,
             proposed_documents:0,provided_documents:0}
     }
@@ -115,11 +123,39 @@ struct PackedDocument {
     example:usize,row:usize,document:usize,first_token:usize,
     queries:std::ops::Range<usize>,provided:bool,
 }
+fn document_matching(model:&RelationExtractor,config:&RelationExtractorConfig,context:&SourcePointerContext,
+    output:&dre_relations::pointer::PointerStepOutput,document:&PackedDocument,gold:&[QueryGold],
+    profile_context:profile::Context)->Result<QueryMatching,String> {
+    if !gold.iter().any(|target|!target.subject.is_empty()&&!target.object.is_empty()) {
+        return Ok(QueryMatching {unavailable_gold:gold.len(),..Default::default()});
+    }
+    let detached=output.pointers.without_autodiff().slot_view(document.row,document.queries.clone());
+    let detached_context=context.without_autodiff().slot_view(document.row,document.queries.clone());
+    let head=model.denoiser.pointer_head.valid();
+    let scores_profile=profile::begin("matching_scores_and_gold_byte_readbacks",profile_context);
+    let scores=QueryScoreCache::new(&head,output.annotations.relation.clone().inner()
+        .slice([document.row..document.row+1,document.queries.clone()]),&detached,&detached_context,gold,config.train.slot_chunk);
+    profile::finish_host(scores_profile);
+    let hungarian_profile=profile::begin("hungarian_cpu",profile_context);
+    let matching=match_queries(gold,&(0..document.queries.len()).collect::<Vec<_>>(),
+        |query,label|scores.relation_nll(query,label),|query,field,endpoint|scores.endpoint_nll(query,field,endpoint))?;
+    profile::finish_host(hungarian_profile);Ok(matching)
+}
+
+fn assignment_mismatches(first:&QueryMatching,last:&QueryMatching,queries:usize)->usize {
+    let mut identities=vec![None;queries];
+    for matched in &first.matches {identities[matched.query]=Some(matched.gold);}
+    let mut mismatches=first.matches.len();
+    for matched in &last.matches {
+        match identities[matched.query] {Some(gold) if gold==matched.gold=>mismatches-=1,None=>mismatches+=1,_=>{}}
+    }
+    mismatches
+}
 
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    physical:&PlannedMicrobatch,step:usize,rng_seed:u64,pad:u32,logical_documents:usize,device:&Device)->Result<JointObjective,String> {
+    physical:&PlannedMicrobatch,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,logical_documents:usize,device:&Device)->Result<JointObjective,String> {
     if let Some(empty)=empty_partial_batch(examples,physical,device) {return Ok(empty);}
     let placement=&physical.placement;
     let real_documents=placement.iter().map(Vec::len).sum::<usize>();
@@ -228,14 +264,15 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
             }
         }
         profile::finish_host(gold_profile);
+        let exploration_flips=refinement_rng::exploration_flips(config,examples,&documents,plan,provided,step,occurrence_offset,device);
         let chain_profile=profile::begin("refinement_chain_forward",mode_context);
         let refinement=model.denoiser.joint_query_forward(QueryForwardInputs {plan,slots:&slots,pairs:&pairs,
-            cache:&cache,context:&context,observed:&observed},&config.schedule(),&config.train.denoiser,
-            &model.remask_decider,config.no_relation_label())?;
+            cache:&cache,context:&context,observed:&observed,exploration_flips:Some(&exploration_flips)},&config.schedule(),&config.train.denoiser,
+            &model.refinement_decider,config.no_relation_label())?;
         profile::finish(chain_profile,|buffers| {
             for round in &refinement.rounds {
                 let output=&round.output;
-                buffers.push(round.remask.field_logits.clone());buffers.push(round.remask.settled_logits.clone());
+                buffers.push(round.acceptance_logits.clone());if let Some(logits)=&round.outcome_logits {buffers.push(logits.clone());}
                 buffers.push(output.annotations.relation.clone());buffers.push(output.annotations.evidence_start.clone());
                 buffers.push(output.annotations.evidence_end.clone());
                 for field in 0..4 {
@@ -245,6 +282,8 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
             }
         });
         let mut supervision=vec![QuerySupervision::default();placement.len()*plan.slots_per_row()];
+        let mut policy_supervision=if provided {Vec::new()}else{supervision.clone()};
+        let mut policy_spans=remask_targets::PolicySpans::new();
         let mut boundary_gold=learned_heads::BoundaryGoldSpans::new();
         let mut omitted_gold=learned_heads::OmittedGold::new();
         let mut packed_indices=Vec::new();let mut loss_documents=Vec::new();
@@ -262,20 +301,27 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
             if !provided {
                 let entities=entity_spans(example,&context,document.row,document.document);
                 let (gold_identities,gold)=released_gold(example,&entities,config,document.first_token);
-                let matching=if gold.iter().any(|target|!target.subject.is_empty()&&!target.object.is_empty()) {
-                    let output=&refinement.rounds.last().expect("eight refinement rounds").output;
-                    let detached=output.pointers.without_autodiff().slot_view(document.row,document.queries.clone());
-                    let detached_context=context.without_autodiff().slot_view(document.row,document.queries.clone());
-                    let head=model.denoiser.pointer_head.valid();
-                    let scores_profile=profile::begin("matching_scores_and_gold_byte_readbacks",doc_context);
-                    let scores=QueryScoreCache::new(&head,output.annotations.relation.clone().inner()
-                        .slice([document.row..document.row+1,document.queries.clone()]),&detached,&detached_context,&gold,config.train.slot_chunk);
-                    profile::finish_host(scores_profile);
-                    let hungarian_profile=profile::begin("hungarian_cpu",doc_context);
-                    let matching=match_queries(&gold,&(0..queries).collect::<Vec<_>>(),
-                        |query,label|scores.relation_nll(query,label),|query,field,endpoint|scores.endpoint_nll(query,field,endpoint))?;
-                    profile::finish_host(hungarian_profile);matching
-                } else {QueryMatching {unavailable_gold:gold.len(),..Default::default()}};
+                let policy_matching=document_matching(model,config,&context,&refinement.rounds[0].output,document,&gold,doc_context)?;
+                let matching=document_matching(model,config,&context,&refinement.rounds.last().expect("eight refinement calls").output,
+                    document,&gold,doc_context)?;
+                result.policy_assignment_mismatches+=assignment_mismatches(&policy_matching,&matching,queries);
+                result.policy_assignment_queries+=queries;
+                let start=document.row*plan.slots_per_row()+document.queries.start;
+                let policy_document=&mut policy_supervision[start..start+queries];
+                if example.record.source=="redocred"&&policy_matching.unavailable_gold==0 {
+                    for target in policy_document.iter_mut() {
+                        target.labels=vec![config.no_relation_label()];target.relation_weight=config.train.denoiser.no_relation_weight;
+                    }
+                }
+                for matched in &policy_matching.matches {
+                    let target=&gold[matched.gold];
+                    let weight=if target.label==config.no_relation_label() {config.train.denoiser.no_relation_weight}else{1.0};
+                    policy_document[matched.query]=QuerySupervision {labels:vec![target.label],evidence:target.evidence.clone(),relation_weight:weight};
+                    policy_spans.insert((document.row,document.queries.start+matched.query,0),
+                        learned_heads::raw_gold_spans(&context,document.row,&target.subject));
+                    policy_spans.insert((document.row,document.queries.start+matched.query,1),
+                        learned_heads::raw_gold_spans(&context,document.row,&target.object));
+                }
                 result.matched+=matching.matches.len();result.overflow+=matching.overflow_gold;result.unavailable+=matching.unavailable_gold;
                 if matching.overflow_gold>0 {
                     omitted_gold.insert((document.row,document.document),learned_heads::omitted_identities(&gold_identities,&gold,&matching));
@@ -338,7 +384,9 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         let mut rngs=packed_indices.iter().map(|&packed|StdRng::seed_from_u64(
             seed(rng_seed,step,documents[packed].example))).collect::<Vec<_>>();
         profile::finish_host(targets_profile);
-        let policy_gold=remask_targets::gold_fields(&context,&targets,&loss_documents,&packed_indices,&documents,
+        let policy_targets=(!provided).then(||
+            RelationTargets::from_queries(plan,&policy_supervision,config.ontology.labels.len(),config.no_relation_label()));
+        let policy_gold=remask_targets::gold_fields(&context,policy_targets.as_ref().unwrap_or(&targets),&policy_spans,&packed_indices,&documents,
             examples,&observed,plan.slots_per_row());
         let policy=remask_targets::objective(&refinement,&context,&slots,&policy_gold,mode_context)?;
         let heads=learned_heads::objective(learned_heads::LearnedHeadInputs {model,config,plan,pairs:&pairs,context:&context,
@@ -350,15 +398,22 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         result.fact_output_soft_f1=result.fact_output_soft_f1+heads.fact_soft_f1*head_weight;
         result.duplicate_fact=result.duplicate_fact+heads.duplicate*head_weight;
         result.same_entity=result.same_entity+heads.entity*head_weight;
-        result.remask=result.remask+policy.remask*head_weight;
-        result.settled=result.settled+policy.settled*head_weight;
+        result.acceptance=result.acceptance+policy.acceptance*head_weight;
+        result.replacement=result.replacement+policy.replacement*head_weight;
+        result.keep_outcome=result.keep_outcome+policy.keep_outcome*head_weight;
+        result.remask_outcome=result.remask_outcome+policy.remask_outcome*head_weight;
         result.policy_metric_counts=result.policy_metric_counts+policy.metric_counts;
-        for index in 0..2 {result.head_known[4+index]+=policy.known[index];result.head_positive[4+index]+=policy.positive[index];}
-        for round in 0..8 {
-            result.settled_known[round]+=policy.settled_known[round];result.settled_positive[round]+=policy.settled_positive[round];
-            for field in 0..6 {result.remask_known[round][field]+=policy.known_by_round[round][field];
-                result.remask_positive[round][field]+=policy.positive_by_round[round][field];}
-        }
+        for index in 0..4 {result.head_known[4+index]+=policy.known[index];result.head_positive[4+index]+=policy.positive[index];}
+        for round in 0..8 {for role in 0..4 {
+            result.acceptance_known[round][role]+=policy.acceptance_known[round][role];
+            result.acceptance_positive[round][role]+=policy.acceptance_positive[round][role];
+            result.replacement_known[round][role]+=policy.replacement_known[round][role];
+            result.replacement_positive[round][role]+=policy.replacement_positive[round][role];
+        }}
+        for round in 0..7 {for arm in 0..2 {for field in 0..6 {
+            result.outcome_known[round][arm][field]+=policy.outcome_known[round][arm][field];
+            result.outcome_positive[round][arm][field]+=policy.outcome_positive[round][arm][field];
+        }}}
         result.supervised+=policy.known.iter().sum::<usize>();
         for index in 0..4 {result.head_known[index]+=heads.known[index];result.head_positive[index]+=heads.positive[index];}
         result.supervised+=heads.known.iter().sum::<usize>();
@@ -384,7 +439,7 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
     }
     result.total=result.relation.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
         +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
-        +result.remask.clone()+result.settled.clone();
+        +result.acceptance.clone()+result.replacement.clone()+result.keep_outcome.clone()+result.remask_outcome.clone();
     Ok(result)
 }
 
@@ -409,6 +464,19 @@ mod exp004_tests {
             OntologyConfig::new(vec!["NO_RELATION".into(),"redocred:r".into()],"NO_RELATION".into()));
         let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
         (prepare_example(record(),&tokenizer,&labels,4096).unwrap().unwrap(),config)
+    }
+
+    #[test]
+    fn exp004_policy_assignment_mismatch_tracks_query_identity_not_chosen_mention_cpu() {
+        use dre_relations::training::query::QueryMatch;
+        let span=|byte_offset|SpanTarget {start:PointerEndpoint {token:0,byte_offset},end:PointerEndpoint {token:1,byte_offset}};
+        let first=QueryMatching {matches:vec![
+            QueryMatch {query:0,gold:0,subject:span(0),object:span(0)},
+            QueryMatch {query:1,gold:1,subject:span(0),object:span(0)}],..Default::default()};
+        let mut last=first.clone();last.matches[0].subject=span(1);
+        assert_eq!(assignment_mismatches(&first,&last,4),0,"another mention of the same assigned entity is not an identity switch");
+        last.matches[0].gold=1;last.matches[1].gold=0;assert_eq!(assignment_mismatches(&first,&last,4),2);
+        last.matches[0].query=2;assert_eq!(assignment_mismatches(&first,&last,4),3,"matched-to-unmatched switches count both affected queries");
     }
 
     #[test]

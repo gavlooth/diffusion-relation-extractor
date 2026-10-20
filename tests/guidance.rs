@@ -51,8 +51,10 @@ fn exp004_mandatory_hard_projection_keeps_positive_facts_with_energy_on_or_off_g
     model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_floats([8.0],&device)));
     model.duplicate_fact_detector.output.weight=Param::from_tensor(Tensor::zeros(model.duplicate_fact_detector.output.weight.val().dims(),&device));
     model.duplicate_fact_detector.output.bias=Some(Param::from_tensor(Tensor::from_floats([-8.0],&device)));
-    model.remask_decider.output.weight=Param::from_tensor(Tensor::zeros(model.remask_decider.output.weight.val().dims(),&device));
-    model.remask_decider.output.bias=Some(Param::from_tensor(Tensor::from_floats([-8.0;7],&device)));
+    model.refinement_decider.acceptance_output.weight=Param::from_tensor(Tensor::zeros(model.refinement_decider.acceptance_output.weight.val().dims(),&device));
+    model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::from_floats([-8.0;8],&device)));
+    model.refinement_decider.outcome_output.weight=Param::from_tensor(Tensor::zeros(model.refinement_decider.outcome_output.weight.val().dims(),&device));
+    model.refinement_decider.outcome_output.bias=Some(Param::from_tensor(Tensor::zeros([12],&device)));
     model.energy.local.weight=Param::from_tensor(Tensor::zeros([512,3],&device));
     model.energy.local.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,-1.0,1.0],&device)));
     model.energy.interaction.weight=Param::from_tensor(Tensor::zeros([3,3],&device));
@@ -70,6 +72,14 @@ fn exp004_mandatory_hard_projection_keeps_positive_facts_with_energy_on_or_off_g
         assert!(output.output.source_text_unchanged);assert!(output.step_checks.iter().all(|s|s.source_unchanged&&s.input_ids_unchanged));
         assert_eq!(output.average_refinement_steps,8.0);
     }
+    extractor.model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::from_floats(
+        [8.0,-8.0,-8.0,-8.0,-8.0,-8.0,-8.0,-8.0],&extractor.model.refinement_decider.acceptance_output.weight.val().device())));
+    let retained=extractor.extract("retained","Alice Acme".as_bytes(),&mentions).unwrap();
+    assert_eq!(retained.output.relations.len(),1,"mandatory antisymmetry may reject, not relabel, a retained fact");
+    assert!(retained.slots.iter().all(|slot|slot.predicate_id=="toy:a"));
+    assert_eq!(retained.slots.iter().filter(|slot|slot.emitted).count(),1);
+    extractor.model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::from_floats(
+        [-8.0;8],&extractor.model.refinement_decider.acceptance_output.weight.val().device())));
     extractor.config.guidance.energy_enabled=false;
     extractor.config.guidance.max_component_slots=1;
     let fallback=extractor.extract("dense","Alice Acme".as_bytes(),&mentions).unwrap();

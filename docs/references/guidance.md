@@ -126,13 +126,20 @@ With the learned output heads (spec §6.2.2), the final hard projection is
 `FactProjection` holds `solution: ConstraintSolution`, `repaired: Vec<usize>` (facts changed by a hard repair) and
 `limited_search_conflicts: Vec<usize>`. Invalid metadata returns an error and never panics.
 
-- **Objective, exact components.** Lexicographic: first the sum of `FactOutputDecider` probabilities of the retained
-  facts, then the number of retained facts, then the positive relation posterior/energy score. The model's
+**Retained answers (EXP-004-A3).** The caller restricts a retained positive relation to that exact label before
+hard projection. The solver may reject an infeasible retained fact but cannot choose another predicate.
+Only unretained labels retain the positive-alternative search below. Retained NO_RELATION has no fact row.
+Source spans and evidence likewise stay fixed unless the refinement acceptance/replacement decision changes them.
+The common eight-live-call rollout and writing-call confidence features are specified in [`refinement.md`](refinement.md).
+
+- **Objective, exact components.** Lexicographic: first the sum of `FactOutputDecider` probabilities of the kept
+  facts, then the number of kept facts, then the positive relation posterior/energy score. The model's
   `NO_RELATION` score is ignored as an objective term; a positive label with score `-inf` (underflow) is still
   allowed. `NO_RELATION` is used only as a constraint repair: if some all-positive assignment is feasible, the exact
-  solution drops no fact, and positive alternatives are relabelled before any repair.
+  solution drops no fact, and an unretained fact's positive alternatives are tried before any repair. A retained
+  fact has exactly one allowed positive label, so its only repair is rejection.
 - **Dense components.** A greedy pass in order of `FactOutputDecider` probability (descending, then fact index)
-  tries every allowed positive label for each extension; a fact that cannot be added without a conflict is listed
+  tries every allowed positive label for each extension (one label for a retained fact); a fact that cannot be added without a conflict is listed
   in `limited_search_conflicts`. That list means a local extension conflict, not a proof that no global assignment
   exists. The result is always hard-valid.
 - **Entities and rules.** Structural rules (cardinality, exclusion, antisymmetry) use the union of the learned

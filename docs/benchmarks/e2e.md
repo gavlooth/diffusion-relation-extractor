@@ -1,6 +1,6 @@
 # End-to-end checkpoint referee
 
-Current deployment target: `proposed_entities` with EXP-004 full-source boundary queries and the five jointly trained heads under `learned_output_heads_v2`. BoundaryPairScorer, FactOutputDecider, DuplicateFactDetector and SameEntityLinker decode the result; RemaskDecider learns field visibility and slot settling. Extraction defaults to8 rounds, with settled base states frozen. `provided_entities` remains a fixed-input diagnostic. These are the only extraction modes; the former proposer, learned span scorer, shortlist caps, separate masked-pointer mode and hand-set Adaptive policy have been removed. Measured rows below that predate this policy remain historical.
+Current source target: `proposed_entities` with EXP-004 full-source boundary queries under `learned_output_heads_v3`. BoundaryPairScorer, FactOutputDecider, DuplicateFactDetector and SameEntityLinker decode the result; RefinementDecider separates retained-answer acceptance/replacement from next-proposal keep/remask outcomes. Every real slot executes eight calls, with no freezing or early exit. `provided_entities` remains a fixed-input diagnostic. The existing production run remains on v2 until explicit import/deployment. A3 has CPU and import-CLI verification, not CUDA throughput or extraction-quality results; see `docs/references/refinement.md`. Measured rows below remain historical.
 
 ## Reproducible command
 

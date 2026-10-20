@@ -93,8 +93,10 @@ fn validation_and_extraction_share_full_graph_and_pointer_endpoint_scoring() {
     model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_floats([10.0],&device)));
     model.duplicate_fact_detector.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
     model.duplicate_fact_detector.output.bias=Some(Param::from_tensor(Tensor::from_floats([-10.0],&device)));
-    model.remask_decider.output.weight=Param::from_tensor(Tensor::zeros([512,7],&device));
-    model.remask_decider.output.bias=Some(Param::from_tensor(Tensor::full([7],-10.0,&device)));
+    model.refinement_decider.acceptance_output.weight=Param::from_tensor(Tensor::zeros([512,8],&device));
+    model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::full([8],-10.0,&device)));
+    model.refinement_decider.outcome_output.weight=Param::from_tensor(Tensor::zeros([512,12],&device));
+    model.refinement_decider.outcome_output.bias=Some(Param::from_tensor(Tensor::zeros([12],&device)));
     // A uniform start distribution cannot identify the gold object in this fixture.
     for query in [&mut model.denoiser.pointer_head.subject_start_query,&mut model.denoiser.pointer_head.subject_end_query,
         &mut model.denoiser.pointer_head.object_start_query,&mut model.denoiser.pointer_head.object_end_query] {
@@ -147,7 +149,7 @@ fn replay_step(mut model:RelationExtractor,mut optimizer:ModuleOptimizer,config:
     let examples=loader.next_batch(2).unwrap();assert!(!examples.is_empty());
     let physical=phase2_plans(&examples,config,&state.packing,state.next_step,state.rng_seed).unwrap();assert_eq!(physical.len(),1);
     device.seed(seed(state.rng_seed,state.next_step,0));
-    let objective=phase2_objective(&model,config,&examples,&physical[0],state.next_step,state.rng_seed,3,examples.len(),device).unwrap();
+    let objective=phase2_objective(&model,config,&examples,&physical[0],state.next_step,state.rng_seed,0,3,examples.len(),device).unwrap();
     let loss=objective.total;
     let parts=host(Tensor::cat(vec![loss.clone().inner(),objective.relation.inner(),objective.evidence.inner(),
         objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),objective.boundary_pair.inner(),

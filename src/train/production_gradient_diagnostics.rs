@@ -91,9 +91,10 @@ impl ModuleVisitor for GroupNorms<'_> {
 }
 
 /// Weighted terms of [`JointObjective`], in the order they are reported; their sum is the training loss.
-pub(super) const COMPONENTS: [&str; 11] = [
+pub(super) const COMPONENTS: [&str; 13] = [
     "relation", "evidence", "pointer", "mention", "energy",
-    "boundary_pair", "fact_output", "duplicate_fact", "same_entity", "remask", "settled",
+    "boundary_pair", "fact_output", "duplicate_fact", "same_entity",
+    "acceptance", "replacement", "keep_outcome", "remask_outcome",
 ];
 
 /// One reported term of the objective (`"total"` is the training loss itself).
@@ -108,8 +109,10 @@ pub(super) fn objective_component(objective: &JointObjective, component: &str) -
         "fact_output" => objective.fact_output.clone(),
         "duplicate_fact" => objective.duplicate_fact.clone(),
         "same_entity" => objective.same_entity.clone(),
-        "remask" => objective.remask.clone(),
-        "settled" => objective.settled.clone(),
+        "acceptance" => objective.acceptance.clone(),
+        "replacement" => objective.replacement.clone(),
+        "keep_outcome" => objective.keep_outcome.clone(),
+        "remask_outcome" => objective.remask_outcome.clone(),
         "total" => objective.total.clone(),
         other => panic!("unknown objective component {other}"),
     }
@@ -120,7 +123,8 @@ pub(super) fn replay_objective(objective:JointObjective,component:&str)->Result<
     let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.relation.inner(),
         objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
         objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
-        objective.remask.inner(),objective.settled.inner(),objective.policy_metric_counts.inner().flatten::<1>(0,1),
+        objective.acceptance.inner(),objective.replacement.inner(),objective.keep_outcome.inner(),objective.remask_outcome.inner(),
+        objective.policy_metric_counts.inner().flatten::<1>(0,1),
         objective.fact_output_soft_f1.inner()],0));
     drop(objective.total);
     if values.iter().any(|value|!value.is_finite()) {return Err(format!("nonfinite objective readback: {values:?}"));}
@@ -228,7 +232,7 @@ pub(super) fn component_norms(
                 "batch_hash":hash,"component":component,"microbatch":micro}))?;
             recovery.enter(&hash,state.next_step,physical,examples);
             device.seed(seed(state.rng_seed,state.next_step,micro));
-            let objective=phase2_objective(model,config,examples,physical,state.next_step,state.rng_seed,pad,examples.len(),device)?;
+            let objective=phase2_objective(model,config,examples,physical,state.next_step,state.rng_seed,0,pad,examples.len(),device)?;
             let (loss,weighted_loss)=replay_objective(objective,component)?;
             value+=weighted_loss;
             if !loss.is_tracked() {recovery.leave();continue;}
@@ -356,10 +360,10 @@ mod tests {
         assert_eq!(diagnostic_number(f64::INFINITY),json!("+Infinity"));
         assert_eq!(diagnostic_number(f64::NEG_INFINITY),json!("-Infinity"));
         assert_eq!(diagnostic_number(3.5),json!(3.5));
-        let mut components=[0.0;COMPONENTS.len()];components[0]=f64::NAN;components[10]=f64::INFINITY;
+        let mut components=[0.0;COMPONENTS.len()];components[0]=f64::NAN;components[12]=f64::INFINITY;
         let losses=loss_values(2.0,components);
-        assert_eq!(losses.as_object().unwrap().len(),12);assert_eq!(losses["total"],2.0);
-        assert_eq!(losses["relation"],"NaN");assert_eq!(losses["settled"],"+Infinity");assert_eq!(losses["pointer"],0.0);
+        assert_eq!(losses.as_object().unwrap().len(),14);assert_eq!(losses["total"],2.0);
+        assert_eq!(losses["relation"],"NaN");assert_eq!(losses["remask_outcome"],"+Infinity");assert_eq!(losses["pointer"],0.0);
     }
 
     #[test]

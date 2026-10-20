@@ -15,8 +15,10 @@ use dre_text::{Ontology, OverlayError};
 /// Relation labels of the synthetic task, `NO_RELATION` first (label index 0).
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
-/// Native EXP-004 bundles contain all five jointly learned output and refinement modules.
-pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v2";
+/// Native bundles contain retained-answer refinement and the four jointly learned output heads.
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v3";
+/// Exact indexing contract for the independent, replayable refinement exploration stream.
+pub const REFINEMENT_EXPLORATION_SEED_CONTRACT: &str = "update_example_document_slot_round_field_v1";
 
 /// spec §13 `text`.
 #[derive(Config, Debug)]
@@ -182,6 +184,14 @@ pub struct TrainConfig {
     /// Seed of batch sampling and the training refinement horizon.
     #[config(default = 3)]
     pub sampling_seed: u64,
+    /// Independent policy-action flip probability; zero enables deterministic greedy training.
+    #[config(default = 0.05)]
+    pub refinement_exploration_probability: f64,
+    /// Seed of the independent outcome-training action stream.
+    #[config(default = 4)]
+    pub refinement_exploration_seed: u64,
+    #[config(default = "REFINEMENT_EXPLORATION_SEED_CONTRACT.to_string()")]
+    pub refinement_exploration_seed_contract: String,
     #[config(default = 4000)]
     pub train_documents: usize,
     #[config(default = 96)]
@@ -279,6 +289,13 @@ impl RelationExtractorConfig {
         }
         if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
             return Err(ConfigError::Train("checkpoint does not contain the current learned output architecture".into()));
+        }
+        let probability=self.train.refinement_exploration_probability;
+        if !probability.is_finite() || !(0.0..=0.5).contains(&probability) {
+            return Err(ConfigError::Train("refinement exploration probability must be finite and in [0, 0.5]".into()));
+        }
+        if self.train.refinement_exploration_seed_contract != REFINEMENT_EXPLORATION_SEED_CONTRACT {
+            return Err(ConfigError::Train("unsupported refinement exploration seed contract".into()));
         }
         self.encoder.validate().map_err(|error| ConfigError::Encoder(error.to_string()))?;
         let check = |what, expected: usize, found: usize| {
@@ -398,12 +415,36 @@ mod tests {
         let mut value=serde_json::to_value(&config).unwrap();
         value.as_object_mut().unwrap().remove("learned_output_policy");
         assert!(serde_json::from_value::<RelationExtractorConfig>(value).is_err(),"old native architecture must not initialize new heads silently");
-        config.learned_output_policy="learned_output_heads_v1".into();
-        assert!(matches!(config.validate(),Err(ConfigError::Train(_))),"four-head bundles must not initialize the fifth head");
+        config.learned_output_policy="learned_output_heads_v2".into();
+        assert!(matches!(config.validate(),Err(ConfigError::Train(_))),"v2 checkpoints require explicit verified import");
         config.learned_output_policy="pre_learned_outputs".into();
         assert!(matches!(config.validate(),Err(ConfigError::Train(_))));
         config.learned_output_policy=LEARNED_OUTPUT_POLICY.into();
         config.validate().unwrap();
+    }
+
+    #[test]
+    fn refinement_exploration_is_persisted_and_validated() {
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
+        assert_eq!(config.train.refinement_exploration_probability,0.05);
+        assert_eq!(config.train.refinement_exploration_seed_contract,REFINEMENT_EXPLORATION_SEED_CONTRACT);
+        config.train.refinement_exploration_seed=123456;
+        for probability in [0.0,0.05,0.5] {
+            config.train.refinement_exploration_probability=probability;
+            let restored:RelationExtractorConfig=serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+            restored.validate().unwrap();
+            assert_eq!(restored.train.refinement_exploration_probability,probability);
+            assert_eq!(restored.train.refinement_exploration_seed,123456);
+            assert_eq!(restored.train.refinement_exploration_seed_contract,REFINEMENT_EXPLORATION_SEED_CONTRACT);
+        }
+        for probability in [-0.01,0.50001,f64::NAN,f64::INFINITY,f64::NEG_INFINITY] {
+            config.train.refinement_exploration_probability=probability;
+            assert!(matches!(config.validate(),Err(ConfigError::Train(_))));
+        }
+        config.train.refinement_exploration_probability=0.05;
+        config.train.refinement_exploration_seed_contract="different".into();
+        assert!(matches!(config.validate(),Err(ConfigError::Train(_))));
     }
 
     #[test]

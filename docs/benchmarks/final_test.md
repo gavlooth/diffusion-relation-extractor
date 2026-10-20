@@ -10,11 +10,11 @@
 ## Current use of `eval_modes --split test` (after EXP-004)
 
 Validation remains the default split. `--split test` evaluates the given native
-`learned_output_heads_v2` bundle in proposed/source-boundary and provided-entities modes,
+`learned_output_heads_v3` bundle in proposed/source-boundary and provided-entities modes,
 with the canonical-hash sample, metadata checks, overlength exclusion without replacement
-and document bootstrap described in the historical protocol. All five heads and the
-eight-round learned remask/settled policy are the default architecture, not optional
-attachments. Explicit final-test evaluation has no per-round validation curves or attribution
+and document bootstrap described in the historical protocol. The four output heads and
+eight-live-call retained-answer/outcome-remasking policy are the default source architecture,
+not optional attachments. Explicit final-test evaluation has no per-round validation curves or attribution
 passes. There is no fitting, operating-point change, calibration fitting or model selection
 on test. A final test of an EXP-004 checkpoint needs its own predeclared protocol and report;
 the diagnostic-overlap disclosure below still applies.

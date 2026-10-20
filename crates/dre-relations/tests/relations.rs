@@ -996,7 +996,7 @@ fn chain_config() -> AnnotationDenoiserConfig {
 #[allow(clippy::too_many_arguments)]
 fn joint_chain(
     denoiser: &AnnotationDenoiser,
-    decider: &RemaskDecider,
+    decider: &RefinementDecider,
     f: &Fixture,
     documents: &[Vec<DocumentEntities>],
     pairs: &PairFeatures,
@@ -1051,7 +1051,7 @@ fn joint_chain(
             start = end;
         }
     }
-    let inputs = QueryForwardInputs { plan: &f.plan, slots: &f.slots, pairs, cache, context: &context, observed: &observed };
+    let inputs = QueryForwardInputs { plan: &f.plan, slots: &f.slots, pairs, cache, context: &context, observed: &observed, exploration_flips: None };
     let refinement = denoiser.joint_query_forward(inputs, schedule, training, decider, 0).expect("joint refinement");
     (refinement, loss_documents, context)
 }
@@ -1071,7 +1071,7 @@ fn joint_training_step_preserves_source_and_observed_boundaries() {
     let schedule = chain_config().schedule();
     let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
     let denoiser = chain_config().init(&device);
-    let decider = RemaskDecider::new(HIDDEN, REFINEMENT_ROUNDS, &device);
+    let decider = RefinementDecider::new(HIDDEN, REFINEMENT_ROUNDS, &device);
     let pairs = encoder.forward(f.h_final.clone(), &f.slots);
     let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
     let before = (
@@ -1300,7 +1300,7 @@ fn joint_chain_scores_every_refinement() {
     let f = fixture(layout, &documents, 94, &device);
     let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
     let denoiser = chain_config().init(&device);
-    let decider = RemaskDecider::new(HIDDEN, REFINEMENT_ROUNDS, &device);
+    let decider = RefinementDecider::new(HIDDEN, REFINEMENT_ROUNDS, &device);
     let schedule = chain_config().schedule();
     let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
     let m = f.plan.slots_per_row();

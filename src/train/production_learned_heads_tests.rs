@@ -3,8 +3,8 @@ use super::*;
 use dre_relations::pointer::{PointerEndpoint,PointerState,PointerStepOutput};
 use dre_relations::training::query_chain::QueryRefinement;
 use dre_relations::{SoftState,StepOutput};
-use dre_relations::diffusion_scheduler::{RefinementRound,advance_with_remask};
-use dre_relations::remask::{RemaskFrame,REFINEMENT_ROUNDS};
+use dre_relations::diffusion_scheduler::refinement_transition;
+use dre_relations::remask::{RemaskFrame,RetainedAnswer,REFINEMENT_ROUNDS};
 
 struct Fixture {
     model:RelationExtractor,config:RelationExtractorConfig,example:ProductionExample,
@@ -13,7 +13,8 @@ struct Fixture {
     provided:bool,
 }
 fn fixture()->Fixture {fixture_in_mode(false)}
-fn fixture_in_mode(provided:bool)->Fixture {
+fn fixture_in_mode(provided:bool)->Fixture {fixture_with_retention(provided,false)}
+fn fixture_with_retention(provided:bool,retain_roles:bool)->Fixture {
     let device=Device::ndarray().autodiff();device.seed(20261019);
     let (mut example,mut config)=super::super::exp004_tests::example();
     let mut second=example.record.relations[0].clone();second.object=2;example.record.relations.push(second);
@@ -21,6 +22,9 @@ fn fixture_in_mode(provided:bool)->Fixture {
     config.denoiser.refinement_steps=8;config.denoiser.max_refinement_steps=8;
     config.guidance.energy_enabled=true;config.train.energy_rank_weight=0.1;
     let mut model=config.init(&device).unwrap();model.pairs=pair_parameters_for_phase(model.pairs,2);
+    let acceptance=if retain_roles {[-1000.0f32,1000.0,1000.0,-1000.0,-1000.0,-1000.0,-1000.0,-1000.0]}
+        else{[-1000.0;8]};
+    model.refinement_decider.acceptance_output.bias=Some(burn::module::Param::from_tensor(Tensor::from_data(acceptance,&device)));
     if !provided {
         // A common large FP32 bias makes finite scores tie without removing any score-weight gradient.
         // The stable first option then selects the controlled top-ranked source boundaries below.
@@ -51,9 +55,11 @@ fn fixture_in_mode(provided:bool)->Fixture {
     // Compose the exact public S1 -> dense-CSR oracle -> S2 -> head norm with the real weights.
     // The production CSR kernel has no ndarray dispatch in a downstream crate's unit tests.
     let mut pointers=initial_pointers.clone();let mut previous:Option<RemaskFrame>=None;
+    let mut retained=RetainedAnswer::empty(1,2,config.ontology.labels.len(),&device);
+    let mut masked=Tensor::zeros([1,2,6],&device);
     let mut rounds=Vec::with_capacity(REFINEMENT_ROUNDS);
     for round in 0..REFINEMENT_ROUNDS {
-    let query=model.denoiser.queries_pointer(&pairs,&cache,&slots,&annotations,&pointers,&context);
+    let query=model.denoiser.queries_pointer_retained(&pairs,&cache,&slots,&annotations,&pointers,&context,&retained,&masked);
     let outside=slots.outside_document(0..2);
     let first=model.denoiser.sparse_global_attention_1.forward(query,&cache.early_bank,outside.clone());
     let adjacency=Tensor::<3,Bool>::from_data(TensorData::new(plan.dense_adjacency(),[1,2,2]),&device);
@@ -73,21 +79,13 @@ fn fixture_in_mode(provided:bool)->Fixture {
         control_endpoints(&model.denoiser.pointer_head,&context,&mut logits,&endpoints);
     }
     let output=PointerStepOutput {annotations:output_annotations,pointers:logits,hidden};
-    let evaluated=model.remask_decider.evaluate_round(&output,&pointers,previous.as_ref(),config.no_relation_label(),
-        context.none,&slots.slot_valid,round);
-    let (next,next_pointers)=advance_with_remask(&annotations,&pointers,&output,&config.schedule(),
-        &evaluated.decisions.remasked,&slots.slot_valid);
-    let argmaxes=evaluated.frame.argmaxes();
-    previous=Some(if config.train.denoiser.detach_between_steps {evaluated.frame.detached()}else{evaluated.frame});
-    rounds.push(RefinementRound {output,annotations:next.clone(),pointers:next_pointers.clone(),
-        remask:evaluated.remask,active:slots.slot_valid.clone(),remasked:evaluated.decisions.remasked,
-        settled:evaluated.decisions.settled,features:evaluated.features,observed:evaluated.observed,argmaxes});
-    annotations=next;pointers=next_pointers;
-    if config.train.denoiser.detach_between_steps {
-        annotations=annotations.without_autodiff().with_autodiff();pointers=pointers.without_autodiff().with_autodiff();
+    let (frame,history)=refinement_transition(&annotations,&pointers,output,&mut retained,previous.as_ref(),
+        &context,&config.schedule(),&model.refinement_decider,config.no_relation_label(),&slots.slot_valid,round,None,
+        config.train.denoiser.detach_between_steps);
+    annotations=frame.annotations.clone();pointers=frame.pointers.clone();masked=frame.remasked.clone();
+    previous=Some(history);rounds.push(frame);
     }
-    }
-    let refinement=QueryRefinement {rounds,initial_pointers};
+    let refinement=QueryRefinement {rounds,initial_pointers,retained};
     let mut gold=BoundaryGoldSpans::new();
     for (query,object) in [(14,18),(20,23)].into_iter().enumerate() {
         gold.insert((0,query,0),vec![(1,4)]);gold.insert((0,query,1),vec![object]);
@@ -123,7 +121,7 @@ fn prepare_fixture_head_batch(fixture:&Fixture,candidates:&dre_relations::bounda
         mentions:record.mentions.iter().map(|mention|(mention.start,mention.end)).collect(),facts:Some(facts[entity].clone()),
     }).collect::<Vec<_>>();
     crate::learned_output::prepare_head_batch(&fixture.model,&fixture.config,&fixture.plan,&fixture.pairs,
-        &fixture.context,last,candidates,boundary,&source_documents,Some(&supplied),None).unwrap()
+        &fixture.context,last,candidates,boundary,&source_documents,Some(&supplied),None,Some(&fixture.refinement.retained)).unwrap()
 }
 fn run(fixture:&Fixture)->LearnedHeadObjective {
     let documents=[PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..2,provided:fixture.provided}];
@@ -138,7 +136,7 @@ fn assert_nonzero<const D:usize>(value:Tensor<D>) {
 
 #[test]
 fn exp004_joint_root_output_objective_trains_all_four_heads_and_encoder_boundary_path_cpu() {
-    let fixture=fixture();let losses=run(&fixture);
+    let fixture=fixture_with_retention(false,true);let losses=run(&fixture);
     assert_eq!(losses.known,[4,2,1,6],"every actual output head must receive its known decoded targets");
     assert_eq!(losses.positive,[4,2,0,1]);
     let total=losses.boundary+losses.fact+losses.duplicate+losses.entity;
@@ -149,6 +147,102 @@ fn exp004_joint_root_output_objective_trains_all_four_heads_and_encoder_boundary
     assert_nonzero(fixture.model.same_entity_linker.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
     assert_nonzero(fixture.streams.grad(&gradients).expect("joint boundary/link loss must reach encoder streams"));
     assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).unwrap());
+}
+
+#[test]
+fn exp004_retained_roles_restrict_candidates_keep_writing_statistics_and_skip_missing_gold_cpu() {
+    let mut fixture=fixture_with_retention(false,true);let device=fixture.context.h_final.device();
+    let last=&fixture.refinement.rounds.last().unwrap().output;
+    let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&fixture.refinement.initial_pointers,last,Some(&fixture.refinement.retained));
+    assert_eq!(candidates.scored_roles,vec![0,1,2,3]);
+    assert!(host(candidates.field_observed.clone()).iter().all(|&value|value==0.0));
+    for (spans,valid) in candidates.spans.iter().zip(&candidates.valid) {
+        assert_eq!(valid.iter().filter(|&&value|value).count(),2);
+        assert!(valid[0]&&valid[64]);assert!(spans[0].is_some());
+    }
+    let (gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,false);
+    let targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();
+    assert_eq!(targets.count,4);
+    let boundary=fixture.model.boundary_pair_scorer.forward(&candidates,&targets.score_gradients);
+    let prepared=prepare_fixture_head_batch(&fixture,&candidates,&boundary);
+    let stats=host(fixture.refinement.retained.factor_stats.clone());
+    let entropies=host(prepared.fact.entropies);
+    let bytes=host(prepared.fact.byte_probabilities);
+    for query in 0..2 {for field in 0..4 {
+        let summary=query*72+12+field*12;
+        assert_eq!(entropies[query*11+3+field],stats[summary+2]);
+        assert_eq!(bytes[query*4+field],stats[summary+6]);
+        assert_eq!(entropies[query*11+7+field],stats[summary+8]);
+    }}
+    for spans in fixture.gold.values_mut(){*spans=vec![(6,13)];}
+    let losses=run(&fixture);
+    assert_eq!(losses.known[0],0,"an absent retained gold candidate is never relabeled NONE");
+    assert_eq!(host(losses.boundary),vec![0.0]);
+    let mut writing=fixture.refinement.rounds.last().unwrap().output.clone();
+    for field in 0..4{
+        writing.pointers.token[field]=writing.pointers.token[field].clone()+Tensor::cat(vec![
+            Tensor::zeros([1,2,fixture.context.none],&device),Tensor::full([1,2,1],4096.0,&device)],2);
+        writing.pointers.byte[field]=fixture.model.denoiser.pointer_head.byte_logits(
+            writing.pointers.byte_queries[field].clone(),&fixture.context,writing.pointers.token[field].clone().argmax(2).reshape([1,2]));
+    }
+    let mut none=RetainedAnswer::empty(1,2,fixture.config.ontology.labels.len(),&device);
+    let (frame,_)=refinement_transition(&fixture.refinement.rounds[6].annotations,&fixture.refinement.initial_pointers,writing,
+        &mut none,None,&fixture.context,&fixture.config.schedule(),&fixture.model.refinement_decider,
+        fixture.config.no_relation_label(),&fixture.plan.tensors(&device).slot_valid,7,None,true);
+    let none_candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&fixture.refinement.initial_pointers,&frame.output,Some(&none));
+    for valid in &none_candidates.valid{
+        assert_eq!(valid.iter().filter(|&&value|value).count(),1);assert!(valid[64]);
+    }
+    let (gold,weights)=boundary_labels(&none_candidates.owners,&fixture.gold,false);
+    let targets=BoundaryTargets::new(&none_candidates,&gold,&weights,&device).unwrap();
+    assert_eq!(targets.count,0,"retained NONE does not turn an unavailable positive span into a NONE target");
+    let output=fixture.model.boundary_pair_scorer.forward(&none_candidates,&targets.score_gradients);
+    assert_eq!(output.chosen,vec![None;4]);assert_eq!(host(output.none_probability),vec![1.0;4]);
+}
+
+#[test]
+fn exp004_retained_relation_uses_writing_posterior_allows_fact_rejection_and_omits_nr_rows_cpu() {
+    use burn::module::Param;
+    let mut fixture=fixture_in_mode(true);let device=fixture.context.h_final.device();
+    fixture.model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::from_data(
+        [1000.0f32,-1000.0,-1000.0,-1000.0,-1000.0,-1000.0,-1000.0,-1000.0],&device)));
+    fixture.model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros([512,2],&device));
+    fixture.model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::from_data([0.0f32,1.0],&device)));
+    let mut writing=fixture.refinement.rounds.last().unwrap().output.clone();
+    writing.annotations.relation=fixture.model.denoiser.relation_head.forward(writing.hidden.clone());
+    let mut retained=RetainedAnswer::empty(1,2,2,&device);
+    refinement_transition(&fixture.refinement.rounds[6].annotations,&fixture.refinement.initial_pointers,writing,
+        &mut retained,None,&fixture.context,&fixture.config.schedule(),&fixture.model.refinement_decider,
+        fixture.config.no_relation_label(),&fixture.plan.tensors(&device).slot_valid,7,None,true);
+    let writing_posterior=host(retained.relation_posterior.clone());
+    assert!(writing_posterior.iter().all(|&value|value>0.0&&value<1.0));
+    fixture.refinement.retained=retained;
+    fixture.model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::from_data([2.0f32,0.0],&device)));
+    let last=&mut fixture.refinement.rounds.last_mut().unwrap().output;
+    last.annotations.relation=fixture.model.denoiser.relation_head.forward(last.hidden.clone());
+    let last=&fixture.refinement.rounds.last().unwrap().output;
+    let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&fixture.refinement.initial_pointers,last,Some(&fixture.refinement.retained));
+    let boundary=candidates.fixed_output();
+    let prepared=prepare_fixture_head_batch(&fixture,&candidates,&boundary);
+    assert_eq!(prepared.fixed_labels,vec![Some(1);2]);
+    assert_eq!(host(prepared.fact.relation_probabilities.clone()),writing_posterior);
+    fixture.model.fact_output_decider.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
+    fixture.model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_data([-1000.0f32],&device)));
+    let decided=crate::learned_output::decide_outputs(&fixture.model,&fixture.config,&fixture.plan,&fixture.context,
+        &candidates,&prepared,false).unwrap();
+    assert!(decided.emitted.iter().all(|&emitted|!emitted));assert_eq!(decided.labels,vec![1;2]);
+    let mut absent=RetainedAnswer::empty(1,2,2,&device);
+    refinement_transition(&fixture.refinement.rounds[6].annotations,&fixture.refinement.initial_pointers,last.clone(),
+        &mut absent,None,&fixture.context,&fixture.config.schedule(),&fixture.model.refinement_decider,
+        fixture.config.no_relation_label(),&fixture.plan.tensors(&device).slot_valid,7,None,true);
+    fixture.refinement.retained=absent;
+    let empty=prepare_fixture_head_batch(&fixture,&candidates,&boundary);
+    assert!(empty.fact_rows.is_empty()&&empty.query_indices.is_empty()&&empty.owner_indices.is_empty());
+    assert_eq!(empty.fact.query_hidden.dims(),[0,512]);
+    assert_eq!(fixture.model.fact_output_decider.probabilities(&empty.fact).dims(),[0]);
 }
 
 #[test]
@@ -289,23 +383,22 @@ fn exp004_root_provided_boundaries_stay_fixed_and_energy_cache_keeps_encoder_gra
 fn exp004_joint_root_five_head_objective_uses_all_eight_real_policy_rounds_cpu() {
     let fixture=fixture();let heads=run(&fixture);
     let documents=[PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..2,provided:false}];
-    let subject=fixture.context.span_endpoints(0,0,1,4)[0];
-    let objects=[fixture.context.span_endpoints(0,0,14,18)[0],fixture.context.span_endpoints(0,0,20,23)[0]];
     let observed=vec![[None;4];2];
-    let alternatives=objects.iter().map(|object|[vec![subject[0]],vec![subject[1]],vec![object[0]],vec![object[1]]]).collect();
-    let loss_documents=[QueryLossDocument {row:0,queries:0..2,pointer_alternatives:alternatives,
-        pointer_weights:vec![[1.0;4];2],mentions:Vec::new()}];
     let supervision=vec![QuerySupervision {labels:vec![1],evidence:vec![(0,0)],relation_weight:1.0};2];
     let targets=RelationTargets::from_queries(&fixture.plan,&supervision,2,0);
-    let gold=super::super::remask_targets::gold_fields(&fixture.context,&targets,&loss_documents,&[0],&documents,
+    let gold=super::super::remask_targets::gold_fields(&fixture.context,&targets,&fixture.gold,&[0],&documents,
         std::slice::from_ref(&fixture.example),&observed,2);
     let policy=super::super::remask_targets::objective(&fixture.refinement,&fixture.context,
         &fixture.plan.tensors(&fixture.context.h_final.device()),&gold,profile::Context::default()).unwrap();
-    assert_eq!(fixture.refinement.rounds.len(),8);assert_eq!(policy.known[0],96);
-    for round in 0..8 {assert_eq!(policy.known_by_round[round],[2;6],
-        "every source field is unobserved and supervised by its coherent endpoint or complete evidence target");}
-    let gradients=(heads.boundary+heads.fact+heads.duplicate+heads.entity+policy.remask+policy.settled).backward();
-    assert_nonzero(fixture.model.remask_decider.output.weight.val().grad(&gradients).unwrap());
+    assert_eq!(fixture.refinement.rounds.len(),8);assert!((48..=64).contains(&policy.known[0]));
+    assert_eq!(policy.known[2],84);assert_eq!(policy.known[3],0,"untrained paired outcome logits tie and keep");
+    for round in 0..8 {assert_eq!(&policy.acceptance_known[round][..3],&[2;3],
+        "relation and both controlled coherent role values remain targets in each live call");}
+    for round in 0..7 {assert_eq!(policy.outcome_known[round][0],[2;6]);assert_eq!(policy.outcome_known[round][1],[0;6]);}
+    let gradients=(heads.boundary+heads.fact+heads.duplicate+heads.entity+policy.acceptance+policy.replacement
+        +policy.keep_outcome+policy.remask_outcome).backward();
+    assert_nonzero(fixture.model.refinement_decider.acceptance_output.weight.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.model.refinement_decider.outcome_output.weight.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.boundary_pair_scorer.score_projection.weight.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.fact_output_decider.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.duplicate_fact_detector.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
@@ -341,7 +434,7 @@ fn exp004_root_zero_boundary_targets_keep_duplicate_encoder_span_gradients_witho
 fn exp004_root_observed_roles_bypass_scoring_and_feed_fixed_fact_confidences_cpu() {
     let fixture=fixture_in_mode(true);let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last);
+        &fixture.context,&fixture.refinement.initial_pointers,last,None);
     assert_eq!(candidates.owners.len(),4);assert!(candidates.scored_roles.is_empty());
     assert!(candidates.spans.is_empty()&&candidates.valid.is_empty(),
         "supplied roles must not allocate top-eight candidate rows");
@@ -367,7 +460,7 @@ fn exp004_root_source_fixture_keeps_unobserved_gold_choices_and_real_head_gradie
     assert_eq!(ties,vec![0],"the CPU fixture deliberately uses the backend's first-equal-maximum contract");
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last);
+        &fixture.context,&fixture.refinement.initial_pointers,last,None);
     assert_eq!(candidates.scored_roles,vec![0,1,2,3]);
     let (gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,false);
     let targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();assert_eq!(targets.count,4);
@@ -410,7 +503,7 @@ fn exp004_root_partial_provided_ranking_keeps_original_pairs_labels_and_encoder_
         &mut fixture.refinement.rounds.last_mut().unwrap().output.pointers,&endpoints);
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last);
+        &fixture.context,&fixture.refinement.initial_pointers,last,None);
     assert_eq!(candidates.scored_roles,vec![0],"only the genuinely unobserved subject needs prediction");
     let (gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,true);
     let boundary_targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();
@@ -481,7 +574,7 @@ fn exp004_root_provided_onehot_fact_features_and_real_head_gradients_are_finite_
         TensorData::new(vec![-1024.0,0.0,-1024.0,0.0],[1,2,2]),&device);
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last);
+        &fixture.context,&fixture.refinement.initial_pointers,last,None);
     assert!(candidates.scored_roles.is_empty());
     let fixed=candidates.fixed_output();let prepared=prepare_fixture_head_batch(&fixture,&candidates,&fixed);
     assert_eq!(host(prepared.fact.relation_probabilities.clone()),vec![0.0,1.0,0.0,1.0]);

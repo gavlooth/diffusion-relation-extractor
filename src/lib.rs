@@ -6,7 +6,7 @@
 //! * [`train`]: streaming production shards and synthetic regression documents, multilingual sampling/bucketing,
 //!   document-separated packing, resumable phase-1/phase-2 training, and atomic latest/best checkpoint bundles.
 //! * [`eval`]: strict native metrics, paired document-bootstrap comparisons, proposed per-round curves,
-//!   learned remask/settlement statistics, and separate relation-temperature diagnostic tools.
+//!   retained-answer acceptance and action-outcome statistics, and separate relation-temperature tools.
 //! * [`extract`]: immutable source bytes with observed or learned mention boundaries → spec §9 JSON.
 //! * [`guidance`]: shared graph-energy ranking, optional gradient correction and exact ontology constraints.
 
@@ -26,3 +26,4 @@ pub use extract::{EntityMentions, EntityMentionsFile, ExtractError, Extraction, 
 pub use model::RelationExtractor;
 pub use train::checkpoint_bundle::{Bundle, BundleManifest, TokenizerFiles, load_bundle, save_bundle};
 pub use train::training_loop::{Phase, TrainOptions, TrainReport, fixture_tokenizer_config, train};
+pub use train::production_import::{RefinementImportReport, import_v2_bundle};

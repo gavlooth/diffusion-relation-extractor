@@ -1,8 +1,35 @@
 # Production training on DGX Spark
 
-## Current EXP-004 amendments, approved19 October 2026
+## EXP-004-A3 deployment, 20 October 2026
 
-**Current status,20 October:** the repaired continuation launched at18:51:40UTC
+**Current status:** `runs/prod/exp004-a3-20261020` launched at22:56:45UTC through
+`experiment_start` from a v3 import of production step5726. Policy is
+`learned_output_heads_v3` (retained answers, outcome-trained remasking, eight live calls).
+Frozen trainer SHA-256 `e6053925305b71f0e7eaabb12f62c6158f5ed190d5ea221218ae7acf869fdb86`;
+fresh CubeCL environment `dre-prod-a3-20261020`; serial validation; options otherwise
+identical to the v2 continuation. The endpoint stays112,222,821 tokens:
+38,951,962 remained at5726. LR continues the existing token curve (1.9714e-4 at5726).
+
+The v2 continuation below stopped itself at5726 (exit78): batch `dd5f93a7…` gave NaN
+gradients in382 of464 parameter tensors, mostly the encoder, on both its attempt and retry, with finite losses;
+its component diagnosis then ran out of CUDA memory (960,495,616-byte allocation).
+Evidence: `runs/prod/exp004-heads-ptx-repair-20261020/diagnosis/gradient-nonfinite-5726-*`.
+
+Deployment steps (Spark `runs/exp/a3-deploy-20261020`): read-only hash-verified copy
+`source-v2-5726`; `prod_train --import-v2` into `import-v3` (475 Adam parameter states
+kept, 11 retired). The v2 pending failure record moved to `refinement_import.json`;
+cumulative counters (6 retries/8 failures) are kept. The first CUDA trial exposed an
+integer-dtype mismatch in on-device span coherence (I64 raw bounds against backend index
+tensors); fixed by building the bounds with the shared index dtype, with CPU and Spark CUDA
+regressions `exp004_coherent_choices_accept_complete_argmax_spans_*`. Trial `trial2`
+then completed5 finite updates: its first update recomputed `dd5f93a7…` with gradient norm
+15.31 and no retry; later norms16.6–38.7; 150–203 tok/s after startup. Its end-of-trial native
+validation gave proposed F1 0.0622 (v2 reconstructed5700: 0.0675) — after five
+updates with a freshly initialized decider, not a quality result.
+
+## Previous EXP-004 continuation (v2), approved19 October 2026
+
+**Status,20 October (superseded):** the repaired continuation launched at18:51:40UTC
 in `runs/prod/exp004-heads-ptx-repair-20261020`, from verified5702. The previous
 gradient-repair run stopped at native5700 with `CUDA_ERROR_INVALID_PTX`;
 its original latest5697 and all run artifacts remain unchanged. The saved-data

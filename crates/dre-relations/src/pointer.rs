@@ -63,6 +63,8 @@ pub struct SourcePointerContext {
     pub none: usize,
     pub byte_classes: usize,
     row_offsets: Tensor<2, Int>,
+    /// Original byte covers, including a zero NONE entry, reused by on-device coherence checks.
+    raw_token_bounds: Tensor<3, Int>,
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
 }
 
@@ -146,6 +148,16 @@ impl SourcePointerContext {
         debug_assert_index_bounds(&row_offsets,b*(t+1),"pointer source row offsets");
         let values = Tensor::cat(vec![h_final.clone(), none_embedding.reshape([1, 1, h]).expand([b, 1, h])], 1);
         let features = (0..byte_classes).flat_map(|position| position_features(position, h)).collect();
+        let mut raw_bounds=Vec::with_capacity(b*(t+1)*2);
+        for row in &token_offsets {
+            for token in row.iter().map(Some).chain(std::iter::once(None)) {
+                let (start,end)=token.and_then(Option::as_ref).map_or((0,0),|token|(token.start,token.end));
+                for offset in [start,end] {
+                    raw_bounds.push(i32::try_from(offset).map_err(|_|"source byte offset exceeds the i32 index range")?);
+                }
+            }
+        }
+        let raw_token_bounds=int(raw_bounds,[b,t+1,2],&device);
         Ok(Self {
             h_final,
             values,
@@ -157,6 +169,7 @@ impl SourcePointerContext {
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
             slot_documents, none: t, byte_classes,
             row_offsets: int(row_offsets, [b, 1], &device),
+            raw_token_bounds,
             document_ranges: std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
                 (0..plan.documents_in_row(row)).map(|document| plan.document_range(row, document)).collect())).collect()),
         })
@@ -203,7 +216,8 @@ impl SourcePointerContext {
             query_missing,
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
-            row_offsets: self.row_offsets.clone(), document_ranges: self.document_ranges.clone()})
+            row_offsets: self.row_offsets.clone(), document_ranges: self.document_ranges.clone(),
+            raw_token_bounds:self.raw_token_bounds.clone()})
     }
 
     /// A row/query view retains the original physical source axis and document-local raw-byte coordinates.
@@ -218,7 +232,8 @@ impl SourcePointerContext {
             token_offsets: std::sync::Arc::new(vec![self.token_offsets[row].clone()]),
             slot_documents: std::sync::Arc::new(vec![std::sync::Arc::new(self.slot_documents[row][range].to_vec())]),
             none: self.none, byte_classes: self.byte_classes, row_offsets: self.row_offsets.clone().slice([0..1]),
-            document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()])}
+            document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()]),
+            raw_token_bounds:self.raw_token_bounds.clone().slice([row..row+1])}
     }
 
     /// Global flat slot indices select one original row's active queries; source token coordinates stay unchanged.
@@ -244,6 +259,7 @@ impl SourcePointerContext {
             none: self.none, byte_classes: self.byte_classes,
             row_offsets: self.row_offsets.clone().slice([0..1]),
             document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()]),
+            raw_token_bounds:self.raw_token_bounds.clone().slice([row..row+1]),
         }
     }
 
@@ -257,6 +273,7 @@ impl SourcePointerContext {
         context.byte_outside = self.byte_outside.clone().inner();
         context.offset_features = self.offset_features.clone().inner();
         context.row_offsets = self.row_offsets.clone().inner();
+        context.raw_token_bounds=self.raw_token_bounds.clone().inner();
         context
     }
 
@@ -270,6 +287,7 @@ impl SourcePointerContext {
         context.byte_outside = self.byte_outside.clone().autodiff();
         context.offset_features = self.offset_features.clone().autodiff();
         context.row_offsets = self.row_offsets.clone().autodiff();
+        context.raw_token_bounds=self.raw_token_bounds.clone().autodiff();
         context
     }
 
@@ -300,7 +318,54 @@ impl SourcePointerContext {
         Some(token.start + endpoint.byte_offset)
     }
 
-    fn legal(&self, row: usize, slot: usize, endpoint: PointerEndpoint) -> bool {
+    /// Complete retained-field eligibility without moving any per-call values to the host.
+    pub(crate) fn coherent_choices(&self,choices:&Tensor<3,Int>,observed:&Tensor<3>,valid:&Tensor<2>)->Tensor<3> {
+        let [b,m,factors]=choices.dims();assert_eq!(factors,11);assert_eq!(observed.dims(),[b,m,4]);
+        let width=self.none+1;let positions=b*width;
+        // All integer operands share the index dtype of `int(...)` and argmax; mixing an i64 tensor breaks CUDA.
+        let values=choices.clone().inner();let outside=self.outside.clone().inner();
+        let bounds=self.raw_token_bounds.clone().inner().reshape([positions,2]);
+        let bytes=self.byte_outside.clone().inner().reshape([positions*self.byte_classes]);
+        let rows=self.row_offsets.clone().inner().unsqueeze_dim::<3>(2);
+        let real=valid.clone().inner().greater_elem(0.5).unsqueeze_dim(2);
+        let choice=|factor:usize|values.clone().slice([0..b,0..m,factor..factor+1]);
+        let source=|tokens:Tensor<3,Int>|(tokens+rows.clone()).reshape([b*m]);
+        let cover=|tokens:Tensor<3,Int>|bounds.clone().select(0,source(tokens)).reshape([b,m,2]);
+        let endpoint=|factor:usize| {
+            let tokens=choice(factor);let offsets=choice(factor+1);
+            let byte_index=source(tokens.clone()).mul_scalar(self.byte_classes as i64)+offsets.clone().reshape([b*m]);
+            let legal=outside.clone().gather(2,tokens.clone()).bool_not()
+                .bool_and(bytes.clone().select(0,byte_index).reshape([b,m,1]).bool_not());
+            let raw=cover(tokens.clone()).slice([0..b,0..m,0..1])+offsets.clone();
+            let none=tokens.clone().equal_elem(self.none as i64).bool_and(offsets.equal_elem(0));
+            (tokens,raw,legal,none)
+        };
+        let observed=observed.clone().inner().greater_elem(0.5);
+        let mut fields=Vec::with_capacity(4);fields.push(real.clone().float());
+        for role in 0..2 {
+            let first=1+role*4;
+            let (start,raw_start,start_legal,start_none)=endpoint(first);
+            let (end,raw_end,end_legal,end_none)=endpoint(first+2);
+            let both_none=start_none.bool_and(end_none);
+            let span=start.not_equal_elem(self.none as i64).bool_and(end.not_equal_elem(self.none as i64))
+                .bool_and(start_legal).bool_and(end_legal).bool_and(raw_start.lower(raw_end));
+            let supplied=observed.clone().slice([0..b,0..m,role*2..role*2+1])
+                .bool_and(observed.clone().slice([0..b,0..m,role*2+1..role*2+2]));
+            fields.push(both_none.bool_or(span).bool_and(supplied.bool_not()).bool_and(real.clone()).float());
+        }
+        let start=choice(9);let end=choice(10);
+        let raw_start=cover(start.clone()).slice([0..b,0..m,0..1]);
+        let raw_end=cover(end.clone()).slice([0..b,0..m,1..2]);
+        let evidence=start.clone().lower_equal(end.clone()).bool_and(raw_start.lower(raw_end))
+            .bool_and(start.clone().not_equal_elem(self.none as i64)).bool_and(end.clone().not_equal_elem(self.none as i64))
+            .bool_and(outside.clone().gather(2,start).bool_not()).bool_and(outside.gather(2,end).bool_not())
+            .bool_and(real);
+        fields.push(evidence.float());
+        let fields=Tensor::cat(fields,2);
+        if choices.device().is_autodiff() {fields.autodiff()}else{fields}
+    }
+
+    pub(crate) fn legal(&self, row: usize, slot: usize, endpoint: PointerEndpoint) -> bool {
         if endpoint.token == self.none { return endpoint.byte_offset == 0; }
         let Some(token) = self.token_offsets.get(row).and_then(|tokens| tokens.get(endpoint.token)).and_then(Option::as_ref) else { return false; };
         self.slot_documents.get(row).and_then(|slots| slots.get(slot)).copied().flatten() == Some(token.document)
@@ -399,9 +464,19 @@ impl PointerHead {
     }
 
     pub fn fields(&self, state: &PointerState, context: &SourcePointerContext) -> (Tensor<3>, Tensor<3>) {
+        self.fields_impl(state,context,None)
+    }
+
+    pub fn fields_retained(&self,state:&PointerState,context:&SourcePointerContext,retained:&crate::remask::RetainedAnswer,
+        masked:&Tensor<3>,markers:&Tensor<2>)->(Tensor<3>,Tensor<3>) {
+        self.fields_impl(state,context,Some((retained,masked,markers)))
+    }
+
+    fn fields_impl(&self,state:&PointerState,context:&SourcePointerContext,
+        retained:Option<(&crate::remask::RetainedAnswer,&Tensor<3>,&Tensor<2>)>)->(Tensor<3>,Tensor<3>) {
         let [b, m, h] = [state.visibility.dims()[0], state.visibility.dims()[1], context.values.dims()[2]];
         let fields: [Tensor<3>; POINTER_FIELDS] = std::array::from_fn(|field| {
-            let rho=state.visibility.clone().slice([0..b,0..m,field..field+1]).mask_fill(context.query_missing.clone(),0.0);
+            let mut rho=state.visibility.clone().slice([0..b,0..m,field..field+1]).mask_fill(context.query_missing.clone(),0.0);
             let inactive_expected=context.query_missing.clone().bool_or(rho.clone().equal_elem(0.0));
             let observed=state.observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5)
                 .bool_and(inactive_expected.clone().bool_not());
@@ -415,10 +490,26 @@ impl PointerHead {
             let point=context.values.clone().reshape([b*(context.none+1),h])
                 .select(0,point_indices.reshape([b*m])).reshape([b,m,h])
                 .mask_fill(observed.clone().bool_not(),0.0);
-            let soft_inactive=inactive_expected.clone().bool_or(observed);
+            let soft_inactive=inactive_expected.clone().bool_or(observed.clone());
             let distribution=tokens.mask_fill(soft_inactive.clone(),0.0);
             let soft=distribution.matmul(context.values.clone()).mask_fill(soft_inactive,0.0);
-            let expected=(soft+point+byte).mask_fill(inactive_expected,0.0);
+            let mut expected=(soft+point+byte).mask_fill(inactive_expected,0.0);
+            if let Some((retained,masked,markers))=retained {
+                let role=field/2+1;
+                let shown=retained.filled.clone().slice([0..b,0..m,role..role+1])
+                    .bool_and(masked.clone().slice([0..b,0..m,field+1..field+2]).lower_elem(0.5))
+                    .bool_and(observed.bool_not()).bool_and(context.query_missing.clone().bool_not());
+                let factor=field*2+1;
+                let tokens=retained.value.clone().slice([0..b,0..m,factor..factor+1])
+                    .mask_fill(shown.clone().bool_not(),0).reshape([b,m])+context.row_offsets.clone();
+                let offsets=retained.value.clone().slice([0..b,0..m,factor+1..factor+2])
+                    .mask_fill(shown.clone().bool_not(),0).reshape([b*m]);
+                let value=context.values.clone().reshape([b*(context.none+1),h]).select(0,tokens.reshape([b*m])).reshape([b,m,h])
+                    +context.offset_features.clone().select(0,offsets).reshape([b,m,h])
+                    +markers.clone().slice([role..role+1]).reshape([1,1,h]);
+                expected=expected.mask_where(shown.clone().expand([b,m,h]),value);
+                rho=rho.mask_fill(shown,1.0);
+            }
             let mask=self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h])
                 .mask_fill(context.query_missing.clone().bool_or(rho.clone().equal_elem(1.0)),0.0);
             ((rho.clone().neg().add_scalar(1.0))*mask+rho*expected).mask_fill(context.query_missing.clone(),0.0)
@@ -685,5 +776,52 @@ impl PointerTargets {
                 inverse_counts: float(inverse_counts, [count], device), count});
         }
         Ok(Self {fields: prepared.try_into().expect("four prepared boundary fields"), weights: float(normalized_weights, [b, m, POINTER_FIELDS], device)})
+    }
+}
+
+#[cfg(test)]
+mod coherence_tests {
+    use super::*;
+
+    /// Two real queries over "Bob Acme" and two padded slots. Choices come from argmax, as in production,
+    /// so they carry the backend's own integer dtype alongside the context's index tensors.
+    fn coherence_case(device: &Device) {
+        let text = "Bob Acme";
+        let offsets = [(0, 3), (4, 8)];
+        let layout = dre_core::DocumentLayout::one_document_per_row(&[2], 4);
+        let plan = SlotPlan::queries(&layout, &[vec![2]]).unwrap().with_slot_padding(4);
+        let docs = [SourcePointerDocument { row: 0, document: 0, first_token: 0, text, token_offsets: &offsets }];
+        let context = SourcePointerContext::new(&plan, Tensor::zeros([1, 4, 8], device), &docs, Tensor::zeros([8], device)).unwrap();
+        let none = context.none;
+        // R, subject start/end token+byte, object start/end token+byte, evidence start/end.
+        let mut data = vec![
+            1, 0, 0, 0, 3, 1, 0, 1, 4, 0, 1, // subject "Bob", object "Acme", evidence tokens 0..=1
+            1, 1, 0, 0, 3, none, 0, none, 0, 1, 0, // reversed subject, NONE object, reversed evidence
+        ];
+        data.extend(std::iter::repeat_n(0, 22));
+        let classes = none + 1;
+        let scores: Vec<f32> = data.iter().flat_map(|&value| (0..classes).map(move |class| f32::from(u8::from(class == value)))).collect();
+        let choices = Tensor::<4>::from_data(TensorData::new(scores, [1, 4, 11, classes]), device).argmax(3).reshape([1, 4, 11]);
+        let valid = plan.tensors(device).slot_valid;
+        let fields = context.coherent_choices(&choices, &Tensor::zeros([1, 4, 4], device), &valid);
+        assert_eq!(fields.to_data().to_vec::<f32>().unwrap(), vec![
+            1.0, 1.0, 1.0, 1.0,
+            1.0, 0.0, 1.0, 0.0,
+            0.0, 0.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 0.0,
+        ]);
+    }
+
+    #[test]
+    fn exp004_coherent_choices_accept_complete_argmax_spans_cpu() {
+        coherence_case(&Device::ndarray());
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn exp004_coherent_choices_accept_complete_argmax_spans_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"), "explicit Spark CUDA execution requires DRE_TEST_GPU=1");
+        coherence_case(&dre_core::gpu_device());
     }
 }

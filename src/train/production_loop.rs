@@ -48,7 +48,7 @@ fn pair_parameters_for_phase(pairs:dre_relations::PairEncoder,phase:u8)->dre_rel
 }
 
 /// Tensor-presence only: inspect retained gradients without device readbacks or norm synchronization.
-fn learned_head_gradient_presence(model:&RelationExtractor,gradients:&GradientsParams)->[bool;5] {
+fn learned_head_gradient_presence(model:&RelationExtractor,gradients:&GradientsParams)->[bool;8] {
     fn present(module:&impl Module,gradients:&GradientsParams)->bool {
         struct Visitor<'a> {gradients:&'a GradientsParams,present:bool}
         impl ModuleVisitor for Visitor<'_> {
@@ -60,7 +60,8 @@ fn learned_head_gradient_presence(model:&RelationExtractor,gradients:&GradientsP
     }
     [present(&model.boundary_pair_scorer,gradients),present(&model.fact_output_decider,gradients),
         present(&model.duplicate_fact_detector,gradients),present(&model.same_entity_linker,gradients),
-        present(&model.remask_decider,gradients)]
+        present(&model.refinement_decider,gradients),present(&model.refinement_decider.acceptance_output,gradients),
+        present(&model.refinement_decider.outcome_output,gradients),gradients.get::<2>(model.denoiser.retained_markers.id).is_some()]
 }
 
 /// Counts are pooled over physical modes/microbatches before dividing; unknown and padded rows add no mass.
@@ -71,6 +72,8 @@ fn fact_output_supervision(known:usize,positive:usize,has_gradient_tensor:bool)-
 }
 
 fn is_true(value:&bool)->bool {*value}
+fn default_refinement_probability(value:&f64)->bool {*value==0.05}
+fn default_refinement_seed(value:&u64)->bool {*value==4}
 
 fn fixed_validation_identity(native:&[ProductionExample],checked:&[ProductionExample])->Result<String,String> {
     Ok(dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(
@@ -128,6 +131,11 @@ pub struct ProductionOptions {
     #[serde(skip_serializing_if="Option::is_none")]
     pub checkpoint_steps: Option<usize>,
     pub seed: u64,
+    /// Independent per-field training action flips; zero selects the greedy policy.
+    #[serde(skip_serializing_if="default_refinement_probability")]
+    pub refinement_exploration_probability:f64,
+    #[serde(skip_serializing_if="default_refinement_seed")]
+    pub refinement_exploration_seed:u64,
     pub precision: Precision,
     pub learning_rate: f64,
     pub memory_headroom_bytes: u64,
@@ -193,6 +201,7 @@ impl Default for ProductionOptions {
             experiment_learning_rate_continue: false,
             workers: 6, validation_per_shard: 8, eval_interval: 200,
             checkpoint_minutes: 15.0, seed: 20261015, precision: Precision::Fp32,
+            refinement_exploration_probability:0.05,refinement_exploration_seed:4,
             checkpoint_steps: None,
             learning_rate: 2e-4, memory_headroom_bytes: MINIMUM_RESERVE_BYTES, trial: false, profile_encoder: false,
             throughput_only: false,
@@ -216,6 +225,9 @@ impl ProductionOptions {
     fn run_checked_diagnostics(&self,documents:usize)->bool {self.checked_diagnostics&&documents>0}
 
     fn restart_request(&self) -> Result<Option<(&'static str, &Phase2Restart)>, String> {
+        if !self.refinement_exploration_probability.is_finite()||!(0.0..=0.5).contains(&self.refinement_exploration_probability) {
+            return Err("refinement exploration probability must be finite and in [0,0.5]".into());
+        }
         if self.max_documents_per_microbatch==Some(0) {
             return Err("max_documents_per_microbatch must be positive".into());
         }
@@ -724,6 +736,8 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
             || (!experimenting && state.selection_mode != options.selection_mode)
             || bundle.config.train.pointer_loss_weight != options.pointer_loss_weight
             || bundle.config.train.mention_boundary_loss_weight!=options.mention_boundary_loss_weight
+            || bundle.config.train.refinement_exploration_probability!=options.refinement_exploration_probability
+            || bundle.config.train.refinement_exploration_seed!=options.refinement_exploration_seed
             || bundle.config.train.energy_rank_weight != options.energy_rank_weight
             || bundle.config.train.energy_rank_margin != options.energy_rank_margin {
             return Err("resume feature-training or validation options differ from checkpoint".into());
@@ -781,6 +795,8 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         config.train.optimizer.warmup_steps = options.warmup_steps;
         config.train.pointer_loss_weight = options.pointer_loss_weight;
         config.train.mention_boundary_loss_weight=options.mention_boundary_loss_weight;
+        config.train.refinement_exploration_probability=options.refinement_exploration_probability;
+        config.train.refinement_exploration_seed=options.refinement_exploration_seed;
         config.denoiser.source_queries=options.source_queries.clone();
         config.train.energy_rank_weight = options.energy_rank_weight;
         config.train.energy_rank_margin = options.energy_rank_margin;
@@ -993,11 +1009,14 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         let mut pointer_value=0.0;
         let mut mention_value=0.0;
         let mut energy_value=0.0;
-        let mut learned_losses=[0.0f64;6];let mut head_known=[0usize;6];let mut head_positive=[0usize;6];
+        let mut learned_losses=[0.0f64;8];let mut head_known=[0usize;8];let mut head_positive=[0usize;8];
         let mut fact_soft_f1_value=0.0f64;
-        let mut head_gradients=[false;5];
-        let mut policy_counts=[[0.0f64;14];8];let mut remask_known=[[0usize;6];8];let mut remask_positive=[[0usize;6];8];
-        let mut settled_known=[0usize;8];let mut settled_positive=[0usize;8];
+        let mut head_gradients=[false;8];
+        let mut policy_counts=[[0.0f64;POLICY_METRIC_COLUMNS];8];
+        let mut acceptance_known=[[0usize;4];8];let mut acceptance_positive=acceptance_known;
+        let mut replacement_known=[[0usize;4];8];let mut replacement_positive=replacement_known;
+        let mut outcome_known=[[[0usize;6];2];7];let mut outcome_positive=outcome_known;
+        let mut assignment_mismatches=0usize;let mut assignment_queries=0usize;
         let mut tokens=0usize;
         let mut slots=0usize;
         let mut query_counts=[0usize;6];
@@ -1015,10 +1034,11 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         let (grads,norm,optimizer_started,optimizer_profile)=loop {
         if reset_attempt {
             loss_value=0.0;relation_value=0.0;evidence_value=0.0;pointer_value=0.0;mention_value=0.0;energy_value=0.0;
-            learned_losses=[0.0;6];head_known=[0;6];head_positive=[0;6];head_gradients=[false;5];
+            learned_losses=[0.0;8];head_known=[0;8];head_positive=[0;8];head_gradients=[false;8];
             fact_soft_f1_value=0.0;
-            policy_counts=[[0.0;14];8];remask_known=[[0;6];8];remask_positive=[[0;6];8];
-            settled_known=[0;8];settled_positive=[0;8];tokens=0;slots=0;query_counts=[0;6];shapes.clear();
+            policy_counts=[[0.0;POLICY_METRIC_COLUMNS];8];acceptance_known=[[0;4];8];acceptance_positive=[[0;4];8];
+            replacement_known=[[0;4];8];replacement_positive=[[0;4];8];outcome_known=[[[0;6];2];7];outcome_positive=[[[0;6];2];7];
+            assignment_mismatches=0;assignment_queries=0;tokens=0;slots=0;query_counts=[0;6];shapes.clear();
         }
         let mut accumulator=GradientsAccumulator::<RelationExtractor>::new();
         for (micro,physical) in plans.iter().enumerate() {
@@ -1029,7 +1049,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                 queries:Some(physical.slots_per_row),mode:Some("physical_batch"),..Default::default()};
             let forward_profile=profile::begin("microbatch_forward",micro_context);
             let objective=if phase==2 {
-                phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,pad,examples.len(),&device)?
+                phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,examples.len(),&device)?
             } else {
                 let batch=make_batch(&examples,&config,physical,pad,&device)?;
                 let encoded=encode_observed(&model.encoder,&batch.inputs.input_ids,&batch.inputs.layout,
@@ -1037,21 +1057,18 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                 let mass=physical.placement.iter().flatten().map(|&index|baseline_masses[index]).sum::<f64>();
                 let relation=relation_loss(model.baseline_logits(&encoded,&batch.inputs.layout,&batch.inputs.slots,config.train.slot_chunk),
                     &batch.targets.tensors(&device),1.0)*(mass/baseline_mass.max(f64::MIN_POSITIVE));
-                let zero=||Tensor::zeros([1],&device);
-                JointObjective {total:relation.clone(),relation,evidence:zero(),pointer:zero(),mention:zero(),energy:zero(),
-                    boundary_pair:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),remask:zero(),settled:zero(),
-                    fact_output_soft_f1:zero(),
-                    head_known:[0;6],head_positive:[0;6],remask_known:[[0;6];8],remask_positive:[[0;6];8],
-                    settled_known:[0;8],settled_positive:[0;8],policy_metric_counts:Tensor::zeros([8,14],&device),
-                    tokens:batch.tokens,slots:batch.inputs.plan.slot_count(),matched:0,overflow:0,unavailable:0,unavailable_mentions:0,
-                    supervised:usize::from(mass>0.0),proposed_documents:0,provided_documents:physical.placement.iter().flatten().count()}
+                let mut objective=JointObjective::zero(&device,batch.tokens);
+                objective.total=relation.clone();objective.relation=relation;
+                objective.slots=batch.inputs.plan.slot_count();objective.supervised=usize::from(mass>0.0);
+                objective.provided_documents=physical.placement.iter().flatten().count();objective
             };
             profile::finish(forward_profile,|buffers|buffers.push(objective.total.clone()));
             let readback_profile=profile::begin("loss_readback",micro_context);
             let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.relation.inner(),
                 objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
                 objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
-                objective.remask.inner(),objective.settled.inner(),objective.policy_metric_counts.inner().flatten::<1>(0,1),
+                objective.acceptance.inner(),objective.replacement.inner(),objective.keep_outcome.inner(),objective.remask_outcome.inner(),
+                objective.policy_metric_counts.inner().flatten::<1>(0,1),
                 objective.fact_output_soft_f1.inner()],0));
             profile::finish_host(readback_profile);
             if values.iter().any(|value|!value.is_finite()) {
@@ -1075,17 +1092,26 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
             loss_value+=f64::from(values[0]);relation_value+=f64::from(values[1]);
             evidence_value+=f64::from(values[2]);pointer_value+=f64::from(values[3]);
             mention_value+=f64::from(values[4]);energy_value+=f64::from(values[5]);
-            fact_soft_f1_value+=f64::from(values[12+8*14]);
-            for index in 0..6 {
+            let metric_start=1+gradient_diagnostics::COMPONENTS.len();
+            fact_soft_f1_value+=f64::from(values[metric_start+8*POLICY_METRIC_COLUMNS]);
+            for index in 0..8 {
                 learned_losses[index]+=f64::from(values[6+index]);
                 head_known[index]+=objective.head_known[index];head_positive[index]+=objective.head_positive[index];
             }
             for round in 0..8 {
-                settled_known[round]+=objective.settled_known[round];settled_positive[round]+=objective.settled_positive[round];
-                for field in 0..6 {remask_known[round][field]+=objective.remask_known[round][field];
-                    remask_positive[round][field]+=objective.remask_positive[round][field];}
-                for column in 0..14 {policy_counts[round][column]+=f64::from(values[12+round*14+column]);}
+                for role in 0..4 {
+                    acceptance_known[round][role]+=objective.acceptance_known[round][role];
+                    acceptance_positive[round][role]+=objective.acceptance_positive[round][role];
+                    replacement_known[round][role]+=objective.replacement_known[round][role];
+                    replacement_positive[round][role]+=objective.replacement_positive[round][role];
+                }
+                for column in 0..POLICY_METRIC_COLUMNS {policy_counts[round][column]+=f64::from(values[metric_start+round*POLICY_METRIC_COLUMNS+column]);}
             }
+            for round in 0..7 {for arm in 0..2 {for field in 0..6 {
+                outcome_known[round][arm][field]+=objective.outcome_known[round][arm][field];
+                outcome_positive[round][arm][field]+=objective.outcome_positive[round][arm][field];
+            }}}
+            assignment_mismatches+=objective.policy_assignment_mismatches;assignment_queries+=objective.policy_assignment_queries;
             tokens+=objective.tokens;slots+=objective.slots;
             for (total,count) in query_counts.iter_mut().zip([objective.matched,objective.overflow,objective.unavailable,
                 objective.proposed_documents,objective.provided_documents,objective.unavailable_mentions]) {*total+=count;}
@@ -1109,7 +1135,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                     "batch_hash":logical_batch_identity,"raw_gradient_norm":gradient_diagnostics::diagnostic_number(norm),
                     "weighted_losses":gradient_diagnostics::loss_values(loss_value,[relation_value,evidence_value,
                         pointer_value,mention_value,energy_value,learned_losses[0],learned_losses[1],
-                        learned_losses[2],learned_losses[3],learned_losses[4],learned_losses[5]]),
+                        learned_losses[2],learned_losses[3],learned_losses[4],learned_losses[5],learned_losses[6],learned_losses[7]]),
                     "nonfinite_gradient_retries":state.nonfinite_gradient_retries,
                     "nonfinite_gradient_failures":state.nonfinite_gradient_failures,"retry_scheduled":retry,
                     "optimizer_update":"aborted before optimizer.step"}))?;
@@ -1214,11 +1240,16 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         update_cuda_memory_metrics(&mut telemetry);
         let policy_rounds=(0..8).map(|round| {
             let counts=policy_counts[round];
-            let rates=(0..6).map(|field|(counts[6+field]>0.0).then(||counts[field]/counts[6+field])).collect::<Vec<_>>();
-            json!({"round":round+1,"remask_count":&counts[..6],"eligible_count":&counts[6..12],
-                "remask_rate":rates,"remask_known":remask_known[round],"remask_positive":remask_positive[round],
-                "settled_count":counts[12],"real_slots":counts[13],"settled_rate":(counts[13]>0.0).then(||counts[12]/counts[13]),
-                "settled_known":settled_known[round],"settled_positive":settled_positive[round]})
+            let rates=(0..6).map(|field|(counts[18+field]>0.0).then(||counts[6+field]/counts[18+field])).collect::<Vec<_>>();
+            json!({"round":round+1,"policy_remask_count":&counts[..6],"taken_remask_count":&counts[6..12],
+                "exploration_flip_count":&counts[12..18],"eligible_count":&counts[18..24],"taken_remask_rate":rates,
+                "accepted_count":&counts[24..28],"replaced_count":&counts[28..32],"real_slots":counts[32],
+                "acceptance_known":acceptance_known[round],"acceptance_positive":acceptance_positive[round],
+                "replacement_known":replacement_known[round],"replacement_positive":replacement_positive[round],
+                "keep_outcome_known":(round<7).then(||outcome_known[round][0]),
+                "keep_outcome_positive":(round<7).then(||outcome_positive[round][0]),
+                "remask_outcome_known":(round<7).then(||outcome_known[round][1]),
+                "remask_outcome_positive":(round<7).then(||outcome_positive[round][1])})
         }).collect::<Vec<_>>();
         let mut step_metrics=json!({"kind":"step","step":state.next_step,"phase":phase,"loss":loss_value,
             "nonfinite_gradient_retries":state.nonfinite_gradient_retries,
@@ -1227,14 +1258,15 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
             "mention_loss_contribution":mention_value,"energy_loss_contribution":energy_value,"gradient_norm":norm,
             "boundary_pair_loss":learned_losses[0],"fact_output_loss":learned_losses[1],
             "duplicate_fact_loss":learned_losses[2],"same_entity_loss":learned_losses[3],
-            "remask_loss":learned_losses[4],"settled_loss":learned_losses[5],"refinement_rounds":policy_rounds,
             "learned_head_supervision":{"boundary_pair":{"known":head_known[0],"positive":head_positive[0],"has_gradient_tensor":head_gradients[0]},
                 "fact_output":fact_output_supervision(head_known[1],head_positive[1],head_gradients[1]),
                 "duplicate_fact":{"known":head_known[2],"positive":head_positive[2],"has_gradient_tensor":head_gradients[2]},
                 "same_entity":{"known":head_known[3],"positive":head_positive[3],"has_gradient_tensor":head_gradients[3]},
-                "remask":{"known":head_known[4],"positive":head_positive[4],"has_gradient_tensor":head_gradients[4]},
-                "settled":{"known":head_known[5],"positive":head_positive[5],"has_gradient_tensor":head_gradients[4]}},
-            "learned_head_reduction":"known-example means; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents; fact_output_soft_f1_loss uses the same weighted sum; fact_output positive_rate pools known target counts",
+                "acceptance":{"known":head_known[4],"positive":head_positive[4]},
+                "replacement":{"known":head_known[5],"positive":head_positive[5]},
+                "keep_outcome":{"known":head_known[6],"positive":head_positive[6]},
+                "remask_outcome":{"known":head_known[7],"positive":head_positive[7]}},
+            "learned_head_reduction":"known weighted means; keep/remask arms reduced separately then summed; unknown/untaken zero; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents; fact_output_soft_f1_loss uses the same weighted sum; fact_output positive_rate pools known target counts",
             "learning_rate":lr,"encoder_learning_rate":if phase==2 {lr*options.encoder_learning_rate/config.train.optimizer.learning_rate} else {lr},
             "tokens":tokens,"tokens_per_second":tokens as f64/seconds,"consumed_tokens":state.consumed_tokens,
             "seconds":seconds,"elapsed_seconds":state.elapsed_seconds,"f1":state.latest_f1,"gpu":telemetry,
@@ -1242,6 +1274,17 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
             "slots":slots,"logical_batches":logical_batches,"logical_batch_identity":logical_batch_identity,
             "physical_microbatches":plans.len(),"physical_shapes":shapes,"loader_wait_seconds":loader_wait_seconds,
             "optimizer_and_pending_backward_seconds":optimizer_seconds,"data_mix":loader.realized_mix()});
+        step_metrics["acceptance_loss"]=json!(learned_losses[4]);
+        step_metrics["replacement_loss"]=json!(learned_losses[5]);
+        step_metrics["keep_outcome_loss"]=json!(learned_losses[6]);
+        step_metrics["remask_outcome_loss"]=json!(learned_losses[7]);
+        step_metrics["refinement_rounds"]=json!(policy_rounds);
+        step_metrics["policy_target_tracking"]=json!({"assignment_call":1,"content_assignment_call":8,
+            "assignment_mismatches":assignment_mismatches,"assignment_queries":assignment_queries});
+        step_metrics["refinement_decider_has_gradient_tensor"]=json!(head_gradients[4]);
+        step_metrics["refinement_acceptance_projection_has_gradient_tensor"]=json!(head_gradients[5]);
+        step_metrics["refinement_outcome_projection_has_gradient_tensor"]=json!(head_gradients[6]);
+        step_metrics["retained_context_markers_has_gradient_tensor"]=json!(head_gradients[7]);
         step_metrics["fact_output_soft_f1_loss"]=json!(fact_soft_f1_value);
         log(&mut metrics,step_metrics)?;
         if phase==2 {
@@ -1330,6 +1373,25 @@ mod tests {
     use super::{label_set_counts, supervision_mass};
     use dre_relations::GoldRelation;
     #[test]
+    fn refinement_exploration_options_persist_nondefaults_and_validate_replay_settings_cpu() {
+        let mut options=super::ProductionOptions::default();
+        let defaults=serde_json::to_value(&options).unwrap();
+        assert!(defaults.get("refinement_exploration_probability").is_none());
+        assert!(defaults.get("refinement_exploration_seed").is_none());
+        for probability in [0.0,0.05,0.5] {
+            options.refinement_exploration_probability=probability;assert!(options.restart_request().is_ok());
+        }
+        options.refinement_exploration_probability=0.0;options.refinement_exploration_seed=17;
+        let recorded=serde_json::to_value(&options).unwrap();
+        assert_eq!(recorded["refinement_exploration_probability"],0.0);
+        assert_eq!(recorded["refinement_exploration_seed"],17);
+        let restored:super::ProductionOptions=serde_json::from_value(recorded).unwrap();
+        assert_eq!(restored.refinement_exploration_probability,0.0);assert_eq!(restored.refinement_exploration_seed,17);
+        for probability in [f64::NAN,f64::INFINITY,-0.01,0.51] {
+            options.refinement_exploration_probability=probability;assert!(options.restart_request().is_err());
+        }
+    }
+    #[test]
     fn production_cannot_disable_validation_for_throughput() {
         let options = super::ProductionOptions {throughput_only:true,trial:false,..Default::default()};
         assert_eq!(super::production_train(&options).unwrap_err(),"throughput_only is restricted to explicitly marked trials");
@@ -1377,7 +1439,7 @@ mod gradient_diagnostics;
 #[path = "production_query.rs"]
 mod source_training;
 pub(crate) use source_training::{JointObjective,phase2_objective,phase2_plans};
-use source_training::phase2_slot_count;
+use source_training::{phase2_slot_count,POLICY_METRIC_COLUMNS};
 
 #[path = "production_profile.rs"]
 mod profile;

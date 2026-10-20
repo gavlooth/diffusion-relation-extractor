@@ -1,8 +1,8 @@
 //! Checkpoint bundle (spec §8.3, PLAN M5): everything needed to rebuild the model and reproduce its inputs.
 //!
 //! ```text
-//! <dir>/config.json      RelationExtractorConfig: dimensions, ontology + label order + version, corruption
-//!                        schedule, self-conditioning schedule, optimizer, sampling, seeds, precision
+//! <dir>/config.json      RelationExtractorConfig: dimensions, ontology + label order + version,
+//!                        retained-answer policy, exploration replay contract, optimizer, sampling, seeds
 //! <dir>/model.bpk        Burnpack weights
 //! <dir>/<name>.model     exact SentencePiece model copy
 //! <dir>/tokenizer.json   TokenizerConfig: model file, vocab size, model + vocab sha256, specials, spm flags
@@ -128,12 +128,17 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         ("energy_guidance", if config.guidance.energy_enabled { "trained_rank_and_inference" } else { "disabled" }),
         ("exact_constraints", "embedded_ontology_definitions"),
         ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
-        ("learned_remask_updates", "learned_settled_or_eight_rounds"),
+        ("refinement_updates", "eight_live_calls_retained_accept_replace_and_taken_arm_outcomes"),
         ("learned_output_policy", crate::config::LEARNED_OUTPUT_POLICY),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value.to_string()))
-    .chain([("packing".to_string(), packing)])
+    .chain([
+        ("packing".to_string(), packing),
+        ("refinement_exploration_probability".to_string(),config.train.refinement_exploration_probability.to_string()),
+        ("refinement_exploration_seed".to_string(),config.train.refinement_exploration_seed.to_string()),
+        ("refinement_exploration_seed_contract".to_string(),config.train.refinement_exploration_seed_contract.clone()),
+    ])
     .collect()
 }
 
@@ -287,12 +292,21 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     if manifest.ablation_switches.get("learned_output_policy").map(String::as_str)
         != Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint lacks the required learned output heads; use the approved source5250 experiment import".into()));
+        return Err(BundleError::Format("native checkpoint lacks the required v3 learned output heads; v2 requires prod_train --import-v2 SOURCE NEW_OUTPUT".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config = RelationExtractorConfig::load(&config_path)
         .map_err(|error| BundleError::Json(config_path.clone(),format!("{error:?}")))?;
     config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
+    for (key,expected) in [
+        ("refinement_exploration_probability",config.train.refinement_exploration_probability.to_string()),
+        ("refinement_exploration_seed",config.train.refinement_exploration_seed.to_string()),
+        ("refinement_exploration_seed_contract",config.train.refinement_exploration_seed_contract.clone()),
+    ] {
+        if manifest.ablation_switches.get(key) != Some(&expected) {
+            return Err(BundleError::Format(format!("native checkpoint refinement replay contract differs: {key}")));
+        }
+    }
     let (tokenizer_files,tokenizer) = load_bundle_tokenizer(dir,&config,&manifest)?;
 
     let mut model = config.init(device).map_err(|error| BundleError::Config(error.to_string()))?;
@@ -340,7 +354,7 @@ mod learned_output_tests {
             std::fs::write(&path,bytes).unwrap();
             files.push(serde_json::json!({"file":name,"sha256":checksum(&path).unwrap()}));
         }
-        for policy in [None,Some("learned_output_heads_v1")] {
+        for policy in [None,Some("learned_output_heads_v1"),Some("learned_output_heads_v2")] {
             let mut switches=serde_json::json!({});
             if let Some(policy)=policy {switches["learned_output_policy"]=serde_json::Value::String(policy.into());}
             let manifest=serde_json::json!({"format":BUNDLE_FORMAT,"phase":2,"optimizer_steps":5251,
@@ -349,6 +363,34 @@ mod learned_output_tests {
             match load_bundle(&root,&Device::ndarray()) {
                 Err(BundleError::Format(message))=>assert!(message.contains("learned output heads")),
                 other=>panic!("old native policy must fail before model/config fallback: {other:?}"),
+            }
+        }
+        drop(cleanup);
+    }
+
+    #[test]
+    fn native_refinement_replay_contract_is_verified_before_weight_loading() {
+        let root=std::env::temp_dir().join(format!("dre-native-refinement-replay-{}-{}",std::process::id(),burn::module::ParamId::new().val()));
+        std::fs::create_dir(&root).unwrap();
+        let cleanup=TestDirectory(root.clone());
+        let config=RelationExtractorConfig::for_tokenizer(
+            crate::TextConfig::new("fixture.model".into(),"0".repeat(64),32),crate::OntologyConfig::synthetic());
+        std::fs::write(root.join(CONFIG_FILE),serde_json::to_vec(&config).unwrap()).unwrap();
+        std::fs::write(root.join(WEIGHTS_FILE),b"must not load these weights").unwrap();
+        std::fs::write(root.join(TOKENIZER_CONFIG_FILE),b"must not load this tokenizer").unwrap();
+        let files=[CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE].into_iter()
+            .map(|file|FileChecksum {file:file.into(),sha256:checksum(&root.join(file)).unwrap()}).collect::<Vec<_>>();
+        for key in ["refinement_exploration_probability","refinement_exploration_seed","refinement_exploration_seed_contract"] {
+            for missing in [false,true] {
+                let mut switches=ablation_switches(&config);
+                if missing {switches.remove(key);} else {switches.insert(key.into(),"different".into());}
+                let manifest=BundleManifest {format:BUNDLE_FORMAT.into(),phase:2,optimizer_steps:77,
+                    relation_prior:"uniform".into(),ablation_switches:switches,files:files.clone()};
+                std::fs::write(root.join(MANIFEST_FILE),serde_json::to_vec(&manifest).unwrap()).unwrap();
+                match load_bundle(&root,&Device::ndarray()) {
+                    Err(BundleError::Format(message))=>assert!(message.contains(key)),
+                    other=>panic!("replay mismatch must fail before tokenizer/model fallback: {other:?}"),
+                }
             }
         }
         drop(cleanup);

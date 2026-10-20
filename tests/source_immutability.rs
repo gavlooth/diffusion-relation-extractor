@@ -50,27 +50,24 @@ fn source_immutability() {
     let before = sha256(&text_raw);
     let extraction = extractor.extract("mixed-001", &text_raw, &entities).expect("extraction succeeds");
 
-    // The learned decider may settle every slot before the last round, so the episode runs 1..=8 rounds; every
-    // executed round is checked, and no slot ran more rounds than were checked.
+    // Every real slot receives eight live source reads; retention never ends computation.
     let executed = extraction.step_checks.len();
-    assert!((1..=REFINEMENT_ROUNDS).contains(&executed), "{executed} executed rounds");
+    assert_eq!(executed,REFINEMENT_ROUNDS);
     assert_eq!(extraction.slot_steps.iter().copied().max(), Some(executed), "one check per executed round");
     for (index, check) in extraction.step_checks.iter().enumerate() {
         assert_eq!(check.step, index + 1);
         assert!(check.source_unchanged && check.input_ids_unchanged, "step {}: {check:?}", check.step);
     }
     let refinement = &extraction.refinement;
-    assert_eq!(
-        refinement.settled_count + refinement.unsettled_at_limit,
-        refinement.slots,
-        "every real slot either settled or ran to the round limit"
-    );
+    assert_eq!(refinement.executed_round_sum,refinement.slots*REFINEMENT_ROUNDS as u64);
+    assert!(extraction.slot_steps.iter().all(|&steps|steps==REFINEMENT_ROUNDS));
     assert_eq!(sha256(&text_raw), before, "caller bytes unchanged");
     assert_eq!(extraction.input_ids, reference.ids(), "ids are the tokenizer's ids of the original text");
     assert!(extraction.output.source_text_unchanged);
 
     let n = entities.len();
-    assert_eq!(extraction.slots.len(), n * (n - 1), "every ordered entity pair is a slot");
+    assert_eq!(extraction.slots.len() as u64+extraction.output_diagnostics.retained_no_relation,(n*(n-1)) as u64,
+        "every ordered entity pair has a fact row unless its retained label is NO_RELATION");
     for slot in &extraction.slots {
         let total: f32 = slot.distribution.iter().sum();
         assert!((total - 1.0).abs() < 1e-4, "Z_rel sums to {total}");

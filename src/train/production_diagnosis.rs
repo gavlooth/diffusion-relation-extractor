@@ -204,7 +204,7 @@ fn production_component_gradient_replay() {
                     log(&mut out,json!({"kind":"source_features","component":component,"batch_hash":hash,"microbatch":micro,"maximum_absolute":max,"rms":rms})).unwrap();
                 }
                 device.seed(seed(state.rng_seed,step,micro));
-                let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,pad,examples.len(),&device).unwrap();
+                let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,examples.len(),&device).unwrap();
                 let (loss,weighted_loss)=gradient_diagnostics::replay_objective(objective,component).unwrap();
                 value+=weighted_loss;
                 if !loss.is_tracked() {recovery.leave();continue;}

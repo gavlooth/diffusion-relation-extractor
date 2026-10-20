@@ -135,16 +135,16 @@ fn cli_end_to_end() {
 
     let report: Value = serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
     let checks = report["step_checks"].as_array().expect("step checks");
-    assert!((1..=8).contains(&checks.len()),"learned inference exits only on all-settled or the eight-round limit");
+    assert_eq!(checks.len(),8,"retention never skips a real denoiser call");
     for check in checks {
         assert_eq!(check["source_unchanged"], Value::Bool(true));
         assert_eq!(check["input_ids_unchanged"], Value::Bool(true));
     }
     let n = expected.len();
-    assert_eq!(report["slots"].as_array().unwrap().len(), n * (n - 1));
+    assert_eq!(report["slots"].as_array().unwrap().len() as u64+report["output_diagnostics"]["retained_no_relation"].as_u64().unwrap(),(n*(n-1)) as u64);
     let refinement=&report["refinement"];
     assert_eq!(refinement["slots"],n*(n-1));
-    assert_eq!(refinement["settled_count"].as_u64().unwrap()+refinement["unsettled_at_round8"].as_u64().unwrap(),(n*(n-1)) as u64);
+    assert_eq!(refinement["mean_executed_rounds"],8.0);
     assert_eq!(refinement["rounds"].as_array().unwrap().len(),8);
     for round in refinement["rounds"].as_array().unwrap(){
         for field in 1..5{

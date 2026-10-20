@@ -79,7 +79,7 @@ pub struct SlotReport {
     #[serde(skip_serializing_if="Option::is_none")]
     pub calibrated_relation_probability:Option<f32>,
     pub raw_score:f32,
-    /// Last-step raw relation softmax in native ontology order, not the diffusion blend.
+    /// Raw relation posterior from the writing call for a retained label, otherwise the terminal call.
     pub distribution:Vec<f32>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub calibrated_distribution:Option<Vec<f32>>,
@@ -87,6 +87,8 @@ pub struct SlotReport {
     pub boundary_none_probabilities:[f32;2],
     /// Actual learned option index; null when this role was supplied and never scored.
     pub boundary_selected_options:[Option<usize>;2],
+    /// Ordinary roles expose terminal token probabilities; retained roles expose the current soft
+    /// proposal, not a reconstructed writing-call distribution. Retained confidence uses cached statistics.
     pub pointer_distributions:[Vec<f32>;4],
     pub byte_offsets:[usize;4],
 }
@@ -97,7 +99,7 @@ pub struct Extraction {
     pub output: ExtractionOutput,
     pub step_checks: Vec<StepCheck>,
     pub slots: Vec<SlotReport>,
-    /// Cached Fact scores for every real terminal query, including Boundary NONE.
+    /// Cached Fact scores for terminal fact rows, including Boundary NONE; retained NR has no row.
     /// Diagnostic-only; not a second inference path or an output gate.
     pub terminal_fact_probabilities:Vec<f32>,
     pub input_ids: Vec<u32>,
@@ -119,6 +121,7 @@ pub struct OutputDiagnostics {
     pub fact_rejected:u64,
     pub duplicate_removed:u64,
     pub hard_repaired:u64,
+    pub retained_no_relation:u64,
 }
 
 #[derive(Debug,Clone,Serialize)]
@@ -362,11 +365,10 @@ impl Extractor {
                 Some(rounds::batch(&self.model,&plan,&context,&pairs,&source_docs,&episode).map_err(ExtractError::Output)?)
             }else{None};
             let last=episode.output.last.as_ref().ok_or_else(||ExtractError::Output("joint pointer episode has no terminal output".into()))?;
-            let (head_plan,head_context,head_pairs,head_last,head_pointers,head_docs,final_row)=if let Some(batch)=&batched{
-                (&batch.plan,&batch.context,&batch.pairs,&batch.output,&batch.pointers,batch.documents.as_slice(),batch.final_row)
-            }else{(&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),0)};
-            let candidates=if provided.is_some(){dre_relations::boundary_pair::BoundaryCandidates::fixed(head_context,head_pointers,head_last)}
-                else{self.model.boundary_pair_scorer.candidates(&self.model.denoiser.pointer_head,head_context,head_pointers,head_last)};
+            let (head_plan,head_context,head_pairs,head_last,head_pointers,head_docs,head_retained,final_row)=if let Some(batch)=&batched{
+                (&batch.plan,&batch.context,&batch.pairs,&batch.output,&batch.pointers,batch.documents.as_slice(),&batch.retained,batch.final_row)
+            }else{(&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),&episode.retained,0)};
+            let candidates=self.model.boundary_pair_scorer.candidates(&self.model.denoiser.pointer_head,head_context,head_pointers,head_last,Some(head_retained));
             let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}
                 else{let score_gradients=vec![false;candidates.scored_roles.len()];
                     self.model.boundary_pair_scorer.forward(&candidates,&score_gradients)};
@@ -375,7 +377,7 @@ impl Extractor {
                 facts:supplied_facts.map(|facts|facts[entity].clone()),
             }).collect::<Vec<_>>());
             let prepared=prepare_head_batch(&self.model,&self.config,head_plan,head_pairs,head_context,head_last,
-                &candidates,&boundary,head_docs,provided_bank.as_deref(),None).map_err(ExtractError::Output)?;
+                &candidates,&boundary,head_docs,provided_bank.as_deref(),None,Some(head_retained)).map_err(ExtractError::Output)?;
             if profile {eprintln!("{}",serde_json::json!({"kind":"validation_output_heads","id":source_id,
                 "mode":mode,"tokens":t,"queries":plan.slot_count(),"head_queries":head_plan.slot_count(),
                 "head_rows":head_context.h_final.dims()[0],"final_row":final_row,
@@ -393,7 +395,8 @@ impl Extractor {
                 }).collect::<Result<Vec<_>,_>>().map_err(|error|ExtractError::Output(error.to_string()))?;
                 references[group]=Some(overlay.add_entity(&id,&spans).map_err(|error|ExtractError::Output(error.to_string()))?);ids[group]=id;local_group+=1;
             }
-            output_diagnostics.queries=prepared.fact_rows.iter().filter(|row|row.row==final_row).count() as u64;
+            output_diagnostics.queries=plan.slot_count() as u64;
+            output_diagnostics.retained_no_relation=plan.slot_count() as u64-prepared.fact_rows.iter().filter(|row|row.row==final_row).count() as u64;
             if mode==ExtractionMode::ProposedEntities{
                 terminal_fact_probabilities=prepared.fact_rows.iter().enumerate()
                     .filter(|(_,row)|row.row==final_row).map(|(index,_)|decided.fact_probabilities[index]).collect();
@@ -409,6 +412,8 @@ impl Extractor {
             }
             let byte_offsets=boundary.selected_byte_offsets.to_data().try_to_vec_as::<i32>().map_err(|error|ExtractError::Output(error.to_string()))?;
             let evidence=decode(&plan,&episode.output.annotations,usize::MAX,1.0);
+            let retained_filled=episode.retained.filled.to_data().try_to_vec_as::<bool>().map_err(|error|ExtractError::Output(error.to_string()))?;
+            let retained_values=episode.retained.value.to_data().try_to_vec_as::<i32>().map_err(|error|ExtractError::Output(error.to_string()))?;
             let labels=self.config.ontology.labels.len();let mut report_slot_indices=Vec::new();
             for (index,row) in prepared.fact_rows.iter().enumerate().filter(|(_,row)|row.row==final_row){
                 let (Some(subject),Some(object))=(row.subject_span,row.object_span)else{output_diagnostics.boundary_no_answer+=1;continue;};
@@ -434,7 +439,11 @@ impl Extractor {
                     let predicate=self.ontology.find(&self.config.ontology.labels[label]).expect("native positive predicate");
                     overlay.resolve_predicate(slot,predicate,raw_score)
                         .map_err(|error|predicate_output_error(error,row.query,&self.config.ontology.labels[label]))?;
-                    overlay.resolve_evidence(slot,evidence[row.query].evidence.map(|span|tokens_to_raw(tokenized.tokens(),span)).into_iter().collect())
+                    let evidence=if retained_filled[row.query*4+3] {
+                        let start=retained_values[row.query*11+9] as usize;let end=retained_values[row.query*11+10] as usize;
+                        Some(tokens_to_raw(tokenized.tokens(),dre_relations::TokenSpan::new(start,end+1)))
+                    }else{evidence[row.query].evidence.map(|span|tokens_to_raw(tokenized.tokens(),span))};
+                    overlay.resolve_evidence(slot,evidence.into_iter().collect())
                         .map_err(|error|ExtractError::Output(error.to_string()))?;
                 }
                 report_slot_indices.push(prepared.query_indices[index]);
@@ -443,10 +452,10 @@ impl Extractor {
                     duplicate_representative:decided.duplicate_representative_for[index].map(|representative|prepared.query_indices[representative]),
                     hard_constraint_repair:decided.hard_repaired[index],calibrated_relation_probability:calibrated.as_ref().map(|values|values[label]),
                     raw_score,distribution:raw.to_vec(),calibrated_distribution:calibrated,
-                    boundary_probabilities:[span_probabilities[2*index],span_probabilities[2*index+1]],
-                    boundary_none_probabilities:[none_probabilities[2*index],none_probabilities[2*index+1]],
-                    boundary_selected_options:[selected_options[2*index],selected_options[2*index+1]],
-                    pointer_distributions,byte_offsets:std::array::from_fn(|field|byte_offsets[4*index+field] as usize)});
+                    boundary_probabilities:[span_probabilities[2*prepared.owner_indices[index]],span_probabilities[2*prepared.owner_indices[index]+1]],
+                    boundary_none_probabilities:[none_probabilities[2*prepared.owner_indices[index]],none_probabilities[2*prepared.owner_indices[index]+1]],
+                    boundary_selected_options:[selected_options[2*prepared.owner_indices[index]],selected_options[2*prepared.owner_indices[index]+1]],
+                    pointer_distributions,byte_offsets:std::array::from_fn(|field|byte_offsets[4*prepared.owner_indices[index]+field] as usize)});
             }
             if capture{diagnostics=Some(ExtractionDiagnostics{fact_probabilities:decided.fact_probabilities,
                 duplicate_links:decided.duplicate_links,same_entity_links:decided.same_entity_links,mention_groups:decided.entity_of_mention,

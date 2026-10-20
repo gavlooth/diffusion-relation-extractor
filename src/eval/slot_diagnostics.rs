@@ -15,6 +15,7 @@ pub(super) struct SlotDiagnostics {
     pub eligible_slots:u64,
     pub raw_kept_slots:u64,
     pub unscored_slots:u64,
+    pub retained_no_relation:u64,
 }
 fn raw_label(distribution:&[f32])->Option<usize>{
     // First native-ontology index wins ties, as in the ordinary argmax convention.
@@ -29,11 +30,12 @@ impl SlotDiagnostics {
         let gold:HashSet<_>=example.gold.iter().filter(|g|g.label!=nr).map(|g|(g.subject,g.object,g.label)).collect();
         let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
         let bank=HashMap::new();
-        let mut result=Self{documents:1,total_slots:extraction.terminal_fact_probabilities.len() as u64,
+        let mut result=Self{documents:1,total_slots:extraction.output_diagnostics.queries,
+            retained_no_relation:extraction.output_diagnostics.retained_no_relation,
             eligible_slots:extraction.slots.len() as u64,..Default::default()};
         let mut predicted=HashSet::new();
-        // SlotReport exists iff BOTH current selected boundaries are non-NONE. The raw
-        // comparator ignores Fact, Duplicate, hard repair and positive-only label selection.
+        // SlotReport exists iff both readout roles are non-NONE and retained relation is not NR.
+        // This comparator omits Fact, Duplicate and hard repair; retention remains part of readout.
         for slot in &extraction.slots{
             let Some(label)=raw_label(&slot.distribution) else{continue;};
             if label==nr{continue;}
@@ -56,6 +58,7 @@ impl SlotDiagnostics {
     pub fn add(&mut self,other:&Self){
         self.documents+=other.documents;self.total_slots+=other.total_slots;self.eligible_slots+=other.eligible_slots;
         self.raw_kept_slots+=other.raw_kept_slots;self.unscored_slots+=other.unscored_slots;
+        self.retained_no_relation+=other.retained_no_relation;
         for (total,value) in self.raw_counts.iter_mut().zip(other.raw_counts){*total+=value;}
         self.fact_probabilities.extend_from_slice(&other.fact_probabilities);
     }
@@ -73,10 +76,10 @@ impl SlotDiagnostics {
                 "fraction_above_0_5":(count>0).then(||values.iter().filter(|&&p|p>0.5).count() as f64/count as f64)},
             "raw_slot_gate":{"tp":tp,"fp":fp,"fn_":fn_,"precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),
                 "f1":ratio(2*tp,2*tp+fp+fn_),"total_slots":self.total_slots,"eligible_slots":self.eligible_slots,
-                "raw_kept_slots":self.raw_kept_slots,"unscored_slots":self.unscored_slots,
-                "rule":"terminal raw relation argmax including NO_RELATION is non-NR and both current chosen boundaries are non-NONE; no Fact/Duplicate/hard-rule gate",
+                "raw_kept_slots":self.raw_kept_slots,"unscored_slots":self.unscored_slots,"retained_no_relation":self.retained_no_relation,
+                "rule":"readout relation argmax including NO_RELATION is non-NR and both selected boundaries are non-NONE; retained labels use writing-call posterior; no Fact/Duplicate/hard-rule gate",
                 "scoring":"strict selected-byte aliases; rated pairs only; unknown outputs unscored, never false positives; triples deduplicated"},
-            "scope":"same cached terminal state; all real proposed slots including Boundary NONE for Fact distribution; no extra neural forwards or device readbacks; champion unchanged"})
+            "scope":"same assembled retained/terminal readout; Fact distribution includes actual fact rows including Boundary NONE, excludes retained NO_RELATION without inventing a probability; no extra neural forwards or device readbacks; champion unchanged"})
     }
 }
 

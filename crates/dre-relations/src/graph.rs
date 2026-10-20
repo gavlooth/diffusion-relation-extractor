@@ -95,65 +95,6 @@ impl GraphMixer {
         output
     }
 
-    /// Active-query inference with cached keys/values for every original slot. CSR edges retain their
-    /// original flat slot indices, including stopped neighbors; only active projections are refreshed.
-    /// This is inference-only because asymmetric CSR requires a different backward transpose.
-    pub fn forward_active(
-        &self,
-        x: Tensor<3>,
-        original_indices: Tensor<1, Int>,
-        offsets: Tensor<1, Int>,
-        edges: Tensor<1, Int>,
-        cached_keys: &mut Tensor<3>,
-        cached_values: &mut Tensor<3>,
-    ) -> Tensor<3> {
-        use crate::graph_attention::EntityGraphOps;
-        assert!(!x.device().is_autodiff(), "active graph is inference-only");
-        let [b, m, h] = x.dims();
-        let profile = dre_core::profile::exp004("graph_active_attention_update", &x)
-            .map(|profile| profile.dimensions(0, m, edges.dims()[0]));
-        let normed = self.norm.forward(x.clone()).reshape([b * m, h]);
-        let q = project(&self.query, normed.clone(), self.mixed).reshape([b * m, self.heads, self.head_dim]);
-        let k = project(&self.key, normed.clone(), self.mixed).reshape([b * m, self.heads, self.head_dim]);
-        let v = project(&self.value, normed, self.mixed).reshape([b * m, self.heads, self.head_dim]);
-        *cached_keys = cached_keys.clone().select_assign(0, original_indices.clone(), k, burn::tensor::IndexingUpdateOp::Assign);
-        *cached_values = cached_values.clone().select_assign(0, original_indices, v, burn::tensor::IndexingUpdateOp::Assign);
-        // Only core unit tests use a dense oracle; production stays on the fused CSR implementation.
-        #[cfg(test)]
-        if x.device() == Device::ndarray() {
-            let key_count = cached_keys.dims()[0];
-            let offsets = offsets.to_data().try_to_vec_as::<i32>().expect("test CSR offsets");
-            let edges = edges.to_data().try_to_vec_as::<i32>().expect("test CSR edges");
-            let mut outside = vec![true; b * m * key_count];
-            for query in 0..b * m {
-                for &key in &edges[offsets[query] as usize..offsets[query + 1] as usize] {
-                    outside[query * key_count + key as usize] = false;
-                }
-            }
-            let outside = Tensor::<3, Bool>::from_data(TensorData::new(outside, [1, b * m, key_count]), &x.device());
-            let split = |tensor: Tensor<3>| tensor.swap_dims(0, 1).unsqueeze_dim(0);
-            let message = exact_read(split(q), split(cached_keys.clone()), split(cached_values.clone()), outside)
-                .swap_dims(1, 2).reshape([b, m, self.heads * self.head_dim]);
-            let output = self.update(x + project(&self.output, message, self.mixed));
-            if let Some(profile) = profile {profile.finish(&output);}
-            return output;
-        }
-        let (message, _) = <burn::backend::Dispatch as EntityGraphOps>::entity_graph_forward(
-            q.into_dispatch(), cached_keys.clone().into_dispatch(), cached_values.clone().into_dispatch(),
-            offsets.into_dispatch(), edges.into_dispatch(),
-        );
-        let message = Tensor::<3>::from_dispatch(message).reshape([b, m, self.heads * self.head_dim]);
-        let output = self.update(x + project(&self.output, message, self.mixed));
-        if let Some(profile) = profile { profile.finish(&output); }
-        output
-    }
-
-    /// Shape of a full graph cache for a learned-settlement episode.
-    pub fn active_cache(&self, slots: usize, device: &Device) -> (Tensor<3>, Tensor<3>) {
-        let shape = [slots, self.heads, self.head_dim];
-        (Tensor::zeros(shape, device), Tensor::zeros(shape, device))
-    }
-
     /// Dense masked version (`[B, M, M]` neighbor matrix, `true` = neighbor). A small-`M` test oracle only.
     pub fn forward_dense(&self, x: Tensor<3>, adjacency: Tensor<3, Bool>) -> Tensor<3> {
         let normed = self.norm.forward(x.clone());

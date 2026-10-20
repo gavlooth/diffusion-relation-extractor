@@ -6,7 +6,7 @@ use crate::state::DenoiseSchedule;
 use crate::entities::{PairEncoder,PairEncoderConfig};
 use crate::plan::{Candidates,DocumentEntities,Entity};
 use crate::pointer::{PointerEndpoint,SourcePointerDocument};
-use crate::remask::{RemaskDecider,REFINEMENT_ROUNDS};
+use crate::remask::{RefinementDecider,REFINEMENT_ROUNDS};
 use dre_core::{BatchLayout,DocumentLayout};
 use rand::{Rng,SeedableRng};
 
@@ -15,8 +15,8 @@ const QUERIES:usize=64;
 const BYTES:usize=32;
 const HIDDEN:usize=4;
 
-fn parity_decider(device:&Device)->RemaskDecider {
-    let mut decider=RemaskDecider::new(HIDDEN,REFINEMENT_ROUNDS,device);
+fn parity_decider(device:&Device)->RefinementDecider {
+    let mut decider=RefinementDecider::new(HIDDEN,REFINEMENT_ROUNDS,device);
     // Exact execution-layout references disable only stochastic masks, retaining the real 512-wide controller.
     decider.mlp.first_dropout.prob=0.0;decider.mlp.second_dropout.prob=0.0;
     decider
@@ -141,11 +141,14 @@ fn capture(refinement:&QueryRefinement,context:&SourcePointerContext,document:us
         }
         assert!(context.slot_documents[0].iter().all(|&owner|owner==Some(document)));
         result.push(host(&output.hidden));
-        result.push(host(&round.remask.field_logits));result.push(host(&round.remask.settled_logits));
-        result.push(host(&round.features));result.push(host(&round.observed));
+        result.push(host(&round.acceptance_logits));
+        if let Some(logits)=&round.outcome_logits {result.push(host(logits));}
+        result.push(host(&round.acceptance_features));result.push(host(&round.observed));
         let active=host(&round.active);
         assert!(active.iter().all(|&value|value==1.0),"training must not stop a real query");
-        result.push(active);result.push(host(&round.remasked));result.push(host(&round.settled));
+        result.push(active);result.push(host(&round.remasked));result.push(host(&round.accepted));result.push(host(&round.replaced));
+        result.push(host(&round.retained.filled.clone().float()));result.push(host(&round.retained.value.clone().float()));
+        result.push(host(&round.retained.age));result.push(host(&round.retained.factor_stats));
         result.push(host(&round.argmaxes.clone().float()));
         result.push(host(&output.annotations.relation));
         result.push(host(&output.annotations.evidence_start));result.push(host(&output.annotations.evidence_end));
@@ -185,7 +188,7 @@ fn document_loss(model:&AnnotationDenoiser,refinement:QueryRefinement,context:&S
     (loss.relation+loss.evidence+loss.pointer+loss.mention,values,snapshots,rng.random::<u64>())
 }
 struct ResultSnapshot {loss:f32,terms:Vec<f32>,forward:Vec<Vec<f32>>,gradients:Vec<(&'static str,Vec<f32>)>,forwards:usize,rng_next:Vec<u64>}
-fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RemaskDecider,modes:Modes,batched:bool,device:&Device)->ResultSnapshot {
+fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RefinementDecider,modes:Modes,batched:bool,device:&Device)->ResultSnapshot {
     let early=Tensor::<3>::from_data(TensorData::new((0..2*TOKENS*HIDDEN).map(|i|((i%23) as f32-9.0)/17.0).collect::<Vec<_>>(),[2,TOKENS,HIDDEN]),device).require_grad();
     let final_source=Tensor::<3>::from_data(TensorData::new((0..2*TOKENS*HIDDEN).map(|i|((i%31) as f32-12.0)/19.0).collect::<Vec<_>>(),[2,TOKENS,HIDDEN]),device).require_grad();
     let config=DenoiserTrainingConfig::new().with_detach_between_steps(false);
@@ -202,7 +205,7 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RemaskDecider,modes:
             let context=base.for_plan(&plan).unwrap();let slots=plan.tensors(device);
             let pairs=if mode==Mode::Source {model.source_pairs(&plan)}else{pool.forward(final_source.clone(),&slots)};
             let observed=observed(&plan,&context,mode);
-            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed},&schedule,&config,decider,0).unwrap();
+            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,exploration_flips:None},&schedule,&config,decider,0).unwrap();
             forwards+=1;
             let full_targets=targets(&plan,mode);
             let mut descriptors=Vec::new();let mut rngs=Vec::new();
@@ -238,7 +241,7 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RemaskDecider,modes:
             let context=SourcePointerContext::new_padded(&plan,final_row.clone(),&documents(&[row]),model.pointer_head.none.val(),BYTES).unwrap();
             let pairs=if mode==Mode::Source {model.source_pairs(&plan)}else{pool.forward(final_row,&slots)};
             let observed=observed(&plan,&context,mode);
-            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed},&schedule,&config,decider,0).unwrap();
+            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,exploration_flips:None},&schedule,&config,decider,0).unwrap();
             forwards+=1;
             let selected=targets(&plan,mode).slot_view(0,0..plan.slot_count());
             let (loss,values,snapshots,next)=document_loss(model,refinement,&context,&selected,mode,row,document,first,last,&schedule);
@@ -299,7 +302,7 @@ fn exp004_packed_chain_skips_empty_other_mode_without_changing_real_queries() {
     compare(Modes {source:false,provided:true});
 }
 
-fn source_chunk_snapshot(model:&AnnotationDenoiser,decider:&RemaskDecider,chunk:usize,device:&Device)->ResultSnapshot {
+fn source_chunk_snapshot(model:&AnnotationDenoiser,decider:&RefinementDecider,chunk:usize,device:&Device)->ResultSnapshot {
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[3],TOKENS),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![65]]).unwrap().with_slot_padding(128);
     assert_eq!((plan.slot_count(),plan.slots_per_row()),(65,128));
@@ -316,7 +319,7 @@ fn source_chunk_snapshot(model:&AnnotationDenoiser,decider:&RemaskDecider,chunk:
     let schedule=DenoiseSchedule {steps:REFINEMENT_ROUNDS,eta:0.5,temperature:0.8,slot_chunk:chunk};
     let config=DenoiserTrainingConfig::new().with_detach_between_steps(false);
     let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,
-        cache:&cache,context:&context,observed:&observations},&schedule,&config,decider,0).unwrap();
+        cache:&cache,context:&context,observed:&observations,exploration_flips:None},&schedule,&config,decider,0).unwrap();
     assert_eq!(refinement.rounds.len(),REFINEMENT_ROUNDS);
     let forward=capture(&refinement.slot_view(0,0..65),&context.slot_view(0,0..65),0,0,2);
     let targets=targets(&plan,Mode::Source);

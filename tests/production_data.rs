@@ -745,6 +745,8 @@ fn exp004_phase2_reschedule_preserves_history_and_resets_same_mode_champion() {
         loader:serde_json::to_value(loader.snapshot()).unwrap(),
         validation_identity:"unchanged".into(),validation_per_shard:8,token_budget_schedule:true,
         batch_tokens:0,schedule_changes:vec![],recorded_options:Value::Null,
+        nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
+        nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
     };
     let options = ProductionOptions {
         prepared_root:loader_config.prepared_root.clone(),checked_root:loader_config.checked_root.clone(),

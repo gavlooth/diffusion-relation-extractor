@@ -1,15 +1,18 @@
-//! Jointly learned six-field remasking and slot settlement for the eight-round EXP-004 chain.
-use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig};
+//! Reversible retained answers and one-call keep/remask outcome decisions.
+use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig};
 use burn::prelude::*;
-use burn::tensor::{DType, activation::{sigmoid, softmax}};
-use crate::learned_output::{KnownBinaryTargets, LearnedOutputMlp, LEARNED_OUTPUT_WIDTH,
-    binary_bce, output_row_logits, probability_entropy};
-use crate::pointer::{PointerState, PointerStepOutput};
+use burn::tensor::{DType, activation::softmax};
+use crate::learned_output::{LearnedOutputMlp, LEARNED_OUTPUT_WIDTH,
+    output_row_logits, probability_entropy};
+use crate::pointer::{PointerState, PointerStepOutput, SourcePointerContext};
 
 pub const REMASK_FIELDS: usize = 6;
 pub const REFINEMENT_ROUNDS: usize = 8;
 pub const REMASK_FACTORS: usize = 11;
-pub const REMASK_FEATURES: usize = 90;
+pub const REMASK_FEATURES: usize = 112;
+pub const FACTOR_FEATURES: usize = 90;
+pub const RETAINED_FIELDS: usize = 4;
+pub const RETAINED_STATS: usize = 72;
 const SUMMARY_WIDTH: usize = 6;
 const FACTOR_FIELDS:[usize;REMASK_FACTORS]=[0,1,1,2,2,3,3,4,4,5,5];
 
@@ -83,44 +86,9 @@ impl RemaskFrame {
         self.choices.clone()
     }
 
-    pub fn select(&self, indices: &Tensor<1, Int>) -> Self {
-        let [b, m, width] = self.choices.dims();
-        debug_assert_eq!(width,REMASK_FACTORS);
-        debug_assert!(indices.dims()[0]<=b*m);
-        debug_assert!(self.factors.iter().all(|factor|factor.dims()[..2]==[b,m]));
-        let choices = self.choices.clone().reshape([b * m, width]).select(0, indices.clone()).unsqueeze_dim(0);
-        Self {factors: self.factors.each_ref().map(|factor| {
-            let [b, m, width] = factor.dims();
-            factor.clone().reshape([b * m, width]).select(0, indices.clone()).unsqueeze_dim(0)
-        }), choices, none: self.none}
-    }
-
-    /// Update only active posterior-history rows; stopped rows are not normalized or summarized again.
-    pub fn scatter(&self, previous: Option<&Self>, indices: &Tensor<1, Int>, b: usize, m: usize) -> Self {
-        let count = indices.dims()[0];
-        debug_assert!(count<=b*m);
-        debug_assert_eq!(self.choices.dims(),[1,count,REMASK_FACTORS]);
-        debug_assert!(self.factors.iter().all(|factor|factor.dims()[..2]==[1,count]));
-        if let Some(previous)=previous {
-            debug_assert_eq!(previous.choices.dims(),[b,m,REMASK_FACTORS]);
-            debug_assert!(previous.factors.iter().zip(&self.factors).all(|(old,new)|old.dims()==[b,m,new.dims()[2]]));
-        }
-        let old_choices = previous.map(|previous| previous.choices.clone())
-            .unwrap_or_else(|| Tensor::<3, Int>::zeros([b, m, REMASK_FACTORS], &self.choices.device()));
-        let choices = old_choices.reshape([b * m, REMASK_FACTORS]).select_assign(0, indices.clone(),
-            self.choices.clone().reshape([count, REMASK_FACTORS]), burn::tensor::IndexingUpdateOp::Assign)
-            .reshape([b, m, REMASK_FACTORS]);
-        Self {factors: std::array::from_fn(|field| {
-            let width = self.factors[field].dims()[2];
-            let old = previous.map(|previous| previous.factors[field].clone())
-                .unwrap_or_else(|| Tensor::zeros([b, m, width], &self.factors[field].device()));
-            old.reshape([b * m, width]).select_assign(0, indices.clone(),
-                self.factors[field].clone().reshape([count, width]), burn::tensor::IndexingUpdateOp::Assign)
-                .reshape([b, m, width])
-        }), choices, none: self.none}
-    }
 
     pub fn detached(&self) -> Self {
+        if !self.factors[0].device().is_autodiff() {return self.clone();}
         Self {factors: self.factors.each_ref().map(|factor| factor.clone().inner().autodiff()),
             choices: self.choices.clone(), none: self.none}
     }
@@ -194,468 +162,304 @@ pub fn observed_fields(pointers: &PointerState) -> Tensor<3> {
     Tensor::cat(vec![zero.clone(), pointers.observed.clone(), zero], 2)
 }
 
+/// Compact per-call state: source-sized posterior caches are deliberately not copied here.
 #[derive(Debug, Clone)]
-pub struct RemaskOutput {
-    pub field_logits: Tensor<3>,
-    pub settled_logits: Tensor<2>,
+pub struct RetainedSnapshot {
+    pub filled: Tensor<3, Bool>,
+    pub value: Tensor<3, Int>,
+    pub age: Tensor<3>,
+    pub factor_stats: Tensor<3>,
 }
-#[derive(Debug, Clone)]
-pub struct RemaskDecisions {
-    /// Effective decisions after masking supplied fields and inactive/padded slots.
-    pub remasked: Tensor<3>,
-    pub settled: Tensor<2>,
-}
-impl RemaskOutput {
-    pub fn decisions(&self, observed: &Tensor<3>, active: &Tensor<2>) -> RemaskDecisions {
-        let [b, m, fields] = self.field_logits.dims();
-        assert_eq!(fields, REMASK_FIELDS);
-        assert_eq!(observed.dims(), [b, m, fields]);
-        assert_eq!(active.dims(), [b, m]);
-        let active = active.clone().greater_elem(0.5);
-        let remasked = self.field_logits.clone().greater_equal_elem(0.0)
-            .bool_and(observed.clone().lower_elem(0.5))
-            .bool_and(active.clone().unsqueeze_dim::<3>(2).expand([b, m, fields])).float();
-        let settled = self.settled_logits.clone().greater_equal_elem(0.0).bool_and(active).float();
-        RemaskDecisions {remasked, settled}
-    }
-    pub fn probabilities(&self) -> (Tensor<3>, Tensor<2>) {
-        (sigmoid(self.field_logits.clone()), sigmoid(self.settled_logits.clone()))
-    }
+impl RetainedSnapshot {
     pub fn slot_view(&self, row: usize, slots: std::ops::Range<usize>) -> Self {
-        let [batch,queries,_]=self.field_logits.dims();
-        debug_assert!(row<batch&&slots.start<=slots.end&&slots.end<=queries);
-        Self {field_logits: self.field_logits.clone().slice([row..row + 1, slots.clone()]),
-            settled_logits: self.settled_logits.clone().slice([row..row + 1, slots])}
+        Self {filled:self.filled.clone().slice([row..row+1,slots.clone()]),
+            value:self.value.clone().slice([row..row+1,slots.clone()]),
+            age:self.age.clone().slice([row..row+1,slots.clone()]),
+            factor_stats:self.factor_stats.clone().slice([row..row+1,slots])}
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct RemaskEvaluation {
-    pub frame: RemaskFrame,
-    pub features: Tensor<3>,
-    pub observed: Tensor<3>,
-    pub remask: RemaskOutput,
-    pub decisions: RemaskDecisions,
+pub struct RetainedAnswer {
+    pub filled: Tensor<3, Bool>,
+    /// R, SS token/byte, SE token/byte, OS token/byte, OE token/byte, evidence start/end.
+    pub value: Tensor<3, Int>,
+    pub age: Tensor<3>,
+    pub factor_stats: Tensor<3>,
+    pub relation_posterior: Tensor<3>,
+}
+const VALUE_RANGES: [(usize,usize);RETAINED_FIELDS] = [(0,1),(1,5),(5,9),(9,11)];
+const STAT_RANGES: [(usize,usize);RETAINED_FIELDS] = [(0,12),(12,36),(36,60),(60,72)];
+impl RetainedAnswer {
+    pub fn empty(b:usize,m:usize,relations:usize,device:&Device)->Self {
+        Self {filled:Tensor::<3,Bool>::from_data(TensorData::new(vec![false;b*m*RETAINED_FIELDS],[b,m,RETAINED_FIELDS]),device),
+            value:Tensor::zeros([b,m,REMASK_FACTORS],device),age:Tensor::zeros([b,m,RETAINED_FIELDS],device),
+            factor_stats:Tensor::zeros([b,m,RETAINED_STATS],device),relation_posterior:Tensor::zeros([b,m,relations],device)}
+    }
+    pub fn snapshot(&self)->RetainedSnapshot {
+        RetainedSnapshot {filled:self.filled.clone(),value:self.value.clone(),age:self.age.clone(),factor_stats:self.factor_stats.clone()}
+    }
+    pub fn slot_view(&self,row:usize,slots:std::ops::Range<usize>)->Self {
+        let compact=self.snapshot().slot_view(row,slots.clone());
+        Self {filled:compact.filled,value:compact.value,age:compact.age,factor_stats:compact.factor_stats,
+            relation_posterior:self.relation_posterior.clone().slice([row..row+1,slots])}
+    }
+    pub(crate) fn age_one_call(&mut self) {
+        let autodiff=self.age.device().is_autodiff();
+        self.age=(self.age.clone().inner()+1.0/REFINEMENT_ROUNDS as f64)
+            .mask_fill(self.filled.clone().inner().bool_not(),0.0);
+        if autodiff {self.age=self.age.clone().autodiff();}
+    }
+    /// Hard writes and caches are constants. In particular no unreachable update graph is recorded.
+    pub fn update(&mut self,frame:&RemaskFrame,features:&Tensor<3>,logits:&Tensor<3>,
+        eligible:&Tensor<3>)->(Tensor<3>,Tensor<3>) {
+        let [b,m,_]=self.filled.dims();
+        let autodiff=self.age.device().is_autodiff();
+        assert_eq!(logits.dims(),[b,m,RETAINED_FIELDS*2]);
+        let choices=frame.argmaxes().inner();
+        let old=self.value.clone().inner();
+        let mut accepted=Vec::with_capacity(RETAINED_FIELDS);let mut replaced=Vec::with_capacity(RETAINED_FIELDS);
+        let mut values=Vec::with_capacity(RETAINED_FIELDS);let mut stats=Vec::with_capacity(RETAINED_FIELDS);
+        let mut fills=Vec::with_capacity(RETAINED_FIELDS);let mut ages=Vec::with_capacity(RETAINED_FIELDS);
+        let mut relation_written=None;
+        for field in 0..RETAINED_FIELDS {
+            let filled=self.filled.clone().inner().slice([0..b,0..m,field..field+1]);
+            let (first,last)=VALUE_RANGES[field];let (sf,sl)=STAT_RANGES[field];
+            let proposal=choices.clone().slice([0..b,0..m,first..last]);
+            let previous=old.clone().slice([0..b,0..m,first..last]);
+            let differs=proposal.clone().equal(previous.clone()).int().sum_dim(2).lower_elem((last-first) as i64);
+            let eligible=eligible.clone().inner().slice([0..b,0..m,field..field+1]).greater_elem(0.5);
+            let accept=logits.clone().inner().slice([0..b,0..m,field..field+1]).greater_equal_elem(0.0)
+                .bool_and(filled.clone().bool_not()).bool_and(eligible.clone());
+            let replace=logits.clone().inner().slice([0..b,0..m,field+RETAINED_FIELDS..field+RETAINED_FIELDS+1])
+                .greater_equal_elem(0.0).bool_and(filled.clone()).bool_and(differs).bool_and(eligible);
+            let write=accept.clone().bool_or(replace.clone());
+            values.push(previous.mask_where(write.clone().expand([b,m,last-first]),proposal));
+            stats.push(self.factor_stats.clone().inner().slice([0..b,0..m,sf..sl])
+                .mask_where(write.clone().expand([b,m,sl-sf]),features.clone().inner().slice([0..b,0..m,sf..sl])));
+            ages.push(self.age.clone().inner().slice([0..b,0..m,field..field+1]).mask_fill(write.clone(),0.0));
+            fills.push(filled.bool_or(write.clone()));
+            if field==0 {relation_written=Some(write);}
+            accepted.push(accept.float());replaced.push(replace.float());
+        }
+        self.value=Tensor::cat(values,2);self.filled=Tensor::cat(fills,2);
+        self.age=Tensor::cat(ages,2);self.factor_stats=Tensor::cat(stats,2);
+        self.relation_posterior=self.relation_posterior.clone().inner().mask_where(
+            relation_written.expect("relation field").expand(self.relation_posterior.dims()),frame.factors[0].clone().inner());
+        let (mut accepted,mut replaced)=(Tensor::cat(accepted,2),Tensor::cat(replaced,2));
+        if autodiff {
+            self.value=self.value.clone().autodiff();self.filled=self.filled.clone().autodiff();
+            self.age=self.age.clone().autodiff();self.factor_stats=self.factor_stats.clone().autodiff();
+            self.relation_posterior=self.relation_posterior.clone().autodiff();
+            accepted=accepted.autodiff();replaced=replaced.autodiff();
+        }
+        (accepted,replaced)
+    }
+    /// Actual pre/post-buffer features. Span support is endpoint-token mean, not a joint probability.
+    pub fn features(&self,frame:&RemaskFrame,base:Tensor<3>,visibility:Tensor<3>)->Tensor<3> {
+        let [b,m,_]=self.filled.dims();assert_eq!(base.dims(),[b,m,FACTOR_FEATURES]);
+        assert_eq!(visibility.dims(),[b,m,REMASK_FIELDS]);
+        let mut retained=Vec::with_capacity(RETAINED_FIELDS);
+        let argmaxes=frame.argmaxes();
+        for field in 0..RETAINED_FIELDS {
+            let (first,last)=VALUE_RANGES[field];
+            let filled=self.filled.clone().slice([0..b,0..m,field..field+1]);
+            let agreement=argmaxes.clone().slice([0..b,0..m,first..last])
+                .equal(self.value.clone().slice([0..b,0..m,first..last])).int().sum_dim(2).equal_elem((last-first) as i64).float();
+            let probability=|factor:usize|frame.factors[factor].clone().gather(2,
+                self.value.clone().slice([0..b,0..m,factor..factor+1]));
+            let support=match field {0=>probability(0),1=>(probability(1)+probability(3))*0.5,
+                2=>(probability(5)+probability(7))*0.5,_=>(probability(9)+probability(10))*0.5};
+            retained.push(Tensor::cat(vec![filled.clone().float(),agreement,
+                self.age.clone().slice([0..b,0..m,field..field+1]),support],2)
+                .mask_fill(filled.bool_not().expand([b,m,4]),0.0));
+        }
+        Tensor::cat(vec![base,visibility,Tensor::cat(retained,2)],2)
+    }
+}
+
+/// Raw source-byte coherence; token numbering alone does not establish span ordering.
+pub fn coherent_fields(frame:&RemaskFrame,pointers:&PointerState,context:&SourcePointerContext,
+    valid:&Tensor<2>)->Tensor<3> {
+    context.coherent_choices(&frame.argmaxes(),&pointers.observed,valid)
 }
 
 #[derive(Module, Debug)]
-pub struct RemaskDecider {
+pub struct RefinementDecider {
     pub mlp: LearnedOutputMlp,
-    pub output: Linear,
+    pub acceptance_output: Linear,
+    pub outcome_output: Linear,
     pub round_embedding: Embedding,
     hidden: usize,
 }
-impl RemaskDecider {
-    pub fn new(hidden: usize, rounds: usize, device: &Device) -> Self {
-        assert!(hidden > 0);
-        assert_eq!(rounds, REFINEMENT_ROUNDS, "EXP-004 uses exactly eight rounds");
-        Self {mlp: LearnedOutputMlp::new(hidden + REMASK_FEATURES + LEARNED_OUTPUT_WIDTH, device),
-            output: LinearConfig::new(LEARNED_OUTPUT_WIDTH, REMASK_FIELDS + 1).init(device),
-            round_embedding: EmbeddingConfig::new(rounds, LEARNED_OUTPUT_WIDTH).init(device), hidden}
+impl RefinementDecider {
+    pub fn new(hidden:usize,rounds:usize,device:&Device)->Self {
+        assert!(hidden>0);assert_eq!(rounds,REFINEMENT_ROUNDS,"refinement uses exactly eight calls");
+        Self {mlp:LearnedOutputMlp::new(hidden+REMASK_FEATURES+LEARNED_OUTPUT_WIDTH,device),
+            acceptance_output:LinearConfig::new(LEARNED_OUTPUT_WIDTH,RETAINED_FIELDS*2).init(device),
+            outcome_output:LinearConfig::new(LEARNED_OUTPUT_WIDTH,REMASK_FIELDS*2).with_initializer(Initializer::Zeros).init(device),
+            round_embedding:EmbeddingConfig::new(rounds,LEARNED_OUTPUT_WIDTH).init(device),hidden}
     }
-    pub fn forward(&self, hidden: Tensor<3>, features: Tensor<3>, round: usize) -> RemaskOutput {
-        assert!(round < REFINEMENT_ROUNDS);
-        let [b, m, h] = hidden.dims();
-        assert_eq!(h, self.hidden);
-        assert_eq!(features.dims(), [b, m, REMASK_FEATURES]);
-        debug_assert!(round<self.round_embedding.weight.dims()[0]&&round<=i32::MAX as usize);
-        let rounds = Tensor::<2, Int>::full([b, m], round as i32, &hidden.device());
-        let embedded = self.round_embedding.forward(rounds);
-        let width = h + REMASK_FEATURES + LEARNED_OUTPUT_WIDTH;
-        let input = Tensor::cat(vec![hidden.cast(DType::F32), features.cast(DType::F32), embedded], 2)
-            .reshape([b * m, width]);
-        let logits = output_row_logits(&self.mlp, &self.output, input).reshape([b, m, REMASK_FIELDS + 1]);
-        RemaskOutput {field_logits: logits.clone().slice([0..b, 0..m, 0..REMASK_FIELDS]),
-            settled_logits: logits.slice([0..b, 0..m, REMASK_FIELDS..REMASK_FIELDS + 1]).reshape([b, m])}
+    fn project(&self,hidden:Tensor<3>,features:Tensor<3>,round:usize,projection:&Linear,outputs:usize)->Tensor<3> {
+        assert!(round<REFINEMENT_ROUNDS);let [b,m,h]=hidden.dims();assert_eq!(h,self.hidden);
+        assert_eq!(features.dims(),[b,m,REMASK_FEATURES]);
+        let rounds=Tensor::<2,Int>::full([b,m],round as i32,&hidden.device());
+        let embedded=self.round_embedding.forward(rounds);
+        let width=h+REMASK_FEATURES+LEARNED_OUTPUT_WIDTH;
+        output_row_logits(&self.mlp,projection,Tensor::cat(vec![hidden.cast(DType::F32),features.cast(DType::F32),embedded],2)
+            .reshape([b*m,width])).reshape([b,m,outputs])
     }
-    /// Shared dense-oracle/training/inference evaluation; padding is removed before normalization/MLP.
-    pub fn evaluate_round(&self, output: &PointerStepOutput, pointers: &PointerState,
-        previous: Option<&RemaskFrame>, no_relation: usize, none_token: usize,
-        active: &Tensor<2>, round: usize) -> RemaskEvaluation {
-        let invalid = active.clone().lower_elem(0.5).unsqueeze_dim(2);
-        let observed = observed_fields(pointers).mask_fill(invalid.clone(), 0.0);
-        let frame = RemaskFrame::from_output(output, pointers, no_relation, none_token, active);
-        let features = frame.features(previous, &observed);
-        let hidden = output.hidden.clone().mask_fill(invalid, 0.0);
-        let remask = self.forward(hidden, features.clone(), round);
-        let decisions = remask.decisions(&observed, active);
-        RemaskEvaluation {frame, features, observed, remask, decisions}
+    pub fn acceptance(&self,hidden:Tensor<3>,features:Tensor<3>,round:usize)->Tensor<3> {
+        self.project(hidden,features,round,&self.acceptance_output,RETAINED_FIELDS*2)
     }
-    /// Flat slot-major seven-way targets; unknown entries are selected out before nonlinear loss.
-    /// Root training owns separate field/settled and document-level reduction.
-    pub fn loss(&self, output: &RemaskOutput, targets: &KnownBinaryTargets) -> Tensor<1> {
-        let [b, m, _] = output.field_logits.dims();
-        let logits = Tensor::cat(vec![output.field_logits.clone(), output.settled_logits.clone().unsqueeze_dim(2)], 2)
-            .reshape([b * m * (REMASK_FIELDS + 1)]);
-        binary_bce(logits, targets)
+    pub fn outcomes(&self,hidden:Tensor<3>,features:Tensor<3>,round:usize)->Tensor<3> {
+        assert!(round+1<REFINEMENT_ROUNDS,"the last call has no next-proposal action");
+        self.project(hidden,features,round,&self.outcome_output,REMASK_FIELDS*2)
     }
+}
+
+/// Strict comparison gives keep on ties; independent precomputed flips apply only to editable fields.
+pub fn outcome_actions(logits:&Tensor<3>,observed:&Tensor<3>,valid:&Tensor<2>,
+    flips:Option<&Tensor<3>>)->(Tensor<3>,Tensor<3>,Tensor<3>) {
+    let [b,m,_]=logits.dims();assert_eq!(logits.dims(),[b,m,REMASK_FIELDS*2]);
+    let eligible=observed.clone().lower_elem(0.5).bool_and(valid.clone().greater_elem(0.5).unsqueeze_dim(2));
+    let policy=Tensor::cat((0..REMASK_FIELDS).map(|field|logits.clone().slice([0..b,0..m,field*2+1..field*2+2])
+        .greater(logits.clone().slice([0..b,0..m,field*2..field*2+1]))).collect(),2).bool_and(eligible.clone());
+    let flipped=flips.map(|flips| {assert_eq!(flips.dims(),[b,m,REMASK_FIELDS]);flips.clone().greater_elem(0.5).bool_and(eligible.clone())})
+        .unwrap_or_else(||eligible.clone().bool_and(eligible.clone().bool_not()));
+    let taken=policy.clone().bool_and(flipped.clone().bool_not()).bool_or(policy.clone().bool_not().bool_and(flipped.clone()));
+    (policy.float(),taken.float(),flipped.float())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn host<const D: usize>(tensor: &Tensor<D>) -> Vec<f32> {tensor.to_data().try_to_vec_as::<f32>().unwrap()}
+    use crate::learned_output::{KnownBinaryTargets,binary_bce};
+    fn host<const D:usize>(tensor:&Tensor<D>)->Vec<f32> {tensor.to_data().try_to_vec_as::<f32>().unwrap()}
 
     #[test]
-    fn exp004_remask_factor_summaries_match_f64_and_observed_layout_cpu() {
-        let device = Device::ndarray();
-        let probability = Tensor::from_data(TensorData::new(vec![0.7f32, 0.3], [1, 1, 2]), &device);
-        let previous = Tensor::from_data(TensorData::new(vec![0.6f32, 0.4], [1, 1, 2]), &device);
-        let frame = RemaskFrame {factors: std::array::from_fn(|_| probability.clone()),
-            choices: Tensor::<3, Int>::zeros([1, 1, REMASK_FACTORS], &device), none: [Some(1); REMASK_FACTORS]};
-        let old = RemaskFrame {factors: std::array::from_fn(|_| previous.clone()),
-            choices: frame.choices.clone(), none: frame.none};
-        let observed = Tensor::zeros([1, 1, REMASK_FIELDS], &device);
-        let features = host(&frame.features(Some(&old), &observed));
-        let expected = [0.7, 0.4, -0.7f64 * 0.7f64.ln() - 0.3f64 * 0.3f64.ln(), 0.3, 0.2, 0.0];
-        for (actual, expected) in features[..6].iter().zip(expected) {assert!((f64::from(*actual) - expected).abs() < 1e-6);}
-        assert_eq!(&features[6..12], &[0.0; 6]);
-        assert!((f64::from(features[72]) - 0.7f64.powi(11)).abs() < 1e-6);
-        assert_eq!(&features[84..], &[0.0; REMASK_FIELDS]);
-        assert_eq!(frame.argmaxes().to_data().try_to_vec_as::<i32>().unwrap(), vec![0; REMASK_FACTORS]);
+    fn exp004_refinement_factor_summaries_match_f64_cpu() {
+        let device=Device::ndarray();
+        let probability=Tensor::from_data(TensorData::new(vec![0.7f32,0.3],[1,1,2]),&device);
+        let previous=Tensor::from_data(TensorData::new(vec![0.6f32,0.4],[1,1,2]),&device);
+        let frame=RemaskFrame {factors:std::array::from_fn(|_|probability.clone()),
+            choices:Tensor::zeros([1,1,REMASK_FACTORS],&device),none:[Some(1);REMASK_FACTORS]};
+        let old=RemaskFrame {factors:std::array::from_fn(|_|previous.clone()),choices:frame.choices.clone(),none:frame.none};
+        let features=host(&frame.features(Some(&old),&Tensor::zeros([1,1,REMASK_FIELDS],&device)));
+        let expected=[0.7,0.4,-0.7f64*0.7f64.ln()-0.3f64*0.3f64.ln(),0.3,0.2,0.0];
+        for (actual,expected) in features[..6].iter().zip(expected) {assert!((f64::from(*actual)-expected).abs()<1e-6);}
+        assert_eq!(&features[6..12],&[0.0;6]);assert_eq!(features.len(),FACTOR_FEATURES);
+        assert!((f64::from(features[72])-0.7f64.powi(11)).abs()<1e-6);
     }
 
     #[test]
-    fn exp004_remask_onehot_zero_singleclass_and_change_features_have_finite_gradients_cpu() {
-        let device=Device::ndarray().autodiff();
-        for width in [1,2,4] {
-            // Ordinary one-hot, padded zero, tied uniform and supplied one-hot/NONE rows.
-            let mut current=vec![0.0f32;4*width];
-            current[0]=1.0;
-            current[2*width..3*width].fill(1.0/width as f32);
-            current[4*width-1]=1.0;
-            let mut prior=current.clone();
-            prior[2*width..3*width].fill(0.0);prior[2*width]=1.0;
-            prior[3*width..4*width].fill(0.0);prior[3*width]=1.0;
-            let probability=Tensor::from_data(TensorData::new(current.clone(),[1,4,width]),&device).require_grad();
-            let previous=Tensor::from_data(TensorData::new(prior.clone(),[1,4,width]),&device).require_grad();
-            let none=[Some(width-1),Some(width-1),None,Some(width-1),None,
-                Some(width-1),None,Some(width-1),None,None,None];
-            let choices=|tensor:&Tensor<3>|tensor.clone().argmax(2).expand([1,4,REMASK_FACTORS]);
-            let frame=RemaskFrame {factors:std::array::from_fn(|_|probability.clone()),
-                choices:choices(&probability),none};
-            let old=RemaskFrame {factors:std::array::from_fn(|_|previous.clone()),
-                choices:choices(&previous),none};
-            let observed_values=vec![
-                0.0f32,0.0,0.0,0.0,0.0,0.0,
-                0.0,0.0,0.0,0.0,0.0,0.0,
-                0.0,1.0,1.0,1.0,1.0,0.0,
-                0.0,1.0,1.0,1.0,1.0,0.0,
-            ];
-            let observed=Tensor::from_data(TensorData::new(observed_values.clone(),[1,4,REMASK_FIELDS]),&device);
-            let features=frame.features(Some(&old),&observed);
-            let actual=host(&features);
-            assert!(actual.iter().all(|value|value.is_finite()),"width={width}");
-            // Independent f64 reference includes all twelve aggregates, not just individual factors.
-            for row in 0..4 {
-                let p=&current[row*width..(row+1)*width];
-                let previous=&prior[row*width..(row+1)*width];
-                let mut sorted=p.iter().map(|&value|f64::from(value)).collect::<Vec<_>>();
-                sorted.sort_by(|a,b|b.total_cmp(a));
-                let top=sorted[0];let margin=if width==1 {top}else{top-sorted[1]};
-                let entropy=p.iter().map(|&value| {
-                    let value=f64::from(value);if value>0.0 {-value*value.ln()}else{0.0}
-                }).sum::<f64>();
-                let distance=p.iter().zip(previous).map(|(&a,&b)|(f64::from(a)-f64::from(b)).abs()).sum::<f64>();
-                let changed=if row==3&&width>1 {1.0}else{0.0};
-                let flags=&observed_values[row*REMASK_FIELDS..(row+1)*REMASK_FIELDS];
-                let mut summaries=none.map(|none|[top,margin,entropy,none.map_or(0.0,|index|f64::from(p[index])),distance,changed]);
-                for (factor,summary) in summaries.iter_mut().enumerate() {
-                    let field=match factor {0=>0,1|2=>1,3|4=>2,5|6=>3,7|8=>4,_=>5};
-                    if flags[field]>0.5 {*summary=[1.0,1.0,0.0,0.0,0.0,0.0];}
-                }
-                let mut expected=Vec::with_capacity(REMASK_FEATURES);
-                expected.extend(summaries[0]);expected.extend([0.0;SUMMARY_WIDTH]);
-                for summary in &summaries[1..] {expected.extend(*summary);}
-                let mean=|column:usize|summaries.iter().map(|summary|summary[column]).sum::<f64>()/REMASK_FACTORS as f64;
-                let maximum=|column:usize|summaries.iter().map(|summary|summary[column]).fold(f64::NEG_INFINITY,f64::max);
-                let minimum=|column:usize|summaries.iter().map(|summary|summary[column]).fold(f64::INFINITY,f64::min);
-                let product=summaries.iter().map(|summary|summary[0]).product::<f64>();
-                let observed_fraction=flags.iter().map(|&value|f64::from(value)).sum::<f64>()/REMASK_FIELDS as f64;
-                expected.extend([product,minimum(0),minimum(1),mean(2),maximum(2),
-                    maximum(3),mean(3)*REMASK_FACTORS as f64,mean(4),maximum(4),mean(5),maximum(5),observed_fraction]);
-                expected.extend(flags.iter().map(|&value|f64::from(value)));
-                assert_eq!(expected.len(),REMASK_FEATURES);
-                for (index,(&actual,expected)) in actual[row*REMASK_FEATURES..(row+1)*REMASK_FEATURES].iter().zip(expected).enumerate() {
-                    assert!((f64::from(actual)-expected).abs()<2e-6,
-                        "width={width} row={row} feature={index}: {actual} != {expected}");
-                }
-            }
-            let weights=Tensor::from_data(TensorData::new((0..4*REMASK_FEATURES)
-                .map(|index|1.0+(index%7) as f32/7.0).collect::<Vec<_>>(),[1,4,REMASK_FEATURES]),&device);
-            let gradients=(features*weights).sum().backward();
-            for (name,tensor) in [("current",&probability),("previous",&previous)] {
-                let gradient=host(&tensor.grad(&gradients).expect("posterior feature gradient"));
-                assert!(gradient.iter().all(|value|value.is_finite()),"{name}, width={width}");
-            }
-            let initial=host(&frame.features(None,&observed));
-            assert!(initial.iter().all(|value|value.is_finite()));
-            for row in 0..4 {for factor in 0..REMASK_FIELDS*2 {
-                let first=row*REMASK_FEATURES+factor*SUMMARY_WIDTH;
-                assert_eq!(&initial[first+4..first+6],&[0.0,0.0],"no history has no probability/argmax change");
-            }}
-        }
+    fn exp004_refinement_outcomes_tie_keep_and_flips_respect_observations_cpu() {
+        let device=Device::ndarray();let head=RefinementDecider::new(2,REFINEMENT_ROUNDS,&device);
+        let output=head.outcomes(Tensor::zeros([1,2,2],&device),Tensor::zeros([1,2,REMASK_FEATURES],&device),0);
+        assert_eq!(host(&output),vec![0.0;24]);
+        let observed=Tensor::from_data(TensorData::new(vec![0.0f32,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[1,2,6]),&device);
+        let valid=Tensor::from_data([[1.0f32,0.0]],&device);let flips=Tensor::ones([1,2,6],&device);
+        let (policy,taken,flipped)=outcome_actions(&output,&observed,&valid,Some(&flips));
+        assert_eq!(host(&policy),vec![0.0;12]);assert_eq!(host(&taken),vec![1.0,0.0,1.0,1.0,1.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0]);
+        assert_eq!(host(&taken),host(&flipped));
     }
 
-    fn masked_softmax_subnormal_controller_gradients(device:&Device) {
-        use crate::{pointer::PointerLogits,state::StepOutput};
-        // A confident real query, supplied endpoints on another query, and one physical pad.
-        // The 90-logit gap keeps a positive FP32 subnormal rather than an exact zero.
-        let logits=|width:usize,fixed_pointer:bool| {
-            let values=(0..3*width).map(|index|match index/width {
-                0=>match index%width {0=>0.0,1=>-90.0,_=>f32::NEG_INFINITY},
-                1 if !fixed_pointer=>-((index%width) as f32),
-                _=>f32::NAN,
-            }).collect::<Vec<_>>();
-            Tensor::<3>::from_data(TensorData::new(values,[1,3,width]),device).require_grad()
-        };
-        let relation=logits(5,false);
-        let token=logits(7,true);
-        let byte=logits(32,true);
-        let output=PointerStepOutput {
-            annotations:StepOutput {relation:relation.clone(),evidence_start:logits(6,false),evidence_end:logits(6,false)},
-            pointers:PointerLogits {token:std::array::from_fn(|_|token.clone()),byte:std::array::from_fn(|_|byte.clone()),
-                byte_queries:std::array::from_fn(|_|Tensor::zeros([1,3,2],device))},
-            hidden:Tensor::from_data(TensorData::new(vec![0.2f32,-0.1,0.3,0.4,f32::NAN,f32::NAN],[1,3,2]),device),
-        };
-        let observed=Tensor::from_data(TensorData::new(vec![0.0f32;4].into_iter()
-            .chain([1.0;4]).chain([0.0;4]).collect::<Vec<_>>(),[1,3,4]),device);
-        let mut supplied=vec![0.0f32;3*7];supplied[0]=1.0;supplied[7+2]=1.0;supplied[14+6]=1.0;
-        let pointers=PointerState {token:std::array::from_fn(|_|Tensor::from_data(TensorData::new(supplied.clone(),[1,3,7]),device)),
-            visibility:observed.clone(),observed,observed_offsets:Tensor::<3,Int>::zeros([1,3,4],device)};
-        let active=Tensor::from_data(TensorData::new(vec![1.0f32,1.0,0.0],[1,3]),device);
-        let mut head=RemaskDecider::new(2,REFINEMENT_ROUNDS,device);
-        head.mlp.first_dropout.prob=0.0;head.mlp.second_dropout.prob=0.0;
-        let evaluated=head.evaluate_round(&output,&pointers,None,0,6,&active,0);
-        for factor in [0,1,2,9,10] {
-            let probability=host(&evaluated.frame.factors[factor]);
-            let tiny=probability[1];
-            assert!(tiny>0.0&&tiny<1.0/f32::MAX,"fixture must produce positive reciprocal-overflow mass: {tiny}");
-        }
-        assert!(host(&evaluated.features).iter().all(|value|value.is_finite()));
-        let mut labels=Vec::new();let mut weights=Vec::new();
-        for row in 0..3 {for field in 0..REMASK_FIELDS+1 {
-            labels.push(f32::from((row+field)%2==0));
-            weights.push(f32::from(row<2&&(row==0||field==0||field>=5)));
-        }}
-        let loss=head.loss(&evaluated.remask,&KnownBinaryTargets {labels,weights});
-        assert!(host(&loss).iter().all(|value|value.is_finite()));
-        let gradients=loss.backward();
-        for (name,input) in [("relation",&relation),("token",&token),("byte",&byte)] {
-            let values=host(&input.grad(&gradients).expect("raw head gradient"));
-            assert!(values.iter().all(|value|value.is_finite()),"{name} gradient contains an invalid value");
-            let width=input.dims()[2];
-            assert!(values[2*width..].iter().all(|&value|value==0.0),"{name} padding gradient");
-            if name!="relation" {
-                assert!(values[width..2*width].iter().all(|&value|value==0.0),"{name} supplied-field gradient");
-            }
-        }
-        let output_gradient=host(&head.output.weight.val().grad(&gradients).expect("controller output gradient"));
-        assert!(output_gradient.iter().all(|value|value.is_finite()));
-        assert!(output_gradient.iter().any(|&value|value!=0.0));
-    }
 
     #[test]
-    fn exp004_remask_masked_softmax_subnormals_keep_controller_gradients_finite_cpu() {
-        masked_softmax_subnormal_controller_gradients(&Device::ndarray().autodiff());
-    }
-    #[cfg(feature="cuda")]
-    #[test]
-    fn exp004_cuda_remask_masked_softmax_subnormals_keep_controller_gradients_finite() {
-        masked_softmax_subnormal_controller_gradients(&dre_core::gpu_device().autodiff());
-    }
-
-    #[test]
-    fn exp004_remask_round_embedding_changes_output_and_receives_gradients_cpu() {
-        let device = Device::ndarray().autodiff();
-        let mut head = RemaskDecider::new(2, REFINEMENT_ROUNDS, &device);
-        head.mlp.first_dropout = burn::nn::DropoutConfig::new(0.0).init();
-        head.mlp.second_dropout = burn::nn::DropoutConfig::new(0.0).init();
-        let hidden = Tensor::zeros([1, 1, 2], &device);
-        let features = Tensor::zeros([1, 1, REMASK_FEATURES], &device);
-        let first = head.forward(hidden.clone(), features.clone(), 0);
-        let second = head.forward(hidden, features, 1);
-        assert!(host(&first.field_logits).iter().zip(host(&second.field_logits)).any(|(a, b)| (a - b).abs() > 1e-6));
-        let loss = head.loss(&first, &KnownBinaryTargets {labels: vec![1.0; 7], weights: vec![1.0; 7]});
-        let gradients = loss.backward();
-        let output = host(&head.output.weight.val().grad(&gradients).unwrap());
-        let round = host(&head.round_embedding.weight.val().grad(&gradients).unwrap());
-        assert!(output.iter().all(|value| value.is_finite()) && output.iter().any(|value| value.abs() > 0.0));
-        assert!(round.iter().all(|value| value.is_finite()) && round.iter().any(|value| value.abs() > 0.0));
-    }
-
-    #[test]
-    fn exp004_remask_unknown_loss_has_no_head_gradients_cpu() {
-        let device = Device::ndarray().autodiff();
-        let head = RemaskDecider::new(2, REFINEMENT_ROUNDS, &device);
-        let output = head.forward(Tensor::zeros([1, 1, 2], &device), Tensor::zeros([1, 1, REMASK_FEATURES], &device), 0);
-        let loss = head.loss(&output, &KnownBinaryTargets {labels: vec![f32::NAN; 7], weights: vec![0.0; 7]});
-        assert_eq!(host(&loss), vec![0.0]);
-        let anchor = Tensor::<1>::ones([1], &device).require_grad();
-        let gradients = (loss + anchor.sum()).backward();
-        assert!(head.output.weight.val().grad(&gradients).is_none());
+    fn exp004_refinement_unknown_acceptance_has_no_parameter_gradients_cpu() {
+        let device=Device::ndarray().autodiff();let head=RefinementDecider::new(2,REFINEMENT_ROUNDS,&device);
+        let output=head.acceptance(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,REMASK_FEATURES],&device),0);
+        let loss=binary_bce(output.reshape([8]),&KnownBinaryTargets {labels:vec![f32::NAN;8],weights:vec![0.0;8]});
+        assert_eq!(host(&loss),vec![0.0]);let anchor=Tensor::<1>::ones([1],&device).require_grad();
+        let gradients=(loss+anchor.sum()).backward();
+        assert!(head.acceptance_output.weight.val().grad(&gradients).is_none());
         assert!(head.round_embedding.weight.val().grad(&gradients).is_none());
     }
 
     #[test]
-    fn exp004_remask_padded_nan_and_masked_evidence_do_not_poison_known_gradients_cpu() {
-        use crate::pointer::PointerLogits;
-        use crate::state::StepOutput;
-        let device = Device::ndarray().autodiff();
-        let head = RemaskDecider::new(2, REFINEMENT_ROUNDS, &device);
-        let logits = || Tensor::from_data(TensorData::new(vec![0.2f32, -0.2, f32::NEG_INFINITY, f32::NEG_INFINITY], [1, 2, 2]), &device).require_grad();
-        let source = Tensor::from_data(TensorData::new(vec![0.3f32, -0.4, 0.1, 0.2], [1, 2, 2]), &device).require_grad();
-        let padding = Tensor::<3, Bool>::from_data(TensorData::new(vec![false, true], [1, 2, 1]), &device);
-        let hidden = source.clone().mask_fill(padding, f32::NAN);
-        let output = PointerStepOutput {annotations: StepOutput {relation: logits(), evidence_start: logits(), evidence_end: logits()},
-            pointers: PointerLogits {token: std::array::from_fn(|_| logits()), byte: std::array::from_fn(|_| logits()),
-                byte_queries: std::array::from_fn(|_| Tensor::zeros([1, 2, 2], &device))}, hidden};
-        let pointers = PointerState {token: std::array::from_fn(|_| Tensor::full([1, 2, 2], 0.5, &device)),
-            visibility: Tensor::zeros([1, 2, 4], &device), observed: Tensor::zeros([1, 2, 4], &device),
-            observed_offsets: Tensor::<3, Int>::zeros([1, 2, 4], &device)};
-        let valid = Tensor::from_data(TensorData::new(vec![1.0f32, 0.0], [1, 2]), &device);
-        let evaluation = head.evaluate_round(&output, &pointers, None, 0, 1, &valid, 0);
-        assert!(host(&evaluation.features).iter().all(|value| value.is_finite()));
-        assert_eq!(&host(&evaluation.features)[REMASK_FEATURES..], &[0.0; REMASK_FEATURES]);
-        let targets = KnownBinaryTargets {labels: vec![1.0; 14], weights: [vec![1.0; 7], vec![0.0; 7]].concat()};
-        let loss = head.loss(&evaluation.remask, &targets);
-        assert!(host(&loss)[0].is_finite());
-        let gradients = loss.backward();
-        let weight_gradient = host(&head.output.weight.val().grad(&gradients).unwrap());
-        assert!(weight_gradient.iter().all(|value| value.is_finite()));
-        let source_gradient = host(&source.grad(&gradients).unwrap());
-        assert!(source_gradient.iter().all(|value| value.is_finite()));
-        assert!(source_gradient[..2].iter().any(|value| value.abs() > 0.0));
-        assert_eq!(&source_gradient[2..], &[0.0, 0.0]);
-        let evidence_gradient = host(&output.annotations.evidence_start.grad(&gradients).unwrap());
-        assert!(evidence_gradient.iter().all(|value| value.is_finite()));
-        assert_eq!(&evidence_gradient[2..], &[0.0, 0.0]);
+    fn exp004_refinement_statistics_have_finite_subnormal_gradients_cpu() {
+        let device=Device::ndarray().autodiff();
+        let logits=Tensor::from_data(TensorData::new(vec![0.0f32,-90.0,f32::NEG_INFINITY],[1,1,3]),&device).require_grad();
+        let probability=softmax(logits.clone(),2);
+        let features=factor_summary(&probability,None,Some(2),Tensor::zeros([1,1,1],&device));
+        assert!(host(&features).iter().all(|value|value.is_finite()));
+        let gradients=features.sum().backward();
+        assert!(host(&logits.grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));
     }
 
     #[test]
-    fn exp004_remask_observed_nan_predictions_and_padded_flags_have_finite_actual_gradients_cpu() {
-        use crate::pointer::PointerLogits;
-        use crate::state::StepOutput;
-        let device=Device::ndarray().autodiff();
-        let head=RemaskDecider::new(2,REFINEMENT_ROUNDS,&device);
-        let logits=||Tensor::<3>::from_data(TensorData::new(
-            vec![0.2f32,-0.2,f32::NEG_INFINITY,f32::NEG_INFINITY],[1,2,2]),&device).require_grad();
-        let dirty=||Tensor::<3>::full([1,2,2],f32::NAN,&device).require_grad();
-        let hidden=Tensor::<3>::from_data(TensorData::new(vec![0.3f32,-0.4,f32::NAN,f32::NAN],[1,2,2]),&device).require_grad();
+    fn exp004_retained_writes_hold_statistics_and_replace_complete_fields_cpu() {
+        let device=Device::ndarray();
+        let probability=Tensor::from_data(TensorData::new(vec![0.7f32,0.3],[1,1,2]),&device);
+        let mut frame=RemaskFrame {factors:std::array::from_fn(|_|probability.clone()),
+            choices:Tensor::from_data(TensorData::new(vec![0i32,0,0,0,1,1,0,1,1,0,1],[1,1,11]),&device),none:[Some(1);11]};
+        let mut retained=RetainedAnswer::empty(1,1,2,&device);
+        let stats=Tensor::from_data(TensorData::new((0..90).map(|index|index as f32/100.0).collect::<Vec<_>>(),[1,1,90]),&device);
+        let accept=Tensor::from_data(TensorData::new(vec![0.0f32;4].into_iter().chain([-1.0;4]).collect::<Vec<_>>(),[1,1,8]),&device);
+        let eligible=Tensor::ones([1,1,4],&device);
+        let (accepted,replaced)=retained.update(&frame,&stats,&accept,&eligible);
+        assert_eq!(host(&accepted),vec![1.0;4]);assert_eq!(host(&replaced),vec![0.0;4]);
+        assert_eq!(host(&retained.relation_posterior),vec![0.7,0.3]);
+        let original=retained.snapshot();retained.age_one_call();
+        frame.choices=Tensor::from_data(TensorData::new(vec![1i32,0,1,1,1,0,0,1,1,1,1],[1,1,11]),&device);
+        let (accepted,replaced)=retained.update(&frame,&Tensor::ones([1,1,90],&device),&accept,&eligible);
+        assert_eq!(host(&accepted),vec![0.0;4]);assert_eq!(host(&replaced),vec![0.0;4]);
+        assert_eq!(original.value.to_data(),retained.value.to_data());assert_eq!(host(&original.factor_stats),host(&retained.factor_stats));
+        assert_eq!(host(&retained.age),vec![0.125;4]);
+        let (accepted,replaced)=retained.update(&frame,&Tensor::ones([1,1,90],&device),&Tensor::ones([1,1,8],&device),&eligible);
+        assert_eq!(host(&accepted),vec![0.0;4]);assert_eq!(host(&replaced),vec![1.0;4]);
+        assert_eq!(frame.argmaxes().to_data(),retained.value.to_data());assert_eq!(host(&retained.factor_stats),vec![1.0;72]);
+        assert_eq!(host(&retained.age),vec![0.0;4]);assert_eq!(host(&original.age),vec![0.0;4]);
+    }
+
+    #[test]
+    fn exp004_retained_coherence_uses_raw_bytes_utf8_and_owning_document_cpu() {
+        use crate::{SlotPlan,SourcePointerDocument};
+        let device=Device::ndarray();
+        let plan=SlotPlan::queries(&dre_core::DocumentLayout::one_document_per_row(&[2],2),&[vec![3]]).unwrap();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),&[
+            SourcePointerDocument {row:0,document:0,first_token:0,text:"éx",token_offsets:&[(2,3),(0,2)]},
+        ],Tensor::zeros([2],&device)).unwrap();
+        let mut pointers=PointerState::masked(&context);
+        pointers.observed=Tensor::from_data(TensorData::new(vec![1.0f32,0.0,0.0,0.0, 1.0,1.0,0.0,0.0, 0.0,0.0,0.0,0.0],[1,3,4]),&device);
+        let frame=RemaskFrame {factors:std::array::from_fn(|_|Tensor::ones([1,3,3],&device)),
+            choices:Tensor::from_data(TensorData::new(vec![
+                0i32,1,0,0,1,2,0,2,0,0,0,
+                0,0,0,1,0,2,0,1,2,1,0,
+                0,1,1,0,1,2,0,2,0,0,0],[1,3,11]),&device),none:[None;11]};
+        let eligible=coherent_fields(&frame,&pointers,&context,&Tensor::ones([1,3],&device));
+        assert_eq!(host(&eligible),vec![1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0, 1.0,0.0,1.0,1.0]);
+    }
+
+    #[test]
+    fn exp004_refinement_supplied_nan_and_padding_have_finite_actual_gradients_cpu() {
+        use crate::{PointerLogits,StepOutput};
+        let device=Device::ndarray().autodiff();let head=RefinementDecider::new(2,8,&device);
+        let logits=||Tensor::from_data(TensorData::new(vec![0.2f32,-0.2,f32::NEG_INFINITY,f32::NEG_INFINITY],[1,2,2]),&device).require_grad();
+        let dirty=||Tensor::full([1,2,2],f32::NAN,&device).require_grad();
+        let hidden=Tensor::from_data(TensorData::new(vec![0.3f32,-0.4,f32::NAN,f32::NAN],[1,2,2]),&device).require_grad();
         let output=PointerStepOutput {annotations:StepOutput {relation:logits(),evidence_start:logits(),evidence_end:logits()},
             pointers:PointerLogits {token:std::array::from_fn(|_|dirty()),byte:std::array::from_fn(|_|dirty()),
                 byte_queries:std::array::from_fn(|_|Tensor::zeros([1,2,2],&device))},hidden:hidden.clone()};
-        let pointers=PointerState {
-            token:std::array::from_fn(|_|Tensor::from_data(TensorData::new(vec![1.0f32,0.0,f32::NAN,f32::NAN],[1,2,2]),&device)),
-            visibility:Tensor::ones([1,2,4],&device),
-            observed:Tensor::from_data(TensorData::new(vec![1.0f32,1.0,1.0,1.0,f32::NAN,f32::NAN,f32::NAN,f32::NAN],[1,2,4]),&device),
-            observed_offsets:Tensor::<3,Int>::zeros([1,2,4],&device),
-        };
-        let active=Tensor::from_data(TensorData::new(vec![1.0f32,0.0],[1,2]),&device);
-        let evaluated=head.evaluate_round(&output,&pointers,None,0,1,&active,0);
-        assert!(host(&evaluated.features).iter().all(|value|value.is_finite()));
-        for factor in &evaluated.frame.factors {assert!(host(factor).iter().all(|value|value.is_finite()));}
-        assert_eq!(&host(&evaluated.features)[REMASK_FEATURES..],&[0.0;REMASK_FEATURES]);
-        let direct=evaluated.remask.decisions(&observed_fields(&pointers),&active);
-        assert_eq!(&host(&direct.remasked)[REMASK_FIELDS..],&[0.0;REMASK_FIELDS]);
-        let loss=head.loss(&evaluated.remask,&KnownBinaryTargets {labels:vec![1.0;14],
-            weights:vec![1.0,0.0,0.0,0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]});
-        assert!(host(&loss)[0].is_finite());
+        let pointers=PointerState {token:std::array::from_fn(|_|Tensor::from_data(TensorData::new(vec![1.0f32,0.0,f32::NAN,f32::NAN],[1,2,2]),&device)),
+            visibility:Tensor::ones([1,2,4],&device),observed:Tensor::from_data(TensorData::new(
+                vec![1.0f32,1.0,1.0,1.0,f32::NAN,f32::NAN,f32::NAN,f32::NAN],[1,2,4]),&device),
+            observed_offsets:Tensor::zeros([1,2,4],&device)};
+        let valid=Tensor::from_data([[1.0f32,0.0]],&device);let invalid=valid.clone().lower_elem(0.5).unsqueeze_dim(2);
+        let observed=observed_fields(&pointers).mask_fill(invalid.clone(),0.0);
+        let frame=RemaskFrame::from_output(&output,&pointers,0,1,&valid);
+        let base=frame.features(None,&observed).mask_fill(invalid.clone(),0.0);
+        let features=RetainedAnswer::empty(1,2,2,&device).features(&frame,base,Tensor::zeros([1,2,6],&device));
+        assert!(host(&features).iter().all(|value|value.is_finite()));assert_eq!(&host(&features)[112..],&[0.0;112]);
+        let prediction=head.acceptance(hidden.clone().mask_fill(invalid,0.0),features,0);
+        let loss=binary_bce(prediction.reshape([16]),&KnownBinaryTargets {labels:vec![1.0;16],weights:[vec![1.0;8],vec![0.0;8]].concat()});
         let gradients=loss.backward();
         for tensor in output.pointers.token.iter().chain(output.pointers.byte.iter()) {
-            assert!(host(&tensor.grad(&gradients).unwrap()).iter().all(|&value|value==0.0),
-                "supplied predictions are excluded before normalization, not multiplied by zero afterwards");
+            assert!(host(&tensor.grad(&gradients).unwrap()).iter().all(|&value|value==0.0));
         }
         for tensor in [&output.annotations.relation,&output.annotations.evidence_start,&output.annotations.evidence_end,&hidden] {
-            let values=host(&tensor.grad(&gradients).unwrap());
-            assert!(values.iter().all(|value|value.is_finite()));
-            assert!(values[2..].iter().all(|&value|value==0.0));
+            let gradient=host(&tensor.grad(&gradients).unwrap());assert!(gradient.iter().all(|value|value.is_finite()));
+            assert!(gradient[2..].iter().all(|&value|value==0.0));
         }
-        for tensor in [head.mlp.first.weight.val(),head.mlp.second.weight.val(),head.output.weight.val()] {
-            assert!(host(&tensor.grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));
-        }
-    }
-
-    fn provided_factor_constants_and_gradients(device:&Device) {
-        use burn::module::{Module,ModuleVisitor,Param};
-        const WIDTHS:[usize;REMASK_FACTORS]=[942,49,3,49,3,49,3,49,3,48,48];
-        const HIDDEN:usize=512;
-        let current:[Tensor<3>;REMASK_FACTORS]=std::array::from_fn(|factor| {
-            let width=WIDTHS[factor];let mut values=vec![0.0f32;2*width];
-            if factor>=9 {values[0]=0.25;values[1]=0.75;}else{values[0]=1.0;}
-            Tensor::from_data(TensorData::new(values,[1,2,width]),device).require_grad()
-        });
-        let previous:[Tensor<3>;REMASK_FACTORS]=std::array::from_fn(|factor| {
-            let width=WIDTHS[factor];let mut values=vec![0.0f32;2*width];
-            if factor>=9 {values[0]=0.5;values[1]=0.5;}else{values[1]=1.0;}
-            Tensor::from_data(TensorData::new(values,[1,2,width]),device).require_grad()
-        });
-        let choices=|factors:&[Tensor<3>;REMASK_FACTORS]|Tensor::cat(
-            factors.iter().map(|factor|factor.clone().argmax(2)).collect(),2);
-        let none=[Some(0),Some(48),None,Some(48),None,Some(48),None,Some(48),None,None,None];
-        let frame=RemaskFrame {factors:current.clone(),choices:choices(&current),none};
-        let old=RemaskFrame {factors:previous.clone(),choices:choices(&previous),none};
-        let observed=Tensor::from_data(TensorData::new(
-            vec![0.0f32,1.0,1.0,1.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[1,2,REMASK_FIELDS]),device);
-        let features=frame.features(Some(&old),&observed);
-        let values=host(&features);
-        assert!(values.iter().all(|value|value.is_finite()));
-        for factor in 1..=8 {
-            let first=(factor+1)*SUMMARY_WIDTH;
-            assert_eq!(&values[first..first+SUMMARY_WIDTH],&[1.0,1.0,0.0,0.0,0.0,0.0],
-                "supplied token/byte summaries must be exact constants before aggregates");
-        }
-        assert_eq!(&values[REMASK_FEATURES..],&[0.0;REMASK_FEATURES]);
-        let entropy=-0.25f64*0.25f64.ln()-0.75f64*0.75f64.ln();
-        let expected=[0.75f64.powi(2),0.75,0.5,2.0*entropy/11.0,entropy,1.0,1.0,3.0/11.0,2.0,3.0/11.0,1.0,4.0/6.0];
-        for (&actual,expected) in values[72..84].iter().zip(expected) {
-            assert!((f64::from(actual)-expected).abs()<2e-6,"aggregate {actual} != {expected}");
-        }
-        let hidden=Tensor::from_data(TensorData::new((0..2*HIDDEN).map(|index| {
-            if index<HIDDEN {(index as f32*0.17).sin()/5.0}else{0.0}
-        }).collect::<Vec<_>>(),[1,2,HIDDEN]),device).require_grad();
-        let head=RemaskDecider::new(HIDDEN,REFINEMENT_ROUNDS,device);
-        let output=head.forward(hidden.clone(),features,0);
-        assert!(host(&output.field_logits).iter().chain(host(&output.settled_logits).iter()).all(|value|value.is_finite()));
-        let loss=head.loss(&output,&KnownBinaryTargets {labels:vec![1.0;14],
-            weights:vec![1.0,0.0,0.0,0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]});
-        assert!(host(&loss)[0].is_finite());
-        let gradients=loss.backward();
-        for (factor,(current,previous)) in current.iter().zip(&previous).enumerate() {
-            for tensor in [current,previous] {
-                let values=host(&tensor.grad(&gradients).unwrap());
-                assert!(values.iter().all(|value|value.is_finite()),"factor {factor} gradient");
-                assert!(values[WIDTHS[factor]..].iter().all(|&value|value==0.0),"padded factor gradient");
-                if (1..=8).contains(&factor) {
-                    assert!(values.iter().all(|&value|value==0.0),"supplied factor {factor} cannot use computed summaries");
-                }
-            }
-        }
-        let hidden_gradient=host(&hidden.grad(&gradients).unwrap());
-        assert!(hidden_gradient.iter().all(|value|value.is_finite()));
-        assert!(hidden_gradient[..HIDDEN].iter().any(|value|value.abs()>1e-8));
-        assert!(hidden_gradient[HIDDEN..].iter().all(|&value|value==0.0));
-        struct Finite<'a> {gradients:&'a burn::tensor::Gradients,nonzero:usize}
-        impl ModuleVisitor for Finite<'_> {
-            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
-                if let Some(gradient)=param.val().grad(self.gradients) {
-                    let values=host(&gradient);assert!(values.iter().all(|value|value.is_finite()));
-                    if values.iter().any(|value|value.abs()>1e-8) {self.nonzero+=1;}
-                }
-            }
-        }
-        let mut visitor=Finite {gradients:&gradients,nonzero:0};head.visit(&mut visitor);
-        assert!(visitor.nonzero>0,"actual controller parameters must receive gradients");
-    }
-
-    #[test]
-    fn exp004_remask_provided_factor_constants_and_gradients_cpu() {
-        provided_factor_constants_and_gradients(&Device::ndarray().autodiff());
-    }
-
-    #[cfg(feature="cuda")]
-    #[test]
-    fn exp004_cuda_remask_provided_onehot_features_and_controller_gradients_are_finite() {
-        provided_factor_constants_and_gradients(&dre_core::gpu_device().autodiff());
     }
 }

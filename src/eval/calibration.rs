@@ -8,32 +8,35 @@ use crate::train::checkpoint_bundle::{BundleManifest, FileChecksum, MANIFEST_FIL
 
 pub const CALIBRATION_FILE: &str = "calibration.json";
 pub const REPORT_FILE: &str = "calibration_report.json";
-pub const CALIBRATION_FORMAT_VERSION:u32=4;
+pub const CALIBRATION_FORMAT_VERSION:u32=5;
 
 
 /// Fingerprint the complete posterior policy, not only the model bytes. The version also binds
 /// non-configurable inference conventions (full-source boundary queries and deterministic reranking).
 pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
     let schedule=config.schedule();
-    let refinement=serde_json::json!({"mode":"learned_remask_and_settled","rounds":8,
-        "features":"raw_field_probability_summaries_changes_other_fields_query_hidden_and_round_embedding;aggregate_fact_summaries",
-        "summary_width":90,"round_embedding":512,"hidden_layers":2,"width":512,"activation":"GELU_LN_dropout_0.1",
-        "observed_summaries":"top1_one_margin_one_entropy_zero_none_zero_change_zero",
-        "remask":"sigmoid_ge_half_resets_only_unobserved_visibility",
-        "settled":"sigmoid_ge_half_freezes_base_fields_visibilities_outputs_and_hidden;global_graph_readouts_remain_dynamic",
-        "training":"all_eight_rounds","inference":"all_slots_settled_or_eight;cached_round_readouts_batched_without_encoder_or_denoiser_replay"});
+    let refinement=serde_json::json!({"mode":"retained_answers_and_outcome_trained_remasking","rounds":8,
+        "features":"raw_factor_summaries_observations_visibilities_retained_filled_agreement_age_token_support",
+        "summary_width":112,"retained_factor_stats":72,"round_embedding":512,
+        "hidden_layers":2,"width":512,"activation":"GELU_LN_dropout_0.1",
+        "acceptance":"eight_prebuffer_forwards_accept_or_replace_ge_zero_coherent_complete_spans",
+        "outcomes":"seven_postbuffer_forwards_remask_iff_q_remask_gt_q_keep_ties_keep",
+        "input_priority":"external_observation_then_action_mask_then_retained_then_soft_proposal",
+        "retained_confidence":"writing_call_masked_normalized_factor_statistics_and_relation_posterior",
+        "training":"eight_live_calls_taken_arm_only_first_call_policy_assignment",
+        "inference":"eight_live_calls_no_exploration_no_settlement"});
     let definitions=serde_json::to_vec(&config.guidance.constraint_specs).expect("constraint definitions serialize");
-    let policy=serde_json::json!({"version":6,"learned_output_policy":config.learned_output_policy,
+    let policy=serde_json::json!({"version":7,"learned_output_policy":config.learned_output_policy,
         "candidate_policy":"length_scaled_learned_queries_exp004_heads_20261019",
         "refinement":refinement,"schedule":{"steps":schedule.steps,"eta":schedule.eta,"temperature":schedule.temperature,"slot_chunk":schedule.slot_chunk},
         "guidance":{"energy_enabled":config.guidance.energy_enabled,"energy_rerank_candidates":config.guidance.energy_rerank_candidates,
             "max_component_slots":config.guidance.max_component_slots,"max_assignments":config.guidance.max_assignments,
             "max_total_assignments":config.guidance.max_total_assignments},
         "constraint_definitions_sha256":sha256_hex(&sha256(&definitions)),
-        "pointer_policy":"unobserved_top8_start_x_top8_end_plus_none_65_joint_span_argmax;masked_invalid_utf8_or_order;observed_roles_bypass_candidates_byte_heads_and_scorer;fixed_source_span_one_hot_probability_one_none_zero_byte_one_entropy_zero;observed_none_probability_one",
+        "pointer_policy":"unobserved_top8_start_x_top8_end_plus_none_65_joint_span_argmax;masked_invalid_utf8_or_order;external_observed_roles_bypass;retained_roles_exact_span_plus_NONE_or_NONE_only_unobserved_scored_with_writing_call_stats;retained_non_NR_label_fixed_with_learned_rejection;retained_evidence_exact_pair",
         "entropy_policy":"exact_zero_mass_selection_before_log;positive_probabilities_unclamped;invalid_nonfinite_inputs_preserved;observed_pointer_field_entropy_constant_zero",
-        "output_heads":{"width":512,"mlp_layers":3,"fact_feature_scalars":27,"probability_convention":"last_step_relation_softmax_and_boundary_head_probabilities;no_duplicate_logits",
-            "fact":"sigmoid_ge_half;positive_label_argmax;no_NR_posterior_gate;no_head_temperature",
+        "output_heads":{"width":512,"mlp_layers":3,"fact_feature_scalars":27,"probability_convention":"proposal_or_retained_writing_call_relation_softmax_and_boundary_head_probabilities;no_duplicate_logits",
+            "fact":"sigmoid_ge_half;unretained_positive_label_argmax;retained_label_no_substitution;retained_NR_no_fact_row;no_NR_posterior_gate;no_head_temperature",
             "duplicate":"predicted_symmetric_links_ge_half;connected_components;maximum_fact_probability_then_source_index",
             "same_entity":"predicted_symmetric_links_ge_half;connected_components;no_byte_or_string_equality_merge;provided_groups_observed"},
         "energy_context":"pre_link_endpoint_instances_or_provided_clusters_for_fact_features;actual_learned_groups_after_duplicate_selection_for_final_ranking;cached_textual_pair_encoder_local_terms",
@@ -42,7 +45,9 @@ pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
         "ontology":config.ontology,
         "text":config.text,"encoder":config.encoder,"pairs":config.pairs,"denoiser":config.denoiser,"energy":config.energy,
         "energy_ranking":"categorical_host_f64_local_then_edges_then_feature_counts_candidate_index_v1",
-        "rerank_rng_seed":config.train.sampling_seed});
+        "rerank_rng_seed":config.train.sampling_seed,
+        "training_exploration":{"probability":config.train.refinement_exploration_probability,
+            "seed":config.train.refinement_exploration_seed,"seed_contract":config.train.refinement_exploration_seed_contract}});
     sha256_hex(&sha256(&serde_json::to_vec(&policy).expect("posterior policy serializes")))
 }
 
@@ -408,6 +413,24 @@ mod tests {
         assert!(fit.matches_policy(&config));
         fit.version=2;
         assert!(!fit.matches_policy(&config));
+    }
+    #[test]
+    fn refinement_policy_and_replay_contract_change_calibration_identity() {
+        let config=crate::RelationExtractorConfig::for_tokenizer(
+            crate::TextConfig::new("fixture.model".into(),"fixture".into(),4099),crate::OntologyConfig::synthetic());
+        let identity=posterior_policy_sha256(&config);
+        let mut changed=config.clone();
+        changed.learned_output_policy="learned_output_heads_v2".into();
+        assert_ne!(posterior_policy_sha256(&changed),identity);
+        changed=config.clone();
+        changed.train.refinement_exploration_probability=0.0;
+        assert_ne!(posterior_policy_sha256(&changed),identity);
+        changed=config.clone();
+        changed.train.refinement_exploration_seed+=1;
+        assert_ne!(posterior_policy_sha256(&changed),identity);
+        changed=config.clone();
+        changed.train.refinement_exploration_seed_contract.push_str("_changed");
+        assert_ne!(posterior_policy_sha256(&changed),identity);
     }
     #[test]
     fn temperature_recovers_known_value() {

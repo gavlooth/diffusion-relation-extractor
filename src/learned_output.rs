@@ -11,6 +11,7 @@ use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry,within_docum
 use dre_relations::same_entity::{LinkBatch,LinkMention};
 use dre_relations::factor_constraints::{EntityFacts,TypeProvenance};
 use dre_relations::learned_output::probability_entropy;
+use dre_relations::remask::RetainedAnswer;
 use crate::{RelationExtractor,RelationExtractorConfig};
 
 #[derive(Clone,Debug)]
@@ -39,6 +40,9 @@ pub struct PreparedOutputHeads {
     pub prelink_facts:Vec<Vec<Vec<EntityFacts>>>,pub query_indices:Vec<usize>,
     pub full_local_energy:Tensor<3>,
     pub full_relation_probabilities:Tensor<3>,
+    /// Boundary owner-pair index for each fact row; retained NO_RELATION has no fact row.
+    pub owner_indices:Vec<usize>,
+    pub fixed_labels:Vec<Option<usize>>,
 }
 fn gpu_index(value:usize,axis_len:usize)->i32{
     debug_assert!(value<axis_len,"host index {value} exceeds source axis {axis_len}");
@@ -127,7 +131,7 @@ fn decoded_pair_context(model:&RelationExtractor,plan:&SlotPlan,context:&SourceP
 pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
     context:&SourcePointerContext,last:&PointerStepOutput,
     candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source_docs:&[SourcePointerDocument<'_>],
-    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>)->Result<PreparedOutputHeads,String>{
+    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&RetainedAnswer>)->Result<PreparedOutputHeads,String>{
     let device=last.annotations.relation.device();let [b,m,r]=last.annotations.relation.dims();let h=config.denoiser.hidden;
     debug_assert_eq!([b,m],[plan.batch(),plan.slots_per_row()]);
     debug_assert_eq!(context.h_final.dims(),[b,plan.tokens(),h]);
@@ -160,8 +164,13 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
         }
     }
     let mut rows=Vec::with_capacity(n);let mut query_indices=Vec::with_capacity(n);let mut prelink_pairs=vec![None;b*m];
+    let retained_filled=retained.map(|answer|answer.filled.to_data().try_to_vec_as::<bool>().expect("retained fields"));
+    let retained_values=retained.map(|answer|answer.value.to_data().try_to_vec_as::<i32>().expect("retained choices"));
+    let fixed_relation=|flat:usize|retained_filled.as_ref().filter(|filled|filled[flat*4])
+        .map(|_|retained_values.as_ref().expect("retained values")[flat*11] as usize);
+    let mut owner_indices=Vec::with_capacity(n);let mut fixed_labels=Vec::with_capacity(n);
     let mut geometry=Vec::with_capacity(n*3);
-    let mut scored_roles=candidates.scored_roles.iter().copied().peekable();
+    let scored_roles:std::collections::BTreeSet<_>=candidates.scored_roles.iter().copied().collect();
     for (index,owners) in candidates.owners.chunks_exact(2).enumerate(){
         let (subject,object)=(&owners[0],&owners[1]);
         if subject.role!=BoundaryRole::Subject||object.role!=BoundaryRole::Object||subject.row!=object.row||subject.query!=object.query||subject.document!=object.document{return Err("boundary roles are not paired in query order".into());}
@@ -171,9 +180,12 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
         let spans=[boundary.chosen[2*index],boundary.chosen[2*index+1]];
         let slot=plan.slot(row,query).ok_or("boundary owner does not identify a real query")?;
         if slot.document!=document{return Err("boundary owner does not match its query source document".into());}
+        let flat=row*m+query;let fixed_label=fixed_relation(flat);
+        if fixed_label==Some(config.no_relation_label()){continue;}
+        owner_indices.push(index);fixed_labels.push(fixed_label);
         let mut mentions=[None;2];let mut logical=[None;2];
         for role in 0..2{
-            let predicted=scored_roles.next_if_eq(&(2*index+role)).is_some();
+            let predicted=scored_roles.contains(&(2*index+role));
             let Some(span)=spans[role]else{continue;};
             if provided.is_some()&&!predicted{
                 let entity=if role==0{slot.subject}else{slot.object};
@@ -196,24 +208,33 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
         rows.push(FactRow{row,document,document_index:doc_indices[&(row,document)],query,subject_span:spans[0],object_span:spans[1],
             subject_mention:mentions[0],object_mention:mentions[1],positive_label:config.no_relation_label()});
     }
+    let n=rows.len();
     let query_index=int(query_indices.iter().map(|&index|gpu_index(index,b*m)).collect(),b*m,&device);
     let full_relation_probabilities=burn::tensor::activation::softmax(last.annotations.relation.clone().cast(burn::tensor::DType::F32),2);
+    let full_relation_probabilities=if let Some(answer)=retained {
+        full_relation_probabilities.mask_where(answer.filled.clone().slice([0..b,0..m,0..1]).expand([b,m,r]),
+            answer.relation_posterior.clone())
+    }else{full_relation_probabilities};
     let relation=full_relation_probabilities.clone().reshape([b*m,r]).select(0,query_index.clone());
     let graph=crate::guidance::output_head_graph(config,plan,&prelink_pairs,&facts,&device)?;
     let allowed:Vec<_>=query_indices.iter().map(|&flat|graph.allowed_positive[flat].clone()).collect();
     let forbidden:Vec<bool>=allowed.iter().flat_map(|mask|mask.iter().map(|&allowed|!allowed)).collect();
     let nr=config.no_relation_label();
-    let mut nr_mask=vec![false;r];nr_mask[nr]=true;
-    let nr_mask=Tensor::<1,Bool>::from_data(TensorData::new(nr_mask,[r]),&device).reshape([1,r]).expand([n,r]);
-    let positive=relation.clone().mask_fill(nr_mask,-1.0);
-    let raw_argmax=positive.clone().argmax(1).reshape([n]).to_data().try_to_vec_as::<i32>().map_err(|e|e.to_string())?;
-    let allowed_mask=Tensor::<2,Bool>::from_data(TensorData::new(forbidden,[n,r]),&device);
-    let allowed_argmax=positive.mask_fill(allowed_mask,-1.0).argmax(1).reshape([n]).to_data().try_to_vec_as::<i32>().map_err(|e|e.to_string())?;
+    let (raw_argmax,allowed_argmax)=if n==0 {(Vec::new(),Vec::new())}else{
+        let mut nr_mask=vec![false;r];nr_mask[nr]=true;
+        let nr_mask=Tensor::<1,Bool>::from_data(TensorData::new(nr_mask,[r]),&device).reshape([1,r]).expand([n,r]);
+        let positive=relation.clone().mask_fill(nr_mask,-1.0);
+        let raw=positive.clone().argmax(1).reshape([n]).to_data().try_to_vec_as::<i32>().map_err(|e|e.to_string())?;
+        let allowed_mask=Tensor::<2,Bool>::from_data(TensorData::new(forbidden,[n,r]),&device);
+        let allowed=positive.mask_fill(allowed_mask,-1.0).argmax(1).reshape([n]).to_data().try_to_vec_as::<i32>().map_err(|e|e.to_string())?;
+        (raw,allowed)
+    };
     debug_assert!(raw_argmax.iter().chain(&allowed_argmax).all(|&label|label>=0&&(label as usize)<r),"relation argmax index outside the ontology");
     let mut labels=vec![nr;b*m];
     for index in 0..n{
         let any=allowed[index].iter().any(|&value|value);let raw=raw_argmax[index] as usize;
-        let label=if any{allowed_argmax[index] as usize}else{raw};rows[index].positive_label=label;
+        let label=fixed_labels[index].unwrap_or_else(||if any{allowed_argmax[index] as usize}else{raw});
+        rows[index].positive_label=label;
         if prelink_pairs[query_indices[index]].is_some(){labels[query_indices[index]]=label;}
     }
     let pair_context=if provided.is_none(){decoded_pair_context(model,plan,context,&rows,&docs,None)?}
@@ -238,10 +259,9 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
     let full_local_energy=local.clone();
     let compact=|value:Tensor<3>,width|value.reshape([b*m,width]).select(0,query_index.clone());
     let query_hidden=compact(last.hidden.clone(),h);
-    debug_assert!(n==0||2*(n-1)+1<boundary.selected_span_features.dims()[0]);
-    let roles=int((0..n).map(|index|gpu_index(2*index,2*n)).collect(),2*n,&device);
+    let roles=int(owner_indices.iter().map(|&index|gpu_index(2*index,2*plan.slot_count())).collect(),2*plan.slot_count(),&device);
     let subject=boundary.selected_span_features.clone().select(0,roles.clone());
-    let object=boundary.selected_span_features.clone().select(0,roles.add_scalar(1));
+    let object=boundary.selected_span_features.clone().select(0,roles.clone().add_scalar(1));
     let duplicate_base=Tensor::cat(vec![query_hidden.clone(),subject,object,relation.clone()],1);
     let token_entropies=if candidates.scored_roles.is_empty(){Tensor::zeros([n,4],&device)}else{
         let mut entropies=Vec::with_capacity(4);
@@ -250,14 +270,25 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
                 entropies.push(Tensor::zeros([n,1],&device));continue;
             }
             let observed=candidates.field_observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5);
-            entropies.push(compact(pointer_entropy(probabilities.clone(),context.outside.clone(),observed),1));
+            let entropy=pointer_entropy(probabilities.clone(),context.outside.clone(),observed);
+            let entropy=if let Some((filled,cached))=&candidates.retained_token_entropies {
+                entropy.mask_where(filled.clone().slice([0..b,0..m,field..field+1]),
+                    cached.clone().slice([0..b,0..m,field..field+1]))
+            }else{entropy};
+            entropies.push(compact(entropy,1));
         }
         Tensor::cat(entropies,1)
     };
     let relation_entropy=probability_entropy(relation.clone()).reshape([n,1]);
-    let fact=FactOutputFeatures{query_hidden,relation_probabilities:relation,span_probabilities:boundary.selected_probability.clone().reshape([n,2]),
-        none_probabilities:boundary.none_probability.clone().reshape([n,2]),byte_probabilities:boundary.selected_byte_probability.clone().reshape([n,4]),
-        entropies:Tensor::cat(vec![relation_entropy,boundary.entropies.clone().reshape([n,2]),token_entropies,boundary.selected_byte_entropies.clone().reshape([n,4])],1),
+    let role_indices=int(owner_indices.iter().flat_map(|&index|[gpu_index(2*index,2*plan.slot_count()),
+        gpu_index(2*index+1,2*plan.slot_count())]).collect(),2*plan.slot_count(),&device);
+    let select_roles=|value:Tensor<2>,width:usize|value.select(0,role_indices.clone()).reshape([n,width*2]);
+    let fact=FactOutputFeatures{query_hidden,relation_probabilities:relation,
+        span_probabilities:select_roles(boundary.selected_probability.clone().unsqueeze_dim(1),1),
+        none_probabilities:select_roles(boundary.none_probability.clone().unsqueeze_dim(1),1),
+        byte_probabilities:select_roles(boundary.selected_byte_probability.clone(),2),
+        entropies:Tensor::cat(vec![relation_entropy,select_roles(boundary.entropies.clone().unsqueeze_dim(1),1),
+            token_entropies,select_roles(boundary.selected_byte_entropies.clone(),2)],1),
         local_energy:compact(local,r),energy_terms:compact(terms,5),geometry:matrix(geometry,n,3,&device)};
     let mut mention_documents=BTreeMap::<(usize,usize),Vec<usize>>::new();
     for (index,mention) in inventory.iter().enumerate(){
@@ -280,7 +311,7 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
     let duplicate_pairs:Vec<_>=local_pairs.iter().map(|&(left,right)|(selected_facts[left].0,selected_facts[right].0)).collect();
     let duplicate_left=int(duplicate_pairs.iter().map(|&(left,_)|gpu_index(left,n)).collect(),n,&device);
     let duplicate_right=int(duplicate_pairs.iter().map(|&(_,right)|gpu_index(right,n)).collect(),n,&device);
-    Ok(PreparedOutputHeads{fact_rows:rows,fact,duplicate_base,duplicate_left,duplicate_right,duplicate_geometry,duplicate_pairs,
+    Ok(PreparedOutputHeads{fact_rows:rows,fact,duplicate_base,duplicate_left,duplicate_right,duplicate_geometry,duplicate_pairs,owner_indices,fixed_labels,
         fact_locations,link_batch,observed_entities:observed,prelink_pairs,prelink_facts:facts,query_indices,
         full_local_energy,full_relation_probabilities})
 }
@@ -378,7 +409,7 @@ fn debug_fact_inputs_after_failure(head:&str,inputs:FactFailureInputs<'_>,index:
                 let mut pointer=pointer_row_diagnostic(&candidates.token_probabilities[field],&outside,context.outside.dims(),row.row,row.query);
                 pointer["field"]=serde_json::json!(["subject_start","subject_end","object_start","object_end"][field]);
                 pointer["fact_entropy_column"]=serde_json::json!(3+field);
-                pointer["role_fully_observed"]=serde_json::json!(candidates.scored_roles.binary_search(&(2*index+field/2)).is_err());
+                pointer["role_fully_observed"]=serde_json::json!(candidates.scored_roles.binary_search(&(2*prepared.owner_indices[index]+field/2)).is_err());
                 pointer
             }).collect::<Vec<_>>()),
             Err(error)=>serde_json::json!({"read_error":error.to_string()}),
@@ -521,6 +552,7 @@ pub fn decide_outputs(model:&RelationExtractor,config:&RelationExtractorConfig,p
                 ConstraintSlot{subject,object}
             }).collect();
             let scores:Vec<Vec<f64>>=rows.iter().map(|&index|(0..r).map(|label|{
+                if label!=nr&&prepared.fixed_labels[index].is_some_and(|fixed|fixed!=label){return f64::NEG_INFINITY;}
                 let probability=f64::from(result.relation_probabilities[index*r+label]);
                 let noise=if candidate==0{0.0}else{-(-rng.random::<f64>().clamp(1e-12,1.0-1e-12).ln()).ln()};
                 probability.ln()+noise
@@ -777,10 +809,10 @@ mod probability_error_tests{
                 evidence_start:Tensor::zeros([1,m,t],&device),evidence_end:Tensor::zeros([1,m,t],&device)},
                 pointers:model.denoiser.pointer_head.logits(hidden.clone(),&context,0..m),hidden};
             let candidates=if case==0{BoundaryCandidates::fixed(&context,&state,&last)}
-                else{model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,&context,&state,&last)};
+                else{model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,&context,&state,&last,None)};
             let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}
                 else{model.boundary_pair_scorer.forward(&candidates,&vec![false;candidates.scored_roles.len()])};
-            let prepared=prepare_head_batch(&model,&config,&plan,&pairs,&context,&last,&candidates,&boundary,&docs,Some(&supplied),None).unwrap();
+            let prepared=prepare_head_batch(&model,&config,&plan,&pairs,&context,&last,&candidates,&boundary,&docs,Some(&supplied),None,None).unwrap();
             let entropy=prepared.fact.entropies.to_data().try_to_vec_as::<f32>().unwrap();
             assert!(entropy.iter().all(|value|value.is_finite()));
             assert!(entropy[..(m-1)*11].iter().all(|&value|value==0.0),"earlier fully observed rows retain exact zero entropy");

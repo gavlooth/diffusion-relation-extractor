@@ -40,13 +40,18 @@ skip candidate generation, learned byte prediction and boundary scoring: their d
 and byte probabilities are one, NONE probability and entropies zero (or NONE probability one
 for an observed NONE). Their source-span pooling remains differentiable during training.
 
-The learned RemaskDecider refines relation, subject start/end, object start/end and evidence for
-at most eight rounds. Settled slots retain their raw distributions, visibility and hidden state;
-inference exits early only when every real slot is settled. Training uses all eight rounds.
+`RefinementDecider` runs eight real rounds on every query. It keeps an editable proposal separate
+from a retained answer: acceptance/replacement chooses what to retain, while paired keep/remask
+estimates choose whether hiding a field will improve the next proposal. Remasking hides retained
+input without deleting its answer. Training explores alternative actions with independent 0.05
+flips and learns only from the action taken; extraction is deterministic. Round eight still
+accepts/replaces, but has no remasking action. There is no settled-slot freezing or early exit.
+See [the refinement contract](docs/references/refinement.md).
 
-The learned fact head's sigmoid decides whether to emit a fact. A `NO_RELATION` preference in the
-relation posterior cannot independently discard an accepted fact. Learned duplicate links form
-components whose highest-fact-probability representative survives; learned same-entity links form
+The learned fact head's sigmoid decides whether to emit a fact. For an unretained relation,
+a `NO_RELATION` posterior preference cannot independently discard a fact accepted by that head.
+A retained positive label is fixed but may be rejected; retained `NO_RELATION` has no fact row.
+Learned duplicate links form components whose highest-fact-probability representative survives; learned same-entity links form
 proposed entity groups. Equal text or equal byte intervals do not themselves link or deduplicate
 outputs. All valid boundary mentions remain in the entity inventory, including those belonging to
 queries whose fact head declines to emit.
@@ -54,23 +59,23 @@ Final energy factors use compact document-local learned groups; group IDs from o
 or cached refinement rounds never become indices into that document's entity facts.
 
 Mandatory frozen ontology rules are always enforced after learned grouping and duplicate selection.
-They may choose another positive predicate or repair an infeasible fact set. The configured limited
-search reports its hard-valid priority fallback explicitly; it does not establish global
-infeasibility. Energy can be switched on or off, but neither a CLI switch nor an external rule-file
-replacement can disable the bundled hard rules.
+They may choose another positive predicate only for an unretained label; a retained label may
+be rejected but not silently changed. The configured limited search reports its hard-valid
+priority fallback explicitly; it does not establish global infeasibility.
+Energy can be switched on or off, but neither a CLI switch nor an external rule-file replacement can disable the bundled hard rules.
 
 Every relation carries its actual `subject_span` and `object_span` in raw bytes. Its entity-group
 references are separate from those selected mentions; every group's `mentions` list preserves its
 member intervals. Grounding checks UTF-8 boundaries and membership of each fact span in its
 referenced group. `fact_probability` is the raw learned fact-correctness score; `raw_score` is the
-selected predicate's last-step relation probability. No temperature is fitted to the output heads,
+selected predicate's relation probability (from its writing call when retained). No temperature is fitted to the output heads,
 so primary JSON reports `calibration_status: "uncalibrated_fact_head"` and omits `confidence`.
 Optional relation-temperature distributions are report diagnostics only.
 
 `--report` includes query decisions, raw fact scores, selected boundary options, predicted duplicate
-and entity links, group membership, hard repairs, actual six-field remask rates and settlement
-counts (with eight-round censoring). It observes the same decisions as ordinary
-extraction. Runtime controls are `--energy on|off`; the retired `--guidance` and `--constraint-spec`
+and entity links, group membership, hard repairs, actual six-field remask rates, exploration
+flips, and four-field acceptance/replacement/retention counts across eight live calls. It observes
+the same decisions as ordinary extraction. Runtime controls are `--energy on|off`; the retired `--guidance` and `--constraint-spec`
 options are rejected.
 Entries in `boundary_selected_options` are null for supplied roles and hold an actual 65-option
 index only for learned roles; an observed span never gets a synthetic candidate index.
@@ -91,6 +96,20 @@ unobserved fields use their actual terminal distributions and retain invalid val
 Debug builds check host-built gather/scatter indices against the physical source axis and GPU
 `i32` range before upload, and verify cached-round batch/query padding metadata before stacking.
 These checks do not introduce GPU index-value readbacks.
+
+Native bundles require `learned_output_heads_v3`. To import a verified v2 bundle without training:
+
+```sh
+prod_train --import-v2 SOURCE_BUNDLE NEW_OUTPUT_DIRECTORY
+```
+
+The destination must be new and outside the source bundle. The importer writes `latest/` and
+`refinement_import.json`, preserves compatible weights, Adam state, loader position and the token/LR
+schedule, and initializes only the replacement decider and retained-context markers. It does not
+restart a service or rewarm the learning rate. A pending v2 non-finite-gradient record moves into
+`refinement_import.json` instead of the v3 resume state: the loader is unchanged, so the first v3
+update recomputes that same batch with its own attempt and single retry. Cumulative counters are kept.
+
 
 ## Native validation
 

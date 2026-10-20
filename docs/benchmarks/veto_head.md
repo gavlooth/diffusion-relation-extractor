@@ -3,8 +3,8 @@
 > **Historical record, before the19 October EXP-004 amendment.** This separate frozen capture/fitting
 > experiment and its commands are not the deployed training path. Current EXP-004 uses the jointly
 > trained FactOutputDecider with BoundaryPairScorer, DuplicateFactDetector, SameEntityLinker and
-> RemaskDecider under `learned_output_heads_v2`; it has no separate head capture/fitting pass.
-> Native validation selects proposed strict F1 with the eight-round learned policy.
+> RefinementDecider under source policy `learned_output_heads_v3`; it has no separate head capture/fitting pass.
+> Native validation selects proposed strict F1 over eight live calls. The existing production run is unchanged.
 > The source checkpoints, measurements and hashes below remain historical evidence.
 
 ## Purpose and fixed comparison

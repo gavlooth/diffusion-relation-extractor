@@ -33,6 +33,7 @@ pub struct Counts {
     pub query_slots:u64,pub boundary_no_answer:u64,pub fact_rejected:u64,pub duplicate_removed:u64,pub hard_repaired:u64,
     pub emitted_positive_slots: u64, pub unscored_positive_slots: u64,
     pub tokens: u64,
+    pub retained_no_relation:u64,
 }
 impl Counts {
     pub(super) fn add(&mut self, c: &Self) {
@@ -42,6 +43,7 @@ impl Counts {
         self.missing_span+=c.missing_span;self.wrong_boundary_or_no_answer+=c.wrong_boundary_or_no_answer;
         self.wrong_relation+=c.wrong_relation;self.query_slots+=c.query_slots;self.boundary_no_answer+=c.boundary_no_answer;
         self.fact_rejected+=c.fact_rejected;self.duplicate_removed+=c.duplicate_removed;self.hard_repaired+=c.hard_repaired;
+        self.retained_no_relation+=c.retained_no_relation;
         self.emitted_positive_slots+=c.emitted_positive_slots; self.unscored_positive_slots+=c.unscored_positive_slots;
         self.tokens+=c.tokens;
     }
@@ -170,7 +172,8 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
     let decisions=extraction.output_diagnostics;
     let mut c=Counts{tokens:example.tokenized.len() as u64,query_slots:decisions.queries,
         boundary_no_answer:decisions.boundary_no_answer,fact_rejected:decisions.fact_rejected,
-        duplicate_removed:decisions.duplicate_removed,hard_repaired:decisions.hard_repaired,..Default::default()};
+        duplicate_removed:decisions.duplicate_removed,hard_repaired:decisions.hard_repaired,
+        retained_no_relation:decisions.retained_no_relation,..Default::default()};
     let gold_spans:BTreeSet<_>=example.record.entities.iter().flat_map(|e|e.mentions.iter().map(|m|(m.start,m.end))).collect();
     let spans:BTreeSet<_>=extraction.output.entities.iter().flat_map(|e|
         std::iter::once((e.span.start(),e.span.end())).chain(e.mentions.iter().flatten().map(|m|(m.start(),m.end())))).collect();
@@ -489,7 +492,7 @@ mod tests {
                 entities:vec![entity("span_0",14,18),entity("span_1",9,12)],relations:vec![],constraints:vec![]},
             step_checks:vec![],slots:vec![slot("span_0","span_1","redfm:R"),slot("span_0","span_1","redfm:R"),
                 slot("span_1","span_0","redfm:R")],input_ids:vec![],mode:ExtractionMode::ProposedEntities,
-            average_refinement_steps:0.0,slot_steps:vec![],energy_candidates:0,output_diagnostics:OutputDiagnostics::default(),
+            average_refinement_steps:0.0,slot_steps:vec![],energy_candidates:0,output_diagnostics:OutputDiagnostics{queries:4,..Default::default()},
             diagnostics:None,refinement:Default::default(),round_readouts:Vec::new(),terminal_fact_probabilities:vec![0.1,0.5,0.9,0.8],
         };
         let c=score(&example,&extraction,&config,false);

@@ -6,9 +6,9 @@
 > trainer does not accept those options: production options carry `source_queries {minimum: 64,
 > density_numerator: 10, density_denominator: 29}`, `encoder_learning_rate: 1e-5` and
 > `mention_boundary_loss_weight: 1`, and the strict resume format5 plus native architecture policy
-> `learned_output_heads_v2`. A format-4 state is read only by the explicit immutable5250 experiment import.
-> The19 October amendment adds five jointly trained heads, all8 training rounds, learned remasking/settling
-> and cached per-round validation readouts. For the current training contract see `PLAN.md` §3 EXP-004/A1/A2
+> `learned_output_heads_v3`. A format-4 state is read only by the explicit immutable5250 experiment import.
+> The20 October amendment retains all four output heads and adds retained-answer refinement with outcome-trained
+> remasking over eight live calls. The existing production run is unchanged; see `PLAN.md` §3 EXP-004-A3
 > and `docs/SPEC.md` §6.2.1–§6.2.3/§8.1; measured numbers below remain results of the earlier runs.
 
 The production run is not an experiment workspace. Never modify `runs/prod/latest`, `best`, or preserved bundles. Copy the verified source bundle into a separate source directory under `runs/exp/` before starting an arm.

@@ -6,7 +6,7 @@ use crate::denoiser::{AnnotationDenoiser,AnnotationDenoiserConfig};
 use crate::pointer::{PointerState,PointerTargets,PointerStepOutput,SourcePointerDocument};
 use crate::state::{DenoiseSchedule,SoftState,StepOutput};
 use crate::diffusion_scheduler::RefinementRound;
-use crate::remask::{RemaskOutput,REMASK_FIELDS,REMASK_FEATURES,REMASK_FACTORS,observed_fields};
+use crate::remask::{RetainedAnswer,REMASK_FIELDS,REMASK_FEATURES,REMASK_FACTORS,observed_fields};
 use crate::SlotPlan;
 use rand::{Rng,SeedableRng};
 
@@ -20,16 +20,19 @@ fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,plan
     let slot_tensors=plan.tensors(&device);
     let annotations=SoftState::initial(plan,&slot_tensors,3,None,&device);
     let observed=observed_fields(&initial);
+    let retained=RetainedAnswer::empty(batch,slots,3,&device);
     let rounds=outputs.into_iter().map(|output|RefinementRound {
         output,annotations:annotations.clone(),pointers:initial.clone(),
-        remask:RemaskOutput {field_logits:Tensor::full([batch,slots,REMASK_FIELDS],-1.0,&device),
-            settled_logits:Tensor::full([batch,slots],-1.0,&device)},
+        acceptance_logits:Tensor::zeros([batch,slots,8],&device),acceptance_eligible:Tensor::zeros([batch,slots,4],&device),
+        outcome_logits:None,outcome_features:None,
         active:slot_tensors.slot_valid.clone().reshape([batch,slots]),
-        remasked:Tensor::zeros([batch,slots,REMASK_FIELDS],&device),settled:Tensor::zeros([batch,slots],&device),
-        features:Tensor::zeros([batch,slots,REMASK_FEATURES],&device),observed:observed.clone(),
+        remasked:Tensor::zeros([batch,slots,REMASK_FIELDS],&device),policy_remasked:Tensor::zeros([batch,slots,REMASK_FIELDS],&device),
+        exploration_flipped:Tensor::zeros([batch,slots,REMASK_FIELDS],&device),
+        acceptance_features:Tensor::zeros([batch,slots,REMASK_FEATURES],&device),observed:observed.clone(),
+        retained:retained.snapshot(),accepted:Tensor::zeros([batch,slots,4],&device),replaced:Tensor::zeros([batch,slots,4],&device),
         argmaxes:Tensor::<3,Int>::zeros([batch,slots,REMASK_FACTORS],&device),
     }).collect();
-    QueryRefinement {rounds,initial_pointers:initial}
+    QueryRefinement {rounds,initial_pointers:initial,retained}
 }
 type Fixture=(SourcePointerContext,RelationTargets,Vec<QueryLossDocument>,Vec<[Option<PointerEndpoint>;4]>,Tensor<3>,SlotPlan);
 fn fixture_with_batch_padding(model:&AnnotationDenoiser,device:&Device,padded_rows:usize)->Fixture {

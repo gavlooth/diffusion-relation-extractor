@@ -1,4 +1,4 @@
-//! Explicit EXP-004 import of a legacy snapshot; ordinary bundle loading stays strict.
+//! Explicit, checksum-verified architecture imports; ordinary native bundle loading stays strict.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,11 +16,12 @@ use serde_json::Value;
 
 use crate::config::{OptimizerConfig, RelationExtractorConfig};
 use super::checkpoint_bundle::{Bundle, BundleError, CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE,
-    load_bundle_tokenizer, verified_legacy_bundle_manifest};
-use super::production_checkpoint::ResumeState;
+    load_bundle_tokenizer, verified_bundle_manifest, verified_legacy_bundle_manifest};
+use super::production_checkpoint::{NonfiniteGradientBatch, ResumeState, OPTIMIZER_FILE, RESUME_FILE, read_resume, save_production_bundle};
 
 pub const EXP004_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004";
 pub const EXP004_SOURCE_STEP: usize = 5250;
+pub const V2_LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v2";
 
 #[derive(Debug, Serialize)]
 pub struct ImportedTensor {
@@ -72,8 +73,8 @@ pub struct OptimizerImportEvent {
 }
 
 fn new_parameter(name: &str) -> bool {
-    ["boundary_pair_scorer.","fact_output_decider.","duplicate_fact_detector.","same_entity_linker.","remask_decider."]
-        .iter().any(|prefix|name.starts_with(prefix)) || matches!(name,
+    ["boundary_pair_scorer.","fact_output_decider.","duplicate_fact_detector.","same_entity_linker.","refinement_decider."]
+        .iter().any(|prefix|name.starts_with(prefix)) || name=="denoiser.retained_markers" || matches!(name,
         "denoiser.source_query" | "denoiser.source_query_position.weight" |
         "denoiser.pointer_head.masks" |
         "denoiser.pointer_head.subject_start_query.weight" |
@@ -87,7 +88,7 @@ fn new_parameter(name: &str) -> bool {
 }
 
 fn removed_parameter(name: &str) -> bool {
-    name.starts_with("span_proposer.") || matches!(name,
+    name.starts_with("span_proposer.") || name.starts_with("remask_decider.") || matches!(name,
         "denoiser.pointer_head.subject_query.weight" |
         "denoiser.pointer_head.object_query.weight" |
         "denoiser.pointer_head.subject_mask" |
@@ -117,6 +118,7 @@ fn migrate_config(mut value: Value) -> Result<(RelationExtractorConfig,String),B
     train.remove("masked_pointer_training");
     train.remove("span_loss_weight");
     train.entry("mention_boundary_loss_weight").or_insert(Value::from(1.0));
+    insert_exploration_defaults(train);
     train.remove("self_conditioning");
     train.remove("adaptive_refinement");
     let denoiser=train.get_mut("denoiser").and_then(Value::as_object_mut)
@@ -261,6 +263,135 @@ pub fn import_exp004_bundle(dir: &Path, device: &Device) -> Result<(Bundle,Resum
     Ok((Bundle {dir:dir.to_owned(),config,model,tokenizer,tokenizer_files,manifest},resume,event))
 }
 
+fn insert_exploration_defaults(train:&mut serde_json::Map<String,Value>) {
+    let defaults=crate::config::TrainConfig::new();
+    train.entry("refinement_exploration_probability").or_insert(Value::from(defaults.refinement_exploration_probability));
+    train.entry("refinement_exploration_seed").or_insert(Value::from(defaults.refinement_exploration_seed));
+    train.entry("refinement_exploration_seed_contract").or_insert(Value::String(defaults.refinement_exploration_seed_contract));
+}
+
+fn migrate_v2_config(mut value:Value)->Result<RelationExtractorConfig,BundleError> {
+    if value.get("model").and_then(Value::as_str)!=Some(EXP004_MODEL)
+        || value.get("learned_output_policy").and_then(Value::as_str)!=Some(V2_LEARNED_OUTPUT_POLICY) {
+        return Err(BundleError::Config("explicit v2 import requires an EXP-004 learned_output_heads_v2 source".into()));
+    }
+    value["learned_output_policy"]=Value::String(crate::config::LEARNED_OUTPUT_POLICY.into());
+    let train=value.get_mut("train").and_then(Value::as_object_mut)
+        .ok_or_else(||BundleError::Config("v2 source has no train object".into()))?;
+    insert_exploration_defaults(train);
+    let config:RelationExtractorConfig=serde_json::from_value(value).map_err(|error|BundleError::Config(error.to_string()))?;
+    config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
+    Ok(config)
+}
+
+fn apply_v2_weights<M:Module>(model:&mut M,tensors:Vec<PackedTensor>)->Result<ImportEvent,BundleError> {
+    let compatible=|name:&str|!name.starts_with("refinement_decider.")&&name!="denoiser.retained_markers";
+    let expected:BTreeMap<_,_>=model.collect(None,None,false).into_iter()
+        .filter(|tensor|compatible(&tensor.name)).map(|tensor|(tensor.name,tensor.shape)).collect();
+    let mut actual=BTreeMap::new();
+    let mut retired=0;
+    for tensor in &tensors {
+        if tensor.name.starts_with("remask_decider.") {retired+=1;continue;}
+        if !compatible(&tensor.name) || actual.insert(tensor.name.clone(),tensor.shape.clone()).is_some() {
+            return Err(BundleError::Weights(format!("unexpected or duplicate v2 source parameter {}",tensor.name)));
+        }
+    }
+    if retired==0 || actual!=expected {
+        return Err(BundleError::Weights("v2 import requires every compatible parameter with its exact shape and the retired remasking module".into()));
+    }
+    apply_imported_weights(model,tensors,EXP004_MODEL.into())
+}
+
+#[derive(Debug,Serialize)]
+pub struct RefinementImportReport {
+    pub source:PathBuf,
+    pub output:PathBuf,
+    pub source_learned_output_policy:&'static str,
+    pub source_manifest_sha256:String,
+    pub model:ImportEvent,
+    pub optimizer:OptimizerImportEvent,
+    pub next_step:usize,
+    pub consumed_tokens:u64,
+    pub learning_rate:f64,
+    pub loader_preserved:bool,
+    pub schedule_preserved:bool,
+    /// The v2 run's unfinished non-finite-gradient record, if any. It described attempts by the
+    /// retired architecture, so it is moved here instead of blocking v3. The loader is unchanged:
+    /// the first v3 update recomputes the same logical batch with its own first attempt and retry.
+    /// Cumulative retry/failure counters stay in the resume state.
+    pub source_pending_nonfinite_gradient:Option<NonfiniteGradientBatch>,
+}
+
+/// Import into a newly created run directory without starting training or changing the source.
+/// The compatible native tensors keep their identities and Adam state; only the refinement module
+/// and retained-context markers are initialized. Loader, LR history and cumulative counters are unchanged;
+/// only a pending v2 non-finite-gradient record moves from the resume state to the import report.
+pub fn import_v2_bundle(source:&Path,output:&Path,device:&Device)->Result<RefinementImportReport,BundleError> {
+    let source=std::fs::canonicalize(source).map_err(|error|BundleError::Io(source.to_owned(),error.to_string()))?;
+    let parent=output.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent=std::fs::canonicalize(parent).map_err(|error|BundleError::Io(parent.to_owned(),error.to_string()))?;
+    let name=output.file_name().ok_or_else(||BundleError::Format("v2 import needs a new output directory name".into()))?;
+    let output=parent.join(name);
+    if output.exists() || output.starts_with(&source) {
+        return Err(BundleError::Format("v2 import requires a new output directory outside the immutable source bundle".into()));
+    }
+    let manifest=verified_bundle_manifest(&source)?;
+    if manifest.ablation_switches.get("learned_output_policy").map(String::as_str)!=Some(V2_LEARNED_OUTPUT_POLICY) {
+        return Err(BundleError::Format("explicit v2 import requires a learned_output_heads_v2 manifest".into()));
+    }
+    let members:BTreeSet<_>=manifest.files.iter().map(|entry|entry.file.as_str()).collect();
+    for entry in std::fs::read_dir(&source).map_err(|error|BundleError::Io(source.clone(),error.to_string()))? {
+        let entry=entry.map_err(|error|BundleError::Io(source.clone(),error.to_string()))?;
+        let name=entry.file_name();
+        let name=name.to_str().ok_or_else(||BundleError::Format("non-UTF-8 source member".into()))?;
+        if name!=MANIFEST_FILE&&!members.contains(name) {
+            return Err(BundleError::Format(format!("source member {name} has no checksum")));
+        }
+    }
+    if !members.contains(OPTIMIZER_FILE)||!members.contains(RESUME_FILE) {
+        return Err(BundleError::Format("v2 import requires checksummed optimizer and resume records".into()));
+    }
+    let config_path=source.join(CONFIG_FILE);
+    let value:Value=serde_json::from_reader(std::fs::File::open(&config_path)
+        .map_err(|error|BundleError::Io(config_path.clone(),error.to_string()))?)
+        .map_err(|error|BundleError::Json(config_path,error.to_string()))?;
+    let config=migrate_v2_config(value)?;
+    let mut resume=read_resume(&source)?;
+    if manifest.optimizer_steps!=resume.next_step || manifest.phase!=resume.phase() {
+        return Err(BundleError::Format("v2 manifest and resume training positions differ".into()));
+    }
+    let (tokenizer_files,_)=load_bundle_tokenizer(&source,&config,&manifest)?;
+    let tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).and_then(Reader::into_tensors)
+        .map_err(|error|BundleError::Weights(error.to_string()))?;
+    device.seed(super::production_loop::seed(resume.rng_seed,resume.next_step,usize::MAX-1));
+    let mut model=config.init(device).map_err(|error|BundleError::Config(error.to_string()))?;
+    let mut model_event=apply_v2_weights(&mut model,tensors)?;
+    model_event.parameter_inventory=Some(model.parameter_inventory());
+    let source_manifest_sha256=super::checkpoint_bundle::checksum(&source.join(MANIFEST_FILE))?;
+    std::fs::create_dir(&output).map_err(|error|BundleError::Io(output.clone(),error.to_string()))?;
+    let result=(|| {
+        let (optimizer,optimizer_event)=load_optimizer_in(&source.join(OPTIMIZER_FILE),&model,&config.train.optimizer,&output)
+            .map_err(BundleError::Weights)?;
+        let retired_ids:BTreeSet<_>=model_event.source_unused_tensors.iter().filter_map(|tensor|tensor.param_id).collect();
+        if optimizer_event.removed_param_ids.iter().any(|id|!retired_ids.contains(id))
+            || model_event.initialized_param_ids.values().any(|id|optimizer_event.retained_param_ids.contains(id)) {
+            return Err(BundleError::Weights("v2 optimizer contains state outside the verified compatible and retired parameter inventories".into()));
+        }
+        let source_pending_nonfinite_gradient=resume.nonfinite_gradient_batch.take();
+        save_production_bundle(&output,"latest",&model,&config,&tokenizer_files,&optimizer,&resume,None)?;
+        let report=RefinementImportReport {source,output:output.clone(),source_learned_output_policy:V2_LEARNED_OUTPUT_POLICY,
+            source_manifest_sha256,model:model_event,optimizer:optimizer_event,next_step:resume.next_step,
+            consumed_tokens:resume.consumed_tokens,learning_rate:resume.learning_rate(&config.train.optimizer,resume.next_step),
+            loader_preserved:true,schedule_preserved:true,source_pending_nonfinite_gradient};
+        let path=output.join("refinement_import.json");
+        let bytes=serde_json::to_vec_pretty(&report).map_err(|error|BundleError::Json(path.clone(),error.to_string()))?;
+        std::fs::write(&path,bytes).map_err(|error|BundleError::Io(path,error.to_string()))?;
+        Ok(report)
+    })();
+    if result.is_err() {let _=std::fs::remove_dir_all(&output);}
+    result
+}
+
 /// Native module learning-rate rules do not replace any optimizer group or its moments.
 pub fn module_learning_rate(head_lr: f64, encoder_peak: f64, head_peak: f64) -> ModuleLearningRate {
     assert!(head_lr.is_finite() && head_lr >= 0.0 && encoder_peak.is_finite() && encoder_peak >= 0.0
@@ -323,9 +454,6 @@ fn verify_loaded_state(expected: Reader, actual: Reader) -> Result<(),String> {
 
 fn load_optimizer_in<M: Module>(path: &Path, model: &M, config: &OptimizerConfig, scratch_root: &Path)
     -> Result<(ModuleOptimizer,OptimizerImportEvent),String> {
-    if config.lngram_tables_reference_rule {
-        return Err("EXP-004 Adam import requires the source single-group decay policy".into());
-    }
     let mut current=BTreeMap::new();
     for tensor in model.collect(None,None,false) {
         if let Some(id)=tensor.param_id
@@ -430,7 +558,7 @@ mod tests {
         fact_output_decider:dre_relations::FactOutputDecider,
         duplicate_fact_detector:dre_relations::DuplicateFactDetector,
         same_entity_linker:dre_relations::SameEntityLinker,
-        remask_decider:dre_relations::remask::RemaskDecider,
+        refinement_decider:dre_relations::remask::RefinementDecider,
     }
 
     fn learned_heads_probe(device:&Device)->LearnedHeadsProbe {
@@ -438,12 +566,13 @@ mod tests {
             fact_output_decider:dre_relations::FactOutputDecider::new(2,3,device),
             duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(2,3,device),
             same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(2).init(device),
-            remask_decider:dre_relations::remask::RemaskDecider::new(2,8,device)}
+            refinement_decider:dre_relations::remask::RefinementDecider::new(2,8,device)}
     }
-    fn head_outputs(model:&LearnedHeadsProbe)->[Vec<f32>;6] {
+    fn head_outputs(model:&LearnedHeadsProbe)->[Vec<f32>;7] {
         [values(model.boundary_pair_scorer.score_projection.weight.val()),values(model.fact_output_decider.output.weight.val()),
             values(model.duplicate_fact_detector.output.weight.val()),values(model.same_entity_linker.output.weight.val()),
-            values(model.remask_decider.output.weight.val()),values(model.remask_decider.round_embedding.weight.val())]
+            values(model.refinement_decider.acceptance_output.weight.val()),values(model.refinement_decider.outcome_output.weight.val()),
+            values(model.refinement_decider.round_embedding.weight.val())]
     }
 
 
@@ -703,7 +832,7 @@ mod tests {
         assert_eq!(values(model.encoder.weight.val()),original_values);
         assert_eq!(event.learned_output_policy,crate::config::LEARNED_OUTPUT_POLICY);
         assert!(!event.initialized_param_ids.is_empty());
-        for prefix in ["boundary_pair_scorer.","fact_output_decider.","duplicate_fact_detector.","same_entity_linker.","remask_decider."] {
+        for prefix in ["boundary_pair_scorer.","fact_output_decider.","duplicate_fact_detector.","same_entity_linker.","refinement_decider."] {
             assert!(event.missing_names.iter().any(|name|name.starts_with(prefix)));
         }
         let (mut optimizer,optimizer_event)=load_optimizer_in(&source_path,&model,&config,&root).unwrap();
@@ -726,7 +855,7 @@ mod tests {
         model.fact_output_decider.visit(&mut RequireGradients(&gradients));
         model.duplicate_fact_detector.visit(&mut RequireGradients(&gradients));
         model.same_entity_linker.visit(&mut RequireGradients(&gradients));
-        model.remask_decider.visit(&mut RequireGradients(&gradients));
+        model.refinement_decider.visit(&mut RequireGradients(&gradients));
         model=optimizer.step(module_learning_rate(0.02,0.01,0.1),model,gradients);
         for (old,new) in before.iter().zip(head_outputs(&model)) {
             for (&old,new) in old.iter().zip(new) {assert!((old-new-0.02).abs()<2e-7,"learned head must use the denoiser rate");}
@@ -753,7 +882,8 @@ mod tests {
         let resumed=Reader::from_file_exact(&resumed).unwrap();
         let head_id=restored.fact_output_decider.output.weight.id.val();
         assert_eq!(usize::try_from(resumed.scalars()[&format!("{head_id}.momentum.time")]).unwrap(),2);
-        for id in [restored.remask_decider.output.weight.id.val(),restored.remask_decider.round_embedding.weight.id.val()] {
+        for id in [restored.refinement_decider.acceptance_output.weight.id.val(),restored.refinement_decider.outcome_output.weight.id.val(),
+            restored.refinement_decider.round_embedding.weight.id.val()] {
             assert_eq!(usize::try_from(resumed.scalars()[&format!("{id}.momentum.time")]).unwrap(),2);
         }
         assert_eq!(usize::try_from(resumed.scalars()[&format!("{}.momentum.time",source_id.val())]).unwrap(),3);
@@ -852,3 +982,7 @@ mod tests {
         assert!(apply_imported_weights(&mut current(&device),tensors,"legacy".into()).is_err());
     }
 }
+
+#[cfg(test)]
+#[path="production_refinement_import_tests.rs"]
+mod refinement_import_tests;

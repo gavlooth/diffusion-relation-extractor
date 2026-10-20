@@ -57,8 +57,8 @@ pub use learned_output::{BinaryLoss,KnownBinaryTargets,LearnedOutputMlp,Prepared
     LEARNED_OUTPUT_WIDTH,binary_bce,binary_bce_soft_f1,binary_output_logits,connected_components,output_row_bucket,output_row_logits,probability_entropy,symmetric_features};
 pub use plan::{Candidates, DocumentEntities, Entity, PlanError, Slot, SlotPlan, SlotTensors, TokenSpan, query_axis_bucket};
 pub use pointer::{PointerDenoiseOutput, PointerEndpoint, PointerFieldLoss, PointerHead, PointerLogits, PointerState, PointerStepOutput, PointerTargets, SourcePointerContext, SourcePointerDocument, SourceToken, POINTER_FIELDS, SUBJECT_START, SUBJECT_END, OBJECT_START, OBJECT_END, source_byte_bucket};
-pub use remask::{RemaskDecider,RemaskOutput,RemaskFrame,RemaskDecisions,RemaskEvaluation,
-    REMASK_FIELDS,REFINEMENT_ROUNDS,REMASK_FEATURES,REMASK_FACTORS};
+pub use remask::{RefinementDecider,RemaskFrame,RetainedAnswer,RetainedSnapshot,
+    REMASK_FIELDS,REFINEMENT_ROUNDS,REMASK_FEATURES,REMASK_FACTORS,FACTOR_FEATURES,RETAINED_FIELDS,RETAINED_STATS};
 pub use same_entity::{SameEntityLinker,SameEntityLinkerConfig,LinkMention,LinkBatch,LinkError,LinkTarget,LinkLoss,
     LinkedEntity,LinkedEntities,LINK_HOST_FEATURES,LINK_PROBABILITY,link_targets,link_groups};
 pub use sparse_global_attention::{
