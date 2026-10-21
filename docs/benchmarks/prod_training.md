@@ -1,5 +1,19 @@
 # Production training on DGX Spark
 
+## Stop at 6270 and resume, 21 October 2026
+
+`exp004-a4b-20261021` exited 78 at 15:27 CEST: batch `10e199d6…` produced NaN gradients on both attempts
+(26,391,095 NaN elements; 326 of 396 bad tensors in `encoder.backbone`), and the component diagnosis then
+ran out of memory at the pointer component. This is the fourth such stop on this lineage (v2: 5527, 5700,
+5726). An isolated replay of the same batch on the idle GPU (`runs/prod/diagnosis/a4b-6270`) was finite for
+every component and the total (norm 64.45), but under a different 3-microbatch split (plan `ae7d481c…`
+vs the failed attempt's `e872bcbc…`), so it is not an exact reproduction; the cause is unknown.
+
+Production continues as `runs/prod/exp004-a4c-20261021` from a copy of the step-6270 checkpoint with the
+pending record moved to `a4c-provenance.json` (agent decision under the user's instruction to work
+autonomously). The batch was retried once and trained finitely (norm 64.07, no retry). Same trainer
+(`35cd4860…`), options and endpoint; 34,561,417 tokens remain.
+
 ## EXP-004-A4 continuation with batched coupling loss, 21 October 2026
 
 **Current status:** `runs/prod/exp004-a4b-20261021` is training from step 6232 of `exp004-a4-20261021`
