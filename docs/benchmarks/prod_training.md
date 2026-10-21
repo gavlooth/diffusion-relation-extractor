@@ -2,23 +2,43 @@
 
 ## EXP-004-A3 deployment, 20 October 2026
 
-**Current status:** `runs/prod/exp004-a3-20261020` launched at22:56:45UTC through
-`experiment_start` from a v3 import of production step5726. Policy is
+**Current status (21 October, 05:00 UTC):** `runs/prod/exp004-a3-20261020` is training,
+resumed at 04:10:52 UTC from step 5825 after the crash below, with 0 restarts since. Policy is
 `learned_output_heads_v3` (retained answers, outcome-trained remasking, eight live calls).
-Frozen trainer SHA-256 `e6053925305b71f0e7eaabb12f62c6158f5ed190d5ea221218ae7acf869fdb86`;
-fresh CubeCL environment `dre-prod-a3-20261020`; serial validation; options otherwise
-identical to the v2 continuation. The endpoint stays112,222,821 tokens:
-38,951,962 remained at5726. LR continues the existing token curve (1.9714e-4 at5726).
+Trainer SHA-256 `99b37bdd306bd2870d8c68c70a8c2d53441a0d44b9a333d85e52571f20c39170` since step 5825
+(launch binary `e6053925…` kept beside it); history in the run's `a3-provenance.json`.
+CubeCL environment `dre-prod-a3-20261021`; serial validation; options otherwise identical to the
+v2 continuation. The endpoint stays 112,222,821 tokens: 38,951,962 remained at 5726. LR continues
+the existing token curve (1.9714e-4 at 5726). Steps are ~8,100 tokens at ~260–280 tok/s (~30 s).
 
-The v2 continuation below stopped itself at5726 (exit78): batch `dd5f93a7…` gave NaN
-gradients in382 of464 parameter tensors, mostly the encoder, on both its attempt and retry, with finite losses;
-its component diagnosis then ran out of CUDA memory (960,495,616-byte allocation).
+**Step-5850 native validation:** proposed strict F1 **0.0773** (TP 58, FP 33, FN 1,351; precision
+0.64, recall 0.043). False negatives: 937 gold span never decoded, 256 both spans decoded but never
+paired by a query, 158 pair selected but wrong relation or rejected. Span recall 1,144/3,299; pair
+coverage 437/1,340. For comparison, not matched conditions: replay at 5829 0.0828, v2 reconstructed
+5700 0.0675. Read-only copy for later analysis: `runs/exp/codpula-diagnostic-5850/bundle`.
+
+**Crash at step 5826 and fix.** The first launch (22:56:45 UTC, 20 October) trained 5727–5825 with
+finite updates, then the joint objective was NaN on microbatch 3 of update 5826 (batch `716f270a…`)
+on every attempt; systemd stopped after four restarts. Localization on a copied checkpoint
+(`runs/exp/a3-nan-5826`) found non-finite provided-entity features from mention pooling, while the
+encoder output was finite. The partial pooling tile's mask was assembled on the device by
+concatenating the uploaded mask with a computed dummy mask; on CUDA this gave non-finite rows for
+some buffer placements, and building the tiles on the host was finite in every placement tested.
+The exact mechanism was not identified. Replaying 5826–5829 with host-built tiles gave four finite
+updates (no retries) and proposed F1 0.0828. The heartbeat monitor missed this crash because every
+poll failed on a quoting error; that is fixed and verified.
+
+The v2 continuation below stopped itself at 5726 (exit 78): batch `dd5f93a7…` gave NaN gradients
+(25,891,007 non-finite elements across the 464 checked parameter tensors, concentrated in the
+encoder embedding, stream initialization and backbone) on both its attempt and retry, with finite
+losses; its component diagnosis then ran out of CUDA memory (960,495,616-byte allocation). Its cause
+is not established and is not shown to share the mention-pooling fix.
 Evidence: `runs/prod/exp004-heads-ptx-repair-20261020/diagnosis/gradient-nonfinite-5726-*`.
 
 Deployment steps (Spark `runs/exp/a3-deploy-20261020`): read-only hash-verified copy
 `source-v2-5726`; `prod_train --import-v2` into `import-v3` (475 Adam parameter states
-kept, 11 retired). The v2 pending failure record moved to `refinement_import.json`;
-cumulative counters (6 retries/8 failures) are kept. The first CUDA trial exposed an
+kept, 11 retired). The v2 pending failure record moved to `refinement_import.json` (approved by
+the user on 21 October); cumulative counters (6 retries/8 failures) are kept. The first CUDA trial exposed an
 integer-dtype mismatch in on-device span coherence (I64 raw bounds against backend index
 tensors); fixed by building the bounds with the shared index dtype, with CPU and Spark CUDA
 regressions `exp004_coherent_choices_accept_complete_argmax_spans_*`. Trial `trial2`

@@ -613,6 +613,17 @@ impl SlotPlan {
             mention_boundaries[index * 2] = (base + mention.first) as i32;
             mention_boundaries[index * 2 + 1] = (base + mention.last) as i32;
         }
+        // Whole pooling tiles are built here, never by device concatenation: on CUDA, concatenating the
+        // uploaded mask with a device-computed dummy mask gave non-finite pooled rows for some buffer placements.
+        // A dummy row has one present key (token 0); its pooled output is discarded.
+        let tiled_rows = mention_count.div_ceil(MENTION_POOL_ROWS) * MENTION_POOL_ROWS;
+        let mut mention_tile_tokens = mention_tokens.clone();
+        mention_tile_tokens.resize(tiled_rows * span, 0);
+        let mut mention_tile_missing = mention_token_missing.clone();
+        for _ in mention_count..tiled_rows {
+            mention_tile_missing.push(false);
+            mention_tile_missing.extend(std::iter::repeat_n(true, span - 1));
+        }
         let mention_source_missing=(mention_count>0).then(||source_union_missing(b,t,
             self.mentions.iter().map(|mention|(mention.row,mention.first,mention.last+1)),device));
 
@@ -656,6 +667,8 @@ impl SlotPlan {
             mention_tokens: int(mention_tokens, [mention_count * span], device),
             mention_token_missing: boolean(mention_token_missing, [mention_count, span], device),
             mention_boundaries: int(mention_boundaries, [mention_count, 2], device),
+            mention_tile_tokens: int(mention_tile_tokens, [tiled_rows * span], device),
+            mention_tile_missing: boolean(mention_tile_missing, [tiled_rows, span], device),
             mention_source_missing,
             entity_mentions: int(entity_mentions, [entity_count * per_entity], device),
             entity_mention_missing: boolean(entity_mention_missing, [entity_count, per_entity], device),
@@ -673,6 +686,9 @@ pub fn distance_bucket(distance: usize) -> usize {
         ((usize::BITS - distance.leading_zeros()) as usize + 2).min(DISTANCE_BUCKETS - 1)
     }
 }
+
+/// Mention pooling execution tile (rows), independent of document and entity boundaries.
+pub(crate) const MENTION_POOL_ROWS: usize = 64;
 
 /// Device index tensors of a [`SlotPlan`]. `N = B·M` flat slots, `N_m` mentions, `N_e` entities.
 /// Flat token positions are `row · T + position`.
@@ -711,6 +727,10 @@ pub struct SlotTensors {
     pub mention_token_missing: Tensor<2, Bool>,
     /// Interleaved flat first/last token positions for each mention, `[N_m, 2]`.
     pub mention_boundaries: Tensor<2, Int>,
+    /// `mention_tokens` / `mention_token_missing` padded on the host to whole tiles of
+    /// [`MENTION_POOL_ROWS`] rows, `[⌈N_m/64⌉·64 · L]` and `[⌈N_m/64⌉·64, L]`; dummy rows keep only token 0.
+    pub mention_tile_tokens: Tensor<1, Int>,
+    pub mention_tile_missing: Tensor<2, Bool>,
     /// Source positions unused by every mention, `[B,T,1]`; absent when there are no mentions.
     pub mention_source_missing:Option<Tensor<3,Bool>>,
     /// Mention indices of each entity `[N_e · K]` (`K` = most mentions of an entity) and absent entries `[N_e, K]`.
@@ -766,6 +786,8 @@ impl SlotTensors {
             mention_tokens: self.mention_tokens.clone().inner(),
             mention_token_missing: self.mention_token_missing.clone().inner(),
             mention_boundaries: self.mention_boundaries.clone().inner(),
+            mention_tile_tokens: self.mention_tile_tokens.clone().inner(),
+            mention_tile_missing: self.mention_tile_missing.clone().inner(),
             mention_source_missing:self.mention_source_missing.as_ref().map(|missing|missing.clone().inner()),
             entity_mentions: self.entity_mentions.clone().inner(),
             entity_mention_missing: self.entity_mention_missing.clone().inner(),

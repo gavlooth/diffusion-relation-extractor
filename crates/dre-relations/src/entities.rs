@@ -17,10 +17,7 @@ use burn::prelude::*;
 use burn::tensor::activation::softmax;
 use dre_core::{Precision, project};
 
-use crate::plan::{DISTANCE_BUCKETS, SlotTensors};
-
-/// Global mention execution tiles, independent of document and entity boundaries.
-const MENTION_POOL_ROWS:usize=64;
+use crate::plan::{DISTANCE_BUCKETS, MENTION_POOL_ROWS, SlotTensors};
 
 #[derive(Config, Debug)]
 pub struct PairEncoderConfig {
@@ -100,7 +97,6 @@ impl PairEncoder {
             Some(missing)=>h_final.mask_fill(missing.clone().expand([b,t,h]),0.0),
             None=>h_final,
         };
-        let device=h_final.device();
         // Score each source token once, even when many mention spans overlap it.
         let source_scores=project(&self.span_score,h_final.clone(),self.mixed).reshape([b*t]);
         let flat = h_final.reshape([b * t, h]);
@@ -108,16 +104,9 @@ impl PairEncoder {
         for begin in (0..mention_count).step_by(MENTION_POOL_ROWS) {
             let end=(begin+MENTION_POOL_ROWS).min(mention_count);
             let rows=end-begin;
-            let indices=slots.mention_tokens.clone().slice([begin*span..end*span]);
-            let missing=slots.mention_token_missing.clone().slice([begin..end,0..span]);
-            let (indices,missing)=if rows==MENTION_POOL_ROWS {(indices,missing)} else {
-                let padding=MENTION_POOL_ROWS-rows;
-                // A dummy mention has one finite key; its pooled output is discarded.
-                let dummy_missing=Tensor::<1,Int>::arange(0..span as i64,&device)
-                    .not_equal_elem(0).reshape([1,span]).expand([padding,span]);
-                (Tensor::cat(vec![indices,Tensor::zeros([padding*span],&device)],0),
-                    Tensor::cat(vec![missing,dummy_missing],0))
-            };
+            // Host-padded whole tiles: no device-side mask or index concatenation.
+            let indices=slots.mention_tile_tokens.clone().slice([begin*span..(begin+MENTION_POOL_ROWS)*span]);
+            let missing=slots.mention_tile_missing.clone().slice([begin..begin+MENTION_POOL_ROWS,0..span]);
             let tokens=flat.clone().select(0,indices.clone()).reshape([MENTION_POOL_ROWS,span,h])
                 .mask_fill(missing.clone().unsqueeze_dim::<3>(2).expand([MENTION_POOL_ROWS,span,h]),0.0);
             let scores=source_scores.clone().select(0,indices).reshape([MENTION_POOL_ROWS,span])
@@ -252,6 +241,64 @@ mod exp004_tests {
             &host(&encoder.mention_projection.weight.val().grad(&reference_gradients).unwrap()));
         close(&host(&encoder.mention_projection.bias.as_ref().unwrap().val().grad(&actual_gradients).unwrap()),
             &host(&encoder.mention_projection.bias.as_ref().unwrap().val().grad(&reference_gradients).unwrap()));
+    }
+
+    /// Production failure shape (A3 step 5826): two single-token mentions, so span 1 and one partial
+    /// tile with 62 dummy rows, at production width 512. On CUDA, the device-side mask concatenation this
+    /// replaced gave non-finite pooled rows for some buffer placements, so every placement shift must
+    /// match the untiled expression.
+    fn single_token_partial_tile_case(device: &Device) {
+        // Live odd-sized byte buffers shift where the small U8 mask and index buffers are allocated.
+        let mut shifts = Vec::new();
+        for shift in 0..12 {
+            shifts.push(crate::plan::boolean(vec![true; 2 * shift + 1], [2 * shift + 1], device));
+            single_token_partial_tile_attempt(device, shift);
+        }
+        drop(shifts);
+    }
+
+    fn single_token_partial_tile_attempt(device: &Device, shift: usize) {
+        let layout = DocumentLayout::packed(vec![vec![120]], 512);
+        let documents = vec![vec![DocumentEntities { entities: vec![
+            Entity::provided(vec![TokenSpan::new(87, 88)]), Entity::provided(vec![TokenSpan::new(89, 90)])] }]];
+        let plan = SlotPlan::new(&layout, &documents, &Candidates::AllOrderedPairs).unwrap();
+        let slots = plan.tensors(device);
+        assert_eq!(slots.mention_token_missing.dims(), [2, 1]);
+        let encoder = PairEncoderConfig::new().init(device);
+        let data: Vec<_> = (0..512 * 512).map(|index| ((index % 211) as f32 - 105.0) / 97.0).collect();
+        let source = Tensor::<3>::from_data(TensorData::new(data, [1, 512, 512]), device);
+        let flat = source.clone().mask_fill(slots.mention_source_missing.clone().unwrap().expand([1, 512, 512]), 0.0).reshape([512, 512]);
+        let tokens = flat.clone().select(0, slots.mention_tokens.clone()).reshape([2, 1, 512]);
+        let scores = project(&encoder.span_score, tokens.clone(), false).reshape([2, 1]);
+        let pooled = (tokens * softmax(scores, 1).unsqueeze_dim::<3>(2)).sum_dim(1).reshape([2, 512]);
+        let endpoints = flat.select(0, slots.mention_boundaries.clone().reshape([4])).reshape([2, 1024]);
+        let reference = host(&project(&encoder.mention_projection, Tensor::cat(vec![endpoints, pooled], 1), false));
+        for attempt in 0..3 {
+            let actual = host(&encoder.mentions(source.clone(), &slots));
+            assert!(actual.iter().all(|value| value.is_finite()), "shift {shift}, attempt {attempt}: tiled mention rows are non-finite");
+            close(&actual, &reference);
+        }
+    }
+
+    #[test]
+    fn exp004_single_token_partial_mention_tile_matches_untiled_cpu() {
+        single_token_partial_tile_case(&Device::ndarray());
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn exp004_single_token_partial_mention_tile_matches_untiled_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"), "explicit Spark CUDA execution requires DRE_TEST_GPU=1");
+        single_token_partial_tile_case(&dre_core::gpu_device());
+    }
+
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn exp004_single_token_partial_mention_tile_matches_untiled_autodiff_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"), "explicit Spark CUDA execution requires DRE_TEST_GPU=1");
+        single_token_partial_tile_case(&dre_core::gpu_device().autodiff());
     }
 
     #[test]

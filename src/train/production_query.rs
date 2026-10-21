@@ -153,6 +153,37 @@ fn assignment_mismatches(first:&QueryMatching,last:&QueryMatching,queries:usize)
 }
 
 
+/// Opt-in localization (`DRE_DEBUG_NONFINITE_REFINEMENT=1`) of the first NaN in the eight-call rollout,
+/// in call order. Masked logits legitimately hold -inf, so only NaN is reported, with up to eight
+/// `(row, slot)` positions. Each tensor is read back once, so this is for diagnosis runs only.
+fn first_nan_in_refinement(refinement:&dre_relations::training::query_chain::QueryRefinement)->Option<String> {
+    for (call,round) in refinement.rounds.iter().enumerate() {
+        let output=&round.output;
+        let mut named:Vec<(String,&Tensor<3>)>=vec![("hidden".into(),&output.hidden),("relation_logits".into(),&output.annotations.relation),
+            ("evidence_start_logits".into(),&output.annotations.evidence_start),("evidence_end_logits".into(),&output.annotations.evidence_end)];
+        for field in 0..4 {
+            named.push((format!("pointer_token_logits[{field}]"),&output.pointers.token[field]));
+            named.push((format!("pointer_byte_logits[{field}]"),&output.pointers.byte[field]));
+        }
+        named.extend([("acceptance_features".into(),&round.acceptance_features),("acceptance_logits".into(),&round.acceptance_logits),
+            ("next_relation_state".into(),&round.annotations.relation),("next_annotation_visibility".into(),&round.annotations.visibility),
+            ("next_pointer_visibility".into(),&round.pointers.visibility),("retained_factor_stats".into(),&round.retained.factor_stats)]);
+        if let Some(features)=&round.outcome_features {named.push(("outcome_features".into(),features));}
+        if let Some(logits)=&round.outcome_logits {named.push(("outcome_logits".into(),logits));}
+        for (name,tensor) in named {
+            let [_,m,width]=tensor.dims();
+            let values=tensor.clone().inner().to_data().try_to_vec::<f32>().expect("float rollout tensor");
+            let positions:Vec<_>=values.iter().enumerate().filter(|(_,value)|value.is_nan())
+                .map(|(index,_)|(index/width/m,(index/width)%m)).collect();
+            if !positions.is_empty() {
+                let mut slots=positions.clone();slots.dedup();slots.truncate(8);
+                return Some(format!("call {}, {name}: {} NaN values, first (row, slot) {slots:?}",call+1,positions.len()));
+            }
+        }
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,logical_documents:usize,device:&Device)->Result<JointObjective,String> {
@@ -265,6 +296,19 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         }
         profile::finish_host(gold_profile);
         let exploration_flips=refinement_rng::exploration_flips(config,examples,&documents,plan,provided,step,occurrence_offset,device);
+        if std::env::var_os("DRE_DEBUG_NONFINITE_REFINEMENT").is_some() {
+            // Opt-in: name the first non-finite rollout input (see `first_nan_in_refinement`).
+            let count=|values:Vec<f32>|values.iter().filter(|value|!value.is_finite()).count();
+            let read=|tensor:Tensor<3>|tensor.inner().to_data().try_to_vec::<f32>().expect("float input");
+            let inputs=[("h_early",count(read(encoded.h_early.clone()))),("h_final",count(read(encoded.h_final.clone()))),
+                ("pair_features",count(read(pairs.pairs.clone()))),
+                ("entity_features",count(pairs.entities.clone().inner().to_data().try_to_vec::<f32>().expect("float input"))),
+                ("evidence_values",count(read(cache.evidence_values.clone()))),("pointer_values",count(read(context.values.clone())))];
+            let nonfinite:Vec<_>=inputs.iter().filter(|(_,count)|*count>0).collect();
+            if !nonfinite.is_empty() {
+                return Err(format!("refinement input non-finite at step {step}, {} queries: {nonfinite:?}",if provided {"provided"}else{"proposed"}));
+            }
+        }
         let chain_profile=profile::begin("refinement_chain_forward",mode_context);
         let refinement=model.denoiser.joint_query_forward(QueryForwardInputs {plan,slots:&slots,pairs:&pairs,
             cache:&cache,context:&context,observed:&observed,exploration_flips:Some(&exploration_flips)},&config.schedule(),&config.train.denoiser,
@@ -281,6 +325,10 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
                 }
             }
         });
+        if std::env::var_os("DRE_DEBUG_NONFINITE_REFINEMENT").is_some()
+            && let Some(found)=first_nan_in_refinement(&refinement) {
+            return Err(format!("refinement NaN at step {step}, {} queries: {found}",if provided {"provided"}else{"proposed"}));
+        }
         let mut supervision=vec![QuerySupervision::default();placement.len()*plan.slots_per_row()];
         let mut policy_supervision=if provided {Vec::new()}else{supervision.clone()};
         let mut policy_spans=remask_targets::PolicySpans::new();

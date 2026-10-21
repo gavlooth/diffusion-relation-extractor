@@ -339,13 +339,19 @@ This removes one endpoint `select` invocation from each pair-encoding call and e
 
 **Tiled mention pooling (EXP-004-A2 memory fix).** `PairEncoder.mentions` (`entities.rs`) computes the span score
 once over the source (`[B, T, 1]`), then gathers scores and hidden states, applies the softmax and pools in fixed
-global tiles of 64 mentions. A partial last tile is filled with one finite dummy key that is removed afterwards, and
-rows with no mentions take a fast path that does not project the source. Every mention is kept; the architecture,
+global tiles of 64 mentions. `SlotPlan::tensors` builds the padded tiles on the host (`mention_tile_tokens`,
+`mention_tile_missing`): each dummy row keeps one finite key (token 0) and its output is removed afterwards. The
+padding is never assembled on the device. On Spark CUDA, concatenating the uploaded mask with a device-computed
+dummy mask gave non-finite pooled rows for some buffer placements (A3 step 5826); host-built tiles were finite in
+every placement tested. The mechanism was not identified. Rows with no mentions take a fast path that does not project the source. Every mention is kept; the architecture,
 parameters, endpoints, mention projection and mention score are unchanged. Tests: CPU
 `exp004_mention_pool_tiles_match_dense_values_and_gradients_cpu` (131 overlapping mentions over 3 tiles in packed
 documents, against an independent dense reference for values and for source, score and projection weight and bias
 gradients, with zero gradient on padding) and `exp004_mention_pool_empty_rows_do_not_project_source_cpu`; GPU,
 ignored unless run explicitly with `DRE_TEST_GPU=1`: `entities::exp004_tests::exp004_mention_pool_tiles_match_dense_values_and_gradients_cuda`.
+The step-5826 shape (two single-token mentions, one partial tile, width 512) is covered by
+`exp004_single_token_partial_mention_tile_matches_untiled_cpu` and, ignored unless `DRE_TEST_GPU=1`, the `_cuda` and
+`_autodiff_cuda` variants, which repeat it under twelve buffer-placement shifts against the untiled expression.
 
 ## Execution padding and context reuse
 
