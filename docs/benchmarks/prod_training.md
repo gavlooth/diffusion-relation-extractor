@@ -14,6 +14,16 @@ pending record moved to `a4c-provenance.json` (agent decision under the user's i
 autonomously). The batch was retried once and trained finitely (norm 64.07, no retry). Same trainer
 (`35cd4860…`), options and endpoint; 34,561,417 tokens remain.
 
+**Source trace (same day).** The failed attempt's recorded plan put four documents (rows 3, 2, 0, 1; 1,792 tokens,
+1,024 queries per row) in microbatch 0 and document 4 alone in microbatch 1. The component replay gained a
+`DRE_DIAG_PLANS` override that executes recorded `physical_plans` verbatim. With production paused, the exact
+replay (plan identity `e872bcbc…`, identical to the failed attempt; same weights, documents, seeds) was
+**finite**: 0 NaN elements, loss 23.40. The NaN therefore depends on the state of the long-running training
+process, not on the data or the grouping: both in-process attempts failed, while a fresh process (the resumed
+run, and the isolated replay) trained the same batch finitely. The v2 failure at 5726 had an unrelated batch
+shape (197 short documents, 4 microbatches), consistent with the same process-state dependence. Nearly every
+parameter was non-finite, so the backward pass, not one module, carried the NaN. The kernel is not identified.
+
 ## EXP-004-A4 continuation with batched coupling loss, 21 October 2026
 
 **Current status:** `runs/prod/exp004-a4b-20261021` is training from step 6232 of `exp004-a4-20261021`

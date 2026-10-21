@@ -177,10 +177,22 @@ fn production_component_gradient_replay() {
         let batch_state_path = report.parent().unwrap().join(format!("batch-{hash}.resume.json"));
         std::fs::write(batch_state_path,serde_json::to_vec_pretty(&batch_state).unwrap()).unwrap();
         let planned = phase2_plans(&examples,&config,&state.packing,step,state.rng_seed).unwrap();
-        let plans=super::super::production_recovery::constrain_plans(planned,&examples,&state.packing,
-            loader.allocation_recovery().batches.get(&hash),
-            state.recorded_options.get("max_documents_per_microbatch").and_then(Value::as_u64).map(|n|n as usize),
-            |index|phase2_slot_count(&examples[index],&config,step,state.rng_seed),plan_query_microbatches).unwrap();
+        // DRE_DIAG_PLANS replays recorded `physical_plans` (placement, tokens_per_row, queries_per_row,
+        // oversized_document) verbatim, so a failed attempt's exact microbatch grouping can be reproduced.
+        let plans=if let Ok(recorded)=std::env::var("DRE_DIAG_PLANS") {
+            let recorded:Vec<Value>=serde_json::from_str(&recorded).expect("DRE_DIAG_PLANS must be a JSON list of physical plans");
+            recorded.iter().map(|plan| super::super::production_packing::PlannedMicrobatch {
+                placement:serde_json::from_value(plan["placement"].clone()).unwrap(),
+                tokens:plan["tokens_per_row"].as_u64().unwrap() as usize,
+                slots_per_row:plan["queries_per_row"].as_u64().unwrap() as usize,
+                oversized_document:plan["oversized_document"].as_bool().unwrap(),
+            }).collect::<Vec<_>>()
+        } else {
+            super::super::production_recovery::constrain_plans(planned,&examples,&state.packing,
+                loader.allocation_recovery().batches.get(&hash),
+                state.recorded_options.get("max_documents_per_microbatch").and_then(Value::as_u64).map(|n|n as usize),
+                |index|phase2_slot_count(&examples[index],&config,step,state.rng_seed),plan_query_microbatches).unwrap()
+        };
         let physical_plans=gradient_diagnostics::physical_plans(&plans,state.rng_seed,step);
         let plan_identity=gradient_diagnostics::plan_identity(&physical_plans).unwrap();
         state.bind_gradient_plans(&plan_identity).unwrap();
