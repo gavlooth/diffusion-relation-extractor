@@ -3,7 +3,8 @@
 ## Automatic resume watchdog, 21 October 2026
 
 `scripts/prod_autoresume.py` runs every two minutes from the user timer `dre-prod-autoresume.timer`
-(installed with `python3 scripts/prod_autoresume.py install`; lingering is enabled, so it runs without a login).
+(started with `python3 scripts/prod_autoresume.py install`). The timer is never enabled at startup: after a reboot
+it stays off until `install` is run again. Lingering is enabled, so it keeps running without a login.
 It reads the installed `dre-prod-training.service` to find the current run and acts only when that unit has
 **failed** (a deliberate `systemctl stop` leaves it inactive and is never undone):
 
