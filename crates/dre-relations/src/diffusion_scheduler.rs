@@ -6,6 +6,7 @@ use crate::pointer::{SourcePointerContext, PointerDenoiseOutput, PointerLogits, 
 use crate::remask::{REMASK_FIELDS, REFINEMENT_ROUNDS, RefinementDecider, RemaskFrame,
     RetainedAnswer, RetainedSnapshot, coherent_fields, observed_fields, outcome_actions};
 use crate::state::{DenoiseSchedule, EVIDENCE, FIELDS, MASKED_FIELDS, RELATION, SoftState, StepOutput};
+use crate::joint_circuit::{CircuitCall, CircuitEvidence, EndpointTables, CIRCUIT_FIELDS};
 
 fn normal_distribution(old:&Tensor<3>,logits:&Tensor<3>,schedule:&DenoiseSchedule)->Tensor<3> {
     if schedule.eta==0.0 {return old.clone().cast(DType::F32);}
@@ -50,8 +51,20 @@ pub fn advance_with_remask(annotations: &SoftState, pointers: &PointerState, out
         token: output.pointers.token.each_ref().map(|field| field.clone().mask_fill(inactive.clone(), 0.0)),
         byte: output.pointers.byte.clone(), byte_queries: output.pointers.byte_queries.clone(),
     };
-    let mut next = normal_update(annotations, &clean, schedule);
-    let mut pointer_next = pointers.update(&clean_pointers, schedule);
+    let clean_annotations=SoftState {
+        relation:annotations.relation.clone().mask_fill(inactive.clone(),0.0),
+        evidence_start:annotations.evidence_start.clone().mask_fill(inactive.clone(),0.0),
+        evidence_end:annotations.evidence_end.clone().mask_fill(inactive.clone(),0.0),
+        visibility:annotations.visibility.clone().mask_fill(inactive.clone(),0.0),
+        subject:annotations.subject.clone(),object:annotations.object.clone(),step:annotations.step.clone(),
+    };
+    let clean_state=PointerState {
+        token:pointers.token.each_ref().map(|field|field.clone().mask_fill(inactive.clone(),0.0)),
+        visibility:pointers.visibility.clone().mask_fill(inactive.clone(),0.0),
+        observed:pointers.observed.clone().mask_fill(inactive.clone(),0.0),observed_offsets:pointers.observed_offsets.clone(),
+    };
+    let mut next = normal_update(&clean_annotations, &clean, schedule);
+    let mut pointer_next = clean_state.update(&clean_pointers, schedule);
     let relation_mask = remasked.clone().slice([0..b, 0..m, 0..1]).greater_elem(0.5);
     let evidence_mask = remasked.clone().slice([0..b, 0..m, 5..6]).greater_elem(0.5);
     let relation = next.visibility.clone().slice([0..b, 0..m, RELATION..RELATION + 1]).mask_fill(relation_mask, 0.0);
@@ -75,6 +88,13 @@ pub fn advance_with_remask(annotations: &SoftState, pointers: &PointerState, out
 #[derive(Debug, Clone)]
 pub struct RefinementRound {
     pub output: PointerStepOutput,
+    /// Raw-call joint distribution, retained for the coupling objective and terminal relation readout.
+    pub circuit: CircuitCall,
+    /// Supplied endpoint tokens only; model-retained answers are never training evidence.
+    pub supplied: CircuitEvidence,
+    /// Feedback/terminal log-marginals given next-visible retained answers, excluding the field itself.
+    pub conditional_relation: Tensor<3>,
+    pub conditional_tokens: [Tensor<3>; 4],
     pub annotations: SoftState,
     pub pointers: PointerState,
     /// Every real query is live on every call; padding alone is inactive.
@@ -97,6 +117,9 @@ impl RefinementRound {
     pub fn slot_view(&self,row:usize,slots:std::ops::Range<usize>)->Self {
         let view=|tensor:&Tensor<3>|tensor.clone().slice([row..row+1,slots.clone()]);
         Self {output:self.output.slot_view(row,slots.clone()),annotations:self.annotations.slot_view(row,slots.clone()),
+            circuit:self.circuit.slot_view(row,slots.clone()),supplied:self.supplied.slot_view(row,slots.clone()),
+            conditional_relation:view(&self.conditional_relation),
+            conditional_tokens:self.conditional_tokens.each_ref().map(view),
             pointers:self.pointers.slot_view(row,slots.clone()),active:self.active.clone().slice([row..row+1,slots.clone()]),
             acceptance_logits:view(&self.acceptance_logits),acceptance_eligible:view(&self.acceptance_eligible),
             outcome_logits:self.outcome_logits.as_ref().map(view),acceptance_features:view(&self.acceptance_features),
@@ -121,31 +144,56 @@ pub(crate) fn advance_query_training_state(annotations:&SoftState,pointers:&Poin
     } else {advance_with_remask(annotations,pointers,output,schedule,remasked,valid)}
 }
 
+/// Assemble next-call evidence on device, using source-context indices uploaded once for the rollout.
+/// Supplied observations win over retained answers; Bool masks combine only elementwise.
+fn visible_retained_evidence(supplied:&CircuitEvidence,retained:&RetainedAnswer,
+    remasked:&Tensor<3>,valid:&Tensor<2>,context:&SourcePointerContext)->CircuitEvidence {
+    let [b,m,_]=supplied.values.dims();
+    let visible=retained.filled.clone().select(2,context.circuit_retained_roles.clone())
+        .bool_and(remasked.clone().slice([0..b,0..m,0..CIRCUIT_FIELDS]).lower_elem(0.5));
+    let known=supplied.known.clone().bool_or(visible)
+        .bool_and(valid.clone().greater_elem(0.5).unsqueeze_dim(2));
+    let values=retained.value.clone().select(2,context.circuit_retained_factors.clone())
+        .mask_where(supplied.known.clone(),supplied.values.clone()).mask_fill(known.clone().bool_not(),0);
+    CircuitEvidence {values,known}
+}
+
 /// Shared hard transitions, also usable with a dense graph oracle in CPU behavior checks.
 #[allow(clippy::too_many_arguments)]
-pub fn refinement_transition(annotations:&SoftState,pointers:&PointerState,output:PointerStepOutput,
-    retained:&mut RetainedAnswer,previous:Option<&RemaskFrame>,context:&SourcePointerContext,schedule:&DenoiseSchedule,
+pub fn refinement_transition(annotations:&SoftState,pointers:&PointerState,mut output:PointerStepOutput,
+    retained:&mut RetainedAnswer,previous:Option<&RemaskFrame>,context:&SourcePointerContext,
+    denoiser:&AnnotationDenoiser,tables:&EndpointTables,supplied:&CircuitEvidence,schedule:&DenoiseSchedule,
     decider:&RefinementDecider,no_relation:usize,valid:&Tensor<2>,round:usize,exploration_flips:Option<&Tensor<3>>,
     detach_between_steps:bool)->(RefinementRound,RemaskFrame) {
     let [b,m,_]=output.hidden.dims();let invalid=valid.clone().lower_elem(0.5).unsqueeze_dim(2);
     let observed=observed_fields(pointers).mask_fill(invalid.clone(),0.0);
-    // Enforce the identical owning-document normalization used by terminal candidate production.
     let mut normalized_output=output.clone();
     normalized_output.pointers.token=std::array::from_fn(|field|output.pointers.token[field].clone()
         .mask_fill(context.outside.clone(),f32::NEG_INFINITY));
-    let frame=RemaskFrame::from_output(&normalized_output,pointers,no_relation,context.none,valid);
+    let circuit=denoiser.joint_circuit.call(output.hidden.clone(),output.annotations.relation.clone(),
+        &normalized_output.pointers.token,tables,valid);
+    let prepared=circuit.prepared_decisions(supplied);
+    let decoded=prepared.greedy_decode();
+    output.pointers.byte=std::array::from_fn(|field|denoiser.pointer_head.byte_logits(
+        output.pointers.byte_queries[field].clone().mask_fill(invalid.clone(),0.0),context,
+        decoded.clone().slice([0..b,0..m,field+1..field+2]).reshape([b,m]))
+        .mask_fill(invalid.clone(),0.0));
+    normalized_output.pointers.byte=output.pointers.byte.clone();
+    let dependency=prepared.dependency_features(&decoded).mask_fill(invalid.clone(),0.0);
+    let frame=RemaskFrame::from_output(&normalized_output,pointers,no_relation,context.none,valid,&decoded);
     let base=frame.features(previous,&observed).mask_fill(invalid.clone(),0.0);
     let visibility=Tensor::cat(vec![annotations.visibility.clone().slice([0..b,0..m,RELATION..RELATION+1]),
         pointers.visibility.clone(),annotations.visibility.clone().slice([0..b,0..m,EVIDENCE..EVIDENCE+1])],2)
         .mask_fill(invalid.clone(),0.0);
     retained.age_one_call();
-    let acceptance_features=retained.features(&frame,base.clone(),visibility.clone()).mask_fill(invalid.clone(),0.0);
+    let acceptance_features=Tensor::cat(vec![retained.features(&frame,base.clone(),visibility.clone()),dependency.clone()],2)
+        .mask_fill(invalid.clone(),0.0);
     let hidden=output.hidden.clone().mask_fill(invalid.clone(),0.0);
     let acceptance_logits=decider.acceptance(hidden.clone(),acceptance_features.clone(),round);
     let acceptance_eligible=coherent_fields(&frame,pointers,context,valid);
     let (accepted,replaced)=retained.update(&frame,&base,&acceptance_logits,&acceptance_eligible);
     let (outcome_features,outcome_logits,policy_remasked,remasked,exploration_flipped)=if round+1<REFINEMENT_ROUNDS {
-        let features=retained.features(&frame,base,visibility).mask_fill(invalid,0.0);
+        let features=Tensor::cat(vec![retained.features(&frame,base,visibility),dependency],2).mask_fill(invalid.clone(),0.0);
         let logits=decider.outcomes(hidden,features.clone(),round);
         let (policy,taken,flipped)=outcome_actions(&logits,&observed,valid,exploration_flips);
         (Some(features),Some(logits),policy,taken,flipped)
@@ -153,9 +201,20 @@ pub fn refinement_transition(annotations:&SoftState,pointers:&PointerState,outpu
         let zero=Tensor::zeros([b,m,REMASK_FIELDS],&output.hidden.device());
         (None,None,zero.clone(),zero.clone(),zero)
     };
-    let (next,next_pointers)=advance_query_training_state(annotations,pointers,&output,schedule,&remasked,valid,detach_between_steps);
+    let evidence=visible_retained_evidence(supplied,retained,&remasked,valid,context);
+    let (conditional_relation,conditional_tokens)=circuit.prepared(&evidence).conditional_log_marginals(true);
+    // Circuit fields already represent the required probabilities. Only uncoupled evidence keeps tau.
+    let evidence_logits=|logits:&Tensor<3>|if schedule.temperature==1.0 {logits.clone()}else{
+        logits.clone().cast(DType::F32).div_scalar(schedule.temperature)};
+    let feedback=PointerStepOutput {annotations:StepOutput {relation:conditional_relation.clone(),
+        evidence_start:evidence_logits(&output.annotations.evidence_start),evidence_end:evidence_logits(&output.annotations.evidence_end)},
+        pointers:PointerLogits {token:conditional_tokens.clone(),byte:output.pointers.byte.clone(),
+            byte_queries:output.pointers.byte_queries.clone()},hidden:output.hidden.clone()};
+    let feedback_schedule=DenoiseSchedule {temperature:1.0,..*schedule};
+    let (next,next_pointers)=advance_query_training_state(annotations,pointers,&feedback,&feedback_schedule,&remasked,valid,detach_between_steps);
     let argmaxes=frame.argmaxes();let history=if detach_between_steps {frame.detached()}else{frame};
-    (RefinementRound {output,annotations:next,pointers:next_pointers,active:valid.clone(),acceptance_logits,acceptance_eligible,
+    (RefinementRound {output,circuit,supplied:supplied.clone(),conditional_relation,conditional_tokens,
+        annotations:next,pointers:next_pointers,active:valid.clone(),acceptance_logits,acceptance_eligible,
         outcome_logits,acceptance_features,outcome_features,policy_remasked,remasked,exploration_flipped,observed,argmaxes,
         retained:retained.snapshot(),accepted,replaced},history)
 }
@@ -238,6 +297,8 @@ impl AnnotationDenoiser {
         if let Some(flips)=exploration_flips {assert_eq!(flips.dims(),[REFINEMENT_ROUNDS-1,b,m,REMASK_FIELDS]);}
         let mut annotations=SoftState::initial(plan,slots,self.labels(),relation_prior,&device);
         let mut pointers=initial_pointers;let mut retained=RetainedAnswer::empty(b,m,self.labels(),&device);
+        let tables=self.joint_circuit.endpoint_tables(context);
+        let supplied=pointers.circuit_evidence(&slots.slot_valid);
         let mut masked=Tensor::zeros([b,m,REMASK_FIELDS],&device);
         let mut previous=None;let mut rounds=Vec::with_capacity(REFINEMENT_ROUNDS);let mut last=None;
         let indices:Vec<_>=(0..b*m).collect();
@@ -251,7 +312,7 @@ impl AnnotationDenoiser {
             let flips=exploration_flips.filter(|_|round+1<REFINEMENT_ROUNDS)
                 .map(|flips|flips.clone().slice([round..round+1]).reshape([b,m,REMASK_FIELDS]));
             let (readout,history)=refinement_transition(&annotations,&pointers,output,&mut retained,previous.as_ref(),context,
-                schedule,decider,no_relation,&slots.slot_valid,round,flips.as_ref(),detach_between_steps);
+                self,&tables,&supplied,schedule,decider,no_relation,&slots.slot_valid,round,flips.as_ref(),detach_between_steps);
             annotations=readout.annotations.clone();pointers=readout.pointers.clone();masked=readout.remasked.clone();
             last=Some(readout.output.clone());previous=Some(history);rounds.push(readout);observe(round+1);
         }}

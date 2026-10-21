@@ -91,10 +91,11 @@ impl ModuleVisitor for GroupNorms<'_> {
 }
 
 /// Weighted terms of [`JointObjective`], in the order they are reported; their sum is the training loss.
-pub(super) const COMPONENTS: [&str; 13] = [
+pub(super) const COMPONENTS: [&str; 14] = [
     "relation", "evidence", "pointer", "mention", "energy",
     "boundary_pair", "fact_output", "duplicate_fact", "same_entity",
     "acceptance", "replacement", "keep_outcome", "remask_outcome",
+    "coupling",
 ];
 
 /// One reported term of the objective (`"total"` is the training loss itself).
@@ -113,6 +114,7 @@ pub(super) fn objective_component(objective: &JointObjective, component: &str) -
         "replacement" => objective.replacement.clone(),
         "keep_outcome" => objective.keep_outcome.clone(),
         "remask_outcome" => objective.remask_outcome.clone(),
+        "coupling" => objective.coupling.clone(),
         "total" => objective.total.clone(),
         other => panic!("unknown objective component {other}"),
     }
@@ -124,6 +126,7 @@ pub(super) fn replay_objective(objective:JointObjective,component:&str)->Result<
         objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
         objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
         objective.acceptance.inner(),objective.replacement.inner(),objective.keep_outcome.inner(),objective.remask_outcome.inner(),
+        objective.coupling.inner(),
         objective.policy_metric_counts.inner().flatten::<1>(0,1),
         objective.fact_output_soft_f1.inner()],0));
     drop(objective.total);
@@ -360,10 +363,44 @@ mod tests {
         assert_eq!(diagnostic_number(f64::INFINITY),json!("+Infinity"));
         assert_eq!(diagnostic_number(f64::NEG_INFINITY),json!("-Infinity"));
         assert_eq!(diagnostic_number(3.5),json!(3.5));
-        let mut components=[0.0;COMPONENTS.len()];components[0]=f64::NAN;components[12]=f64::INFINITY;
+        let mut components=[0.0;COMPONENTS.len()];components[0]=f64::NAN;components[12]=f64::INFINITY;components[13]=f64::NEG_INFINITY;
         let losses=loss_values(2.0,components);
-        assert_eq!(losses.as_object().unwrap().len(),14);assert_eq!(losses["total"],2.0);
+        assert_eq!(losses.as_object().unwrap().len(),1+COMPONENTS.len());assert_eq!(losses["total"],2.0);
         assert_eq!(losses["relation"],"NaN");assert_eq!(losses["remask_outcome"],"+Infinity");assert_eq!(losses["pointer"],0.0);
+        assert_eq!(losses["coupling"],"-Infinity");
+    }
+
+    fn objective_component_order_case(device:&Device) {
+        let make=|| {
+            let mut objective=JointObjective::zero(device,0);
+            let fields=[&mut objective.relation,&mut objective.evidence,&mut objective.pointer,&mut objective.mention,
+                &mut objective.energy,&mut objective.boundary_pair,&mut objective.fact_output,&mut objective.duplicate_fact,
+                &mut objective.same_entity,&mut objective.acceptance,&mut objective.replacement,&mut objective.keep_outcome,
+                &mut objective.remask_outcome,&mut objective.coupling];
+            for (index,field) in fields.into_iter().enumerate() {*field=Tensor::full([1],(index+1) as f32,device);}
+            objective.total=Tensor::full([1],(COMPONENTS.len()*(COMPONENTS.len()+1)/2) as f32,device);
+            objective
+        };
+        for (index,component) in COMPONENTS.into_iter().enumerate() {
+            let (loss,value)=replay_objective(make(),component).unwrap();
+            assert_eq!(value,(index+1) as f64,"reported loss must match the selected gradient component");
+            assert_eq!(host(loss),vec![(index+1) as f32]);
+        }
+        let mut invalid=make();invalid.coupling=Tensor::full([1],f32::NAN,device);
+        assert!(replay_objective(invalid,"total").is_err(),"a nonfinite coupling term must fail even if total happens to be finite");
+    }
+
+    #[test]
+    fn exp004_coupling_diagnostic_order_and_nonfinite_readback_cpu() {
+        objective_component_order_case(&Device::ndarray());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn exp004_coupling_diagnostic_order_and_nonfinite_readback_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        objective_component_order_case(&dre_core::gpu_device());
     }
 
     #[test]

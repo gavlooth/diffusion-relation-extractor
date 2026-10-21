@@ -55,7 +55,8 @@ fn boundary_choices(head:&PointerHead,context:&SourcePointerContext,state:&Point
         pointers:logits.clone(),hidden:Tensor::zeros([batch,queries,hidden],&device),
     };
     let scorer=dre_relations::boundary_pair::BoundaryPairScorer::new(hidden,&device);
-    let candidates=scorer.candidates(head,context,state,&step,None);
+    let conditional_tokens=std::array::from_fn(|field|burn::tensor::activation::log_softmax(logits.token[field].clone(),2));
+    let candidates=scorer.candidates(head,context,state,&step,&conditional_tokens,None);
     if candidates.scored_roles.is_empty() {candidates.fixed_output()}
     else {scorer.forward(&candidates,&vec![false;candidates.scored_roles.len()])}
 }

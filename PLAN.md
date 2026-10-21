@@ -394,7 +394,7 @@ status: APPROVED_BY_USER
 ```yaml
 amendment_of: EXP-004
 amendment_id: EXP-004-A3
-status: IMPLEMENTED_CPU_VERIFIED_NOT_DEPLOYED
+status: DEPLOYED_20261020_SUPERSEDED_BY_A4_20261021
 user_direction: "Keep LED-style proposal and retained-answer refinement; change remasking from wrong-now classification to expected improvement after remasking now. Eight denoiser calls total."
 design_contract: "docs/references/refinement.md — Retained answers and outcome-trained remasking"
 paper_scope: "Structured adaptation of LED (arXiv:2610.23122v1), not its exact sampler: retained answers remain replaceable, acceptance is learned, and there is no nested lookahead loop. QIR (arXiv:2610.21672v1) motivates action timing but supplies neither extraction results nor an eight-round onset."
@@ -409,6 +409,22 @@ verification: "217 focused CPU tests passed; one GPU case ignored; actual v2 imp
 implementation: "Common retained state and eight-live-call rollout; acceptance/replacement and outcome modules/losses; reproducible independent exploration; shared protected readout; strict checkpoint/import/config/calibration and diagnostic callers. See design contract for tensor layouts and limits."
 ```
 
+
+```yaml
+amendment_of: EXP-004
+amendment_id: EXP-004-A4
+status: DEPLOYED_20261021
+user_direction: "Adopt a faithful Codpula adaptation (joint distribution over the query's annotation fields, trained jointly) for the extra supervision it gives; no gating experiment, only a CUDA safety trial before deployment. Highest-ROI design, not the smallest."
+design_contract: "docs/references/joint_circuit.md"
+model: "Hidden-state chain (K=32) over relation and four span endpoints; leaves reweight the existing relation/pointer distributions with bounded content terms; query-gated transitions; exact conditionals by matrix products. Parameters K(R+9H+4K+10) = 182,016."
+use: "Inside all eight calls: joint greedy proposals for A3 acceptance, conditional-marginal soft-state feedback given supplied endpoints and the other fields' visible retained values, six dependency features (decider 118 inputs). Terminal boundary candidates and non-retained relation choice from the circuit."
+training: "Per call, coupling loss = joint minus factorized log-likelihood over consistent gold combinations of fully known queries; unknown or partial queries contribute exactly zero."
+migration: "learned_output_heads_v4; prod_train --import-v3 keeps every tensor, Adam state, loader and LR schedule; decider first layer widened by six zero input rows."
+verification: "CPU suites pass (affected tests 49 + 53; earlier full runs 176 + 113 before fixes). Spark CUDA: all dre-relations GPU tests and root CUDA tests pass; remaining failures need production bundles, diagnosis variables or BURN_DEVICE=ndarray by design. Safety trial from A3 step 6073: 20 finite updates, validation F1 0.1010, CUDA pool peak 73.9 GB; seconds per update median ~68 s vs A3 ~30 s, inflated by first-time kernel compilation (unmeasured at steady state)."
+deployment: "runs/prod/exp004-a4-20261021 from v4 import of A3 step 6073, started 21 October 09:05:40 UTC; A3 run stopped at 6073 and remains resumable. A3 reference: native F1 0.0773 at 5850, 0.0839 at 6000."
+```
+
+EXP-004-A3 above remains in source; A4 adds the circuit to its rollout without changing retention, outcome-trained remasking or the eight-call budget.
 EXP-004-A2 above is historical after A3: its wrong-now supervision, settled head and early-exit behavior are no longer in current source. Existing A2 production checkpoints/runs remain unchanged until an explicit import and deployment.
 
 EXP-002 and EXP-003 above are historical records. After EXP-004 the span proposer, the joint scorer, the 64/96

@@ -4,6 +4,7 @@ use dre_relations::{PairFeatures,SlotPlan,SourcePointerContext,StepOutput};
 use dre_relations::pointer::{PointerLogits,PointerState,PointerStepOutput,SourcePointerDocument};
 use dre_relations::diffusion_scheduler::ScheduledPointerOutput;
 use dre_relations::remask::{RetainedAnswer,REFINEMENT_ROUNDS,REMASK_FIELDS};
+use dre_relations::joint_circuit::{CircuitCall,CircuitEvidence};
 use dre_text::ByteSpan;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
@@ -109,6 +110,7 @@ pub(super) struct BatchedRounds<'a> {
     pub output:PointerStepOutput,pub pointers:PointerState,pub documents:Vec<SourcePointerDocument<'a>>,
     pub final_row:usize,
     pub retained:RetainedAnswer,
+    pub circuit:CircuitCall,pub supplied:CircuitEvidence,pub conditional_tokens:[Tensor<3>;4],
 }
 /// All eight live calls share one diagnostic head batch, including the terminal call.
 /// Relation posteriors are reconstructed from each field's writing round, not cached eight times.
@@ -185,7 +187,10 @@ pub(super) fn batch<'a>(model:&RelationExtractor,plan:&SlotPlan,context:&SourceP
         factor_stats:cat3(frames.iter().map(|frame|frame.retained.factor_stats.clone()).collect()),
         relation_posterior:cat3(posteriors),
     };
-    Ok(BatchedRounds{plan:batched_plan,context:batched_context,pairs,output,pointers,documents,retained,final_row:executed-1})
+    let circuit=CircuitCall::cat_rows(&frames.iter().map(|frame|frame.circuit.clone()).collect::<Vec<_>>());
+    let supplied=CircuitEvidence::cat_rows(&frames.iter().map(|frame|frame.supplied.clone()).collect::<Vec<_>>());
+    let conditional_tokens=std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.conditional_tokens[field].clone()).collect()));
+    Ok(BatchedRounds{plan:batched_plan,context:batched_context,pairs,output,pointers,documents,retained,circuit,supplied,conditional_tokens,final_row:executed-1})
 }
 
 pub(super) fn readouts(prepared:&PreparedOutputHeads,decisions:&OutputDecisions,labels:&[String],executed:usize)->Result<Vec<RoundReadout>,String>{
@@ -233,6 +238,8 @@ mod tests {
         let pairs=model.denoiser.source_pairs(&plan);
         let mut pointers=PointerState::masked(&context);
         let mut annotations=SoftState::initial(&plan,&slots,r,None,&device);
+        let tables=model.denoiser.joint_circuit.endpoint_tables(&context);
+        let supplied=pointers.circuit_evidence(&slots.slot_valid);
         let mut retained=RetainedAnswer::empty(1,4,r,&device);
         let mut masked=Tensor::zeros([1,4,6],&device);let mut previous=None;let mut frames=Vec::new();
         // The dense graph is the real CPU oracle for the production CSR operation.
@@ -253,7 +260,7 @@ mod tests {
                 evidence_end:evidence(&model.denoiser.evidence_end_query,&cache.evidence_end_keys),
             },pointers:model.denoiser.pointer_head.logits(hidden.clone(),&context,0..4),hidden};
             let (frame,history)=refinement_transition(&annotations,&pointers,output,&mut retained,previous.as_ref(),
-                &context,&config.schedule(),&model.refinement_decider,config.no_relation_label(),&slots.slot_valid,round,None,false);
+                &context,&model.denoiser,&tables,&supplied,&config.schedule(),&model.refinement_decider,config.no_relation_label(),&slots.slot_valid,round,None,false);
             annotations=frame.annotations.clone();pointers=frame.pointers.clone();masked=frame.remasked.clone();
             previous=Some(history);frames.push(frame);
         }
@@ -269,9 +276,10 @@ mod tests {
             let posterior=batch.retained.relation_posterior.clone().slice([round..round+1,0..2,0..r]);
             assert_eq!(values(&posterior),values(&writing.clone().slice([0..1,0..2,0..r])));
         }
-        let candidates=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,&batch.context,&batch.pointers,&batch.output,Some(&batch.retained));
+        let candidates=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,&batch.context,&batch.pointers,&batch.output,
+            &batch.conditional_tokens,Some(&batch.retained));
         let boundary=model.boundary_pair_scorer.forward(&candidates,&vec![false;candidates.scored_roles.len()]);
-        let prepared=prepare_head_batch(&model,&config,&batch.plan,&batch.pairs,&batch.context,&batch.output,
+        let prepared=prepare_head_batch(&model,&config,&batch.plan,&batch.pairs,&batch.context,&batch.output,&batch.circuit,&batch.supplied,
             &candidates,&boundary,&batch.documents,None,None,Some(&batch.retained)).unwrap();
         let decisions=decide_outputs(&model,&config,&batch.plan,&batch.context,&candidates,&prepared,false).unwrap();
         assert_eq!(prepared.fact_rows.len(),16);assert!(decisions.labels.iter().all(|&label|label==1));

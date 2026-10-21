@@ -3,10 +3,9 @@ use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{log_softmax, softmax};
-use crate::denoiser::{AnnotationDenoiser, DocumentCache};
-use crate::entities::PairFeatures;
-use crate::plan::{SlotPlan, SlotTensors, boolean, float, int};
+use crate::plan::{SlotPlan, boolean, float, int};
 use crate::state::{DenoiseSchedule, SoftState, StepOutput};
+use crate::joint_circuit::{CircuitEvidence, CIRCUIT_FIELDS};
 
 pub const SUBJECT_START: usize = 0;
 pub const SUBJECT_END: usize = 1;
@@ -63,6 +62,9 @@ pub struct SourcePointerContext {
     pub none: usize,
     pub byte_classes: usize,
     row_offsets: Tensor<2, Int>,
+    /// Host-uploaded selection indices reused by every call's retained circuit evidence.
+    pub(crate) circuit_retained_roles: Tensor<1, Int>,
+    pub(crate) circuit_retained_factors: Tensor<1, Int>,
     /// Original byte covers, including a zero NONE entry, reused by on-device coherence checks.
     raw_token_bounds: Tensor<3, Int>,
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
@@ -169,6 +171,8 @@ impl SourcePointerContext {
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
             slot_documents, none: t, byte_classes,
             row_offsets: int(row_offsets, [b, 1], &device),
+            circuit_retained_roles: int(vec![0,1,1,2,2], [CIRCUIT_FIELDS], &device),
+            circuit_retained_factors: int(vec![0,1,3,5,7], [CIRCUIT_FIELDS], &device),
             raw_token_bounds,
             document_ranges: std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
                 (0..plan.documents_in_row(row)).map(|document| plan.document_range(row, document)).collect())).collect()),
@@ -217,6 +221,8 @@ impl SourcePointerContext {
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
             row_offsets: self.row_offsets.clone(), document_ranges: self.document_ranges.clone(),
+            circuit_retained_roles:self.circuit_retained_roles.clone(),
+            circuit_retained_factors:self.circuit_retained_factors.clone(),
             raw_token_bounds:self.raw_token_bounds.clone()})
     }
 
@@ -233,6 +239,8 @@ impl SourcePointerContext {
             slot_documents: std::sync::Arc::new(vec![std::sync::Arc::new(self.slot_documents[row][range].to_vec())]),
             none: self.none, byte_classes: self.byte_classes, row_offsets: self.row_offsets.clone().slice([0..1]),
             document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()]),
+            circuit_retained_roles:self.circuit_retained_roles.clone(),
+            circuit_retained_factors:self.circuit_retained_factors.clone(),
             raw_token_bounds:self.raw_token_bounds.clone().slice([row..row+1])}
     }
 
@@ -259,6 +267,8 @@ impl SourcePointerContext {
             none: self.none, byte_classes: self.byte_classes,
             row_offsets: self.row_offsets.clone().slice([0..1]),
             document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()]),
+            circuit_retained_roles:self.circuit_retained_roles.clone(),
+            circuit_retained_factors:self.circuit_retained_factors.clone(),
             raw_token_bounds:self.raw_token_bounds.clone().slice([row..row+1]),
         }
     }
@@ -274,6 +284,8 @@ impl SourcePointerContext {
         context.offset_features = self.offset_features.clone().inner();
         context.row_offsets = self.row_offsets.clone().inner();
         context.raw_token_bounds=self.raw_token_bounds.clone().inner();
+        context.circuit_retained_roles=self.circuit_retained_roles.clone().inner();
+        context.circuit_retained_factors=self.circuit_retained_factors.clone().inner();
         context
     }
 
@@ -288,6 +300,8 @@ impl SourcePointerContext {
         context.offset_features = self.offset_features.clone().autodiff();
         context.row_offsets = self.row_offsets.clone().autodiff();
         context.raw_token_bounds=self.raw_token_bounds.clone().autodiff();
+        context.circuit_retained_roles=self.circuit_retained_roles.clone().autodiff();
+        context.circuit_retained_factors=self.circuit_retained_factors.clone().autodiff();
         context
     }
 
@@ -656,6 +670,30 @@ impl PointerState {
         });
         Ok(Self {token, visibility: observed.clone(), observed, observed_offsets: int(offsets, [b, m, POINTER_FIELDS], &device)})
     }
+    /// Supplied endpoint tokens are immutable circuit evidence; padded rows carry no evidence.
+    pub fn circuit_evidence(&self, valid: &Tensor<2>) -> CircuitEvidence {
+        let [b, m, _] = self.observed.dims();
+        assert_eq!(valid.dims(), [b, m]);
+        if b * m == 0 { return CircuitEvidence::empty(b, m, &valid.device()); }
+        let real = valid.to_data().try_to_vec_as::<f32>().expect("query validity values");
+        let observed = self.observed.to_data().try_to_vec_as::<f32>().expect("supplied endpoint flags");
+        let invalid = valid.clone().lower_elem(0.5).unsqueeze_dim(2);
+        let tokens = Tensor::cat(self.token.iter().map(|token|
+            token.clone().mask_fill(invalid.clone(), 0.0).argmax(2)).collect(), 2)
+            .to_data().try_to_vec_as::<i64>().expect("supplied endpoint token choices");
+        let mut values = vec![0; b * m * CIRCUIT_FIELDS];
+        let mut known = vec![false; values.len()];
+        for query in 0..b * m {
+            if real[query] <= 0.5 { continue; }
+            for field in 0..POINTER_FIELDS {
+                if observed[query * POINTER_FIELDS + field] > 0.5 {
+                    values[query * CIRCUIT_FIELDS + field + 1] = tokens[query * POINTER_FIELDS + field];
+                    known[query * CIRCUIT_FIELDS + field + 1] = true;
+                }
+            }
+        }
+        CircuitEvidence::from_host(values, known, b, m, &valid.device())
+    }
     pub fn update(&self, logits: &PointerLogits, schedule: &DenoiseSchedule) -> Self {
         let [b, m, _] = self.visibility.dims();
         let transitions: [(Tensor<3>, Tensor<3>); POINTER_FIELDS] = std::array::from_fn(|field| {
@@ -701,23 +739,6 @@ impl PointerStepOutput {
 }
 #[derive(Debug, Clone)]
 pub struct PointerDenoiseOutput {pub annotations: SoftState, pub pointers: PointerState, pub last: Option<PointerStepOutput>, pub steps: usize}
-impl AnnotationDenoiser {
-    pub fn run_pointer(&self, plan: &SlotPlan, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors, context: &SourcePointerContext,
-        schedule: &DenoiseSchedule, relation_prior: Option<&[f32]>) -> PointerDenoiseOutput {
-        self.check_schedule(schedule);
-        let mut annotations = SoftState::initial(plan, slots, self.labels(), relation_prior, &pairs.pairs.device());
-        let mut pointers = PointerState::masked(context);
-        let mut last = None;
-        if slots.slots_per_row == 0 {return PointerDenoiseOutput {annotations, pointers, last, steps: 0};}
-        for _ in 0..schedule.steps {
-            let output = self.step_pointer(pairs, cache, slots, &annotations, &pointers, context, schedule.slot_chunk);
-            annotations = annotations.update(&output.annotations, schedule);
-            pointers = pointers.update(&output.pointers, schedule);
-            last = Some(output);
-        }
-        PointerDenoiseOutput {annotations, pointers, last, steps: schedule.steps}
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct PointerFieldLoss {pub numerator: Tensor<1>, pub mass: Tensor<1>}

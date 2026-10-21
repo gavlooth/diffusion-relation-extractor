@@ -5,6 +5,7 @@ use crate::pointer::{POINTER_FIELDS, PointerEndpoint, SourcePointerDocument};
 use crate::training::DenoiserTrainingConfig;
 use crate::training::query_chain::QueryForwardInputs;
 use dre_core::{BatchLayout, DocumentLayout};
+use crate::remask::REMASK_FEATURES;
 
 struct Fixture {
     model: AnnotationDenoiser,
@@ -82,6 +83,10 @@ fn same_state(left: &RefinementRound, right: &RefinementRound) {
     assert_eq!(left.retained.value.to_data(),right.retained.value.to_data());
     assert_eq!(bits(&left.retained.factor_stats),bits(&right.retained.factor_stats));
     assert_eq!(left.argmaxes.to_data(), right.argmaxes.to_data());
+    assert_eq!(bits(&left.conditional_relation),bits(&right.conditional_relation));
+    for field in 0..4 {assert_eq!(bits(&left.conditional_tokens[field]),bits(&right.conditional_tokens[field]));}
+    assert_eq!(left.supplied.values.to_data(),right.supplied.values.to_data());
+    assert_eq!(left.supplied.known.clone().int().to_data(),right.supplied.known.clone().int().to_data());
 }
 
 #[test]
@@ -103,7 +108,7 @@ fn exp004_retained_refinement_eight_live_calls_share_training_inference_cpu() {
         same_state(left,right);
         assert_eq!(host(&left.active),vec![1.0,1.0,0.0,0.0]);
         assert_eq!(left.annotations.step.to_data().try_to_vec_as::<i32>().unwrap(),vec![(index+1) as i32,(index+1) as i32,0,0]);
-        assert_eq!(left.acceptance_logits.dims(),[2,2,8]);assert_eq!(left.acceptance_features.dims(),[2,2,112]);
+        assert_eq!(left.acceptance_logits.dims(),[2,2,8]);assert_eq!(left.acceptance_features.dims(),[2,2,REMASK_FEATURES]);
         assert!(host(&left.acceptance_features).iter().all(|value|value.is_finite()));
         assert_eq!(left.pointers.observed_offsets.to_data(),supplied_before);
         assert_eq!(left.pointers.observed.to_data(),initial.observed.to_data());
@@ -123,7 +128,8 @@ fn exp004_retained_refinement_eight_live_calls_share_training_inference_cpu() {
     assert_ne!(bits(&inference.rounds[0].output.hidden),bits(&inference.rounds[7].output.hidden));
     assert_eq!(source_before,bits(&fixture.context.values));
     // Retaining does not fabricate a one-hot relation distribution.
-    let first=RemaskFrame::from_output(&inference.rounds[0].output,&initial,0,fixture.context.none,&fixture.slots.slot_valid);
+    let decoded=inference.rounds[0].circuit.greedy_decode(&inference.rounds[0].supplied);
+    let first=RemaskFrame::from_output(&inference.rounds[0].output,&initial,0,fixture.context.none,&fixture.slots.slot_valid,&decoded);
     assert_eq!(bits(&inference.retained.relation_posterior),bits(&first.factors[0]));
     assert_eq!(inference.retained.value.to_data(),training.retained.value.to_data());
     assert_eq!(host(&inference.rounds[0].acceptance_features)[96],0.0);
@@ -196,4 +202,95 @@ fn exp004_normal_update_eta_endpoints_ignore_unused_nan_operands_and_gradients_c
         assert!(host(&used).iter().all(|value|value.is_finite()));
         assert!(host(&used).iter().any(|value|value.abs()>1e-8));
     }
+}
+
+fn joint_transition_case(device:&Device) {
+    let fixture=fixture(device);
+    let mut decider=head(device);
+    decider.acceptance_output.bias=Some(burn::module::Param::from_tensor(Tensor::full([8],-100.0,device)));
+    let annotations=SoftState::initial(&fixture.plan,&fixture.slots,3,None,device);
+    let pointers=PointerState::initial(&fixture.context,&fixture.observed).unwrap();
+    let supplied=pointers.circuit_evidence(&fixture.slots.slot_valid);
+    let tables=fixture.model.joint_circuit.endpoint_tables(&fixture.context);
+    let mut retained=RetainedAnswer::empty(2,2,3,device);
+    retained.filled=crate::plan::boolean(vec![true,true,true,false,false,false,false,false,
+        true,true,true,true,true,true,true,true],[2,2,4],device);
+    retained.value=crate::plan::int(vec![
+        2,1,0,0,1,0,0,1,1,0,1,
+        0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,0,0,0],[2,2,11],device);
+    let hidden=Tensor::from_data(TensorData::new(vec![0.7f32,-0.4,0.2,0.8,
+        f32::NAN,f32::NAN,f32::NAN,f32::NAN],[2,2,2]),device);
+    let invalid=fixture.slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim(2);
+    let clean_hidden=hidden.clone().mask_fill(invalid.clone(),0.0);
+    let evidence=Tensor::zeros([2,2,4],device)
+        .mask_fill(fixture.slots.outside_document(0..2),f32::NEG_INFINITY).mask_fill(invalid.clone(),0.0);
+    let output=PointerStepOutput {annotations:StepOutput {
+        relation:fixture.model.relation_head.forward(clean_hidden).mask_fill(invalid.clone(),0.0),
+        evidence_start:evidence.clone(),evidence_end:evidence},
+        pointers:fixture.model.pointer_head.logits(hidden.clone(),&fixture.context,0..2),hidden};
+    let schedule=DenoiseSchedule {temperature:0.7,..fixture.schedule};
+    let (round,_)=refinement_transition(&annotations,&pointers,output,&mut retained,None,&fixture.context,
+        &fixture.model,&tables,&supplied,&schedule,&decider,0,&fixture.slots.slot_valid,0,None,false);
+    let decoded=round.circuit.greedy_decode(&supplied);
+    let decoded_host=decoded.to_data().try_to_vec_as::<i64>().unwrap();
+    let proposals=round.argmaxes.to_data().try_to_vec_as::<i64>().unwrap();
+    for query in 0..4 {for (field,factor) in [0,1,3,5,7].into_iter().enumerate() {
+        assert_eq!(proposals[query*11+factor],decoded_host[query*5+field]);
+    }}
+    let dependency=round.circuit.dependency_features(&decoded,&supplied);
+    assert_eq!(bits(&round.acceptance_features.clone().slice([0..2,0..2,112..118])),bits(&dependency));
+    assert_eq!(bits(&round.outcome_features.as_ref().unwrap().clone().slice([0..2,0..2,112..118])),bits(&dependency));
+    assert!(host(&round.acceptance_features)[2*REMASK_FEATURES..].iter().all(|&value|value==0.0));
+    for field in 0..4 {
+        let expected=fixture.model.pointer_head.byte_logits(round.output.pointers.byte_queries[field].clone()
+            .mask_fill(invalid.clone(),0.0),&fixture.context,
+            decoded.clone().slice([0..2,0..2,field+1..field+2]).reshape([2,2])).mask_fill(invalid.clone(),0.0);
+        assert_eq!(bits(&round.output.pointers.byte[field]),bits(&expected));
+    }
+    let evidence=visible_retained_evidence(&supplied,&retained,&round.remasked,&fixture.slots.slot_valid,&fixture.context);
+    let known=evidence.known.clone().int().to_data().try_to_vec_as::<i32>().unwrap();
+    let values=evidence.values.to_data().try_to_vec_as::<i32>().unwrap();
+    assert_eq!(&known[..5],&[0,1,1,1,1],"remasked R is hidden; supplied starts and kept retained ends remain visible");
+    assert_eq!(&values[1..5],&[0,0,1,1],"supplied starts override conflicting retained starts");
+    assert!(known[5..].iter().all(|&flag|flag==0),"empty and padded retained rows add no evidence");
+    let (relation,tokens)=round.circuit.conditional_log_marginals(&evidence,true);
+    assert_eq!(bits(&round.conditional_relation),bits(&relation));
+    for field in 0..4 {assert_eq!(bits(&round.conditional_tokens[field]),bits(&tokens[field]));}
+    let expected=(annotations.relation.clone()*0.5+relation.exp()*0.5)
+        .mask_where(invalid.clone().expand(annotations.relation.dims()),annotations.relation.clone());
+    for (actual,expected) in host(&round.annotations.relation).iter().zip(host(&expected)) {
+        assert!((actual-expected).abs()<2e-7,"feedback uses circuit probabilities without applying tau a second time");
+    }
+    let end_probabilities=host(&tokens[1].clone().exp());
+    assert!(end_probabilities[0]>0.0&&end_probabilities[1]>0.0,
+        "a retained endpoint must not collapse its own feedback distribution");
+    for field in 0..4 {
+        let expected=(pointers.token[field].clone()*0.5+tokens[field].clone().exp()*0.5)
+            .mask_where(pointers.observed.clone().slice([0..2,0..2,field..field+1]).greater_elem(0.5)
+                .expand(pointers.token[field].dims()),pointers.token[field].clone())
+            .mask_where(invalid.clone().expand(pointers.token[field].dims()),pointers.token[field].clone());
+        for (actual,expected) in host(&round.pointers.token[field]).iter().zip(host(&expected)) {
+            assert!((actual-expected).abs()<2e-7,"endpoint feedback uses the exact other-field conditional");
+        }
+    }
+    assert_eq!(round.pointers.observed_offsets.to_data(),pointers.observed_offsets.to_data());
+    let view=round.slot_view(0,0..1);
+    assert_eq!(view.supplied.values.dims(),[1,1,5]);
+    let (view_relation,_)=view.circuit.conditional_log_marginals(&evidence.slot_view(0,0..1),true);
+    assert_eq!(bits(&view_relation),bits(&round.conditional_relation.clone().slice([0..1,0..1])));
+}
+
+#[test]
+fn exp004_joint_transition_uses_circuit_proposals_feedback_bytes_and_dependency_features_cpu() {
+    joint_transition_case(&Device::ndarray());
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn exp004_joint_transition_uses_circuit_proposals_feedback_bytes_and_dependency_features_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    joint_transition_case(&dre_core::gpu_device());
 }

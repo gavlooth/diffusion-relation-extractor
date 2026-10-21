@@ -104,6 +104,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
         assert_eq!(read_ids(&input),frozen_i64,"same per-round source-id readback as ordinary extraction");
     });
     let last=episode.output.last.as_ref().expect("terminal raw step");
+    let terminal=episode.rounds.last().expect("terminal circuit call");
     let facts=crate::guidance::record_facts(&example.record);
     let provided:Vec<_>=example.record.entities.iter().enumerate().map(|(entity,metadata)|ProvidedEntity{
         row:0,document:0,entity,id:format!("e{}",metadata.id),mentions:metadata.mentions.iter().map(|span|(span.start,span.end)).collect(),
@@ -125,10 +126,12 @@ fn exp004_native_relation_probability_integrity_gpu(){
         "initial_unobserved_fields":observed.iter().flatten().filter(|endpoint|endpoint.is_none()).count()}));
     // Keep this path uninterrupted through Fact and the other terminal heads: an early readback
     // could hide a fusion, reduction, or input-ownership error.
-    let prepared=prepare_head_batch(&extractor.model,&extractor.config,&plan,&pairs,&context,last,&candidates,&boundary,&documents,Some(&provided),None,Some(&episode.retained)).unwrap();
+    let prepared=prepare_head_batch(&extractor.model,&extractor.config,&plan,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
+        &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.retained)).unwrap();
     let uninterrupted=decide_outputs(&extractor.model,&extractor.config,&plan,&context,&candidates,&prepared,false);
     let after_terminal=host(&prepared.fact.relation_probabilities);
-    let terminal_raw=host(&last.annotations.relation);let relations=extractor.config.ontology.labels.len();
+    let terminal_raw=host(&terminal.circuit.relation_given_spans(&terminal.supplied));let relations=extractor.config.ontology.labels.len();
+    let cached_relation_logits=host(&last.annotations.relation);
     let mut raw=terminal_raw.clone();
     // Read provenance only after the uninterrupted terminal heads. Retained relation rows are
     // compared against their actual writing logits, never a later proposal or invented one-hot.
@@ -166,11 +169,12 @@ fn exp004_native_relation_probability_integrity_gpu(){
     }
     summaries.push(summarize("uninterrupted_after_all_terminal_heads",&after_terminal,&raw,&prepared.query_indices,relations));
     // The staged variant deliberately adds barriers, but no encoder/denoiser replay or policy change.
-    let immediate=host(&burn::tensor::activation::softmax(last.annotations.relation.clone().cast(burn::tensor::DType::F32),2));
-    summaries.push(summarize("isolated_immediate_terminal_softmax",&immediate,&terminal_raw,&all_queries,relations));
+    let immediate=host(&terminal.circuit.relation_given_spans(&terminal.supplied).exp());
+    summaries.push(summarize("isolated_immediate_terminal_circuit",&immediate,&terminal_raw,&all_queries,relations));
     let candidates=dre_relations::boundary_pair::BoundaryCandidates::fixed(&context,&episode.output.pointers,last);
     let boundary=candidates.fixed_output();
-    let staged=prepare_head_batch(&extractor.model,&extractor.config,&plan,&pairs,&context,last,&candidates,&boundary,&documents,Some(&provided),None,Some(&episode.retained)).unwrap();
+    let staged=prepare_head_batch(&extractor.model,&extractor.config,&plan,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
+        &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.retained)).unwrap();
     summaries.push(summarize("staged_full_softmax_before_fact",&host(&staged.full_relation_probabilities),&raw,&all_queries,relations));
     summaries.push(summarize("staged_before_fact",&host(&staged.fact.relation_probabilities),&raw,&staged.query_indices,relations));
     // These explicit readbacks are confined to this diagnostic variant and happen BEFORE any
@@ -202,11 +206,11 @@ fn exp004_native_relation_probability_integrity_gpu(){
     for summary in &summaries{eprintln!("{summary}");}
     eprintln!("{}",json!({"uninterrupted_error":uninterrupted.as_ref().err(),"staged_error":staged_result.as_ref().err()}));
     let raw_after=host(&last.annotations.relation);
-    assert_eq!(terminal_raw.len(),raw_after.len());
-    assert!(terminal_raw.iter().zip(&raw_after).all(|(before,after)|before.to_bits()==after.to_bits()),
+    assert_eq!(cached_relation_logits.len(),raw_after.len());
+    assert!(cached_relation_logits.iter().zip(&raw_after).all(|(before,after)|before.to_bits()==after.to_bits()),
         "terminal readouts must not mutate raw cached relation logits, including nonfinite bit patterns");
     assert!(uninterrupted.is_ok()&&staged_result.is_ok(),"terminal-head execution errors are printed above");
-    assert!(summaries.iter().all(healthy),"relation distributions must be finite, normalized, within[0,1] and agree with raw-logit f64 softmax; stage reports above");
+    assert!(summaries.iter().all(healthy),"relation distributions must be finite, normalized, within[0,1] and agree with circuit conditional or retained writing distributions; stage reports above");
 }
 
 #[test]

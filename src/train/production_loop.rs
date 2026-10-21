@@ -1009,6 +1009,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         let mut pointer_value=0.0;
         let mut mention_value=0.0;
         let mut energy_value=0.0;
+        let mut coupling_value=0.0;let mut coupling_known_queries=0usize;
         let mut learned_losses=[0.0f64;8];let mut head_known=[0usize;8];let mut head_positive=[0usize;8];
         let mut fact_soft_f1_value=0.0f64;
         let mut head_gradients=[false;8];
@@ -1034,6 +1035,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         let (grads,norm,optimizer_started,optimizer_profile)=loop {
         if reset_attempt {
             loss_value=0.0;relation_value=0.0;evidence_value=0.0;pointer_value=0.0;mention_value=0.0;energy_value=0.0;
+            coupling_value=0.0;coupling_known_queries=0;
             learned_losses=[0.0;8];head_known=[0;8];head_positive=[0;8];head_gradients=[false;8];
             fact_soft_f1_value=0.0;
             policy_counts=[[0.0;POLICY_METRIC_COLUMNS];8];acceptance_known=[[0;4];8];acceptance_positive=[[0;4];8];
@@ -1068,6 +1070,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                 objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
                 objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
                 objective.acceptance.inner(),objective.replacement.inner(),objective.keep_outcome.inner(),objective.remask_outcome.inner(),
+                objective.coupling.inner(),
                 objective.policy_metric_counts.inner().flatten::<1>(0,1),
                 objective.fact_output_soft_f1.inner()],0));
             profile::finish_host(readback_profile);
@@ -1092,6 +1095,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
             loss_value+=f64::from(values[0]);relation_value+=f64::from(values[1]);
             evidence_value+=f64::from(values[2]);pointer_value+=f64::from(values[3]);
             mention_value+=f64::from(values[4]);energy_value+=f64::from(values[5]);
+            coupling_value+=f64::from(values[14]);coupling_known_queries+=objective.coupling_known_queries;
             let metric_start=1+gradient_diagnostics::COMPONENTS.len();
             fact_soft_f1_value+=f64::from(values[metric_start+8*POLICY_METRIC_COLUMNS]);
             for index in 0..8 {
@@ -1135,7 +1139,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                     "batch_hash":logical_batch_identity,"raw_gradient_norm":gradient_diagnostics::diagnostic_number(norm),
                     "weighted_losses":gradient_diagnostics::loss_values(loss_value,[relation_value,evidence_value,
                         pointer_value,mention_value,energy_value,learned_losses[0],learned_losses[1],
-                        learned_losses[2],learned_losses[3],learned_losses[4],learned_losses[5],learned_losses[6],learned_losses[7]]),
+                        learned_losses[2],learned_losses[3],learned_losses[4],learned_losses[5],learned_losses[6],learned_losses[7],coupling_value]),
                     "nonfinite_gradient_retries":state.nonfinite_gradient_retries,
                     "nonfinite_gradient_failures":state.nonfinite_gradient_failures,"retry_scheduled":retry,
                     "optimizer_update":"aborted before optimizer.step"}))?;
@@ -1249,13 +1253,15 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                 "keep_outcome_known":(round<7).then(||outcome_known[round][0]),
                 "keep_outcome_positive":(round<7).then(||outcome_positive[round][0]),
                 "remask_outcome_known":(round<7).then(||outcome_known[round][1]),
-                "remask_outcome_positive":(round<7).then(||outcome_positive[round][1])})
+                "remask_outcome_positive":(round<7).then(||outcome_positive[round][1]),
+                "coupling_known_queries":coupling_known_queries})
         }).collect::<Vec<_>>();
         let mut step_metrics=json!({"kind":"step","step":state.next_step,"phase":phase,"loss":loss_value,
             "nonfinite_gradient_retries":state.nonfinite_gradient_retries,
             "nonfinite_gradient_failures":state.nonfinite_gradient_failures,"retried_nonfinite_gradient":retrying,
             "relation_loss":relation_value,"evidence_loss":evidence_value,"pointer_loss_contribution":pointer_value,
             "mention_loss_contribution":mention_value,"energy_loss_contribution":energy_value,"gradient_norm":norm,
+            "coupling_loss":coupling_value,"coupling_known_queries":coupling_known_queries,
             "boundary_pair_loss":learned_losses[0],"fact_output_loss":learned_losses[1],
             "duplicate_fact_loss":learned_losses[2],"same_entity_loss":learned_losses[3],
             "learned_head_supervision":{"boundary_pair":{"known":head_known[0],"positive":head_positive[0],"has_gradient_tensor":head_gradients[0]},
@@ -1281,6 +1287,9 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         step_metrics["refinement_rounds"]=json!(policy_rounds);
         step_metrics["policy_target_tracking"]=json!({"assignment_call":1,"content_assignment_call":8,
             "assignment_mismatches":assignment_mismatches,"assignment_queries":assignment_queries});
+        step_metrics["coupling_reduction"]=json!({"assignment_call":8,"weight":config.train.coupling_loss_weight,
+            "known_queries":"unique queries with known relation and both spans; supplied spans count as known",
+            "loss":"mean known queries per document, mean calls, sum documents / logical_documents; unknown queries removed on host"});
         step_metrics["refinement_decider_has_gradient_tensor"]=json!(head_gradients[4]);
         step_metrics["refinement_acceptance_projection_has_gradient_tensor"]=json!(head_gradients[5]);
         step_metrics["refinement_outcome_projection_has_gradient_tensor"]=json!(head_gradients[6]);

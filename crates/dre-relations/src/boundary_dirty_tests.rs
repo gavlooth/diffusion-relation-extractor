@@ -239,7 +239,8 @@ fn exp004_boundary_dirty_unused_source_prefixes_preserve_values_and_gradients_cp
     assert!(host_float(&BoundaryCandidates::fixed(&used,&us,&uo).fixed_output().selected_span_features).iter().any(|value|!value.is_finite()),"a used NaN must remain visible");
     let (clean,cs,co,ch)=prefix_case(&head,&device,false,true,false);
     let (dirty,ds,do_,dh)=prefix_case(&head,&device,true,true,false);
-    let a=scorer.candidates(&head,&clean,&cs,&co,None);let b=scorer.candidates(&head,&dirty,&ds,&do_,None);
+    let a=scorer.candidates(&head,&clean,&cs,&co,&std::array::from_fn(|field|burn::tensor::activation::log_softmax(co.pointers.token[field].clone(),2)),None);
+    let b=scorer.candidates(&head,&dirty,&ds,&do_,&std::array::from_fn(|field|burn::tensor::activation::log_softmax(do_.pointers.token[field].clone(),2)),None);
     assert!(host_float(&b.prefix).iter().all(|value|value.is_finite()),"unused earlier document cannot contaminate strict interiors");
     close(host_float(&a.prefix),host_float(&b.prefix));
     let gold=vec![BoundaryGold::Spans(vec![(0,1)]);2];

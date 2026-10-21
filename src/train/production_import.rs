@@ -8,7 +8,7 @@ use burn::lr_scheduler::module_lr_scheduler::{ModuleLearningRate, ModuleLrSchedu
 use burn::module::{Module, ParamGroup};
 use burn::optim::{AdamWConfig, ModuleOptimizer};
 use burn::prelude::Device;
-use burn::tensor::Shape;
+use burn::tensor::{Bytes, DType, Shape};
 use burn::store::burn_pack::{Reader, Tensor as PackedTensor, Writer};
 use burn::store::ModuleSnapshot;
 use serde::Serialize;
@@ -22,6 +22,9 @@ use super::production_checkpoint::{NonfiniteGradientBatch, ResumeState, OPTIMIZE
 pub const EXP004_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004";
 pub const EXP004_SOURCE_STEP: usize = 5250;
 pub const V2_LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v2";
+pub const V3_LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v3";
+const V3_REMASK_FEATURES: usize = 112;
+const DECIDER_FIRST_WEIGHT: &str = "refinement_decider.mlp.first.weight";
 
 #[derive(Debug, Serialize)]
 pub struct ImportedTensor {
@@ -73,7 +76,7 @@ pub struct OptimizerImportEvent {
 }
 
 fn new_parameter(name: &str) -> bool {
-    ["boundary_pair_scorer.","fact_output_decider.","duplicate_fact_detector.","same_entity_linker.","refinement_decider."]
+    ["boundary_pair_scorer.","fact_output_decider.","duplicate_fact_detector.","same_entity_linker.","refinement_decider.","denoiser.joint_circuit."]
         .iter().any(|prefix|name.starts_with(prefix)) || name=="denoiser.retained_markers" || matches!(name,
         "denoiser.source_query" | "denoiser.source_query_position.weight" |
         "denoiser.pointer_head.masks" |
@@ -105,6 +108,7 @@ fn migrate_config(mut value: Value) -> Result<(RelationExtractorConfig,String),B
     object.insert("model".into(),Value::String(EXP004_MODEL.into()));
     object.insert("learned_output_policy".into(),Value::String(crate::config::LEARNED_OUTPUT_POLICY.into()));
     object.remove("span_proposer");
+    insert_circuit_defaults(object)?;
     let guidance=object.get_mut("guidance").and_then(Value::as_object_mut)
         .ok_or_else(||BundleError::Config("legacy config has no guidance object".into()))?;
     guidance.remove("constraints_enabled");
@@ -270,12 +274,24 @@ fn insert_exploration_defaults(train:&mut serde_json::Map<String,Value>) {
     train.entry("refinement_exploration_seed_contract").or_insert(Value::String(defaults.refinement_exploration_seed_contract));
 }
 
+fn insert_circuit_defaults(object:&mut serde_json::Map<String,Value>)->Result<(),BundleError> {
+    let denoiser=object.get_mut("denoiser").and_then(Value::as_object_mut)
+        .ok_or_else(||BundleError::Config("source config has no denoiser object".into()))?;
+    denoiser.entry("circuit_states").or_insert(Value::from(32));
+    denoiser.entry("circuit_leaf_bound").or_insert(Value::from(8.0));
+    let train=object.get_mut("train").and_then(Value::as_object_mut)
+        .ok_or_else(||BundleError::Config("source config has no train object".into()))?;
+    train.entry("coupling_loss_weight").or_insert(Value::from(1.0));
+    Ok(())
+}
+
 fn migrate_v2_config(mut value:Value)->Result<RelationExtractorConfig,BundleError> {
     if value.get("model").and_then(Value::as_str)!=Some(EXP004_MODEL)
         || value.get("learned_output_policy").and_then(Value::as_str)!=Some(V2_LEARNED_OUTPUT_POLICY) {
         return Err(BundleError::Config("explicit v2 import requires an EXP-004 learned_output_heads_v2 source".into()));
     }
     value["learned_output_policy"]=Value::String(crate::config::LEARNED_OUTPUT_POLICY.into());
+    insert_circuit_defaults(value.as_object_mut().expect("checked source config object"))?;
     let train=value.get_mut("train").and_then(Value::as_object_mut)
         .ok_or_else(||BundleError::Config("v2 source has no train object".into()))?;
     insert_exploration_defaults(train);
@@ -285,7 +301,8 @@ fn migrate_v2_config(mut value:Value)->Result<RelationExtractorConfig,BundleErro
 }
 
 fn apply_v2_weights<M:Module>(model:&mut M,tensors:Vec<PackedTensor>)->Result<ImportEvent,BundleError> {
-    let compatible=|name:&str|!name.starts_with("refinement_decider.")&&name!="denoiser.retained_markers";
+    let compatible=|name:&str|!name.starts_with("refinement_decider.")&&name!="denoiser.retained_markers"
+        &&!name.starts_with("denoiser.joint_circuit.");
     let expected:BTreeMap<_,_>=model.collect(None,None,false).into_iter()
         .filter(|tensor|compatible(&tensor.name)).map(|tensor|(tensor.name,tensor.shape)).collect();
     let mut actual=BTreeMap::new();
@@ -316,15 +333,15 @@ pub struct RefinementImportReport {
     pub loader_preserved:bool,
     pub schedule_preserved:bool,
     /// The v2 run's unfinished non-finite-gradient record, if any. It described attempts by the
-    /// retired architecture, so it is moved here instead of blocking v3. The loader is unchanged:
-    /// the first v3 update recomputes the same logical batch with its own first attempt and retry.
+    /// retired architecture, so it is moved here instead of blocking the imported model. The loader is unchanged:
+    /// its first update recomputes the same logical batch with its own first attempt and retry.
     /// Cumulative retry/failure counters stay in the resume state.
     pub source_pending_nonfinite_gradient:Option<NonfiniteGradientBatch>,
 }
 
 /// Import into a newly created run directory without starting training or changing the source.
-/// The compatible native tensors keep their identities and Adam state; only the refinement module
-/// and retained-context markers are initialized. Loader, LR history and cumulative counters are unchanged;
+/// The compatible native tensors keep their identities and Adam state; refinement, retained markers
+/// and the circuit are initialized. Loader, LR history and cumulative counters are unchanged;
 /// only a pending v2 non-finite-gradient record moves from the resume state to the import report.
 pub fn import_v2_bundle(source:&Path,output:&Path,device:&Device)->Result<RefinementImportReport,BundleError> {
     let source=std::fs::canonicalize(source).map_err(|error|BundleError::Io(source.to_owned(),error.to_string()))?;
@@ -392,6 +409,181 @@ pub fn import_v2_bundle(source:&Path,output:&Path,device:&Device)->Result<Refine
     result
 }
 
+#[derive(Debug,Serialize)]
+pub struct WidenedParameter {
+    pub name:String,
+    pub param_id:u64,
+    pub source_shape:Vec<usize>,
+    pub shape:Vec<usize>,
+    pub input_insertion:usize,
+    pub added_inputs:usize,
+}
+
+#[derive(Debug,Serialize)]
+pub struct CircuitImportReport {
+    pub source:PathBuf,
+    pub output:PathBuf,
+    pub source_learned_output_policy:&'static str,
+    pub source_manifest_sha256:String,
+    pub model:ImportEvent,
+    pub optimizer:OptimizerImportEvent,
+    pub widened_parameter:WidenedParameter,
+    pub next_step:usize,
+    pub consumed_tokens:u64,
+    pub learning_rate:f64,
+    pub loader_preserved:bool,
+    pub schedule_preserved:bool,
+    pub resume_preserved:bool,
+}
+
+fn migrate_v3_config(mut value:Value)->Result<RelationExtractorConfig,BundleError> {
+    if value.get("model").and_then(Value::as_str)!=Some(EXP004_MODEL)
+        ||value.get("learned_output_policy").and_then(Value::as_str)!=Some(V3_LEARNED_OUTPUT_POLICY) {
+        return Err(BundleError::Config("explicit v3 import requires an EXP-004 learned_output_heads_v3 source".into()));
+    }
+    value["learned_output_policy"]=Value::String(crate::config::LEARNED_OUTPUT_POLICY.into());
+    insert_circuit_defaults(value.as_object_mut().expect("checked source config object"))?;
+    let config:RelationExtractorConfig=serde_json::from_value(value).map_err(|error|BundleError::Config(error.to_string()))?;
+    config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
+    Ok(config)
+}
+
+/// Burn linear weights are [input, output]. Insert the six features before the unchanged round embedding.
+/// Copy raw bytes rather than converting floats, preserving every existing value and its dtype exactly.
+fn widen_decider_tensor(tensor:PackedTensor,widening:&WidenedParameter)->Result<PackedTensor,String> {
+    if tensor.shape.as_slice()!=widening.source_shape.as_slice()
+        ||tensor.param_id!=Some(widening.param_id)
+        ||!matches!(tensor.dtype,DType::F16|DType::BF16|DType::F32|DType::Flex32|DType::F64) {
+        return Err(format!("invalid source tensor for decider widening: {}",tensor.name));
+    }
+    let (name,dtype,_,param_id,bytes)=tensor.into_parts().map_err(|error|error.to_string())?;
+    let row_bytes=widening.source_shape[1].checked_mul(dtype.size()).ok_or("decider row size overflows")?;
+    let split=widening.input_insertion.checked_mul(row_bytes).ok_or("decider insertion overflows")?;
+    let added=widening.added_inputs.checked_mul(row_bytes).ok_or("decider extension overflows")?;
+    let expected=widening.source_shape[0].checked_mul(row_bytes).ok_or("decider source size overflows")?;
+    if bytes.len()!=expected||split>expected {return Err(format!("invalid decider bytes: {name}"));}
+    let mut widened=Vec::with_capacity(expected.checked_add(added).ok_or("decider size overflows")?);
+    widened.extend_from_slice(&bytes[..split]);
+    widened.resize(split+added,0);
+    widened.extend_from_slice(&bytes[split..]);
+    Ok(PackedTensor::new(name,dtype,widening.shape.clone(),param_id,Bytes::from_bytes_vec(widened)))
+}
+
+fn apply_v3_weights<M:Module>(model:&mut M,mut tensors:Vec<PackedTensor>,hidden:usize)
+    ->Result<(ImportEvent,WidenedParameter),BundleError> {
+    let mut expected:BTreeMap<_,_>=model.collect(None,None,false).into_iter()
+        .filter(|tensor|!tensor.name.starts_with("denoiser.joint_circuit."))
+        .map(|tensor|(tensor.name,(tensor.shape,tensor.dtype))).collect();
+    let (shape,_)=expected.get_mut(DECIDER_FIRST_WEIGHT)
+        .ok_or_else(||BundleError::Weights("destination has no refinement first layer".into()))?;
+    let added_inputs=dre_relations::joint_circuit::CIRCUIT_FEATURES;
+    let input_insertion=hidden+V3_REMASK_FEATURES;
+    if shape.len()!=2||shape[0]!=input_insertion+added_inputs+512||shape[1]!=512 {
+        return Err(BundleError::Weights("destination refinement first-layer shape differs from the v4 input layout".into()));
+    }
+    shape[0]-=added_inputs;
+    let mut actual=BTreeMap::new();
+    for tensor in &tensors {
+        if actual.insert(tensor.name.clone(),(tensor.shape.clone(),tensor.dtype)).is_some() {
+            return Err(BundleError::Weights(format!("duplicate v3 source parameter {}",tensor.name)));
+        }
+    }
+    if actual!=expected {
+        return Err(BundleError::Weights("v3 import requires every existing parameter with its exact source shape and dtype; only the circuit may be absent".into()));
+    }
+    let first=tensors.iter_mut().find(|tensor|tensor.name==DECIDER_FIRST_WEIGHT).expect("verified first layer");
+    let widening=WidenedParameter {name:first.name.clone(),
+        param_id:first.param_id.ok_or_else(||BundleError::Weights("v3 decider first layer has no parameter ID".into()))?,
+        source_shape:first.shape.to_vec(),shape:vec![first.shape[0]+added_inputs,first.shape[1]],input_insertion,added_inputs};
+    *first=widen_decider_tensor(first.clone(),&widening).map_err(BundleError::Weights)?;
+    let mut event=apply_imported_weights(model,tensors,EXP004_MODEL.into())?;
+    if event.missing_names.is_empty()||event.missing_names.iter().any(|name|!name.starts_with("denoiser.joint_circuit."))
+        ||!event.unused_names.is_empty() {
+        return Err(BundleError::Weights("v3 import changed parameters outside the circuit and widened decider".into()));
+    }
+    event.retained_parameter_count-=added_inputs*widening.shape[1];
+    Ok((event,widening))
+}
+
+/// Explicit v3-to-v4 import preserves resume bytes semantically and every existing parameter/Adam entry.
+/// A pending non-finite batch belongs to its exact architecture and cannot be moved or retried by this import.
+pub fn import_v3_bundle(source:&Path,output:&Path,device:&Device)->Result<CircuitImportReport,BundleError> {
+    let source=std::fs::canonicalize(source).map_err(|error|BundleError::Io(source.to_owned(),error.to_string()))?;
+    let parent=output.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent=std::fs::canonicalize(parent).map_err(|error|BundleError::Io(parent.to_owned(),error.to_string()))?;
+    let name=output.file_name().ok_or_else(||BundleError::Format("v3 import needs a new output directory name".into()))?;
+    let output=parent.join(name);
+    if output.exists()||output.starts_with(&source) {
+        return Err(BundleError::Format("v3 import requires a new output directory outside the immutable source bundle".into()));
+    }
+    let manifest=verified_bundle_manifest(&source)?;
+    if manifest.ablation_switches.get("learned_output_policy").map(String::as_str)!=Some(V3_LEARNED_OUTPUT_POLICY) {
+        return Err(BundleError::Format("explicit v3 import requires a learned_output_heads_v3 manifest".into()));
+    }
+    let members:BTreeSet<_>=manifest.files.iter().map(|entry|entry.file.as_str()).collect();
+    for entry in std::fs::read_dir(&source).map_err(|error|BundleError::Io(source.clone(),error.to_string()))? {
+        let entry=entry.map_err(|error|BundleError::Io(source.clone(),error.to_string()))?;
+        let name=entry.file_name();
+        let name=name.to_str().ok_or_else(||BundleError::Format("non-UTF-8 source member".into()))?;
+        if name!=MANIFEST_FILE&&!members.contains(name) {
+            return Err(BundleError::Format(format!("source member {name} has no checksum")));
+        }
+    }
+    if !members.contains(OPTIMIZER_FILE)||!members.contains(RESUME_FILE) {
+        return Err(BundleError::Format("v3 import requires checksummed optimizer and resume records".into()));
+    }
+    let config_path=source.join(CONFIG_FILE);
+    let value:Value=serde_json::from_reader(std::fs::File::open(&config_path)
+        .map_err(|error|BundleError::Io(config_path.clone(),error.to_string()))?)
+        .map_err(|error|BundleError::Json(config_path,error.to_string()))?;
+    let config=migrate_v3_config(value)?;
+    for (key,expected) in [
+        ("refinement_exploration_probability",config.train.refinement_exploration_probability.to_string()),
+        ("refinement_exploration_seed",config.train.refinement_exploration_seed.to_string()),
+        ("refinement_exploration_seed_contract",config.train.refinement_exploration_seed_contract.clone()),
+    ] {
+        if manifest.ablation_switches.get(key)!=Some(&expected) {
+            return Err(BundleError::Format(format!("v3 source refinement replay contract differs: {key}")));
+        }
+    }
+    let resume=read_resume(&source)?;
+    if resume.nonfinite_gradient_batch.is_some() {
+        return Err(BundleError::Format("v3 import refuses a source with a pending non-finite-gradient record".into()));
+    }
+    if manifest.optimizer_steps!=resume.next_step||manifest.phase!=resume.phase() {
+        return Err(BundleError::Format("v3 manifest and resume training positions differ".into()));
+    }
+    let (tokenizer_files,_)=load_bundle_tokenizer(&source,&config,&manifest)?;
+    let tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).and_then(Reader::into_tensors)
+        .map_err(|error|BundleError::Weights(error.to_string()))?;
+    device.seed(super::production_loop::seed(resume.rng_seed,resume.next_step,usize::MAX-1));
+    let mut model=config.init(device).map_err(|error|BundleError::Config(error.to_string()))?;
+    let (mut model_event,widened_parameter)=apply_v3_weights(&mut model,tensors,config.denoiser.hidden)?;
+    model_event.parameter_inventory=Some(model.parameter_inventory());
+    let source_manifest_sha256=super::checkpoint_bundle::checksum(&source.join(MANIFEST_FILE))?;
+    std::fs::create_dir(&output).map_err(|error|BundleError::Io(output.clone(),error.to_string()))?;
+    let result=(|| {
+        let (optimizer,optimizer_event)=load_optimizer_with_widening(&source.join(OPTIMIZER_FILE),&model,
+            &config.train.optimizer,&output,Some(&widened_parameter)).map_err(BundleError::Weights)?;
+        if !optimizer_event.removed_param_ids.is_empty()
+            ||model_event.initialized_param_ids.values().any(|id|optimizer_event.retained_param_ids.contains(id)) {
+            return Err(BundleError::Weights("v3 optimizer contains state outside the verified source parameter inventory".into()));
+        }
+        save_production_bundle(&output,"latest",&model,&config,&tokenizer_files,&optimizer,&resume,None)?;
+        let report=CircuitImportReport {source,output:output.clone(),source_learned_output_policy:V3_LEARNED_OUTPUT_POLICY,
+            source_manifest_sha256,model:model_event,optimizer:optimizer_event,widened_parameter,
+            next_step:resume.next_step,consumed_tokens:resume.consumed_tokens,
+            learning_rate:resume.learning_rate(&config.train.optimizer,resume.next_step),
+            loader_preserved:true,schedule_preserved:true,resume_preserved:true};
+        let path=output.join("circuit_import.json");
+        let bytes=serde_json::to_vec_pretty(&report).map_err(|error|BundleError::Json(path.clone(),error.to_string()))?;
+        std::fs::write(&path,bytes).map_err(|error|BundleError::Io(path,error.to_string()))?;
+        Ok(report)
+    })();
+    if result.is_err() {let _=std::fs::remove_dir_all(&output);}
+    result
+}
+
 /// Native module learning-rate rules do not replace any optimizer group or its moments.
 pub fn module_learning_rate(head_lr: f64, encoder_peak: f64, head_peak: f64) -> ModuleLearningRate {
     assert!(head_lr.is_finite() && head_lr >= 0.0 && encoder_peak.is_finite() && encoder_peak >= 0.0
@@ -448,12 +640,22 @@ fn verify_loaded_state(expected: Reader, actual: Reader) -> Result<(),String> {
         if left.name!=right.name || left.shape!=right.shape || left.dtype!=right.dtype || left.param_id!=right.param_id {
             return Err(format!("native optimizer reconstruction changed {}",left.name));
         }
+        let left_bytes=left.to_bytes().map_err(|error|error.to_string())?;
+        let right_bytes=right.to_bytes().map_err(|error|error.to_string())?;
+        if left_bytes!=right_bytes {
+            return Err(format!("native optimizer reconstruction changed moment bytes for {}",left.name));
+        }
     }
     Ok(())
 }
 
 fn load_optimizer_in<M: Module>(path: &Path, model: &M, config: &OptimizerConfig, scratch_root: &Path)
     -> Result<(ModuleOptimizer,OptimizerImportEvent),String> {
+    load_optimizer_with_widening(path,model,config,scratch_root,None)
+}
+
+fn load_optimizer_with_widening<M:Module>(path:&Path,model:&M,config:&OptimizerConfig,scratch_root:&Path,
+    widening:Option<&WidenedParameter>)->Result<(ModuleOptimizer,OptimizerImportEvent),String> {
     let mut current=BTreeMap::new();
     for tensor in model.collect(None,None,false) {
         if let Some(id)=tensor.param_id
@@ -489,6 +691,12 @@ fn load_optimizer_in<M: Module>(path: &Path, model: &M, config: &OptimizerConfig
             if !retained.contains(&id) || tensor.param_id != Some(id) {
                 return Err(format!("optimizer tensor has inconsistent parameter identity: {}",tensor.name));
             }
+            let tensor=if let Some(widening)=widening.filter(|widening|widening.param_id==id) {
+                if tensor.name!=format!("{id}.momentum.moment_1")&&tensor.name!=format!("{id}.momentum.moment_2") {
+                    return Err(format!("unexpected widened Adam tensor {}",tensor.name));
+                }
+                widen_decider_tensor(tensor,widening)?
+            } else {tensor};
             tensors.push(tensor);
         } else { removed.insert(id); }
     }

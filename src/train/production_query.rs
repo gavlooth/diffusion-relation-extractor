@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::training::query::{QueryGold,QueryMatching,QuerySupervision,SpanTarget,MentionBoundaryDocument,match_queries};
 use dre_relations::training::query_chain::{QueryForwardInputs,QueryLossDocument,QueryScoreCache};
+use dre_relations::joint_circuit::GoldCombinations;
 
 #[path="production_head_targets.rs"]
 mod head_targets;
@@ -21,6 +22,7 @@ pub(crate) struct JointObjective {
     pub mention:Tensor<1>,pub energy:Tensor<1>,
     pub boundary_pair:Tensor<1>,pub fact_output:Tensor<1>,pub duplicate_fact:Tensor<1>,pub same_entity:Tensor<1>,
     pub acceptance:Tensor<1>,pub replacement:Tensor<1>,pub keep_outcome:Tensor<1>,pub remask_outcome:Tensor<1>,
+    pub coupling:Tensor<1>,pub coupling_known_queries:usize,
     /// Diagnostic only: same physical-mode/document-weighted sum as the Fact loss, not a pooled F1.
     pub fact_output_soft_f1:Tensor<1>,
     pub head_known:[usize;8],pub head_positive:[usize;8],pub tokens:usize,pub slots:usize,
@@ -39,6 +41,7 @@ impl JointObjective {
         Self {total:zero(),relation:zero(),evidence:zero(),pointer:zero(),mention:zero(),energy:zero(),
             boundary_pair:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),
             acceptance:zero(),replacement:zero(),keep_outcome:zero(),remask_outcome:zero(),
+            coupling:zero(),coupling_known_queries:0,
             fact_output_soft_f1:zero(),
             head_known:[0;8],head_positive:[0;8],acceptance_known:[[0;4];8],acceptance_positive:[[0;4];8],
             replacement_known:[[0;4];8],replacement_positive:[[0;4];8],outcome_known:[[[0;6];2];7],outcome_positive:[[[0;6];2];7],
@@ -150,6 +153,43 @@ fn assignment_mismatches(first:&QueryMatching,last:&QueryMatching,queries:usize)
         match identities[matched.query] {Some(gold) if gold==matched.gold=>mismatches-=1,None=>mismatches+=1,_=>{}}
     }
     mismatches
+}
+
+type CouplingSpans=BTreeMap<(usize,usize,usize),Vec<SpanTarget>>;
+
+/// One group per fully known call-eight content target, selected before any circuit arithmetic.
+/// Span alternatives remain paired mentions; byte aliases that name the same circuit tuple count once.
+fn coupling_gold(context:&SourcePointerContext,targets:&RelationTargets,spans:&CouplingSpans,
+    document:&PackedDocument,observed:&[[Option<PointerEndpoint>;4]])->Option<GoldCombinations> {
+    let [batch,queries,_]=context.prior.dims();
+    assert_eq!(observed.len(),batch*queries);
+    let mut owners=Vec::new();let mut values=Vec::new();let mut group=Vec::new();let mut groups=0;
+    for query in document.queries.clone() {
+        let flat=document.row*queries+query;
+        if context.slot_documents[document.row][query]!=Some(document.document)||targets.relation_weight(flat)<=0.0 {continue;}
+        let supplied=&observed[flat];
+        let mentions:[BTreeSet<(usize,usize)>;2]=std::array::from_fn(|role| {
+            let first=role*2;
+            let candidates=spans.get(&(document.row,query,role)).map(Vec::as_slice).unwrap_or_default();
+            let supplied_span=candidates.is_empty().then(||supplied[first].zip(supplied[first+1])
+                .map(|(start,end)|SpanTarget {start,end})).flatten();
+            candidates.iter().copied().chain(supplied_span).filter(|span|
+                span.start.token<=span.end.token&&span.end.token<context.none
+                &&[span.start,span.end].iter().all(|endpoint|context.token_offsets[document.row][endpoint.token]
+                    .as_ref().is_some_and(|token|token.document==document.document))
+                &&supplied[first].is_none_or(|endpoint|endpoint.token==span.start.token)
+                &&supplied[first+1].is_none_or(|endpoint|endpoint.token==span.end.token))
+                .map(|span|(span.start.token,span.end.token)).collect()
+        });
+        if targets.labels(flat).is_empty()||mentions.iter().any(BTreeSet::is_empty) {continue;}
+        for &label in targets.labels(flat) {for &(ss,se) in &mentions[0] {for &(os,oe) in &mentions[1] {
+            owners.push(flat as i64);
+            values.extend([label as i64,ss as i64,se as i64,os as i64,oe as i64]);
+            group.push(groups as i64);
+        }}}
+        groups+=1;
+    }
+    (groups>0).then(||GoldCombinations::from_host(owners,values,group,groups,&context.values.device()))
 }
 
 
@@ -283,12 +323,16 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         });
         let gold_profile=profile::begin("gold_and_observed_prepare",mode_context);
         let mut observed=vec![[None;4];placement.len()*plan.slots_per_row()];
+        let mut coupling_spans=CouplingSpans::new();
         if provided {
             for document in documents.iter().filter(|document|document.provided) {
                 let entities=entity_spans(&examples[document.example],&context,document.row,document.document);
                 for query in document.queries.clone() {
                     let slot=&plan.rows()[document.row][query];
                     let (fields,unavailable)=provided_observation(&entities,slot.subject,slot.object);
+                    for (role,entity) in [slot.subject,slot.object].into_iter().enumerate() {
+                        coupling_spans.insert((document.row,query,role),entities[entity].clone());
+                    }
                     observed[document.row*plan.slots_per_row()+query]=fields;
                     result.unavailable+=usize::from(unavailable);
                 }
@@ -397,6 +441,8 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
                     document_supervision[query]=QuerySupervision {labels:vec![target.label],evidence:target.evidence.clone(),relation_weight:weight};
                     alternatives[query]=[vec![matched.subject.start],vec![matched.subject.end],vec![matched.object.start],vec![matched.object.end]];
                     pointer_weights[query]=[weight;4];
+                    coupling_spans.insert((document.row,document.queries.start+query,0),target.subject.clone());
+                    coupling_spans.insert((document.row,document.queries.start+query,1),target.object.clone());
                     boundary_gold.insert((document.row,document.queries.start+query,0),
                         learned_heads::raw_gold_spans(&context,document.row,&target.subject));
                     boundary_gold.insert((document.row,document.queries.start+query,1),
@@ -432,6 +478,24 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         let mut rngs=packed_indices.iter().map(|&packed|StdRng::seed_from_u64(
             seed(rng_seed,step,documents[packed].example))).collect::<Vec<_>>();
         profile::finish_host(targets_profile);
+        let coupling_gold=packed_indices.iter().filter_map(|&packed|
+            coupling_gold(&context,&targets,&coupling_spans,&documents[packed],&observed)).collect::<Vec<_>>();
+        let coupling_known=coupling_gold.iter().map(|gold|gold.groups).sum::<usize>();
+        result.coupling_known_queries+=coupling_known;
+        if coupling_known>0&&config.train.coupling_loss_weight>0.0 {
+            let coupling_profile=profile::begin("joint_annotation_coupling_loss",
+                profile::Context {supervised:Some(coupling_known),..mode_context});
+            let mut coupling=Tensor::zeros([1],device);
+            for round in &refinement.rounds {for gold in &coupling_gold {
+                let (loss,groups)=round.circuit.coupling_loss_from_call(gold,&round.supplied);
+                assert_eq!(groups,gold.groups,"host-selected gold groups must survive supplied evidence");
+                coupling=coupling+loss/groups as f64;
+            }}
+            result.coupling=result.coupling+coupling*(config.train.coupling_loss_weight
+                /(refinement.rounds.len()*logical_documents.max(1)) as f64);
+            result.supervised+=coupling_known;
+            profile::finish(coupling_profile,|buffers|buffers.push(result.coupling.clone()));
+        }
         let policy_targets=(!provided).then(||
             RelationTargets::from_queries(plan,&policy_supervision,config.ontology.labels.len(),config.no_relation_label()));
         let policy_gold=remask_targets::gold_fields(&context,policy_targets.as_ref().unwrap_or(&targets),&policy_spans,&packed_indices,&documents,
@@ -487,7 +551,8 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
     }
     result.total=result.relation.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
         +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
-        +result.acceptance.clone()+result.replacement.clone()+result.keep_outcome.clone()+result.remask_outcome.clone();
+        +result.acceptance.clone()+result.replacement.clone()+result.keep_outcome.clone()+result.remask_outcome.clone()
+        +result.coupling.clone();
     Ok(result)
 }
 
@@ -495,6 +560,64 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
 mod exp004_tests {
     use super::*;
     use crate::train::production_data::prepare_example;
+
+    fn coupling_gold_case(device:&Device) {
+        let layout=DocumentLayout::packed(vec![vec![8]],8);
+        let plan=SlotPlan::queries(&layout,&[vec![6]]).unwrap().with_slot_padding(8);
+        let offsets=(0..8).map(|token|(token,token+1)).collect::<Vec<_>>();
+        let context=SourcePointerContext::new_padded(&plan,Tensor::zeros([1,8,4],device),
+            &[SourcePointerDocument {row:0,document:0,first_token:0,text:"abcdefgh",token_offsets:&offsets}],
+            Tensor::zeros([4],device),32).unwrap();
+        let document=PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..6,provided:false};
+        let mut supervision=vec![QuerySupervision::default();8];
+        for (query,target) in supervision.iter_mut().enumerate().take(6) {
+            if query!=2 {*target=QuerySupervision {labels:if query==0 {vec![1,2]}else{vec![1]},
+                evidence:Vec::new(),relation_weight:1.0};}
+        }
+        let targets=RelationTargets::from_queries(&plan,&supervision,3,0);
+        let endpoint=|token|PointerEndpoint {token,byte_offset:0};
+        let span=|start,end|SpanTarget {start:endpoint(start),end:endpoint(end)};
+        let mut spans=CouplingSpans::new();
+        for query in [0,1,2,5] {
+            spans.insert((0,query,0),vec![span(1,2),span(4,5)]);
+            if query!=1 {spans.insert((0,query,1),vec![span(2,3),span(6,7)]);}
+        }
+        // Both byte aliases describe the same circuit value; they must not double its probability.
+        spans.get_mut(&(0,0,0)).unwrap().push(SpanTarget {start:PointerEndpoint {token:1,byte_offset:1},end:endpoint(2)});
+        let mut observed=vec![[None;4];8];
+        observed[3]=[Some(endpoint(0)),Some(endpoint(1)),Some(endpoint(2)),Some(endpoint(3))];
+        observed[4]=[Some(endpoint(0)),Some(endpoint(1)),None,None];
+        observed[5]=[Some(endpoint(6)),Some(endpoint(7)),None,None];
+        let gold=coupling_gold(&context,&targets,&spans,&document,&observed).unwrap();
+        assert_eq!(gold.groups,2,"unknown relation, missing role, partial supplied, and inconsistent supplied targets are excluded on the host");
+        let owners=gold.query.into_data().try_to_vec_as::<i64>().unwrap();
+        let groups=gold.group.into_data().try_to_vec_as::<i64>().unwrap();
+        let values=gold.values.into_data().try_to_vec_as::<i64>().unwrap();
+        assert_eq!(owners,vec![0,0,0,0,0,0,0,0,3]);
+        assert_eq!(groups,vec![0,0,0,0,0,0,0,0,1]);
+        let tuples=values.chunks_exact(5).map(|tuple|<[i64;5]>::try_from(tuple).unwrap()).collect::<BTreeSet<_>>();
+        let mut expected=BTreeSet::new();
+        for relation in [1,2] {for (ss,se) in [(1,2),(4,5)] {for (os,oe) in [(2,3),(6,7)] {
+            expected.insert([relation,ss,se,os,oe]);
+        }}}
+        expected.insert([1,0,1,2,3]);assert_eq!(tuples,expected,"start and end must come from the same mention");
+        let unknown=PackedDocument {queries:1..3,..document};
+        assert!(coupling_gold(&context,&targets,&spans,&unknown,&observed).is_none(),
+            "an all-unknown selection must create no device gold rows or circuit computation");
+    }
+
+    #[test]
+    fn exp004_coupling_selects_only_fully_known_consistent_mention_combinations_cpu() {
+        coupling_gold_case(&Device::ndarray());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn exp004_coupling_selects_only_fully_known_consistent_mention_combinations_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        coupling_gold_case(&dre_core::gpu_device());
+    }
 
     fn record()->crate::data::Record {
         serde_json::from_value(json!({"id":"exp004-query-data","text":"Alice founded Acme. Bob.",
@@ -837,8 +960,10 @@ mod exp004_empty_tests {
         assert_eq!(result.supervised,0,"the optimizer loop must not call backward for an unrated partial batch");
         assert_eq!(result.matched,0);
         assert_eq!(result.slots,0);
+        assert_eq!(result.coupling_known_queries,0);
+        assert!(!result.coupling.is_tracked(),"unknown coupling must have no gradient path");
         assert_eq!(host(result.total),vec![0.0]);
-        for field in [result.relation,result.evidence,result.pointer,result.mention,result.energy,
+        for field in [result.relation,result.evidence,result.pointer,result.mention,result.energy,result.coupling,
             result.boundary_pair,result.fact_output,result.fact_output_soft_f1,result.duplicate_fact,result.same_entity] {
             assert_eq!(host(field),vec![0.0]);
         }

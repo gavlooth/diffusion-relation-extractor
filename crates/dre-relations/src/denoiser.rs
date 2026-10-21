@@ -37,6 +37,7 @@ use crate::state::{DenoiseSchedule, EVIDENCE, RELATION, SoftState, StepOutput};
 use crate::read::mixed_matmul;
 use crate::pointer::{SourcePointerContext, PointerHead, PointerLogits, PointerState, PointerStepOutput, position_features};
 use crate::remask::RetainedAnswer;
+use crate::joint_circuit::{JointCircuit, JointCircuitConfig};
 
 /// Query density is recorded in each checkpoint. Production fills its ratio from training-only counts.
 #[derive(Config, Debug)]
@@ -98,6 +99,10 @@ pub struct AnnotationDenoiserConfig {
     pub precision: Precision,
     #[config(default = "SourceQueryConfig::new()")]
     pub source_queries: SourceQueryConfig,
+    #[config(default = 32)]
+    pub circuit_states: usize,
+    #[config(default = 8.0)]
+    pub circuit_leaf_bound: f64,
 }
 
 impl AnnotationDenoiserConfig {
@@ -157,6 +162,8 @@ impl AnnotationDenoiserConfig {
             evidence_start_query: square(),
             evidence_end_query: square(),
             pointer_head: PointerHead::new(h, device),
+            joint_circuit: JointCircuitConfig::new(h, self.labels)
+                .with_states(self.circuit_states).with_leaf_bound(self.circuit_leaf_bound).init(device),
             source_query: embedding.init([h], device),
             source_query_position: LinearConfig::new(h, h).with_bias(false).init(device),
             retained_markers: Initializer::Zeros.init([4,h], device),
@@ -200,6 +207,7 @@ pub struct AnnotationDenoiser {
     pub evidence_start_query: Linear,
     pub evidence_end_query: Linear,
     pub pointer_head: PointerHead,
+    pub joint_circuit: JointCircuit,
     pub source_query: Param<Tensor<1>>,
     pub source_query_position: Linear,
     /// Distinguishes model-retained context from externally supplied observations.

@@ -15,6 +15,8 @@
 //! Observed fields use `η = δ = 0`. Nothing here touches source text or token ids.
 //! EXP-004's four source-token boundaries and fixed observed byte offsets live in [`crate::pointer::PointerState`].
 //! Its observation/progress columns are separate from this relation/evidence overlay.
+//! Production joint-query refinement uses circuit conditional marginals for relation and token feedback;
+//! each marginal excludes the field's own retained value. Evidence remains an independent head.
 
 use burn::prelude::*;
 

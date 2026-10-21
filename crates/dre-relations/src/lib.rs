@@ -29,6 +29,7 @@ pub mod factor_constraints;
 pub mod fact_output;
 pub mod graph;
 mod graph_attention;
+pub mod joint_circuit;
 pub mod learned_output;
 pub mod plan;
 pub mod pointer;
@@ -53,6 +54,8 @@ pub use entities::{PairEncoder, PairEncoderConfig, PairFeatures};
 pub use fact_output::{FactOutputDecider,FactOutputDeciderConfig,FactOutputFeatures,FACT_ENTROPY_FEATURES,
     FACT_ENERGY_TERMS,FACT_GEOMETRY_FEATURES,FACT_SCALAR_FEATURES,fact_output_feature_width};
 pub use graph::{GraphMixer, GraphMixerConfig};
+pub use joint_circuit::{JointCircuit, JointCircuitConfig, EndpointTables, CircuitCall, CircuitEvidence,
+    GoldCombinations, CIRCUIT_FIELDS, CIRCUIT_FEATURES};
 pub use learned_output::{BinaryLoss,KnownBinaryTargets,LearnedOutputMlp,PreparedBinaryTargets,LEARNED_OUTPUT_CHUNK,
     LEARNED_OUTPUT_WIDTH,binary_bce,binary_bce_soft_f1,binary_output_logits,connected_components,output_row_bucket,output_row_logits,probability_entropy,symmetric_features};
 pub use plan::{Candidates, DocumentEntities, Entity, PlanError, Slot, SlotPlan, SlotTensors, TokenSpan, query_axis_bucket};

@@ -1,5 +1,24 @@
 # Production training on DGX Spark
 
+## EXP-004-A4 deployment, 21 October 2026
+
+**Current status:** `runs/prod/exp004-a4-20261021` is training since 09:05:40 UTC, from a v4 import
+of A3 step 6073 (`runs/exp/a4-deploy-20261021/import-v4`, source copy `source-v3-6073`, hash-verified,
+read-only). Policy `learned_output_heads_v4` (joint annotation circuit, `docs/references/joint_circuit.md`).
+Trainer SHA-256 `83116fa38cb35601f375df14b8fc4e7e883b37ef0df89f08e8e0f3656809cdd2`; CubeCL environment
+`dre-a4-trial-20261021` (reuses the trial's compiled kernels); options identical to A3 except output and
+`experiment_start` (36,150,069 tokens remaining to the unchanged endpoint 112,222,821; LR curve continues).
+
+**Safety trial** (`runs/exp/a4-deploy-20261021/trial`, 20 updates, discarded): all updates finite, no retries;
+coupling loss within ±0.02 (the circuit starts close to the product distribution); native validation proposed
+F1 0.1010 (different checkpoint from A3's 0.0839 at 6000, not a quality result); CUDA pool peak 73.9 GB (A3:
+78.9 GB). Seconds per update: median ~68 s, mean ~121 s, against A3's ~30 s. The slow updates were scattered,
+consistent with first-time kernel compilation in the fresh environment, so steady-state cost is still to be
+measured in production.
+
+**A3 at the switch:** the A3 run trained 6000–6073 after the 6000 validation (proposed F1 0.0839) and was stopped
+cleanly; it is resumable from its `latest`.
+
 ## EXP-004-A3 deployment, 20 October 2026
 
 **Current status (21 October, 05:00 UTC):** `runs/prod/exp004-a3-20261020` is training,

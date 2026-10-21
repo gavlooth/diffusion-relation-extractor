@@ -128,7 +128,7 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         ("energy_guidance", if config.guidance.energy_enabled { "trained_rank_and_inference" } else { "disabled" }),
         ("exact_constraints", "embedded_ontology_definitions"),
         ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
-        ("refinement_updates", "eight_live_calls_retained_accept_replace_and_taken_arm_outcomes"),
+        ("refinement_updates", "eight_joint_calls_retained_accept_replace_and_taken_arm_outcomes"),
         ("learned_output_policy", crate::config::LEARNED_OUTPUT_POLICY),
     ]
     .into_iter()
@@ -138,6 +138,9 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         ("refinement_exploration_probability".to_string(),config.train.refinement_exploration_probability.to_string()),
         ("refinement_exploration_seed".to_string(),config.train.refinement_exploration_seed.to_string()),
         ("refinement_exploration_seed_contract".to_string(),config.train.refinement_exploration_seed_contract.clone()),
+        ("circuit_states".to_string(),config.denoiser.circuit_states.to_string()),
+        ("circuit_leaf_bound".to_string(),config.denoiser.circuit_leaf_bound.to_string()),
+        ("coupling_loss_weight".to_string(),config.train.coupling_loss_weight.to_string()),
     ])
     .collect()
 }
@@ -292,7 +295,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     if manifest.ablation_switches.get("learned_output_policy").map(String::as_str)
         != Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint lacks the required v3 learned output heads; v2 requires prod_train --import-v2 SOURCE NEW_OUTPUT".into()));
+        return Err(BundleError::Format("native checkpoint lacks the required v4 learned output heads; v3 requires prod_train --import-v3 SOURCE NEW_OUTPUT; v2 requires prod_train --import-v2 SOURCE NEW_OUTPUT".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config = RelationExtractorConfig::load(&config_path)
@@ -302,6 +305,9 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
         ("refinement_exploration_probability",config.train.refinement_exploration_probability.to_string()),
         ("refinement_exploration_seed",config.train.refinement_exploration_seed.to_string()),
         ("refinement_exploration_seed_contract",config.train.refinement_exploration_seed_contract.clone()),
+        ("circuit_states",config.denoiser.circuit_states.to_string()),
+        ("circuit_leaf_bound",config.denoiser.circuit_leaf_bound.to_string()),
+        ("coupling_loss_weight",config.train.coupling_loss_weight.to_string()),
     ] {
         if manifest.ablation_switches.get(key) != Some(&expected) {
             return Err(BundleError::Format(format!("native checkpoint refinement replay contract differs: {key}")));
@@ -354,7 +360,7 @@ mod learned_output_tests {
             std::fs::write(&path,bytes).unwrap();
             files.push(serde_json::json!({"file":name,"sha256":checksum(&path).unwrap()}));
         }
-        for policy in [None,Some("learned_output_heads_v1"),Some("learned_output_heads_v2")] {
+        for policy in [None,Some("learned_output_heads_v1"),Some("learned_output_heads_v2"),Some("learned_output_heads_v3")] {
             let mut switches=serde_json::json!({});
             if let Some(policy)=policy {switches["learned_output_policy"]=serde_json::Value::String(policy.into());}
             let manifest=serde_json::json!({"format":BUNDLE_FORMAT,"phase":2,"optimizer_steps":5251,
@@ -380,7 +386,8 @@ mod learned_output_tests {
         std::fs::write(root.join(TOKENIZER_CONFIG_FILE),b"must not load this tokenizer").unwrap();
         let files=[CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE].into_iter()
             .map(|file|FileChecksum {file:file.into(),sha256:checksum(&root.join(file)).unwrap()}).collect::<Vec<_>>();
-        for key in ["refinement_exploration_probability","refinement_exploration_seed","refinement_exploration_seed_contract"] {
+        for key in ["refinement_exploration_probability","refinement_exploration_seed","refinement_exploration_seed_contract",
+            "circuit_states","circuit_leaf_bound","coupling_loss_weight"] {
             for missing in [false,true] {
                 let mut switches=ablation_switches(&config);
                 if missing {switches.remove(key);} else {switches.insert(key.into(),"different".into());}

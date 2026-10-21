@@ -70,9 +70,11 @@ pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjecti
     let LearnedHeadInputs {model,config,plan,pairs,context,refinement,examples,documents,source_documents,
         boundary_gold,omitted_gold,provided,profile_context}=inputs;
     let device=context.h_final.device();
-    let last=&refinement.rounds.last().expect("eight refinement rounds").output;
+    let terminal=refinement.rounds.last().expect("eight refinement rounds");
+    let last=&terminal.output;
     let candidate_profile=profile::begin("boundary_pair_candidates",profile_context);
-    let candidates=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&refinement.initial_pointers,last,Some(&refinement.retained));
+    let candidates=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&terminal.pointers,last,
+        &terminal.conditional_tokens,Some(&refinement.retained));
     profile::finish_host(candidate_profile);
     let (gold,weights)=boundary_labels(&candidates.owners,boundary_gold,provided);
     let boundary_targets=BoundaryTargets::new(&candidates,&gold,&weights,&device)?;
@@ -110,7 +112,7 @@ pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjecti
     };
     let selection=crate::learned_output::HeadPairSelection {mention:&known_mention,fact:&known_fact};
     let prepare_profile=profile::begin("learned_head_feature_prepare",profile_context);
-    let prepared=crate::learned_output::prepare_head_batch(model,config,plan,pairs,context,last,&candidates,&boundary,
+    let prepared=crate::learned_output::prepare_head_batch(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,&candidates,&boundary,
         source_documents,supplied.as_deref(),Some(&selection),Some(&refinement.retained))?;
     profile::finish(prepare_profile,|buffers| {
         buffers.push(prepared.fact.query_hidden.clone());buffers.push(prepared.fact.relation_probabilities.clone());

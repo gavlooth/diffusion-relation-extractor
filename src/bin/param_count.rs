@@ -55,6 +55,7 @@ fn relation_rows(model: &RelationExtractor) {
             + denoiser.evidence_end_query.num_params(),
     );
     row("denoiser: retained-context markers (4H)",denoiser.retained_markers.num_params());
+    row("denoiser: joint annotation circuit",denoiser.joint_circuit.num_params());
     row("denoiser total", denoiser.num_params());
     let boundary=model.boundary_pair_scorer.num_params();
     let fact=model.fact_output_decider.num_params();

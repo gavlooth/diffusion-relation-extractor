@@ -1,4 +1,4 @@
-// Native v2-source import regressions, including real old-policy tensors and Adam records.
+// Native architecture-import regressions with generated old-policy tensors and Adam records.
 use super::*;
 use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig};
 use burn::optim::GradientsParams;
@@ -65,7 +65,7 @@ impl V2Source {
         // Serialize the actual v2 inventory: the old 90-feature/seven-logit head, no new module
         // and no retained-context markers. The shared denoiser fields are otherwise unchanged.
         self.collect(None, None, false).into_iter()
-            .filter(|tensor| tensor.name != "denoiser.retained_markers").collect()
+            .filter(|tensor| tensor.name != "denoiser.retained_markers"&&!tensor.name.starts_with("denoiser.joint_circuit.")).collect()
     }
 }
 
@@ -118,6 +118,8 @@ fn write_v2_source(dir: &Path, config: &RelationExtractorConfig, files: &Tokeniz
     std::fs::create_dir(dir).unwrap();
     let mut value = serde_json::to_value(config).unwrap();
     value["learned_output_policy"] = Value::String(V2_LEARNED_OUTPUT_POLICY.into());
+    for field in ["circuit_states","circuit_leaf_bound"] {value["denoiser"].as_object_mut().unwrap().remove(field);}
+    value["train"].as_object_mut().unwrap().remove("coupling_loss_weight");
     for field in ["refinement_exploration_probability", "refinement_exploration_seed", "refinement_exploration_seed_contract"] {
         value["train"].as_object_mut().unwrap().remove(field);
     }
@@ -185,7 +187,8 @@ fn explicit_v2_import_preserves_full_native_state_and_initializes_only_refinemen
     assert_eq!(report.learning_rate, state.learning_rate(&config.train.optimizer, state.next_step));
     assert!(!report.model.calibration_reused);
     assert_eq!(report.optimizer.newly_initialized_states, 0);
-    assert!(report.model.missing_names.iter().all(|name|name.starts_with("refinement_decider.") || name=="denoiser.retained_markers"));
+    assert!(report.model.missing_names.iter().all(|name|name.starts_with("refinement_decider.")
+        ||name=="denoiser.retained_markers"||name.starts_with("denoiser.joint_circuit.")));
     assert!(report.model.missing_names.contains(&"denoiser.retained_markers".into()));
     assert!(report.model.missing_names.iter().any(|name|name.starts_with("refinement_decider.acceptance_output.")));
     assert!(report.model.missing_names.iter().any(|name|name.starts_with("refinement_decider.outcome_output.")));
@@ -278,9 +281,10 @@ fn v2_config_import_changes_only_policy_and_new_replay_controls() {
     let mut expected = source.clone();
     expected["learned_output_policy"] = Value::String(crate::config::LEARNED_OUTPUT_POLICY.into());
     insert_exploration_defaults(expected["train"].as_object_mut().unwrap());
+    insert_circuit_defaults(expected.as_object_mut().unwrap()).unwrap();
     assert_eq!(serde_json::to_value(imported).unwrap(), expected);
     assert_eq!(source["learned_output_policy"], V2_LEARNED_OUTPUT_POLICY);
-    assert!(migrate_v2_config(expected).is_err(), "native v3 sources must use ordinary loading");
+    assert!(migrate_v2_config(expected).is_err(), "native sources must not be accepted by the v2 import");
     source["train"]["refinement_exploration_probability"] = Value::from(0.0);
     assert_eq!(migrate_v2_config(source.clone()).unwrap().train.refinement_exploration_probability, 0.0);
     source["train"]["refinement_exploration_probability"] = Value::from(0.6);
@@ -328,4 +332,250 @@ fn v2_import_rejects_missing_compatible_heads_and_unexpected_parameters() {
     let index=wrong_shape.iter().position(|tensor|tensor.name=="boundary_pair_scorer.weight").unwrap();
     wrong_shape[index].shape=burn::tensor::Shape::new([4,1]);
     assert!(apply_v2_weights(&mut destination(),wrong_shape).is_err());
+}
+
+fn write_v3_source(dir:&Path,config:&RelationExtractorConfig,files:&TokenizerFiles,
+    model:&RelationExtractor,optimizer:&ModuleOptimizer,state:&ResumeState)->BundleManifest {
+    std::fs::create_dir_all(dir).unwrap();
+    let mut value=serde_json::to_value(config).unwrap();
+    value["learned_output_policy"]=Value::String(V3_LEARNED_OUTPUT_POLICY.into());
+    for field in ["circuit_states","circuit_leaf_bound"] {value["denoiser"].as_object_mut().unwrap().remove(field);}
+    value["train"].as_object_mut().unwrap().remove("coupling_loss_weight");
+    std::fs::write(dir.join(CONFIG_FILE),serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    let tensors=model.collect(None,None,false).into_iter()
+        .filter(|tensor|!tensor.name.starts_with("denoiser.joint_circuit.")).collect();
+    Writer::new(tensors).write_to_file(dir.join(WEIGHTS_FILE)).unwrap();
+    optimizer.to_record().save(dir.join(OPTIMIZER_FILE)).unwrap();
+    std::fs::write(dir.join(RESUME_FILE),serde_json::to_vec_pretty(state).unwrap()).unwrap();
+    let model_name=files.model_file_name();
+    std::fs::write(dir.join(&model_name),&files.model_bytes).unwrap();
+    let tokenizer=dre_text::TokenizerConfig {model_file:model_name.clone(),..files.config.clone()};
+    std::fs::write(dir.join(TOKENIZER_CONFIG_FILE),tokenizer.to_json()).unwrap();
+    std::fs::write(dir.join("calibration.json"),b"v3 calibration must not transfer").unwrap();
+    let manifest=BundleManifest {format:BUNDLE_FORMAT.into(),phase:state.phase(),optimizer_steps:state.next_step,
+        relation_prior:"uniform".into(),ablation_switches:BTreeMap::from([
+            ("learned_output_policy".into(),V3_LEARNED_OUTPUT_POLICY.into()),
+            ("refinement_exploration_probability".into(),config.train.refinement_exploration_probability.to_string()),
+            ("refinement_exploration_seed".into(),config.train.refinement_exploration_seed.to_string()),
+            ("refinement_exploration_seed_contract".into(),config.train.refinement_exploration_seed_contract.clone()),
+        ]),
+        files:[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,RESUME_FILE,TOKENIZER_CONFIG_FILE,model_name.as_str(),"calibration.json"]
+            .into_iter().map(|file|FileChecksum {file:file.into(),sha256:checksum(&dir.join(file)).unwrap()}).collect()};
+    std::fs::write(dir.join(MANIFEST_FILE),serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
+    manifest
+}
+
+fn assert_widened_bytes(source:&[u8],destination:&[u8],widening:&WidenedParameter,element_bytes:usize) {
+    let split=widening.input_insertion*widening.source_shape[1]*element_bytes;
+    let added=widening.added_inputs*widening.source_shape[1]*element_bytes;
+    assert_eq!(destination.len(),source.len()+added);
+    assert_eq!(&destination[..split],&source[..split],"hidden and original feature rows stay exact");
+    assert!(destination[split..split+added].iter().all(|&byte|byte==0),"new feature weights/moments are positive zero");
+    assert_eq!(&destination[split+added..],&source[split..],"round-embedding rows must shift, not be overwritten");
+}
+
+fn v3_import_case(device:&Device) {
+    device.seed(731);
+    let (files,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let mut config=fixture_config(&files,&tokenizer);
+    config.train.optimizer.warmup_steps=10;
+    let mut model=config.init(device).unwrap();
+    let old_inputs=config.denoiser.hidden+V3_REMASK_FEATURES+512;
+    model.refinement_decider.mlp.first=LinearConfig::new(old_inputs,512).init(device);
+    let old_first_id=model.refinement_decider.mlp.first.weight.id;
+    let mut optimizer=adamw(&config.train.optimizer);
+    let loss=compatible_loss(&model)+model.refinement_decider.mlp.first.weight.val().square().sum()
+        +model.refinement_decider.mlp.first.bias.as_ref().unwrap().val().sum()
+        +model.refinement_decider.round_embedding.weight.val().sum()
+        +model.denoiser.retained_markers.val().sum();
+    let gradients=GradientsParams::from_grads(loss.backward(),&model);
+    model=optimizer.step(module_learning_rate(0.0002,0.00002,0.0002),model,gradients);
+    let root=std::env::temp_dir().join(format!("dre-joint-circuit-v3-import-{}-{}",std::process::id(),old_first_id.val()));
+    std::fs::create_dir(&root).unwrap();
+    let cleanup=ImportScratch(root.clone());
+    let source=root.join("source");
+    let output=root.join("imported");
+    let mut state=resume_state();
+    state.nonfinite_gradient_retries=6;
+    state.nonfinite_gradient_failures=8;
+    state.schedule_changes.push(ScheduleChange {step:50,phase1_finished_at:3,
+        reason:"source token schedule".into(),checkpoint:"historical-source".into(),
+        old_options:serde_json::json!({"previous":"unchanged"}),new_options:state.recorded_options.clone(),
+        remaining_tokens:900000,phase2_steps:110,initial_learning_rate:0.0001,
+        token_learning_rate:Some(TokenLearningRateSchedule {start_consumed_tokens:10000,peak_learning_rate:0.0002,warmup_tokens:5000}),
+        continue_learning_rate:false});
+    state.nonfinite_gradient_batch=Some(NonfiniteGradientBatch {step:state.next_step,batch_hash:"must-not-transfer".into(),
+        failed_attempts:1,plan_identity:Some("exact-v3-plan".into())});
+    write_v3_source(&source,&config,&files,&model,&optimizer,&state);
+    let rejected=root.join("pending-rejected");
+    assert!(matches!(import_v3_bundle(&source,&rejected,device),
+        Err(BundleError::Format(message)) if message.contains("pending non-finite")));
+    assert!(!rejected.exists(),"pending failure rejection must precede destination creation");
+    state.nonfinite_gradient_batch=None;
+    let manifest=write_v3_source(&source,&config,&files,&model,&optimizer,&state);
+    let manifest_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();
+    assert!(matches!(load_bundle(&source,device),Err(BundleError::Format(message)) if message.contains("--import-v3")));
+    let report=import_v3_bundle(&source,&output,device).unwrap();
+    assert_eq!(report.source_learned_output_policy,V3_LEARNED_OUTPUT_POLICY);
+    assert_eq!(report.source_manifest_sha256,manifest_hash);
+    assert_eq!(report.widened_parameter.param_id,old_first_id.val());
+    assert_eq!(report.widened_parameter.source_shape,vec![old_inputs,512]);
+    assert_eq!(report.widened_parameter.shape,vec![old_inputs+6,512]);
+    assert_eq!(report.widened_parameter.input_insertion,config.denoiser.hidden+112);
+    assert_eq!(report.widened_parameter.added_inputs,6);
+    assert!(report.loader_preserved&&report.schedule_preserved&&report.resume_preserved);
+    assert!(report.model.unused_names.is_empty());
+    assert!(report.model.missing_names.iter().all(|name|name.starts_with("denoiser.joint_circuit.")));
+    assert!(!report.model.missing_names.is_empty());
+    assert!(!report.model.calibration_reused);
+    assert_eq!(report.model.retained_parameter_count,model.num_params()-model.denoiser.joint_circuit.num_params());
+    assert_eq!(report.optimizer.newly_initialized_states,0);
+    assert!(report.optimizer.removed_param_ids.is_empty());
+    assert_eq!(report.learning_rate,state.learning_rate(&config.train.optimizer,state.next_step));
+    assert_eq!(report.next_step,state.next_step);
+    assert_eq!(report.consumed_tokens,state.consumed_tokens);
+    assert!(output.join("circuit_import.json").is_file());
+    let loaded=load_bundle(&output.join("latest"),device).unwrap();
+    let loaded_state=read_resume(&output.join("latest")).unwrap();
+    assert_eq!(serde_json::to_value(&loaded_state).unwrap(),serde_json::to_value(&state).unwrap(),
+        "all loader, LR/token history, counters, options, seeds and selection metadata are preserved");
+    let source_config:Value=serde_json::from_slice(&std::fs::read(source.join(CONFIG_FILE)).unwrap()).unwrap();
+    let mut expected_config=source_config.clone();
+    expected_config["learned_output_policy"]=Value::String(crate::config::LEARNED_OUTPUT_POLICY.into());
+    insert_circuit_defaults(expected_config.as_object_mut().unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&loaded.config).unwrap(),expected_config);
+    assert_eq!(loaded.model.refinement_decider.mlp.first.weight.id,old_first_id);
+    assert_eq!(loaded.config.denoiser.circuit_states,32);
+    assert_eq!(loaded.config.denoiser.circuit_leaf_bound,8.0);
+    assert_eq!(loaded.config.train.coupling_loss_weight,1.0);
+    assert!(!output.join("latest/calibration.json").exists());
+    let source_weights=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap();
+    let destination_weights=Reader::from_file_exact(output.join("latest").join(WEIGHTS_FILE)).unwrap();
+    let source_tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
+    let destination_tensors:BTreeMap<_,_>=Reader::from_file_exact(output.join("latest").join(WEIGHTS_FILE)).unwrap()
+        .into_tensors().unwrap().into_iter().map(|tensor|(tensor.name.clone(),tensor)).collect();
+    assert_eq!(report.model.retained_names.len(),source_tensors.len());
+    for tensor in source_tensors {
+        let destination=&destination_tensors[&tensor.name];
+        assert_eq!(destination.param_id,tensor.param_id,"retained identity {}",tensor.name);
+        assert_eq!(destination.dtype,tensor.dtype,"retained dtype {}",tensor.name);
+        let left=source_weights.tensor_data(&tensor.name).unwrap();
+        let right=destination_weights.tensor_data(&tensor.name).unwrap();
+        if tensor.name==DECIDER_FIRST_WEIGHT {
+            assert_eq!(destination.shape.to_vec(),report.widened_parameter.shape);
+            assert_widened_bytes(left.as_ref(),right.as_ref(),&report.widened_parameter,tensor.dtype.size());
+        } else {
+            assert_eq!(destination.shape,tensor.shape);
+            assert_eq!(left,right,"every existing weight {}",tensor.name);
+        }
+    }
+    let source_adam=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();
+    let destination_adam=Reader::from_file_exact(output.join("latest").join(OPTIMIZER_FILE)).unwrap();
+    assert_eq!(source_adam.metadata(),destination_adam.metadata());
+    assert_eq!(source_adam.scalars(),destination_adam.scalars(),"Adam times/ranks are unchanged");
+    assert_eq!(source_adam.tensor_names(),destination_adam.tensor_names());
+    assert_eq!(report.optimizer.retained_param_ids.iter().copied().collect::<BTreeSet<_>>(),
+        source_adam.metadata().keys().map(|id|id.parse::<u64>().unwrap()).collect());
+    for tensor in Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap().into_tensors().unwrap() {
+        let left=source_adam.tensor_data(&tensor.name).unwrap();
+        let right=destination_adam.tensor_data(&tensor.name).unwrap();
+        if record_id(&tensor.name).unwrap()==old_first_id.val() {
+            assert_widened_bytes(left.as_ref(),right.as_ref(),&report.widened_parameter,tensor.dtype.size());
+        } else {assert_eq!(left,right,"every existing Adam moment {}",tensor.name);}
+    }
+    for id in report.model.initialized_param_ids.values() {
+        assert!(!destination_adam.metadata().contains_key(&id.to_string()),"new circuit moments start at zero lazily");
+    }
+    // A following native Adam update exercises the widened state instead of merely checking its headers.
+    let mut resumed_optimizer=adamw(&config.train.optimizer).load(output.join("latest").join(OPTIMIZER_FILE)).unwrap();
+    let resumed_model=loaded.model;
+    let gradients=GradientsParams::from_grads(resumed_model.refinement_decider.mlp.first.weight.val().sum().backward(),&resumed_model);
+    let resumed_model=resumed_optimizer.step(0.0001,resumed_model,gradients);
+    assert_eq!(resumed_model.refinement_decider.mlp.first.weight.val().dims(),[old_inputs+6,512]);
+    let updated=root.join("updated-adam.bpk");
+    resumed_optimizer.to_record().save(&updated).unwrap();
+    assert_eq!(usize::try_from(Reader::from_file_exact(&updated).unwrap().scalars()
+        [&format!("{}.momentum.time",old_first_id.val())]).unwrap(),2);
+    assert!(import_v3_bundle(&source,&output,device).is_err());
+    assert!(import_v3_bundle(&source,&source.join("child"),device).is_err());
+    assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),manifest_hash);
+    for file in &manifest.files {assert_eq!(checksum(&source.join(&file.file)).unwrap(),file.sha256,"immutable source {}",file.file);}
+    std::fs::write(source.join("calibration.json"),b"changed retired calibration").unwrap();
+    let rejected=root.join("checksum-rejected");
+    assert!(matches!(import_v3_bundle(&source,&rejected,device),Err(BundleError::Checksum {file,..}) if file=="calibration.json"));
+    assert!(!rejected.exists());
+    drop(cleanup);
+}
+
+#[test]
+fn explicit_v3_import_preserves_all_existing_tensors_adam_and_resume() {
+    assert_eq!(Device::default(),Device::ndarray(),"run native Adam import regression with BURN_DEVICE=ndarray");
+    v3_import_case(&Device::ndarray().autodiff());
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn explicit_v3_import_preserves_all_existing_tensors_adam_and_resume_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    assert_eq!(Device::default(),dre_core::gpu_device(),"native Adam restore must use the requested CUDA backend");
+    v3_import_case(&dre_core::gpu_device().autodiff());
+}
+
+#[test]
+fn v3_config_import_changes_only_policy_and_new_circuit_defaults() {
+    let mut source=serde_json::to_value(RelationExtractorConfig::for_tokenizer(
+        TextConfig::new("fixture.model".into(),"0".repeat(64),4099),OntologyConfig::synthetic())).unwrap();
+    source["learned_output_policy"]=Value::String(V3_LEARNED_OUTPUT_POLICY.into());
+    for field in ["circuit_states","circuit_leaf_bound"] {source["denoiser"].as_object_mut().unwrap().remove(field);}
+    source["train"].as_object_mut().unwrap().remove("coupling_loss_weight");
+    let imported=migrate_v3_config(source.clone()).unwrap();
+    let mut expected=source.clone();
+    expected["learned_output_policy"]=Value::String(crate::config::LEARNED_OUTPUT_POLICY.into());
+    insert_circuit_defaults(expected.as_object_mut().unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(imported).unwrap(),expected);
+    assert_eq!(source["learned_output_policy"],V3_LEARNED_OUTPUT_POLICY);
+    for policy in ["learned_output_heads_v2",crate::config::LEARNED_OUTPUT_POLICY,"unrecognized"] {
+        let mut invalid=source.clone();invalid["learned_output_policy"]=Value::String(policy.into());
+        assert!(migrate_v3_config(invalid).is_err());
+    }
+}
+
+#[test]
+fn v3_import_rejects_missing_duplicate_unexpected_and_wrong_shape_parameters() {
+    #[derive(Module,Debug)]
+    struct Denoiser {joint_circuit:Linear}
+    #[derive(Module,Debug)]
+    struct Mlp {first:Linear}
+    #[derive(Module,Debug)]
+    struct Decider {mlp:Mlp}
+    #[derive(Module,Debug)]
+    struct Probe {encoder:Linear,denoiser:Denoiser,refinement_decider:Decider}
+    let device=Device::ndarray().autodiff();
+    let probe=|inputs|Probe {encoder:LinearConfig::new(2,2).init(&device),
+        denoiser:Denoiser {joint_circuit:LinearConfig::new(2,2).init(&device)},
+        refinement_decider:Decider {mlp:Mlp {first:LinearConfig::new(inputs,512).init(&device)}}};
+    let source=probe(2+112+512);
+    let tensors:Vec<_>=source.collect(None,None,false).into_iter()
+        .filter(|tensor|!tensor.name.starts_with("denoiser.joint_circuit.")).collect();
+    let destination=||probe(2+118+512);
+    let (event,widening)=apply_v3_weights(&mut destination(),tensors.clone(),2).unwrap();
+    assert_eq!(widening.input_insertion,114);
+    assert_eq!(widening.added_inputs,6);
+    assert!(event.missing_names.iter().all(|name|name.starts_with("denoiser.joint_circuit.")));
+    for name in ["encoder.weight",DECIDER_FIRST_WEIGHT,"refinement_decider.mlp.first.bias"] {
+        let incomplete=tensors.iter().filter(|tensor|tensor.name!=name).cloned().collect();
+        assert!(apply_v3_weights(&mut destination(),incomplete,2).is_err(),"must not initialize existing source parameter {name}");
+    }
+    let mut duplicate=tensors.clone();duplicate.push(tensors[0].clone());
+    assert!(apply_v3_weights(&mut destination(),duplicate,2).is_err());
+    let mut unexpected=tensors.clone();
+    let mut extra=tensors[0].clone();extra.name="unknown.weight".into();unexpected.push(extra);
+    assert!(apply_v3_weights(&mut destination(),unexpected,2).is_err());
+    let mut wrong_shape=tensors.clone();
+    let first=wrong_shape.iter_mut().find(|tensor|tensor.name==DECIDER_FIRST_WEIGHT).unwrap();
+    first.shape=Shape::new([2+118+512,512]);
+    assert!(apply_v3_weights(&mut destination(),wrong_shape,2).is_err());
+    assert!(apply_v3_weights(&mut destination(),source.collect(None,None,false),2).is_err(),
+        "a source that already has circuit tensors is not the declared v3 architecture");
 }

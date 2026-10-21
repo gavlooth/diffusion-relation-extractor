@@ -288,6 +288,8 @@ mod tests {
         let initial=PointerState::initial(&context,&[[None;4];2]).unwrap();
         let state=dre_relations::SoftState::initial(&plan,&slots,2,None,&device);
         let retained=RetainedAnswer::empty(1,2,2,&device);
+        let joint=dre_relations::joint_circuit::JointCircuitConfig::new(4,2).with_states(2).init(&device);
+        let tables=joint.endpoint_tables(&context);
         let mut outcome_leaves=Vec::new();
         let rounds=(0..8).map(|round| {
             let mut choices=vec![0i32;22];choices[0]=i32::from(round%2==0);
@@ -299,8 +301,7 @@ mod tests {
                 let logits=Tensor::from_data(TensorData::new(values,[1,2,12]),&device).require_grad();
                 outcome_leaves.push(logits.clone());logits
             });
-            RefinementRound {
-                output:PointerStepOutput {annotations:dre_relations::state::StepOutput {
+            let output=PointerStepOutput {annotations:dre_relations::state::StepOutput {
                     relation:Tensor::from_data(TensorData::new(if round%2==0 {vec![0.0,4.0,0.0,0.0]}else{vec![4.0,0.0,0.0,0.0]},[1,2,2]),&device),
                     evidence_start:Tensor::zeros([1,2,2],&device),
                     evidence_end:Tensor::zeros([1,2,2],&device)},
@@ -308,12 +309,16 @@ mod tests {
                         TensorData::new(vec![-4.0,-4.0,4.0,0.0,0.0,0.0],[1,2,3]),&device)),
                         byte:std::array::from_fn(|_|Tensor::zeros([1,2,32],&device)),
                         byte_queries:std::array::from_fn(|_|Tensor::zeros([1,2,4],&device))},
-                    hidden:Tensor::zeros([1,2,4],&device)},
+                    hidden:Tensor::zeros([1,2,4],&device)};
+            let supplied=dre_relations::joint_circuit::CircuitEvidence::empty(1,2,&device);
+            let circuit=joint.call(output.hidden.clone(),output.annotations.relation.clone(),&output.pointers.token,&tables,&slots.slot_valid);
+            let (conditional_relation,conditional_tokens)=circuit.conditional_log_marginals(&supplied,true);
+            RefinementRound {output,circuit,supplied,conditional_relation,conditional_tokens,
                 annotations:state.clone(),pointers:initial.clone(),active:slots.slot_valid.clone(),
                 acceptance_logits:Tensor::full([1,2,8],-1.0,&device),
                 acceptance_eligible:Tensor::from_data(TensorData::new(vec![1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[1,2,4]),&device),
-                outcome_logits,acceptance_features:Tensor::zeros([1,2,112],&device),
-                outcome_features:(round<7).then(||Tensor::zeros([1,2,112],&device)),
+                outcome_logits,acceptance_features:Tensor::zeros([1,2,dre_relations::remask::REMASK_FEATURES],&device),
+                outcome_features:(round<7).then(||Tensor::zeros([1,2,dre_relations::remask::REMASK_FEATURES],&device)),
                 policy_remasked:actions.clone(),remasked:actions,exploration_flipped:Tensor::zeros([1,2,6],&device),
                 observed:Tensor::zeros([1,2,6],&device),argmaxes:Tensor::from_data(TensorData::new(choices,[1,2,11]),&device),
                 retained:retained.snapshot(),accepted:Tensor::zeros([1,2,4],&device),replaced:Tensor::zeros([1,2,4],&device),

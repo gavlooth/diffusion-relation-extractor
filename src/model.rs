@@ -41,6 +41,8 @@ pub struct ParameterInventory {
     pub denoiser: usize,
     /// Included in `denoiser`; exposed separately so refinement capacity is auditable.
     pub retained_context_markers: usize,
+    /// Included in `denoiser`; the normalized joint annotation distribution.
+    pub joint_circuit: usize,
     pub energy: usize,
     pub boundary_pair_scorer: usize,
     pub fact_output_decider: usize,
@@ -84,6 +86,7 @@ impl RelationExtractor {
         let refinement_decider=self.refinement_decider.num_params();
         let learned_output_total=boundary_pair_scorer+fact_output_decider+duplicate_fact_detector+same_entity_linker+refinement_decider;
         ParameterInventory {encoder,pairs,baseline,denoiser,retained_context_markers:self.denoiser.retained_markers.num_params(),
+            joint_circuit:self.denoiser.joint_circuit.num_params(),
             energy,boundary_pair_scorer,fact_output_decider,duplicate_fact_detector,same_entity_linker,
             refinement_decider,learned_output_total,total:encoder+pairs+baseline+denoiser+energy+learned_output_total}
     }
@@ -125,3 +128,29 @@ impl RelationExtractor {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn circuit_inventory_is_in_denoiser_and_total_exactly_once() {
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            crate::config::TextConfig::new("fixture.model".into(),"0".repeat(64),32),
+            crate::config::OntologyConfig::synthetic());
+        config.encoder.backbone.lngram.routes=4;
+        config.encoder.backbone.lngram.bits_per_route=4;
+        config.encoder.backbone.lngram.memory_dim=8;
+        config.encoder.backbone.swiglu.d_ff=64;
+        let model=config.init(&Device::ndarray()).unwrap();
+        let inventory=model.parameter_inventory();
+        let k=config.denoiser.circuit_states;
+        assert_eq!(inventory.joint_circuit,k*(config.denoiser.labels+9*config.denoiser.hidden+4*k+10));
+        assert_eq!(inventory.denoiser,model.denoiser.num_params());
+        assert_eq!(inventory.total,model.num_params());
+        assert_eq!(inventory.total,inventory.encoder+inventory.pairs+inventory.baseline+inventory.denoiser
+            +inventory.energy+inventory.learned_output_total);
+        assert_eq!(inventory.refinement_decider,512*(config.denoiser.hidden+118+512)
+            +512+2*512+512*512+512+2*512+512*8+512*20+20);
+    }
+}

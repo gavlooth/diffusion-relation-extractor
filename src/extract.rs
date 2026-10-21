@@ -365,10 +365,14 @@ impl Extractor {
                 Some(rounds::batch(&self.model,&plan,&context,&pairs,&source_docs,&episode).map_err(ExtractError::Output)?)
             }else{None};
             let last=episode.output.last.as_ref().ok_or_else(||ExtractError::Output("joint pointer episode has no terminal output".into()))?;
-            let (head_plan,head_context,head_pairs,head_last,head_pointers,head_docs,head_retained,final_row)=if let Some(batch)=&batched{
-                (&batch.plan,&batch.context,&batch.pairs,&batch.output,&batch.pointers,batch.documents.as_slice(),&batch.retained,batch.final_row)
-            }else{(&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),&episode.retained,0)};
-            let candidates=self.model.boundary_pair_scorer.candidates(&self.model.denoiser.pointer_head,head_context,head_pointers,head_last,Some(head_retained));
+            let terminal=episode.rounds.last().ok_or_else(||ExtractError::Output("joint pointer episode has no terminal circuit".into()))?;
+            let (head_plan,head_context,head_pairs,head_last,head_pointers,head_docs,head_retained,head_circuit,head_supplied,head_tokens,final_row)=if let Some(batch)=&batched{
+                (&batch.plan,&batch.context,&batch.pairs,&batch.output,&batch.pointers,batch.documents.as_slice(),&batch.retained,
+                    &batch.circuit,&batch.supplied,&batch.conditional_tokens,batch.final_row)
+            }else{(&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),&episode.retained,
+                &terminal.circuit,&terminal.supplied,&terminal.conditional_tokens,0)};
+            let candidates=self.model.boundary_pair_scorer.candidates(&self.model.denoiser.pointer_head,head_context,head_pointers,head_last,
+                head_tokens,Some(head_retained));
             let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}
                 else{let score_gradients=vec![false;candidates.scored_roles.len()];
                     self.model.boundary_pair_scorer.forward(&candidates,&score_gradients)};
@@ -376,7 +380,7 @@ impl Extractor {
                 row:0,document:0,entity,id:metadata.id.clone(),mentions:metadata.mentions.iter().map(|span|(span.start_byte,span.end_byte)).collect(),
                 facts:supplied_facts.map(|facts|facts[entity].clone()),
             }).collect::<Vec<_>>());
-            let prepared=prepare_head_batch(&self.model,&self.config,head_plan,head_pairs,head_context,head_last,
+            let prepared=prepare_head_batch(&self.model,&self.config,head_plan,head_pairs,head_context,head_last,head_circuit,head_supplied,
                 &candidates,&boundary,head_docs,provided_bank.as_deref(),None,Some(head_retained)).map_err(ExtractError::Output)?;
             if profile {eprintln!("{}",serde_json::json!({"kind":"validation_output_heads","id":source_id,
                 "mode":mode,"tokens":t,"queries":plan.slot_count(),"head_queries":head_plan.slot_count(),
@@ -412,7 +416,7 @@ impl Extractor {
             }
             let byte_offsets=boundary.selected_byte_offsets.to_data().try_to_vec_as::<i32>().map_err(|error|ExtractError::Output(error.to_string()))?;
             let evidence=decode(&plan,&episode.output.annotations,usize::MAX,1.0);
-            let retained_filled=episode.retained.filled.to_data().try_to_vec_as::<bool>().map_err(|error|ExtractError::Output(error.to_string()))?;
+            let retained_filled=episode.retained.filled.clone().int().to_data().try_to_vec_as::<i32>().map_err(|error|ExtractError::Output(error.to_string()))?;
             let retained_values=episode.retained.value.to_data().try_to_vec_as::<i32>().map_err(|error|ExtractError::Output(error.to_string()))?;
             let labels=self.config.ontology.labels.len();let mut report_slot_indices=Vec::new();
             for (index,row) in prepared.fact_rows.iter().enumerate().filter(|(_,row)|row.row==final_row){
@@ -439,7 +443,7 @@ impl Extractor {
                     let predicate=self.ontology.find(&self.config.ontology.labels[label]).expect("native positive predicate");
                     overlay.resolve_predicate(slot,predicate,raw_score)
                         .map_err(|error|predicate_output_error(error,row.query,&self.config.ontology.labels[label]))?;
-                    let evidence=if retained_filled[row.query*4+3] {
+                    let evidence=if retained_filled[row.query*4+3]!=0 {
                         let start=retained_values[row.query*11+9] as usize;let end=retained_values[row.query*11+10] as usize;
                         Some(tokens_to_raw(tokenized.tokens(),dre_relations::TokenSpan::new(start,end+1)))
                     }else{evidence[row.query].evidence.map(|span|tokens_to_raw(tokenized.tokens(),span))};

@@ -14,15 +14,25 @@ fn point(token:usize,byte_offset:usize)->PointerEndpoint {PointerEndpoint {token
 fn span(start:PointerEndpoint,end:PointerEndpoint)->SpanTarget {SpanTarget {start,end}}
 fn host<const D:usize>(tensor:&Tensor<D>)->Vec<f32> {tensor.to_data().try_to_vec_as::<f32>().unwrap()}
 fn seeds()->Vec<StdRng> {(0..4).map(|index|StdRng::seed_from_u64(4301+index*71)).collect()}
-// Independent logit-only loss references do not exercise controller actions; their retained state is synthetic.
-fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,plan:&SlotPlan)->QueryRefinement {
+// Independent logit-only loss references do not exercise controller actions.
+// Their circuit is finite and independent of deliberately invalid raw-loss-only logits.
+fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,model:&AnnotationDenoiser,
+    context:&SourcePointerContext,plan:&SlotPlan)->QueryRefinement {
     let device=initial.observed.device();let (batch,slots)=(plan.batch(),plan.slots_per_row());
     let slot_tensors=plan.tensors(&device);
     let annotations=SoftState::initial(plan,&slot_tensors,3,None,&device);
     let observed=observed_fields(&initial);
     let retained=RetainedAnswer::empty(batch,slots,3,&device);
-    let rounds=outputs.into_iter().map(|output|RefinementRound {
-        output,annotations:annotations.clone(),pointers:initial.clone(),
+    let tables=model.joint_circuit.endpoint_tables(context);
+    let supplied=initial.circuit_evidence(&slot_tensors.slot_valid);
+    let rounds=outputs.into_iter().map(|output| {
+        let circuit=model.joint_circuit.call(output.hidden.clone(),Tensor::zeros([batch,slots,3],&device),
+            &std::array::from_fn(|_|Tensor::zeros([batch,slots,context.none+1],&device)
+                .mask_fill(context.outside.clone(),f32::NEG_INFINITY)),&tables,&slot_tensors.slot_valid);
+        let (conditional_relation,conditional_tokens)=circuit.conditional_log_marginals(&supplied,true);
+        RefinementRound {
+        output,circuit,supplied:supplied.clone(),conditional_relation,conditional_tokens,
+        annotations:annotations.clone(),pointers:initial.clone(),
         acceptance_logits:Tensor::zeros([batch,slots,8],&device),acceptance_eligible:Tensor::zeros([batch,slots,4],&device),
         outcome_logits:None,outcome_features:None,
         active:slot_tensors.slot_valid.clone().reshape([batch,slots]),
@@ -31,7 +41,7 @@ fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,plan
         acceptance_features:Tensor::zeros([batch,slots,REMASK_FEATURES],&device),observed:observed.clone(),
         retained:retained.snapshot(),accepted:Tensor::zeros([batch,slots,4],&device),replaced:Tensor::zeros([batch,slots,4],&device),
         argmaxes:Tensor::<3,Int>::zeros([batch,slots,REMASK_FACTORS],&device),
-    }).collect();
+    }}).collect();
     QueryRefinement {rounds,initial_pointers:initial,retained}
 }
 type Fixture=(SourcePointerContext,RelationTargets,Vec<QueryLossDocument>,Vec<[Option<PointerEndpoint>;4]>,Tensor<3>,SlotPlan);
@@ -101,7 +111,7 @@ fn evaluate(model:&AnnotationDenoiser,physical:bool,chunk:usize,device:&Device)-
                 byte:std::array::from_fn(|_|Tensor::full([2,8,32],99.0,device)),byte_queries:bytes.clone().map(|query|query*scale)},
         }
     }).collect();
-    let refinement=synthetic_refinement(outputs,initial,&plan);
+    let refinement=synthetic_refinement(outputs,initial,model,&context,&plan);
     let schedule=DenoiseSchedule {steps:2,eta:0.5,temperature:0.8,slot_chunk:8};let mut rngs=seeds();
     let mut terms=[0.0;4];let mut total=Tensor::zeros([1],device);
     if physical {
@@ -148,7 +158,7 @@ fn exp004_batch_loss_deduplicates_boundaries_and_prepares_rng_once() {
     let device=Device::ndarray().autodiff();
     let model=AnnotationDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4).with_graph_hidden(4).with_labels(3).init(&device);
     let (context,targets,documents,observed,_,plan)=fixture(&model,&device);
-    let refinement=synthetic_refinement(vec![],PointerState::initial(&context,&observed).unwrap(),&plan);
+    let refinement=synthetic_refinement(vec![],PointerState::initial(&context,&observed).unwrap(),&model,&context,&plan);
     let mut actual=seeds();let mut expected=seeds();
     let prepared=PreparedBatchLoss::new(&refinement,&context,&targets,&documents,&mut actual);
     for (document,rng) in documents.iter().zip(&mut expected) {let _=targets.slot_view(document.row,document.queries.clone()).sampled_tensors(&device,rng);}
@@ -168,7 +178,7 @@ fn exp004_batch_mention_segments_keep_stable_logsumexp_and_f64_gradients() {
     let device=Device::ndarray().autodiff();
     let model=AnnotationDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4).with_graph_hidden(4).with_labels(3).init(&device);
     let (context,targets,documents,observed,_,plan)=fixture(&model,&device);
-    let refinement=synthetic_refinement(vec![],PointerState::initial(&context,&observed).unwrap(),&plan);
+    let refinement=synthetic_refinement(vec![],PointerState::initial(&context,&observed).unwrap(),&model,&context,&plan);
     let prepared=PreparedBatchLoss::new(&refinement,&context,&targets,&documents,&mut seeds());
     let values=(0..prepared.boundary_count).map(|index|1000.0f32+(index%7) as f32/10.0).collect::<Vec<_>>();
     let nll=Tensor::<1>::from_data(TensorData::new(values.clone(),[values.len()]),&device).require_grad();
@@ -223,7 +233,7 @@ fn exp004_batch_zero_source_row_and_unknown_later_document_have_finite_zero_mass
         hidden:Tensor::zeros([2,8,4],&device),
         annotations:StepOutput {relation,evidence_start:evidence.clone(),evidence_end:evidence},
         pointers:PointerLogits::empty(2,8,&context),
-    }],PointerState::masked(&context),&plan);
+    }],PointerState::masked(&context),&model,&context,&plan);
     let schedule=DenoiseSchedule {steps:1,eta:0.5,temperature:1.0,slot_chunk:8};
     let mut rngs=seeds();rngs.truncate(2);
     let loss=model.joint_query_batch_loss(refinement,&context,&targets,&documents,&schedule,&mut rngs,65_536);
@@ -264,7 +274,7 @@ fn padding_snapshot(model:&AnnotationDenoiser,padded_rows:usize,device:&Device)-
             pointers:model.pointer_head.logits(hidden,&context,0..slots),
         }
     }).collect();
-    let refinement=synthetic_refinement(outputs,PointerState::initial(&context,&observed).unwrap(),&plan);
+    let refinement=synthetic_refinement(outputs,PointerState::initial(&context,&observed).unwrap(),model,&context,&plan);
     let schedule=DenoiseSchedule {steps:2,eta:0.5,temperature:1.0,slot_chunk:8};let mut rngs=seeds();
     let loss=model.joint_query_batch_loss(refinement,&context,&targets,&documents,&schedule,&mut rngs,65_536);
     let terms=vec![host(&loss.relation)[0],host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]];

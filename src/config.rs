@@ -15,8 +15,8 @@ use dre_text::{Ontology, OverlayError};
 /// Relation labels of the synthetic task, `NO_RELATION` first (label index 0).
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
-/// Native bundles contain retained-answer refinement and the four jointly learned output heads.
-pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v3";
+/// Native bundles contain the joint annotation circuit, retained-answer refinement and learned output heads.
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v4";
 /// Exact indexing contract for the independent, replayable refinement exploration stream.
 pub const REFINEMENT_EXPLORATION_SEED_CONTRACT: &str = "update_example_document_slot_round_field_v1";
 
@@ -168,6 +168,9 @@ pub struct TrainConfig {
     /// Re-DocRED-only auxiliary loss over every annotated mention boundary.
     #[config(default = 1.0)]
     pub mention_boundary_loss_weight: f64,
+    /// Joint annotation likelihood correction, averaged over refinement calls and documents.
+    #[config(default = 1.0)]
+    pub coupling_loss_weight: f64,
     #[config(default = 0.1)]
     pub energy_rank_weight: f64,
     #[config(default = 1.0)]
@@ -297,6 +300,10 @@ impl RelationExtractorConfig {
         if self.train.refinement_exploration_seed_contract != REFINEMENT_EXPLORATION_SEED_CONTRACT {
             return Err(ConfigError::Train("unsupported refinement exploration seed contract".into()));
         }
+        if self.denoiser.circuit_states == 0 || !self.denoiser.circuit_leaf_bound.is_finite()
+            || self.denoiser.circuit_leaf_bound <= 0.0 || self.denoiser.circuit_leaf_bound > 8.0 {
+            return Err(ConfigError::Train("circuit states must be positive and the leaf bound in (0, 8] for FP32 normalizers".into()));
+        }
         self.encoder.validate().map_err(|error| ConfigError::Encoder(error.to_string()))?;
         let check = |what, expected: usize, found: usize| {
             if expected == found { Ok(()) } else { Err(ConfigError::Mismatch { what, expected, found }) }
@@ -336,6 +343,7 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("invalid guidance candidates, solver limits or energy scale".into()));
         }
         for (name, weight) in [("pointer", self.train.pointer_loss_weight), ("mention boundary", self.train.mention_boundary_loss_weight),
+            ("coupling", self.train.coupling_loss_weight),
             ("energy", self.train.energy_rank_weight), ("energy margin", self.train.energy_rank_margin)] {
             if !weight.is_finite() || weight < 0.0 { return Err(ConfigError::Train(format!("invalid {name} weight {weight}"))); }
         }
@@ -417,6 +425,8 @@ mod tests {
         assert!(serde_json::from_value::<RelationExtractorConfig>(value).is_err(),"old native architecture must not initialize new heads silently");
         config.learned_output_policy="learned_output_heads_v2".into();
         assert!(matches!(config.validate(),Err(ConfigError::Train(_))),"v2 checkpoints require explicit verified import");
+        config.learned_output_policy="learned_output_heads_v3".into();
+        assert!(matches!(config.validate(),Err(ConfigError::Train(_))),"v3 checkpoints require explicit verified import");
         config.learned_output_policy="pre_learned_outputs".into();
         assert!(matches!(config.validate(),Err(ConfigError::Train(_))));
         config.learned_output_policy=LEARNED_OUTPUT_POLICY.into();
@@ -480,4 +490,31 @@ mod tests {
         assert_eq!(restored.train.denoiser.no_relation_label,config.train.denoiser.no_relation_label);
     }
 
+    #[test]
+    fn circuit_configuration_defaults_round_trip_and_rejects_invalid_values() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
+        assert_eq!(config.denoiser.circuit_states,32);
+        assert_eq!(config.denoiser.circuit_leaf_bound,8.0);
+        assert_eq!(config.train.coupling_loss_weight,1.0);
+        let restored:RelationExtractorConfig=serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.denoiser.circuit_states,32);
+        assert_eq!(restored.denoiser.circuit_leaf_bound,8.0);
+        assert_eq!(restored.train.coupling_loss_weight,1.0);
+        let mut invalid=config.clone();invalid.denoiser.circuit_states=0;
+        assert!(invalid.validate().is_err());
+        for value in [0.0,-1.0,f64::NAN,f64::INFINITY] {
+            let mut invalid=config.clone();invalid.denoiser.circuit_leaf_bound=value;
+            assert!(invalid.validate().is_err());
+        }
+        for value in [-1.0,f64::NAN,f64::INFINITY] {
+            let mut invalid=config.clone();invalid.train.coupling_loss_weight=value;
+            assert!(invalid.validate().is_err());
+        }
+        let mut disabled=config;disabled.train.coupling_loss_weight=0.0;
+        disabled.validate().unwrap();
+    }
+
 }
+

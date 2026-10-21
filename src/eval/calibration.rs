@@ -16,8 +16,8 @@ pub const CALIBRATION_FORMAT_VERSION:u32=5;
 pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
     let schedule=config.schedule();
     let refinement=serde_json::json!({"mode":"retained_answers_and_outcome_trained_remasking","rounds":8,
-        "features":"raw_factor_summaries_observations_visibilities_retained_filled_agreement_age_token_support",
-        "summary_width":112,"retained_factor_stats":72,"round_embedding":512,
+        "features":"raw_factor_summaries_observations_visibilities_retained_filled_agreement_age_token_support_joint_dependencies",
+        "summary_width":118,"retained_factor_stats":72,"round_embedding":512,
         "hidden_layers":2,"width":512,"activation":"GELU_LN_dropout_0.1",
         "acceptance":"eight_prebuffer_forwards_accept_or_replace_ge_zero_coherent_complete_spans",
         "outcomes":"seven_postbuffer_forwards_remask_iff_q_remask_gt_q_keep_ties_keep",
@@ -26,16 +26,21 @@ pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
         "training":"eight_live_calls_taken_arm_only_first_call_policy_assignment",
         "inference":"eight_live_calls_no_exploration_no_settlement"});
     let definitions=serde_json::to_vec(&config.guidance.constraint_specs).expect("constraint definitions serialize");
-    let policy=serde_json::json!({"version":7,"learned_output_policy":config.learned_output_policy,
-        "candidate_policy":"length_scaled_learned_queries_exp004_heads_20261019",
+    let policy=serde_json::json!({"version":8,"learned_output_policy":config.learned_output_policy,
+        "candidate_policy":"length_scaled_joint_annotation_queries_exp004_a4_20261021",
         "refinement":refinement,"schedule":{"steps":schedule.steps,"eta":schedule.eta,"temperature":schedule.temperature,"slot_chunk":schedule.slot_chunk},
+        "joint_circuit":{"states":config.denoiser.circuit_states,"leaf_bound":config.denoiser.circuit_leaf_bound,
+            "coupling_loss_weight":config.train.coupling_loss_weight,
+            "proposals":"greedy_chain_R_SS_SE_OS_OE_given_supplied",
+            "feedback":"conditional_marginals_supplied_and_other_visible_retained_values_exclude_own",
+            "dependencies":"five_conditional_minus_marginal_log_probabilities_and_joint_minus_factorized_log_probability"},
         "guidance":{"energy_enabled":config.guidance.energy_enabled,"energy_rerank_candidates":config.guidance.energy_rerank_candidates,
             "max_component_slots":config.guidance.max_component_slots,"max_assignments":config.guidance.max_assignments,
             "max_total_assignments":config.guidance.max_total_assignments},
         "constraint_definitions_sha256":sha256_hex(&sha256(&definitions)),
-        "pointer_policy":"unobserved_top8_start_x_top8_end_plus_none_65_joint_span_argmax;masked_invalid_utf8_or_order;external_observed_roles_bypass;retained_roles_exact_span_plus_NONE_or_NONE_only_unobserved_scored_with_writing_call_stats;retained_non_NR_label_fixed_with_learned_rejection;retained_evidence_exact_pair",
+        "pointer_policy":"joint_conditional_top8_start_x_top8_end_plus_none_65_joint_span_argmax;masked_invalid_utf8_or_order;external_observed_roles_bypass;retained_roles_exact_span_plus_NONE_or_NONE_only_unobserved_scored_with_writing_call_stats;retained_non_NR_label_fixed_with_learned_rejection;retained_evidence_exact_pair",
         "entropy_policy":"exact_zero_mass_selection_before_log;positive_probabilities_unclamped;invalid_nonfinite_inputs_preserved;observed_pointer_field_entropy_constant_zero",
-        "output_heads":{"width":512,"mlp_layers":3,"fact_feature_scalars":27,"probability_convention":"proposal_or_retained_writing_call_relation_softmax_and_boundary_head_probabilities;no_duplicate_logits",
+        "output_heads":{"width":512,"mlp_layers":3,"fact_feature_scalars":27,"probability_convention":"joint_relation_given_chosen_spans_or_retained_writing_call_relation_posterior_and_boundary_head_probabilities;no_duplicate_logits",
             "fact":"sigmoid_ge_half;unretained_positive_label_argmax;retained_label_no_substitution;retained_NR_no_fact_row;no_NR_posterior_gate;no_head_temperature",
             "duplicate":"predicted_symmetric_links_ge_half;connected_components;maximum_fact_probability_then_source_index",
             "same_entity":"predicted_symmetric_links_ge_half;connected_components;no_byte_or_string_equality_merge;provided_groups_observed"},
@@ -430,6 +435,15 @@ mod tests {
         assert_ne!(posterior_policy_sha256(&changed),identity);
         changed=config.clone();
         changed.train.refinement_exploration_seed_contract.push_str("_changed");
+        assert_ne!(posterior_policy_sha256(&changed),identity);
+        changed=config.clone();
+        changed.denoiser.circuit_states+=1;
+        assert_ne!(posterior_policy_sha256(&changed),identity);
+        changed=config.clone();
+        changed.denoiser.circuit_leaf_bound=4.0;
+        assert_ne!(posterior_policy_sha256(&changed),identity);
+        changed=config.clone();
+        changed.train.coupling_loss_weight=0.5;
         assert_ne!(posterior_policy_sha256(&changed),identity);
     }
     #[test]

@@ -5,11 +5,12 @@ use burn::tensor::{DType, activation::softmax};
 use crate::learned_output::{LearnedOutputMlp, LEARNED_OUTPUT_WIDTH,
     output_row_logits, probability_entropy};
 use crate::pointer::{PointerState, PointerStepOutput, SourcePointerContext};
+use crate::joint_circuit::{CIRCUIT_FIELDS, CIRCUIT_FEATURES};
 
 pub const REMASK_FIELDS: usize = 6;
 pub const REFINEMENT_ROUNDS: usize = 8;
 pub const REMASK_FACTORS: usize = 11;
-pub const REMASK_FEATURES: usize = 112;
+pub const REMASK_FEATURES: usize = 112 + CIRCUIT_FEATURES;
 pub const FACTOR_FEATURES: usize = 90;
 pub const RETAINED_FIELDS: usize = 4;
 pub const RETAINED_STATS: usize = 72;
@@ -25,19 +26,20 @@ pub struct RemaskFrame {
     none: [Option<usize>; REMASK_FACTORS],
 }
 impl RemaskFrame {
-    /// Raw current head probabilities, with supplied boundary values fixed exactly.
-    /// No second neural byte prediction or terminal output head is evaluated here.
+    /// Current head probabilities and joint circuit proposals, with supplied boundaries fixed exactly.
+    /// Byte logits have already been recomputed at the circuit's selected tokens.
     pub fn from_output(output: &PointerStepOutput, observed: &PointerState,
-        no_relation: usize, none_token: usize, valid: &Tensor<2>) -> Self {
+        no_relation: usize, none_token: usize, valid: &Tensor<2>, decoded: &Tensor<3, Int>) -> Self {
         let [b, m, byte_classes] = output.pointers.byte[0].dims();
         let device = output.hidden.device();
         assert_eq!(valid.dims(), [b, m]);
+        assert_eq!(decoded.dims(), [b, m, CIRCUIT_FIELDS]);
         let invalid = valid.clone().lower_elem(0.5).unsqueeze_dim(2);
         let normalize = |logits: &Tensor<3>| softmax(
             logits.clone().cast(DType::F32).mask_fill(invalid.clone(), 0.0), 2)
             .mask_fill(invalid.clone(), 0.0);
-        let bytes = Tensor::<1, Int>::arange(0..byte_classes as i64, &device)
-            .reshape([1, 1, byte_classes]).expand([b, m, byte_classes]);
+        let bytes = crate::plan::int((0..byte_classes).map(|offset|offset as i32).collect(),
+            [1, 1, byte_classes], &device).expand([b, m, byte_classes]);
         let token: [Tensor<3>; 4] = std::array::from_fn(|field| {
             let fixed = observed.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5);
             normalize(&output.pointers.token[field].clone().mask_fill(fixed.clone(),0.0))
@@ -51,20 +53,18 @@ impl RemaskFrame {
             normalize(&output.pointers.byte[field].clone().mask_fill(fixed.clone(),0.0))
                 .mask_where(fixed.expand([b, m, byte_classes]), one_hot).mask_fill(invalid.clone(), 0.0)
         });
-        // Cache the actual raw-head choices once. In particular, byte heads use raw token-logit argmax;
-        // taking argmax after rounded softmax probabilities could break that tie correspondence.
         let choice = |logits: &Tensor<3>| logits.clone().cast(DType::F32).mask_fill(invalid.clone(), 0.0).argmax(2);
         let token_choices: [Tensor<3, Int>; 4] = std::array::from_fn(|field| {
             let fixed = observed.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5);
-            choice(&output.pointers.token[field].clone().mask_fill(fixed.clone(),0.0))
-                .mask_where(fixed, observed.token[field].clone().argmax(2))
+            decoded.clone().slice([0..b, 0..m, field + 1..field + 2])
+                .mask_where(fixed, observed.token[field].clone().mask_fill(invalid.clone(),0.0).argmax(2))
         });
         let byte_choices: [Tensor<3, Int>; 4] = std::array::from_fn(|field| {
             let fixed = observed.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5);
             choice(&output.pointers.byte[field].clone().mask_fill(fixed.clone(),0.0)).mask_where(fixed,
                 observed.observed_offsets.clone().slice([0..b, 0..m, field..field + 1]))
         });
-        let choices = Tensor::cat(vec![choice(&output.annotations.relation),
+        let choices = Tensor::cat(vec![decoded.clone().slice([0..b, 0..m, 0..1]),
             token_choices[0].clone(), byte_choices[0].clone(), token_choices[1].clone(), byte_choices[1].clone(),
             token_choices[2].clone(), byte_choices[2].clone(), token_choices[3].clone(), byte_choices[3].clone(),
             choice(&output.annotations.evidence_start), choice(&output.annotations.evidence_end)], 2)
@@ -447,10 +447,13 @@ mod tests {
             observed_offsets:Tensor::zeros([1,2,4],&device)};
         let valid=Tensor::from_data([[1.0f32,0.0]],&device);let invalid=valid.clone().lower_elem(0.5).unsqueeze_dim(2);
         let observed=observed_fields(&pointers).mask_fill(invalid.clone(),0.0);
-        let frame=RemaskFrame::from_output(&output,&pointers,0,1,&valid);
+        let decoded=crate::plan::int(vec![0;10],[1,2,5],&device);
+        let frame=RemaskFrame::from_output(&output,&pointers,0,1,&valid,&decoded);
         let base=frame.features(None,&observed).mask_fill(invalid.clone(),0.0);
-        let features=RetainedAnswer::empty(1,2,2,&device).features(&frame,base,Tensor::zeros([1,2,6],&device));
-        assert!(host(&features).iter().all(|value|value.is_finite()));assert_eq!(&host(&features)[112..],&[0.0;112]);
+        let base_features=RetainedAnswer::empty(1,2,2,&device).features(&frame,base,Tensor::zeros([1,2,6],&device));
+        let features=Tensor::cat(vec![base_features,Tensor::zeros([1,2,CIRCUIT_FEATURES],&device)],2);
+        assert!(host(&features).iter().all(|value|value.is_finite()));
+        assert_eq!(&host(&features)[REMASK_FEATURES..],&[0.0;REMASK_FEATURES]);
         let prediction=head.acceptance(hidden.clone().mask_fill(invalid,0.0),features,0);
         let loss=binary_bce(prediction.reshape([16]),&KnownBinaryTargets {labels:vec![1.0;16],weights:[vec![1.0;8],vec![0.0;8]].concat()});
         let gradients=loss.backward();
