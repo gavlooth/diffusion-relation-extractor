@@ -1,5 +1,28 @@
 # Production training on DGX Spark
 
+## Automatic resume watchdog, 21 October 2026
+
+`scripts/prod_autoresume.py` runs every two minutes from the user timer `dre-prod-autoresume.timer`
+(installed with `python3 scripts/prod_autoresume.py install`; lingering is enabled, so it runs without a login).
+It reads the installed `dre-prod-training.service` to find the current run and acts only when that unit has
+**failed** (a deliberate `systemctl stop` leaves it inactive and is never undone):
+
+- **Exit 78 with a pending non-finite-gradient record:** starts `<run>-rN` from a read-only copy of `latest`
+  with the record moved to `autoresume-provenance.json`, same binary, options, kernel environment and token
+  endpoint, so the failed batch is retried once in a fresh process (the manual procedure used for 6270–6468).
+- **Same batch fails again after such a retry:** pauses instead of looping.
+- **Failed without a pending record** (systemd's own three restarts in ten minutes are used up): resets and
+  restarts the same run from its latest checkpoint.
+- **Post-failure gradient diagnostics still running 20 minutes after retry exhaustion:** kills the trainer
+  (they hung on out-of-memory re-splits at 6468); the next check then resumes.
+- At most eight new runs or restarts per 24 hours, then it pauses.
+
+Every action is appended to `runs/prod/autoresume.jsonl`. Pausing: `touch runs/prod/AUTORESUME_PAUSED`
+(delete the file to re-enable; the watchdog also creates it when it gives up and writes the reason in it).
+Verified with a dry run against copies of the step-6468 failure state (systemd and service calls faked): new
+run with the endpoint preserved at 112,222,821 tokens, pause on a repeated batch, kill of hung diagnostics,
+restart without a pending record.
+
 ## Stop at 6468 on the unbatched binary, 21 October 2026
 
 The rollback run `exp004-a4e-20261021` (binary `83116fa3…`) validated at 6450 (proposed F1 **0.1421**), then
