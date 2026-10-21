@@ -1,5 +1,23 @@
 # Production training on DGX Spark
 
+## EXP-004-A4 continuation with batched coupling loss, 21 October 2026
+
+**Current status:** `runs/prod/exp004-a4b-20261021` is training from step 6232 of `exp004-a4-20261021`
+(copy `source/latest-6232`, hash-verified, read-only), started about 14:50 UTC. Trainer SHA-256
+`35cd486015455a67346822096b7417ea47a45e2f1d3de888c1e29f5be0966b82`; CubeCL environment `dre-a4-trial-20261021`;
+`checkpoint_minutes` 5 (was 1; user approved: ~3 s per save, ~2.6% of training time at one-minute saves).
+34,867,680 tokens remain to the unchanged endpoint 112,222,821.
+
+**Why:** A4 updates were 1.5× (light batches) to 3.6× (4-microbatch batches) slower than A3, and the gap grew
+with documents per batch. The coupling loss built a separate small graph for every refinement call ×
+document (about 20 operations per field, uploads and a forward/backward chain each), multiplying kernel
+launches. It is now one batched graph per call over all documents, with each document's groups weighted
+`1/groups` so the loss value is unchanged.
+
+**Replay of production steps 6074–6093 (same batches, same kernel cache):** losses equal to 4–5 digits;
+after three warmup updates (new kernel shapes), steps 6077–6093 took 691 s instead of 966 s (**1.40×**);
+4–5-microbatch updates 90–103 s → 48–68 s. Evidence: `runs/exp/a4-coupling-speed-20261021/trial`.
+
 ## EXP-004-A4 deployment, 21 October 2026
 
 **Current status:** `runs/prod/exp004-a4-20261021` is training since 09:05:40 UTC, from a v4 import
@@ -18,6 +36,16 @@ measured in production.
 
 **A3 at the switch:** the A3 run trained 6000–6073 after the 6000 validation (proposed F1 0.0839) and was stopped
 cleanly; it is resumable from its `latest`.
+
+**Step-6150 native validation (first A4 production validation, 77 updates after the switch):** proposed
+strict F1 **0.1050** (TP 80, FP 35, FN 1,329; precision 0.70, recall 0.057). False negatives: 849 span
+never decoded, 277 never paired, 203 wrong relation or rejected; span recall 1,275/3,299, pair coverage
+520/1,340. A3 for reference: 0.0773 at 5850 (TP 58), 0.0839 at 6000 (TP 63). Single 216-document
+validation, not matched for training length; one point, not yet a trend.
+
+**Steady-state cost:** last 60 updates median 60.9 s and 114 tok/s overall, against A3's last 60 at 33.1 s and
+172 tok/s: about 1.5× slower per token. At this rate the remaining ~36 M tokens take roughly 88 hours of
+updates (A3: ~58 hours), plus validations (~20 minutes each).
 
 ## EXP-004-A3 deployment, 20 October 2026
 

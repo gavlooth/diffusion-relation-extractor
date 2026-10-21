@@ -70,6 +70,15 @@ struct LeafTable {
 
 
 impl LeafTable {
+    /// One `[count, K]` term per gold alternative: `row` names the source row of its query
+    /// (ignored for the shared relation table), `value` its already-validated coordinate.
+    fn selected_rows(&self, row: Tensor<1, Int>, value: Tensor<1, Int>, detached: bool) -> Tensor<2> {
+        let [rows, positions, states] = self.shifted.dims();
+        let flat = computation(&self.shifted, detached).reshape([rows * positions, states]);
+        let index = if rows == 1 { value } else { row.mul_scalar(positions as i32) + value };
+        flat.select(0, index)
+    }
+
     /// Callers remove unknown, missing and out-of-axis coordinates before this selection.
     fn selected(&self, values: Tensor<3, Int>, detached: bool) -> Tensor<3> {
         let [batch, queries, _] = values.dims();
@@ -135,12 +144,22 @@ pub struct GoldCombinations {
     pub values: Tensor<2, Int>,
     pub group: Tensor<1, Int>,
     pub groups: usize,
+    /// Weight of each group's term in the summed loss (one by default).
+    pub group_weight: Tensor<1>,
     host_query: std::sync::Arc<Vec<i64>>,
     host_group: std::sync::Arc<Vec<i64>>,
 }
 
 impl GoldCombinations {
     pub fn from_host(query: Vec<i64>, values: Vec<i64>, group: Vec<i64>, groups: usize, device: &Device) -> Self {
+        Self::from_host_weighted(query, values, group, groups, vec![1.0; groups], device)
+    }
+
+    /// As [`Self::from_host`], with an explicit per-group weight in the summed loss.
+    pub fn from_host_weighted(query: Vec<i64>, values: Vec<i64>, group: Vec<i64>, groups: usize,
+        group_weight: Vec<f32>, device: &Device) -> Self {
+        assert_eq!(group_weight.len(), groups);
+        assert!(group_weight.iter().all(|weight| weight.is_finite() && *weight >= 0.0));
         let count = query.len();
         assert_eq!(values.len(), count * CIRCUIT_FIELDS);
         assert_eq!(group.len(), count);
@@ -162,7 +181,8 @@ impl GoldCombinations {
         let indices = |values: Vec<i64>| values.into_iter().map(|value| i32::try_from(value).expect("circuit index fits i32")).collect();
         Self { host_query: std::sync::Arc::new(query.clone()), host_group: std::sync::Arc::new(group.clone()),
             query: int(indices(query), [count], device), values: int(indices(values), [count, CIRCUIT_FIELDS], device),
-            group: int(indices(group), [count], device), groups }
+            group: int(indices(group), [count], device), groups,
+            group_weight: crate::plan::float(group_weight, [groups], device) }
     }
 }
 
@@ -426,40 +446,8 @@ impl CircuitCall {
         }
         assert!(gold.host_query.iter().all(|&query| query >= 0 && (query as usize) < batch * queries),
             "gold combinations must address the call's actual flat query axis");
-        let device = self.initial.device();
-        let mut loss = Tensor::zeros([1], &device);
-        for row in 0..batch {
-            let alternatives: Vec<usize> = gold.host_query.iter().enumerate()
-                .filter_map(|(index, &query)| ((query as usize) / queries == row).then_some(index)).collect();
-            if alternatives.is_empty() { continue; }
-            let selected: Vec<usize> = alternatives.iter().map(|&index| gold.host_query[index] as usize % queries)
-                .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-            let groups: Vec<i64> = alternatives.iter().map(|&index| gold.host_group[index])
-                .collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-            let indices = int(selected.iter().map(|&query| query as i32).collect(), [selected.len()], &device);
-            let mut call = self.slot_view(row, 0..queries);
-            for leaf in &mut call.leaves {
-                leaf.log_probability = leaf.log_probability.clone().select(1, indices.clone());
-                leaf.log_normalizer = leaf.log_normalizer.clone().select(1, indices.clone());
-            }
-            call.initial = call.initial.select(1, indices.clone());
-            call.transitions = call.transitions.map(|transition| transition.select(1, indices.clone()));
-            call.missing = call.missing.select(1, indices.clone());
-            let evidence = CircuitEvidence {
-                values: supplied.values.clone().slice([row..row + 1]).select(1, indices.clone()),
-                known: supplied.known.clone().slice([row..row + 1]).select(1, indices),
-            };
-            let query: Vec<i64> = alternatives.iter().map(|&index| selected.binary_search(&(gold.host_query[index] as usize % queries)).unwrap() as i64).collect();
-            let group: Vec<i64> = alternatives.iter().map(|&index| groups.binary_search(&gold.host_group[index]).unwrap() as i64).collect();
-            let local = GoldCombinations {
-                query: int(query.iter().map(|&value| value as i32).collect(), [alternatives.len()], &device),
-                values: gold.values.clone().select(0, int(alternatives.iter().map(|&value| value as i32).collect(), [alternatives.len()], &device)),
-                group: int(group.iter().map(|&value| value as i32).collect(), [alternatives.len()], &device),
-                groups: groups.len(), host_query: std::sync::Arc::new(query), host_group: std::sync::Arc::new(group),
-            };
-            loss = loss + call.coupling_loss_known(&local, &evidence).0;
-        }
-        (loss, gold.groups)
+        // One batched graph for every row and document: per-document graphs multiplied kernel launches.
+        self.coupling_loss_known(gold, supplied)
     }
 
     fn coupling_loss_known(&self, gold: &GoldCombinations, supplied: &CircuitEvidence) -> (Tensor<1>, usize) {
@@ -473,6 +461,8 @@ impl CircuitCall {
         let supplied = self.evidence(supplied);
         // Only host-selected known queries enter likelihood arithmetic. Select backward
         // scatters exact zeros to finite unknown rows of the shared call graph.
+        let row = int(gold.host_query.iter().map(|&query| i32::try_from(query as usize / queries).expect("row fits i32")).collect(),
+            [count], &device);
         let known = supplied.known.clone().reshape([batch * queries, CIRCUIT_FIELDS]).select(0, gold.query.clone());
         let supplied_values = supplied.values.clone().reshape([batch * queries, CIRCUIT_FIELDS]).select(0, gold.query.clone());
         let consistent = supplied_values.equal(gold.values.clone()).bool_or(known.clone().bool_not()).int()
@@ -481,7 +471,6 @@ impl CircuitCall {
         let mut invalid_tuple = missing.clone();
         let mut baseline = Tensor::zeros([count, 1], &device);
         let mut emissions = Vec::with_capacity(CIRCUIT_FIELDS);
-        assert_eq!(batch, 1);
         for field in 0..CIRCUIT_FIELDS {
             let leaf = &self.leaves[field];
             let classes = leaf.log_probability.dims()[2];
@@ -492,8 +481,8 @@ impl CircuitCall {
             let value = value.mask_fill(unused.clone(), 0);
             let probability = leaf.log_probability.clone().reshape([batch * queries, classes]).select(0, gold.query.clone())
                 .gather(1, value.clone()).mask_fill(unused.clone(), 0.0);
-            let table = leaf.table.selected(value.reshape([1, count, 1]), false)
-                .reshape([count, states]).mask_fill(unused.clone(), 0.0);
+            let table = leaf.table.selected_rows(row.clone(), value.clone().reshape([count]), false)
+                .mask_fill(unused.clone(), 0.0);
             let normalizer = leaf.log_normalizer.clone().reshape([batch * queries, states]).select(0, gold.query.clone()).mask_fill(unused.clone(), 0.0);
             emissions.push(probability.clone() + table - normalizer);
             baseline = baseline + probability.mask_fill(known.clone().slice([0..count, field..field + 1]).bool_or(unused), 0.0);
@@ -522,7 +511,7 @@ impl CircuitCall {
             // Entirely invalid groups contribute exactly zero, including their adjoints.
             (total.mask_fill(absent.clone(), 1.0).log() + maximum).mask_fill(absent, 0.0)
         };
-        ((reduce(factorized) - reduce(joint)).sum(), gold.groups)
+        (((reduce(factorized) - reduce(joint)) * gold.group_weight.clone()).sum(), gold.groups)
     }
 
     pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {

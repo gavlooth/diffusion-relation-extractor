@@ -157,13 +157,20 @@ fn assignment_mismatches(first:&QueryMatching,last:&QueryMatching,queries:usize)
 
 type CouplingSpans=BTreeMap<(usize,usize,usize),Vec<SpanTarget>>;
 
+/// Host lists of every packed document's gold alternatives, merged so the coupling loss runs as
+/// one batched graph per call. Each document's groups weigh `1/groups`, as a per-document mean.
+#[derive(Default)]
+struct CouplingGoldHost {owners:Vec<i64>,values:Vec<i64>,group:Vec<i64>,weight:Vec<f32>}
+
 /// One group per fully known call-eight content target, selected before any circuit arithmetic.
 /// Span alternatives remain paired mentions; byte aliases that name the same circuit tuple count once.
 fn coupling_gold(context:&SourcePointerContext,targets:&RelationTargets,spans:&CouplingSpans,
-    document:&PackedDocument,observed:&[[Option<PointerEndpoint>;4]])->Option<GoldCombinations> {
+    document:&PackedDocument,observed:&[[Option<PointerEndpoint>;4]],merged:&mut CouplingGoldHost) {
     let [batch,queries,_]=context.prior.dims();
     assert_eq!(observed.len(),batch*queries);
-    let mut owners=Vec::new();let mut values=Vec::new();let mut group=Vec::new();let mut groups=0;
+    let first_group=merged.weight.len();
+    let mut groups=0;
+    let (owners,values,group)=(&mut merged.owners,&mut merged.values,&mut merged.group);
     for query in document.queries.clone() {
         let flat=document.row*queries+query;
         if context.slot_documents[document.row][query]!=Some(document.document)||targets.relation_weight(flat)<=0.0 {continue;}
@@ -185,11 +192,11 @@ fn coupling_gold(context:&SourcePointerContext,targets:&RelationTargets,spans:&C
         for &label in targets.labels(flat) {for &(ss,se) in &mentions[0] {for &(os,oe) in &mentions[1] {
             owners.push(flat as i64);
             values.extend([label as i64,ss as i64,se as i64,os as i64,oe as i64]);
-            group.push(groups as i64);
+            group.push((first_group+groups) as i64);
         }}}
         groups+=1;
     }
-    (groups>0).then(||GoldCombinations::from_host(owners,values,group,groups,&context.values.device()))
+    merged.weight.extend(std::iter::repeat_n(1.0/groups.max(1) as f32,groups));
 }
 
 
@@ -478,19 +485,21 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         let mut rngs=packed_indices.iter().map(|&packed|StdRng::seed_from_u64(
             seed(rng_seed,step,documents[packed].example))).collect::<Vec<_>>();
         profile::finish_host(targets_profile);
-        let coupling_gold=packed_indices.iter().filter_map(|&packed|
-            coupling_gold(&context,&targets,&coupling_spans,&documents[packed],&observed)).collect::<Vec<_>>();
-        let coupling_known=coupling_gold.iter().map(|gold|gold.groups).sum::<usize>();
+        let mut merged=CouplingGoldHost::default();
+        for &packed in &packed_indices {coupling_gold(&context,&targets,&coupling_spans,&documents[packed],&observed,&mut merged);}
+        let coupling_known=merged.weight.len();
         result.coupling_known_queries+=coupling_known;
         if coupling_known>0&&config.train.coupling_loss_weight>0.0 {
             let coupling_profile=profile::begin("joint_annotation_coupling_loss",
                 profile::Context {supervised:Some(coupling_known),..mode_context});
+            let gold=GoldCombinations::from_host_weighted(merged.owners,merged.values,merged.group,coupling_known,
+                merged.weight,&context.values.device());
             let mut coupling=Tensor::zeros([1],device);
-            for round in &refinement.rounds {for gold in &coupling_gold {
-                let (loss,groups)=round.circuit.coupling_loss_from_call(gold,&round.supplied);
+            for round in &refinement.rounds {
+                let (loss,groups)=round.circuit.coupling_loss_from_call(&gold,&round.supplied);
                 assert_eq!(groups,gold.groups,"host-selected gold groups must survive supplied evidence");
-                coupling=coupling+loss/groups as f64;
-            }}
+                coupling=coupling+loss;
+            }
             result.coupling=result.coupling+coupling*(config.train.coupling_loss_weight
                 /(refinement.rounds.len()*logical_documents.max(1)) as f64);
             result.supervised+=coupling_known;
@@ -588,11 +597,10 @@ mod exp004_tests {
         observed[3]=[Some(endpoint(0)),Some(endpoint(1)),Some(endpoint(2)),Some(endpoint(3))];
         observed[4]=[Some(endpoint(0)),Some(endpoint(1)),None,None];
         observed[5]=[Some(endpoint(6)),Some(endpoint(7)),None,None];
-        let gold=coupling_gold(&context,&targets,&spans,&document,&observed).unwrap();
-        assert_eq!(gold.groups,2,"unknown relation, missing role, partial supplied, and inconsistent supplied targets are excluded on the host");
-        let owners=gold.query.into_data().try_to_vec_as::<i64>().unwrap();
-        let groups=gold.group.into_data().try_to_vec_as::<i64>().unwrap();
-        let values=gold.values.into_data().try_to_vec_as::<i64>().unwrap();
+        let mut merged=CouplingGoldHost::default();
+        coupling_gold(&context,&targets,&spans,&document,&observed,&mut merged);
+        assert_eq!(merged.weight,vec![0.5,0.5],"unknown relation, missing role, partial supplied, and inconsistent supplied targets are excluded on the host; each kept group weighs 1/groups of its document");
+        let (owners,groups,values)=(merged.owners.clone(),merged.group.clone(),merged.values.clone());
         assert_eq!(owners,vec![0,0,0,0,0,0,0,0,3]);
         assert_eq!(groups,vec![0,0,0,0,0,0,0,0,1]);
         let tuples=values.chunks_exact(5).map(|tuple|<[i64;5]>::try_from(tuple).unwrap()).collect::<BTreeSet<_>>();
@@ -602,8 +610,11 @@ mod exp004_tests {
         }}}
         expected.insert([1,0,1,2,3]);assert_eq!(tuples,expected,"start and end must come from the same mention");
         let unknown=PackedDocument {queries:1..3,..document};
-        assert!(coupling_gold(&context,&targets,&spans,&unknown,&observed).is_none(),
-            "an all-unknown selection must create no device gold rows or circuit computation");
+        coupling_gold(&context,&targets,&spans,&unknown,&observed,&mut merged);
+        assert_eq!((merged.owners.len(),merged.weight.len()),(owners.len(),2),
+            "an all-unknown selection must add no gold rows or groups");
+        let gold=GoldCombinations::from_host_weighted(merged.owners,merged.values,merged.group,2,merged.weight,device);
+        assert_eq!(gold.groups,2);
     }
 
     #[test]
