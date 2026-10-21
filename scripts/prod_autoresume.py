@@ -185,15 +185,17 @@ def check():
 
 
 def install():
+    """Write the units and start the timer for this boot only; it is never enabled at startup."""
     units = Path.home() / ".config" / "systemd" / "user"
     (units / "dre-prod-autoresume.service").write_text(
         "[Unit]\nDescription=Resume production training after it dies\n\n"
         f"[Service]\nType=oneshot\nWorkingDirectory={ROOT}\nExecStart={sys.executable} {Path(__file__).resolve()} check\n")
     (units / "dre-prod-autoresume.timer").write_text(
         "[Unit]\nDescription=Check production training every two minutes\n\n"
-        "[Timer]\nOnBootSec=2min\nOnUnitActiveSec=2min\n\n[Install]\nWantedBy=timers.target\n")
+        "[Timer]\nOnActiveSec=2min\nOnUnitActiveSec=2min\n")
     systemctl("daemon-reload")
-    result = systemctl("enable", "--now", "dre-prod-autoresume.timer")
+    systemctl("disable", "dre-prod-autoresume.timer")
+    result = systemctl("start", "dre-prod-autoresume.timer")
     if result.returncode != 0:
         raise SystemExit(result.stderr)
 
