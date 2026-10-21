@@ -1,5 +1,14 @@
 # Production training on DGX Spark
 
+## Stop at 6468 on the unbatched binary, 21 October 2026
+
+The rollback run `exp004-a4e-20261021` (binary `83116fa3…`) validated at 6450 (proposed F1 **0.1421**), then
+stopped at **6468** (batch `bf6c7753…`, NaN on both attempts) after 109 updates. So the batched coupling loss is
+not the only cause; the stop rate was 3 in ~125 updates batched vs 1 in 109 unbatched, too few to tell apart.
+Its post-failure gradient diagnostics kept hitting out-of-memory and re-splitting, ignored SIGTERM for ~10
+minutes, and were killed; a copy of its step-6468 checkpoint (taken before the stop) seeds
+`runs/prod/exp004-a4f-20261021`, same binary and options. The batch retried finitely (norm 658, clipped).
+
 ## Repeated NaN stops on the batched-coupling binary; rollback, 21 October 2026
 
 After the 6270 resume, the batched-coupling binary (`35cd4860…`) stopped again at **6327** (batch `dac62504…`,
