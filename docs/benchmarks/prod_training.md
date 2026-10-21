@@ -1,5 +1,17 @@
 # Production training on DGX Spark
 
+## Repeated NaN stops on the batched-coupling binary; rollback, 21 October 2026
+
+After the 6270 resume, the batched-coupling binary (`35cd4860…`) stopped again at **6327** (batch `dac62504…`,
+52 short documents, 2 microbatches) and **6359** (`8c76e8b0…` plan, 28 documents): three exit-78 stops in about
+125 updates. The previous A4 binary (`83116fa3…`, per-document coupling loss) trained 6074–6232 (158 updates)
+without a stop. Exact-plan replays of all three failed batches, with production paused, were finite (losses
+23.40, 8.69, 9.20; 0 NaN elements). The 6327 batch was retried in a fresh process and trained (norm 20.30).
+
+Production now runs `runs/prod/exp004-a4e-20261021` from step 6359 on the previous binary `83116fa3…`, to test
+whether the batched coupling loss raises the stop rate (v2 also had such stops, so it is unlikely to be the
+only cause). It is ~1.4× slower per update. Pending records are kept in each run's provenance file.
+
 ## Stop at 6270 and resume, 21 October 2026
 
 `exp004-a4b-20261021` exited 78 at 15:27 CEST: batch `10e199d6…` produced NaN gradients on both attempts
