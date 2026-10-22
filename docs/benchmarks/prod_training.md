@@ -1,6 +1,40 @@
 # Production training on DGX Spark
 
-## Automatic resume watchdog, 21 October 2026
+## Fused Select/Gather/Cat read wrong elements; fix deployed, 22 October 2026
+
+**Defect (vendored `burn-cubecl-fusion`, `engine/codegen/kernel.rs`).** In a fused elementwise block, the
+vector width is chosen from the other operands; indexed operands (Gather, Select, Cat) are excluded from that
+choice. When an indexed operand has extent 1 on the vector axis (for example a `[N,1]` source, or `[B,1]`
+indices) and the block width is 4, lanes 1–3 still stepped by that axis's stride. They read the next rows or
+elements past the tensor, with no bounds check, so the result depended on neighbouring data and stale pool
+memory. The fix gives such a singleton axis a lane step of 0. A second, separate defect: a matmul with an empty
+shared dimension (`[M,0]@[0,N]`) returned its output buffer unwritten instead of zeros
+(`burn-cubecl/src/kernel/matmul/base.rs`; the fused matmul now falls back to it for empty dimensions).
+
+**Evidence** (`runs/prod/diagnosis/nan-repro/`, Spark):
+
+- CUDA regressions in `src/train/production_diagnosis.rs` fail on main's vendored code and pass with the fix:
+  singleton-index Gather, singleton-source Gather, singleton-source Select (unpatched output
+  `[12,23,NaN,NaN]` instead of `[12,22,32,42]`), Cat, zero-K matmul (15 NaN). Two controls pass on both.
+- Exact replays of failed batches (unpatched, 1 GiB NaN pool poison, launch logger): 6605 ran 29 affected fused
+  Selects and 6270 microbatch 1 ran 8, in `BoundaryPairScorer::score_rows` (`boundary_pair.rs:547-583`, source
+  `[scored_roles×65,1]`) and the role selects in `learned_output.rs:306-314` (source `[2×roles,1]`).
+  All four replays (unpatched and patched) were finite; the fix changed 6270's loss from 4.7009 to 4.7794 and
+  its gradient norm from 32.95 to 39.64.
+- `fused_select_logged_production_shapes_match_host_cuda` uses exactly the five logged source shapes: unpatched,
+  141,354 of 188,472 values were wrong (all five shapes); patched, all matched the host reference exactly.
+
+So every production step used wrong boundary-candidate features and role probabilities. The NaN stops were not
+reproduced in a replay, so the link to them is inferred (the unpatched kernel produces NaN when the extra reads
+reach stale memory); the next stops, or their absence, will tell. A CPU (ndarray) reference replay was not
+possible: the custom attention op has no CPU implementation.
+
+**Deployment.** `runs/prod/exp004-a4g-20261022` from a copy of r4's step-6920 checkpoint (82,898,948 tokens
+consumed; endpoint 112,222,821 unchanged), binary `be3aa8d7…` (both fixes, batched coupling loss, non-finite
+batch exclusion), fresh kernel environment `dre-a4g-20261022` so no kernel or tuning result from the old code is
+reused. Validations before the fix: proposed F1 0.1443 at 6750, **0.1490 at 6900**.
+
+## Automatic resume watchdog, 22 October 2026
 
 `scripts/prod_autoresume.py` runs every two minutes from the user timer `dre-prod-autoresume.timer`
 (started with `python3 scripts/prod_autoresume.py install`). The timer is never enabled at startup: after a reboot
@@ -8,21 +42,36 @@ it stays off until `install` is run again. Lingering is enabled, so it keeps run
 It reads the installed `dre-prod-training.service` to find the current run and acts only when that unit has
 **failed** (a deliberate `systemctl stop` leaves it inactive and is never undone):
 
-- **Exit 78 with a pending non-finite-gradient record:** starts `<run>-rN` from a read-only copy of `latest`
+- **Failed with a pending non-finite-gradient record** (the trainer's exit 78; the exit status itself is not
+  checked): starts `<run>-rN` from a read-only copy of `latest`
   with the record moved to `autoresume-provenance.json`, same binary, options, kernel environment and token
   endpoint, so the failed batch is retried once in a fresh process (the manual procedure used for 6270–6468).
-- **Same batch fails again after such a retry:** pauses instead of looping.
+- **Same batch fails again after such a retry:** starts the next run with a recorded
+  `excluded_nonfinite_batches` entry in the copied `resume.json`; its manifest checksum is updated and
+  provenance records the exclusion. The trainer consumes that exact logical batch without a forward pass,
+  backward pass, weight change or AdamW update, then logs `nonfinite_batch_excluded` with its step, hash and
+  nonpadding tokens. The loader advances normally, the logical step advances, and those tokens count as
+  consumed: later batches and step-indexed seeds, the LR schedule and the fixed token endpoint stay on
+  the original timeline instead of adding replacement data or extending training.
+  Trainers built before this change refuse the unknown resume field, so the watchdog first checks that the
+  run's `prod_train` contains the field name; if it does not, it pauses as before.
+- **An already excluded batch hash fails again:** pauses instead of creating an exclusion loop.
+  A drawn batch whose hash differs from the recorded exclusion at that step is a trainer error (exit 78),
+  never a silent skip.
+- **Creating the new run fails** (copy, install or start): pauses with the error in the pause file, so a partly
+  created `<run>-rN` is left for a person rather than failing every two minutes.
 - **Failed without a pending record** (systemd's own three restarts in ten minutes are used up): resets and
   restarts the same run from its latest checkpoint.
-- **Post-failure gradient diagnostics still running 20 minutes after retry exhaustion:** kills the trainer
-  (they hung on out-of-memory re-splits at 6468); the next check then resumes.
-- At most eight new runs or restarts per 24 hours, then it pauses.
+- **Post-failure gradient diagnostics still running 3 minutes after retry exhaustion:** kills the trainer
+  (they hung on out-of-memory re-splits at 6468). The failure record, pre-step checkpoint and exact plans are
+  written before those diagnostics, so nothing needed for the retry is lost; the next check then resumes.
+- At most eight new runs (including exclusion runs) or restarts per 24 hours, then it pauses.
 
 Every action is appended to `runs/prod/autoresume.jsonl`. Pausing: `touch runs/prod/AUTORESUME_PAUSED`
 (delete the file to re-enable; the watchdog also creates it when it gives up and writes the reason in it).
-Verified with a dry run against copies of the step-6468 failure state (systemd and service calls faked): new
-run with the endpoint preserved at 112,222,821 tokens, pause on a repeated batch, kill of hung diagnostics,
-restart without a pending record.
+CPU regressions in `tests/test_prod_autoresume.py` mock every service/systemd call and check fresh-process
+retry, repeated-batch exclusion with a valid copied manifest and unchanged token endpoint, exclusion-loop
+pause, creation-failure pause and the daily rate limit. These dry runs do not modify the production service.
 
 ## Stop at 6468 on the unbatched binary, 21 October 2026
 

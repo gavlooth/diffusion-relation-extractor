@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::extract::ExtractionMode;
 use crate::train::production_checkpoint::{
-    NONFINITE_GRADIENT_RETRY_EXHAUSTED, NonfiniteGradientRecoveryChange, ResumeState,
+    ExcludedNonfiniteBatch, NONFINITE_GRADIENT_RETRY_EXHAUSTED, NonfiniteGradientRecoveryChange, ResumeState,
 };
 use crate::train::production_packing::{MicrobatchLimits, PACKING_POLICY, PlannedMicrobatch};
 use crate::train::training_loop::global_gradient_norm;
@@ -58,6 +58,7 @@ fn state(next_step: usize, recorded_options: Value) -> ResumeState {
         nonfinite_gradient_retries: 0,
         nonfinite_gradient_failures: 0,
         nonfinite_gradient_batch: None,
+        excluded_nonfinite_batches: vec![],
         nonfinite_gradient_recovery_changes: vec![],
     }
 }
@@ -250,12 +251,13 @@ fn exp004_pending_nonfinite_batch_survives_resume_serialization_cpu() {
     let mut old = serde_json::to_value(self::state(3, json!({}))).unwrap();
     let object = old.as_object_mut().unwrap();
     for key in ["nonfinite_gradient_retries", "nonfinite_gradient_failures", "nonfinite_gradient_batch",
-        "nonfinite_gradient_recovery_changes"] {
+        "nonfinite_gradient_recovery_changes", "excluded_nonfinite_batches"] {
         object.remove(key);
     }
     let old: ResumeState = serde_json::from_value(old).expect("pre-recovery v5 resume loads");
     assert_eq!((old.nonfinite_gradient_failures, old.nonfinite_gradient_retries), (0, 0));
     assert!(old.nonfinite_gradient_batch.is_none() && old.nonfinite_gradient_recovery_changes.is_empty());
+    assert!(old.excluded_nonfinite_batches.is_empty());
 
     // Unknown fields inside the pending record are refused.
     let mut unknown = serde_json::to_value(&restored).unwrap();
@@ -423,4 +425,105 @@ fn exp004_resume_extends_evaluation_interval_only_from_50_to_150_without_other_c
         assert_eq!(rejected.recorded_options,options);
     }
     assert!(resumed.clone().extend_evaluation_interval(&options).is_err(),"reverse cadence change is not approved");
+}
+
+#[test]
+fn exp004_excluded_nonfinite_batch_keeps_weights_adam_and_next_loader_batch_cpu() {
+    use crate::train::production_data::{Loader, LoaderConfig};
+    use crate::train::production_recovery::batch_identity;
+
+    let root=std::env::temp_dir().join(format!("dre-nonfinite-exclusion-{}",std::process::id()));
+    let shard=root.join("prepared/klue/en");
+    std::fs::create_dir_all(&shard).unwrap();
+    let records=(0..40).map(|index|serde_json::to_string(&super::review_regressions::fixture_record("train",index)).unwrap()+"\n")
+        .collect::<String>();
+    std::fs::write(shard.join("train.jsonl"),records).unwrap();
+    let ontology=crate::OntologyConfig::new(vec!["NO_RELATION".into(),"klue:works".into()],"NO_RELATION".into());
+    let config=LoaderConfig {prepared_root:root.join("prepared"),checked_root:root.join("checked"),
+        tokenizer_config:crate::fixture_tokenizer_config(),max_tokens:4096,documents_per_batch:2,tokens_per_batch:0,
+        workers:2,seed:77,warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000,
+        allocation_recovery:None};
+    let mut reference=Loader::new(config.clone(),&ontology).unwrap();
+    let before=reference.snapshot();
+    let mut skipped=Loader::restore(config.clone(),&ontology,before.clone()).unwrap();
+    // Match the production loop's accumulation: one exclusion covers all logical draws in this step.
+    let draw=|loader:&mut Loader| {
+        (0..2).flat_map(|_|loader.next_batch(2).unwrap()).collect::<Vec<_>>()
+    };
+    let reference_batch=draw(&mut reference);
+    let skipped_batch=draw(&mut skipped);
+    assert_eq!(batch_identity(&reference_batch),batch_identity(&skipped_batch));
+    let hash=batch_identity(&skipped_batch);
+    let tokens=skipped_batch.iter().map(|example|example.tokenized.len()).sum::<usize>();
+    assert!(tokens>0);
+    let mut state=state(12,json!({"retry_nonfinite_gradient_once":true}));
+    state.accumulation=2;
+    state.schedule_changes.push(crate::train::production_checkpoint::ScheduleChange {
+        step:10,phase1_finished_at:10,reason:"token LR continuation".into(),checkpoint:"source/latest".into(),
+        old_options:json!({}),new_options:json!({}),remaining_tokens:10_000,phase2_steps:100,
+        initial_learning_rate:1e-4,
+        token_learning_rate:Some(crate::train::production_checkpoint::TokenLearningRateSchedule {
+            start_consumed_tokens:0,peak_learning_rate:2e-4,warmup_tokens:1000}),
+        continue_learning_rate:false,
+    });
+    state.loader=serde_json::to_value(before).unwrap();
+    let mut reference_state=state.clone();
+    reference_state.next_step+=1;
+    reference_state.consumed_tokens+=tokens as u64;
+    state.excluded_nonfinite_batches.push(ExcludedNonfiniteBatch {step:12,batch_hash:hash.clone(),
+        reason:"non-finite gradients repeated after one fresh-process retry".into()});
+    // Exercise the serialized exclusion request, just as the watchdog's copied resume is loaded.
+    let mut state:ResumeState=serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    let device=device();
+    let (model,optimizer,_)=trained(&device);
+    let weights_before=parameters(&model);
+    let adam_before=adam_state(&optimizer);
+    assert!(state.exclude_gradient_batch(&hash,tokens).unwrap(),"the batch is consumed before any forward/backward or update");
+    assert_eq!(parameters(&model),weights_before);
+    assert_eq!(adam_state(&optimizer),adam_before,"AdamW moments and per-parameter step counters stay exact");
+    assert_eq!((state.next_step,state.consumed_tokens),(reference_state.next_step,reference_state.consumed_tokens));
+    let schedule=crate::config::OptimizerConfig::new();
+    assert_eq!(state.learning_rate(&schedule,state.next_step),reference_state.learning_rate(&schedule,reference_state.next_step));
+    assert_eq!(super::seed(state.rng_seed,state.next_step,0),super::seed(reference_state.rng_seed,reference_state.next_step,0));
+    assert_eq!(skipped.snapshot(),reference.snapshot(),"loader offsets, buckets, mixture counters and RNG advance normally");
+
+    // Save and restore the post-exclusion loader before drawing the following accumulated batch.
+    state.loader=serde_json::to_value(skipped.snapshot()).unwrap();
+    drop(skipped);
+    let mut resumed=Loader::restore(config,&ontology,serde_json::from_value(state.loader.clone()).unwrap()).unwrap();
+    let next_reference=draw(&mut reference);
+    let next_resumed=draw(&mut resumed);
+    assert!(!next_reference.is_empty());
+    assert_eq!(batch_identity(&next_resumed),batch_identity(&next_reference),"the subsequent batch is not redrawn or shifted");
+    assert_eq!(resumed.snapshot(),reference.snapshot());
+    let unchanged=serde_json::to_value(&state).unwrap();
+    assert!(!state.exclude_gradient_batch(&batch_identity(&next_resumed),1).unwrap(),"historical exclusions do not skip later steps");
+    assert_eq!(serde_json::to_value(&state).unwrap(),unchanged);
+    drop(reference);
+    drop(resumed);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn exp004_excluded_nonfinite_batch_mismatch_is_exit78_error_without_consuming_step_cpu() {
+    let mut state=state(44,json!({}));
+    state.excluded_nonfinite_batches.push(ExcludedNonfiniteBatch {step:44,batch_hash:BATCH.into(),reason:"repeated nonfinite".into()});
+    let before=serde_json::to_value(&state).unwrap();
+    let error=state.exclude_gradient_batch(OTHER_BATCH,123).unwrap_err();
+    assert!(error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED),"{error}");
+    assert!(error.contains("excluded batch mismatch at step 44"),"{error}");
+    assert!(state.validate_gradient_batch(OTHER_BATCH,true).unwrap_err().starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED));
+    assert_eq!(serde_json::to_value(&state).unwrap(),before);
+}
+
+#[test]
+fn exp004_resume_without_nonfinite_exclusions_loads_with_empty_list_cpu() {
+    let root=std::env::temp_dir().join(format!("dre-pre-exclusion-resume-{}",std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut value=serde_json::to_value(state(44,json!({}))).unwrap();
+    value.as_object_mut().unwrap().remove("excluded_nonfinite_batches");
+    std::fs::write(root.join("resume.json"),serde_json::to_vec(&value).unwrap()).unwrap();
+    let restored=crate::train::production_checkpoint::read_resume(&root).expect("old version-5 resume loads");
+    assert!(restored.excluded_nonfinite_batches.is_empty());
+    std::fs::remove_dir_all(root).unwrap();
 }

@@ -747,6 +747,7 @@ fn exp004_phase2_reschedule_preserves_history_and_resets_same_mode_champion() {
         batch_tokens:0,schedule_changes:vec![],recorded_options:Value::Null,
         nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
         nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
+        excluded_nonfinite_batches:vec![],
     };
     let options = ProductionOptions {
         prepared_root:loader_config.prepared_root.clone(),checked_root:loader_config.checked_root.clone(),

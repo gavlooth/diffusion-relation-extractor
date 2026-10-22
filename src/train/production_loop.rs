@@ -816,6 +816,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
             validation_identity:String::new(),validation_per_shard:options.validation_per_shard,token_budget_schedule:!options.trial,
             nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,nonfinite_gradient_batch:None,
             nonfinite_gradient_recovery_changes:vec![],
+            excluded_nonfinite_batches:vec![],
             batch_tokens:options.batch_tokens,schedule_changes:vec![],recorded_options:serde_json::to_value(options).map_err(|error|error.to_string())?};
         (config, model, files, tokenizer, state)
     };
@@ -990,6 +991,22 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
             break;
         }
         let logical_batch_identity = super::production_recovery::batch_identity(&examples);
+        if state.excluded_nonfinite_batches.iter().any(|batch|batch.step==step) {
+            let excluded_tokens=examples.iter().map(|example|example.tokenized.len()).sum::<usize>();
+            state.exclude_gradient_batch(&logical_batch_identity,excluded_tokens)?;
+            state.elapsed_seconds=previous_elapsed+run_started.elapsed().as_secs_f64();
+            log(&mut metrics,json!({"kind":"nonfinite_batch_excluded","step":step,
+                "batch_hash":logical_batch_identity,"tokens":excluded_tokens,"consumed_tokens":state.consumed_tokens,
+                "next_step":state.next_step,"optimizer_update":"not run","weights":"unchanged"}))?;
+            profile::finish_host(step_profile);
+            state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
+            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state,None)
+                .map_err(|error|error.to_string())?;
+            last_checkpoint=Instant::now();
+            checkpoint_step=state.next_step;
+            log(&mut metrics,json!({"kind":"checkpoint","bundle":"latest","step":state.next_step}))?;
+            continue;
+        }
         let planning_profile=profile::begin("physical_planning",step_context);
         let planned=if phase==2 {phase2_plans(&examples,&config,&limits,step,state.rng_seed)?}
             else {physical_plans(&examples,&limits)?};

@@ -17,8 +17,8 @@ pub const OPTIMIZER_FILE: &str = "optimizer.bpk";
 pub const NONFINITE_GRADIENT_RETRY_EXHAUSTED:&str="nonfinite gradient retry exhausted:";
 pub const INVALID_PROBABILITY_OUTPUT:&str="invalid probability output:";
 
-/// The RNG stream is indexed by (seed, optimizer step, microbatch), not by process lifetime.
-/// Reseeding both host and device before each microbatch makes the saved next-step index sufficient.
+/// The RNG stream is indexed by (seed, logical step, microbatch), not by process lifetime.
+/// Exclusions consume a logical step without an optimizer update, preserving every later per-batch seed.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResumeState {
@@ -58,6 +58,9 @@ pub struct ResumeState {
     pub nonfinite_gradient_failures:u64,
     #[serde(default)]
     pub nonfinite_gradient_batch:Option<NonfiniteGradientBatch>,
+    /// Logical batches consumed without a model/optimizer update; retained across every resume.
+    #[serde(default)]
+    pub excluded_nonfinite_batches:Vec<ExcludedNonfiniteBatch>,
     #[serde(default)]
     pub nonfinite_gradient_recovery_changes:Vec<NonfiniteGradientRecoveryChange>,
 }
@@ -68,6 +71,12 @@ pub struct NonfiniteGradientBatch {
     pub step:usize,pub batch_hash:String,pub failed_attempts:u8,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub plan_identity:Option<String>,
+}
+
+#[derive(Debug,Clone,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExcludedNonfiniteBatch {
+    pub step:usize,pub batch_hash:String,pub reason:String,
 }
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
@@ -171,6 +180,7 @@ impl ResumeState {
     }
 
     pub fn validate_gradient_batch(&self,batch_hash:&str,retry_enabled:bool)->Result<(),String> {
+        self.is_excluded_gradient_batch(batch_hash)?;
         if let Some(pending)=&self.nonfinite_gradient_batch {
             if !retry_enabled||pending.step!=self.next_step||pending.batch_hash!=batch_hash
                 ||pending.failed_attempts!=1 {
@@ -178,6 +188,30 @@ impl ResumeState {
             }
         }
         Ok(())
+    }
+
+    fn is_excluded_gradient_batch(&self,batch_hash:&str)->Result<bool,String> {
+        let mut excluded=false;
+        for batch in self.excluded_nonfinite_batches.iter().filter(|batch|batch.step==self.next_step) {
+            if batch.batch_hash!=batch_hash {
+                return Err(format!("{NONFINITE_GRADIENT_RETRY_EXHAUSTED} excluded batch mismatch at step {}: expected {}, drew {batch_hash}",
+                    self.next_step,batch.batch_hash));
+            }
+            excluded=true;
+        }
+        Ok(excluded)
+    }
+
+    /// Keep the logical step, step-indexed RNG/LR and token endpoint on the original timeline.
+    /// The caller has already drawn the batch, advancing the loader exactly once, but must not train it.
+    pub fn exclude_gradient_batch(&mut self,batch_hash:&str,tokens:usize)->Result<bool,String> {
+        if !self.is_excluded_gradient_batch(batch_hash)? {return Ok(false);}
+        let next_step=self.next_step.checked_add(1).ok_or("logical step counter overflow")?;
+        let consumed_tokens=self.consumed_tokens.checked_add(tokens as u64).ok_or("consumed token counter overflow")?;
+        self.next_step=next_step;
+        self.consumed_tokens=consumed_tokens;
+        self.clear_gradient_batch();
+        Ok(true)
     }
 
     pub fn record_nonfinite_gradient(&mut self,batch_hash:&str,retry_enabled:bool)->Result<bool,String> {

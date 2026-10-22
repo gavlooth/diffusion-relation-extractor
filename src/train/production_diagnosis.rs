@@ -81,6 +81,57 @@ fn bundle_finiteness(weights:&Path)->Value {
     Value::Object(files)
 }
 
+/// Fills and releases CubeCL tensors before a replayed microbatch so its allocations can reuse poisoned pages.
+/// The byte budget is explicit: production checkpoints may coexist with a large persistent memory pool.
+#[cfg(feature = "cuda")]
+fn poison_cubecl_pool(device: &Device, mebibytes: usize) {
+    if mebibytes == 0 {
+        return;
+    }
+    const CHUNK_BYTES: usize = 16 * 1024 * 1024;
+    let total_bytes = mebibytes.checked_mul(1024 * 1024).expect("CubeCL poison size fits usize");
+    let chunks = total_bytes.div_ceil(CHUNK_BYTES);
+    let mut poison = Vec::with_capacity(chunks);
+    let mut remaining = total_bytes;
+    while remaining > 0 {
+        let bytes = remaining.min(CHUNK_BYTES);
+        assert_eq!(bytes % std::mem::size_of::<f32>(), 0);
+        poison.push(Tensor::<1>::full(
+            [bytes / std::mem::size_of::<f32>()],
+            f32::NAN,
+            device,
+        ));
+        remaining -= bytes;
+    }
+    device.sync().expect("CubeCL NaN-pool poison writes");
+    drop(poison);
+    device.sync().expect("CubeCL NaN-pool poison releases");
+}
+
+#[cfg(feature = "cuda")]
+fn require_gpu_test_enabled() {
+    assert_eq!(
+        std::env::var("DRE_TEST_GPU").unwrap_or_default(),
+        "1",
+        "set DRE_TEST_GPU=1 only inside the approved Spark CUDA window",
+    );
+}
+
+#[cfg(not(feature = "cuda"))]
+fn poison_cubecl_pool(_device: &Device, mebibytes: usize) {
+    assert_eq!(mebibytes, 0, "CubeCL pool poisoning requires the CUDA feature");
+}
+
+fn selected_microbatch_indices() -> Option<HashSet<usize>> {
+    let raw = std::env::var("DRE_DIAG_MICROBATCH_INDICES").ok()?;
+    let indices = raw
+        .split(',')
+        .map(|value| value.parse::<usize>().expect("DRE_DIAG_MICROBATCH_INDICES must be comma-separated indices"))
+        .collect::<HashSet<_>>();
+    assert!(!indices.is_empty(), "DRE_DIAG_MICROBATCH_INDICES must select at least one microbatch");
+    Some(indices)
+}
+
 #[test]
 #[ignore = "requires an explicitly selected immutable production bundle"]
 fn production_bundle_finiteness() {
@@ -132,6 +183,10 @@ fn production_component_gradient_replay() {
     let update = std::env::var_os("DRE_DIAG_UPDATE").is_some();
     assert!(!update || (components=="total" && hashes.is_empty() && weights==resume),
         "capture trials require the weight bundle's own loader and unfiltered total objective");
+    let poison_mib: usize = std::env::var("DRE_DIAG_POOL_POISON_MIB")
+        .unwrap_or_else(|_| "0".into())
+        .parse()
+        .expect("DRE_DIAG_POOL_POISON_MIB must be an integer MiB count");
     let device = if std::env::var_os("DRE_DIAG_CPU").is_some() { Device::ndarray().autodiff() } else { gpu_device().autodiff() };
     let bundle = load_bundle(&weights, &device).unwrap();
     let mut state: ResumeState = if resume.is_dir() { read_resume(&resume).unwrap() } else {
@@ -196,15 +251,25 @@ fn production_component_gradient_replay() {
         let physical_plans=gradient_diagnostics::physical_plans(&plans,state.rng_seed,step);
         let plan_identity=gradient_diagnostics::plan_identity(&physical_plans).unwrap();
         state.bind_gradient_plans(&plan_identity).unwrap();
+        let selected_microbatches = selected_microbatch_indices();
+        if let Some(indices) = &selected_microbatches {
+            assert!(indices.iter().all(|&index| index < plans.len()),
+                "DRE_DIAG_MICROBATCH_INDICES selects an index outside the recorded physical plans");
+        }
+        let mut selected_microbatch_log = selected_microbatches.as_ref()
+            .map(|indices| indices.iter().copied().collect::<Vec<_>>());
+        if let Some(indices) = &mut selected_microbatch_log { indices.sort_unstable(); }
         let pad = bundle.tokenizer.special_id("<pad>").unwrap_or(0);
         let plain = device.clone().without_autodiff();
         log(&mut out,json!({"kind":"replay_batch","loader_step":step,"batch_hash":hash,"plan_identity":plan_identity,"physical_plans":physical_plans,"weights":weights,"state":resume,"documents":examples.len(),"physical_microbatches":plans.len(),"method":if update {"isolated AdamW trial; capture pre-update weights and loader on norm >100"} else {"fixed current weights, deterministic historical loader and step seeds; no optimizer updates"}})).unwrap();
+        log(&mut out,json!({"kind":"replay_controls","pool_poison_mib":poison_mib,"selected_microbatches":selected_microbatch_log})).unwrap();
         let mut head_reference = BTreeMap::<String,Vec<f32>>::new();
         for component in components.split(',') {
             let mut accumulator = GradientsAccumulator::<RelationExtractor>::new();
             let mut value = 0.0;
             log(&mut out,json!({"kind":"component_begin","loader_step":step,"batch_hash":hash,"component":component})).unwrap();
-            for (micro, physical) in plans.iter().enumerate() {
+            for (micro, physical) in plans.iter().enumerate()
+                .filter(|(micro, _)| selected_microbatches.as_ref().is_none_or(|indices| indices.contains(micro))) {
                 recovery.enter(&hash,step,physical,&examples);
                 if std::env::var_os("DRE_DIAG_FEATURES").is_some() {
                     let (ids,layout,_) = physical_input_data(&examples,physical,pad,true,&plain);
@@ -216,6 +281,7 @@ fn production_component_gradient_replay() {
                     log(&mut out,json!({"kind":"source_features","component":component,"batch_hash":hash,"microbatch":micro,"maximum_absolute":max,"rms":rms})).unwrap();
                 }
                 device.seed(seed(state.rng_seed,step,micro));
+                poison_cubecl_pool(&device, poison_mib);
                 let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,examples.len(),&device).unwrap();
                 let (loss,weighted_loss)=gradient_diagnostics::replay_objective(objective,component).unwrap();
                 value+=weighted_loss;
@@ -232,6 +298,10 @@ fn production_component_gradient_replay() {
             let norms = gradient_groups(&model,&gradients);
             let nonfinite=gradient_diagnostics::nonfinite_parameters(&model,&gradients).unwrap();
             log(&mut out,json!({"kind":"component_gradient","loader_step":step,"batch_hash":hash,"component":component,"loss":gradient_diagnostics::diagnostic_number(value),"production_gradient_norm":gradient_diagnostics::diagnostic_number(production_norm),"norms":norms,"nonfinite_gradients":nonfinite})).unwrap();
+            if std::env::var_os("DRE_DIAG_ASSERT_FINITE").is_some() {
+                assert_eq!(nonfinite["nan_elements"],0,"poisoned replay produced NaN gradients");
+                assert_eq!(nonfinite["infinite_elements"],0,"poisoned replay produced infinite gradients");
+            }
             println!("step={step} component={component} loss={value} norm={}",norms["total"]);
             if std::env::var_os("DRE_DIAG_COMPARE_HEADS").is_some() {
                 if component=="evidence" { head_reference = evidence_head_gradients(&model,&gradients); }
@@ -320,4 +390,273 @@ fn production_native_mode_validation() {
     log(&mut out,json!({"kind":"native_mode_validation","mode":mode,"weights":weights,"validation":validation,
         "document_range":[start,end],"validation_documents":total_documents,
         "policy":"same extraction/graph/guidance/scoring entry points as production; native validation only; no fitting"})).unwrap();
+}
+
+
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn zero_shared_dimension_matmul_is_zero_after_nan_pool_poison_cuda() {
+    require_gpu_test_enabled();
+    let device = gpu_device();
+    let poison = Tensor::<2>::full([3, 5], f32::NAN, &device);
+    let _ = poison.to_data();
+    drop(poison);
+    device.sync().expect("poison fill completes before zero-K matmul");
+
+    let lhs = Tensor::<2>::zeros([3, 0], &device);
+    let rhs = Tensor::<2>::zeros([0, 5], &device);
+    assert_eq!(
+        lhs.matmul(rhs).to_data().to_vec::<f32>().unwrap(),
+        vec![0.0; 15],
+    );
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn fused_gather_singleton_index_broadcast_cuda() {
+    require_gpu_test_enabled();
+    let device = gpu_device();
+    poison_cubecl_pool(&device, 16);
+    let stale_output = Tensor::<2>::full([2, 4], f32::NAN, &device);
+    let _ = stale_output.to_data();
+    drop(stale_output);
+    device.sync().expect("poisoned gather output page is reusable");
+
+    let input = Tensor::<2>::from_data(
+        TensorData::new(vec![10.0, 20.0, 30.0, 100.0, 200.0, 300.0], [2, 3]),
+        &device,
+    );
+    let index_storage = Tensor::<2, Int>::from_data(
+        TensorData::new(vec![1i32, 0, 0, 0, 2, 0, 0, 0], [2, 4]),
+        &device,
+    );
+    let indices = index_storage.slice([0..2, 0..1]);
+    let addend = Tensor::<2>::from_data(
+        TensorData::new(vec![1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0], [2, 4]),
+        &device,
+    );
+    let output = input.gather(1, indices) + addend;
+    assert_eq!(
+        output.to_data().to_vec::<f32>().unwrap(),
+        vec![21.0, 22.0, 23.0, 24.0, 301.0, 302.0, 303.0, 304.0],
+    );
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn fused_select_singleton_source_broadcast_cuda() {
+    require_gpu_test_enabled();
+    let device = gpu_device();
+    poison_cubecl_pool(&device, 16);
+    let stale_output = Tensor::<2>::full([1, 4], f32::NAN, &device);
+    let _ = stale_output.to_data();
+    drop(stale_output);
+    device.sync().expect("poisoned select output page is reusable");
+
+    let source = Tensor::<2>::from_data(TensorData::new(vec![2.0, 3.0], [2, 1]), &device);
+    let indices = Tensor::<1, Int>::from_data([0i32], &device);
+    let addend = Tensor::<2>::from_data(
+        TensorData::new(vec![10.0, 20.0, 30.0, 40.0], [1, 4]),
+        &device,
+    );
+    assert_eq!(
+        (source.select(0, indices) + addend)
+            .to_data()
+            .to_vec::<f32>()
+            .unwrap(),
+        vec![12.0, 22.0, 32.0, 42.0],
+    );
+}
+
+/// Production logged singleton-column Select inputs inside wider fused blocks.
+/// Host-built indices include both source boundaries; all reference arithmetic is exact FP32.
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn fused_select_logged_production_shapes_match_host_cuda() {
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+
+    require_gpu_test_enabled();
+    let device = gpu_device();
+    let mut rng = StdRng::seed_from_u64(0xd1ff_2026_1022);
+    let mut failed_cases = Vec::new();
+    for (rows, count, width) in [
+        (56_550usize, 8_320usize, 4usize),
+        (210_990, 8_320, 4),
+        (1_740, 427, 8),
+        (6_492, 6_492, 8),
+        (23_270, 8_320, 8),
+    ] {
+        let source_values: Vec<f32> = (0..rows).map(|row| row as f32 * 0.5 + 1.0).collect();
+        let mut index_values: Vec<i32> =
+            (0..count).map(|_| rng.random_range(0..rows) as i32).collect();
+        index_values[0] = (rows - 1) as i32;
+        index_values[1] = 0;
+        let addend_values: Vec<f32> = (0..width).map(|column| (column + 1) as f32 * 10.0).collect();
+        let expected: Vec<f32> = index_values
+            .iter()
+            .flat_map(|&index| {
+                let selected = source_values[index as usize];
+                addend_values.iter().map(move |&addend| selected + addend)
+            })
+            .collect();
+        let source = Tensor::<2>::from_data(TensorData::new(source_values, [rows, 1]), &device);
+        let indices =
+            Tensor::<1, Int>::from_data(TensorData::new(index_values, [count]), &device);
+        let addend =
+            Tensor::<2>::from_data(TensorData::new(addend_values, [1, width]), &device);
+
+        println!("logged_select_begin source=[{rows},1] indices={count} broadcast_width={width}");
+        let started = Instant::now();
+        // Keep Select and the wider broadcast in one lazy expression, as in score_rows.
+        let output = source.select(0, indices) + addend;
+        assert_eq!(output.dims(), [count, width]);
+        let actual = output.to_data().to_vec::<f32>().unwrap();
+        assert_eq!(actual.len(), expected.len());
+        let mut mismatches = 0;
+        let mut first_mismatch = None;
+        for (offset, (&value, &reference)) in actual.iter().zip(&expected).enumerate() {
+            if value != reference {
+                mismatches += 1;
+                first_mismatch.get_or_insert((offset, value, reference));
+            }
+        }
+        println!(
+            "logged_select_result source=[{rows},1] indices={count} broadcast_width={width} \
+             elements={} mismatches={mismatches} first_mismatch={first_mismatch:?} elapsed_ms={:.3}",
+            actual.len(),
+            started.elapsed().as_secs_f64() * 1000.0,
+        );
+        if mismatches != 0 {
+            failed_cases.push((rows, count, width, mismatches));
+        }
+    }
+    assert!(failed_cases.is_empty(), "Select differs from host: {failed_cases:?}");
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn fused_cat_singleton_source_broadcast_cuda() {
+    require_gpu_test_enabled();
+    let device = gpu_device();
+    poison_cubecl_pool(&device, 16);
+    let stale_output = Tensor::<2>::full([2, 4], f32::NAN, &device);
+    let _ = stale_output.to_data();
+    drop(stale_output);
+    device.sync().expect("poisoned concatenation output page is reusable");
+
+    let left = Tensor::<2>::from_data(
+        TensorData::new(vec![2.0, 100.0, 200.0, 300.0], [1, 4]),
+        &device,
+    )
+    .slice([0..1, 0..1]);
+    let right = Tensor::<2>::from_data(
+        TensorData::new(vec![3.0, 400.0, 500.0, 600.0], [1, 4]),
+        &device,
+    )
+    .slice([0..1, 0..1]);
+    let addend = Tensor::<2>::from_data(
+        TensorData::new(vec![1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 3.0, 4.0], [2, 4]),
+        &device,
+    );
+    assert_eq!(
+        (Tensor::cat(vec![left, right], 0) + addend)
+            .to_data()
+            .to_vec::<f32>()
+            .unwrap(),
+        vec![3.0, 4.0, 5.0, 6.0, 4.0, 5.0, 6.0, 7.0],
+    );
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn fused_gather_nonlast_singleton_source_broadcast_cuda() {
+    require_gpu_test_enabled();
+    let device = gpu_device();
+    poison_cubecl_pool(&device, 16);
+    let stale_output = Tensor::<2>::full([2, 4], f32::NAN, &device);
+    let _ = stale_output.to_data();
+    drop(stale_output);
+    device.sync().expect("poisoned gather output page is reusable");
+
+    let input = Tensor::<2>::from_data(
+        TensorData::new(
+            vec![10.0, 100.0, 200.0, 300.0, 20.0, 400.0, 500.0, 600.0, 30.0, 700.0, 800.0, 900.0],
+            [3, 4],
+        ),
+        &device,
+    )
+    .slice([0..3, 0..1]);
+    let indices = Tensor::<2, Int>::from_data(TensorData::new(vec![2i32, 0], [2, 1]), &device);
+    let addend = Tensor::<2>::from_data(
+        TensorData::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], [2, 4]),
+        &device,
+    );
+    assert_eq!(
+        (input.gather(0, indices) + addend)
+            .to_data()
+            .to_vec::<f32>()
+            .unwrap(),
+        vec![31.0, 32.0, 33.0, 34.0, 15.0, 16.0, 17.0, 18.0],
+    );
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn fused_gather_expanded_zero_stride_indices_cuda() {
+    require_gpu_test_enabled();
+    let device = gpu_device();
+    poison_cubecl_pool(&device, 16);
+    let input = Tensor::<2>::from_data(
+        TensorData::new(vec![10.0, 20.0, 30.0, 100.0, 200.0, 300.0], [2, 3]),
+        &device,
+    );
+    let indices: Tensor<2, Int> = Tensor::<2, Int>::from_data(
+        TensorData::new(vec![1i32, 2], [2, 1]),
+        &device,
+    )
+    .expand([2, 4]);
+    let addend = Tensor::<2>::from_data(
+        TensorData::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], [2, 4]),
+        &device,
+    );
+    assert_eq!(
+        (input.gather(1, indices) + addend)
+            .to_data()
+            .to_vec::<f32>()
+            .unwrap(),
+        vec![21.0, 22.0, 23.0, 24.0, 305.0, 306.0, 307.0, 308.0],
+    );
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn fused_select_last_dimension_singleton_broadcast_cuda() {
+    require_gpu_test_enabled();
+    let device = gpu_device();
+    poison_cubecl_pool(&device, 16);
+    let input = Tensor::<2>::from_data(
+        TensorData::new(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0], [2, 4]),
+        &device,
+    );
+    let index = Tensor::<1, Int>::from_data([2i32], &device);
+    let addend = Tensor::<2>::from_data(
+        TensorData::new(vec![10.0, 20.0, 30.0, 40.0, 1.0, 2.0, 3.0, 4.0], [2, 4]),
+        &device,
+    );
+    assert_eq!(
+        (input.select(1, index) + addend)
+            .to_data()
+            .to_vec::<f32>()
+            .unwrap(),
+        vec![13.0, 23.0, 33.0, 43.0, 8.0, 9.0, 10.0, 11.0],
+    );
 }

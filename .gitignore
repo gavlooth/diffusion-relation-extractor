@@ -5,3 +5,4 @@
 /data/llm_eval/candidates/
 /data/llm_eval/checked/
 /.agents
+__pycache__/

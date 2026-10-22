@@ -556,8 +556,13 @@ fn gather<C: Numeric, N: Size>(
         config,
     );
 
-    // TODO: new IR to differentiate between Gather and GatherBroadcasted at comptime?
-    let stride_indices_vector = global_stride(inputs, config.rank - 1, pos_indices);
+    // A fused consumer can vectorize a singleton gather axis with a wider sibling.
+    // Its scalar index must be broadcast across those lanes, not read past the view.
+    let stride_indices_vector = if global_shape(inputs, config.rank - 1, pos_indices) == 1 {
+        0usize
+    } else {
+        global_stride(inputs, config.rank - 1, pos_indices)
+    };
 
     if comptime![dim == config.rank - 1] {
         // Per-element indexing (along the dimension)
@@ -585,7 +590,11 @@ fn gather<C: Numeric, N: Size>(
             result.insert(i, input.extract(0usize));
         }
     } else {
-        let stride_input_vector = global_stride(inputs, config.rank - 1, pos_input);
+        let stride_input_vector = if global_shape(inputs, config.rank - 1, pos_input) == 1 {
+            0usize
+        } else {
+            global_stride(inputs, config.rank - 1, pos_input)
+        };
 
         #[unroll]
         for i in 0..vector_size {
@@ -689,7 +698,12 @@ fn select_indices<C: Numeric, N: Size>(
             index += index_after;
         }
 
-        let stride_input_vector = global_stride(inputs, comptime![config.rank - 1], pos_input);
+        // A singleton source axis is broadcast by every vector lane in a fused sibling consumer.
+        let stride_input_vector = if global_shape(inputs, config.rank - 1, pos_input) == 1 {
+            0usize
+        } else {
+            global_stride(inputs, config.rank - 1, pos_input)
+        };
         let write_pos_input = write_pos * vector_size_ref;
         let coordinate_dim = write_pos_input / stride_dim_ref % indices_length;
         let offset_dim = read_input::<u32, Const<1>>(
@@ -828,8 +842,12 @@ fn concat<C: Scalar, N: Size>(
                     config,
                 );
 
-                let stride_tensor_vector =
-                    global_stride(inputs, comptime![config.vector_axis], pos_tensor);
+                // Concatenated singleton lanes are broadcast when a fused sibling widens the vector axis.
+                let stride_tensor_vector = if global_shape(inputs, config.vector_axis, pos_tensor) == 1 {
+                    0usize
+                } else {
+                    global_stride(inputs, config.vector_axis, pos_tensor)
+                };
 
                 #[unroll]
                 for i in 0..vector_size_ref {

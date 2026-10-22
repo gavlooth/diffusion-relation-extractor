@@ -38,6 +38,7 @@ fn production_optimizer_and_atomic_bundles_resume_exactly() {
         batch_tokens:0,schedule_changes:vec![],recorded_options:serde_json::Value::Null,
         nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
         nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
+        excluded_nonfinite_batches:vec![],
     };
     save_production_bundle(&root,"latest",&model,&config,&files,&optimizer,&state,None).unwrap();
     save_production_bundle(&root,"best",&model,&config,&files,&optimizer,&state,None).unwrap();
@@ -101,6 +102,7 @@ fn production_token_budget_phase_does_not_follow_estimated_step_boundary() {
         batch_tokens:0,schedule_changes:vec![],recorded_options:serde_json::Value::Null,
         nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
         nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
+        excluded_nonfinite_batches:vec![],
     };
     assert_eq!(state.phase(),1,"encoder must finish its token-budget consolidation before freezing");
     state.phase1_finished_at = Some(120);
@@ -172,10 +174,12 @@ fn exp004_normal_resume_rejects_old_packing_and_restores_current_policy_exactly(
     assert_eq!(restored.nonfinite_gradient_failures,0);
     assert!(restored.nonfinite_gradient_batch.is_none());
     assert!(restored.nonfinite_gradient_recovery_changes.is_empty());
+    assert!(restored.excluded_nonfinite_batches.is_empty());
     value["nonfinite_gradient_retries"]=0.into();
     value["nonfinite_gradient_failures"]=0.into();
     value["nonfinite_gradient_batch"]=serde_json::Value::Null;
     value["nonfinite_gradient_recovery_changes"]=serde_json::json!([]);
+    value["excluded_nonfinite_batches"]=serde_json::json!([]);
     assert_eq!(serde_json::to_value(&restored).unwrap(),value);
     value["nonfinite_gradient_retries"]=1.into();
     value["nonfinite_gradient_failures"]=1.into();
@@ -199,6 +203,7 @@ fn exp004_first_zero_proposed_f1_selects_best_without_baseline_or_calibration_ga
         token_budget_schedule:true,batch_tokens:8192,schedule_changes:vec![],recorded_options:serde_json::Value::Null,
         nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
         nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
+        excluded_nonfinite_batches:vec![],
     };
     assert!(state.record_selection(2,0.0),"the first strict proposed-mode result writes best even at zero F1");
     assert_eq!(state.best_f1,Some(0.0));assert_eq!(state.selection_phase,Some(2));

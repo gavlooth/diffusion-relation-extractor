@@ -67,7 +67,7 @@ fn fixture_config(files:&TokenizerFiles,tokenizer:&dre_text::SentencePieceTokeni
     c
 }
 
-fn fixture_record(split:&str,id:usize)->crate::data::Record {
+pub(super) fn fixture_record(split:&str,id:usize)->crate::data::Record {
     serde_json::from_value(json!({"id":format!("review-{id}"),"text":"Alice founded Acme.",
         "entities":[{"id":0,"mentions":[{"start":0,"end":5,"text":"Alice"}],"entity_type":"PER","source_id":null},
             {"id":1,"mentions":[{"start":14,"end":18,"text":"Acme"}],"entity_type":"ORG","source_id":null}],
@@ -185,6 +185,7 @@ fn source_pointer_energy_resume_replays_next_loss_and_every_parameter() {
         consumed_tokens:0,rng_seed:8081,accumulation:1,batch_documents:2,
         batch_tokens:0,schedule_changes:vec![],recorded_options:Value::Null,
         nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
+        excluded_nonfinite_batches:vec![],
         packing:MicrobatchLimits {row_tokens:128,row_slots:64,max_padded_tokens:512,max_padded_slots:128,length_bucket:32,max_document_tokens:4096},
         packing_policy:PACKING_POLICY.into(),best_f1:None,baseline_best_f1:Some(0.99),selection_phase:None,selection_mode:ExtractionMode::ProposedEntities,latest_f1:None,
         loader:Value::Null,
@@ -251,6 +252,7 @@ fn write_source_selection_resume(options:&ProductionOptions,applied:Option<&Phas
         token_budget_schedule:!options.trial,batch_tokens:options.batch_tokens,
         schedule_changes:vec![],recorded_options:serde_json::to_value(options).unwrap(),
         nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
+        excluded_nonfinite_batches:vec![],
     };
     if let Some(restart)=applied {
         state.schedule_changes.push(super::super::production_checkpoint::ScheduleChange {

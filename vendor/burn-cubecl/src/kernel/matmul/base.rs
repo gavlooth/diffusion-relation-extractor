@@ -1,6 +1,7 @@
 use super::init_matmul_output;
 use crate::{kernel::quantization::dequantize, tensor::CubeTensor};
 use burn_backend::cubecl::dtype_to_storage_type;
+use cubecl::prelude::InputScalar;
 use burn_backend::{DType, TensorMetadata};
 use burn_std::{MatmulTransformAnalysis, MatmulTransformPolicy};
 use cubek::{
@@ -58,6 +59,16 @@ pub fn matmul(
     out_dtype: DType,
 ) -> Result<CubeTensor, MatmulSetupError> {
     let out = out.unwrap_or_else(|| init_matmul_output(&lhs, &rhs, out_dtype));
+
+    // A zero reduction dimension is a sum over no products, hence zero when the
+    // output has elements; only a zero output extent may remain uninitialized.
+    if lhs.meta.shape().iter().any(|&dim| dim == 0) || rhs.meta.shape().iter().any(|&dim| dim == 0) {
+        if out.meta.num_elements() == 0 {
+            return Ok(out);
+        }
+        let zero = InputScalar::new(0u32, dtype_to_storage_type(out.dtype));
+        return Ok(crate::ops::numeric::fill_device_dtype(out, zero));
+    }
 
     // No quantized matmul kernel applies a per-tensor scale, and the autotune candidates panic on
     // the level rather than decline it, taking the whole tuning run down with them.

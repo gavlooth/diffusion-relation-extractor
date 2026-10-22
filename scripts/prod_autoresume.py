@@ -12,11 +12,12 @@ Runs every two minutes from a systemd user timer (`install` starts it for the cu
 * When the unit has failed and the latest checkpoint holds a pending non-finite-gradient record
   (exit 78), starts a new run from a read-only copy of that checkpoint with the record moved into
   `autoresume-provenance.json`. The failed batch is retried once in the fresh process. If the same
-  batch fails again after such a retry, it stops and leaves the run for a person.
+  batch fails again, another run excludes it without changing the token endpoint. An already excluded
+  hash failing again pauses instead of creating an exclusion loop.
 * When the unit has failed without a pending record (systemd stopped restarting it), resets and
   restarts the same run from its own latest checkpoint.
 
-At most eight new runs per 24 hours. Every decision is appended to `runs/prod/autoresume.jsonl`.
+At most eight new runs or restarts per 24 hours. Every decision is appended to `runs/prod/autoresume.jsonl`.
 """
 import hashlib
 import json
@@ -69,10 +70,6 @@ def records(run):
         return [json.loads(line) for line in lines if line.strip()]
 
 
-def pending_record(checkpoint):
-    return json.loads((checkpoint / "resume.json").read_text()).get("nonfinite_gradient_batch")
-
-
 def retried_hashes(run):
     """Batch hashes that earlier automatic resumes in this run's lineage already retried."""
     hashes = set()
@@ -110,7 +107,7 @@ def next_run_name(run):
     return RUNS / f"{base}-r{number + 1}"
 
 
-def new_run(run, config, environment, pending):
+def new_run(run, config, environment, pending, exclusion=None):
     target = next_run_name(run)
     if target.exists():
         raise RuntimeError(f"{target} already exists")
@@ -124,6 +121,8 @@ def new_run(run, config, environment, pending):
     shutil.copytree(run / "latest", source, symlinks=True)
     resume = json.loads((source / "resume.json").read_text())
     resume["nonfinite_gradient_batch"] = None
+    if exclusion is not None:
+        resume.setdefault("excluded_nonfinite_batches", []).append(exclusion)
     (source / "resume.json").write_text(json.dumps(resume, indent=1))
     manifest = json.loads((source / "manifest.json").read_text())
     for member in manifest["files"]:
@@ -137,12 +136,15 @@ def new_run(run, config, environment, pending):
     options["experiment_start"] = {
         "checkpoint": str(source), "remaining_tokens": endpoint - resume["consumed_tokens"], "trial_steps": None,
         "reason": f"Automatic resume after exit 78 at step {pending['step']} (batch {pending['batch_hash'][:12]}): "
-                  "pending non-finite-gradient record moved to autoresume-provenance.json; batch retried once.",
+                  "pending non-finite-gradient record moved to autoresume-provenance.json; "
+                  + ("batch excluded after a fresh-process retry." if exclusion is not None else "batch retried once."),
     }
     new_config = target / "options.json"
     new_config.write_text(json.dumps(options, indent=1))
-    (target / PROVENANCE).write_text(json.dumps(
-        {"previous_run": str(run), "pending_record_removed": pending, "endpoint_tokens": endpoint}, indent=1))
+    provenance = {"previous_run": str(run), "pending_record_removed": pending, "endpoint_tokens": endpoint}
+    if exclusion is not None:
+        provenance["excluded_nonfinite_batch"] = exclusion
+    (target / PROVENANCE).write_text(json.dumps(provenance, indent=1))
     service("install", new_config, environment)
     service("start", new_config, environment)
     return target, new_config
@@ -167,23 +169,43 @@ def check():
         return
     if state["ActiveState"] != "failed":
         return
-    if actions_last_day("new_run", "restarted_same_run") >= MAX_NEW_RUNS_PER_DAY:
+    if actions_last_day("new_run", "new_run_excluding_batch", "restarted_same_run") >= MAX_NEW_RUNS_PER_DAY:
         PAUSE.write_text("more than eight automatic resumes or restarts in 24 hours\n")
         log(action="paused_rate_limit", run=str(run))
         return
-    pending = pending_record(run / "latest") if (run / "latest" / "resume.json").exists() else None
+    resume_path = run / "latest" / "resume.json"
+    resume = json.loads(resume_path.read_text()) if resume_path.exists() else {}
+    pending = resume.get("nonfinite_gradient_batch")
     if pending is None:
         systemctl("reset-failed", UNIT)
         service("start", config, environment)
         log(action="restarted_same_run", run=str(run), exit_status=state.get("ExecMainStatus"))
         return
-    if pending["batch_hash"] in retried_hashes(run):
-        PAUSE.write_text(f"batch {pending['batch_hash']} failed again after a fresh-process retry\n")
-        log(action="paused_repeated_batch", run=str(run), batch_hash=pending["batch_hash"], step=pending["step"])
+    if pending["batch_hash"] in {batch["batch_hash"] for batch in resume.get("excluded_nonfinite_batches", [])}:
+        PAUSE.write_text(f"already excluded batch {pending['batch_hash']} failed again\n")
+        log(action="paused_excluded_batch", run=str(run), batch_hash=pending["batch_hash"], step=pending["step"])
         return
+    exclusion = None
+    if pending["batch_hash"] in retried_hashes(run):
+        # Trainers built before batch exclusion refuse unknown resume fields, so only a binary that knows the
+        # field may be given an exclusion; older ones keep the earlier behaviour and wait for a person.
+        if b"excluded_nonfinite_batches" not in (run / "executables" / "prod_train").read_bytes():
+            PAUSE.write_text(f"batch {pending['batch_hash']} failed again after a fresh-process retry and this "
+                             "trainer cannot exclude batches\n")
+            log(action="paused_repeated_batch", run=str(run), batch_hash=pending["batch_hash"], step=pending["step"])
+            return
+        exclusion = {"step": pending["step"], "batch_hash": pending["batch_hash"],
+                     "reason": "non-finite gradients repeated after one fresh-process retry"}
     systemctl("reset-failed", UNIT)
-    target, _ = new_run(run, config, environment, pending)
-    log(action="new_run", previous_run=str(run), run=str(target), step=pending["step"], batch_hash=pending["batch_hash"])
+    try:
+        target, _ = new_run(run, config, environment, pending, exclusion)
+    except Exception as error:
+        # A partly created next run would make every later check fail on `target.exists()`; stop for a person.
+        PAUSE.write_text(f"creating the resume run after step {pending['step']} failed: {error}\n")
+        log(action="paused_resume_failed", run=str(run), step=pending["step"], error=str(error)[-2000:])
+        raise
+    log(action="new_run_excluding_batch" if exclusion is not None else "new_run",
+        previous_run=str(run), run=str(target), step=pending["step"], batch_hash=pending["batch_hash"])
 
 
 def install():

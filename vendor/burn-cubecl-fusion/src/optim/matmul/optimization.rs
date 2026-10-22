@@ -175,9 +175,14 @@ impl MatmulOptimization {
             fallback,
         };
 
-        // A storage-tiled operand is read through its binding by the eager matmul, which stages
-        // to its tiles; the fused kernel assembles its own arguments and would read it as rows.
         let op = &self.info.matmul.op;
+        let has_empty_dimension = [&op.lhs.shape, &op.rhs.shape, &op.out.shape]
+            .into_iter()
+            .any(|shape| shape.iter().any(|&dim| dim == 0));
+        if has_empty_dimension {
+            arg.execute_fallback(context);
+            return;
+        }
         let stored = [op.lhs.id, op.rhs.id].iter().any(|id| {
             context
                 .handles
