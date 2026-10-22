@@ -1,9 +1,14 @@
 """CPU-only checks that large GPU jobs refuse to overlap production."""
+from contextlib import redirect_stdout
+import io
+import json
 import re
 from argparse import Namespace
 import os
 from pathlib import Path
 import shutil
+import shlex
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,6 +23,8 @@ import prod_tune
 
 class ProductionGpuGuardTest(unittest.TestCase):
     def invoke(self, command, state, process_running, gpu_command=""):
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, signum, signal.getsignal(signum))
         def process(arguments, **_kwargs):
             if arguments[:4] == ["systemctl", "--user", "is-active", "dre-prod-training.service"]:
                 return SimpleNamespace(returncode=0 if state == "active" else 3, stdout=state + "\n")
@@ -25,8 +32,6 @@ class ProductionGpuGuardTest(unittest.TestCase):
                 return SimpleNamespace(returncode=0 if process_running else 1, stdout="123\n" if process_running else "")
             if arguments[:2] == ["pgrep", "-f"]:
                 return SimpleNamespace(returncode=0 if re.search(arguments[2], gpu_command) else 1, stdout="")
-            if arguments[:2] == ["pgrep", "-af"]:
-                return SimpleNamespace(returncode=1, stdout="")
             raise AssertionError(f"unexpected process: {arguments}")
 
         with tempfile.TemporaryDirectory() as root, \
@@ -79,6 +84,32 @@ class ProductionGpuGuardTest(unittest.TestCase):
             nan_repro.run(Namespace(gpu_window_open=False))
         process.assert_not_called()
 
+    def test_regression_hashes_the_isolated_source_tree_instead_of_the_live_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "live"
+            source = Path(directory) / "isolated"
+            root.mkdir()
+            source.mkdir()
+            for name in nan_repro.VENDOR_FILES:
+                for tree, contents in ((root, b"live patched file"), (source, b"isolated original file")):
+                    path = tree / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(contents)
+            expected = {name: nan_repro.sha256_file(source / name) for name in nan_repro.VENDOR_FILES}
+            args = Namespace(gpu_window_open=True, source_root=str(source), label="isolated",
+                             environment="isolated-regression", target_dir=None, version="unpatched",
+                             memory_limit_bytes=2_000_000_000, timeout_seconds=120,
+                             test_filter="fused_select_singleton_source_broadcast_cuda")
+            with mock.patch.object(nan_repro, "ROOT", root), \
+                 mock.patch.object(nan_repro, "UNPATCHED_VENDOR_HASHES", expected), \
+                 mock.patch.object(nan_repro.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+                 redirect_stdout(io.StringIO()):
+                self.assertEqual(nan_repro.run_regression(args), 0)
+            result = json.loads((root / nan_repro.DIAG / "regressions/isolated/result.json").read_text())
+            self.assertEqual(result["vendor_source_sha256"], expected)
+            self.assertNotEqual(result["vendor_source_sha256"],
+                                {name: nan_repro.sha256_file(root / name) for name in nan_repro.VENDOR_FILES})
+
 
 class CudaShellGuardTest(unittest.TestCase):
     def setUp(self):
@@ -114,10 +145,11 @@ class CudaShellGuardTest(unittest.TestCase):
         path.chmod(0o755)
 
     def invoke(self, state, process_running=False, remote_execute=False, remote_state="inactive",
-               remote_process_running=False, gpu_command=""):
-        return subprocess.run(["bash", str(self.root / "scripts" / "cuda_gates.sh"), "matmul"],
+               remote_process_running=False, gpu_command="", gate="matmul"):
+        return subprocess.run(["bash", str(self.root / "scripts" / "cuda_gates.sh"), gate],
             cwd=self.root, capture_output=True, text=True,
             env=dict(os.environ, PATH=str(self.commands) + os.pathsep + os.environ["PATH"],
+                     DRE_TEST_GPU="0",
                      TEST_UNIT_STATE=state, TEST_TRAINER_RUNNING="1" if process_running else "0",
                      REMOTE_MARKER=str(self.remote_marker), CARGO_MARKER=str(self.cargo_marker),
                      REMOTE_EXECUTE="1" if remote_execute else "0", REMOTE_UNIT_STATE=remote_state,
@@ -149,6 +181,29 @@ class CudaShellGuardTest(unittest.TestCase):
         environment, arguments = self.cargo_marker.read_text().splitlines()
         self.assertEqual(environment, "1")
         self.assertIn("--ignored", arguments.split())
+
+    def test_every_cuda_gate_runs_ignored_tests_with_gpu_opt_in(self):
+        script = self.root / "scripts" / "cuda_gates.sh"
+        gates = [shlex.split(line) for line in script.read_text().splitlines()
+                 if line.startswith("run_gate ")]
+        for _, label, _, *command in gates:
+            if "--features" not in command or "cuda" not in command[command.index("--features") + 1].split(","):
+                continue
+            with self.subTest(gate=label):
+                result = self.invoke(state="inactive", remote_execute=True, gate=label)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                environment, arguments = self.cargo_marker.read_text().splitlines()
+                self.assertEqual(environment, "1")
+                self.assertIn("--ignored", arguments.split())
+
+    def test_ndarray_suites_run_without_selecting_ignored_cuda_tests(self):
+        for label in ("attention_cpu", "encoder_cpu", "gdn2_cpu", "lngram_cpu", "ohc_cpu", "wavelet_cpu"):
+            with self.subTest(gate=label):
+                result = self.invoke(state="inactive", remote_execute=True, gate=label)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                _, arguments = self.cargo_marker.read_text().splitlines()
+                self.assertNotIn("--ignored", arguments.split())
+                self.assertNotIn("--features", arguments.split())
 
 
 if __name__ == "__main__":

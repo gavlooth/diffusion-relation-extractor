@@ -1905,10 +1905,12 @@ experimental checkpoints lacking the policy are rejected instead of changing the
   `84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907`.
   TokenizerCorpus reported successful real training/runtime checks; model/config are installed in `models/tokenizer/`.
 - Final v3 CUDA optimizer/atomic-checkpoint regression:
-  `cargo test --release --features cuda --test production_checkpoint production_optimizer_and_atomic_bundles_resume_exactly -- --nocapture --test-threads=1`
+  `env DRE_TEST_GPU=1 cargo test --release --features cuda --test production_checkpoint production_optimizer_and_atomic_bundles_resume_exactly_cuda -- --ignored --exact --nocapture --test-threads=1`
   through `scripts/prod_tune.py::run_guarded` — **1 passed, 0 failed, 3.96 s** in the 70G/65G scope with the
   70 GB allocator cap, 30 GB reserve and active 35 GB stop watcher. Minimum available **111,876,886,528 bytes**;
   scope peak **5,885,014,016 bytes including the Cargo build**.
+  The command above uses the current CUDA test name and opt-in. The recorded result predates that rename;
+  `production_optimizer_and_atomic_bundles_resume_exactly` now exercises the same Adam/checkpoint continuation in an isolated ndarray process without a GPU. The child sets `BURN_DEVICE=ndarray` because Burn materializes restored optimizer tensors on its default device before moving them to each parameter's device.
   The regression checks persisted parameter IDs/Adam moments, bit-identical next optimizer update, atomic latest
   replacement, retained best, exactly two committed bundle directories and optimizer-checksum corruption rejection.
   Primary output: `runs/prod-gates/checkpoint-final-v3.log` (local retained log).
@@ -2132,7 +2134,8 @@ selected fixed weights; it does not reconstruct unavailable pre-spike Adam/model
 mention on native validation documents. It never fits on or selects from a test split. Invoke these
 ignored tests serially with a fresh `CUBECL_ENVIRONMENT`, `timeout 600`, `CARGO_BUILD_JOBS=12`, and
 `systemd-run --user --scope -p MemoryHigh=74G -p MemoryMax=80G -p MemorySwapMax=0`; never overlap them
-with production or another GPU process. `DRE_DIAG_REPORT` must be under `runs/prod/diagnosis/`.
+with production or another GPU process. `DRE_DIAG_REPORT` must be under `runs/prod/diagnosis/` or
+`runs/exp/`, never a production run directory. Paths containing `..` are rejected before writing.
 
 ### Fixed-weight replay evidence
 

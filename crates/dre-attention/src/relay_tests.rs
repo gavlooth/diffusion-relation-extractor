@@ -37,7 +37,9 @@ pub(crate) fn burn_source_oracle(
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn relay_attention_extreme_negative_single_effective_key_is_exact() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[1], 2), &device);
     let q = Tensor::<4>::full([1, 1, 2, 64], 1e16, &device).require_grad();
@@ -74,7 +76,9 @@ fn relay_attention_extreme_negative_single_effective_key_is_exact() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn relay_attention_extreme_negative_equal_keys_preserve_backward_normalizer() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[2], 2), &device);
     // Two source keys plus sixteen relay keys have identical scores near -8e32.
@@ -115,7 +119,9 @@ fn relay_attention_extreme_negative_equal_keys_preserve_backward_normalizer() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let (tokens, documents) = (6usize, 2usize);
     let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 3]], tokens), &device);
@@ -212,7 +218,9 @@ fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn relay_backward_matches_mult_head_transposed_layout_oracle() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let (tokens, heads, documents) = (6usize, 8usize, 2usize);
     let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 3]], tokens), &device);
@@ -261,7 +269,9 @@ fn relay_backward_matches_mult_head_transposed_layout_oracle() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn relay_backward_512_documents_matches_oracle_through_last_gradient() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let (documents, tokens, heads) = (512usize, 1024usize, 8usize);
     let layout = BatchLayout::new(
@@ -318,8 +328,18 @@ fn relay_backward_512_documents_matches_oracle_through_last_gradient() {
 }
 
 #[test]
+fn relay_attention_packed_documents_match_separate_and_propagate_gradients_cpu() {
+    relay_attention_packed_documents_match_separate_on(Device::ndarray().autodiff());
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn relay_attention_packed_documents_match_separate_and_propagate_gradients() {
-    let device = gpu_device().autodiff();
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    relay_attention_packed_documents_match_separate_on(gpu_device().autodiff());
+}
+
+fn relay_attention_packed_documents_match_separate_on(device: Device) {
     let layer = LocalGlobalRelayAttentionConfig::new().init(&device);
     let mut source_values: Vec<f32> = (0..5 * 512).map(|i| ((i * 13 + 7) as f32 * 0.001).sin()).collect();
     source_values.extend(std::iter::repeat(0.0).take(512));
@@ -347,8 +367,18 @@ fn relay_attention_packed_documents_match_separate_and_propagate_gradients() {
 }
 
 #[test]
+fn relay_stage_pair_carries_far_token_information_across_two_hops_cpu() {
+    relay_stage_pair_carries_far_token_information_on(Device::ndarray());
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn relay_stage_pair_carries_far_token_information_across_two_hops() {
-    let device = gpu_device();
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    relay_stage_pair_carries_far_token_information_on(gpu_device());
+}
+
+fn relay_stage_pair_carries_far_token_information_on(device: Device) {
     let tokens = 258usize;
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
     let stage_six = LocalGlobalRelayAttentionConfig::new().init(&device);
@@ -374,7 +404,9 @@ fn relay_stage_pair_carries_far_token_information_across_two_hops() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn hybrid_source_attention_forced_split_matches_forward_and_backward_oracle() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let (tokens, heads, documents) = (32usize, 3usize, 1usize);
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);

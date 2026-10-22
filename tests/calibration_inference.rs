@@ -1,13 +1,16 @@
 //! Relation temperatures are diagnostic; learned fact confidence stays raw. Spark GPU only.
-use burn::module::Param;
-use burn::prelude::*;
+mod common;
+#[path = "common/output.rs"]
+mod output;
 use diffusion_relation_extractor::{EntityMentions, Extractor, OntologyConfig, RelationExtractorConfig, SpanInput, TextConfig, fixture_tokenizer_config};
 use diffusion_relation_extractor::eval::calibration::{Calibration, CalibrationConfig, CalibrationExample, CalibrationField, model_sha256, write_bundle};
 use dre_core::gpu_device;
 use diffusion_relation_extractor::train::checkpoint_bundle::{BundleState, TokenizerFiles, save_bundle};
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn exp004_relation_temperatures_are_diagnostic_and_fact_confidence_remains_raw_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let (tokenizer_files,tokenizer) = TokenizerFiles::read(&fixture_tokenizer_config()).unwrap();
     let text_config = TextConfig::new("fixture_unigram_4099.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size());
     let ontology=OntologyConfig::new(vec!["NO_RELATION".into(),"fixture:works".into(),"fixture:other".into()],"NO_RELATION".into());
@@ -16,21 +19,15 @@ fn exp004_relation_temperatures_are_diagnostic_and_fact_confidence_remains_raw_g
     let device=gpu_device(); device.seed(391);
     let mut model=config.init(&device).unwrap();
     // A constant non-NO_RELATION head makes JSON score assertions non-vacuous.
-    let shape=model.denoiser.relation_head.weight.val().dims();
-    model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros(shape,&device));
     let labels=config.ontology.labels.len();
     let mut bias=vec![-4.0f32;labels]; bias[0]=0.0; bias[1]=2.0;
-    model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::<1>::from_data(TensorData::new(bias,[labels]),&device)));
-    model.fact_output_decider.output.weight=Param::from_tensor(Tensor::zeros(model.fact_output_decider.output.weight.val().dims(),&device));
-    model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(vec![8.0],[1]),&device)));
-    model.duplicate_fact_detector.output.weight=Param::from_tensor(Tensor::zeros(model.duplicate_fact_detector.output.weight.val().dims(),&device));
-    model.duplicate_fact_detector.output.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(vec![-8.0],[1]),&device)));
+    output::set_output_biases(&mut model,&bias,&device);
     // Independent validation fixture: model odds 9 and empirical odds 3 imply T=2.
     let rows: Vec<_>=[0usize,0,0,1].into_iter().map(|label| CalibrationExample {
         split:"validation".into(),native_validation:true,namespace:"fixture".into(),language:"en".into(),script:"Latn".into(),source:"synthetic_validation_fixture".into(),
         field:CalibrationField::Relation,probabilities:vec![0.9,0.1],gold_labels:vec![label],
     }).collect();
-    let dir=std::env::temp_dir().join(format!("dre-calibrated-inference-{}",std::process::id()));
+    let dir=common::TempRoot::new("dre-calibrated-inference");
     save_bundle(&dir,&model,&config,&tokenizer_files,BundleState{phase:2,optimizer_steps:1}).unwrap();
     let calibration=Calibration::fit(&rows,model_sha256(&dir).unwrap(),diffusion_relation_extractor::eval::calibration::posterior_policy_sha256(&config),CalibrationConfig::default()).unwrap();
     write_bundle(&dir,&calibration,&calibration.report(&rows).unwrap()).unwrap();
@@ -41,6 +38,7 @@ fn exp004_relation_temperatures_are_diagnostic_and_fact_confidence_remains_raw_g
         EntityMentions {id:"acme".into(),mentions:vec![SpanInput {start_byte:14,end_byte:18}]}];
     let extraction=extractor.extract("calibrated",text,&entities).unwrap();
     assert_eq!(extraction.output.relations.len(),2);
+    assert_eq!(extraction.slots.len(),2);
     for (relation,slot) in extraction.output.relations.iter().zip(&extraction.slots) {
         let expected_sum=slot.distribution.iter().map(|&p|f64::from(p).sqrt()).sum::<f64>();
         let expected=f64::from(slot.distribution[1]).sqrt()/expected_sum;
@@ -92,6 +90,5 @@ fn exp004_relation_temperatures_are_diagnostic_and_fact_confidence_remains_raw_g
     let missing_field=extractor.extract("unfitted-field",text,&entities).unwrap();
     assert_eq!(missing_field.output.calibration_status,"uncalibrated_fact_head");
     assert!(missing_field.output.relations.iter().all(|relation|relation.confidence.is_none()));
-    std::fs::remove_dir_all(dir).unwrap();
 }
 

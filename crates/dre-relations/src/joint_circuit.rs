@@ -147,7 +147,6 @@ pub struct GoldCombinations {
     /// Weight of each group's term in the summed loss (one by default).
     pub group_weight: Tensor<1>,
     host_query: std::sync::Arc<Vec<i64>>,
-    host_group: std::sync::Arc<Vec<i64>>,
 }
 
 impl GoldCombinations {
@@ -179,7 +178,7 @@ impl GoldCombinations {
         assert_eq!(owners.iter().flatten().collect::<std::collections::BTreeSet<_>>().len(), groups,
             "a known query occurs in exactly one gold group");
         let indices = |values: Vec<i64>| values.into_iter().map(|value| i32::try_from(value).expect("circuit index fits i32")).collect();
-        Self { host_query: std::sync::Arc::new(query.clone()), host_group: std::sync::Arc::new(group.clone()),
+        Self { host_query: std::sync::Arc::new(query.clone()),
             query: int(indices(query), [count], device), values: int(indices(values), [count, CIRCUIT_FIELDS], device),
             group: int(indices(group), [count], device), groups,
             group_weight: crate::plan::float(group_weight, [groups], device) }

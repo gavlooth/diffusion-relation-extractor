@@ -23,7 +23,6 @@ struct Counts {
     characters: usize,
     tokens: usize,
     byte_pieces: usize,
-    unknowns: usize,
     bytes_per_token: f64,
     characters_per_token: f64,
     byte_fallback_share: f64,
@@ -32,13 +31,12 @@ struct Counts {
 }
 
 impl Counts {
-    fn add(&mut self, bytes: usize, characters: usize, tokens: usize, byte_pieces: usize, unknowns: usize) {
+    fn add(&mut self, bytes: usize, characters: usize, tokens: usize, byte_pieces: usize) {
         self.lines += 1;
         self.bytes += bytes;
         self.characters += characters;
         self.tokens += tokens;
         self.byte_pieces += byte_pieces;
-        self.unknowns += unknowns;
         self.bytes_per_token = self.bytes as f64 / self.tokens.max(1) as f64;
         self.characters_per_token = self.characters as f64 / self.tokens.max(1) as f64;
         self.byte_fallback_share = self.byte_pieces as f64 / self.tokens.max(1) as f64;
@@ -46,7 +44,7 @@ impl Counts {
     }
 }
 
-fn check_text(tokenizer: &SentencePieceTokenizer, raw: &str) -> Result<(usize, usize, usize), Box<dyn std::error::Error>> {
+fn check_text(tokenizer: &SentencePieceTokenizer, raw: &str) -> Result<(usize, usize), Box<dyn std::error::Error>> {
     let source = SourceText::new(raw);
     let nfc = normalize_nfc(&source);
     let encoding = tokenizer.encode(&nfc)?;
@@ -77,8 +75,7 @@ fn check_text(tokenizer: &SentencePieceTokenizer, raw: &str) -> Result<(usize, u
     if normalized_end != nfc.as_str().len() || raw_end != raw.len() {
         return Err("token spans do not cover the complete source".into());
     }
-    // Unknown pieces were rejected in the span-validation pass above.
-    Ok((encoding.len(), byte_pieces, 0))
+    Ok((encoding.len(), byte_pieces))
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -102,11 +99,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let file = BufReader::new(std::fs::File::open(&args[1])?);
     for line in file.lines() {
         let sample: Sample = serde_json::from_str(&line?)?;
-        let (tokens, byte_pieces, unknowns) = check_text(&tokenizer, &sample.text)?;
+        let (tokens, byte_pieces) = check_text(&tokenizer, &sample.text)?;
         let bytes = sample.text.len();
         let characters = sample.text.chars().count();
-        languages.entry(sample.language).or_default().add(bytes, characters, tokens, byte_pieces, unknowns);
-        scripts.entry(sample.script).or_default().add(bytes, characters, tokens, byte_pieces, unknowns);
+        languages.entry(sample.language).or_default().add(bytes, characters, tokens, byte_pieces);
+        scripts.entry(sample.script).or_default().add(bytes, characters, tokens, byte_pieces);
     }
     for language in ["eng", "ell", "eus", "arb", "heb", "fas", "urd", "hin", "ben", "tam", "tha", "lao", "khm", "cmn", "jpn", "kor", "vie", "tur", "fin", "hun", "swh", "amh", "hye", "kat"] {
         if languages.get(language).is_none_or(|counts| counts.lines < 200) {

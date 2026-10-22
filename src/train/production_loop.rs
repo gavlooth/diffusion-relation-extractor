@@ -848,7 +848,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let identity=fixed_validation_identity(&heldout,&checked)?;
     if !state.validation_identity.is_empty() && state.validation_identity != identity { return Err("fixed validation subset changed since checkpoint".into()); }
     state.validation_identity = identity;
-    let pad = tokenizer.special_id("<pad>").unwrap_or(0);
+    let pad = tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad> token")?;
     profile::finish_host(loader_profile);
     let restore_profile=profile::begin("startup_optimizer_restore",profile::Context::default());
     let mut optimizer: ModuleOptimizer = AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32).with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32).with_weight_decay(config.train.optimizer.weight_decay as f32).init();

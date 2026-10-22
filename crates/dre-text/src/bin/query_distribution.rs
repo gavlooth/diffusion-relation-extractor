@@ -133,33 +133,49 @@ fn run() -> Result<()> {
         }));
     }
     drop(receiver);
-    let mut provenance = Vec::new();
-    for (index, shard) in inventory.iter().enumerate() {
-        let mut reader = BufReader::new(File::open(&shard.path).map_err(|e| e.to_string())?);
-        let mut sha = Sha256::new();
-        let mut lines = Vec::with_capacity(64);
-        let mut count = 0u64;
-        loop {
-            let mut line = String::new();
-            if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 { break; }
-            sha.update(line.as_bytes());
-            lines.push(line);
-            count += 1;
-            if lines.len() == 64 {
-                sender.send(Job {shard: index, first_line: count - 63, lines: std::mem::replace(&mut lines, Vec::with_capacity(64))}).map_err(|_| "tokenizer workers stopped")?;
+    let produced = (|| -> Result<Vec<Value>> {
+        let mut provenance = Vec::new();
+        for (index, shard) in inventory.iter().enumerate() {
+            let mut reader = BufReader::new(File::open(&shard.path).map_err(|e| e.to_string())?);
+            let mut sha = Sha256::new();
+            let mut lines = Vec::with_capacity(64);
+            let mut count = 0u64;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 { break; }
+                sha.update(line.as_bytes());
+                lines.push(line);
+                count += 1;
+                if lines.len() == 64 {
+                    sender.send(Job {shard: index, first_line: count - 63, lines: std::mem::replace(&mut lines, Vec::with_capacity(64))}).map_err(|_| "tokenizer workers stopped")?;
+                }
             }
+            if !lines.is_empty() { sender.send(Job {shard: index, first_line: count - lines.len() as u64 + 1, lines}).map_err(|_| "tokenizer workers stopped")?; }
+            provenance.push(json!({"path":shard.path,"source":shard.source,"language":shard.language,"rows":count,"sha256":hex(sha.finalize())}));
+            eprintln!("scanned {} training rows from {}", count, shard.path.display());
         }
-        if !lines.is_empty() { sender.send(Job {shard: index, first_line: count - lines.len() as u64 + 1, lines}).map_err(|_| "tokenizer workers stopped")?; }
-        provenance.push(json!({"path":shard.path,"source":shard.source,"language":shard.language,"rows":count,"sha256":hex(sha.finalize())}));
-        eprintln!("scanned {} training rows from {}", count, shard.path.display());
-    }
+        Ok(provenance)
+    })();
     drop(sender);
     let mut summary = Summary::default();
+    let mut worker_error = None;
     for handle in handles {
-        let result = handle.join().map_err(|_| "measurement worker panicked")??;
+        let result = match handle.join() {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => {
+                worker_error.get_or_insert(error);
+                continue;
+            }
+            Err(_) => {
+                worker_error.get_or_insert_with(|| "measurement worker panicked".into());
+                continue;
+            }
+        };
         for (key, count) in result.joint { *summary.joint.entry(key).or_default() += count; }
         summary.exceptional.extend(result.exceptional);
     }
+    if let Some(error) = worker_error { return Err(error); }
+    let provenance = produced?;
     summary.exceptional.sort_unstable_by_key(|row| (row.shard, row.line));
     let (numerator, denominator, eligible) = percentile_rule(&summary.joint, max_tokens)?;
     let mut exceedances = Vec::new();

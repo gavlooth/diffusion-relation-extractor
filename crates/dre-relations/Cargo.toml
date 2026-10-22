@@ -25,5 +25,5 @@ caseless = "=0.2.2"
 
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray"] }
-# Fixture tokenizer for the byte-fallback offsets of `large_m`.
+# Fixture tokenizer for `byte_fallback_offsets`.
 dre-text.workspace = true

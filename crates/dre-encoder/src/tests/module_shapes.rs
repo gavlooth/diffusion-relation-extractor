@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use burn::module::Module;
+use burn::prelude::Device;
 use dre_attention::LocalAttentionConfig;
 use dre_core::gpu_device;
 use dre_gdn2::Gdn2BidirectionalConfig;
@@ -194,7 +195,9 @@ fn non_default_config() -> EncoderConfig {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn module_shapes_full_encoder_non_default_config() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let config = non_default_config();
     let encoder = config.init(&device).expect("valid configuration");
@@ -228,7 +231,7 @@ fn module_shapes_full_encoder_non_default_config() {
 
 #[test]
 fn module_shapes_components_at_width_24() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let d = 24;
 
     let embedding = FactorizedEmbeddingConfig::new().with_vocab_size(4099).with_embedding_dim(40).with_d_model(d);

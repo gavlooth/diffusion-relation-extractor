@@ -387,7 +387,9 @@ fn gdn2_reference_reset_padding_and_gradients() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_scan_gpu_matches_f64_and_gradients() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     // Interval 2 splits the row into three checkpoint segments; the one-token document resets the state.
     let (starts, ends) = row_limits(&[(true, 4), (true, 1), (false, 1)]);
     let gradients = check_gpu_scan("B=1 T=6", 1, 6, &starts, &ends, 2, 0x6764_6e32_0002);
@@ -404,7 +406,9 @@ fn gdn2_scan_gpu_matches_f64_and_gradients() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_m0b_warm_forward_backward_timing() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use burn::prelude::*;
     use dre_core::{BatchLayout, DocumentLayout, gpu_device};
     use std::time::Instant;
@@ -450,7 +454,9 @@ fn gdn2_m0b_warm_forward_backward_timing() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_kernel_scaling_timing() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use burn::prelude::*;
     use dre_core::{BatchLayout, DocumentLayout, gpu_device};
     use std::time::Instant;
@@ -481,7 +487,9 @@ fn gdn2_kernel_scaling_timing() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_scan_gpu_long_packed_rows_match_f64() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     for tokens in [33usize, 257] {
         let first = tokens / 2;
         let second = tokens - first - 1;
@@ -491,7 +499,9 @@ fn gdn2_scan_gpu_long_packed_rows_match_f64() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_scan_partial_chunk_batched_gradients_match_f64() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let (batch, tokens) = (3usize, 45usize);
     let (row_starts, row_ends) = row_limits(&[(true, 17), (true, 27), (false, 1)]);
     check_gpu_scan("B=3 T=45", batch, tokens, &row_starts.repeat(batch), &row_ends.repeat(batch), 32, 0x6764_6e32_0004);
@@ -501,7 +511,9 @@ fn gdn2_scan_partial_chunk_batched_gradients_match_f64() {
 /// 16·32·4·32 = 65,536 workgroups, one more than a WGPU dispatch dimension holds, so it is split across X and Y.
 /// Rows also put padding between documents, where the reused partial-gradient buffers must be cleared.
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_scan_batch16_split_dispatch_matches_f64() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let (batch, tokens, interval) = (16usize, 64usize, 32usize);
     assert!(batch * interval * HEADS * KEY_DIM > u16::MAX as usize);
     let patterns: [&[(bool, usize)]; 4] = [
@@ -521,7 +533,9 @@ fn gdn2_scan_batch16_split_dispatch_matches_f64() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_chunked_packed_both_directions_f64_gate() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     for tokens in [5usize, 33, 64, 257, 2048] {
         let first = (tokens / 3).max(1);
         let (starts, ends) = row_limits(&[(true, first), (false, 1), (true, tokens-first-2), (false, 1)]);
@@ -535,7 +549,9 @@ fn gdn2_chunked_packed_both_directions_f64_gate() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_chunked_vs_serial_m0b_timing() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use burn::prelude::*;
     use dre_core::{BatchLayout, DocumentLayout, gpu_device};
     use std::time::Instant;

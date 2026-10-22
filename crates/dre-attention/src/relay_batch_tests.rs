@@ -269,7 +269,9 @@ fn exp004_eight_head_relay_read_matches_independent_dense_mask_values_and_gradie
 
 #[cfg(feature="cuda")]
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn exp004_cuda_production_relay_dense_mask_storage_and_attention_match_independent_oracle() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use burn::backend::{fusion::Fusion,wgpu::CubeBackend};
     let device=dre_core::gpu_device().autodiff();let layout=mask_layout(&device);
     let mask=relay_outside_mask(&layout,MASK_HEADS,MASK_RELAYS,&device);

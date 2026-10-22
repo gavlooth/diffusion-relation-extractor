@@ -43,7 +43,7 @@ Classes: **implemented** (code already does it), **code** (needs a code or test 
 | 19 | §11 item 8: run every §4.1.3 test | code (test) | = #11–#16 |
 | 20 | §11 module list `relations/sparse_global_attention_1`, `_2` | code | part of #6 (one module file, two named types or instances) |
 | 21 | §12.1 / §12.2 wording for S1/S2 | docs | count unchanged (`2·4·512²`) |
-| 22 | §13 YAML `denoiser.sparse_global_attention` block | code (small) | `dre-relations` `AnnotationDenoiserConfig` has `heads`, `head_dim`; root `RelationExtractorConfig` has no denoiser `config_contract` test. Add one asserting heads 8, head_dim 64, bank stages 5 / 15, two layers; the fixed flags (`mandatory`, `noncausal`, `source_key_top_k: null`, `allow_TxT_attention_matrix: false`) are properties of the code, checked by #11 and #16, not config switches |
+| 22 | §13 YAML `denoiser.sparse_global_attention` block | implemented | `AnnotationDenoiserConfig` supplies `heads` and `head_dim`; actual bank and output dimensions are exercised by `denoiser_contract`. Fixed flags (`mandatory`, `noncausal`, `source_key_top_k: null`, `allow_TxT_attention_matrix: false`) are code properties checked by #11 and #16, not config switches. Default/name-only assertions were removed. |
 | 23 | §14 references [23] ETC, [24] HF Longformer | docs | optional reference note `docs/references/sparse_global_attention.md` with [22–24] |
 | 24 | "Final interpretation" wording | docs | — |
 | 25 | §15.1 item 8: implement `SparseGlobalAttention1/2` | code | = #6 |
@@ -61,8 +61,8 @@ Classes: **implemented** (code already does it), **code** (needs a code or test 
      `M=0` handling inside `AnnotationDenoiser::run`/`step`.
   3. Tests: `f64` reference with gradients to `W_Q` and both banks; `distant_needle` at early/middle/end of
      `T=2048`; bank-perturbation isolation; `[B,8,M,T]` shape + no two-`T`-axis tensor (fusion observer); score-work
-     count `2·K_diff·H·M·T`; zero-candidate row and byte-fallback offsets in the chunking test; denoiser
-     `config_contract` and the §15.2 names/bank-stage assertions.
+     count `2·K_diff·H·M·T`; zero-candidate rows in the chunking test and byte-fallback offsets in
+     `byte_fallback_offsets`. Tests of config defaults and layer-name strings were removed.
 - v1.2 still locks BF16 training (§0, §8.3, §13); the user's decision D1 keeps FP32 for now (PLAN §3, EXP-001).
 
 ## Status after the v1.2 code change (14 Oct 2026)
@@ -89,13 +89,15 @@ The three code items are done; the table above still describes the code as it wa
    ablation per layer; `M = 0`), `sparse_global_reference` (each layer vs an `f64` reference with packed documents
    and padding; gradients to `W_Q` and to `H_early` / `H_final` vs `f64` central differences),
    `distant_needle` (`T = 2048`, triggers early / middle / end, padding decoys), `sparse_global_isolation`,
-   `config_contract` (8×64, bank stages 5 / 15, the two names, per-layer parameter count), `large_m` (adds a
-   zero-candidate row with exactly zero logits and a byte-fallback document packed behind another one: mention
-   positions, chunked = unchunked, decoded evidence on character boundaries), and the separate binary
+   `large_m` (all ordered pairs for 9 and 15 entities, chunk sizes 1/7/64, and a zero-candidate row with
+   exactly zero logits), and `byte_fallback_offsets` (packed byte-piece mention positions, chunked =
+   unchunked predictions, and exhaustive token-span character-boundary checks), plus the separate binary
    `sparse_global_budget.rs` (fusion observer, `T = 777`: `2·K_diff` calls per chunk with keys over all `T`,
    score work `2·K_diff·B·heads·M·T`, no call for `M = 0`, no tensor with two `T` axes in inference or a
    self-conditioned training step with backward). The empty-source error is tested by
    `empty_source_is_invalid_input` in root `tests/source_immutability.rs`.
 
-Not covered here: `sparse_global_source_only` (v1.3, relays), BF16 tolerances (M15, decision D1), and the optional
-reference note #23.
+Not covered here: `sparse_global_source_only` (v1.3, relays), `large_m` with 33 entities or supplied
+candidate lists of 65/200/1000 entries, BF16 tolerances (M15, decision D1), and the optional reference note #23.
+The former denoiser `config_contract` default/name checks were removed; tensor behavior is tested by
+`denoiser_contract` instead.

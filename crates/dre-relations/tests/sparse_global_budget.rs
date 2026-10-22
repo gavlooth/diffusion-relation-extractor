@@ -4,8 +4,9 @@
 //! episode, nor of a joint refinement training step's forward and backward (relation, evidence and source-boundary
 //! pointer losses over every refinement round), has a tensor with two `T`-sized axes.
 //!
-//! Observed with the fusion observer (PLAN §8.2), which sees every operation registered on the device. It is
-//! process-wide, so this test has its own binary. `T = 777` is a size no other axis of the configuration has.
+//! Observed with the process-wide fusion observer (PLAN §8.2). Both tests hold the same mutex for their
+//! entire device lifetime so neither observer receives the other test's operations. `T = 777` is unique here.
+#![cfg(feature = "cuda")]
 
 use std::sync::{Arc, Mutex};
 
@@ -19,6 +20,7 @@ use dre_relations::training::query_chain::{QueryForwardInputs, QueryLossDocument
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
+static OBSERVER_TEST_LOCK:Mutex<()>=Mutex::new(());
 const T: usize = 777;
 const HIDDEN: usize = 24;
 const HEADS: usize = 4;
@@ -144,7 +146,10 @@ fn config() -> AnnotationDenoiserConfig {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn sparse_global_budget() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let _observer_test=OBSERVER_TEST_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let device = gpu_device();
     let (layout, documents) = batch();
     let plan = SlotPlan::new(&layout, &documents, &Candidates::AllOrderedPairs).expect("valid plan");
@@ -293,7 +298,10 @@ fn sparse_global_budget() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn graph_attention_memory_scales_with_slots_not_edges_times_channels() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let _observer_test=OBSERVER_TEST_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let device = gpu_device().autodiff();
     let host = DocumentLayout::packed(vec![vec![80]], 80);
     let documents = vec![vec![DocumentEntities { entities: (0..40).map(|i| entity(i, i + 1)).collect() }]];

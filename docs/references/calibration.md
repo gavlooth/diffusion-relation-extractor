@@ -61,7 +61,7 @@ Targeted acceptance commands (CUDA-linked CPU tests also run on the Spark):
 ```sh
 ./scripts/remote.sh env CUBECL_ENVIRONMENT=calibration-numerics-UNIQUE timeout 600 cargo test --release -p diffusion-relation-extractor --features cuda --lib eval::calibration::tests -- --test-threads=1 --nocapture
 ./scripts/remote.sh env CUBECL_ENVIRONMENT=calibration-splits-UNIQUE timeout 600 cargo test --release -p diffusion-relation-extractor --features cuda --test production_data calibration_native_validation_never_opens_test_or_checked_and_asserts_split_metadata -- --exact --test-threads=1 --nocapture
-./scripts/remote.sh env CUBECL_ENVIRONMENT=calibration-inference-UNIQUE timeout 600 cargo test --release -p diffusion-relation-extractor --features cuda --test calibration_inference -- --test-threads=1 --nocapture
+./scripts/remote.sh env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=calibration-inference-UNIQUE timeout 600 cargo test --release -p diffusion-relation-extractor --features cuda --test calibration_inference -- --ignored --test-threads=1 --nocapture
 ```
 
 On 2026-10-15 the numerical target passed all nine tests and the native split isolation target passed its one test. Running `calibrate --bundle runs/refinement-pilot/latest` against the phase-1 pilot checkpoint returned the expected exit code 1 and `calibration requires a phase-2 bundle: the phase-1 denoiser is untrained` before GPU initialization. GPU commands require first checking `ssh dgx-christos 'pgrep -af target/release/deps'` and coordinating a single GPU process.

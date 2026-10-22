@@ -36,7 +36,9 @@ fn single_stream(
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn ohc_gradient_norms_one_stream_vs_four_streams() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let config = EncoderConfig::new().with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(4099));
     let encoder = config.init(&device).expect("valid configuration");

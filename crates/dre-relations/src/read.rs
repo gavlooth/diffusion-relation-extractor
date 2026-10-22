@@ -161,7 +161,9 @@ mod mask_tests {
     }
     #[cfg(feature="cuda")]
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn exp004_cuda_s1_s2_dense_masks_preserve_full_read_values_and_gradients() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         use burn::backend::{fusion::Fusion,wgpu::CubeBackend};
         let device=dre_core::gpu_device().autodiff();
         let outside=materialized_read_mask(mask(&device),[B,H,C,T]);

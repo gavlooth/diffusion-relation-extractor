@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 
-LANGUAGES = ['ca', 'el', 'hi', 'ja', 'ko', 'nl', 'pl', 'pt', 'ru', 'sv', 'vi']
+from prepare_relations import LLM_LANGUAGES as LANGUAGES
 
 
 def lines(path):
@@ -94,11 +94,17 @@ def audit(args):
             observed = actual[position] if position < len(actual) else None
             reasons = []
             wanted_ids = {r['id'] for r in wanted['candidate_relations']} if wanted else set()
-            observed_ids = [r.get('relation_id') for r in observed.get('verdicts', [])] if observed else []
+            document_valid = isinstance(observed, dict)
+            verdicts = observed.get('verdicts') if document_valid else None
+            verdicts_valid = isinstance(verdicts, list)
+            observed_ids = [r['relation_id'] for r in verdicts
+                            if isinstance(r, dict) and isinstance(r.get('relation_id'), str)] if verdicts_valid else []
             if wanted is None:
                 reasons.append('extra output line')
             elif observed is None:
                 reasons.append('missing output line')
+            elif not document_valid:
+                reasons.append('invalid document schema')
             else:
                 if observed.get('evaluation_id') != wanted['evaluation_id']:
                     reasons.append('evaluation_id differs from input at same position')
@@ -108,13 +114,17 @@ def audit(args):
                     reasons.append('duplicate relation verdict IDs')
                 if set(observed) != {'evaluation_id', 'verdicts'}:
                     reasons.append('invalid document schema')
-                if any(set(r) != {'relation_id', 'verdict'} or r.get('verdict') not in ['supported', 'unsupported']
-                       for r in observed.get('verdicts', [])):
+                if not verdicts_valid or any(
+                    not isinstance(r, dict) or set(r) != {'relation_id', 'verdict'}
+                    or not isinstance(r.get('relation_id'), str)
+                    or r.get('verdict') not in ['supported', 'unsupported']
+                    for r in verdicts
+                ):
                     reasons.append('invalid relation verdict schema')
             if reasons:
                 report['mismatches'].append({'batch': path.name, 'line': position + 1, 'reasons': reasons,
                     'expected_evaluation_id': wanted.get('evaluation_id') if wanted else None,
-                    'observed_evaluation_id': observed.get('evaluation_id') if observed else None,
+                    'observed_evaluation_id': observed.get('evaluation_id') if document_valid else None,
                     'missing_relation_ids': sorted(wanted_ids - set(observed_ids)),
                     'extra_relation_ids': sorted(set(observed_ids) - wanted_ids)})
     (args.work / 'verdict_audit.json').write_text(json.dumps(report, indent=2) + '\n')

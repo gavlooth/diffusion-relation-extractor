@@ -1,10 +1,13 @@
 //! `source_immutability` (PLAN §7, spec §6.6, §9): during extraction the raw source bytes (sha256) and the device
-//! `input_ids` are compared with their snapshots after every executed refinement round (1..=8: the learned decider
-//! may settle every slot early); all checks hold, the output reports `source_text_unchanged: true` computed from
-//! the caller's bytes, and every output span slices the original bytes. The input mixes scripts, a decomposed accent
+//! `input_ids` are compared with their snapshots after all eight refinement rounds. The output reports
+//! `source_text_unchanged: true` computed from the caller's bytes, and every output span slices the original bytes.
+//! The input mixes scripts, a decomposed accent
 //! (NFC changes it) and characters the fixture
 //! tokenizer encodes with byte fallback. An empty source is rejected as invalid input (spec §4.1.2).
 
+#[path = "common/output.rs"]
+mod output;
+use burn::prelude::Device;
 use diffusion_relation_extractor::text::TokenizedSource;
 use diffusion_relation_extractor::{
     EntityMentions, ExtractError, Extractor, OntologyConfig, RelationExtractorConfig, SpanInput, TextConfig,
@@ -24,13 +27,20 @@ fn mention(id: &str, surface: &str) -> EntityMentions {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn source_immutability() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let (tokenizer, _) = SentencePieceTokenizer::load(&fixture_tokenizer_config()).expect("fixture tokenizer");
     let text = TextConfig::new("fixture_unigram_4099.model".into(), tokenizer.model_sha256_hex(), tokenizer.vocab_size());
-    let config = RelationExtractorConfig::for_tokenizer(text, OntologyConfig::synthetic());
+    let mut config = RelationExtractorConfig::for_tokenizer(text, OntologyConfig::synthetic());
+    config.guidance.energy_enabled = false;
     let device = gpu_device();
     device.seed(5);
-    let model = config.init(&device).expect("valid config");
+    let mut model = config.init(&device).expect("valid config");
+    let mut bias = vec![-4.0; config.ontology.labels.len()];
+    bias[config.no_relation_label()] = 0.0;
+    bias[1] = 8.0;
+    output::set_output_biases(&mut model, &bias, &device);
     let reference = TokenizedSource::new(&tokenizer, SourceText::new(TEXT)).expect("tokenizes");
     assert!(reference.encoding.byte_piece_count() > 0, "the input exercises byte fallback");
     let extractor = Extractor::new(config.clone(), model, tokenizer, device).expect("extractor");
@@ -76,7 +86,9 @@ fn source_immutability() {
         assert_eq!(output.id, input.id);
         assert_eq!((output.span.start(), output.span.end()), (input.mentions[0].start_byte, input.mentions[0].end_byte));
     }
+    assert!(!extraction.output.relations.is_empty(), "the fixed positive head must exercise relation grounding");
     for relation in &extraction.output.relations {
+        assert!(!relation.evidence.is_empty(), "every relation must exercise evidence slicing");
         for span in &relation.evidence {
             assert!(TEXT.get(span.start()..span.end()).is_some(), "evidence {span} slices the source");
         }
@@ -95,7 +107,7 @@ fn empty_source_is_invalid_input() {
     let (tokenizer, _) = SentencePieceTokenizer::load(&fixture_tokenizer_config()).expect("fixture tokenizer");
     let text = TextConfig::new("fixture_unigram_4099.model".into(), tokenizer.model_sha256_hex(), tokenizer.vocab_size());
     let config = RelationExtractorConfig::for_tokenizer(text, OntologyConfig::synthetic());
-    let device = gpu_device();
+    let device = Device::ndarray();
     let model = config.init(&device).expect("valid config");
     let extractor = Extractor::new(config, model, tokenizer, device).expect("extractor");
     for entities in [vec![], vec![EntityMentions { id: "e".to_string(), mentions: vec![SpanInput { start_byte: 0, end_byte: 0 }] }]] {

@@ -943,14 +943,12 @@ mod tests {
             assert!(serialized["train"]["denoiser"].get(field).is_none(),"retired field {field}");
         }
         assert_eq!(serialized["train"]["denoiser"],expected_denoiser);
-        assert_eq!(imported.denoiser.source_queries.count(512),177);
-        assert_eq!(imported.denoiser.source_queries.count(2048),707);
-        assert_eq!(imported.denoiser.source_queries.count(4096),1413);
     }
 
     #[test]
     fn exp004_import_preserves_ids_weights_adam_and_uses_native_differential_rates() {
-        assert_eq!(std::env::var("BURN_DEVICE").as_deref(),Ok("ndarray"),"run CPU optimizer tests with BURN_DEVICE=ndarray");
+        if crate::test_support::run_with_cpu_default(concat!(module_path!(), "::",
+            stringify!(exp004_import_preserves_ids_weights_adam_and_uses_native_differential_rates))) { return; }
         assert_eq!(Device::default(),Device::ndarray(),"native optimizer restore must select the CPU backend");
         let device=Device::ndarray().autodiff();
         let config=OptimizerConfig::new().with_beta_1(0.0).with_beta_2(0.0).with_epsilon(0.0).with_weight_decay(0.0);
@@ -1011,7 +1009,8 @@ mod tests {
 
     #[test]
     fn exp004_learned_heads_import_and_resume_preserve_source_adam_and_head_rates() {
-        assert_eq!(std::env::var("BURN_DEVICE").as_deref(),Ok("ndarray"),"run CPU optimizer tests with BURN_DEVICE=ndarray");
+        if crate::test_support::run_with_cpu_default(concat!(module_path!(), "::",
+            stringify!(exp004_learned_heads_import_and_resume_preserve_source_adam_and_head_rates))) { return; }
         assert_eq!(Device::default(),Device::ndarray());
         let device=Device::ndarray().autodiff();
         let config=OptimizerConfig::new().with_beta_1(0.0).with_beta_2(0.0).with_epsilon(0.0).with_weight_decay(0.0);
@@ -1101,7 +1100,8 @@ mod tests {
 
     #[test]
     fn exp004_frozen_pair_adam_stays_unchanged_and_snapshot_uses_target_grad_flags() {
-        assert_eq!(std::env::var("BURN_DEVICE").as_deref(),Ok("ndarray"),"run CPU optimizer tests with BURN_DEVICE=ndarray");
+        if crate::test_support::run_with_cpu_default(concat!(module_path!(), "::",
+            stringify!(exp004_frozen_pair_adam_stays_unchanged_and_snapshot_uses_target_grad_flags))) { return; }
         assert_eq!(Device::default(),Device::ndarray());
         let device=Device::ndarray().autodiff();
         let make_linear=||LinearConfig::new(2,2).with_bias(false).with_initializer(Initializer::Constant {value:0.25}).init(&device);

@@ -96,13 +96,21 @@ def regressions():
         ("span-pointer", ["-p", "dre-relations", "--test", "span_pointer"]),
         ("compact-scheduler", ["-p", "dre-relations", "--lib", "diffusion_scheduler::tests"]),
         ("production-replay", ["--lib", "production_loop::review_regressions"]),
+        ("production-replay-gpu", ["--lib", "production_loop::review_regressions"]),
+        ("source-immutability-cpu", ["--test", "source_immutability"]),
         ("source-immutability", ["--test", "source_immutability"]),
-        ("optimizer-resume", ["--test", "production_checkpoint", "production_optimizer_and_atomic_bundles_resume_exactly"]),
+        ("optimizer-resume", ["--test", "production_checkpoint"]),
+        ("optimizer-resume-gpu", ["--test", "production_checkpoint", "production_optimizer_and_atomic_bundles_resume_exactly_cuda"]),
+        ("graph-attention-f64", ["-p", "dre-relations", "--lib", "graph_attention_tests::graph_csr_forward_backward_f64"]),
     ]
     reports = []
     for label, arguments in cases:
+        command = cargo + arguments + ["--", "--nocapture", "--test-threads=1"]
+        if label in {"packed-gather", "mention-f64", "denoiser-f64", "production-replay-gpu",
+                     "source-immutability", "optimizer-resume-gpu", "graph-attention-f64"}:
+            command = ["env", "DRE_TEST_GPU=1", *command, "--ignored"]
         with (ARTIFACTS / f"regression-{label}.log").open("wb") as log:
-            code, safety = run_guarded(cargo + arguments + ["--", "--nocapture", "--test-threads=1"], log,
+            code, safety = run_guarded(command, log,
                                       f"dre-phase2-gate-{label}-{int(time.time())}.scope")
         reports.append({"test": label, "returncode": code, "safety": safety})
         store(ARTIFACTS / "regressions.json", reports)

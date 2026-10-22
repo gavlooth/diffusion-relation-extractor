@@ -133,10 +133,10 @@ def main():
         for index, label in enumerate(sorted(complete_support)):
             for other in sorted(complete_support)[index + 1:]:
                 n = min(complete_support[label], complete_support[other])
-                opportunities = complete_support[label] + complete_support[other]
-                if n >= args.min_support and opportunities >= args.min_opportunities and cooccurrence[label, other] == 0:
+                pair_opportunities = complete_support[label] + complete_support[other]
+                if n >= args.min_support and pair_opportunities >= args.min_opportunities and cooccurrence[label, other] == 0:
                     derived[source].append({'rule': {'kind': 'mutual_exclusion', 'labels': [label, other], 'scope': 'directed_pair'},
-                        'support': n, 'opportunities': opportunities, 'violations': 0, 'active': False,
+                        'support': n, 'opportunities': pair_opportunities, 'violations': 0, 'active': False,
                         'source': 'exhaustive decontaminated training same-pair label sets; ontology review required'})
     properties = sorted(set().union(*(set(m) for m in source_map.values())), key=lambda p: int(p[1:]))
     snapshots = []

@@ -413,6 +413,7 @@ impl PointerHead {
         }
     }
 
+    /// Real queries mask outside tokens with `-inf`; padded queries return zero token and byte logits.
     pub fn logits(&self, hidden: Tensor<3>, context: &SourcePointerContext, range: std::ops::Range<usize>) -> PointerLogits {
         let [b, m, h] = hidden.dims();
         debug_assert!(range.start <= range.end && range.end-range.start == m && range.end <= context.prior.dims()[1]);
@@ -531,20 +532,6 @@ impl PointerHead {
         ((fields[SUBJECT_START].clone() + fields[SUBJECT_END].clone()) * 0.5,
             (fields[OBJECT_START].clone() + fields[OBJECT_END].clone()) * 0.5)
     }
-
-    pub fn conditioned_byte_logits(&self, context: &SourcePointerContext, state: &PointerState, logits: &PointerLogits) -> [Tensor<3>; POINTER_FIELDS] {
-        let [b, m, _] = state.visibility.dims();
-        let positions = Tensor::<1, Int>::arange(0..context.byte_classes as i64, &context.values.device()).reshape([1, 1, context.byte_classes]);
-        std::array::from_fn(|field| {
-            let query = logits.byte_queries[field].clone();
-            let indices = state.token[field].clone().argmax(2).reshape([b, m]);
-            let predicted = self.byte_logits(query, context, indices);
-            let fixed = Tensor::zeros([b, m, context.byte_classes], &context.values.device()).mask_fill(
-                positions.clone().not_equal(state.observed_offsets.clone().slice([0..b, 0..m, field..field + 1])), f32::NEG_INFINITY);
-            predicted.mask_where(state.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5).expand([b, m, context.byte_classes]), fixed)
-        })
-    }
-
 
     /// Mean alternative CE over token and exact gold-token-conditioned local byte labels.
     pub fn loss_fields(&self, logits: &PointerLogits, state: &PointerState, context: &SourcePointerContext, targets: &PointerTargets) -> [PointerFieldLoss; POINTER_FIELDS] {

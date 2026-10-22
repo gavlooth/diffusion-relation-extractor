@@ -48,17 +48,6 @@ impl Language {
         }
     }
 
-    pub fn script(self) -> &'static str {
-        match self {
-            Language::English => "Latin",
-            Language::Greek => "Greek",
-            Language::Arabic => "Arabic",
-            Language::Hindi => "Devanagari",
-            Language::Chinese => "Han",
-            Language::Russian => "Cyrillic",
-        }
-    }
-
     /// Share of the synthetic corpus before temperature balancing (deliberately unequal).
     pub fn corpus_share(self) -> f64 {
         match self {

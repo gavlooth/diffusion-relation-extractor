@@ -636,7 +636,7 @@ pub fn train(options: &TrainOptions) -> Result<TrainReport, TrainError> {
         labels: config.ontology.labels.len(),
         no_relation_label: config.no_relation_label(),
         no_relation_weight: config.train.denoiser.no_relation_weight,
-        pad_id: tokenizer.special_id("<pad>").unwrap_or(0),
+        pad_id: tokenizer.special_id("<pad>").ok_or_else(|| TrainError::Options("tokenizer has no <pad> token".into()))?,
         pack_documents: config.train.pack_documents,
     };
 
@@ -781,7 +781,7 @@ mod gradient_norm_tests {
     #[derive(Module,Debug)]
     struct Fixture { a:Param<Tensor<1>>,b:Param<Tensor<2>> }
     fn fixture(values:[f32;3])->(Fixture,GradientsParams) {
-        let device=gpu_device();
+        let device=Device::ndarray();
         let model=Fixture {a:Param::from_tensor(Tensor::zeros([2],&device)),
             b:Param::from_tensor(Tensor::zeros([1,1],&device))};
         let mut grads=GradientsParams::new();

@@ -4,8 +4,9 @@ use dre_core::{BatchLayout, DocumentLayout, Precision, gpu_device};
 use crate::EncoderConfig;
 
 #[test]
-#[ignore = "production-shape GPU timing; run alone with --ignored --nocapture"]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn encoder_precision_step_time_b4_t2048() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { Precision::Bf16Mixed } else { Precision::Fp32 };
     device.seed(7301);

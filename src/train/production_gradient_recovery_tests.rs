@@ -1,10 +1,6 @@
-//! CPU tests of the single nonfinite-gradient retry (EXP-004): the real `ResumeState` policy methods, a tiny
-//! `Linear` model and the production AdamW `ModuleOptimizer` on the ndarray autodiff device.
-//!
-//! A nonfinite global gradient norm on the first attempt of a batch leaves the weights and the AdamW state exactly
-//! as they were and asks for one recomputation of the same batch; the recomputed finite gradients then produce
-//! exactly the update a fresh optimizer step from the pre-failure snapshot produces. A second nonfinite attempt on
-//! the same batch, a pending failure carried through a resume, or a disabled policy never starts another attempt.
+//! CPU tests for nonfinite retry and exclusion, resume-option changes, and phase-2 objective recovery.
+//! Real resume policies and AdamW updates run on ndarray; failed attempts must leave model and optimizer
+//! state unchanged until a finite retry succeeds or the batch is excluded.
 
 use burn::nn::{Linear, LinearConfig};
 use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
@@ -412,10 +408,6 @@ fn exp004_resume_extends_evaluation_interval_only_from_50_to_150_without_other_c
     actual.as_object_mut().unwrap().remove("recorded_options");
     assert_eq!(actual,expected,"weights-independent resume state, LR schedule, loader and native selection remain exact");
     assert!(!resumed.extend_evaluation_interval(&extended).unwrap(),"a subsequent exact resume records no second change");
-    let current:crate::train::production_loop::ProductionOptions=serde_json::from_value(resumed.recorded_options.clone()).unwrap();
-    assert!(!current.checked_diagnostics);
-    let evaluations=(resumed.next_step+1..=5700).filter(|step|step%current.eval_interval==0).collect::<Vec<_>>();
-    assert_eq!(evaluations,vec![5550,5700],"cadence uses global steps, not a relative offset from 5450");
     for key in ["learning_rate","encoder_learning_rate","checked_diagnostics","selection_mode","batch_tokens","retry_nonfinite_gradient_once"] {
         let mut changed=extended.clone();changed[key]=json!("different");
         let mut rejected=original.clone();

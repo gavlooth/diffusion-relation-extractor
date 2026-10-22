@@ -11,7 +11,9 @@ use crate::{
 };
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn backbone_contract_default_encoder() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let config = EncoderConfig::new();
     let encoder = config.init(&device).expect("default configuration");
@@ -115,7 +117,9 @@ fn backbone_contract_default_encoder() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn actual_backbone_hybrid_stages_preserve_relays_and_propagate_two_hop_gradients() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let encoder = EncoderConfig::new().init(&device).expect("default configuration");
     let backbone = &encoder.backbone;
@@ -179,7 +183,7 @@ fn actual_backbone_hybrid_stages_preserve_relays_and_propagate_two_hop_gradients
 /// Spec §12.1 grounded arithmetic, recomputed from the built default encoder.
 #[test]
 fn backbone_contract_spec_parameter_subtotals() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let encoder = EncoderConfig::new().init(&device).expect("default configuration");
     let counts = encoder.parameter_counts();
     let shapes = parameter_shapes(&encoder);

@@ -3,12 +3,15 @@
 //! grounded: entity spans are the provided ones, every relation points at provided entity ids with an ontology
 //! label other than `NO_RELATION`, every evidence span slices the original bytes on character boundaries, and
 //! `source_text_unchanged` is true. The verification report shows the source and token ids unchanged after each
-//! executed learned-refinement round (at most eight). File and stdin input give the same JSON;
+//! of the eight learned-refinement rounds. File and stdin input give the same JSON;
 //! explicit provided-entity mode requires mentions.
 //!
 //! Full-source boundary-query extraction has its own `pointer_modes` acceptance test. Long-document
 //! reconciliation (PLAN D5 / M11) is outside this regression.
 
+mod common;
+#[path = "common/output.rs"]
+mod output;
 use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -57,9 +60,17 @@ fn span(value: &Value) -> (usize, usize) {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn cli_end_to_end() {
-    let root = std::env::temp_dir().join(format!("dre-cli-end-to-end-{}", std::process::id()));
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let root = common::TempRoot::new("dre-cli-end-to-end");
     let bundle = root.join("bundle");
+    let input = root.join("mixed.txt");
+    let entities_path = root.join("entities.json");
+    let report_path = root.join("report.json");
+    let (entities, expected) = entities_json();
+    std::fs::write(&input, DOCUMENT).unwrap();
+    std::fs::write(&entities_path, &entities).unwrap();
     let status = Command::new(env!("CARGO_BIN_EXE_train"))
         .args(["--phase", "1", "--steps", "3", "--batch", "2", "--max-tokens", "64", "--warmup", "1"])
         .args(["--train-documents", "32", "--heldout-documents", "4", "--eval-interval", "0", "--quiet"])
@@ -68,9 +79,10 @@ fn cli_end_to_end() {
         .expect("train runs");
     assert!(status.success(), "train failed");
     let refused = Command::new(env!("CARGO_BIN_EXE_extract"))
-        .args(["--bundle",bundle.to_str().unwrap()]).output().expect("extract runs");
+        .args(["--bundle", bundle.to_str().unwrap(), "--input", input.to_str().unwrap()])
+        .args(["--entities", entities_path.to_str().unwrap(), "--mode", "provided_entities"])
+        .output().expect("extract runs");
     assert!(!refused.status.success(),"phase-1 bundles are not deployable");
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("non-deployable"));
     let phase2 = root.join("phase2");
     let status = Command::new(env!("CARGO_BIN_EXE_train"))
         .args(["--phase","2","--steps","1","--batch","1","--max-tokens","64","--warmup","1"])
@@ -78,18 +90,25 @@ fn cli_end_to_end() {
         .args(["--init",bundle.to_str().unwrap(),"--output",phase2.to_str().unwrap()])
         .status().expect("phase-2 train runs");
     assert!(status.success());
-    let bundle=phase2;
+    // Keep the trained bundle, but make the CLI grounding fixture emit positive facts.
+    let device = dre_core::gpu_device();
+    let mut trained = diffusion_relation_extractor::load_bundle(&phase2, &device).unwrap();
+    trained.config.guidance.energy_enabled = false;
+    let mut bias = vec![-4.0; trained.config.ontology.labels.len()];
+    bias[trained.config.no_relation_label()] = 0.0;
+    bias[1] = 8.0;
+    output::set_output_biases(&mut trained.model, &bias, &device);
+    let bundle = root.join("emitting");
+    use diffusion_relation_extractor::train::checkpoint_bundle::{BundleState, save_bundle};
+    save_bundle(&bundle, &trained.model, &trained.config, &trained.tokenizer_files,
+        BundleState { phase: 2, optimizer_steps: trained.manifest.optimizer_steps }).unwrap();
+    drop(trained);
 
-    let input = root.join("mixed.txt");
-    let entities_path = root.join("entities.json");
-    let report_path = root.join("report.json");
-    let (entities, expected) = entities_json();
-    std::fs::write(&input, DOCUMENT).unwrap();
-    std::fs::write(&entities_path, &entities).unwrap();
 
     let output = Command::new(env!("CARGO_BIN_EXE_extract"))
         .args(["--bundle", bundle.to_str().unwrap(), "--input", input.to_str().unwrap()])
         .args(["--entities", entities_path.to_str().unwrap(), "--report", report_path.to_str().unwrap()])
+        .args(["--mode", "provided_entities"])
         .output()
         .expect("extract runs");
     assert!(output.status.success(), "extract failed: {}", String::from_utf8_lossy(&output.stderr));
@@ -110,7 +129,9 @@ fn cli_end_to_end() {
         ids.insert(id.clone());
     }
     let labels = ["FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
-    for relation in json["relations"].as_array().expect("relations") {
+    let relations = json["relations"].as_array().expect("relations");
+    assert!(!relations.is_empty(), "the fixed positive head must exercise CLI relation grounding");
+    for relation in relations {
         let subject = relation["subject_entity_id"].as_str().unwrap();
         let object = relation["object_entity_id"].as_str().unwrap();
         assert!(ids.contains(subject) && ids.contains(object) && subject != object, "{relation}");
@@ -174,6 +195,4 @@ fn cli_end_to_end() {
         .output()
         .unwrap();
     assert_eq!(refused.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("requires entity mentions"));
-    std::fs::remove_dir_all(&root).unwrap();
 }

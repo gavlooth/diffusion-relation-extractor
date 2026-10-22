@@ -1,7 +1,8 @@
 //! `ohc` acceptance tests (PLAN §7): `QᵀQ ≈ I` and `det Q ≈ 1` at initialization and for random gates,
-//! stream diversity basics, padding and document separation, finite gradients, and GPU results against an
+//! stream diversity basics, padding and document separation, finite gradients, and results against an
 //! independent `f64` oracle (PLAN §8.1). The oracle builds `Q` by direct Hamilton products `q x r̄`, not by the
-//! sign matrix the GPU path uses.
+//! sign matrix the tensor path uses. The tests run on ndarray; `ohc_stage_stream_init_and_readout_match_f64_oracle_cuda`
+//! repeats the forward oracle on the Spark GPU, including the BF16 gate.
 
 use burn::module::Param;
 use burn::prelude::*;
@@ -322,7 +323,7 @@ fn randomize_gates(stage: OhcStage, rng: &mut HostRng, device: &Device) -> OhcSt
 
 #[test]
 fn ohc_quaternion_pair_is_special_orthogonal() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let pair = QuaternionPair::new(&device);
     let mut rng = HostRng(11);
     let (batch, tokens) = (3, 64);
@@ -370,7 +371,7 @@ fn ohc_quaternion_pair_is_special_orthogonal() {
 
 #[test]
 fn ohc_mixer_at_init_is_near_identity_rotation() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let mut rng = HostRng(12);
     for d in [24, 512] {
         let stage = OhcStageConfig::new().with_d_model(d).init(&device);
@@ -413,7 +414,7 @@ fn ohc_mixer_at_init_is_near_identity_rotation() {
 
 #[test]
 fn ohc_random_gates_stay_special_orthogonal_and_preserve_norm() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let mut rng = HostRng(13);
     let d = 24;
     let stage = randomize_gates(
@@ -442,10 +443,20 @@ fn ohc_random_gates_stay_special_orthogonal_and_preserve_norm() {
 
 #[test]
 fn ohc_stage_stream_init_and_readout_match_f64_oracle() {
-    let device = gpu_device();
+    stage_stream_init_and_readout_match_f64_oracle(Device::ndarray(), dre_core::Precision::Fp32);
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn ohc_stage_stream_init_and_readout_match_f64_oracle_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    stage_stream_init_and_readout_match_f64_oracle(gpu_device(), precision);
+}
+
+fn stage_stream_init_and_readout_match_f64_oracle(device: Device, precision: dre_core::Precision) {
     let mut rng = HostRng(14);
     let d = 24;
-    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
     let (batch, tokens) = (2, 5);
     let layout = BatchLayout::new(
         DocumentLayout::one_document_per_row(&[5, 5], tokens),
@@ -509,7 +520,7 @@ fn ohc_stage_stream_init_and_readout_match_f64_oracle() {
 
 #[test]
 fn ohc_padding_stays_zero_and_documents_stay_separate() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let mut rng = HostRng(15);
     let d = 24;
     let tokens = 6;
@@ -591,7 +602,7 @@ fn ohc_padding_stays_zero_and_documents_stay_separate() {
 
 #[test]
 fn ohc_stream_init_is_near_identical_but_distinct() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let mut rng = HostRng(16);
     for d in [24, 512] {
         let tokens = 8;
@@ -630,7 +641,7 @@ fn ohc_stream_init_is_near_identical_but_distinct() {
 
 #[test]
 fn ohc_gradients_match_f64_oracle() {
-    let device = gpu_device().autodiff();
+    let device = Device::ndarray().autodiff();
     let mut rng = HostRng(17);
     let d = 24;
     let tokens = 3;
@@ -725,7 +736,7 @@ fn ohc_gradients_match_f64_oracle() {
 
 #[test]
 fn ohc_gradients_finite_through_padded_chain() {
-    let device = gpu_device().autodiff();
+    let device = Device::ndarray().autodiff();
     let mut rng = HostRng(18);
     let d = 24;
     let tokens = 7;

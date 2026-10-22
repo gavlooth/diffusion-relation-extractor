@@ -358,7 +358,7 @@ mod document_reduction_tests {
 
     #[test]
     fn segmented_energy_sums_and_adjoints_match_f64() {
-        let device = dre_core::gpu_device().autodiff();
+        let device = Device::ndarray().autodiff();
         let values: Vec<f32> = (0..4099).map(|i| ((i * 17 % 101) as f32 - 50.0) / 64.0).collect();
         let terms = Tensor::<1>::from_data(TensorData::new(values.clone(), [values.len()]), &device).require_grad();
         let ranges = vec![0..3, 3..3, 3..2052, 2052..4099];

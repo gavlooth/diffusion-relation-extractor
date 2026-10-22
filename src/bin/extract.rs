@@ -10,7 +10,7 @@
 //! offsets of the input. Without `--entities`, learned relation queries resolve boundaries in the source.
 //! The spec §9 JSON goes to stdout; `--report FILE` writes the verification report (per-step source and token-id
 //! checks, every candidate slot's distribution).
-//! `--guidance none|energy|constraints|both` selects A9; `--constraint-spec` replaces embedded definitions.
+//! `--energy on|off` enables or disables energy-guided refinement.
 //! `--entity-facts` supplies optional trusted canonical IDs and complete known-type closures.
 
 use std::io::Read;

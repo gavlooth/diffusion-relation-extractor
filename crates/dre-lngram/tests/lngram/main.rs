@@ -1,4 +1,5 @@
-//! `lngram` acceptance tests (PLAN §7, spec §3.3 / §11.5), run on the Vulkan GPU.
+//! `lngram` acceptance tests (PLAN §7, spec §3.3 / §11.5), run on the ndarray CPU backend. The two oracle comparisons
+//! have `_cuda` twins that repeat them on the Spark GPU, including the BF16 gate.
 
 mod oracle;
 
@@ -14,7 +15,7 @@ use oracle::{Batch, Evaluation, Group, Model, Surrogate};
 
 // ---------------------------------------------------------------- helpers
 
-/// SplitMix64 with Box–Muller normals; values are rounded to `f32` so host and GPU see the same numbers.
+/// SplitMix64 with Box–Muller normals; values are rounded to `f32` so host and device see the same numbers.
 struct Rng(u64);
 
 impl Rng {
@@ -43,8 +44,8 @@ impl Rng {
     }
 }
 
-fn gpu() -> Device {
-    dre_core::gpu_device().autodiff()
+fn cpu() -> Device {
+    Device::ndarray().autodiff()
 }
 
 fn tensor<const D: usize>(values: &[f64], shape: [usize; D], device: &Device) -> Tensor<D> {
@@ -109,9 +110,9 @@ fn compare(name: &str, actual: &[f64], reference: &[f64], declared_scale: Option
     assert_eq!(failures, 0, "{name}: {failures} elements outside the §8.1 tolerance");
 }
 
-fn config_of(model: &Model) -> LngramConfig {
+fn config_of(model: &Model, precision: dre_core::Precision) -> LngramConfig {
     LngramConfig::new()
-        .with_precision(if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 })
+        .with_precision(precision)
         .with_d_model(model.d_model)
         .with_routes(model.routes)
         .with_bits_per_route(model.bits)
@@ -128,12 +129,12 @@ fn config_of(model: &Model) -> LngramConfig {
         .with_norm_epsilon(model.epsilon)
 }
 
-/// A GPU module holding exactly the oracle's parameters.
-fn load(model: &Model, device: &Device) -> Lngram {
+/// A module holding exactly the oracle's parameters.
+fn load(model: &Model, device: &Device, precision: dre_core::Precision) -> Lngram {
     let (d, kv) = (model.d_model, model.routes * model.memory_dim);
     let p1 = |v: &[f64]| Param::from_tensor(tensor(v, [v.len()], device));
     let p2 = |v: &[f64], rows: usize| Param::from_tensor(tensor(v, [rows, v.len() / rows], device));
-    let mut lngram = config_of(model).init(device);
+    let mut lngram = config_of(model, precision).init(device);
     lngram.discretizer_norm.gamma = p1(&model.discretizer_gamma);
     lngram.discretizer.weight = p2(&model.discretizer, d);
     for (table, values) in lngram.tables.iter_mut().zip(&model.tables) {
@@ -264,12 +265,11 @@ fn check_oracle_gradients(model: &Model, batch: &Batch, evaluation: &Evaluation)
     }
 }
 
-fn run_oracle_comparison(surrogate: Surrogate) {
+fn run_oracle_comparison(surrogate: Surrogate, device: Device, precision: dre_core::Precision) {
     let (model, batch, layout, evaluation) = small_fixture(surrogate);
     check_oracle_gradients(&model, &batch, &evaluation);
 
-    let device = gpu();
-    let lngram = load(&model, &device);
+    let lngram = load(&model, &device, precision);
     let (b, t, d) = (batch.batch, batch.tokens, model.d_model);
     let batch_layout = BatchLayout::new(layout.clone(), &device);
     let u = tensor(&batch.u, [b, t, d], &device).require_grad();
@@ -300,7 +300,7 @@ fn run_oracle_comparison(surrogate: Surrogate) {
     for p in (0..b * t).filter(|&p| !valid[p]) {
         assert!(u_grad[p * d..(p + 1) * d].iter().all(|&v| v == 0.0), "padded input gradient {p} is not 0");
     }
-    // Discretizer: the GPU surrogate against the independent f64 surrogate.
+    // Discretizer: the surrogate against the independent f64 surrogate.
     compare("grad discretizer W_q (surrogate)", &param_grad(&lngram.discretizer.weight, &grads), &total.discretizer, None);
     compare("grad discretizer RMSNorm", &param_grad(&lngram.discretizer_norm.gamma, &grads), &total.discretizer_gamma, None);
     let surrogate_norm = total.discretizer.iter().map(|g| g * g).sum::<f64>().sqrt();
@@ -347,7 +347,7 @@ fn run_oracle_comparison(surrogate: Surrogate) {
 /// Positions before the first full n-gram of each packed document and padding get no row.
 #[test]
 fn lngram_address_space_round_trip() {
-    let device = dre_core::gpu_device();
+    let device = Device::ndarray();
     let (routes, bits) = (64usize, 4usize);
     let alphabet = 1i64 << bits;
     let d = routes * bits;
@@ -431,19 +431,37 @@ fn lngram_address_space_round_trip() {
 
 #[test]
 fn lngram_matches_f64_oracle_one_bit_surrogate() {
-    run_oracle_comparison(Surrogate::OneBit);
+    run_oracle_comparison(Surrogate::OneBit, cpu(), dre_core::Precision::Fp32);
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn lngram_matches_f64_oracle_one_bit_surrogate_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    run_oracle_comparison(Surrogate::OneBit, dre_core::gpu_device().autodiff(), gpu_precision());
 }
 
 #[test]
 fn lngram_matches_f64_oracle_local_expectation_surrogate() {
-    run_oracle_comparison(Surrogate::LocalExpectation);
+    run_oracle_comparison(Surrogate::LocalExpectation, cpu(), dre_core::Precision::Fp32);
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn lngram_matches_f64_oracle_local_expectation_surrogate_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    run_oracle_comparison(Surrogate::LocalExpectation, dre_core::gpu_device().autodiff(), gpu_precision());
+}
+
+fn gpu_precision() -> dre_core::Precision {
+    if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 }
 }
 
 /// Spec sizes (`d=512, R=64, m=4, d_m=8`, `n∈{2,3}`, smoothing on): packed rows give the outputs and input
 /// gradients of the same documents run one per row; padding content never reaches valid positions.
 #[test]
 fn lngram_packed_rows_equal_separate_documents() {
-    let device = gpu();
+    let device = cpu();
     let lengths = [5usize, 1, 9, 3];
     let d = 512;
     for surrogate in [SurrogateGradient::OneBit, SurrogateGradient::LocalExpectation] {
@@ -518,8 +536,8 @@ fn lngram_packed_rows_equal_separate_documents() {
 #[test]
 fn lngram_adamw_step_changes_only_indexed_rows() {
     let (model, batch, layout, _) = small_fixture(Surrogate::OneBit);
-    let device = gpu();
-    let lngram = load(&model, &device);
+    let device = cpu();
+    let lngram = load(&model, &device, dre_core::Precision::Fp32);
     let (b, t, d) = (batch.batch, batch.tokens, model.d_model);
     let batch_layout = BatchLayout::new(layout, &device);
     let u = tensor(&batch.u, [b, t, d], &device);
@@ -548,7 +566,7 @@ fn lngram_adamw_step_changes_only_indexed_rows() {
 /// gradient is exactly 0 at step 0; once the tables learn, the surrogate gives it a finite nonzero gradient.
 #[test]
 fn lngram_toy_task_discretizer_gradient() {
-    let device = gpu();
+    let device = cpu();
     let mut rng = Rng(2026);
     let d = 32;
     let mut lngram = LngramConfig::new().with_d_model(d).with_routes(8).with_memory_dim(4).init(&device);
@@ -600,7 +618,7 @@ fn lngram_toy_task_discretizer_gradient() {
 }
 
 /// Route entropy, symbol and key utilization, hit diversity and code entropy: exact values on a hand-made code set,
-/// then emitted per script group for GPU codes at spec sizes.
+/// then emitted per script group for codes at spec sizes.
 #[test]
 fn lngram_code_statistics() {
     // B=1, T=4, R=2, K=4, one order (n=2). Route 0 spells 0 1 2 3, route 1 is stuck on 1.
@@ -630,8 +648,8 @@ fn lngram_code_statistics() {
     assert_eq!(groups[&0].positions, 2);
     assert_eq!(groups[&1].orders[0].lookups, 4);
 
-    // Emitted on GPU codes: two "scripts" with different input statistics, spec sizes.
-    let device = dre_core::gpu_device();
+    // Emitted codes: two "scripts" with different input statistics, spec sizes.
+    let device = Device::ndarray();
     let config = LngramConfig::new();
     let lngram = config.init(&device);
     let mut rng = Rng(3);

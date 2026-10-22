@@ -38,7 +38,7 @@ fn run() -> Result<(), String> {
     loader.tokenizer_config = dir.join(TOKENIZER_CONFIG_FILE);
     loader.max_tokens = bundle.config.encoder.max_tokens;
     let validation = fixed_native_validation(&loader, &bundle.config.ontology, per_shard)?;
-    let pad = bundle.tokenizer.special_id("<pad>").unwrap_or(0);
+    let pad = bundle.tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad> token")?;
     let examples = calibration_examples(&bundle.model.valid(), &bundle.config, &validation.examples, bundle.tokenizer,
         bundle.manifest.phase, &resume.packing, pad, &device)?;
     if examples.is_empty() {

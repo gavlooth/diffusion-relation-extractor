@@ -1,5 +1,7 @@
 //! EXP-004 four-head full-document FP32 cost measurement. Synthetic inputs are cost-only.
 //! Run one token length per process so CUDA allocation peaks belong to one shape.
+//! Pointer contexts use the unpadded extraction constructor, unlike production training's padded byte classes.
+//! `--source-model` compares retired entity-pointer/proposer parameters, not current model totals.
 
 use std::{env, fs, path::PathBuf, time::Instant};
 use burn::{module::{Module, ModuleVisitor, Param}, optim::GradientsParams, prelude::*, tensor::TensorData};
@@ -428,14 +430,4 @@ mod exp004_tests {
         }
     }
 
-    #[test]
-    fn exp004_cost_full_document_score_counts() {
-        let config = SourceQueryConfig {minimum: 64, density_numerator: 10, density_denominator: 29};
-        assert!(config.validate().is_ok());
-        assert_eq!(POINTER_FIELDS, 4);
-        for (tokens, queries, cells) in [(512, 177, 363_204), (2048, 707, 5_794_572), (4096, 1413, 23_156_244)] {
-            assert_eq!(config.count(tokens), queries);
-            assert_eq!(POINTER_FIELDS * queries * (tokens + 1), cells);
-        }
-    }
 }

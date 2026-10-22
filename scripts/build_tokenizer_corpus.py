@@ -23,7 +23,7 @@ import pyarrow.parquet as pq
 import pycountry
 import regex
 from huggingface_hub import hf_hub_download
-from expand_eval_wikipedia_links import released_wikipedia_urls
+from expand_eval_wikipedia_links import SNAPSHOT, released_wikipedia_urls
 
 SEED = 20261014
 PINS = {
@@ -84,7 +84,6 @@ def document_is_mixed(record, expected):
 
 
 def audit_document_mixtures(db, root):
-    db.execute("CREATE INDEX IF NOT EXISTS document_coords_idx ON lines(source,shard,rownum)")
     mixed_documents = 0
     records = [json.loads(row[0]) for row in db.execute("SELECT record FROM shards ORDER BY source,path")]
     for info in records:
@@ -270,6 +269,14 @@ def condition_source_budgets(cells, targets, budgets, caps, minima):
             return dict(result),iteration+1
     raise ValueError("Source-conditioned temperature quotas do not converge within unique-data capacities")
 
+def remove_heldout_documents(db, rows):
+    """Remove complete source documents, keeping Wikipedia language partitions separate."""
+    db.execute("CREATE TEMP TABLE held_docs(source TEXT,partition TEXT,docid TEXT,PRIMARY KEY(source,partition,docid)) WITHOUT ROWID")
+    db.executemany("INSERT OR IGNORE INTO held_docs VALUES (?,?,?)",
+                   [(r[0], r[6].split("/", 1)[0] if r[0] == "wikipedia" else "", r[1]) for r in rows])
+    db.execute("DELETE FROM lines WHERE EXISTS (SELECT 1 FROM held_docs h WHERE h.source=lines.source AND h.docid=lines.docid AND h.partition=CASE WHEN lines.source='wikipedia' THEN substr(lines.shard,1,instr(lines.shard,'/')-1) ELSE '' END)")
+
+
 
 def finalize(root, heldout, output, heldout_links=()):
     import numpy as np
@@ -281,6 +288,7 @@ def finalize(root, heldout, output, heldout_links=()):
     db.execute("CREATE INDEX IF NOT EXISTS language_shuffle_idx ON lines(language,shuffle)")
     db.execute("CREATE INDEX IF NOT EXISTS script_shuffle_idx ON lines(script,shuffle)")
     db.execute("CREATE INDEX IF NOT EXISTS document_id_idx ON lines(docid)")
+    db.execute("CREATE INDEX IF NOT EXISTS document_coords_idx ON lines(source,shard,rownum)")
     db.commit()
     for (language,) in db.execute("SELECT DISTINCT language FROM lines WHERE language LIKE 'wiki:%'").fetchall():
         db.execute("UPDATE lines SET language=? WHERE language=?", (canonical_wiki_language(language[5:]),language))
@@ -337,26 +345,21 @@ def finalize(root, heldout, output, heldout_links=()):
     db.executemany("INSERT OR IGNORE INTO exclusion VALUES (?)", [(h,) for h in exclusion_hashes])
     removed = db.execute("DELETE FROM lines WHERE hash IN (SELECT hash FROM exclusion)").rowcount
     db.executemany("DELETE FROM lines WHERE url=?", [(u,) for u in sorted(urls)])
-    db.executemany("DELETE FROM lines WHERE docid=?", [(i,) for i in sorted(ids)])
     db.execute("CREATE TEMP TABLE excluded_wiki_pages(partition TEXT,page_id TEXT,PRIMARY KEY(partition,page_id)) WITHOUT ROWID")
     db.executemany("INSERT INTO excluded_wiki_pages VALUES (?,?)", sorted(page_refs))
     removed_translated = db.execute("DELETE FROM lines WHERE source='wikipedia' AND EXISTS (SELECT 1 FROM excluded_wiki_pages e WHERE e.partition=substr(lines.shard,1,instr(lines.shard,'/')-1) AND e.page_id=lines.docid)").rowcount
-    # Hold out complete source documents, not neighbouring lines from training pages.
-    db.execute("CREATE TEMP TABLE held_docs(source TEXT,docid TEXT,PRIMARY KEY(source,docid)) WITHOUT ROWID")
     checks = []
     for language in sorted(set(REGRESSION.values())):
         rows = db.execute("SELECT source,docid,text,language,script,url,shard,rownum FROM lines WHERE language=? ORDER BY shuffle LIMIT 200", (language,)).fetchall()
         if len(rows) < 200: raise ValueError(f"Fewer than 200 held-out lines for {language}")
         checks.extend(rows)
-        db.executemany("INSERT OR IGNORE INTO held_docs VALUES (?,?)", [(r[0],r[1]) for r in rows])
     db.execute("CREATE TEMP TABLE diagnostic_hashes(hash BLOB PRIMARY KEY) WITHOUT ROWID")
     db.executemany("INSERT INTO diagnostic_hashes VALUES (?)", [(hashlib.sha256(r[2].encode()).digest(),) for r in checks])
     mixed = db.execute("SELECT source,docid,text,language,script,url,shard,rownum FROM lines WHERE script='Mixed' AND hash NOT IN (SELECT hash FROM diagnostic_hashes) ORDER BY shuffle LIMIT 200").fetchall()
     if len(mixed) < 200:
         raise ValueError("Fewer than 200 additional unique mixed-script held-out lines")
     checks.extend(mixed)
-    db.executemany("INSERT OR IGNORE INTO held_docs VALUES (?,?)", [(r[0],r[1]) for r in mixed])
-    db.execute("DELETE FROM lines WHERE EXISTS (SELECT 1 FROM held_docs h WHERE h.source=lines.source AND h.docid=lines.docid)")
+    remove_heldout_documents(db, checks)
     # Keep source candidates intact: a failed/repeated finalization must not
     # accumulate previously reserved diagnostics or permanently delete pages.
     held_path = root / "tokenizer-heldout.jsonl"
@@ -452,7 +455,7 @@ def finalize(root, heldout, output, heldout_links=()):
             "inputs": [{"path":str(p),"sha256":digest_file(p)} for p in heldout],
             "translated_page_indexes": [{
                 "path":str(path), "sha256":digest_file(path),
-                "metadata_license":"Wikipedia CC-BY-SA/GFDL; Wikidata facts CC0-1.0", "snapshot":"20261001",
+                "metadata_license":"Wikipedia CC-BY-SA/GFDL; Wikidata facts CC0-1.0", "snapshot":SNAPSHOT,
                 "response_manifest_path":str(path.with_suffix(".manifest.json")),
                 "response_manifest_sha256":digest_file(path.with_suffix(".manifest.json")),
             } for path in heldout_links],

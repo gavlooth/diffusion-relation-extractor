@@ -5,9 +5,12 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 
 spec = importlib.util.spec_from_file_location(
     'llm_relation_eval', Path(__file__).resolve().parents[1] / 'scripts/llm_relation_eval.py')
@@ -107,6 +110,27 @@ class AggregationTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         report = json.loads((self.root / 'checked/report.json').read_text())
         self.assertEqual(report['statistics']['ca']['duplicate_sampled_rows'], 1)
+
+    def test_malformed_verdicts_are_recorded_without_aborting_the_audit(self):
+        uid = evaluation.evaluation_id(self.record)
+        cases = [
+            'not a document', [], 7,
+            {'evaluation_id': uid, 'verdicts': 'not a list'},
+            *({'evaluation_id': uid, 'verdicts': [entry]}
+              for entry in ('not an object', [], None, 7,
+                            {'relation_id': [], 'verdict': 'supported'})),
+        ]
+        for result in cases:
+            with self.subTest(result=result):
+                (self.work / 'verdicts/batch_000.jsonl').write_text(json.dumps(result) + '\n')
+                report = evaluation.audit(SimpleNamespace(work=self.work))
+                self.assertEqual(report['checked_batches'], 1)
+                self.assertEqual(len(report['mismatches']), 1)
+                self.assertEqual(report['mismatches'][0]['line'], 1)
+                self.assertEqual(report, json.loads((self.work / 'verdict_audit.json').read_text()))
+                with self.assertRaises(ValueError):
+                    self.aggregate()
+                self.assertFalse((self.root / 'checked').exists())
 
 
 if __name__ == '__main__':

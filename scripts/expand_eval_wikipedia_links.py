@@ -127,19 +127,25 @@ def dump_inventory(root, languages):
 
 def download(entry,root):
     path = root / "wikipedia-metadata-dumps" / Path(urllib.parse.urlsplit(entry["url"]).path).name
+    temporary = path.with_suffix(path.suffix+".part")
+    if not path.exists() and temporary.exists() and temporary.stat().st_size >= entry["bytes"]:
+        temporary.replace(path)
     if not path.exists():
-        temporary = path.with_suffix(path.suffix+".part")
         # A socket read timed out on a large dump. Curl resumes this same pinned
         # object rather than discarding already acquired metadata bytes.
         subprocess.run(["curl","--fail","--silent","--show-error","--retry","3",
                         "--retry-all-errors","--connect-timeout","30","--continue-at","-",
                         "--user-agent",UA,"--output",str(temporary),entry["url"]],check=True)
         if temporary.stat().st_size != entry["bytes"] or sha_file(temporary,"sha1") != entry["publisher_sha1"]:
+            temporary.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
             raise ValueError(f"Incomplete/corrupt metadata download {entry['url']}")
         temporary.replace(path)
         checksum = sha_file(path)
     else:
         if path.stat().st_size != entry["bytes"] or sha_file(path,"sha1") != entry["publisher_sha1"]:
+            path.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
             raise ValueError(f"Cached metadata checksum mismatch: {path}")
         checksum = sha_file(path)
     record = {**entry,"path":str(path),"sha256":checksum}

@@ -2,6 +2,7 @@
 use burn::nn::{Dropout,DropoutConfig,LayerNorm,LayerNormConfig,Linear,LinearConfig};
 use burn::prelude::*;
 use burn::tensor::{DType,activation::{gelu,sigmoid,softplus}};
+use std::sync::LazyLock;
 
 pub const LEARNED_OUTPUT_WIDTH:usize=512;
 /// Execution tiling is over one global row list, independent of document boundaries.
@@ -142,10 +143,12 @@ pub fn binary_bce_soft_f1(logits:Tensor<1>,targets:&KnownBinaryTargets)->BinaryL
 }
 
 /// Exact entropy on nonnegative mass: zero terms and their adjoints are zero, without clipping positive mass.
+/// `DRE_DIAG_ENTROPY_INPUTS=1` enables host diagnostics; the setting is read on the first call only.
 #[track_caller]
 pub fn probability_entropy(probability:Tensor<2>)->Tensor<1> {
     let [rows,_]=probability.dims();
-    if std::env::var("DRE_DIAG_ENTROPY_INPUTS").as_deref()==Ok("1") {
+    static DIAG_ENTROPY_INPUTS:LazyLock<bool>=LazyLock::new(||std::env::var("DRE_DIAG_ENTROPY_INPUTS").as_deref()==Ok("1"));
+    if *DIAG_ENTROPY_INPUTS {
         let values=probability.to_data().try_to_vec_as::<f32>().expect("entropy diagnostic FP32 mass");
         let threshold=1.0/f32::MAX;
         let mut zero=0usize;let mut tiny=0usize;let mut negative=0usize;let mut nan=0usize;let mut infinite=0usize;
@@ -239,12 +242,16 @@ mod tests {
     }
     #[cfg(feature="cuda")]
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn exp004_cuda_probability_entropy_subnormal_inputs_have_finite_exact_gradients() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         entropy_zero_and_subnormal_gradients(&dre_core::gpu_device().autodiff());
     }
     #[cfg(feature="cuda")]
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn exp004_cuda_log_subnormal_inputs_use_finite_quotient_adjoints() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         log_subnormal_quotient_adjoints(&dre_core::gpu_device().autodiff());
     }
     #[test]

@@ -4,6 +4,7 @@
 //! (packing is on by default). Every loss and global gradient norm is finite, packing put several documents into a
 //! row, every phase-2 step supervised annotation slots, and the training loss decreases in both phases.
 
+mod common;
 use std::path::PathBuf;
 
 use diffusion_relation_extractor::{Phase, TrainOptions, TrainReport, fixture_tokenizer_config, train};
@@ -47,8 +48,10 @@ fn check(name: &str, report: &TrainReport, window: usize) {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn train_smoke() {
-    let root = std::env::temp_dir().join(format!("dre-train-smoke-{}", std::process::id()));
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let root = common::TempRoot::new("dre-train-smoke");
     let phase_1 = root.join("phase1");
     let baseline = train(&options(Phase::Baseline, 40, phase_1.clone(), None)).expect("phase 1 trains");
     check("phase 1", &baseline, 8);
@@ -63,5 +66,4 @@ fn train_smoke() {
     assert!(denoiser.steps.iter().all(|s| s.evidence_loss.is_some_and(f64::is_finite)));
     assert!(denoiser.steps.iter().all(|s| s.slots > 0), "every phase-2 step has provided pairs or source queries");
     assert_eq!(denoiser.manifest.phase, 2);
-    std::fs::remove_dir_all(&root).expect("remove the test bundles");
 }

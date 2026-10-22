@@ -11,11 +11,14 @@ import urllib.request
 def download(entry, root):
     path = root / 'raw' / entry['source'] / entry['path']
     path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + '.part')
     if path.exists() and path.stat().st_size < 256:
         if path.read_bytes().startswith(b'version https://git-lfs.github.com/spec/'):
             path.unlink()
+    if not path.exists() and temporary.exists() and entry.get('expected_bytes') is not None \
+            and temporary.stat().st_size >= entry['expected_bytes']:
+        temporary.rename(path)
     if not path.exists():
-        temporary = path.with_suffix(path.suffix + '.part')
         offset = temporary.stat().st_size if temporary.exists() else 0
         request = urllib.request.Request(entry['url'], headers={'Range': f'bytes={offset}-'} if offset else {})
         with urllib.request.urlopen(request, timeout=300) as response:
@@ -31,9 +34,12 @@ def download(entry, root):
                 while block := response.read(1024 * 1024):
                     out.write(block)
             if expected is not None and temporary.stat().st_size != expected:
+                temporary.unlink(missing_ok=True)
                 raise ValueError('download length mismatch: ' + entry['url'])
         temporary.rename(path)
     if entry.get('expected_bytes') is not None and path.stat().st_size != entry['expected_bytes']:
+        path.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
         raise ValueError('pinned file size mismatch: ' + str(path))
     digest = hashlib.sha256()
     with path.open('rb') as stream:
@@ -41,6 +47,8 @@ def download(entry, root):
             digest.update(block)
     sha256 = digest.hexdigest()
     if entry.get('expected_sha256') is not None and sha256 != entry['expected_sha256']:
+        path.unlink(missing_ok=True)
+        temporary.unlink(missing_ok=True)
         raise ValueError('pinned LFS SHA-256 mismatch: ' + str(path))
     result = {**entry, 'local_path': str(path), 'bytes': path.stat().st_size, 'sha256': sha256}
     print(json.dumps(result), flush=True)

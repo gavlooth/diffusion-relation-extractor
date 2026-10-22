@@ -36,6 +36,9 @@ query and the chosen token's feature with sinusoidal per-offset features. `Point
 `token: [Tensor<3>; 4]` (`[B,M,T+1]`), `byte: [Tensor<3>; 4]` (`[B,M,L]`, conditioned on the token argmax) and
 `byte_queries: [Tensor<3>; 4]`. `PointerHead::byte_logits` takes arbitrary query/index pairs `[B,K,h]`/`[B,K]`,
 so training can score bytes conditioned on gold tokens independently of the slot plan.
+For real queries, token logits outside the query's source document are `-inf`. Physically padded queries have
+exactly zero token and byte logit rows. The full-source factorization reference checks both cases before its
+value and gradient comparisons.
 
 `PointerState` holds the four token distributions, visibility and observation flags `[B,M,4]` and the observed
 byte offsets. Field inputs to the next refinement round are `(1-rho) E_MASK + rho Σ_t Z_t H_final[t]`
@@ -93,8 +96,7 @@ EXP-004. No text-token reconstruction loss exists.
 Final spans come from `BoundaryPairScorer` (below): the chosen option's start and end tokens and their byte argmax
 give raw UTF-8 byte offsets, reversed and invalid spans are masked as candidates rather than repaired afterwards,
 and `NONE` is an explicit answer. There is no clamping and no fallback span. The earlier independent start/end
-argmax decoder is removed together with its types (`PointerHead::decode`, `decode_with_probabilities`, `DecodedPointer`, `PointerDecodeStatus` including `InvalidOrder`);
-`PointerHead::conditioned_byte_logits` remains only for the adaptive convergence check during refinement.
+argmax decoder and the unused `PointerHead::conditioned_byte_logits` helper have been removed.
 Under EXP-004-A1 (spec §6.2.2) the final output decisions are learned: `BoundaryPairScorer` picks each span among
 64 top-8 start × top-8 end candidates plus `NONE` (replacing independent start/end argmax and the dropping of
 reversed spans), `FactOutputDecider` decides which facts are output, `DuplicateFactDetector` links duplicate
@@ -181,6 +183,8 @@ alias matcher; energy and ontology rules apply per output triple (`docs/referenc
   invocation: `--features cuda --lib
   boundary_pair::tests::exp004_boundary_attention_ce_cuda -- --ignored --exact --test-threads=1 --nocapture` with
   `DRE_TEST_GPU=1`, a fresh `CUBECL_ENVIRONMENT` and a 600-second timeout.
+  The paired-seed boundary RNG tests run their exact test in a separate child process, isolating NdArray's global
+  RNG from parallel library tests; serial execution of the whole library suite is not required.
 - **Field observation flags.** `BoundaryCandidates.field_observed` (`Tensor<3>`, `[B, Q, 4]`, in the order subject
   start, subject end, object start, object end) shares the existing `state.observed` tensor, with no readback or
   upload, so the root can apply observed-field constants per field even when a scored role is only partly observed.

@@ -1,6 +1,6 @@
 //! Schedule acceptance for the corrected 15-stage architecture.
 
-use dre_core::gpu_device;
+use burn::prelude::Device;
 
 use crate::{Backbone15Config, EncoderConfig, EncoderConfigError, OperatorKind, Schedule, ScheduleError, spec_schedule};
 
@@ -49,9 +49,14 @@ fn schedule_builder_refuses_other_lngram_and_swiglu_counts() {
     two_swiglu[9] = L;
     assert_eq!(Schedule::new(&two_swiglu).unwrap_err(), ScheduleError::SwiGluCount(2));
 
-    // Six SwiGLUs is refused even though every kind is still present.
+    // Replacing the only local attention operator: the missing-kind check runs before the count checks.
+    let mut without_local = spec_schedule();
+    without_local[0] = F;
+    assert_eq!(Schedule::new(&without_local).unwrap_err(), ScheduleError::MissingKinds(vec![L]));
+
+    // Six SwiGLUs is refused even though every kind is still present: two wavelet and one GDN-2 operator become F.
     let mut six_swiglu = spec_schedule();
-    for index in [0, 6, 13] {
+    for index in [6, 8, 11] {
         six_swiglu[index] = F;
     }
     assert_eq!(Schedule::new(&six_swiglu).unwrap_err(), ScheduleError::SwiGluCount(6));
@@ -76,7 +81,7 @@ fn schedule_builder_refuses_other_stage_counts_and_orders() {
 
 #[test]
 fn schedule_builder_refusal_stops_initialization() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let mut config = EncoderConfig::new();
     config.backbone.schedule.retain(|&kind| kind != N);
     match config.init(&device) {

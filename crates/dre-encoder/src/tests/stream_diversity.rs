@@ -44,7 +44,9 @@ fn stream_metrics(encoder: &Encoder, ids: &Tensor<2, Int>, layout: &BatchLayout,
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn stream_diversity_after_training_steps() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let vocab = 4099;
     let config = EncoderConfig::new().with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(vocab));

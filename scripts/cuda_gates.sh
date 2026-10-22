@@ -39,29 +39,35 @@ run_gate() {
   # Continue so every component gets a result, including BF16 failures.
 }
 run_gate matmul fp32 cargo test --release --features cuda -p dre-gpu-check gpu_matmul_correctness -- --ignored --nocapture --test-threads=1
-run_gate reduce fp32 cargo test --release --features cuda -p dre-gpu-check gpu_reduce_broadcast_correctness -- --ignored --nocapture --test-threads=1
-run_gate attention fp32 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --nocapture --test-threads=1
-run_gate relay fp32 cargo test --release --features cuda -p dre-attention --lib relay_ -- --nocapture --test-threads=1
-run_gate split fp32 cargo test --release --features cuda -p dre-attention --lib forced_split -- --nocapture --test-threads=1
-run_gate gdn2 fp32 cargo test --release --features cuda -p dre-gdn2 --lib -- --skip timing --nocapture --test-threads=1
-run_gate encoder_gradients fp32 cargo test --release --features cuda -p dre-encoder encoder_gradients_default_encoder -- --nocapture --test-threads=1
-run_gate packing fp32 cargo test --release --features cuda -p dre-encoder packing_equivalence -- --nocapture --test-threads=1
-run_gate train_smoke fp32 cargo test --release --features cuda --test train_smoke -- --nocapture --test-threads=1
+run_gate attention fp32 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --ignored --nocapture --test-threads=1
+run_gate relay fp32 cargo test --release --features cuda -p dre-attention --lib relay_ -- --ignored --nocapture --test-threads=1
+run_gate split fp32 cargo test --release --features cuda -p dre-attention --lib forced_split -- --ignored --nocapture --test-threads=1
+run_gate gdn2 fp32 cargo test --release --features cuda -p dre-gdn2 --lib -- --ignored --skip timing --nocapture --test-threads=1
+run_gate encoder_gradients fp32 cargo test --release --features cuda -p dre-encoder encoder_gradients_default_encoder -- --ignored --nocapture --test-threads=1
+run_gate packing fp32 cargo test --release --features cuda -p dre-encoder packing_equivalence -- --ignored --nocapture --test-threads=1
+run_gate train_smoke fp32 cargo test --release --features cuda --test train_smoke -- --ignored --nocapture --test-threads=1
 run_gate bf16_support bf16 cargo test --release --features cuda -p dre-gpu-check gpu_bf16_supported -- --ignored --nocapture --test-threads=1
-run_gate bf16_attention bf16 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --nocapture --test-threads=1
-run_gate bf16_relay bf16 cargo test --release --features cuda -p dre-attention --lib bf16_tests -- --nocapture --test-threads=1
-run_gate bf16_ohc bf16 cargo test --release --features cuda -p dre-ohc ohc_stage_stream_init_and_readout_match_f64_oracle -- --nocapture --test-threads=1
-run_gate bf16_embedding bf16 cargo test --release --features cuda -p dre-encoder embedding_contract_matches_f64_oracle -- --nocapture --test-threads=1
-run_gate bf16_swiglu bf16 cargo test --release --features cuda -p dre-encoder swiglu_matches_f64_oracle -- --nocapture --test-threads=1
-run_gate bf16_wavelet bf16 cargo test --release --features cuda -p dre-wavelet wavelet_gradients_match_reference -- --nocapture --test-threads=1
-run_gate bf16_lngram bf16 cargo test --release --features cuda -p dre-lngram matches_f64_oracle -- --nocapture --test-threads=1
-run_gate bf16_gdn2 bf16 cargo test --release --features cuda -p dre-gdn2 --lib -- --skip timing --nocapture --test-threads=1
-run_gate bf16_encoder_gradients bf16 cargo test --release --features cuda -p dre-encoder encoder_gradients_default_encoder -- --nocapture --test-threads=1
-run_gate bf16_relations_projection bf16 cargo test --release --features cuda -p dre-relations --test relations precision_projection_reference -- --exact --nocapture --test-threads=1
-run_gate bf16_mention_pool bf16 cargo test --release --features cuda -p dre-relations --test relations mention_pool -- --exact --nocapture --test-threads=1
-run_gate bf16_sparse_global bf16 cargo test --release --features cuda -p dre-relations --test relations sparse_global_reference -- --exact --nocapture --test-threads=1
-run_gate bf16_denoiser bf16 cargo test --release --features cuda -p dre-relations --test relations denoiser_precision_reference -- --exact --nocapture --test-threads=1
-run_gate production_checkpoint fp32 cargo test --release --features cuda --test production_checkpoint production_optimizer_and_atomic_bundles_resume_exactly -- --nocapture --test-threads=1
+run_gate bf16_attention bf16 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --ignored --nocapture --test-threads=1
+run_gate bf16_relay bf16 cargo test --release --features cuda -p dre-attention --lib bf16_tests -- --ignored --nocapture --test-threads=1
+run_gate bf16_ohc bf16 cargo test --release --features cuda -p dre-ohc ohc_stage_stream_init_and_readout_match_f64_oracle -- --ignored --nocapture --test-threads=1
+run_gate bf16_embedding bf16 cargo test --release --features cuda -p dre-encoder embedding_contract_matches_f64_oracle -- --ignored --nocapture --test-threads=1
+run_gate bf16_swiglu bf16 cargo test --release --features cuda -p dre-encoder swiglu_matches_f64_oracle -- --ignored --nocapture --test-threads=1
+run_gate bf16_wavelet bf16 cargo test --release --features cuda -p dre-wavelet wavelet_gradients_match_reference -- --ignored --nocapture --test-threads=1
+run_gate bf16_lngram bf16 cargo test --release --features cuda -p dre-lngram matches_f64_oracle -- --ignored --nocapture --test-threads=1
+run_gate bf16_gdn2 bf16 cargo test --release --features cuda -p dre-gdn2 --lib -- --ignored --skip timing --nocapture --test-threads=1
+run_gate bf16_encoder_gradients bf16 cargo test --release --features cuda -p dre-encoder encoder_gradients_default_encoder -- --ignored --nocapture --test-threads=1
+run_gate bf16_relations_projection bf16 cargo test --release --features cuda -p dre-relations --test relations precision_projection_reference -- --ignored --exact --nocapture --test-threads=1
+run_gate bf16_mention_pool bf16 cargo test --release --features cuda -p dre-relations --test relations mention_pool -- --ignored --exact --nocapture --test-threads=1
+run_gate bf16_sparse_global bf16 cargo test --release --features cuda -p dre-relations --test relations sparse_global_reference -- --ignored --exact --nocapture --test-threads=1
+run_gate bf16_denoiser bf16 cargo test --release --features cuda -p dre-relations --test relations denoiser_precision_reference -- --ignored --exact --nocapture --test-threads=1
+run_gate production_checkpoint fp32 cargo test --release --features cuda --test production_checkpoint production_optimizer_and_atomic_bundles_resume_exactly_cuda -- --ignored --exact --nocapture --test-threads=1
 run_gate timing_fp32 fp32 cargo test --release --features cuda -p dre-encoder encoder_precision_step_time_b4_t2048 -- --ignored --nocapture --test-threads=1
 run_gate timing_bf16 bf16 cargo test --release --features cuda -p dre-encoder encoder_precision_step_time_b4_t2048 -- --ignored --nocapture --test-threads=1
+# These suites select the ndarray tests, including the ordinary twins of CUDA oracles.
+run_gate attention_cpu fp32 cargo test --release -p dre-attention --lib -- --nocapture --test-threads=1
+run_gate encoder_cpu fp32 cargo test --release -p dre-encoder --lib -- --nocapture --test-threads=1
+run_gate gdn2_cpu fp32 cargo test --release -p dre-gdn2 --lib -- --nocapture --test-threads=1
+run_gate lngram_cpu fp32 cargo test --release -p dre-lngram --test lngram -- --nocapture --test-threads=1
+run_gate ohc_cpu fp32 cargo test --release -p dre-ohc --lib -- --nocapture --test-threads=1
+run_gate wavelet_cpu fp32 cargo test --release -p dre-wavelet --test wavelet -- --nocapture --test-threads=1
 exit "$overall_status"

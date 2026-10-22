@@ -1,6 +1,8 @@
 //! Encoder acceptance tests (PLAN §7: `embedding_contract`, `swiglu`, `schedule_builder`, `backbone_contract`,
 //! `config_contract`, `module_shapes`, `stream_diversity`, `ohc_gradient_norms`, `packing_equivalence`, plus
-//! forward and backward through the whole encoder). Operator gates use the GPU; EXP-004 padding-helper tests use ndarray CPU.
+//! forward and backward through the whole encoder). Tests of the whole encoder need the attention and GDN-2 kernels
+//! and run on the Spark GPU (ignored unless `DRE_TEST_GPU=1`); the other tests run on ndarray CPU, and the BF16 oracle
+//! tests have `_cuda` twins.
 
 mod backbone_contract;
 mod config_contract;

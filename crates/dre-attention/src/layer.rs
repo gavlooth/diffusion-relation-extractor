@@ -2,6 +2,9 @@ use burn::nn::{Linear, LinearConfig, RotaryEncoding, RotaryEncodingConfig};
 use burn::prelude::*;
 use dre_core::BatchLayout;
 
+/// Number of document-local positions available in attention rotary tables.
+pub const ROTARY_MAX_TOKENS: usize = 4096;
+
 /// Dimensions for the document-local attention mixer.
 #[derive(Config, Debug)]
 pub struct LocalAttentionConfig {
@@ -31,7 +34,7 @@ impl LocalAttentionConfig {
             key: LinearConfig::new(self.d, self.d).init(device),
             value: LinearConfig::new(self.d, self.d).init(device),
             output: LinearConfig::new(self.d, self.d).init(device),
-            rotary: RotaryEncodingConfig::new(4096, self.head_dim).init(device),
+            rotary: RotaryEncodingConfig::new(ROTARY_MAX_TOKENS, self.head_dim).init(device),
             heads: self.heads,
             head_dim: self.head_dim,
             radius: self.radius,

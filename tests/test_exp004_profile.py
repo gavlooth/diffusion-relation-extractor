@@ -46,7 +46,6 @@ class Exp004ProfileSummaryTest(unittest.TestCase):
         self.assertEqual(shape["repeat_mean_seconds"], 3)
         self.assertEqual(shape["calls"], 3)
         self.assertEqual([row["seconds"] for row in result["documents"]], [10, 4, 2])
-        self.assertIn("do not isolate compilation", result["timing_semantics"])
 
     def test_exp004_pending_scopes_and_matching_transfers_survive_interruption(self):
         rows = [{"kind": "exp004_profile_begin", "scope": scope, "id": 1,

@@ -162,3 +162,58 @@ Use `compare_modes --control A.json --treatment B.json --output PAIRED.json` for
 document comparisons with matching evaluator, cohort and query-count rule. See the benchmark
 documents for immutable historical measurements; results from an older output policy do not
 describe the current heads.
+
+## CPU checks and diagnostic tools
+
+Encoder configurations reject `max_tokens` above the shared attention rotary-table
+length (4096). Training, calibration, and gradient replay require the tokenizer's
+`<pad>` token; a missing token is an error rather than vocabulary ID zero.
+
+Normal CPU tests use ndarray for backend-independent attention, encoder, GDN-2,
+Lngram, oHC, wavelet and relation behavior. CUDA custom-op tests and CUDA oracle
+twins are ignored with `Spark CUDA; requires DRE_TEST_GPU=1`; running them requires
+both `--ignored` and `DRE_TEST_GPU=1`. `scripts/cuda_gates.sh` selects the ignored CUDA
+tests separately from the ordinary CPU twins.
+
+Six native optimizer restore tests run their bodies in isolated ndarray child
+processes: Burn 0.22 restores Adam tensors on `Device::default()` and has no explicit
+restore-device argument. The helper sets `BURN_DEVICE=ndarray` only for the child,
+leaving the calling shell, other tests, and `cargo run` device selection unchanged.
+No environment variable is needed:
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  CUBECL_ENVIRONMENT=local-import-cpu cargo test --lib production_import::
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  CUBECL_ENVIRONMENT=local-pair-freeze-cpu cargo test --lib pair_freeze_tests::
+```
+
+These commands use the default feature set, not `--features cuda`; they do not run
+the CUDA-only import regression. Existing explicit bundle imports remain supported
+for immutable older source bundles. Their step and schema checks are intentional;
+ordinary resume does not perform a migration.
+
+`scripts/nan_repro.py run` requires stopped production for full-model replay.
+Its small `regression` action instead requires an explicit GPU window and defaults
+to a 2 GB allocation limit, without requiring the trainer to stop. It builds release
+tests for the root package. `--source-root TREE` selects the source tree whose vendor
+hashes are checked and recorded; `--target-dir` selects only build outputs.
+Neither action should be run on a GPU without coordination with the training owner.
+Multi-batch replay checks pending-failure identity on the first batch only; later
+batches discard that failed batch's resume and physical-plan metadata.
+
+Data downloaders remove files and partial downloads after size or checksum mismatch,
+so a later invocation can download the pinned object again. Tokenizer corpus
+diagnostics reserve Wikipedia documents by language partition and page ID, not page
+ID alone. Query-distribution comparisons use the report's query floor and contain
+computed measurements, not a fixed interpretation of an earlier experiment.
+The tokenizer fragmentation report excludes an always-zero unknown-piece count:
+unknown pieces are rejected during source validation.
+Malformed relation-verdict entries are recorded in `verdict_audit.json` and prevent
+checked-shard publication.
+
+`pointer_cost` is a synthetic microbenchmark, not a full production training timer.
+Its `training_round_seconds` uses an unpadded extraction-style pointer context;
+production training uses `SourcePointerContext::new_padded` with byte classes.
+Its optional `--source-model` parameter comparison reads the retired entity-pointer
+and span-proposer architecture only; it does not describe current model totals.

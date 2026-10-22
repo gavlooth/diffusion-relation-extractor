@@ -1,7 +1,12 @@
+#[cfg(feature = "cuda")]
 use burn::module::Param;
+#[cfg(feature = "cuda")]
 use burn::prelude::*;
+#[cfg(feature = "cuda")]
 use burn::tensor::TensorData;
-use dre_core::{DocumentLayout, gpu_device};
+use dre_core::DocumentLayout;
+#[cfg(feature = "cuda")]
+use dre_core::gpu_device;
 use dre_relations::{Candidates, DocumentEntities, Entity, SlotPlan, TokenSpan};
 use dre_relations::energy_guidance::*;
 use rand::{SeedableRng, rngs::StdRng};
@@ -11,7 +16,9 @@ fn plan() -> SlotPlan {
     SlotPlan::new(&DocumentLayout::packed(vec![vec![3,2],vec![2]],5),
         &[vec![entities(3),entities(2)],vec![entities(2)]], &Candidates::AllOrderedPairs).unwrap()
 }
+#[cfg(feature = "cuda")]
 fn host<const D:usize>(x: Tensor<D>) -> Vec<f64> { x.to_data().try_to_vec_as::<f32>().unwrap().into_iter().map(f64::from).collect() }
+#[cfg(feature = "cuda")]
 fn close(actual: &[f64], expected: &[f64]) {
     let rms = (expected.iter().map(|x| x*x).sum::<f64>() / expected.len() as f64).sqrt();
     for (i,(&a,&b)) in actual.iter().zip(expected).enumerate() {
@@ -19,7 +26,10 @@ fn close(actual: &[f64], expected: &[f64]) {
     }
 }
 #[test]
+#[cfg(feature = "cuda")]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn energy_gradient_finite_difference_and_autodiff() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let plan = plan();
     let topology = EnergyTopology::from_plan(&plan,&device);
@@ -69,11 +79,14 @@ fn energy_gradient_finite_difference_and_autodiff() {
     let corrected=host(model.correct_logits(context,state,logits,&topology,0.2));
     let expected: Vec<_> = finite.chunks(3).flat_map(|g| { let e:Vec<_>=g.iter().map(|x|(-0.2*x).exp()).collect(); let s:f64=e.iter().sum(); e.into_iter().map(move |x| x/s) }).collect();
     close(&corrected,&expected);
-    println!("energy: independent f64 sums, central differences, autodiff, correction and padding agree");
+    println!("energy: independent f64 sums, central differences, autodiff and correction agree");
 }
 
 #[test]
+#[cfg(feature = "cuda")]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn energy_rank_loss_decreases_on_toy_set() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device=gpu_device().autodiff();
     let plan=plan(); let topology=EnergyTopology::from_plan(&plan,&device);
     let (b,m)=(plan.batch(),plan.slots_per_row());
@@ -113,7 +126,10 @@ fn energy_corruption_respects_unknown_and_multilabel_targets() {
 }
 
 #[test]
+#[cfg(feature = "cuda")]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn soft_constraint_energy_features_match_f64_gradient() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device=gpu_device().autodiff();
     let factors=SoftConstraintFactors::new(&[
         SoftFactor{document:0,left:0,right:None,feature:0},
@@ -135,7 +151,10 @@ fn soft_constraint_energy_features_match_f64_gradient() {
 }
 
 #[test]
+#[cfg(feature = "cuda")]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn grouped_soft_factor_reductions_preserve_documents_and_weight_adjoints() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let terms: Vec<_> = (0..4099).map(|i| SoftFactor {
         document: (i * 7 % 3),
@@ -169,7 +188,10 @@ fn grouped_soft_factor_reductions_preserve_documents_and_weight_adjoints() {
 }
 
 #[test]
+#[cfg(feature = "cuda")]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn discrete_ranking_matches_dense_one_hot_and_independent_f64() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let plan = plan();
     let (b,m,r) = (plan.batch(),plan.slots_per_row(),7);
@@ -233,7 +255,10 @@ fn discrete_ranking_matches_dense_one_hot_and_independent_f64() {
 }
 
 #[test]
+#[cfg(feature = "cuda")]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn final_categorical_ranking_counterexamples_match_expanded_across_threads() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use rayon::prelude::*;
     let device = gpu_device();
     let document = DocumentEntities { entities: (0..8).map(|i|
@@ -278,7 +303,10 @@ fn final_categorical_ranking_counterexamples_match_expanded_across_threads() {
 }
 
 #[test]
+#[cfg(feature = "cuda")]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn soft_graph_ranking_preserves_fractional_bilinear_polynomial() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let plan = plan();
     let topology = EnergyTopology::from_plan(&plan,&device);

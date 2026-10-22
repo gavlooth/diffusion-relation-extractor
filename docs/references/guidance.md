@@ -206,12 +206,16 @@ runs with different Rayon thread counts. Run the CPU-only subset locally with
 Observed commands (CUDA, serial test execution):
 
 ```sh
-./scripts/remote.sh timeout 600 env CUBECL_ENVIRONMENT=guidance-final-core-20261015-2 \
+./scripts/remote.sh timeout 600 env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=guidance-final-core-UNIQUE \
   cargo test --release --features cuda -p dre-relations \
-  --test energy_guidance --test constraints -- --nocapture --test-threads=1
-./scripts/remote.sh timeout 600 env CUBECL_ENVIRONMENT=guidance-final-extract-20261015-2 \
+  --test energy_guidance -- --ignored --nocapture --test-threads=1
+./scripts/remote.sh timeout 600 env CUBECL_ENVIRONMENT=guidance-constraints-UNIQUE \
+  cargo test --release --features cuda -p dre-relations \
+  --test constraints -- --nocapture --test-threads=1
+cargo test --test guidance -- --test-threads=1
+./scripts/remote.sh timeout 600 env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=guidance-final-extract-UNIQUE \
   cargo test --release --features cuda -p diffusion-relation-extractor \
-  --test guidance -- --nocapture --test-threads=1
+  --test guidance -- --ignored --nocapture --test-threads=1
 ```
 
 Primary definitions: [Wikidata constraint portal](https://www.wikidata.org/wiki/Help:Property_constraints_portal), [single value](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Single_value), [type](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Type), [value type](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Value_type), [conflicts with](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Conflicts_with). The spec's motivation is [energy-based diffusion](https://proceedings.iclr.cc/paper_files/paper/2025/hash/535baca36883a4e0450423b26b150a48-Abstract-Conference.html) and [FactorDLM](https://arxiv.org/abs/2609.32900); this implementation uses its own small explicit exhaustive solver, not a reproduction of FactorDLM's model or sampling algorithm.

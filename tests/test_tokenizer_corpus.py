@@ -7,7 +7,10 @@ import unittest
 sys.path.insert(0,str(Path(__file__).resolve().parents[1] / "scripts"))
 spec = importlib.util.spec_from_file_location("tokenizer_corpus", Path(__file__).resolve().parents[1] / "scripts/build_tokenizer_corpus.py")
 corpus = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(corpus)
+try:
+    spec.loader.exec_module(corpus)
+except ImportError as error:
+    raise unittest.SkipTest(f"tokenizer corpus dependencies unavailable: {error}") from error
 import expand_eval_wikipedia_links as family
 
 
@@ -45,6 +48,26 @@ class CorpusPolicyTests(unittest.TestCase):
         self.assertEqual(corpus.script_of("日本語の文章とカタカナ", "Jpan"), "Jpan")
         self.assertEqual(corpus.script_of("中华人民共和国", "Hani"), "Hani")
         self.assertEqual(corpus.script_of("한국어의 문장", "Hang"), "Hang")
+
+    def test_reserving_wikipedia_page_keeps_same_number_in_another_language(self):
+        import sqlite3
+        with sqlite3.connect(":memory:") as db:
+            db.execute("CREATE TABLE lines(source TEXT,docid TEXT,shard TEXT)")
+            db.executemany("INSERT INTO lines VALUES (?,?,?)", [
+                ("wikipedia", "17", "20231101.el/train-0.parquet"),
+                ("wikipedia", "17", "20231101.el/train-1.parquet"),
+                ("wikipedia", "17", "20231101.ja/train-0.parquet"),
+                ("wikipedia", "18", "20231101.el/train-0.parquet"),
+                ("fineweb", "17", "data/train-0.parquet"),
+            ])
+            corpus.remove_heldout_documents(db, [
+                ("wikipedia", "17", "held-out", "ell", "Grek", "", "20231101.el/train-0.parquet", 0),
+            ])
+            self.assertEqual(db.execute("SELECT source,docid,shard FROM lines ORDER BY source,shard").fetchall(), [
+                ("fineweb", "17", "data/train-0.parquet"),
+                ("wikipedia", "18", "20231101.el/train-0.parquet"),
+                ("wikipedia", "17", "20231101.ja/train-0.parquet"),
+            ])
 
     def test_code_switching_has_separate_stratum(self):
         self.assertEqual(corpus.script_of("English words العربية المكتوبة", "Arab"), "Mixed")

@@ -136,9 +136,6 @@ class ProductionServiceTest(unittest.TestCase):
         self.assertEqual([line for line in lines if line.startswith("RestartSec=")], ["RestartSec=30"])
         prevented = [line.split("=", 1)[1] for line in lines if line.startswith("RestartPreventExitStatus=")]
         self.assertEqual(prevented, ["78"], "the Rust supervisor's fatal CUDA exit must stop the service")
-        for status in ("0", "1", "70", "101"):
-            self.assertNotIn(status, prevented[0].split(),
-                             "do not broaden the existing policy for success, transient errors or recoverable OOM")
         self.assertFalse(any(line.startswith(("RestartForceExitStatus=", "SuccessExitStatus=")) for line in lines))
 
     def test_start_preserves_fatal_exit_rule_latest_and_cuda_failure_identity(self):

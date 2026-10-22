@@ -14,13 +14,13 @@ The only source delta from the registry's `cubecl-wgpu` 0.11.0 is conservative v
 
 This issue was in `dre-gdn2`, not the Vulkan backend or the vendored CubeCL code. The causal depthwise convolution represented `doc_start` as the absolute first-token index and compared it with a zero-padded shifted `doc_start`. At the first token of a document starting at position 0, both values are zero, so equality incorrectly enabled lag `l > 0`. The convolution now builds an explicit position tensor and enables a tap only when `position - doc_start >= lag` and the token is valid. This also removes the shifted-start concatenation used only for the mask.
 
-The correction is in `crates/dre-gdn2/src/layer.rs::causal_depthwise`; the CubeCL WGPU patch above remains only for variable Vulkan subgroup widths. The permanent `dre-gpu-check::gpu_reduce_broadcast_correctness` test compares packed and separate raw and normalized q/k outputs.
+The correction is in `crates/dre-gdn2/src/layer.rs::causal_depthwise`; the CubeCL WGPU patch above remains only for variable Vulkan subgroup widths. Current regression coverage is `dre-gdn2::gdn2_causal_depthwise_nan_padding_preserves_values_and_actual_gradients_cpu` (independent f64 convolution values and gradients) and `dre-gdn2::gdn2_layer_packed_multiple_rows_matches_separate_documents` (full packed-versus-separate layer values and gradients).
 
-Focused Vulkan-on-GB10 regressions passed after the correction:
+Focused Vulkan-on-GB10 regressions passed after the correction. Current CPU and opt-in CUDA commands for the retained coverage are:
 
 ```text
-./scripts/remote.sh env CUBECL_ENVIRONMENT=gdn2-mask-fix-qk-2026 cargo test --release -p dre-gpu-check --lib gpu_reduce_broadcast_correctness -- --nocapture
-./scripts/remote.sh env CUBECL_ENVIRONMENT=gdn2-mask-fix-layer-2026 cargo test --release -p dre-gdn2 --lib gdn2_layer_matches_f64 -- --nocapture
-./scripts/remote.sh env CUBECL_ENVIRONMENT=gdn2-mask-fix-packed-2026 cargo test --release -p dre-gdn2 --lib gdn2_layer_packed_multiple_rows_matches_separate_documents -- --nocapture
-./scripts/remote.sh env CUBECL_ENVIRONMENT=gdn2-mask-fix-encoder-2026 cargo test --release -p dre-encoder --lib packing_equivalence_full_encoder -- --nocapture
+cargo test -p dre-gdn2 --lib gdn2_causal_depthwise_nan_padding_preserves_values_and_actual_gradients_cpu -- --nocapture
+./scripts/remote.sh env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=gdn2-mask-fix-layer-2026 cargo test --release --features cuda -p dre-gdn2 --lib gdn2_layer_matches_f64 -- --ignored --nocapture
+./scripts/remote.sh env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=gdn2-mask-fix-packed-2026 cargo test --release --features cuda -p dre-gdn2 --lib gdn2_layer_packed_multiple_rows_matches_separate_documents -- --ignored --nocapture
+./scripts/remote.sh env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=gdn2-mask-fix-encoder-2026 cargo test --release --features cuda -p dre-encoder --lib packing_equivalence_full_encoder -- --ignored --nocapture
 ```

@@ -1,4 +1,4 @@
-//! Host-only EXP004 ranking references. Parent executes these after all code owners release.
+//! CPU-only EXP004 ranking values, gradients and RNG continuation against independent host references.
 use burn::module::Param;
 use burn::prelude::*;
 use diffusion_relation_extractor::{OntologyConfig,RelationExtractorConfig,TextConfig};

@@ -4,7 +4,9 @@ use dre_core::gpu_device;
 use crate::spike::spike;
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn custom_op_spike() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let a = (Tensor::<2>::from_data(TensorData::new(vec![0.3f32, -0.7, 1.2, 0.5, -0.2, 0.9], [2, 3]), &device) + 0.0f32).require_grad();
     let b = (Tensor::<2>::from_data(TensorData::new(vec![0.2f32, 0.4, -0.1, 0.8, -0.3, 0.6], [2, 3]), &device) + 0.0f32).require_grad();
@@ -46,7 +48,9 @@ fn custom_op_spike() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn attention_extreme_negative_single_key_is_exact() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use dre_core::{BatchLayout, DocumentLayout};
 
     let device = gpu_device().autodiff();
@@ -87,7 +91,9 @@ fn attention_extreme_negative_single_key_is_exact() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn attention_extreme_negative_equal_keys_preserve_backward_normalizer() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use dre_core::{BatchLayout, DocumentLayout};
 
     let device = gpu_device().autodiff();
@@ -126,7 +132,9 @@ fn attention_extreme_negative_equal_keys_preserve_backward_normalizer() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn attention_backward_tiny() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use crate::kernel::windowed_attention;
     use dre_core::{BatchLayout, DocumentLayout};
 
@@ -167,7 +175,9 @@ fn attention_backward_tiny() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn attention_kernel() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use crate::kernel::windowed_attention;
     use dre_core::{BatchLayout, DocumentLayout};
 
@@ -290,7 +300,9 @@ fn attention_kernel() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn attention_batch_dispatch() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use dre_core::{BatchLayout, DocumentLayout};
     let batch = 4;
     let tokens = 2048;
@@ -337,10 +349,20 @@ fn attention_batch_dispatch() {
 }
 
 #[test]
+fn local_attention_packed_matches_separate_cpu() {
+    local_attention_packed_matches_separate_on(Device::ndarray().autodiff());
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn local_attention_packed_matches_separate() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    local_attention_packed_matches_separate_on(gpu_device().autodiff());
+}
+
+fn local_attention_packed_matches_separate_on(device: Device) {
     use crate::LocalAttentionConfig;
     use dre_core::{BatchLayout, DocumentLayout};
-    let device = gpu_device().autodiff();
     let layer = LocalAttentionConfig::new().init(&device);
     let values: Vec<f32> = (0..5 * 512).map(|i| ((i * 13 + 7) as f32 * 0.001).sin()).collect();
     let padded: Vec<f32> = values.iter().copied().chain(std::iter::repeat_n(0.0, 512)).collect();
@@ -366,7 +388,9 @@ fn local_attention_packed_matches_separate() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn m0b_attention_timing() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use burn::tensor::module::attention;
     use burn::tensor::ops::AttentionModuleOptions;
     use dre_core::{BatchLayout, DocumentLayout};
@@ -434,7 +458,9 @@ fn m0b_attention_timing() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn local_source_attention_forced_split_matches_forward_and_backward_oracle() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use dre_core::{BatchLayout, DocumentLayout};
 
     let device = gpu_device().autodiff();

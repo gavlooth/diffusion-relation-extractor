@@ -93,7 +93,9 @@ fn exp004_phase2_pair_parameters_freeze_but_encoder_inputs_and_heads_receive_gra
 
 #[test]
 fn exp004_phase1_pair_training_then_phase2_resume_keeps_pairs_fixed_and_replays_update_cpu() {
-    assert_eq!(Device::default(),Device::ndarray(),"run native optimizer resume regression with BURN_DEVICE=ndarray");
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(), "::",
+        stringify!(exp004_phase1_pair_training_then_phase2_resume_keeps_pairs_fixed_and_replays_update_cpu))) { return; }
+    assert_eq!(Device::default(),Device::ndarray());
     let device=Device::ndarray().autodiff();device.seed(720);
     let mut model=fixture(&device);let slots=slots(&device);let mut optimizer=adam(0.05);
     model.pairs=pair_parameters_for_phase(model.pairs,1);

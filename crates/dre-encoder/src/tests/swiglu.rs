@@ -9,7 +9,7 @@ use crate::SwiGluStageConfig;
 
 #[test]
 fn swiglu_spec_shapes_and_weight_count() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let stage = SwiGluStageConfig::new().init(&device);
     assert_eq!(stage.gate_value.linear_inner.weight.val().dims(), [512, 1024], "W_g");
     assert_eq!(stage.gate_value.linear_outer.weight.val().dims(), [512, 1024], "W_v");
@@ -39,9 +39,19 @@ fn oracle(x: &[f64], wg: &[f64], wv: &[f64], wo: &[f64], d: usize, d_ff: usize) 
 
 #[test]
 fn swiglu_matches_f64_oracle() {
-    let device = gpu_device().autodiff();
-    let (d, d_ff) = (24, 56);
+    swiglu_matches_f64_oracle_on(Device::ndarray().autodiff(), dre_core::Precision::Fp32);
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn swiglu_matches_f64_oracle_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    swiglu_matches_f64_oracle_on(gpu_device().autodiff(), precision);
+}
+
+fn swiglu_matches_f64_oracle_on(device: Device, precision: dre_core::Precision) {
+    let (d, d_ff) = (24, 56);
     let stage = SwiGluStageConfig::new().with_precision(precision).with_d_model(d).with_d_ff(d_ff).init(&device);
     assert_eq!(stage.num_params(), 3 * d * d_ff);
     let (wg, wv, wo) = (

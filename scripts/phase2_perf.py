@@ -320,8 +320,11 @@ def validation_cases():
         ("deferred-optimizer-refusal", ["--lib", "train::production_recovery::regressions::backward::deferred_optimizer_refusal_stops_without_document_recovery"]),
         ("constraints-oracles", ["-p", "dre-relations", "--test", "constraints"]),
         ("relations-lib", ["-p", "dre-relations", "--lib"]),
+        ("graph-attention-f64", ["-p", "dre-relations", "--lib", "graph_attention_tests::graph_csr_forward_backward_f64"]),
         ("extraction-guidance", ["--test", "guidance"]),
+        ("extraction-guidance-gpu", ["--test", "guidance"]),
         ("production-replay", ["--lib", "production_loop::review_regressions"]),
+        ("production-replay-gpu", ["--lib", "production_loop::review_regressions"]),
         ("energy-f64-adjoints", ["-p", "dre-relations", "--test", "energy_guidance"]),
         ("source-pointer-exp004", ["-p", "dre-relations", "--test", "span_pointer", "exp004"]),
         ("gradient-norm-f64", ["--lib", "training_loop::gradient_norm_tests"]),
@@ -344,9 +347,13 @@ def gates(run, label, validation_only=False):
         ("source-pointer-exp004", ["-p", "dre-relations", "--test", "span_pointer", "exp004"]),
         ("energy-f64-adjoints", ["-p", "dre-relations", "--test", "energy_guidance"]),
         ("scheduler-segmented-energy", ["-p", "dre-relations", "--lib"]),
+        ("graph-attention-f64", ["-p", "dre-relations", "--lib", "graph_attention_tests::graph_csr_forward_backward_f64"]),
         ("production-replay", ["--lib", "production_loop::review_regressions"]),
+        ("production-replay-gpu", ["--lib", "production_loop::review_regressions"]),
+        ("source-immutability-cpu", ["--test", "source_immutability"]),
         ("source-immutability", ["--test", "source_immutability"]),
         ("optimizer-resume", ["--test", "production_checkpoint"]),
+        ("optimizer-resume-gpu", ["--test", "production_checkpoint", "production_optimizer_and_atomic_bundles_resume_exactly_cuda"]),
         ("production-data", ["--test", "production_data"]),
         ("production-memory-guard", ["--lib", "production_memory::tests"]),
         ("allocation-recovery", ["--lib", "production_recovery::tests"]),
@@ -362,8 +369,12 @@ def gates(run, label, validation_only=False):
         command += [*arguments, "--", "--nocapture", "--test-threads=1"]
         if name == "cuda-allocation-budget":
             command = ["env", f"CARGO_TARGET_DIR={ROOT / 'target'}", *command, "--skip", "zero_size_allocations"]
+        if name in {"relation-f64-equivalence", "energy-f64-adjoints", "graph-attention-f64",
+                    "production-replay-gpu", "source-immutability", "optimizer-resume-gpu",
+                    "extraction-guidance-gpu", "deferred-backward-refusal", "deferred-optimizer-refusal"}:
+            command = ["env", "DRE_TEST_GPU=1", *command, "--ignored"]
         if name in {"deferred-backward-refusal", "deferred-optimizer-refusal"}:
-            command += ["--ignored", "--exact"]
+            command += ["--exact"]
         if name == "native-best-policy":
             command = ["python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_phase2_perf.py"]
         with (directory / f"{name}.log").open("wb") as log:

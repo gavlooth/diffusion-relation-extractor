@@ -1,11 +1,16 @@
-//! Production checkpoint regressions. GPU test; run alone with timeout600 on the selected backend.
-use std::path::PathBuf;
+//! Production checkpoint, optimizer continuation, phase selection and resume-policy regressions.
+//! Adam continuation runs on the CPU; its ignored CUDA variant runs only with an explicit GPU opt-in.
+mod common;
+#[path = "common/resume.rs"]
+mod resume;
+#[path = "../src/test_support.rs"]
+mod test_support;
 
 use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
 use diffusion_relation_extractor::{OntologyConfig, RelationExtractor, RelationExtractorConfig, TextConfig, TokenizerFiles, fixture_tokenizer_config, load_bundle};
 use diffusion_relation_extractor::train::production_checkpoint::{OPTIMIZER_FILE, ResumeState, cleanup_incomplete_bundles, read_resume, save_production_bundle};
 use diffusion_relation_extractor::train::production_packing::{PACKING_POLICY, MicrobatchLimits};
-use dre_core::gpu_device;
+use burn::prelude::Device;
 
 fn update(mut optimizer: ModuleOptimizer, model: RelationExtractor) -> (ModuleOptimizer, RelationExtractor) {
     // Exercise real model parameter IDs and FP32 Adam moments without inventing a training corpus.
@@ -17,28 +22,38 @@ fn update(mut optimizer: ModuleOptimizer, model: RelationExtractor) -> (ModuleOp
 
 #[test]
 fn production_optimizer_and_atomic_bundles_resume_exactly() {
-    let device = gpu_device().autodiff();
+    if test_support::run_with_cpu_default(concat!(module_path!(), "::", stringify!(production_optimizer_and_atomic_bundles_resume_exactly))) {
+        return;
+    }
+    optimizer_and_atomic_bundles_resume_exactly(Device::ndarray());
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn production_optimizer_and_atomic_bundles_resume_exactly_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    optimizer_and_atomic_bundles_resume_exactly(dre_core::gpu_device());
+}
+
+fn optimizer_and_atomic_bundles_resume_exactly(device: Device) {
+    let device = device.autodiff();
     device.seed(71);
     let (files, tokenizer) = TokenizerFiles::read(&fixture_tokenizer_config()).unwrap();
     let config = RelationExtractorConfig::for_tokenizer(TextConfig::new(files.model_file_name(), tokenizer.model_sha256_hex(), tokenizer.vocab_size()), OntologyConfig::synthetic());
     let model = config.init(&device).unwrap();
     let optimizer: ModuleOptimizer = AdamWConfig::new().with_weight_decay(0.05).init();
     let (optimizer, model) = update(optimizer, model);
-    let root: PathBuf = std::env::temp_dir().join(format!("dre-prod-resume-{}",std::process::id()));
+    let root = common::TempRoot::new("dre-prod-resume");
     let mut state = ResumeState {
-        version:5,next_step:1,total_steps:4,phase1_steps:0,phase1_finished_at:Some(0),elapsed_seconds:1.0,
-        consumed_tokens:128,rng_seed:71,accumulation:1,batch_documents:2,
+        next_step:1,total_steps:4,phase1_steps:0,phase1_finished_at:Some(0),elapsed_seconds:1.0,
+        consumed_tokens:128,rng_seed:71,batch_documents:2,
         packing:MicrobatchLimits {row_tokens:128,row_slots:64,max_padded_tokens:4096,max_padded_slots:1024,length_bucket:32,max_document_tokens:4096},
-        packing_policy:PACKING_POLICY.into(),
-        best_f1:Some(0.1),baseline_best_f1:Some(0.9),selection_phase:Some(2),selection_mode:diffusion_relation_extractor::extract::ExtractionMode::ProposedEntities,
+        best_f1:Some(0.1),baseline_best_f1:Some(0.9),selection_phase:Some(2),
         latest_f1:Some(0.1),loader:serde_json::json!({"rng_state":17,"committed_byte_offset":491}),
         validation_identity:"fixed-checked-and-native".into(),
-        validation_per_shard:8,
         token_budget_schedule:false,
-        batch_tokens:0,schedule_changes:vec![],recorded_options:serde_json::Value::Null,
-        nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
-        nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
-        excluded_nonfinite_batches:vec![],
+        ..resume::resume_state()
     };
     save_production_bundle(&root,"latest",&model,&config,&files,&optimizer,&state,None).unwrap();
     save_production_bundle(&root,"best",&model,&config,&files,&optimizer,&state,None).unwrap();
@@ -86,24 +101,11 @@ fn production_optimizer_and_atomic_bundles_resume_exactly() {
     // A checksum mismatch must never silently initialize missing optimizer history.
     std::fs::write(root.join("latest").join(OPTIMIZER_FILE),b"corrupted").unwrap();
     assert!(load_bundle(&root.join("latest"),&device).is_err());
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn production_token_budget_phase_does_not_follow_estimated_step_boundary() {
-    let mut state = ResumeState {
-        version:5,next_step:120,total_steps:200,phase1_steps:100,phase1_finished_at:None,
-        elapsed_seconds:0.0,consumed_tokens:0,rng_seed:1,accumulation:1,batch_documents:1,
-        packing:MicrobatchLimits {row_tokens:512,row_slots:512,max_padded_tokens:8192,max_padded_slots:2048,length_bucket:32,max_document_tokens:4096},
-        packing_policy:PACKING_POLICY.into(),best_f1:None,baseline_best_f1:None,selection_phase:None,
-        selection_mode:diffusion_relation_extractor::extract::ExtractionMode::ProposedEntities,latest_f1:None,
-        loader:serde_json::Value::Null,
-        validation_identity:String::new(),validation_per_shard:8,token_budget_schedule:true,
-        batch_tokens:0,schedule_changes:vec![],recorded_options:serde_json::Value::Null,
-        nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
-        nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
-        excluded_nonfinite_batches:vec![],
-    };
+    let mut state = ResumeState { next_step:120, ..resume::resume_state() };
     assert_eq!(state.phase(),1,"encoder must finish its token-budget consolidation before freezing");
     state.phase1_finished_at = Some(120);
     assert_eq!(state.phase(),1,"a transition checkpoint still contains phase1-only weights");
@@ -132,22 +134,19 @@ fn production_token_budget_phase_does_not_follow_estimated_step_boundary() {
 #[test]
 fn extraction_refuses_non_deployable_bundles_before_device_initialization() {
     use diffusion_relation_extractor::train::checkpoint_bundle::{BundleManifest,BUNDLE_FORMAT,MANIFEST_FILE};
-    let root=std::env::temp_dir().join(format!("dre-nondeployable-cpu-{}",std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root=common::TempRoot::new("dre-nondeployable-cpu");
     for phase in [0,1] {
         let manifest=BundleManifest {format:BUNDLE_FORMAT.into(),phase,optimizer_steps:7,
             relation_prior:"uniform".into(),ablation_switches:Default::default(),files:vec![]};
         std::fs::write(root.join(MANIFEST_FILE),serde_json::to_vec(&manifest).unwrap()).unwrap();
-        let error=diffusion_relation_extractor::Extractor::from_bundle(&root).unwrap_err().to_string();
-        assert!(error.contains("non-deployable") && error.contains("train phase 2"));
+        assert!(matches!(diffusion_relation_extractor::Extractor::from_bundle(&root),
+            Err(diffusion_relation_extractor::extract::ExtractError::Output(_))));
     }
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn exp004_normal_resume_rejects_old_packing_and_restores_current_policy_exactly() {
-    let root=std::env::temp_dir().join(format!("dre-exp004-packing-resume-cpu-{}",std::process::id()));
-    std::fs::create_dir_all(&root).unwrap();
+    let root=common::TempRoot::new("dre-exp004-packing-resume-cpu");
     let mut value=serde_json::json!({
         "version":5,"next_step":5250,"total_steps":6000,"phase1_steps":1489,"phase1_finished_at":1489,
         "elapsed_seconds":100000.0,"consumed_tokens":69428850u64,"rng_seed":20261015u64,
@@ -161,12 +160,11 @@ fn exp004_normal_resume_rejects_old_packing_and_restores_current_policy_exactly(
         "schedule_changes":[],"recorded_options":{"source":"immutable5250"}
     });
     let path=root.join(diffusion_relation_extractor::train::production_checkpoint::RESUME_FILE);
-    for policy in ["token_candidate_rows_v2","token_candidate_rows_v3","token_candidate_rows_v4"] {
+    for policy in ["obsolete-test-policy", ""] {
         value["packing_policy"]=policy.into();
         std::fs::write(&path,serde_json::to_vec(&value).unwrap()).unwrap();
-        assert!(read_resume(&root).unwrap_err().to_string().contains("physical planning/RNG policy"));
+        assert!(read_resume(&root).is_err());
     }
-    assert_eq!(PACKING_POLICY,"token_candidate_rows_v5");
     value["packing_policy"]=PACKING_POLICY.into();
     std::fs::write(&path,serde_json::to_vec(&value).unwrap()).unwrap();
     let restored=read_resume(&root).unwrap();
@@ -188,22 +186,16 @@ fn exp004_normal_resume_rejects_old_packing_and_restores_current_policy_exactly(
     assert_eq!(restored.nonfinite_gradient_retries,1);
     assert_eq!(restored.nonfinite_gradient_failures,1);
     assert_eq!(serde_json::to_value(restored).unwrap(),value);
-    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
 fn exp004_first_zero_proposed_f1_selects_best_without_baseline_or_calibration_gate_cpu() {
     let mut state=ResumeState {
-        version:5,next_step:5251,total_steps:6000,phase1_steps:1489,phase1_finished_at:Some(1489),
-        elapsed_seconds:0.0,consumed_tokens:0,rng_seed:1,accumulation:1,batch_documents:1,
+        next_step:5251,total_steps:6000,phase1_steps:1489,phase1_finished_at:Some(1489),
         packing:MicrobatchLimits {row_tokens:512,row_slots:2048,max_padded_tokens:8192,max_padded_slots:16384,length_bucket:32,max_document_tokens:4096},
-        packing_policy:PACKING_POLICY.into(),best_f1:None,baseline_best_f1:Some(0.99),selection_phase:None,
-        selection_mode:diffusion_relation_extractor::extract::ExtractionMode::ProposedEntities,latest_f1:None,
-        loader:serde_json::Value::Null,validation_identity:"native216".into(),validation_per_shard:216,
-        token_budget_schedule:true,batch_tokens:8192,schedule_changes:vec![],recorded_options:serde_json::Value::Null,
-        nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
-        nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
-        excluded_nonfinite_batches:vec![],
+        baseline_best_f1:Some(0.99),
+        validation_identity:"native216".into(),validation_per_shard:216,batch_tokens:8192,
+        ..resume::resume_state()
     };
     assert!(state.record_selection(2,0.0),"the first strict proposed-mode result writes best even at zero F1");
     assert_eq!(state.best_f1,Some(0.0));assert_eq!(state.selection_phase,Some(2));

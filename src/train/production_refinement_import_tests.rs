@@ -146,7 +146,9 @@ fn write_v2_source(dir: &Path, config: &RelationExtractorConfig, files: &Tokeniz
 
 #[test]
 fn explicit_v2_import_preserves_full_native_state_and_initializes_only_refinement() {
-    assert_eq!(Device::default(), Device::ndarray(), "run native Adam restore regressions with BURN_DEVICE=ndarray");
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(), "::",
+        stringify!(explicit_v2_import_preserves_full_native_state_and_initializes_only_refinement))) { return; }
+    assert_eq!(Device::default(), Device::ndarray());
     let device = Device::ndarray().autodiff();
     device.seed(71);
     let (files, tokenizer) = TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
@@ -509,7 +511,9 @@ fn v3_import_case(device:&Device) {
 
 #[test]
 fn explicit_v3_import_preserves_all_existing_tensors_adam_and_resume() {
-    assert_eq!(Device::default(),Device::ndarray(),"run native Adam import regression with BURN_DEVICE=ndarray");
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(), "::",
+        stringify!(explicit_v3_import_preserves_all_existing_tensors_adam_and_resume))) { return; }
+    assert_eq!(Device::default(),Device::ndarray());
     v3_import_case(&Device::ndarray().autodiff());
 }
 

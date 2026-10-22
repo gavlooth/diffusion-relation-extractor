@@ -662,6 +662,21 @@ mod tests {
     use super::*;
     use crate::pointer::{PointerLogits, SourcePointerDocument};
     use crate::state::StepOutput;
+
+    // NdArray initialization and dropout share one process RNG, including unrelated parallel tests.
+    // Run RNG-order assertions alone rather than locking only some of its consumers.
+    fn isolated_rng_test(name:&str)->bool {
+        const CHILD:&str="DRE_BOUNDARY_RNG_TEST";
+        let name=name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"),"::")).expect("test module path");
+        let current=std::thread::current();
+        assert_eq!(current.name(),Some(name),"RNG subprocess must select the running test");
+        if std::env::var(CHILD).as_deref()==Ok(name) {return false;}
+        let status=std::process::Command::new(std::env::current_exe().expect("test executable"))
+            .args(["--exact",name,"--nocapture","--test-threads=1"])
+            .env(CHILD,name).status().expect("isolated RNG test process");
+        assert!(status.success(),"isolated RNG test failed: {name}");
+        true
+    }
     use crate::plan::SlotPlan;
     use dre_core::DocumentLayout;
     fn factorized_log_marginals(step:&PointerStepOutput)->[Tensor<3>;4] {
@@ -1021,6 +1036,7 @@ mod tests {
 
     #[test]
     fn exp004_boundary_score_gradient_policy_preserves_dropout_rng_and_downstream_gradients_cpu() {
+        if isolated_rng_test(concat!(module_path!(),"::exp004_boundary_score_gradient_policy_preserves_dropout_rng_and_downstream_gradients_cpu")) {return;}
         use burn::module::{ModuleVisitor,Param};
         use burn::tensor::Distribution;
         struct ParameterFlags(Vec<bool>);
@@ -1141,6 +1157,7 @@ mod tests {
 
     #[test]
     fn exp004_boundary_observed_roles_bypass_poisoned_network_and_candidates_cpu() {
+        if isolated_rng_test(concat!(module_path!(),"::exp004_boundary_observed_roles_bypass_poisoned_network_and_candidates_cpu")) {return;}
         use burn::module::{ModuleMapper,Param};
         use burn::tensor::Distribution;
         struct Poison;

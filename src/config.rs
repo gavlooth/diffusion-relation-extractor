@@ -305,6 +305,12 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("circuit states must be positive and the leaf bound in (0, 8] for FP32 normalizers".into()));
         }
         self.encoder.validate().map_err(|error| ConfigError::Encoder(error.to_string()))?;
+        if self.encoder.max_tokens > dre_attention::ROTARY_MAX_TOKENS {
+            return Err(ConfigError::Encoder(format!(
+                "max_tokens {} exceeds the attention rotary table length {}",
+                self.encoder.max_tokens, dre_attention::ROTARY_MAX_TOKENS
+            )));
+        }
         let check = |what, expected: usize, found: usize| {
             if expected == found { Ok(()) } else { Err(ConfigError::Mismatch { what, expected, found }) }
         };
@@ -372,6 +378,18 @@ impl RelationExtractorConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rejects_documents_longer_than_attention_rotary_tables() {
+        let mut config = RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(), "0".repeat(64), 131072),
+            OntologyConfig::synthetic(),
+        );
+        config.encoder.max_tokens = dre_attention::ROTARY_MAX_TOKENS;
+        config.validate().unwrap();
+        config.encoder.max_tokens += 1;
+        assert!(matches!(config.validate(), Err(ConfigError::Encoder(_))));
+    }
+
     #[test]
     fn production_feature_config_round_trip_and_invariants() {
         let mut config = RelationExtractorConfig::for_tokenizer(

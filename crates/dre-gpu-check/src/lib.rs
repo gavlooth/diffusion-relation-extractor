@@ -1,12 +1,11 @@
 #[cfg(test)]
 mod tests {
     use burn::{
-        module::Param,
         nn::{Initializer, LinearConfig, SwiGluConfig},
         prelude::*,
         tensor::{Distribution, TensorData},
     };
-    use dre_core::{BatchLayout, DocumentLayout, gpu_device};
+    use dre_core::gpu_device;
 
     #[cfg(feature = "cuda")]
     #[test]
@@ -16,9 +15,8 @@ mod tests {
         use burn::tensor::DType;
         let device = gpu_device();
         let supported = device.supports_dtype(DType::BF16);
-        println!("CUDA={} supports_dtype(BF16)={supported}", cfg!(feature = "cuda"));
+        println!("supports_dtype(BF16)={supported}");
         assert!(supported, "BF16 mixed precision requires native BF16 support");
-        #[cfg(feature = "cuda")]
         {
             let client = burn::cubecl::Device::cuda(0).unwrap().client();
             println!("CUDA hardware: {:?}", client.properties().hardware);
@@ -206,170 +204,6 @@ mod tests {
     }
 
 
-    fn causal_depthwise(
-        x: Tensor<3>,
-        weights: Tensor<2>,
-        layout: &BatchLayout,
-        kernel: usize,
-    ) -> Tensor<3> {
-        let [batch, tokens, channels] = x.dims();
-        let mut result = Tensor::zeros([batch, tokens, channels], &x.device());
-        let starts = layout.doc_start.clone().unsqueeze_dim(2);
-        let positions = Tensor::<1, Int>::arange(0..tokens as i64, &x.device())
-            .reshape([1, tokens, 1])
-            .expand([batch, tokens, 1]);
-        let valid = layout.valid.clone();
-        for lag in 0..kernel {
-            let shifted = if lag == 0 {
-                x.clone()
-            } else {
-                let zeros = Tensor::zeros([batch, lag, channels], &x.device());
-                let body = x.clone().slice([0..batch, 0..tokens - lag, 0..channels]);
-                Tensor::cat(vec![zeros, body], 1)
-            };
-            let active = (positions.clone() - starts.clone())
-                .greater_equal_scalar(lag as i64)
-                .float()
-                * valid.clone();
-            let weight = weights
-                .clone()
-                .slice([lag..lag + 1, 0..channels])
-                .reshape([1, 1, channels]);
-            result = result + shifted * active * weight;
-        }
-        result
-    }
-
-    fn gdn2_packed_inputs() -> (Vec<f32>, Vec<f32>) {
-        let mut packed = vec![0.0; 2 * 32 * 512];
-        for b in 0..2 {
-            let valid = if b == 0 { 22 } else { 17 };
-            for t in 0..valid {
-                for c in 0..512 {
-                    packed[(b * 32 + t) * 512 + c] =
-                        ((b * 7919 + t * 97 + c * 13 + 5) % 127) as f32 / 127.0 - 0.5;
-                }
-            }
-        }
-        let mut separate = vec![0.0; 3 * 32 * 512];
-        for t in 0..13 {
-            separate[t * 512..(t + 1) * 512].copy_from_slice(&packed[t * 512..(t + 1) * 512]);
-        }
-        for t in 0..9 {
-            separate[(32 + t) * 512..(33 + t) * 512]
-                .copy_from_slice(&packed[(13 + t) * 512..(14 + t) * 512]);
-        }
-        for t in 0..17 {
-            separate[(64 + t) * 512..(65 + t) * 512]
-                .copy_from_slice(&packed[(32 + t) * 512..(33 + t) * 512]);
-        }
-        (packed, separate)
-    }
-
-    fn deterministic_linear(
-        d_input: usize,
-        d_output: usize,
-        seed: usize,
-        device: &Device,
-    ) -> burn::nn::Linear {
-        let values: Vec<f32> = (0..d_input * d_output)
-            .map(|i| {
-                if seed == 0 {
-                    ((i * 7 + 3) % 29) as f32 / 512.0 - 0.02
-                } else {
-                    let salt = seed + 12;
-                    (((i * 37 + salt * 13 + 5) % 101) as f32 - 50.0) / 101.0 * 0.04
-                }
-            })
-            .collect();
-        let mut linear = LinearConfig::new(d_input, d_output)
-            .with_bias(false)
-            .init(device);
-        linear.weight = Param::from_tensor(Tensor::<2>::from_data(
-            TensorData::new(values, [d_input, d_output]),
-            device,
-        ));
-        linear
-    }
-
-    fn check_gdn2_q_context(device: Device) {
-        let packed_layout = BatchLayout::new(
-            DocumentLayout::packed(vec![vec![13, 9], vec![17]], 32),
-            &device,
-        );
-        let separate_layout = BatchLayout::new(
-            DocumentLayout::packed(vec![vec![13], vec![9], vec![17]], 32),
-            &device,
-        );
-        let (packed_data, separate_data) = gdn2_packed_inputs();
-        let packed = Tensor::<3>::from_data(TensorData::new(packed_data, [2, 32, 512]), &device);
-        let separate =
-            Tensor::<3>::from_data(TensorData::new(separate_data, [3, 32, 512]), &device);
-        let projection_q = deterministic_linear(512, 128, 0, &device);
-        let projection_k = deterministic_linear(512, 128, 1, &device);
-        let conv_q =
-            Tensor::<2>::from_data(TensorData::new(vec![0.025f32; 4 * 128], [4, 128]), &device);
-        let conv_k_data: Vec<f32> = (0..4 * 128)
-            .map(|i| (((i * 19 + 12 * 11 + 1) % 43) as f32 - 21.0) / 43.0 * 0.1)
-            .collect();
-        let conv_k = Tensor::<2>::from_data(TensorData::new(conv_k_data, [4, 128]), &device);
-
-        let build_qk = |input: Tensor<3>, layout: &BatchLayout| {
-            let [batch, tokens, _] = input.dims();
-            let q = burn::tensor::activation::silu(causal_depthwise(
-                projection_q.forward(input.clone()),
-                conv_q.clone(),
-                layout,
-                4,
-            ))
-            .reshape([batch, tokens, 4, 32]);
-            let k = burn::tensor::activation::silu(causal_depthwise(
-                projection_k.forward(input),
-                conv_k.clone(),
-                layout,
-                4,
-            ))
-            .reshape([batch, tokens, 4, 32]);
-            (q.clone(), k.clone(), normalize_heads(q), normalize_heads(k))
-        };
-
-        let (packed_q_raw, packed_k_raw, packed_q, packed_k) = build_qk(packed, &packed_layout);
-        let (separate_q_raw, separate_k_raw, separate_q, separate_k) =
-            build_qk(separate, &separate_layout);
-        let compare = |label: &str, packed: Tensor<4>, separate: Tensor<4>| {
-            let packed = tensor_values(packed);
-            let separate = tensor_values(separate);
-            for (packed_row, packed_start, separate_row, separate_start, tokens) in [
-                (0usize, 0usize, 0usize, 0usize, 13usize),
-                (0, 13, 1, 0, 9),
-                (1, 0, 2, 0, 17),
-            ] {
-                for token in 0..tokens {
-                    for channel in 0..128 {
-                        let packed_index =
-                            (packed_row * 32 + packed_start + token) * 128 + channel;
-                        let separate_index =
-                            (separate_row * 32 + separate_start + token) * 128 + channel;
-                        let (packed_value, separate_value) =
-                            (packed[packed_index], separate[separate_index]);
-                        assert!(
-                            (packed_value - separate_value).abs() < 2.0e-5,
-                            "GDN-2 {label} differs at doc token {token}, channel {channel}: {packed_value} vs {separate_value}"
-                        );
-                    }
-                }
-            }
-        };
-        compare("raw q", packed_q_raw, separate_q_raw);
-        compare("raw k", packed_k_raw, separate_k_raw);
-        compare("normalized q", packed_q, separate_q);
-        compare("normalized k", packed_k, separate_k);
-    }
-
-    #[test]
-    fn flex_gdn2_q_context_correctness() {
-        check_gdn2_q_context(Device::flex().autodiff());
-    }
 
 
     #[test]
@@ -501,12 +335,6 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
-    fn gpu_reduce_broadcast_correctness() {
-        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-        check_gdn2_q_context(gpu_device().autodiff());
-    }
     #[test]
     #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gpu_long_dispatches_then_swiglu_autodiff() {

@@ -21,6 +21,9 @@ pub mod model;
 pub mod text;
 pub mod train;
 
+#[cfg(test)]
+mod test_support;
+
 pub use config::{GuidanceConfig, OntologyConfig, OptimizerConfig, RelationExtractorConfig, SamplingConfig, TextConfig, TrainConfig};
 pub use extract::{EntityMentions, EntityMentionsFile, ExtractError, Extraction, ExtractionMode, Extractor, SpanInput, StepCheck};
 pub use model::RelationExtractor;

@@ -2488,6 +2488,7 @@ name = "diffusion-relation-extractor"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "dre-attention",
  "dre-core",
  "dre-encoder",
  "dre-relations",

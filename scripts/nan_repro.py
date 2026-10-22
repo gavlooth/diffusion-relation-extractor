@@ -3,6 +3,11 @@
 
 `prepare` is CPU-only. Every CUDA command requires the explicit
 `--gpu-window-open` acknowledgement; outputs stay under runs/prod/diagnosis/nan-repro/.
+Full-model replay also requires production to be stopped. Small regression kernels
+instead use an explicit GPU window and a 2 GB allocation limit, so an approved
+regression can reproduce backend behavior while the pinned trainer remains live.
+Use `regression --source-root TREE` to build and hash an isolated source tree;
+`--target-dir` changes only Cargo's output directory.
 """
 from __future__ import annotations
 
@@ -206,10 +211,6 @@ def run(args: argparse.Namespace) -> int:
         env["CUBECL_DEBUG_LOG"] = cubecl_log
     else:
         env.pop("CUBECL_DEBUG_LOG", None)
-    if args.fusion_trigger_log:
-        env["DRE_FUSION_TRIGGER_LOG"] = str((run_dir / "fusion-triggers.log").resolve())
-    else:
-        env.pop("DRE_FUSION_TRIGGER_LOG", None)
 
     command = TEST_ARGS
     if args.mode in {"initcheck", "memcheck", "racecheck"}:
@@ -238,7 +239,6 @@ def run(args: argparse.Namespace) -> int:
             "DRE_CUDA_MEMORY_RESERVE_BYTES", "DRE_DIAG_WEIGHTS", "DRE_DIAG_STATE", "DRE_DIAG_REPORT",
             "DRE_DIAG_HASHES", "DRE_DIAG_COMPONENTS", "DRE_DIAG_STEPS", "DRE_DIAG_ASSERT_FINITE",
             "CUBECL_AUTOTUNE_LEVEL", "CUBECL_DEBUG_LOG", "DRE_DIAG_MICROBATCH_INDICES",
-            "DRE_FUSION_TRIGGER_LOG",
         ) if key in env},
     }
     (run_dir / "command.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -259,107 +259,6 @@ def run(args: argparse.Namespace) -> int:
         "stdout": str(log_path),
         "report": str(root / report),
         "cubecl_log": str((run_dir / "cubecl.log").resolve()) if "CUBECL_DEBUG_LOG" in env else None,
-        "fusion_trigger_log": str((run_dir / "fusion-triggers.log").resolve()) if "DRE_FUSION_TRIGGER_LOG" in env else None,
-    }
-    (run_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-    print(json.dumps(result, indent=2))
-    return status
-
-
-def run_cpu(args: argparse.Namespace) -> int:
-    root = ROOT.resolve()
-    case_dir = root / DIAG / args.case
-    prepared_path = case_dir / "prepared.json"
-    if not prepared_path.is_file():
-        raise SystemExit(f"run `python3 scripts/nan_repro.py prepare --case {args.case}` on the GPU host first")
-    prepared = json.loads(prepared_path.read_text())
-    plans_path = root / prepared["plans"]
-    state_path = root / prepared["state"]
-    if prepared.get("case") != args.case or not plans_path.is_file() or not state_path.is_file():
-        raise SystemExit("prepared replay manifest does not match this case or is missing state/plans")
-
-    label = safe_label(args.label)
-    run_dir = case_dir / label
-    run_dir.mkdir(parents=True, exist_ok=False)
-    report = DIAG / args.case / f"{label}.jsonl"
-    if (root / report).exists():
-        raise SystemExit(f"refusing to append to existing replay report: {report}")
-    plans_text = json.dumps(json.loads(plans_path.read_text()), separators=(",", ":"))
-    target_dir = str(Path(args.target_dir).expanduser())
-    env = os.environ.copy()
-    for key in (
-        "DRE_TEST_GPU", "CUBECL_ENVIRONMENT", "DRE_CUDA_MEMORY_LIMIT_BYTES",
-        "DRE_CUDA_MEMORY_RESERVE_BYTES", "BURN_FUSION_LOG", "CUBECL_DEBUG_LOG",
-        "CUBECL_AUTOTUNE_LEVEL", "DRE_FUSION_TRIGGER_LOG",
-    ):
-        env.pop(key, None)
-    env.update({
-        "DRE_DIAG_CPU": "1",
-        "BURN_DEVICE": "ndarray",
-        "CUDA_VISIBLE_DEVICES": "",
-        "RAYON_NUM_THREADS": str(args.threads),
-        "RUST_TEST_THREADS": "1",
-        "CARGO_TARGET_DIR": target_dir,
-        "DRE_DIAG_WEIGHTS": prepared["weights"],
-        "DRE_DIAG_STATE": prepared["state"],
-        "DRE_DIAG_REPORT": str(report),
-        "DRE_DIAG_HASHES": prepared["batch_hash"],
-        "DRE_DIAG_PLANS": plans_text,
-        "DRE_DIAG_COMPONENTS": "total",
-        "DRE_DIAG_STEPS": "1",
-        "DRE_DIAG_ASSERT_FINITE": "1",
-        "DRE_DIAG_POOL_POISON_MIB": "0",
-    })
-    if args.microbatches:
-        env["DRE_DIAG_MICROBATCH_INDICES"] = args.microbatches
-    else:
-        env.pop("DRE_DIAG_MICROBATCH_INDICES", None)
-
-    command = [
-        "nice", "-n", "19", "timeout", "--kill-after=10s",
-        f"{args.timeout_seconds}s", "cargo", "test", "--release", "-j", str(args.jobs),
-        "-p", "diffusion-relation-extractor", "--lib", "--",
-        "production_component_gradient_replay", "--ignored", "--nocapture",
-        "--test-threads=1",
-    ]
-    config = {
-        "case": args.case,
-        "batch_hash": prepared["batch_hash"],
-        "step": prepared["step"],
-        "device": "ndarray",
-        "label": label,
-        "command": command,
-        "microbatches": args.microbatches or "all",
-        "pool_poison_mib": 0,
-        "timeout_seconds": args.timeout_seconds,
-        "cargo_target_dir": target_dir,
-        "cwd": str(root),
-        "report": str(report),
-        "environment": {key: env[key] for key in (
-            "DRE_DIAG_CPU", "BURN_DEVICE", "CUDA_VISIBLE_DEVICES", "RAYON_NUM_THREADS",
-            "RUST_TEST_THREADS", "DRE_DIAG_WEIGHTS", "DRE_DIAG_STATE", "DRE_DIAG_REPORT",
-            "DRE_DIAG_HASHES", "DRE_DIAG_COMPONENTS", "DRE_DIAG_STEPS",
-            "DRE_DIAG_ASSERT_FINITE", "DRE_DIAG_POOL_POISON_MIB",
-            "DRE_DIAG_MICROBATCH_INDICES",
-        ) if key in env},
-    }
-    (run_dir / "command.json").write_text(json.dumps(config, indent=2) + "\n")
-    log_path = run_dir / "stdout.log"
-    started = time.monotonic()
-    with log_path.open("wb") as output:
-        output.write((json.dumps(config, indent=2) + "\n\n").encode())
-        output.flush()
-        status = subprocess.run(command, cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT, check=False).returncode
-    result = {
-        "case": args.case,
-        "batch_hash": prepared["batch_hash"],
-        "device": "ndarray",
-        "label": label,
-        "status": status,
-        "elapsed_seconds": round(time.monotonic() - started, 3),
-        "command": str(run_dir / "command.json"),
-        "stdout": str(log_path),
-        "report": str(root / report),
     }
     (run_dir / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print(json.dumps(result, indent=2))
@@ -370,12 +269,13 @@ def run_regression(args: argparse.Namespace) -> int:
     if not args.gpu_window_open:
         raise SystemExit("CUDA execution is blocked until the parent grants GPU WINDOW OPEN; pass --gpu-window-open only then")
     root = ROOT.resolve()
+    source_root = Path(args.source_root).expanduser().resolve() if args.source_root else root
     label = safe_label(args.label)
     environment = args.environment or f"dre-{args.version}-{uuid.uuid4().hex[:12]}"
     if not re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", environment):
         raise SystemExit("CubeCL environment must use 1-80 ASCII letters, digits, '.', '_' or '-'")
-    target_dir = Path(args.target_dir) if args.target_dir else root / "target"
-    vendor_hashes = {path: sha256_file(root / path) for path in VENDOR_FILES}
+    target_dir = Path(args.target_dir).expanduser().resolve() if args.target_dir else source_root / "target"
+    vendor_hashes = {path: sha256_file(source_root / path) for path in VENDOR_FILES}
     if args.version == "unpatched":
         mismatches = {
             path: {"expected": expected_hash, "actual": vendor_hashes[path]}
@@ -383,7 +283,7 @@ def run_regression(args: argparse.Namespace) -> int:
             if vendor_hashes[path] != expected_hash
         }
         if mismatches:
-            raise SystemExit(f"unpatched vendor sources do not match main: {mismatches!r}")
+            raise SystemExit(f"unpatched vendor sources do not match the recorded hashes in {source_root}: {mismatches!r}")
     run_dir = root / DIAG / "regressions" / label
     run_dir.mkdir(parents=True, exist_ok=False)
     env = os.environ.copy()
@@ -398,6 +298,7 @@ def run_regression(args: argparse.Namespace) -> int:
     })
     command = [
         "timeout", "--kill-after=10s", f"{args.timeout_seconds}s", "cargo", "test",
+        "--release", "-p", "diffusion-relation-extractor",
         "--features", "cuda", "--lib", args.test_filter, "--",
         "--ignored", "--nocapture", "--test-threads=1",
     ]
@@ -406,7 +307,7 @@ def run_regression(args: argparse.Namespace) -> int:
         "test_filter": args.test_filter,
         "label": label,
         "command": command,
-        "cwd": str(root),
+        "cwd": str(source_root),
         "target_dir": str(target_dir),
         "vendor_source_sha256": vendor_hashes,
         "timeout_seconds": args.timeout_seconds,
@@ -424,7 +325,7 @@ def run_regression(args: argparse.Namespace) -> int:
     with log_path.open("wb") as output:
         output.write((json.dumps(config, indent=2) + "\n\n").encode())
         output.flush()
-        status = subprocess.run(command, cwd=root, env=env, stdout=output, stderr=subprocess.STDOUT, check=False).returncode
+        status = subprocess.run(command, cwd=source_root, env=env, stdout=output, stderr=subprocess.STDOUT, check=False).returncode
     result = {
         "version": args.version,
         "test_filter": args.test_filter,
@@ -453,7 +354,6 @@ def main() -> int:
     run_parser.add_argument("--autotune-level", choices=("minimal", "balanced", "extensive", "full"))
     run_parser.add_argument("--microbatches", help="optional original plan indices (e.g. 1 for 6270's one-document microbatch)")
     run_parser.add_argument("--poison-mib", type=int, default=1024)
-    run_parser.add_argument("--fusion-trigger-log", action="store_true", help="capture fusion singleton-axis trigger counts")
     run_parser.add_argument("--timeout-seconds", type=int, default=1500)
     run_parser.add_argument("--memory-limit-bytes", type=int, default=80_000_000_000)
     run_parser.add_argument("--memory-reserve-bytes", type=int, default=27_000_000_000)
@@ -466,12 +366,14 @@ def main() -> int:
         "fused_gather_expanded_zero_stride_indices_cuda",
         "fused_select_singleton_source_broadcast_cuda",
         "fused_select_last_dimension_singleton_broadcast_cuda",
+        "fused_select_logged_production_shapes_match_host_cuda",
         "fused_cat_singleton_source_broadcast_cuda",
         "zero_shared_dimension_matmul_is_zero_after_nan_pool_poison_cuda",
     ), required=True)
     regression_parser.add_argument("--label", required=True)
     regression_parser.add_argument("--environment", help="fresh CubeCL environment name")
-    regression_parser.add_argument("--target-dir", help="override Cargo target directory for the isolated unpatched tree")
+    regression_parser.add_argument("--source-root", help="source tree to build and hash; defaults to this repository")
+    regression_parser.add_argument("--target-dir", help="override Cargo build output directory")
     regression_parser.add_argument("--timeout-seconds", type=int, default=120)
     regression_parser.add_argument("--memory-limit-bytes", type=int, default=2_000_000_000)
     args = parser.parse_args()

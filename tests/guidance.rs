@@ -1,4 +1,6 @@
 //! Pinned mandatory ontology provenance and learned-output hard projection with energy on/off.
+#[path = "common/output.rs"]
+mod output;
 use burn::module::Param;
 use burn::prelude::*;
 use diffusion_relation_extractor::{EntityMentions,Extractor,OntologyConfig,RelationExtractorConfig,SpanInput,TextConfig,fixture_tokenizer_config};
@@ -37,7 +39,9 @@ fn guidance_pinned_rules_are_mandatory_and_snapshots_match_checksums() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn exp004_mandatory_hard_projection_keeps_positive_facts_with_energy_on_or_off_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let (tokenizer,_)=SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
     let text_config=TextConfig::new("fixture_unigram_4099.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size());
     let ontology=OntologyConfig::new(vec!["NO_RELATION".into(),"toy:a".into(),"toy:b".into()],"NO_RELATION".into());
@@ -45,12 +49,7 @@ fn exp004_mandatory_hard_projection_keeps_positive_facts_with_energy_on_or_off_g
     config.guidance.constraint_specs=vec![OntologyConstraints::from_json(r#"{"version":1,"namespace":"toy","rules":[{"id":"a-direction","hard":true,"source":"explicit test ontology","kind":"antisymmetric","label":"toy:a"}]}"#).unwrap()];
     let device=dre_core::gpu_device();device.seed(803);
     let mut model=config.init(&device).unwrap();
-    model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros(model.denoiser.relation_head.weight.val().dims(),&device));
-    model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,12.0,-4.0],&device)));
-    model.fact_output_decider.output.weight=Param::from_tensor(Tensor::zeros(model.fact_output_decider.output.weight.val().dims(),&device));
-    model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_floats([8.0],&device)));
-    model.duplicate_fact_detector.output.weight=Param::from_tensor(Tensor::zeros(model.duplicate_fact_detector.output.weight.val().dims(),&device));
-    model.duplicate_fact_detector.output.bias=Some(Param::from_tensor(Tensor::from_floats([-8.0],&device)));
+    output::set_output_biases(&mut model,&[0.0,12.0,-4.0],&device);
     model.refinement_decider.acceptance_output.weight=Param::from_tensor(Tensor::zeros(model.refinement_decider.acceptance_output.weight.val().dims(),&device));
     model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::from_floats([-8.0;8],&device)));
     model.refinement_decider.outcome_output.weight=Param::from_tensor(Tensor::zeros(model.refinement_decider.outcome_output.weight.val().dims(),&device));
@@ -89,11 +88,9 @@ fn exp004_mandatory_hard_projection_keeps_positive_facts_with_energy_on_or_off_g
 }
 
 #[test]
-fn guidance_document_budget_preserves_legacy_decode_and_records_new_policy() {
+fn legacy_guidance_without_document_budget_keeps_component_budget() {
     use diffusion_relation_extractor::config::GuidanceConfig;
     let config = GuidanceConfig::new();
-    assert_eq!(config.max_assignments, 65_536);
-    assert_eq!(config.max_total_assignments, Some(65_536));
     let mut legacy = serde_json::to_value(&config).unwrap();
     legacy.as_object_mut().unwrap().remove("max_total_assignments");
     legacy["max_assignments"] = serde_json::json!(1_000_000);

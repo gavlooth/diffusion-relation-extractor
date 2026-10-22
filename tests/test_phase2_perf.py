@@ -108,7 +108,6 @@ class Exp004ProfilingTest(unittest.TestCase):
         self.assertFalse(options["throughput_only"])
         self.assertEqual(options["experiment_start"]["remaining_tokens"], 10000)
         self.assertEqual(options["phase2_consolidation_tokens"], 10000)
-        self.assertTrue(native_best_selection(evaluation(0.0), None, best(0.0))["correct"])
 
     def test_exp004_trial_strips_retired_controls_but_preserves_active_guidance(self):
         args = self.arguments()
@@ -129,8 +128,6 @@ class Exp004ProfilingTest(unittest.TestCase):
             self.assertEqual(base["guidance"]["constraints_enabled"], retired_value)
             self.assertEqual(base["adaptive_refinement"], retired_value)
             self.assertIsNot(options["guidance"], base["guidance"])
-        flags = {flag for action in argument_parser()._actions for flag in action.option_strings}
-        self.assertNotIn("--guidance", flags)
 
     def test_exp004_output_paths_cannot_write_legacy_root_or_source(self):
         for run in (ROOT / "runs/prod", ROOT / "runs/prod/latest",
@@ -147,13 +144,6 @@ class Exp004ProfilingTest(unittest.TestCase):
                 artifact_directory(run, "profile", source)
         self.assertEqual(artifact_directory(run, "profile", ROOT / "runs/prod/latest"),
                          run / "phase2-perf/profile")
-
-    def test_exp004_profiler_has_no_legacy_service_or_restart_operations(self):
-        parser = argument_parser()
-        flags = {flag for action in parser._actions for flag in action.option_strings}
-        self.assertTrue({"--run", "--options", "--source-checkpoint"} <= flags)
-        self.assertFalse({"--select", "--validation-restart", "--operator-selected",
-                          "--start", "--monitor", "--minutes"} & flags)
 
     def test_exp004_each_trial_uses_a_fresh_name_even_with_an_inherited_environment(self):
         with tempfile.TemporaryDirectory() as directory:

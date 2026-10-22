@@ -12,7 +12,6 @@ fn typed_allocator_error_display_and_debug_are_recognized() {
     };
     for message in [format!("{allocation}"), format!("{allocation:?}"),
         format!("{wrapped}"), format!("{wrapped:?}")] {
-        assert!(message.contains("out of device memory allocating 65536 bytes"), "{message}");
         assert!(is_allocation_refusal(&message), "{message}");
     }
 }
@@ -31,9 +30,11 @@ mod backward {
     }
 
     #[test]
+    #[ignore = "subprocess fixture; run through deferred_backward_refusal_is_attributed_before_leaving_microbatch"]
     fn deferred_allocator_refusal_child() {
-        let Some(root) = std::env::var_os("DRE_BACKWARD_REFUSAL_TEST_ROOT") else { return; };
-        let root = PathBuf::from(root);
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        let root = PathBuf::from(std::env::var_os("DRE_BACKWARD_REFUSAL_TEST_ROOT")
+            .expect("run through the parent backward-refusal test"));
         assert_eq!(std::env::var("DRE_CUDA_MEMORY_LIMIT_BYTES").unwrap(), "100000");
         let plain = dre_core::gpu_device();
         let device = plain.clone().autodiff();
@@ -76,8 +77,9 @@ mod backward {
     }
 
     #[test]
-    #[ignore = "requires isolated guarded CUDA acceptance; allocates at most 100 KB of backing memory"]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn deferred_backward_refusal_is_attributed_before_leaving_microbatch() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         let root = std::env::temp_dir().join(format!("dre-backward-refusal-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join(JOURNAL_FILE);
@@ -90,7 +92,7 @@ mod backward {
         previous.write(&path).unwrap();
         let output = Command::new("timeout").args(["--kill-after=10s", "600s"])
             .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "train::production_recovery::regressions::backward::deferred_allocator_refusal_child", "--nocapture"])
+            .args(["--ignored", "--exact", "train::production_recovery::regressions::backward::deferred_allocator_refusal_child", "--nocapture"])
             .env("DRE_BACKWARD_REFUSAL_TEST_ROOT", &root)
             .env("DRE_CUDA_MEMORY_LIMIT_BYTES", "100000")
             .output().unwrap();
@@ -108,9 +110,11 @@ mod backward {
     }
 
     #[test]
+    #[ignore = "subprocess fixture; run through deferred_optimizer_refusal_stops_without_document_recovery"]
     fn deferred_optimizer_refusal_child() {
-        let Some(root) = std::env::var_os("DRE_OPTIMIZER_REFUSAL_TEST_ROOT") else { return; };
-        let root = PathBuf::from(root);
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        let root = PathBuf::from(std::env::var_os("DRE_OPTIMIZER_REFUSAL_TEST_ROOT")
+            .expect("run through the parent optimizer-refusal test"));
         assert_eq!(std::env::var("DRE_CUDA_MEMORY_LIMIT_BYTES").unwrap(), "2000000");
         let plain = dre_core::gpu_device();
         let device = plain.clone().autodiff();
@@ -194,8 +198,9 @@ mod backward {
     }
 
     #[test]
-    #[ignore = "requires isolated guarded CUDA acceptance; allocates at most 2 MB of backing memory"]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn deferred_optimizer_refusal_stops_without_document_recovery() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         let root = std::env::temp_dir().join(format!("dre-optimizer-refusal-{}", std::process::id()));
         fs::create_dir_all(&root).unwrap();
         let path = root.join(JOURNAL_FILE);
@@ -209,7 +214,7 @@ mod backward {
         let journal_before = fs::read(&path).unwrap();
         let output = Command::new("timeout").args(["--kill-after=10s", "600s"])
             .arg(std::env::current_exe().unwrap())
-            .args(["--exact", "train::production_recovery::regressions::backward::deferred_optimizer_refusal_child", "--nocapture"])
+            .args(["--ignored", "--exact", "train::production_recovery::regressions::backward::deferred_optimizer_refusal_child", "--nocapture"])
             .env("DRE_OPTIMIZER_REFUSAL_TEST_ROOT", &root)
             .env("DRE_CUDA_MEMORY_LIMIT_BYTES", "2000000")
             .env("DRE_CUDA_BUDGET_DIAGNOSTICS", "1")

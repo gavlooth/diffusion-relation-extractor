@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn gdn2_reverse_keeps_document_ranges_and_padding() {
-        let device = dre_core::gpu_device().autodiff();
+        let device = Device::ndarray().autodiff();
         let layout = BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![2, 2]], 5), &device);
         let input = Tensor::<3>::from_data(
             TensorData::new(vec![0.0f32, 1.0, 2.0, 3.0, 4.0], [1, 5, 1]),
@@ -388,7 +388,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gdn2_bidirectional_layer_packed_matches_separate_rows() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         let device = dre_core::gpu_device().autodiff();
         let layer = Gdn2BidirectionalConfig::new().init(&device);
         let packed_layout = BatchLayout::new(
@@ -427,7 +429,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gdn2_layer_packed_multiple_rows_matches_separate_documents() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         let device = dre_core::gpu_device().autodiff();
         let mut layer = Gdn2BidirectionalConfig::new().init(&device);
         fill_model(&mut layer, &device);
@@ -885,12 +889,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gdn2_layer_matches_f64() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         check_layer_matches_f64("serial");
     }
 
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gdn2_chunked_layer_matches_f64() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         check_layer_matches_f64("chunked");
     }
 

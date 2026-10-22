@@ -229,7 +229,7 @@ mod tests {
 
     fn fixture_command(root: &Path, role: &str, exit: i32) -> Command {
         let mut command = Command::new(std::env::current_exe().expect("test executable"));
-        command.args(["--exact", "tests::supervisor_signal_fixture", "--nocapture"])
+        command.args(["--ignored", "--exact", "tests::supervisor_signal_fixture", "--nocapture"])
             .env("DRE_SUPERVISOR_TEST_ROOT", root)
             .env("DRE_SUPERVISOR_TEST_ROLE", role)
             .env("DRE_SUPERVISOR_TEST_EXIT", exit.to_string());
@@ -237,9 +237,10 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "subprocess fixture; run through the supervisor tests"]
     fn supervisor_signal_fixture() {
-        let Some(root) = std::env::var_os("DRE_SUPERVISOR_TEST_ROOT") else { return; };
-        let root = PathBuf::from(root);
+        let root = PathBuf::from(std::env::var_os("DRE_SUPERVISOR_TEST_ROOT")
+            .expect("run through a parent supervisor test"));
         let exit = std::env::var("DRE_SUPERVISOR_TEST_EXIT").unwrap().parse::<i32>().unwrap();
         let role=std::env::var("DRE_SUPERVISOR_TEST_ROLE").unwrap();
         match role.as_str() {

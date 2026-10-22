@@ -8,17 +8,6 @@ fn limits() -> MicrobatchLimits {
     }
 }
 
-#[test]
-fn physical_limits_round_trip_without_changing_the_plan() {
-    let original = limits();
-    let restored: MicrobatchLimits = serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
-    assert_eq!(restored, original);
-    assert_eq!(
-        plan_microbatches(&[300, 200, 200], &[400, 200, 100], &original).unwrap(),
-        plan_microbatches(&[300, 200, 200], &[400, 200, 100], &restored).unwrap(),
-    );
-}
-
 fn assert_complete(lengths: &[usize], candidates: &[usize], limits: &MicrobatchLimits, plans: &[PlannedMicrobatch]) {
     let mut seen = vec![0; lengths.len()];
     for plan in plans {
@@ -292,17 +281,23 @@ fn exp004_cross_shape_regrouping_reaches_two_smoke_class_batches_without_query_l
     let mut second_lengths=vec![502,509,509,509];second_lengths.extend([511;6]);second_lengths.extend([510,510,509,508,512,512,30]);
     let second_queries=vec![1095,711,552,551,458,400,400,400,400,400,400,396,328,264,203,198,65];
     let mut limits=limits();limits.row_slots=2048;limits.max_padded_slots=8192;
-    for (lengths,queries,tokens,slots,mut shapes) in [
-        (first_lengths,first_queries,8167,2674,vec![(2,512,512),(16,512,256)]),
-        (second_lengths,second_queries,8186,7221,vec![(4,512,2048),(16,512,512)]),
+    for (lengths,queries,mut shapes,dense_members) in [
+        (first_lengths,first_queries,vec![(2,512,512),(16,512,256)],vec![0,1]),
+        (second_lengths,second_queries,vec![(4,512,2048),(16,512,512)],vec![0,1,2,3]),
     ] {
-        assert_eq!(lengths.iter().sum::<usize>(),tokens);assert_eq!(queries.iter().sum::<usize>(),slots);
         let plans=plan_query_microbatches(&lengths,&queries,&limits).unwrap();
         assert_query_inventory(&lengths,&queries,&limits,&plans);
         assert_eq!(plans.len(),2);
         assert!(plans.iter().flat_map(|plan|&plan.placement).all(|row|row.len()<=1));
         let mut actual=plans.iter().map(|plan|(plan.placement.len(),plan.tokens,plan.slots_per_row)).collect::<Vec<_>>();
         actual.sort_unstable();shapes.sort_unstable();assert_eq!(actual,shapes);
+        let dense=plans.iter().find(|plan|plan.placement.iter().flatten().any(|&index|index==0)).unwrap();
+        let mut members=dense.placement.iter().flatten().copied().collect::<Vec<_>>();
+        members.sort_unstable();
+        assert_eq!(members,dense_members,"the densest row shares its batch with the next-highest query rows");
+        let sparse=plans.iter().find(|plan|!plan.placement.iter().flatten().any(|&index|index==0)).unwrap();
+        assert_eq!(sparse.placement.iter().filter(|row|!row.is_empty()).count(),lengths.len()-dense_members.len(),
+            "all remaining rows must stay non-empty before physical batch padding");
         assert_eq!(plans,plan_query_microbatches(&lengths,&queries,&limits).unwrap());
     }
 }
@@ -351,23 +346,6 @@ fn exp004_padded_batch_rows_are_empty_and_count_against_token_and_query_budgets(
     assert_eq!(query_split.len(),2,"three real rows fit, but four execution rows exceed query budget");
 }
 
-#[test]
-fn exp004_batch_bucket_regrouping_does_not_strand_the_densest_row() {
-    let mut lengths=vec![512;16];lengths.push(30);
-    let mut queries=vec![1095,711,552,551];queries.extend([400;10]);queries.extend([203,198,65]);
-    let mut limits=limits();limits.row_slots=2048;limits.max_padded_slots=8192;
-    let plans=plan_query_microbatches(&lengths,&queries,&limits).unwrap();
-    assert_query_inventory(&lengths,&queries,&limits,&plans);
-    assert_eq!(plans.len(),2,"a cheap low-query merge must not strand the dense row in a third encoder pass");
-    let dense=plans.iter().find(|plan|plan.placement.iter().flatten().any(|&index|index==0)).unwrap();
-    assert_eq!((dense.placement.len(),dense.tokens,dense.slots_per_row),(4,512,2048));
-    let mut members=dense.placement.iter().flatten().copied().collect::<Vec<_>>();members.sort_unstable();
-    assert_eq!(members,vec![0,1,2,3],"descending placement reserves the dense group for the three next-highest query rows");
-    let rest=plans.iter().find(|plan|!plan.placement.iter().flatten().any(|&index|index==0)).unwrap();
-    assert_eq!((rest.placement.len(),rest.tokens,rest.slots_per_row),(16,512,512));
-    assert_eq!(rest.placement.iter().filter(|row|!row.is_empty()).count(),13);
-    assert_eq!(plans,plan_query_microbatches(&lengths,&queries,&limits).unwrap());
-}
 
 #[test]
 fn exp004_dense_8896_provided_queries_survive_the_reduced_physical_budget_cpu() {

@@ -1,8 +1,10 @@
 //! CPU-only real publisher-fixture tests: no model tensors or GPU initialization.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::Path;
+mod common;
+#[path = "common/resume.rs"]
+mod resume;
 
 use diffusion_relation_extractor::config::OntologyConfig;
 use diffusion_relation_extractor::data::{Record, convert};
@@ -11,13 +13,10 @@ use diffusion_relation_extractor::train::production_data::{Loader, LoaderConfig,
 use dre_text::{ByteSpan, SentencePieceTokenizer};
 use serde_json::Value;
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-struct FixtureRoot(PathBuf);
+struct FixtureRoot(common::TempRoot);
 impl FixtureRoot {
     fn new() -> Self {
-        let path = std::env::temp_dir().join(format!("dre-production-data-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-        fs::create_dir_all(&path).unwrap();
-        Self(path)
+        Self(common::TempRoot::new("dre-production-data"))
     }
     fn config(&self) -> LoaderConfig {
         LoaderConfig {
@@ -33,9 +32,6 @@ impl FixtureRoot {
         let path = self.0.join("prepared").join(source).join(language).join(format!("{split}.jsonl"));
         write_records(&path, records);
     }
-}
-impl Drop for FixtureRoot {
-    fn drop(&mut self) { fs::remove_dir_all(&self.0).unwrap(); }
 }
 fn write_records(path: &Path, records: &[Record]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -241,14 +237,15 @@ fn consolidation_token_mixture_and_temperature_language_targets_match() {
     base.entities = vec![subject, object];
     base.relations = vec![relation]; base.relations[0].subject = 0; base.relations[0].object = 1;
     // Identical real fixture text isolates mixture policy from token-length variance.
-    for (source, _) in [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)] {
+    let targets = [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)];
+    for (source, _) in targets {
         root.write(source, "ar", "train", &copies(&base, 600, source, "ar", "train"));
     }
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config, &ontology).unwrap();
     let batch = loader.next_batch(2).unwrap();
     let total: usize = batch.iter().map(|example| example.tokenized.len()).sum();
-    for (source, target) in [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)] {
+    for (source, target) in targets {
         let tokens: usize = batch.iter().filter(|example| example.record.source == source).map(|example| example.tokenized.len()).sum();
         assert!((tokens as f64 / total as f64 - target).abs() < 0.015, "{source}");
     }
@@ -723,7 +720,6 @@ fn exp004_phase2_reschedule_preserves_history_and_resets_same_mode_champion() {
     use diffusion_relation_extractor::{RelationExtractorConfig,TextConfig,TokenizerFiles};
     use diffusion_relation_extractor::train::production_checkpoint::ResumeState;
     use diffusion_relation_extractor::train::production_loop::{ProductionOptions,Phase2Restart,apply_phase2_restart};
-    use diffusion_relation_extractor::train::production_packing::{MicrobatchLimits,PACKING_POLICY};
     let root = FixtureRoot::new();
     let mut loader_config = root.config();
     loader_config.max_tokens = 4096;
@@ -737,17 +733,13 @@ fn exp004_phase2_reschedule_preserves_history_and_resets_same_mode_champion() {
     let config = RelationExtractorConfig::for_tokenizer(TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),ontology.clone());
     let mut loader = Loader::new(loader_config.clone(),&ontology).unwrap();
     let mut state = ResumeState {
-        version:5,next_step:1491,total_steps:4248,phase1_steps:1489,phase1_finished_at:None,
-        elapsed_seconds:123.0,consumed_tokens:77,rng_seed:loader_config.seed,accumulation:1,batch_documents:loader_config.documents_per_batch,
-        packing:MicrobatchLimits {row_tokens:512,row_slots:512,max_padded_tokens:8192,max_padded_slots:2048,length_bucket:32,max_document_tokens:4096},
-        packing_policy:PACKING_POLICY.into(),best_f1:None,baseline_best_f1:Some(0.4),selection_phase:None,
+        next_step:1491,total_steps:4248,phase1_steps:1489,
+        elapsed_seconds:123.0,consumed_tokens:77,rng_seed:loader_config.seed,batch_documents:loader_config.documents_per_batch,
+        baseline_best_f1:Some(0.4),
         selection_mode:diffusion_relation_extractor::extract::ExtractionMode::ProvidedEntities,latest_f1:Some(0.3),
         loader:serde_json::to_value(loader.snapshot()).unwrap(),
-        validation_identity:"unchanged".into(),validation_per_shard:8,token_budget_schedule:true,
-        batch_tokens:0,schedule_changes:vec![],recorded_options:Value::Null,
-        nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,
-        nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
-        excluded_nonfinite_batches:vec![],
+        validation_identity:"unchanged".into(),
+        ..resume::resume_state()
     };
     let options = ProductionOptions {
         prepared_root:loader_config.prepared_root.clone(),checked_root:loader_config.checked_root.clone(),

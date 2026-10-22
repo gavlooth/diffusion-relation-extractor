@@ -18,7 +18,10 @@ fn close(name: &str, actual: Tensor<3>, reference: &[f64]) {
 }
 
 #[test]
+#[cfg(feature = "cuda")]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn graph_csr_forward_backward_f64() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let entities = |n| DocumentEntities { entities: (0..n).map(|i| Entity::provided(vec![TokenSpan::new(i, i + 1)])).collect() };
     let documents = vec![vec![entities(3), entities(3)], vec![entities(2)]];

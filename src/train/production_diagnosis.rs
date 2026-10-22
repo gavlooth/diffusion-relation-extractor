@@ -1,6 +1,54 @@
 //! Explicit opt-in production replay at a separately selected weight bundle, or an isolated capture trial.
 //! Run serially on the Spark; every backward owns a fresh graph, so components cannot consume each other's tape.
 use super::*;
+use super::super::production_checkpoint::NonfiniteGradientBatch;
+
+fn check_replay_batch(pending: &mut Option<NonfiniteGradientBatch>, offset: usize, step: usize, hash: &str)
+    -> Result<(), String> {
+    if offset > 0 {
+        *pending = None;
+    }
+    if let Some(pending) = pending {
+        if pending.step != step { return Err("pending batch step differs".into()); }
+        if pending.batch_hash != hash { return Err("diagnosis must start at the exact pending batch".into()); }
+    }
+    Ok(())
+}
+
+fn diagnosis_report_path_is_allowed(report: &std::path::Path) -> bool {
+    !report.components().any(|part| matches!(part, std::path::Component::ParentDir))
+        && report.parent().is_some_and(|parent|
+            parent.starts_with("runs/prod/diagnosis") || parent.starts_with("runs/exp"))
+}
+
+#[test]
+fn diagnosis_reports_stay_out_of_production_run_directories_cpu() {
+    for path in ["runs/prod/diagnosis/replay.jsonl", "runs/prod/diagnosis/nan-repro/r2/replay.jsonl",
+        "runs/exp/diagnosis-replay.jsonl", "runs/exp/trial/replay.jsonl"] {
+        assert!(diagnosis_report_path_is_allowed(std::path::Path::new(path)), "{path}");
+    }
+    for path in ["runs/prod/exp004/metrics.jsonl", "runs/prod/diagnosis-other/replay.jsonl",
+        "runs/prod/diagnosis", "runs/exp", "runs/exp/../prod/exp004/metrics.jsonl",
+        "runs/prod/diagnosis/../../exp004/metrics.jsonl", "/tmp/replay.jsonl"] {
+        assert!(!diagnosis_report_path_is_allowed(std::path::Path::new(path)), "{path}");
+    }
+}
+
+#[test]
+fn replay_pending_failure_checks_only_the_first_batch_cpu() {
+    let failure = NonfiniteGradientBatch {
+        step: 17, batch_hash: "failed-batch".into(), failed_attempts: 1,
+        plan_identity: Some("failed-plan".into()), quantity: Default::default(),
+    };
+    assert!(check_replay_batch(&mut Some(failure.clone()), 0, 18, "failed-batch").is_err());
+    assert!(check_replay_batch(&mut Some(failure.clone()), 0, 17, "different-batch").is_err());
+    let mut pending = Some(failure);
+    check_replay_batch(&mut pending, 0, 17, "failed-batch").unwrap();
+    assert_eq!(pending.as_ref().unwrap().plan_identity.as_deref(), Some("failed-plan"));
+    check_replay_batch(&mut pending, 1, 17, "next-batch").unwrap();
+    assert!(pending.is_none(), "later replay batches must not reuse the failed batch's plan or resume metadata");
+}
+
 
 struct GradientGroups<'a> {
     grads: &'a GradientsParams,
@@ -137,7 +185,7 @@ fn selected_microbatch_indices() -> Option<HashSet<usize>> {
 fn production_bundle_finiteness() {
     let weights=PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").unwrap());
     let report=PathBuf::from(std::env::var("DRE_DIAG_REPORT").unwrap());
-    assert!(report.starts_with("runs/exp/gradient-repair-5527"));
+    assert!(diagnosis_report_path_is_allowed(&report), "diagnosis reports must stay under runs/prod/diagnosis/ or runs/exp/");
     let result=bundle_finiteness(&weights);
     std::fs::write(report,serde_json::to_vec_pretty(&result).unwrap()).unwrap();
     for file in result.as_object().unwrap().values() {
@@ -169,12 +217,11 @@ fn exp004_saved_tensor_finiteness_reports_nonfinite_values_without_a_device_cpu(
 
 #[test]
 #[ignore = "requires a production bundle and explicit Spark-only guarded invocation"]
-fn production_component_gradient_replay() {
+fn production_component_gradient_replay() -> Result<(), String> {
     let weights = PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").expect("DRE_DIAG_WEIGHTS"));
     let resume = PathBuf::from(std::env::var("DRE_DIAG_STATE").expect("DRE_DIAG_STATE"));
     let report = PathBuf::from(std::env::var("DRE_DIAG_REPORT").expect("DRE_DIAG_REPORT"));
-    assert!(report.starts_with("runs/prod/diagnosis") || report.starts_with("runs/exp/gradient-repair-5527") || report.starts_with("runs/exp/ptx-repair-5700"),
-        "diagnosis must not replace production evidence");
+    assert!(diagnosis_report_path_is_allowed(&report), "diagnosis reports must stay under runs/prod/diagnosis/ or runs/exp/");
     let steps: usize = std::env::var("DRE_DIAG_STEPS").unwrap_or("1".into()).parse().unwrap();
     let hashes: HashSet<String> = std::env::var("DRE_DIAG_HASHES").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
     let components = std::env::var("DRE_DIAG_COMPONENTS")
@@ -219,10 +266,7 @@ fn production_component_gradient_replay() {
         let examples = loader.next_batch(2).unwrap();
         assert!(!examples.is_empty());
         let hash = super::super::production_recovery::batch_identity(&examples);
-        if let Some(pending) = &state.nonfinite_gradient_batch {
-            assert_eq!(pending.step,state.next_step,"pending batch step differs");
-            assert_eq!(pending.batch_hash,hash,"diagnosis must start at the exact pending batch");
-        }
+        check_replay_batch(&mut state.nonfinite_gradient_batch, offset, state.next_step, &hash)?;
         if !hashes.is_empty() && !hashes.contains(&hash) { continue; }
         matched += 1;
         let step = state.next_step + offset;
@@ -259,7 +303,7 @@ fn production_component_gradient_replay() {
         let mut selected_microbatch_log = selected_microbatches.as_ref()
             .map(|indices| indices.iter().copied().collect::<Vec<_>>());
         if let Some(indices) = &mut selected_microbatch_log { indices.sort_unstable(); }
-        let pad = bundle.tokenizer.special_id("<pad>").unwrap_or(0);
+        let pad = bundle.tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad> token")?;
         let plain = device.clone().without_autodiff();
         log(&mut out,json!({"kind":"replay_batch","loader_step":step,"batch_hash":hash,"plan_identity":plan_identity,"physical_plans":physical_plans,"weights":weights,"state":resume,"documents":examples.len(),"physical_microbatches":plans.len(),"method":if update {"isolated AdamW trial; capture pre-update weights and loader on norm >100"} else {"fixed current weights, deterministic historical loader and step seeds; no optimizer updates"}})).unwrap();
         log(&mut out,json!({"kind":"replay_controls","pool_poison_mib":poison_mib,"selected_microbatches":selected_microbatch_log})).unwrap();
@@ -352,6 +396,7 @@ fn production_component_gradient_replay() {
         }
     }
     assert!(matched > 0, "no requested batch hash matched the historical loader replay");
+    Ok(())
 }
 
 #[test]
@@ -359,7 +404,7 @@ fn production_component_gradient_replay() {
 fn production_native_mode_validation() {
     let weights = PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").expect("DRE_DIAG_WEIGHTS"));
     let report = PathBuf::from(std::env::var("DRE_DIAG_REPORT").expect("DRE_DIAG_REPORT"));
-    assert!(report.starts_with("runs/prod/diagnosis") || report.starts_with("runs/exp/ptx-repair-5700"));
+    assert!(diagnosis_report_path_is_allowed(&report), "diagnosis reports must stay under runs/prod/diagnosis/ or runs/exp/");
     let mode: ExtractionMode = serde_json::from_value(json!(std::env::var("DRE_DIAG_MODE").expect("DRE_DIAG_MODE"))).unwrap();
     let device = gpu_device();
     let bundle = load_bundle(&weights,&device).unwrap();

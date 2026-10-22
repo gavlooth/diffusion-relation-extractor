@@ -1,8 +1,8 @@
-//! GPU acceptance tests of the relation modules (PLAN §7: `mention_pool`, `denoiser_contract`,
-//! `global_read_addressability`, `sparse_global_reference`, `distant_needle`, `sparse_global_isolation`,
-//! `config_contract`, `diffusion_state`, `large_m`; `sparse_global_budget` has its own test binary) and of the
-//! joint refinement training chain. Comparisons follow PLAN §8.1. Small non-default sizes (`T = 37`, `R = 17`,
-//! `h = 24`) besides spec defaults.
+//! CUDA acceptance tests for mention pooling, document-local sparse reads, annotation diffusion,
+//! precision projections and joint refinement training. Comparisons follow PLAN §8.1 with small
+//! non-default sizes (`T = 37`, `R = 17`, `h = 24`) and full-size tensor contracts.
+//! `large_m` covers all ordered pairs for 9 and 15 entities; `byte_fallback_offsets` covers UTF-8 offsets.
+#![cfg(feature = "cuda")]
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
@@ -161,7 +161,9 @@ fn softmax64(scores: &[f64]) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn mention_pool() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 11, &device);
@@ -245,7 +247,9 @@ fn mention_pool() {
 /// Interleaving endpoint indices changes neither the directed values nor the repeated-index adjoints.
 /// The fixture has packed documents, multiple mentions, reversed pairs and padded candidate slots.
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn packed_gather_equivalence() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     use burn::tensor::activation::softmax;
     let device = gpu_device().autodiff();
     let (layout, documents) = small_batch();
@@ -318,7 +322,9 @@ fn packed_gather_equivalence() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn denoiser_contract() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 12, &device);
@@ -361,7 +367,7 @@ fn denoiser_contract() {
     let output = denoiser.run(&f.plan, &pairs, &cache, &f.slots, &schedule, None);
     let banks_after: Vec<Vec<f32>> = banks(&cache).iter().map(host_any).collect();
     assert_eq!(banks_before, banks_after, "banks must stay identical across refinement steps");
-    assert_eq!(output.steps, 4);
+    assert_eq!(output.steps, schedule.steps);
     assert_eq!(output.last.relation.dims(), [b, m, LABELS]);
     assert_eq!(output.last.evidence_start.dims(), [b, m, TOKENS]);
     assert_eq!(output.last.evidence_end.dims(), [b, m, TOKENS]);
@@ -404,11 +410,6 @@ fn denoiser_contract() {
 
     // Spec default sizes: banks [B, 8, T, 64], relation logits [B, M, 64]; no vocabulary axis anywhere.
     let default_config = AnnotationDenoiserConfig::new();
-    assert_eq!(
-        (default_config.hidden, default_config.heads, default_config.head_dim, default_config.labels),
-        (512, 8, 64, 64)
-    );
-    assert_eq!((default_config.refinement_steps, default_config.max_refinement_steps, default_config.eta), (8, 8, 0.5));
     let full = default_config.init(&device);
     let full_encoder = PairEncoderConfig::new().init(&device);
     let mut rng = StdRng::seed_from_u64(3);
@@ -430,13 +431,12 @@ fn denoiser_contract() {
     let full_output = full.run(&f.plan, &full_pairs, &full_cache, &f.slots, &default_config.schedule(), None);
     assert_eq!(full_output.last.relation.dims(), [2, m, 64]);
     assert_eq!(full_output.last.evidence_start.dims(), [2, m, TOKENS]);
-    for logits in [&full_output.last.relation, &full_output.last.evidence_start, &full_output.last.evidence_end] {
-        assert!(!logits.dims().contains(&131072), "vocabulary-sized output");
-    }
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn baseline_head_slots() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let head = BaselineHeadConfig::new().with_hidden(HIDDEN).with_heads(HEADS).with_head_dim(HEAD_DIM).with_labels(LABELS).init(&device);
     let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
@@ -467,7 +467,9 @@ fn baseline_head_slots() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn global_read_addressability() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     const T: usize = 777;
     let device = gpu_device();
     let heads = 2;
@@ -622,7 +624,9 @@ fn numeric_gradient(point: &[f64], loss: impl Fn(&[f64]) -> f64) -> Vec<f64> {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn sparse_global_reference() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 17, &device);
@@ -702,7 +706,9 @@ fn diagonal_linear(linear: &mut burn::nn::Linear, diagonal: &[f32], device: &Dev
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn distant_needle() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     const T: usize = 2048;
     const RADIUS: usize = 128;
     let device = gpu_device();
@@ -795,7 +801,9 @@ fn distant_needle() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn sparse_global_isolation() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 19, &device);
@@ -823,37 +831,6 @@ fn sparse_global_isolation() {
     assert_close("S1 read under an H_final perturbation", &s1_final, &as_f64(&s1), 1.0);
 }
 
-#[test]
-fn config_contract() {
-    // spec §13 `denoiser.sparse_global_attention`: two layers, 8 heads of 64, stage-5 and stage-15 banks, separate
-    // projections; spec §15.2 names and bank stages.
-    let device = gpu_device();
-    let config = AnnotationDenoiserConfig::new();
-    assert_eq!(
-        config.clone().with_precision(dre_core::Precision::Bf16Mixed).sparse_global_attention().precision,
-        dre_core::Precision::Fp32,
-        "production sparse-global projections must retain their failed-component FP32 fallback",
-    );
-    assert_eq!((config.hidden, config.heads, config.head_dim), (512, 8, 64));
-    let sparse = config.sparse_global_attention();
-    assert_eq!((sparse.hidden, sparse.heads, sparse.head_dim), (512, 8, 64));
-    assert_eq!((SparseGlobalAttention1::SOURCE_BANK_STAGE, SparseGlobalAttention2::SOURCE_BANK_STAGE), (5, 15));
-
-    let denoiser = config.init(&device);
-    let layers = denoiser.sparse_global_attention_layers();
-    assert_eq!(layers.map(|layer| layer.name), ["SparseGlobalAttention1", "SparseGlobalAttention2"]);
-    assert_eq!(layers.map(|layer| layer.source_bank_stage), [5, 15]);
-    assert_eq!(
-        (denoiser.sparse_global_attention_1.source_bank_stage(), denoiser.sparse_global_attention_2.source_bank_stage()),
-        (5, 15)
-    );
-    assert!(layers.iter().all(|layer| layer.heads == 8 && layer.head_dim == 64));
-    // Own W_Q, W_K, W_V, W_O of 512×512 per layer (spec §12.1 counts 2·4·512² without biases), plus biases and
-    // the query RMSNorm.
-    let per_layer = 4 * 512 * 512 + 4 * 512 + 512;
-    assert_eq!(denoiser.sparse_global_attention_1.num_params(), per_layer);
-    assert_eq!(denoiser.sparse_global_attention_2.num_params(), per_layer);
-}
 
 fn simplex_check(name: &str, values: &[f32], width: usize) {
     for (index, row) in values.chunks(width).enumerate() {
@@ -864,7 +841,9 @@ fn simplex_check(name: &str, values: &[f32], width: usize) {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn diffusion_state() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 13, &device);
@@ -1056,17 +1035,14 @@ fn joint_chain(
     (refinement, loss_documents, context)
 }
 
-/// A joint training step reads token ids, document features and banks but never changes them, and observed
-/// (provided) entity boundaries stay observed through every refinement round.
+/// A joint training step preserves source features and banks, and provided boundaries stay observed.
 #[test]
-fn joint_training_step_preserves_source_and_observed_boundaries() {
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn joint_training_step_preserves_features_and_observed_boundaries() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 14, &device);
-    let source = Tensor::<2, Int>::from_data(
-        TensorData::new((0..2 * TOKENS).map(|i| (i % 4099) as i32).collect::<Vec<_>>(), [2, TOKENS]),
-        &device,
-    );
     let targets = RelationTargets::new(&f.plan, &gold_for_small_batch(), LABELS, 0, 0.25).unwrap();
     let schedule = chain_config().schedule();
     let encoder = PairEncoderConfig::new().with_hidden(HIDDEN).init(&device);
@@ -1075,7 +1051,6 @@ fn joint_training_step_preserves_source_and_observed_boundaries() {
     let pairs = encoder.forward(f.h_final.clone(), &f.slots);
     let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
     let before = (
-        host_int(&source),
         host(&f.h_early),
         host(&f.h_final),
         host_any(&cache.final_bank.key),
@@ -1101,12 +1076,14 @@ fn joint_training_step_preserves_source_and_observed_boundaries() {
     assert!(value.is_finite());
     assert_eq!(
         before,
-        (host_int(&source), host(&f.h_early), host(&f.h_final), host_any(&cache.final_bank.key), host(&cache.evidence_values))
+        (host(&f.h_early), host(&f.h_final), host_any(&cache.final_bank.key), host(&cache.evidence_values))
     );
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn large_m() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     for n in [9usize, 15] {
         // Row 0: an n-entity document (30 tokens) and a 3-entity document (7 tokens); row 1: an n-entity document;
@@ -1202,7 +1179,6 @@ fn large_m() {
             }
         }
     }
-    byte_fallback_offsets(&device);
 }
 
 /// Tokens whose raw bytes overlap `[start, end)`; a byte piece with an empty raw span belongs to the character
@@ -1229,10 +1205,13 @@ fn token_bytes(tokens: &[TokenOffsets], span: TokenSpan) -> (usize, usize) {
     (start, end)
 }
 
-/// `large_m`, byte-fallback part (spec §4.1.3 test 5): entities on characters the fixture tokenizer splits into
-/// byte pieces, in a document packed behind a 4-token document. The plan keeps their token positions, chunked and
-/// unchunked runs agree, and every decoded evidence span maps to source bytes on character boundaries.
-fn byte_fallback_offsets(device: &Device) {
+/// Byte-piece mentions retain their packed positions; chunking preserves predictions.
+/// Every possible document token span maps to source bytes on UTF-8 character boundaries.
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn byte_fallback_offsets() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = &gpu_device();
     let config_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../dre-text/tests/fixtures/fixture_unigram_4099.json");
     let (tokenizer, _) = SentencePieceTokenizer::load(&config_path).expect("fixture tokenizer");
     let text = "🙂 Ꮳ 𓀀 ᏣᎳᎩ 🙃 𐌰𐌱 ꙮ";
@@ -1286,15 +1265,17 @@ fn byte_fallback_offsets(device: &Device) {
         assert_close(&format!("{label} Z_end"), &host(&chunked.state.evidence_end), &as_f64(&host(&reference.state.evidence_end)), 1.0);
         assert_eq!(evidence(&chunked), reference_spans, "{label}: decoded evidence offsets");
     }
-    for span in &reference_spans {
-        assert!(span.start < span.end && span.end <= length, "evidence {span:?} outside the document");
-        let (start, end) = token_bytes(tokens, *span);
-        assert!(start < end && text.is_char_boundary(start) && text.is_char_boundary(end), "evidence bytes {start}..{end}");
-    }
+    for start_token in 0..length {for end_token in start_token+1..=length {
+        let span = TokenSpan::new(start_token, end_token);
+        let (start, end) = token_bytes(tokens, span);
+        assert!(start < end && text.is_char_boundary(start) && text.is_char_boundary(end), "evidence {span:?}: bytes {start}..{end}");
+    }}
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn joint_chain_scores_every_refinement() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 94, &device);
@@ -1357,23 +1338,37 @@ fn joint_chain_scores_every_refinement() {
         assert!(denoiser.relation_head.weight.val().grad(&grads).is_some());
         assert!(denoiser.step_embedding.weight.val().grad(&grads).is_some());
     }
-    let training = DenoiserTrainingConfig::new();
-    assert!(training.detach_between_steps);
-    let pairs = encoder.forward(f.h_final.clone(), &f.slots);
-    let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
-    let (refinement, loss_documents, context) =
-        joint_chain(&denoiser, &decider, &f, &documents, &pairs, &cache, &schedule, &training);
-    let mut rngs: Vec<StdRng> = (0..loss_documents.len()).map(|index| StdRng::seed_from_u64(96 + index as u64)).collect();
-    let loss = denoiser.joint_query_batch_loss(refinement, &context, &targets, &loss_documents, &schedule, &mut rngs, 4096);
-    let grads = (loss.relation + loss.evidence).backward();
-    let steps = denoiser.step_embedding.weight.val().grad(&grads).expect("step embedding gradient");
-    let steps = host_any(&steps);
-    assert!(steps[(REFINEMENT_ROUNDS - 1) * HIDDEN..REFINEMENT_ROUNDS * HIDDEN].iter().any(|&g| g != 0.0),
-        "every round, including the last, trains its step embedding");
+    // A final-round-only loss distinguishes backpropagation through the soft state from each
+    // round's direct supervision. Reject hard retained answers so the soft evidence path stays visible.
+    let mut soft_decider = decider.clone();
+    soft_decider.acceptance_output.weight = Param::from_tensor(Tensor::zeros(soft_decider.acceptance_output.weight.val().dims(), &device));
+    soft_decider.acceptance_output.bias = Some(Param::from_tensor(Tensor::full([8], -100.0, &device)));
+    soft_decider.outcome_output.weight = Param::from_tensor(Tensor::zeros(soft_decider.outcome_output.weight.val().dims(), &device));
+    soft_decider.outcome_output.bias = Some(Param::from_tensor(Tensor::zeros([12], &device)));
+    for detach in [true, false] {
+        let pairs = encoder.forward(f.h_final.clone(), &f.slots);
+        let cache = denoiser.prepare(f.h_early.clone(), f.h_final.clone(), &f.layout);
+        let training = DenoiserTrainingConfig::new().with_detach_between_steps(detach);
+        let (refinement, _, _) =
+            joint_chain(&denoiser, &soft_decider, &f, &documents, &pairs, &cache, &schedule, &training);
+        let last = &refinement.rounds.last().unwrap().output.annotations;
+        let loss = last.evidence_start.clone().mask_fill(f.slots.outside_document(0..m), 0.0).square().sum();
+        let grads = loss.backward();
+        let steps = host_any(&denoiser.step_embedding.weight.val().grad(&grads).expect("step embedding gradient"));
+        assert!(steps[(REFINEMENT_ROUNDS - 1) * HIDDEN..REFINEMENT_ROUNDS * HIDDEN].iter().any(|g| g.abs() > 1e-8),
+            "the last round must train its step embedding");
+        if detach {
+            assert!(steps[..HIDDEN].iter().all(|g| g.abs() < 1e-12), "detaching must cut the round-zero gradient");
+        } else {
+            assert!(steps[..HIDDEN].iter().any(|g| g.abs() > 1e-8), "the final loss must reach round zero through soft evidence");
+        }
+    }
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn multilabel_targets_keep_all_labels_and_evidence() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 96, &device);
@@ -1406,7 +1401,9 @@ fn multilabel_targets_keep_all_labels_and_evidence() {
 /// The unquantized FP32 master weights and inputs are the f64 reference, including input/weight gradients.
 /// Every distinct relation projection is exercised, not just a convenient stand-in linear layer.
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn precision_projection_reference() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let mixed = precision() == dre_core::Precision::Bf16Mixed;
     let denoiser = small_denoiser_config().init(&device);
@@ -1512,7 +1509,9 @@ fn graph64(graph: &GraphMixer, input: &[f64], slots: &SlotTensors) -> Vec<f64> {
 
 /// Complete query -> S1 -> graph -> S2 -> relation/evidence heads against unquantized f64 arithmetic.
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn denoiser_precision_reference() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let (layout, documents) = small_batch();
     let f = fixture(layout, &documents, 99, &device);

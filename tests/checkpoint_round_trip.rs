@@ -6,7 +6,8 @@
 //! (3) outputs match under PLAN §8.1: in-process from the reloaded bundle, and in a fresh process (the `extract`
 //!     binary on the bundle), against the in-memory trained model.
 
-use std::path::{Path, PathBuf};
+mod common;
+use std::path::Path;
 use std::process::Command;
 
 use burn::config::config_to_json;
@@ -93,8 +94,10 @@ fn run_extract(bundle: &Path, input: &Path, entities: &Path, report: &Path) -> s
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn checkpoint_round_trip() {
-    let root: PathBuf = std::env::temp_dir().join(format!("dre-checkpoint-round-trip-{}", std::process::id()));
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let root = common::TempRoot::new("dre-checkpoint-round-trip");
     let bundle_dir = root.join("bundle");
     let options = TrainOptions {
         phase: Phase::Baseline,
@@ -202,5 +205,4 @@ fn checkpoint_round_trip() {
     let fresh_labels: Vec<&str> =
         fresh_report["slots"].as_array().unwrap().iter().map(|slot| slot["predicate_id"].as_str().unwrap()).collect();
     assert_eq!(fresh_labels, labels, "same decoded labels in a fresh process");
-    std::fs::remove_dir_all(&root).expect("remove the test bundle");
 }

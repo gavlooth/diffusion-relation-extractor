@@ -1,5 +1,6 @@
-//! PLAN §7 `wavelet` acceptance tests (spec §3.2, §11.6, §15.2) on the Vulkan GPU, compared with the `f64`
-//! reference in `reference/mod.rs` under the PLAN §8.1 rule.
+//! PLAN §7 `wavelet` acceptance tests (spec §3.2, §11.6, §15.2) on the ndarray CPU backend, compared with the `f64`
+//! reference in `reference/mod.rs` under the PLAN §8.1 rule. `wavelet_gradients_match_reference_cuda` repeats the
+//! gradient oracle on the Spark GPU, including the BF16 gate.
 
 mod reference;
 
@@ -86,8 +87,8 @@ fn wavelet_filter_and_contract_constants() {
 
 #[test]
 fn wavelet_shapes_and_forward_match_reference() {
-    let device = gpu_device();
-    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    let device = Device::ndarray();
+    let precision = dre_core::Precision::Fp32;
     let config = WaveletDynConfig::new().with_precision(precision);
     assert_eq!((config.d_model, config.levels, config.groups), (512, 4, 8));
     let shape = Shape { documents: vec![vec![5, 300, 19, 400], vec![777]], tokens: 777, d: 512, groups: 8, levels: 4 };
@@ -118,7 +119,7 @@ fn wavelet_shapes_and_forward_match_reference() {
 
 #[test]
 fn wavelet_reconstruction_and_short_document_boundaries() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     // Every document is shorter than the four-level support (286), several shorter than one 20-tap filter.
     let shape = Shape {
         documents: vec![vec![1, 2, 3, 7, 19, 20, 21, 64, 300], vec![286, 285, 9]],
@@ -173,7 +174,7 @@ fn wavelet_reconstruction_and_short_document_boundaries() {
 
 #[test]
 fn wavelet_receptive_field_matches_support_estimate() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let shape = Shape { documents: vec![vec![777]], tokens: 777, d: 4, groups: 1, levels: 4 };
     let host = DocumentLayout::packed(shape.documents.clone(), shape.tokens);
     let position = 388;
@@ -200,7 +201,7 @@ fn wavelet_receptive_field_matches_support_estimate() {
 
 #[test]
 fn wavelet_gates_are_sigmoid_with_paper_initialisation() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let module = WaveletDynConfig::new().init(&device);
 
     // U = 0 leaves only the bias: σ(b_0) = 0.88 for A4, σ(b_j) = 0.12 for every detail band and group.
@@ -228,10 +229,20 @@ fn wavelet_gates_are_sigmoid_with_paper_initialisation() {
 
 #[test]
 fn wavelet_gradients_match_reference() {
-    let device = gpu_device().autodiff();
+    gradients_match_reference(Device::ndarray().autodiff(), dre_core::Precision::Fp32);
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn wavelet_gradients_match_reference_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    gradients_match_reference(gpu_device().autodiff(), precision);
+}
+
+fn gradients_match_reference(device: Device, precision: dre_core::Precision) {
     let shape = Shape { documents: vec![vec![3, 40, 9], vec![61]], tokens: 70, d: 128, groups: 8, levels: 4 };
     let layout = batch_layout(&shape, &device);
-    let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
     let module = WaveletDynConfig::new().with_precision(precision).with_d_model(128).init(&device);
     let weights = weights_of(&module);
 
@@ -269,7 +280,7 @@ fn wavelet_gradients_match_reference() {
 
 #[test]
 fn wavelet_packed_rows_equal_separate_documents() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let module = WaveletDynConfig::new().init(&device);
     let shape = Shape { documents: vec![vec![5, 300, 19, 400], vec![777]], tokens: 777, d: 512, groups: 8, levels: 4 };
     let mut rng = Rng::new(41);

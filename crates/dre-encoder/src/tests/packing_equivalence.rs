@@ -15,7 +15,9 @@ use super::{Rng, assert_close, host, host_ids, ids_tensor, layout, rms, tensor};
 use crate::{Backbone15Config, EncoderConfig, FactorizedEmbeddingConfig};
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn packing_equivalence_full_encoder() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let vocab = 4099;
     let config = EncoderConfig::new()

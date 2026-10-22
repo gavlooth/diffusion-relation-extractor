@@ -20,12 +20,16 @@ fn compare(label: &str, actual: Tensor<4>, reference: &[f64]) {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn bf16_relay_kernel_matches_f64_forward_backward() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     check(true);
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn bf16_windowed_kernel_matches_f64_forward_backward() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     check(false);
 }
 

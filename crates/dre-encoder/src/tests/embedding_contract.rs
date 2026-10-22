@@ -11,7 +11,7 @@ use crate::FactorizedEmbeddingConfig;
 
 #[test]
 fn embedding_contract_spec_sizes() {
-    let device = gpu_device();
+    let device = Device::ndarray();
     let embedding = FactorizedEmbeddingConfig::new().init(&device);
     assert_eq!(embedding.table.weight.val().dims(), [131072, 256]);
     assert_eq!(embedding.projection.weight.val().dims(), [256, 512]);
@@ -28,12 +28,22 @@ fn embedding_contract_spec_sizes() {
     assert_eq!(streams.dims(), [2, 12, STREAMS, 512]);
 }
 
-/// Non-default sizes `V = 4099`, `d_emb = 40`, `d = 24`; padded ids are random and must not matter.
 #[test]
 fn embedding_contract_matches_f64_oracle_and_zeroes_padding() {
-    let device = gpu_device();
-    let (vocab, d_emb, d) = (4099, 40, 24);
+    embedding_matches_f64_oracle_and_zeroes_padding(Device::ndarray(), dre_core::Precision::Fp32);
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn embedding_contract_matches_f64_oracle_and_zeroes_padding_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
+    embedding_matches_f64_oracle_and_zeroes_padding(gpu_device(), precision);
+}
+
+/// Non-default sizes `V = 4099`, `d_emb = 40`, `d = 24`; padded ids are random and must not matter.
+fn embedding_matches_f64_oracle_and_zeroes_padding(device: Device, precision: dre_core::Precision) {
+    let (vocab, d_emb, d) = (4099, 40, 24);
     let embedding =
         FactorizedEmbeddingConfig::new().with_precision(precision).with_vocab_size(vocab).with_embedding_dim(d_emb).with_d_model(d).init(&device);
     assert_eq!(embedding.table.weight.val().dims(), [vocab, d_emb]);
@@ -83,7 +93,7 @@ fn embedding_contract_matches_f64_oracle_and_zeroes_padding() {
 /// be nonzero and at most 4 times that value.
 #[test]
 fn embedding_contract_streams_near_identical_but_distinct() {
-    let device = gpu_device().autodiff();
+    let device = Device::ndarray().autodiff();
     let config = StreamInitConfig::new();
     let sigma = config.perturbation_std;
     let embedding = FactorizedEmbeddingConfig::new().init(&device);

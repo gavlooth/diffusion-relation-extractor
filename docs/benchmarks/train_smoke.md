@@ -291,12 +291,14 @@ Post-cutover CUDA acceptance on the Spark also passed, run serially after an emp
 preflight:
 
 ```sh
-./scripts/remote.sh timeout --kill-after=10s 600 cargo test --release -p dre-relations --features cuda \
-  --test relations -- --test-threads=1
-# 19 passed; 110.29 s test time
-./scripts/remote.sh timeout --kill-after=10s 600 cargo test --release -p dre-relations --features cuda \
-  --test sparse_global_budget -- --nocapture --test-threads=1
-# 1 passed; 50.15 s; 18 score products; zero two-T-axis shapes in inference or training/backward
+./scripts/remote.sh env DRE_TEST_GPU=1 timeout --kill-after=10s 600 cargo test --release -p dre-relations --features cuda \
+  --test relations -- --ignored --test-threads=1
+# Historical result before the test cleanup: 19 passed; 110.29 s test time.
+# The current target has 16 ignored CUDA tests; it has not been rerun here.
+./scripts/remote.sh env DRE_TEST_GPU=1 timeout --kill-after=10s 600 cargo test --release -p dre-relations --features cuda \
+  --test sparse_global_budget -- --ignored --nocapture --test-threads=1
+# Historical result with one test: 1 passed; 50.15 s; 18 score products; zero two-T-axis shapes in inference or training/backward.
+# The current target has two ignored CUDA tests; it has not been rerun here.
 ```
 
 ### Production entity-graph activation memory

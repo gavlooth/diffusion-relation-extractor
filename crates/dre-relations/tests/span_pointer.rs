@@ -64,7 +64,6 @@ fn boundary_choices(head:&PointerHead,context:&SourcePointerContext,state:&Point
 #[test]
 fn exp004_query_formula_and_entity_independent_plan_cpu() {
     let config = SourceQueryConfig::new();
-    assert_eq!((config.minimum, config.density_numerator, config.density_denominator), (64, 10, 29));
     assert_eq!([512, 2048, 4096].map(|tokens| config.count(tokens)), [177, 707, 1413]);
     assert!(config.count(10_000) > config.count(4096));
     assert_eq!(SourceQueryConfig::new().with_minimum(2).with_density_numerator(7).with_density_denominator(3).count(5), 12);
@@ -150,7 +149,7 @@ fn exp004_variable_piece_width_has_no_byte_cap_cpu() {
 #[test]
 fn exp004_full_source_end_factorization_reference_and_gradient_cpu() {
     let device = Device::ndarray().autodiff();
-    let (_, _, mut context, mut head) = fixture(&device);
+    let (plan, _, mut context, mut head) = fixture(&device);
     context.values = context.values.clone().inner().autodiff().require_grad();
     let diagonal = |diagonal: [f32; 4]| tensor((0..16).map(|i| if i / 4 == i % 4 {diagonal[i / 4]} else {0.0}).collect(), [4, 4], &device);
     head.subject_start_query.weight = Param::from_tensor(diagonal([1.0; 4]));
@@ -165,6 +164,10 @@ fn exp004_full_source_end_factorization_reference_and_gradient_cpu() {
     let mut reference: [Vec<f64>; POINTER_FIELDS] = std::array::from_fn(|_| Vec::new());
     for flat in 0..6 {
         let row = flat / 3;
+        if plan.slot(row, flat % 3).is_none() {
+            for field in &mut reference {field.extend([0.0; 11]);}
+            continue;
+        }
         let input: Vec<f64> = queries[flat * 4..flat * 4 + 4].iter().map(|&value| f64::from(value)).collect();
         for (role, start_diagonal, end_diagonal) in [(0, [1.0; 4], [1.0; 4]), (1, [0.7, 1.1, -0.3, 0.5], [-0.2, 0.4, 0.8, 0.6])] {
             let score = |query: &[f64], diagonal: [f64; 4]| (0..11).map(|token| {
@@ -184,6 +187,8 @@ fn exp004_full_source_end_factorization_reference_and_gradient_cpu() {
         assert_eq!(logits.token[field].dims(), [2, 3, 11]);
         assert_eq!(logits.byte[field].dims(), [2, 3, 5]);
         close(&host(&logits.token[field]), &reference[field]);
+        assert!(host(&logits.token[field])[44..].iter().all(|&value| value == 0.0));
+        assert!(host(&logits.byte[field])[20..].iter().all(|&value| value == 0.0));
     }
     let loss = logits.token[SUBJECT_END].clone().mask_fill(context.outside.clone(), 0.0).square().sum()
         + logits.token[OBJECT_END].clone().mask_fill(context.outside.clone(), 0.0).square().sum();
@@ -261,8 +266,6 @@ fn exp004_partial_progress_and_context_detach_cpu() {
     let (_, _, context, head) = fixture(&device);
     let mut state = PointerState::masked(&context);
     let source = host(&context.values);
-    let ids = Tensor::<2, Int>::from_data(TensorData::new((0..20).collect::<Vec<i32>>(), [2, 10]), &device);
-    let frozen_ids = ids.to_data();
     let schedule = dre_relations::DenoiseSchedule {steps: 8, eta: 0.5, temperature: 1.0, slot_chunk: 2};
     for _ in 0..8 {
         let logits = head.logits(Tensor::ones([2, 3, 4], &device), &context, 0..3);
@@ -271,7 +274,6 @@ fn exp004_partial_progress_and_context_detach_cpu() {
     }
     assert!(host(&state.visibility).iter().all(|&value| value == 1.0));
     assert_eq!(host(&context.values), source);
-    assert_eq!(ids.to_data(), frozen_ids);
     let detached = context.without_autodiff();
     assert_eq!(host(&detached.values), source);
     assert_eq!(detached.h_final.dims(), [2, 10, 4]);
@@ -342,7 +344,7 @@ fn exp004_full_document_heads_score_distant_tokens_cpu() {
 #[test]
 fn exp004_provided_query_embeddings_parity_cpu() {
     use dre_relations::{Candidates, DocumentEntities, Entity, PairEncoderConfig, SoftState, TokenSpan};
-    let device = Device::ndarray(); device.seed(735);
+    let device = Device::ndarray();
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[3], 3), &device);
     let entities = [vec![DocumentEntities {entities: vec![
         Entity::provided(vec![TokenSpan::new(0, 1)]),

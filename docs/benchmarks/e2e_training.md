@@ -53,7 +53,7 @@ CPU-only coverage (no GPU initialization):
 
 - `cargo test --release -p dre-relations --lib span_proposer::tests`
 - `cargo test --release --lib experiment_request_selection_is_separate_and_exclusive_cpu`
-- `cargo test --release --test production_data deliberate_phase2_reschedule_preserves_phase1_history_and_records_options`
+- `cargo test --release --test production_data exp004_phase2_reschedule_preserves_history_and_resets_same_mode_champion`
 
 The existing GPU `packed_span_loss_equivalence` test exercises the unchanged unbalanced objective and its adjoints. Run it only in an exclusive guarded Spark scope when GPU verification is assigned.
 

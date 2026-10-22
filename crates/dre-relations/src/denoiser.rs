@@ -175,6 +175,17 @@ impl AnnotationDenoiserConfig {
     }
 }
 
+#[cfg(test)]
+mod precision_tests {
+    use super::*;
+
+    #[test]
+    fn mixed_denoiser_keeps_sparse_global_attention_fp32() {
+        let config = AnnotationDenoiserConfig::new().with_precision(Precision::Bf16Mixed);
+        assert_eq!(config.sparse_global_attention().precision, Precision::Fp32);
+    }
+}
+
 #[derive(Module, Debug)]
 pub struct AnnotationDenoiser {
     /// `U_v`: evidence field embedding of a source position.

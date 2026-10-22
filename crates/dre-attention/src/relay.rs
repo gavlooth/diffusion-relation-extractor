@@ -33,7 +33,7 @@ impl LocalGlobalRelayAttentionConfig {
             relay_key: LinearConfig::new(self.d, self.d).init(device),
             relay_value: LinearConfig::new(self.d, self.d).init(device),
             relay_output: LinearConfig::new(self.d, self.d).init(device),
-            rotary: RotaryEncodingConfig::new(4096, self.head_dim).init(device),
+            rotary: RotaryEncodingConfig::new(crate::layer::ROTARY_MAX_TOKENS, self.head_dim).init(device),
             heads: self.heads,
             head_dim: self.head_dim,
             radius: self.radius,

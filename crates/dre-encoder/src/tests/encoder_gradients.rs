@@ -59,7 +59,9 @@ fn lngram_stage_prefixes(encoder: &Encoder) -> Vec<String> {
 
 /// Default configuration (spec sizes, reference initialization).
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn encoder_gradients_default_encoder() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let precision = if std::env::var_os("DRE_BF16_GATE").is_some() { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
     let (encoder, zero) = zero_gradient_paths(&EncoderConfig::new().with_precision(precision), 51);
     // The reference initialization makes every Lngram table zero, so every Lngram output `f` is exactly 0 for
@@ -87,7 +89,9 @@ fn encoder_gradients_default_encoder() {
 /// Lngram tables drawn from `N(0, 1)`: every parameter except the smoothing RMSNorm gain gets a nonzero gradient
 /// (the smoothing taps start at zero, so the gain they multiply has no effect at step 0).
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn encoder_gradients_nonzero_with_filled_lngram_tables() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let config = EncoderConfig::new()
         .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(4099))
         .with_backbone(Backbone15Config::new().with_lngram(
