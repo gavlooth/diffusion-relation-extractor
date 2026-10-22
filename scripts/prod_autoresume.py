@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Watchdog that keeps production training running after it dies.
 
-Runs every two minutes from a systemd user timer (`install` writes and enables it). Each check:
+Runs every two minutes from a systemd user timer (`install` starts it for the current boot only). Each check:
 
 * Does nothing while the training unit is active, inactive (a deliberate stop) or while
   `runs/prod/AUTORESUME_PAUSED` exists.
-* Kills a trainer whose post-failure gradient diagnostics are still running 20 minutes after it
-  exhausted its non-finite-gradient retry (they have hung on out-of-memory re-splits before).
+* Kills a trainer whose post-failure gradient diagnostics are still running 3 minutes after it exhausted its
+  non-finite-gradient retry. The failing parameters, pre-step checkpoint and exact plans are written before those
+  diagnostics start; the per-component re-runs themselves have always been finite and have hung on
+  out-of-memory re-splits.
 * When the unit has failed and the latest checkpoint holds a pending non-finite-gradient record
   (exit 78), starts a new run from a read-only copy of that checkpoint with the record moved into
   `autoresume-provenance.json`. The failed batch is retried once in the fresh process. If the same
@@ -32,7 +34,7 @@ UNIT = "dre-prod-training.service"
 LOG = RUNS / "autoresume.jsonl"
 PAUSE = RUNS / "AUTORESUME_PAUSED"
 PROVENANCE = "autoresume-provenance.json"
-HUNG_DIAGNOSTICS_SECONDS = 20 * 60
+HUNG_DIAGNOSTICS_SECONDS = 3 * 60
 MAX_NEW_RUNS_PER_DAY = 8
 
 
