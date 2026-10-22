@@ -1,5 +1,22 @@
 # Production training on DGX Spark
 
+## Audit fixes deployed as `exp004-a4h-20261022`, 22 October 2026
+
+Commit `a5ad4e4a`, binary `a3dcca87…`, started from a copy of `exp004-a4g-20261022` at step 7374 (86,564,364
+tokens consumed; endpoint 112,222,821 unchanged; kernel environment `dre-a4g-20261022` reused). Changes, each
+reviewed separately:
+
+- A non-finite objective now follows the non-finite-gradient policy (pending record with `quantity: objective`,
+  one in-process retry, pre-step checkpoint, exit 78, fresh-process retry by the watchdog, then exclusion).
+- Energy reranking draws each (row, document) from its own stream, so validation's batched final row picks the
+  same candidates as single-document extraction. Validation and `eval_modes` numbers from a4h on are not
+  directly comparable with earlier runs' (same procedure, different candidate draws).
+- Rows with zero joint-circuit mass keep their previous distributions in refinement and boundary candidates,
+  and produce no fact row (counted as `zero_mass_relation`) instead of NaN. Valid rows are bit-identical.
+- The watchdog now runs from pinned copies in `runs/prod/bin/` (installed 22 October 17:37 local time).
+
+Validations on a4g before the switch (proposed F1): 0.1545 at 7050, 0.1522 at 7200, **0.1747 at 7350**.
+
 ## Fused Select/Gather/Cat read wrong elements; fix deployed, 22 October 2026
 
 **Defect (vendored `burn-cubecl-fusion`, `engine/codegen/kernel.rs`).** In a fused elementwise block, the
