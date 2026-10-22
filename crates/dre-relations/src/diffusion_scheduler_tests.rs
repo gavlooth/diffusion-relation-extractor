@@ -181,6 +181,59 @@ fn exp004_exploration_changes_only_eligible_next_call_inputs_cpu() {
 }
 
 #[test]
+fn zero_mass_circuit_feedback_keeps_previous_distributions_and_finite_gradients_cpu() {
+    let device=Device::ndarray().autodiff();
+    for eta in [0.37,1.0] {
+        let fixture=fixture(&device);
+        let mut annotations=SoftState::initial(&fixture.plan,&fixture.slots,3,None,&device);
+        annotations.relation=annotations.relation.require_grad();
+        let mut pointers=PointerState::masked(&fixture.context);
+        pointers.token=pointers.token.map(Tensor::require_grad);
+        let hidden=Tensor::zeros([2,2,2],&device).require_grad();
+        let relation=Tensor::from_data(TensorData::new(vec![0.2f32,-0.3,0.7].repeat(4),[2,2,3]),&device).require_grad();
+        let mut logits=fixture.model.pointer_head.logits(hidden.clone(),&fixture.context,0..2);
+        let mut impossible=vec![false;2*2*5];impossible[1]=true;
+        logits.token[0]=logits.token[0].clone().mask_fill(
+            Tensor::<3,Bool>::from_data(TensorData::new(impossible,[2,2,5]),&device),f32::NEG_INFINITY);
+        let tables=fixture.model.joint_circuit.endpoint_tables(&fixture.context);
+        let circuit=fixture.model.joint_circuit.call(hidden.clone(),relation.clone(),&logits.token,&tables,&fixture.slots.slot_valid);
+        let mut known=vec![false;2*2*5];known[1]=true;
+        let mut values=vec![0;known.len()];values[1]=1;
+        let supplied=CircuitEvidence::from_host(values,known,2,2,&device);
+        let (conditional_relation,conditional_tokens)=circuit.conditional_log_marginals(&supplied,true);
+        assert!(host(&conditional_relation)[..3].iter().all(|&value|value==f32::NEG_INFINITY));
+        let output=PointerStepOutput {annotations:StepOutput {relation:conditional_relation.clone(),
+            evidence_start:Tensor::zeros([2,2,4],&device),evidence_end:Tensor::zeros([2,2,4],&device)},
+            pointers:PointerLogits {token:conditional_tokens.clone(),..logits},hidden:hidden.clone()};
+        let schedule=DenoiseSchedule {eta,..fixture.schedule};
+        let (next,next_pointers)=advance_with_remask(&annotations,&pointers,&output,&schedule,
+            &Tensor::zeros([2,2,6],&device),&fixture.slots.slot_valid);
+        assert!(host(&next.relation).iter().all(|value|value.is_finite()));
+        assert_eq!(bits(&next.relation.clone().slice([0..1,0..1])),bits(&annotations.relation.clone().slice([0..1,0..1])));
+        let reference=if eta==1.0 {softmax(conditional_relation.clone().slice([0..1,1..2]),2)}else{
+            annotations.relation.clone().slice([0..1,1..2])*(1.0-eta)
+                +softmax(conditional_relation.clone().slice([0..1,1..2]),2)*eta};
+        assert_eq!(bits(&next.relation.clone().slice([0..1,1..2])),bits(&reference),
+            "positive-mass rows must retain the previous arithmetic exactly");
+        let mut loss=next.relation.clone().slice([0..1,0..2,0..1]).sum();
+        for field in 0..4 {
+            assert!(host(&next_pointers.token[field]).iter().all(|value|value.is_finite()));
+            if field>0 {assert_eq!(bits(&next_pointers.token[field].clone().slice([0..1,0..1])),
+                bits(&pointers.token[field].clone().slice([0..1,0..1])));}
+            loss=loss+next_pointers.token[field].clone().slice([0..1,0..2,0..1]).sum();
+        }
+        let gradients=loss.backward();
+        for gradient in [host(&annotations.relation.grad(&gradients).unwrap()),host(&relation.grad(&gradients).unwrap()),
+            host(&hidden.grad(&gradients).unwrap()),host(&fixture.model.joint_circuit.relation_table.val().grad(&gradients).unwrap()),
+            host(&fixture.model.joint_circuit.initial_logits.val().grad(&gradients).unwrap()),
+            host(&fixture.model.joint_circuit.transition_logits.val().grad(&gradients).unwrap())] {
+            assert!(gradient.iter().all(|value|value.is_finite()));
+        }
+        for field in 0..4 {assert!(host(&pointers.token[field].grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));}
+    }
+}
+
+#[test]
 fn exp004_normal_update_eta_endpoints_ignore_unused_nan_operands_and_gradients_cpu() {
     let device=Device::ndarray().autodiff();
     for eta in [0.0,1.0] {
@@ -197,7 +250,8 @@ fn exp004_normal_update_eta_endpoints_ignore_unused_nan_operands_and_gradients_c
         let used=if eta==0.0 {
             assert!(logits.grad(&gradients).is_none());old.grad(&gradients).unwrap()
         }else{
-            assert!(old.grad(&gradients).is_none());logits.grad(&gradients).unwrap()
+            if let Some(gradient)=old.grad(&gradients) {assert!(host(&gradient).iter().all(|&value|value==0.0));}
+            logits.grad(&gradients).unwrap()
         };
         assert!(host(&used).iter().all(|value|value.is_finite()));
         assert!(host(&used).iter().any(|value|value.abs()>1e-8));

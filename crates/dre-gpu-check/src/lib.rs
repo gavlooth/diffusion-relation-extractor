@@ -10,7 +10,9 @@ mod tests {
 
     #[cfg(feature = "cuda")]
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gpu_bf16_supported() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         use burn::tensor::DType;
         let device = gpu_device();
         let supported = device.supports_dtype(DType::BF16);
@@ -371,7 +373,9 @@ mod tests {
 
 
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gpu_matmul_correctness() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         let device = gpu_device();
         for m in SHAPES_M {
             for k in SHAPES_K {
@@ -426,7 +430,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gpu_norm_host_reference_correctness() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         let device = gpu_device();
         for (tokens, heads, width) in [(32, 4, 32), (32, 4, 64), (7, 3, 16)] {
             for batch in [2, 3] {
@@ -496,11 +502,15 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gpu_reduce_broadcast_correctness() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         check_gdn2_q_context(gpu_device().autodiff());
     }
     #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gpu_long_dispatches_then_swiglu_autodiff() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         let device = gpu_device().autodiff();
         let mut pressure = Tensor::<1>::zeros([1], &device);
 

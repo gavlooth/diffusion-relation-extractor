@@ -10,9 +10,14 @@ use crate::joint_circuit::{CircuitCall, CircuitEvidence, EndpointTables, CIRCUIT
 
 fn normal_distribution(old:&Tensor<3>,logits:&Tensor<3>,schedule:&DenoiseSchedule)->Tensor<3> {
     if schedule.eta==0.0 {return old.clone().cast(DType::F32);}
-    let prediction=softmax(logits.clone().cast(DType::F32).div_scalar(schedule.temperature),2);
-    if schedule.eta==1.0 {return prediction;}
-    old.clone().cast(DType::F32).mul_scalar(1.0-schedule.eta)+prediction.mul_scalar(schedule.eta)
+    let logits=logits.clone().cast(DType::F32);
+    let absent=logits.clone().max_dim(2).equal_elem(f32::NEG_INFINITY).expand(logits.dims());
+    // Undefined circuit conditionals do not replace the previous soft state.
+    let prediction=softmax(logits.mask_fill(absent.clone(),0.0).div_scalar(schedule.temperature),2);
+    let old=old.clone().cast(DType::F32);
+    let next=if schedule.eta==1.0 {prediction}else{
+        old.clone().mul_scalar(1.0-schedule.eta)+prediction.mul_scalar(schedule.eta)};
+    next.mask_where(absent,old)
 }
 
 /// Normal convex annotation update and visibility gain. Learned actions are applied afterwards.

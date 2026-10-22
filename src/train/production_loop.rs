@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::{OntologyConfig, RelationExtractor, RelationExtractorConfig, TextConfig};
 use super::batch::BatchInputs;
 use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE, TokenizerFiles, load_bundle};
-use super::production_checkpoint::{OPTIMIZER_FILE, ResumeState, cleanup_incomplete_bundles, read_resume, save_production_bundle};
+use super::production_checkpoint::{OPTIMIZER_FILE, NonfiniteQuantity, ResumeState, cleanup_incomplete_bundles, read_resume, save_production_bundle};
 use super::production_data::{Loader, LoaderConfig, LoaderState, ProductionExample, fixed_validation};
 use super::training_loop::clip_and_split;
 use super::production_memory::{MINIMUM_RESERVE_BYTES, CHECKPOINT_MARGIN_BYTES, MemoryGuard, memory_available, memory_snapshot};
@@ -117,7 +117,7 @@ pub struct ProductionOptions {
     /// Phase-2 physical document limit; logical batches and every query remain unchanged.
     #[serde(skip_serializing_if="Option::is_none")]
     pub max_documents_per_microbatch: Option<usize>,
-    /// Discard a nonfinite phase-2 gradient set and recompute the identical batch once.
+    /// Discard a nonfinite objective or phase-2 gradient set and recompute the identical batch once.
     #[serde(default,skip_serializing_if="std::ops::Not::not")]
     pub retry_nonfinite_gradient_once:bool,
     /// Execution tiling only: number of candidate queries per source-attention/head chunk.
@@ -658,6 +658,10 @@ fn log(file: &mut File, mut value: Value) -> Result<(), String> {
 }
 
 pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
+    production_train_with_device(options,gpu_device)
+}
+
+fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOnce()->Device)->Result<(),String> {
     let startup_profile=profile::begin("startup",profile::Context::default());
     options.restart_request()?;
     if options.throughput_only && !options.trial {
@@ -682,8 +686,8 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
     STOP.store(false, Ordering::Relaxed);
     let memory_guard = MemoryGuard::start(options.memory_headroom_bytes, &STOP)?;
     unsafe { signal(15, stop); signal(2, stop); }
-    let device = gpu_device().autodiff();
-    let plain = gpu_device();
+    let plain=make_device();
+    let device=plain.clone().autodiff();
     let mut rescheduled = false;
     let mut recovery_policy_changed=false;
     let mut checked_diagnostics_changed=false;
@@ -965,7 +969,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         let step_profile=profile::begin("update",step_context);
         let load_profile=profile::begin("loader",step_context);
         let load_started = Instant::now();
-        let diagnostic_loader_before = (phase==2).then(||loader.snapshot());
+        let diagnostic_loader_before = (phase==2||options.retry_nonfinite_gradient_once).then(||loader.snapshot());
         let mut examples = Vec::with_capacity(options.batch_documents * options.accumulation);
         let mut logical_batches = 0usize;
         for _ in 0..options.accumulation {
@@ -1060,6 +1064,7 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
             assignment_mismatches=0;assignment_queries=0;tokens=0;slots=0;query_counts=[0;6];shapes.clear();
         }
         let mut accumulator=GradientsAccumulator::<RelationExtractor>::new();
+        let mut nonfinite_objective=None;
         for (micro,physical) in plans.iter().enumerate() {
             allocation_recovery.enter(&logical_batch_identity,step,physical,&examples);
             device.seed(seed(state.rng_seed,step,micro));
@@ -1067,7 +1072,11 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                 rows:Some(physical.placement.len()),tokens:Some(physical.tokens),
                 queries:Some(physical.slots_per_row),mode:Some("physical_batch"),..Default::default()};
             let forward_profile=profile::begin("microbatch_forward",micro_context);
-            let objective=if phase==2 {
+            #[cfg(test)]
+            let injected=gradient_recovery_tests::injected_objective(&examples,physical,&device);
+            #[cfg(not(test))]
+            let injected:Option<JointObjective>=None;
+            let objective=if let Some(objective)=injected {objective} else if phase==2 {
                 phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,examples.len(),&device)?
             } else {
                 let batch=make_batch(&examples,&config,physical,pad,&device)?;
@@ -1092,7 +1101,11 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                 objective.fact_output_soft_f1.inner()],0));
             profile::finish_host(readback_profile);
             if values.iter().any(|value|!value.is_finite()) {
-                return Err(format!("non-finite joint objective at {step}/{micro}: {values:?}"));
+                if phase==1&&!options.retry_nonfinite_gradient_once {
+                    return Err(format!("non-finite joint objective at {step}/{micro}: {values:?}"));
+                }
+                nonfinite_objective=Some((micro,values));
+                break;
             }
             if objective.supervised>0 {
                 let backward_profile=profile::begin("backward_all_including_encoder",micro_context);
@@ -1144,16 +1157,25 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
         }
         let optimizer_started = Instant::now();
         let optimizer_profile = dre_core::profile::component("optimizer_clip_update", || plain.clone());
-        let clipping_profile=profile::begin("gradient_clip",step_context);
-        let (grads,_,norm) = clip_and_split(&model,accumulator.grads(),&no_tables,config.train.optimizer.gradient_clip_norm);
-        profile::finish(clipping_profile,|buffers|buffers.gradients(&model,&grads));
-        if !norm.is_finite() {
-            if phase==2 {
+        let (grads,norm)=if nonfinite_objective.is_some() {(accumulator.grads(),None)}else {
+            let clipping_profile=profile::begin("gradient_clip",step_context);
+            let (grads,_,norm)=clip_and_split(&model,accumulator.grads(),&no_tables,config.train.optimizer.gradient_clip_norm);
+            profile::finish(clipping_profile,|buffers|buffers.gradients(&model,&grads));
+            (grads,Some(norm))
+        };
+        if norm.is_none_or(|norm|!norm.is_finite()) {
+            if phase==2||nonfinite_objective.is_some() {
+                let quantity=if nonfinite_objective.is_some() {NonfiniteQuantity::Objective}else{NonfiniteQuantity::Gradient};
+                let reason=match &nonfinite_objective {
+                    Some((micro,values))=>format!("non-finite joint objective at {step}/{micro}: {values:?}"),
+                    None=>format!("non-finite gradient norm at step {step}"),
+                };
                 let diagnostic_started=Instant::now();
-                let retry=state.record_nonfinite_gradient(&logical_batch_identity,options.retry_nonfinite_gradient_once)?;
+                let retry=state.record_nonfinite_batch(&logical_batch_identity,options.retry_nonfinite_gradient_once,quantity)?;
                 let failure_capture=(||->Result<PathBuf,String> {
                 log(&mut metrics,json!({"kind":"nonfinite_gradient_detected","step":step,"failed_update":step+1,
-                    "batch_hash":logical_batch_identity,"raw_gradient_norm":gradient_diagnostics::diagnostic_number(norm),
+                    "batch_hash":logical_batch_identity,"quantity":quantity,"reason":reason,
+                    "raw_gradient_norm":norm.map(gradient_diagnostics::diagnostic_number),
                     "weighted_losses":gradient_diagnostics::loss_values(loss_value,[relation_value,evidence_value,
                         pointer_value,mention_value,energy_value,learned_losses[0],learned_losses[1],
                         learned_losses[2],learned_losses[3],learned_losses[4],learned_losses[5],learned_losses[6],learned_losses[7],coupling_value]),
@@ -1164,11 +1186,11 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                 state.bind_gradient_plans(&gradient_diagnostics::plan_identity(&physical_plans)?)?;
                 let root=gradient_diagnostics.failure_snapshot_root(step);
                 let mut captured=state.clone();
-                captured.loader=serde_json::to_value(diagnostic_loader_before.as_ref().expect("phase2 pre-batch loader"))
+                captured.loader=serde_json::to_value(diagnostic_loader_before.as_ref().expect("pre-batch loader"))
                     .map_err(|error|error.to_string())?;
                 captured.elapsed_seconds=previous_elapsed+run_started.elapsed().as_secs_f64();
                 save_production_bundle(&root,"latest",&model,&config,&tokenizer_files,&optimizer,&captured,None)
-                    .map_err(|error|format!("non-finite gradient norm at step {step}; pre-step capture failed: {error}"))?;
+                    .map_err(|error|format!("{reason}; pre-step capture failed: {error}"))?;
                 let snapshot=root.join("latest");
                 if options.retry_nonfinite_gradient_once {
                     // Keep the pre-step weights/Adam and pre-batch cursor durable before retry work.
@@ -1177,46 +1199,52 @@ pub fn production_train(options: &ProductionOptions) -> Result<(), String> {
                     last_checkpoint=Instant::now();checkpoint_step=step;
                 }
                 log(&mut metrics,json!({"kind":"nonfinite_gradient","step":step,"failed_update":step+1,
-                    "batch_hash":logical_batch_identity,"raw_gradient_norm":gradient_diagnostics::diagnostic_number(norm),
+                    "batch_hash":logical_batch_identity,"quantity":quantity,"reason":reason,
+                    "raw_gradient_norm":norm.map(gradient_diagnostics::diagnostic_number),
                     "pre_step_checkpoint":snapshot,"checkpoint_role":"pre-step model/optimizer and pre-batch loader",
                     "physical_plans":physical_plans,"documents":examples.len(),
                     "optimizer_update":"aborted before optimizer.step"}))?;
-                let parameters=gradient_diagnostics::nonfinite_parameters(&model,&grads)
-                    .map_err(|error|format!("non-finite gradient norm at step {step}; replay {}; parameter diagnosis failed: {error}",snapshot.display()))?;
-                log(&mut metrics,json!({"kind":"nonfinite_gradient_parameters","step":step,
-                    "batch_hash":logical_batch_identity,"parameters":parameters}))?;
+                if quantity==NonfiniteQuantity::Gradient {
+                    let parameters=gradient_diagnostics::nonfinite_parameters(&model,&grads)
+                        .map_err(|error|format!("{reason}; replay {}; parameter diagnosis failed: {error}",snapshot.display()))?;
+                    log(&mut metrics,json!({"kind":"nonfinite_gradient_parameters","step":step,"quantity":quantity,
+                        "batch_hash":logical_batch_identity,"parameters":parameters}))?;
+                }
                 if options.retry_nonfinite_gradient_once {
                     log(&mut metrics,json!({"kind":if retry {"nonfinite_gradient_retry"}else{"nonfinite_gradient_retry_exhausted"},
-                        "step":step,"failed_update":step+1,"batch_hash":logical_batch_identity,
+                        "step":step,"failed_update":step+1,"batch_hash":logical_batch_identity,"quantity":quantity,
                         "pre_step_checkpoint":snapshot,"nonfinite_gradient_retries":state.nonfinite_gradient_retries,
                         "native_latest":options.output.join("latest"),
                         "nonfinite_gradient_failures":state.nonfinite_gradient_failures,
                         "pending_batch":state.nonfinite_gradient_batch,"optimizer_update":"not run",
-                        "component_diagnostics":if retry {"deferred until the single exact-batch retry fails"}else{"running after fatal capture"}}))?;
+                        "component_diagnostics":if quantity==NonfiniteQuantity::Objective {"not run for a nonfinite objective"}
+                            else if retry {"deferred until the single exact-batch retry fails"}else{"running after fatal capture"}}))?;
                     if retry {return Ok(snapshot);}
                 }
-                let components=gradient_diagnostics::component_norms(&model,&config,&examples,&plans,&state,pad,
-                    &allocation_recovery,&device,&mut metrics)
-                    .map_err(|error|format!("non-finite gradient norm at step {step}; replay {}; component diagnosis failed: {error}",snapshot.display()))?;
-                log(&mut metrics,json!({"kind":"nonfinite_gradient_components","step":step,
-                    "batch_hash":logical_batch_identity,"components":components,
-                    "seconds":diagnostic_started.elapsed().as_secs_f64(),"optimizer_update":"not run; diagnostic gradients discarded"}))?;
+                if quantity==NonfiniteQuantity::Gradient {
+                    let components=gradient_diagnostics::component_norms(&model,&config,&examples,&plans,&state,pad,
+                        &allocation_recovery,&device,&mut metrics)
+                        .map_err(|error|format!("{reason}; replay {}; component diagnosis failed: {error}",snapshot.display()))?;
+                    log(&mut metrics,json!({"kind":"nonfinite_gradient_components","step":step,"quantity":quantity,
+                        "batch_hash":logical_batch_identity,"components":components,
+                        "seconds":diagnostic_started.elapsed().as_secs_f64(),"optimizer_update":"not run; diagnostic gradients discarded"}))?;
+                }
                 if options.retry_nonfinite_gradient_once {Ok(snapshot)}else {
-                    Err(format!("non-finite gradient norm at step {step}; pre-step replay: {}",snapshot.display()))
+                    Err(format!("{reason}; pre-step replay: {}",snapshot.display()))
                 }
                 })();
                 if options.retry_nonfinite_gradient_once {
                     let snapshot=failure_capture.map_err(|error|format!("{} recovery capture could not complete: {error}",
                         super::production_checkpoint::NONFINITE_GRADIENT_RETRY_EXHAUSTED))?;
                     if retry {drop(grads);retrying=true;reset_attempt=true;continue;}
-                    return Err(format!("{} second nonfinite attempt at step {step}; replay {}",
+                    return Err(format!("{} second nonfinite attempt at step {step}; {reason}; replay {}",
                         super::production_checkpoint::NONFINITE_GRADIENT_RETRY_EXHAUSTED,snapshot.display()));
                 }
                 return failure_capture.map(|_|());
             }
             return Err(format!("non-finite gradient norm at step {step}"));
         }
-        break (grads,norm,optimizer_started,optimizer_profile);
+        break (grads,norm.expect("finite gradient norm"),optimizer_started,optimizer_profile);
         };
         if phase==2 {
             if let Some(median)=gradient_diagnostics.baseline(norm) {

@@ -199,6 +199,8 @@ mod tests {
     #[test]
     fn exhausted_nonfinite_gradient_retry_is_fatal_without_reclassifying_other_errors() {
         assert_eq!(training_failure_exit(&format!("{NONFINITE_GRADIENT_RETRY_EXHAUSTED} batch failed twice")),78);
+        assert_eq!(training_failure_exit(&format!(
+            "{NONFINITE_GRADIENT_RETRY_EXHAUSTED} second nonfinite attempt; non-finite joint objective at 1/0")),78);
         for error in ["ordinary training error","non-finite joint objective","nonfinite gradient retry exhausted",
             "context: nonfinite gradient retry exhausted: batch failed twice"] {
             assert_eq!(training_failure_exit(error),1,"unrelated error policy must remain unchanged");

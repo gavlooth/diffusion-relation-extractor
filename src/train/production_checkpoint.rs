@@ -71,6 +71,20 @@ pub struct NonfiniteGradientBatch {
     pub step:usize,pub batch_hash:String,pub failed_attempts:u8,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub plan_identity:Option<String>,
+    #[serde(default,skip_serializing_if="NonfiniteQuantity::is_gradient")]
+    pub quantity:NonfiniteQuantity,
+}
+
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum NonfiniteQuantity {
+    #[default]
+    Gradient,
+    Objective,
+}
+
+impl NonfiniteQuantity {
+    fn is_gradient(&self)->bool {*self==Self::Gradient}
 }
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
@@ -214,13 +228,14 @@ impl ResumeState {
         Ok(true)
     }
 
-    pub fn record_nonfinite_gradient(&mut self,batch_hash:&str,retry_enabled:bool)->Result<bool,String> {
+    pub fn record_nonfinite_batch(&mut self,batch_hash:&str,retry_enabled:bool,quantity:NonfiniteQuantity)->Result<bool,String> {
         self.validate_gradient_batch(batch_hash,retry_enabled)?;
         self.nonfinite_gradient_failures=self.nonfinite_gradient_failures.checked_add(1).ok_or("gradient failure counter overflow")?;
         if !retry_enabled {return Ok(false);}
         let pending=self.nonfinite_gradient_batch.get_or_insert_with(||NonfiniteGradientBatch {
-            step:self.next_step,batch_hash:batch_hash.into(),failed_attempts:0,plan_identity:None});
+            step:self.next_step,batch_hash:batch_hash.into(),failed_attempts:0,plan_identity:None,quantity});
         pending.failed_attempts+=1;
+        pending.quantity=quantity;
         if pending.failed_attempts==1 {
             self.nonfinite_gradient_retries=self.nonfinite_gradient_retries.checked_add(1).ok_or("gradient retry counter overflow")?;
             Ok(true)

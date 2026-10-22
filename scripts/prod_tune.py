@@ -15,6 +15,17 @@ RESERVE_BYTES = 27_000_000_000
 STOP_BYTES = 32_000_000_000
 
 
+def require_stopped():
+    state = subprocess.run(["systemctl", "--user", "is-active", "dre-prod-training.service"],
+                           capture_output=True, text=True)
+    if state.stdout.strip() != "inactive":
+        raise SystemExit("Stop production before GPU regression/trials")
+    if subprocess.run(["pgrep", "-x", "prod_train"], capture_output=True).returncode == 0:
+        raise SystemExit("A prod_train process is already running")
+    if subprocess.run(["pgrep", "-f", "^([^ ]*/)?target/release/"], capture_output=True).returncode == 0:
+        raise SystemExit("A repository GPU executable is already running")
+
+
 def available_memory():
     with open("/proc/meminfo") as source:
         for line in source:
@@ -122,9 +133,7 @@ def main():
     if args.trial_steps < 8 or args.hours <= 0:
         parser.error("at least 8 trial steps and positive hours required")
     binary = ROOT / "target/release/prod_train"
-    busy = subprocess.run(["pgrep", "-af", "target/release"], capture_output=True, text=True)
-    if busy.returncode == 0:
-        raise SystemExit(f"GPU executable already active; do not overlap:\n{busy.stdout}")
+    require_stopped()
     if not args.tokenizer.is_file():
         raise SystemExit("production tokenizer prerequisite missing")
     base = ROOT / "runs/prod-tuning" / datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")

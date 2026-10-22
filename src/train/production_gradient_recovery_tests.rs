@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::extract::ExtractionMode;
 use crate::train::production_checkpoint::{
-    ExcludedNonfiniteBatch, NONFINITE_GRADIENT_RETRY_EXHAUSTED, NonfiniteGradientRecoveryChange, ResumeState,
+    ExcludedNonfiniteBatch, NONFINITE_GRADIENT_RETRY_EXHAUSTED, NonfiniteGradientRecoveryChange, NonfiniteQuantity, ResumeState,
 };
 use crate::train::production_packing::{MicrobatchLimits, PACKING_POLICY, PlannedMicrobatch};
 use crate::train::training_loop::global_gradient_norm;
@@ -127,7 +127,7 @@ fn exp004_nonfinite_retry_keeps_weights_and_adam_then_applies_exactly_one_update
     let grads = nonfinite_gradients(&model, &input);
     assert!(!global_gradient_norm(&model, &grads).is_finite(), "injected NaN must make the norm nonfinite");
     drop(grads);
-    assert!(state.record_nonfinite_gradient(BATCH, true).expect("first failure is recorded"), "one retry is allowed");
+    assert!(state.record_nonfinite_batch(BATCH, true, NonfiniteQuantity::Gradient).expect("first failure is recorded"), "one retry is allowed");
     assert_eq!((state.nonfinite_gradient_failures, state.nonfinite_gradient_retries), (1, 1));
     let pending = state.nonfinite_gradient_batch.clone().expect("pending failure");
     assert_eq!((pending.step, pending.batch_hash.as_str(), pending.failed_attempts), (12, BATCH, 1));
@@ -207,7 +207,7 @@ fn exp004_second_nonfinite_on_same_batch_exhausts_retry_budget_cpu() {
         state.validate_gradient_batch(BATCH, true).expect("first attempt and its single retry may start");
         let grads = nonfinite_gradients(&model, &input);
         assert!(!global_gradient_norm(&model, &grads).is_finite());
-        let retry = state.record_nonfinite_gradient(BATCH, true).expect("failure is recorded before stopping");
+        let retry = state.record_nonfinite_batch(BATCH, true, NonfiniteQuantity::Gradient).expect("failure is recorded before stopping");
         assert_eq!(retry, attempt == 1, "attempt {attempt}");
         assert_eq!(state.nonfinite_gradient_batch.as_ref().map(|pending| pending.failed_attempts), Some(attempt));
     }
@@ -217,7 +217,7 @@ fn exp004_second_nonfinite_on_same_batch_exhausts_retry_budget_cpu() {
         let error = state.validate_gradient_batch(hash, enabled).unwrap_err();
         assert!(error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED), "{error}");
     }
-    let error = state.record_nonfinite_gradient(BATCH, true).unwrap_err();
+    let error = state.record_nonfinite_batch(BATCH, true, NonfiniteQuantity::Gradient).unwrap_err();
     assert!(error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED), "{error}");
     assert_eq!(state.nonfinite_gradient_failures, 2, "a refused attempt is not another failure");
     assert_eq!(parameters(&model), weights_before);
@@ -228,7 +228,7 @@ fn exp004_second_nonfinite_on_same_batch_exhausts_retry_budget_cpu() {
 fn exp004_disabled_retry_records_failure_without_retry_cpu() {
     let mut state = state(8, json!({"retry_nonfinite_gradient_once": false}));
     state.validate_gradient_batch(BATCH, false).expect("a fresh batch may start");
-    assert!(!state.record_nonfinite_gradient(BATCH, false).expect("failure is recorded"), "no retry when disabled");
+    assert!(!state.record_nonfinite_batch(BATCH, false, NonfiniteQuantity::Gradient).expect("failure is recorded"), "no retry when disabled");
     assert_eq!((state.nonfinite_gradient_failures, state.nonfinite_gradient_retries), (1, 0));
     assert!(state.nonfinite_gradient_batch.is_none(), "a disabled policy keeps no pending retry");
 }
@@ -236,15 +236,19 @@ fn exp004_disabled_retry_records_failure_without_retry_cpu() {
 #[test]
 fn exp004_pending_nonfinite_batch_survives_resume_serialization_cpu() {
     let mut state = state(44, json!({"retry_nonfinite_gradient_once": true}));
-    assert!(state.record_nonfinite_gradient(BATCH, true).unwrap());
+    assert!(state.record_nonfinite_batch(BATCH, true, NonfiniteQuantity::Gradient).unwrap());
     let json = serde_json::to_value(&state).expect("resume state serializes");
     assert_eq!(json["nonfinite_gradient_batch"], json!({"step": 44, "batch_hash": BATCH, "failed_attempts": 1}));
-    let mut restored: ResumeState = serde_json::from_value(json).expect("resume state deserializes");
+    // Gradient records retain the original format, whose missing quantity loads as gradient.
+    let mut restored: ResumeState = serde_json::from_value(json).expect("old pending resume state deserializes");
+    assert_eq!(restored.nonfinite_gradient_batch.as_ref().unwrap().quantity,NonfiniteQuantity::Gradient);
     assert_eq!((restored.nonfinite_gradient_failures, restored.nonfinite_gradient_retries), (1, 1));
     restored.validate_gradient_batch(BATCH, true).expect("the restored pending batch may be recomputed once");
     assert!(restored.validate_gradient_batch(OTHER_BATCH, true).is_err(), "a resume must recompute the same batch");
     assert!(restored.validate_gradient_batch(BATCH, false).is_err(), "disabling the policy cannot drop a pending failure");
-    assert!(!restored.record_nonfinite_gradient(BATCH, true).unwrap(), "the retry budget survives the resume");
+    assert!(!restored.record_nonfinite_batch(BATCH, true, NonfiniteQuantity::Objective).unwrap(),
+        "an objective failure after a restored gradient failure exhausts the same retry");
+    assert_eq!(restored.nonfinite_gradient_batch.as_ref().unwrap().quantity,NonfiniteQuantity::Objective);
     assert_eq!((restored.nonfinite_gradient_failures, restored.nonfinite_gradient_retries), (2, 1));
 
     // A version-5 resume file written before these fields existed loads with an empty recovery state.
@@ -284,7 +288,7 @@ fn exp004_retry_rejects_changed_physical_plans_or_seeds_after_resume_cpu() {
     let mut state = state(step, json!({"retry_nonfinite_gradient_once": true}));
     state.bind_gradient_plans(&frozen).expect("without a pending failure binding is a no-op");
     assert!(state.nonfinite_gradient_batch.is_none());
-    assert!(state.record_nonfinite_gradient(BATCH, true).unwrap());
+    assert!(state.record_nonfinite_batch(BATCH, true, NonfiniteQuantity::Gradient).unwrap());
     assert_eq!(state.nonfinite_gradient_batch.as_ref().unwrap().plan_identity, None, "recording does not bind");
     state.bind_gradient_plans(&frozen).expect("the failed attempt binds its plans");
 
@@ -526,4 +530,190 @@ fn exp004_resume_without_nonfinite_exclusions_loads_with_empty_list_cpu() {
     let restored=crate::train::production_checkpoint::read_resume(&root).expect("old version-5 resume loads");
     assert!(restored.excluded_nonfinite_batches.is_empty());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+std::thread_local! {
+    static OBJECTIVE_FAILURES:std::cell::Cell<usize>=const {std::cell::Cell::new(0)};
+}
+
+pub(super) fn injected_objective(examples:&[super::ProductionExample],physical:&PlannedMicrobatch,
+    device:&Device)->Option<super::JointObjective> {
+    OBJECTIVE_FAILURES.with(|remaining| {
+        if remaining.get()==0 {return None;}
+        remaining.set(remaining.get()-1);
+        let tokens=physical.placement.iter().flatten().map(|&index|examples[index].tokenized.len()).sum();
+        let mut objective=super::JointObjective::zero(device,tokens);
+        objective.total=Tensor::from_floats([f32::NAN],device);
+        Some(objective)
+    })
+}
+
+fn extractor_parameters(model:&impl burn::module::Module)->std::collections::BTreeMap<u64,String> {
+    struct Visitor(std::collections::BTreeMap<u64,String>);
+    impl burn::module::ModuleVisitor for Visitor {
+        fn visit_float<const D:usize>(&mut self,param:&burn::module::Param<Tensor<D>>) {
+            let data=param.val().into_data();
+            let values=data.try_to_vec::<f32>().unwrap();
+            let bytes=values.iter().flat_map(|value|value.to_bits().to_le_bytes()).collect::<Vec<_>>();
+            self.0.insert(param.id.val(),dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes)));
+        }
+    }
+    let mut visitor=Visitor(Default::default());model.visit(&mut visitor);visitor.0
+}
+
+#[test]
+fn phase2_nonfinite_objective_saves_pre_step_retry_and_excludes_same_batch_cpu() {
+    phase2_objective_recovery_case(true);
+}
+
+#[test]
+fn phase2_nonfinite_objective_without_retry_keeps_weights_and_adam_cpu() {
+    phase2_objective_recovery_case(false);
+}
+
+fn phase2_objective_recovery_case(retry_enabled:bool) {
+    use super::{ProductionOptions,InitializeParameters,production_train_with_device};
+    use crate::{OntologyConfig,RelationExtractorConfig,TextConfig};
+    use crate::train::checkpoint_bundle::{TokenizerFiles,load_bundle};
+    use crate::train::production_checkpoint::{OPTIMIZER_FILE,read_resume,save_production_bundle};
+    use crate::train::production_data::Loader;
+    use crate::train::production_recovery::batch_identity;
+
+    let root=std::env::temp_dir().join(format!("dre-objective-recovery-{}-{retry_enabled}",std::process::id()));
+    let data=root.join("prepared/klue/en");std::fs::create_dir_all(&data).unwrap();
+    // Inject the forward result only; exercise the real loader, readback, retry loop and checkpoint writes.
+    let record=super::review_regressions::fixture_record;
+    std::fs::write(data.join("train.jsonl"),(0..40).map(|id|
+        serde_json::to_string(&record("train",id)).unwrap()+"\n").collect::<String>()).unwrap();
+    std::fs::write(data.join("validation.jsonl"),serde_json::to_string(&record("validation",100)).unwrap()+"\n").unwrap();
+    let options=ProductionOptions {prepared_root:root.join("prepared"),checked_root:root.join("checked"),
+        tokenizer:crate::fixture_tokenizer_config(),output:root.join("output"),steps:3,phase1_steps:1,
+        batch_documents:1,accumulation:1,workers:1,validation_per_shard:1,row_tokens:256,row_slots:64,
+        max_padded_tokens:256,max_padded_slots:64,trial:true,throughput_only:true,
+        retry_nonfinite_gradient_once:retry_enabled,..Default::default()};
+    let (files,tokenizer)=TokenizerFiles::read(&options.tokenizer).unwrap();
+    let mut config=RelationExtractorConfig::for_tokenizer(
+        TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
+        OntologyConfig::new(vec!["NO_RELATION".into(),"klue:works".into()],"NO_RELATION".into()));
+    config.encoder.embedding.embedding_dim=16;
+    config.encoder.backbone.lngram.routes=4;config.encoder.backbone.lngram.bits_per_route=4;
+    config.encoder.backbone.lngram.memory_dim=8;config.encoder.backbone.swiglu.d_ff=64;
+    config.pairs.distance_features=8;
+    config.guidance=options.guidance.clone();
+    config.train.optimizer.learning_rate=options.learning_rate;config.train.optimizer.warmup_steps=options.warmup_steps;
+    let device=device();
+    let model=config.init(&device).unwrap();model.visit(&mut InitializeParameters);
+    let mut optimizer=optimizer();
+    let loss=model.baseline.output.weight.val().square().mean();
+    let grads=GradientsParams::from_grads(loss.backward(),&model);
+    let model=optimizer.step(LEARNING_RATE,model,grads);
+    let weights_before=extractor_parameters(&model);let adam_before=adam_state(&optimizer);
+    let mut state=state(2,serde_json::to_value(&options).unwrap());
+    state.total_steps=options.steps;state.phase1_steps=options.phase1_steps;state.phase1_finished_at=Some(1);
+    assert_eq!(state.phase(),2);
+    state.rng_seed=options.seed;state.batch_documents=1;state.packing=options.packing_limits(&config);
+    state.validation_identity.clear();state.validation_per_shard=1;
+    let mut loader=Loader::new(options.loader_config(),&config.ontology).unwrap();
+    state.loader=serde_json::to_value(loader.snapshot()).unwrap();
+    let batch=loader.next_batch(2).unwrap();assert_eq!(batch.len(),1);
+    let hash=batch_identity(&batch);
+    let tokens=batch.iter().map(|example|example.tokenized.len() as u64).sum::<u64>();
+    save_production_bundle(&options.output,"latest",&model,&config,&files,&optimizer,&state,None).unwrap();
+    drop(loader);drop(model);drop(optimizer);
+
+    OBJECTIVE_FAILURES.with(|remaining|remaining.set(2));
+    let result=production_train_with_device(&options,Device::ndarray);
+    let failures_left=OBJECTIVE_FAILURES.with(|remaining|remaining.replace(0));
+    let error=result.unwrap_err();
+    if !retry_enabled {
+        assert!(error.starts_with("non-finite joint objective at 2/0"),"{error}");
+        assert!(!error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED),"{error}");
+        assert_eq!(failures_left,1,"disabled recovery must stop after the first failed objective");
+        let failed=read_resume(&options.output.join("latest")).unwrap();
+        assert_eq!(serde_json::to_value(&failed).unwrap(),serde_json::to_value(&state).unwrap(),
+            "disabled recovery must not replace the last committed native resume");
+        let loaded=load_bundle(&options.output.join("latest"),&device).unwrap();
+        assert_eq!(extractor_parameters(&loaded.model),weights_before);
+        let saved_optimizer=super::super::production_import::load_exp004_optimizer(
+            &options.output.join("latest").join(OPTIMIZER_FILE),&loaded.model,&config.train.optimizer).unwrap().0;
+        assert_eq!(adam_state(&saved_optimizer),adam_before);
+        drop(loaded);drop(saved_optimizer);
+        let events=std::fs::read_to_string(options.output.join("metrics.jsonl")).unwrap().lines()
+            .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+        assert!(!events.iter().any(|event|matches!(event["kind"].as_str(),
+            Some("nonfinite_gradient_retry"|"nonfinite_gradient_retry_exhausted"))));
+        let event=events.iter().find(|event|event["kind"]=="nonfinite_gradient").unwrap();
+        assert_eq!(event["quantity"],"objective");
+        let snapshot=std::path::Path::new(event["pre_step_checkpoint"].as_str().unwrap());
+        let captured=read_resume(snapshot).unwrap();
+        assert_eq!(captured.phase(),2);
+        assert_eq!((captured.next_step,captured.consumed_tokens),(state.next_step,state.consumed_tokens));
+        assert_eq!((captured.nonfinite_gradient_failures,captured.nonfinite_gradient_retries),(1,0));
+        assert!(captured.nonfinite_gradient_batch.is_none());
+        let captured_bundle=load_bundle(snapshot,&device).unwrap();
+        assert_eq!(captured_bundle.manifest.phase,2);
+        assert_eq!(extractor_parameters(&captured_bundle.model),weights_before);
+        let captured_optimizer=super::super::production_import::load_exp004_optimizer(
+            &snapshot.join(OPTIMIZER_FILE),&captured_bundle.model,&config.train.optimizer).unwrap().0;
+        assert_eq!(adam_state(&captured_optimizer),adam_before);
+        drop(captured_bundle);drop(captured_optimizer);
+        std::fs::remove_dir_all(root).unwrap();
+        return;
+    }
+    assert!(error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED),"{error}");
+    assert_eq!(failures_left,0,"the identical batch must be attempted twice in process");
+    let mut failed=read_resume(&options.output.join("latest")).unwrap();
+    assert_eq!((failed.next_step,failed.consumed_tokens),(state.next_step,state.consumed_tokens));
+    let pending=failed.nonfinite_gradient_batch.as_ref().expect("objective failure is pending");
+    assert_eq!((pending.step,pending.batch_hash.as_str(),pending.failed_attempts),(2,hash.as_str(),2));
+    assert!(pending.plan_identity.is_some(),"physical plans and seeds bind the retry");
+    assert_eq!(serde_json::to_value(pending).unwrap()["quantity"],"objective");
+    assert_eq!((failed.nonfinite_gradient_failures,failed.nonfinite_gradient_retries),(2,1));
+    let loaded=load_bundle(&options.output.join("latest"),&device).unwrap();
+    assert_eq!(extractor_parameters(&loaded.model),weights_before,"failed objectives must not update weights");
+    let saved_optimizer=super::super::production_import::load_exp004_optimizer(
+        &options.output.join("latest").join(OPTIMIZER_FILE),&loaded.model,&config.train.optimizer).unwrap().0;
+    assert_eq!(adam_state(&saved_optimizer),adam_before);
+    drop(loaded);drop(saved_optimizer);
+    let events=std::fs::read_to_string(options.output.join("metrics.jsonl")).unwrap().lines()
+        .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+    let exhausted=events.iter().find(|event|event["kind"]=="nonfinite_gradient_retry_exhausted").unwrap();
+    assert_eq!(exhausted["quantity"],"objective");
+    let retry=events.iter().find(|event|event["kind"]=="nonfinite_gradient_retry").unwrap();
+    assert_eq!(retry["quantity"],"objective");
+    assert_eq!(retry["pending_batch"]["failed_attempts"],1);
+    assert_eq!(retry["pending_batch"]["plan_identity"],exhausted["pending_batch"]["plan_identity"]);
+    assert_eq!(retry["batch_hash"],exhausted["batch_hash"]);
+    let snapshot=std::path::Path::new(exhausted["pre_step_checkpoint"].as_str().unwrap());
+    let captured=read_resume(snapshot).unwrap();
+    assert_eq!(captured.phase(),2);
+    assert_eq!(captured.loader,failed.loader,"the diagnostic and native resume both keep the pre-batch cursor");
+    assert_eq!(captured.nonfinite_gradient_batch.as_ref().unwrap().failed_attempts,2);
+    let captured_bundle=load_bundle(snapshot,&device).unwrap();
+    assert_eq!(captured_bundle.manifest.phase,2);
+    assert_eq!(extractor_parameters(&captured_bundle.model),weights_before);
+    drop(captured_bundle);
+
+    // The watchdog clears pending state and requests exclusion on the repeat in a fresh process.
+    failed.clear_gradient_batch();
+    failed.excluded_nonfinite_batches.push(ExcludedNonfiniteBatch {step:2,batch_hash:hash,
+        reason:"non-finite objective repeated after fresh-process retry".into()});
+    let loaded=load_bundle(&options.output.join("latest"),&device).unwrap();
+    let saved_optimizer=super::super::production_import::load_exp004_optimizer(
+        &options.output.join("latest").join(OPTIMIZER_FILE),&loaded.model,&config.train.optimizer).unwrap().0;
+    save_production_bundle(&options.output,"latest",&loaded.model,&config,&files,&saved_optimizer,&failed,None).unwrap();
+    drop(loaded);drop(saved_optimizer);
+    OBJECTIVE_FAILURES.with(|remaining|remaining.set(1));
+    let result=production_train_with_device(&options,Device::ndarray);
+    let failures_left=OBJECTIVE_FAILURES.with(|remaining|remaining.replace(0));
+    result.expect("an excluded objective-failure batch is consumed without training");
+    assert_eq!(failures_left,1,"exclusion must skip the forward pass, not only the optimizer update");
+    let excluded=read_resume(&options.output.join("latest")).unwrap();
+    assert_eq!((excluded.next_step,excluded.consumed_tokens),(3,failed.consumed_tokens+tokens));
+    let loaded=load_bundle(&options.output.join("latest"),&device).unwrap();
+    assert_eq!(extractor_parameters(&loaded.model),weights_before);
+    let saved_optimizer=super::super::production_import::load_exp004_optimizer(
+        &options.output.join("latest").join(OPTIMIZER_FILE),&loaded.model,&config.train.optimizer).unwrap().0;
+    assert_eq!(adam_state(&saved_optimizer),adam_before,"exclusion must preserve moments and Adam step counts");
+    drop(loaded);drop(saved_optimizer);std::fs::remove_dir_all(root).unwrap();
 }

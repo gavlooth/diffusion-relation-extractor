@@ -11,8 +11,16 @@ import time
 import urllib.error
 import urllib.request
 
+
+def repository_root(script):
+    path = Path(script).resolve()
+    if path.parent.parts[-3:] == ("runs", "prod", "bin"):
+        return Path(json.loads((path.parent / "manifest.json").read_text())["repo_root"])
+    return path.parents[1]
+
+
 SERVICE = "dre-prod-training.service"
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = repository_root(__file__)
 VALIDATION_WORKERS_ENV = "DRE_VALIDATION_DOCUMENT_WORKERS"
 
 
@@ -195,13 +203,18 @@ WantedBy=default.target
 
 
 def main():
+    global ROOT
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("install", "start", "stop", "status", "probe", "watch"))
-    parser.add_argument("--config", type=Path, default=ROOT / "runs" / "prod" / "options.json")
+    parser.add_argument("--repo-root", type=Path, default=ROOT)
+    parser.add_argument("--config", type=Path)
     parser.add_argument("--label", default="manual")
     parser.add_argument("--minutes", type=float, default=60)
     parser.add_argument("--no-probes", action="store_true", help="Do not query services the user has disabled")
     args = parser.parse_args()
+    ROOT = args.repo_root.resolve()
+    if args.config is None:
+        args.config = ROOT / "runs" / "prod" / "options.json"
     if args.action == "stop":
         systemctl("stop", SERVICE)
         return

@@ -15,12 +15,14 @@ run_gate() {
   set +e
   ./scripts/remote.sh bash -c '
     label="$1"; precision="$2"; shift 2
-    if pgrep -af "^(target/release/|$HOME/code/diffusion-relation-extractor/target/release/)"; then
-      echo "Refusing concurrent repository GPU process" >&2; exit 2
+    if [[ "$(systemctl --user is-active dre-prod-training.service)" != inactive ]] \
+        || pgrep -x prod_train || pgrep -f "^([^ ]*/)?target/release/"; then
+      echo "Stop production before GPU regression/trials; refusing a concurrent repository GPU executable" >&2; exit 2
     fi
     before=$(sudo dmesg | grep -c Xid || true)
     printf "GATE %s precision=%s Xid_before=%s\n" "$label" "$precision" "$before"
     if [[ "$precision" == bf16 ]]; then export DRE_BF16_GATE=1; else unset DRE_BF16_GATE; fi
+    export DRE_TEST_GPU=1
     # timeout signals the entire command group; SIGKILL explicitly removes any children
     # that have not exited ten seconds after the 600-second deadline.
     timeout --kill-after=10s 600s "$@"
@@ -36,8 +38,8 @@ run_gate() {
   if ((status != 0)); then overall_status=1; fi
   # Continue so every component gets a result, including BF16 failures.
 }
-run_gate matmul fp32 cargo test --release --features cuda -p dre-gpu-check gpu_matmul_correctness -- --nocapture --test-threads=1
-run_gate reduce fp32 cargo test --release --features cuda -p dre-gpu-check gpu_reduce_broadcast_correctness -- --nocapture --test-threads=1
+run_gate matmul fp32 cargo test --release --features cuda -p dre-gpu-check gpu_matmul_correctness -- --ignored --nocapture --test-threads=1
+run_gate reduce fp32 cargo test --release --features cuda -p dre-gpu-check gpu_reduce_broadcast_correctness -- --ignored --nocapture --test-threads=1
 run_gate attention fp32 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --nocapture --test-threads=1
 run_gate relay fp32 cargo test --release --features cuda -p dre-attention --lib relay_ -- --nocapture --test-threads=1
 run_gate split fp32 cargo test --release --features cuda -p dre-attention --lib forced_split -- --nocapture --test-threads=1
@@ -45,7 +47,7 @@ run_gate gdn2 fp32 cargo test --release --features cuda -p dre-gdn2 --lib -- --s
 run_gate encoder_gradients fp32 cargo test --release --features cuda -p dre-encoder encoder_gradients_default_encoder -- --nocapture --test-threads=1
 run_gate packing fp32 cargo test --release --features cuda -p dre-encoder packing_equivalence -- --nocapture --test-threads=1
 run_gate train_smoke fp32 cargo test --release --features cuda --test train_smoke -- --nocapture --test-threads=1
-run_gate bf16_support bf16 cargo test --release --features cuda -p dre-gpu-check gpu_bf16_supported -- --nocapture --test-threads=1
+run_gate bf16_support bf16 cargo test --release --features cuda -p dre-gpu-check gpu_bf16_supported -- --ignored --nocapture --test-threads=1
 run_gate bf16_attention bf16 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --nocapture --test-threads=1
 run_gate bf16_relay bf16 cargo test --release --features cuda -p dre-attention --lib bf16_tests -- --nocapture --test-threads=1
 run_gate bf16_ohc bf16 cargo test --release --features cuda -p dre-ohc ohc_stage_stream_init_and_readout_match_f64_oracle -- --nocapture --test-threads=1

@@ -17,6 +17,8 @@ import sys
 import time
 import uuid
 
+from prod_tune import require_stopped
+
 ROOT = Path(__file__).resolve().parents[1]
 CASES = {
     "r2": {
@@ -149,6 +151,7 @@ def safe_label(value: str) -> str:
 def run(args: argparse.Namespace) -> int:
     if not args.gpu_window_open:
         raise SystemExit("CUDA execution is blocked until the parent grants GPU WINDOW OPEN; pass --gpu-window-open only then")
+    require_stopped()
     root = ROOT.resolve()
     case_dir = root / DIAG / args.case
     prepared_path = case_dir / "prepared.json"

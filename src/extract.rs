@@ -122,6 +122,8 @@ pub struct OutputDiagnostics {
     pub duplicate_removed:u64,
     pub hard_repaired:u64,
     pub retained_no_relation:u64,
+    /// Queries omitted because their chosen spans have no circuit probability mass.
+    pub zero_mass_relation:u64,
 }
 
 #[derive(Debug,Clone,Serialize)]
@@ -400,7 +402,9 @@ impl Extractor {
                 references[group]=Some(overlay.add_entity(&id,&spans).map_err(|error|ExtractError::Output(error.to_string()))?);ids[group]=id;local_group+=1;
             }
             output_diagnostics.queries=plan.slot_count() as u64;
-            output_diagnostics.retained_no_relation=plan.slot_count() as u64-prepared.fact_rows.iter().filter(|row|row.row==final_row).count() as u64;
+            output_diagnostics.zero_mass_relation=prepared.zero_mass_relation_rows[final_row] as u64;
+            output_diagnostics.retained_no_relation=plan.slot_count() as u64
+                -prepared.fact_rows.iter().filter(|row|row.row==final_row).count() as u64-output_diagnostics.zero_mass_relation;
             if mode==ExtractionMode::ProposedEntities{
                 terminal_fact_probabilities=prepared.fact_rows.iter().enumerate()
                     .filter(|(_,row)|row.row==final_row).map(|(index,_)|decided.fact_probabilities[index]).collect();

@@ -64,6 +64,11 @@ be rejected but not silently changed. The configured limited search reports its 
 priority fallback explicitly; it does not establish global infeasibility.
 Energy can be switched on or off, but neither a CLI switch nor an external rule-file replacement can disable the bundled hard rules.
 
+Energy reranking gives each source document its own stream initialized from `sampling_seed`.
+That stream advances across candidates in query/label order, skipping forbidden retained labels.
+Cached-round validation readouts therefore sample the same final candidates as single-document
+extraction; earlier rounds and other documents cannot shift its draws.
+
 Every relation carries its actual `subject_span` and `object_span` in raw bytes. Its entity-group
 references are separate from those selected mentions; every group's `mentions` list preserves its
 member intervals. Grounding checks UTF-8 boundaries and membership of each fact span in its
@@ -93,6 +98,14 @@ Entropy selects zero mass before taking the log, without clamping positive proba
 Metadata-invalid token channels are selected to zero before arithmetic. Supplied pointer fields
 have exact zero entropy from their observation flags, including partially observed roles;
 unobserved fields use their actual terminal distributions and retain invalid values as errors.
+
+If visible circuit evidence has zero probability mass, refinement and boundary candidate
+normalization preserve the previous soft distribution rather than applying softmax to all `-inf`.
+Chosen spans with zero circuit mass receive finite uniform relation features but no fact row,
+so no arbitrary positive predicate can be emitted. `output_diagnostics.zero_mass_relation`
+counts those omitted queries separately from retained `NO_RELATION` queries. Positive-mass
+rows keep the same probability arithmetic.
+
 Debug builds check host-built gather/scatter indices against the physical source axis and GPU
 `i32` range before upload, and verify cached-round batch/query padding metadata before stacking.
 These checks do not introduce GPU index-value readbacks.

@@ -352,8 +352,11 @@ impl BoundaryCandidates {
             debug_assert_index_bounds(&source_rows,b*width,"boundary conditional byte source row offsets");
             let indices=int(queries,[n],&device);
             let outside=context.outside.clone().reshape([b*q,width]).select(0,indices.clone());
-            let probabilities=softmax(token_log_marginals[field].clone().reshape([b*q,width]).select(0,indices.clone())
-                .mask_fill(outside.clone(),f32::NEG_INFINITY),1);
+            let logits=token_log_marginals[field].clone().reshape([b*q,width]).select(0,indices.clone())
+                .mask_fill(outside.clone(),f32::NEG_INFINITY);
+            let absent=logits.clone().max_dim(1).equal_elem(f32::NEG_INFINITY).expand([n,width]);
+            let probabilities=softmax(logits.mask_fill(absent.clone(),0.0),1).mask_where(absent,
+                state.token[field].clone().reshape([b*q,width]).select(0,indices.clone()));
             result.token_probabilities[field]=result.token_probabilities[field].clone().reshape([b*q,width])
                 .select_assign(0,indices.clone(),probabilities.clone(),IndexingUpdateOp::Assign).reshape([b,q,width]);
             let (rank_values,rank_tokens)=probabilities.clone().slice([0..n,0..t])
@@ -732,6 +735,48 @@ mod tests {
             assert_eq!(host_float(&probability_entropy(probability.clone().reshape([12,9]))),vec![0.0;12],
                 "singleton and padded token rows must have exactly zero entropy");
         }
+    }
+
+    #[test]
+    fn zero_mass_boundary_conditionals_keep_previous_tokens_and_finite_gradients_cpu() {
+        use crate::joint_circuit::{CircuitEvidence,JointCircuitConfig};
+        let device=Device::ndarray().autodiff();
+        let (scorer,head,context,mut state,mut step,source)=fixture(&device);
+        state.token=state.token.map(Tensor::require_grad);
+        let mut absent=vec![false;3*4*9];absent[1]=true;
+        step.pointers.token[0]=step.pointers.token[0].clone().mask_fill(
+            boolean(absent,[3,4,9],&device),f32::NEG_INFINITY);
+        let model=JointCircuitConfig::new(4,3).with_states(2).init(&device);
+        let tables=model.endpoint_tables(&context);
+        let valid=float(vec![1.0,1.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[3,4],&device);
+        let circuit=model.call(step.hidden.clone(),step.annotations.relation.clone(),&step.pointers.token,&tables,&valid);
+        let mut known=vec![false;3*4*5];known[1]=true;
+        let mut values=vec![0;known.len()];values[1]=1;
+        let evidence=CircuitEvidence::from_host(values,known,3,4,&device);
+        let (_,conditional)=circuit.conditional_log_marginals(&evidence,true);
+        assert!(host_float(&conditional[1].clone().slice([0..1,0..1])).iter().all(|&value|value==f32::NEG_INFINITY));
+        let candidates=scorer.candidates(&head,&context,&state,&step,&conditional,None);
+        let mut loss=Tensor::zeros([1],&device);
+        for field in 0..4 {
+            let actual=&candidates.token_probabilities[field];
+            assert!(host_float(actual).iter().all(|value|value.is_finite()));
+            if field>0 {assert_eq!(host_float(&actual.clone().slice([0..1,0..1])),
+                host_float(&state.token[field].clone().slice([0..1,0..1])));}
+            assert_eq!(host_float(&actual.clone().slice([0..1,1..2])),
+                host_float(&softmax(conditional[field].clone().slice([0..1,1..2]),2)),
+                "positive-mass candidate rows must remain bit-identical");
+            loss=loss+actual.clone().slice([0..1,0..2,0..1]).sum();
+        }
+        let output=scorer.forward(&candidates,&vec![true;candidates.scored_roles.len()]);
+        assert!(host_float(&output.probabilities).iter().all(|value|value.is_finite()));
+        assert!(host_float(&output.selected_span_features).iter().all(|value|value.is_finite()));
+        let gradients=(loss+output.probabilities.slice([0..candidates.scored_roles.len(),64..65]).sum()).backward();
+        for gradient in [host_float(&source.grad(&gradients).unwrap()),host_float(&step.hidden.grad(&gradients).unwrap()),
+            host_float(&model.relation_table.val().grad(&gradients).unwrap()),
+            host_float(&scorer.score_projection.weight.val().grad(&gradients).unwrap())] {
+            assert!(gradient.iter().all(|value|value.is_finite()));
+        }
+        for field in 1..4 {assert!(host_float(&state.token[field].grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));}
     }
 
     #[test]

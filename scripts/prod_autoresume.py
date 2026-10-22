@@ -9,7 +9,7 @@ Runs every two minutes from a systemd user timer (`install` starts it for the cu
   non-finite-gradient retry. The failing parameters, pre-step checkpoint and exact plans are written before those
   diagnostics start; the per-component re-runs themselves have always been finite and have hung on
   out-of-memory re-splits.
-* When the unit has failed and the latest checkpoint holds a pending non-finite-gradient record
+* When the unit has failed and the latest checkpoint holds a pending non-finite objective or gradient record
   (exit 78), starts a new run from a read-only copy of that checkpoint with the record moved into
   `autoresume-provenance.json`. The failed batch is retried once in the fresh process. If the same
   batch fails again, another run excludes it without changing the token endpoint. An already excluded
@@ -19,6 +19,7 @@ Runs every two minutes from a systemd user timer (`install` starts it for the cu
 
 At most eight new runs or restarts per 24 hours. Every decision is appended to `runs/prod/autoresume.jsonl`.
 """
+import argparse
 import hashlib
 import json
 import os
@@ -29,7 +30,9 @@ import sys
 import time
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+from prod_service import quote, repository_root
+
+ROOT = repository_root(__file__)
 RUNS = ROOT / "runs" / "prod"
 UNIT = "dre-prod-training.service"
 LOG = RUNS / "autoresume.jsonl"
@@ -50,7 +53,8 @@ def systemctl(*args):
 
 
 def unit_state():
-    output = systemctl("show", UNIT, "-p", "ActiveState", "-p", "ExecMainStatus", "-p", "FragmentPath").stdout
+    output = systemctl("show", UNIT, "-p", "ActiveState", "-p", "ExecMainStatus", "-p", "FragmentPath",
+                       "-p", "ExecMainStartTimestampMonotonic").stdout
     return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
 
 
@@ -93,7 +97,8 @@ def actions_last_day(*actions):
 
 def service(command, config, environment):
     env = dict(os.environ, DRE_VALIDATION_DOCUMENT_WORKERS="1", CUBECL_ENVIRONMENT=environment)
-    arguments = [sys.executable, str(ROOT / "scripts" / "prod_service.py"), command, "--config", str(config)]
+    arguments = [sys.executable, str(Path(__file__).resolve().with_name("prod_service.py")), command,
+                 "--repo-root", str(ROOT), "--config", str(config)]
     if command == "start":
         arguments.append("--no-probes")
     result = subprocess.run(arguments, capture_output=True, text=True, env=env, cwd=ROOT)
@@ -136,7 +141,7 @@ def new_run(run, config, environment, pending, exclusion=None):
     options["experiment_start"] = {
         "checkpoint": str(source), "remaining_tokens": endpoint - resume["consumed_tokens"], "trial_steps": None,
         "reason": f"Automatic resume after exit 78 at step {pending['step']} (batch {pending['batch_hash'][:12]}): "
-                  "pending non-finite-gradient record moved to autoresume-provenance.json; "
+                  "pending non-finite record moved to autoresume-provenance.json; "
                   + ("batch excluded after a fresh-process retry." if exclusion is not None else "batch retried once."),
     }
     new_config = target / "options.json"
@@ -163,7 +168,11 @@ def check():
         if exhausted:
             last = exhausted[-1]
             later_step = any(r.get("kind") == "step" and r.get("unix_time", 0) > last["unix_time"] for r in events)
-            if not later_step and time.time() - last["unix_time"] > HUNG_DIAGNOSTICS_SECONDS:
+            now = time.time()
+            started_micros = int(state.get("ExecMainStartTimestampMonotonic", "0"))
+            started = now - time.monotonic() + started_micros / 1_000_000
+            if (started_micros > 0 and last["unix_time"] > started and not later_step
+                    and now - last["unix_time"] > HUNG_DIAGNOSTICS_SECONDS):
                 systemctl("kill", "--signal=SIGKILL", UNIT)
                 log(action="killed_hung_diagnostics", run=str(run), step=last.get("step"))
         return
@@ -194,8 +203,9 @@ def check():
                              "trainer cannot exclude batches\n")
             log(action="paused_repeated_batch", run=str(run), batch_hash=pending["batch_hash"], step=pending["step"])
             return
+        quantity = "objective" if pending.get("quantity") == "objective" else "gradients"
         exclusion = {"step": pending["step"], "batch_hash": pending["batch_hash"],
-                     "reason": "non-finite gradients repeated after one fresh-process retry"}
+                     "reason": f"non-finite {quantity} repeated after one fresh-process retry"}
     systemctl("reset-failed", UNIT)
     try:
         target, _ = new_run(run, config, environment, pending, exclusion)
@@ -210,10 +220,28 @@ def check():
 
 def install():
     """Write the units and start the timer for this boot only; it is never enabled at startup."""
+    binaries = RUNS / "bin"
+    binaries.mkdir(parents=True, exist_ok=True)
+    manifest = {"repo_root": str(ROOT), "files": []}
+    for name in ("prod_autoresume.py", "prod_service.py"):
+        content = (ROOT / "scripts" / name).read_bytes()
+        temporary = binaries / (name + ".tmp")
+        temporary.unlink(missing_ok=True)
+        temporary.write_bytes(content)
+        temporary.chmod(0o444)
+        temporary.replace(binaries / name)
+        manifest["files"].append({"file": name, "sha256": hashlib.sha256(content).hexdigest()})
+    temporary = binaries / "manifest.json.tmp"
+    temporary.unlink(missing_ok=True)
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+    temporary.chmod(0o444)
+    temporary.replace(binaries / "manifest.json")
     units = Path.home() / ".config" / "systemd" / "user"
+    units.mkdir(parents=True, exist_ok=True)
     (units / "dre-prod-autoresume.service").write_text(
         "[Unit]\nDescription=Resume production training after it dies\n\n"
-        f"[Service]\nType=oneshot\nWorkingDirectory={ROOT}\nExecStart={sys.executable} {Path(__file__).resolve()} check\n")
+        f"[Service]\nType=oneshot\nWorkingDirectory={str(ROOT).replace('%', '%%')}\n"
+        f"ExecStart={quote(sys.executable)} {quote(binaries / 'prod_autoresume.py')} check --repo-root {quote(ROOT)}\n")
     (units / "dre-prod-autoresume.timer").write_text(
         "[Unit]\nDescription=Check production training every two minutes\n\n"
         "[Timer]\nOnActiveSec=2min\nOnUnitActiveSec=2min\n")
@@ -224,5 +252,18 @@ def install():
         raise SystemExit(result.stderr)
 
 
+def main():
+    global ROOT, RUNS, LOG, PAUSE
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("check", "install"))
+    parser.add_argument("--repo-root", type=Path, default=ROOT)
+    args = parser.parse_args()
+    ROOT = args.repo_root.resolve()
+    RUNS = ROOT / "runs" / "prod"
+    LOG = RUNS / "autoresume.jsonl"
+    PAUSE = RUNS / "AUTORESUME_PAUSED"
+    {"check": check, "install": install}[args.action]()
+
+
 if __name__ == "__main__":
-    {"check": check, "install": install}[sys.argv[1]]()
+    main()

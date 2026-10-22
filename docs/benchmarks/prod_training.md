@@ -42,14 +42,21 @@ The exclusion path has not yet fired in production.
 
 ## Automatic resume watchdog, 22 October 2026
 
-`scripts/prod_autoresume.py` runs every two minutes from the user timer `dre-prod-autoresume.timer`
-(started with `python3 scripts/prod_autoresume.py install`). The timer is never enabled at startup: after a reboot
-it stays off until `install` is run again. Lingering is enabled, so it keeps running without a login.
+`python3 scripts/prod_autoresume.py install` copies the watchdog and `prod_service.py` from the checkout into
+`runs/prod/bin/` as read-only files and records their SHA-256 hashes and repository root in `manifest.json`
+beside them. The user timer `dre-prod-autoresume.timer` runs that pinned watchdog every two minutes, and the
+watchdog calls the pinned service script. Both receive the repository root explicitly; when run by hand without
+`--repo-root`, pinned copies read the root from their manifest. Moving them out of `scripts/` does not change
+config, binary or output paths. Normal `remote.sh` syncs exclude `runs/` and do not replace the installed recovery
+scripts; upgrade them explicitly by rerunning `install` from the reviewed checkout. An interrupted install's
+read-only temporary files are replaced by the next installation.
+Installation starts the timer for this boot only and never enables it at startup: after a reboot it stays off until
+`install` is run again. Lingering is enabled, so it keeps running without a login.
 It reads the installed `dre-prod-training.service` to find the current run and acts only when that unit has
 **failed** (a deliberate `systemctl stop` leaves it inactive and is never undone):
 
-- **Failed with a pending non-finite-gradient record** (the trainer's exit 78; the exit status itself is not
-  checked): starts `<run>-rN` from a read-only copy of `latest`
+- **Failed with a pending non-finite objective or gradient record** (the trainer's exit 78; the exit status itself
+  is not checked): starts `<run>-rN` from a read-only copy of `latest`
   with the record moved to `autoresume-provenance.json`, same binary, options, kernel environment and token
   endpoint, so the failed batch is retried once in a fresh process (the manual procedure used for 6270–6468).
 - **Same batch fails again after such a retry:** starts the next run with a recorded
@@ -69,15 +76,34 @@ It reads the installed `dre-prod-training.service` to find the current run and a
 - **Failed without a pending record** (systemd's own three restarts in ten minutes are used up): resets and
   restarts the same run from its latest checkpoint.
 - **Post-failure gradient diagnostics still running 3 minutes after retry exhaustion:** kills the trainer
-  (they hung on out-of-memory re-splits at 6468). The failure record, pre-step checkpoint and exact plans are
-  written before those diagnostics, so nothing needed for the retry is lost; the next check then resumes.
+  (they hung on out-of-memory re-splits at 6468), but only if the exhaustion event is newer than this process's
+  start reported by systemd. An old event cannot kill a replacement process while it loads the same run.
+  The failure record, pre-step checkpoint and exact plans are written before those diagnostics, so nothing
+  needed for the retry is lost; the next check then resumes.
 - At most eight new runs (including exclusion runs) or restarts per 24 hours, then it pauses.
 
 Every action is appended to `runs/prod/autoresume.jsonl`. Pausing: `touch runs/prod/AUTORESUME_PAUSED`
 (delete the file to re-enable; the watchdog also creates it when it gives up and writes the reason in it).
-CPU regressions in `tests/test_prod_autoresume.py` mock every service/systemd call and check fresh-process
-retry, repeated-batch exclusion with a valid copied manifest and unchanged token endpoint, exclusion-loop
-pause, creation-failure pause and the daily rate limit. These dry runs do not modify the production service.
+CPU regressions in `tests/test_prod_autoresume.py` mock service/systemd calls and use temporary checkouts to check
+fresh-process objective/gradient retry, repeated-batch exclusion with a valid copied manifest and unchanged token
+endpoint, exclusion-loop pause, creation-failure pause, the daily rate limit, process-start checks and pinned scripts
+surviving checkout edits. These dry runs do not modify the production service.
+
+### GPU jobs and CPU tests
+
+Full-size tuning (`prod_tune.py`), phase-2 batching trials and `nan_repro.py run` require the production unit to be
+inactive and no process named `prod_train` to be running. This includes the pinned trainer at
+`runs/prod/<run>/executables/prod_train`, not just `target/release/prod_train`. They also refuse other repository
+GPU executables launched from `target/release/`, including test binaries, evaluation and extraction.
+Full-model NaN replays still require `--gpu-window-open`; the small `nan_repro.py regression` commands keep
+their explicit-window rule. `cuda_gates.sh` checks these conditions on the remote host before running Cargo;
+the workstation's local training unit and processes do not decide whether a Spark gate can run.
+`tests/test_prod_gpu_guards.py` exercises the Python checks with mocked processes and shell checks with stub
+commands in temporary directories; none of those tests uses CUDA or contacts the GPU host.
+
+The CUDA tests in `dre-gpu-check` are ignored by plain `cargo test`; its Flex CPU test remains enabled.
+Running a GPU test deliberately requires both `DRE_TEST_GPU=1` and `--ignored`, with the `cuda` feature on the
+Spark. `cuda_gates.sh` supplies the opt-in and `--ignored` for its `dre-gpu-check` gates, after the stopped checks.
 
 ## Stop at 6468 on the unbatched binary, 21 October 2026
 

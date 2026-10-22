@@ -28,7 +28,9 @@ fn values<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gpu_fused_select_mixed_singleton_indices() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     let a = Tensor::<1>::from_floats([1., 2., 3., 4., 5., 6.], &device);
     let b = Tensor::<1>::from_floats([-1., -2., -3., -4., -5., -6.], &device);
@@ -44,7 +46,9 @@ fn gpu_fused_select_mixed_singleton_indices() {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gpu_fused_select_backward_document_accumulation() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device().autodiff();
     let one = Tensor::<1, Int>::from_ints([3], &device);
     let many = Tensor::<1, Int>::from_ints([0, 5, 1, 4, 2, 3, 0], &device);
@@ -82,7 +86,9 @@ fn selected_reference(source: &[f32], shape: [usize; 3], dim: usize, indices: &[
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gpu_fused_select_packed_shape_axes() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = gpu_device();
     // Actual pilot dimensions B=2,T=512; M=11 and E=89 also exercise the
     // last/nonlast-axis paths and CUDA's pitched rows with a six-element axis.
@@ -170,11 +176,15 @@ fn check_strided_indices(expanded: bool) {
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gpu_fused_select_expanded_zero_stride_indices() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     check_strided_indices(true);
 }
 
 #[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gpu_fused_select_nonunit_stride_indices() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     check_strided_indices(false);
 }

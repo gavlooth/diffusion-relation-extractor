@@ -175,7 +175,7 @@ fn explicit_v2_import_preserves_full_native_state_and_initializes_only_refinemen
     state.nonfinite_gradient_retries = 6;
     state.nonfinite_gradient_failures = 8;
     state.nonfinite_gradient_batch = Some(NonfiniteGradientBatch {
-        step: state.next_step, batch_hash: "v2-exhausted-batch".into(), failed_attempts: 2, plan_identity: Some("v2-plans".into())});
+        step: state.next_step, batch_hash: "v2-exhausted-batch".into(), failed_attempts: 2, plan_identity: Some("v2-plans".into()),quantity:Default::default()});
     let manifest = write_v2_source(&source, &config, &files, &source_model, &source_optimizer, &state);
     let source_manifest_hash = checksum(&source.join(MANIFEST_FILE)).unwrap();
     assert!(matches!(load_bundle(&source, &device), Err(BundleError::Format(message)) if message.contains("--import-v2")));
@@ -405,7 +405,7 @@ fn v3_import_case(device:&Device) {
         token_learning_rate:Some(TokenLearningRateSchedule {start_consumed_tokens:10000,peak_learning_rate:0.0002,warmup_tokens:5000}),
         continue_learning_rate:false});
     state.nonfinite_gradient_batch=Some(NonfiniteGradientBatch {step:state.next_step,batch_hash:"must-not-transfer".into(),
-        failed_attempts:1,plan_identity:Some("exact-v3-plan".into())});
+        failed_attempts:1,plan_identity:Some("exact-v3-plan".into()),quantity:Default::default()});
     write_v3_source(&source,&config,&files,&model,&optimizer,&state);
     let rejected=root.join("pending-rejected");
     assert!(matches!(import_v3_bundle(&source,&rejected,device),

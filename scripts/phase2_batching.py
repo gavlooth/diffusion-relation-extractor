@@ -8,7 +8,7 @@ import statistics
 import subprocess
 import time
 
-from prod_tune import ROOT, run_guarded, RESERVE_BYTES, STOP_BYTES
+from prod_tune import ROOT, require_stopped, run_guarded, RESERVE_BYTES, STOP_BYTES
 
 RUN = ROOT / "runs/prod"
 SERVICE = "dre-prod-training.service"
@@ -85,12 +85,6 @@ def gpu_statistics(path):
             "idle_share": sum(value == 0 for value in values) / len(values) if values else None,
             "idle_definition": "utilization.gpu == 0 at 500ms samples"}
 
-
-def require_stopped():
-    if status()["ActiveState"] != "inactive":
-        raise SystemExit("Stop production at its real phase boundary before GPU regression/trials")
-    if subprocess.run(["pgrep", "-x", "prod_train"], capture_output=True).returncode == 0:
-        raise SystemExit("A prod_train process is already running")
 
 def regressions():
     require_stopped()
