@@ -424,6 +424,21 @@ verification: "CPU suites pass (affected tests 49 + 53; earlier full runs 176 + 
 deployment: "runs/prod/exp004-a4-20261021 from v4 import of A3 step 6073, started 21 October 09:05:40 UTC; A3 run stopped at 6073 and remains resumable. A3 reference: native F1 0.0773 at 5850, 0.0839 at 6000."
 ```
 
+```yaml
+amendment_of: EXP-004
+amendment_id: EXP-004-A5
+status: DESIGN_20261023
+user_direction: "One mentions-first chain: a document mention head guides span refinement in rounds 1–3; its top-K spans plus A3-retained spans are linked into a predicted entity bank; rounds 4–8 resolve relations through the provided-entities computational path."
+design_contract: "docs/references/a5_mentions_first.md"
+evidence: "A4h native validation,216 rows: step8250 proposed P/R/F1=0.716/0.114/0.1971,provided F1=0.4647,output-inventory span_recall=0.482. Step7650 FN1261=747 missing_span+301 wrong_boundary_or_no_answer+213 wrong_relation,pair coverage0.463. The entity inventory precedes Fact filtering but excludes retained-NO_RELATION/zero-mass rows and NONE roles; all-query coverage remains unmeasured."
+model: "Shared H1/H2 implementation: scorer on H_final with 0/1/2 extra mention attention layers and width512/1024/2048, gradients into the encoder. First compare 0 versus1 layer at width1024; expand only if useful. No H3. Fixed field levels need a reveal schedule, not HMDLM's learned-level model."
+prechecks: "Final-A4 all-query endpoint coverage, simulated proposer recall/precision versus relation F1, and faithful Fact-threshold replay; no training. Threshold tuning cannot repair the missing-span/no-pair buckets."
+training: "Import final A4 explicitly, analogous to --import-v3; mixed gold/predicted banks with source-specific known-label losses. Initial two1M-token capacity pilots, selected continuation to20M additional tokens, three component ablations, and a compute-matched unchanged-A4 control; assumptions and maximum budgets are in the design."
+selection: "Native1000 validation is development/selection only; compare mention recall/precision,proposed F1,and seconds/update. Native216 is historical context. Native test is opened only for the final selected checkpoint."
+ablations: "Mention prior on/off,reveal schedule on/off,entity-bank path on/off within one chain. Looped denoiser is a later B-versus-training-longer matched-compute candidate,not a demonstrated extraction improvement."
+execution: "A4 continues to112.2M source tokens. GPU pre-checks and sweeps wait for its endpoint; current work is CPU-only documentation. No implementation,training,checkpoint import,run inspection,or commit."
+```
+
 EXP-004-A3 above remains in source; A4 adds the circuit to its rollout without changing retention, outcome-trained remasking or the eight-call budget.
 EXP-004-A2 above is historical after A3: its wrong-now supervision, settled head and early-exit behavior are no longer in current source. Existing A2 production checkpoints/runs remain unchanged until an explicit import and deployment.
 
