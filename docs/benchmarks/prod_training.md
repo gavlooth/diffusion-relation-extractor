@@ -24,7 +24,8 @@ shared dimension (`[M,0]@[0,N]`) returned its output buffer unwritten instead of
 - `fused_select_logged_production_shapes_match_host_cuda` uses exactly the five logged source shapes: unpatched,
   141,354 of 188,472 values were wrong (all five shapes); patched, all matched the host reference exactly.
 
-So every production step used wrong boundary-candidate features and role probabilities. The NaN stops were not
+So both replayed failed batches used wrong values in their boundary-candidate features and role probabilities;
+how many other steps hit these blocks was not measured. The NaN stops were not
 reproduced in a replay, so the link to them is inferred (the unpatched kernel produces NaN when the extra reads
 reach stale memory); the next stops, or their absence, will tell. A CPU (ndarray) reference replay was not
 possible: the custom attention op has no CPU implementation.
@@ -33,6 +34,11 @@ possible: the custom attention op has no CPU implementation.
 consumed; endpoint 112,222,821 unchanged), binary `be3aa8d7…` (both fixes, batched coupling loss, non-finite
 batch exclusion), fresh kernel environment `dre-a4g-20261022` so no kernel or tuning result from the old code is
 reused. Validations before the fix: proposed F1 0.1443 at 6750, **0.1490 at 6900**.
+
+**First results.** 133 updates (6921–7053) with no non-finite gradient attempt and no gradient spike; before the
+fix there were 17 non-finite attempts in 1,061 updates. At that old rate, 133 clean updates would happen by
+chance about 12% of the time, so this supports the fix but does not yet settle it. Proposed F1 **0.1545 at 7050**.
+The exclusion path has not yet fired in production.
 
 ## Automatic resume watchdog, 22 October 2026
 
