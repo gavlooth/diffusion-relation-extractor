@@ -57,7 +57,7 @@ fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
         "training_exploration":{"probability":config.train.refinement_exploration_probability,
             "seed":config.train.refinement_exploration_seed,"seed_contract":config.train.refinement_exploration_seed_contract}});
     if config.is_a5(){
-        policy["version"]=serde_json::json!(9);
+        policy["version"]=serde_json::json!(10);
         policy["candidate_policy"]=serde_json::json!("length_scaled_mentions_first_exp004_a5_20261023");
         policy["refinement"]["rounds"]=serde_json::json!(config.denoiser.refinement_steps);
         policy["refinement"]["acceptance"]=serde_json::json!("ten_live_calls_span_layout1_to3_pair_layout4_to10");
@@ -67,6 +67,7 @@ fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
         policy["joint_circuit"]["proposals"]=serde_json::json!("span_rounds_marginalize_relation_then_retained;pair_rounds_provided_endpoints");
         policy["mention_head"]=serde_json::json!(config.mention_head);
         policy["mentions_first"]=serde_json::json!(config.mentions_first);
+        policy["predicted_entity_selection"]=serde_json::json!("per_document_retained_span_first_then_maximum_head_score_then_earliest_raw_start_end");
     }else{
         // Legacy A4 fingerprints predate explicit per-block configs; omit the new absent field.
         policy["encoder"]["backbone"].as_object_mut().expect("encoder backbone object").remove("block_configs");
@@ -595,11 +596,19 @@ mod tests {
         let mut a5=a4.clone();a5.model=crate::config::A5_MODEL.into();a5.learned_output_policy=crate::config::A5_LEARNED_OUTPUT_POLICY.into();
         a5.denoiser.refinement_steps=10;a5.denoiser.max_refinement_steps=10;
         a5.mentions_first.prior_on=true;a5.mentions_first.schedule_on=true;a5.mentions_first.entity_bank_on=true;
+        a5.mentions_first.max_predicted_entities=Some(32);
         let policy=posterior_policy(&a5);
-        assert_eq!(policy["version"],9);
+        assert_eq!(policy["version"],10);
         assert_eq!(policy["candidate_policy"],"length_scaled_mentions_first_exp004_a5_20261023");
         assert_eq!(policy["refinement"]["rounds"],10);
         assert_eq!(policy["refinement"]["inference"],"spans1-3_bankfixed_pairs4-10_global_embeddings");
+        assert_eq!(policy["mentions_first"]["max_predicted_entities"],32);
+        assert_eq!(policy["predicted_entity_selection"],
+            "per_document_retained_span_first_then_maximum_head_score_then_earliest_raw_start_end");
+        let capped_hash=posterior_policy_sha256(&a5);
+        a5.mentions_first.max_predicted_entities=None;
+        assert_ne!(capped_hash,posterior_policy_sha256(&a5),"old uncapped calibration cannot be reused");
+        a5.mentions_first.max_predicted_entities=Some(32);
         let hash=posterior_policy_sha256(&a5);a5.mentions_first.prior_on=false;
         assert_ne!(hash,posterior_policy_sha256(&a5));
         // Historical A4 policy from commit 7a358e896e453de10d2e94c6fed0deb16821a1bd,

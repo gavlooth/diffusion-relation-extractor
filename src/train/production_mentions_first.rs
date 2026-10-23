@@ -104,25 +104,32 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         boundary_gold:&boundary,omitted_gold:&omitted,provided:false,profile_context:profile::Context::default()},None)?;
     add_heads(&mut result,heads,document_weight);
     phase("a5_rounds_1_3_learned_heads",device,||serde_json::json!({}));
-    let bank=match crate::mentions_first::predicted_bank(model,&layout,&context,&source_documents,&decoded,&refinement.retained) {
+    let bank=match crate::mentions_first::predicted_bank(model,&layout,&context,&source_documents,&decoded,&refinement.retained,
+        config.mentions_first.max_predicted_entities) {
         Ok(bank)=>bank,
         Err(crate::mentions_first::MentionBankError::NonfiniteLinks)=>{
             result.total=Tensor::full([1],f32::NAN,device);return Ok(result);
         },
         Err(error)=>return Err(error.to_string()),
     };
-    phase("a5_linking_predicted_bank",device,||serde_json::json!({"union_mentions":bank.counts.union,"head_only":bank.counts.head_only,
-        "retained_only":bank.counts.retained_only,"overlap":bank.counts.overlap,"linked_entities":bank.counts.linked_entities,
+    phase("a5_linking_predicted_bank",device,||serde_json::json!({"union_mentions_before_cap":bank.counts.union,
+        "head_only_before_cap":bank.counts.head_only,"retained_only_before_cap":bank.counts.retained_only,
+        "overlap_before_cap":bank.counts.overlap,"linked_entities_before_cap":bank.counts.linked_entities,
+        "union_mentions_after_cap":bank.counts.union-bank.counts.dropped_mentions,"linked_entities_after_cap":bank.entities.len(),
+        "capped_documents":bank.counts.capped_documents,"dropped_entities":bank.counts.dropped_entities,"dropped_mentions":bank.counts.dropped_mentions,
         "link_pairs":bank.link_batch.pairs().len(),"link_logits":bank.link_logits.dims(),
         "documents":documents.iter().map(|document| {
             let owned=|row:usize,doc:usize|row==document.row&&doc==document.document;
             let mentions=bank.link_batch.mentions();
             serde_json::json!({"example":document.example,"row":document.row,"document":document.document,
-                "union_mentions":bank.mentions.iter().filter(|mention|owned(mention.row,mention.document)).count(),
-                "linked_entities":bank.entities.iter().filter(|entity|owned(entity.row,entity.document)).count(),
+                "union_mentions_before_cap":bank.mentions.iter().filter(|mention|owned(mention.row,mention.document)).count(),
+                "union_mentions_after_cap":bank.mentions.iter().filter(|mention|owned(mention.row,mention.document)&&mention.kept).count(),
+                "linked_entities_before_cap":bank.linked_entities_before_cap[document.row][document.document],
+                "linked_entities_after_cap":bank.entities.iter().filter(|entity|owned(entity.row,entity.document)).count(),
                 "link_pairs":bank.link_batch.pairs().iter().filter(|&&(left,_)|owned(mentions[left].row,mentions[left].document)).count()})
         }).collect::<Vec<_>>()}));
-    result.predicted_bank_counts=[bank.counts.head_only,bank.counts.retained_only,bank.counts.overlap,bank.counts.union,bank.counts.linked_entities];
+    result.predicted_bank_counts=[bank.counts.head_only,bank.counts.retained_only,bank.counts.overlap,bank.counts.union,bank.counts.linked_entities,
+        bank.counts.capped_documents,bank.counts.dropped_entities,bank.counts.dropped_mentions];
     let identities=bank.link_batch.mentions().iter().map(|mention| {
         let document=documents.iter().find(|document|document.row==mention.row&&document.document==mention.document).expect("union document");
         head_targets::entity_identity(&examples[document.example].record,std::iter::once((mention.byte_start,mention.byte_end))).known()
@@ -146,55 +153,66 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     phase("a5_rounds_1_3_batch_loss",device,||serde_json::json!({}));
     let continuation=consumed_tokens.saturating_sub(config.mentions_first.continuation_start_tokens);
     let (bank_documents,supplied)=mixed_bank(examples,&documents,&context,&bank,rng_seed,step,occurrence_offset,continuation,&mut result);
-    let plan=SlotPlan::new(&layout.host,&bank_documents,&Candidates::AllOrderedPairs).map_err(|error|error.to_string())?;
-    let pair_slots=dre_relations::query_axis_bucket(plan.slots_per_row());
-    let plan=plan.with_slot_padding(pair_slots);
-    result.slots+=plan.slot_count();
-    phase("a5_pair_plan",device,||serde_json::json!({"batch":plan.batch(),"slots_per_row":plan.slots_per_row(),"slot_count":plan.slot_count(),
-        "documents":documents.iter().map(|document| {
+    // Pair counts are known only after linking. Keep each physical source row's pair axis independent.
+    for row in 0..layout.host.batch() {
+        let source=documents.iter().filter(|document|document.row==row).map(|document|PackedDocument {
+            example:document.example,row:0,document:document.document,first_token:document.first_token,
+            queries:document.queries.clone(),provided:true,
+        }).collect::<Vec<_>>();
+        if source.is_empty() {continue;}
+        let plan=pair_row_plan(&layout.host,&bank_documents,row)?;
+        result.slots+=plan.slot_count();
+        phase("a5_pair_plan",device,||serde_json::json!({"source_row":row,"batch":plan.batch(),
+            "slots_per_row":plan.slots_per_row(),"slot_count":plan.slot_count(),
+            "documents":documents.iter().filter(|document|document.row==row).map(|document| {
             let predicted=bank.documents[document.row][document.document].entities.len();
             let entities=bank_documents[document.row][document.document].entities.len();
             serde_json::json!({"example":document.example,"row":document.row,"document":document.document,
                 "gold_bank":refinement_rng::gold_bank(&examples[document.example],rng_seed,step,occurrence_offset+document.example,continuation),
                 "predicted_entities":predicted,"bank_entities":entities,
-                "pair_rows":plan.rows()[document.row].iter().filter(|slot|slot.document==document.document).count()})
+                "pair_rows":plan.rows()[0].iter().filter(|slot|slot.document==document.document).count()})
         }).collect::<Vec<_>>()}));
-    if plan.slot_count()>0 {
-        let context=context.for_plan(&plan)?;let slots=plan.tensors(device);let pairs=model.pair_features(&encoded,&slots);
-        phase("a5_pair_features",device,||serde_json::json!({"pairs":pairs.pairs.dims()}));
-        let documents=pair_documents(&documents,&plan);
+        let documents=pair_documents(&source,&plan);
+        let supplied=supplied.iter().filter(|entity|entity.row==row).cloned().map(|mut entity| {entity.row=0;entity}).collect::<Vec<_>>();
+        let context=context.slot_view(row,0..source_plan.slots_per_row()).for_plan(&plan)?;
         let observed=bank_observations(&plan,&context,&supplied)?;
+        let PairTargets {annotations:targets,coupling:coupling_targets,spans:coupling_spans}=
+            pair_targets(config,examples,&documents,&plan,&context,&supplied,&observed,&mut result);
+        if plan.slot_count()==0 {continue;}
+        let slots=plan.tensors(device);let pairs=model.pairs.forward(context.h_final.clone(),&slots);
+        let cache=cache.row_view(row);
+        let source_documents=source_documents.iter().filter(|document|document.row==row)
+            .map(|document|SourcePointerDocument {row:0,..*document}).collect::<Vec<_>>();
+        phase("a5_pair_features",device,||serde_json::json!({"source_row":row,"pairs":pairs.pairs.dims()}));
         let flips=refinement_rng::window_flips(config,examples,&documents,&plan,step,occurrence_offset,3,10,device);
         let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,
             context:&context,observed:&observed,exploration_flips:Some(&flips)},&config.schedule(),&config.train.denoiser,
             &model.refinement_decider,config.no_relation_label(),RefinementWindow {first_round:3,end_round:10,spans_only:false},None)?;
         check_rollout(&refinement,step,"relations")?;
-        phase("a5_rounds_4_10_forward",device,||serde_json::json!({"rounds":refinement.rounds.len(),"batch":plan.batch(),
+        phase("a5_rounds_4_10_forward",device,||serde_json::json!({"source_row":row,"rounds":refinement.rounds.len(),"batch":plan.batch(),
             "slots_per_row":plan.slots_per_row(),"tokens":plan.tokens()}));
-        let PairTargets {annotations:targets,coupling:coupling_targets,spans:coupling_spans}=
-            pair_targets(config,examples,&documents,&plan,&context,&supplied,&observed,&mut result);
         let indices=(0..documents.len()).collect::<Vec<_>>();
         let mut policy_gold=remask_targets::gold_fields(&context,&targets,&remask_targets::PolicySpans::new(),&indices,&documents,examples,&observed,plan.slots_per_row());
         for gold in &mut policy_gold {gold.relations_only();}
         add_policy(&mut result,remask_targets::document_objective(&refinement,&context,&slots,&policy_gold,profile::Context::default())?,3,document_weight);
-        phase("a5_rounds_4_10_policy_objective",device,||serde_json::json!({}));
+        phase("a5_rounds_4_10_policy_objective",device,||serde_json::json!({"source_row":row}));
         let boundary=learned_heads::BoundaryGoldSpans::new();
         let mut heads=learned_heads::mentions_first_objective(learned_heads::LearnedHeadInputs {model,config,plan:&plan,pairs:&pairs,
             context:&context,refinement:&refinement,examples,documents:&documents,source_documents:&source_documents,boundary_gold:&boundary,
             omitted_gold:&omitted,provided:true,profile_context:profile::Context::default()},Some(&supplied))?;
-        phase("a5_rounds_4_10_learned_heads",device,||serde_json::json!({}));
+        phase("a5_rounds_4_10_learned_heads",device,||serde_json::json!({"source_row":row}));
         if let Some(rank)=heads.rank_cache.take() {
             let mut rngs=documents.iter().filter(|document|!document.queries.is_empty()).map(|document|
                 StdRng::seed_from_u64(refinement_rng::stream_seed(rng_seed,step,occurrence_offset+document.example,
                     &examples[document.example],7))).collect::<Vec<_>>();
-            result.energy=crate::guidance::energy_training_losses(&model.energy,config,rank.local_energy,&plan,&targets,rank.proposal,&mut rngs)?
+            result.energy=result.energy+crate::guidance::energy_training_losses(&model.energy,config,rank.local_energy,&plan,&targets,rank.proposal,&mut rngs)?
                 .sum()*(document_weight*config.train.energy_rank_weight);
         }
-        phase("a5_rounds_4_10_energy",device,||serde_json::json!({}));
+        phase("a5_rounds_4_10_energy",device,||serde_json::json!({"source_row":row}));
         add_heads(&mut result,heads,document_weight);
         let mut merged=CouplingGoldHost::default();
         for document in &documents {coupling_gold(&context,&coupling_targets,&coupling_spans,document,&observed,&mut merged);}
-        result.coupling_known_queries=merged.weight.len();
+        let coupling_known_queries=merged.weight.len();result.coupling_known_queries+=coupling_known_queries;
         if !merged.weight.is_empty()&&config.train.coupling_loss_weight>0.0 {
             let groups=merged.weight.len();
             let gold=GoldCombinations::from_host_weighted(merged.owners,merged.values,merged.group,groups,merged.weight,device);
@@ -205,13 +223,14 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
             }
             result.supervised+=groups;
         }
-        phase("a5_rounds_4_10_coupling",device,||serde_json::json!({"coupling_known_queries":result.coupling_known_queries}));
+        phase("a5_rounds_4_10_coupling",device,||serde_json::json!({"source_row":row,"coupling_known_queries":coupling_known_queries}));
         let loss_documents=documents.iter().map(|document|QueryLossDocument {row:document.row,queries:document.queries.clone(),
             pointer_alternatives:vec![std::array::from_fn(|_|Vec::new());document.queries.len()],pointer_weights:vec![[0.0;4];document.queries.len()],mentions:Vec::new()}).collect::<Vec<_>>();
         let mut rngs=document_rngs(examples,&documents,rng_seed,step,occurrence_offset,6);
         let loss=model.denoiser.joint_query_batch_loss(refinement,&context,&targets,&loss_documents,&config.schedule(),&mut rngs,SOURCE_BOUNDARY_LOSS_CHUNK);
-        result.relation=loss.relation*document_weight;result.evidence=loss.evidence*(document_weight*config.train.denoiser.evidence_loss_weight);
-        phase("a5_rounds_4_10_batch_loss",device,||serde_json::json!({}));
+        result.relation=result.relation+loss.relation*document_weight;
+        result.evidence=result.evidence+loss.evidence*(document_weight*config.train.denoiser.evidence_loss_weight);
+        phase("a5_rounds_4_10_batch_loss",device,||serde_json::json!({"source_row":row}));
     }
     result.total=result.relation.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
         +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
@@ -235,6 +254,13 @@ fn check_rollout(refinement:&QueryRefinement,step:usize,layout:&str)->Result<(),
 fn document_rngs(examples:&[ProductionExample],documents:&[PackedDocument],seed:u64,step:usize,occurrence_offset:usize,stream:u64)->Vec<StdRng> {
     documents.iter().map(|document|StdRng::seed_from_u64(refinement_rng::stream_seed(seed,step,occurrence_offset+document.example,
         &examples[document.example],stream))).collect()
+}
+
+fn pair_row_plan(layout:&DocumentLayout,banks:&[Vec<DocumentEntities>],row:usize)->Result<SlotPlan,String> {
+    let source=DocumentLayout::packed(vec![layout.documents_per_row()[row].clone()],layout.tokens());
+    let plan=SlotPlan::new(&source,&[banks[row].clone()],&Candidates::AllOrderedPairs).map_err(|error|error.to_string())?;
+    let slots=dre_relations::pair_axis_bucket(plan.slots_per_row());
+    Ok(plan.with_slot_padding(slots))
 }
 
 type SpanSupervision=(Vec<QuerySupervision>,remask_targets::PolicySpans);

@@ -7,7 +7,7 @@ use dre_relations::{Candidates,DocumentEntities,Entity,SlotPlan,TokenSpan};
 use dre_relations::mention_head::ScoredMention;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::remask::RetainedAnswer;
-use dre_relations::same_entity::{LinkBatch,LinkMention,link_groups};
+use dre_relations::same_entity::{LinkBatch,LinkMention,LinkedEntity,link_groups};
 use serde::Serialize;
 use crate::RelationExtractor;
 #[derive(Debug)]
@@ -48,12 +48,15 @@ pub struct UnionMention {
     pub token_start:usize,pub token_end:usize,
     pub head_score:Option<f32>,
     pub retained:Vec<RetainedMentionRecord>,
+    /// Whether this full-union mention belongs to an entity selected for relation rounds and output.
+    pub kept:bool,
 }
 
 #[derive(Clone,Debug,Default,Serialize)]
 pub struct MentionBankCounts {
     pub head_only:usize,pub retained_only:usize,pub overlap:usize,
     pub union:usize,pub linked_entities:usize,
+    pub capped_documents:usize,pub dropped_entities:usize,pub dropped_mentions:usize,
 }
 
 #[derive(Clone,Debug,Serialize)]
@@ -65,6 +68,7 @@ pub struct PredictedEntity {
 pub struct PredictedEntityBank {
     pub documents:Vec<Vec<DocumentEntities>>,
     pub entities:Vec<PredictedEntity>,
+    pub linked_entities_before_cap:Vec<Vec<usize>>,
     pub mentions:Vec<UnionMention>,
     pub link_batch:LinkBatch,
     pub link_logits:Tensor<1>,
@@ -89,7 +93,7 @@ impl PredictedEntityBank {
     }
 }
 
-/// Deduplicate only exact document-local byte intervals. Retained records are never score-averaged or capped.
+/// Deduplicate only exact document-local byte intervals. Keep every retained record before entity selection.
 pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],
     retained:&RetainedAnswer,horizon:usize)->Result<Vec<UnionMention>,String> {
     let [batch,queries,_]=retained.filled.dims();
@@ -106,7 +110,7 @@ pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocu
         let span=candidate.span;let key=(span.row,span.document,candidate.raw_start,candidate.raw_end);
         let (token_start,token_end)=canonical(key.0,key.1,key.2,key.3)?;
         let entry=merged.entry(key).or_insert_with(||UnionMention {row:key.0,document:key.1,raw_start:key.2,raw_end:key.3,
-            token_start,token_end,head_score:None,retained:Vec::new()});
+            token_start,token_end,head_score:None,retained:Vec::new(),kept:true});
         let score=candidate.score as f32;
         if entry.head_score.is_none_or(|old|score>old) {entry.head_score=Some(score);}
     }
@@ -134,7 +138,7 @@ pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocu
             if raw_start>=raw_end||source.text.get(raw_start..raw_end).is_none() {return Err("retained mention is not a nonempty UTF-8 source interval".into());}
             let (token_start,token_end)=canonical(row,document,raw_start,raw_end)?;
             let entry=merged.entry((row,document,raw_start,raw_end)).or_insert_with(||UnionMention {row,document,raw_start,raw_end,
-                token_start,token_end,head_score:None,retained:Vec::new()});
+                token_start,token_end,head_score:None,retained:Vec::new(),kept:true});
             let age=ages[flat*4+field];let statistic_start=flat*72+12+role*24;
             entry.retained.push(RetainedMentionRecord {query,role,writing_round:3usize.saturating_sub((age*horizon as f32).round() as usize),
                 age,token_start:start_token,token_end:end_token+1,start_byte,end_byte,
@@ -144,10 +148,37 @@ pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocu
     Ok(merged.into_values().collect())
 }
 
+/// Select linked entities independently per document, without changing the full-union linker loss.
+fn cap_entity_groups(mut groups:Vec<LinkedEntity>,mentions:&[UnionMention],limit:Option<usize>)
+    ->(Vec<LinkedEntity>,usize,usize,usize) {
+    let Some(limit)=limit else {return (groups,0,0,0);};
+    let priority=|group:&LinkedEntity| {
+        let retained=group.mentions.iter().any(|&index|!mentions[index].retained.is_empty());
+        let score=group.mentions.iter().filter_map(|&index|mentions[index].head_score).max_by(f32::total_cmp);
+        let earliest=group.mentions.iter().map(|&index|(mentions[index].raw_start,mentions[index].raw_end)).min().unwrap();
+        (retained,score.unwrap_or(f32::NEG_INFINITY),earliest)
+    };
+    groups.sort_by(|left,right| {
+        let a=priority(left);let b=priority(right);
+        (left.row,left.document).cmp(&(right.row,right.document))
+            .then_with(||b.0.cmp(&a.0)).then_with(||b.1.total_cmp(&a.1)).then_with(||a.2.cmp(&b.2))
+    });
+    let mut counts=BTreeMap::<(usize,usize),usize>::new();
+    let mut capped_documents=0;let mut dropped_entities=0;let mut dropped_mentions=0;
+    groups.retain(|group| {
+        let count=counts.entry((group.row,group.document)).or_default();*count+=1;
+        if *count<=limit {return true;}
+        capped_documents+=usize::from(*count==limit+1);
+        dropped_entities+=1;dropped_mentions+=group.mentions.len();false
+    });
+    (groups,capped_documents,dropped_entities,dropped_mentions)
+}
+
 /// Freeze the round-three union into an ordinary distinct ordered-pair provided plan, with no gold input.
 pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&SourcePointerContext,
-    documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],retained:&RetainedAnswer)->Result<PredictedEntityBank,MentionBankError> {
-    let mentions=mention_union(context,documents,head,retained,10)?;
+    documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],retained:&RetainedAnswer,
+    max_predicted_entities:Option<usize>)->Result<PredictedEntityBank,MentionBankError> {
+    let mut mentions=mention_union(context,documents,head,retained,10)?;
     let links=mentions.iter().map(|mention| {
         let source=documents.iter().find(|source|source.row==mention.row&&source.document==mention.document)
             .ok_or_else(||"head mention source document is missing".to_string())?;
@@ -160,9 +191,15 @@ pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&Sour
     let probabilities=burn::tensor::activation::sigmoid(link_logits.clone()).to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
     if probabilities.iter().any(|value|!value.is_finite()) {return Err(MentionBankError::NonfiniteLinks);}
     let groups=link_groups(&link_batch,&probabilities);
+    let linked_entities=groups.entities.len();
+    let mut linked_entities_before_cap=layout.host.documents_per_row().iter().map(|documents|vec![0;documents.len()]).collect::<Vec<_>>();
+    for group in &groups.entities {linked_entities_before_cap[group.row][group.document]+=1;}
+    let (groups,capped_documents,dropped_entities,dropped_mentions)=cap_entity_groups(groups.entities,&mentions,max_predicted_entities);
+    for mention in &mut mentions {mention.kept=false;}
     let mut bank_documents=layout.host.documents_per_row().iter().map(|documents|vec![DocumentEntities::default();documents.len()]).collect::<Vec<_>>();
-    let mut entities=Vec::with_capacity(groups.entities.len());
-    for group in groups.entities {
+    let mut entities=Vec::with_capacity(groups.len());
+    for group in groups {
+        for &index in &group.mentions {mentions[index].kept=true;}
         let first=documents.iter().find(|document|document.row==group.row&&document.document==group.document)
             .ok_or_else(||"linked entity document is missing".to_string())?.first_token;
         let entity=bank_documents[group.row][group.document].entities.len();
@@ -173,9 +210,9 @@ pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&Sour
     let counts=MentionBankCounts {head_only:mentions.iter().filter(|mention|mention.head_score.is_some()&&mention.retained.is_empty()).count(),
         retained_only:mentions.iter().filter(|mention|mention.head_score.is_none()).count(),
         overlap:mentions.iter().filter(|mention|mention.head_score.is_some()&&!mention.retained.is_empty()).count(),
-        union:mentions.len(),linked_entities:entities.len()};
+        union:mentions.len(),linked_entities,capped_documents,dropped_entities,dropped_mentions};
     let plan=SlotPlan::new(&layout.host,&bank_documents,&Candidates::AllOrderedPairs).map_err(|error|error.to_string())?;
-    Ok(PredictedEntityBank {documents:bank_documents,entities,mentions,link_batch,link_logits,plan,counts})
+    Ok(PredictedEntityBank {documents:bank_documents,entities,linked_entities_before_cap,mentions,link_batch,link_logits,plan,counts})
 }
 
 #[cfg(test)]

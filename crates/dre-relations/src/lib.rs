@@ -59,7 +59,8 @@ pub use joint_circuit::{JointCircuit, JointCircuitConfig, EndpointTables, Circui
     GoldCombinations, CIRCUIT_FIELDS, CIRCUIT_FEATURES};
 pub use learned_output::{BinaryLoss,KnownBinaryTargets,LearnedOutputMlp,PreparedBinaryTargets,LEARNED_OUTPUT_CHUNK,
     LEARNED_OUTPUT_WIDTH,binary_bce,binary_bce_soft_f1,binary_output_logits,connected_components,output_row_bucket,output_row_logits,probability_entropy,symmetric_features};
-pub use plan::{Candidates, DocumentEntities, Entity, PlanError, Slot, SlotPlan, SlotTensors, TokenSpan, query_axis_bucket};
+pub use plan::{Candidates, DocumentEntities, Entity, PlanError, Slot, SlotPlan, SlotTensors, TokenSpan,
+    query_axis_bucket, pair_axis_bucket, PAIR_SLOT_GRANULE};
 pub use pointer::{PointerDenoiseOutput, PointerEndpoint, PointerFieldLoss, PointerHead, PointerLogits, PointerState, PointerStepOutput, PointerTargets, SourcePointerContext, SourcePointerDocument, SourceToken, POINTER_FIELDS, SUBJECT_START, SUBJECT_END, OBJECT_START, OBJECT_END, source_byte_bucket};
 pub use remask::{RefinementDecider,RemaskFrame,RetainedAnswer,RetainedSnapshot,
     REMASK_FIELDS,REFINEMENT_ROUNDS,REMASK_FEATURES,REMASK_FACTORS,FACTOR_FEATURES,RETAINED_FIELDS,RETAINED_STATS};

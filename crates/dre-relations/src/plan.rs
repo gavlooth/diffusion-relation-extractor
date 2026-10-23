@@ -197,6 +197,14 @@ pub fn query_axis_bucket(queries: usize) -> usize {
     if queries == 0 { 0 } else { queries.max(64).checked_next_power_of_two().expect("query axis fits usize") }
 }
 
+/// Reuse pair-round GPU compilation/autotuning shapes without rounding a row up to a power of two.
+pub const PAIR_SLOT_GRANULE:usize=128;
+
+/// Pair rows execute independently, so each nonempty row adds fewer than one granule of padding.
+pub fn pair_axis_bucket(slots:usize)->usize {
+    slots.div_ceil(PAIR_SLOT_GRANULE).checked_mul(PAIR_SLOT_GRANULE).expect("pair axis fits usize")
+}
+
 /// The slot layout of one batch. Built once on the host; [`SlotPlan::tensors`] uploads its index tensors.
 #[derive(Debug, Clone)]
 pub struct SlotPlan {

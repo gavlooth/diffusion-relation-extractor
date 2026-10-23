@@ -355,6 +355,14 @@ pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtr
         known[flat]=targets.relation_weight(flat)>0.0
             &&eligibility.is_none_or(|mask|mask.relation[flat]);
     }
+    // Singleton native targets with no posterior-filled real slots are categorical by construction.
+    // Do not infer this from tensor values: label sets and unknown model context stay soft.
+    let categorical=plan.rows().iter().enumerate().all(|(row,slots)|{
+        slots.iter().enumerate().all(|(query,_)|{
+            let flat=row*m+query;
+            targets.labels(flat).len()==1&&(eligibility.is_none()||known[flat])
+        })
+    });
     let proposal=proposal_probabilities.to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string())?;
     if eligibility.is_some(){splice_unknown_relation_context(&mut gold,&proposal,&known,r);}
     let (negative,eligible)=corrupt_plausible_graph_per_document(plan,&gold,&proposal,&known,r,rngs);
@@ -368,10 +376,22 @@ pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtr
     let device=local_energy.device();
     if active.is_empty(){return Ok(Tensor::zeros([documents],&device));}
     let context=GuidanceContext::new(config,plan,&unknown_facts(plan),&device)?;
-    let gold=Tensor::from_data(TensorData::new(gold,[b,m,r]),&device);
-    let negative=Tensor::from_data(TensorData::new(negative,[b,m,r]),&device);
-    let good=energy.forward_projected_with_factors(local_energy.clone(),gold,&context.topology,&context.soft_factors);
-    let bad=energy.forward_projected_with_factors(local_energy,negative,&context.topology,&context.soft_factors);
+    let (good,bad)=if categorical{
+        let gold_labels=(0..b*m).map(|flat|targets.labels(flat)[0] as i32).collect::<Vec<_>>();
+        // The corruption law changes one categorical label; padding never contributes a term.
+        let negative_labels=negative.chunks_exact(r).map(|values|{
+            values.iter().position(|&value|value==1.0).unwrap_or(config.no_relation_label()) as i32
+        }).collect::<Vec<_>>();
+        let gold=Tensor::<2,Int>::from_data(TensorData::new(gold_labels,[b,m]),&device);
+        let negative=Tensor::<2,Int>::from_data(TensorData::new(negative_labels,[b,m]),&device);
+        (energy.forward_projected_categorical_with_factors(local_energy.clone(),gold,&context.topology,&context.soft_factors),
+            energy.forward_projected_categorical_with_factors(local_energy,negative,&context.topology,&context.soft_factors))
+    }else{
+        let gold=Tensor::from_data(TensorData::new(gold,[b,m,r]),&device);
+        let negative=Tensor::from_data(TensorData::new(negative,[b,m,r]),&device);
+        (energy.forward_projected_with_factors(local_energy.clone(),gold,&context.topology,&context.soft_factors),
+            energy.forward_projected_with_factors(local_energy,negative,&context.topology,&context.soft_factors))
+    };
     debug_assert_eq!(good.dims(),[documents]);debug_assert_eq!(bad.dims(),[documents]);
     let count=active.len();
     let indices=Tensor::<1,Int>::from_data(TensorData::new(active,[count]),&device);
@@ -425,6 +445,91 @@ pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::ou
 #[cfg(test)]
 mod diagnostic_tests {
     use super::*;
+
+    #[test]
+    fn categorical_energy_training_equals_dense_values_gradients_and_rng_cpu(){
+        use burn::module::Param;
+        use crate::{TextConfig,OntologyConfig};
+        use dre_relations::{Candidates,DocumentEntities,Entity,GoldRelation,RelationTargets,TokenSpan};
+        use dre_relations::energy_guidance::EnergyGuidanceConfig;
+        use dre_relations::training::TargetEligibility;
+        fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{tensor.to_data().try_to_vec_as::<f32>().unwrap()}
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("unused.model".into(),"0".repeat(64),16),
+            OntologyConfig::new(vec!["NO_RELATION".into(),"toy:a".into(),"toy:b".into()],"NO_RELATION".into()));
+        config.train.energy_rank_margin=0.0;
+        config.guidance.constraint_specs=vec![OntologyConstraints::from_json(r#"{"version":1,"namespace":"toy","rules":[
+            {"id":"reverse","hard":false,"source":"test","kind":"antisymmetric","label":"toy:a"},
+            {"id":"exclude","hard":false,"source":"test","kind":"mutual_exclusion","labels":["toy:a","toy:b"],"scope":"subject"},
+            {"id":"functional","hard":false,"source":"test","kind":"cardinality","label":"toy:a","anchor":"subject","maximum":1}
+        ]}"#).unwrap()];
+        let entities=|n|DocumentEntities{entities:(0..n).map(|i|Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::packed(vec![vec![3,2],vec![2],vec![]],5),
+            &[vec![entities(3),entities(2)],vec![entities(2)],vec![]],&Candidates::AllOrderedPairs).unwrap();
+        let [b,m]=[plan.batch(),plan.slots_per_row()];
+        let device=Device::ndarray().autodiff();
+        let mut model=EnergyGuidanceConfig::new(2,3).init(&device);
+        // Label-independent dyadic energies give an exact 0.5 rank derivative and live parameter
+        // derivatives; no tolerance can hide a changed categorical gradient or corruption draw.
+        model.local.weight=Param::from_tensor(Tensor::from_data(
+            TensorData::new(vec![0.125f32,0.125,0.125,-0.25,-0.25,-0.25],[2,3]),&device));
+        model.local.bias=Some(Param::from_tensor(Tensor::full([3],0.125,&device)));
+        model.interaction.weight=Param::from_tensor(Tensor::full([3,3],0.25,&device));
+        model.rule_weights=Param::from_tensor(Tensor::zeros([4],&device));
+        let x=(0..b*m*2).map(|i|((i%7) as f32-3.0)/16.0).collect::<Vec<_>>();
+        let proposal=(0..b*m).flat_map(|_|[0.25f32,0.5,0.25]).collect::<Vec<_>>();
+        let gold=plan.rows().iter().enumerate().flat_map(|(row,slots)|{
+            slots.iter().enumerate().map(move |(query,slot)|GoldRelation{
+                row,document:slot.document,subject:slot.subject,object:slot.object,label:1+query%2,evidence:None,
+            })
+        }).collect::<Vec<_>>();
+        for explicit_eligibility in [false,true]{
+            let targets=if explicit_eligibility{
+                let mut eligibility=TargetEligibility::none(&plan);
+                for (row,slots) in plan.rows().iter().enumerate(){for query in 0..slots.len(){
+                    eligibility.relation[row*m+query]=true;
+                }}
+                RelationTargets::new_with_eligibility(&plan,&gold,3,0,0.1,eligibility).unwrap()
+            }else{RelationTargets::new(&plan,&gold,3,0,0.1).unwrap()};
+            let run=|categorical:bool|{
+                let context=Tensor::<3>::from_data(TensorData::new(x.clone(),[b,m,2]),&device).require_grad();
+                let proposal_tensor=Tensor::<3>::from_data(TensorData::new(proposal.clone(),[b,m,3]),&device).require_grad();
+                let mut streams=[13u64,17,19].into_iter().enumerate().map(|(i,seed)|{
+                    let mut rng=StdRng::seed_from_u64(seed);
+                    for _ in 0..i+3{let _=rng.random::<u64>();}rng
+                }).collect::<Vec<_>>();
+                let local=model.local.forward(context.clone());
+                let losses=if categorical{
+                    energy_training_losses(&model,&config,local,&plan,&targets,proposal_tensor.clone(),&mut streams).unwrap()
+                }else{
+                    let mut gold=vec![0.0;b*m*3];
+                    let known=(0..b*m).map(|flat|targets.relation_weight(flat)>0.0).collect::<Vec<_>>();
+                    for flat in 0..b*m{gold[flat*3+targets.labels(flat)[0]]=1.0;}
+                    if targets.eligibility().is_some(){splice_unknown_relation_context(&mut gold,&proposal,&known,3);}
+                    let (negative,eligible)=corrupt_plausible_graph_per_document(&plan,&gold,&proposal,&known,3,&mut streams);
+                    assert!(eligible.iter().all(|&value|value==1.0));
+                    let graph=GuidanceContext::new(&config,&plan,&unknown_facts(&plan),&device).unwrap();
+                    let state=|values|Tensor::from_data(TensorData::new(values,[b,m,3]),&device);
+                    let good=model.forward_projected_with_factors(local.clone(),state(gold),&graph.topology,&graph.soft_factors);
+                    let bad=model.forward_projected_with_factors(local,state(negative),&graph.topology,&graph.soft_factors);
+                    softplus(good-bad,1.0)
+                };
+                let mut observed=vec![host(losses.clone())];
+                let gradients=losses.sum().backward();
+                observed.push(host(context.grad(&gradients).unwrap()));
+                observed.push(host(model.local.weight.val().grad(&gradients).unwrap()));
+                observed.push(host(model.local.bias.as_ref().unwrap().val().grad(&gradients).unwrap()));
+                let interaction=host(model.interaction.weight.val().grad(&gradients).unwrap());
+                let rules=host(model.rule_weights.val().grad(&gradients).unwrap());
+                assert!(interaction.iter().any(|&value|value!=0.0));
+                assert!(rules.iter().any(|&value|value!=0.0));
+                observed.extend([interaction,rules]);
+                assert!(proposal_tensor.grad(&gradients).is_none());
+                (observed,streams.iter_mut().map(|rng|rng.random::<u64>()).collect::<Vec<_>>())
+            };
+            assert_eq!(run(true),run(false),"categorical rank callsite, explicit_eligibility={explicit_eligibility}");
+        }
+    }
     #[test]
     fn unknown_energy_context_uses_posterior_without_changing_known_label_sets() {
         let mut gold=vec![0.0,0.5,0.5,1.0,0.0,0.0];

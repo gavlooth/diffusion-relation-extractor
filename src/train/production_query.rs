@@ -32,8 +32,8 @@ pub(crate) struct JointObjective {
     pub replacement_known:Vec<[usize;4]>,pub replacement_positive:Vec<[usize;4]>,
     pub outcome_known:Vec<[[usize;6];2]>,pub outcome_positive:Vec<[[usize;6];2]>,pub policy_metric_counts:Tensor<2>,
     pub mention_head_bce:Tensor<1>,pub mention_head_byte:Tensor<1>,pub mention_head_positive:usize,pub mention_head_negative:usize,
-    /// Head-only, retained-only, overlap, union, and linked entity counts before any gold substitution.
-    pub predicted_bank_counts:[usize;5],
+    /// Full union/link counts, then capped documents, dropped entities and dropped mentions, before gold substitution.
+    pub predicted_bank_counts:[usize;8],
     pub policy_assignment_mismatches:usize,pub policy_assignment_queries:usize,
     pub matched:usize,pub overflow:usize,pub unavailable:usize,pub supervised:usize,
     pub unavailable_mentions:usize,
@@ -56,7 +56,7 @@ impl JointObjective {
             outcome_known:vec![[[0;6];2];rounds-1],outcome_positive:vec![[[0;6];2];rounds-1],
             policy_metric_counts:Tensor::zeros([rounds,POLICY_METRIC_COLUMNS],device),policy_assignment_mismatches:0,policy_assignment_queries:0,
             mention_head_bce:zero(),mention_head_byte:zero(),mention_head_positive:0,mention_head_negative:0,
-            predicted_bank_counts:[0;5],
+            predicted_bank_counts:[0;8],
             tokens,slots:0,matched:0,overflow:0,unavailable:0,unavailable_mentions:0,supervised:0,
             proposed_documents:0,provided_documents:0}
     }

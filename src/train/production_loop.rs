@@ -880,7 +880,13 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     std::fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
     let mut metrics = OpenOptions::new().create(true).append(true).open(options.output.join("metrics.jsonl")).map_err(|e| e.to_string())?;
     log(&mut metrics,json!({"kind":"start","resume_step":state.next_step,"precision":config.train.precision,"options":options,"validation_identity":state.validation_identity,"validation_skipped":validation_skips,"native_validation_documents":heldout.len(),"checked_diagnostic_documents":checked.len(),
-        "packing_policy":PACKING_POLICY,"phase2_execution":{"batch_power_of_two":true,"document_power_of_two":true,"token_multiple":256,"query_minimum":64,"query_power_of_two":true,"byte_class_minimum":32,"byte_class_power_of_two":true,"maximum_mode_chains":2,"loss_reduction":"per_document","loss_execution":"physical_mode","boundary_records_per_chunk":SOURCE_BOUNDARY_LOSS_CHUNK,"query_counts":"actual_document_tokens","pair_parameters":"frozen_with_input_gradients"}}))?;
+        "packing_policy":PACKING_POLICY,"phase2_execution":{"batch_power_of_two":true,"document_power_of_two":true,"token_multiple":256,
+            "query_minimum":64,"query_power_of_two":true,"query_axis_scope":if config.is_a5() {"source_rounds_1_3"} else {"all_refinement_rounds"},
+            "pair_execution":if config.is_a5() {"one_chain_per_nonempty_source_row"} else {"physical_mode"},
+            "pair_slot_granule":config.is_a5().then_some(dre_relations::PAIR_SLOT_GRANULE),
+            "byte_class_minimum":32,"byte_class_power_of_two":true,"maximum_mode_chains":(!config.is_a5()).then_some(2),
+            "loss_reduction":"per_document","loss_execution":if config.is_a5() {"source_physical_batch_pairs_per_source_row"} else {"physical_mode"},
+            "boundary_records_per_chunk":SOURCE_BOUNDARY_LOSS_CHUNK,"query_counts":"actual_document_tokens","pair_parameters":"frozen_with_input_gradients"}}))?;
     if let Some(event)=import_event {
         log(&mut metrics,json!({"kind":"exp004_import","step":state.next_step,"source":latest,"details":event}))?;
     }
@@ -1033,7 +1039,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let mut pointer_value=0.0;
         let mut mention_value=0.0;
         let mut mention_head_losses=[0.0f64;2];let mut mention_head_counts=[0usize;2];
-        let mut predicted_bank_counts=[0usize;5];
+        let mut predicted_bank_counts=[0usize;8];
         let mut energy_value=0.0;
         let mut coupling_value=0.0;let mut coupling_known_queries=0usize;
         let mut learned_losses=[0.0f64;8];let mut head_known=[0usize;8];let mut head_positive=[0usize;8];
@@ -1063,7 +1069,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         if reset_attempt {
             loss_value=0.0;relation_value=0.0;evidence_value=0.0;pointer_value=0.0;mention_value=0.0;energy_value=0.0;
             mention_head_losses=[0.0;2];mention_head_counts=[0;2];
-            predicted_bank_counts=[0;5];
+            predicted_bank_counts=[0;8];
             coupling_value=0.0;coupling_known_queries=0;
             learned_losses=[0.0;8];head_known=[0;8];head_positive=[0;8];head_gradients=[false;8];
             fact_soft_f1_value=0.0;
@@ -1347,7 +1353,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             step_metrics["mention_head_positive_intervals"]=json!(mention_head_counts[0]);
             step_metrics["mention_head_negative_intervals"]=json!(mention_head_counts[1]);
             step_metrics["predicted_bank"]=json!({"head_only":predicted_bank_counts[0],"retained_only":predicted_bank_counts[1],
-                "overlap":predicted_bank_counts[2],"union":predicted_bank_counts[3],"linked_entities":predicted_bank_counts[4]});
+                "overlap":predicted_bank_counts[2],"union":predicted_bank_counts[3],"linked_entities":predicted_bank_counts[4],
+                "kept_union":predicted_bank_counts[3]-predicted_bank_counts[7],"kept_linked_entities":predicted_bank_counts[4]-predicted_bank_counts[6],
+                "capped_documents":predicted_bank_counts[5],"dropped_entities":predicted_bank_counts[6],"dropped_mentions":predicted_bank_counts[7]});
             step_metrics["bank_training_mix"]=json!({"gold_documents":query_counts[4],"predicted_documents":query_counts[3],
                 "continuation_tokens":state.consumed_tokens.saturating_sub(tokens as u64).saturating_sub(config.mentions_first.continuation_start_tokens)});
             step_metrics["learned_head_reduction"]=json!("sum of per-document known-target means divided by logical documents; separate 3-call span and 7-call relation means; Fact BCE plus per-document soft-F1; unknown/untaken zero");

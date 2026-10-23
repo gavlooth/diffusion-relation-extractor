@@ -172,6 +172,47 @@ Core modules:
 
 **Batched energy ranking loss (EXP-004).** `guidance::energy_training_losses(&EnergyGuidance, &RelationExtractorConfig, local: Tensor<3> (attached), &SlotPlan, &RelationTargets, proposal: Tensor<3>, &mut [Rng]) -> Result<Tensor<1>, String>` replaces the earlier `energy_training_loss` and `GuidanceContext.rank_loss`. It builds one rank graph and its factors per physical mode with unknown entity facts, which keeps the earlier rank identity and is separate from the `FactOutputDecider` native canonical graph. When no role is scored (a fully observed provided mode), the `FactOutputDecider` context and the rank context are identical, so the rank loss reuses the prepared attached local projection (`FactOutputDecider` gets detached features only). When roles are scored, the `FactOutputDecider` context uses the actually decoded spans and differs, so the rank loss computes a separate `model.energy.local` forward on the original supplied pairs once per physical mode, still with the shared gold and corrupted graphs. Gold uniform label sets and known masks stay on the host, so there is no GPU round trip for gold; the proposal is read once for the whole batch; each non-empty document continues its existing RNG after the query loss. The function returns the raw per-document loss vector, with zero for ineligible documents; the root computes `sum() · energy_rank_weight / logical document count` (not a mean over eligible documents). If every document is ineligible the loss is a constant zero produced before the energy network runs, so energy parameters get no gradient entries and no Adam weight decay; in a mixed batch eligible rows are selected before the softplus and unknown inputs get zero gradient. `forward_projected`, `forward_projected_with_factors` and `discrete_energies_projected` reuse the cached local scores instead of repeating the same network forward. Tests (CPU, `tests/energy_batching.rs`): `exp004_batched_energy_matches_independent_document_values_gradients_and_rng` (independent `f64` per-document energies and finite differences for the local weights, biases, pair, rule and context terms, with unknown and padded rows masked, advanced RNG, and `loss.sum()/7`), `exp004_batched_energy_unknown_only_is_constant_zero_without_parameter_gradients_or_rng_draws`, `exp004_projected_categorical_energy_reuses_local_scores_with_changed_final_topology`.
 
+**Categorical energy memory (A5).** The shared learned-output builder passes integer label choices
+to `EnergyGuidance::output_features_categorical` in both training and inference. For each graph edge
+`(i,j)`, the pair term is gathered directly from the symmetric FP32 compatibility matrix at
+`[label_i,label_j]`; the same additive reductions put that full term on both incident queries.
+Categorical rule terms compare each factor's label index with the selected query label, preserving
+the original unary/quadratic weighting and counting a same-query quadratic term once per query.
+Neither operation constructs a one-hot label tensor. Compatibility, local-score and rule-weight
+gradients stay attached when the caller requests training features.
+Categorical and dense one-hot compatibility gradients are mathematically equal, not generally
+bit-identical. Select/scatter-add backward and matrix-multiplication backward may accumulate FP32
+contributions in different orders. The shared categorical calls also serve A4, whose training
+gradients can therefore differ in their last bits; this is not a bit-identical optimizer trajectory.
+
+
+The ranking-loss caller chooses `forward_projected_categorical_with_factors` only when target
+metadata proves every real slot has one native label and no slot receives unknown posterior
+context. The corruption law and document RNG draws are unchanged. Multiple-label targets and
+unknown posterior context always keep `forward_projected_with_factors`; soft output features and
+analytic guidance also retain their existing polynomial path. There is no tensor-value test that
+silently converts a soft distribution into a categorical label.
+
+With `C` label classes and `E = Σ_d P_d(4N_d−7)/2` unique entity-sharing edges for complete ordered
+pair plans (`P_d=N_d(N_d−1)`), each former `[E,C]` FP32 edge intermediate required `4EC` bytes.
+The selected edge terms now require `4E` bytes plus `O(E)` integer selectors; no `[E,C]` edge
+tensor remains on the categorical path. Local scores `[B,M,C]`, compatibility `[C,C]`, topology
+and factor indices still exist: total tensor storage changes from
+`O(BMC+C²+EC+F)` to `O(BMC+C²+E+F)`, with `F` the expanded rule-factor count.
+For 106 entities and 1,024 classes, `E=2,320,605`: one former edge intermediate was
+9,505,198,080 bytes, versus 9,282,420 bytes for the selected FP32 terms. These are tensor-size
+formulas, not a measurement of backend peak allocation.
+
+CPU regressions compare categorical output features and projected energies with the dense one-hot
+path, including actual local-weight, bias, compatibility, rule-weight and input gradients, packed
+documents, repeated labels, duplicate/same-query rule terms and physical padding. Their dyadic
+fixtures use exact equality; that does not establish bit equality for arbitrary FP32 gradient sums.
+`guidance::diagnostic_tests::categorical_energy_training_equals_dense_values_gradients_and_rng_cpu`
+also compares the migrated ranking-loss caller with the dense law, including advanced RNG
+continuation, both implicit and explicit all-real target eligibility, and detached proposals.
+Run `cargo test -p dre-relations --lib energy_guidance -- --test-threads=1` and
+`cargo test --lib guidance -- --test-threads=1`.
+
 Config:
 
 - `energy`: model dimensions, checkpointed parameters;

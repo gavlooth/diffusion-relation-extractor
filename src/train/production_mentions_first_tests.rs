@@ -17,6 +17,7 @@ fn host_bank(example:&ProductionExample,device:&Device)->(Vec<PackedDocument>,So
     let plan=SlotPlan::new(&layout,&documents,&Candidates::AllOrderedPairs).unwrap();
     let bank=PredictedEntityBank {documents,entities:spans.iter().enumerate().map(|(entity,&span)|PredictedEntity {
         row:0,document:0,entity,id:format!("predicted_{entity}"),mentions:vec![span]}).collect(),mentions:Vec::new(),
+        linked_entities_before_cap:vec![vec![2]],
         link_batch:LinkBatch::within_documents(Vec::new()).unwrap(),link_logits:Tensor::zeros([0],device),plan,counts:MentionBankCounts::default()};
     (vec![PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..2,provided:false}],context,bank)
 }
@@ -63,6 +64,41 @@ fn exp004_a5_partial_pairs_and_proposal_failures_remain_unknown_cpu() {
     let observed=bank_observations(&bank.plan,&context,&missed).unwrap();
     let targets=pair_targets(&config,&[example],&documents,&bank.plan,&context,&missed,&observed,&mut result).annotations;
     assert!((0..2).all(|query|targets.relation_weight(query)==0.0));assert_eq!(result.unavailable,1);
+}
+
+#[test]
+fn exp004_a5_dropped_entity_makes_gold_unavailable_even_when_no_pair_survives_cpu() {
+    let (example,config)=super::super::exp004_tests::example();let device=Device::ndarray();
+    let (documents,context,mut bank)=host_bank(&example,&device);
+    bank.documents[0][0].entities.truncate(1);bank.entities.truncate(1);
+    let layout=DocumentLayout::one_document_per_row(&[example.tokenized.len()],example.tokenized.len());
+    let plan=SlotPlan::new(&layout,&bank.documents,&Candidates::AllOrderedPairs).unwrap();
+    let documents=pair_documents(&documents,&plan);
+    let supplied=bank.entities.iter().map(|entity|ProvidedEntity {row:0,document:0,entity:entity.entity,id:entity.id.clone(),
+        mentions:entity.mentions.clone(),facts:None}).collect::<Vec<_>>();
+    let mut result=JointObjective::zero_rounds(&device,0,10);
+    let targets=pair_targets(&config,&[example.clone()],&documents,&plan,&context,&supplied,&[],&mut result).annotations;
+    assert_eq!(plan.slot_count(),0);assert_eq!(targets.tensors(&device).weights.dims(),[1,0]);
+    assert_eq!(result.unavailable,example.record.relations.len());
+    assert_eq!(result.supervised,0,"dropping a gold endpoint must not generate a negative relation target");
+}
+
+#[test]
+fn exp004_a5_pair_padding_is_independent_for_unequal_rows_and_reuses_128_slot_shapes_cpu() {
+    let device=Device::ndarray();
+    let layout=DocumentLayout::packed(vec![vec![3],vec![3],vec![]],3);
+    let document=|count|DocumentEntities {entities:(0..count).map(|_|Entity::provided(vec![dre_relations::TokenSpan::new(0,1)])).collect()};
+    let banks=vec![vec![document(32)],vec![document(2)],vec![]];
+    let plans=(0..2).map(|row|pair_row_plan(&layout,&banks,row).unwrap()).collect::<Vec<_>>();
+    assert_eq!(plans.iter().map(SlotPlan::slots_per_row).collect::<Vec<_>>(),vec![1024,128]);
+    let real=plans.iter().map(SlotPlan::slot_count).sum::<usize>();
+    let padded=plans.iter().map(SlotPlan::slots_per_row).sum::<usize>();
+    assert_eq!(real,994);assert!(padded<real+2*dre_relations::PAIR_SLOT_GRANULE);
+    assert_eq!(dre_relations::pair_axis_bucket(0),0);
+    assert_eq!(dre_relations::pair_axis_bucket(128),128);
+    assert_eq!(dre_relations::pair_axis_bucket(129),256);
+    assert_eq!(plans[1].tensors(&device).slot_valid.dims()[1],128);
+    assert_eq!(pair_row_plan(&layout,&banks,2).unwrap().slots_per_row(),0,"empty execution rows allocate no pair slots");
 }
 
 #[test]
@@ -126,6 +162,26 @@ fn forward(model:&RelationExtractor,config:&RelationExtractorConfig,example:&Pro
     step:usize,consumed:u64,device:&Device)->JointObjective {
     device.seed(seed(17,step,0));
     phase2_objective(model,config,std::slice::from_ref(example),physical,step,17,consumed,0,3,1,device).unwrap()
+}
+
+#[test]
+fn exp004_a5_pair_rollouts_keep_second_source_row_documents_and_gradients_cpu() {
+    let device=Device::ndarray().autodiff();let (first,config,model,mut physical)=full_fixture(&device);
+    let mut second=first.clone();
+    second.record.id=(0..10000).map(|index|format!("a5-second-row-{index}")).find(|id| {
+        let mut candidate=second.clone();candidate.record.id=id.clone();
+        refinement_rng::gold_bank(&candidate,17,0,1,0)
+    }).unwrap();
+    physical.placement=vec![vec![0],vec![1],vec![],vec![]];
+    let objective=phase2_objective(&model,&config,&[first,second],&physical,0,17,0,0,3,2,&device).unwrap();
+    assert_eq!(objective.provided_documents,2);assert_eq!(objective.proposed_documents,0);
+    assert_eq!(objective.slots,16,"four source queries plus two independent six-pair gold rows");
+    assert_eq!(objective.unavailable,0);
+    assert!(host(objective.total.clone())[0].is_finite());
+    let gradients=GradientsParams::from_grads(objective.total.backward(),&model);
+    assert!(any_gradient(&model.encoder,&gradients));
+    assert!(any_gradient(&model.denoiser,&gradients));
+    assert!(any_gradient(&model.fact_output_decider,&gradients));
 }
 
 #[test]

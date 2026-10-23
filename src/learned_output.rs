@@ -304,13 +304,9 @@ pub fn prepare_head_batch_observed(model:&RelationExtractor,config:&RelationExtr
             let predicted=Tensor::<3,Bool>::from_data(TensorData::new(predicted,[b,m,1]),&device).expand(pairs.pairs.dims());
             pairs.pairs.clone().mask_where(predicted,decoded)
         };
-    let categorical_indices=int(labels.iter().enumerate().map(|(flat,&label)|{
-        debug_assert!(label<r);gpu_index(flat*r+label,b*m*r)
-    }).collect(),b*m*r,&pair_context.device());
-    let categorical=Tensor::<1>::zeros([b*m*r],&pair_context.device())
-        .select_assign(0,categorical_indices,Tensor::ones([b*m],&pair_context.device()),IndexingUpdateOp::Assign).reshape([b,m,r]);
-    let (local,terms)=if provided.is_some(){model.energy.output_features(pair_context.clone(),categorical,&graph.topology,&graph.factors)}
-        else{model.energy.valid().output_features(pair_context.clone(),categorical,&graph.topology,&graph.factors)};
+    let categorical=int(labels.iter().map(|&label|gpu_index(label,r)).collect(),r,&pair_context.device()).reshape([b,m]);
+    let (local,terms)=if provided.is_some(){model.energy.output_features_categorical(pair_context.clone(),categorical,&graph.topology,&graph.factors)}
+        else{model.energy.valid().output_features_categorical(pair_context.clone(),categorical,&graph.topology,&graph.factors)};
     dre_core::profile::memory_phase("heads_energy_output_features",&device,||serde_json::json!({"local":local.dims(),"terms":terms.dims(),
         "energy_edges":graph.topology.edge_count(),"labels":r}).to_string());
     let full_local_energy=local.clone();

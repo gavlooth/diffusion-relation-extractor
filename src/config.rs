@@ -29,6 +29,9 @@ pub struct MentionFirstConfig {
     pub schedule_on: bool,
     #[config(default = false)]
     pub entity_bank_on: bool,
+    /// A5 keeps this many linked predicted entities per document; provided and gold banks are unchanged.
+    #[config(default = "None")]
+    pub max_predicted_entities: Option<usize>,
     #[config(default = 0)]
     pub continuation_start_tokens: u64,
     /// Training-only width/density measurements and exact data/tokenizer identities.
@@ -321,7 +324,7 @@ impl RelationExtractorConfig {
         next.learned_output_policy=A5_LEARNED_OUTPUT_POLICY.into();
         next.mention_head=Some(mention);
         next.mentions_first=MentionFirstConfig::new().with_prior_on(true).with_schedule_on(true)
-            .with_entity_bank_on(true).with_continuation_start_tokens(continuation_start_tokens);
+            .with_entity_bank_on(true).with_max_predicted_entities(Some(32)).with_continuation_start_tokens(continuation_start_tokens);
         next.validate()?;
         Ok(next)
     }
@@ -364,6 +367,9 @@ impl RelationExtractorConfig {
         }
         if a5 && !(self.mentions_first.prior_on && self.mentions_first.schedule_on && self.mentions_first.entity_bank_on) {
             return Err(ConfigError::Train("A5 requires the mention prior, span-first schedule and predicted entity bank".into()));
+        }
+        if self.mentions_first.max_predicted_entities != if a5 {Some(32)} else {None} {
+            return Err(ConfigError::Train("A5 requires max_predicted_entities = 32; A4 requires None".into()));
         }
         let grown=self.encoder.backbone.block_configs.as_ref().is_some_and(|blocks|blocks.len()==20);
         if a5!=grown {
@@ -496,6 +502,10 @@ mod tests {
         let mut missing:serde_json::Value=serde_json::to_value(&grown).unwrap();
         missing["train"].as_object_mut().unwrap().remove("mention_head_loss_weight");
         assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).is_err(),"A5 must record its mention loss weight");
+        let mut missing:serde_json::Value=serde_json::to_value(&grown).unwrap();
+        missing["mentions_first"].as_object_mut().unwrap().remove("max_predicted_entities");
+        assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).unwrap().validate().is_err(),
+            "A5 without the recorded predicted-entity cap must be rejected");
     }
 
     #[test]
@@ -657,13 +667,18 @@ mod mentions_first_tests {
         let restored:RelationExtractorConfig=serde_json::from_str(&serde_json::to_string(&a5).unwrap()).unwrap();
         restored.validate().unwrap();assert_eq!(restored.schedule().steps,10);assert_eq!(restored.denoiser.max_refinement_steps,10);
         assert!(restored.mentions_first.prior_on&&restored.mentions_first.schedule_on&&restored.mentions_first.entity_bank_on);
+        assert_eq!(restored.mentions_first.max_predicted_entities,Some(32));
         assert_eq!(restored.mentions_first.continuation_start_tokens,112_200_000);
         assert_eq!(restored.mentions_first.inventory,a5.mentions_first.inventory);
-        assert_eq!(restored.mention_head.unwrap().max_width,7);
+        assert_eq!(restored.mention_head.as_ref().unwrap().max_width,7);
         a5.learned_output_policy=LEARNED_OUTPUT_POLICY.into();assert!(a5.validate().is_err());
         let mut incompatible=a4.clone();incompatible.encoder=a4.encoder.grow_a4().unwrap();
         assert!(incompatible.validate().is_err(),"a depth-grown encoder cannot silently load as native A4");
         assert_eq!(a4.learned_output_policy,LEARNED_OUTPUT_POLICY);assert_eq!(a4.schedule().steps,8);
         assert!(a4.encoder.backbone.block_configs.is_none());
+        let mut invalid=a4.clone();invalid.mentions_first.max_predicted_entities=Some(32);
+        assert!(invalid.validate().is_err());
+        let mut invalid=restored;invalid.mentions_first.max_predicted_entities=Some(31);
+        assert!(invalid.validate().is_err());
     }
 }

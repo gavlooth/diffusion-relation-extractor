@@ -425,7 +425,8 @@ impl Extractor {
                             .map_err(ExtractError::Output)?;
                         round_readouts.extend(readouts);cached_query_endpoints.extend(endpoints);
                     }
-                    let bank=crate::mentions_first::predicted_bank(&self.model,&layout,&context,&source_docs,&proposals,&spans.retained)
+                    let bank=crate::mentions_first::predicted_bank(&self.model,&layout,&context,&source_docs,&proposals,&spans.retained,
+                        self.config.mentions_first.max_predicted_entities)
                         .map_err(|error|ExtractError::Output(error.to_string()))?;
                     mention_bank=Some(bank.counts.clone());mention_union=bank.mentions.clone();
                     predicted_entities=bank.entities.iter().map(|entity|EntityMentions {id:entity.id.clone(),

@@ -54,18 +54,26 @@ fn a5_predicted_bank_links_once_and_never_receives_gold_ids_or_types_cpu() {
     let retained=RetainedAnswer::empty(1,1,5,&device);
     let head=[ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:1},raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:1.0},
         ScoredMention {span:MentionSpan {row:0,document:0,token_start:1,token_end:2},raw_start:2,raw_end:5,start_byte:0,end_byte:3,score:1.0}];
-    let bank=predicted_bank(&model,&layout,&context,&documents,&head,&retained).unwrap();
+    let bank=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32)).unwrap();
     assert_eq!(bank.counts.union,2);assert_eq!(bank.counts.linked_entities,2);assert_eq!(bank.plan.slot_count(),2);
     assert!(bank.entities.iter().all(|entity|entity.id.starts_with("predicted_entity_")));
     assert!(bank.documents[0][0].entities.iter().all(|entity|entity.entity_type.is_none()));
     let pair_context=context.for_plan(&bank.plan).unwrap();assert!(bank.observed(&pair_context).unwrap().iter().all(|fields|fields.iter().all(Option::is_some)));
+    let capped=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(1)).unwrap();
+    assert_eq!(capped.entities[0].mentions,vec![(0,2)],"equal head scores prefer the earliest exact byte span");
+    assert_eq!(capped.mentions.len(),2);assert_eq!(capped.mentions.iter().filter(|mention|mention.kept).count(),1);
+    assert!(capped.mentions[0].kept);assert!(!capped.mentions[1].kept);assert_eq!(capped.plan.slot_count(),0);
+    assert_eq!(capped.linked_entities_before_cap,vec![vec![2]]);
+    assert_eq!((capped.counts.capped_documents,capped.counts.dropped_entities,capped.counts.dropped_mentions),(1,1,1));
+    assert_eq!(capped.link_batch.mentions().len(),2);assert_eq!(capped.link_logits.dims(),[1],
+        "linker supervision still includes mentions removed from the relation bank");
     model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],1000.0,&device)));
-    let merged=predicted_bank(&model,&layout,&context,&documents,&head,&retained).unwrap();
+    let merged=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32)).unwrap();
     assert_eq!(merged.entities.len(),1);assert_eq!(merged.entities[0].mentions,vec![(0,2),(2,5)]);assert_eq!(merged.plan.slot_count(),0);
-    let empty=predicted_bank(&model,&layout,&context,&documents,&[],&retained).unwrap();
+    let empty=predicted_bank(&model,&layout,&context,&documents,&[],&retained,Some(32)).unwrap();
     assert!(empty.entities.is_empty());assert_eq!(empty.plan.slot_count(),0,"no missing-gold fallback");
     model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],f32::NAN,&device)));
-    assert!(matches!(predicted_bank(&model,&layout,&context,&documents,&head,&retained),Err(MentionBankError::NonfiniteLinks)),
+    assert!(matches!(predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32)),Err(MentionBankError::NonfiniteLinks)),
         "invalid linker output must not become an invented singleton bank");
 }
 
@@ -76,4 +84,40 @@ fn a5_unknown_relation_and_missing_mentions_do_not_create_extra_union_entries_cp
     retained.relation_posterior=Tensor::full([1,2,3],f32::NAN,&device);
     let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
     assert!(mention_union(&context,&documents,&[],&retained,10).unwrap().is_empty());
+}
+
+#[test]
+fn a5_entity_cap_prioritizes_retained_then_maximum_score_then_exact_offsets_deterministically_cpu() {
+    let device=Device::ndarray();let (context,retained)=context(&device);
+    let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
+    let record=mention_union(&context,&documents,&[],&retained,10).unwrap()[0].retained[0].clone();
+    let mut mentions=Vec::new();
+    for (start,end,score,kept) in [(0,2,Some(100.0),false),(10,11,None,true),(20,21,Some(2.0),true),
+        (21,22,Some(7.0),false),(30,32,Some(5.0),false),(30,31,Some(5.0),false)] {
+        mentions.push(UnionMention {row:0,document:0,raw_start:start,raw_end:end,token_start:0,token_end:1,head_score:score,
+            retained:if kept {vec![record.clone()]}else{Vec::new()},kept:true});
+    }
+    mentions.push(UnionMention {row:1,document:0,..mentions[0].clone()});
+    let group=|row,indices:Vec<usize>|LinkedEntity {row,document:0,
+        byte_spans:indices.iter().map(|&index|(mentions[index].raw_start,mentions[index].raw_end)).collect(),mentions:indices};
+    let groups=vec![group(0,vec![0]),group(0,vec![1]),group(0,vec![2,3]),group(0,vec![4]),group(0,vec![5]),group(1,vec![6])];
+    let (selected,documents,entities,dropped)=cap_entity_groups(groups.clone(),&mentions,Some(4));
+    assert_eq!(selected.iter().map(|group|group.mentions.clone()).collect::<Vec<_>>(),vec![vec![2,3],vec![1],vec![0],vec![5],vec![6]]);
+    assert_eq!((documents,entities,dropped),(1,1,1),"each document has its own cap; linked aliases stay together");
+    let mut reversed=groups.clone();reversed.reverse();
+    assert_eq!(selected,cap_entity_groups(reversed,&mentions,Some(4)).0);
+    assert_eq!(cap_entity_groups(groups.clone(),&mentions,None).0,groups,"uncapped banks keep all entities");
+    let (selected,_,_,dropped)=cap_entity_groups(groups,&mentions,Some(1));
+    assert_eq!(selected[0].mentions,vec![2,3]);assert_eq!(dropped,4,"removed entities lose all their mentions");
+}
+
+#[test]
+fn a5_entity_cap_keeps_32_per_document_and_preserves_every_selected_alias_cpu() {
+    let mentions=(0..40).map(|index|UnionMention {row:0,document:0,raw_start:index*2,raw_end:index*2+1,
+        token_start:index,token_end:index+1,head_score:Some(index as f32),retained:Vec::new(),kept:true}).collect::<Vec<_>>();
+    let groups=(0..40).map(|index|LinkedEntity {row:0,document:0,mentions:vec![index],
+        byte_spans:vec![(mentions[index].raw_start,mentions[index].raw_end)]}).collect();
+    let (selected,documents,entities,dropped)=cap_entity_groups(groups,&mentions,Some(32));
+    assert_eq!((selected.len(),documents,entities,dropped),(32,1,8,8));
+    assert_eq!(selected.first().unwrap().mentions,vec![39]);assert_eq!(selected.last().unwrap().mentions,vec![8]);
 }

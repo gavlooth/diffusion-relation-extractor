@@ -35,6 +35,11 @@ fn a5_extraction_keeps_proposed_mode_runs_three_plus_seven_and_skips_head_in_pro
     assert_eq!(proposed.step_checks.iter().map(|check|check.step).collect::<Vec<_>>(),(1..=10).collect::<Vec<_>>());
     assert_eq!(proposed.round_readouts.iter().map(|round|round.round).collect::<Vec<_>>(),(1..=10).collect::<Vec<_>>());
     assert!(proposed.mention_bank.as_ref().unwrap().linked_entities>=2);
+    let counts=proposed.mention_bank.as_ref().unwrap();
+    assert!(proposed.output.entities.len()<=32);
+    assert_eq!((counts.capped_documents,counts.dropped_entities,counts.dropped_mentions),(0,0,0));
+    assert_eq!(proposed.mention_union.len(),counts.union);
+    assert_eq!(proposed.mention_union.iter().filter(|mention|mention.kept).count(),counts.union-counts.dropped_mentions);
     assert!(proposed.slot_steps.iter().all(|&steps|steps==7));
     assert!(proposed.output.entities.iter().all(|entity|entity.id.starts_with("predicted_entity_")));
     assert!(proposed.output.relations.is_empty(),"Fact rejection must not erase the frozen mention inventory");

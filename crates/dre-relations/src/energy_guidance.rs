@@ -407,6 +407,35 @@ impl EnergyGuidance {
         (local,Tensor::cat(vec![incident.reshape([b,m,1]),rules],2))
     }
 
+    /// Explicit categorical counterpart of `output_features`. Label choices are constants, but
+    /// selected compatibility entries and all local/rule parameters retain their gradients.
+    /// Edge intermediates have one value per edge, never one row per edge and label class.
+    pub fn output_features_categorical(&self,context:Tensor<3>,labels:Tensor<2,Int>,
+        topology:&EnergyTopology,factors:&SoftConstraintFactors)->(Tensor<3>,Tensor<3>){
+        let [b,m]=labels.dims();let device=labels.device();
+        assert_eq!([b,m],[topology.batch,topology.slots]);
+        let local=topology.zero_padding(self.local.forward(topology.zero_padding(context.cast(DType::F32))));
+        let r=local.dims()[2];
+        let mut incident=Tensor::zeros([b*m],&device);
+        if let Some(edge)=self.categorical_edge_terms(labels.clone(),r,topology){
+            let left=topology.left.as_ref().expect("categorical edge left indices");
+            let right=topology.right.as_ref().expect("categorical edge right indices");
+            incident=incident.select_assign(0,left.clone(),edge.clone(),IndexingUpdateOp::Add)
+                .select_assign(0,right.clone(),edge,IndexingUpdateOp::Add);
+        }
+        let rules=factors.incident_terms_categorical(labels,r,self.rule_weights.val().cast(DType::F32));
+        (local,Tensor::cat(vec![incident.reshape([b,m,1]),rules],2))
+    }
+
+    fn categorical_edge_terms(&self,labels:Tensor<2,Int>,classes:usize,
+        topology:&EnergyTopology)->Option<Tensor<1>>{
+        let (Some(left),Some(right))=(&topology.left,&topology.right)else{return None;};
+        let labels=labels.reshape([topology.batch*topology.slots]);
+        let indices=labels.clone().select(0,left.clone()).mul_scalar(classes as i32)
+            +labels.select(0,right.clone());
+        Some(self.compatibility().reshape([classes*classes]).select(0,indices))
+    }
+
     /// One energy per nonempty candidate document, in `topology.documents` order. These are sums,
     /// not means: every real local term and every unique graph edge contributes exactly once.
     pub fn forward(&self, context: Tensor<3>, z: Tensor<3>, topology: &EnergyTopology) -> Tensor<1> {
@@ -488,6 +517,23 @@ impl EnergyGuidance {
     pub fn forward_projected_with_factors(&self, local: Tensor<3>, z: Tensor<3>,
         topology: &EnergyTopology, factors: &SoftConstraintFactors) -> Tensor<1> {
         self.forward_projected(local, z.clone(), topology) + factors.energy(z, self.rule_weights.val())
+    }
+
+    /// Differentiable energy for known categorical choices, reusing the attached local scores.
+    /// Callers with distributions or label sets must use `forward_projected_with_factors`.
+    pub fn forward_projected_categorical_with_factors(&self,local:Tensor<3>,labels:Tensor<2,Int>,
+        topology:&EnergyTopology,factors:&SoftConstraintFactors)->Tensor<1>{
+        let [b,m,r]=local.dims();
+        assert_eq!([b,m],[topology.batch,topology.slots]);
+        assert_eq!(labels.dims(),[b,m]);
+        let local=topology.zero_padding(local.cast(DType::F32)).reshape([b*m,r]);
+        let terms=local.gather(1,labels.clone().reshape([b*m,1])).reshape([b*m])
+            .select(0,topology.real.clone());
+        let mut result=sum_documents(terms,&topology.local_ranges);
+        if let Some(terms)=self.categorical_edge_terms(labels.clone(),r,topology){
+            result=result+sum_documents(terms,&topology.edge_ranges);
+        }
+        result+factors.energy_categorical(labels,r,self.rule_weights.val())
     }
 
     /// Finished categorical graphs gather their selected FP32 local/pair terms. Only final
@@ -585,6 +631,19 @@ struct FactorGroup {
     feature: usize,
 }
 
+impl FactorGroup {
+    fn categorical_term(&self,labels:Tensor<1,Int>,classes:usize,weights:Tensor<1>)->Tensor<1>{
+        let active=|indices:Tensor<1,Int>|{
+            let queries=indices.clone().div_scalar(classes as i32);
+            let classes=indices-queries.clone().mul_scalar(classes as i32);
+            labels.clone().select(0,queries).equal(classes).float()
+        };
+        let mut term=active(self.left.clone())*weights.slice([self.feature..self.feature+1]);
+        if let Some(right)=&self.right{term=term*active(right.clone());}
+        term
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SoftConstraintFactors {
     groups: Vec<FactorGroup>,
@@ -669,6 +728,36 @@ impl SoftConstraintFactors {
             result=result.select_assign(0,left.clone().mul_scalar(4).add_scalar(group.feature as i32),value.clone(),IndexingUpdateOp::Add);
             if let Some(right)=&group.right{
                 let right=right.clone().div_scalar(r as i32);
+                let value=value.mask_fill(left.equal(right.clone()),0.0);
+                result=result.select_assign(0,right.mul_scalar(4).add_scalar(group.feature as i32),value,IndexingUpdateOp::Add);
+            }
+        }
+        result.reshape([b,m,4])
+    }
+
+    fn energy_categorical(&self,labels:Tensor<2,Int>,classes:usize,weights:Tensor<1>)->Tensor<1>{
+        let [b,m]=labels.dims();let device=labels.device();
+        assert_eq!(b*m*classes,self.variables);
+        let labels=labels.reshape([b*m]);
+        let mut result=Tensor::zeros([self.documents],&device);
+        for group in &self.groups{
+            let term=group.categorical_term(labels.clone(),classes,weights.clone());
+            result=result+sum_documents(term,&group.ranges);
+        }
+        result
+    }
+
+    fn incident_terms_categorical(&self,labels:Tensor<2,Int>,classes:usize,weights:Tensor<1>)->Tensor<3>{
+        let [b,m]=labels.dims();let device=labels.device();
+        assert_eq!(b*m*classes,self.variables);
+        let labels=labels.reshape([b*m]);
+        let mut result=Tensor::zeros([b*m*4],&device);
+        for group in &self.groups{
+            let left=group.left.clone().div_scalar(classes as i32);
+            let value=group.categorical_term(labels.clone(),classes,weights.clone());
+            result=result.select_assign(0,left.clone().mul_scalar(4).add_scalar(group.feature as i32),value.clone(),IndexingUpdateOp::Add);
+            if let Some(right)=&group.right{
+                let right=right.clone().div_scalar(classes as i32);
                 let value=value.mask_fill(left.equal(right.clone()),0.0);
                 result=result.select_assign(0,right.mul_scalar(4).add_scalar(group.feature as i32),value,IndexingUpdateOp::Add);
             }
@@ -777,6 +866,77 @@ fn corrupt_document<R: Rng + ?Sized>(range: std::ops::Range<usize>, gold: &[f32]
 mod exp004_output_feature_tests{
     use super::*;
     use crate::{Candidates,DocumentEntities,Entity,TokenSpan};
+
+    #[test]
+    fn categorical_energy_features_and_projected_energy_match_dense_values_and_gradients_cpu(){
+        let device=Device::ndarray().autodiff();
+        let entities=|n|DocumentEntities{entities:(0..n).map(|i|Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::packed(vec![vec![3,2],vec![2],vec![]],5),
+            &[vec![entities(3),entities(2)],vec![entities(2)],vec![]],&Candidates::AllOrderedPairs).unwrap().with_slot_padding(10);
+        let topology=EnergyTopology::from_plan(&plan,&device);
+        let (b,m,r)=(plan.batch(),plan.slots_per_row(),4);
+        let choices=(0..b*m).map(|i|(i*3+1)%r).collect::<Vec<_>>();
+        let mut one_hot=vec![0.0f32;b*m*r];
+        for (i,&label) in choices.iter().enumerate(){one_hot[i*r+label]=1.0;}
+        let mut factors=Vec::new();
+        for (document,&(row,doc)) in topology.documents.iter().enumerate(){
+            let flats=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|
+                (slot.document==doc).then_some(row*m+query)).collect::<Vec<_>>();
+            let first=flats[0];let last=*flats.last().unwrap();
+            let left=first*r+choices[first];let right=last*r+choices[last];
+            factors.extend([
+                SoftFactor{document,left,right:None,feature:0},
+                SoftFactor{document,left,right:Some(right),feature:1},
+                SoftFactor{document,left,right:Some(right),feature:1},
+                SoftFactor{document,left,right:Some(left),feature:2},
+                SoftFactor{document,left,right:Some(last*r+(choices[last]+1)%r),feature:3},
+                SoftFactor{document,left,right:Some(right),feature:3},
+            ]);
+        }
+        let factors=SoftConstraintFactors::new(&factors,topology.documents.len(),b*m*r,&device);
+        let mut model=EnergyGuidanceConfig::new(2,r).init(&device);
+        // Dyadic fixtures make the old and gathered operation orders exactly comparable in FP32.
+        model.local.weight=Param::from_tensor(Tensor::from_data(
+            TensorData::new((0..2*r).map(|i|(i as f32-3.0)/8.0).collect::<Vec<_>>(),[2,r]),&device));
+        model.local.bias=Some(Param::from_tensor(Tensor::from_floats([0.25,-0.5,0.75,0.125],&device)));
+        model.interaction.weight=Param::from_tensor(Tensor::from_data(
+            TensorData::new((0..r*r).map(|i|(i as f32-5.0)/16.0).collect::<Vec<_>>(),[r,r]),&device));
+        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.25,-0.5,0.75,0.125],&device));
+        let host=|tensor:Tensor<1>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
+        for projected in [false,true]{
+            let run=|categorical:bool|{
+                let context=Tensor::<3>::from_data(TensorData::new(
+                    (0..b*m*2).map(|i|((i%11) as f32-5.0)/16.0).collect::<Vec<_>>(),[b,m,2]),&device).require_grad();
+                let labels=int(choices.iter().map(|&label|label as i32).collect(),[b,m],&device);
+                let z=Tensor::<3>::from_data(TensorData::new(one_hot.clone(),[b,m,r]),&device);
+                let (values,loss)=if projected{
+                    let local=model.local.forward(topology.zero_padding(context.clone()));
+                    let energy=if categorical{
+                        model.forward_projected_categorical_with_factors(local,labels,&topology,&factors)
+                    }else{model.forward_projected_with_factors(local,z,&topology,&factors)};
+                    (vec![host(energy.clone())],energy.square().sum())
+                }else{
+                    let (local,terms)=if categorical{
+                        model.output_features_categorical(context.clone(),labels,&topology,&factors)
+                    }else{model.output_features(context.clone(),z,&topology,&factors)};
+                    (vec![host(local.clone().flatten(0,2)),host(terms.clone().flatten(0,2))],
+                        local.square().sum()+terms.square().sum())
+                };
+                let gradients=loss.backward();
+                let mut observed=values;
+                observed.push(host(context.grad(&gradients).unwrap().flatten(0,2)));
+                for parameter in [model.local.weight.val(),model.interaction.weight.val()]{
+                    observed.push(host(parameter.grad(&gradients).unwrap().flatten(0,1)));
+                }
+                for parameter in [model.local.bias.as_ref().unwrap().val(),model.rule_weights.val()]{
+                    observed.push(host(parameter.grad(&gradients).unwrap()));
+                }
+                assert!(observed.iter().flatten().all(|value|value.is_finite()));
+                observed
+            };
+            assert_eq!(run(true),run(false),"categorical and dense values/actual parameter and context gradients; projected={projected}");
+        }
+    }
     #[test]
     fn exp004_output_energy_features_are_actual_local_incident_and_weighted_rule_terms(){
         let device=Device::ndarray();
@@ -802,10 +962,18 @@ mod exp004_output_feature_tests{
         let (local,terms)=model.output_features(Tensor::zeros([1,2,4],&device),z.clone(),&topology,&factors);
         assert_eq!(local.to_data().try_to_vec_as::<f32>().unwrap(),vec![0.5,1.0,2.0,0.5,1.0,2.0]);
         assert_eq!(terms.to_data().try_to_vec_as::<f32>().unwrap(),vec![3.0,1.0,2.0,3.0,4.0,3.0,0.0,2.0,0.0,4.0]);
+        let categorical=int(vec![1,2],[1,2],&device);
+        let (gathered_local,gathered_terms)=model.output_features_categorical(
+            Tensor::zeros([1,2,4],&device),categorical.clone(),&topology,&factors);
+        assert_eq!(gathered_local.to_data().try_to_vec_as::<f32>().unwrap(),local.to_data().try_to_vec_as::<f32>().unwrap());
+        assert_eq!(gathered_terms.to_data().try_to_vec_as::<f32>().unwrap(),terms.to_data().try_to_vec_as::<f32>().unwrap());
         let separate=EnergyTopology::from_resolved_pairs(&plan,&[Some((0,1)),Some((2,3))],&device);
         let empty=SoftConstraintFactors::new(&[],1,6,&device);
         let (_,terms)=model.output_features(Tensor::zeros([1,2,4],&device),z,&separate,&empty);
         assert!(terms.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
+        let (_,categorical_terms)=model.output_features_categorical(
+            Tensor::zeros([1,2,4],&device),categorical,&separate,&empty);
+        assert_eq!(categorical_terms.to_data().try_to_vec_as::<f32>().unwrap(),terms.to_data().try_to_vec_as::<f32>().unwrap());
     }
     #[test]
     fn exp004_resolved_graph_edges_use_actual_endpoint_sharing_without_placeholder_edges(){

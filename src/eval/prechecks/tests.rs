@@ -89,13 +89,38 @@ fn linked_bank_coverage_measures_output_primary_and_alias_spans_not_the_union_cp
     output.output.entities[0].mentions=Some(vec![ByteSpan::new(9,10).unwrap()]);
     output.mention_bank=Some(crate::mentions_first::MentionBankCounts{linked_entities:2,..Default::default()});
     output.mention_union=[(0,1),(6,7),(15,16),(18,20)].into_iter().map(|(start,end)|crate::mentions_first::UnionMention{
-        row:0,document:0,raw_start:start,raw_end:end,token_start:0,token_end:1,head_score:Some(1.0),retained:Vec::new()}).collect();
+        row:0,document:0,raw_start:start,raw_end:end,token_start:0,token_end:1,head_score:Some(1.0),retained:Vec::new(),kept:true}).collect();
     let counts=super::super::mention_bank::MentionBankCoverage::from_extraction(&example,&output,config.no_relation_label()).unwrap();
     assert_eq!((counts.union.mentions,counts.union.gold_matched),(4,4));
     assert_eq!((counts.linked_bank.mentions,counts.linked_bank.gold_matched),(3,3));
     output.output.entities[1].span=ByteSpan::new(6,8).unwrap();
     let changed=super::super::mention_bank::MentionBankCoverage::from_extraction(&example,&output,config.no_relation_label()).unwrap();
     assert_eq!((changed.union.gold_matched,changed.linked_bank.gold_matched),(4,2));
+}
+
+#[test]
+fn entity_cap_coverage_keeps_full_union_separates_gold_cap_losses_and_aggregates_cpu(){
+    let (example,config)=fixture();let mut output=extraction(&[(0,1),(6,7)],Vec::new());
+    output.mention_bank=Some(crate::mentions_first::MentionBankCounts {
+        head_only:4,union:4,linked_entities:4,capped_documents:1,dropped_entities:2,dropped_mentions:2,..Default::default()
+    });
+    output.mention_union=[(0,1),(6,7),(15,16),(18,20)].into_iter().enumerate().map(|(index,(start,end))|
+        crate::mentions_first::UnionMention {row:0,document:0,raw_start:start,raw_end:end,token_start:0,token_end:1,
+            head_score:Some(1.0),retained:Vec::new(),kept:index<2}).collect();
+    let counts=super::super::mention_bank::MentionBankCoverage::from_extraction(&example,&output,config.no_relation_label()).unwrap();
+    assert_eq!((counts.union.mentions,counts.union.gold_matched),(4,4));
+    assert_eq!((counts.kept_union.mentions,counts.kept_union.gold_matched),(2,2));
+    assert_eq!((counts.linked_entities,counts.kept_linked_entities),(4,2));
+    assert_eq!((counts.capped_documents,counts.dropped_entities,counts.dropped_mentions,counts.gold_mentions_lost_to_cap),(1,2,2,2));
+    assert_eq!((counts.head_only.gold_matched,counts.kept_head_only.gold_matched),(4,2));
+    let mut total=super::super::mention_bank::MentionBankCoverage::default();
+    total.add(&counts);total.add(&counts);
+    let restored:super::super::mention_bank::MentionBankCoverage=serde_json::from_value(serde_json::to_value(&total).unwrap()).unwrap();
+    assert_eq!((restored.capped_documents,restored.dropped_entities,restored.dropped_mentions,restored.gold_mentions_lost_to_cap),(2,4,4,4));
+    let report=restored.report();
+    assert_eq!(report["counts"]["gold_mentions_lost_to_cap"],4);
+    assert_eq!(report["union"]["gold_matched"],8);assert_eq!(report["kept_union"]["gold_matched"],4);
+    assert_eq!(report["union"]["gold_mentions"],report["kept_union"]["gold_mentions"]);
 }
 #[test]
 fn simulated_proposer_preserves_gold_clusters_utf8_denominator_and_achieved_rates_cpu(){
