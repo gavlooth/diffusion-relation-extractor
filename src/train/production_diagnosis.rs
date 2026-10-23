@@ -1,5 +1,6 @@
 //! Explicit opt-in production replay at a separately selected weight bundle, or an isolated capture trial.
 //! Run serially on the Spark; every backward owns a fresh graph, so components cannot consume each other's tape.
+//! `DRE_DIAG_REPEATS` repeats each fixed-weight batch in one process to separate first-use from warm costs.
 use super::*;
 use super::super::production_checkpoint::NonfiniteGradientBatch;
 
@@ -223,6 +224,9 @@ fn production_component_gradient_replay() -> Result<(), String> {
     let report = PathBuf::from(std::env::var("DRE_DIAG_REPORT").expect("DRE_DIAG_REPORT"));
     assert!(diagnosis_report_path_is_allowed(&report), "diagnosis reports must stay under runs/prod/diagnosis/ or runs/exp/");
     let steps: usize = std::env::var("DRE_DIAG_STEPS").unwrap_or("1".into()).parse().unwrap();
+    let repeats: usize = std::env::var("DRE_DIAG_REPEATS").unwrap_or_else(|_| "1".into())
+        .parse().expect("DRE_DIAG_REPEATS must be a positive integer");
+    assert!(repeats > 0, "DRE_DIAG_REPEATS must be positive");
     let hashes: HashSet<String> = std::env::var("DRE_DIAG_HASHES").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
     let components = std::env::var("DRE_DIAG_COMPONENTS")
         .unwrap_or_else(|_| gradient_diagnostics::COMPONENTS.iter().copied().chain(["total"]).collect::<Vec<_>>().join(","));
@@ -233,6 +237,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
         "optimizer profiling requires fixed-weight total-objective replay");
     assert!(!update || (components=="total" && hashes.is_empty() && weights==resume),
         "capture trials require the weight bundle's own loader and unfiltered total objective");
+    assert!(!update || repeats == 1, "capture trials cannot repeat a fixed loader batch");
     let poison_mib: usize = std::env::var("DRE_DIAG_POOL_POISON_MIB")
         .unwrap_or_else(|_| "0".into())
         .parse()
@@ -264,12 +269,6 @@ fn production_component_gradient_replay() -> Result<(), String> {
         .init().load(weights.join(OPTIMIZER_FILE)).unwrap());
     let mut matched = 0;
     for offset in 0..steps {
-        let mut profile_optimizer=if profile_optimizer {
-            Some(AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32)
-                .with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32)
-                .with_weight_decay(config.train.optimizer.weight_decay as f32).init()
-                .load(weights.join(OPTIMIZER_FILE)).unwrap())
-        } else {None};
         let before = loader.snapshot();
         let started = Instant::now();
         let examples = loader.next_batch(2).unwrap();
@@ -321,10 +320,19 @@ fn production_component_gradient_replay() -> Result<(), String> {
         log(&mut out,json!({"kind":"replay_batch","loader_step":step,"batch_hash":hash,"plan_identity":plan_identity,"physical_plans":physical_plans,"weights":weights,"state":resume,"documents":examples.len(),"physical_microbatches":plans.len(),"method":if update {"isolated AdamW trial; capture pre-update weights and loader on norm >100"} else {"fixed current weights, deterministic historical loader and step seeds; no optimizer updates"}})).unwrap();
         log(&mut out,json!({"kind":"replay_controls","pool_poison_mib":poison_mib,"selected_microbatches":selected_microbatch_log})).unwrap();
         let mut head_reference = BTreeMap::<String,Vec<f32>>::new();
-        for component in components.split(',') {
+        for (repeat,component) in (0..repeats)
+            .flat_map(|repeat| components.split(',').map(move |component| (repeat,component))) {
+            let mut profile_optimizer=if profile_optimizer {
+                Some(AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32)
+                    .with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32)
+                    .with_weight_decay(config.train.optimizer.weight_decay as f32).init()
+                    .load(weights.join(OPTIMIZER_FILE)).unwrap())
+            } else {None};
+            dre_core::profile::memory_phase("replay_repeat_begin",&device,||json!({
+                "batch_hash":hash,"repeat":repeat,"component":component,"step":step}).to_string());
             let mut accumulator = GradientsAccumulator::<RelationExtractor>::new();
             let mut value = 0.0;
-            log(&mut out,json!({"kind":"component_begin","loader_step":step,"batch_hash":hash,"component":component})).unwrap();
+            log(&mut out,json!({"kind":"component_begin","loader_step":step,"batch_hash":hash,"component":component,"repeat":repeat})).unwrap();
             for (micro, physical) in plans.iter().enumerate()
                 .filter(|(micro, _)| selected_microbatches.as_ref().is_none_or(|indices| indices.contains(micro))) {
                 recovery.enter(&hash,step,physical,&examples);
@@ -365,7 +373,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
             let production_norm = super::super::training_loop::global_gradient_norm(&model,&gradients);
             let norms = gradient_groups(&model,&gradients);
             let nonfinite=gradient_diagnostics::nonfinite_parameters(&model,&gradients).unwrap();
-            log(&mut out,json!({"kind":"component_gradient","loader_step":step,"batch_hash":hash,"component":component,"loss":gradient_diagnostics::diagnostic_number(value),"production_gradient_norm":gradient_diagnostics::diagnostic_number(production_norm),"norms":norms,"nonfinite_gradients":nonfinite})).unwrap();
+            log(&mut out,json!({"kind":"component_gradient","loader_step":step,"batch_hash":hash,"component":component,"repeat":repeat,"loss":gradient_diagnostics::diagnostic_number(value),"production_gradient_norm":gradient_diagnostics::diagnostic_number(production_norm),"norms":norms,"nonfinite_gradients":nonfinite})).unwrap();
             if std::env::var_os("DRE_DIAG_ASSERT_FINITE").is_some() {
                 assert_eq!(nonfinite["nan_elements"],0,"poisoned replay produced NaN gradients");
                 assert_eq!(nonfinite["infinite_elements"],0,"poisoned replay produced infinite gradients");
@@ -427,6 +435,8 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 log(&mut out,json!({"kind":"trial_step","step":after.next_step,"gradient_norm":norm,
                     "tokens_per_second":examples.iter().map(|e|e.tokenized.len()).sum::<usize>() as f64/started.elapsed().as_secs_f64()})).unwrap();
             }
+            dre_core::profile::memory_phase("replay_repeat_end",&device,||json!({
+                "batch_hash":hash,"repeat":repeat,"component":component,"step":step}).to_string());
         }
     }
     assert!(matched > 0, "no requested batch hash matched the historical loader replay");
