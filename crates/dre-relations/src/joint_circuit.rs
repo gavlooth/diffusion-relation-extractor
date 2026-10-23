@@ -623,6 +623,33 @@ impl PreparedCircuit<'_> {
         Tensor::cat(chosen, 2)
     }
 
+    /// Only R is free: reuse its greedy scores and the supplied endpoint coordinates.
+    /// The caller selects this path from host observations, including padded query rows.
+    pub(crate) fn greedy_decode_observed_endpoints(&self)->(Tensor<3,Int>,Tensor<3>) {
+        let (batch,queries,_)=self.call.shape();
+        let missing=self.call.missing.clone().inner();
+        let scores=self.call.marginal_using(0,self.call.initial.clone().inner()+self.backward[0].clone().inner(),true);
+        let finite=scores.clone().is_finite();
+        let absent=finite.clone().int().sum_dim(2).equal_elem(0);
+        let dims=scores.dims();
+        let relation=scores.clone().mask_fill(finite.bool_not(),f32::NEG_INFINITY)
+            .mask_fill(absent.clone().expand(dims),0.0).argmax(2).mask_fill(absent,0);
+        let relation=relation.clone().mask_fill(outside_axis(&relation,dims[2]).bool_or(missing.clone()),0);
+        let mut chosen=Vec::with_capacity(CIRCUIT_FIELDS);
+        chosen.push(relation.clone());
+        for field in 1..CIRCUIT_FIELDS {
+            let supplied=self.evidence.values.clone().inner().slice([0..batch,0..queries,field..field+1]);
+            let outside=outside_axis(&supplied,self.call.leaves[field].log_probability.dims()[2]);
+            chosen.push(supplied.mask_fill(outside.bool_or(missing.clone()),0));
+        }
+        let conditional=scores.gather(2,relation.clone());
+        let baseline=self.call.leaves[0].log_probability.clone().inner().gather(2,relation);
+        let undefined=conditional.clone().is_finite().bool_and(baseline.clone().is_finite()).bool_not().bool_or(missing);
+        let difference=conditional.mask_fill(undefined.clone(),0.0)-baseline.mask_fill(undefined,0.0);
+        let zero=Tensor::zeros([batch,queries,CIRCUIT_FIELDS],&difference.device());
+        (Tensor::cat(chosen,2),Tensor::cat(vec![zero,difference],2))
+    }
+
     /// Decider inputs are constants. Evaluate only the proposed coordinates, rather
     /// than constructing ten complete relation/pointer distributions and gathering them.
     pub fn dependency_features(&self, decoded: &Tensor<3, Int>) -> Tensor<3> {
@@ -1161,6 +1188,54 @@ mod tests {
             let invalid_gold = GoldCombinations::from_host(vec![0], vec![i32::MAX as i64; 5], vec![0], 1, device);
             assert_eq!(host(&call.coupling_loss_from_call(&invalid_gold, &supplied).0), vec![0.0]);
         }
+    }
+
+    fn observed_endpoints_case(device:&Device) {
+        let model=make_model(&parameters(),device);
+        let (_,context,inputs)=fixture_with_inputs(&model,device);
+        let tables=model.endpoint_tables(&context);
+        for case in 0..6 {
+            let relation=match case {
+                4=>tensor(&[f64::NEG_INFINITY;3],[1,1,3],device),
+                5=>Tensor::full([1,1,3],f32::NAN,device),
+                _=>inputs.relation.clone(),
+            };
+            let tokens=std::array::from_fn(|field|match (case,field) {
+                (1,0)=>tensor(&[f64::NEG_INFINITY,0.2,-0.1],[1,1,3],device),
+                (2,0)=>tensor(&[f64::NEG_INFINITY;3],[1,1,3],device),
+                (5,_)=>Tensor::full([1,1,3],f32::NAN,device),
+                _=>inputs.tokens[field].clone(),
+            });
+            let valid=Tensor::full([1,1],if case==5 {0.0}else{1.0},device);
+            let hidden=if case==5 {Tensor::full([1,1,2],f32::NAN,device)}else{inputs.hidden.clone()};
+            let call=model.call(hidden,relation,&tokens,&tables,&valid);
+            let supplied=evidence([0,if case==3 {i32::MAX as usize}else{0},1,1,2],
+                [false,true,true,true,true],device);
+            let prepared=call.prepared_decisions(&supplied);
+            let expected=prepared.greedy_decode();
+            let (decoded,features)=prepared.greedy_decode_observed_endpoints();
+            assert_eq!(host_int(&decoded),host_int(&expected),"case {case}");
+            assert!(!features.is_tracked(),"decision readout must remain constant");
+            let actual=host(&features);
+            for (actual,expected) in actual.iter().copied().zip(host(&prepared.dependency_features(&expected))) {
+                close(actual,expected,4e-5);
+            }
+            assert_eq!(&actual[..5],&[0.0;5]);
+            if case!=0 {assert_eq!(actual,vec![0.0;6],"undefined/padded case {case}");}
+        }
+    }
+
+    #[test]
+    fn a5_observed_endpoints_dependency_matches_generic_zero_mass_and_padding_cpu() {
+        observed_endpoints_case(&Device::ndarray().autodiff());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn a5_observed_endpoints_dependency_matches_generic_zero_mass_and_padding_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        observed_endpoints_case(&dre_core::gpu_device().autodiff());
     }
 
     #[test]

@@ -41,7 +41,7 @@ pub mod sparse_global_attention;
 pub mod state;
 pub mod training;
 
-#[cfg(all(test, feature = "cuda"))]
+#[cfg(test)]
 mod graph_attention_tests;
 
 pub use baseline::{BaselineHeadConfig, BaselineRelationHead};

@@ -297,7 +297,8 @@ fn pair_row_groups(banks:&[Vec<DocumentEntities>])->Vec<Vec<usize>> {
     let mut groups=Vec::with_capacity(remaining);let mut first=0;
     while remaining>0 {
         let end=best[remaining*width+first].1;
-        groups.push(rows[first..end].iter().map(|&(_,row)|row).collect());
+        let mut group=rows[first..end].iter().map(|&(_,row)|row).collect::<Vec<_>>();
+        group.sort_unstable();groups.push(group);
         first=end;remaining-=1;
     }
     groups

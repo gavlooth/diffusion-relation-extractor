@@ -245,13 +245,7 @@ pub struct DocumentCache {
 impl DocumentCache {
     /// Reuse attached source projections for one physical row without recomputing the encoder or banks.
     pub fn row_view(&self,row:usize)->Self {
-        let bank=|source:&SourceBank|SourceBank {
-            key:source.key.clone().slice([row..row+1]),value:source.value.clone().slice([row..row+1]),
-        };
-        Self {early_bank:bank(&self.early_bank),final_bank:bank(&self.final_bank),
-            evidence_values:self.evidence_values.clone().slice([row..row+1]),
-            evidence_start_keys:self.evidence_start_keys.clone().slice([row..row+1]),
-            evidence_end_keys:self.evidence_end_keys.clone().slice([row..row+1])}
+        self.rows_view(&[row])
     }
 
     /// Select physical source rows once for a pair execution group, preserving attached projections.
@@ -259,7 +253,16 @@ impl DocumentCache {
         let batch=self.evidence_values.dims()[0];
         assert!(!rows.is_empty()&&rows.iter().all(|&row|row<batch));
         if rows.len()==batch&&rows.iter().copied().eq(0..batch) {return self.clone();}
-        if let [row]=rows {return self.row_view(*row);}
+        if rows.windows(2).all(|pair|pair[1]==pair[0]+1) {
+            let range=rows[0]..rows[0]+rows.len();
+            let bank=|source:&SourceBank|SourceBank {
+                key:source.key.clone().slice([range.clone()]),value:source.value.clone().slice([range.clone()]),
+            };
+            return Self {early_bank:bank(&self.early_bank),final_bank:bank(&self.final_bank),
+                evidence_values:self.evidence_values.clone().slice([range.clone()]),
+                evidence_start_keys:self.evidence_start_keys.clone().slice([range.clone()]),
+                evidence_end_keys:self.evidence_end_keys.clone().slice([range])};
+        }
         let indices=Tensor::<1,Int>::from_data(TensorData::new(rows.iter().map(|&row|row as i32).collect::<Vec<_>>(),
             [rows.len()]),&self.evidence_values.device());
         let bank=|source:&SourceBank|SourceBank {

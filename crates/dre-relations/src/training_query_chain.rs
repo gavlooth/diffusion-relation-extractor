@@ -832,7 +832,7 @@ mod detached_transition_tests {
         };
         let pointers=PointerState {token:std::array::from_fn(|_|Tensor::full([1,2,3],1.0/3.0,device)),
             visibility:Tensor::zeros([1,2,4],device),observed:Tensor::zeros([1,2,4],device),
-            observed_offsets:Tensor::<3,Int>::zeros([1,2,4],device)};
+            observed_offsets:Tensor::<3,Int>::zeros([1,2,4],device),fixed_fields:None};
         let output=PointerStepOutput {annotations:StepOutput {relation:logits(),evidence_start:logits(),evidence_end:logits()},
             pointers:PointerLogits {token:std::array::from_fn(|_|logits()),byte:std::array::from_fn(|_|logits()),
                 byte_queries:std::array::from_fn(|_|logits())},hidden:logits()};

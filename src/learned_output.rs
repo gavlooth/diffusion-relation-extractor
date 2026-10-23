@@ -73,7 +73,7 @@ pub(crate) struct PairChainHeads {
     pairs:Vec<Option<(usize,usize)>>,
     graphs:RefCell<BTreeMap<Vec<bool>,Rc<crate::guidance::OutputHeadGraph>>>,
     local:Tensor<3>,
-    allowed:Tensor<3,Bool>,
+    forbidden:Tensor<3,Bool>,
     no_relation:Tensor<3,Bool>,
 }
 
@@ -117,7 +117,7 @@ pub(crate) fn prepare_pair_chain(model:&RelationExtractor,config:&RelationExtrac
     let local=graph.topology.zero_padding(model.energy.local.forward(
         graph.topology.zero_padding(pairs.pairs.clone().cast(burn::tensor::DType::F32))));
     let r=config.ontology.labels.len();
-    let allowed=Tensor::from_data(TensorData::new(graph.allowed_positive.iter()
+    let forbidden=Tensor::from_data(TensorData::new(graph.allowed_positive.iter()
         .flat_map(|mask|mask.iter().map(|&allowed|!allowed)).collect::<Vec<_>>(),[b,m,r]),&device);
     let mut nr_mask=vec![false;r];nr_mask[config.no_relation_label()]=true;
     let no_relation=Tensor::<1,Bool>::from_data(TensorData::new(nr_mask,[r]),&device).reshape([1,1,r]).expand([b,m,r]);
@@ -125,7 +125,7 @@ pub(crate) fn prepare_pair_chain(model:&RelationExtractor,config:&RelationExtrac
     let key=vec![true;rows.len()];let mut graphs=BTreeMap::new();graphs.insert(key,Rc::new(graph));
     let link_batch=Arc::new(prepare_link_batch(inventory,mention_selection)?);
     Ok(PairChainHeads{candidates,boundary,span_evidence,rows,geometry,link_batch,observed:Arc::new(observed),
-        facts:Arc::new(facts),pairs:resolved,graphs:RefCell::new(graphs),local,allowed,no_relation,document_bytes})
+        facts:Arc::new(facts),pairs:resolved,graphs:RefCell::new(graphs),local,forbidden,no_relation,document_bytes})
 }
 
 type ProvidedInventory=(Vec<Vec<Vec<EntityFacts>>>,Vec<LinkMention>,Vec<Option<(usize,usize,usize)>>,
@@ -285,23 +285,30 @@ pub fn prepare_head_batch_observed(model:&RelationExtractor,config:&RelationExtr
     candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source_docs:&[SourcePointerDocument<'_>],
     provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&RetainedAnswer>,
     endpoints:Option<&mut Vec<QueryEndpoint>>)->Result<PreparedOutputHeads,String>{
-    prepare_head_batch_impl(model,config,plan,pairs,context,last,circuit,supplied,candidates,boundary,
-        source_docs,provided,selection,retained,endpoints,None)
+    let source=HeadBatchSource::Fresh {supplied,source_docs,provided,mention_selection:selection.map(|selection|selection.mention)};
+    prepare_head_batch_impl(model,config,plan,pairs,context,last,circuit,candidates,boundary,
+        source,selection.map(|selection|selection.fact),retained,endpoints)
 }
 
 pub(crate) fn prepare_pair_round(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
-    context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,supplied:&CircuitEvidence,
-    source_docs:&[SourcePointerDocument<'_>],provided:&[ProvidedEntity],selection:Option<&HeadPairSelection<'_>>,
+    context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,fact_selection:Option<&dyn Fn(&FactRow)->bool>,
     retained:&RetainedAnswer,chain:&PairChainHeads)->Result<PreparedOutputHeads,String>{
-    prepare_head_batch_impl(model,config,plan,pairs,context,last,circuit,supplied,&chain.candidates,&chain.boundary,
-        source_docs,Some(provided),selection,Some(retained),None,Some(chain))
+    prepare_head_batch_impl(model,config,plan,pairs,context,last,circuit,&chain.candidates,&chain.boundary,
+        HeadBatchSource::PairChain(chain),fact_selection,Some(retained),None)
+}
+
+/// Fresh preparation consumes bank inputs; a prepared chain already owns that fixed metadata.
+enum HeadBatchSource<'a,'source> {
+    Fresh {supplied:&'a CircuitEvidence,source_docs:&'a [SourcePointerDocument<'source>],
+        provided:Option<&'a [ProvidedEntity]>,mention_selection:Option<&'a dyn Fn(&LinkMention)->bool>},
+    PairChain(&'a PairChainHeads),
 }
 
 fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
-    context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,supplied:&CircuitEvidence,
-    candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source_docs:&[SourcePointerDocument<'_>],
-    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&RetainedAnswer>,
-    mut endpoints:Option<&mut Vec<QueryEndpoint>>,chain:Option<&PairChainHeads>)->Result<PreparedOutputHeads,String>{
+    context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,
+    candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source:HeadBatchSource<'_,'_>,
+    fact_selection:Option<&dyn Fn(&FactRow)->bool>,retained:Option<&RetainedAnswer>,
+    mut endpoints:Option<&mut Vec<QueryEndpoint>>)->Result<PreparedOutputHeads,String>{
     let device=last.annotations.relation.device();let [b,m,r]=last.annotations.relation.dims();let h=config.denoiser.hidden;
     debug_assert_eq!([b,m],[plan.batch(),plan.slots_per_row()]);
     debug_assert_eq!(context.h_final.dims(),[b,plan.tokens(),h]);
@@ -311,14 +318,18 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
     debug_assert_eq!(candidates.scored_roles.len(),boundary.selected_indices.dims()[0]);
     debug_assert!(candidates.scored_roles.iter().all(|&role|role<candidates.owners.len()));
     debug_assert_eq!(candidates.field_observed.dims(),[b,m,4]);
-    let docs:BTreeMap<_,_>=if chain.is_none(){source_docs.iter().map(|doc|((doc.row,doc.document),doc)).collect()}else{BTreeMap::new()};
-    let doc_indices:BTreeMap<_,_>=docs.keys().copied().enumerate().map(|(index,key)|(key,index)).collect();
     let n=plan.slot_count();
     if candidates.owners.len()!=2*n||boundary.chosen.len()!=2*n||boundary.chosen_tokens.len()!=2*n||last.hidden.dims()!=[b,m,h]
         ||last.pointers.token.iter().any(|field|field.dims()!=[b,m,context.none+1]){
         return Err("learned output batch does not match terminal query layout".into());
     }
-    let span_evidence=chain.map(|chain|chain.span_evidence.clone()).unwrap_or_else(||chosen_span_evidence(supplied,candidates,boundary));
+    let (chain,docs,provided,mention_selection,span_evidence)=match source {
+        HeadBatchSource::Fresh {supplied,source_docs,provided,mention_selection}=>(None,
+            source_docs.iter().map(|doc|((doc.row,doc.document),doc)).collect::<BTreeMap<_,_>>(),
+            provided,mention_selection,chosen_span_evidence(supplied,candidates,boundary)),
+        HeadBatchSource::PairChain(chain)=>(Some(chain),BTreeMap::new(),None,None,chain.span_evidence.clone()),
+    };
+    let doc_indices:BTreeMap<_,_>=docs.keys().copied().enumerate().map(|(index,key)|(key,index)).collect();
     let relation_logits=circuit.relation_given_spans(&span_evidence);
     let zero_mass=relation_logits.clone().max_dim(2).equal_elem(f32::NEG_INFINITY);
     // Impossible span evidence has no posterior. Keep a finite uniform feature distribution,
@@ -336,7 +347,7 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
         let positive=full_relation_probabilities.clone().mask_fill(chain.no_relation.clone(),-1.0);
         Tensor::cat(vec![zero_mass.clone().int(),answer.filled.clone().slice([0..b,0..m,0..1]).int(),
             answer.value.clone().slice([0..b,0..m,0..1]),positive.clone().argmax(2),
-            positive.mask_fill(chain.allowed.clone(),-1.0).argmax(2)],2)
+            positive.mask_fill(chain.forbidden.clone(),-1.0).argmax(2)],2)
             .to_data().try_to_vec_as::<i32>().map_err(|e|e.to_string())
     }).transpose()?;
     let zero_mass_relation=if let Some(data)=&round_data {(0..b*m).map(|flat|data[flat*5]).collect()}
@@ -498,7 +509,7 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
             token_entropies,select_roles(boundary.selected_byte_entropies.clone(),2)],1),
         local_energy:compact(local,r),energy_terms:compact(terms,5),geometry:matrix(geometry,n,3,&device)};
     let link_batch=if let Some(chain)=chain{chain.link_batch.clone()}
-        else{Arc::new(prepare_link_batch(inventory,selection.map(|selection|selection.mention))?)};
+        else{Arc::new(prepare_link_batch(inventory,mention_selection)?)};
     let fact_locations:Vec<_>=rows.iter().map(|fact|{
         let (Some(subject),Some(object))=(fact.subject_span,fact.object_span)else{return None;};
         Some(FactLocation{document:fact.document_index,subject,object,relation:fact.positive_label,
@@ -506,7 +517,7 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
             source_index:fact.row*m+fact.query})
     }).collect();
     let selected_facts:Vec<_>=fact_locations.iter().enumerate().filter_map(|(index,fact)|{
-        fact.filter(|_|selection.is_none_or(|selection|(selection.fact)(&rows[index]))).map(|fact|(index,fact))
+        fact.filter(|_|fact_selection.is_none_or(|selection|selection(&rows[index]))).map(|fact|(index,fact))
     }).collect();
     let selected_locations:Vec<_>=selected_facts.iter().map(|(_,fact)|*fact).collect();
     let local_pairs=within_document_fact_pairs(&selected_locations);
@@ -911,7 +922,7 @@ mod probability_error_tests{
                 let fresh_boundary=chain.is_none().then(||candidates.fixed_output());
                 let boundary=chain.as_ref().map(|chain|&chain.boundary).unwrap_or_else(||fresh_boundary.as_ref().unwrap());
                 let prepared=if let Some(chain)=&chain{
-                    prepare_pair_round(&model,&config,&plan,&pairs,&context,&last,&circuit,&supplied,&docs,&provided,None,&retained,chain).unwrap()
+                    prepare_pair_round(&model,&config,&plan,&pairs,&context,&last,&circuit,None,&retained,chain).unwrap()
                 }else{prepare_head_batch(&model,&config,&plan,&pairs,&context,&last,&circuit,&supplied,candidates,boundary,
                     &docs,Some(&provided),None,Some(&retained)).unwrap()};
                 if round==4{assert_eq!(prepared.zero_mass_relation_rows,vec![1]);}

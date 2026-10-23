@@ -82,6 +82,7 @@ pub fn advance_with_remask(annotations: &SoftState, pointers: &PointerState, out
         token:pointers.token.each_ref().map(|field|field.clone().mask_fill(inactive.clone(),0.0)),
         visibility:pointers.visibility.clone().mask_fill(inactive.clone(),0.0),
         observed:pointers.observed.clone().mask_fill(inactive.clone(),0.0),observed_offsets:pointers.observed_offsets.clone(),
+        fixed_fields:pointers.fixed_fields.clone(),
     };
     let mut next = normal_update(&clean_annotations, &clean, schedule);
     let mut pointer_next = clean_state.update(&clean_pointers, schedule);
@@ -204,7 +205,12 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
         &normalized_output.pointers.token,tables,valid);
     let prepared=circuit.prepared_decisions(supplied);
     dre_core::profile::memory_phase("round_joint_circuit",&output.hidden.device(),||format!("{{\"round\":{},\"batch\":{b},\"slots_per_row\":{m}}}",round+1));
-    let decoded=if window.spans_only {prepared.greedy_decode_mentions()}else{prepared.greedy_decode()};
+    let (decoded,fixed_dependency)=if pointers.all_endpoints_observed()&&!window.spans_only {
+        let (decoded,dependency)=prepared.greedy_decode_observed_endpoints();
+        (decoded,Some(dependency))
+    }else{
+        (if window.spans_only {prepared.greedy_decode_mentions()}else{prepared.greedy_decode()},None)
+    };
     output.pointers.byte=std::array::from_fn(|field|denoiser.pointer_head.byte_logits(
         output.pointers.byte_queries[field].clone().mask_fill(invalid.clone(),0.0),context,
         decoded.clone().slice([0..b,0..m,field+1..field+2]).reshape([b,m]))
@@ -212,7 +218,7 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
     normalized_output.pointers.byte=output.pointers.byte.clone();
     dre_core::profile::memory_phase("round_decode_and_byte_logits",&output.hidden.device(),||format!("{{\"round\":{},\"byte_logits\":{:?}}}",
         round+1,output.pointers.byte[0].dims()));
-    let dependency=prepared.dependency_features(&decoded).mask_fill(invalid.clone(),0.0);
+    let dependency=fixed_dependency.unwrap_or_else(||prepared.dependency_features(&decoded)).mask_fill(invalid.clone(),0.0);
     let frame=RemaskFrame::from_output(&normalized_output,pointers,no_relation,context.none,valid,&decoded);
     let base=frame.features(previous,&observed).mask_fill(invalid.clone(),0.0);
     let visibility=Tensor::cat(vec![annotations.visibility.clone().slice([0..b,0..m,RELATION..RELATION+1]),

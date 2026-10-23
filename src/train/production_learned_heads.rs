@@ -46,6 +46,12 @@ fn binary_counts(targets:&KnownBinaryTargets)->(usize,usize) {
     })
 }
 
+fn known_mention(examples:&[ProductionExample],documents:&BTreeMap<(usize,usize),usize>,
+    mention:&dre_relations::same_entity::LinkMention)->bool {
+    let example=documents[&(mention.row,mention.document)];
+    entity_identity(&examples[example].record,std::iter::once((mention.byte_start,mention.byte_end))).known().is_some()
+}
+
 pub(super) fn raw_gold_spans(context:&SourcePointerContext,row:usize,spans:&[SpanTarget])->Vec<RawSpan> {
     spans.iter().filter_map(|span|Some((context.raw_offset(row,span.start)?,context.raw_offset(row,span.end)?)))
         .filter(|&(start,end)|start<end).collect::<BTreeSet<_>>().into_iter().collect()
@@ -71,7 +77,7 @@ fn boundary_labels(owners:&[BoundaryOwner],gold:&BoundaryGoldSpans,provided:bool
 }
 
 pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjective,String> {
-    objective_impl(inputs,None,None,None)
+    objective_impl(inputs,None,None)
 }
 
 /// Average only the heads applicable to this A5 layout over its actual live calls.
@@ -85,16 +91,13 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     let pair_chain=if inputs.provided{
         let first=inputs.refinement.rounds.first().ok_or("A5 pair chain has no rounds")?;
         let document_examples=inputs.documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
-        let known_mention=|mention:&dre_relations::same_entity::LinkMention|{
-            let example=document_examples[&(mention.row,mention.document)];
-            entity_identity(&inputs.examples[example].record,std::iter::once((mention.byte_start,mention.byte_end))).known().is_some()
-        };
+        let select_mention=|mention:&dre_relations::same_entity::LinkMention|known_mention(inputs.examples,&document_examples,mention);
         Some(crate::learned_output::prepare_pair_chain(inputs.model,inputs.config,inputs.plan,inputs.pairs,inputs.context,
             &first.output,&first.pointers,&first.supplied,inputs.source_documents,
-            supplied.ok_or("A5 pair chain is missing its supplied bank")?,Some(&known_mention))?)
+            supplied.ok_or("A5 pair chain is missing its supplied bank")?,Some(&select_mention))?)
     }else{None};
     for round in 0..inputs.refinement.rounds.len() {
-        let loss=objective_impl(inputs,Some(round),supplied,pair_chain.as_ref())?;
+        let loss=objective_impl(inputs,Some(round),pair_chain.as_ref())?;
         for (aggregate,documents) in by_document.iter_mut().zip(loss.document_losses.expect("A5 document losses")) {
             for (document,loss) in documents {
                 let entry=aggregate.entry(document).or_insert_with(||(Tensor::zeros([1],&device),0));
@@ -110,8 +113,7 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     Ok(total)
 }
 
-fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplied:Option<&[crate::learned_output::ProvidedEntity]>,
-    pair_chain:Option<&crate::learned_output::PairChainHeads>)
+fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain:Option<&crate::learned_output::PairChainHeads>)
     ->Result<LearnedHeadObjective,String> {
     let a5=a5_round.is_some();
     let LearnedHeadInputs {model,config,plan,pairs,context,refinement,examples,documents,source_documents,
@@ -166,22 +168,20 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
             }).collect::<Vec<_>>()
         }).collect::<Vec<_>>()
     });
-    let known_mention=|mention:&dre_relations::same_entity::LinkMention| {
-        let example=document_examples[&(mention.row,mention.document)];
-        entity_identity(&examples[example].record,std::iter::once((mention.byte_start,mention.byte_end))).known().is_some()
-    };
     let known_fact=|row:&crate::learned_output::FactRow| {
         let example=document_examples[&(row.row,row.document)];
         fact_target(&examples[example].record,config,row.positive_label,row.subject_span,row.object_span,
             omitted_gold.get(&(row.row,row.document))).gold.is_some()
     };
-    let selection=crate::learned_output::HeadPairSelection {mention:&known_mention,fact:&known_fact};
     let prepare_profile=profile::begin("learned_head_feature_prepare",profile_context);
     let prepared=if let Some(chain)=pair_chain{
-        crate::learned_output::prepare_pair_round(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,
-            source_documents,a5_supplied.expect("prepared pair chain bank"),Some(&selection),retained,chain)?
-    }else{crate::learned_output::prepare_head_batch(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,candidates,boundary,
-        source_documents,if a5 {a5_supplied}else{supplied.as_deref()},Some(&selection),Some(retained))?};
+        crate::learned_output::prepare_pair_round(model,config,plan,pairs,context,last,&terminal.circuit,Some(&known_fact),retained,chain)?
+    }else{
+        let select_mention=|mention:&dre_relations::same_entity::LinkMention|known_mention(examples,&document_examples,mention);
+        let selection=crate::learned_output::HeadPairSelection {mention:&select_mention,fact:&known_fact};
+        crate::learned_output::prepare_head_batch(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,candidates,boundary,
+            source_documents,supplied.as_deref(),Some(&selection),Some(retained))?
+    };
     profile::finish(prepare_profile,|buffers| {
         buffers.push(prepared.fact.query_hidden.clone());buffers.push(prepared.fact.relation_probabilities.clone());
         buffers.push(prepared.fact.local_energy.clone());buffers.push(prepared.fact.energy_terms.clone());

@@ -169,12 +169,7 @@ pub(super) fn batch<'a>(model:&RelationExtractor,plan:&SlotPlan,context:&SourceP
         byte:std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.output.pointers.byte[field].clone()).collect())),
         byte_queries:std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.output.pointers.byte_queries[field].clone()).collect())),
     },hidden:cat3(frames.iter().map(|frame|frame.output.hidden.clone()).collect())};
-    let pointers=PointerState{
-        token:std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.pointers.token[field].clone()).collect())),
-        visibility:cat3(frames.iter().map(|frame|frame.pointers.visibility.clone()).collect()),
-        observed:cat3(frames.iter().map(|frame|frame.pointers.observed.clone()).collect()),
-        observed_offsets:cat_int3(frames.iter().map(|frame|frame.pointers.observed_offsets.clone()).collect()),
-    };
+    let pointers=PointerState::cat_rows(&frames.iter().map(|frame|frame.pointers.clone()).collect::<Vec<_>>());
     let pairs=PairFeatures{entities:pairs.entities.clone(),pairs:pairs.pairs.clone().expand([executed,plan.slots_per_row(),h])};
     let retained=RetainedAnswer{
         filled:Tensor::cat(frames.iter().map(|frame|frame.retained.filled.clone()).collect(),0),

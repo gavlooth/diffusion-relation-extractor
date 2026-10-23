@@ -478,3 +478,167 @@ fn a5_pointer_prior_changes_only_legal_source_logits_and_keeps_its_gradient_cpu(
     let values=prior.grad(&gradient).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
     assert_eq!(values[1],1.0);
 }
+
+struct ObservedEndpointRun {
+    values:Vec<Vec<f32>>,
+    decisions:Vec<Vec<i64>>,
+    gradients:Vec<Vec<f32>>,
+    next_random:Vec<u32>,
+}
+
+struct ObservedEndpointGradients<'a> {
+    gradients:&'a burn::tensor::Gradients,
+    values:Vec<Vec<f32>>,
+}
+impl burn::module::ModuleVisitor for ObservedEndpointGradients<'_> {
+    fn visit_float<const D:usize>(&mut self,param:&burn::module::Param<Tensor<D>>) {
+        let value=param.val();
+        self.values.push(value.grad(self.gradients).map(|gradient|host(&gradient))
+            .unwrap_or_else(||vec![0.0;value.dims().iter().product()]));
+    }
+}
+
+fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:bool)->ObservedEndpointRun {
+    device.seed(20261028);
+    let mut fixture=fixture(device);
+    fixture.model=fixture.model.grow_a4_rounds();
+    // Encoded source is an input leaf; values also retain the trainable NONE embedding.
+    let source=fixture.context.h_final.clone().require_grad();
+    let [batch,_,hidden]=source.dims();
+    fixture.context.values=Tensor::cat(vec![source.clone(),fixture.model.pointer_head.none.val()
+        .reshape([1,1,hidden]).expand([batch,1,hidden])],1);
+    fixture.context.offset_features=fixture.context.offset_features.clone().require_grad();
+    fixture.observed[0]=[Some(PointerEndpoint {token:0,byte_offset:0}),Some(PointerEndpoint {token:1,byte_offset:1}),
+        Some(PointerEndpoint {token:4,byte_offset:0}),Some(PointerEndpoint {token:4,byte_offset:0})];
+    fixture.observed[1]=[Some(PointerEndpoint {token:2,byte_offset:0}),Some(PointerEndpoint {token:2,byte_offset:2}),
+        Some(PointerEndpoint {token:3,byte_offset:0}),Some(PointerEndpoint {token:3,byte_offset:1})];
+    let decider=head(device).grow_a4_rounds();
+    struct Initialize;
+    impl burn::module::ModuleVisitor for Initialize {
+        fn visit_float<const D:usize>(&mut self,param:&burn::module::Param<Tensor<D>>) {let _=param.val();}
+    }
+    // Pair rounds use initialized weights in production. Lazy mask initialization must
+    // not shift later initializers or dropout draws when comparing freshly built fixtures.
+    fixture.model.visit(&mut Initialize);decider.visit(&mut Initialize);
+    device.seed(8172);
+    let schedule=DenoiseSchedule {steps:10,..fixture.schedule};
+    let window=RefinementWindow {first_round:3,end_round:10,spans_only:false};
+    let mut pointers=PointerState::initial(&fixture.context,&fixture.observed).unwrap();
+    assert!(pointers.all_endpoints_observed(),"physical padding does not disable supplied endpoints");
+    if !optimized {pointers.fixed_fields=None;}
+    let mut annotations=SoftState::initial(&fixture.plan,&fixture.slots,3,None,device);
+    annotations.step=annotations.step.add_scalar(3);
+    let supplied=pointers.circuit_evidence(&fixture.slots.slot_valid);
+    let tables=fixture.model.joint_circuit.endpoint_tables(&fixture.context);
+    let mut retained=RetainedAnswer::empty(2,2,3,device);
+    let mut masked=Tensor::zeros([2,2,REMASK_FIELDS],device);
+    let mut previous=None;
+    let mut values=Vec::new();let mut decisions=Vec::new();
+    let mut loss=Tensor::zeros([1],device);
+    let invalid=fixture.slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
+    let mut impossible=vec![false;20];impossible[0]=true;
+    let impossible=crate::plan::boolean(impossible,[2,2,5],device);
+    for round in window.first_round..window.end_round {
+        let (subject,object)=fixture.model.pointer_head.fields(&pointers,&fixture.context);
+        // An explicit source-input term also tests reuse across truncated recurrent state.
+        loss=loss+(subject.clone().square().sum()+object.clone().square().sum())*(round+1) as f64;
+        values.extend([host(&subject),host(&object)]);
+        let mut output=fixture.model.step_pointer_retained(&fixture.pairs,&fixture.cache,&fixture.slots,
+            &annotations,&pointers,&fixture.context,&retained,&masked,schedule.slot_chunk);
+        if zero_mass {
+            // The supplied token has zero raw probability; the other raw tokens remain available.
+            output.pointers.token[0]=output.pointers.token[0].clone().mask_fill(impossible.clone(),f32::NEG_INFINITY);
+        }
+        let (readout,history)=refinement_transition_window(&annotations,&pointers,output,&mut retained,previous.as_ref(),
+            &fixture.context,&fixture.model,&tables,&supplied,&schedule,&decider,0,&fixture.slots.slot_valid,
+            round,None,detach,window);
+        for tensor in [&readout.output.hidden,&readout.output.annotations.relation,
+            &readout.output.annotations.evidence_start,&readout.output.annotations.evidence_end,
+            &readout.acceptance_features,&readout.acceptance_logits,&readout.annotations.relation,
+            &readout.annotations.evidence_start,&readout.annotations.evidence_end,
+            &readout.annotations.visibility,&readout.pointers.visibility,&readout.conditional_relation,
+            &readout.retained.factor_stats,&readout.retained.relation_posterior] {
+            values.push(host(tensor));
+        }
+        for field in 0..4 {
+            values.push(host(&readout.output.pointers.token[field]));
+            values.push(host(&readout.output.pointers.byte[field]));
+            values.push(host(&readout.conditional_tokens[field]));
+            values.push(host(&readout.pointers.token[field]));
+            loss=loss+readout.conditional_tokens[field].clone().exp().mask_fill(invalid.clone(),0.0).square().sum();
+        }
+        for factor in &history.factors {values.push(host(factor));}
+        decisions.push(readout.argmaxes.to_data().try_to_vec_as::<i64>().unwrap());
+        decisions.push(readout.retained.value.to_data().try_to_vec_as::<i64>().unwrap());
+        decisions.push(readout.retained.filled.clone().int().to_data().try_to_vec_as::<i64>().unwrap());
+        for tensor in [&readout.accepted,&readout.replaced,&readout.acceptance_eligible,
+            &readout.policy_remasked,&readout.remasked,&readout.exploration_flipped] {
+            decisions.push(tensor.clone().int().to_data().try_to_vec_as::<i64>().unwrap());
+        }
+        loss=loss+readout.output.annotations.relation.clone().square().sum()
+            +readout.output.annotations.evidence_start.clone().mask_fill(invalid.clone(),0.0)
+                .mask_fill(fixture.context.outside.clone().slice([0..2,0..2,0..4]),0.0).square().sum()
+            +readout.acceptance_logits.clone().square().sum()
+            +readout.conditional_relation.clone().exp().mask_fill(invalid.clone(),0.0).square().sum();
+        if let Some(logits)=&readout.outcome_logits {
+            values.push(host(logits));values.push(host(readout.outcome_features.as_ref().unwrap()));
+            loss=loss+logits.clone().square().sum();
+        }
+        if zero_mass {
+            assert_eq!(&host(&readout.acceptance_features)[112..118],&[0.0;6]);
+        }
+        assert!(host(&readout.acceptance_features)[2*REMASK_FEATURES..].iter().all(|&value|value==0.0));
+        assert_eq!(readout.pointers.all_endpoints_observed(),optimized);
+        annotations=readout.annotations;pointers=readout.pointers;masked=readout.remasked;previous=Some(history);
+    }
+    let next_random=bits(&Tensor::<3>::random([1,1,8],burn::tensor::Distribution::Uniform(0.0,1.0),device));
+    values.push(host(&loss));
+    let gradients=loss.backward();
+    let source=host(&source.grad(&gradients).unwrap());
+    let bytes=host(&fixture.context.offset_features.grad(&gradients).unwrap());
+    assert!(source.iter().any(|value|value.abs()>1e-8));
+    assert!(bytes.iter().any(|value|value.abs()>1e-8));
+    let mut visitor=ObservedEndpointGradients {gradients:&gradients,values:vec![source,bytes]};
+    fixture.model.visit(&mut visitor);decider.visit(&mut visitor);
+    ObservedEndpointRun {values,decisions,gradients:visitor.values,next_random}
+}
+
+fn observed_endpoint_close(actual:&[f32],expected:&[f32],tolerance:f32) {
+    assert_eq!(actual.len(),expected.len());
+    for (index,(&actual,&expected)) in actual.iter().zip(expected).enumerate() {
+        if actual.is_finite()&&expected.is_finite() {
+            assert!((actual-expected).abs()<=tolerance*(1.0+expected.abs()),"index {index}: {actual} != {expected}");
+        }else{assert_eq!(actual,expected,"index {index}");}
+    }
+}
+
+fn observed_endpoint_chain_case(device:&Device) {
+    for detach in [false,true] {for zero_mass in [false,true] {
+        let expected=observed_endpoint_run(device,false,zero_mass,detach);
+        let actual=observed_endpoint_run(device,true,zero_mass,detach);
+        assert_eq!(actual.decisions,expected.decisions,"zero_mass={zero_mass}, detach={detach}");
+        assert_eq!(actual.next_random,expected.next_random,"dropout consumption must not change");
+        assert_eq!(actual.values.len(),expected.values.len());
+        for (actual,expected) in actual.values.iter().zip(&expected.values) {
+            observed_endpoint_close(actual,expected,4e-5);
+        }
+        assert_eq!(actual.gradients.len(),expected.gradients.len());
+        for (actual,expected) in actual.gradients.iter().zip(&expected.gradients) {
+            assert!(actual.iter().chain(expected).all(|value|value.is_finite()));
+            observed_endpoint_close(actual,expected,1e-4);
+        }
+    }}
+}
+
+#[test]
+fn a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cpu() {
+    observed_endpoint_chain_case(&Device::ndarray().autodiff());
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    observed_endpoint_chain_case(&dre_core::gpu_device().autodiff());
+}

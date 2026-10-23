@@ -239,18 +239,24 @@ impl SourcePointerContext {
             }
         }
         if rows.len()==batch&&rows.iter().copied().eq(0..batch) {return self.for_plan(plan);}
-        if let [row]=rows {return self.slot_view(*row,0..self.prior.dims()[1]).for_plan(plan);}
         let device=self.values.device();let count=rows.len();
-        let indices=int(rows.iter().map(|&row|row as i32).collect(),[count],&device);
+        let (h_final,values,byte_outside,raw_token_bounds)=if rows.windows(2).all(|pair|pair[1]==pair[0]+1) {
+            let range=rows[0]..rows[0]+count;
+            (self.h_final.clone().slice([range.clone()]),self.values.clone().slice([range.clone()]),
+                self.byte_outside.clone().slice([range.clone()]),self.raw_token_bounds.clone().slice([range]))
+        }else {
+            let indices=int(rows.iter().map(|&row|row as i32).collect(),[count],&device);
+            (self.h_final.clone().select(0,indices.clone()),self.values.clone().select(0,indices.clone()),
+                self.byte_outside.clone().select(0,indices.clone()),self.raw_token_bounds.clone().select(0,indices))
+        };
         let (outside,prior,slot_documents,query_missing)=Self::slot_tensors(plan,&device);
-        Ok(Self {h_final:self.h_final.clone().select(0,indices.clone()),values:self.values.clone().select(0,indices.clone()),
-            outside,query_missing,prior,byte_outside:self.byte_outside.clone().select(0,indices.clone()),
+        Ok(Self {h_final,values,outside,query_missing,prior,byte_outside,
             offset_features:self.offset_features.clone(),
             token_offsets:std::sync::Arc::new(rows.iter().map(|&row|self.token_offsets[row].clone()).collect()),slot_documents,
             none:self.none,byte_classes:self.byte_classes,
-            row_offsets:int((0..count).map(|row|(row*(self.none+1)) as i32).collect(),[count,1],&device),
+            row_offsets:self.row_offsets.clone().slice([0..count]),
             circuit_retained_roles:self.circuit_retained_roles.clone(),circuit_retained_factors:self.circuit_retained_factors.clone(),
-            raw_token_bounds:self.raw_token_bounds.clone().select(0,indices),
+            raw_token_bounds,
             document_ranges:std::sync::Arc::new(rows.iter().map(|&row|self.document_ranges[row].clone()).collect())})
     }
 
@@ -523,6 +529,9 @@ impl PointerHead {
 
     fn fields_impl(&self,state:&PointerState,context:&SourcePointerContext,
         retained:Option<(&crate::remask::RetainedAnswer,&Tensor<3>,&Tensor<2>)>)->(Tensor<3>,Tensor<3>) {
+        if let Some([subject,object])=&state.fixed_fields {
+            return (subject.clone(),object.clone());
+        }
         let [b, m, h] = [state.visibility.dims()[0], state.visibility.dims()[1], context.values.dims()[2]];
         let fields: [Tensor<3>; POINTER_FIELDS] = std::array::from_fn(|field| {
             let mut rho=state.visibility.clone().slice([0..b,0..m,field..field+1]).mask_fill(context.query_missing.clone(),0.0);
@@ -656,13 +665,17 @@ pub struct PointerState {
     pub visibility: Tensor<3>,
     pub observed: Tensor<3>,
     pub observed_offsets: Tensor<3, Int>,
+    /// Source-derived inputs for a fully supplied chain, not recurrent state.
+    /// Their differentiable graph survives soft-state truncation between calls.
+    pub(crate) fixed_fields: Option<[Tensor<3>; 2]>,
 }
 impl PointerState {
     pub fn masked(context: &SourcePointerContext) -> Self {
         let [b, m, _] = context.prior.dims();
         let device = context.values.device();
         Self {token: std::array::from_fn(|_| context.prior.clone()), visibility: Tensor::zeros([b, m, POINTER_FIELDS], &device),
-            observed: Tensor::zeros([b, m, POINTER_FIELDS], &device), observed_offsets: int(vec![0; b * m * POINTER_FIELDS], [b, m, POINTER_FIELDS], &device)}
+            observed: Tensor::zeros([b, m, POINTER_FIELDS], &device), observed_offsets: int(vec![0; b * m * POINTER_FIELDS], [b, m, POINTER_FIELDS], &device),
+            fixed_fields: None}
     }
     pub fn initial(context: &SourcePointerContext, observed: &[[Option<PointerEndpoint>; POINTER_FIELDS]]) -> Result<Self, String> {
         let [b, m, width] = context.prior.dims();
@@ -683,14 +696,34 @@ impl PointerState {
             }
         }
         debug_assert_index_bounds(&offsets,context.byte_classes,"pointer observed byte-feature select");
+        let all_observed = b * m > 0 && observed.iter().enumerate().all(|(flat,fields)|
+            context.slot_documents[flat/m][flat%m].is_none() || fields.iter().all(Option::is_some));
+        let fixed_fields = all_observed.then(|| {
+            let fields: [Tensor<3>; POINTER_FIELDS] = std::array::from_fn(|field| {
+                let tokens: Vec<_> = observed.iter().enumerate().map(|(flat,fields)|
+                    (flat/m*width + fields[field].map_or(0,|endpoint|endpoint.token)) as i32).collect();
+                let offsets: Vec<_> = observed.iter().map(|fields|
+                    fields[field].map_or(0,|endpoint|endpoint.byte_offset) as i32).collect();
+                let point = context.values.clone().reshape([b*width,context.values.dims()[2]])
+                    .select(0,int(tokens,[b*m],&device)).reshape([b,m,context.values.dims()[2]]);
+                let byte = context.offset_features.clone().select(0,int(offsets,[b*m],&device))
+                    .reshape([b,m,context.values.dims()[2]]);
+                (point+byte).mask_fill(context.query_missing.clone(),0.0)
+            });
+            [(fields[SUBJECT_START].clone()+fields[SUBJECT_END].clone())*0.5,
+                (fields[OBJECT_START].clone()+fields[OBJECT_END].clone())*0.5]
+        });
         let observed = float(flags, [b, m, POINTER_FIELDS], &device);
         let token = std::array::from_fn(|field| {
             let mask=observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5);
             context.prior.clone().mask_where(mask.expand([b,m,width]),
                 float(std::mem::take(&mut values[field]),[b,m,width],&device))
         });
-        Ok(Self {token, visibility: observed.clone(), observed, observed_offsets: int(offsets, [b, m, POINTER_FIELDS], &device)})
+        Ok(Self {token, visibility: observed.clone(), observed, observed_offsets: int(offsets, [b, m, POINTER_FIELDS], &device),
+            fixed_fields})
     }
+    /// Derived only from the host observations supplied to `initial`, never a tensor reduction.
+    pub(crate) fn all_endpoints_observed(&self)->bool {self.fixed_fields.is_some()}
     /// Supplied endpoint tokens are immutable circuit evidence; padded rows carry no evidence.
     pub fn circuit_evidence(&self, valid: &Tensor<2>) -> CircuitEvidence {
         let [b, m, _] = self.observed.dims();
@@ -726,21 +759,34 @@ impl PointerState {
             (next.mask_where(observed.clone().expand(self.token[field].dims()), self.token[field].clone()), visibility.mask_fill(observed, 1.0))
         });
         Self {token: std::array::from_fn(|field| transitions[field].0.clone()), visibility: Tensor::cat(transitions.iter().map(|transition| transition.1.clone()).collect(), 2),
-            observed: self.observed.clone(), observed_offsets: self.observed_offsets.clone()}
+            observed: self.observed.clone(), observed_offsets: self.observed_offsets.clone(), fixed_fields:self.fixed_fields.clone()}
     }
     pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
         Self {token: std::array::from_fn(|field| self.token[field].clone().slice([row..row + 1, range.clone()])),
             visibility: self.visibility.clone().slice([row..row + 1, range.clone()]),
             observed: self.observed.clone().slice([row..row + 1, range.clone()]),
-            observed_offsets: self.observed_offsets.clone().slice([row..row + 1, range])}
+            observed_offsets: self.observed_offsets.clone().slice([row..row + 1, range.clone()]),
+            fixed_fields:self.fixed_fields.as_ref().map(|fields|fields.each_ref().map(|field|
+                field.clone().slice([row..row+1,range.clone()])))}
+    }
+    pub fn cat_rows(rows:&[Self])->Self {
+        assert!(!rows.is_empty());
+        Self {token:std::array::from_fn(|field|Tensor::cat(rows.iter().map(|row|row.token[field].clone()).collect(),0)),
+            visibility:Tensor::cat(rows.iter().map(|row|row.visibility.clone()).collect(),0),
+            observed:Tensor::cat(rows.iter().map(|row|row.observed.clone()).collect(),0),
+            observed_offsets:Tensor::cat(rows.iter().map(|row|row.observed_offsets.clone()).collect(),0),
+            fixed_fields:rows.iter().all(Self::all_endpoints_observed).then(||std::array::from_fn(|field|
+                Tensor::cat(rows.iter().map(|row|row.fixed_fields.as_ref().unwrap()[field].clone()).collect(),0)))}
     }
     pub fn without_autodiff(&self) -> Self {
         Self {token: std::array::from_fn(|field| self.token[field].clone().inner()), visibility: self.visibility.clone().inner(),
-            observed: self.observed.clone().inner(), observed_offsets: self.observed_offsets.clone().inner()}
+            observed: self.observed.clone().inner(), observed_offsets: self.observed_offsets.clone().inner(),
+            fixed_fields:self.fixed_fields.clone()}
     }
     pub fn with_autodiff(&self) -> Self {
         Self {token: std::array::from_fn(|field| self.token[field].clone().autodiff()), visibility: self.visibility.clone().autodiff(),
-            observed: self.observed.clone().autodiff(), observed_offsets: self.observed_offsets.clone().autodiff()}
+            observed: self.observed.clone().autodiff(), observed_offsets: self.observed_offsets.clone().autodiff(),
+            fixed_fields:self.fixed_fields.clone()}
     }
 }
 
@@ -852,6 +898,41 @@ mod coherence_tests {
             0.0, 0.0, 0.0, 0.0,
             0.0, 0.0, 0.0, 0.0,
         ]);
+    }
+
+    #[test]
+    fn a5_observed_endpoints_cache_uses_host_flags_and_survives_row_views_cpu() {
+        let device=Device::ndarray();
+        let layout=dre_core::DocumentLayout::one_document_per_row(&[2],4);
+        let plan=SlotPlan::queries(&layout,&[vec![2]]).unwrap().with_slot_padding(4);
+        let context=SourcePointerContext::new(&plan,Tensor::from_data(
+            [[[0.2f32,-0.3],[0.4,0.7],[0.0,0.0],[0.0,0.0]]],&device),
+            &[SourcePointerDocument {row:0,document:0,first_token:0,text:"Bob Acme",token_offsets:&[(0,3),(4,8)]}],
+            Tensor::from_data([0.8f32,-0.6],&device)).unwrap();
+        let head=PointerHead::new(2,&device);
+        let endpoint=|token,byte_offset|Some(PointerEndpoint {token,byte_offset});
+        let mut observations=vec![[None;4];4];
+        observations[0]=[endpoint(0,0),endpoint(0,3),endpoint(1,0),endpoint(1,4)];
+        observations[1]=[endpoint(context.none,0);4];
+        let state=PointerState::initial(&context,&observations).unwrap();
+        assert!(state.all_endpoints_observed());
+        let mut generic=state.clone();generic.fixed_fields=None;
+        let expected=head.fields(&generic,&context);
+        let actual=head.fields(&state,&context);
+        assert_eq!(actual.0.to_data(),expected.0.to_data());
+        assert_eq!(actual.1.to_data(),expected.1.to_data());
+        let view=state.slot_view(0,0..2);
+        let joined=PointerState::cat_rows(&[view.clone(),view]);
+        assert!(joined.all_endpoints_observed());
+        let restored=joined.slot_view(1,0..2).without_autodiff().with_autodiff();
+        let restored=head.fields(&restored,&context.slot_view(0,0..2));
+        assert_eq!(restored.0.to_data(),expected.0.slice([0..1,0..2]).to_data());
+        assert_eq!(restored.1.to_data(),expected.1.slice([0..1,0..2]).to_data());
+        observations[1][3]=None;
+        let mut partial=PointerState::initial(&context,&observations).unwrap();
+        assert!(!partial.all_endpoints_observed());
+        partial.observed=Tensor::ones([1,4,4],&device);
+        assert!(!partial.all_endpoints_observed(),"device values do not select the specialized path");
     }
 
     #[test]

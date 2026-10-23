@@ -108,7 +108,7 @@ fn exp004_a5_pair_groups_limit_padding_without_capping_supplied_banks_cpu() {
     let banks=[vec![document(32)],vec![document(2)],vec![document(31)],vec![document(33)],vec![document(1)],vec![]];
     let layout=DocumentLayout::packed(banks.iter().map(|documents|vec![1;documents.len()]).collect(),1);
     let groups=pair_row_groups(&banks);
-    assert_eq!(groups,vec![vec![4],vec![1],vec![2,0,3]]);
+    assert_eq!(groups,vec![vec![4],vec![1],vec![0,2,3]]);
     let mut seen=Vec::new();
     let mut total_real=0;let mut total_padded=0;
     for rows in groups {
@@ -128,6 +128,54 @@ fn exp004_a5_pair_groups_limit_padding_without_capping_supplied_banks_cpu() {
     // Small-row granules and a larger group's 25% allowance must not add beyond the microbatch limit.
     let mixed=[vec![document(2)],vec![document(29)],vec![document(30)],vec![document(34)]];
     assert_eq!(pair_row_groups(&mixed),vec![vec![0],vec![1,2],vec![3]]);
+}
+
+#[test]
+fn exp004_a5_grouped_pair_rows_source_views_cpu() {
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(),"::exp004_a5_grouped_pair_rows_source_views_cpu")) {return;}
+    let device=Device::ndarray().autodiff();device.seed(8117);
+    let denoiser=dre_relations::AnnotationDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_labels(2).with_circuit_states(2).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2;5],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&vec![vec![2];5]).unwrap();
+    let docs=(0..5).map(|row|SourcePointerDocument {row,document:0,first_token:0,text:"ab",
+        token_offsets:&[(0,1),(1,2)]}).collect::<Vec<_>>();
+    let source=Tensor::<3>::from_data(TensorData::new((0..40).map(|index|index as f32/41.0).collect::<Vec<_>>(),[5,2,4]),&device).require_grad();
+    let context=SourcePointerContext::new(&plan,source.clone(),&docs,denoiser.pointer_head.none.val()).unwrap();
+    let cache=denoiser.prepare(source.clone()*0.7,source.clone(),&layout);
+    let mut counts=[0.0f32;5];let mut loss=Tensor::zeros([1],&device);
+    for rows in [vec![0,1,2,3,4],vec![1,2,3],vec![4],vec![0,2,4],vec![4,1]] {
+        let selected_layout=DocumentLayout::one_document_per_row(&vec![2;rows.len()],2);
+        let plan=SlotPlan::queries(&selected_layout,&vec![vec![2];rows.len()]).unwrap();
+        let selected=context.for_rows_plan(&rows,&plan).unwrap();let banks=cache.rows_view(&rows);
+        let expected=|value:Tensor<3>|Tensor::cat(rows.iter().map(|&row|value.clone().slice([row..row+1])).collect(),0);
+        for (actual,original) in [(selected.h_final.clone(),context.h_final.clone()),(selected.values.clone(),context.values.clone()),
+            (banks.evidence_values,cache.evidence_values.clone()),(banks.evidence_start_keys,cache.evidence_start_keys.clone()),
+            (banks.evidence_end_keys,cache.evidence_end_keys.clone())] {
+            assert_eq!(host(actual),host(expected(original)));
+        }
+        for (actual,original) in [(banks.early_bank.key,cache.early_bank.key.clone()),(banks.early_bank.value,cache.early_bank.value.clone()),
+            (banks.final_bank.key,cache.final_bank.key.clone()),(banks.final_bank.value,cache.final_bank.value.clone())] {
+            let expected=Tensor::cat(rows.iter().map(|&row|original.clone().slice([row..row+1])).collect(),0);
+            assert_eq!(host(actual),host(expected));
+        }
+        let expected_bytes=Tensor::cat(rows.iter().map(|&row|context.byte_outside.clone().slice([row..row+1])).collect(),0);
+        assert_eq!(selected.byte_outside.to_data().try_to_vec::<bool>().unwrap(),expected_bytes.to_data().try_to_vec::<bool>().unwrap());
+        for (row,&original) in rows.iter().enumerate() {
+            assert_eq!(selected.token_offsets[row],context.token_offsets[original]);counts[original]+=1.0;
+            assert_eq!(selected.span_endpoints(row,0,0,2),context.span_endpoints(original,0,0,2));
+        }
+        let bytes=denoiser.pointer_head.byte_logits(Tensor::ones([rows.len(),2,4],&device),&selected,
+            Tensor::<2,Int>::zeros([rows.len(),2],&device));
+        let expected=Tensor::cat(rows.iter().map(|&row|denoiser.pointer_head.byte_logits(Tensor::ones([1,2,4],&device),
+            &context.slot_view(row,0..2),Tensor::<2,Int>::zeros([1,2],&device))).collect(),0);
+        for (actual,expected) in host(bytes).into_iter().zip(host(expected)) {
+            assert!(actual==expected||(actual-expected).abs()<1e-6);
+        }
+        loss=loss+selected.h_final.sum();
+    }
+    let gradients=loss.backward();let gradient=host(source.grad(&gradients).unwrap());
+    for (row,&count) in counts.iter().enumerate() {assert_eq!(&gradient[row*8..(row+1)*8],&[count;8]);}
 }
 
 #[test]
@@ -152,7 +200,7 @@ fn pair_rows_case(replay:bool) {
     config.guidance.energy_enabled=true;config.train.energy_rank_weight=0.1;
     config.guidance.energy_rerank_candidates=4;
     let config=config.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(2),0).unwrap();
-    // Two evidence alternatives exercise the same document-local draws after rows are reordered.
+    // Two evidence alternatives exercise the same document-local draws after rows are grouped.
     let mut alternative=example.gold.iter().find(|gold|gold.label==1).unwrap().clone();
     for gold in &mut example.gold {if gold.label==1 {gold.evidence=Some(dre_relations::TokenSpan::new(0,1));}}
     alternative.evidence=Some(dre_relations::TokenSpan::new(1,2));example.gold.push(alternative);
@@ -197,7 +245,7 @@ fn pair_rows_case(replay:bool) {
                     mentions:record.mentions.iter().map(|mention|(mention.start,mention.end)).collect(),facts:None})
         }).collect::<Vec<_>>();
         let groups=if grouped {pair_row_groups(&banks)}else{vec![vec![0],vec![1],vec![2]]};
-        if grouped {assert_eq!(groups,vec![vec![1,2,0]],"unequal pair counts [8,2,6] share one chain in source-reordered order");}
+        if grouped {assert_eq!(groups,vec![vec![0,1,2]],"unequal pair counts [8,2,6] share one chain in original source order");}
         let mut values=BTreeMap::<usize,Vec<Vec<f32>>>::new();let mut decisions=BTreeMap::<usize,Vec<Vec<i32>>>::new();
         let mut rng_states=BTreeMap::new();let mut losses=vec![Tensor::zeros([1],&device);10];
         let mut head_counts=[0;8];let mut calls=0;

@@ -326,6 +326,32 @@ f64 with packed documents, padded slots, non-power-of-two head width 7 and produ
 `graph_attention_memory_scales_with_slots_not_edges_times_channels` observes forward and backward on all
 1,560 ordered pairs of a 40-entity document and rejects edge-by-channel float expansions.
 
+The graph kernels assign one hardware plane to each `(slot, head)` (one 32-lane warp on CUDA),
+with four independent planes per block. Lanes own consecutive channels, cooperatively sum `q·k`,
+`grad·v` and the output-gradient correction in FP32, and retain only `ceil(head_dim / plane_width)`
+channels of each accumulator. At production width 64 this is two channels per CUDA lane rather than
+64 per thread. Neighbor order and the symmetric incoming-neighbor traversal remain unchanged; no
+floating-point atomics or changes to dropout/RNG consumption are introduced. Runtime tensor strides
+still govern every input, output, normalization and gradient access.
+Cooperative reductions are selected only when the device advertises plane operations and a fixed
+plane width greater than one. Devices without that support, including variable-subgroup Vulkan
+adapters, instead compile the kernels with one lane per row and 32 serial rows per block. That
+specialization emits no plane operations and retains the previous serial channel-reduction order.
+
+`graph_csr_oracle_values_and_gradients_cpu` checks the dense CPU oracle against independent f64
+values and all three gradients. The ignored `graph_csr_warp_values_gradients_and_replay_cuda` gate
+compares CUDA with both oracles and repeats the same computation to check deterministic replay.
+Coverage includes head widths 1, 7, 31, 32, 33, 64, 65, 96 and 128, one through eight heads, uneven
+degrees, more than 32 neighbors, self-only padding, a physical row with no candidates, and a partial
+final block. The separate ignored `graph_csr_warp_document_padding_and_empty_row_isolation_cuda`
+test perturbs other connected components, packed documents, empty rows and padding, checking that
+the first component's values and gradients do not change. These new gates use the existing FP32
+tolerance `atol = 1e-5 * max(RMS(reference), 1e-3)` and `rtol = 1e-4`; channel-reduction order is
+reassociated, not reduced in precision. Run the CUDA gates explicitly with
+`DRE_TEST_GPU=1 cargo test -p dre-relations --features cuda --lib graph_attention_tests:: -- --ignored --test-threads=1`.
+These cooperative-kernel gates have not yet been run; the historical measurements below concern
+the preceding implementation.
+
 Local Intel verification passed: the f64 graph gate had maximum absolute errors at most `1.08e-7` forward,
 `5.24e-8` for dQ, `5.27e-8` for dK and `1.22e-7` for dV. The high-degree test kept all **240,240** edges;
 the largest logical float tensor was **37,440 elements**, compared with **5,765,760** elements for just one former

@@ -1,5 +1,6 @@
-//! Production FP32 attention over the symmetric entity-sharing CSR graph. Backward recomputes probabilities;
-//! neither direction materializes gathered keys/values or an edge-by-channel activation tensor.
+//! Production FP32 attention over the symmetric entity-sharing CSR graph. Each hardware plane
+//! handles one slot/head, with lanes sharing channel reductions and retaining only their own channels.
+//! Backward recomputes probabilities without gathered keys/values or edge-by-channel activations.
 //! CPU unit tests use the existing dense masked-attention oracle with the same complete CSR edge set.
 use burn::backend::{Backend, AutodiffBackend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -8,6 +9,7 @@ use burn::backend::{Backend, AutodiffBackend, TensorMetadata, backend_extension,
 use burn::cubecl::prelude::*;
 use burn::prelude::Shape;
 use cubecl::frontend::{Array, Tensor as View};
+use cubecl::features::Plane as PlaneFeature;
 
 fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _offsets: &TensorSpec, _edges: &TensorSpec) -> (TensorSpec, TensorSpec) {
     (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1]]), burn::tensor::DType::F32))
@@ -26,17 +28,30 @@ pub(crate) trait EntityGraphOps: Backend {
 
 #[cube(launch)]
 fn graph_forward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, offsets: &View<I>, edges: &View<I>,
-    output: &mut View<f32>, lse: &mut View<f32>, #[comptime] width: usize, #[define(I)] _types: ElemType) {
-    let row = CUBE_POS as usize * CUBE_DIM_X as usize + UNIT_POS_X as usize;
+    output: &mut View<f32>, lse: &mut View<f32>, #[comptime] width: usize, #[comptime] lane_width: usize,
+    #[define(I)] _types: ElemType) {
+    let row = CUBE_POS as usize * CUBE_DIM_Y as usize + UNIT_POS_Y as usize;
+    let lane = UNIT_POS_X as usize;
     let heads = q.shape(1);
+    // Whole planes leave together, so every reduction has all of its lanes.
     if row >= q.shape(0) * heads { terminate!(); }
     let slot = row / heads;
     let head = row % heads;
     let qb = slot * q.stride(0) + head * q.stride(1);
     let ob = slot * output.stride(0) + head * output.stride(1);
-    let mut accum = Array::<f32>::new(width);
-    let mut d = 0usize;
-    while d < width { accum[d] = 0.0; d += 1usize; }
+    let channels = comptime!((width + lane_width - 1) / lane_width);
+    let cached_channels = comptime!(if lane_width > 1 { channels } else { 1 });
+    let mut query = Array::<f32>::new(cached_channels);
+    let mut accum = Array::<f32>::new(channels);
+    #[unroll]
+    for channel in 0..channels {
+        let d = lane + channel * lane_width;
+        accum[channel] = 0.0;
+        if comptime!(lane_width > 1) {
+            query[channel] = 0.0;
+            if d < width { query[channel] = q[qb + d * q.stride(2)]; }
+        }
+    }
     let mut maximum = f32::cast_from(f32::MIN);
     let mut total = f32::cast_from(0.0_f32);
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
@@ -47,30 +62,46 @@ fn graph_forward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, off
         let kb = other * k.stride(0) + head * k.stride(1);
         let vb = other * v.stride(0) + head * v.stride(1);
         let mut dot = f32::cast_from(0.0_f32);
-        d = 0usize;
-        while d < width { dot += q[qb + d * q.stride(2)] * k[kb + d * k.stride(2)]; d += 1usize; }
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width {
+                let query_value = if comptime!(lane_width > 1) { query[channel] } else { q[qb + d * q.stride(2)] };
+                dot += query_value * k[kb + d * k.stride(2)];
+            }
+        }
+        if comptime!(lane_width > 1) { dot = plane_sum(dot); }
         let score = dot * scale;
         let next = if score > maximum { score } else { maximum };
         let alpha = (maximum - next).exp();
         let probability = (score - next).exp();
         total = total * alpha + probability;
-        d = 0usize;
-        while d < width { accum[d] = accum[d] * alpha + probability * v[vb + d * v.stride(2)]; d += 1usize; }
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width { accum[channel] = accum[channel] * alpha + probability * v[vb + d * v.stride(2)]; }
+        }
         maximum = next;
         edge += 1usize;
     }
-    d = 0usize;
     let output_stride = output.stride(2);
-    while d < width { output[ob + d * output_stride] = accum[d] / total; d += 1usize; }
-    let lse_destination = slot * lse.stride(0) + head * lse.stride(1);
-    lse[lse_destination] = maximum + total.ln();
+    #[unroll]
+    for channel in 0..channels {
+        let d = lane + channel * lane_width;
+        if d < width { output[ob + d * output_stride] = accum[channel] / total; }
+    }
+    if lane == 0 {
+        let lse_destination = slot * lse.stride(0) + head * lse.stride(1);
+        lse[lse_destination] = maximum + total.ln();
+    }
 }
 
 #[cube(launch)]
 fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, offsets: &View<I>, edges: &View<I>,
     output: &View<f32>, lse: &View<f32>, grad: &View<f32>, dq: &mut View<f32>, delta: &mut View<f32>,
-    #[comptime] width: usize, #[define(I)] _types: ElemType) {
-    let row = CUBE_POS as usize * CUBE_DIM_X as usize + UNIT_POS_X as usize;
+    #[comptime] width: usize, #[comptime] lane_width: usize, #[define(I)] _types: ElemType) {
+    let row = CUBE_POS as usize * CUBE_DIM_Y as usize + UNIT_POS_Y as usize;
+    let lane = UNIT_POS_X as usize;
     let heads = q.shape(1);
     if row >= q.shape(0) * heads { terminate!(); }
     let slot = row / heads;
@@ -78,14 +109,32 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
     let qb = slot * q.stride(0) + head * q.stride(1);
     let gb = slot * grad.stride(0) + head * grad.stride(1);
     let ob = slot * output.stride(0) + head * output.stride(1);
+    let channels = comptime!((width + lane_width - 1) / lane_width);
+    let cached_channels = comptime!(if lane_width > 1 { channels } else { 1 });
+    let mut query = Array::<f32>::new(cached_channels);
+    let mut upstream = Array::<f32>::new(cached_channels);
+    let mut accum = Array::<f32>::new(channels);
     let mut correction = f32::cast_from(0.0_f32);
-    let mut d = 0usize;
-    while d < width { correction += grad[gb + d * grad.stride(2)] * output[ob + d * output.stride(2)]; d += 1usize; }
-    let delta_destination = slot * delta.stride(0) + head * delta.stride(1);
-    delta[delta_destination] = correction;
-    let mut accum = Array::<f32>::new(width);
-    d = 0usize;
-    while d < width { accum[d] = 0.0; d += 1usize; }
+    #[unroll]
+    for channel in 0..channels {
+        let d = lane + channel * lane_width;
+        accum[channel] = 0.0;
+        if comptime!(lane_width > 1) {
+            query[channel] = 0.0;
+            upstream[channel] = 0.0;
+            if d < width {
+                query[channel] = q[qb + d * q.stride(2)];
+                upstream[channel] = grad[gb + d * grad.stride(2)];
+            }
+        }
+        if d < width { correction += grad[gb + d * grad.stride(2)] * output[ob + d * output.stride(2)]; }
+    }
+    if comptime!(lane_width > 1) { correction = plane_sum(correction); }
+    if lane == 0 {
+        let delta_destination = slot * delta.stride(0) + head * delta.stride(1);
+        delta[delta_destination] = correction;
+    }
+    let normalization = lse[slot * lse.stride(0) + head * lse.stride(1)];
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
     let mut edge = u32::cast_from(offsets[slot]) as usize;
     let end = u32::cast_from(offsets[slot + 1usize]) as usize;
@@ -95,39 +144,70 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
         let vb = other * v.stride(0) + head * v.stride(1);
         let mut dot = f32::cast_from(0.0_f32);
         let mut gv = f32::cast_from(0.0_f32);
-        d = 0usize;
-        while d < width {
-            dot += q[qb + d * q.stride(2)] * k[kb + d * k.stride(2)];
-            gv += grad[gb + d * grad.stride(2)] * v[vb + d * v.stride(2)];
-            d += 1usize;
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width {
+                let query_value = if comptime!(lane_width > 1) { query[channel] } else { q[qb + d * q.stride(2)] };
+                let gradient = if comptime!(lane_width > 1) { upstream[channel] } else { grad[gb + d * grad.stride(2)] };
+                dot += query_value * k[kb + d * k.stride(2)];
+                gv += gradient * v[vb + d * v.stride(2)];
+            }
         }
-        let probability = (dot * scale - lse[slot * lse.stride(0) + head * lse.stride(1)]).exp();
+        if comptime!(lane_width > 1) {
+            dot = plane_sum(dot);
+            gv = plane_sum(gv);
+        }
+        let probability = (dot * scale - normalization).exp();
         let ds = probability * (gv - correction) * scale;
-        d = 0usize;
-        while d < width { accum[d] += ds * k[kb + d * k.stride(2)]; d += 1usize; }
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width { accum[channel] += ds * k[kb + d * k.stride(2)]; }
+        }
         edge += 1usize;
     }
-    d = 0usize;
     let destination = slot * dq.stride(0) + head * dq.stride(1);
     let destination_stride = dq.stride(2);
-    while d < width { dq[destination + d * destination_stride] = accum[d]; d += 1usize; }
+    #[unroll]
+    for channel in 0..channels {
+        let d = lane + channel * lane_width;
+        if d < width { dq[destination + d * destination_stride] = accum[channel]; }
+    }
 }
 
 #[cube(launch)]
 fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, offsets: &View<I>, edges: &View<I>,
     delta: &View<f32>, lse: &View<f32>, grad: &View<f32>, dk: &mut View<f32>, dv: &mut View<f32>,
-    #[comptime] width: usize, #[define(I)] _types: ElemType) {
-    let row = CUBE_POS as usize * CUBE_DIM_X as usize + UNIT_POS_X as usize;
+    #[comptime] width: usize, #[comptime] lane_width: usize, #[define(I)] _types: ElemType) {
+    let row = CUBE_POS as usize * CUBE_DIM_Y as usize + UNIT_POS_Y as usize;
+    let lane = UNIT_POS_X as usize;
     let heads = q.shape(1);
     if row >= q.shape(0) * heads { terminate!(); }
     let slot = row / heads;
     let head = row % heads;
     let kb = slot * k.stride(0) + head * k.stride(1);
     let vb = slot * v.stride(0) + head * v.stride(1);
-    let mut key_grad = Array::<f32>::new(width);
-    let mut value_grad = Array::<f32>::new(width);
-    let mut d = 0usize;
-    while d < width { key_grad[d] = 0.0; value_grad[d] = 0.0; d += 1usize; }
+    let channels = comptime!((width + lane_width - 1) / lane_width);
+    let cached_channels = comptime!(if lane_width > 1 { channels } else { 1 });
+    let mut key = Array::<f32>::new(cached_channels);
+    let mut value = Array::<f32>::new(cached_channels);
+    let mut key_grad = Array::<f32>::new(channels);
+    let mut value_grad = Array::<f32>::new(channels);
+    #[unroll]
+    for channel in 0..channels {
+        let d = lane + channel * lane_width;
+        key_grad[channel] = 0.0;
+        value_grad[channel] = 0.0;
+        if comptime!(lane_width > 1) {
+            key[channel] = 0.0;
+            value[channel] = 0.0;
+            if d < width {
+                key[channel] = k[kb + d * k.stride(2)];
+                value[channel] = v[vb + d * v.stride(2)];
+            }
+        }
+    }
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
     // Entity sharing is symmetric: neighbors of this key are exactly its incoming query slots.
     let mut edge = u32::cast_from(offsets[slot]) as usize;
@@ -139,36 +219,58 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
         let mut dot = f32::cast_from(0.0_f32);
         let mut gv = f32::cast_from(0.0_f32);
         let correction = delta[other * delta.stride(0) + head * delta.stride(1)];
-        d = 0usize;
-        while d < width {
-            dot += q[qb + d * q.stride(2)] * k[kb + d * k.stride(2)];
-            gv += grad[gb + d * grad.stride(2)] * v[vb + d * v.stride(2)];
-            d += 1usize;
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width {
+                let key_value = if comptime!(lane_width > 1) { key[channel] } else { k[kb + d * k.stride(2)] };
+                let value_value = if comptime!(lane_width > 1) { value[channel] } else { v[vb + d * v.stride(2)] };
+                dot += q[qb + d * q.stride(2)] * key_value;
+                gv += grad[gb + d * grad.stride(2)] * value_value;
+            }
+        }
+        if comptime!(lane_width > 1) {
+            dot = plane_sum(dot);
+            gv = plane_sum(gv);
         }
         let probability = (dot * scale - lse[other * lse.stride(0) + head * lse.stride(1)]).exp();
         let ds = probability * (gv - correction) * scale;
-        d = 0usize;
-        while d < width {
-            key_grad[d] += ds * q[qb + d * q.stride(2)];
-            value_grad[d] += probability * grad[gb + d * grad.stride(2)];
-            d += 1usize;
+        #[unroll]
+        for channel in 0..channels {
+            let d = lane + channel * lane_width;
+            if d < width {
+                key_grad[channel] += ds * q[qb + d * q.stride(2)];
+                value_grad[channel] += probability * grad[gb + d * grad.stride(2)];
+            }
         }
         edge += 1usize;
     }
-    d = 0usize;
     let key_destination = slot * dk.stride(0) + head * dk.stride(1);
     let value_destination = slot * dv.stride(0) + head * dv.stride(1);
     let key_stride = dk.stride(2);
     let value_stride = dv.stride(2);
-    while d < width {
-        dk[key_destination + d * key_stride] = key_grad[d];
-        dv[value_destination + d * value_stride] = value_grad[d];
-        d += 1usize;
+    #[unroll]
+    for channel in 0..channels {
+        let d = lane + channel * lane_width;
+        if d < width {
+            dk[key_destination + d * key_stride] = key_grad[channel];
+            dv[value_destination + d * value_stride] = value_grad[channel];
+        }
     }
 }
 
-fn dispatch(client: &Client, rows: usize) -> CubeCount {
-    let groups = rows.div_ceil(32);
+fn launch_dimensions(plane_ops: bool, plane_size_min: u32, plane_size_max: u32) -> (usize, CubeDim) {
+    // Variable-size subgroups cannot guarantee one cooperative row per hardware plane.
+    // Width one compiles out every plane operation and restores 32 serial rows per block.
+    if plane_ops && plane_size_min == plane_size_max && plane_size_max > 1 {
+        (plane_size_max as usize, CubeDim::new_2d(plane_size_max, 4))
+    } else {
+        (1, CubeDim::new_2d(1, 32))
+    }
+}
+
+fn dispatch(client: &Client, rows: usize, rows_per_cube: u32) -> CubeCount {
+    let groups = rows.div_ceil(rows_per_cube as usize);
     let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
     let x = groups.min(max_x.min(u16::MAX as u32) as usize);
     let y = groups.div_ceil(x);
@@ -184,9 +286,12 @@ impl EntityGraphOps for CubeBackend {
         if slots > 0 {
             let client = q.client.clone();
             let types = dtype_to_storage_type(offsets.dtype);
-            graph_forward_kernel::launch(&client, dispatch(&client, slots * heads), CubeDim::new_1d(32),
+            let properties = client.properties();
+            let (lane_width, cube_dim) = launch_dimensions(properties.features.plane.contains(PlaneFeature::Ops),
+                properties.hardware.plane_size_min, properties.hardware.plane_size_max);
+            graph_forward_kernel::launch(&client, dispatch(&client, slots * heads, cube_dim.y), cube_dim,
                 q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), offsets.into_tensor_arg(), edges.into_tensor_arg(),
-                output.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), width, types);
+                output.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), width, lane_width, types);
         }
         (output, lse)
     }
@@ -199,14 +304,17 @@ impl EntityGraphOps for CubeBackend {
         let delta = CubeBackend::float_empty(Shape::new([slots, heads]), &device, burn::tensor::DType::F32.into());
         if slots > 0 {
             let client = q.client.clone();
-            let count = dispatch(&client, slots * heads);
+            let properties = client.properties();
+            let (lane_width, cube_dim) = launch_dimensions(properties.features.plane.contains(PlaneFeature::Ops),
+                properties.hardware.plane_size_min, properties.hardware.plane_size_max);
+            let count = dispatch(&client, slots * heads, cube_dim.y);
             let types = dtype_to_storage_type(offsets.dtype);
-            graph_query_backward_kernel::launch(&client, count.clone(), CubeDim::new_1d(32),
+            graph_query_backward_kernel::launch(&client, count.clone(), cube_dim,
                 q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), offsets.clone().into_tensor_arg(), edges.clone().into_tensor_arg(),
-                output.into_tensor_arg(), lse.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), width, types);
-            graph_key_value_backward_kernel::launch(&client, count, CubeDim::new_1d(32),
+                output.into_tensor_arg(), lse.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), width, lane_width, types);
+            graph_key_value_backward_kernel::launch(&client, count, cube_dim,
                 q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), offsets.into_tensor_arg(), edges.into_tensor_arg(),
-                delta.into_tensor_arg(), lse.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), width, types);
+                delta.into_tensor_arg(), lse.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), width, lane_width, types);
         }
         (dq, dk, dv)
     }
@@ -283,4 +391,25 @@ pub(crate) fn entity_graph_attention(q: burn::Tensor<3>, k: burn::Tensor<3>, v: 
         q.into_dispatch(), k.into_dispatch(), v.into_dispatch(),
         slots.graph_offsets.clone().into_dispatch(), slots.graph_edges.clone().into_dispatch());
     burn::Tensor::from_dispatch(output)
+}
+
+#[cfg(test)]
+mod graph_attention_tests {
+    use super::launch_dimensions;
+    use burn::cubecl::prelude::CubeDim;
+
+    #[test]
+    fn graph_launch_requires_plane_operations_and_fixed_width() {
+        assert_eq!(launch_dimensions(true, 32, 32), (32, CubeDim::new_2d(32, 4)));
+        assert_eq!(launch_dimensions(true, 64, 64), (64, CubeDim::new_2d(64, 4)));
+        for (plane_ops, minimum, maximum) in [
+            (false, 32, 32),
+            (false, 64, 64),
+            (false, 1, 1),
+            (true, 1, 1),
+            (true, 32, 64),
+        ] {
+            assert_eq!(launch_dimensions(plane_ops, minimum, maximum), (1, CubeDim::new_2d(1, 32)));
+        }
+    }
 }

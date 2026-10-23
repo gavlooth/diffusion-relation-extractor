@@ -106,6 +106,12 @@ so no arbitrary positive predicate can be emitted. `output_diagnostics.zero_mass
 counts those omitted queries separately from retained `NO_RELATION` queries. Positive-mass
 rows keep the same probability arithmetic.
 
+Fully supplied pair-round endpoints reuse their differentiable point/byte query inputs across
+the chain. Their remask factors use the supplied one-hot values and fixed summaries directly;
+the dependency readout reuses the conditional relation probabilities. The path is selected
+from host observations, retains raw token logits for circuit normalization, and preserves
+zero-mass and padded-query handling without changing dropout draws or precision.
+
 Debug builds check host-built gather/scatter indices against the physical source axis and GPU
 `i32` range before upload, and verify cached-round batch/query padding metadata before stacking.
 These checks do not introduce GPU index-value readbacks.
@@ -197,15 +203,15 @@ A5 training groups size-sorted pair rows within each physical microbatch and run
 one shared seven-round chain per group. It minimizes group count, then padded
 slot count; each group and the entire physical microbatch use at most
 `real + 128 * nonempty_rows` slots or at most `1.25 * real`.
-Only execution padding changes: cached source banks are selected by original row,
+Cached source banks keep original row order and use slice views for contiguous groups;
 graph/source attention remains document-local, and all losses and host RNG streams
 retain their per-document normalization and draw order. Gold/provided banks remain
-uncapped. Fixed pair-chain head preparation is still shared across its seven rounds.
+uncapped. Fixed pair-chain head preparation is shared across its seven rounds.
 Training dropout remains active at p=0.1. Grouping changes device-global dropout
 draw assignment, not the Bernoulli law; retries/resume replay the new layout from
 the same step seed. The layout-equivalence CPU test uses dropout disabled and
-compares three unequal pair rows, a packed multi-document row, source-row
-reordering, round values/decisions, exact host RNG, and FP32 source/model gradients.
+compares three unequal pair rows, a packed multi-document row, round values/decisions,
+exact host RNG, and FP32 source/model gradients.
 A separate active-dropout test requires exact seeded batched replay.
 
 ```sh

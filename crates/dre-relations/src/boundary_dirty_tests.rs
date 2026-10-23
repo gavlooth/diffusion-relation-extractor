@@ -241,8 +241,8 @@ fn exp004_boundary_dirty_unused_source_prefixes_preserve_values_and_gradients_cp
     let (dirty,ds,do_,dh)=prefix_case(&head,&device,true,true,false);
     let a=scorer.candidates(&head,&clean,&cs,&co,&std::array::from_fn(|field|burn::tensor::activation::log_softmax(co.pointers.token[field].clone(),2)),None);
     let b=scorer.candidates(&head,&dirty,&ds,&do_,&std::array::from_fn(|field|burn::tensor::activation::log_softmax(do_.pointers.token[field].clone(),2)),None);
-    assert!(host_float(&b.prefix).iter().all(|value|value.is_finite()),"unused earlier document cannot contaminate strict interiors");
-    close(host_float(&a.prefix),host_float(&b.prefix));
+    assert!(host_float(&source_prefix(b.interior_source.clone())).iter().all(|value|value.is_finite()),"unused earlier document cannot contaminate strict interiors");
+    close(host_float(&source_prefix(a.interior_source.clone())),host_float(&source_prefix(b.interior_source.clone())));
     let gold=vec![BoundaryGold::Spans(vec![(0,1)]);2];
     let at=BoundaryTargets::new(&a,&gold,&[1.0;2],&device).unwrap();let bt=BoundaryTargets::new(&b,&gold,&[1.0;2],&device).unwrap();
     let ap=scorer.forward(&a,&at.score_gradients);let bp=scorer.forward(&b,&bt.score_gradients);

@@ -24,6 +24,7 @@ pub struct RemaskFrame {
     pub factors: [Tensor<3>; REMASK_FACTORS],
     choices: Tensor<3, Int>,
     none: [Option<usize>; REMASK_FACTORS],
+    all_endpoints_observed: bool,
 }
 impl RemaskFrame {
     /// Current head probabilities and joint circuit proposals, with supplied boundaries fixed exactly.
@@ -31,6 +32,7 @@ impl RemaskFrame {
     pub fn from_output(output: &PointerStepOutput, observed: &PointerState,
         no_relation: usize, none_token: usize, valid: &Tensor<2>, decoded: &Tensor<3, Int>) -> Self {
         let [b, m, byte_classes] = output.pointers.byte[0].dims();
+        let all_endpoints_observed = observed.all_endpoints_observed();
         let device = output.hidden.device();
         assert_eq!(valid.dims(), [b, m]);
         assert_eq!(decoded.dims(), [b, m, CIRCUIT_FIELDS]);
@@ -41,25 +43,37 @@ impl RemaskFrame {
         let bytes = crate::plan::int((0..byte_classes).map(|offset|offset as i32).collect(),
             [1, 1, byte_classes], &device).expand([b, m, byte_classes]);
         let token: [Tensor<3>; 4] = std::array::from_fn(|field| {
+            if all_endpoints_observed {
+                return observed.token[field].clone().mask_fill(invalid.clone(),0.0);
+            }
             let fixed = observed.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5);
             normalize(&output.pointers.token[field].clone().mask_fill(fixed.clone(),0.0))
                 .mask_where(fixed.expand(observed.token[field].dims()), observed.token[field].clone()).mask_fill(invalid.clone(), 0.0)
         });
         let byte: [Tensor<3>; 4] = std::array::from_fn(|field| {
-            let fixed = observed.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5);
             let offsets = observed.observed_offsets.clone().slice([0..b, 0..m, field..field + 1])
                 .expand([b, m, byte_classes]);
             let one_hot = bytes.clone().equal(offsets).float();
+            if all_endpoints_observed {
+                return one_hot.mask_fill(invalid.clone(),0.0);
+            }
+            let fixed = observed.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5);
             normalize(&output.pointers.byte[field].clone().mask_fill(fixed.clone(),0.0))
                 .mask_where(fixed.expand([b, m, byte_classes]), one_hot).mask_fill(invalid.clone(), 0.0)
         });
         let choice = |logits: &Tensor<3>| logits.clone().cast(DType::F32).mask_fill(invalid.clone(), 0.0).argmax(2);
         let token_choices: [Tensor<3, Int>; 4] = std::array::from_fn(|field| {
+            if all_endpoints_observed {
+                return observed.token[field].clone().mask_fill(invalid.clone(),0.0).argmax(2);
+            }
             let fixed = observed.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5);
             decoded.clone().slice([0..b, 0..m, field + 1..field + 2])
                 .mask_where(fixed, observed.token[field].clone().mask_fill(invalid.clone(),0.0).argmax(2))
         });
         let byte_choices: [Tensor<3, Int>; 4] = std::array::from_fn(|field| {
+            if all_endpoints_observed {
+                return observed.observed_offsets.clone().slice([0..b,0..m,field..field+1]);
+            }
             let fixed = observed.observed.clone().slice([0..b, 0..m, field..field + 1]).greater_elem(0.5);
             choice(&output.pointers.byte[field].clone().mask_fill(fixed.clone(),0.0)).mask_where(fixed,
                 observed.observed_offsets.clone().slice([0..b, 0..m, field..field + 1]))
@@ -77,6 +91,7 @@ impl RemaskFrame {
             choices,
             none: [Some(no_relation), Some(none_token), None, Some(none_token), None,
                 Some(none_token), None, Some(none_token), None, None, None],
+            all_endpoints_observed,
         }
     }
 
@@ -90,7 +105,7 @@ impl RemaskFrame {
     pub fn detached(&self) -> Self {
         if !self.factors[0].device().is_autodiff() {return self.clone();}
         Self {factors: self.factors.each_ref().map(|factor| factor.clone().inner().autodiff()),
-            choices: self.choices.clone(), none: self.none}
+            choices: self.choices.clone(), none: self.none, all_endpoints_observed:self.all_endpoints_observed}
     }
 
     /// Six ordered fields × two factors × six statistics (72), twelve fact summaries,
@@ -104,10 +119,13 @@ impl RemaskFrame {
         let supplied=Tensor::<1>::from_floats([1.0,1.0,0.0,0.0,0.0,0.0],&device)
             .reshape([1,1,SUMMARY_WIDTH]).expand([b,m,SUMMARY_WIDTH]);
         let summaries: Vec<_> = self.factors.iter().enumerate().map(|(factor, probability)| {
-            let summary=factor_summary(probability, previous.map(|frame| &frame.factors[factor]), self.none[factor],
-                changed.clone().slice([0..b, 0..m, factor..factor + 1]));
             let field=FACTOR_FIELDS[factor];
             let fixed=observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5);
+            if self.all_endpoints_observed && (1..=8).contains(&factor) {
+                return supplied.clone().mask_fill(fixed.bool_not().expand([b,m,SUMMARY_WIDTH]),0.0);
+            }
+            let summary=factor_summary(probability, previous.map(|frame| &frame.factors[factor]), self.none[factor],
+                changed.clone().slice([0..b, 0..m, factor..factor + 1]));
             summary.mask_where(fixed.expand([b,m,SUMMARY_WIDTH]),supplied.clone())
         }).collect();
         let mut ordered = Vec::with_capacity(REMASK_FIELDS * 2);
@@ -360,8 +378,8 @@ mod tests {
         let probability=Tensor::from_data(TensorData::new(vec![0.7f32,0.3],[1,1,2]),&device);
         let previous=Tensor::from_data(TensorData::new(vec![0.6f32,0.4],[1,1,2]),&device);
         let frame=RemaskFrame {factors:std::array::from_fn(|_|probability.clone()),
-            choices:Tensor::zeros([1,1,REMASK_FACTORS],&device),none:[Some(1);REMASK_FACTORS]};
-        let old=RemaskFrame {factors:std::array::from_fn(|_|previous.clone()),choices:frame.choices.clone(),none:frame.none};
+            choices:Tensor::zeros([1,1,REMASK_FACTORS],&device),none:[Some(1);REMASK_FACTORS],all_endpoints_observed:false};
+        let old=RemaskFrame {factors:std::array::from_fn(|_|previous.clone()),choices:frame.choices.clone(),none:frame.none,all_endpoints_observed:false};
         let features=host(&frame.features(Some(&old),&Tensor::zeros([1,1,REMASK_FIELDS],&device)));
         let expected=[0.7,0.4,-0.7f64*0.7f64.ln()-0.3f64*0.3f64.ln(),0.3,0.2,0.0];
         for (actual,expected) in features[..6].iter().zip(expected) {assert!((f64::from(*actual)-expected).abs()<1e-6);}
@@ -409,7 +427,7 @@ mod tests {
         let device=Device::ndarray();
         let probability=Tensor::from_data(TensorData::new(vec![0.7f32,0.3],[1,1,2]),&device);
         let mut frame=RemaskFrame {factors:std::array::from_fn(|_|probability.clone()),
-            choices:Tensor::from_data(TensorData::new(vec![0i32,0,0,0,1,1,0,1,1,0,1],[1,1,11]),&device),none:[Some(1);11]};
+            choices:Tensor::from_data(TensorData::new(vec![0i32,0,0,0,1,1,0,1,1,0,1],[1,1,11]),&device),none:[Some(1);11],all_endpoints_observed:false};
         let mut retained=RetainedAnswer::empty(1,1,2,&device);
         let stats=Tensor::from_data(TensorData::new((0..90).map(|index|index as f32/100.0).collect::<Vec<_>>(),[1,1,90]),&device);
         let accept=Tensor::from_data(TensorData::new(vec![0.0f32;4].into_iter().chain([-1.0;4]).collect::<Vec<_>>(),[1,1,8]),&device);
@@ -443,7 +461,7 @@ mod tests {
             choices:Tensor::from_data(TensorData::new(vec![
                 0i32,1,0,0,1,2,0,2,0,0,0,
                 0,0,0,1,0,2,0,1,2,1,0,
-                0,1,1,0,1,2,0,2,0,0,0],[1,3,11]),&device),none:[None;11]};
+                0,1,1,0,1,2,0,2,0,0,0],[1,3,11]),&device),none:[None;11],all_endpoints_observed:false};
         let eligible=coherent_fields(&frame,&pointers,&context,&Tensor::ones([1,3],&device));
         assert_eq!(host(&eligible),vec![1.0,1.0,1.0,1.0, 1.0,0.0,0.0,0.0, 1.0,0.0,1.0,1.0]);
     }
@@ -461,7 +479,7 @@ mod tests {
         let pointers=PointerState {token:std::array::from_fn(|_|Tensor::from_data(TensorData::new(vec![1.0f32,0.0,f32::NAN,f32::NAN],[1,2,2]),&device)),
             visibility:Tensor::ones([1,2,4],&device),observed:Tensor::from_data(TensorData::new(
                 vec![1.0f32,1.0,1.0,1.0,f32::NAN,f32::NAN,f32::NAN,f32::NAN],[1,2,4]),&device),
-            observed_offsets:Tensor::zeros([1,2,4],&device)};
+            observed_offsets:Tensor::zeros([1,2,4],&device),fixed_fields:None};
         let valid=Tensor::from_data([[1.0f32,0.0]],&device);let invalid=valid.clone().lower_elem(0.5).unsqueeze_dim(2);
         let observed=observed_fields(&pointers).mask_fill(invalid.clone(),0.0);
         let decoded=crate::plan::int(vec![0;10],[1,2,5],&device);

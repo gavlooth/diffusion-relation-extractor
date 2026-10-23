@@ -1,4 +1,4 @@
-//! CPU semantics and opt-in CUDA coverage for deterministic small-row indexed addition.
+//! CPU semantics and opt-in CUDA coverage for deterministic indexed addition.
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 
@@ -19,11 +19,13 @@ fn flat(coordinate: [usize; 3], shape: [usize; 3]) -> usize {
 }
 
 fn values_and_gradients(device: &Device) {
-    // Axis 1 exercises U=6, while axes 0/2 retain the original high-U implementation.
-    // The long rank-one cases exercise both incident and C*C compatibility destinations.
+    // Small non-index extents keep the narrow implementations; extents >=32 use
+    // destination segments. Select's adjoint must follow the same dispatch.
     for (shape, axis, count) in [([2, 19, 3], 1, 4099), ([2, 19, 3], 0, 1025),
         ([2, 19, 3], 2, 1025), ([1, 992, 1], 1, 8197), ([1, 942 * 942, 1], 1, 8197),
-        ([2, 70_000, 3], 1, 8197), ([1, 992, 1], 1, 4096), ([1, 942 * 942, 1], 1, 4096)] {
+        ([2, 70_000, 3], 1, 8197), ([1, 992, 1], 1, 4096), ([1, 942 * 942, 1], 1, 4096),
+        ([19, 32, 1], 0, 4096), ([2, 19, 17], 1, 1025), ([8, 4, 19], 2, 2048),
+        ([19, 512, 1], 0, 4099)] {
         let length = shape.iter().product::<usize>();
         let selected: Vec<_> = (0..count).map(|i| if i % 3 == 0 { 0 } else { (i * 37 + 7) % shape[axis] }).collect();
         let index = indices(&selected, device);
@@ -130,9 +132,10 @@ fn strided_in_place_destination(device: &Device) {
     };
     // Public views can materialize or retain aliases; the direct backend operation lets
     // this test assert exclusive ownership and the actual noncontiguous destination strides.
-    for (axis_length, count) in [(19, 4096), (70_000, 8197)] {
-        let storage: Vec<_> = (0..6 * axis_length).map(|i| i as f32 / 16.0).collect();
-        let source = CubeBackend::float_from_data(TensorData::new(storage, [3, axis_length, 2]), &raw_device);
+    for (axis_length, count, first, last) in [(19, 4096, 2, 3), (70_000, 8197, 2, 3),
+        (19, 4096, 4, 8), (4096, 1025, 16, 32)] {
+        let storage: Vec<_> = (0..first * last * axis_length).map(|i| i as f32 / 16.0).collect();
+        let source = CubeBackend::float_from_data(TensorData::new(storage, [last, axis_length, first]), &raw_device);
         let source = CubeBackend::float_swap_dims(source, 0, 2);
         assert!(source.can_mut(), "destination must have exclusive ownership");
         assert!(source.is_nonoverlapping());
@@ -140,15 +143,16 @@ fn strided_in_place_destination(device: &Device) {
         assert!(strides[0] < strides[2], "destination must remain transposed");
         let selected: Vec<_> = (0..count).map(|i| if i % 3 == 0 { 0 } else { (i * 37 + 7) % axis_length }).collect();
         let index = CubeBackend::int_from_data(TensorData::new(selected.iter().map(|&i| i as i32).collect::<Vec<_>>(), [count]), &raw_device);
-        let values = CubeBackend::float_from_data(TensorData::new(vec![1.0f32; 6 * count], [2, count, 3]), &raw_device);
+        let values = CubeBackend::float_from_data(TensorData::new(vec![1.0f32; first * last * count], [last, count, first]), &raw_device);
+        let values = CubeBackend::float_swap_dims(values, 0, 2);
         let result = CubeBackend::float_select_assign(source, 1, index, values, IndexingUpdateOp::Add);
         assert_eq!(result.meta.strides(), &strides, "indexed addition must use the in-place strided path");
         let actual = burn::tensor::try_read_sync(CubeBackend::float_into_data(result)).unwrap().unwrap().try_to_vec::<f32>().unwrap();
-        let mut expected: Vec<_> = (0..6 * axis_length).map(|i| {
-            let [a, j, c] = coordinate(i, [2, axis_length, 3]);
-            ((c * axis_length + j) * 2 + a) as f32 / 16.0
+        let mut expected: Vec<_> = (0..first * last * axis_length).map(|i| {
+            let [a, j, c] = coordinate(i, [first, axis_length, last]);
+            ((c * axis_length + j) * first + a) as f32 / 16.0
         }).collect();
-        for a in 0..2 { for &j in &selected { for c in 0..3 { expected[(a * axis_length + j) * 3 + c] += 1.0; } } }
+        for a in 0..first { for &j in &selected { for c in 0..last { expected[(a * axis_length + j) * last + c] += 1.0; } } }
         assert_eq!(actual, expected, "in-place strided destination with axis length {axis_length}");
     }
 }
@@ -224,6 +228,220 @@ fn cancellation_and_replay(device: &Device, parallel: bool, count: usize) {
             assert!((f64::from(reference[i]) - f64::from(serial[i])).abs() <= new_error + old_error, "old/new difference at {i}");
             assert!((f64::from(actual[i]) - exact[i]).abs() <= if parallel { new_error } else { old_error });
         }
+    }
+}
+
+fn bits(values: &[f32]) -> Vec<u32> {
+    values.iter().map(|value| value.to_bits()).collect()
+}
+
+fn wide_ordered_reference(
+    initial: &[f32], shape: [usize; 3], axis: usize, selected: &[usize], values: &[f32],
+) -> Vec<f32> {
+    let mut value_shape = shape;
+    value_shape[axis] = selected.len();
+    let mut expected = initial.to_vec();
+    for (i, &value) in values.iter().enumerate() {
+        let mut c = coordinate(i, value_shape);
+        c[axis] = selected[c[axis]];
+        if c[axis] < shape[axis] { expected[flat(c, shape)] += value; }
+    }
+    expected
+}
+
+fn wide_segmented_reference(
+    initial: &[f32], shape: [usize; 3], axis: usize, selected: &[usize], values: &[f32],
+) -> Vec<f32> {
+    let mut order: Vec<_> = (0..selected.len()).collect();
+    order.sort_unstable_by_key(|&i| (selected[i], i));
+    let starts: Vec<_> = (0..=shape[axis])
+        .map(|destination| order.partition_point(|&i| selected[i] < destination)).collect();
+    let mut unit_shape = shape;
+    unit_shape[axis] = 1;
+    let units = unit_shape.iter().product::<usize>();
+    let mut value_shape = shape;
+    value_shape[axis] = selected.len();
+    let mut expected = initial.to_vec();
+    for destination in 0..shape[axis] {
+        if starts[destination] == starts[destination + 1] { continue; }
+        for unit in 0..units {
+            let mut c = coordinate(unit, unit_shape);
+            c[axis] = destination;
+            let target = flat(c, shape);
+            let mut sum = expected[target];
+            for &source in &order[starts[destination]..starts[destination + 1]] {
+                c[axis] = source;
+                sum += values[flat(c, value_shape)];
+            }
+            expected[target] = sum;
+        }
+    }
+    expected
+}
+
+fn wide_cancellation_and_replay(device: &Device) {
+    for (shape, axis, count) in [([19, 32, 1], 0, 4096), ([2, 19, 17], 1, 8197),
+        ([8, 4, 19], 2, 4096)] {
+        let selected: Vec<_> = (0..count).map(|i| if i % 101 == 0 { shape[axis] - 1 } else { 0 }).collect();
+        let initial: Vec<_> = (0..shape.iter().product::<usize>()).map(|i| {
+            if coordinate(i, shape)[axis] == 1 {
+                f32::from_bits([0x8000_0000, 0x7fc0_0042, 0x7f80_0000, 0xff80_0000][i % 4])
+            } else { 0.125 }
+        }).collect();
+        let mut value_shape = shape;
+        value_shape[axis] = count;
+        let values: Vec<_> = (0..value_shape.iter().product::<usize>())
+            .map(|i| [16_777_216.0, 1.0, -16_777_216.0, -0.5, 0.25][coordinate(i, value_shape)[axis] % 5]).collect();
+        let expected = wide_ordered_reference(&initial, shape, axis, &selected, &values);
+        assert_eq!(bits(&wide_segmented_reference(&initial, shape, axis, &selected, &values)), bits(&expected),
+            "host segmented algorithm must keep the original FP32 addition order");
+        let expected_gradient = wide_ordered_reference(&vec![0.0; initial.len()], shape, axis, &selected, &values);
+        let source = Tensor::<3>::from_data(TensorData::new(initial.clone(), shape), device);
+        let updates = Tensor::<3>::from_data(TensorData::new(values, value_shape), device);
+        let index = indices(&selected, device);
+        let run = || source.clone().select_assign(axis, index.clone(), updates.clone(), IndexingUpdateOp::Add);
+        let actual = data(run());
+        assert_eq!(bits(&actual), bits(&expected), "ordered wide sum, shape {shape:?}, axis {axis}");
+        assert_eq!(bits(&actual), bits(&data(run())), "wide repeated execution must be bit-identical");
+        assert_eq!(bits(&data(source.clone())), bits(&initial), "wide copy-on-write source");
+        let source = source.require_grad();
+        let run_gradient = || {
+            let grads = (source.clone().select(axis, index.clone()) * updates.clone()).sum().backward();
+            data(source.grad(&grads).unwrap())
+        };
+        let actual_gradient = run_gradient();
+        assert_eq!(bits(&actual_gradient), bits(&expected_gradient), "ordered wide select adjoint");
+        assert_eq!(bits(&actual_gradient), bits(&run_gradient()), "wide gradient replay must be bit-identical");
+    }
+}
+
+fn wide_expanded_indices_and_destination(device: &Device) {
+    let source = Tensor::<2>::ones([1, 32], device).expand([19, 32]).require_grad();
+    let updates = Tensor::<2>::ones([4096, 32], device).require_grad();
+    let index = Tensor::<1, Int>::from_ints([7], device).expand([4096]);
+    let result = source.clone().select_assign(0, index.clone(), updates.clone(), IndexingUpdateOp::Add);
+    let mut expected = vec![1.0f32; 19 * 32];
+    expected[7 * 32..8 * 32].fill(4097.0);
+    assert_eq!(data(result.clone()), expected);
+    assert_eq!(data(source.clone()), vec![1.0f32; 19 * 32], "expanded source alias");
+    let grads = result.sum().backward();
+    assert_eq!(data(source.grad(&grads).unwrap()), vec![1.0f32; 19 * 32]);
+    assert_eq!(data(updates.grad(&grads).unwrap()), vec![1.0f32; 4096 * 32]);
+    let grads = source.clone().select(0, index).sum().backward();
+    let mut expected = vec![0.0f32; 19 * 32];
+    expected[7 * 32..8 * 32].fill(4096.0);
+    assert_eq!(data(source.grad(&grads).unwrap()), expected);
+}
+
+fn wide_shared_updates(device: &Device) {
+    let selected: Vec<_> = (0..2048).map(|i| if i % 3 == 0 { 0 } else { i / 2 }).collect();
+    let initial: Vec<_> = (0..2048 * 32).map(|i| (i % 13) as f32 / 16.0).collect();
+    let expected = wide_ordered_reference(&initial, [2048, 32, 1], 0, &selected, &initial);
+    let source = Tensor::<2>::from_data(TensorData::new(initial.clone(), [2048, 32]), device);
+    let result = source.clone().select_assign(0, indices(&selected, device), source.clone(), IndexingUpdateOp::Add);
+    assert_eq!(data(result), expected, "updates sharing the destination must read the original buffer");
+    assert_eq!(data(source), initial);
+}
+
+fn wide_empty(device: &Device) {
+    for (rows, count) in [(19, 0), (0, 0)] {
+        let initial = vec![-0.0f32; rows * 32];
+        let source = Tensor::<2>::from_data(TensorData::new(initial.clone(), [rows, 32]), device);
+        let index = indices(&vec![0; count], device);
+        let updates = Tensor::<2>::from_data(TensorData::new(vec![1.0f32; count * 32], [count, 32]), device);
+        let result = source.select_assign(0, index, updates, IndexingUpdateOp::Add);
+        assert_eq!(result.dims(), [rows, 32]);
+        assert_eq!(bits(&data(result)), bits(&initial));
+    }
+}
+
+#[test]
+fn select_assign_wide_ordered_reference_cpu() {
+    wide_cancellation_and_replay(&Device::ndarray().autodiff());
+    wide_expanded_indices_and_destination(&Device::ndarray().autodiff());
+    wide_shared_updates(&Device::ndarray());
+    wide_empty(&Device::ndarray());
+    // Invalid indices are not accepted by NdArray. Compare both host algorithms separately.
+    let selected: Vec<_> = (0..4096).map(|i| [0, 19, usize::MAX, 18][i % 4]).collect();
+    let values = vec![0.25f32; 4096 * 32];
+    let initial = vec![0.125f32; 19 * 32];
+    assert_eq!(wide_segmented_reference(&initial, [19, 32, 1], 0, &selected, &values),
+        wide_ordered_reference(&initial, [19, 32, 1], 0, &selected, &values));
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn select_assign_wide_values_gradients_and_replay_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    values_and_gradients(&device);
+    wide_cancellation_and_replay(&device);
+    wide_expanded_indices_and_destination(&device);
+    wide_shared_updates(&device);
+    wide_empty(&device);
+    zero_other_coordinates(&device);
+    strided_in_place_destination(&dre_core::gpu_device());
+    let count = 4096;
+    let selected: Vec<_> = (0..count).map(|i| [0i32, 19, -1, i32::MAX, 18][i % 5]).collect();
+    let valid: Vec<_> = selected.iter().map(|&i| if i < 0 { usize::MAX } else { i as usize }).collect();
+    let values = vec![0.25f32; count * 32];
+    let initial = vec![0.125f32; 19 * 32];
+    let expected = wide_ordered_reference(&initial, [19, 32, 1], 0, &valid, &values);
+    let source = Tensor::<2>::from_data(TensorData::new(initial, [19, 32]), &device);
+    let index = Tensor::<1, Int>::from_data(TensorData::new(selected, [count]), &device);
+    let updates = Tensor::<2>::from_data(TensorData::new(values, [count, 32]), &device);
+    assert_eq!(data(source.select_assign(0, index, updates, IndexingUpdateOp::Add)), expected);
+    // A zero-length destination is a no-op even if every update index is invalid.
+    let source = Tensor::<2>::from_data(TensorData::new(Vec::<f32>::new(), [0, 32]), &device);
+    let result = source.select_assign(0, indices(&vec![0; 1024], &device),
+        Tensor::<2>::ones([1024, 32], &device), IndexingUpdateOp::Add);
+    assert_eq!(result.dims(), [0, 32]);
+    assert!(data(result).is_empty());
+    // The original wide kernel checks flat addresses, not selected-axis coordinates.
+    // On an inner axis this invalid row aliases the following outer slice; keep that
+    // behavior without introducing overlapping writers in this particular regression.
+    let source = Tensor::<3>::ones([2, 19, 32], &device);
+    let updates = Tensor::<3>::from_data(TensorData::new(vec![0.25f32; 2 * count * 32], [2, count, 32]), &device);
+    let result = source.select_assign(1, indices(&vec![19; count], &device), updates, IndexingUpdateOp::Add);
+    let mut expected = vec![1.0f32; 2 * 19 * 32];
+    expected[19 * 32..20 * 32].fill(1025.0);
+    assert_eq!(data(result), expected, "wide invalid inner-axis indices keep checked flat-address behavior");
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1; 100000 updates x 512 units"]
+fn select_assign_wide_a5_scale_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    for count in [100_000, 131_072] {
+        let shape = [4096, 512, 1];
+        // One case covers every row; the power-of-two case leaves most rows untouched.
+        let selected: Vec<_> = (0..count).map(|i| if count == 100_000 {
+            if i % 3 == 0 { 0 } else { (i * 37 + 7) % 4096 }
+        } else if i % 101 == 0 { 4095 } else { 0 }).collect();
+        let initial: Vec<_> = (0..4096 * 512).map(|i| (i % 13) as f32 / 16.0).collect();
+        let values: Vec<_> = (0..count * 512).map(|i| (i % 17) as f32 / 16.0 - 0.5).collect();
+        let expected = wide_ordered_reference(&initial, shape, 0, &selected, &values);
+        let source = Tensor::<2>::from_data(TensorData::new(initial, [4096, 512]), &device);
+        let updates = Tensor::<2>::from_data(TensorData::new(values, [count, 512]), &device);
+        let index = indices(&selected, &device);
+        let run = || source.clone().select_assign(0, index.clone(), updates.clone(), IndexingUpdateOp::Add);
+        let actual = data(run());
+        assert_eq!(actual, expected, "wide values at {count} updates");
+        assert_eq!(bits(&actual), bits(&data(run())), "wide scale deterministic replay");
+        let source = source.require_grad();
+        let grads = (source.clone().select(0, index) * updates.clone()).sum().backward();
+        let mut expected_gradient = expected;
+        // Recompute from zero: subtracting the nonzero initial value would change rounding.
+        expected_gradient.fill(0.0);
+        for (i, &destination) in selected.iter().enumerate() {
+            for unit in 0..512 {
+                expected_gradient[destination * 512 + unit] += ((i * 512 + unit) % 17) as f32 / 16.0 - 0.5;
+            }
+        }
+        assert_eq!(data(source.grad(&grads).unwrap()), expected_gradient, "wide select adjoint at {count} updates");
     }
 }
 
