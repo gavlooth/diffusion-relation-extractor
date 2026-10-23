@@ -203,12 +203,15 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
     let circuit=denoiser.joint_circuit.call(output.hidden.clone(),output.annotations.relation.clone(),
         &normalized_output.pointers.token,tables,valid);
     let prepared=circuit.prepared_decisions(supplied);
+    dre_core::profile::memory_phase("round_joint_circuit",&output.hidden.device(),||format!("{{\"round\":{},\"batch\":{b},\"slots_per_row\":{m}}}",round+1));
     let decoded=if window.spans_only {prepared.greedy_decode_mentions()}else{prepared.greedy_decode()};
     output.pointers.byte=std::array::from_fn(|field|denoiser.pointer_head.byte_logits(
         output.pointers.byte_queries[field].clone().mask_fill(invalid.clone(),0.0),context,
         decoded.clone().slice([0..b,0..m,field+1..field+2]).reshape([b,m]))
         .mask_fill(invalid.clone(),0.0));
     normalized_output.pointers.byte=output.pointers.byte.clone();
+    dre_core::profile::memory_phase("round_decode_and_byte_logits",&output.hidden.device(),||format!("{{\"round\":{},\"byte_logits\":{:?}}}",
+        round+1,output.pointers.byte[0].dims()));
     let dependency=prepared.dependency_features(&decoded).mask_fill(invalid.clone(),0.0);
     let frame=RemaskFrame::from_output(&normalized_output,pointers,no_relation,context.none,valid,&decoded);
     let base=frame.features(previous,&observed).mask_fill(invalid.clone(),0.0);
@@ -226,6 +229,8 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
             .slice_assign([0..b,0..m,3..4],Tensor::zeros([b,m,1],&output.hidden.device()));
     }
     let (accepted,replaced)=retained.update(&frame,&base,&acceptance_logits,&acceptance_eligible);
+    dre_core::profile::memory_phase("round_acceptance",&output.hidden.device(),||format!("{{\"round\":{},\"acceptance_features\":{:?}}}",
+        round+1,acceptance_features.dims()));
     let (outcome_features,outcome_logits,policy_remasked,remasked,exploration_flipped)=if round+1<window.end_round {
         let features=Tensor::cat(vec![retained.features(&frame,base,visibility),dependency],2).mask_fill(invalid.clone(),0.0);
         let logits=decider.outcomes(hidden,features.clone(),round);
@@ -241,6 +246,7 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
     };
     let evidence=visible_retained_evidence(supplied,retained,&remasked,valid,context);
     let (conditional_relation,conditional_tokens)=circuit.prepared(&evidence).conditional_log_marginals(true);
+    dre_core::profile::memory_phase("round_conditional_marginals",&output.hidden.device(),||format!("{{\"round\":{}}}",round+1));
     // Circuit fields already represent the required probabilities. Only uncoupled evidence keeps tau.
     let evidence_logits=|logits:&Tensor<3>|if schedule.temperature==1.0 {logits.clone()}else{
         logits.clone().cast(DType::F32).div_scalar(schedule.temperature)};
@@ -370,6 +376,9 @@ impl AnnotationDenoiser {
         let indices:Vec<_>=(0..b*m).collect();
         if m>0 {for round in window.first_round..window.end_round {
             let mut output=self.step_pointer_retained(pairs,cache,slots,&annotations,&pointers,context,&retained,&masked,schedule.slot_chunk);
+            dre_core::profile::memory_phase("round_denoiser_step",&device,||format!(
+                "{{\"round\":{},\"pointer_token\":{:?},\"byte_queries\":{:?},\"hidden\":{:?}}}",round+1,
+                output.pointers.token[0].dims(),output.pointers.byte_queries[0].dims(),output.hidden.dims()));
             if let Some(prior)=prior {
                 for field in 0..4 {
                     let value=prior[field%2].clone().unsqueeze_dim::<3>(1).expand([b,m,slots.tokens+1]);
@@ -388,6 +397,9 @@ impl AnnotationDenoiser {
                 self,&tables,&supplied,schedule,decider,no_relation,&slots.slot_valid,round,flips.as_ref(),detach_between_steps,window);
             annotations=readout.annotations.clone();pointers=readout.pointers.clone();masked=readout.remasked.clone();
             last=Some(readout.output.clone());previous=Some(history);rounds.push(readout);observe(round+1);
+            dre_core::profile::memory_phase("refinement_round",&device,||format!(
+                "{{\"round\":{},\"window\":[{},{}],\"spans_only\":{},\"batch\":{b},\"slots_per_row\":{m},\"tokens\":{}}}",
+                round+1,window.first_round,window.end_round,window.spans_only,slots.tokens));
         }}
         let steps=rounds.len();let valid=valid_slots(plan,slots);
         ScheduledPointerOutput {output:PointerDenoiseOutput {annotations,pointers,last,steps},rounds,retained,

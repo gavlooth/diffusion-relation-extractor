@@ -8,7 +8,9 @@ Build one combined design with **all three changes**: a deeper encoder, a docume
 
 Candidate B below is the recommendation. FactOutputDecider threshold tuning is a cheap complement, not a substitute for finding missing mentions. Encoder growth, mention prediction, reveal order, and the predicted bank form **one architecture**, with ten rounds in the full design. Looped denoiser computation is a later controlled comparison, not a substitute for the five new encoder blocks or two extra refinement rounds.
 
-This document records the A5 design and its CPU implementation, not a training result. A4 continues to its **112.2M source-token endpoint**. Final-checkpoint pre-checks, training comparisons and GPU measurements wait for that endpoint and use its final weights. Implementation and synthetic CPU fixtures do not deploy a model or restart production.
+**Deployment record (23 October).** By user decision, A4 was stopped before its planned 112.2M-token endpoint: run `exp004-a4h-20261022` checkpointed and exited cleanly at **step 8700, 97,268,124 source tokens**, validation F1 0.2110. A further ~15M A4 tokens were judged unlikely to change the decision. That checkpoint is untouched and resumable. Throughout this document, **"final A4" means that step-8700 checkpoint**: it is the import source and the comparison baseline. Its import measured **W = 28** and **rho = 0.45** on 11,915,566 eligible training documents (125 skipped as over the 4,096-token encoder limit). The A5 continuation `exp004-a5-20261023` started from the imported bundle for 20M source tokens (endpoint 117,268,124). The final-A4 diagnostics in section 2 were deferred, not run; the first A5 updates stand in for the separate cost pilot.
+
+**First CUDA run (23 October): did not fit.** In 56 minutes it completed 3 updates, at about 60 source tokens/s once a batch fit (A4: about 136). It hit 21 out-of-memory replays. One batch of two documents under 512 tokens each still failed at 2 documents per microbatch with a 1,025,507,328-byte allocation (500,736 × 512 FP32). The panics occur at host readbacks that only surface an earlier failed GPU allocation, so **the tensor that needed the memory is not yet identified**. Bank telemetry from the updates that completed shows head proposals never coinciding with retained spans and linking merging few mentions (1,653 entities from 1,723 mentions), so all-ordered-pair rounds 4–10 grow as E(E−1) per document. That is one candidate; it is unconfirmed. Completed microbatches had at most about 5,400 real slots, comparable to A4. A4's own allocator journal also records 0.9–4.5 GB OOM recoveries; A5 hits them on nearly every batch. Also observed: an OOM on a new batch restarts from the last checkpoint and discards completed but unsaved updates (step 8703 was computed four times). The run was stopped at step 8702.
 
 Related designs: [source pointers](span_pointer.md), [A4 joint circuit](joint_circuit.md), and [A3 retained answers and remasking](refinement.md).
 
@@ -397,7 +399,7 @@ Critical limitations of the paper's evidence are same-family UDLM baselines rath
 
 ## 7. Training, selection, and rollback
 
-### Import final A4, not an intermediate champion
+### Import the A4 source checkpoint
 
 `prod_train --import-v4 SOURCE NEW_OUTPUT` explicitly imports a strict A4 bundle into `NEW_OUTPUT/latest` and writes `NEW_OUTPUT/mentions_first_import.json`. Import requires a phase-2 source with persisted `phase1_finished_at`; phase-1 sources and missing phase-transition history are rejected rather than estimating it. The source bundle and all its checksummed members remain untouched; the destination must not exist. Failed imports remove their newly created destination. Ordinary native loading accepts A4 only with its A4 model/policy, eight rows and fifteen-block encoder, or A5 with its distinct model/policy, mention module, ten rows and explicit twenty-block encoder. It never grows weights implicitly.
 
@@ -415,7 +417,7 @@ The recorded policy names are **`learned_output_heads_v5`**, model **`multilingu
 All budgets and slowdown factors here are **assumptions**, not measured A5 throughput.
 
 1. After final-A4 diagnostics and CPU correctness tests, run the representative cost pilot: the full A5 configuration (20 spread blocks, H2 with one layer/width 1024, ten rounds) versus unchanged A4 on the same committed sequence. Stop if it cannot fit the existing pool ceiling or produces invalid outputs/gradients.
-2. Train the full configuration from final A4 for **20M source tokens**, evaluating on the 1,000-row validation set at 1M, 5M, 10M and 20M. Stop at 10M if neither all-query mention coverage nor proposed F1 is moving usefully. The endpoint would be **132.2M** if A4 finishes at 112.2M.
+2. Train the full configuration from the A4 source checkpoint for **20M source tokens**, evaluating on the 1,000-row validation set at 1M, 5M, 10M and 20M. Stop at 10M if neither all-query mention coverage nor proposed F1 is moving usefully. The endpoint is **117,268,124** source tokens (A4 stopped at 97,268,124).
 3. Compare the selected checkpoint with final A4 on the 1,000-row validation set; open the native test only for the final checkpoint.
 
 **Illustrative elapsed-time calculation, replaced by the cost pilot:** using the supplied ~184 tok/s for A4 gives about **1.51 h per million tokens**. Assuming the combined design costs **1.5–2.5×** per token after growth, head, ten rounds and changed pair counts (approximately **123–74 tok/s**), 20M tokens need roughly **45–75 optimizer-hours (1.9–3.1 days)**, about **2.3–3.8 days** with a 20% allowance for validation and checkpoints. This is conditional arithmetic, not a promise.

@@ -270,6 +270,8 @@ pub fn prepare_head_batch_observed(model:&RelationExtractor,config:&RelationExtr
     }else{full_relation_probabilities};
     let relation=full_relation_probabilities.clone().reshape([b*m,r]).select(0,query_index.clone());
     let graph=crate::guidance::output_head_graph(config,plan,&prelink_pairs,&facts,&device)?;
+    dre_core::profile::memory_phase("heads_output_head_graph",&device,||serde_json::json!({"fact_rows":n,"labels":r,
+        "slots":[b,m],"energy_edges":graph.topology.edge_count(),"factor_index_bytes":graph.factors.index_bytes()}).to_string());
     let allowed:Vec<_>=query_indices.iter().map(|&flat|graph.allowed_positive[flat].clone()).collect();
     let forbidden:Vec<bool>=allowed.iter().flat_map(|mask|mask.iter().map(|&allowed|!allowed)).collect();
     let nr=config.no_relation_label();
@@ -309,6 +311,8 @@ pub fn prepare_head_batch_observed(model:&RelationExtractor,config:&RelationExtr
         .select_assign(0,categorical_indices,Tensor::ones([b*m],&pair_context.device()),IndexingUpdateOp::Assign).reshape([b,m,r]);
     let (local,terms)=if provided.is_some(){model.energy.output_features(pair_context.clone(),categorical,&graph.topology,&graph.factors)}
         else{model.energy.valid().output_features(pair_context.clone(),categorical,&graph.topology,&graph.factors)};
+    dre_core::profile::memory_phase("heads_energy_output_features",&device,||serde_json::json!({"local":local.dims(),"terms":terms.dims(),
+        "energy_edges":graph.topology.edge_count(),"labels":r}).to_string());
     let full_local_energy=local.clone();
     let compact=|value:Tensor<3>,width|value.reshape([b*m,width]).select(0,query_index.clone());
     let query_hidden=compact(last.hidden.clone(),h);

@@ -61,6 +61,9 @@ pub struct EnergyTopology {
 impl EnergyTopology {
     pub fn from_plan(plan:&SlotPlan,device:&Device)->Self{Self::from_plan_edges(plan,device,true)}
 
+    /// Unique undirected entity-sharing edges (host-known; no device readback).
+    pub fn edge_count(&self)->usize{self.left.as_ref().map_or(0,|left|left.dims()[0])}
+
     /// Select finite zeros for inactive slots before projections and reductions.
     pub fn zero_padding(&self, values:Tensor<3>)->Tensor<3>{
         let shape=values.dims();

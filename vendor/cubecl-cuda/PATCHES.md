@@ -27,6 +27,8 @@ retained as an additional check, but is not mistaken for an aggregate cross-stre
 - `DRE_CUDA_BUDGET_DIAGNOSTICS=1` reports whether a refusal came from the per-storage cap,
   aggregate process cap, host reserve, or CUDA driver. It leaves the original `OutOfMemory`
   variants and reclaim/retry behavior intact and is disabled during ordinary production.
+- `DRE_CUDA_ALLOCATION_LOG_MIN_BYTES=<bytes>` prints every successful backing allocation of at least
+  that size with the committed total afterwards. Diagnostic only; unset in production.
 
 These limits were updated on 16 Oct 2026 for exclusive Spark training. The project guard checkpoints
 and stops below 30GB MemAvailable and hard-exits below 27GB. Finalists must complete 30 continuous
@@ -63,6 +65,8 @@ The getter performs only four CPU atomic loads: no CUDA call, allocation, device
 synchronization. Commit and successful-free bookkeeping update the counters; failed allocations
 roll back reservations without increasing committed bytes. Neither high-water mark resets when
 memory is freed. Concurrent updates can occur between snapshot fields.
+`reset_cuda_memory_peaks()` restarts both high-water marks at the current counters. Only opt-in phase
+telemetry (`DRE_MEMORY_PHASES=1`) calls it; production never does.
 
 These are **CubeCL backing-memory measurements, not total physical GPU usage**. They exclude
 CUDA context/module/driver overhead, allocations by other libraries/processes and pinned CPU

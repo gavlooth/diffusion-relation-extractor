@@ -1,4 +1,4 @@
-use super::budget::{AllocationBudget, allocation_diagnostic, release_process_bytes};
+use super::budget::{AllocationBudget, allocation_diagnostic, allocation_log, release_process_bytes};
 use crate::compute::uninit_vec;
 use cubecl_core::server::IoError;
 use cubecl_environment::backtrace::BackTrace;
@@ -243,6 +243,7 @@ impl ComputeStorage for GpuStorage {
         self.memory.insert(id, (ptr, kind, size));
         self.allocated += size;
         reservation.commit();
+        allocation_log(size);
         Ok(StorageHandle::new(
             id,
             StorageUtilization { offset: 0, size },

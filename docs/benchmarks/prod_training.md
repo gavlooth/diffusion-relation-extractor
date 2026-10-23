@@ -698,6 +698,21 @@ repeated observed shapes, and unfinished regions if a trial was interrupted. Fir
 overhead alone does not prove compilation is the cause; use the matching readback
 records, core region timings and optional `--nsys` trace to distinguish the causes.
 
+For A5 per-phase memory attribution, set `DRE_MEMORY_PHASES=1` (optionally with
+`DRE_CUDA_BUDGET_DIAGNOSTICS=1` and `DRE_CUDA_ALLOCATION_LOG_MIN_BYTES=<bytes>`) on a
+`production_component_gradient_replay` run, never on the service. Each `memory_phase` JSON
+record on stderr follows a device barrier and reports CubeCL backing bytes (`committed_bytes`,
+retained pool pages included), live tensor bytes, host `MemAvailable` and the backing
+high-water mark since the previous record (`phase_peak_committed_bytes`; the mark restarts after
+every record), plus the phase's shapes: per-document tokens, source queries, mention spans,
+union mentions U, linked entities E, link pairs, pair rows and padded slots, energy edges.
+Records cover the A5 objective phases, every refinement round and its sub-steps, every
+`dre_core::profile::component` region and every learned-head round. Refusals and large backing
+allocations are printed between records, which attributes a failed lazy allocation to the
+phase that requested it even though the panic surfaces at a later readback.
+`DRE_MEMORY_PHASES_CLEANUP=1` also releases free pool pages after each record. Synchronization
+changes fusion, so these runs attribute memory, not production throughput.
+
 The diagnostic runtime also patches **burn-autodiff0.22.0** through the existing
 `[patch.crates-io]` mechanism at `vendor/burn-autodiff`, preserving its Apache/MIT
 licenses and upstream source metadata (Burn commit

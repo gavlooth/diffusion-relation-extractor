@@ -29,6 +29,14 @@ pub fn cuda_memory_usage() -> CudaMemoryUsage {
     PROCESS_ACCOUNTING.snapshot()
 }
 
+/// Restart both high-water marks at the current counters. Opt-in phase telemetry only: production never
+/// calls this, so `peak_*` otherwise remain process-lifetime marks.
+pub fn reset_cuda_memory_peaks() {
+    let accounting = &PROCESS_ACCOUNTING;
+    accounting.peak_committed.store(accounting.committed.load(Ordering::Relaxed), Ordering::Relaxed);
+    accounting.peak_reserved.store(accounting.reserved.load(Ordering::Relaxed), Ordering::Relaxed);
+}
+
 struct MemoryAccounting {
     reserved: AtomicU64,
     peak_reserved: AtomicU64,
@@ -96,6 +104,16 @@ impl Drop for AllocationReservation<'_> {
 pub(super) fn allocation_diagnostic(message: std::fmt::Arguments<'_>) {
     static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var_os("DRE_CUDA_BUDGET_DIAGNOSTICS").is_some());
     if *ENABLED { eprintln!("DRE CUDA allocation: {message}"); }
+}
+
+/// Opt-in log of successful backing allocations of at least `DRE_CUDA_ALLOCATION_LOG_MIN_BYTES`.
+pub(super) fn allocation_log(requested: u64) {
+    static MINIMUM: LazyLock<Option<u64>> = LazyLock::new(|| std::env::var("DRE_CUDA_ALLOCATION_LOG_MIN_BYTES").ok()
+        .map(|value| value.parse().expect("DRE_CUDA_ALLOCATION_LOG_MIN_BYTES must be an unsigned byte count")));
+    if MINIMUM.is_some_and(|minimum| requested >= minimum) {
+        let usage = PROCESS_ACCOUNTING.snapshot();
+        eprintln!("DRE CUDA allocation: committed requested={requested} committed_total={}", usage.committed_bytes);
+    }
 }
 
 fn reserve_counter(counter: &MemoryAccounting, limit: u64, requested: u64) -> Result<AllocationReservation<'_>, IoError> {

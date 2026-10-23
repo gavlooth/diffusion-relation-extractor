@@ -10,7 +10,7 @@ mod runtime;
 pub use compiler::{CudaCompilationOptions, CudaCompiler, CudaRepresentation};
 pub use device::*;
 pub use runtime::*;
-pub use compute::storage::budget::{CudaMemoryUsage, cuda_memory_usage};
+pub use compute::storage::budget::{CudaMemoryUsage, cuda_memory_usage, reset_cuda_memory_peaks};
 
 pub mod install {
     use std::path::PathBuf;

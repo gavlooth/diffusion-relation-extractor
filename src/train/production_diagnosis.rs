@@ -267,6 +267,10 @@ fn production_component_gradient_replay() -> Result<(), String> {
         assert!(!examples.is_empty());
         let hash = super::super::production_recovery::batch_identity(&examples);
         check_replay_batch(&mut state.nonfinite_gradient_batch, offset, state.next_step, &hash)?;
+        log(&mut out,json!({"kind":"replay_loader_batch","offset":offset,"loader_step":state.next_step+offset,"batch_hash":hash,
+            "documents":examples.len(),"selected":hashes.is_empty()||hashes.contains(&hash),
+            "document_identities":examples.iter().map(|example|super::super::production_recovery::document_identity(example)[..16].to_string()).collect::<Vec<_>>(),
+            "document_tokens":examples.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>()})).unwrap();
         if !hashes.is_empty() && !hashes.contains(&hash) { continue; }
         matched += 1;
         let step = state.next_step + offset;
@@ -326,16 +330,21 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 }
                 device.seed(seed(state.rng_seed,step,micro));
                 poison_cubecl_pool(&device, poison_mib);
+                dre_core::profile::memory_phase("replay_microbatch_begin",&device,||json!({"batch_hash":hash,"microbatch":micro,
+                    "placement":physical.placement,"tokens_per_row":physical.tokens}).to_string());
                 let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device).unwrap();
                 let (loss,weighted_loss)=gradient_diagnostics::replay_objective(objective,component).unwrap();
+                dre_core::profile::memory_phase("replay_objective_readback",&device,||json!({"loss":weighted_loss}).to_string());
                 value+=weighted_loss;
                 if !loss.is_tracked() {recovery.leave();continue;}
                 let fresh=GradientsParams::from_grads(loss.backward(),&model);
+                dre_core::profile::memory_phase("replay_backward",&device,||json!({}).to_string());
                 super::super::production_recovery::assert_gradient_shapes(&model,&fresh);
                 accumulator.accumulate(&model,fresh);
                 let accumulated = accumulator.grads();
                 recovery.finish_microbatch(&model,&accumulated);
                 accumulator.accumulate(&model,accumulated);
+                dre_core::profile::memory_phase("replay_accumulate",&device,||json!({}).to_string());
             }
             let gradients = accumulator.grads();
             let production_norm = super::super::training_loop::global_gradient_norm(&model,&gradients);

@@ -113,6 +113,8 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
     let candidates=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&terminal.pointers,last,
         &terminal.conditional_tokens,Some(retained));
     profile::finish_host(candidate_profile);
+    head_phase("heads_boundary_candidates",&device,a5_round,||serde_json::json!({"owners":candidates.owners.len(),
+        "scored_roles":candidates.scored_roles.len(),"token_probabilities":candidates.token_probabilities[0].dims()}));
     let (gold,weights)=boundary_labels(&candidates.owners,boundary_gold,provided);
     let mut document_losses:[DocumentLosses;4]=std::array::from_fn(|_|BTreeMap::new());
     let boundary_targets=BoundaryTargets::new(&candidates,&gold,&weights,&device)?;
@@ -124,12 +126,15 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
     profile::finish(boundary_profile,|buffers| {
         buffers.push(boundary.logits.clone());buffers.push(boundary.selected_span_features.clone());
     });
+    head_phase("heads_boundary_forward",&device,a5_round,||serde_json::json!({"logits":boundary.logits.dims(),
+        "selected_span_features":boundary.selected_span_features.dims()}));
     let boundary_profile=profile::begin("boundary_pair_loss",profile::Context {supervised:Some(boundary_targets.count),..profile_context});
     let boundary_loss=if a5 {
         document_losses[0]=boundary_document_losses(&candidates,&boundary_targets,&gold,&weights,&boundary)?;
         sum_document_losses(&document_losses[0],&device)
     }else if boundary_targets.count==0 {Tensor::zeros([1],&device)}else{boundary_targets.loss(&boundary)};
     profile::finish(boundary_profile,|buffers|buffers.push(boundary_loss.clone()));
+    head_phase("heads_boundary_loss",&device,a5_round,||serde_json::json!({"supervised":boundary_targets.count}));
     if a5&&!provided {
         return Ok(LearnedHeadObjective {boundary:boundary_loss,fact:Tensor::zeros([1],&device),duplicate:Tensor::zeros([1],&device),
             entity:Tensor::zeros([1],&device),fact_soft_f1:Tensor::zeros([1],&device),known:[boundary_targets.count,0,0,0],
@@ -165,6 +170,9 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
         buffers.push(prepared.fact.local_energy.clone());buffers.push(prepared.fact.energy_terms.clone());
         buffers.push(prepared.duplicate_base.clone());
     });
+    head_phase("heads_prepare_batch",&device,a5_round,||serde_json::json!({"fact_rows":prepared.fact_rows.len(),
+        "duplicate_pairs":prepared.duplicate_pairs.len(),"link_pairs":prepared.link_batch.pair_count(),
+        "link_mentions":prepared.link_batch.mentions().len()}));
     let facts=prepared.fact_rows.iter().map(|row| {
         let example=document_examples[&(row.row,row.document)];
         fact_target(&examples[example].record,config,row.positive_label,row.subject_span,row.object_span,
@@ -191,6 +199,7 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
         }
     };
     profile::finish(fact_profile,|buffers|buffers.push(fact_loss.clone()));
+    head_phase("heads_fact_output",&device,a5_round,||serde_json::json!({"fact_known":fact_known}));
 
     let duplicate_identities=facts.iter().zip(&prepared.fact_rows).map(|(target,row)|target.gold.map(|gold|DuplicateIdentity {
         document:document_examples[&(row.row,row.document)],subject:gold.subject,object:gold.object,relation:gold.label,
@@ -214,6 +223,7 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
             prepared.duplicate_geometry,&duplicate_targets)
     };
     profile::finish(duplicate_profile,|buffers|buffers.push(duplicate_loss.clone()));
+    head_phase("heads_duplicate_fact",&device,a5_round,||serde_json::json!({"duplicate_known":duplicate_known}));
 
     let identities=prepared.link_batch.mentions().iter().map(|mention| {
         let example=document_examples[&(mention.row,mention.document)];
@@ -228,6 +238,7 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
         model.same_entity_linker.training_loss(context.h_final.clone(),&prepared.link_batch,None,&entity_targets).loss
     };
     profile::finish(entity_profile,|buffers|buffers.push(entity_loss.clone()));
+    head_phase("heads_same_entity",&device,a5_round,||serde_json::json!({"entity_known":entity_known}));
     let rank_cache=if provided&&config.guidance.energy_enabled&&config.train.energy_rank_weight>0.0 {
         let local_energy=if candidates.scored_roles.is_empty() {prepared.full_local_energy}else {
             // Decoded feature contexts and supplied-pair ranking contexts are different tasks.
@@ -245,9 +256,15 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
         };
         Some(EnergyRankCache {local_energy,proposal:prepared.full_relation_probabilities})
     } else {None};
+    head_phase("heads_energy_rank_cache",&device,a5_round,||serde_json::json!({}));
     Ok(LearnedHeadObjective {boundary:boundary_loss,fact:fact_loss,fact_soft_f1,duplicate:duplicate_loss,entity:entity_loss,rank_cache,
         known:[boundary_targets.count,fact_known,duplicate_known,entity_known],
         positive:[boundary_targets.count,fact_positive,duplicate_positive,entity_positive],document_losses:a5.then_some(document_losses)})
+}
+
+/// Opt-in memory telemetry (`DRE_MEMORY_PHASES=1`); `details` is evaluated only when enabled.
+fn head_phase(name:&str,device:&Device,round:Option<usize>,details:impl FnOnce()->serde_json::Value) {
+    dre_core::profile::memory_phase(name,device,||{let mut value=details();value["a5_round_index"]=serde_json::json!(round);value.to_string()});
 }
 
 fn sum_document_losses(documents:&DocumentLosses,device:&Device)->Tensor<1> {
