@@ -12,7 +12,11 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     logical_documents:usize,device:&Device)->Result<JointObjective,String> {
     let (ids,layout,tokens)=physical_input_data(examples,physical,pad,true,device);
     let ids=Tensor::<2,Int>::from_data(TensorData::new(ids,[physical.placement.len(),physical.tokens]),device);
+    let encoder_profile=profile::begin("a5_encoder",profile::Context::default());
     let encoded=model.encode(&ids,&layout);
+    profile::finish(encoder_profile,|buffers| {
+        buffers.push(encoded.h_early.clone());buffers.push(encoded.h_final.clone());
+    });
     phase("a5_encoder",device,||serde_json::json!({"rows":physical.placement.len(),"tokens_per_row":physical.tokens,"real_tokens":tokens,
         "documents":physical.placement.iter().map(|row|row.iter().map(|&example|serde_json::json!({"example":example,
             "id":examples[example].record.id,"tokens":examples[example].tokenized.len()})).collect::<Vec<_>>()).collect::<Vec<_>>()}));
@@ -44,9 +48,15 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     phase("a5_source_context_and_denoiser_cache",device,||serde_json::json!({"source_batch":source_plan.batch(),
         "source_slots_per_row":source_plan.slots_per_row(),"source_slots":source_plan.slot_count(),"query_counts":counts,"byte_classes":byte_classes}));
     let head=model.mention_head.as_ref().ok_or("A5 training requires the mention head")?;
+    let mention_profile=profile::begin("a5_mention_head_forward",profile::Context::default());
     let output=head.forward(encoded.h_final.clone(),&layout,&context);
+    profile::finish(mention_profile,|buffers| {
+        buffers.push(output.logits.clone());buffers.push(output.start_byte_log_probs.clone());
+        buffers.push(output.end_byte_log_probs.clone());
+    });
     phase("a5_mention_head_forward",device,||serde_json::json!({"spans":output.spans.len(),"logits":output.logits.dims(),
         "start_byte_log_probs":output.start_byte_log_probs.dims(),"end_byte_log_probs":output.end_byte_log_probs.dims()}));
+    let decode_profile=profile::begin("a5_mention_head_decode_and_loss",profile::Context::default());
     let decoded=match head.decode(&output,&context,&layout) {
         Ok(decoded)=>decoded,
         Err(dre_relations::mention_head::MentionDecodeError::Nonfinite)=>{
@@ -77,6 +87,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     result.unavailable_mentions=mention.unavailable_mentions;result.supervised+=mention.positive_intervals+mention.negative_intervals;
     phase("a5_mention_head_decode_and_loss",device,||serde_json::json!({"decoded":decoded.len(),
         "positive_intervals":result.mention_head_positive,"negative_intervals":result.mention_head_negative}));
+    profile::finish_host(decode_profile);
     let strengths=head.prior_strengths();let priors=output.token_priors(&layout);
     let priors=std::array::from_fn(|index|priors[index].clone()*strengths[index].clone().reshape([1,1]));
     let slots=source_plan.tensors(device);let pairs=model.denoiser.source_pairs(&source_plan);

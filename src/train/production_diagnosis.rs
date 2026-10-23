@@ -228,6 +228,9 @@ fn production_component_gradient_replay() -> Result<(), String> {
         .unwrap_or_else(|_| gradient_diagnostics::COMPONENTS.iter().copied().chain(["total"]).collect::<Vec<_>>().join(","));
     assert!(components.split(',').all(|c|c=="total" || gradient_diagnostics::COMPONENTS.contains(&c)));
     let update = std::env::var_os("DRE_DIAG_UPDATE").is_some();
+    let profile_optimizer=std::env::var_os("DRE_DIAG_PROFILE_OPTIMIZER").is_some();
+    assert!(!profile_optimizer || (!update && components=="total"),
+        "optimizer profiling requires fixed-weight total-objective replay");
     assert!(!update || (components=="total" && hashes.is_empty() && weights==resume),
         "capture trials require the weight bundle's own loader and unfiltered total objective");
     let poison_mib: usize = std::env::var("DRE_DIAG_POOL_POISON_MIB")
@@ -261,6 +264,12 @@ fn production_component_gradient_replay() -> Result<(), String> {
         .init().load(weights.join(OPTIMIZER_FILE)).unwrap());
     let mut matched = 0;
     for offset in 0..steps {
+        let mut profile_optimizer=if profile_optimizer {
+            Some(AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32)
+                .with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32)
+                .with_weight_decay(config.train.optimizer.weight_decay as f32).init()
+                .load(weights.join(OPTIMIZER_FILE)).unwrap())
+        } else {None};
         let before = loader.snapshot();
         let started = Instant::now();
         let examples = loader.next_batch(2).unwrap();
@@ -333,17 +342,23 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 dre_core::profile::memory_phase("replay_microbatch_begin",&device,||json!({"batch_hash":hash,"microbatch":micro,
                     "placement":physical.placement,"tokens_per_row":physical.tokens}).to_string());
                 let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device).unwrap();
+                let readback_profile=profile::begin("replay_loss_readbacks",profile::Context {step:Some(step),micro:Some(micro),..Default::default()});
                 let (loss,weighted_loss)=gradient_diagnostics::replay_objective(objective,component).unwrap();
+                profile::finish_host(readback_profile);
                 dre_core::profile::memory_phase("replay_objective_readback",&device,||json!({"loss":weighted_loss}).to_string());
                 value+=weighted_loss;
                 if !loss.is_tracked() {recovery.leave();continue;}
+                let backward_profile=profile::begin("replay_backward",profile::Context {step:Some(step),micro:Some(micro),..Default::default()});
                 let fresh=GradientsParams::from_grads(loss.backward(),&model);
+                profile::finish(backward_profile,|buffers|buffers.gradients(&model,&fresh));
                 dre_core::profile::memory_phase("replay_backward",&device,||json!({}).to_string());
+                let accumulate_profile=profile::begin("replay_accumulate",profile::Context {step:Some(step),micro:Some(micro),..Default::default()});
                 super::super::production_recovery::assert_gradient_shapes(&model,&fresh);
                 accumulator.accumulate(&model,fresh);
                 let accumulated = accumulator.grads();
                 recovery.finish_microbatch(&model,&accumulated);
                 accumulator.accumulate(&model,accumulated);
+                profile::finish_host(accumulate_profile);
                 dre_core::profile::memory_phase("replay_accumulate",&device,||json!({}).to_string());
             }
             let gradients = accumulator.grads();
@@ -370,7 +385,17 @@ fn production_component_gradient_replay() -> Result<(), String> {
                     log(&mut out,json!({"kind":"direct_head_adjoint_comparison","batch_hash":hash,"differences":differences})).unwrap();
                 }
             }
-            if update {
+            if let Some(optimizer)=profile_optimizer.as_mut() {
+                let optimizer_profile=profile::begin("replay_optimizer_clip_update",profile::Context {step:Some(step),..Default::default()});
+                let (gradients,_,_)=clip_and_split(&model,gradients,&HashSet::new(),config.train.optimizer.gradient_clip_norm);
+                let encoder_learning_rate=state.recorded_options["encoder_learning_rate"].as_f64().expect("recorded encoder learning rate");
+                let rate=super::super::production_import::module_learning_rate(
+                    state.learning_rate(&config.train.optimizer,step),encoder_learning_rate,config.train.optimizer.learning_rate);
+                let updated=optimizer.step(rate,model.clone(),gradients);
+                profile::finish(optimizer_profile,|buffers|buffers.parameters(&updated));
+                log(&mut out,json!({"kind":"profile_optimizer_discarded","step":step,
+                    "semantics":"AdamW applied to a clone; fixed replay weights and production bundle unchanged"})).unwrap();
+            } else if update {
                 assert!(value.is_finite() && production_norm.is_finite(),"nonfinite objective or norm must not reach AdamW");
                 assert_eq!(nonfinite["nan_elements"],0,"NaN gradients must not reach AdamW");
                 assert_eq!(nonfinite["infinite_elements"],0,"infinite gradients must not reach AdamW");
