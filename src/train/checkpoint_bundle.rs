@@ -298,8 +298,9 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
         return Err(BundleError::Format("native checkpoint lacks the required learned output heads; v3 requires prod_train --import-v3 SOURCE NEW_OUTPUT; v2 requires prod_train --import-v2 SOURCE NEW_OUTPUT".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
-    let config = RelationExtractorConfig::load(&config_path)
-        .map_err(|error| BundleError::Json(config_path.clone(),format!("{error:?}")))?;
+    let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
+    let config=RelationExtractorConfig::from_bundle_json(&config_text)
+        .map_err(|error| BundleError::Json(config_path.clone(),error))?;
     config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
     if policy!=Some(config.learned_output_policy.as_str()) {
         return Err(BundleError::Format("manifest learned output policy differs from its configuration".into()));

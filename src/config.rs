@@ -294,6 +294,21 @@ impl RelationExtractorConfig {
         self.model==A5_MODEL
     }
 
+    /// Parses a bundle `config.json`. A4 bundles saved before A5 have no `mentions_first` section and no
+    /// `train.mention_head_loss_weight`; A4 has no mention head or mentions-first chain, so only those two absent
+    /// fields receive their switched-off and unused values. Every other field, and every A5 field, stays required.
+    pub fn from_bundle_json(text:&str)->Result<Self,String> {
+        let mut value:serde_json::Value=serde_json::from_str(text).map_err(|error|error.to_string())?;
+        let object=value.as_object_mut().ok_or("bundle config is not a JSON object")?;
+        if object.get("learned_output_policy").and_then(serde_json::Value::as_str)==Some(LEARNED_OUTPUT_POLICY) {
+            object.entry("mentions_first").or_insert_with(||serde_json::to_value(MentionFirstConfig::new()).expect("config serializes"));
+            if let Some(train)=object.get_mut("train").and_then(serde_json::Value::as_object_mut) {
+                train.entry("mention_head_loss_weight").or_insert(TrainConfig::new().mention_head_loss_weight.into());
+            }
+        }
+        serde_json::from_value(value).map_err(|error|error.to_string())
+    }
+
     /// Explicit configuration growth; the caller supplies measured training-only mention capacity.
     pub fn grow_a4(&self,mention:dre_relations::mention_head::MentionHeadConfig,continuation_start_tokens:u64)->Result<Self,ConfigError> {
         self.validate()?;
@@ -458,6 +473,29 @@ mod tests {
         config.validate().unwrap();
         config.encoder.max_tokens += 1;
         assert!(matches!(config.validate(), Err(ConfigError::Encoder(_))));
+    }
+
+    #[test]
+    fn a4_bundle_config_saved_before_a5_loads_as_a4_and_a5_fields_stay_required() {
+        // Production A4 config.json with its ontology-constraint rule lists shortened.
+        let text=include_str!("../tests/fixtures/exp004_a4_bundle_config.json");
+        let config=RelationExtractorConfig::from_bundle_json(text).unwrap();
+        config.validate().unwrap();
+        assert!(!config.is_a5());
+        assert!(config.mention_head.is_none());
+        assert!(!(config.mentions_first.prior_on||config.mentions_first.schedule_on||config.mentions_first.entity_bank_on));
+        assert_eq!(config.schedule().steps,8);
+        let mention=dre_relations::mention_head::MentionHeadConfig::new(8);
+        let grown=config.grow_a4(mention,97_268_124).unwrap();
+        let restored=RelationExtractorConfig::from_bundle_json(&serde_json::to_string(&grown).unwrap()).unwrap();
+        restored.validate().unwrap();
+        assert!(restored.is_a5());
+        let mut missing:serde_json::Value=serde_json::to_value(&grown).unwrap();
+        missing.as_object_mut().unwrap().remove("mentions_first");
+        assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).is_err(),"A5 must record its chain");
+        let mut missing:serde_json::Value=serde_json::to_value(&grown).unwrap();
+        missing["train"].as_object_mut().unwrap().remove("mention_head_loss_weight");
+        assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).is_err(),"A5 must record its mention loss weight");
     }
 
     #[test]
