@@ -152,11 +152,10 @@ def install(config, run):
     if not environment or not environment.strip() or any(character in environment for character in "\n\r\0"):
         raise SystemExit("Set an explicit fresh CUBECL_ENVIRONMENT before installing the service")
     workers = parse_validation_document_workers(os.environ.get(VALIDATION_WORKERS_ENV, "4"))
+    # Production runs only from the run's own copied executable; a working-tree build must never become production.
     binary = run / "executables" / "prod_train"
-    if not binary.exists():
-        binary = ROOT / "target" / "release" / "prod_train"
     if not binary.is_file():
-        raise SystemExit(f"Build {binary} before installing the service")
+        raise SystemExit(f"Copy the trainer to {binary} before installing the service")
     unit = Path.home() / ".config" / "systemd" / "user" / SERVICE
     unit.parent.mkdir(parents=True, exist_ok=True)
     run.mkdir(parents=True, exist_ok=True)

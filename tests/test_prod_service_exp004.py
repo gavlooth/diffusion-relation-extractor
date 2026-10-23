@@ -26,10 +26,9 @@ class ProductionServiceTest(unittest.TestCase):
         self.config = self.root / "configs" / "exp004.json"
         self.config.parent.mkdir(parents=True)
         self.write_config({"output": "runs/prod/exp004-20261018"})
-        self.binary = self.root / "target" / "release" / "prod_train"
-        self.binary.parent.mkdir(parents=True)
-        self.binary.write_bytes(b"not executed by controller tests")
         self.frozen = self.output / "executables" / "prod_train"
+        self.frozen.parent.mkdir(parents=True)
+        self.frozen.write_bytes(b"frozen file selection fixture")
         self.unit = self.home / ".config" / "systemd" / "user" / service.SERVICE
         self.original = {}
         for name in ("service.log", "metrics.jsonl", "launch.json", "tuning.json",
@@ -100,8 +99,6 @@ class ProductionServiceTest(unittest.TestCase):
                 process.assert_not_called()
 
     def test_install_prefers_frozen_binary_and_keeps_memory_and_shutdown_settings(self):
-        self.frozen.parent.mkdir()
-        self.frozen.write_bytes(b"frozen file selection fixture")
         _, _, control, probe, network = self.invoke("install", "--no-probes")
         unit = self.unit.read_text()
         executable = str(self.frozen).replace("%", "%%")
@@ -159,16 +156,22 @@ class ProductionServiceTest(unittest.TestCase):
         probe.assert_not_called()
         network.assert_not_called()
 
-    def test_install_uses_existing_release_binary_if_no_frozen_binary_exists(self):
-        self.invoke("install", "--no-probes")
-        self.assertIn(f'ExecStart="{str(self.binary).replace("%", "%%")}" --config', self.unit.read_text())
-
-    def test_existing_invalid_frozen_path_does_not_select_different_binary(self):
-        self.frozen.mkdir(parents=True)
+    def test_install_refuses_working_tree_build_when_run_has_no_copied_binary(self):
+        self.frozen.unlink()
+        release = self.root / "target" / "release" / "prod_train"
+        release.parent.mkdir(parents=True)
+        release.write_bytes(b"working tree build")
         with mock.patch.object(service, "systemctl") as control, self.assertRaises(SystemExit):
             service.install(*service.selected_run(self.config))
         control.assert_not_called()
         self.assertFalse(self.unit.exists())
+
+    def test_existing_invalid_frozen_path_does_not_select_different_binary(self):
+        self.frozen.unlink()
+        self.frozen.mkdir()
+        with mock.patch.object(service, "systemctl") as control, self.assertRaises(SystemExit):
+            service.install(*service.selected_run(self.config))
+        control.assert_not_called()
 
     def test_install_requires_explicit_cache_environment(self):
         for value in (None, "", "   ", "bad\nvalue", "bad\rvalue", "bad\0value"):
