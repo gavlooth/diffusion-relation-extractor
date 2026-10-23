@@ -4,7 +4,7 @@ use crate::{
     graph::Parent,
     tensor::NodeRefCount,
 };
-use alloc::{borrow::ToOwned, vec, vec::Vec};
+use alloc::{borrow::ToOwned, vec::Vec};
 
 use burn_std::sync::Arc;
 
@@ -75,9 +75,7 @@ impl GraphMemoryManagement {
 
         // New leaves are the roots of a useful backward sub-tree.
         // Deletables are everything not marked as useful.
-        for leaf in leaves {
-            self.identify_leaves_and_deletables(leaf, &mut new_leaves, &mut deletables);
-        }
+        self.identify_leaves_and_deletables(leaves, &mut new_leaves, &mut deletables);
 
         // Replace leaves by the new ones and delete everything not useful anymore
         mem::swap(&mut self.leaves, &mut new_leaves);
@@ -226,15 +224,19 @@ impl GraphMemoryManagement {
 
     fn identify_leaves_and_deletables(
         &self,
-        leaf_id: NodeId,
+        leaves: HashSet<NodeId>,
         new_leaves: &mut HashSet<NodeId>,
         to_delete: &mut Vec<NodeId>,
     ) {
         let mut visited = HashSet::new();
-        let mut to_visit = vec![leaf_id];
+        let mut to_visit: Vec<_> = leaves.into_iter().collect();
 
         while let Some(node_id) = to_visit.pop() {
-            visited.insert(node_id);
+            // Statuses are final after both propagation passes, so shared ancestors
+            // have the same result regardless of which leaf first reaches them.
+            if !visited.insert(node_id) {
+                continue;
+            }
 
             match self
                 .statuses
@@ -247,17 +249,13 @@ impl GraphMemoryManagement {
                 _ => {
                     to_delete.push(node_id);
 
-                    for parent in self
-                        .nodes
-                        .get(&node_id)
-                        .cloned()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .filter(|parent| !parent.is_leaf || self.nodes.contains_key(&parent.id))
-                        .map(|parent| parent.id)
-                    {
-                        if !visited.contains(&parent) {
-                            to_visit.push(parent);
+                    if let Some(parents) = self.nodes.get(&node_id) {
+                        for parent in parents {
+                            if (!parent.is_leaf || self.nodes.contains_key(&parent.id))
+                                && !visited.contains(&parent.id)
+                            {
+                                to_visit.push(parent.id);
+                            }
                         }
                     }
                 }
@@ -277,20 +275,24 @@ impl GraphMemoryManagement {
     }
 }
 
-/// Wrapper over hash set for fast popping of any node
-#[derive(new, Default)]
+/// Set with an insertion stack for amortized constant-time popping.
+#[derive(Default)]
 struct PopNodeSet {
     hash_set: HashSet<NodeId>,
+    pending: Vec<NodeId>,
 }
 
 impl PopNodeSet {
+    fn new(hash_set: HashSet<NodeId>) -> Self {
+        let pending = hash_set.iter().copied().collect();
+        Self { hash_set, pending }
+    }
+
     #[inline(always)]
     fn pop(&mut self) -> Option<NodeId> {
-        self.hash_set
-            .iter()
-            .next()
-            .copied()
-            .and_then(|node_id| self.hash_set.take(&node_id))
+        let node_id = self.pending.pop()?;
+        self.hash_set.remove(&node_id);
+        Some(node_id)
     }
 
     #[inline(always)]
@@ -300,6 +302,287 @@ impl PopNodeSet {
 
     #[inline(always)]
     fn insert(&mut self, node_id: NodeId) {
-        self.hash_set.insert(node_id);
+        if self.hash_set.insert(node_id) {
+            self.pending.push(node_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn node_id(value: u64) -> NodeId {
+        NodeId { value }
+    }
+
+    // Keep the previous traversal and queue behavior as an independent comparison.
+    fn legacy_pop(nodes: &mut HashSet<NodeId>) -> Option<NodeId> {
+        nodes
+            .iter()
+            .next()
+            .copied()
+            .and_then(|node_id| nodes.take(&node_id))
+    }
+
+    fn legacy_useful_propagation(graph: &mut GraphMemoryManagement, leaves: HashSet<NodeId>) {
+        let mut explored = HashSet::new();
+        let mut tagged_useful = HashSet::new();
+        let mut to_tag_useful = HashSet::new();
+        let mut to_explore = leaves;
+
+        loop {
+            let (node_id, status) = match legacy_pop(&mut to_tag_useful) {
+                Some(node_id) => (node_id, NodeMemoryStatus::Useful),
+                None => match legacy_pop(&mut to_explore) {
+                    Some(node_id) => {
+                        let status = graph.statuses.get(&node_id).unwrap().clone();
+                        if status == NodeMemoryStatus::Unknown && graph.is_referenced(node_id) {
+                            (node_id, NodeMemoryStatus::Useful)
+                        } else {
+                            (node_id, status)
+                        }
+                    }
+                    None => break,
+                },
+            };
+            let parents = graph
+                .nodes
+                .get(&node_id)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|parent| !parent.is_leaf || graph.nodes.contains_key(&parent.id))
+                .map(|parent| parent.id);
+
+            if status == NodeMemoryStatus::Useful {
+                tagged_useful.insert(node_id);
+                for parent in parents {
+                    if !(tagged_useful.contains(&parent) || to_tag_useful.contains(&parent)) {
+                        to_tag_useful.insert(parent);
+                    }
+                }
+            } else {
+                explored.insert(node_id);
+                for parent in parents {
+                    if !(explored.contains(&parent) || to_explore.contains(&parent)) {
+                        to_explore.insert(parent);
+                    }
+                }
+            }
+            graph.statuses.insert(node_id, status);
+        }
+    }
+
+    fn legacy_identify(
+        graph: &GraphMemoryManagement,
+        leaf_id: NodeId,
+        new_leaves: &mut HashSet<NodeId>,
+        to_delete: &mut Vec<NodeId>,
+    ) {
+        let mut visited = HashSet::new();
+        let mut to_visit = vec![leaf_id];
+
+        while let Some(node_id) = to_visit.pop() {
+            visited.insert(node_id);
+            match graph.statuses.get(&node_id).unwrap() {
+                NodeMemoryStatus::Useful => {
+                    new_leaves.insert(node_id);
+                }
+                _ => {
+                    to_delete.push(node_id);
+                    for parent in graph
+                        .nodes
+                        .get(&node_id)
+                        .cloned()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|parent| !parent.is_leaf || graph.nodes.contains_key(&parent.id))
+                        .map(|parent| parent.id)
+                    {
+                        if !visited.contains(&parent) {
+                            to_visit.push(parent);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn legacy_cleanup(graph: &mut GraphMemoryManagement) -> HashSet<NodeId> {
+        let leaves = graph.leaves.clone();
+        for leaf in &leaves {
+            graph.unavailable_propagation(*leaf);
+        }
+        legacy_useful_propagation(graph, leaves.clone());
+
+        let mut new_leaves = HashSet::new();
+        let mut deletables = Vec::new();
+        for leaf in leaves {
+            legacy_identify(graph, leaf, &mut new_leaves, &mut deletables);
+        }
+        graph.leaves = new_leaves;
+        graph.clear_unused_roots(&mut deletables);
+        graph.statuses.clear();
+        for node in &deletables {
+            graph.nodes.remove(node);
+        }
+        deletables.into_iter().collect()
+    }
+
+    fn shared_graph(columns: u64, depth: u64, leaf_count: u64) -> GraphMemoryManagement {
+        let mut graph = GraphMemoryManagement::default();
+        graph.register(Arc::new(node_id(0)), &[]);
+        let mut leaf_parents = vec![Parent::new(node_id(0), true)];
+        for column in 0..columns {
+            let mut parent = Parent::new(node_id(0), true);
+            for level in 0..depth {
+                let id = node_id(1 + column * depth + level);
+                graph.register(Arc::new(id), &[parent]);
+                parent = Parent::new(id, false);
+            }
+            leaf_parents.push(parent);
+        }
+        for leaf in 0..leaf_count {
+            graph.register(
+                Arc::new(node_id(1 + columns * depth + leaf)),
+                &leaf_parents,
+            );
+        }
+        graph
+    }
+
+    #[test]
+    fn shared_ancestor_cleanup_matches_legacy_with_linear_visits_cpu() {
+        const COLUMNS: u64 = 128;
+        const DEPTH: u64 = 64;
+        const LEAVES: u64 = 128;
+        let mut graph = shared_graph(COLUMNS, DEPTH, LEAVES);
+        let mut legacy = shared_graph(COLUMNS, DEPTH, LEAVES);
+        let leaves = graph.leaves.clone();
+        assert_eq!(leaves.len(), LEAVES as usize);
+        for leaf in &leaves {
+            graph.unavailable_propagation(*leaf);
+        }
+        graph.useful_propagation(leaves.clone());
+        assert!(
+            graph
+                .statuses
+                .values()
+                .all(|status| *status == NodeMemoryStatus::Unknown)
+        );
+
+        let mut legacy_leaves = HashSet::new();
+        let mut legacy_deletables = Vec::new();
+        for leaf in &leaves {
+            legacy_identify(&graph, *leaf, &mut legacy_leaves, &mut legacy_deletables);
+        }
+        let mut new_leaves = HashSet::new();
+        let mut deletables = Vec::new();
+        graph.identify_leaves_and_deletables(leaves, &mut new_leaves, &mut deletables);
+
+        // Every visited node is non-useful, so each status lookup appends exactly
+        // one deletion. This counts actual traversal work, without a wall clock
+        // or instrumentation in production code. The direct root parent also
+        // exercises nodes that were already pending when another path finds them.
+        let shared_nodes = 1 + COLUMNS * DEPTH;
+        assert_eq!(deletables.len(), (shared_nodes + LEAVES) as usize);
+        assert_eq!(
+            legacy_deletables.len(),
+            (LEAVES * (shared_nodes + 2)) as usize
+        );
+        assert_eq!(new_leaves, legacy_leaves);
+        assert_eq!(
+            deletables.into_iter().collect::<HashSet<_>>(),
+            legacy_deletables.into_iter().collect::<HashSet<_>>()
+        );
+
+        let expected_freed = legacy_cleanup(&mut legacy);
+        let mut freed = HashSet::new();
+        graph.free_unavailable_nodes(|node| {
+            freed.insert(*node);
+        });
+        assert_eq!(freed, expected_freed);
+        assert!(graph.nodes.is_empty());
+        assert_eq!(graph.leaves, legacy.leaves);
+    }
+
+    fn mixed_graph(mut random: u64) -> (GraphMemoryManagement, Vec<NodeRefCount>) {
+        let mut graph = GraphMemoryManagement::default();
+        let mut references = Vec::new();
+        for value in 0..256 {
+            // Missing roots remain valid endpoints; missing intermediate
+            // operations make their descendants unavailable.
+            if (4..8).contains(&value) || (value > 8 && value % 37 == 0) {
+                continue;
+            }
+            let mut parents = Vec::new();
+            if value >= 8 {
+                for _ in 0..3 {
+                    random = random.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    let parent = (random >> 32) % value;
+                    parents.push(Parent::new(node_id(parent), parent < 8));
+                }
+            }
+            let node = Arc::new(node_id(value));
+            if value % 11 == 0 {
+                references.push(node.clone());
+            }
+            graph.register(node, &parents);
+        }
+        (graph, references)
+    }
+
+    #[test]
+    fn mixed_cleanup_matches_legacy_freed_nodes_and_leaves_cpu() {
+        for seed in 0..32 {
+            let (mut graph, _references) = mixed_graph(seed);
+            let (mut legacy, _legacy_references) = mixed_graph(seed);
+            let expected_freed = legacy_cleanup(&mut legacy);
+            let mut freed = HashSet::new();
+            graph.free_unavailable_nodes(|node| {
+                freed.insert(*node);
+            });
+            assert_eq!(freed, expected_freed, "seed {seed}");
+            assert_eq!(graph.leaves, legacy.leaves, "seed {seed}");
+            assert_eq!(
+                graph.nodes.keys().map(|node| **node).collect::<HashSet<_>>(),
+                legacy.nodes.keys().map(|node| **node).collect::<HashSet<_>>(),
+                "seed {seed}"
+            );
+            assert!(graph.statuses.is_empty());
+        }
+    }
+
+    #[test]
+    fn pop_node_set_drains_sparse_storage_with_one_stack_pop_per_node_cpu() {
+        const NODES: u64 = 16_384;
+        let mut nodes = HashSet::with_capacity(1 << 18);
+        nodes.extend((0..NODES).map(node_id));
+        let mut pending = PopNodeSet::new(nodes);
+        let mut popped = HashSet::new();
+        while let Some(node) = pending.pop() {
+            assert!(popped.insert(node));
+            assert!(!pending.contains(&node));
+            assert_eq!(pending.pending.len(), NODES as usize - popped.len());
+            assert_eq!(pending.pending.len(), pending.hash_set.len());
+        }
+        assert_eq!(popped.len(), NODES as usize);
+        assert!(pending.pending.is_empty());
+        assert!(pending.hash_set.is_empty());
+
+        for value in 0..NODES {
+            pending.insert(node_id(value));
+            pending.insert(node_id(value));
+            assert_eq!(pending.pending.len(), value as usize + 1);
+        }
+        for value in (0..NODES).rev() {
+            assert_eq!(pending.pop(), Some(node_id(value)));
+        }
+        assert_eq!(pending.pop(), None);
+        pending.insert(node_id(0));
+        assert_eq!(pending.pop(), Some(node_id(0)));
+        assert_eq!(pending.pop(), None);
     }
 }

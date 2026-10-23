@@ -381,6 +381,120 @@ mod document_reduction_tests {
     }
 }
 
+#[cfg(test)]
+mod dense_rank_tests {
+    use super::*;
+    use crate::{Candidates,DocumentEntities,Entity,TokenSpan};
+
+    /// Preserve the previous per-edge projection as an independent algebra/adjoint reference.
+    fn old_dense_energy(model:&EnergyGuidance,local:Tensor<3>,z:Tensor<3>,
+        topology:&EnergyTopology,factors:&SoftConstraintFactors)->Tensor<1>{
+        let [b,m,r]=z.dims();
+        let flat=topology.zero_padding(z.clone().cast(DType::F32)).reshape([b*m,r]);
+        let local=topology.zero_padding(local.cast(DType::F32)).reshape([b*m,r]);
+        let terms=(local*flat.clone()).sum_dim(1).reshape([b*m]).select(0,topology.real.clone());
+        let mut energy=sum_documents(terms,&topology.local_ranges);
+        if let (Some(left),Some(right))=(&topology.left,&topology.right){
+            let terms=(flat.clone().select(0,left.clone()).matmul(model.compatibility())
+                *flat.select(0,right.clone())).sum_dim(1).squeeze_dim::<1>(1);
+            energy=energy+sum_documents(terms,&topology.edge_ranges);
+        }
+        energy+factors.energy(z,model.rule_weights.val())
+    }
+
+    #[test]
+    fn soft_rank_slot_projection_matches_old_dense_values_and_gradients_cpu(){
+        fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{
+            tensor.to_data().try_to_vec_as::<f32>().unwrap()
+        }
+        let device=Device::ndarray().autodiff();
+        let entities=|n|DocumentEntities{entities:(0..n).map(|i|
+            Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::packed(vec![vec![4,2],vec![2],vec![]],6),
+            &[vec![entities(4),entities(2)],vec![entities(2)],vec![]],&Candidates::AllOrderedPairs)
+            .unwrap().with_slot_padding(16);
+        let topology=EnergyTopology::from_plan(&plan,&device);
+        let (b,m,r)=(plan.batch(),plan.slots_per_row(),5);
+        assert!(topology.edge_count()>b*m,"fixture must reuse projections across edges");
+        let mut context=vec![f32::NAN;b*m*2];
+        let mut gold=vec![f32::NAN;b*m*r];
+        for (row,slots) in plan.rows().iter().enumerate(){for query in 0..slots.len(){
+            let flat=row*m+query;
+            for channel in 0..2{context[flat*2+channel]=((flat*7+channel*3)%29) as f32/37.0-0.4;}
+            let values=(0..r).map(|label|(1+(flat*3+label*5)%11) as f32).collect::<Vec<_>>();
+            let total=values.iter().sum::<f32>();
+            for label in 0..r{gold[flat*r+label]=values[label]/total;}
+        }}
+        let mut negative=gold.clone();
+        let mut terms=Vec::new();
+        for (document,&(row,doc)) in topology.documents.iter().enumerate(){
+            let flats=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|
+                (slot.document==doc).then_some(row*m+query)).collect::<Vec<_>>();
+            let first=flats[0];let last=*flats.last().unwrap();
+            // A uniform native label set coexists with posterior-filled soft labels.
+            gold[first*r..(first+1)*r].copy_from_slice(&[0.0,0.5,0.5,0.0,0.0]);
+            negative[first*r..(first+1)*r].copy_from_slice(&[0.0,0.0,0.0,1.0,0.0]);
+            terms.extend([
+                SoftFactor{document,left:first*r+1,right:None,feature:0},
+                SoftFactor{document,left:first*r+2,right:Some(last*r+3),feature:1},
+                SoftFactor{document,left:first*r+1,right:Some(first*r+1),feature:2},
+                SoftFactor{document,left:first*r+2,right:Some(last*r+4),feature:3},
+            ]);
+        }
+        let factors=SoftConstraintFactors::new(&terms,topology.documents.len(),b*m*r,&device);
+        let mut model=EnergyGuidanceConfig::new(2,r).init(&device);
+        model.local.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..2*r).map(|i|(i as f32-4.0)/17.0).collect::<Vec<_>>(),[2,r]),&device));
+        model.local.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..r).map(|i|(i as f32-2.0)/23.0).collect::<Vec<_>>(),[r]),&device)));
+        model.interaction.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..r*r).map(|i|((i*7%19) as f32-9.0)/29.0).collect::<Vec<_>>(),[r,r]),&device));
+        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.17,-0.23,0.31,0.11],&device));
+        let run=|old:bool|{
+            let context=Tensor::<3>::from_data(TensorData::new(context.clone(),[b,m,2]),&device).require_grad();
+            let gold=Tensor::<3>::from_data(TensorData::new(gold.clone(),[b,m,r]),&device).require_grad();
+            let negative=Tensor::<3>::from_data(TensorData::new(negative.clone(),[b,m,r]),&device).require_grad();
+            let local=model.local.forward(topology.zero_padding(context.clone()));
+            let energy=|z|if old{old_dense_energy(&model,local.clone(),z,&topology,&factors)}
+                else{model.forward_projected_with_factors(local.clone(),z,&topology,&factors)};
+            let good=energy(gold.clone());let bad=energy(negative.clone());
+            let losses=softplus(good.clone()-bad.clone()+0.3,1.0);
+            let loss=(losses.clone()*Tensor::from_floats([0.5,1.0/3.0,0.2],&device)).mean();
+            let mut observed=vec![host(good),host(bad),host(losses),host(loss.clone())];
+            let gradients=loss.backward();
+            let context_grad=host(context.grad(&gradients).unwrap());
+            let gold_grad=host(gold.grad(&gradients).unwrap());
+            let negative_grad=host(negative.grad(&gradients).unwrap());
+            for (row,slots) in plan.rows().iter().enumerate(){for query in slots.len()..m{
+                let flat=row*m+query;
+                assert!(context_grad[flat*2..(flat+1)*2].iter().all(|&v|v==0.0));
+                assert!(gold_grad[flat*r..(flat+1)*r].iter().chain(
+                    &negative_grad[flat*r..(flat+1)*r]).all(|&v|v==0.0));
+            }}
+            observed.extend([context_grad,gold_grad,negative_grad]);
+            for parameter in [model.local.weight.val(),model.interaction.weight.val()]{
+                observed.push(host(parameter.grad(&gradients).unwrap()));
+            }
+            for parameter in [model.local.bias.as_ref().unwrap().val(),model.rule_weights.val()]{
+                observed.push(host(parameter.grad(&gradients).unwrap()));
+            }
+            assert!(observed.iter().flatten().all(|v|v.is_finite()));
+            assert!(observed[4..].iter().all(|gradient|gradient.iter().any(|&v|v!=0.0)));
+            observed
+        };
+        let reference=run(true);let actual=run(false);
+        for (group,(actual,reference)) in actual.iter().zip(&reference).enumerate(){
+            assert_eq!(actual.len(),reference.len());
+            for (index,(&actual,&reference)) in actual.iter().zip(reference).enumerate(){
+                // Per-slot matmul and its gathered adjoint may reassociate FP32 reductions.
+                let tolerance=1e-6+1e-5*reference.abs();
+                assert!((actual-reference).abs()<=tolerance,
+                    "group {group}, index {index}: actual={actual}, reference={reference}, tolerance={tolerance}");
+            }
+        }
+    }
+}
+
 impl EnergyGuidance {
     fn compatibility(&self) -> Tensor<2> {
         let w = self.interaction.weight.val().cast(DType::F32);
@@ -412,9 +526,18 @@ impl EnergyGuidance {
     /// Edge intermediates have one value per edge, never one row per edge and label class.
     pub fn output_features_categorical(&self,context:Tensor<3>,labels:Tensor<2,Int>,
         topology:&EnergyTopology,factors:&SoftConstraintFactors)->(Tensor<3>,Tensor<3>){
+        let local=self.local.forward(topology.zero_padding(context.cast(DType::F32)));
+        self.output_features_categorical_from_local(local,labels,topology,factors)
+    }
+
+    /// Reuse an attached local projection across rounds with the same immutable pair context.
+    /// Label choices and incident compatibility/rule contributions remain specific to each round.
+    pub fn output_features_categorical_from_local(&self,local:Tensor<3>,labels:Tensor<2,Int>,
+        topology:&EnergyTopology,factors:&SoftConstraintFactors)->(Tensor<3>,Tensor<3>){
         let [b,m]=labels.dims();let device=labels.device();
         assert_eq!([b,m],[topology.batch,topology.slots]);
-        let local=topology.zero_padding(self.local.forward(topology.zero_padding(context.cast(DType::F32))));
+        assert_eq!(local.dims()[..2],[b,m]);
+        let local=topology.zero_padding(local.cast(DType::F32));
         let r=local.dims()[2];
         let mut incident=Tensor::zeros([b*m],&device);
         if let Some(edge)=self.categorical_edge_terms(labels.clone(),r,topology){
@@ -443,7 +566,9 @@ impl EnergyGuidance {
     }
 
     /// Reuse one attached physical-mode local projection across gold/corrupted graphs and the
-    /// detached learned-output features. This method performs no neural local forward.
+    /// detached learned-output features. This method performs no neural local forward. Soft labels
+    /// are projected once per slot before gathering edges. The matmul and backward reductions
+    /// may reassociate FP32 sums; label distributions and document sums are unchanged.
     pub fn forward_projected(&self, local: Tensor<3>, z: Tensor<3>, topology: &EnergyTopology) -> Tensor<1> {
         let [b, m, r] = z.dims();
         assert_eq!([b, m], [topology.batch, topology.slots]);
@@ -453,7 +578,8 @@ impl EnergyGuidance {
         let terms = (local * z.clone()).sum_dim(1).reshape([b * m]).select(0, topology.real.clone());
         let mut result = sum_documents(terms, &topology.local_ranges);
         if let (Some(left), Some(right)) = (&topology.left, &topology.right) {
-            let terms = (z.clone().select(0, left.clone()).matmul(self.compatibility())
+            let projected = z.clone().matmul(self.compatibility());
+            let terms = (projected.select(0, left.clone())
                 * z.select(0, right.clone())).sum_dim(1).squeeze_dim::<1>(1);
             result = result + sum_documents(terms, &topology.edge_ranges);
         }
@@ -904,7 +1030,7 @@ mod exp004_output_feature_tests{
         model.rule_weights=Param::from_tensor(Tensor::from_floats([0.25,-0.5,0.75,0.125],&device));
         let host=|tensor:Tensor<1>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
         for projected in [false,true]{
-            let run=|categorical:bool|{
+            let run=|categorical:bool,cached:bool|{
                 let context=Tensor::<3>::from_data(TensorData::new(
                     (0..b*m*2).map(|i|((i%11) as f32-5.0)/16.0).collect::<Vec<_>>(),[b,m,2]),&device).require_grad();
                 let labels=int(choices.iter().map(|&label|label as i32).collect(),[b,m],&device);
@@ -917,7 +1043,10 @@ mod exp004_output_feature_tests{
                     (vec![host(energy.clone())],energy.square().sum())
                 }else{
                     let (local,terms)=if categorical{
-                        model.output_features_categorical(context.clone(),labels,&topology,&factors)
+                        if cached{
+                            let local=model.local.forward(topology.zero_padding(context.clone()));
+                            model.output_features_categorical_from_local(local,labels,&topology,&factors)
+                        }else{model.output_features_categorical(context.clone(),labels,&topology,&factors)}
                     }else{model.output_features(context.clone(),z,&topology,&factors)};
                     (vec![host(local.clone().flatten(0,2)),host(terms.clone().flatten(0,2))],
                         local.square().sum()+terms.square().sum())
@@ -934,7 +1063,11 @@ mod exp004_output_feature_tests{
                 assert!(observed.iter().flatten().all(|value|value.is_finite()));
                 observed
             };
-            assert_eq!(run(true),run(false),"categorical and dense values/actual parameter and context gradients; projected={projected}");
+            let categorical=run(true,false);
+            assert_eq!(categorical,run(false,false),"categorical and dense values/actual parameter and context gradients; projected={projected}");
+            if !projected{
+                assert_eq!(categorical,run(true,true),"cached local values and actual parameter/context gradients");
+            }
         }
     }
     #[test]

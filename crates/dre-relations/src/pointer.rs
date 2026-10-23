@@ -226,6 +226,34 @@ impl SourcePointerContext {
             raw_token_bounds:self.raw_token_bounds.clone()})
     }
 
+    /// Reindex cached source rows for a grouped pair plan; token/document coordinates stay row-local.
+    pub fn for_rows_plan(&self,rows:&[usize],plan:&SlotPlan)->Result<Self,String> {
+        let batch=self.values.dims()[0];
+        if rows.is_empty()||rows.len()!=plan.batch()||rows.iter().any(|&row|row>=batch)||plan.tokens()!=self.none {
+            return Err("grouped source pointer rows do not match the slot plan".into());
+        }
+        for (row,&source) in rows.iter().enumerate() {
+            if plan.documents_in_row(row)!=self.document_ranges[source].len()
+                ||self.document_ranges[source].iter().enumerate().any(|(document,&range)|plan.document_range(row,document)!=range) {
+                return Err("grouped source pointer rows must preserve every document range".into());
+            }
+        }
+        if rows.len()==batch&&rows.iter().copied().eq(0..batch) {return self.for_plan(plan);}
+        if let [row]=rows {return self.slot_view(*row,0..self.prior.dims()[1]).for_plan(plan);}
+        let device=self.values.device();let count=rows.len();
+        let indices=int(rows.iter().map(|&row|row as i32).collect(),[count],&device);
+        let (outside,prior,slot_documents,query_missing)=Self::slot_tensors(plan,&device);
+        Ok(Self {h_final:self.h_final.clone().select(0,indices.clone()),values:self.values.clone().select(0,indices.clone()),
+            outside,query_missing,prior,byte_outside:self.byte_outside.clone().select(0,indices.clone()),
+            offset_features:self.offset_features.clone(),
+            token_offsets:std::sync::Arc::new(rows.iter().map(|&row|self.token_offsets[row].clone()).collect()),slot_documents,
+            none:self.none,byte_classes:self.byte_classes,
+            row_offsets:int((0..count).map(|row|(row*(self.none+1)) as i32).collect(),[count,1],&device),
+            circuit_retained_roles:self.circuit_retained_roles.clone(),circuit_retained_factors:self.circuit_retained_factors.clone(),
+            raw_token_bounds:self.raw_token_bounds.clone().select(0,indices),
+            document_ranges:std::sync::Arc::new(rows.iter().map(|&row|self.document_ranges[row].clone()).collect())})
+    }
+
     /// A row/query view retains the original physical source axis and document-local raw-byte coordinates.
     pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
         debug_assert!(row < self.values.dims()[0]);

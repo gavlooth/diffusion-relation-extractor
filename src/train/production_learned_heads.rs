@@ -71,7 +71,7 @@ fn boundary_labels(owners:&[BoundaryOwner],gold:&BoundaryGoldSpans,provided:bool
 }
 
 pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjective,String> {
-    objective_impl(inputs,None,None)
+    objective_impl(inputs,None,None,None)
 }
 
 /// Average only the heads applicable to this A5 layout over its actual live calls.
@@ -82,8 +82,19 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
         duplicate:Tensor::zeros([1],&device),entity:Tensor::zeros([1],&device),fact_soft_f1:Tensor::zeros([1],&device),
         known:[0;4],positive:[0;4],rank_cache:None,document_losses:None};
     let mut by_document:[BTreeMap<(usize,usize),(Tensor<1>,usize)>;4]=std::array::from_fn(|_|BTreeMap::new());
+    let pair_chain=if inputs.provided{
+        let first=inputs.refinement.rounds.first().ok_or("A5 pair chain has no rounds")?;
+        let document_examples=inputs.documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
+        let known_mention=|mention:&dre_relations::same_entity::LinkMention|{
+            let example=document_examples[&(mention.row,mention.document)];
+            entity_identity(&inputs.examples[example].record,std::iter::once((mention.byte_start,mention.byte_end))).known().is_some()
+        };
+        Some(crate::learned_output::prepare_pair_chain(inputs.model,inputs.config,inputs.plan,inputs.pairs,inputs.context,
+            &first.output,&first.pointers,&first.supplied,inputs.source_documents,
+            supplied.ok_or("A5 pair chain is missing its supplied bank")?,Some(&known_mention))?)
+    }else{None};
     for round in 0..inputs.refinement.rounds.len() {
-        let loss=objective_impl(inputs,Some(round),supplied)?;
+        let loss=objective_impl(inputs,Some(round),supplied,pair_chain.as_ref())?;
         for (aggregate,documents) in by_document.iter_mut().zip(loss.document_losses.expect("A5 document losses")) {
             for (document,loss) in documents {
                 let entry=aggregate.entry(document).or_insert_with(||(Tensor::zeros([1],&device),0));
@@ -99,7 +110,8 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     Ok(total)
 }
 
-fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplied:Option<&[crate::learned_output::ProvidedEntity]>)
+fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplied:Option<&[crate::learned_output::ProvidedEntity]>,
+    pair_chain:Option<&crate::learned_output::PairChainHeads>)
     ->Result<LearnedHeadObjective,String> {
     let a5=a5_round.is_some();
     let LearnedHeadInputs {model,config,plan,pairs,context,refinement,examples,documents,source_documents,
@@ -110,8 +122,9 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
     let retained=round_retained.as_ref().unwrap_or(&refinement.retained);
     let last=&terminal.output;
     let candidate_profile=profile::begin("boundary_pair_candidates",profile_context);
-    let candidates=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&terminal.pointers,last,
-        &terminal.conditional_tokens,Some(retained));
+    let fresh_candidates=pair_chain.is_none().then(||model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&terminal.pointers,last,
+        &terminal.conditional_tokens,Some(retained)));
+    let candidates=pair_chain.map(|chain|&chain.candidates).unwrap_or_else(||fresh_candidates.as_ref().expect("round boundary candidates"));
     profile::finish_host(candidate_profile);
     head_phase("heads_boundary_candidates",&device,a5_round,||serde_json::json!({"owners":candidates.owners.len(),
         "scored_roles":candidates.scored_roles.len(),"token_probabilities":candidates.token_probabilities[0].dims()}));
@@ -120,9 +133,10 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
     let boundary_targets=BoundaryTargets::new(&candidates,&gold,&weights,&device)?;
     let boundary_profile=profile::begin("boundary_pair_forward",profile::Context {
         queries:Some(candidates.scored_roles.len()),supervised:Some(boundary_targets.count),..profile_context});
-    let boundary=if candidates.scored_roles.is_empty() {candidates.fixed_output()}else {
-        model.boundary_pair_scorer.forward(&candidates,&boundary_targets.score_gradients)
-    };
+    let fresh_boundary=pair_chain.is_none().then(||if candidates.scored_roles.is_empty() {candidates.fixed_output()}else {
+        model.boundary_pair_scorer.forward(candidates,&boundary_targets.score_gradients)
+    });
+    let boundary=pair_chain.map(|chain|&chain.boundary).unwrap_or_else(||fresh_boundary.as_ref().expect("round boundary output"));
     profile::finish(boundary_profile,|buffers| {
         buffers.push(boundary.logits.clone());buffers.push(boundary.selected_span_features.clone());
     });
@@ -163,8 +177,11 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,a5_supplie
     };
     let selection=crate::learned_output::HeadPairSelection {mention:&known_mention,fact:&known_fact};
     let prepare_profile=profile::begin("learned_head_feature_prepare",profile_context);
-    let prepared=crate::learned_output::prepare_head_batch(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,&candidates,&boundary,
-        source_documents,if a5 {a5_supplied}else{supplied.as_deref()},Some(&selection),Some(retained))?;
+    let prepared=if let Some(chain)=pair_chain{
+        crate::learned_output::prepare_pair_round(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,
+            source_documents,a5_supplied.expect("prepared pair chain bank"),Some(&selection),retained,chain)?
+    }else{crate::learned_output::prepare_head_batch(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,candidates,boundary,
+        source_documents,if a5 {a5_supplied}else{supplied.as_deref()},Some(&selection),Some(retained))?};
     profile::finish(prepare_profile,|buffers| {
         buffers.push(prepared.fact.query_hidden.clone());buffers.push(prepared.fact.relation_probabilities.clone());
         buffers.push(prepared.fact.local_energy.clone());buffers.push(prepared.fact.energy_terms.clone());

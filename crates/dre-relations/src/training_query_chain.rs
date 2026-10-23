@@ -125,134 +125,208 @@ impl AnnotationDenoiser {
 /// Only annotated classes cross to host memory; normalization still uses every model class.
 struct SparseQueryScores {
     classes:Vec<usize>,
-    values:Vec<f32>,
+    first:usize,
     queries:usize,
 }
 impl SparseQueryScores {
-    fn select(logits:Tensor<3>,classes:Vec<usize>)->Self {
-        let [batch,queries,width]=logits.dims();
-        assert_eq!(batch,1,"matching score cache requires one document row");
-        assert!(classes.iter().all(|&class|class<width));
-        debug_assert!(classes.iter().all(|&class|class<=i32::MAX as usize));
+    fn new(classes:Vec<usize>,queries:usize)->Self {
         debug_assert!(classes.windows(2).all(|pair|pair[0]<pair[1]),"matching columns must be unique and ordered");
-        let values=if classes.is_empty() {Vec::new()} else {
-            let indices=crate::plan::int(classes.iter().map(|&class|class as i32).collect(),
-                [classes.len()],&logits.device());
-            log_softmax(logits.cast(burn::tensor::DType::F32),2).select(2,indices)
-                .into_data().try_to_vec_as::<f32>().expect("FP32 selected matching scores")
-        };
-        debug_assert_eq!(values.len(),queries*classes.len(),"selected matching scores must retain query-major order");
-        Self {classes,values,queries}
+        Self {classes,first:0,queries}
     }
-    fn nll(&self,query:usize,class:usize)->f64 {
+    fn nll(&self,values:&[f32],query:usize,class:usize)->f64 {
         assert!(query<self.queries,"matching query outside score cache");
         let column=self.classes.binary_search(&class).expect("matching class was not annotated");
-        debug_assert_eq!(self.values.len(),self.queries*self.classes.len());
-        -f64::from(self.values[query*self.classes.len()+column])
+        -f64::from(values[self.first+query*self.classes.len()+column])
     }
+}
+
+/// One document's real queries and gold endpoints in physical source coordinates.
+pub struct QueryScoreDocument<'a> {
+    pub row:usize,
+    pub queries:std::ops::Range<usize>,
+    pub gold:&'a [super::query::QueryGold],
 }
 
 /// Detached sparse assignment scores for one source document.
 pub struct QueryScoreCache {
+    values:std::sync::Arc<Vec<f32>>,
     relation:SparseQueryScores,
     token:[SparseQueryScores;4],
     byte:[std::collections::BTreeMap<usize,SparseQueryScores>;4],
 }
+
+/// Packs selected query/token rows without expanding the conditional-byte tile.
+#[derive(Default)]
+struct MatchingByteTile {
+    queries:[Vec<i32>;4],
+    sources:Vec<i32>,
+    classes:Vec<i32>,
+}
+impl MatchingByteTile {
+    fn scores(&mut self,head:&crate::pointer::PointerHead,logits:&PointerLogits,
+        context:&SourcePointerContext)->Tensor<1> {
+        let device=context.values.device();
+        let [batch,queries,hidden]=logits.byte_queries[0].dims();
+        let mut selected=Vec::new();
+        for field in 0..4 {
+            if self.queries[field].is_empty() {continue;}
+            let count=self.queries[field].len();
+            let indices=crate::plan::int(std::mem::take(&mut self.queries[field]),[count],&device);
+            selected.push(logits.byte_queries[field].clone().reshape([batch*queries,hidden]).select(0,indices));
+        }
+        let count=self.sources.len();
+        let sources=crate::plan::int(std::mem::take(&mut self.sources),[count],&device);
+        let scores=head.byte_logits_selected(Tensor::cat(selected,0),context,sources);
+        selected_matching_scores(scores,std::mem::take(&mut self.classes))
+    }
+}
+
+fn selected_matching_scores(logits:Tensor<2>,indices:Vec<i32>)->Tensor<1> {
+    let [rows,width]=logits.dims();
+    let count=indices.len();
+    debug_assert!(indices.iter().all(|&index|index>=0&&(index as usize)<rows*width));
+    let indices=crate::plan::int(indices,[count],&logits.device());
+    log_softmax(logits.cast(burn::tensor::DType::F32),1).reshape([rows*width]).select(0,indices)
+}
+
 impl QueryScoreCache {
     pub fn new(head:&crate::pointer::PointerHead,relation:Tensor<3>,logits:&PointerLogits,
         context:&SourcePointerContext,gold:&[super::query::QueryGold],chunk:usize)->Self {
-        let profiling=dre_core::profile::exp004_enabled();
-        let relation_started=profiling.then(std::time::Instant::now);
-        let [batch,queries,labels]=relation.dims();
+        let [batch,queries,_]=relation.dims();
         assert_eq!(batch,1,"matching score cache requires one document row");
-        assert_eq!(context.values.dims()[0],1);
-        let device=relation.device();
-        let positions=context.none+1;
-        let hidden=context.values.dims()[2];
-        debug_assert_eq!(context.prior.dims(),[1,queries,positions]);
-        debug_assert_eq!(context.values.dims(),[1,positions,hidden]);
-        debug_assert_eq!(context.byte_outside.dims(),[1,positions,context.byte_classes]);
-        debug_assert_eq!(context.offset_features.dims(),[context.byte_classes,hidden]);
-        debug_assert_eq!(context.slot_documents.len(),1);
-        debug_assert_eq!(context.slot_documents[0].len(),queries);
-        debug_assert_eq!(head.none.dims(),[hidden]);
-        for field in 0..4 {
-            assert_eq!(logits.token[field].dims(),[1,queries,positions]);
-            assert_eq!(logits.byte_queries[field].dims(),[1,queries,hidden]);
-            debug_assert_eq!(logits.byte[field].dims(),[1,queries,context.byte_classes]);
-        }
-        let mut relation_classes=std::collections::BTreeSet::new();
-        let mut annotated:[std::collections::BTreeMap<usize,std::collections::BTreeSet<usize>>;4]
-            =std::array::from_fn(|_|std::collections::BTreeMap::new());
-        for target in gold.iter().filter(|target|!target.subject.is_empty()&&!target.object.is_empty()) {
-            assert!(target.label<labels,"matching label outside ontology");
-            relation_classes.insert(target.label);
-            for (spans,first) in [(&target.subject,0),(&target.object,2)] {
-                for span in spans {for (field,endpoint) in [(first,span.start),(first+1,span.end)] {
-                    assert!(endpoint.token<positions&&endpoint.byte_offset<context.byte_classes,
-                        "matching endpoint outside source coordinates");
-                    annotated[field].entry(endpoint.token).or_default().insert(endpoint.byte_offset);
-                }}
-            }
-        }
-        let relation=SparseQueryScores::select(relation,relation_classes.into_iter().collect());
-        let relation_seconds=relation_started.map(|started|started.elapsed().as_secs_f64());
-        let token_started=profiling.then(std::time::Instant::now);
-        let token:[SparseQueryScores;4]=std::array::from_fn(|field|SparseQueryScores::select(
-            logits.token[field].clone(),annotated[field].keys().copied().collect()));
-        let token_seconds=token_started.map(|started|started.elapsed().as_secs_f64());
-        let byte_started=profiling.then(std::time::Instant::now);
-        let mut byte_transfers=0usize;
-        let byte:[std::collections::BTreeMap<usize,SparseQueryScores>;4]=std::array::from_fn(|field| {
-            let mut result=std::collections::BTreeMap::new();
-            for (&token,offsets) in &annotated[field] {
-                let classes=offsets.iter().copied().collect::<Vec<_>>();
-                debug_assert!(token<positions&&token<=i32::MAX as usize);
-                debug_assert!(classes.iter().all(|&offset|offset<context.byte_classes&&offset<=i32::MAX as usize));
-                debug_assert!(classes.windows(2).all(|pair|pair[0]<pair[1]));
-                let indices=crate::plan::int(classes.iter().map(|&offset|offset as i32).collect(),
-                    [classes.len()],&device);
-                let mut values=Vec::with_capacity(queries*classes.len());
-                for first in (0..queries).step_by(chunk.max(1)) {
-                    let end=(first+chunk.max(1)).min(queries);
-                    debug_assert!(first<end&&end<=queries);
-                    let query=logits.byte_queries[field].clone().slice([0..1,first..end]);
-                    let tokens=Tensor::<2,Int>::full([1,end-first],token as i32,&device);
-                    let scores=head.byte_logits(query,context,tokens);
-                    let selected=log_softmax(scores.cast(burn::tensor::DType::F32),2).select(2,indices.clone())
-                        .into_data().try_to_vec_as::<f32>().expect("FP32 selected byte matching scores");
-                    debug_assert_eq!(selected.len(),(end-first)*classes.len());
-                    values.extend(selected);
-                    if profiling {byte_transfers+=1;}
-                }
-                debug_assert_eq!(values.len(),queries*classes.len());
-                result.insert(token,SparseQueryScores {classes,values,queries});
-            }
-            result
-        });
-        if profiling {
-            let relation_transfers=usize::from(!relation.classes.is_empty());
-            let token_transfers=token.iter().filter(|scores|!scores.classes.is_empty()).count();
-            let relation_elements=relation.values.len();
-            let token_elements=token.iter().map(|scores|scores.values.len()).sum::<usize>();
-            let byte_elements=byte.iter().flat_map(|field|field.values()).map(|scores|scores.values.len()).sum::<usize>();
-            eprintln!("{}",serde_json::json!({"kind":"exp004_matching_transfers","scope":"core_matching",
-                "tokens":context.none,"queries":queries,"gold":gold.len(),"query_tile":chunk.max(1),
-                "relation_copies":relation_transfers,"token_copies":token_transfers,"byte_copies":byte_transfers,
-                "device_to_host_copies":relation_transfers+token_transfers+byte_transfers,
-                "relation_f32_elements":relation_elements,"token_f32_elements":token_elements,
-                "byte_f32_elements":byte_elements,"selected_f32_elements":relation_elements+token_elements+byte_elements,
-                "relation_seconds":relation_seconds,"token_seconds":token_seconds,
-                "byte_seconds":byte_started.expect("profile byte timer").elapsed().as_secs_f64(),
-                "timing_semantics":"selected-score normalization, GPU submission/wait and host readback together; not isolated copy latency"}));
-        }
-        Self {relation,token,byte}
+        Self::batch(head,Some(relation),logits,context,
+            &[QueryScoreDocument {row:0,queries:0..queries,gold}],chunk).pop().expect("one matching document")
     }
-    pub fn relation_nll(&self,query:usize,label:usize)->f64 {self.relation.nll(query,label)}
+
+    /// Normalizes packed annotated rows and downloads all documents' selected scores once.
+    /// `None` omits relation matching entirely; byte computation keeps at most `chunk.max(1)` rows.
+    pub fn batch(head:&crate::pointer::PointerHead,relation:Option<Tensor<3>>,logits:&PointerLogits,
+        context:&SourcePointerContext,documents:&[QueryScoreDocument<'_>],chunk:usize)->Vec<Self> {
+        let profiling=dre_core::profile::exp004_enabled();
+        let started=profiling.then(std::time::Instant::now);
+        let [batch,queries,positions]=logits.token[0].dims();
+        let hidden=context.values.dims()[2];
+        let device=context.values.device();
+        assert_eq!(positions,context.none+1);
+        debug_assert_eq!(context.prior.dims(),[batch,queries,positions]);
+        debug_assert_eq!(context.values.dims(),[batch,positions,hidden]);
+        debug_assert_eq!(context.byte_outside.dims(),[batch,positions,context.byte_classes]);
+        debug_assert_eq!(context.offset_features.dims(),[context.byte_classes,hidden]);
+        debug_assert_eq!(head.none.dims(),[hidden]);
+        if let Some(relation)=&relation {assert_eq!(relation.dims()[..2],[batch,queries]);}
+        for field in 0..4 {
+            assert_eq!(logits.token[field].dims(),[batch,queries,positions]);
+            assert_eq!(logits.byte_queries[field].dims(),[batch,queries,hidden]);
+        }
+        let mut selections=documents.iter().map(|document| {
+            assert!(document.row<batch&&document.queries.start<=document.queries.end&&document.queries.end<=queries,
+                "matching document outside physical query coordinates");
+            let mut relation_classes=std::collections::BTreeSet::new();
+            let mut annotated:[std::collections::BTreeMap<usize,std::collections::BTreeSet<usize>>;4]
+                =std::array::from_fn(|_|std::collections::BTreeMap::new());
+            for target in document.gold.iter().filter(|target|!target.subject.is_empty()&&!target.object.is_empty()) {
+                if let Some(relation)=&relation {
+                    assert!(target.label<relation.dims()[2],"matching label outside ontology");
+                    relation_classes.insert(target.label);
+                }
+                for (spans,first) in [(&target.subject,0),(&target.object,2)] {
+                    for span in spans {for (field,endpoint) in [(first,span.start),(first+1,span.end)] {
+                        assert!(endpoint.token<positions&&endpoint.byte_offset<context.byte_classes,
+                            "matching endpoint outside source coordinates");
+                        annotated[field].entry(endpoint.token).or_default().insert(endpoint.byte_offset);
+                    }}
+                }
+            }
+            let count=document.queries.len();
+            let relation=SparseQueryScores::new(relation_classes.into_iter().collect(),count);
+            let token=std::array::from_fn(|field|SparseQueryScores::new(annotated[field].keys().copied().collect(),count));
+            let byte:[std::collections::BTreeMap<usize,SparseQueryScores>;4]=annotated.map(|field|field.into_iter().map(|(token,offsets)|
+                (token,SparseQueryScores::new(offsets.into_iter().collect(),count))).collect());
+            (relation,token,byte)
+        }).collect::<Vec<(_,[_;4],[_;4])>>();
+        let mut packed=Vec::new();
+        let mut elements=0;
+        if let Some(relation)=relation {
+            let labels=relation.dims()[2];
+            let mut owners=Vec::new();let mut indices=Vec::new();
+            for (document,(scores,_,_)) in documents.iter().zip(&mut selections) {
+                scores.first=indices.len();
+                if scores.classes.is_empty() {continue;}
+                for query in document.queries.clone() {
+                    let row=owners.len();
+                    owners.push((document.row*queries+query) as i32);
+                    indices.extend(scores.classes.iter().map(|&class|(row*labels+class) as i32));
+                }
+            }
+            if !indices.is_empty() {
+                elements+=indices.len();
+                let count=owners.len();
+                let owners=crate::plan::int(owners,[count],&device);
+                packed.push(selected_matching_scores(relation.reshape([batch*queries,labels]).select(0,owners),indices));
+            }
+        }
+        let relation_elements=elements;
+        for field in 0..4 {
+            let mut owners=Vec::new();let mut indices=Vec::new();
+            for (document,(_,token,_)) in documents.iter().zip(&mut selections) {
+                let scores=&mut token[field];scores.first=elements+indices.len();
+                if scores.classes.is_empty() {continue;}
+                for query in document.queries.clone() {
+                    let row=owners.len();
+                    owners.push((document.row*queries+query) as i32);
+                    indices.extend(scores.classes.iter().map(|&class|(row*positions+class) as i32));
+                }
+            }
+            if !indices.is_empty() {
+                elements+=indices.len();
+                let count=owners.len();
+                let owners=crate::plan::int(owners,[count],&device);
+                packed.push(selected_matching_scores(logits.token[field].clone().reshape([batch*queries,positions])
+                    .select(0,owners),indices));
+            }
+        }
+        let token_elements=elements-relation_elements;
+        let mut tile=MatchingByteTile::default();let mut byte_tiles=0;
+        for field in 0..4 {
+            for (document,(_,_,byte)) in documents.iter().zip(&mut selections) {
+                for (&token,scores) in &mut byte[field] {
+                    scores.first=elements;
+                    for query in document.queries.clone() {
+                        let row=tile.sources.len();
+                        tile.queries[field].push((document.row*queries+query) as i32);
+                        tile.sources.push((document.row*positions+token) as i32);
+                        tile.classes.extend(scores.classes.iter().map(|&class|(row*context.byte_classes+class) as i32));
+                        elements+=scores.classes.len();
+                        if tile.sources.len()==chunk.max(1) {
+                            packed.push(tile.scores(head,logits,context));byte_tiles+=1;
+                        }
+                    }
+                }
+            }
+        }
+        if !tile.sources.is_empty() {packed.push(tile.scores(head,logits,context));byte_tiles+=1;}
+        let copies=usize::from(!packed.is_empty());
+        let values=std::sync::Arc::new(if packed.is_empty() {Vec::new()}else{
+            Tensor::cat(packed,0).into_data().try_to_vec_as::<f32>().expect("FP32 packed matching scores")
+        });
+        debug_assert_eq!(values.len(),elements,"packed matching scores must retain query-major order");
+        if profiling {
+            eprintln!("{}",serde_json::json!({"kind":"exp004_matching_transfers","scope":"core_matching",
+                "tokens":context.none,"queries":documents.iter().map(|document|document.queries.len()).sum::<usize>(),
+                "gold":documents.iter().map(|document|document.gold.len()).sum::<usize>(),"documents":documents.len(),
+                "query_tile":chunk.max(1),"byte_tiles":byte_tiles,"device_to_host_copies":copies,
+                "relation_f32_elements":relation_elements,"token_f32_elements":token_elements,
+                "byte_f32_elements":elements-relation_elements-token_elements,"selected_f32_elements":elements,
+                "seconds":started.expect("profile matching timer").elapsed().as_secs_f64(),
+                "timing_semantics":"packed-score normalization, GPU submission/wait and host readback together; not isolated copy latency"}));
+        }
+        selections.into_iter().map(|(relation,token,byte)|Self {values:values.clone(),relation,token,byte}).collect()
+    }
+    pub fn relation_nll(&self,query:usize,label:usize)->f64 {self.relation.nll(&self.values,query,label)}
     pub fn endpoint_nll(&self,query:usize,field:usize,endpoint:crate::pointer::PointerEndpoint)->f64 {
         debug_assert!(field<self.token.len());
-        self.token[field].nll(query,endpoint.token)
-            +self.byte[field].get(&endpoint.token).expect("matching token was not annotated").nll(query,endpoint.byte_offset)
+        self.token[field].nll(&self.values,query,endpoint.token)
+            +self.byte[field].get(&endpoint.token).expect("matching token was not annotated").nll(&self.values,query,endpoint.byte_offset)
     }
 }
 
@@ -298,17 +372,17 @@ mod query_score_tests {
         for chunk in [0,1,2,7] {
             let cache=QueryScoreCache::new(&head,relation.clone(),&logits,&context,&gold,chunk);
             assert_eq!(cache.relation.classes,vec![2]);
-            assert_eq!(cache.relation.values.len(),3);
+            assert_eq!(cache.values.len(),27);
             for query in 0..3 {
                 assert!((cache.relation_nll(query,2)+f64::from(relation_reference[query*4+2])).abs()<1e-6);
             }
             for (field,endpoint) in [endpoint(0,0),endpoint(0,2),endpoint(1,0),endpoint(1,1)].into_iter().enumerate() {
                 assert_eq!(cache.token[field].classes,vec![endpoint.token]);
-                assert_eq!(cache.token[field].values.len(),3);
+                assert_eq!(cache.token[field].queries,3);
                 assert_eq!(cache.byte[field].len(),1);
                 let bytes=&cache.byte[field][&endpoint.token];
                 assert_eq!(bytes.classes,vec![endpoint.byte_offset]);
-                assert_eq!(bytes.values.len(),3);
+                assert_eq!(bytes.queries,3);
                 let token_reference=host(&log_softmax(logits.token[field].clone(),2));
                 let byte_reference=host(&log_softmax(head.byte_logits(logits.byte_queries[field].clone(),&context,
                     Tensor::<2,Int>::full([1,3],endpoint.token as i32,&device)),2));
@@ -326,10 +400,156 @@ mod query_score_tests {
         let device=Device::ndarray();
         let (context,head,relation,logits,gold)=fixture(&device);
         let cache=QueryScoreCache::new(&head,relation,&logits,&context,&gold[1..],2);
-        assert!(cache.relation.classes.is_empty()&&cache.relation.values.is_empty());
+        assert!(cache.relation.classes.is_empty()&&cache.values.is_empty());
         for field in 0..4 {
-            assert!(cache.token[field].classes.is_empty()&&cache.token[field].values.is_empty());
+            assert!(cache.token[field].classes.is_empty());
             assert!(cache.byte[field].is_empty());
+        }
+    }
+
+    /// The original document/field/token/query-tile readback path, kept only as a CPU oracle.
+    fn old_cache(head:&PointerHead,relation:Tensor<3>,logits:&PointerLogits,
+        context:&SourcePointerContext,gold:&[QueryGold],chunk:usize)->QueryScoreCache {
+        fn select(logits:Tensor<3>,classes:Vec<usize>,values:&mut Vec<f32>)->SparseQueryScores {
+            let queries=logits.dims()[1];
+            let mut scores=SparseQueryScores::new(classes,queries);scores.first=values.len();
+            if !scores.classes.is_empty() {
+                let indices=crate::plan::int(scores.classes.iter().map(|&class|class as i32).collect(),
+                    [scores.classes.len()],&logits.device());
+                values.extend(host(&log_softmax(logits.cast(burn::tensor::DType::F32),2).select(2,indices)));
+            }
+            scores
+        }
+        let device=relation.device();let queries=relation.dims()[1];
+        let mut relation_classes=std::collections::BTreeSet::new();
+        let mut annotated:[std::collections::BTreeMap<usize,std::collections::BTreeSet<usize>>;4]
+            =std::array::from_fn(|_|std::collections::BTreeMap::new());
+        for target in gold.iter().filter(|target|!target.subject.is_empty()&&!target.object.is_empty()) {
+            relation_classes.insert(target.label);
+            for (spans,first) in [(&target.subject,0),(&target.object,2)] {
+                for span in spans {for (field,endpoint) in [(first,span.start),(first+1,span.end)] {
+                    annotated[field].entry(endpoint.token).or_default().insert(endpoint.byte_offset);
+                }}
+            }
+        }
+        let mut values=Vec::new();
+        let relation=select(relation,relation_classes.into_iter().collect(),&mut values);
+        let token=std::array::from_fn(|field|select(logits.token[field].clone(),
+            annotated[field].keys().copied().collect(),&mut values));
+        let byte=std::array::from_fn(|field|annotated[field].iter().map(|(&token,offsets)| {
+            let mut scores=SparseQueryScores::new(offsets.iter().copied().collect(),queries);scores.first=values.len();
+            let indices=crate::plan::int(scores.classes.iter().map(|&class|class as i32).collect(),[scores.classes.len()],&device);
+            for first in (0..queries).step_by(chunk.max(1)) {
+                let end=(first+chunk.max(1)).min(queries);
+                let query=logits.byte_queries[field].clone().slice([0..1,first..end]);
+                let tokens=Tensor::<2,Int>::full([1,end-first],token as i32,&device);
+                values.extend(host(&log_softmax(head.byte_logits(query,context,tokens).cast(burn::tensor::DType::F32),2)
+                    .select(2,indices.clone())));
+            }
+            (token,scores)
+        }).collect());
+        QueryScoreCache {values:std::sync::Arc::new(values),relation,token,byte}
+    }
+
+    fn packed_fixture(device:&Device)->(SourcePointerContext,PointerHead,Tensor<3>,PointerLogits,Vec<Vec<QueryGold>>) {
+        let layout=dre_core::DocumentLayout::packed(vec![vec![3,2],vec![2,3]],8);
+        let plan=SlotPlan::queries(&layout,&[vec![5,3],vec![4,2]]).unwrap().with_slot_padding(8);
+        let documents=[
+            SourcePointerDocument {row:0,document:0,first_token:0,text:"abcéZ",token_offsets:&[(0,3),(3,5),(5,6)]},
+            SourcePointerDocument {row:0,document:1,first_token:3,text:"wxyz",token_offsets:&[(0,2),(2,4)]},
+            SourcePointerDocument {row:1,document:0,first_token:0,text:"pqrs",token_offsets:&[(0,2),(2,4)]},
+            SourcePointerDocument {row:1,document:1,first_token:2,text:"rétx",token_offsets:&[(0,1),(1,3),(3,5)]},
+        ];
+        let context=SourcePointerContext::new(&plan,Tensor::from_data(TensorData::new(
+            (0..64).map(|index|(index%11) as f32/13.0).collect::<Vec<_>>(),[2,8,4]),device),
+            &documents,Tensor::zeros([4],device)).unwrap();
+        // The last document's queries tie exactly, exercising the existing first-query/first-alias rules.
+        let scores=|width:usize,field:usize| {
+            (0..2*8*width).map(|index| {
+                let row=index/(8*width);let query=index/width%8;
+                let query=if row==1&&query>=4 {4}else{query};
+                ((row*31+query*17+(index%width)*7+field*13)%29) as f32/9.0
+            }).collect::<Vec<_>>()
+        };
+        let relation=Tensor::from_data(TensorData::new(scores(4,0),[2,8,4]),device);
+        let logits=PointerLogits {
+            token:std::array::from_fn(|field|Tensor::from_data(TensorData::new(scores(9,field),[2,8,9]),device)
+                .mask_fill(context.outside.clone(),f32::NEG_INFINITY)),
+            byte:std::array::from_fn(|_|Tensor::full([2,8,context.byte_classes],99.0,device)),
+            byte_queries:std::array::from_fn(|field|Tensor::from_data(TensorData::new(scores(4,field),[2,8,4]),device)),
+        };
+        let gold=documents.iter().map(|document| {
+            let first=document.first_token;let last=first+document.token_offsets.len()-1;
+            let width=|token:usize| {let (start,end)=document.token_offsets[token-first];end-start};
+            let span=|first,offset,last,end|SpanTarget {start:endpoint(first,offset),end:endpoint(last,end)};
+            let subject=span(first,0,first,width(first));let object=span(last,0,last,width(last));
+            let wide=span(first,0,last,width(last));
+            let mut subjects=vec![subject,subject]; // Equal aliases must still choose the first.
+            if width(first)>1 {subjects.push(span(first,1,first,width(first)));}
+            subjects.push(span(first+1,0,first+1,width(first+1)));
+            vec![
+                QueryGold {label:1,subject:subjects,object:vec![object,wide],evidence:vec![]},
+                QueryGold {label:2,subject:vec![object,wide],object:vec![subject,object],evidence:vec![]},
+                QueryGold {label:1,subject:vec![subject],object:vec![wide,object],evidence:vec![]},
+                QueryGold {label:3,subject:vec![],object:vec![],evidence:vec![]},
+            ]
+        }).collect();
+        (context,PointerHead::new(4,device),relation,logits,gold)
+    }
+
+    fn matching_costs(cache:&QueryScoreCache,gold:&[QueryGold],queries:usize,relation:bool)->Vec<Vec<f64>> {
+        gold.iter().filter(|target|!target.subject.is_empty()&&!target.object.is_empty()).map(|target| {
+            (0..queries).map(|query| {
+                let best=|spans:&[SpanTarget],field|spans.iter().map(|span|
+                    cache.endpoint_nll(query,field,span.start)+cache.endpoint_nll(query,field+1,span.end))
+                    .reduce(f64::min).unwrap();
+                let relation=if relation {cache.relation_nll(query,target.label)}else{0.0};
+                relation+best(&target.subject,0)+best(&target.object,2)
+            }).collect()
+        }).collect()
+    }
+
+    #[test]
+    fn exp004_packed_matching_preserves_document_costs_assignments_and_ties() {
+        use super::super::query::match_queries;
+        let device=Device::ndarray();
+        let (context,head,relation,logits,gold)=packed_fixture(&device);
+        let documents=gold.iter().zip([(0,0..5),(0,5..8),(1,0..4),(1,4..6)]).map(|(gold,(row,queries))|
+            QueryScoreDocument {row,queries,gold}).collect::<Vec<_>>();
+        for chunk in [0,1,2,7,64] {
+            let old=documents.iter().map(|document|old_cache(&head,
+                relation.clone().slice([document.row..document.row+1,document.queries.clone()]),
+                &logits.slot_view(document.row,document.queries.clone()),
+                &context.slot_view(document.row,document.queries.clone()),document.gold,chunk)).collect::<Vec<_>>();
+            for use_relation in [false,true] {
+                let packed=QueryScoreCache::batch(&head,use_relation.then(||relation.clone()),&logits,&context,&documents,chunk);
+                assert!(packed.iter().all(|cache|std::sync::Arc::ptr_eq(&packed[0].values,&cache.values)));
+                for ((document,old),packed) in documents.iter().zip(&old).zip(&packed) {
+                    let queries=(0..document.queries.len()).collect::<Vec<_>>();
+                    assert_eq!(matching_costs(packed,document.gold,queries.len(),use_relation),
+                        matching_costs(old,document.gold,queries.len(),use_relation));
+                    for query in &queries {
+                        for field in 0..4 {
+                            for (&token,scores) in &old.byte[field] {
+                                for &offset in &scores.classes {
+                                    assert_eq!(packed.endpoint_nll(*query,field,endpoint(token,offset)),
+                                        old.endpoint_nll(*query,field,endpoint(token,offset)));
+                                }
+                            }
+                        }
+                    }
+                    let matching=|cache:&QueryScoreCache|match_queries(document.gold,&queries,
+                        |query,label|if use_relation {cache.relation_nll(query,label)}else{0.0},
+                        |query,field,endpoint|cache.endpoint_nll(query,field,endpoint)).unwrap();
+                    let expected=matching(old);let actual=matching(packed);
+                    let chosen=|matching:super::super::query::QueryMatching|matching.matches.into_iter()
+                        .map(|matched|(matched.gold,matched.query,matched.subject,matched.object)).collect::<Vec<_>>();
+                    assert_eq!(actual.unavailable_gold,expected.unavailable_gold);
+                    assert_eq!(actual.overflow_gold,expected.overflow_gold);
+                    assert_eq!(chosen(actual),chosen(expected));
+                    if !use_relation {assert!(packed.relation.classes.is_empty());}
+                }
+            }
         }
     }
 }

@@ -254,6 +254,23 @@ impl DocumentCache {
             evidence_end_keys:self.evidence_end_keys.clone().slice([row..row+1])}
     }
 
+    /// Select physical source rows once for a pair execution group, preserving attached projections.
+    pub fn rows_view(&self,rows:&[usize])->Self {
+        let batch=self.evidence_values.dims()[0];
+        assert!(!rows.is_empty()&&rows.iter().all(|&row|row<batch));
+        if rows.len()==batch&&rows.iter().copied().eq(0..batch) {return self.clone();}
+        if let [row]=rows {return self.row_view(*row);}
+        let indices=Tensor::<1,Int>::from_data(TensorData::new(rows.iter().map(|&row|row as i32).collect::<Vec<_>>(),
+            [rows.len()]),&self.evidence_values.device());
+        let bank=|source:&SourceBank|SourceBank {
+            key:source.key.clone().select(0,indices.clone()),value:source.value.clone().select(0,indices.clone()),
+        };
+        Self {early_bank:bank(&self.early_bank),final_bank:bank(&self.final_bank),
+            evidence_values:self.evidence_values.clone().select(0,indices.clone()),
+            evidence_start_keys:self.evidence_start_keys.clone().select(0,indices.clone()),
+            evidence_end_keys:self.evidence_end_keys.clone().select(0,indices)}
+    }
+
     pub fn without_autodiff(&self) -> Self {
         Self {
             early_bank: self.early_bank.without_autodiff(),

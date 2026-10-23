@@ -193,6 +193,26 @@ the CUDA-only import regression. Existing explicit bundle imports remain support
 for immutable older source bundles. Their step and schema checks are intentional;
 ordinary resume does not perform a migration.
 
+A5 training groups size-sorted pair rows within each physical microbatch and runs
+one shared seven-round chain per group. It minimizes group count, then padded
+slot count; each group and the entire physical microbatch use at most
+`real + 128 * nonempty_rows` slots or at most `1.25 * real`.
+Only execution padding changes: cached source banks are selected by original row,
+graph/source attention remains document-local, and all losses and host RNG streams
+retain their per-document normalization and draw order. Gold/provided banks remain
+uncapped. Fixed pair-chain head preparation is still shared across its seven rounds.
+Training dropout remains active at p=0.1. Grouping changes device-global dropout
+draw assignment, not the Bernoulli law; retries/resume replay the new layout from
+the same step seed. The layout-equivalence CPU test uses dropout disabled and
+compares three unequal pair rows, a packed multi-document row, source-row
+reordering, round values/decisions, exact host RNG, and FP32 source/model gradients.
+A separate active-dropout test requires exact seeded batched replay.
+
+```sh
+CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=8 \
+  cargo test --lib exp004_a5_grouped_pair_rows_ -- --nocapture --test-threads=1
+```
+
 `scripts/nan_repro.py run` requires stopped production for full-model replay.
 Its small `regression` action instead requires an explicit GPU window and defaults
 to a 2 GB allocation limit, without requiring the trainer to stop. It builds release
