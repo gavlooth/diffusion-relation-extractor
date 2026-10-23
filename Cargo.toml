@@ -80,3 +80,6 @@ sha2 = "=0.10.9"
 
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray"] }
+dre-attention = { workspace = true, features = ["cpu-oracle"] }
+dre-gdn2 = { workspace = true, features = ["cpu-oracle"] }
+dre-relations = { workspace = true, features = ["cpu-oracle"] }

@@ -14,6 +14,9 @@ pub const CALIBRATION_FORMAT_VERSION:u32=5;
 /// Fingerprint the complete posterior policy, not only the model bytes. The version also binds
 /// non-configurable inference conventions (full-source boundary queries and deterministic reranking).
 pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
+    sha256_hex(&sha256(&serde_json::to_vec(&posterior_policy(config)).expect("posterior policy serializes")))
+}
+fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
     let schedule=config.schedule();
     let refinement=serde_json::json!({"mode":"retained_answers_and_outcome_trained_remasking","rounds":8,
         "features":"raw_factor_summaries_observations_visibilities_retained_filled_agreement_age_token_support_joint_dependencies",
@@ -26,7 +29,7 @@ pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
         "training":"eight_live_calls_taken_arm_only_first_call_policy_assignment",
         "inference":"eight_live_calls_no_exploration_no_settlement"});
     let definitions=serde_json::to_vec(&config.guidance.constraint_specs).expect("constraint definitions serialize");
-    let policy=serde_json::json!({"version":8,"learned_output_policy":config.learned_output_policy,
+    let mut policy=serde_json::json!({"version":8,"learned_output_policy":config.learned_output_policy,
         "candidate_policy":"length_scaled_joint_annotation_queries_exp004_a4_20261021",
         "refinement":refinement,"schedule":{"steps":schedule.steps,"eta":schedule.eta,"temperature":schedule.temperature,"slot_chunk":schedule.slot_chunk},
         "joint_circuit":{"states":config.denoiser.circuit_states,"leaf_bound":config.denoiser.circuit_leaf_bound,
@@ -53,7 +56,22 @@ pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
         "rerank_rng_seed":config.train.sampling_seed,
         "training_exploration":{"probability":config.train.refinement_exploration_probability,
             "seed":config.train.refinement_exploration_seed,"seed_contract":config.train.refinement_exploration_seed_contract}});
-    sha256_hex(&sha256(&serde_json::to_vec(&policy).expect("posterior policy serializes")))
+    if config.is_a5(){
+        policy["version"]=serde_json::json!(9);
+        policy["candidate_policy"]=serde_json::json!("length_scaled_mentions_first_exp004_a5_20261023");
+        policy["refinement"]["rounds"]=serde_json::json!(config.denoiser.refinement_steps);
+        policy["refinement"]["acceptance"]=serde_json::json!("ten_live_calls_span_layout1_to3_pair_layout4_to10");
+        policy["refinement"]["outcomes"]=serde_json::json!("within_layout_taken_arm_only_no_outcome_across3_to4_or_after10");
+        policy["refinement"]["training"]=serde_json::json!("three_span_calls_seven_pair_calls_known_only_gold_predicted_bank_mixture");
+        policy["refinement"]["inference"]=serde_json::json!("spans1-3_bankfixed_pairs4-10_global_embeddings");
+        policy["joint_circuit"]["proposals"]=serde_json::json!("span_rounds_marginalize_relation_then_retained;pair_rounds_provided_endpoints");
+        policy["mention_head"]=serde_json::json!(config.mention_head);
+        policy["mentions_first"]=serde_json::json!(config.mentions_first);
+    }else{
+        // Legacy A4 fingerprints predate explicit per-block configs; omit the new absent field.
+        policy["encoder"]["backbone"].as_object_mut().expect("encoder backbone object").remove("block_configs");
+    }
+    policy
 }
 
 /// Dominant Unicode script by scalar count, ignoring Common/Inherited/Unknown.
@@ -563,6 +581,30 @@ mod tests {
         assert!(!restored.matches_policy(&changed));
         changed=config.clone();changed.denoiser.refinement_steps+=1;
         assert!(!restored.matches_policy(&changed));
+    }
+    #[test]
+    fn a5_policy_records_mention_chain_without_changing_a4_payload(){
+        let mut a4=crate::RelationExtractorConfig::for_tokenizer(
+            crate::TextConfig::new("fixture.model".into(),"fixture".into(),4099),crate::OntologyConfig::synthetic());
+        a4.guidance.constraint_specs.clear();
+        let legacy=posterior_policy(&a4);
+        assert_eq!(legacy["version"],8);
+        assert_eq!(legacy["refinement"]["rounds"],8);
+        assert!(legacy["encoder"]["backbone"].get("block_configs").is_none());
+        assert!(legacy.get("mention_head").is_none());assert!(legacy.get("mentions_first").is_none());
+        let mut a5=a4.clone();a5.model=crate::config::A5_MODEL.into();a5.learned_output_policy=crate::config::A5_LEARNED_OUTPUT_POLICY.into();
+        a5.denoiser.refinement_steps=10;a5.denoiser.max_refinement_steps=10;
+        a5.mentions_first.prior_on=true;a5.mentions_first.schedule_on=true;a5.mentions_first.entity_bank_on=true;
+        let policy=posterior_policy(&a5);
+        assert_eq!(policy["version"],9);
+        assert_eq!(policy["candidate_policy"],"length_scaled_mentions_first_exp004_a5_20261023");
+        assert_eq!(policy["refinement"]["rounds"],10);
+        assert_eq!(policy["refinement"]["inference"],"spans1-3_bankfixed_pairs4-10_global_embeddings");
+        let hash=posterior_policy_sha256(&a5);a5.mentions_first.prior_on=false;
+        assert_ne!(hash,posterior_policy_sha256(&a5));
+        // Historical A4 policy from commit 7a358e896e453de10d2e94c6fed0deb16821a1bd,
+        // using the same tokenizer/ontology defaults and an empty constraint list.
+        assert_eq!(posterior_policy_sha256(&a4),"82729ef7d84cff070a46054b22237b92ca946f953b93871beaf33c0718100b2a");
     }
 
 }

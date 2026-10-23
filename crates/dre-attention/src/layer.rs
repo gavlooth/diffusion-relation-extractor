@@ -74,11 +74,11 @@ impl LocalAttention {
         // BF16 local-kernel storage failed the original f64 cancellation fixture.
         // Keep just this kernel boundary FP32; the dense projections remain mixed.
         // See docs/references/precision.md for the measured gate.
-        #[cfg(test)]
+        #[cfg(any(test, feature = "cpu-oracle"))]
         let attended = if q.clone().inner().device()==Device::ndarray() {
             crate::oracle::oracle_windowed_attention(q,k,v,layout,self.radius)
         } else {crate::kernel::windowed_attention(q,k,v,layout,self.radius)};
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "cpu-oracle")))]
         let attended = crate::kernel::windowed_attention(q,k,v,layout,self.radius);
         let merged = attended.swap_dims(1, 2).reshape([batch, tokens, self.d]).mask_fill(invalid.clone(),0.0);
         dre_core::project(&self.output, merged, self.mixed).mask_fill(invalid,0.0)

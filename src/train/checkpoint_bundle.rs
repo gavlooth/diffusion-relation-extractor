@@ -123,13 +123,13 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         "one document per row".to_string()
     };
     [
-        ("entity_mode", "provided_entities/proposed_source_pointers"),
-        ("pointer_candidates", "any_source_byte_boundary (EXP-004)"),
+        ("entity_mode", if config.is_a5() {"provided_entities/mentions_first_predicted_bank"}else{"provided_entities/proposed_source_pointers"}),
+        ("pointer_candidates", if config.is_a5() {"head_top_k_union_retained_exact_offsets_then_all_ordered_linked_entity_pairs"}else{"any_source_byte_boundary (EXP-004)"}),
         ("energy_guidance", if config.guidance.energy_enabled { "trained_rank_and_inference" } else { "disabled" }),
         ("exact_constraints", "embedded_ontology_definitions"),
         ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
-        ("refinement_updates", "eight_joint_calls_retained_accept_replace_and_taken_arm_outcomes"),
-        ("learned_output_policy", crate::config::LEARNED_OUTPUT_POLICY),
+        ("refinement_updates", if config.is_a5() {"ten_calls_spans1_to3_fixed_bank_pairs4_to10_no_cross_layout_outcome"}else{"eight_joint_calls_retained_accept_replace_and_taken_arm_outcomes"}),
+        ("learned_output_policy", config.learned_output_policy.as_str()),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value.to_string()))
@@ -293,14 +293,17 @@ pub(crate) fn load_bundle_tokenizer(dir: &Path, config: &RelationExtractorConfig
 /// Load the current architecture with every parameter present and no extra weights.
 pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
-    if manifest.ablation_switches.get("learned_output_policy").map(String::as_str)
-        != Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint lacks the required v4 learned output heads; v3 requires prod_train --import-v3 SOURCE NEW_OUTPUT; v2 requires prod_train --import-v2 SOURCE NEW_OUTPUT".into()));
+    let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
+    if !matches!(policy,Some(crate::config::LEARNED_OUTPUT_POLICY|crate::config::A5_LEARNED_OUTPUT_POLICY)) {
+        return Err(BundleError::Format("native checkpoint lacks the required learned output heads; v3 requires prod_train --import-v3 SOURCE NEW_OUTPUT; v2 requires prod_train --import-v2 SOURCE NEW_OUTPUT".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config = RelationExtractorConfig::load(&config_path)
         .map_err(|error| BundleError::Json(config_path.clone(),format!("{error:?}")))?;
     config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
+    if policy!=Some(config.learned_output_policy.as_str()) {
+        return Err(BundleError::Format("manifest learned output policy differs from its configuration".into()));
+    }
     for (key,expected) in [
         ("refinement_exploration_probability",config.train.refinement_exploration_probability.to_string()),
         ("refinement_exploration_seed",config.train.refinement_exploration_seed.to_string()),

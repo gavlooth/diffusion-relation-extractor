@@ -2491,6 +2491,7 @@ dependencies = [
  "dre-attention",
  "dre-core",
  "dre-encoder",
+ "dre-gdn2",
  "dre-relations",
  "dre-text",
  "parking_lot",
@@ -2619,6 +2620,7 @@ dependencies = [
  "dre-lngram",
  "dre-ohc",
  "dre-wavelet",
+ "serde_json",
 ]
 
 [[package]]
@@ -2663,7 +2665,9 @@ dependencies = [
  "burn",
  "caseless",
  "cubecl",
+ "dre-attention",
  "dre-core",
+ "dre-encoder",
  "dre-text",
  "libc",
  "parking_lot",

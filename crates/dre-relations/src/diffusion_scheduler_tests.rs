@@ -6,6 +6,7 @@ use crate::training::DenoiserTrainingConfig;
 use crate::training::query_chain::QueryForwardInputs;
 use dre_core::{BatchLayout, DocumentLayout};
 use crate::remask::REMASK_FEATURES;
+use crate::remask::REFINEMENT_ROUNDS;
 
 struct Fixture {
     model: AnnotationDenoiser,
@@ -347,4 +348,133 @@ fn exp004_joint_transition_uses_circuit_proposals_feedback_bytes_and_dependency_
 fn exp004_joint_transition_uses_circuit_proposals_feedback_bytes_and_dependency_features_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     joint_transition_case(&dre_core::gpu_device());
+}
+
+#[test]
+fn a5_three_span_seven_pair_calls_use_global_rounds_and_keep_the_bank_fixed_cpu() {
+    use crate::{Candidates,DocumentEntities,Entity,TokenSpan,PairEncoderConfig};
+    let device=Device::ndarray();device.seed(20261023);
+    let layout=DocumentLayout::one_document_per_row(&[2],2);
+    let batch=BatchLayout::new(layout.clone(),&device);
+    let plan=SlotPlan::queries(&layout,&[vec![2]]).unwrap();let slots=plan.tensors(&device);
+    let model=AnnotationDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_labels(3).with_slot_chunk(2).init(&device).grow_a4_rounds();
+    let mut decider=head(&device).grow_a4_rounds();
+    decider.outcome_output.bias=Some(burn::module::Param::from_tensor(Tensor::zeros([12],&device)));
+    let source=Tensor::from_data([[[0.3f32,-0.2],[0.7,0.4]]],&device);
+    let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}];
+    let context=SourcePointerContext::new(&plan,source.clone(),&documents,model.pointer_head.none.val()).unwrap();
+    let cache=model.prepare(source.clone(),source,&batch);let pairs=model.source_pairs(&plan);
+    let schedule=DenoiseSchedule {steps:10,eta:0.5,temperature:1.0,slot_chunk:2};
+    let mut calls=Vec::new();
+    let spans=model.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,None,&schedule,&decider,0,
+        RefinementWindow {first_round:0,end_round:3,spans_only:true},None,|round|calls.push(round));
+    assert_eq!(calls,vec![1,2,3]);
+    assert_eq!(spans.rounds.len(),3);
+    assert_eq!(spans.rounds.iter().filter(|round|round.outcome_logits.is_some()).count(),2);
+    assert!(spans.rounds.last().unwrap().outcome_logits.is_none(),"no target/action crosses the query-layout change");
+    for round in &spans.rounds {
+        let visible=host(&round.annotations.visibility);
+        assert!(visible.chunks_exact(4).all(|row|row[RELATION]==0.0&&row[EVIDENCE]==0.0));
+        let retained=round.retained.filled.clone().int().to_data().try_to_vec_as::<i32>().unwrap();
+        assert!(retained.chunks_exact(4).all(|row|row[0]==0&&row[3]==0));
+        assert!(host(&round.remasked).chunks_exact(6).all(|row|row[0]==0.0&&row[5]==0.0));
+    }
+    let bank=vec![vec![DocumentEntities {entities:vec![Entity::provided(vec![TokenSpan::new(0,1)]),
+        Entity::provided(vec![TokenSpan::new(1,2)])]}]];
+    let pair_plan=SlotPlan::new(&layout,&bank,&Candidates::AllOrderedPairs).unwrap();
+    let pair_slots=pair_plan.tensors(&device);let pair_context=context.for_plan(&pair_plan).unwrap();
+    let pairs=PairEncoderConfig::new().with_hidden(2).init(&device).forward(pair_context.h_final.clone(),&pair_slots);
+    let observed=pair_plan.rows()[0].iter().map(|slot| {
+        let subject=pair_context.span_endpoints(0,0,slot.subject,slot.subject+1)[0];
+        let object=pair_context.span_endpoints(0,0,slot.object,slot.object+1)[0];
+        [Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])]
+    }).collect::<Vec<_>>();
+    let initial=PointerState::initial(&pair_context,&observed).unwrap();
+    let pair=model.run_pointer_window_with_hooks(&pair_plan,&pairs,&cache,&pair_slots,&pair_context,Some(&initial),
+        &schedule,&decider,0,RefinementWindow {first_round:3,end_round:10,spans_only:false},None,|round|calls.push(round));
+    assert_eq!(calls,(1..=10).collect::<Vec<_>>());
+    assert_eq!(pair.rounds.len(),7);
+    assert_eq!(pair.rounds.iter().filter(|round|round.outcome_logits.is_some()).count(),6);
+    assert_eq!(pair.rounds.last().unwrap().annotations.step.to_data().try_to_vec_as::<i32>().unwrap(),vec![10;2]);
+    for round in &pair.rounds {
+        assert_eq!(round.pointers.observed_offsets.to_data(),initial.observed_offsets.to_data());
+        for field in 0..4 {assert_eq!(bits(&round.pointers.token[field]),bits(&initial.token[field]));}
+        assert!(host(&round.acceptance_eligible).chunks_exact(4).all(|row|row[1]==0.0&&row[2]==0.0));
+    }
+    let training=model.joint_query_forward_window(QueryForwardInputs {plan:&pair_plan,slots:&pair_slots,pairs:&pairs,
+        cache:&cache,context:&pair_context,observed:&observed,exploration_flips:None},&schedule,&DenoiserTrainingConfig::new(),
+        &decider,0,RefinementWindow {first_round:3,end_round:10,spans_only:false},None).unwrap();
+    for (inference,training) in pair.rounds.iter().zip(&training.rounds) {same_state(inference,training);}
+    let provided=model.run_pointer_window_with_hooks(&pair_plan,&pairs,&cache,&pair_slots,&pair_context,Some(&initial),
+        &schedule,&decider,0,RefinementWindow::full(10),None,|_|{});
+    assert_eq!(provided.rounds.len(),10);
+    assert_eq!(provided.rounds.iter().filter(|round|round.outcome_logits.is_some()).count(),9);
+}
+
+#[test]
+fn a5_denoiser_new_step_rows_receive_actual_relation_gradients_cpu() {
+    let device=Device::ndarray().autodiff();device.seed(20261024);
+    let fixture=fixture(&device);let old_id=fixture.model.step_embedding.weight.id;
+    let old=fixture.model.step_embedding.weight.val().to_data().try_to_vec_as::<f32>().unwrap();
+    let model=fixture.model.grow_a4_rounds();assert_eq!(model.step_embedding.weight.id,old_id);
+    let values=model.step_embedding.weight.val().to_data().try_to_vec_as::<f32>().unwrap();
+    assert_eq!(&values[..16],old.as_slice());assert_eq!(&values[16..18],&old[14..16]);assert_eq!(&values[18..20],&old[14..16]);
+    let mut decider=head(&device).grow_a4_rounds();
+    decider.mlp.first_dropout.prob=0.0;decider.mlp.second_dropout.prob=0.0;
+    let schedule=DenoiseSchedule {steps:10,..fixture.schedule};
+    let output=model.run_pointer_window_with_hooks(&fixture.plan,&fixture.pairs,&fixture.cache,&fixture.slots,&fixture.context,None,
+        &schedule,&decider,0,RefinementWindow::full(10),None,|_|{});
+    let loss=output.rounds[8].output.annotations.relation.clone().square().sum()
+        +output.rounds[9].output.annotations.relation.clone().square().sum();
+    let gradients=loss.backward();
+    let gradient=model.step_embedding.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+    assert!(gradient[16..18].iter().any(|value|value.abs()>1e-8));
+    assert!(gradient[18..20].iter().any(|value|value.abs()>1e-8));
+}
+
+#[test]
+fn a5_grown_round_tables_preserve_the_eight_call_a4_readout_cpu() {
+    let device=Device::ndarray();device.seed(20261026);
+    let fixture=fixture(&device);let decider=head(&device);
+    let grown=fixture.model.clone().grow_a4_rounds();let grown_decider=decider.clone().grow_a4_rounds();
+    let initial=PointerState::initial(&fixture.context,&fixture.observed).unwrap();
+    let run=|model:&AnnotationDenoiser,head:&RefinementDecider|model.run_pointer_window_with_hooks(
+        &fixture.plan,&fixture.pairs,&fixture.cache,&fixture.slots,&fixture.context,Some(&initial),
+        &fixture.schedule,head,0,RefinementWindow::full(8),None,|_|{});
+    let original=run(&fixture.model,&decider);let expanded=run(&grown,&grown_decider);
+    assert_eq!(original.rounds.len(),8);assert_eq!(expanded.rounds.len(),8);
+    for (original,expanded) in original.rounds.iter().zip(&expanded.rounds) {
+        same_state(original,expanded);assert_eq!(bits(&original.retained.age),bits(&expanded.retained.age));
+        assert_eq!(bits(&original.retained.relation_posterior),bits(&expanded.retained.relation_posterior));
+    }
+}
+
+#[test]
+fn a5_pointer_prior_changes_only_legal_source_logits_and_keeps_its_gradient_cpu() {
+    let device=Device::ndarray().autodiff();device.seed(20261027);
+    let fixture=fixture(&device);let model=fixture.model.grow_a4_rounds();
+    let mut decider=head(&device).grow_a4_rounds();decider.mlp.first_dropout.prob=0.0;decider.mlp.second_dropout.prob=0.0;
+    let schedule=DenoiseSchedule {steps:10,..fixture.schedule};
+    let window=RefinementWindow {first_round:0,end_round:3,spans_only:true};
+    let prior=Tensor::from_data(TensorData::new(vec![0.0f32,1000.0,0.0,1000.0,0.0,0.0,0.0,0.0,0.0,0.0],[2,5]),&device).require_grad();
+    let priors=[prior.clone(),prior.clone()];
+    let run=|prior|model.run_pointer_window_with_hooks(&fixture.plan,&fixture.pairs,&fixture.cache,&fixture.slots,&fixture.context,None,
+        &schedule,&decider,0,window,prior,|_|{});
+    let plain=run(None);let biased=run(Some(&priors));
+    for field in 0..4 {
+        let old=host(&plain.rounds[0].output.pointers.token[field]);
+        let new=host(&biased.rounds[0].output.pointers.token[field]);
+        for query in 0..2 {for token in 0..5 {
+            let index=query*5+token;
+            if old[index].is_finite() {
+                let expected=if token==1||token==3 {1000.0}else{0.0};
+                assert!((new[index]-old[index]-expected).abs()<1e-3);
+            }else{assert_eq!(new[index],f32::NEG_INFINITY);}
+        }}
+        assert_eq!(new[4],old[4]);assert_eq!(new[9],old[9],"NONE logits have no mention prior");
+    }
+    let gradient=biased.rounds[0].output.pointers.token[0].clone().slice([0..1,0..1,1..2]).sum().backward();
+    let values=prior.grad(&gradient).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+    assert_eq!(values[1],1.0);
 }

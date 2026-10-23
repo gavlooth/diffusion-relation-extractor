@@ -26,6 +26,14 @@ pub struct FactRow {
     pub subject_span:Option<(usize,usize)>,pub object_span:Option<(usize,usize)>,
     pub subject_mention:Option<usize>,pub object_mention:Option<usize>,pub positive_label:usize,
 }
+/// Diagnostic choices for every real query, captured before output-head row exclusions.
+#[derive(Clone,Debug,serde::Serialize)]
+pub struct QueryEndpoint {
+    pub row:usize,pub document:usize,pub query:usize,pub round:usize,
+    pub subject_span:Option<(usize,usize)>,pub object_span:Option<(usize,usize)>,
+    pub retained_relation:Option<usize>,pub retained_no_relation:bool,pub zero_mass:bool,
+    pub subject_none:bool,pub object_none:bool,
+}
 /// These callbacks only select pair rows with known training identities. Their return values are
 /// not concatenated into model features. Inference supplies no selector and scores every pair.
 pub struct HeadPairSelection<'a> {
@@ -154,6 +162,15 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
     context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,supplied:&CircuitEvidence,
     candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source_docs:&[SourcePointerDocument<'_>],
     provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&RetainedAnswer>)->Result<PreparedOutputHeads,String>{
+    prepare_head_batch_observed(model,config,plan,pairs,context,last,circuit,supplied,candidates,boundary,
+        source_docs,provided,selection,retained,None)
+}
+/// Optional endpoint capture reuses the already selected BoundaryPair choices and relation mask.
+pub fn prepare_head_batch_observed(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
+    context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,supplied:&CircuitEvidence,
+    candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source_docs:&[SourcePointerDocument<'_>],
+    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&RetainedAnswer>,
+    mut endpoints:Option<&mut Vec<QueryEndpoint>>)->Result<PreparedOutputHeads,String>{
     let device=last.annotations.relation.device();let [b,m,r]=last.annotations.relation.dims();let h=config.denoiser.hidden;
     debug_assert_eq!([b,m],[plan.batch(),plan.slots_per_row()]);
     debug_assert_eq!(context.h_final.dims(),[b,plan.tokens(),h]);
@@ -213,6 +230,11 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
         let slot=plan.slot(row,query).ok_or("boundary owner does not identify a real query")?;
         if slot.document!=document{return Err("boundary owner does not match its query source document".into());}
         let flat=row*m+query;let fixed_label=fixed_relation(flat);
+        if let Some(endpoints)=endpoints.as_deref_mut(){
+            endpoints.push(QueryEndpoint{row,document,query,round:0,subject_span:spans[0],object_span:spans[1],
+                retained_relation:fixed_label,retained_no_relation:fixed_label==Some(config.no_relation_label()),
+                zero_mass:zero_mass_relation[flat]!=0,subject_none:spans[0].is_none(),object_none:spans[1].is_none()});
+        }
         if zero_mass_relation[flat]!=0||fixed_label==Some(config.no_relation_label()){continue;}
         owner_indices.push(index);fixed_labels.push(fixed_label);
         let mut mentions=[None;2];let mut logical=[None;2];
@@ -465,14 +487,19 @@ fn probabilities(head:&str,values:Tensor<1>,failed_fact_inputs:Option<FactFailur
     }
     Ok(values)
 }
-fn fact_eligible(probability:f32,subject:Option<(usize,usize)>,object:Option<(usize,usize)>)->bool{
-    probability>=0.5&&subject.is_some()&&object.is_some()
-}
 
 /// Neural calls use one flattened physical-mode list. Host operations only construct graph
 /// metadata and apply learned links; neither byte equality nor a NO_RELATION argmax omits a fact.
 pub fn decide_outputs(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,
     context:&SourcePointerContext,candidates:&BoundaryCandidates,prepared:&PreparedOutputHeads,capture:bool)->Result<OutputDecisions,String>{
+    decide_outputs_at_threshold(model,config,plan,context,candidates,prepared,capture,0.5)
+}
+/// Diagnostic replay runs the actual duplicate graph and hard-rule selection for this active set.
+/// Excluded queries have no Fact row and never receive a probability here.
+pub fn decide_outputs_at_threshold(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,
+    context:&SourcePointerContext,candidates:&BoundaryCandidates,prepared:&PreparedOutputHeads,capture:bool,
+    threshold:f32)->Result<OutputDecisions,String>{
+    if !threshold.is_finite()||!(0.0..=1.0).contains(&threshold){return Err("Fact threshold must be in [0,1]".into());}
     use dre_relations::duplicate_fact::duplicate_groups;
     use dre_relations::same_entity::link_groups;
     use dre_relations::factor_constraints::{ConstraintSlot,OntologyConstraints,SolverLimits};
@@ -502,7 +529,7 @@ pub fn decide_outputs(model:&RelationExtractor,config:&RelationExtractorConfig,p
         if capture{same_entity_links=prepared.link_batch.pairs().iter().zip(&links).filter_map(|(&(a,b),&p)|(p>=0.5).then_some((a,b,p))).collect();}
     }
     let active:Vec<_>=prepared.fact_rows.iter().enumerate().filter_map(|(index,row)|
-        fact_eligible(fact_probabilities[index],row.subject_span,row.object_span).then_some(index)).collect();
+        (fact_probabilities[index]>=threshold&&row.subject_span.is_some()&&row.object_span.is_some()).then_some(index)).collect();
     let mut active_index=vec![None;n];for (index,&row) in active.iter().enumerate(){active_index[row]=Some(index);}
     let mut selected_pairs=Vec::new();let mut duplicate_pairs=Vec::new();
     for (index,&(left,right)) in prepared.duplicate_pairs.iter().enumerate(){

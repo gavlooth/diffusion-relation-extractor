@@ -400,6 +400,20 @@ pub struct PointerHead {
     pub masks: Param<Tensor<2>>,
     pub none: Param<Tensor<1>>,
 }
+/// Shared conditional-byte computation for relation and query-independent mention heads.
+pub(crate) fn conditional_byte_logits_selected(query:Tensor<2>,context:&SourcePointerContext,source:Tensor<1,Int>)->Tensor<2> {
+    let h=query.dims()[1];
+    let positions=context.values.dims()[0]*(context.none+1);
+    debug_assert_eq!(query.dims()[0],source.dims()[0]);
+    debug_assert_eq!(context.values.dims()[2],h);
+    debug_assert_eq!(context.byte_outside.dims(),[context.values.dims()[0],context.none+1,context.byte_classes]);
+    debug_assert_eq!(context.offset_features.dims(),[context.byte_classes,h]);
+    let values=context.values.clone().reshape([positions,h]).select(0,source.clone());
+    let outside=context.byte_outside.clone().reshape([positions,context.byte_classes]).select(0,source);
+    ((query+values).matmul(context.offset_features.clone().transpose())/(h as f64).sqrt())
+        .mask_fill(outside,f32::NEG_INFINITY)
+}
+
 impl PointerHead {
     pub fn new(hidden: usize, device: &Device) -> Self {
         let square = || LinearConfig::new(hidden, hidden).with_bias(false).init(device);
@@ -454,6 +468,7 @@ impl PointerHead {
         PointerLogits {token, byte, byte_queries}
     }
 
+    /// Uses the source token's legal byte offsets without allocating a full token-by-byte grid.
     /// Computes only selected-token local offsets, `[B,M,L]`; never all-token local-byte scores.
     pub fn byte_logits(&self, query: Tensor<3>, context: &SourcePointerContext, token_indices: Tensor<2, Int>) -> Tensor<3> {
         let [b, m, h] = query.dims();
@@ -466,16 +481,7 @@ impl PointerHead {
 
     /// Conditional byte logits for a compact global list of selected source positions.
     pub fn byte_logits_selected(&self,query:Tensor<2>,context:&SourcePointerContext,source:Tensor<1,Int>)->Tensor<2> {
-        let h=query.dims()[1];
-        let positions=context.values.dims()[0]*(context.none+1);
-        debug_assert_eq!(query.dims()[0],source.dims()[0]);
-        debug_assert_eq!(context.values.dims()[2],h);
-        debug_assert_eq!(context.byte_outside.dims(),[context.values.dims()[0],context.none+1,context.byte_classes]);
-        debug_assert_eq!(context.offset_features.dims(),[context.byte_classes,h]);
-        let values=context.values.clone().reshape([positions,h]).select(0,source.clone());
-        let outside=context.byte_outside.clone().reshape([positions,context.byte_classes]).select(0,source);
-        ((query+values).matmul(context.offset_features.clone().transpose())/(h as f64).sqrt())
-            .mask_fill(outside,f32::NEG_INFINITY)
+        conditional_byte_logits_selected(query,context,source)
     }
 
     pub fn fields(&self, state: &PointerState, context: &SourcePointerContext) -> (Tensor<3>, Tensor<3>) {

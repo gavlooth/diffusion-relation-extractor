@@ -8,7 +8,7 @@ use rand::{Rng,SeedableRng,rngs::StdRng};
 use super::modes::{Counts,COHORT_SEED,percentile};
 
 /// Resample canonical documents together, preserving every repeated referee-row exposure.
-fn paired_summary(keys:&[&str],control:&[Counts],treatment:&[Counts],samples:usize,seed:u64)->Value{
+pub(super) fn paired_summary(keys:&[&str],control:&[Counts],treatment:&[Counts],samples:usize,seed:u64)->Value{
     assert_eq!(keys.len(),control.len());assert_eq!(keys.len(),treatment.len());
     let mut grouped=std::collections::BTreeMap::<&str,(Counts,Counts)>::new();
     let mut baseline=Counts::default();let mut selected=Counts::default();

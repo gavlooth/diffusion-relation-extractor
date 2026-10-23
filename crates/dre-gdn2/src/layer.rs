@@ -195,6 +195,10 @@ impl Direction {
         let (q, k, v, alpha, erase, write) = self.gates(input, layout);
         let dtype = if self.mixed { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
         let (q, k, v) = (q.cast(dtype), k.cast(dtype), v.cast(dtype));
+        #[cfg(any(test, feature = "cpu-oracle"))]
+        if q.clone().inner().device() == Device::ndarray() {
+            return crate::cpu_oracle::scan(q, k, v, alpha, erase, write, layout);
+        }
         crate::ops::gdn2_scan(
             q,
             k,

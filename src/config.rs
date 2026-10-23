@@ -17,6 +17,24 @@ pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "W
 pub const NO_RELATION: &str = "NO_RELATION";
 /// Native bundles contain the joint annotation circuit, retained-answer refinement and learned output heads.
 pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v4";
+pub const A5_LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v5";
+pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5";
+
+/// Recorded mentions-first computation. Legacy A4 bundles have all three flags off.
+#[derive(Config, Debug)]
+pub struct MentionFirstConfig {
+    #[config(default = false)]
+    pub prior_on: bool,
+    #[config(default = false)]
+    pub schedule_on: bool,
+    #[config(default = false)]
+    pub entity_bank_on: bool,
+    #[config(default = 0)]
+    pub continuation_start_tokens: u64,
+    /// Training-only width/density measurements and exact data/tokenizer identities.
+    #[config(default = "None")]
+    pub inventory: Option<serde_json::Value>,
+}
 /// Exact indexing contract for the independent, replayable refinement exploration stream.
 pub const REFINEMENT_EXPLORATION_SEED_CONTRACT: &str = "update_example_document_slot_round_field_v1";
 
@@ -168,6 +186,9 @@ pub struct TrainConfig {
     /// Re-DocRED-only auxiliary loss over every annotated mention boundary.
     #[config(default = 1.0)]
     pub mention_boundary_loss_weight: f64,
+    /// Query-independent mention BCE and conditional-byte loss, computed once per document.
+    #[config(default = 0.2)]
+    pub mention_head_loss_weight: f64,
     /// Joint annotation likelihood correction, averaged over refinement calls and documents.
     #[config(default = 1.0)]
     pub coupling_loss_weight: f64,
@@ -240,6 +261,10 @@ pub struct RelationExtractorConfig {
     pub model: String,
     #[config(default = "LEARNED_OUTPUT_POLICY.to_string()")]
     pub learned_output_policy: String,
+    #[config(default = "None")]
+    pub mention_head: Option<dre_relations::mention_head::MentionHeadConfig>,
+    #[config(default = "MentionFirstConfig::new()")]
+    pub mentions_first: MentionFirstConfig,
 }
 
 /// An inconsistent configuration.
@@ -265,6 +290,27 @@ impl fmt::Display for ConfigError {
 impl std::error::Error for ConfigError {}
 
 impl RelationExtractorConfig {
+    pub fn is_a5(&self)->bool {
+        self.model==A5_MODEL
+    }
+
+    /// Explicit configuration growth; the caller supplies measured training-only mention capacity.
+    pub fn grow_a4(&self,mention:dre_relations::mention_head::MentionHeadConfig,continuation_start_tokens:u64)->Result<Self,ConfigError> {
+        self.validate()?;
+        if self.is_a5() {return Err(ConfigError::Train("A5 growth requires an A4 configuration".into()));}
+        let mut next=self.clone();
+        next.encoder=self.encoder.grow_a4().map_err(|error|ConfigError::Encoder(error.to_string()))?;
+        next.denoiser.refinement_steps=10;
+        next.denoiser.max_refinement_steps=10;
+        next.model=A5_MODEL.into();
+        next.learned_output_policy=A5_LEARNED_OUTPUT_POLICY.into();
+        next.mention_head=Some(mention);
+        next.mentions_first=MentionFirstConfig::new().with_prior_on(true).with_schedule_on(true)
+            .with_entity_bank_on(true).with_continuation_start_tokens(continuation_start_tokens);
+        next.validate()?;
+        Ok(next)
+    }
+
     /// Spec §13 dimensions with the vocabulary size of the given tokenizer and the given ontology.
     pub fn for_tokenizer(text: TextConfig, ontology: OntologyConfig) -> Self {
         let labels = ontology.labels.len();
@@ -287,11 +333,26 @@ impl RelationExtractorConfig {
 
     /// Checks that every section agrees on widths, vocabulary and label count.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.model != "multilingual_diffusion_relation_extractor_exp004" {
+        let a5=self.is_a5();
+        if !a5&&self.model != "multilingual_diffusion_relation_extractor_exp004" {
             return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
         }
-        if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
-            return Err(ConfigError::Train("checkpoint does not contain the current learned output architecture".into()));
+        let expected_policy=if a5 {A5_LEARNED_OUTPUT_POLICY}else{LEARNED_OUTPUT_POLICY};
+        if self.learned_output_policy != expected_policy {
+            return Err(ConfigError::Train("checkpoint policy does not match its declared architecture".into()));
+        }
+        if a5!=self.mention_head.is_some() {
+            return Err(ConfigError::Train("A5 requires a mention head; A4 must not contain one".into()));
+        }
+        if !a5&&(self.mentions_first.prior_on||self.mentions_first.schedule_on||self.mentions_first.entity_bank_on) {
+            return Err(ConfigError::Train("mentions-first flags require an explicit A5 import".into()));
+        }
+        if a5 && !(self.mentions_first.prior_on && self.mentions_first.schedule_on && self.mentions_first.entity_bank_on) {
+            return Err(ConfigError::Train("A5 requires the mention prior, span-first schedule and predicted entity bank".into()));
+        }
+        let grown=self.encoder.backbone.block_configs.as_ref().is_some_and(|blocks|blocks.len()==20);
+        if a5!=grown {
+            return Err(ConfigError::Encoder("the A4/A5 identifier must match the recorded fifteen/twenty-block layout".into()));
         }
         let probability=self.train.refinement_exploration_probability;
         if !probability.is_finite() || !(0.0..=0.5).contains(&probability) {
@@ -315,13 +376,21 @@ impl RelationExtractorConfig {
             if expected == found { Ok(()) } else { Err(ConfigError::Mismatch { what, expected, found }) }
         };
         check("encoder vocabulary vs tokenizer", self.text.vocab_size, self.encoder.embedding.vocab_size)?;
-        check("refinement rounds",8,self.denoiser.refinement_steps)?;
-        check("maximum refinement rounds",8,self.denoiser.max_refinement_steps)?;
+        let rounds=if a5 {10}else{8};
+        check("refinement rounds",rounds,self.denoiser.refinement_steps)?;
+        check("maximum refinement rounds",rounds,self.denoiser.max_refinement_steps)?;
         let d = self.encoder.backbone.d_model;
         check("pair encoder width", d, self.pairs.hidden)?;
         check("baseline head width", d, self.baseline.hidden)?;
         check("denoiser width", d, self.denoiser.hidden)?;
         check("energy width", d, self.energy.hidden)?;
+        if let Some(head)=&self.mention_head {
+            check("mention source width",d,head.source_hidden)?;
+            if head.max_width==0||head.span_chunk==0||head.byte_alternatives==0||head.scorer_width==0||head.width_embedding==0
+                ||head.source_hidden!=head.heads*head.head_dim||!head.rho.is_finite()||head.rho<0.0||!head.score_threshold.is_finite() {
+                return Err(ConfigError::Train("invalid mention head dimensions, density, threshold or measured maximum width".into()));
+            }
+        }
         let labels = self.ontology.labels.len();
         check("baseline head labels", labels, self.baseline.labels)?;
         check("denoiser labels", labels, self.denoiser.labels)?;
@@ -349,6 +418,7 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("invalid guidance candidates, solver limits or energy scale".into()));
         }
         for (name, weight) in [("pointer", self.train.pointer_loss_weight), ("mention boundary", self.train.mention_boundary_loss_weight),
+            ("mention head",self.train.mention_head_loss_weight),
             ("coupling", self.train.coupling_loss_weight),
             ("energy", self.train.energy_rank_weight), ("energy margin", self.train.energy_rank_margin)] {
             if !weight.is_finite() || weight < 0.0 { return Err(ConfigError::Train(format!("invalid {name} weight {weight}"))); }
@@ -536,3 +606,26 @@ mod tests {
 
 }
 
+
+#[cfg(test)]
+mod mentions_first_tests {
+    use super::*;
+    #[test]
+    fn a5_config_round_trip_keeps_ten_round_metadata_and_a4_rollback_strict() {
+        let a4=RelationExtractorConfig::for_tokenizer(TextConfig::new("fixture.model".into(),"a".repeat(64),32),OntologyConfig::synthetic());
+        a4.validate().unwrap();assert_eq!(a4.schedule().steps,8);assert!(a4.mention_head.is_none());
+        let mut a5=a4.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(7).with_rho(0.4),112_200_000).unwrap();
+        a5.mentions_first.inventory=Some(serde_json::json!({"split":"train","tokenizer_sha256":"fixture","records":3}));
+        let restored:RelationExtractorConfig=serde_json::from_str(&serde_json::to_string(&a5).unwrap()).unwrap();
+        restored.validate().unwrap();assert_eq!(restored.schedule().steps,10);assert_eq!(restored.denoiser.max_refinement_steps,10);
+        assert!(restored.mentions_first.prior_on&&restored.mentions_first.schedule_on&&restored.mentions_first.entity_bank_on);
+        assert_eq!(restored.mentions_first.continuation_start_tokens,112_200_000);
+        assert_eq!(restored.mentions_first.inventory,a5.mentions_first.inventory);
+        assert_eq!(restored.mention_head.unwrap().max_width,7);
+        a5.learned_output_policy=LEARNED_OUTPUT_POLICY.into();assert!(a5.validate().is_err());
+        let mut incompatible=a4.clone();incompatible.encoder=a4.encoder.grow_a4().unwrap();
+        assert!(incompatible.validate().is_err(),"a depth-grown encoder cannot silently load as native A4");
+        assert_eq!(a4.learned_output_policy,LEARNED_OUTPUT_POLICY);assert_eq!(a4.schedule().steps,8);
+        assert!(a4.encoder.backbone.block_configs.is_none());
+    }
+}

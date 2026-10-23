@@ -35,7 +35,7 @@ fn legacy(model:&LocalGlobalRelayAttention,source:Tensor<3>,relays:Tensor<3>,lay
     let relay_q=dre_core::project(&model.relay_query,relays.clone(),model.mixed).reshape(relay_shape).swap_dims(1,2);
     let relay_k=dre_core::project(&model.relay_key,relays.clone(),model.mixed).reshape(relay_shape).swap_dims(1,2);
     let relay_v=dre_core::project(&model.relay_value,relays,model.mixed).reshape(relay_shape).swap_dims(1,2);
-    let source_output=crate::relay_tests::burn_source_oracle(source_q,source_k.clone(),source_v.clone(),relay_k.clone(),relay_v.clone(),layout)
+    let source_output=crate::oracle::burn_source_oracle(source_q,source_k.clone(),source_v.clone(),relay_k.clone(),relay_v.clone(),layout)
         .swap_dims(1,2).reshape([batch,tokens,model.d]);
     let mut reads=Vec::with_capacity(real);let mut document=0;
     for (row,lengths) in layout.host.documents_per_row().iter().enumerate() {

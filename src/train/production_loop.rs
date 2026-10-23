@@ -393,6 +393,7 @@ pub fn apply_phase2_restart(state: &mut ResumeState, config: &RelationExtractorC
     let initial_learning_rate = state.learning_rate(&config.train.optimizer, state.next_step);
     options.validate_learning_rate_continuation(state,restart.remaining_tokens)?;
     if let Some(schedule)=&options.experiment_learning_rate_restart {
+        if config.is_a5() {return Err("A5 keeps its recorded imported/new-parameter continuation learning rates".into());}
         if options.experiment_start.is_none() {return Err("LR restart requires experiment_start".into());}
         schedule.validate(restart.remaining_tokens,config.train.optimizer.learning_rate*config.train.optimizer.final_learning_rate_fraction)?;
     }
@@ -431,11 +432,11 @@ pub fn apply_phase2_restart(state: &mut ResumeState, config: &RelationExtractorC
         reason:restart.reason.clone(),checkpoint:restart.checkpoint.display().to_string(),
         old_options,new_options:new_options.clone(),remaining_tokens:restart.remaining_tokens,
         phase2_steps,initial_learning_rate,
-        continue_learning_rate:options.experiment_learning_rate_continue,
+        continue_learning_rate:config.is_a5()||options.experiment_learning_rate_continue,
         token_learning_rate:options.experiment_learning_rate_restart.as_ref().map(|schedule|
             super::production_checkpoint::TokenLearningRateSchedule {
                 start_consumed_tokens:state.consumed_tokens,peak_learning_rate:schedule.peak_learning_rate,
-                warmup_tokens:schedule.warmup_tokens,
+                warmup_tokens:schedule.warmup_tokens,a5_parameter_groups:None,
             }),
     });
     state.recorded_options = new_options;
@@ -700,7 +701,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let (config, mut model, tokenizer_files, tokenizer, mut state) = if latest.exists() {
         let source_config:Value=serde_json::from_slice(&std::fs::read(latest.join(super::checkpoint_bundle::CONFIG_FILE))
             .map_err(|error|error.to_string())?).map_err(|error|error.to_string())?;
-        let legacy=source_config["model"]!="multilingual_diffusion_relation_extractor_exp004";
+        let legacy=source_config["model"]!=super::production_import::EXP004_MODEL
+            &&source_config["model"]!=crate::config::A5_MODEL;
         let (mut bundle,mut state)=if legacy {
             if !options.experiment_start.as_ref().is_some_and(|request|request.checkpoint==latest) {
                 return Err("legacy source import requires a new explicit experiment_start".into());
@@ -826,6 +828,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     };
     profile::finish(model_profile,|buffers|buffers.parameters(&model));
     config.validate().map_err(|e| e.to_string())?;
+    state.validate_a5_learning_rate(&config)?;
     validate_production_optimizer(&config.train.optimizer)?;
     if !state.schedule_changes.is_empty() {
         let saved_loader: LoaderState = serde_json::from_value(state.loader.clone()).map_err(|e|e.to_string())?;
@@ -1029,15 +1032,18 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let mut evidence_value=0.0;
         let mut pointer_value=0.0;
         let mut mention_value=0.0;
+        let mut mention_head_losses=[0.0f64;2];let mut mention_head_counts=[0usize;2];
+        let mut predicted_bank_counts=[0usize;5];
         let mut energy_value=0.0;
         let mut coupling_value=0.0;let mut coupling_known_queries=0usize;
         let mut learned_losses=[0.0f64;8];let mut head_known=[0usize;8];let mut head_positive=[0usize;8];
         let mut fact_soft_f1_value=0.0f64;
         let mut head_gradients=[false;8];
-        let mut policy_counts=[[0.0f64;POLICY_METRIC_COLUMNS];8];
-        let mut acceptance_known=[[0usize;4];8];let mut acceptance_positive=acceptance_known;
-        let mut replacement_known=[[0usize;4];8];let mut replacement_positive=replacement_known;
-        let mut outcome_known=[[[0usize;6];2];7];let mut outcome_positive=outcome_known;
+        let rounds=if phase==2 {config.denoiser.refinement_steps}else{8};
+        let mut policy_counts=vec![[0.0f64;POLICY_METRIC_COLUMNS];rounds];
+        let mut acceptance_known=vec![[0usize;4];rounds];let mut acceptance_positive=acceptance_known.clone();
+        let mut replacement_known=vec![[0usize;4];rounds];let mut replacement_positive=replacement_known.clone();
+        let mut outcome_known=vec![[[0usize;6];2];rounds-1];let mut outcome_positive=outcome_known.clone();
         let mut assignment_mismatches=0usize;let mut assignment_queries=0usize;
         let mut tokens=0usize;
         let mut slots=0usize;
@@ -1056,11 +1062,13 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let (grads,norm,optimizer_started,optimizer_profile)=loop {
         if reset_attempt {
             loss_value=0.0;relation_value=0.0;evidence_value=0.0;pointer_value=0.0;mention_value=0.0;energy_value=0.0;
+            mention_head_losses=[0.0;2];mention_head_counts=[0;2];
+            predicted_bank_counts=[0;5];
             coupling_value=0.0;coupling_known_queries=0;
             learned_losses=[0.0;8];head_known=[0;8];head_positive=[0;8];head_gradients=[false;8];
             fact_soft_f1_value=0.0;
-            policy_counts=[[0.0;POLICY_METRIC_COLUMNS];8];acceptance_known=[[0;4];8];acceptance_positive=[[0;4];8];
-            replacement_known=[[0;4];8];replacement_positive=[[0;4];8];outcome_known=[[[0;6];2];7];outcome_positive=[[[0;6];2];7];
+            policy_counts.fill([0.0;POLICY_METRIC_COLUMNS]);acceptance_known.fill([0;4]);acceptance_positive.fill([0;4]);
+            replacement_known.fill([0;4]);replacement_positive.fill([0;4]);outcome_known.fill([[0;6];2]);outcome_positive.fill([[0;6];2]);
             assignment_mismatches=0;assignment_queries=0;tokens=0;slots=0;query_counts=[0;6];shapes.clear();
         }
         let mut accumulator=GradientsAccumulator::<RelationExtractor>::new();
@@ -1077,7 +1085,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             #[cfg(not(test))]
             let injected:Option<JointObjective>=None;
             let objective=if let Some(objective)=injected {objective} else if phase==2 {
-                phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,examples.len(),&device)?
+                phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device)?
             } else {
                 let batch=make_batch(&examples,&config,physical,pad,&device)?;
                 let encoded=encode_observed(&model.encoder,&batch.inputs.input_ids,&batch.inputs.layout,
@@ -1098,7 +1106,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 objective.acceptance.inner(),objective.replacement.inner(),objective.keep_outcome.inner(),objective.remask_outcome.inner(),
                 objective.coupling.inner(),
                 objective.policy_metric_counts.inner().flatten::<1>(0,1),
-                objective.fact_output_soft_f1.inner()],0));
+                objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner()],0));
             profile::finish_host(readback_profile);
             if values.iter().any(|value|!value.is_finite()) {
                 if phase==1&&!options.retry_nonfinite_gradient_once {
@@ -1127,12 +1135,16 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             mention_value+=f64::from(values[4]);energy_value+=f64::from(values[5]);
             coupling_value+=f64::from(values[14]);coupling_known_queries+=objective.coupling_known_queries;
             let metric_start=1+gradient_diagnostics::COMPONENTS.len();
-            fact_soft_f1_value+=f64::from(values[metric_start+8*POLICY_METRIC_COLUMNS]);
+            let head_start=metric_start+rounds*POLICY_METRIC_COLUMNS;
+            fact_soft_f1_value+=f64::from(values[head_start]);
+            for index in 0..2 {mention_head_losses[index]+=f64::from(values[head_start+1+index]);}
+            mention_head_counts[0]+=objective.mention_head_positive;mention_head_counts[1]+=objective.mention_head_negative;
+            for (sum,count) in predicted_bank_counts.iter_mut().zip(objective.predicted_bank_counts) {*sum+=count;}
             for index in 0..8 {
                 learned_losses[index]+=f64::from(values[6+index]);
                 head_known[index]+=objective.head_known[index];head_positive[index]+=objective.head_positive[index];
             }
-            for round in 0..8 {
+            for round in 0..rounds {
                 for role in 0..4 {
                     acceptance_known[round][role]+=objective.acceptance_known[round][role];
                     acceptance_positive[round][role]+=objective.acceptance_positive[round][role];
@@ -1141,7 +1153,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 }
                 for column in 0..POLICY_METRIC_COLUMNS {policy_counts[round][column]+=f64::from(values[metric_start+round*POLICY_METRIC_COLUMNS+column]);}
             }
-            for round in 0..7 {for arm in 0..2 {for field in 0..6 {
+            for round in 0..rounds-1 {for arm in 0..2 {for field in 0..6 {
                 outcome_known[round][arm][field]+=objective.outcome_known[round][arm][field];
                 outcome_positive[round][arm][field]+=objective.outcome_positive[round][arm][field];
             }}}
@@ -1269,9 +1281,12 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             }
             gradient_diagnostics.record(norm);
         }
-        let lr = state.learning_rate(&config.train.optimizer, step);
-        let rate=if phase==2 {super::production_import::module_learning_rate(lr,options.encoder_learning_rate,config.train.optimizer.learning_rate)}
+        let lr = state.update_learning_rate(&config.train.optimizer,step,tokens);
+        let rate=if config.is_a5() {state.a5_module_learning_rate(lr)}
+            else if phase==2 {super::production_import::module_learning_rate(lr,options.encoder_learning_rate,config.train.optimizer.learning_rate)}
             else {lr.into()};
+        let initialized_learning_rate=config.is_a5().then(||rate.lr_from_param(
+            model.mention_head.as_ref().expect("A5 mention head").output.weight.id,Some("mention_head.output.weight")));
         let update_profile=profile::begin("optimizer_update",step_context);
         model = optimizer.step(rate,model,grads);
         allocation_recovery.finish_optimizer(&model);
@@ -1287,7 +1302,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         if last_gpu.elapsed().as_secs() >= 30 { telemetry = gpu_metrics(); last_gpu = Instant::now(); }
         telemetry["mem_available_bytes"] = json!(memory_available());
         update_cuda_memory_metrics(&mut telemetry);
-        let policy_rounds=(0..8).map(|round| {
+        let policy_rounds=(0..rounds).map(|round| {
             let counts=policy_counts[round];
             let rates=(0..6).map(|field|(counts[18+field]>0.0).then(||counts[6+field]/counts[18+field])).collect::<Vec<_>>();
             json!({"round":round+1,"policy_remask_count":&counts[..6],"taken_remask_count":&counts[6..12],
@@ -1295,10 +1310,10 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 "accepted_count":&counts[24..28],"replaced_count":&counts[28..32],"real_slots":counts[32],
                 "acceptance_known":acceptance_known[round],"acceptance_positive":acceptance_positive[round],
                 "replacement_known":replacement_known[round],"replacement_positive":replacement_positive[round],
-                "keep_outcome_known":(round<7).then(||outcome_known[round][0]),
-                "keep_outcome_positive":(round<7).then(||outcome_positive[round][0]),
-                "remask_outcome_known":(round<7).then(||outcome_known[round][1]),
-                "remask_outcome_positive":(round<7).then(||outcome_positive[round][1]),
+                "keep_outcome_known":(round+1<rounds&&(!config.is_a5()||round!=2)).then(||outcome_known[round][0]),
+                "keep_outcome_positive":(round+1<rounds&&(!config.is_a5()||round!=2)).then(||outcome_positive[round][0]),
+                "remask_outcome_known":(round+1<rounds&&(!config.is_a5()||round!=2)).then(||outcome_known[round][1]),
+                "remask_outcome_positive":(round+1<rounds&&(!config.is_a5()||round!=2)).then(||outcome_positive[round][1]),
                 "coupling_known_queries":coupling_known_queries})
         }).collect::<Vec<_>>();
         let mut step_metrics=json!({"kind":"step","step":state.next_step,"phase":phase,"loss":loss_value,
@@ -1318,23 +1333,37 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 "keep_outcome":{"known":head_known[6],"positive":head_positive[6]},
                 "remask_outcome":{"known":head_known[7],"positive":head_positive[7]}},
             "learned_head_reduction":"known weighted means; keep/remask arms reduced separately then summed; unknown/untaken zero; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents; fact_output_soft_f1_loss uses the same weighted sum; fact_output positive_rate pools known target counts",
-            "learning_rate":lr,"encoder_learning_rate":if phase==2 {lr*options.encoder_learning_rate/config.train.optimizer.learning_rate} else {lr},
+            "learning_rate":lr,"encoder_learning_rate":if config.is_a5(){lr}else if phase==2 {lr*options.encoder_learning_rate/config.train.optimizer.learning_rate} else {lr},
             "tokens":tokens,"tokens_per_second":tokens as f64/seconds,"consumed_tokens":state.consumed_tokens,
             "seconds":seconds,"elapsed_seconds":state.elapsed_seconds,"f1":state.latest_f1,"gpu":telemetry,
             "memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
             "slots":slots,"logical_batches":logical_batches,"logical_batch_identity":logical_batch_identity,
             "physical_microbatches":plans.len(),"physical_shapes":shapes,"loader_wait_seconds":loader_wait_seconds,
             "optimizer_and_pending_backward_seconds":optimizer_seconds,"data_mix":loader.realized_mix()});
+        if config.is_a5() {
+            step_metrics["initialized_parameter_learning_rate"]=json!(initialized_learning_rate);
+            step_metrics["mention_head_bce"]=json!(mention_head_losses[0]);
+            step_metrics["mention_head_byte"]=json!(mention_head_losses[1]);
+            step_metrics["mention_head_positive_intervals"]=json!(mention_head_counts[0]);
+            step_metrics["mention_head_negative_intervals"]=json!(mention_head_counts[1]);
+            step_metrics["predicted_bank"]=json!({"head_only":predicted_bank_counts[0],"retained_only":predicted_bank_counts[1],
+                "overlap":predicted_bank_counts[2],"union":predicted_bank_counts[3],"linked_entities":predicted_bank_counts[4]});
+            step_metrics["bank_training_mix"]=json!({"gold_documents":query_counts[4],"predicted_documents":query_counts[3],
+                "continuation_tokens":state.consumed_tokens.saturating_sub(tokens as u64).saturating_sub(config.mentions_first.continuation_start_tokens)});
+            step_metrics["learned_head_reduction"]=json!("sum of per-document known-target means divided by logical documents; separate 3-call span and 7-call relation means; Fact BCE plus per-document soft-F1; unknown/untaken zero");
+        }
         step_metrics["acceptance_loss"]=json!(learned_losses[4]);
         step_metrics["replacement_loss"]=json!(learned_losses[5]);
         step_metrics["keep_outcome_loss"]=json!(learned_losses[6]);
         step_metrics["remask_outcome_loss"]=json!(learned_losses[7]);
         step_metrics["refinement_rounds"]=json!(policy_rounds);
-        step_metrics["policy_target_tracking"]=json!({"assignment_call":1,"content_assignment_call":8,
-            "assignment_mismatches":assignment_mismatches,"assignment_queries":assignment_queries});
-        step_metrics["coupling_reduction"]=json!({"assignment_call":8,"weight":config.train.coupling_loss_weight,
+        step_metrics["policy_target_tracking"]=if config.is_a5() {json!({"span_assignment_call":1,"pair_assignment_call":4,
+            "span_calls":[1,2,3],"pair_calls":[4,5,6,7,8,9,10],"outcome_after_layout_change":false})}else {
+            json!({"assignment_call":1,"content_assignment_call":8,"assignment_mismatches":assignment_mismatches,"assignment_queries":assignment_queries})
+        };
+        step_metrics["coupling_reduction"]=json!({"assignment_call":if config.is_a5(){4}else{8},"weight":config.train.coupling_loss_weight,
             "known_queries":"unique queries with known relation and both spans; supplied spans count as known",
-            "loss":"mean known queries per document, mean calls, sum documents / logical_documents; unknown queries removed on host"});
+            "loss":"mean known queries per document, mean applicable calls, sum documents / logical_documents; unknown queries removed on host"});
         step_metrics["refinement_decider_has_gradient_tensor"]=json!(head_gradients[4]);
         step_metrics["refinement_acceptance_projection_has_gradient_tensor"]=json!(head_gradients[5]);
         step_metrics["refinement_outcome_projection_has_gradient_tensor"]=json!(head_gradients[6]);

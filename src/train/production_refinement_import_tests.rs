@@ -81,7 +81,7 @@ fn compatible_loss(model: &RelationExtractor) -> Tensor<1> {
         + model.same_entity_linker.output.weight.val().sum()
 }
 
-fn fixture_config(files: &TokenizerFiles, tokenizer: &dre_text::SentencePieceTokenizer) -> RelationExtractorConfig {
+pub(super) fn fixture_config(files: &TokenizerFiles, tokenizer: &dre_text::SentencePieceTokenizer) -> RelationExtractorConfig {
     let mut config = RelationExtractorConfig::for_tokenizer(
         TextConfig::new(files.model_file_name(), tokenizer.model_sha256_hex(), tokenizer.vocab_size()),
         OntologyConfig::synthetic());
@@ -95,7 +95,7 @@ fn fixture_config(files: &TokenizerFiles, tokenizer: &dre_text::SentencePieceTok
     config
 }
 
-fn resume_state() -> ResumeState {
+pub(super) fn resume_state() -> ResumeState {
     serde_json::from_value(serde_json::json!({
         "version":5,"next_step":77,"total_steps":100,"phase1_steps":3,"phase1_finished_at":3,
         "elapsed_seconds":1234.5,"consumed_tokens":450000,"rng_seed":71,
@@ -170,7 +170,7 @@ fn explicit_v2_import_preserves_full_native_state_and_initializes_only_refinemen
         step: 50, phase1_finished_at: 3, reason: "recorded source token schedule".into(), checkpoint: "historical-source".into(),
         old_options: serde_json::json!({"old":"preserved"}), new_options: state.recorded_options.clone(),
         remaining_tokens: 900000, phase2_steps: 110, initial_learning_rate: 0.0001,
-        token_learning_rate: Some(TokenLearningRateSchedule {start_consumed_tokens:10000,peak_learning_rate:0.0002,warmup_tokens:5000}),
+        token_learning_rate: Some(TokenLearningRateSchedule {start_consumed_tokens:10000,peak_learning_rate:0.0002,warmup_tokens:5000,a5_parameter_groups:None}),
         continue_learning_rate: false,
     });
     // The v2 run stopped after its retry of this batch also failed.
@@ -404,7 +404,7 @@ fn v3_import_case(device:&Device) {
         reason:"source token schedule".into(),checkpoint:"historical-source".into(),
         old_options:serde_json::json!({"previous":"unchanged"}),new_options:state.recorded_options.clone(),
         remaining_tokens:900000,phase2_steps:110,initial_learning_rate:0.0001,
-        token_learning_rate:Some(TokenLearningRateSchedule {start_consumed_tokens:10000,peak_learning_rate:0.0002,warmup_tokens:5000}),
+        token_learning_rate:Some(TokenLearningRateSchedule {start_consumed_tokens:10000,peak_learning_rate:0.0002,warmup_tokens:5000,a5_parameter_groups:None}),
         continue_learning_rate:false});
     state.nonfinite_gradient_batch=Some(NonfiniteGradientBatch {step:state.next_step,batch_hash:"must-not-transfer".into(),
         failed_attempts:1,plan_identity:Some("exact-v3-plan".into()),quantity:Default::default()});

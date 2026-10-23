@@ -7,7 +7,9 @@ use crate::SoftState;
 use crate::diffusion_scheduler::RefinementRound;
 #[cfg(test)]
 use crate::diffusion_scheduler::{advance_with_remask,advance_query_training_state};
-use crate::remask::{RefinementDecider, RetainedAnswer, REFINEMENT_ROUNDS};
+use crate::remask::{RefinementDecider, RetainedAnswer};
+#[cfg(test)]
+use crate::remask::REFINEMENT_ROUNDS;
 #[cfg(test)]
 use crate::pointer::PointerTargets;
 use crate::denoiser::DocumentCache;
@@ -63,8 +65,17 @@ impl AnnotationDenoiser {
     /// Retain the actual refinement outputs for assignment and subsequent supervised losses.
     pub fn joint_query_forward(&self,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
         config:&DenoiserTrainingConfig,decider:&RefinementDecider,no_relation:usize)->Result<QueryRefinement,String> {
-        if schedule.steps!=REFINEMENT_ROUNDS {
-            return Err("EXP-004 joint training runs exactly eight refinement rounds".into());
+        self.joint_query_forward_window(inputs,schedule,config,decider,no_relation,
+            crate::diffusion_scheduler::RefinementWindow::full(schedule.steps),None)
+    }
+
+    /// Run one query layout on its global call interval, sharing the extraction transitions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn joint_query_forward_window(&self,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
+        config:&DenoiserTrainingConfig,decider:&RefinementDecider,no_relation:usize,
+        window:crate::diffusion_scheduler::RefinementWindow,prior:Option<&[Tensor<2>;2]>)->Result<QueryRefinement,String> {
+        if window.first_round>=window.end_round||window.end_round>schedule.steps {
+            return Err("refinement window must be a nonempty interval inside the recorded horizon".into());
         }
         self.check_schedule(schedule);
         debug_assert_eq!(inputs.plan.batch(),inputs.slots.batch);
@@ -76,9 +87,9 @@ impl AnnotationDenoiser {
         debug_assert!(schedule.steps<=self.step_embedding.weight.dims()[0]);
         debug_assert!(no_relation<self.labels());
         let initial_pointers=PointerState::initial(inputs.context,inputs.observed)?;
-        let rollout=self.refinement_rollout(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,initial_pointers.clone(),
+        let rollout=self.refinement_rollout_window(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,initial_pointers.clone(),
             schedule,None,decider,no_relation,inputs.exploration_flips,config.detach_between_steps,
-            |_,output,_|output,|_|{});
+            window,prior,|_,output,_|output,|_|{});
         Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,retained:rollout.retained})
     }
 

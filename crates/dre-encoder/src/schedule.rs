@@ -1,17 +1,17 @@
-//! Backbone schedule (spec §2, §13 `backbone.schedule`): exactly 15 stages `[L,W,N,D,F,H,W,N,D,F,H,W,N,D,F`.
-//!
-//! [`Schedule::new`] is the only way to obtain a schedule the backbone accepts. It refuses, in this order:
-//! a schedule that lacks any of the six operator kinds, a Lngram count other than 3
-//! (spec §0: hard architectural cap), a SwiGLU count other than 3 (spec §3.5: user-locked budget), a stage count
-//! other than 15, and any other order than the v1.3 correction schedule. Changing the schedule is an architecture
-//! revision (spec §0.2), not a configuration choice.
+//! Strict A4 and A5 backbone schedules. Architecture changes require an explicit import.
 
 use std::fmt;
 
 use burn::prelude::*;
 
-/// Number of backbone stages (spec §2).
+/// Number of backbone blocks in A4.
 pub const STAGE_COUNT: usize = 15;
+/// Number of blocks after the explicit A4-to-A5 growth.
+pub const A5_BLOCK_COUNT: usize = 20;
+/// Zero-based A5 positions of the five inserted blocks.
+pub const A5_NEW_BLOCKS: [usize; 5] = [10, 11, 17, 18, 19];
+/// Zero-based destination of each original A4 block.
+pub const A4_TO_A5_BLOCKS: [usize; STAGE_COUNT] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16];
 /// Number of Lngram stages (spec §0 `L_N`).
 const LNGRAM_COUNT: usize = 3;
 /// Number of SwiGLU stages (spec §0 `L_F`).
@@ -76,6 +76,12 @@ pub fn spec_schedule() -> Vec<OperatorKind> {
     vec![L, W, N, D, F, H, W, N, D, F, H, W, N, D, F]
 }
 
+/// A5: `L W N D F | H W N D F | D H | H W N D F | D H F_2048`.
+pub fn a5_schedule() -> Vec<OperatorKind> {
+    use OperatorKind::{Gdn2 as D, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
+    vec![L, W, N, D, F, H, W, N, D, F, D, H, H, W, N, D, F, D, H, F]
+}
+
 /// Reason a schedule is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleError {
@@ -83,11 +89,11 @@ pub enum ScheduleError {
     MissingKinds(Vec<OperatorKind>),
     /// The schedule has this many Lngram stages instead of 3.
     LngramCount(usize),
-    /// The schedule has this many SwiGLU stages instead of 3.
+    /// The schedule has the wrong number of SwiGLU blocks for its architecture.
     SwiGluCount(usize),
-    /// The schedule has this many stages instead of 15.
+    /// The schedule has neither 15 nor 20 blocks.
     StageCount(usize),
-    /// Every count is right but the order differs from the correction schedule; holds its letters.
+    /// Every count is right but the order differs from A4 and A5; holds its letters.
     Order(String),
 }
 
@@ -103,13 +109,13 @@ impl fmt::Display for ScheduleError {
                 write!(f, "schedule has {count} Lngram stages; exactly {LNGRAM_COUNT} are required")
             }
             ScheduleError::SwiGluCount(count) => {
-                write!(f, "schedule has {count} SwiGLU stages; exactly {SWIGLU_COUNT} are required")
+                write!(f, "schedule has {count} SwiGLU blocks; A4 requires {SWIGLU_COUNT}, A5 requires 4")
             }
             ScheduleError::StageCount(count) => {
-                write!(f, "schedule has {count} stages; exactly {STAGE_COUNT} are required")
+                write!(f, "schedule has {count} blocks; A4 requires {STAGE_COUNT}, A5 requires {A5_BLOCK_COUNT}")
             }
             ScheduleError::Order(letters) => {
-                write!(f, "schedule {letters} differs from LWNDFHWNDFHWNDF")
+                write!(f, "schedule {letters} differs from A4 LWNDFHWNDFHWNDF and A5 LWNDFHWNDFDHHWNDFDHF")
             }
         }
     }
@@ -131,13 +137,14 @@ impl Schedule {
         if count(OperatorKind::Lngram) != LNGRAM_COUNT {
             return Err(ScheduleError::LngramCount(count(OperatorKind::Lngram)));
         }
-        if count(OperatorKind::SwiGlu) != SWIGLU_COUNT {
+        let expected_swiglu = if kinds.len() == A5_BLOCK_COUNT { 4 } else { SWIGLU_COUNT };
+        if count(OperatorKind::SwiGlu) != expected_swiglu {
             return Err(ScheduleError::SwiGluCount(count(OperatorKind::SwiGlu)));
         }
-        if kinds.len() != STAGE_COUNT {
+        if !matches!(kinds.len(), STAGE_COUNT | A5_BLOCK_COUNT) {
             return Err(ScheduleError::StageCount(kinds.len()));
         }
-        if kinds != spec_schedule().as_slice() {
+        if kinds != spec_schedule().as_slice() && kinds != a5_schedule().as_slice() {
             return Err(ScheduleError::Order(letters(kinds)));
         }
         Ok(Self(kinds.to_vec()))

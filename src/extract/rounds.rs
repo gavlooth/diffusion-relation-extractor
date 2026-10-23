@@ -33,21 +33,21 @@ pub struct RefinementDiagnostics {
 impl RefinementDiagnostics {
     pub fn add(&mut self,other:&Self){
         self.slots+=other.slots;self.executed_round_sum+=other.executed_round_sum;
-        if self.rounds.is_empty(){self.rounds=other.rounds.clone();}
-        else if !other.rounds.is_empty(){
-            assert_eq!(self.rounds.len(),other.rounds.len());
-            for (round,other) in self.rounds.iter_mut().zip(&other.rounds){
-                round.executed_slots+=other.executed_slots;
-                for field in 0..REMASK_FIELDS{
-                    round.remasked[field]+=other.remasked[field];round.policy_remasked[field]+=other.policy_remasked[field];
-                    round.exploration_flipped[field]+=other.exploration_flipped[field];round.eligible[field]+=other.eligible[field];
+        for incoming in &other.rounds {
+            if let Some(round)=self.rounds.iter_mut().find(|round|round.round==incoming.round) {
+                round.executed_slots+=incoming.executed_slots;
+                for field in 0..REMASK_FIELDS {
+                    round.remasked[field]+=incoming.remasked[field];round.policy_remasked[field]+=incoming.policy_remasked[field];
+                    round.exploration_flipped[field]+=incoming.exploration_flipped[field];round.eligible[field]+=incoming.eligible[field];
                 }
-                for field in 0..4{
-                    round.accepted[field]+=other.accepted[field];round.replaced[field]+=other.replaced[field];round.retained[field]+=other.retained[field];
+                for field in 0..4 {
+                    round.accepted[field]+=incoming.accepted[field];round.replaced[field]+=incoming.replaced[field];round.retained[field]+=incoming.retained[field];
                 }
-            }
+            }else{self.rounds.push(incoming.clone());}
         }
+        self.rounds.sort_by_key(|round|round.round);
     }
+    pub fn merge_layout(&mut self,other:&Self) {self.add(other);}
     pub fn report(&self)->Value{
         json!({"field_order":REMASK_FIELD_NAMES,"retained_field_order":RETAINED_FIELD_NAMES,"slots":self.slots,
             "mean_executed_rounds":(self.slots>0).then(||self.executed_round_sum as f64/self.slots as f64),
@@ -56,16 +56,19 @@ impl RefinementDiagnostics {
                 "executed_slots":round.executed_slots,"accepted":round.accepted,"replaced":round.replaced,"retained":round.retained,
                 "remask_rate":std::array::from_fn::<_,REMASK_FIELDS,_>(|field|(round.eligible[field]>0)
                     .then(||round.remasked[field] as f64/round.eligible[field] as f64))})).collect::<Vec<_>>(),
-            "semantics":"eight_live_calls_per_real_slot;actions_after_calls1_to7;round8_acceptance_only;retention_is_not_external_observation",
-            "readout_calibration":"retained_span_vs_none_and_fact_probabilities_uncalibrated;missing_gold_candidate_has_zero_boundary_loss;call8_acceptance_can_exclude_better_unrestricted_spans;writing_statistics_and_later_hidden_context_are_not_independent_evidence"})
+            "semantics":"actual_global_calls_per_layout;actions_only_before_next_call_in_same_layout;terminal_acceptance_only;retention_is_not_external_observation",
+            "readout_calibration":"retained_span_vs_none_and_fact_probabilities_uncalibrated;missing_gold_candidate_has_zero_boundary_loss;terminal_acceptance_can_exclude_better_unrestricted_spans;writing_statistics_and_later_hidden_context_are_not_independent_evidence"})
     }
 }
 fn cat3(mut values:Vec<Tensor<3>>)->Tensor<3>{if values.len()==1{values.pop().unwrap()}else{Tensor::cat(values,0)}}
 fn cat_int3(mut values:Vec<Tensor<3,Int>>)->Tensor<3,Int>{if values.len()==1{values.pop().unwrap()}else{Tensor::cat(values,0)}}
 
 pub(super) fn statistics(episode:&ScheduledPointerOutput,plan:&SlotPlan)->Result<RefinementDiagnostics,String>{
+    statistics_window(episode,plan,0,false)
+}
+pub(super) fn statistics_window(episode:&ScheduledPointerOutput,plan:&SlotPlan,first_round:usize,spans_only:bool)->Result<RefinementDiagnostics,String>{
     let n=episode.rounds.len();let b=plan.batch();let m=plan.slots_per_row();
-    if n!=REFINEMENT_ROUNDS{return Err("refinement trajectory must contain eight actual calls".into());}
+    if n==0{return Err("refinement trajectory must contain actual calls".into());}
     let host=|values:Vec<Tensor<3>>|cat3(values).to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string());
     let active=host(episode.rounds.iter().map(|round|round.active.clone().unsqueeze_dim(2)).collect())?;
     let remasked=host(episode.rounds.iter().map(|round|round.remasked.clone()).collect())?;
@@ -74,21 +77,22 @@ pub(super) fn statistics(episode:&ScheduledPointerOutput,plan:&SlotPlan)->Result
     let observed=host(episode.rounds.iter().map(|round|round.observed.clone()).collect())?;
     let accepted=host(episode.rounds.iter().map(|round|round.accepted.clone()).collect())?;
     let replaced=host(episode.rounds.iter().map(|round|round.replaced.clone()).collect())?;
-    let retained=host(episode.rounds.iter().map(|round|round.retained.filled.clone().float()).collect())?;
+    let retained=host(episode.rounds.iter().map(|round|round.retained.filled.clone().int().float()).collect())?;
     let mut output=RefinementDiagnostics{slots:plan.slot_count() as u64,..Default::default()};
     for round in 0..n{
-        let mut summary=RoundRemaskStatistics{round:round+1,..Default::default()};
+        let mut summary=RoundRemaskStatistics{round:first_round+round+1,..Default::default()};
         for (row,slots) in plan.rows().iter().enumerate(){for query in 0..slots.len(){
             let flat=round*b*m+row*m+query;
-            if active[flat]<0.5{return Err("real refinement slot did not execute all eight calls".into());}
+            if active[flat]<0.5{return Err("real refinement slot did not execute its layout's actual calls".into());}
             summary.executed_slots+=1;output.executed_round_sum+=1;
             for field in 0..REMASK_FIELDS{
-                let offset=flat*REMASK_FIELDS+field;let eligible=round+1<n&&observed[offset]<0.5;
+                let offset=flat*REMASK_FIELDS+field;
+                let eligible=round+1<n&&observed[offset]<0.5&&!(spans_only&&(field==0||field==5));
                 if eligible{summary.eligible[field]+=1;}
                 for (value,count) in [(remasked[offset],&mut summary.remasked[field]),
                     (policy[offset],&mut summary.policy_remasked[field]),(flipped[offset],&mut summary.exploration_flipped[field])] {
                     if value>0.5{
-                        if !eligible{return Err("refinement action recorded on an observed field or after call eight".into());}
+                        if !eligible{return Err("refinement action recorded on an inactive field or after its layout's terminal call".into());}
                         *count+=1;
                     }
                 }
@@ -113,7 +117,7 @@ pub(super) struct BatchedRounds<'a> {
     pub circuit:CircuitCall,pub supplied:CircuitEvidence,pub conditional_tokens:[Tensor<3>;4],
 }
 /// All eight live calls share one diagnostic head batch, including the terminal call.
-/// Relation posteriors are reconstructed from each field's writing round, not cached eight times.
+/// Snapshots keep each retained relation posterior from its actual writing call.
 pub(super) fn batch<'a>(model:&RelationExtractor,plan:&SlotPlan,context:&SourcePointerContext,pairs:&PairFeatures,
     documents:&[SourcePointerDocument<'a>],episode:&ScheduledPointerOutput)->Result<BatchedRounds<'a>,String>{
     if plan.batch()!=1||plan.documents_in_row(0)!=1||!plan.is_source_query_plan()||documents.len()!=1{
@@ -172,20 +176,12 @@ pub(super) fn batch<'a>(model:&RelationExtractor,plan:&SlotPlan,context:&SourceP
         observed_offsets:cat_int3(frames.iter().map(|frame|frame.pointers.observed_offsets.clone()).collect()),
     };
     let pairs=PairFeatures{entities:pairs.entities.clone(),pairs:pairs.pairs.clone().expand([executed,plan.slots_per_row(),h])};
-    let r=relation_shape[2];let mut posterior=Tensor::zeros([1,m,r],&context.h_final.device());
-    let mut posteriors=Vec::with_capacity(executed);
-    for frame in frames {
-        let written=(frame.accepted.clone()+frame.replaced.clone()).slice([0..1,0..m,0..1]).greater_elem(0.5);
-        posterior=posterior.mask_where(written.expand([1,m,r]),
-            burn::tensor::activation::softmax(frame.output.annotations.relation.clone().cast(burn::tensor::DType::F32),2));
-        posteriors.push(posterior.clone());
-    }
     let retained=RetainedAnswer{
         filled:Tensor::cat(frames.iter().map(|frame|frame.retained.filled.clone()).collect(),0),
         value:cat_int3(frames.iter().map(|frame|frame.retained.value.clone()).collect()),
         age:cat3(frames.iter().map(|frame|frame.retained.age.clone()).collect()),
         factor_stats:cat3(frames.iter().map(|frame|frame.retained.factor_stats.clone()).collect()),
-        relation_posterior:cat3(posteriors),
+        relation_posterior:cat3(frames.iter().map(|frame|frame.retained.relation_posterior.clone()).collect()),
     };
     let circuit=CircuitCall::cat_rows(&frames.iter().map(|frame|frame.circuit.clone()).collect::<Vec<_>>());
     let supplied=CircuitEvidence::cat_rows(&frames.iter().map(|frame|frame.supplied.clone()).collect::<Vec<_>>());
@@ -207,6 +203,45 @@ pub(super) fn readouts(prepared:&PreparedOutputHeads,decisions:&OutputDecisions,
         output.push(RoundReadout{round:row+1,facts,mentions});
     }
     Ok(output)
+}
+
+/// Optional validation readouts reuse each actual call and the cached source; they never denoise again.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn episode_readouts(model:&RelationExtractor,config:&crate::RelationExtractorConfig,plan:&SlotPlan,
+    pairs:&PairFeatures,context:&SourcePointerContext,documents:&[SourcePointerDocument<'_>],
+    episode:&ScheduledPointerOutput,provided:Option<&[crate::learned_output::ProvidedEntity]>,first_round:usize,
+    spans_only:bool)->Result<(Vec<RoundReadout>,Vec<crate::learned_output::QueryEndpoint>),String> {
+    let mut readouts=Vec::with_capacity(episode.rounds.len());let mut endpoints=Vec::new();
+    for (index,frame) in episode.rounds.iter().enumerate() {
+        let retained=frame.retained.answer();
+        let candidates=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&frame.pointers,
+            &frame.output,&frame.conditional_tokens,Some(&retained));
+        let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}
+            else{model.boundary_pair_scorer.forward(&candidates,&vec![false;candidates.scored_roles.len()])};
+        let first=endpoints.len();
+        let prepared=crate::learned_output::prepare_head_batch_observed(model,config,plan,pairs,context,&frame.output,
+            &frame.circuit,&frame.supplied,&candidates,&boundary,documents,provided,None,Some(&retained),Some(&mut endpoints))?;
+        let round=first_round+index+1;for endpoint in &mut endpoints[first..] {endpoint.round=round;}
+        if spans_only {
+            let mentions=crate::mentions_first::mention_union(context,documents,&[],&retained,config.denoiser.refinement_steps)?
+                .iter().map(|mention|ByteSpan::new(mention.raw_start,mention.raw_end).map_err(|error|error.to_string()))
+                .collect::<Result<Vec<_>,_>>()?;
+            readouts.push(RoundReadout {round,facts:Vec::new(),mentions});
+        }else{
+            let decisions=crate::learned_output::decide_outputs(model,config,plan,context,&candidates,&prepared,false)?;
+            let facts=prepared.fact_rows.iter().enumerate().map(|(index,fact)| {
+                Ok(RoundFact {query:fact.query,
+                    subject_span:fact.subject_span.map(|(start,end)|ByteSpan::new(start,end)).transpose().map_err(|error|error.to_string())?,
+                    object_span:fact.object_span.map(|(start,end)|ByteSpan::new(start,end)).transpose().map_err(|error|error.to_string())?,
+                    predicate_id:config.ontology.labels[decisions.labels[index]].clone(),emitted:decisions.emitted[index]})
+            }).collect::<Result<Vec<_>,String>>()?;
+            let mut mentions=prepared.link_batch.mentions().iter().map(|mention|ByteSpan::new(mention.byte_start,mention.byte_end)
+                .map_err(|error|error.to_string())).collect::<Result<Vec<_>,_>>()?;
+            mentions.sort_by_key(|span|(span.start(),span.end()));mentions.dedup();
+            readouts.push(RoundReadout {round,facts,mentions});
+        }
+    }
+    Ok((readouts,endpoints))
 }
 
 #[cfg(test)]

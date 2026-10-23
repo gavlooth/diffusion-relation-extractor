@@ -1,7 +1,6 @@
 //! Fixed call-one target tracking for retained answers and observed next-proposal outcomes.
 use super::*;
 use dre_relations::learned_output::{KnownBinaryTargets,binary_bce};
-use dre_relations::remask::REFINEMENT_ROUNDS;
 use dre_relations::training::query_chain::QueryRefinement;
 
 pub(super) const POLICY_METRIC_COLUMNS:usize=33;
@@ -16,6 +15,14 @@ impl Correctness {
 pub(super) struct QueryGoldFields {
     flat:usize,row:usize,first_token:usize,end_token:usize,
     relations:Vec<usize>,spans:[Vec<(usize,usize)>;2],evidence:Vec<(usize,usize)>,observed:[bool;4],weights:[f32;4],
+}
+impl QueryGoldFields {
+    pub(super) fn spans_only(&mut self) {
+        self.relations.clear();self.evidence.clear();self.weights[0]=0.0;self.weights[3]=0.0;
+    }
+    pub(super) fn relations_only(&mut self) {
+        self.spans=[Vec::new(),Vec::new()];self.weights[1]=0.0;self.weights[2]=0.0;
+    }
 }
 #[derive(Clone,Debug)]
 struct Prediction {relation:Option<usize>,spans:[Option<(usize,usize)>;2],evidence:Option<(usize,usize)>}
@@ -86,6 +93,13 @@ impl BinarySelection {
         if weight==0.0 {return;}
         self.indices.push(index);self.labels.push(f32::from(label));self.weights.push(weight);
     }
+    fn normalize_documents(&mut self,documents:&[(usize,usize)])->usize {
+        assert_eq!(documents.len(),self.weights.len());
+        let mut mass=BTreeMap::<(usize,usize),f32>::new();
+        for (&document,&weight) in documents.iter().zip(&self.weights) {*mass.entry(document).or_default()+=weight;}
+        for (weight,document) in self.weights.iter_mut().zip(documents) {*weight/=mass[document];}
+        mass.len()
+    }
     fn counts(&self)->(usize,usize) {(self.labels.len(),self.labels.iter().filter(|&&label|label==1.0).count())}
     fn loss(self,logits:Tensor<1>)->Tensor<1> {
         if self.indices.is_empty() {return Tensor::zeros([1],&logits.device());}
@@ -100,9 +114,9 @@ impl BinarySelection {
 pub(super) struct RefinementObjective {
     pub acceptance:Tensor<1>,pub replacement:Tensor<1>,pub keep_outcome:Tensor<1>,pub remask_outcome:Tensor<1>,
     pub known:[usize;4],pub positive:[usize;4],
-    pub acceptance_known:[[usize;4];8],pub acceptance_positive:[[usize;4];8],
-    pub replacement_known:[[usize;4];8],pub replacement_positive:[[usize;4];8],
-    pub outcome_known:[[[usize;6];2];7],pub outcome_positive:[[[usize;6];2];7],
+    pub acceptance_known:Vec<[usize;4]>,pub acceptance_positive:Vec<[usize;4]>,
+    pub replacement_known:Vec<[usize;4]>,pub replacement_positive:Vec<[usize;4]>,
+    pub outcome_known:Vec<[[usize;6];2]>,pub outcome_positive:Vec<[[usize;6];2]>,
     /// policy6, taken6, flips6, eligible6, accepted4, replaced4, real slots1.
     pub metric_counts:Tensor<2>,
 }
@@ -123,17 +137,30 @@ fn metric_counts(refinement:&QueryRefinement,slot_valid:&Tensor<2>)->Tensor<2> {
 
 pub(super) fn objective(refinement:&QueryRefinement,context:&SourcePointerContext,slots:&dre_relations::SlotTensors,
     gold:&[QueryGoldFields],profile_context:profile::Context)->Result<RefinementObjective,String> {
-    if refinement.rounds.len()!=REFINEMENT_ROUNDS {return Err("refinement training requires exactly eight live calls".into());}
-    if refinement.rounds.iter().enumerate().any(|(round,output)|output.outcome_logits.is_some()!=(round+1<REFINEMENT_ROUNDS)) {
-        return Err("outcome logits must exist only after calls one through seven".into());
+    objective_impl(refinement,context,slots,gold,profile_context,false)
+}
+
+/// A5 gives each document equal loss mass independently of its source-query or entity-pair count.
+pub(super) fn document_objective(refinement:&QueryRefinement,context:&SourcePointerContext,slots:&dre_relations::SlotTensors,
+    gold:&[QueryGoldFields],profile_context:profile::Context)->Result<RefinementObjective,String> {
+    objective_impl(refinement,context,slots,gold,profile_context,true)
+}
+
+fn objective_impl(refinement:&QueryRefinement,context:&SourcePointerContext,slots:&dre_relations::SlotTensors,
+    gold:&[QueryGoldFields],profile_context:profile::Context,normalize_documents:bool)->Result<RefinementObjective,String> {
+    let rounds=refinement.rounds.len();
+    if rounds==0 {return Err("refinement training requires at least one live call".into());}
+    if refinement.rounds.iter().enumerate().any(|(round,output)|output.outcome_logits.is_some()!=(round+1<rounds)) {
+        return Err("outcome logits must exist only between calls in the same query layout".into());
     }
     let device=context.h_final.device();let [b,m,_]=refinement.rounds[0].argmaxes.dims();let stride=b*m;
     let metrics=metric_counts(refinement,&slots.slot_valid);
-    let mut acceptance_known=[[0;4];8];let mut acceptance_positive=acceptance_known;
-    let mut replacement_known=[[0;4];8];let mut replacement_positive=replacement_known;
-    let mut outcome_known=[[[0;6];2];7];let mut outcome_positive=outcome_known;
+    let mut acceptance_known=vec![[0;4];rounds];let mut acceptance_positive=acceptance_known.clone();
+    let mut replacement_known=vec![[0;4];rounds];let mut replacement_positive=replacement_known.clone();
+    let mut outcome_known=vec![[[0;6];2];rounds-1];let mut outcome_positive=outcome_known.clone();
     let mut acceptance=BinarySelection::default();let mut replacement=BinarySelection::default();
     let mut outcomes:[BinarySelection;2]=std::array::from_fn(|_|BinarySelection::default());
+    let mut selection_documents:[Vec<(usize,usize)>;4]=std::array::from_fn(|_|Vec::new());
     if !gold.is_empty() {
         let read_profile=profile::begin("refinement_target_tracking_readback",profile_context);
         debug_assert!(gold.iter().all(|gold|gold.flat<stride&&gold.flat<=i32::MAX as usize));
@@ -150,9 +177,9 @@ pub(super) fn objective(refinement:&QueryRefinement,context:&SourcePointerContex
         let owner_count=gold.len();
         for (owner,gold) in gold.iter().enumerate() {
             let row=|round:usize| {let first=(round*owner_count+owner)*36;&choices[first..first+36]};
-            let correctness_by_round:[[Correctness;4];8]=std::array::from_fn(|round|
-                correctness(gold,&prediction(context,gold,&row(round)[..11])));
-            for round in 0..8 {
+            let correctness_by_round= (0..rounds).map(|round|
+                correctness(gold,&prediction(context,gold,&row(round)[..11]))).collect::<Vec<_>>();
+            for round in 0..rounds {
                 let values=row(round);let current=correctness_by_round[round];
                 let retained=correctness(gold,&prediction(context,gold,&values[11..22]));
                 for role in 0..4 {
@@ -161,16 +188,18 @@ pub(super) fn objective(refinement:&QueryRefinement,context:&SourcePointerContex
                     if values[22+role]==0 {
                         if let Some(label)=current[role].label() {
                             acceptance.push(base+role,label,gold.weights[role]);
+                            selection_documents[0].push((gold.row,gold.first_token));
                             acceptance_known[round][role]+=1;acceptance_positive[round][role]+=usize::from(label);
                         }
                     }else if discordant(&values[..11],&values[11..22],role) {
                         if let Some(label)=replacement_label(current[role],retained[role]) {
                             replacement.push(base+4+role,label,gold.weights[role]);
+                            selection_documents[1].push((gold.row,gold.first_token));
                             replacement_known[round][role]+=1;replacement_positive[round][role]+=usize::from(label);
                         }
                     }
                 }
-                if round==7 {continue;}
+                if round+1==rounds {continue;}
                 for field in 0..6 {
                     if (1..=4).contains(&field)&&gold.observed[field-1] {continue;}
                     let role=field_role(field);
@@ -178,13 +207,17 @@ pub(super) fn objective(refinement:&QueryRefinement,context:&SourcePointerContex
                     let Some(label)=correctness_by_round[round+1][role].label() else {continue;};
                     let arm=usize::from(values[26+field]!=0);
                     outcomes[arm].push((round*stride+gold.flat)*12+field*2+arm,label,gold.weights[role]);
+                    selection_documents[2+arm].push((gold.row,gold.first_token));
                     outcome_known[round][arm][field]+=1;outcome_positive[round][arm][field]+=usize::from(label);
                 }
             }
         }
     }
     let [keep,remask]=outcomes;
-    let selections=[acceptance,replacement,keep,remask];
+    let mut selections=[acceptance,replacement,keep,remask];
+    let document_counts=if normalize_documents {
+        std::array::from_fn(|index|selections[index].normalize_documents(&selection_documents[index]) as f64)
+    }else{[1.0;4]};
     let counts=selections.each_ref().map(|selection|selection.counts());
     let known=counts.map(|(known,_)|known);let positive=counts.map(|(_,positive)|positive);
     let loss_profile=profile::begin("refinement_acceptance_outcome_losses",profile::Context {supervised:Some(known.iter().sum()),..profile_context});
@@ -193,10 +226,10 @@ pub(super) fn objective(refinement:&QueryRefinement,context:&SourcePointerContex
     let outcome_logits=(known[2]+known[3]>0).then(||Tensor::cat(refinement.rounds.iter()
         .filter_map(|round|round.outcome_logits.as_ref().map(|logits|logits.clone().flatten::<1>(0,2))).collect(),0));
     let [acceptance,replacement,keep,remask]=selections;
-    let acceptance=if known[0]==0 {Tensor::zeros([1],&device)}else{acceptance.loss(acceptance_logits.as_ref().unwrap().clone())};
-    let replacement=if known[1]==0 {Tensor::zeros([1],&device)}else{replacement.loss(acceptance_logits.unwrap())};
-    let keep_outcome=if known[2]==0 {Tensor::zeros([1],&device)}else{keep.loss(outcome_logits.as_ref().unwrap().clone())};
-    let remask_outcome=if known[3]==0 {Tensor::zeros([1],&device)}else{remask.loss(outcome_logits.unwrap())};
+    let acceptance=if known[0]==0 {Tensor::zeros([1],&device)}else{acceptance.loss(acceptance_logits.as_ref().unwrap().clone())*document_counts[0]};
+    let replacement=if known[1]==0 {Tensor::zeros([1],&device)}else{replacement.loss(acceptance_logits.unwrap())*document_counts[1]};
+    let keep_outcome=if known[2]==0 {Tensor::zeros([1],&device)}else{keep.loss(outcome_logits.as_ref().unwrap().clone())*document_counts[2]};
+    let remask_outcome=if known[3]==0 {Tensor::zeros([1],&device)}else{remask.loss(outcome_logits.unwrap())*document_counts[3]};
     profile::finish(loss_profile,|buffers| {buffers.push(acceptance.clone());buffers.push(replacement.clone());
         buffers.push(keep_outcome.clone());buffers.push(remask_outcome.clone());});
     Ok(RefinementObjective {acceptance,replacement,keep_outcome,remask_outcome,known,positive,acceptance_known,acceptance_positive,
@@ -340,5 +373,19 @@ mod tests {
             for (index,value) in values.into_iter().enumerate() {if index!=taken {assert_eq!(value,0.0);}}
         }
         assert!(refinement.rounds[7].outcome_logits.is_none());
+    }
+
+    #[test]
+    fn exp004_a5_policy_reduction_normalizes_known_actions_per_document_cpu() {
+        let device=Device::ndarray().autodiff();let logits=Tensor::<1>::from_floats([0.0,2.0,2.0,2.0],&device).require_grad();
+        let mut selection=BinarySelection::default();
+        selection.push(0,true,1.0);for index in 1..4 {selection.push(index,false,1.0);}
+        let documents=selection.normalize_documents(&[(0,0),(0,1),(0,1),(0,1)]);
+        assert_eq!(documents,2);assert_eq!(selection.weights,vec![1.0,1.0/3.0,1.0/3.0,1.0/3.0]);
+        let loss=selection.loss(logits.clone())*documents as f64;
+        let expected=std::f32::consts::LN_2+(1.0f32+2.0f32.exp()).ln();
+        assert!((host(loss.clone())[0]-expected).abs()<1e-6);
+        let gradients=loss.backward();let gradients=host(logits.grad(&gradients).unwrap());
+        assert!((gradients[1]*3.0-2.0f32.exp()/(1.0+2.0f32.exp())).abs()<1e-6);
     }
 }

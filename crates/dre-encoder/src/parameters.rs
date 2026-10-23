@@ -135,7 +135,7 @@ impl ParameterCounts {
         self.stages.iter().filter(|stage| stage.kind == kind).map(|stage| stage.operator).sum()
     }
 
-    /// Sum over every oHC part: source/relay initialization, the 15 stage wrappers and both readouts.
+    /// Sum over source/relay initialization, all block wrappers and both readouts.
     pub fn ohc_total(&self) -> usize {
         self.stream_init + self.relay_init + self.stages.iter().map(|stage| stage.ohc).sum::<usize>() + self.early_readout + self.final_readout
     }
@@ -157,7 +157,7 @@ impl fmt::Display for ParameterCounts {
         for kind in OperatorKind::ALL {
             line(f, &format!("{} operators ({})", kind.name(), kind.letter()), self.operator_total(kind))?;
         }
-        line(f, "oHC (init, 15 stages, readouts)", self.ohc_total())?;
+        line(f, &format!("oHC (init, {} blocks, readouts)", self.stages.len()), self.ohc_total())?;
         line(f, "  source stream init", self.stream_init)?;
         line(f, "  relay stream init", self.relay_init)?;
         for stage in &self.stages {

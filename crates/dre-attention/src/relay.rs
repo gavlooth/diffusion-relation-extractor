@@ -111,9 +111,9 @@ impl LocalGlobalRelayAttention {
 }
 
 fn source_windowed_attention(q:Tensor<4>,k:Tensor<4>,v:Tensor<4>,relay_k:Tensor<4>,relay_v:Tensor<4>,layout:&BatchLayout)->Tensor<4> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "cpu-oracle"))]
     if q.clone().inner().device()==Device::ndarray() {
-        return crate::relay_tests::burn_source_oracle(q,k,v,relay_k,relay_v,layout);
+        return crate::oracle::burn_source_oracle(q,k,v,relay_k,relay_v,layout);
     }
     crate::relay_attention_kernel::run_relay_windowed_attention(q,k,v,relay_k,relay_v,layout).0
 }

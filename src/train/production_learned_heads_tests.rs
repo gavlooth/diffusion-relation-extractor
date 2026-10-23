@@ -628,3 +628,22 @@ fn exp004_root_provided_onehot_fact_features_and_real_head_gradients_are_finite_
     for (name,input) in groups {assert!(input.grad(&gradients).is_none(),"{name} must remain detached from Fact supervision");}
     assert!(fixture.streams.grad(&gradients).is_none());
 }
+
+#[test]
+fn exp004_a5_fact_reduction_weights_documents_not_pair_counts_cpu() {
+    let device=Device::ndarray().autodiff();
+    let logits=Tensor::<1>::from_floats([0.0,10.0,-5.0],&device).require_grad();
+    let targets=KnownBinaryTargets {labels:vec![1.0,f32::NAN,0.0,1.0],weights:vec![1.0,0.0,1.0,1.0]};
+    let (losses,soft)=document_binary_losses(logits.clone(),&targets,&[(0,0),(0,1),(0,1)],true);
+    assert_eq!(losses.len(),2);assert_eq!(soft.len(),2);
+    let binary=|values:Tensor<1>,labels|dre_relations::learned_output::binary_bce_soft_f1(values,
+        &KnownBinaryTargets {labels,weights:vec![1.0;2]});
+    let first=dre_relations::learned_output::binary_bce_soft_f1(logits.clone().slice([0..1]),
+        &KnownBinaryTargets {labels:vec![1.0],weights:vec![1.0]});
+    let second=binary(logits.clone().slice([1..3]),vec![0.0,1.0]);
+    let actual=sum_document_losses(&losses,&device);
+    assert!((host(actual.clone())[0]-host(first.total+second.total)[0]).abs()<1e-6,
+        "a document with twice as many known pair rows receives the same document weight");
+    assert!((host(sum_document_losses(&soft,&device))[0]-host(first.soft_f1+second.soft_f1)[0]).abs()<1e-6);
+    let gradients=actual.backward();assert!(host(logits.grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));
+}

@@ -14,6 +14,8 @@ mod learned_heads;
 mod remask_targets;
 #[path="production_refinement_rng.rs"]
 mod refinement_rng;
+#[path="production_mentions_first.rs"]
+mod mentions_first;
 
 pub(super) const POLICY_METRIC_COLUMNS:usize=remask_targets::POLICY_METRIC_COLUMNS;
 
@@ -26,9 +28,12 @@ pub(crate) struct JointObjective {
     /// Diagnostic only: same physical-mode/document-weighted sum as the Fact loss, not a pooled F1.
     pub fact_output_soft_f1:Tensor<1>,
     pub head_known:[usize;8],pub head_positive:[usize;8],pub tokens:usize,pub slots:usize,
-    pub acceptance_known:[[usize;4];8],pub acceptance_positive:[[usize;4];8],
-    pub replacement_known:[[usize;4];8],pub replacement_positive:[[usize;4];8],
-    pub outcome_known:[[[usize;6];2];7],pub outcome_positive:[[[usize;6];2];7],pub policy_metric_counts:Tensor<2>,
+    pub acceptance_known:Vec<[usize;4]>,pub acceptance_positive:Vec<[usize;4]>,
+    pub replacement_known:Vec<[usize;4]>,pub replacement_positive:Vec<[usize;4]>,
+    pub outcome_known:Vec<[[usize;6];2]>,pub outcome_positive:Vec<[[usize;6];2]>,pub policy_metric_counts:Tensor<2>,
+    pub mention_head_bce:Tensor<1>,pub mention_head_byte:Tensor<1>,pub mention_head_positive:usize,pub mention_head_negative:usize,
+    /// Head-only, retained-only, overlap, union, and linked entity counts before any gold substitution.
+    pub predicted_bank_counts:[usize;5],
     pub policy_assignment_mismatches:usize,pub policy_assignment_queries:usize,
     pub matched:usize,pub overflow:usize,pub unavailable:usize,pub supervised:usize,
     pub unavailable_mentions:usize,
@@ -37,15 +42,21 @@ pub(crate) struct JointObjective {
 
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
+        Self::zero_rounds(device,tokens,8)
+    }
+    fn zero_rounds(device:&Device,tokens:usize,rounds:usize)->Self {
         let zero=||Tensor::zeros([1],device);
         Self {total:zero(),relation:zero(),evidence:zero(),pointer:zero(),mention:zero(),energy:zero(),
             boundary_pair:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),
             acceptance:zero(),replacement:zero(),keep_outcome:zero(),remask_outcome:zero(),
             coupling:zero(),coupling_known_queries:0,
             fact_output_soft_f1:zero(),
-            head_known:[0;8],head_positive:[0;8],acceptance_known:[[0;4];8],acceptance_positive:[[0;4];8],
-            replacement_known:[[0;4];8],replacement_positive:[[0;4];8],outcome_known:[[[0;6];2];7],outcome_positive:[[[0;6];2];7],
-            policy_metric_counts:Tensor::zeros([8,POLICY_METRIC_COLUMNS],device),policy_assignment_mismatches:0,policy_assignment_queries:0,
+            head_known:[0;8],head_positive:[0;8],acceptance_known:vec![[0;4];rounds],acceptance_positive:vec![[0;4];rounds],
+            replacement_known:vec![[0;4];rounds],replacement_positive:vec![[0;4];rounds],
+            outcome_known:vec![[[0;6];2];rounds-1],outcome_positive:vec![[[0;6];2];rounds-1],
+            policy_metric_counts:Tensor::zeros([rounds,POLICY_METRIC_COLUMNS],device),policy_assignment_mismatches:0,policy_assignment_queries:0,
+            mention_head_bce:zero(),mention_head_byte:zero(),mention_head_positive:0,mention_head_negative:0,
+            predicted_bank_counts:[0;5],
             tokens,slots:0,matched:0,overflow:0,unavailable:0,unavailable_mentions:0,supervised:0,
             proposed_documents:0,provided_documents:0}
     }
@@ -66,7 +77,8 @@ fn provided_episode(example:&ProductionExample,step:usize,rng_seed:u64)->bool {
 }
 
 pub(super) fn phase2_slot_count(example:&ProductionExample,config:&RelationExtractorConfig,step:usize,rng_seed:u64)->usize {
-    if provided_episode(example,step,rng_seed) {example.candidate_pairs.len()}
+    if config.is_a5() {config.denoiser.source_queries.count(example.tokenized.len())}
+    else if provided_episode(example,step,rng_seed) {example.candidate_pairs.len()}
     else {config.denoiser.source_queries.count(example.tokenized.len())}
 }
 
@@ -233,7 +245,11 @@ fn first_nan_in_refinement(refinement:&dre_relations::training::query_chain::Que
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    physical:&PlannedMicrobatch,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,logical_documents:usize,device:&Device)->Result<JointObjective,String> {
+    physical:&PlannedMicrobatch,step:usize,rng_seed:u64,consumed_tokens:u64,occurrence_offset:usize,pad:u32,
+    logical_documents:usize,device:&Device)->Result<JointObjective,String> {
+    if config.is_a5() {
+        return mentions_first::objective(model,config,examples,physical,step,rng_seed,consumed_tokens,occurrence_offset,pad,logical_documents,device);
+    }
     if let Some(empty)=empty_partial_batch(examples,physical,device) {return Ok(empty);}
     let placement=&physical.placement;
     let real_documents=placement.iter().map(Vec::len).sum::<usize>();

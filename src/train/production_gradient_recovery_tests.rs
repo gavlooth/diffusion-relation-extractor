@@ -459,7 +459,7 @@ fn exp004_excluded_nonfinite_batch_keeps_weights_adam_and_next_loader_batch_cpu(
         old_options:json!({}),new_options:json!({}),remaining_tokens:10_000,phase2_steps:100,
         initial_learning_rate:1e-4,
         token_learning_rate:Some(crate::train::production_checkpoint::TokenLearningRateSchedule {
-            start_consumed_tokens:0,peak_learning_rate:2e-4,warmup_tokens:1000}),
+            start_consumed_tokens:0,peak_learning_rate:2e-4,warmup_tokens:1000,a5_parameter_groups:None}),
         continue_learning_rate:false,
     });
     state.loader=serde_json::to_value(before).unwrap();

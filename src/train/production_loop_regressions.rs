@@ -149,7 +149,7 @@ fn replay_step(mut model:RelationExtractor,mut optimizer:ModuleOptimizer,config:
     let examples=loader.next_batch(2).unwrap();assert!(!examples.is_empty());
     let physical=phase2_plans(&examples,config,&state.packing,state.next_step,state.rng_seed).unwrap();assert_eq!(physical.len(),1);
     device.seed(seed(state.rng_seed,state.next_step,0));
-    let objective=phase2_objective(&model,config,&examples,&physical[0],state.next_step,state.rng_seed,0,3,examples.len(),device).unwrap();
+    let objective=phase2_objective(&model,config,&examples,&physical[0],state.next_step,state.rng_seed,state.consumed_tokens,0,3,examples.len(),device).unwrap();
     let loss=objective.total;
     let parts=host(Tensor::cat(vec![loss.clone().inner(),objective.relation.inner(),objective.evidence.inner(),
         objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),objective.boundary_pair.inner(),
@@ -473,7 +473,7 @@ fn experiment_lr_restart_is_token_indexed_cpu() {
         remaining_tokens:1000,phase2_steps:10,initial_learning_rate:2e-5,
         continue_learning_rate:false,
         token_learning_rate:Some(super::super::production_checkpoint::TokenLearningRateSchedule {
-            start_consumed_tokens:5000,peak_learning_rate:2e-4,warmup_tokens:100,
+            start_consumed_tokens:5000,peak_learning_rate:2e-4,warmup_tokens:100,a5_parameter_groups:None,
         }),
     });
     for (tokens,expected) in [(5000,2e-5),(5050,1.1e-4),(5100,2e-4),(5550,1.1e-4),(6000,2e-5),(6100,2e-5)] {
@@ -518,7 +518,7 @@ fn experiment_lr_continuation_preserves_token_curve_without_new_warmup_cpu() {
         old_options:Value::Null,new_options:Value::Null,remaining_tokens:1000,phase2_steps:100,
         initial_learning_rate:2e-5,continue_learning_rate:false,
         token_learning_rate:Some(super::super::production_checkpoint::TokenLearningRateSchedule {
-            start_consumed_tokens:5000,peak_learning_rate:2e-4,warmup_tokens:100,
+            start_consumed_tokens:5000,peak_learning_rate:2e-4,warmup_tokens:100,a5_parameter_groups:None,
         }),
     });
     options.experiment_learning_rate_continue=true;

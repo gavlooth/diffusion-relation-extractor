@@ -9,10 +9,13 @@ license.workspace = true
 [features]
 default = []
 cuda = ["burn/cuda", "dre-core/cuda"]
+cpu-oracle = ["burn/ndarray"]
 
 [dependencies]
 burn.workspace = true
 dre-core.workspace = true
+dre-attention.workspace = true
+dre-encoder.workspace = true
 rand = "=0.9.5"
 cubecl = { version = "=0.11.0", features = ["stdlib"] }
 serde = { version = "=1.0.229", features = ["derive"] }
@@ -25,5 +28,6 @@ caseless = "=0.2.2"
 
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray"] }
+dre-attention = { workspace = true, features = ["cpu-oracle"] }
 # Fixture tokenizer for `byte_fallback_offsets`.
 dre-text.workspace = true

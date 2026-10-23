@@ -58,6 +58,36 @@ pub(super) fn exploration_flips(config:&RelationExtractorConfig,examples:&[Produ
     Tensor::from_data(TensorData::new(flips,[rounds,batch,slots,fields]),device)
 }
 
+/// Stateless A5 streams use logical document occurrences and global rounds, never physical rows.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn window_flips(config:&RelationExtractorConfig,examples:&[ProductionExample],documents:&[PackedDocument],
+    plan:&SlotPlan,update:usize,occurrence_offset:usize,first_round:usize,end_round:usize,device:&Device)->Tensor<4> {
+    assert!(first_round<end_round&&end_round<=config.denoiser.refinement_steps);
+    let [rounds,batch,slots,fields]=[end_round-first_round-1,plan.batch(),plan.slots_per_row(),REMASK_FIELDS];
+    let mut values=vec![0.0;rounds*batch*slots*fields];
+    for document in documents.iter().filter(|document|!document.queries.is_empty()) {
+        let key=stream_seed(config.train.refinement_exploration_seed,update,occurrence_offset+document.example,
+            &examples[document.example],if first_round==0 {1}else{2});
+        for (local,query) in document.queries.clone().enumerate() {
+            for round in 0..rounds {for field in 0..fields {
+                let action=[local as u64,(first_round+round) as u64,field as u64].into_iter().fold(key,extend_key);
+                values[((round*batch+document.row)*slots+query)*fields+field]=
+                    f32::from(flip(action,config.train.refinement_exploration_probability));
+            }}
+        }
+    }
+    Tensor::from_data(TensorData::new(values,[rounds,batch,slots,fields]),device)
+}
+
+pub(super) fn stream_seed(seed:u64,update:usize,occurrence:usize,example:&ProductionExample,stream:u64)->u64 {
+    extend_key(example_key(seed,update,occurrence,document_key(example)),stream)
+}
+
+/// The committed source-token clock changes only after a successful optimizer update.
+pub(super) fn gold_bank(example:&ProductionExample,seed:u64,update:usize,occurrence:usize,continuation_tokens:u64)->bool {
+    flip(stream_seed(seed,update,occurrence,example,3),if continuation_tokens<1_000_000 {0.5}else{0.25})
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

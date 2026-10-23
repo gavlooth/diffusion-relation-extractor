@@ -259,8 +259,8 @@ pub(crate) fn entity_graph_attention(q: burn::Tensor<3>, k: burn::Tensor<3>, v: 
     }
     // CPU unit tests retain the complete graph through the existing exact masked-attention oracle.
     // Production execution continues through fused CSR attention without a dense adjacency allocation.
-    #[cfg(test)]
-    if q.device()==burn::tensor::Device::ndarray() {
+    #[cfg(any(test,feature="cpu-oracle"))]
+    if q.clone().inner().device()==burn::tensor::Device::ndarray() {
         let (batch,slots_per_row)=(slots.batch,slots.slots_per_row);
         let offsets=slots.graph_offsets.to_data().try_to_vec_as::<i32>().expect("CPU graph offsets");
         let edges=slots.graph_edges.to_data().try_to_vec_as::<i32>().expect("CPU graph edges");

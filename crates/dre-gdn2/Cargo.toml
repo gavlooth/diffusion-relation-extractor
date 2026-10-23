@@ -9,6 +9,8 @@ license.workspace = true
 [features]
 default = []
 cuda = ["burn/cuda", "dre-core/cuda"]
+# Opt-in differentiable ndarray recurrence for dependent CPU tests.
+cpu-oracle = ["burn/ndarray"]
 
 [dependencies]
 burn.workspace = true

@@ -169,13 +169,19 @@ pub struct RetainedSnapshot {
     pub value: Tensor<3, Int>,
     pub age: Tensor<3>,
     pub factor_stats: Tensor<3>,
+    pub relation_posterior: Tensor<3>,
 }
 impl RetainedSnapshot {
+    pub fn answer(&self)->RetainedAnswer {
+        RetainedAnswer {filled:self.filled.clone(),value:self.value.clone(),age:self.age.clone(),
+            factor_stats:self.factor_stats.clone(),relation_posterior:self.relation_posterior.clone()}
+    }
     pub fn slot_view(&self, row: usize, slots: std::ops::Range<usize>) -> Self {
         Self {filled:self.filled.clone().slice([row..row+1,slots.clone()]),
             value:self.value.clone().slice([row..row+1,slots.clone()]),
             age:self.age.clone().slice([row..row+1,slots.clone()]),
-            factor_stats:self.factor_stats.clone().slice([row..row+1,slots])}
+            factor_stats:self.factor_stats.clone().slice([row..row+1,slots.clone()]),
+            relation_posterior:self.relation_posterior.clone().slice([row..row+1,slots])}
     }
 }
 
@@ -197,16 +203,18 @@ impl RetainedAnswer {
             factor_stats:Tensor::zeros([b,m,RETAINED_STATS],device),relation_posterior:Tensor::zeros([b,m,relations],device)}
     }
     pub fn snapshot(&self)->RetainedSnapshot {
-        RetainedSnapshot {filled:self.filled.clone(),value:self.value.clone(),age:self.age.clone(),factor_stats:self.factor_stats.clone()}
+        RetainedSnapshot {filled:self.filled.clone(),value:self.value.clone(),age:self.age.clone(),factor_stats:self.factor_stats.clone(),
+            relation_posterior:self.relation_posterior.clone()}
     }
     pub fn slot_view(&self,row:usize,slots:std::ops::Range<usize>)->Self {
         let compact=self.snapshot().slot_view(row,slots.clone());
         Self {filled:compact.filled,value:compact.value,age:compact.age,factor_stats:compact.factor_stats,
             relation_posterior:self.relation_posterior.clone().slice([row..row+1,slots])}
     }
-    pub(crate) fn age_one_call(&mut self) {
+    pub(crate) fn age_one_call(&mut self,horizon:usize) {
+        assert!(horizon>0);
         let autodiff=self.age.device().is_autodiff();
-        self.age=(self.age.clone().inner()+1.0/REFINEMENT_ROUNDS as f64)
+        self.age=(self.age.clone().inner()+1.0/horizon as f64)
             .mask_fill(self.filled.clone().inner().bool_not(),0.0);
         if autodiff {self.age=self.age.clone().autodiff();}
     }
@@ -293,15 +301,24 @@ pub struct RefinementDecider {
     hidden: usize,
 }
 impl RefinementDecider {
+    /// Append two independent copies of the last A4 row under its original parameter ID.
+    pub fn grow_a4_rounds(mut self)->Self {
+        assert_eq!(self.round_embedding.weight.dims()[0],8);
+        let value=self.round_embedding.weight.val();
+        let last=value.clone().slice([7..8]);
+        self.round_embedding.weight=burn::module::Param::initialized(self.round_embedding.weight.id,
+            Tensor::cat(vec![value,last.clone(),last],0).detach()).set_require_grad(true);
+        self
+    }
     pub fn new(hidden:usize,rounds:usize,device:&Device)->Self {
-        assert!(hidden>0);assert_eq!(rounds,REFINEMENT_ROUNDS,"refinement uses exactly eight calls");
+        assert!(hidden>0);assert!(rounds>0,"refinement needs a positive horizon");
         Self {mlp:LearnedOutputMlp::new(hidden+REMASK_FEATURES+LEARNED_OUTPUT_WIDTH,device),
             acceptance_output:LinearConfig::new(LEARNED_OUTPUT_WIDTH,RETAINED_FIELDS*2).init(device),
             outcome_output:LinearConfig::new(LEARNED_OUTPUT_WIDTH,REMASK_FIELDS*2).with_initializer(Initializer::Zeros).init(device),
             round_embedding:EmbeddingConfig::new(rounds,LEARNED_OUTPUT_WIDTH).init(device),hidden}
     }
     fn project(&self,hidden:Tensor<3>,features:Tensor<3>,round:usize,projection:&Linear,outputs:usize)->Tensor<3> {
-        assert!(round<REFINEMENT_ROUNDS);let [b,m,h]=hidden.dims();assert_eq!(h,self.hidden);
+        assert!(round<self.round_embedding.weight.dims()[0]);let [b,m,h]=hidden.dims();assert_eq!(h,self.hidden);
         assert_eq!(features.dims(),[b,m,REMASK_FEATURES]);
         let rounds=Tensor::<2,Int>::full([b,m],round as i32,&hidden.device());
         let embedded=self.round_embedding.forward(rounds);
@@ -313,7 +330,7 @@ impl RefinementDecider {
         self.project(hidden,features,round,&self.acceptance_output,RETAINED_FIELDS*2)
     }
     pub fn outcomes(&self,hidden:Tensor<3>,features:Tensor<3>,round:usize)->Tensor<3> {
-        assert!(round+1<REFINEMENT_ROUNDS,"the last call has no next-proposal action");
+        assert!(round+1<self.round_embedding.weight.dims()[0],"the last call has no next-proposal action");
         self.project(hidden,features,round,&self.outcome_output,REMASK_FIELDS*2)
     }
 }
@@ -400,7 +417,7 @@ mod tests {
         let (accepted,replaced)=retained.update(&frame,&stats,&accept,&eligible);
         assert_eq!(host(&accepted),vec![1.0;4]);assert_eq!(host(&replaced),vec![0.0;4]);
         assert_eq!(host(&retained.relation_posterior),vec![0.7,0.3]);
-        let original=retained.snapshot();retained.age_one_call();
+        let original=retained.snapshot();retained.age_one_call(REFINEMENT_ROUNDS);
         frame.choices=Tensor::from_data(TensorData::new(vec![1i32,0,1,1,1,0,0,1,1,1,1],[1,1,11]),&device);
         let (accepted,replaced)=retained.update(&frame,&Tensor::ones([1,1,90],&device),&accept,&eligible);
         assert_eq!(host(&accepted),vec![0.0;4]);assert_eq!(host(&replaced),vec![0.0;4]);
@@ -463,6 +480,37 @@ mod tests {
         for tensor in [&output.annotations.relation,&output.annotations.evidence_start,&output.annotations.evidence_end,&hidden] {
             let gradient=host(&tensor.grad(&gradients).unwrap());assert!(gradient.iter().all(|value|value.is_finite()));
             assert!(gradient[2..].iter().all(|&value|value==0.0));
+        }
+    }
+}
+
+#[cfg(test)]
+mod horizon_tests {
+    use super::*;
+    #[test]
+    fn a5_round_rows_keep_original_ids_copy_last_values_and_train_both_new_rows_cpu() {
+        let device=Device::ndarray().autodiff();device.seed(20261023);
+        let original=RefinementDecider::new(2,8,&device);
+        let old_id=original.round_embedding.weight.id;
+        let old=original.round_embedding.weight.val().to_data().try_to_vec_as::<f32>().unwrap();
+        let mut grown=original.grow_a4_rounds();
+        grown.mlp.first_dropout.prob=0.0;grown.mlp.second_dropout.prob=0.0;
+        assert_eq!(grown.round_embedding.weight.id,old_id);
+        let value=grown.round_embedding.weight.val().to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(&value[..8*512],old.as_slice());
+        assert_eq!(&value[8*512..9*512],&old[7*512..8*512]);
+        assert_eq!(&value[9*512..10*512],&old[7*512..8*512]);
+        let output=|round|grown.acceptance(Tensor::full([1,1,2],0.3,&device),Tensor::full([1,1,REMASK_FEATURES],0.2,&device),round).square().sum();
+        let gradients=(output(8)+output(9)).backward();
+        let gradient=grown.round_embedding.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(gradient[..8*512].iter().all(|&value|value==0.0));
+        assert!(gradient[8*512..9*512].iter().any(|value|value.abs()>1e-8));
+        assert!(gradient[9*512..10*512].iter().any(|value|value.abs()>1e-8));
+        for (horizon,expected) in [(8,0.125f32),(10,0.1)] {
+            let mut retained=RetainedAnswer::empty(1,1,2,&device);
+            retained.filled=Tensor::from_data(TensorData::new(vec![true;4],[1,1,4]),&device);
+            retained.age_one_call(horizon);
+            assert_eq!(retained.age.to_data().try_to_vec_as::<f32>().unwrap(),vec![expected;4]);
         }
     }
 }

@@ -420,6 +420,41 @@ pub struct WidenedParameter {
 }
 
 #[derive(Debug,Serialize)]
+pub struct ExtendedEmbedding {
+    pub name:String,
+    pub param_id:u64,
+    pub source_shape:Vec<usize>,
+    pub shape:Vec<usize>,
+    pub copied_row:usize,
+}
+
+/// Preserve the eight imported rows byte-for-byte; new weight rows copy row seven,
+/// while their Adam moments are positive zero and retain the tensor's original Adam time.
+fn extend_embedding_tensor(tensor:PackedTensor,extension:&ExtendedEmbedding,copy_row:bool)->Result<PackedTensor,String> {
+    if extension.source_shape.len()!=2||extension.shape.len()!=2
+        ||extension.source_shape[0]!=8||extension.shape[0]!=10
+        ||extension.source_shape[1]!=extension.shape[1]||extension.copied_row!=7
+        ||tensor.shape.as_slice()!=extension.source_shape.as_slice()
+        ||tensor.param_id!=Some(extension.param_id)
+        ||!matches!(tensor.dtype,DType::F16|DType::BF16|DType::F32|DType::Flex32|DType::F64) {
+        return Err(format!("invalid source tensor for embedding extension: {}",tensor.name));
+    }
+    let (name,dtype,_,param_id,bytes)=tensor.into_parts().map_err(|error|error.to_string())?;
+    let row_bytes=extension.source_shape[1].checked_mul(dtype.size()).ok_or("embedding row size overflows")?;
+    let expected=8usize.checked_mul(row_bytes).ok_or("embedding source size overflows")?;
+    let capacity=10usize.checked_mul(row_bytes).ok_or("embedding destination size overflows")?;
+    if bytes.len()!=expected {return Err(format!("invalid embedding bytes: {name}"));}
+    let mut extended=Vec::with_capacity(capacity);
+    extended.extend_from_slice(&bytes);
+    if copy_row {
+        let row=&bytes[7*row_bytes..];
+        extended.extend_from_slice(row);
+        extended.extend_from_slice(row);
+    } else {extended.resize(capacity,0);}
+    Ok(PackedTensor::new(name,dtype,extension.shape.clone(),param_id,Bytes::from_bytes_vec(extended)))
+}
+
+#[derive(Debug,Serialize)]
 pub struct CircuitImportReport {
     pub source:PathBuf,
     pub output:PathBuf,
@@ -584,6 +619,302 @@ pub fn import_v3_bundle(source:&Path,output:&Path,device:&Device)->Result<Circui
     result
 }
 
+#[derive(Debug,Serialize)]
+pub struct RemappedParameter {
+    pub source_name:String,
+    pub name:String,
+    pub param_id:u64,
+}
+
+#[derive(Debug,Serialize)]
+pub struct InitializedParameter {
+    pub tensor:ImportedTensor,
+    pub initialization:String,
+    pub copied_from:Vec<String>,
+}
+
+#[derive(Debug,Serialize)]
+pub struct MentionImportReport {
+    pub source:PathBuf,
+    pub output:PathBuf,
+    pub source_learned_output_policy:&'static str,
+    pub source_manifest_sha256:String,
+    pub model:ImportEvent,
+    pub optimizer:OptimizerImportEvent,
+    pub remapped_parameters:Vec<RemappedParameter>,
+    pub extended_embeddings:Vec<ExtendedEmbedding>,
+    pub initialized_parameters:Vec<InitializedParameter>,
+    pub mention_inventory:Value,
+    pub next_step:usize,
+    pub consumed_tokens:u64,
+    pub learning_rate:f64,
+    pub loader_preserved:bool,
+    /// Every original A4 schedule entry is unchanged; the declared A5 segment is appended separately.
+    pub schedule_preserved:bool,
+    /// Original loader, counters and resume fields are unchanged apart from the declared schedule append.
+    pub resume_preserved:bool,
+    pub appended_learning_rate_schedule:super::production_checkpoint::ScheduleChange,
+}
+
+/// Measure the immutable training shards recorded by the A4 loader using its phase-2 eligibility.
+/// A missing corpus is an import error, not a reason to guess a span width or proposal density.
+fn a5_mention_inventory(resume:&ResumeState,tokenizer:&dre_text::SentencePieceTokenizer,source_config:&RelationExtractorConfig)
+    ->Result<(dre_relations::mention_head::MentionHeadConfig,Value),BundleError> {
+    use std::io::{BufRead,BufReader};
+    use dre_relations::mention_head::{MentionHeadConfig,MentionInventoryBuilder};
+    let saved=resume.loader.get("shards").ok_or_else(||BundleError::Format(
+        "v4 import requires the source loader's checksummed prepared training shards for mention inventory".into()))?;
+    let shards:Vec<super::production_data::Shard>=serde_json::from_value(saved.clone())
+        .map_err(|error|BundleError::Format(format!("invalid source training shard inventory: {error}")))?;
+    if shards.is_empty() {return Err(BundleError::Format("v4 import has no prepared training shards".into()));}
+    let shard_bytes=serde_json::to_vec(&shards).map_err(|error|BundleError::Format(error.to_string()))?;
+    let data_identity=dre_text::source::sha256_hex(&dre_text::source::sha256(&shard_bytes));
+    let mut inventory=MentionInventoryBuilder::new(&tokenizer.model_sha256_hex(),&data_identity)
+        .map_err(BundleError::Format)?;
+    let mut paths=BTreeSet::new();
+    let labels=source_config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+    let recovery:super::production_recovery::RecoveryJournal=resume.loader.get("allocation_recovery")
+        .map(|value|serde_json::from_value(value.clone())).transpose()
+        .map_err(|error|BundleError::Format(format!("invalid source allocation recovery: {error}")))?
+        .unwrap_or_default();
+    let mut skipped=BTreeMap::from([
+        ("over_encoder_max_tokens",0u64),
+        ("no_annotated_candidates_unknown_not_negative",0),
+        ("allocator_refusal_single_document",0),
+    ]);
+    for shard in &shards {
+        let path=std::fs::canonicalize(&shard.path).map_err(|error|BundleError::Io(shard.path.clone(),error.to_string()))?;
+        if !paths.insert(path.clone()) {
+            return Err(BundleError::Format(format!("duplicate prepared training shard: {}",shard.path.display())));
+        }
+        let actual=super::checkpoint_bundle::checksum(&path)?;
+        if actual!=shard.sha256 {
+            return Err(BundleError::Checksum {file:path.display().to_string(),expected:shard.sha256.clone(),actual});
+        }
+        let file=std::fs::File::open(&path).map_err(|error|BundleError::Io(path.clone(),error.to_string()))?;
+        if file.metadata().map_err(|error|BundleError::Io(path.clone(),error.to_string()))?.len()!=shard.bytes {
+            return Err(BundleError::Format(format!("prepared training shard size differs: {}",path.display())));
+        }
+        let mut records=0u64;
+        for line in BufReader::new(file).lines() {
+            let line=line.map_err(|error|BundleError::Io(path.clone(),error.to_string()))?;
+            let record:crate::data::Record=serde_json::from_str(&line)
+                .map_err(|error|BundleError::Json(path.clone(),error.to_string()))?;
+            if record.split!="train"||record.source!=shard.source||record.language!=shard.language {
+                return Err(BundleError::Format(format!("prepared training record source/language/split differs: {}",record.id)));
+            }
+            records+=1;
+            let Some(example)=super::production_data::prepare_example(record,tokenizer,&labels,source_config.encoder.max_tokens)
+                .map_err(BundleError::Format)? else {
+                *skipped.get_mut("over_encoder_max_tokens").expect("known skip reason")+=1;
+                continue;
+            };
+            if example.candidate_pairs.is_empty()&&example.record.source!="redocred" {
+                *skipped.get_mut("no_annotated_candidates_unknown_not_negative").expect("known skip reason")+=1;
+                continue;
+            }
+            if !recovery.skipped_documents.is_empty()&&recovery.skipped_documents.contains_key(
+                &super::production_recovery::document_identity(&example)) {
+                *skipped.get_mut("allocator_refusal_single_document").expect("known skip reason")+=1;
+                continue;
+            }
+            let record=&example.record;
+            let tokenized=&example.tokenized;
+            let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
+            let spans:Vec<_>=record.entities.iter().flat_map(|entity|entity.mentions.iter().map(|span|(span.start,span.end))).collect();
+            inventory.observe(&record.source,&record.language,&record.split,&record.text,&offsets,&spans)
+                .map_err(BundleError::Format)?;
+        }
+        if records!=shard.records {
+            return Err(BundleError::Format(format!("prepared training shard record count differs: {}",path.display())));
+        }
+    }
+    let inventory=inventory.finish();
+    let width=inventory.recommended_max_width.ok_or_else(||BundleError::Format(
+        "training mention inventory cannot satisfy the required width coverage".into()))?;
+    let rho=inventory.recommended_rho.ok_or_else(||BundleError::Format(
+        "training mention inventory has no usable mention-density measurement".into()))?;
+    let config=MentionHeadConfig::new(width).with_rho(rho);
+    let value=serde_json::json!({"training_shards":shards,"measurement":inventory,
+        "eligibility":{"phase":2,"encoder_max_tokens":source_config.encoder.max_tokens,
+            "candidate_rule":"annotated candidates or Re-DocRED","allocation_rule":"saved loader excluded documents"},
+        "skipped":skipped,
+        "width_rule":"smallest covering 99.9% pooled and 99.5% per source/language; all mentions for strata below 1000",
+        "density_rule":"1.5 times training p99.9 unique mentions per token",
+        "quantile_rule":"nearest rank ceil(p*n) in ascending order, including ties; empty distributions unavailable",
+        "top_k_rule":"threshold then min(valid candidates,max(32,ceil(rho*tokens))); deterministic raw start/end and token-representation ties"});
+    Ok((config,value))
+}
+
+/// Explicit A4-to-A5 conversion. Native loading still checks the architecture saved in each bundle.
+/// Every old ID, Adam step and resume counter survives; only new parameters use lazy zero Adam state.
+pub fn import_v4_bundle(source:&Path,output:&Path,device:&Device)->Result<MentionImportReport,BundleError> {
+    let source=std::fs::canonicalize(source).map_err(|error|BundleError::Io(source.to_owned(),error.to_string()))?;
+    let parent=output.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let parent=std::fs::canonicalize(parent).map_err(|error|BundleError::Io(parent.to_owned(),error.to_string()))?;
+    let name=output.file_name().ok_or_else(||BundleError::Format("v4 import needs a new output directory name".into()))?;
+    let output=parent.join(name);
+    if output.exists()||output.starts_with(&source) {
+        return Err(BundleError::Format("v4 import requires a new output directory outside the immutable source bundle".into()));
+    }
+    let manifest=verified_bundle_manifest(&source)?;
+    if manifest.ablation_switches.get("learned_output_policy").map(String::as_str)!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
+        return Err(BundleError::Format("explicit v4 import requires a learned_output_heads_v4 A4 source".into()));
+    }
+    let members:BTreeSet<_>=manifest.files.iter().map(|entry|entry.file.as_str()).collect();
+    for entry in std::fs::read_dir(&source).map_err(|error|BundleError::Io(source.clone(),error.to_string()))? {
+        let entry=entry.map_err(|error|BundleError::Io(source.clone(),error.to_string()))?;
+        let file_type=entry.file_type().map_err(|error|BundleError::Io(entry.path(),error.to_string()))?;
+        let name=entry.file_name();
+        let name=name.to_str().ok_or_else(||BundleError::Format("non-UTF-8 source member".into()))?;
+        if !file_type.is_file()||(name!=MANIFEST_FILE&&!members.contains(name)) {
+            return Err(BundleError::Format(format!("source member {name} is not a checksummed regular file")));
+        }
+    }
+    if !members.contains(OPTIMIZER_FILE)||!members.contains(RESUME_FILE) {
+        return Err(BundleError::Format("v4 import requires checksummed optimizer and resume records".into()));
+    }
+    let mut resume=read_resume(&source)?;
+    if resume.nonfinite_gradient_batch.is_some() {
+        return Err(BundleError::Format("v4 import refuses a source with a pending non-finite-gradient record".into()));
+    }
+    if manifest.optimizer_steps!=resume.next_step||manifest.phase!=resume.phase() {
+        return Err(BundleError::Format("v4 manifest and resume training positions differ".into()));
+    }
+    if resume.phase()!=2||resume.phase1_finished_at.is_none() {
+        return Err(BundleError::Format("v4 import requires phase 2 with a recorded actual phase-1 finish".into()));
+    }
+    let Bundle {config:source_config,mut model,tokenizer,tokenizer_files,..}=
+        super::checkpoint_bundle::load_bundle(&source,device)?;
+    if source_config.model!=EXP004_MODEL||source_config.learned_output_policy!=crate::config::LEARNED_OUTPUT_POLICY {
+        return Err(BundleError::Config("v4 import requires the strict A4 architecture".into()));
+    }
+    let (mention_config,mention_inventory)=a5_mention_inventory(&resume,&tokenizer,&source_config)?;
+    let mut config=source_config.grow_a4(mention_config,resume.consumed_tokens)
+        .map_err(|error|BundleError::Config(error.to_string()))?;
+    config.mentions_first.inventory=Some(mention_inventory.clone());
+    resume.start_a5_learning_rate(&config,&source).map_err(BundleError::Config)?;
+    let source_tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).and_then(Reader::into_tensors)
+        .map_err(|error|BundleError::Weights(error.to_string()))?;
+    let mut source_info=BTreeMap::new();
+    let mut source_ids=BTreeSet::new();
+    let loaded_headers:BTreeMap<_,_>=model.collect(None,None,false).into_iter()
+        .map(|tensor|(tensor.name,(tensor.shape,tensor.dtype,tensor.param_id))).collect();
+    if loaded_headers.len()!=source_tensors.len()||source_tensors.iter().any(|tensor|
+        loaded_headers.get(&tensor.name)!=Some(&(tensor.shape.clone(),tensor.dtype,tensor.param_id))) {
+        return Err(BundleError::Weights("A4 source parameters differ from the strict source model's shapes, dtypes or IDs".into()));
+    }
+    for tensor in &source_tensors {
+        let id=tensor.param_id.ok_or_else(||BundleError::Weights(format!("A4 parameter has no ID: {}",tensor.name)))?;
+        if !source_ids.insert(id)||source_info.insert(tensor.name.clone(),tensor_info(tensor)?).is_some() {
+            return Err(BundleError::Weights(format!("duplicate A4 parameter name or ID: {}",tensor.name)));
+        }
+    }
+    let mut extended_embeddings=Vec::new();
+    for name in ["denoiser.step_embedding.weight","refinement_decider.round_embedding.weight"] {
+        let tensor=source_info.get(name).ok_or_else(||BundleError::Weights(format!("A4 source lacks {name}")))?;
+        if tensor.shape!=[8,512] {return Err(BundleError::Weights(format!("invalid A4 round embedding shape: {name}")));}
+        extended_embeddings.push(ExtendedEmbedding {name:name.into(),param_id:tensor.param_id.expect("checked ID"),
+            source_shape:tensor.shape.clone(),shape:vec![10,512],copied_row:7});
+    }
+    device.seed(super::production_loop::seed(resume.rng_seed,resume.next_step,usize::MAX-1));
+    let (encoder,growth)=model.encoder.grow_a4(&source_config.encoder,device)
+        .map_err(|error|BundleError::Config(error.to_string()))?;
+    model.encoder=encoder;
+    model.denoiser=model.denoiser.grow_a4_rounds();
+    model.refinement_decider=model.refinement_decider.grow_a4_rounds();
+    let mut head=config.mention_head.as_ref().expect("A5 config has a mention head").init(device);
+    head.initialize_byte_queries(&model.denoiser.pointer_head);
+    model.mention_head=Some(head);
+    let mut renamed=BTreeMap::new();
+    let mut remapped_parameters=Vec::new();
+    for retained in &growth.retained {
+        let source_name=format!("encoder.{}",retained.old_path);
+        let name=format!("encoder.{}",retained.new_path);
+        if source_name!=name {
+            renamed.insert(retained.id.val(),(source_name.clone(),name.clone()));
+            remapped_parameters.push(RemappedParameter {source_name,name,param_id:retained.id.val()});
+        }
+    }
+    let copied:BTreeMap<_,_>=growth.initialized.iter().map(|parameter|
+        (format!("encoder.{}",parameter.path),parameter.copied_from.as_ref().map(|path|format!("encoder.{path}")))).collect();
+    let destination=model.collect(None,None,false);
+    let mut destination_ids=BTreeSet::new();
+    let mut retained_param_ids=BTreeMap::new();
+    let mut initialized_param_ids=BTreeMap::new();
+    let mut initialized_parameters=Vec::new();
+    for tensor in &destination {
+        let id=tensor.param_id.ok_or_else(||BundleError::Weights(format!("A5 parameter has no ID: {}",tensor.name)))?;
+        if !destination_ids.insert(id) {return Err(BundleError::Weights(format!("duplicate A5 parameter ID: {id}")));}
+        if source_ids.contains(&id) {
+            let old=renamed.get(&id).map_or(tensor.name.as_str(),|(old,_)|old.as_str());
+            let info=source_info.get(old).ok_or_else(||BundleError::Weights(format!("retained parameter changed name: {}",tensor.name)))?;
+            let shape=extended_embeddings.iter().find(|extension|extension.param_id==id)
+                .map_or(info.shape.as_slice(),|extension|extension.shape.as_slice());
+            if info.param_id!=Some(id)||tensor.shape.as_slice()!=shape {
+                return Err(BundleError::Weights(format!("retained A4 shape or ID changed: {}",tensor.name)));
+            }
+            retained_param_ids.insert(tensor.name.clone(),id);
+        } else {
+            if !tensor.name.starts_with("mention_head.")&&!copied.contains_key(&tensor.name) {
+                return Err(BundleError::Weights(format!("undeclared new A5 parameter: {}",tensor.name)));
+            }
+            let mut copied_from:Vec<_>=copied.get(&tensor.name).and_then(Option::as_ref).cloned().into_iter().collect();
+            let initialization=match tensor.name.as_str() {
+                "mention_head.start_byte_query.weight"=>{
+                    copied_from=vec!["denoiser.pointer_head.subject_start_byte_query.weight".into(),
+                        "denoiser.pointer_head.object_start_byte_query.weight".into()];
+                    "mean_of_start_byte_projections"
+                },
+                "mention_head.end_byte_query.weight"=>{
+                    copied_from=vec!["denoiser.pointer_head.subject_end_byte_query.weight".into(),
+                        "denoiser.pointer_head.object_end_byte_query.weight".into()];
+                    "mean_of_end_byte_projections"
+                },
+                _ if !copied_from.is_empty()=>"copied_values_fresh_id",
+                _ if tensor.name.contains(".ohc.")=>"identity_oHC_write_scale_zero_mixer_columns_8_to_16_zero_mix_bias_zero_mix_scale_0.01",
+                _ if tensor.name.starts_with("mention_head.")=>"mention_head_initializer",
+                _=>"encoder_growth_initializer",
+            };
+            initialized_parameters.push(InitializedParameter {tensor:tensor_info(tensor)?,
+                initialization:initialization.into(),copied_from});
+            initialized_param_ids.insert(tensor.name.clone(),id);
+        }
+    }
+    if retained_param_ids.len()!=source_info.len() {
+        return Err(BundleError::Weights("A5 import did not retain every A4 parameter".into()));
+    }
+    let model_event=ImportEvent {source_model:source_config.model,model:crate::config::A5_MODEL,
+        learned_output_policy:crate::config::A5_LEARNED_OUTPUT_POLICY,retained_names:retained_param_ids.keys().cloned().collect(),
+        missing_names:initialized_param_ids.keys().cloned().collect(),unused_names:Vec::new(),retained_param_ids,initialized_param_ids,
+        retained_parameter_count:source_info.values().map(|info|info.elements).sum(),unused_parameter_count:0,
+        source_unused_tensors:Vec::new(),calibration_reused:false,removed_legacy_config_self_conditioning:None,
+        removed_legacy_manifest_self_conditioning_converged_at:None,resume_migration:None,parameter_inventory:Some(model.parameter_inventory())};
+    let source_manifest_sha256=super::checkpoint_bundle::checksum(&source.join(MANIFEST_FILE))?;
+    std::fs::create_dir(&output).map_err(|error|BundleError::Io(output.clone(),error.to_string()))?;
+    let result=(|| {
+        let (optimizer,optimizer_event)=load_optimizer_with_changes(&source.join(OPTIMIZER_FILE),&model,
+            &config.train.optimizer,&output,None,&extended_embeddings,&renamed).map_err(BundleError::Weights)?;
+        if !optimizer_event.removed_param_ids.is_empty()
+            ||optimizer_event.retained_param_ids.iter().any(|id|!source_ids.contains(id)) {
+            return Err(BundleError::Weights("v4 optimizer contains state outside the verified A4 parameter inventory".into()));
+        }
+        save_production_bundle(&output,"latest",&model,&config,&tokenizer_files,&optimizer,&resume,None)?;
+        let report=MentionImportReport {source,output:output.clone(),source_learned_output_policy:crate::config::LEARNED_OUTPUT_POLICY,
+            source_manifest_sha256,model:model_event,optimizer:optimizer_event,remapped_parameters,extended_embeddings,
+            initialized_parameters,mention_inventory,next_step:resume.next_step,consumed_tokens:resume.consumed_tokens,
+            learning_rate:resume.learning_rate(&config.train.optimizer,resume.next_step),
+            loader_preserved:true,schedule_preserved:true,resume_preserved:true,
+            appended_learning_rate_schedule:resume.schedule_changes.last().expect("A5 schedule appended").clone()};
+        let path=output.join("mentions_first_import.json");
+        let bytes=serde_json::to_vec_pretty(&report).map_err(|error|BundleError::Json(path.clone(),error.to_string()))?;
+        std::fs::write(&path,bytes).map_err(|error|BundleError::Io(path,error.to_string()))?;
+        Ok(report)
+    })();
+    if result.is_err() {let _=std::fs::remove_dir_all(&output);}
+    result
+}
+
 /// Native module learning-rate rules do not replace any optimizer group or its moments.
 pub fn module_learning_rate(head_lr: f64, encoder_peak: f64, head_peak: f64) -> ModuleLearningRate {
     assert!(head_lr.is_finite() && head_lr >= 0.0 && encoder_peak.is_finite() && encoder_peak >= 0.0
@@ -656,6 +987,12 @@ fn load_optimizer_in<M: Module>(path: &Path, model: &M, config: &OptimizerConfig
 
 fn load_optimizer_with_widening<M:Module>(path:&Path,model:&M,config:&OptimizerConfig,scratch_root:&Path,
     widening:Option<&WidenedParameter>)->Result<(ModuleOptimizer,OptimizerImportEvent),String> {
+    load_optimizer_with_changes(path,model,config,scratch_root,widening,&[],&BTreeMap::new())
+}
+
+fn load_optimizer_with_changes<M:Module>(path:&Path,model:&M,config:&OptimizerConfig,scratch_root:&Path,
+    widening:Option<&WidenedParameter>,extensions:&[ExtendedEmbedding],
+    renamed:&BTreeMap<u64,(String,String)>)->Result<(ModuleOptimizer,OptimizerImportEvent),String> {
     let mut current=BTreeMap::new();
     for tensor in model.collect(None,None,false) {
         if let Some(id)=tensor.param_id
@@ -671,8 +1008,12 @@ fn load_optimizer_with_widening<M:Module>(path:&Path,model:&M,config:&OptimizerC
     for (key,value) in source.metadata() {
         let id = record_id(key)?;
         if let Some((name,_))=model.get(&id) {
-            if !value.is_empty() && value!=name {return Err(format!("optimizer parameter {id} belongs to {value}, not {name}"));}
-            retained.insert(id);metadata.insert(key.clone(),value.clone());
+            let source_name=renamed.get(&id).map_or(name.as_str(),|(old,new)| {
+                debug_assert_eq!(new,name);
+                old.as_str()
+            });
+            if !value.is_empty() && value!=source_name {return Err(format!("optimizer parameter {id} belongs to {value}, not {source_name}"));}
+            retained.insert(id);metadata.insert(key.clone(),if value.is_empty() {value.clone()} else {name.clone()});
         }
         else { removed.insert(id); }
     }
@@ -696,6 +1037,11 @@ fn load_optimizer_with_widening<M:Module>(path:&Path,model:&M,config:&OptimizerC
                     return Err(format!("unexpected widened Adam tensor {}",tensor.name));
                 }
                 widen_decider_tensor(tensor,widening)?
+            } else if let Some(extension)=extensions.iter().find(|extension|extension.param_id==id) {
+                if tensor.name!=format!("{id}.momentum.moment_1")&&tensor.name!=format!("{id}.momentum.moment_2") {
+                    return Err(format!("unexpected extended Adam tensor {}",tensor.name));
+                }
+                extend_embedding_tensor(tensor,extension,false)?
             } else {tensor};
             tensors.push(tensor);
         } else { removed.insert(id); }
@@ -1194,3 +1540,7 @@ mod tests {
 #[cfg(test)]
 #[path="production_refinement_import_tests.rs"]
 mod refinement_import_tests;
+
+#[cfg(test)]
+#[path="production_mentions_import_tests.rs"]
+mod mention_import_tests;

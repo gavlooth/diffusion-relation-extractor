@@ -10,6 +10,7 @@ use dre_text::source::{sha256, sha256_hex};
 use crate::extract::{EntityMentions, Extraction, ExtractionMode, Extractor, SpanInput};
 use crate::train::checkpoint_bundle::{TOKENIZER_CONFIG_FILE, WEIGHTS_FILE};
 use crate::train::production_data::{LoaderConfig, ProductionExample, fixed_native_validation};
+pub use super::mention_bank::MentionBankCoverage;
 
 /// Cohort seed is independent of every evaluated checkpoint's training seed.
 pub const COHORT_SEED: u64 = 20261015;
@@ -24,7 +25,7 @@ pub struct Options {
 }
 
 // Named integer counters remain auditable in per-document JSON and additive under resampling.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
     pub tp: u64, pub fp: u64, pub fn_: u64,
     pub span_matched: u64, pub span_gold: u64, pub decoded_spans: u64,
@@ -66,6 +67,8 @@ pub struct DocumentScore {
     pub refinement:crate::extract::RefinementDiagnostics,
     #[serde(default)]
     pub(super) proposed_slot_diagnostics:super::slot_diagnostics::SlotDiagnostics,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub mention_bank:Option<MentionBankCoverage>,
 }
 fn digest(bytes:&[u8])->String {sha256_hex(&sha256(bytes))}
 pub(super) fn record_digest(example:&ProductionExample)->String {
@@ -213,6 +216,87 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
     c
 }
 
+/// Diagnostic denominators are independent of native relation scoring and its FN partition.
+#[derive(Debug,Clone,Default,Serialize,Deserialize)]
+pub struct EndpointCoverage {
+    pub gold_mentions:u64,pub all_query_mentions_matched:u64,pub inventory_mentions_matched:u64,
+    pub excluded_only_mentions:u64,pub retained_no_relation_only_mentions:u64,pub zero_mass_only_mentions:u64,
+    pub one_none_role_mentions:u64,pub gold_entities:u64,pub all_query_entities_covered:u64,pub inventory_entities_covered:u64,
+    pub gold_pairs:u64,pub all_query_pairs_covered:u64,pub inventory_pairs_covered:u64,pub same_query_pairs_covered:u64,
+    pub queries:u64,pub subject_none:u64,pub object_none:u64,pub retained_no_relation_rows:u64,pub zero_mass_rows:u64,
+}
+impl EndpointCoverage {
+    pub(super) fn add(&mut self,other:&Self){
+        macro_rules! add {($($field:ident),*)=>{$(self.$field+=other.$field;)*};}
+        add!(gold_mentions,all_query_mentions_matched,inventory_mentions_matched,excluded_only_mentions,
+            retained_no_relation_only_mentions,zero_mass_only_mentions,one_none_role_mentions,gold_entities,
+            all_query_entities_covered,inventory_entities_covered,gold_pairs,all_query_pairs_covered,
+            inventory_pairs_covered,same_query_pairs_covered,queries,subject_none,object_none,retained_no_relation_rows,zero_mass_rows);
+    }
+    pub fn report(&self)->Value{
+        json!({"counts":self,"all_query_mention_recall":ratio(self.all_query_mentions_matched,self.gold_mentions),
+            "output_inventory_mention_recall":ratio(self.inventory_mentions_matched,self.gold_mentions),
+            "all_query_entity_coverage":ratio(self.all_query_entities_covered,self.gold_entities),
+            "output_inventory_entity_coverage":ratio(self.inventory_entities_covered,self.gold_entities),
+            "all_query_ordered_pair_coverage":ratio(self.all_query_pairs_covered,self.gold_pairs),
+            "output_inventory_ordered_pair_coverage":ratio(self.inventory_pairs_covered,self.gold_pairs),
+            "same_query_ordered_pair_coverage":ratio(self.same_query_pairs_covered,self.gold_pairs)})
+    }
+}
+/// Count real endpoints, including a chosen role whose counterpart is NONE. No SlotReport input.
+pub(super) fn endpoint_coverage(example:&ProductionExample,endpoints:&[&crate::learned_output::QueryEndpoint],
+    inventory:&BTreeSet<(usize,usize)>,no_relation:usize,mention_width:Option<Option<usize>>)->EndpointCoverage{
+    let eligible=|span:(usize,usize)|mention_width.is_none_or(|width|{
+        let actual=crate::text::raw_to_tokens(example.tokenized.tokens(),dre_text::ByteSpan::new(span.0,span.1).expect("gold span"))
+            .map(|tokens|tokens.end-tokens.start);
+        actual==width
+    });
+    let gold:BTreeSet<_>=example.record.entities.iter().flat_map(|entity|entity.mentions.iter()
+        .map(|mention|(mention.start,mention.end))).filter(|&span|eligible(span)).collect();
+    let mut all=BTreeSet::new();let mut retained=BTreeSet::new();let mut zero=BTreeSet::new();let mut one_none=BTreeSet::new();
+    let mut selected_pairs=BTreeSet::new();let mut counts=EndpointCoverage{gold_mentions:gold.len() as u64,..Default::default()};
+    for endpoint in endpoints{
+        counts.queries+=1;counts.subject_none+=u64::from(endpoint.subject_none);counts.object_none+=u64::from(endpoint.object_none);
+        counts.retained_no_relation_rows+=u64::from(endpoint.retained_no_relation);counts.zero_mass_rows+=u64::from(endpoint.zero_mass);
+        for span in [endpoint.subject_span,endpoint.object_span].into_iter().flatten(){
+            all.insert(span);
+            if endpoint.retained_no_relation{retained.insert(span);}
+            if endpoint.zero_mass{zero.insert(span);}
+            if endpoint.subject_none!=endpoint.object_none{one_none.insert(span);}
+        }
+        if let (Some(subject),Some(object))=(endpoint.subject_span,endpoint.object_span)
+            &&(mention_width.is_none()||(gold.contains(&subject)&&gold.contains(&object))){
+            for subject in exact_entity_matches(&example.record,std::iter::once(subject)){
+                for object in exact_entity_matches(&example.record,std::iter::once(object)){selected_pairs.insert((subject,object));}
+            }
+        }
+    }
+    counts.all_query_mentions_matched=gold.intersection(&all).count() as u64;
+    counts.inventory_mentions_matched=gold.intersection(inventory).count() as u64;
+    let absent: BTreeSet<_>=gold.difference(inventory).copied().collect();
+    counts.excluded_only_mentions=absent.iter().filter(|&span|retained.contains(span)||zero.contains(span)).count() as u64;
+    counts.retained_no_relation_only_mentions=absent.intersection(&retained).count() as u64;
+    counts.zero_mass_only_mentions=absent.intersection(&zero).count() as u64;
+    counts.one_none_role_mentions=gold.intersection(&one_none).count() as u64;
+    let mut eligible_entities=BTreeSet::new();let mut all_entities=BTreeSet::new();let mut inventory_entities=BTreeSet::new();
+    for (index,entity) in example.record.entities.iter().enumerate(){
+        let aliases:Vec<_>=entity.mentions.iter().map(|mention|(mention.start,mention.end)).filter(|span|gold.contains(span)).collect();
+        if aliases.is_empty(){continue;}
+        eligible_entities.insert(index);
+        if aliases.iter().any(|span|all.contains(span)){all_entities.insert(index);}
+        if aliases.iter().any(|span|inventory.contains(span)){inventory_entities.insert(index);}
+    }
+    counts.gold_entities=eligible_entities.len() as u64;counts.all_query_entities_covered=all_entities.len() as u64;
+    counts.inventory_entities_covered=inventory_entities.len() as u64;
+    let pairs:BTreeSet<_>=example.gold.iter().filter(|gold|gold.label!=no_relation
+        &&eligible_entities.contains(&gold.subject)&&eligible_entities.contains(&gold.object)).map(|gold|(gold.subject,gold.object)).collect();
+    counts.gold_pairs=pairs.len() as u64;
+    counts.all_query_pairs_covered=pairs.iter().filter(|(s,o)|all_entities.contains(s)&&all_entities.contains(o)).count() as u64;
+    counts.inventory_pairs_covered=pairs.iter().filter(|(s,o)|inventory_entities.contains(s)&&inventory_entities.contains(o)).count() as u64;
+    counts.same_query_pairs_covered=pairs.intersection(&selected_pairs).count() as u64;
+    counts
+}
+
 /// Validation-only exact per-fact scoring; learned groups never lend an endpoint identity.
 pub(super) fn round_counts(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->Vec<[u64;3]>{
     let nr=config.no_relation_label();
@@ -266,20 +350,24 @@ pub(super) fn aggregate(documents:&[&DocumentScore],samples:usize,seed:u64,wall_
     let sum_seconds:f64=times.iter().sum();
     let mut refinement=crate::extract::RefinementDiagnostics::default();let mut rounds=Vec::<[u64;3]>::new();
     let mut slot_diagnostics=super::slot_diagnostics::SlotDiagnostics::default();
+    let mut mention_bank=MentionBankCoverage::default();
     for document in documents{
         refinement.add(&document.refinement);
         slot_diagnostics.add(&document.proposed_slot_diagnostics);
+        if let Some(bank)=&document.mention_bank{mention_bank.add(bank);}
         if rounds.is_empty(){rounds.resize(document.round_counts.len(),[0;3]);}
         if !document.round_counts.is_empty(){assert_eq!(rounds.len(),document.round_counts.len());}
         for (total,document) in rounds.iter_mut().zip(&document.round_counts){for field in 0..3{total[field]+=document[field];}}
     }
-    json!({"documents":documents.len(),"canonical_document_clusters":groups.len(),"counts":total,"metrics":metrics,
+    let mut report=json!({"documents":documents.len(),"canonical_document_clusters":groups.len(),"counts":total,"metrics":metrics,
         "refinement":refinement.report(),"per_round":round_curve(&rounds),
         "proposed_slot_diagnostics":slot_diagnostics.report(),
         "latency":{"document_seconds_sum":sum_seconds,"mean_seconds":if times.is_empty(){0.0}else{sum_seconds/times.len() as f64},
             "p50_seconds":percentile(&times,0.5),"p95_seconds":percentile(&times,0.95),
             "mode_wall_seconds":wall_seconds,"tokens_per_wall_second":wall_seconds.map(|s|total.tokens as f64/s),
-            "gpu_hours":wall_seconds.map(|s|s/3600.0)}})
+            "gpu_hours":wall_seconds.map(|s|s/3600.0)}});
+    if mention_bank.documents>0{report["mention_bank"]=mention_bank.report();}
+    report
 }
 pub(super) fn slices(documents:&[DocumentScore],samples:usize,seed:u64,source:bool)->BTreeMap<String,Value> {
     let mut groups:BTreeMap<String,Vec<&DocumentScore>>=BTreeMap::new();
@@ -313,6 +401,10 @@ pub(super) fn document_map<I: Sync, O: Send>(
 }
 
 pub fn evaluate(options:&Options)->Result<Value,String> {
+    evaluate_with_provided_steps(options,None)
+}
+/// The only non-native horizon here is the labelled equal-eight-call A5 provided diagnostic.
+pub fn evaluate_with_provided_steps(options:&Options,provided_steps:Option<usize>)->Result<Value,String>{
     if !matches!(options.documents,216|1000)||options.bootstrap_samples<100||options.threads==0 {
         return Err("documents must be 216 or 1000; bootstrap >=100; threads positive".into());
     }
@@ -320,6 +412,9 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
     let executable=std::env::current_exe().map_err(|e|e.to_string())?;
     let evaluator_sha256=crate::train::checkpoint_bundle::checksum(&executable).map_err(|e|e.to_string())?;
     let mut extractor=Extractor::from_bundle(&options.bundle).map_err(|e|e.to_string())?;
+    if provided_steps.is_some_and(|steps|steps!=8)||provided_steps.is_some()&&!extractor.config.is_a5(){
+        return Err("provided-step override is only the equal-eight-call A5 validation diagnostic".into());
+    }
     // Temperatures cannot change labels; referee deliberately uses raw configured deployment decisions.
     extractor.calibration=None;
     extractor.record_round_readouts=true;
@@ -337,15 +432,19 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             }).collect()} else {Vec::new()};
             let facts=provided.then(||crate::guidance::record_facts(&example.record));
             let now=Instant::now();
-            let mut extraction=extractor.extract_mode_with_facts(&example.record.id,example.record.text.as_bytes(),
-                provided.then_some(entities.as_slice()),mode,facts.as_deref())
-                .map_err(|e|format!("{name}/{}/{}/{}: {e}",example.record.source,example.record.language,example.record.id))?;
+            let mut extraction=if provided&&provided_steps==Some(8){
+                extractor.extract_provided_diagnostic(&example.record.id,example.record.text.as_bytes(),&entities,facts.as_deref(),8)
+            }else{
+                extractor.extract_mode_with_facts(&example.record.id,example.record.text.as_bytes(),
+                    provided.then_some(entities.as_slice()),mode,facts.as_deref())
+            }.map_err(|e|format!("{name}/{}/{}/{}: {e}",example.record.source,example.record.language,example.record.id))?;
             let seconds=now.elapsed().as_secs_f64();
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
             Ok(DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
                 record_sha256:record_digest(example),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
                 round_counts:round_counts(example,&extraction,&extractor.config),
                 proposed_slot_diagnostics:super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction,&extractor.config),
+                mention_bank:MentionBankCoverage::from_extraction(example,&extraction,extractor.config.no_relation_label()),
                 refinement:extraction.refinement})
         };
         let documents = document_map(&pool, &examples, options.threads, &evaluate_document)?;
@@ -358,7 +457,7 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             let relaxed:Vec<_>=documents.iter().map(|d|DocumentScore {
                 id:d.id.clone(),source:d.source.clone(),language:d.language.clone(),record_sha256:d.record_sha256.clone(),
                 counts:d.boundary_variants[name].clone(),seconds:d.seconds,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),
-                round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default()
+                round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default(),mention_bank:None,
             }).collect();
             let refs:Vec<_>=relaxed.iter().collect();
             boundary_variants.insert(name,aggregate(&refs,options.bootstrap_samples,options.bootstrap_seed,None));
@@ -381,6 +480,10 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":crate::eval::calibration::posterior_policy_sha256(&extractor.config),
         "query_policy":extractor.config.denoiser.source_queries,"cohort":cohort,"modes":modes,
+        "provided_inference":{"kind":if provided_steps.is_some(){"equal_eight_call_a5_diagnostic"}else{"native"},
+            "steps":provided_steps.unwrap_or(extractor.config.denoiser.refinement_steps),
+            "native_steps":extractor.config.denoiser.refinement_steps,"calibration":"not applied",
+            "proposed_mode":"unchanged native computation; override applies only to provided mode"},
         "bootstrap":{"unit":"canonical record hash clusters preserving repeated referee row exposures","samples":options.bootstrap_samples,"seed":options.bootstrap_seed,
             "method":"deterministic percentile cluster bootstrap; same canonical document draws across modes; slice-local resampling",
             "zero_denominator":"zero; empty slices omitted"},
@@ -392,7 +495,7 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             "pair_coverage":"unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",
             "error_buckets":"false-negative triples partition: missing decoded span; endpoints in inventory but not selected together by any query; otherwise wrong relation or learned Fact/Duplicate/hard-projection rejection",
             "output_counters":"query count and actual Boundary NONE, Fact rejection, Duplicate removal and hard repair decisions; no blanket self rejection; not additive to false-negative buckets",
-            "span_recall":"unique exact raw gold mentions represented by decoded query endpoints; provided inputs are diagnostic only",
+            "span_recall":"unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every query; provided inputs are diagnostic only",
             "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}}))
 }
 
@@ -407,7 +510,7 @@ mod tests {
     #[test]
     fn exp004_absolute_bootstrap_keeps_repeated_document_exposures_together() {
         let a=DocumentScore{id:"a".into(),source:"s".into(),language:"en".into(),record_sha256:"a".into(),
-            counts:Counts{tp:1,..Default::default()},seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default()};
+            counts:Counts{tp:1,..Default::default()},seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default(),mention_bank:None};
         let b=DocumentScore{id:"b".into(),record_sha256:"b".into(),counts:Counts{fn_:2,..Default::default()},..a.clone()};
         let report=aggregate(&[&a,&a,&b],2000,17,None);
         assert_eq!(report["documents"],3);
@@ -443,7 +546,7 @@ mod tests {
     #[test]
     fn bootstrap_is_document_clustered_reproducible_and_empty_safe() {
         let d=DocumentScore {id:"x".into(),source:"s".into(),language:"en".into(),record_sha256:"h".into(),seconds:2.0,
-            boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default(),
+            boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default(),mention_bank:None,
             counts:Counts {tp:2,fp:1,fn_:1,span_matched:1,span_gold:4,pair_covered:1,pair_gold:2,tokens:20,..Default::default()}};
         let a=aggregate(&[&d],100,17,Some(2.0));
         assert_eq!(a,aggregate(&[&d],100,17,Some(2.0)));
@@ -494,6 +597,7 @@ mod tests {
                 slot("span_1","span_0","redfm:R")],input_ids:vec![],mode:ExtractionMode::ProposedEntities,
             average_refinement_steps:0.0,slot_steps:vec![],energy_candidates:0,output_diagnostics:OutputDiagnostics{queries:4,..Default::default()},
             diagnostics:None,refinement:Default::default(),round_readouts:Vec::new(),terminal_fact_probabilities:vec![0.1,0.5,0.9,0.8],
+            mention_bank:None,mention_union:Vec::new(),
         };
         let c=score(&example,&extraction,&config,false);
         assert_eq!((c.tp,c.fp,c.fn_,c.span_matched,c.span_gold,c.pair_covered),(1,0,0,2,3,1));

@@ -128,7 +128,7 @@ pub(super) fn replay_objective(objective:JointObjective,component:&str)->Result<
         objective.acceptance.inner(),objective.replacement.inner(),objective.keep_outcome.inner(),objective.remask_outcome.inner(),
         objective.coupling.inner(),
         objective.policy_metric_counts.inner().flatten::<1>(0,1),
-        objective.fact_output_soft_f1.inner()],0));
+        objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner()],0));
     drop(objective.total);
     if values.iter().any(|value|!value.is_finite()) {return Err(format!("nonfinite objective readback: {values:?}"));}
     let index=if component=="total" {0}else{1+COMPONENTS.iter().position(|&name|name==component).unwrap()};
@@ -235,7 +235,7 @@ pub(super) fn component_norms(
                 "batch_hash":hash,"component":component,"microbatch":micro}))?;
             recovery.enter(&hash,state.next_step,physical,examples);
             device.seed(seed(state.rng_seed,state.next_step,micro));
-            let objective=phase2_objective(model,config,examples,physical,state.next_step,state.rng_seed,0,pad,examples.len(),device)?;
+            let objective=phase2_objective(model,config,examples,physical,state.next_step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),device)?;
             let (loss,weighted_loss)=replay_objective(objective,component)?;
             value+=weighted_loss;
             if !loss.is_tracked() {recovery.leave();continue;}

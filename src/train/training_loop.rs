@@ -517,7 +517,8 @@ fn phase2_step(
         // Every term is normalized by the step's document count, so per-document microbatches add up to the
         // same loss as one packed microbatch.
         let group = &documents[*first..first + count];
-        let objective = phase2_objective(model, config, group, physical, step, seed, *first, pad, documents.len(), device)
+        // This fixed-step synthetic trainer has no continuation-token clock; its A5 episodes use the initial mix.
+        let objective = phase2_objective(model, config, group, physical, step, seed, 0, *first, pad, documents.len(), device)
             .map_err(TrainError::Options)?;
         let values = host_f32(Tensor::cat(
             vec![objective.total.clone().inner(), objective.relation.clone().inner(), objective.evidence.clone().inner()],

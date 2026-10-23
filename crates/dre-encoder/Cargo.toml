@@ -1,6 +1,6 @@
 [package]
 name = "dre-encoder"
-description = "Factorized embedding, SwiGLU and the 15-stage oHC backbone"
+description = "Factorized embedding, SwiGLU and strict A4/A5 oHC backbones"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,3 +21,6 @@ dre-gdn2.workspace = true
 
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray"] }
+dre-attention = { workspace = true, features = ["cpu-oracle"] }
+dre-gdn2 = { workspace = true, features = ["cpu-oracle"] }
+serde_json = "=1.0.154"

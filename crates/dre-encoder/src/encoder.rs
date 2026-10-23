@@ -8,7 +8,7 @@ use dre_ohc::{StreamInit, StreamInitConfig};
 
 use crate::backbone::{Backbone15, Backbone15Config, check_widths};
 use crate::embedding::{FactorizedEmbedding, FactorizedEmbeddingConfig};
-use crate::schedule::{Schedule, ScheduleError};
+use crate::schedule::{OperatorKind, Schedule, ScheduleError};
 
 /// Encoder configuration; defaults are the spec §0 / §13 values.
 #[derive(Config, Debug)]
@@ -37,6 +37,14 @@ pub enum EncoderConfigError {
     RelaySlots(usize),
     /// Relay attention has a different local radius than the corrected architecture.
     RelayRadius(usize),
+    /// A5 records cannot use the legacy shared A4 operator settings.
+    MissingBlockConfigs,
+    BlockConfigCount { actual: usize, expected: usize },
+    BlockKind { block: usize, actual: OperatorKind, expected: OperatorKind },
+    BlockDimension { block: usize, field: &'static str, actual: usize, expected: usize },
+    /// Explicit growth accepts only a matching 15-block A4 source.
+    GrowthSource,
+    GrowthParameter { path: String },
 }
 
 impl fmt::Display for EncoderConfigError {
@@ -48,6 +56,12 @@ impl fmt::Display for EncoderConfigError {
             }
             EncoderConfigError::RelaySlots(slots) => write!(f, "relay initialization has {slots} slots; exactly 16 are required"),
             EncoderConfigError::RelayRadius(radius) => write!(f, "relay attention radius is {radius}; exactly 128 is required"),
+            Self::MissingBlockConfigs => write!(f, "A5 requires explicit per-block operator configs"),
+            Self::BlockConfigCount { actual, expected } => write!(f, "{actual} operator configs; expected {expected}"),
+            Self::BlockKind { block, actual, expected } => write!(f, "block {} is {actual:?}; expected {expected:?}", block + 1),
+            Self::BlockDimension { block, field, actual, expected } => write!(f, "block {} {field} is {actual}; expected {expected}", block + 1),
+            Self::GrowthSource => write!(f, "encoder growth requires a matching 15-block A4 source"),
+            Self::GrowthParameter { path } => write!(f, "A4 encoder parameter does not match its config: {path}"),
         }
     }
 }
@@ -74,6 +88,12 @@ impl EncoderConfig {
             max_tokens: self.max_tokens,
         })
     }
+
+    /// Creates the explicit A5 configuration; ordinary A4 config loading never calls this.
+    pub fn grow_a4(&self) -> Result<Self, EncoderConfigError> {
+        self.validate()?;
+        Ok(self.clone().with_backbone(self.backbone.grow_a4()?))
+    }
 }
 
 /// Source banks plus the persistent global relay stream sidecar.
@@ -81,9 +101,9 @@ impl EncoderConfig {
 pub struct EncoderOutput {
     /// oHC readout after stage 5.
     pub h_early: Tensor<3>,
-    /// oHC readout after stage 15.
+    /// oHC readout after the final block.
     pub h_final: Tensor<3>,
-    /// Relay sidecar after stage 15 `[documents,16,4,d]`.
+    /// Relay sidecar after the final block `[documents,16,4,d]`.
     pub relays_final: Tensor<4>,
 }
 

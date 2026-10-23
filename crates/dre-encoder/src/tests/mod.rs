@@ -1,14 +1,13 @@
-//! Encoder acceptance tests (PLAN §7: `embedding_contract`, `swiglu`, `schedule_builder`, `backbone_contract`,
-//! `config_contract`, `module_shapes`, `stream_diversity`, `ohc_gradient_norms`, `packing_equivalence`, plus
-//! forward and backward through the whole encoder). Tests of the whole encoder need the attention and GDN-2 kernels
-//! and run on the Spark GPU (ignored unless `DRE_TEST_GPU=1`); the other tests run on ndarray CPU, and the BF16 oracle
-//! tests have `_cuda` twins.
+//! Encoder acceptance tests. Whole-encoder A5 identity/import tests use the opt-in ndarray operator
+//! oracles through dev-dependencies; normal production builds keep the CubeCL dispatch unchanged.
+//! Historical GPU tests remain ignored unless explicitly selected with their GPU requirement.
 
 mod backbone_contract;
 mod config_contract;
 mod dirty_padding;
 mod embedding_contract;
 mod encoder_gradients;
+mod growth;
 mod module_shapes;
 mod ohc_gradient_norms;
 mod packing_equivalence;

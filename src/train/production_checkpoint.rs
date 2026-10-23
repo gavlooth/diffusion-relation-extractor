@@ -6,6 +6,10 @@ use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use std::sync::LazyLock;
+
+use burn::lr_scheduler::module_lr_scheduler::{ModuleLearningRate,ModuleLrScheduler};
+use burn::module::ParamGroup;
 use burn::optim::ModuleOptimizer;
 use serde::{Deserialize, Serialize};
 
@@ -122,9 +126,90 @@ pub struct TokenLearningRateSchedule {
     pub start_consumed_tokens: u64,
     pub peak_learning_rate: f64,
     pub warmup_tokens: u64,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub a5_parameter_groups:Option<A5ParameterGroups>,
+}
+
+pub const A5_CONTINUATION_TOKENS:u64=20_000_000;
+pub const A5_WARMUP_TOKENS:u64=500_000;
+const A5_PARAMETER_GROUPS:&str="a5_new_encoder_blocks_and_mention_head_v1";
+const A5_RATE_TOKEN_INDEX:&str="source_tokens_through_current_update_v1";
+
+/// The two extended round tables retain their original tensor group and optimizer state.
+#[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct A5ParameterGroups {
+    pub policy:String,
+    pub initialized_peak_learning_rate:f64,
+    pub final_learning_rate_fraction:f64,
+    pub token_index:String,
+}
+
+impl A5ParameterGroups {
+    fn fixed()->Self {
+        Self {policy:A5_PARAMETER_GROUPS.into(),initialized_peak_learning_rate:1e-4,
+            final_learning_rate_fraction:0.1,token_index:A5_RATE_TOKEN_INDEX.into()}
+    }
 }
 
 impl ResumeState {
+    /// Append the A5 continuation segment without changing any old schedule entry or source counter.
+    pub fn start_a5_learning_rate(&mut self,config:&RelationExtractorConfig,source:&Path)->Result<(),String> {
+        let phase1_finished_at=self.phase1_finished_at.filter(|_|self.phase()==2)
+            .ok_or("A5 learning rates require phase 2 with a recorded actual phase-1 finish")?;
+        if !config.is_a5()||config.mentions_first.continuation_start_tokens!=self.consumed_tokens {
+            return Err("A5 learning rates must start at the imported source-token position".into());
+        }
+        if self.schedule_changes.iter().any(|change|change.token_learning_rate.as_ref()
+            .is_some_and(|schedule|schedule.a5_parameter_groups.is_some())) {
+            return Err("A5 continuation learning rates are already recorded".into());
+        }
+        self.schedule_changes.push(ScheduleChange {step:self.next_step,
+            phase1_finished_at,
+            reason:"A5 mentions-first continuation learning rates".into(),checkpoint:source.display().to_string(),
+            old_options:self.recorded_options.clone(),new_options:self.recorded_options.clone(),
+            remaining_tokens:A5_CONTINUATION_TOKENS,
+            phase2_steps:usize::try_from(A5_CONTINUATION_TOKENS).expect("A5 token count fits usize").div_ceil(self.batch_tokens.max(1)),
+            initial_learning_rate:0.0,continue_learning_rate:false,
+            token_learning_rate:Some(TokenLearningRateSchedule {start_consumed_tokens:self.consumed_tokens,
+                peak_learning_rate:1e-5,warmup_tokens:A5_WARMUP_TOKENS,a5_parameter_groups:Some(A5ParameterGroups::fixed())})});
+        self.validate_a5_learning_rate(config)
+    }
+
+    pub fn validate_a5_learning_rate(&self,config:&RelationExtractorConfig)->Result<(),String> {
+        if !config.is_a5() {return Ok(());}
+        let change=self.schedule_changes.iter().rev().find(|change|!change.continue_learning_rate)
+            .ok_or("A5 checkpoint has no continuation learning-rate schedule")?;
+        let schedule=change.token_learning_rate.as_ref().ok_or("A5 continuation requires a token-indexed learning-rate schedule")?;
+        if schedule.start_consumed_tokens!=config.mentions_first.continuation_start_tokens||schedule.peak_learning_rate!=1e-5
+            ||schedule.warmup_tokens!=A5_WARMUP_TOKENS||change.remaining_tokens!=A5_CONTINUATION_TOKENS
+            ||change.initial_learning_rate!=0.0||schedule.a5_parameter_groups.as_ref()!=Some(&A5ParameterGroups::fixed()) {
+            return Err("A5 checkpoint learning-rate schedule differs from its recorded continuation policy".into());
+        }
+        Ok(())
+    }
+
+    /// Include the successful batch's source tokens in A5 warmup so its first update is nonzero.
+    /// Retries use the same batch token count; exclusions never call this optimizer policy.
+    pub fn update_learning_rate(&self,optimizer:&crate::config::OptimizerConfig,step:usize,batch_tokens:usize)->f64 {
+        let a5=self.schedule_changes.iter().rev().find(|change|!change.continue_learning_rate)
+            .and_then(|change|change.token_learning_rate.as_ref()).is_some_and(|schedule|schedule.a5_parameter_groups.is_some());
+        self.learning_rate_at_tokens(optimizer,step,self.consumed_tokens.saturating_add(if a5 {batch_tokens as u64}else{0}))
+    }
+
+    pub fn a5_module_learning_rate(&self,imported_learning_rate:f64)->ModuleLearningRate {
+        let schedule=self.schedule_changes.iter().rev().find(|change|!change.continue_learning_rate)
+            .and_then(|change|change.token_learning_rate.as_ref()).expect("validated A5 token schedule");
+        let groups=schedule.a5_parameter_groups.as_ref().expect("validated A5 parameter groups");
+        static INITIALIZED:LazyLock<ParamGroup>=LazyLock::new(|| {
+            let blocks=dre_encoder::A5_NEW_BLOCKS.map(|index|index.to_string()).join("|");
+            ParamGroup::from_regex(format!(r"^(mention_head\.|encoder\.backbone\.stages\.({blocks})\.)"))
+                .expect("A5 parameter paths")
+        });
+        ModuleLrScheduler::new(imported_learning_rate).with_group((*INITIALIZED).clone(),
+            imported_learning_rate*(groups.initialized_peak_learning_rate/schedule.peak_learning_rate)).step()
+    }
+
     /// An ordinary native resume may enable this policy only when every other recorded option matches.
     pub fn enable_nonfinite_gradient_recovery(&mut self,current:&serde_json::Value)->Result<bool,String> {
         fn enabled(options:&serde_json::Value)->Result<bool,String> {
@@ -276,17 +361,23 @@ impl ResumeState {
     }
 
     pub fn learning_rate(&self, optimizer: &crate::config::OptimizerConfig, step: usize) -> f64 {
+        self.learning_rate_at_tokens(optimizer,step,self.consumed_tokens)
+    }
+
+    fn learning_rate_at_tokens(&self,optimizer:&crate::config::OptimizerConfig,step:usize,consumed_tokens:u64)->f64 {
         match self.schedule_changes.iter().rev().find(|change|!change.continue_learning_rate) {
             Some(change) => {
                 if let Some(schedule)=&change.token_learning_rate {
-                    let elapsed=self.consumed_tokens.saturating_sub(schedule.start_consumed_tokens);
+                    let elapsed=consumed_tokens.saturating_sub(schedule.start_consumed_tokens);
                     if elapsed<schedule.warmup_tokens {
                         return change.initial_learning_rate+(schedule.peak_learning_rate-change.initial_learning_rate)
                             * elapsed as f64/schedule.warmup_tokens as f64;
                     }
                     let progress=(elapsed-schedule.warmup_tokens) as f64
                         / change.remaining_tokens.saturating_sub(schedule.warmup_tokens).max(1) as f64;
-                    let floor=optimizer.learning_rate*optimizer.final_learning_rate_fraction;
+                    let floor=if let Some(groups)=&schedule.a5_parameter_groups {
+                        schedule.peak_learning_rate*groups.final_learning_rate_fraction
+                    }else{optimizer.learning_rate*optimizer.final_learning_rate_fraction};
                     return floor+(schedule.peak_learning_rate-floor)*0.5
                         *(1.0+(std::f64::consts::PI*progress.min(1.0)).cos());
                 }
@@ -384,7 +475,9 @@ pub fn save_production_bundle(
     manifest.ablation_switches.insert("selection_mode".into(),
         serde_json::to_value(resume.selection_mode).expect("mode serializes").as_str().expect("mode string").into());
     manifest.ablation_switches.insert("selection_metric".into(),"native_validation_extraction_rated_pair_f1".into());
-    manifest.ablation_switches.insert("pointer_candidates".into(),"any_source_byte_boundary".into());
+    if !config.is_a5() {
+        manifest.ablation_switches.insert("pointer_candidates".into(),"any_source_byte_boundary".into());
+    }
     manifest.ablation_switches.insert("source_query_formula".into(),format!("max({},ceil(tokens*{}/{}))",
         config.denoiser.source_queries.minimum,config.denoiser.source_queries.density_numerator,
         config.denoiser.source_queries.density_denominator));
@@ -410,3 +503,7 @@ pub fn save_production_bundle(
     File::open(&temp).and_then(|f| f.sync_all()).map_err(|e| error(&temp, e))?;
     commit(&temp, &root.join(name))
 }
+
+#[cfg(test)]
+#[path="production_a5_learning_rate_tests.rs"]
+mod a5_learning_rate_tests;

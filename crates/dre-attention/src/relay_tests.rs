@@ -5,36 +5,7 @@ use dre_core::{BatchLayout, DocumentLayout, gpu_device};
 
 use super::LocalGlobalRelayAttentionConfig;
 
-pub(crate) fn burn_source_oracle(
-    q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, relay_k: Tensor<4>, relay_v: Tensor<4>, layout: &BatchLayout,
-) -> Tensor<4> {
-    let [batch, heads, tokens, width] = q.dims();
-    let mut output = Tensor::zeros([batch, heads, tokens, width], &q.device());
-    let mut document_index = 0usize;
-    for (row, documents) in layout.host.documents_per_row().iter().enumerate() {
-        let mut start = 0usize;
-        for &length in documents {
-            let end = start + length;
-            let source_k = k.clone().slice([row..row + 1, 0..heads, start..end, 0..width]);
-            let source_v = v.clone().slice([row..row + 1, 0..heads, start..end, 0..width]);
-            let global_k = relay_k.clone().slice([document_index..document_index + 1, 0..heads, 0..16, 0..width]);
-            let global_v = relay_v.clone().slice([document_index..document_index + 1, 0..heads, 0..16, 0..width]);
-            let mut rows = Vec::with_capacity(length);
-            for token in 0..length {
-                let query = q.clone().slice([row..row + 1, 0..heads, start + token..start + token + 1, 0..width]);
-                let lo = token.saturating_sub(128);
-                let hi = (token + 129).min(length);
-                let local_k = source_k.clone().slice([0..1, 0..heads, lo..hi, 0..width]);
-                let local_v = source_v.clone().slice([0..1, 0..heads, lo..hi, 0..width]);
-                rows.push(attention(query, Tensor::cat(vec![local_k, global_k.clone()], 2), Tensor::cat(vec![local_v, global_v.clone()], 2), None, None, AttentionModuleOptions::default()));
-            }
-            output = output.slice_assign([row..row + 1, 0..heads, start..end, 0..width], Tensor::cat(rows, 2));
-            document_index += 1;
-            start = end;
-        }
-    }
-    output * layout.valid.clone().reshape([batch, 1, tokens, 1])
-}
+use crate::oracle::burn_source_oracle;
 
 #[test]
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]

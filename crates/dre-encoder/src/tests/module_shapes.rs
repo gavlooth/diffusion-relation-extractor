@@ -17,7 +17,7 @@ use dre_wavelet::WaveletDynConfig;
 
 use super::{Rng, host, layout, random_ids};
 use crate::{
-    Backbone15Config, EncoderConfig, FactorizedEmbeddingConfig, OperatorKind, SwiGluStageConfig, parameter_shapes,
+    Backbone15Config, BlockOperatorConfig, EncoderConfig, FactorizedEmbeddingConfig, OperatorKind, SwiGluStageConfig, module_count, parameter_shapes,
 };
 
 #[derive(Default)]
@@ -139,17 +139,17 @@ impl Expected {
     }
 
     fn backbone(&mut self, prefix: &str, config: &Backbone15Config) {
-        for (index, kind) in config.schedule.iter().enumerate() {
+        for (index, block) in config.operator_configs().unwrap().iter().enumerate() {
             let stage = format!("{prefix}.stages.{index}");
             self.ohc_stage(&format!("{stage}.ohc"), config.d_model);
             let operator = format!("{stage}.operator");
-            match kind {
-                OperatorKind::LocalAttention => self.local_attention(&format!("{operator}.LocalAttention"), &config.local_attention),
-                OperatorKind::LocalGlobalRelaySparse => self.relay_attention(&format!("{operator}.LocalGlobalRelaySparse"), config.d_model),
-                OperatorKind::Wavelet => self.wavelet(&format!("{operator}.Wavelet"), &config.wavelet),
-                OperatorKind::Lngram => self.lngram(&format!("{operator}.Lngram"), &config.lngram),
-                OperatorKind::Gdn2 => self.gdn2(&format!("{operator}.Gdn2"), &config.gdn2),
-                OperatorKind::SwiGlu => self.swiglu(&format!("{operator}.SwiGlu"), &config.swiglu),
+            match block {
+                BlockOperatorConfig::LocalAttention(config) => self.local_attention(&format!("{operator}.LocalAttention"), config),
+                BlockOperatorConfig::LocalGlobalRelaySparse(config) => self.relay_attention(&format!("{operator}.LocalGlobalRelaySparse"), config.d),
+                BlockOperatorConfig::Wavelet(config) => self.wavelet(&format!("{operator}.Wavelet"), config),
+                BlockOperatorConfig::Lngram(config) => self.lngram(&format!("{operator}.Lngram"), config),
+                BlockOperatorConfig::Gdn2(config) => self.gdn2(&format!("{operator}.Gdn2"), config),
+                BlockOperatorConfig::SwiGlu(config) => self.swiglu(&format!("{operator}.SwiGlu"), config),
             }
         }
         self.add(format!("{prefix}.relay_init.relay_vectors"), &[16, config.d_model]);
@@ -192,6 +192,26 @@ fn non_default_config() -> EncoderConfig {
                 .with_gdn2(Gdn2BidirectionalConfig::new().with_conv_width(3))
                 .with_swiglu(SwiGluStageConfig::new().with_d_ff(96)),
         )
+}
+
+#[test]
+fn a5_growth_mixed_operator_shapes_match_every_parameter() {
+    let device = Device::ndarray();
+    let config = EncoderConfig::new()
+        .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(7))
+        .grow_a4().unwrap();
+    let encoder = config.init(&device).unwrap();
+    let mut expected = Expected::default();
+    expected.embedding("embedding", &config.embedding);
+    expected.stream_init("stream_init", 512);
+    expected.backbone("backbone", &config.backbone);
+    expected.check("A5 encoder", &encoder);
+    for (module, count) in [("LocalAttention", 1), ("LocalGlobalRelayAttention", 4), ("Lngram", 3), ("Gdn2Bidirectional", 5), ("SwiGluStage", 4), ("OhcStage", 20)] {
+        assert_eq!(module_count(&encoder, module), count, "{module} inventory");
+    }
+    let counts = encoder.parameter_counts();
+    assert_eq!(counts.total(), encoder.num_params());
+    assert_eq!(counts.total() - counts.token_table - counts.token_projection, 35_929_510);
 }
 
 #[test]

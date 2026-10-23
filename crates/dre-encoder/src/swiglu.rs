@@ -1,4 +1,4 @@
-//! Standalone SwiGLU stage `F` (spec §3.5), stages 5, 10 and 15 only:
+//! Standalone SwiGLU operator `F`: original A4 blocks use 1024, the new A5 block uses 2048.
 //!
 //! ```text
 //! F(x) = W_o (SiLU(x W_g) ⊙ (x W_v)),   W_g, W_v: [d, d_ff],  W_o: [d_ff, d]

@@ -17,6 +17,7 @@ pub mod extract;
 pub mod guidance;
 pub mod learned_output;
 pub mod memory;
+pub mod mentions_first;
 pub mod model;
 pub mod text;
 pub mod train;

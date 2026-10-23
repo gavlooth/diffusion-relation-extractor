@@ -1,0 +1,79 @@
+use super::*;
+use burn::module::Param;
+use dre_relations::mention_head::MentionSpan;
+
+fn context(device:&Device)->(SourcePointerContext,RetainedAnswer) {
+    let layout=dre_core::DocumentLayout::one_document_per_row(&[3],3);
+    let plan=SlotPlan::queries(&layout,&[vec![2]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,3,2],device),&[
+        SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}
+    ],Tensor::zeros([2],device)).unwrap();
+    let mut retained=RetainedAnswer::empty(1,2,3,device);
+    retained.filled=Tensor::from_data(TensorData::new(vec![true,true,true,false,false,true,false,false],[1,2,4]),device);
+    retained.value=Tensor::from_data(TensorData::new(vec![
+        0i32,0,0,0,2,1,0,1,3,0,0,
+        0,0,0,0,2,3,0,3,0,0,0], [1,2,11]),device);
+    retained.age=Tensor::from_data(TensorData::new(vec![0.0f32,0.2,0.1,0.0,0.0,0.0,0.0,0.0],[1,2,4]),device);
+    retained.factor_stats=Tensor::from_data(TensorData::new((0..144).map(|index|index as f32).collect::<Vec<_>>(),[1,2,72]),device);
+    (context,retained)
+}
+
+#[test]
+fn a5_exact_union_keeps_retained_only_spans_all_writing_records_and_utf8_bytes_cpu() {
+    let device=Device::ndarray();let (context,retained)=context(&device);
+    let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
+    let head=[ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:1},raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:2.0},
+        ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:1},raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:3.0},
+        ScoredMention {span:MentionSpan {row:0,document:0,token_start:1,token_end:3},raw_start:2,raw_end:6,start_byte:0,end_byte:1,score:1.0}];
+    let union=mention_union(&context,&documents,&head,&retained,10).unwrap();
+    assert_eq!(union.iter().map(|mention|(mention.raw_start,mention.raw_end)).collect::<Vec<_>>(),vec![(0,2),(2,5),(2,6)]);
+    assert_eq!(union[0].head_score,Some(3.0));assert_eq!(union[0].retained.len(),2);
+    assert_eq!((union[0].retained[0].query,union[0].retained[0].role,union[0].retained[0].writing_round),(0,0,1));
+    assert_eq!((union[0].retained[1].query,union[0].retained[1].writing_round),(1,3));
+    assert_eq!(union[0].retained[0].writing_statistics,std::array::from_fn(|index|(index+12) as f32));
+    assert!(union[1].head_score.is_none(),"a head omission must remain in the uncapped retained stream");
+    assert_eq!(union[1].retained[0].role,1);assert_eq!(union[1].retained[0].writing_round,2);
+    assert!(union[2].retained.is_empty(),"overlapping head-only spans are not suppressed");
+    let invalid=[ScoredMention {raw_start:1,raw_end:2,..head[0].clone()}];
+    assert!(mention_union(&context,&documents,&invalid,&retained,10).is_err(),"never repair a mid-codepoint prediction");
+}
+
+#[test]
+fn a5_predicted_bank_links_once_and_never_receives_gold_ids_or_types_cpu() {
+    let device=Device::ndarray();device.seed(20261023);
+    let mut config=crate::RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(),"a".repeat(64),16),crate::OntologyConfig::synthetic());
+    config.encoder.backbone.lngram.routes=1;config.encoder.backbone.lngram.bits_per_route=2;config.encoder.backbone.lngram.memory_dim=2;
+    config.encoder.backbone.swiglu.d_ff=8;
+    let mut model=config.init(&device).unwrap().valid();
+    model.same_entity_linker.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
+    model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],-1000.0,&device)));
+    let layout=BatchLayout::new(dre_core::DocumentLayout::one_document_per_row(&[3],3),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1]]).unwrap();
+    let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,3,512],&device),&documents,model.denoiser.pointer_head.none.val()).unwrap();
+    let retained=RetainedAnswer::empty(1,1,5,&device);
+    let head=[ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:1},raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:1.0},
+        ScoredMention {span:MentionSpan {row:0,document:0,token_start:1,token_end:2},raw_start:2,raw_end:5,start_byte:0,end_byte:3,score:1.0}];
+    let bank=predicted_bank(&model,&layout,&context,&documents,&head,&retained).unwrap();
+    assert_eq!(bank.counts.union,2);assert_eq!(bank.counts.linked_entities,2);assert_eq!(bank.plan.slot_count(),2);
+    assert!(bank.entities.iter().all(|entity|entity.id.starts_with("predicted_entity_")));
+    assert!(bank.documents[0][0].entities.iter().all(|entity|entity.entity_type.is_none()));
+    let pair_context=context.for_plan(&bank.plan).unwrap();assert!(bank.observed(&pair_context).unwrap().iter().all(|fields|fields.iter().all(Option::is_some)));
+    model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],1000.0,&device)));
+    let merged=predicted_bank(&model,&layout,&context,&documents,&head,&retained).unwrap();
+    assert_eq!(merged.entities.len(),1);assert_eq!(merged.entities[0].mentions,vec![(0,2),(2,5)]);assert_eq!(merged.plan.slot_count(),0);
+    let empty=predicted_bank(&model,&layout,&context,&documents,&[],&retained).unwrap();
+    assert!(empty.entities.is_empty());assert_eq!(empty.plan.slot_count(),0,"no missing-gold fallback");
+    model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],f32::NAN,&device)));
+    assert!(matches!(predicted_bank(&model,&layout,&context,&documents,&head,&retained),Err(MentionBankError::NonfiniteLinks)),
+        "invalid linker output must not become an invented singleton bank");
+}
+
+#[test]
+fn a5_unknown_relation_and_missing_mentions_do_not_create_extra_union_entries_cpu() {
+    let device=Device::ndarray();let (context,mut retained)=context(&device);
+    retained.filled=Tensor::from_data(TensorData::new(vec![true,false,false,true,true,false,false,true],[1,2,4]),&device);
+    retained.relation_posterior=Tensor::full([1,2,3],f32::NAN,&device);
+    let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
+    assert!(mention_union(&context,&documents,&[],&retained,10).unwrap().is_empty());
+}

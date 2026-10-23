@@ -326,7 +326,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 }
                 device.seed(seed(state.rng_seed,step,micro));
                 poison_cubecl_pool(&device, poison_mib);
-                let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,examples.len(),&device).unwrap();
+                let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device).unwrap();
                 let (loss,weighted_loss)=gradient_diagnostics::replay_objective(objective,component).unwrap();
                 value+=weighted_loss;
                 if !loss.is_tracked() {recovery.leave();continue;}

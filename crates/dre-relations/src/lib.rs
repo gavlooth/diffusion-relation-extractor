@@ -31,6 +31,7 @@ pub mod graph;
 mod graph_attention;
 pub mod joint_circuit;
 pub mod learned_output;
+pub mod mention_head;
 pub mod plan;
 pub mod pointer;
 pub mod read;

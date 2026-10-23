@@ -1,4 +1,4 @@
-//! 15-stage four-stream backbone (spec §2, §2.1, §4).
+//! Four-stream backbone with strict A4 (15-block) and A5 (20-block) configurations.
 //!
 //! Every stage is one oHC read, one operator and one oHC write (`dre_ohc::OhcStage`):
 //!
@@ -8,7 +8,7 @@
 //! X'   = Q X + γ b fᵀ                [B,T,4,512]
 //! ```
 //!
-//! The early bank is read out after stage 5, the final bank after stage 15, each by its own `OhcReadout`.
+//! The early bank is read out after block 5, and the final bank after the last block.
 //!
 //! Padding is selected away before every oHC read/readout and before writing operator branches.
 //! This is a forward and adjoint contract: arithmetic `NaN * 0` masking after a projection is too late.
@@ -22,12 +22,12 @@ use dre_ohc::{OhcReadout, OhcReadoutConfig, OhcStage, OhcStageConfig, RelayStrea
 use dre_wavelet::{WaveletDyn, WaveletDynConfig};
 
 use crate::encoder::EncoderConfigError;
-use crate::schedule::{OperatorKind, STAGE_COUNT, Schedule, spec_schedule};
+use crate::schedule::{A5_BLOCK_COUNT, A4_TO_A5_BLOCKS, OperatorKind, STAGE_COUNT, Schedule, a5_schedule, spec_schedule};
 use crate::swiglu::{SwiGluStage, SwiGluStageConfig};
 
 /// Stage after which `H_early` is read out (spec §4, §13 `cache_early_bank_at_stage`).
 pub const EARLY_BANK_STAGE: usize = 5;
-/// Stage after which `H_final` is read out (spec §4, §13 `cache_final_bank_at_stage`).
+/// A4 final-bank block. A5 uses its last block (20) with the same readout parameters.
 pub const FINAL_BANK_STAGE: usize = STAGE_COUNT;
 
 /// Source padding is excluded before oHC normalization and trainable mixing.
@@ -47,6 +47,73 @@ pub(crate) fn mask_relay_streams(streams: Tensor<4>, layout: &BatchLayout) -> Te
     if layout.host.document_count() == layout.host.document_capacity() { return streams; }
     let shape = streams.dims();
     streams.mask_fill(layout.document_valid.clone().equal_elem(0.0).unsqueeze_dim::<4>(3).expand(shape), 0.0)
+}
+
+/// Serialized dimensions and settings for one operator, in schedule order.
+#[derive(Config, Debug)]
+pub enum BlockOperatorConfig {
+    LocalAttention(LocalAttentionConfig),
+    LocalGlobalRelaySparse(LocalGlobalRelayAttentionConfig),
+    Wavelet(WaveletDynConfig),
+    Lngram(LngramConfig),
+    Gdn2(Gdn2BidirectionalConfig),
+    SwiGlu(SwiGluStageConfig),
+}
+
+impl BlockOperatorConfig {
+    pub fn kind(&self) -> OperatorKind {
+        match self {
+            Self::LocalAttention(_) => OperatorKind::LocalAttention,
+            Self::LocalGlobalRelaySparse(_) => OperatorKind::LocalGlobalRelaySparse,
+            Self::Wavelet(_) => OperatorKind::Wavelet,
+            Self::Lngram(_) => OperatorKind::Lngram,
+            Self::Gdn2(_) => OperatorKind::Gdn2,
+            Self::SwiGlu(_) => OperatorKind::SwiGlu,
+        }
+    }
+
+    fn validate(&self, block: usize, a5: bool) -> Result<(), EncoderConfigError> {
+        let dimension = |field, actual, expected| {
+            if actual == expected { Ok(()) }
+            else { Err(EncoderConfigError::BlockDimension { block, field, actual, expected }) }
+        };
+        match self {
+            Self::LocalAttention(config) => {
+                dimension("d_model", config.d, 512)?;
+                dimension("heads * head_dim", config.heads * config.head_dim, 512)
+            }
+            Self::LocalGlobalRelaySparse(config) => {
+                dimension("d_model", config.d, 512)?;
+                dimension("heads", config.heads, 8)?;
+                dimension("head_dim", config.head_dim, 64)?;
+                dimension("radius", config.radius, 128)
+            }
+            Self::Wavelet(config) => dimension("d_model", config.d_model, 512),
+            Self::Lngram(config) => dimension("d_model", config.d_model, 512),
+            Self::Gdn2(config) => {
+                dimension("d_model", config.d_model, 512)?;
+                dimension("heads", config.heads, 4)?;
+                dimension("key_dim", config.key_dim, 32)?;
+                dimension("value_dim", config.value_dim, 64)
+            }
+            Self::SwiGlu(config) => {
+                dimension("d_model", config.d_model, 512)?;
+                if a5 { dimension("d_ff", config.d_ff, if block == 19 { 2048 } else { 1024 }) }
+                else { Ok(()) }
+            }
+        }
+    }
+
+    pub(crate) fn init(&self, precision: dre_core::Precision, device: &Device) -> StageOperator {
+        match self {
+            Self::LocalAttention(config) => StageOperator::LocalAttention(config.clone().with_precision(precision).init(device)),
+            Self::LocalGlobalRelaySparse(config) => StageOperator::LocalGlobalRelaySparse(config.clone().with_precision(precision).init(device)),
+            Self::Wavelet(config) => StageOperator::Wavelet(config.clone().with_precision(dre_core::Precision::Fp32).init(device)),
+            Self::Lngram(config) => StageOperator::Lngram(config.clone().with_precision(precision).init(device)),
+            Self::Gdn2(config) => StageOperator::Gdn2(config.clone().with_precision(dre_core::Precision::Fp32).init(device)),
+            Self::SwiGlu(config) => StageOperator::SwiGlu(config.clone().with_precision(precision).init(device)),
+        }
+    }
 }
 
 #[derive(Config, Debug)]
@@ -81,17 +148,35 @@ pub struct Backbone15Config {
     pub gdn2: Gdn2BidirectionalConfig,
     #[config(default = "SwiGluStageConfig::new()")]
     pub swiglu: SwiGluStageConfig,
+    /// Missing only in legacy A4 configs. A5 must describe all 20 operators explicitly.
+    #[config(default = "None")]
+    pub block_configs: Option<Vec<BlockOperatorConfig>>,
 }
 
 impl Backbone15Config {
     /// Checks the schedule and that every component has width `d_model`.
     pub fn validate(&self) -> Result<Schedule, EncoderConfigError> {
         let schedule = Schedule::new(&self.schedule).map_err(EncoderConfigError::Schedule)?;
+        check_widths(&[("backbone", self.d_model)], 512)?;
         if self.relay_init.relay_slots != 16 {
             return Err(EncoderConfigError::RelaySlots(self.relay_init.relay_slots));
         }
         if self.relay_attention.radius != 128 {
             return Err(EncoderConfigError::RelayRadius(self.relay_attention.radius));
+        }
+        let blocks = self.operator_configs()?;
+        let a5 = self.schedule.len() == A5_BLOCK_COUNT;
+        if a5 && self.block_configs.is_none() {
+            return Err(EncoderConfigError::MissingBlockConfigs);
+        }
+        if blocks.len() != self.schedule.len() {
+            return Err(EncoderConfigError::BlockConfigCount { actual: blocks.len(), expected: self.schedule.len() });
+        }
+        for (index, (block, kind)) in blocks.iter().zip(&self.schedule).enumerate() {
+            if block.kind() != *kind {
+                return Err(EncoderConfigError::BlockKind { block: index, actual: block.kind(), expected: *kind });
+            }
+            block.validate(index, a5)?;
         }
         let widths = [
             ("backbone.ohc", self.ohc.d_model),
@@ -111,22 +196,13 @@ impl Backbone15Config {
     }
 
     pub fn init(&self, device: &Device) -> Result<Backbone15, EncoderConfigError> {
-        let schedule = self.validate()?;
-        let stages = schedule
-            .kinds()
-            .iter()
-            .map(|&kind| BackboneStage {
-                // These standalone mixed candidates failed their original f64 gates.
-                // Keep their FP32 paths without downgrading the passing operators.
+        self.validate()?;
+        let stages = self.operator_configs()?
+            .into_iter()
+            .map(|config| BackboneStage {
+                // oHC, wavelet and GDN-2 retain their production FP32 arithmetic.
                 ohc: self.ohc.clone().with_precision(dre_core::Precision::Fp32).init(device),
-                operator: match kind {
-                    OperatorKind::LocalAttention => StageOperator::LocalAttention(self.local_attention.clone().with_precision(self.precision).init(device)),
-                    OperatorKind::LocalGlobalRelaySparse => StageOperator::LocalGlobalRelaySparse(self.relay_attention.clone().with_precision(self.precision).init(device)),
-                    OperatorKind::Wavelet => StageOperator::Wavelet(self.wavelet.clone().with_precision(dre_core::Precision::Fp32).init(device)),
-                    OperatorKind::Lngram => StageOperator::Lngram(self.lngram.clone().with_precision(self.precision).init(device)),
-                    OperatorKind::Gdn2 => StageOperator::Gdn2(self.gdn2.clone().with_precision(dre_core::Precision::Fp32).init(device)),
-                    OperatorKind::SwiGlu => StageOperator::SwiGlu(self.swiglu.clone().with_precision(self.precision).init(device)),
-                },
+                operator: config.init(self.precision, device),
             })
             .collect();
         Ok(Backbone15 {
@@ -135,6 +211,49 @@ impl Backbone15Config {
             early_readout: self.readout.clone().with_precision(dre_core::Precision::Fp32).init(device),
             final_readout: self.readout.clone().with_precision(dre_core::Precision::Fp32).init(device),
         })
+    }
+
+    /// Expands legacy shared A4 settings without changing any operator dimensions.
+    pub fn operator_configs(&self) -> Result<Vec<BlockOperatorConfig>, EncoderConfigError> {
+        if let Some(blocks) = &self.block_configs { return Ok(blocks.clone()); }
+        if self.schedule != spec_schedule() { return Err(EncoderConfigError::MissingBlockConfigs); }
+        Ok(self.schedule.iter().map(|kind| match kind {
+            OperatorKind::LocalAttention => BlockOperatorConfig::LocalAttention(self.local_attention.clone()),
+            OperatorKind::LocalGlobalRelaySparse => BlockOperatorConfig::LocalGlobalRelaySparse(self.relay_attention.clone()),
+            OperatorKind::Wavelet => BlockOperatorConfig::Wavelet(self.wavelet.clone()),
+            OperatorKind::Lngram => BlockOperatorConfig::Lngram(self.lngram.clone()),
+            OperatorKind::Gdn2 => BlockOperatorConfig::Gdn2(self.gdn2.clone()),
+            OperatorKind::SwiGlu => BlockOperatorConfig::SwiGlu(self.swiglu.clone()),
+        }).collect())
+    }
+
+    /// Explicit A4-to-A5 config migration. Original descriptors move with their blocks.
+    pub fn grow_a4(&self) -> Result<Self, EncoderConfigError> {
+        self.validate()?;
+        if self.schedule != spec_schedule() { return Err(EncoderConfigError::GrowthSource); }
+        let original = self.operator_configs()?;
+        let mut blocks = Vec::with_capacity(A5_BLOCK_COUNT);
+        for (index, kind) in a5_schedule().into_iter().enumerate() {
+            if let Some(old) = A4_TO_A5_BLOCKS.iter().position(|&new| new == index) {
+                blocks.push(original[old].clone());
+            } else if kind == OperatorKind::SwiGlu {
+                blocks.push(BlockOperatorConfig::SwiGlu(self.swiglu.clone().with_d_ff(2048)));
+            } else {
+                let donor = A4_TO_A5_BLOCKS.iter().enumerate()
+                    .filter(|(old, _)| original[*old].kind() == kind)
+                    .min_by_key(|(_, new)| new.abs_diff(index))
+                    .expect("A4 contains each inserted operator").0;
+                blocks.push(original[donor].clone());
+            }
+        }
+        let grown = self.clone().with_schedule(a5_schedule()).with_block_configs(Some(blocks));
+        grown.validate()?;
+        Ok(grown)
+    }
+
+    /// The single A5 encoder configuration, with original F=1024 and the new F=2048.
+    pub fn a5() -> Self {
+        Self::new().grow_a4().expect("default A4 grows to A5")
     }
 }
 
@@ -228,9 +347,9 @@ impl BackboneStage {
 pub struct BackboneOutput {
     /// Readout after stage 5.
     pub h_early: Tensor<3>,
-    /// Readout after stage 15.
+    /// Readout after the last block (15 for A4, 20 for A5).
     pub h_final: Tensor<3>,
-    /// Persistent relay streams after stage 15 `[documents,16,4,d]`.
+    /// Persistent relay streams after the last block `[documents,16,4,d]`.
     pub relays_final: Tensor<4>,
 }
 
@@ -286,7 +405,7 @@ impl Backbone15 {
                 ));
             }
         }
-        assert_eq!(self.stages.len(), FINAL_BANK_STAGE, "the backbone has {FINAL_BANK_STAGE} stages");
+        assert!(matches!(self.stages.len(), STAGE_COUNT | A5_BLOCK_COUNT), "the backbone has 15 or 20 blocks");
         BackboneOutput {
             h_early: h_early.expect("the early bank stage is inside the backbone"),
             h_final: mask_source_work(

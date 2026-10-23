@@ -578,6 +578,15 @@ impl PreparedCircuit<'_> {
 
     /// Greedy choices and their messages never participate in autodiff.
     pub fn greedy_decode(&self) -> Tensor<3, Int> {
+        self.greedy_decode_ordered(false)
+    }
+
+    /// Choose endpoints while summing over the unknown relation instead of taking a relation branch.
+    pub fn greedy_decode_mentions(&self)->Tensor<3,Int> {
+        self.greedy_decode_ordered(true)
+    }
+
+    fn greedy_decode_ordered(&self,marginalize_relation:bool)->Tensor<3,Int> {
         let (batch, queries, states) = self.call.shape();
         let missing = self.call.missing.clone().inner();
         let mut forward = self.call.initial.clone().inner();
@@ -599,9 +608,13 @@ impl PreparedCircuit<'_> {
             let choice = index.mask_where(known, supplied).mask_fill(missing.clone(), 0);
             if field < 4 {
                 let leaf = &self.call.leaves[field];
-                let emission = leaf.log_probability.clone().inner().gather(2, choice.clone()).mask_fill(missing.clone(), 0.0)
-                    + leaf.table.selected(choice.clone(), true).mask_fill(missing.clone(), 0.0)
-                    - leaf.log_normalizer.clone().inner().mask_fill(missing.clone(), 0.0);
+                let emission=if field==0&&marginalize_relation {
+                    self.emissions[0].clone().inner()
+                }else{
+                    leaf.log_probability.clone().inner().gather(2, choice.clone()).mask_fill(missing.clone(), 0.0)
+                        + leaf.table.selected(choice.clone(), true).mask_fill(missing.clone(), 0.0)
+                        - leaf.log_normalizer.clone().inner().mask_fill(missing.clone(), 0.0)
+                };
                 forward = logsumexp((forward + emission).unsqueeze_dim::<4>(3).expand([batch, queries, states, states])
                     + self.call.transitions[field].clone().inner(), 2).reshape([batch, queries, states]);
             }
@@ -1222,5 +1235,29 @@ mod tests {
     fn joint_circuit_zero_probability_conflicting_and_empty_evidence_keep_indices_valid_cuda() {
         if std::env::var("DRE_TEST_GPU").as_deref() != Ok("1") { return; }
         impossible_evidence_case(&dre_core::gpu_device().autodiff());
+    }
+    #[test]
+    fn a5_span_decode_sums_unknown_relation_before_choosing_endpoints_cpu() {
+        let device=Device::ndarray().autodiff();let mut theta=vec![0.0;78];
+        theta[..6].copy_from_slice(&[5.0,-5.0,-5.0,5.0,-5.0,-5.0]);
+        let first_y=-6.4/2.62;let first_x=-4.0-2.2*first_y;
+        let second_y=5.0/(1.1+0.5*1.3/0.6);let second_x=1.3/0.6*second_y;
+        theta[6..12].copy_from_slice(&[first_x,second_x,first_y,second_y,
+            2.0-0.2*first_x+0.8*first_y,-2.0-0.2*second_x+0.8*second_y]);
+        theta[30]=0.51f64.ln();theta[31]=0.49f64.ln();
+        for edge in 0..4 {theta[32+edge*4..36+edge*4].copy_from_slice(&[7.0,-7.0,-7.0,7.0]);}
+        let model=make_model(&theta,&device);let (call,_)=fixture(&model,&device);let dense=Dense::new(&theta);
+        let supplied=evidence([0;5],[false;5],&device);let prepared=call.prepared_decisions(&supplied);
+        let decoded=host_int(&prepared.greedy_decode_mentions());
+        let mut expected=[0;5];let mut known=[false;5];
+        for field in 1..5 {
+            let log=dense.marginal(field,expected,known,false);
+            expected[field]=(0..3).max_by(|&left,&right|log[left].total_cmp(&log[right])).unwrap();
+            known[field]=true;
+        }
+        assert_eq!(&decoded[1..],&expected[1..].iter().map(|&value|value as i64).collect::<Vec<_>>());
+        let relation_first=host_int(&prepared.greedy_decode());
+        assert_ne!(decoded[1],relation_first[1],"fixture must distinguish marginalization from a relation-first branch");
+        assert!(!known[0],"the relation never becomes an observation while selecting spans");
     }
 }

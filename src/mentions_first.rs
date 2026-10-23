@@ -1,0 +1,183 @@
+//! Exact-offset mention union and one learned grouping at the round-three layout transition.
+use std::collections::BTreeMap;
+
+use burn::prelude::*;
+use dre_core::BatchLayout;
+use dre_relations::{Candidates,DocumentEntities,Entity,SlotPlan,TokenSpan};
+use dre_relations::mention_head::ScoredMention;
+use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
+use dre_relations::remask::RetainedAnswer;
+use dre_relations::same_entity::{LinkBatch,LinkMention,link_groups};
+use serde::Serialize;
+use crate::RelationExtractor;
+#[derive(Debug)]
+pub enum MentionBankError {
+    NonfiniteLinks,
+    InvalidSource(String),
+}
+impl std::fmt::Display for MentionBankError {
+    fn fmt(&self,formatter:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
+        match self {
+            Self::NonfiniteLinks=>formatter.write_str("nonfinite same-entity probabilities at the mention-bank transition"),
+            Self::InvalidSource(message)=>formatter.write_str(message),
+        }
+    }
+}
+impl std::error::Error for MentionBankError {}
+impl From<String> for MentionBankError {fn from(message:String)->Self {Self::InvalidSource(message)}}
+
+
+#[derive(Clone,Debug,Serialize)]
+pub struct RetainedMentionRecord {
+    pub query:usize,
+    /// Subject is zero; object is one.
+    pub role:usize,
+    pub writing_round:usize,
+    pub age:f32,
+    pub token_start:usize,
+    pub token_end:usize,
+    pub start_byte:usize,
+    pub end_byte:usize,
+    pub writing_statistics:[f32;24],
+}
+
+#[derive(Clone,Debug,Serialize)]
+pub struct UnionMention {
+    pub row:usize,pub document:usize,
+    pub raw_start:usize,pub raw_end:usize,
+    pub token_start:usize,pub token_end:usize,
+    pub head_score:Option<f32>,
+    pub retained:Vec<RetainedMentionRecord>,
+}
+
+#[derive(Clone,Debug,Default,Serialize)]
+pub struct MentionBankCounts {
+    pub head_only:usize,pub retained_only:usize,pub overlap:usize,
+    pub union:usize,pub linked_entities:usize,
+}
+
+#[derive(Clone,Debug,Serialize)]
+pub struct PredictedEntity {
+    pub row:usize,pub document:usize,pub entity:usize,pub id:String,
+    pub mentions:Vec<(usize,usize)>,
+}
+
+pub struct PredictedEntityBank {
+    pub documents:Vec<Vec<DocumentEntities>>,
+    pub entities:Vec<PredictedEntity>,
+    pub mentions:Vec<UnionMention>,
+    pub link_batch:LinkBatch,
+    pub link_logits:Tensor<1>,
+    pub plan:SlotPlan,
+    pub counts:MentionBankCounts,
+}
+impl PredictedEntityBank {
+    /// Fixed supplied endpoints for the new pair rows. No old query row supplies relation state.
+    pub fn observed(&self,context:&SourcePointerContext)->Result<Vec<[Option<PointerEndpoint>;4]>,String> {
+        let mut values=vec![[None;4];self.plan.batch()*self.plan.slots_per_row()];
+        for (row,slots) in self.plan.rows().iter().enumerate() {for (query,slot) in slots.iter().enumerate() {
+            let endpoints=|entity:usize|->Result<[PointerEndpoint;2],String> {
+                let metadata=self.entities.iter().find(|entry|entry.row==row&&entry.document==slot.document&&entry.entity==entity)
+                    .ok_or_else(||"predicted pair entity is missing from its immutable bank".to_string())?;
+                metadata.mentions.iter().find_map(|&(start,end)|context.span_endpoints(row,slot.document,start,end).into_iter().next())
+                    .ok_or_else(||"predicted entity has no legal exact source representation".to_string())
+            };
+            let subject=endpoints(slot.subject)?;let object=endpoints(slot.object)?;
+            values[row*self.plan.slots_per_row()+query]=[Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])];
+        }}
+        Ok(values)
+    }
+}
+
+/// Deduplicate only exact document-local byte intervals. Retained records are never score-averaged or capped.
+pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],
+    retained:&RetainedAnswer,horizon:usize)->Result<Vec<UnionMention>,String> {
+    let [batch,queries,_]=retained.filled.dims();
+    let filled=retained.filled.clone().int().to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
+    let values=retained.value.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
+    let ages=retained.age.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
+    let stats=retained.factor_stats.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
+    let mut merged=BTreeMap::<(usize,usize,usize,usize),UnionMention>::new();
+    let canonical=|row,document,start,end|->Result<(usize,usize),String> {
+        context.span_endpoints(row,document,start,end).into_iter().map(|[start,end]|(start.token,end.token+1)).min()
+            .ok_or_else(||"mention union interval has no legal exact source representation".to_string())
+    };
+    for candidate in head {
+        let span=candidate.span;let key=(span.row,span.document,candidate.raw_start,candidate.raw_end);
+        let (token_start,token_end)=canonical(key.0,key.1,key.2,key.3)?;
+        let entry=merged.entry(key).or_insert_with(||UnionMention {row:key.0,document:key.1,raw_start:key.2,raw_end:key.3,
+            token_start,token_end,head_score:None,retained:Vec::new()});
+        let score=candidate.score as f32;
+        if entry.head_score.is_none_or(|old|score>old) {entry.head_score=Some(score);}
+    }
+    for row in 0..batch {for query in 0..queries {
+        let flat=row*queries+query;
+        let Some(document)=context.slot_documents[row][query] else {continue;};
+        let source=documents.iter().find(|source|source.row==row&&source.document==document)
+            .ok_or_else(||"retained mention source document is missing".to_string())?;
+        for role in 0..2 {
+            let field=role+1;if filled[flat*4+field]==0 {continue;}
+            let offset=flat*11+1+role*4;
+            let start_token=usize::try_from(values[offset]).map_err(|_|"negative retained start token")?;
+            let start_byte=usize::try_from(values[offset+1]).map_err(|_|"negative retained start byte")?;
+            let end_token=usize::try_from(values[offset+2]).map_err(|_|"negative retained end token")?;
+            let end_byte=usize::try_from(values[offset+3]).map_err(|_|"negative retained end byte")?;
+            if start_token==context.none||end_token==context.none {continue;}
+            let start=context.token_offsets[row].get(start_token).and_then(Option::as_ref)
+                .ok_or_else(||"retained start token is outside source".to_string())?;
+            let end=context.token_offsets[row].get(end_token).and_then(Option::as_ref)
+                .ok_or_else(||"retained end token is outside source".to_string())?;
+            if start.document!=document||end.document!=document||!start.valid_offsets.contains(&start_byte)||!end.valid_offsets.contains(&end_byte) {
+                return Err("retained mention contains an illegal source boundary".into());
+            }
+            let raw_start=start.start+start_byte;let raw_end=end.start+end_byte;
+            if raw_start>=raw_end||source.text.get(raw_start..raw_end).is_none() {return Err("retained mention is not a nonempty UTF-8 source interval".into());}
+            let (token_start,token_end)=canonical(row,document,raw_start,raw_end)?;
+            let entry=merged.entry((row,document,raw_start,raw_end)).or_insert_with(||UnionMention {row,document,raw_start,raw_end,
+                token_start,token_end,head_score:None,retained:Vec::new()});
+            let age=ages[flat*4+field];let statistic_start=flat*72+12+role*24;
+            entry.retained.push(RetainedMentionRecord {query,role,writing_round:3usize.saturating_sub((age*horizon as f32).round() as usize),
+                age,token_start:start_token,token_end:end_token+1,start_byte,end_byte,
+                writing_statistics:stats[statistic_start..statistic_start+24].try_into().expect("one retained span has 24 writing statistics")});
+        }
+    }}
+    Ok(merged.into_values().collect())
+}
+
+/// Freeze the round-three union into an ordinary distinct ordered-pair provided plan, with no gold input.
+pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&SourcePointerContext,
+    documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],retained:&RetainedAnswer)->Result<PredictedEntityBank,MentionBankError> {
+    let mentions=mention_union(context,documents,head,retained,10)?;
+    let links=mentions.iter().map(|mention| {
+        let source=documents.iter().find(|source|source.row==mention.row&&source.document==mention.document)
+            .ok_or_else(||"head mention source document is missing".to_string())?;
+        let text=source.text.get(mention.raw_start..mention.raw_end).ok_or_else(||"head mention does not slice source UTF-8".to_string())?;
+        Ok(LinkMention {row:mention.row,document:mention.document,token_start:mention.token_start,token_end:mention.token_end,
+            byte_start:mention.raw_start,byte_end:mention.raw_end,text:text.into()})
+    }).collect::<Result<Vec<_>,String>>()?;
+    let link_batch=LinkBatch::within_documents(links).map_err(|error|error.to_string())?;
+    let link_logits=model.same_entity_linker.forward(context.h_final.clone(),&link_batch,None);
+    let probabilities=burn::tensor::activation::sigmoid(link_logits.clone()).to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
+    if probabilities.iter().any(|value|!value.is_finite()) {return Err(MentionBankError::NonfiniteLinks);}
+    let groups=link_groups(&link_batch,&probabilities);
+    let mut bank_documents=layout.host.documents_per_row().iter().map(|documents|vec![DocumentEntities::default();documents.len()]).collect::<Vec<_>>();
+    let mut entities=Vec::with_capacity(groups.entities.len());
+    for group in groups.entities {
+        let first=documents.iter().find(|document|document.row==group.row&&document.document==group.document)
+            .ok_or_else(||"linked entity document is missing".to_string())?.first_token;
+        let entity=bank_documents[group.row][group.document].entities.len();
+        let spans=group.mentions.iter().map(|&index|TokenSpan::new(mentions[index].token_start-first,mentions[index].token_end-first)).collect();
+        bank_documents[group.row][group.document].entities.push(Entity::provided(spans));
+        entities.push(PredictedEntity {row:group.row,document:group.document,entity,id:format!("predicted_entity_{entity}"),mentions:group.byte_spans});
+    }
+    let counts=MentionBankCounts {head_only:mentions.iter().filter(|mention|mention.head_score.is_some()&&mention.retained.is_empty()).count(),
+        retained_only:mentions.iter().filter(|mention|mention.head_score.is_none()).count(),
+        overlap:mentions.iter().filter(|mention|mention.head_score.is_some()&&!mention.retained.is_empty()).count(),
+        union:mentions.len(),linked_entities:entities.len()};
+    let plan=SlotPlan::new(&layout.host,&bank_documents,&Candidates::AllOrderedPairs).map_err(|error|error.to_string())?;
+    Ok(PredictedEntityBank {documents:bank_documents,entities,mentions,link_batch,link_logits,plan,counts})
+}
+
+#[cfg(test)]
+#[path="mentions_first_tests.rs"]
+mod tests;
