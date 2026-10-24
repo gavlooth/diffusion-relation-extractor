@@ -2230,6 +2230,107 @@ mod tests {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"),"explicit Spark CUDA execution requires DRE_TEST_GPU=1");
         gradient_case(&dre_core::gpu_device().autodiff());
     }
+    fn localize_close(name:&str,actual:&[f32],expected:&[f32]) {
+        assert_eq!(actual.len(),expected.len(),"{name} shape");
+        let rms=(expected.iter().filter(|value|value.is_finite()).map(|&value|f64::from(value).powi(2)).sum::<f64>()
+            /expected.len().max(1) as f64).sqrt();
+        for (index,(&actual,&expected)) in actual.iter().zip(expected).enumerate() {
+            if actual.is_finite()&&expected.is_finite() {
+                assert!((f64::from(actual)-f64::from(expected)).abs()<=1e-4*rms.max(1e-6)+2e-3*f64::from(expected).abs(),
+                    "{name}[{index}]: {actual} != {expected}");
+            }else {assert_eq!(actual,expected,"{name}[{index}] nonfinite");}
+        }
+    }
+
+    fn localize_boundary_flattened_lazy_history_case(device:&Device,production:bool) {
+        use burn::module::{ModuleVisitor,Param};
+        struct Initialize;
+        impl ModuleVisitor for Initialize {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {let _=param.val();}
+        }
+        struct Gradients<'a> {gradients:&'a burn::tensor::Gradients,values:Vec<Option<Vec<f32>>>}
+        impl ModuleVisitor for Gradients<'_> {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+                self.values.push(param.val().grad(self.gradients).map(|value|host_float(&value)));
+            }
+        }
+        device.seed(548077);let scorer=BoundaryPairScorer::new(4,device);scorer.visit(&mut Initialize);
+        let row_counts=if production {vec![32usize,64,128]}else{vec![2usize]};
+        for rows in row_counts {
+            // The output projection sees a permuted attention result in production. Also
+            // cover an expanded view: a flat GEMM must materialize logical rows, not storage.
+            for expanded in [false,true] {
+                let evaluate=|folded:bool| {
+                    let batch=if expanded {1}else{rows};
+                    let input=float((0..batch*512*65).map(|index|((index*13%107) as f32-51.0)/97.0).collect(),
+                        [batch,512,65],device).require_grad();
+                    let logical=input.clone().swap_dims(1,2).expand([rows,65,512]);
+                    let output=if folded {row_linear(&scorer.attention_output,logical)}
+                        else {scorer.attention_output.forward(logical)};
+                    let upstream=float((0..rows*65*512).map(|index|((index*11%97) as f32-43.0)/211.0).collect(),
+                        [rows,65,512],device);
+                    let gradients=(output.clone()*upstream).sum().backward();
+                    // No readback before backward: materialization can conceal a fusion bug.
+                    [host_float(&output),host_float(&input.grad(&gradients).unwrap()),
+                        host_float(&scorer.attention_output.weight.val().grad(&gradients).unwrap()),
+                        host_float(&scorer.attention_output.bias.as_ref().unwrap().val().grad(&gradients).unwrap())]
+                };
+                for repeat in 0..2 {
+                    let (new,old)=if repeat==0 {(evaluate(true),evaluate(false))}else {
+                        let old=evaluate(false);(evaluate(true),old)
+                    };
+                    for (field,(new,old)) in new.iter().zip(&old).enumerate() {
+                        assert!(new.iter().chain(old).all(|value|value.is_finite()),"linear field {field}");
+                        localize_close(&format!("strided linear rows={rows} expanded={expanded} repeat={repeat} field={field}"),new,old);
+                    }
+                }
+            }
+            let outside=boolean((0..rows*65).map(|index| {
+                let role=index/65;let option=index%65;
+                option!=64&&(role>=rows-1||option%7>role%4)
+            }).collect(),[rows,65],device);
+            let evaluate=|folded:bool| {
+                let first=float((0..rows*65*512).map(|index|((index*13%107) as f32-51.0)/97.0).collect(),
+                    [rows*65,512],device).require_grad();
+                device.seed(420817);
+                let logits=if folded {scorer.compare_options(first.clone(),outside.clone()).0}
+                    else {legacy_compare_options(&scorer,first.clone(),outside.clone())};
+                let random=Tensor::<1>::random([17],Distribution::Uniform(0.0,1.0),device);
+                let loss=log_softmax(logits.clone(),1).slice([0..rows-1,64..65]).sum().neg();
+                let gradients=loss.clone().backward();
+                let mut parameters=Gradients {gradients:&gradients,values:Vec::new()};scorer.visit(&mut parameters);
+                assert!(parameters.values.iter().flatten().flatten().all(|value|value.is_finite()),"scorer parameter gradients");
+                (host_float(&logits),host_float(&loss),host_float(&first.grad(&gradients).unwrap()),parameters.values,host_float(&random))
+            };
+            for repeat in 0..2 {
+                let (new,old)=if repeat==0 {(evaluate(true),evaluate(false))}else {
+                    let old=evaluate(false);(evaluate(true),old)
+                };
+                for (name,new,old) in [("logits",&new.0,&old.0),("loss",&new.1,&old.1),("input gradient",&new.2,&old.2)] {
+                    localize_close(&format!("complete scorer rows={rows} repeat={repeat} {name}"),new,old);
+                }
+                for (parameter,(new,old)) in new.3.iter().zip(&old.3).enumerate() {
+                    assert_eq!(new.is_some(),old.is_some(),"parameter gradient presence {parameter}");
+                    if let (Some(new),Some(old))=(new,old) {localize_close(&format!("parameter {parameter}"),new,old);}
+                }
+                same_float_bits("next dropout RNG",&new.4,&old.4);
+            }
+        }
+    }
+
+    #[test]
+    fn localize_boundary_flattened_lazy_history_cpu() {
+        if isolated_rng_test(concat!(module_path!(),"::localize_boundary_flattened_lazy_history_cpu")) {return;}
+        localize_boundary_flattened_lazy_history_case(&Device::ndarray().autodiff(),false);
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn localize_boundary_flattened_lazy_history_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        localize_boundary_flattened_lazy_history_case(&dre_core::gpu_device().autodiff(),true);
+    }
 }
 
 #[cfg(test)]
