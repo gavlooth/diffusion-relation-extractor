@@ -222,12 +222,13 @@ fn joint_events(host:JointGoldHost,device:&Device)->JointGoldEvents {
 fn add_joint_rounds(result:&mut JointObjective,refinement:&dre_relations::training::query_chain::QueryRefinement,
     host:JointGoldHost,logical_documents:usize,round_divisor:usize,first_round:usize) {
     let groups=host.weight.len();
-    let gold=(groups>0).then(||joint_events(host,&result.total.device()));
+    let gold=(groups>0).then(||refinement.rounds[0].circuit.prepare_events(
+        &joint_events(host,&result.total.device()),&refinement.rounds[0].supplied));
     assert!(first_round+refinement.rounds.len()<=JOINT_METRIC_ROUNDS);
     for (index,round) in refinement.rounds.iter().enumerate() {
         let contribution=if let Some(gold)=&gold {
-            let (nll,count)=round.circuit.joint_nll_from_call(gold,&round.supplied);
-            assert_eq!(count,groups);
+            let nll=gold.weighted_sum(round.joint_event_nll(gold));
+            assert_eq!(gold.groups(),groups);
             nll/(round_divisor*logical_documents.max(1)) as f64
         }else{Tensor::zeros([1],&result.total.device())};
         result.joint_nll=result.joint_nll.clone()+contribution.clone();

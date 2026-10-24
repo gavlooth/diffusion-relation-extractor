@@ -1,7 +1,7 @@
 //! One physical-mode learned-head objective; metadata loops never create per-document neural graphs.
 use super::*;
 use dre_relations::boundary_pair::{BoundaryCandidates,BoundaryGold,BoundaryOwner,BoundaryRole,BoundarySourceProjection,BoundaryTargets};
-use dre_relations::learned_output::KnownBinaryTargets;
+use dre_relations::learned_output::{KnownBinaryTargets,DocumentReduction};
 use dre_relations::duplicate_fact::{GoldTriple as DuplicateIdentity,duplicate_targets};
 use dre_relations::same_entity::{LinkTarget,link_targets};
 use super::head_targets::{GoldTriple,RawSpan,entity_identity,fact_target};
@@ -19,7 +19,10 @@ pub(super) struct LearnedHeadInputs<'a> {
     pub provided:bool,pub profile_context:profile::Context,
 }
 
-type DocumentLosses=BTreeMap<(usize,usize),Tensor<1>>;
+struct DocumentLosses {documents:Vec<(usize,usize)>,losses:Tensor<1>}
+impl DocumentLosses {
+    fn empty(device:&Device)->Self {Self {documents:Vec::new(),losses:Tensor::zeros([0],device)}}
+}
 
 pub(super) struct LearnedHeadObjective {
     pub boundary:Tensor<1>,pub fact:Tensor<1>,pub duplicate:Tensor<1>,pub entity:Tensor<1>,
@@ -112,7 +115,7 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     let mut total=LearnedHeadObjective {boundary:Tensor::zeros([1],&device),fact:Tensor::zeros([1],&device),
         duplicate:Tensor::zeros([1],&device),entity:Tensor::zeros([1],&device),fact_soft_f1:Tensor::zeros([1],&device),
         known:[0;4],positive:[0;4],rank_cache:None,document_losses:None};
-    let mut by_document:[BTreeMap<(usize,usize),(Tensor<1>,usize)>;4]=std::array::from_fn(|_|BTreeMap::new());
+    let mut by_document:[Vec<DocumentLosses>;4]=std::array::from_fn(|_|Vec::new());
     let pair_chain=if inputs.provided{
         let first=inputs.refinement.rounds.first().ok_or("A5 pair chain has no rounds")?;
         let document_examples=inputs.documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
@@ -125,16 +128,12 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     for round in 0..inputs.refinement.rounds.len() {
         let loss=objective_impl(inputs,Some(round),pair_chain.as_ref(),span_boundaries.as_ref())?;
         for (aggregate,documents) in by_document.iter_mut().zip(loss.document_losses.expect("A5 document losses")) {
-            for (document,loss) in documents {
-                let entry=aggregate.entry(document).or_insert_with(||(Tensor::zeros([1],&device),0));
-                entry.0=entry.0.clone()+loss;entry.1+=1;
-            }
+            if !documents.documents.is_empty() {aggregate.push(documents);}
         }
         total.rank_cache=loss.rank_cache;
         for index in 0..4 {total.known[index]+=loss.known[index];total.positive[index]+=loss.positive[index];}
     }
-    let [boundary,fact,duplicate,soft_f1]=by_document.map(|documents|documents.into_values()
-        .fold(Tensor::zeros([1],&device),|sum,(loss,rounds)|sum+loss/rounds as f64));
+    let [boundary,fact,duplicate,soft_f1]=by_document.map(|rounds|mean_document_rounds(rounds,&device));
     total.boundary=boundary;total.fact=fact;total.duplicate=duplicate;total.fact_soft_f1=soft_f1;
     Ok(total)
 }
@@ -162,7 +161,7 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
     let candidates=span_round.map(|(candidates,_)|candidates).or_else(||pair_chain.map(|chain|&chain.candidates))
         .unwrap_or_else(||fresh_candidates.as_ref().expect("round boundary candidates"));
     let (gold,weights)=boundary_labels(&candidates.owners,boundary_gold,provided);
-    let mut document_losses:[DocumentLosses;4]=std::array::from_fn(|_|BTreeMap::new());
+    let mut document_losses:[DocumentLosses;4]=std::array::from_fn(|_|DocumentLosses::empty(&device));
     let fresh_targets=if span_round.is_none() {Some(BoundaryTargets::new(candidates,&gold,&weights,&device)?)}else{None};
     let boundary_targets=span_round.map(|(_,targets)|targets).unwrap_or_else(||fresh_targets.as_ref().expect("round boundary targets"));
     let boundary_profile=profile::begin("boundary_pair_forward",profile::Context {
@@ -181,10 +180,10 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
         "selected_span_features":boundary.selected_span_features.dims()}));
     let boundary_profile=profile::begin("boundary_pair_loss",profile::Context {supervised:Some(boundary_targets.count),..profile_context});
     let boundary_loss=if a5 {
-        document_losses[0]=boundary_document_losses(&candidates,&boundary_targets,&gold,&weights,&boundary)?;
-        sum_document_losses(&document_losses[0],&device)
-    }else if boundary_targets.count==0 {Tensor::zeros([1],&device)}else{boundary_targets.loss(&boundary)};
-    profile::finish(boundary_profile,|buffers|buffers.push(boundary_loss.clone()));
+        document_losses[0]=boundary_document_losses(candidates,boundary_targets,&gold,&weights,&boundary.logits);
+        Tensor::zeros([1],&device)
+    }else if boundary_targets.count==0 {Tensor::zeros([1],&device)}else{boundary_targets.loss(boundary)};
+    profile::finish(boundary_profile,|buffers|buffers.push(if a5 {document_losses[0].losses.clone()}else{boundary_loss.clone()}));
     head_phase("heads_boundary_loss",&device,a5_round,||serde_json::json!({"supervised":boundary_targets.count}));
     if a5&&!provided {
         return Ok(LearnedHeadObjective {boundary:boundary_loss,fact:Tensor::zeros([1],&device),duplicate:Tensor::zeros([1],&device),
@@ -244,13 +243,13 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
                 (weight>0.0).then_some((row.row,row.document))).collect::<Vec<_>>();
             let (fact,soft)=document_binary_losses(logits,&fact_targets,&owners,true);
             document_losses[1]=fact;document_losses[3]=soft;
-            (sum_document_losses(&document_losses[1],&device),sum_document_losses(&document_losses[3],&device))
+            (Tensor::zeros([1],&device),Tensor::zeros([1],&device))
         }else {
             let loss=model.fact_output_decider.loss(&prepared.fact,&fact_targets);
             (loss.total,loss.soft_f1.inner().autodiff())
         }
     };
-    profile::finish(fact_profile,|buffers|buffers.push(fact_loss.clone()));
+    profile::finish(fact_profile,|buffers|buffers.push(if a5 {document_losses[1].losses.clone()}else{fact_loss.clone()}));
     head_phase("heads_fact_output",&device,a5_round,||serde_json::json!({"fact_known":fact_known}));
 
     let duplicate_identities=facts.iter().zip(&prepared.fact_rows).map(|(target,row)|target.gold.map(|gold|DuplicateIdentity {
@@ -269,12 +268,12 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
             let row=&prepared.fact_rows[left];(weight>0.0).then_some((row.row,row.document))
         }).collect::<Vec<_>>();
         document_losses[2]=document_binary_losses(logits,&duplicate_targets,&owners,false).0;
-        sum_document_losses(&document_losses[2],&device)
+        Tensor::zeros([1],&device)
     }else {
         model.duplicate_fact_detector.loss(prepared.duplicate_base,prepared.duplicate_left,prepared.duplicate_right,
             prepared.duplicate_geometry,&duplicate_targets)
     };
-    profile::finish(duplicate_profile,|buffers|buffers.push(duplicate_loss.clone()));
+    profile::finish(duplicate_profile,|buffers|buffers.push(if a5 {document_losses[2].losses.clone()}else{duplicate_loss.clone()}));
     head_phase("heads_duplicate_fact",&device,a5_round,||serde_json::json!({"duplicate_known":duplicate_known}));
 
     let identities=prepared.link_batch.mentions().iter().map(|mention| {
@@ -319,23 +318,48 @@ fn head_phase(name:&str,device:&Device,round:Option<usize>,details:impl FnOnce()
     dre_core::profile::memory_phase(name,device,||{let mut value=details();value["a5_round_index"]=serde_json::json!(round);value.to_string()});
 }
 
-fn sum_document_losses(documents:&DocumentLosses,device:&Device)->Tensor<1> {
-    documents.values().fold(Tensor::zeros([1],device),|sum,loss|sum+loss.clone())
+/// Group compact rows once without changing their order within any document.
+fn document_rows(owners:&[(usize,usize)],device:&Device)->(Vec<(usize,usize)>,Tensor<1,Int>,DocumentReduction) {
+    let mut grouped=BTreeMap::<(usize,usize),Vec<i32>>::new();
+    for (index,&owner) in owners.iter().enumerate() {grouped.entry(owner).or_default().push(index as i32);}
+    let mut indices=Vec::with_capacity(owners.len());let mut ranges=Vec::with_capacity(grouped.len());let mut documents=Vec::with_capacity(grouped.len());
+    for (document,rows) in grouped {
+        let first=indices.len();indices.extend(rows);ranges.push(first..indices.len());documents.push(document);
+    }
+    (documents,Tensor::from_data(TensorData::new(indices,[owners.len()]),device),DocumentReduction::new(&ranges,device))
 }
 
-fn boundary_document_losses(candidates:&dre_relations::boundary_pair::BoundaryCandidates,targets:&BoundaryTargets,
-    gold:&[BoundaryGold],weights:&[f32],output:&dre_relations::boundary_pair::BoundaryPairOutput)->Result<DocumentLosses,String> {
-    let documents=candidates.scored_roles.iter().zip(&targets.score_gradients).filter_map(|(&full,&known)| {
-        let owner=&candidates.owners[full];known.then_some((owner.row,owner.document))
-    }).collect::<BTreeSet<_>>();
-    let mut losses=BTreeMap::new();
-    for document in documents {
-        let weights=candidates.owners.iter().zip(weights).map(|(owner,&weight)|
-            if (owner.row,owner.document)==document {weight}else{0.0}).collect::<Vec<_>>();
-        let targets=BoundaryTargets::new(candidates,gold,&weights,&output.logits.device())?;
-        losses.insert(document,targets.loss(output));
+fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTargets,gold:&[BoundaryGold],
+    weights:&[f32],logits:&Tensor<2>)->DocumentLosses {
+    if targets.count==0 {return DocumentLosses::empty(&logits.device());}
+    let device=logits.device();let mut owners=Vec::with_capacity(targets.count);let mut rows=Vec::with_capacity(targets.count);
+    let mut labels=Vec::with_capacity(targets.count*65);let mut mass=Vec::with_capacity(targets.count);
+    for (row,(&full,&known)) in candidates.scored_roles.iter().zip(&targets.score_gradients).enumerate() {
+        if !known {continue;}
+        let owner=&candidates.owners[full];owners.push((owner.row,owner.document));rows.push(row as i32);mass.push(weights[full]);
+        labels.extend((0..65).map(|option|match &gold[full] {
+            BoundaryGold::Unknown=>0.0,BoundaryGold::None=>f32::from(option==64),
+            BoundaryGold::Spans(spans)=>f32::from(option<64&&candidates.valid[row][option]
+                &&candidates.spans[row][option].is_some_and(|span|spans.contains(&span))),
+        }));
     }
-    Ok(losses)
+    let (documents,indices,reduction)=document_rows(&owners,&device);
+    let logs=burn::tensor::activation::log_softmax(logits.clone().select(0,Tensor::from_data(TensorData::new(rows,[targets.count]),&device)),1)
+        .mask_fill(Tensor::<2>::from_data(TensorData::new(labels,[targets.count,65]),&device).equal_elem(0.0),f32::NEG_INFINITY);
+    let maximum=logs.clone().max_dim(1);
+    let terms=((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([targets.count]).neg();
+    let mass=Tensor::from_data(TensorData::new(mass,[targets.count]),&device);
+    let losses=reduction.sum((terms*mass.clone()).select(0,indices.clone()))/reduction.sum(mass.select(0,indices));
+    DocumentLosses {documents,losses}
+}
+
+/// A document contributes its mean over eligible rounds, not a mean over all calls.
+fn mean_document_rounds(rounds:Vec<DocumentLosses>,device:&Device)->Tensor<1> {
+    if rounds.is_empty() {return Tensor::zeros([1],device);}
+    let owners=rounds.iter().flat_map(|round|round.documents.iter().copied()).collect::<Vec<_>>();
+    let (_,indices,reduction)=document_rows(&owners,device);
+    let counts=reduction.sum(Tensor::ones([owners.len()],device).select(0,indices.clone()));
+    (reduction.sum(Tensor::cat(rounds.into_iter().map(|round|round.losses).collect(),0).select(0,indices))/counts).sum()
 }
 
 pub(super) fn normalize_binary_documents(targets:&mut KnownBinaryTargets,owners:&[(usize,usize)])->usize {
@@ -349,20 +373,17 @@ pub(super) fn normalize_binary_documents(targets:&mut KnownBinaryTargets,owners:
 /// Logits and owners contain only known rows; unknown feature rows never enter a head forward.
 fn document_binary_losses(logits:Tensor<1>,targets:&KnownBinaryTargets,owners:&[(usize,usize)],with_soft_f1:bool)->(DocumentLosses,DocumentLosses) {
     let device=logits.device();
-    let mut documents=BTreeMap::<(usize,usize),Vec<usize>>::new();
-    for (index,&owner) in owners.iter().enumerate() {documents.entry(owner).or_default().push(index);}
+    if owners.is_empty() {return (DocumentLosses::empty(&device),DocumentLosses::empty(&device));}
     let labels=targets.labels.iter().zip(&targets.weights).filter_map(|(&label,&weight)|(weight>0.0).then_some(label)).collect::<Vec<_>>();
-    let mut total=BTreeMap::new();let mut soft_f1=BTreeMap::new();
-    for (document,indices) in documents {
-        let selected=Tensor::<1,Int>::from_data(TensorData::new(indices.iter().map(|&index|index as i32).collect::<Vec<_>>(),[indices.len()]),&device);
-        let targets=KnownBinaryTargets {labels:indices.iter().map(|&index|labels[index]).collect(),weights:vec![1.0;indices.len()]};
-        let logits=logits.clone().select(0,selected);
-        if with_soft_f1 {
-            let loss=dre_relations::learned_output::binary_bce_soft_f1(logits,&targets);
-            total.insert(document,loss.total);soft_f1.insert(document,loss.soft_f1.inner().autodiff());
-        }else{total.insert(document,dre_relations::learned_output::binary_bce(logits,&targets));}
-    }
-    (total,soft_f1)
+    assert_eq!(labels.len(),owners.len());
+    let (documents,indices,reduction)=document_rows(owners,&device);
+    // Production known rows have unit mass; target weights select unknown rows before the head.
+    let labels=Tensor::from_data(TensorData::new(labels,[owners.len()]),&device).select(0,indices.clone());
+    let loss=dre_relations::learned_output::document_binary_loss(logits.select(0,indices),labels,
+        Tensor::ones([owners.len()],&device),&reduction,with_soft_f1);
+    let soft=if with_soft_f1 {DocumentLosses {documents:documents.clone(),losses:loss.soft_f1.inner().autodiff()}}
+        else {DocumentLosses::empty(&device)};
+    (DocumentLosses {documents,losses:loss.total},soft)
 }
 
 #[cfg(test)]

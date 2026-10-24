@@ -313,6 +313,8 @@ impl AnnotationDenoiser {
         let prepared=PreparedBatchLoss::new(&refinement,context,targets,documents,rngs);
         let device=context.values.device();let [batch,per_row,_]=context.prior.dims();let slots=batch*per_row;
         let steps=refinement.rounds.len();assert!(steps>0);
+        let mention_events=prepared.mention_events.as_ref()
+            .map(|events|refinement.rounds[0].circuit.prepare_events(events,&refinement.rounds[0].supplied));
         let mut evidence=Tensor::zeros([1],&device);let mut pointer=evidence.clone();let mut mention=evidence.clone();
         for (round_index,round) in refinement.rounds.iter().enumerate() {
             let output=&round.output;
@@ -328,12 +330,12 @@ impl AnnotationDenoiser {
             if prepared.boundary_count>0 {
                 let nll=prepared.boundary_nll(&output.pointers,context,boundary_chunk);
                 if prepared.pointer_count>0 {pointer=pointer+(nll.clone().select(0,prepared.pointer_indices.clone())*prepared.pointer_weight.clone()).sum();}
-                if let Some(events)=&prepared.mention_events {
+                if let Some(events)=&mention_events {
                     dre_core::profile::memory_phase("mention_coverage_joint_begin",&device,
-                        ||format!("{{\"layout_round\":{},\"events\":{}}}",round_index+1,events.groups));
-                    let event_log_probability=round.circuit.joint_event_nll(events,&round.supplied).neg();
+                        ||format!("{{\"layout_round\":{},\"events\":{}}}",round_index+1,events.groups()));
+                    let event_log_probability=round.joint_event_nll(events).neg();
                     dre_core::profile::memory_phase("mention_coverage_joint_end",&device,
-                        ||format!("{{\"layout_round\":{},\"events\":{}}}",round_index+1,events.groups));
+                        ||format!("{{\"layout_round\":{},\"events\":{}}}",round_index+1,events.groups()));
                     mention=mention+prepared.mention_loss(nll,event_log_probability);
                 }
             }

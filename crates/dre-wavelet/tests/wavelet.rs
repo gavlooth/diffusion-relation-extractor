@@ -340,3 +340,81 @@ fn exp004_wavelet_dirty_padding_preserves_all_parameter_gradients_cpu() {
         }
     }
 }
+
+fn ordered_bands_reference(v: Tensor<3>, layout: &DocumentLayout, levels: usize) -> Vec<Tensor<3>> {
+    let [batch, tokens, channels] = v.dims();
+    let rows = batch * tokens;
+    let filter = dre_wavelet::smoothing_filter();
+    let sources = dre_wavelet::tap_sources(layout, levels);
+    let mut approximation = v.reshape([rows, channels]);
+    let mut details = Vec::new();
+    for level in 0..levels {
+        let tap = |k: usize| {
+            let indices = Tensor::from_data(TensorData::new(sources[(level * FILTER_TAPS + k) * rows..][..rows].to_vec(), [rows]), &approximation.device());
+            approximation.clone().select(0, indices).mul_scalar(filter[k])
+        };
+        let smoothed = (1..FILTER_TAPS).fold(tap(0), |sum, k| sum + tap(k));
+        details.push(approximation - smoothed.clone());
+        approximation = smoothed;
+    }
+    let mut bands = vec![approximation.reshape([batch, tokens, channels])];
+    bands.extend(details.into_iter().rev().map(|v| v.reshape([batch, tokens, channels])));
+    bands
+}
+
+fn ordered_smoothing_equivalence(device: Device) {
+    let layout = DocumentLayout::packed(vec![vec![1, 2, 3, 19], vec![7], vec![]], 27);
+    let shape = [3, 27, 7];
+    let data: Vec<f32> = (0..3 * 27 * 7).map(|i| ((i * 17 + 1) as f32 * 0.07).sin()).collect();
+    let run = |custom: bool| {
+        let x = Tensor::from_data(TensorData::new(data.clone(), shape), &device).require_grad();
+        // Six levels exercise repeated reflection periods even in the longer document.
+        let bands = if custom { undecimated_bands(x.clone(), &layout, 6) } else { ordered_bands_reference(x.clone(), &layout, 6) };
+        let values = bands.iter().map(|v| download(v.clone())).collect::<Vec<_>>();
+        let loss = bands.into_iter().enumerate().map(|(k, band)| {
+            let upstream: Vec<f32> = (0..data.len()).map(|i| ((i * 11 + k * 7) as f32 * 0.13).cos()).collect();
+            (band * Tensor::from_data(TensorData::new(upstream, shape), &device)).sum()
+        }).reduce(|a, b| a + b).unwrap();
+        let grads = loss.backward();
+        (values, download(x.grad(&grads).unwrap()))
+    };
+    let actual = run(true); let expected = run(false);
+    for (a, e) in actual.0.iter().zip(&expected.0) {
+        assert_eq!(a.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), e.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    }
+    assert_close("ordered smoothing input gradient", &actual.1, &widen(&expected.1), rms(&widen(&expected.1)));
+}
+
+#[test]
+fn wavelet_ordered_smoothing_values_and_gradients_cpu() {
+    ordered_smoothing_equivalence(Device::ndarray().autodiff());
+}
+
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn wavelet_ordered_smoothing_values_and_gradients_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    ordered_smoothing_equivalence(gpu_device().autodiff());
+}
+
+#[test]
+fn wavelet_registration_counts_cpu() {
+    if std::env::var("DRE_TIME_PHASES").as_deref() != Ok("1") { return; }
+    use burn::backend::autodiff::profile::registration_counts;
+    let device = Device::ndarray().autodiff();
+    let layout = DocumentLayout::packed(vec![vec![43, 37, 51, 29, 61, 35, 40, 34]], 330);
+    let mut before = (0, 0); let mut after = (0, 0);
+    for _ in 0..3 {
+        let x = Tensor::ones([1, 330, 512], &device).require_grad();
+        let start = registration_counts();
+        let old = ordered_bands_reference(x.clone(), &layout, 4);
+        let end = registration_counts(); before.0 += end.0 - start.0; before.1 += end.1 - start.1;
+        let start = registration_counts();
+        let new = undecimated_bands(x, &layout, 4);
+        let end = registration_counts(); after.0 += end.0 - start.0; after.1 += end.1 - start.1;
+        for (new, old) in new.into_iter().zip(old) { assert_eq!(download(new), download(old)); }
+    }
+    println!("A5 wavelet bands registrations/insertions before={before:?} after={after:?}");
+    assert_eq!(before.0 - after.0, 12 * 58);
+    assert_eq!(before.1 - after.1, 12 * 58);
+}

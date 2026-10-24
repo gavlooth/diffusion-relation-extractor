@@ -116,7 +116,8 @@ fn refresh_terminal_circuit(fixture:&mut Fixture) {
     let terminal=fixture.refinement.rounds.last_mut().unwrap();
     terminal.circuit=fixture.model.denoiser.joint_circuit.call(terminal.output.hidden.clone(),
         terminal.output.annotations.relation.clone(),&terminal.output.pointers.token,&tables,&valid,&supplied);
-    (terminal.conditional_relation,terminal.conditional_tokens)=terminal.circuit.conditional_log_marginals(&supplied,true);
+    let (relation,tokens)=terminal.circuit.conditional_log_marginals(&supplied,true);
+    terminal.conditional_relation=Some(relation);terminal.conditional_tokens=Some(tokens);
     terminal.supplied=supplied;
     terminal.pointers=fixture.refinement.initial_pointers.clone();
 }
@@ -166,7 +167,7 @@ fn exp004_retained_roles_restrict_candidates_keep_writing_statistics_and_skip_mi
     let mut fixture=head_fixture(false);let device=fixture.context.h_final.device();
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,Some(&fixture.refinement.commit));
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),Some(&fixture.refinement.commit));
     assert_eq!(candidates.scored_roles,vec![0,1,2,3]);
     assert!(host(candidates.field_observed.clone()).iter().all(|&value|value==0.0));
     for (spans,valid) in candidates.spans.iter().zip(&candidates.valid) {
@@ -206,7 +207,7 @@ fn exp004_retained_roles_restrict_candidates_keep_writing_statistics_and_skip_mi
         fixture.config.no_relation_label(),&fixture.plan.tensors(&device).slot_valid,7,&Tensor::full([1,2,5],0.5,&device),true,
         RefinementWindow {first_round:0,end_round:8,spans_only:false});
     let none_candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,&frame.output,&frame.conditional_tokens,Some(&none));
+        &fixture.context,&fixture.refinement.initial_pointers,&frame.output,frame.conditional_tokens(),Some(&none));
     for valid in &none_candidates.valid{
         assert_eq!(valid.iter().filter(|&&value|value).count(),1);assert!(valid[64]);
     }
@@ -232,7 +233,7 @@ fn committed_relation_keeps_label_but_uses_current_circuit_confidence_and_allows
     let terminal=fixture.refinement.rounds.last().unwrap();let last=&terminal.output;
     let expected=host(burn::tensor::activation::softmax(terminal.circuit.relation_given_spans(&terminal.supplied),2));
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&terminal.conditional_tokens,Some(&fixture.refinement.commit));
+        &fixture.context,&fixture.refinement.initial_pointers,last,terminal.conditional_tokens(),Some(&fixture.refinement.commit));
     let boundary=candidates.fixed_output();
     let prepared=prepare_fixture_head_batch(&fixture,&candidates,&boundary);
     assert_eq!(prepared.fixed_labels,vec![Some(1);2]);
@@ -435,7 +436,7 @@ fn exp004_root_zero_boundary_targets_keep_duplicate_encoder_span_gradients_witho
 fn exp004_root_observed_roles_bypass_scoring_and_feed_fixed_fact_confidences_cpu() {
     let fixture=fixture_in_mode(true);let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),None);
     assert_eq!(candidates.owners.len(),4);assert!(candidates.scored_roles.is_empty());
     assert!(candidates.spans.is_empty()&&candidates.valid.is_empty(),
         "supplied roles must not allocate top-eight candidate rows");
@@ -461,7 +462,7 @@ fn exp004_root_source_fixture_keeps_unobserved_gold_choices_and_real_head_gradie
     assert_eq!(ties,vec![0],"the CPU fixture deliberately uses the backend's first-equal-maximum contract");
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),None);
     assert_eq!(candidates.scored_roles,vec![0,1,2,3]);
     let (gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,false);
     let targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();assert_eq!(targets.count,4);
@@ -505,7 +506,7 @@ fn exp004_root_partial_provided_ranking_keeps_original_pairs_labels_and_encoder_
     refresh_terminal_circuit(&mut fixture);
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),None);
     assert_eq!(candidates.scored_roles,vec![0],"only the genuinely unobserved subject needs prediction");
     let (gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,true);
     let boundary_targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();
@@ -584,7 +585,7 @@ fn exp004_root_provided_onehot_fact_features_and_real_head_gradients_are_finite_
     refresh_terminal_circuit(&mut fixture);
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),None);
     assert!(candidates.scored_roles.is_empty());
     let fixed=candidates.fixed_output();let prepared=prepare_fixture_head_batch(&fixture,&candidates,&fixed);
     assert_eq!(host(prepared.fact.relation_probabilities.clone()),vec![0.0,1.0,0.0,1.0]);
@@ -618,16 +619,16 @@ fn exp004_a5_fact_reduction_weights_documents_not_pair_counts_cpu() {
     let logits=Tensor::<1>::from_floats([0.0,10.0,-5.0],&device).require_grad();
     let targets=KnownBinaryTargets {labels:vec![1.0,f32::NAN,0.0,1.0],weights:vec![1.0,0.0,1.0,1.0]};
     let (losses,soft)=document_binary_losses(logits.clone(),&targets,&[(0,0),(0,1),(0,1)],true);
-    assert_eq!(losses.len(),2);assert_eq!(soft.len(),2);
+    assert_eq!(losses.documents.len(),2);assert_eq!(soft.documents.len(),2);
     let binary=|values:Tensor<1>,labels|dre_relations::learned_output::binary_bce_soft_f1(values,
         &KnownBinaryTargets {labels,weights:vec![1.0;2]});
     let first=dre_relations::learned_output::binary_bce_soft_f1(logits.clone().slice([0..1]),
         &KnownBinaryTargets {labels:vec![1.0],weights:vec![1.0]});
     let second=binary(logits.clone().slice([1..3]),vec![0.0,1.0]);
-    let actual=sum_document_losses(&losses,&device);
+    let actual=losses.losses.sum();
     assert!((host(actual.clone())[0]-host(first.total+second.total)[0]).abs()<1e-6,
         "a document with twice as many known pair rows receives the same document weight");
-    assert!((host(sum_document_losses(&soft,&device))[0]-host(first.soft_f1+second.soft_f1)[0]).abs()<1e-6);
+    assert!((host(soft.losses.sum())[0]-host(first.soft_f1+second.soft_f1)[0]).abs()<1e-6);
     let gradients=actual.backward();assert!(host(logits.grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));
 }
 
@@ -647,7 +648,7 @@ fn a5_boundary_round_objective_reuses_source_projection_and_preserves_round_targ
     let mut expected=Tensor::zeros([1],&device);let mut known=[0;4];let mut positive=[0;4];
     for round in 0..3 {
         let losses=objective_impl(inputs,Some(round),None,None).unwrap();
-        expected=expected+losses.boundary/3.0;
+        expected=expected+losses.document_losses.unwrap().into_iter().next().unwrap().losses.sum()/3.0;
         for head in 0..4 {known[head]+=losses.known[head];positive[head]+=losses.positive[head];}
     }
     let actual=mentions_first_objective(inputs,None).unwrap();
@@ -661,4 +662,84 @@ fn a5_boundary_round_objective_reuses_source_projection_and_preserves_round_targ
     assert_nonzero(fixture.model.boundary_pair_scorer.width_embedding.weight.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.streams.grad(&gradients).expect("shared boundary source projection must remain differentiable"));
+}
+
+#[test]
+fn a5_document_round_reduction_preserves_eligibility_values_gradients_and_tape_cpu() {
+    let device=Device::ndarray().autodiff();
+    let owners=[vec![(0,0),(0,1),(1,0)],vec![(0,0),(1,0)],vec![(0,1),(1,0)]];
+    let evaluate=|batched:bool| {
+        let inputs=owners.iter().enumerate().map(|(round,documents)|Tensor::<1>::from_data(
+            TensorData::new((0..documents.len()).map(|index|(round*3+index+1) as f32/8.0).collect::<Vec<_>>(),[documents.len()]),&device).require_grad()).collect::<Vec<_>>();
+        let before=burn::backend::autodiff::profile::registration_counts();
+        let loss=if batched {
+            mean_document_rounds(owners.iter().zip(&inputs).map(|(documents,losses)|DocumentLosses {
+                documents:documents.clone(),losses:losses.clone()}).collect(),&device)
+        }else {
+            let mut documents=BTreeMap::<(usize,usize),(Tensor<1>,usize)>::new();
+            for (owners,input) in owners.iter().zip(&inputs) {
+                for (row,&owner) in owners.iter().enumerate() {
+                    let entry=documents.entry(owner).or_insert_with(||(Tensor::zeros([1],&device),0));
+                    entry.0=entry.0.clone()+input.clone().slice([row..row+1]);entry.1+=1;
+                }
+            }
+            documents.into_values().fold(Tensor::zeros([1],&device),|sum,(loss,count)|sum+loss/count as f64)
+        };
+        let after=burn::backend::autodiff::profile::registration_counts();
+        let value=host(loss.clone());let gradients=loss.backward();
+        (value,inputs.iter().map(|input|host(input.grad(&gradients).unwrap())).collect::<Vec<_>>(),(after.0-before.0,after.1-before.1))
+    };
+    let old=evaluate(false);let new=evaluate(true);
+    assert_eq!(new.0,old.0);assert_eq!(new.1,old.1);
+    assert_eq!(new.1,vec![vec![0.5,0.5,1.0/3.0],vec![0.5,1.0/3.0],vec![0.5,1.0/3.0]]);
+    eprintln!("document_rounds registration_counts old={:?} new={:?}",old.2,new.2);
+    if old.2.0>0 {assert!(new.2.0<old.2.0);assert!(new.2.1<old.2.1);}
+    let empty=mean_document_rounds(Vec::new(),&device);
+    assert_eq!(host(empty),vec![0.0]);
+}
+
+#[test]
+fn a5_boundary_document_batch_matches_known_union_losses_gradients_and_tape_cpu() {
+    let fixture=head_fixture(false);let device=fixture.context.h_final.device();
+    let terminal=fixture.refinement.rounds.last().unwrap();
+    let mut candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&fixture.refinement.initial_pointers,&terminal.output,&terminal.conditional_tokens,None);
+    let (mut gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,false);
+    gold[1]=BoundaryGold::Unknown;
+    for (owner,(row,document)) in candidates.owners.iter_mut().zip([(0,0),(0,0),(0,1),(1,0)]) {
+        owner.row=row;owner.document=document;
+    }
+    let targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();
+    let rows=candidates.scored_roles.len();
+    let raw=(0..rows).flat_map(|row|(0..65).map(move |option|if row==1 {f32::NAN}
+        else {((row*17+option*13)%41) as f32/19.0})).collect::<Vec<_>>();
+    let evaluate=|batched:bool| {
+        let logits=Tensor::from_data(TensorData::new(raw.clone(),[rows,65]),&device).require_grad();
+        let before=burn::backend::autodiff::profile::registration_counts();
+        let losses=if batched {boundary_document_losses(&candidates,&targets,&gold,&weights,&logits).losses}else {
+            let mut losses=Vec::new();
+            for document in [(0,0),(0,1),(1,0)] {
+                let weights=candidates.owners.iter().zip(&weights).map(|(owner,&weight)|
+                    if (owner.row,owner.document)==document {weight}else{0.0}).collect::<Vec<_>>();
+                let targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();
+                let output=dre_relations::boundary_pair::BoundaryPairOutput {logits:logits.clone(),
+                    probabilities:Tensor::zeros([0,65],&device),selected_indices:Tensor::zeros([0],&device),
+                    chosen:Vec::new(),chosen_tokens:Vec::new(),selected_span_features:Tensor::zeros([0,0],&device),
+                    selected_byte_probability:Tensor::zeros([0,2],&device),selected_probability:Tensor::zeros([0],&device),
+                    selected_byte_entropies:Tensor::zeros([0,2],&device),selected_byte_offsets:Tensor::zeros([0,2],&device),
+                    none_probability:Tensor::zeros([0],&device),entropies:Tensor::zeros([0],&device)};
+                losses.push(targets.loss(&output));
+            }
+            Tensor::cat(losses,0)
+        };
+        let after=burn::backend::autodiff::profile::registration_counts();
+        let values=host(losses.clone());let gradients=losses.sum().backward();
+        (values,host(logits.grad(&gradients).unwrap()),(after.0-before.0,after.1-before.1))
+    };
+    let old=evaluate(false);let new=evaluate(true);
+    assert_eq!(new.0,old.0);
+    for (&actual,&expected) in new.1.iter().zip(&old.1) {assert!((actual-expected).abs()<1e-6);}
+    assert_eq!(&new.1[65..130],&[0.0;65],"unknown dirty logits are selected out, not masked after nonlinear arithmetic");
+    eprintln!("boundary_document registration_counts old={:?} new={:?}; documents=3 known_rows=3",old.2,new.2);
+    if old.2.0>0 {assert!(new.2.0<old.2.0);assert!(new.2.1<old.2.1);}
 }
