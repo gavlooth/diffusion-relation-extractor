@@ -1,5 +1,7 @@
 # CUDA and explicit mixed precision
 
+> **Historical regression evidence.** Dated controller-specific fixtures and results below describe the modules present when those checks ran; they are not evidence for the v6 cutover or a current parameter inventory. The current circuit/commitment contract is [`joint_circuit.md`](joint_circuit.md). Shared backend arithmetic fixes remain applicable.
+
 The default build selects Vulkan and does not enable Burn's CUDA dependency. On the Spark use
 `--features cuda`; `dre_core::gpu_device()` then selects `Device::cuda(0)`. The feature is forwarded by
 all GPU crates, including standalone test packages. The CPU-only tokenizer crate needs no CUDA feature.

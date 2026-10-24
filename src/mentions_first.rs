@@ -6,7 +6,7 @@ use dre_core::BatchLayout;
 use dre_relations::{Candidates,DocumentEntities,Entity,SlotPlan,TokenSpan};
 use dre_relations::mention_head::ScoredMention;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
-use dre_relations::remask::RetainedAnswer;
+use dre_relations::commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTICS};
 use dre_relations::same_entity::{LinkBatch,LinkMention,LinkedEntity,link_groups};
 use serde::Serialize;
 use crate::RelationExtractor;
@@ -33,12 +33,13 @@ pub struct RetainedMentionRecord {
     /// Subject is zero; object is one.
     pub role:usize,
     pub writing_round:usize,
+    pub endpoint_rounds:[usize;2],
     pub age:f32,
     pub token_start:usize,
     pub token_end:usize,
     pub start_byte:usize,
     pub end_byte:usize,
-    pub writing_statistics:[f32;24],
+    pub writing_statistics:[f32;2*ENDPOINT_STATISTICS],
 }
 
 #[derive(Clone,Debug,Serialize)]
@@ -93,14 +94,15 @@ impl PredictedEntityBank {
     }
 }
 
-/// Deduplicate only exact document-local byte intervals. Keep every retained record before entity selection.
+/// Deduplicate exact document-local byte intervals; only complete coherent commitments enter.
 pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],
-    retained:&RetainedAnswer,horizon:usize)->Result<Vec<UnionMention>,String> {
-    let [batch,queries,_]=retained.filled.dims();
-    let filled=retained.filled.clone().int().to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
-    let values=retained.value.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
-    let ages=retained.age.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
-    let stats=retained.factor_stats.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
+    commit:&CommitState,horizon:usize,current_round:usize)->Result<Vec<UnionMention>,String> {
+    let [batch,queries,_]=commit.known.dims();
+    let known=commit.known.clone().int().to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
+    let values=commit.values.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
+    let bytes=commit.bytes.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
+    let rounds=commit.rounds.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
+    let stats=commit.statistics.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
     let mut merged=BTreeMap::<(usize,usize,usize,usize),UnionMention>::new();
     let canonical=|row,document,start,end|->Result<(usize,usize),String> {
         context.span_endpoints(row,document,start,end).into_iter().map(|[start,end]|(start.token,end.token+1)).min()
@@ -120,12 +122,12 @@ pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocu
         let source=documents.iter().find(|source|source.row==row&&source.document==document)
             .ok_or_else(||"retained mention source document is missing".to_string())?;
         for role in 0..2 {
-            let field=role+1;if filled[flat*4+field]==0 {continue;}
-            let offset=flat*11+1+role*4;
-            let start_token=usize::try_from(values[offset]).map_err(|_|"negative retained start token")?;
-            let start_byte=usize::try_from(values[offset+1]).map_err(|_|"negative retained start byte")?;
-            let end_token=usize::try_from(values[offset+2]).map_err(|_|"negative retained end token")?;
-            let end_byte=usize::try_from(values[offset+3]).map_err(|_|"negative retained end byte")?;
+            let field=1+2*role;
+            if known[flat*5+field]==0||known[flat*5+field+1]==0 {continue;}
+            let start_token=usize::try_from(values[flat*5+field]).map_err(|_|"negative committed start token")?;
+            let start_byte=usize::try_from(bytes[flat*4+2*role]).map_err(|_|"negative committed start byte")?;
+            let end_token=usize::try_from(values[flat*5+field+1]).map_err(|_|"negative committed end token")?;
+            let end_byte=usize::try_from(bytes[flat*4+2*role+1]).map_err(|_|"negative committed end byte")?;
             if start_token==context.none||end_token==context.none {continue;}
             let start=context.token_offsets[row].get(start_token).and_then(Option::as_ref)
                 .ok_or_else(||"retained start token is outside source".to_string())?;
@@ -134,15 +136,19 @@ pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocu
             if start.document!=document||end.document!=document||!start.valid_offsets.contains(&start_byte)||!end.valid_offsets.contains(&end_byte) {
                 return Err("retained mention contains an illegal source boundary".into());
             }
-            let raw_start=start.start+start_byte;let raw_end=end.start+end_byte;
-            if raw_start>=raw_end||source.text.get(raw_start..raw_end).is_none() {return Err("retained mention is not a nonempty UTF-8 source interval".into());}
+            let Some((raw_start,raw_end))=context.coherent_span(row,query,
+                PointerEndpoint {token:start_token,byte_offset:start_byte},PointerEndpoint {token:end_token,byte_offset:end_byte}) else {continue;};
+            if source.text.get(raw_start..raw_end).is_none() {continue;}
             let (token_start,token_end)=canonical(row,document,raw_start,raw_end)?;
             let entry=merged.entry((row,document,raw_start,raw_end)).or_insert_with(||UnionMention {row,document,raw_start,raw_end,
                 token_start,token_end,head_score:None,retained:Vec::new(),kept:true});
-            let age=ages[flat*4+field];let statistic_start=flat*72+12+role*24;
-            entry.retained.push(RetainedMentionRecord {query,role,writing_round:3usize.saturating_sub((age*horizon as f32).round() as usize),
+            let endpoint_rounds=[rounds[flat*5+field] as usize,rounds[flat*5+field+1] as usize];
+            let writing_round=endpoint_rounds[0].max(endpoint_rounds[1]);
+            let age=current_round.saturating_sub(writing_round) as f32/horizon as f32;
+            let statistic_start=flat*COMMIT_STATISTICS+2*role*ENDPOINT_STATISTICS;
+            entry.retained.push(RetainedMentionRecord {query,role,writing_round,endpoint_rounds,
                 age,token_start:start_token,token_end:end_token+1,start_byte,end_byte,
-                writing_statistics:stats[statistic_start..statistic_start+24].try_into().expect("one retained span has 24 writing statistics")});
+                writing_statistics:stats[statistic_start..statistic_start+2*ENDPOINT_STATISTICS].try_into().expect("two endpoint writing summaries")});
         }
     }}
     Ok(merged.into_values().collect())
@@ -176,9 +182,9 @@ fn cap_entity_groups(mut groups:Vec<LinkedEntity>,mentions:&[UnionMention],limit
 
 /// Freeze the round-three union into an ordinary distinct ordered-pair provided plan, with no gold input.
 pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&SourcePointerContext,
-    documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],retained:&RetainedAnswer,
+    documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],commit:&CommitState,
     max_predicted_entities:Option<usize>)->Result<PredictedEntityBank,MentionBankError> {
-    let mut mentions=mention_union(context,documents,head,retained,10)?;
+    let mut mentions=mention_union(context,documents,head,commit,10,3)?;
     let links=mentions.iter().map(|mention| {
         let source=documents.iter().find(|source|source.row==mention.row&&source.document==mention.document)
             .ok_or_else(||"head mention source document is missing".to_string())?;

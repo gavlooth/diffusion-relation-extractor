@@ -5,7 +5,7 @@ use burn::tensor::activation::{log_softmax, softmax};
 use crate::learned_output::{LearnedOutputMlp, LEARNED_OUTPUT_WIDTH, probability_entropy, zero_loss};
 use crate::plan::{boolean, float, int, raw_covers_to_tokens,source_union_missing};
 use crate::pointer::{debug_assert_index_bounds, PointerEndpoint, PointerHead, PointerState, PointerStepOutput, SourcePointerContext, SourceToken};
-use crate::remask::RetainedAnswer;
+use crate::commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTICS};
 
 pub const BOUNDARY_RANKS: usize = 8;
 pub const BOUNDARY_OPTIONS: usize = 65;
@@ -39,6 +39,52 @@ pub struct BoundaryPairScorer {
     pub score_projection: Linear,
 }
 
+/// Invariant first-layer source, strict-interior and width features for one source batch.
+/// Tensor clones share their differentiable graph across all consuming refinement rounds.
+#[derive(Debug,Clone)]
+pub struct BoundarySourceProjection {
+    start:Tensor<2>,end:Tensor<2>,interior:Tensor<3>,width:Tensor<2>,
+    scalar_weight:Tensor<2>,bias:Option<Tensor<2>>,
+}
+impl BoundarySourceProjection {
+    fn without_grad(&self)->Self {
+        let detach=|value:&Tensor<2>|value.clone().inner().autodiff();
+        Self {start:detach(&self.start),end:detach(&self.end),interior:self.interior.clone().inner().autodiff(),
+            width:detach(&self.width),scalar_weight:detach(&self.scalar_weight),bias:self.bias.as_ref().map(detach)}
+    }
+}
+
+/// Query projections remain specific to each round; nonlinear option tensors are unchanged.
+#[derive(Debug,Clone)]
+struct BoundaryFirstProjection {
+    query:Tensor<2>,source:BoundarySourceProjection,interior:Tensor<2>,
+}
+impl BoundaryFirstProjection {
+    fn without_grad(&self)->Self {
+        Self {query:self.query.clone().inner().autodiff(),source:self.source.without_grad(),interior:self.interior.clone().inner().autodiff()}
+    }
+
+    fn options(&self,queries:Tensor<2>,source_indices:Tensor<2,Int>,interior_indices:Tensor<2,Int>,
+        widths:Tensor<2>,buckets:Tensor<2,Int>,scalars:Tensor<2>)->Tensor<2> {
+        let roles=queries.dims()[0];let count=roles*BOUNDARY_OPTIONS;let width=LEARNED_OUTPUT_WIDTH;
+        debug_assert_eq!(queries.dims(),[roles,width]);
+        debug_assert_eq!(source_indices.dims(),[count,2]);
+        debug_assert_eq!(interior_indices.dims(),[count,2]);
+        debug_assert_eq!(widths.dims(),[count,1]);
+        debug_assert_eq!(buckets.dims(),[count,1]);
+        debug_assert_eq!(scalars.dims(),[count,5]);
+        let column=|indices:Tensor<2,Int>,side|indices.slice([0..count,side..side+1]).reshape([count]);
+        let interior=(self.interior.clone().select(0,column(interior_indices.clone(),1))
+            -self.interior.clone().select(0,column(interior_indices,0)))/widths;
+        let first=queries.unsqueeze_dim::<3>(1).expand([roles,65,width]).reshape([count,width])
+            +self.source.start.clone().select(0,column(source_indices.clone(),0))
+            +self.source.end.clone().select(0,column(source_indices,1))
+            +interior+self.source.width.clone().select(0,buckets.reshape([count]))
+            +scalars.matmul(self.source.scalar_weight.clone());
+        match &self.source.bias {Some(bias)=>first+bias.clone(),None=>first}
+    }
+}
+
 /// Host entries describe only real query roles, ordered row/query/subject/object.
 /// The tensor handles retain encoder/query gradients; no feature readback is used.
 #[derive(Debug, Clone)]
@@ -50,15 +96,18 @@ pub struct BoundaryCandidates {
     pub spans: Vec<[Option<(usize, usize)>; BOUNDARY_OPTIONS]>,
     tokens: Vec<[[usize;2]; BOUNDARY_OPTIONS]>,
     pub valid: Vec<[bool; BOUNDARY_OPTIONS]>,
-    /// Circuit conditional probabilities for ordinary roles; current soft proposals for retained roles.
+    /// Circuit readouts for free endpoints and hard points for supplied/committed endpoints.
     pub token_probabilities: [Tensor<3>; 4],
-    /// External observation flags only; model-retained roles remain scored.
+    /// External observation flags only; model-committed roles remain scored.
     pub field_observed: Tensor<3>,
-    /// Writing-call token entropies for retained endpoints; terminal entropies elsewhere.
-    pub retained_token_entropies: Option<(Tensor<3, Bool>, Tensor<3>)>,
+    /// Endpoint writing-call entropies, without a retained relation distribution.
+    pub committed_token_entropies: Option<(Tensor<3, Bool>, Tensor<3>)>,
     query: Tensor<2>,
+    /// Raw source storage is shared with the context; candidate preparation makes no source copies.
     source: Tensor<2>,
-    prefix: Tensor<2>,
+    /// Only candidate endpoints enter the reusable source projection; pooled output spans use `source`.
+    source_projection_missing:Tensor<2,Bool>,
+    interior_projection_missing:Tensor<3,Bool>,
     source_tokens: std::sync::Arc<Vec<std::sync::Arc<Vec<Option<SourceToken>>>>>,
     document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize,usize)>>>>,
     tokens_per_row: usize,
@@ -112,7 +161,23 @@ fn attention_outside_mask(outside:Tensor<2,Bool>)->Tensor<4,Bool> {
         .reshape([rows*4*65*65]).reshape(shape)
 }
 
+fn source_prefix(source:Tensor<3>)->Tensor<2> {
+    let [b,t,h]=source.dims();let device=source.device();
+    Tensor::cat(vec![Tensor::zeros([b,1,h],&device),source.cumsum(1)],1).reshape([b*(t+1),h])
+}
+
 impl BoundaryCandidates {
+    fn source_with_dummy(&self)->Tensor<2> {
+        let h=self.source.dims()[1];
+        Tensor::cat(vec![self.source.clone(),Tensor::zeros([1,h],&self.source.device())],0)
+    }
+
+    fn interior_source(&self)->Tensor<3> {
+        let [_,h]=self.source.dims();
+        self.source.clone().reshape([self.source_tokens.len(),self.tokens_per_row,h])
+            .mask_fill(self.interior_projection_missing.clone(),0.0)
+    }
+
     /// Observed roles are source facts, not a learned span-versus-NONE decision.
     pub fn fixed(context:&SourcePointerContext,state:&PointerState,step:&PointerStepOutput)->Self {
         Self::prepare(None,context,state,step,None,None)
@@ -121,12 +186,12 @@ impl BoundaryCandidates {
     /// No candidate generation or score-network forward is involved for an entirely observed batch.
     pub fn fixed_output(&self)->BoundaryPairOutput {
         assert!(self.scored_roles.is_empty(),"predicted roles require learned candidate scores");
-        self.output(Tensor::empty([0,65],&self.prefix.device()))
+        self.output(Tensor::empty([0,65],&self.source.device()))
     }
 
     fn output(&self,logits:Tensor<2>)->BoundaryPairOutput {
         use burn::tensor::IndexingUpdateOp;
-        let n=self.owners.len();let scored=self.scored_roles.len();let h=self.prefix.dims()[1];let device=self.prefix.device();
+        let n=self.owners.len();let scored=self.scored_roles.len();let h=self.source.dims()[1];let device=self.source.device();
         assert_eq!(logits.dims(),[scored,65]);
         let probabilities=if scored==0 {Tensor::empty([0,65],&device)} else {softmax(logits.clone(),1)};
         let selected_indices=if scored==0 {Tensor::empty([0],&device)} else {logits.clone().argmax(1).reshape([scored])};
@@ -196,7 +261,7 @@ impl BoundaryCandidates {
     }
 
     fn prepare(head:Option<&PointerHead>,context:&SourcePointerContext,state:&PointerState,step:&PointerStepOutput,
-        token_log_marginals:Option<&[Tensor<3>;4]>,retained:Option<&RetainedAnswer>)->Self {
+        token_log_marginals:Option<&[Tensor<3>;4]>,commit:Option<&CommitState>)->Self {
         use burn::tensor::IndexingUpdateOp;
         let [b,q,h]=step.hidden.dims();let t=context.none;let width=t+1;let device=step.hidden.device();
         assert_eq!(context.h_final.dims(),[b,t,h]);assert_eq!(state.observed.dims(),[b,q,4]);
@@ -218,16 +283,21 @@ impl BoundaryCandidates {
         }}
         let observed=if count==0 {Vec::new()} else {host_float(&state.observed)};
         // A completely supplied batch must retain its zero-candidate, zero-score bypass.
-        let retained=retained.filter(|_|owners.iter().any(|owner| {
+        let commit=commit.filter(|_|owners.iter().any(|owner| {
             let field=if owner.role==BoundaryRole::Subject {0}else{2};
             let base=(owner.row*q+owner.query)*4+field;
             observed[base]<0.5||observed[base+1]<0.5
         }));
-        let retained_filled=retained.map(|answer|host_int(&answer.filled.clone().int()));
-        let retained_values=retained.map(|answer|host_int(&answer.value));
-        let retained_stats=retained.map(|answer|host_float(&answer.factor_stats));
-        let retained_role=|owner:&BoundaryOwner|retained_filled.as_ref().is_some_and(|filled|
-            filled[(owner.row*q+owner.query)*4+if owner.role==BoundaryRole::Subject {1}else{2}]!=0);
+        let committed_known=commit.map(|answer|host_int(&answer.known.clone().int()));
+        let committed_values=commit.map(|answer|host_int(&answer.values));
+        let committed_bytes=commit.map(|answer|host_int(&answer.bytes));
+        let committed_stats=commit.map(|answer|host_float(&answer.statistics));
+        let committed_endpoint=|owner:&BoundaryOwner,field:usize|committed_known.as_ref().is_some_and(|known|
+            known[(owner.row*q+owner.query)*5+field+1]!=0);
+        let committed_role=|owner:&BoundaryOwner| {
+            let field=if owner.role==BoundaryRole::Subject {0}else{2};
+            committed_endpoint(owner,field)&&committed_endpoint(owner,field+1)
+        };
         let fixed_data=if count==0 {Vec::new()} else {
             let mut parts:Vec<_>=state.token.iter().map(|value|value.clone().mask_fill(context.outside.clone(),0.0)
                 .mask_fill(context.query_missing.clone(),0.0).argmax(2).reshape([b*q])).collect();
@@ -256,20 +326,20 @@ impl BoundaryCandidates {
         }
         if head.is_none() {assert!(scored_roles.is_empty(),"fixed boundary preparation requires observed spans");}
         let scored=scored_roles.len();
-        let prefix=Tensor::empty([0,h],&device);
         let mut result=Self {
             owners,scored_roles,fixed,spans:Vec::with_capacity(scored),tokens:Vec::with_capacity(scored),valid:Vec::with_capacity(scored),
             token_probabilities:std::array::from_fn(|field|state.token[field].clone()
                 .mask_fill(context.outside.clone(),0.0).mask_fill(context.query_missing.clone(),0.0)),
             field_observed:state.observed.clone(),
-            retained_token_entropies:retained.map(|answer| {
-                let filled=Tensor::cat(vec![answer.filled.clone().slice([0..b,0..q,1..2]).expand([b,q,2]),
-                    answer.filled.clone().slice([0..b,0..q,2..3]).expand([b,q,2])],2);
-                let entropy=Tensor::cat((0..4).map(|field|answer.factor_stats.clone()
-                    .slice([0..b,0..q,14+field*12..15+field*12])).collect(),2);
-                (filled,entropy)
+            committed_token_entropies:commit.map(|answer| {
+                let known=answer.known.clone().slice([0..b,0..q,1..5]);
+                let entropy=Tensor::cat((0..4).map(|field|answer.statistics.clone()
+                    .slice([0..b,0..q,2+field*ENDPOINT_STATISTICS..3+field*ENDPOINT_STATISTICS])).collect(),2);
+                (known,entropy)
             }),
-            query:Tensor::empty([0,h],&device),source:context.h_final.clone().reshape([b*t,h]),prefix,
+            query:Tensor::empty([0,h],&device),source:context.h_final.clone().reshape([b*t,h]),
+            interior_projection_missing:Tensor::empty([0,0,1],&device),
+            source_projection_missing:Tensor::empty([0,1],&device),
             source_tokens:context.token_offsets.clone(),document_ranges:context.document_ranges.clone(),tokens_per_row:t,
             source_indices:Tensor::empty([0,2],&device),interior_indices:Tensor::empty([0,2],&device),
             widths:Tensor::empty([0,1],&device),width_buckets:Tensor::empty([0],&device),
@@ -312,26 +382,25 @@ impl BoundaryCandidates {
         let mut initial_logs=vec![log_zero;ranks];let mut initial_none=vec![log_zero;endpoints];
         for (role,&full) in result.scored_roles.iter().enumerate() {
             let owner=&result.owners[full];let field=field_of(owner.role);let flat=owner.row*q+owner.query;
-            if retained_role(owner) {
-                let values=retained_values.as_ref().expect("retained values");
-                let stats=retained_stats.as_ref().expect("retained statistics");
-                for side in 0..2 {
-                    let endpoint_field=field+side;let base=(role*2+side)*8;
-                    let value=(flat*11)+1+endpoint_field*2;let summary=flat*72+12+endpoint_field*12;
-                    let token=values[value] as usize;let byte=values[value+1] as usize;
+            for side in 0..2 {
+                let endpoint_field=field+side;let base=(role*2+side)*8;
+                if observed[flat*4+endpoint_field]>0.5 {
+                    let point=endpoint(owner,endpoint_field);
+                    tokens[base]=point.token;offsets[base]=point.byte_offset;legal[base]=point.token!=t;
+                    initial_logs[base]=if point.token==t {log_zero}else{0.0};
+                    initial_none[role*2+side]=if point.token==t {0.0}else{log_zero};
+                }else if committed_endpoint(owner,endpoint_field) {
+                    let values=committed_values.as_ref().expect("committed values");
+                    let bytes=committed_bytes.as_ref().expect("committed bytes");
+                    let stats=committed_stats.as_ref().expect("committed statistics");
+                    let summary=flat*COMMIT_STATISTICS+endpoint_field*ENDPOINT_STATISTICS;
+                    let token=values[flat*5+endpoint_field+1] as usize;let byte=bytes[flat*4+endpoint_field] as usize;
                     debug_assert!(token<=t&&byte<context.byte_classes);
                     tokens[base]=token;offsets[base]=byte;legal[base]=token!=t;
                     initial_logs[base]=if stats[summary]==0.0 {log_zero}else{stats[summary].ln()};
                     initial_none[role*2+side]=if stats[summary+3]==0.0 {log_zero}else{stats[summary+3].ln()};
                 }
-                continue;
             }
-            for side in 0..2 {if observed[flat*4+field+side]>0.5 {
-                let point=endpoint(owner,field+side);let base=(role*2+side)*8;
-                tokens[base]=point.token;offsets[base]=point.byte_offset;legal[base]=point.token!=t;
-                initial_logs[base]=if point.token==t {log_zero} else {0.0};
-                initial_none[role*2+side]=if point.token==t {0.0} else {log_zero};
-            }}
         }
         let mut token_logs=float(initial_logs,[endpoints,8],&device);
         let mut none_logs=float(initial_none,[endpoints,1],&device);
@@ -342,7 +411,7 @@ impl BoundaryCandidates {
             let mut active=Vec::with_capacity(scored);let mut queries=Vec::with_capacity(scored);let mut source_rows=Vec::with_capacity(scored);
             for (role,&full) in result.scored_roles.iter().enumerate() {
                 let owner=&result.owners[full];let first=field_of(owner.role);let flat=owner.row*q+owner.query;
-                if field>=first&&field<first+2&&observed[flat*4+field]<0.5&&!retained_role(owner) {
+                if field>=first&&field<first+2&&observed[flat*4+field]<0.5&&!committed_endpoint(owner,field) {
                     active.push((role*2+field-first) as i32);queries.push(flat as i32);source_rows.push((owner.row*width) as i32);
                 }
             }
@@ -355,8 +424,7 @@ impl BoundaryCandidates {
             let logits=token_log_marginals[field].clone().reshape([b*q,width]).select(0,indices.clone())
                 .mask_fill(outside.clone(),f32::NEG_INFINITY);
             let absent=logits.clone().max_dim(1).equal_elem(f32::NEG_INFINITY).expand([n,width]);
-            let probabilities=softmax(logits.mask_fill(absent.clone(),0.0),1).mask_where(absent,
-                state.token[field].clone().reshape([b*q,width]).select(0,indices.clone()));
+            let probabilities=softmax(logits.mask_fill(absent.clone(),0.0),1).mask_fill(absent,0.0);
             result.token_probabilities[field]=result.token_probabilities[field].clone().reshape([b*q,width])
                 .select_assign(0,indices.clone(),probabilities.clone(),IndexingUpdateOp::Assign).reshape([b,q,width]);
             let (rank_values,rank_tokens)=probabilities.clone().slice([0..n,0..t])
@@ -405,15 +473,16 @@ impl BoundaryCandidates {
             }}
             integer_offset+=2*len;value_offset+=len;
         }
-        if let Some(stats)=&retained_stats {
+        if let Some(stats)=&committed_stats {
             let mut indices=Vec::new();let mut probabilities=Vec::new();let mut entropies=Vec::new();
             for (role,&full) in result.scored_roles.iter().enumerate() {
-                let owner=&result.owners[full];if !retained_role(owner){continue;}
-                let flat=owner.row*q+owner.query;let first=field_of(owner.role);
+                let owner=&result.owners[full];let flat=owner.row*q+owner.query;let first=field_of(owner.role);
                 for side in 0..2 {
-                    indices.push((role*2+side) as i32);let summary=flat*72+12+(first+side)*12;
-                    probabilities.extend(std::iter::repeat_n(stats[summary+6],8));
-                    entropies.extend(std::iter::repeat_n(stats[summary+8],8));
+                    if !committed_endpoint(owner,first+side) {continue;}
+                    indices.push((role*2+side) as i32);
+                    let summary=flat*COMMIT_STATISTICS+(first+side)*ENDPOINT_STATISTICS;
+                    probabilities.extend(std::iter::repeat_n(stats[summary+4],8));
+                    entropies.extend(std::iter::repeat_n(stats[summary+6],8));
                 }
             }
             if !indices.is_empty() {
@@ -442,8 +511,8 @@ impl BoundaryCandidates {
                 let raw=context.raw_offset(owner.row,start).zip(context.raw_offset(owner.row,end));
                 let own=|token:usize|context.token_offsets[owner.row].get(token).and_then(Option::as_ref)
                     .is_some_and(|token|token.document==owner.document);
-                let allowed=!is_none&&(!retained_role(owner)||option==0)&&legal[si]&&legal[ei]
-                    &&(retained_role(owner)||start.token<=end.token)
+                let allowed=!is_none&&(!committed_role(owner)||option==0)&&legal[si]&&legal[ei]
+                    &&(committed_role(owner)||start.token<=end.token)
                     &&own(start.token)&&own(end.token)&&raw.is_some_and(|span|span.0<span.1&&overlaps_source(owner,span));
                 if allowed {spans[option]=raw;}valid[option]=allowed||is_none;
                 if !is_none {option_tokens[option]=[start.token,end.token];}
@@ -482,9 +551,11 @@ impl BoundaryCandidates {
             entropy_columns.push(byte_entropy.clone().reshape([ranks]).select(0,index).mask_fill(none.clone(),0.0).unsqueeze_dim::<2>(1));
         }
         result.query=step.hidden.clone().reshape([b*q,h]).select(0,int(query_indices,[scored],&device));
-        result.source=Tensor::cat(vec![context.h_final.clone().reshape([b*t,h]),Tensor::zeros([1,h],&device)],0);
-        let source=context.h_final.clone().mask_fill(source_union_missing(b,t,interior_ranges,&device),0.0);
-        result.prefix=Tensor::cat(vec![Tensor::zeros([b,1,h],&device),source.cumsum(1)],1).reshape([b*(t+1),h]);
+        // Select operands before matmul: zero adjoints must not multiply dirty, unused source rows.
+        let mut source_missing=vec![true;b*t+1];
+        for &index in &sources {source_missing[index as usize]=false;}
+        result.source_projection_missing=boolean(source_missing,[b*t+1,1],&device);
+        result.interior_projection_missing=source_union_missing(b,t,interior_ranges,&device);
         result.source_indices=int(sources,[count,2],&device);result.interior_indices=int(interior,[count,2],&device);
         result.widths=float(widths,[count,1],&device);result.width_buckets=int(buckets,[count],&device);
         result.token_logp=Tensor::cat(log_columns,1);result.byte_probability=Tensor::cat(byte_columns,1);
@@ -509,15 +580,78 @@ impl BoundaryPairScorer {
         }
     }
 
+    fn project_source_inputs(&self,source:Tensor<2>,interior_source:Tensor<3>)->BoundarySourceProjection {
+        let h=source.dims()[1];let width=LEARNED_OUTPUT_WIDTH;let [b,t,_]=interior_source.dims();
+        // Match the dense path's lazy-parameter initialization before the first dropout draw.
+        let width_features=self.width_embedding.weight.val();
+        let weight=self.mlp.first.weight.val();
+        debug_assert_eq!(weight.dims(),[4*h+WIDTH_FEATURES+5,width]);
+        let block=|first,last|weight.clone().slice([first..last,0..width]);
+        BoundarySourceProjection {
+            start:source.clone().matmul(block(h,2*h)),end:source.matmul(block(2*h,3*h)),
+            // Project tokens before cumsum: large source prefixes must not enter a matmul.
+            interior:interior_source.reshape([b*t,h]).matmul(block(3*h,4*h)).reshape([b,t,width]),
+            width:width_features.matmul(block(4*h,4*h+WIDTH_FEATURES)),
+            scalar_weight:block(4*h+WIDTH_FEATURES,4*h+WIDTH_FEATURES+5),
+            bias:self.mlp.first.bias.as_ref().map(|bias|bias.val().unsqueeze_dim::<2>(0)),
+        }
+    }
+
+    fn project_query(&self,query:Tensor<2>,source:BoundarySourceProjection,interior:Tensor<2>)->BoundaryFirstProjection {
+        let h=query.dims()[1];
+        BoundaryFirstProjection {query:query.matmul(self.mlp.first.weight.val().slice([0..h,0..LEARNED_OUTPUT_WIDTH])),source,interior}
+    }
+
+    fn project_first(&self,query:Tensor<2>,source:Tensor<2>,interior_source:Tensor<3>)->BoundaryFirstProjection {
+        let source=self.project_source_inputs(source,interior_source);
+        let interior=source_prefix(source.interior.clone());
+        self.project_query(query,source,interior)
+    }
+
+    /// Prepare once for rounds sharing the same source context, with their original candidate sets.
+    /// Unused source rows are selected out before matmul, including unused real documents.
+    /// `score_gradients` must be true if any consuming round has supervised score rows.
+    pub fn prepare_source_projection(&self,rounds:&[BoundaryCandidates],score_gradients:bool)->Option<BoundarySourceProjection> {
+        let mut scored=rounds.iter().filter(|round|!round.scored_roles.is_empty());
+        let first=scored.next()?;let b=first.source_tokens.len();let t=first.tokens_per_row;
+        let h=first.source.dims()[1];let device=first.source.device();
+        let mut endpoint_missing=first.source_projection_missing.clone();
+        let mut interior_missing=first.interior_projection_missing.clone();
+        for round in scored {
+            assert!(std::sync::Arc::ptr_eq(&first.source_tokens,&round.source_tokens),"boundary rounds must share a source context");
+            debug_assert_eq!(round.source.dims(),[b*t,h]);
+            endpoint_missing=endpoint_missing.bool_and(round.source_projection_missing.clone());
+            interior_missing=interior_missing.bool_and(round.interior_projection_missing.clone());
+        }
+        let source=first.source_with_dummy().mask_fill(endpoint_missing,0.0);
+        let interior_source=first.source.clone().reshape([b,t,h]).mask_fill(interior_missing,0.0);
+        Some(if score_gradients||!device.is_autodiff() {
+            self.project_source_inputs(source,interior_source)
+        }else{
+            self.clone().set_require_grad(false).project_source_inputs(source.inner().autodiff(),interior_source.inner().autodiff())
+        })
+    }
+
     pub fn candidates(&self,head:&PointerHead,context:&SourcePointerContext,state:&PointerState,step:&PointerStepOutput,
-        token_log_marginals:&[Tensor<3>;4],retained:Option<&RetainedAnswer>)->BoundaryCandidates {
-        BoundaryCandidates::prepare(Some(head),context,state,step,Some(token_log_marginals),retained)
+        token_log_marginals:&[Tensor<3>;4],commit:Option<&CommitState>)->BoundaryCandidates {
+        BoundaryCandidates::prepare(Some(head),context,state,step,Some(token_log_marginals),commit)
     }
 
 
     /// The mask is in compact scored-role order; observed roles never enter this method.
     /// Known CE rows run first with gradients, then required prediction-only rows without score gradients.
     pub fn forward(&self,candidates:&BoundaryCandidates,score_gradients:&[bool])->BoundaryPairOutput {
+        self.forward_impl(candidates,score_gradients,None)
+    }
+
+    /// Reuse invariant projections while preserving each round's query and gradient policy.
+    pub fn forward_with_source_projection(&self,candidates:&BoundaryCandidates,score_gradients:&[bool],
+        source:&BoundarySourceProjection)->BoundaryPairOutput {
+        self.forward_impl(candidates,score_gradients,Some(source))
+    }
+
+    fn forward_impl(&self,candidates:&BoundaryCandidates,score_gradients:&[bool],
+        source:Option<&BoundarySourceProjection>)->BoundaryPairOutput {
         use burn::tensor::IndexingUpdateOp;
         let n=candidates.scored_roles.len();let device=candidates.query.device();
         assert!(n>0,"observed roles must use fixed_output");
@@ -527,22 +661,42 @@ impl BoundaryPairScorer {
         for (row,&enabled) in score_gradients.iter().enumerate() {
             if enabled {supervised.push(row);} else {predictions.push(row);}
         }
+        let prediction_scorer=if known==0&&device.is_autodiff() {
+            Some(self.clone().set_require_grad(false))
+        } else {None};
+        let score_input=|value:Tensor<2>| {
+            if known>0||!device.is_autodiff() {value} else {value.inner().autodiff()}
+        };
+        let scorer=prediction_scorer.as_ref().unwrap_or(self);
+        // Source/width projections are shared across rounds, tiles and gradient policies.
+        let projection=if let Some(source)=source {
+            let source=if known>0||!device.is_autodiff() {source.clone()}else{source.without_grad()};
+            // Keep each round's original prefix summation, including its unused-token zeros.
+            let interior=source_prefix(source.interior.clone().mask_fill(candidates.interior_projection_missing.clone(),0.0));
+            scorer.project_query(score_input(candidates.query.clone()),source,interior)
+        }else{
+            let interior_source=candidates.interior_source();
+            let interior_source=if known>0||!device.is_autodiff() {interior_source}else{interior_source.inner().autodiff()};
+            scorer.project_first(score_input(candidates.query.clone()),
+                score_input(candidates.source_with_dummy()).mask_fill(candidates.source_projection_missing.clone(),0.0),interior_source)
+        };
         let mut logits=Tensor::full([n,65],f32::NEG_INFINITY,&device);
         if !supervised.is_empty() {
-            let values=self.score_rows(candidates,&supervised,true);
+            let values=self.score_rows(candidates,&projection,&supervised,true);
             logits=logits.select_assign(0,int(supervised.into_iter().map(|row|row as i32).collect(),[known],&device),values,IndexingUpdateOp::Assign);
         }
         if !predictions.is_empty() {
             let values=if device.is_autodiff() {
-                self.clone().set_require_grad(false).score_rows(candidates,&predictions,false)
-            } else {self.score_rows(candidates,&predictions,false)};
+                let scorer=prediction_scorer.unwrap_or_else(||self.clone().set_require_grad(false));
+                scorer.score_rows(candidates,&projection.without_grad(),&predictions,false)
+            } else {self.score_rows(candidates,&projection,&predictions,false)};
             logits=logits.select_assign(0,int(predictions.into_iter().map(|row|row as i32).collect(),[n-known],&device),values,IndexingUpdateOp::Assign);
         }
         candidates.output(logits)
     }
 
-    fn score_rows(&self,candidates:&BoundaryCandidates,rows:&[usize],score_gradients:bool)->Tensor<2> {
-        let n=rows.len();let h=candidates.query.dims()[1];let device=candidates.query.device();
+    fn score_rows(&self,candidates:&BoundaryCandidates,projection:&BoundaryFirstProjection,rows:&[usize],score_gradients:bool)->Tensor<2> {
+        let n=rows.len();let device=candidates.query.device();
         debug_assert!(rows.iter().all(|&row|row < candidates.scored_roles.len() && row <= i32::MAX as usize),
             "boundary score rows must address compact scored roles");
         debug_assert!(candidates.scored_roles.len().saturating_mul(65) <= i32::MAX as usize,
@@ -552,8 +706,7 @@ impl BoundaryPairScorer {
         let score_input=|value:Tensor<2>| {
             if score_gradients||!device.is_autodiff() {value} else {value.inner().autodiff()}
         };
-        let source=score_input(candidates.source.clone());let prefix=score_input(candidates.prefix.clone());
-        let query=score_input(candidates.query.clone());let token_logp=score_input(candidates.token_logp.clone());
+        let token_logp=score_input(candidates.token_logp.clone());
         let byte_probability=score_input(candidates.byte_probability.clone());
         let mut logits=Vec::with_capacity(n.div_ceil(TILE));
         for begin in (0..n).step_by(TILE) {
@@ -570,32 +723,27 @@ impl BoundaryPairScorer {
                 Tensor::cat(vec![value,Tensor::zeros([count-real_count,width],&device)],0)
             };
             let indices=pad_int(candidates.source_indices.clone().select(0,flat_index.clone()));
-            let select_source=|column|source.clone().select(0,indices.clone().slice([0..count,column..column+1]).reshape([count]));
             let interior_indices=pad_int(candidates.interior_indices.clone().select(0,flat_index.clone()));
-            let first=interior_indices.clone().slice([0..count,0..1]).reshape([count]);
-            let last=interior_indices.slice([0..count,1..2]).reshape([count]);
             let widths=pad_float(candidates.widths.clone().select(0,flat_index.clone())).clamp_min(1.0);
-            let interior=(prefix.clone().select(0,last)-prefix.clone().select(0,first))/widths;
-            let queries=query.clone().select(0,row_index);
-            let queries=if real==execution {queries} else {Tensor::cat(vec![queries,Tensor::zeros([execution-real,h],&device)],0)};
-            let queries=queries.unsqueeze_dim::<3>(1).expand([execution,65,h]).reshape([count,h]);
+            let queries=projection.query.clone().select(0,row_index);
+            let queries=if real==execution {queries} else {Tensor::cat(vec![queries,Tensor::zeros([execution-real,LEARNED_OUTPUT_WIDTH],&device)],0)};
             let none=Tensor::<1,Int>::arange(0..65,&device).equal_elem(64).float().reshape([1,65,1]).expand([execution,65,1]).reshape([count,1]);
             let buckets=pad_int(candidates.width_buckets.clone().select(0,flat_index.clone()).reshape([real_count,1]));
-            let input=Tensor::cat(vec![queries,select_source(0),select_source(1),interior,
-                self.width_embedding.forward(buckets).reshape([count,WIDTH_FEATURES]),
-                pad_float(token_logp.clone().select(0,flat_index.clone())),pad_float(byte_probability.clone().select(0,flat_index)),none],1);
+            let scalars=Tensor::cat(vec![pad_float(token_logp.clone().select(0,flat_index.clone())),
+                pad_float(byte_probability.clone().select(0,flat_index)),none],1);
+            let first=projection.options(queries,indices,interior_indices,widths,buckets,scalars);
             let mut outside=Vec::with_capacity(count);
             for &row in &rows[begin..end] {outside.extend(candidates.valid[row].iter().map(|&value|!value));}
             for _ in real..execution {outside.extend((0..65).map(|option|option!=64));}
-            logits.push(self.compare_options(input,boolean(outside,[execution,65],&device)).0.slice([0..real,0..65]));
+            logits.push(self.compare_options(first,boolean(outside,[execution,65],&device)).0.slice([0..real,0..65]));
         }
         if logits.len()==1 {logits.pop().unwrap()} else {Tensor::cat(logits,0)}
     }
 
     /// All neural comparisons share one execution row shape; roles never attend to another role.
-    fn compare_options(&self,input:Tensor<2>,outside:Tensor<2,Bool>)->(Tensor<2>,Tensor<3>) {
+    fn compare_options(&self,first:Tensor<2>,outside:Tensor<2,Bool>)->(Tensor<2>,Tensor<3>) {
         let rows=outside.dims()[0];
-        let hidden=self.mlp.forward(input).reshape([rows,65,512])
+        let hidden=self.mlp.forward_from_first_linear(first).reshape([rows,65,512])
             .mask_fill(outside.clone().unsqueeze_dim::<3>(2),0.0);
         let split=|value:Tensor<3>|value.reshape([rows,65,4,128]).swap_dims(1,2);
         let q=split(self.attention_query.forward(hidden.clone()));
@@ -660,6 +808,7 @@ impl BoundaryTargets {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use burn::tensor::Distribution;
     use crate::pointer::{PointerLogits, SourcePointerDocument};
     use crate::state::StepOutput;
 
@@ -681,6 +830,158 @@ mod tests {
     use dre_core::DocumentLayout;
     fn factorized_log_marginals(step:&PointerStepOutput)->[Tensor<3>;4] {
         std::array::from_fn(|field|log_softmax(step.pointers.token[field].clone(),2))
+    }
+
+    fn first_projection_case(device:&Device,h:usize) {
+        let scorer=BoundaryPairScorer::new(h,device);
+        struct InitializeParameters;
+        impl burn::module::ModuleVisitor for InitializeParameters {
+            fn visit_float<const D:usize>(&mut self,param:&burn::module::Param<Tensor<D>>) {
+                let _=param.val();
+            }
+        }
+        scorer.visit(&mut InitializeParameters);
+        let roles=3;let execution=4;let count=execution*65;let real_count=roles*65;
+        let mut endpoints=Vec::with_capacity(count*2);let mut interiors=Vec::with_capacity(count*2);
+        let mut widths=Vec::with_capacity(count);let mut buckets=Vec::with_capacity(count);
+        for role in 0..execution {for option in 0..65 {
+            let padded=role==roles;let absent=option==64||option%7==0;
+            let row=role%2;
+            let start=row*8+option%6;let end=start+(option/8)%3;
+            endpoints.extend(if padded {[0,0]}else if absent {[16,16]}else{[start as i32,end as i32]});
+            let has_interior=!padded&&!absent&&option%4==0;
+            interiors.extend(if has_interior {[(row*9+1) as i32,(row*9+7) as i32]}else{[0,0]});
+            widths.push(if has_interior {6.0}else{1.0});
+            buckets.push(if padded||absent {0}else{1+(option%3) as i32});
+        }}
+        let endpoints=int(endpoints,[count,2],device);let interiors=int(interiors,[count,2],device);
+        let widths=float(widths,[count,1],device);let buckets=int(buckets,[count,1],device);
+        let none=float((0..count).map(|index|if index%65==64 {1.0}else{0.0}).collect(),[count,1],device);
+        let evaluate=|projected:bool| {
+            let source=float((0..16*h).map(|index|((index%37) as f32-17.0)/43.0).collect(),[2,8,h],device).require_grad();
+            let query=float((0..roles*h).map(|index|((index%29) as f32-13.0)/31.0).collect(),[roles,h],device).require_grad();
+            let scalar=float((0..real_count*4).map(|index|((index%19) as f32-8.0)/23.0).collect(),[real_count,4],device).require_grad();
+            let scalars=Tensor::cat(vec![Tensor::cat(vec![scalar.clone(),Tensor::zeros([count-real_count,4],device)],0),none.clone()],1);
+            let prefix=Tensor::cat(vec![Tensor::zeros([2,1,h],device),source.clone().cumsum(1)],1).reshape([18,h]);
+            let sources=Tensor::cat(vec![source.clone().reshape([16,h]),Tensor::zeros([1,h],device)],0);
+            let column=|indices:Tensor<2,Int>,side|indices.slice([0..count,side..side+1]).reshape([count]);
+            let first=if projected {
+                let projection=scorer.project_first(query.clone(),sources,source.clone());
+                let queries=Tensor::cat(vec![projection.query.clone(),Tensor::zeros([execution-roles,LEARNED_OUTPUT_WIDTH],device)],0);
+                projection.options(queries,endpoints.clone(),interiors.clone(),widths.clone(),buckets.clone(),scalars)
+            } else {
+                // Original assembly and one dense linear, including its padded source-index-zero rows.
+                let queries=Tensor::cat(vec![query.clone(),Tensor::zeros([execution-roles,h],device)],0)
+                    .unsqueeze_dim::<3>(1).expand([execution,65,h]).reshape([count,h]);
+                let interior=(prefix.clone().select(0,column(interiors.clone(),1))
+                    -prefix.select(0,column(interiors.clone(),0)))/widths.clone();
+                scorer.mlp.first.forward(Tensor::cat(vec![queries,
+                    sources.clone().select(0,column(endpoints.clone(),0)),sources.select(0,column(endpoints.clone(),1)),interior,
+                    scorer.width_embedding.forward(buckets.clone()).reshape([count,WIDTH_FEATURES]),scalars],1))
+            };
+            let preactivations=host_float(&first);
+            device.seed(830541);
+            let output=scorer.mlp.forward_from_first_linear(first.clone());
+            let values=host_float(&output);
+            let next_rng=host_float(&Tensor::<1>::random([17],Distribution::Uniform(0.0,1.0),device));
+            let upstream=float((0..count*LEARNED_OUTPUT_WIDTH).map(|index|((index%23) as f32-10.0)/71.0).collect(),
+                [count,LEARNED_OUTPUT_WIDTH],device);
+            let gradients=((output*upstream.clone()).sum()+(first*upstream).sum()*0.03).backward();
+            let gradients=vec![
+                host_float(&source.grad(&gradients).expect("source gradient")),
+                host_float(&query.grad(&gradients).expect("query gradient")),
+                host_float(&scalar.grad(&gradients).expect("scalar gradient")),
+                host_float(&scorer.mlp.first.weight.val().grad(&gradients).expect("first weight gradient")),
+                host_float(&scorer.mlp.first.bias.as_ref().unwrap().val().grad(&gradients).expect("first bias gradient")),
+                host_float(&scorer.width_embedding.weight.val().grad(&gradients).expect("width embedding gradient")),
+                host_float(&scorer.mlp.second.weight.val().grad(&gradients).expect("second weight gradient")),
+            ];
+            (preactivations,values,next_rng,gradients)
+        };
+        let expected=evaluate(false);let actual=evaluate(true);
+        let close=|name:&str,actual:&[f32],expected:&[f32],absolute:f32,relative:f32| {
+            assert_eq!(actual.len(),expected.len(),"{name} shape");
+            for (index,(&actual,&expected)) in actual.iter().zip(expected).enumerate() {
+                assert!(actual.is_finite()&&expected.is_finite()&&(actual-expected).abs()<=absolute+relative*expected.abs(),
+                    "{name}[{index}] projected={actual} dense={expected}");
+            }
+        };
+        close("first preactivations",&actual.0,&expected.0,2e-5,2e-4);
+        close("MLP outputs with dropout",&actual.1,&expected.1,4e-5,4e-4);
+        assert_eq!(actual.2,expected.2,"projection reuse must preserve dropout shape, order and RNG consumption");
+        for (index,(actual,expected)) in actual.3.iter().zip(&expected.3).enumerate() {
+            close(&format!("gradient {index}"),actual,expected,2e-4,5e-4);
+            assert!(actual.iter().any(|value|value.abs()>1e-7),"gradient {index} must not be detached");
+        }
+    }
+
+    fn long_row_interior_projection_case(device:&Device) {
+        use burn::module::Param;
+        let h=64;let output=LEARNED_OUTPUT_WIDTH;
+        // A large shared source component cancels in each output. Projecting cumulative
+        // source sums first loses the small differences, even with full IEEE FP32 matmul.
+        let weights:Vec<_>=(0..h*output).map(|index| {
+            let channel=index/output;let column=index%output;let first=column%(h/2);
+            let value=(1+column%15) as f32/128.0;
+            if channel==first {value}else if channel==first+h/2 {-value}else{0.0}
+        }).collect();
+        let weight=float(weights.clone(),[h,output],device);
+        let mut full_weights=vec![0.0;(4*h+WIDTH_FEATURES+5)*output];
+        full_weights[3*h*output..4*h*output].copy_from_slice(&weights);
+        let mut scorer=BoundaryPairScorer::new(h,device);
+        scorer.mlp.first.weight=Param::from_tensor(float(full_weights,[4*h+WIDTH_FEATURES+5,output],device).require_grad());
+        for t in [512,4096] {
+            let values:Vec<_>=(0..t*h).map(|index| {
+                let token=index/h;let channel=index%h;
+                32.0+(((token*7+channel*13)%37) as f32-18.0)/1024.0
+            }).collect();
+            let source=float(values.clone(),[1,t,h],device);
+            let spans=[(t-19,t-18),(t-13,t-11),(t-7,t-4)];
+            let first=int(spans.iter().map(|&(first,_)|first as i32).collect(),[spans.len()],device);
+            let last=int(spans.iter().map(|&(_,last)|last as i32).collect(),[spans.len()],device);
+            let lengths=float(spans.iter().map(|&(first,last)|(last-first) as f32).collect(),[spans.len(),1],device);
+            let means=|prefix:Tensor<2>| {
+                (prefix.clone().select(0,last.clone())-prefix.select(0,first.clone()))/lengths.clone()
+            };
+            let prefix=source_prefix(source.clone());
+            let old=host_float(&means(prefix.clone()).matmul(weight.clone()));
+            let previous=host_float(&means(prefix.matmul(weight.clone())));
+            let projection=scorer.project_first(Tensor::zeros([1,h],device),Tensor::zeros([1,h],device),source);
+            let actual=host_float(&means(projection.interior));
+            let mut errors=[0.0f64;3];
+            for (span,&(first,last)) in spans.iter().enumerate() {for column in 0..output {
+                let expected=(0..h).map(|channel| {
+                    (first..last).map(|token|f64::from(values[token*h+channel])).sum::<f64>()
+                        /(last-first) as f64*f64::from(weights[channel*output+column])
+                }).sum::<f64>();
+                for (error,result) in errors.iter_mut().zip([&old,&previous,&actual]) {
+                    let value=f64::from(result[span*output+column]);
+                    assert!(value.is_finite(),"nonfinite late interior at T={t}");
+                    *error=error.max((value-expected).abs());
+                }
+            }}
+            eprintln!("boundary interior T={t} max_abs_error: dense={} prefix_then_project={} token_then_prefix={}",errors[0],errors[1],errors[2]);
+            assert!(errors[2]<=errors[0]+5e-7,"token projection must be no worse than the old dense path: {errors:?}");
+            assert!(errors[2]<=5e-7,"late short-span projection must retain small source differences: {errors:?}");
+            assert!(errors[1]>5e-5,"regression must expose projecting large source prefixes: {errors:?}");
+        }
+    }
+
+    #[test]
+    fn boundary_first_projection_matches_dense_preactivations_outputs_gradients_and_dropout_cpu() {
+        if isolated_rng_test(concat!(module_path!(),"::boundary_first_projection_matches_dense_preactivations_outputs_gradients_and_dropout_cpu")) {return;}
+        first_projection_case(&Device::ndarray().autodiff(),8);
+        first_projection_case(&Device::ndarray().autodiff(),512);
+        long_row_interior_projection_case(&Device::ndarray().autodiff());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn boundary_first_projection_matches_dense_preactivations_outputs_gradients_and_dropout_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        first_projection_case(&dre_core::gpu_device().autodiff(),512);
+        long_row_interior_projection_case(&dre_core::gpu_device().autodiff());
     }
 
 
@@ -710,6 +1011,134 @@ mod tests {
         let annotations=StepOutput{relation:Tensor::zeros([3,4,3],device),evidence_start:Tensor::zeros([3,4,8],device),evidence_end:Tensor::zeros([3,4,8],device)};
         (BoundaryPairScorer::new(4,device),head,context,state,PointerStepOutput{annotations,pointers,hidden},source)
     }
+    #[test]
+    fn boundary_source_projection_reuse_matches_three_round_values_gradients_and_dropout_cpu() {
+        if isolated_rng_test(concat!(module_path!(),"::boundary_source_projection_reuse_matches_three_round_values_gradients_and_dropout_cpu")) {return;}
+        use burn::module::{ModuleVisitor,Param};
+        struct InitializeParameters;
+        impl ModuleVisitor for InitializeParameters {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {let _=param.val();}
+        }
+        struct ParameterGradients<'a> {gradients:&'a burn::tensor::Gradients,values:Vec<Option<Vec<f32>>>}
+        impl ModuleVisitor for ParameterGradients<'_> {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+                self.values.push(param.val().grad(self.gradients).map(|value|host_float(&value)));
+            }
+        }
+        let device=Device::ndarray().autodiff();
+        let scorer=BoundaryPairScorer::new(4,&device);scorer.visit(&mut InitializeParameters);
+        let head=PointerHead::new(4,&device);let _=head.none.val();
+        let layout=DocumentLayout::packed(vec![vec![12],vec![]],16);
+        let plan=SlotPlan::queries(&layout,&[vec![2],vec![]]).unwrap().with_slot_padding(4);
+        let offsets=(0..12).map(|token|(token,token+1)).collect::<Vec<_>>();
+        let documents=[SourcePointerDocument{row:0,document:0,first_token:0,text:"abcdefghijkl",token_offsets:&offsets}];
+        let policies=[
+            [[true;3];3],
+            [[true,false,true],[false;3],[false,true,false]],
+            [[false;3];3],
+        ];
+        let close=|name:&str,actual:&[f32],expected:&[f32],absolute:f32,relative:f32| {
+            assert_eq!(actual.len(),expected.len(),"{name} shape");
+            for (index,(&actual,&expected)) in actual.iter().zip(expected).enumerate() {
+                if actual.is_finite()&&expected.is_finite() {
+                    assert!((actual-expected).abs()<=absolute+relative*expected.abs(),"{name}[{index}]: {actual} != {expected}");
+                }else{assert_eq!(actual,expected,"{name}[{index}]");}
+            }
+        };
+        for policy in policies {
+            let evaluate=|reuse:bool| {
+                // Physical padding and the empty row are deliberately dirty before context selection.
+                let source=float((0..128).map(|index|if index/64==0&&index%64/4<12 {
+                    ((index%37) as f32-17.0)/43.0
+                }else{f32::NAN}).collect(),[2,16,4],&device).require_grad();
+                let context=SourcePointerContext::new(&plan,source.clone(),&documents,head.none.val()).unwrap();
+                let mut observed=vec![[None;4];8];
+                observed[0][0]=Some(PointerEndpoint{token:0,byte_offset:0});
+                observed[0][1]=Some(PointerEndpoint{token:0,byte_offset:1});
+                let state=PointerState::initial(&context,&observed).unwrap();
+                let mut hidden_inputs=Vec::new();let mut byte_inputs=Vec::new();let mut token_inputs=Vec::new();
+                let mut rounds=Vec::new();
+                let prepare_round=|round:usize,hidden_inputs:&mut Vec<Tensor<3>>,byte_inputs:&mut Vec<[Tensor<3>;4]>,
+                    token_inputs:&mut Vec<[Tensor<3>;4]>| {
+                    let hidden=float((0..32).map(|index|((index%19) as f32-8.0+round as f32)/31.0).collect(),
+                        [2,4,4],&device).require_grad();
+                    let tokens=std::array::from_fn(|field|float((0..136).map(|index| {
+                        let token=index%17;let query=index/17%4;
+                        4.0-((token+round*4+query+field)%12) as f32/3.0
+                    }).collect(),[2,4,17],&device).require_grad());
+                    let bytes=std::array::from_fn(|field| {
+                        let values=if field%2==0 {vec![0.0,32.0,0.0,0.0]}else{vec![32.0,0.0,0.0,0.0]};
+                        float(values,[1,1,4],&device).expand([2,4,4]).inner().autodiff().require_grad()
+                    });
+                    let step=PointerStepOutput {hidden:hidden.clone(),pointers:PointerLogits {
+                        token:std::array::from_fn(|field|tokens[field].clone().mask_fill(context.outside.clone(),f32::NEG_INFINITY)),
+                        byte:std::array::from_fn(|_|Tensor::zeros([2,4,2],&device)),byte_queries:bytes.clone(),
+                    },annotations:StepOutput {relation:Tensor::zeros([2,4,3],&device),
+                        evidence_start:Tensor::zeros([2,4,16],&device),evidence_end:Tensor::zeros([2,4,16],&device)}};
+                    let candidates=scorer.candidates(&head,&context,&state,&step,&factorized_log_marginals(&step),None);
+                    assert_eq!(candidates.scored_roles,vec![1,2,3],"fixed roles and compact-row padding must be exercised");
+                    assert_eq!(candidates.source.dims(),[32,4],"round candidates keep raw source handles without a padded copy");
+                    hidden_inputs.push(hidden);byte_inputs.push(bytes);token_inputs.push(tokens);
+                    candidates
+                };
+                device.seed(621350);
+                if reuse {for round in 0..3 {rounds.push(prepare_round(round,&mut hidden_inputs,&mut byte_inputs,&mut token_inputs));}}
+                let projection=if reuse {scorer.prepare_source_projection(&rounds,policy.iter().flatten().any(|&value|value))}else{None};
+                let mut outputs=Vec::new();let mut decisions=Vec::new();let mut loss=Tensor::zeros([1],&device);
+                for round in 0..3 {
+                    if !reuse {rounds.push(prepare_round(round,&mut hidden_inputs,&mut byte_inputs,&mut token_inputs));}
+                    let candidates=&rounds[round];
+                    let output=match &projection {
+                        Some(source)=>scorer.forward_with_source_projection(candidates,&policy[round],source),
+                        None=>scorer.forward(candidates,&policy[round]),
+                    };
+                    outputs.push(vec![host_float(&output.logits),host_float(&output.probabilities),
+                        host_float(&output.selected_span_features),host_float(&output.selected_byte_probability),
+                        host_float(&output.selected_byte_entropies),host_float(&output.entropies)]);
+                    decisions.push((host_int(&output.selected_indices),output.chosen.clone(),output.chosen_tokens.clone()));
+                    let outside=boolean(candidates.valid.iter().flat_map(|row|row.iter().map(|&valid|!valid)).collect(),[3,65],&device);
+                    let upstream=float((0..195).map(|index|((index%23) as f32-10.0)/71.0).collect(),[3,65],&device);
+                    loss=loss+(output.logits.mask_fill(outside,0.0)*upstream).sum()
+                        +output.selected_span_features.sum()*0.03+output.selected_byte_probability.sum()*0.07
+                        +candidates.query.clone().square().sum()*0.01;
+                }
+                assert_ne!(rounds[0].tokens,rounds[1].tokens,"round-dependent candidate sets must not be reused");
+                let next_rng=host_float(&Tensor::<1>::random([17],Distribution::Uniform(0.0,1.0),&device));
+                let gradients=loss.backward();
+                let mut parameter_gradients=ParameterGradients {gradients:&gradients,values:Vec::new()};
+                scorer.visit(&mut parameter_gradients);
+                if !policy.iter().flatten().any(|&value|value) {
+                    assert!(parameter_gradients.values.iter().all(Option::is_none),"prediction-only rounds must not train scorer parameters");
+                }else{
+                    assert!(parameter_gradients.values.iter().flatten().flatten().any(|value|value.abs()>1e-8),
+                        "supervised rounds must retain their parameter gradients");
+                }
+                let mut input_gradients=vec![source.grad(&gradients).map(|value|host_float(&value))];
+                for hidden in hidden_inputs {input_gradients.push(hidden.grad(&gradients).map(|value|host_float(&value)));}
+                for bytes in byte_inputs {for value in bytes {input_gradients.push(value.grad(&gradients).map(|value|host_float(&value)));}}
+                for tokens in token_inputs {for value in tokens {input_gradients.push(value.grad(&gradients).map(|value|host_float(&value)));}}
+                (outputs,decisions,next_rng,parameter_gradients.values,input_gradients)
+            };
+            let expected=evaluate(false);let actual=evaluate(true);
+            assert_eq!(actual.1,expected.1,"selected options, raw spans and endpoint tokens must remain unchanged");
+            assert_eq!(actual.2,expected.2,"three-round reuse must preserve dropout masks and RNG consumption");
+            for (round,(actual,expected)) in actual.0.iter().zip(&expected.0).enumerate() {
+                for (field,(actual,expected)) in actual.iter().zip(expected).enumerate() {
+                    close(&format!("round {round} output {field}"),actual,expected,3e-5,3e-4);
+                }
+            }
+            for (kind,(actual,expected)) in [(&actual.3,&expected.3),(&actual.4,&expected.4)].into_iter().enumerate() {
+                for (index,(actual,expected)) in actual.iter().zip(expected).enumerate() {
+                    assert_eq!(actual.is_some(),expected.is_some(),"gradient presence {kind}/{index}");
+                    if let (Some(actual),Some(expected))=(actual,expected) {
+                        assert!(actual.iter().chain(expected).all(|value|value.is_finite()),"finite gradients {kind}/{index}");
+                        close(&format!("gradient {kind}/{index}"),actual,expected,2e-4,7e-4);
+                    }
+                }
+            }
+        }
+    }
+
     fn conditional_candidate_case(device:&Device) {
         let (scorer,head,context,state,mut step,_)=fixture(device);
         let joint=std::array::from_fn(|_|log_softmax(float((0..108).map(|index|(index%9) as f32).collect(),
@@ -753,7 +1182,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_mass_boundary_conditionals_keep_previous_tokens_and_finite_gradients_cpu() {
+    fn zero_mass_boundary_conditionals_stay_absent_with_finite_gradients_cpu() {
         use crate::joint_circuit::{CircuitEvidence,JointCircuitConfig};
         let device=Device::ndarray().autodiff();
         let (scorer,head,context,mut state,mut step,source)=fixture(&device);
@@ -764,10 +1193,10 @@ mod tests {
         let model=JointCircuitConfig::new(4,3).with_states(2).init(&device);
         let tables=model.endpoint_tables(&context);
         let valid=float(vec![1.0,1.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[3,4],&device);
-        let circuit=model.call(step.hidden.clone(),step.annotations.relation.clone(),&step.pointers.token,&tables,&valid);
         let mut known=vec![false;3*4*5];known[1]=true;
         let mut values=vec![0;known.len()];values[1]=1;
         let evidence=CircuitEvidence::from_host(values,known,3,4,&device);
+        let circuit=model.call(step.hidden.clone(),step.annotations.relation.clone(),&step.pointers.token,&tables,&valid,&evidence);
         let (_,conditional)=circuit.conditional_log_marginals(&evidence,true);
         assert!(host_float(&conditional[1].clone().slice([0..1,0..1])).iter().all(|&value|value==f32::NEG_INFINITY));
         let candidates=scorer.candidates(&head,&context,&state,&step,&conditional,None);
@@ -775,8 +1204,8 @@ mod tests {
         for field in 0..4 {
             let actual=&candidates.token_probabilities[field];
             assert!(host_float(actual).iter().all(|value|value.is_finite()));
-            if field>0 {assert_eq!(host_float(&actual.clone().slice([0..1,0..1])),
-                host_float(&state.token[field].clone().slice([0..1,0..1])));}
+            if field>0 {assert_eq!(host_float(&actual.clone().slice([0..1,0..1])),vec![0.0;9],
+                "undefined conditionals cannot reuse a previous distribution");}
             assert_eq!(host_float(&actual.clone().slice([0..1,1..2])),
                 host_float(&softmax(conditional[field].clone().slice([0..1,1..2]),2)),
                 "positive-mass candidate rows must remain bit-identical");
@@ -791,7 +1220,9 @@ mod tests {
             host_float(&scorer.score_projection.weight.val().grad(&gradients).unwrap())] {
             assert!(gradient.iter().all(|value|value.is_finite()));
         }
-        for field in 1..4 {assert!(host_float(&state.token[field].grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));}
+        for field in 1..4 {if let Some(gradient)=state.token[field].grad(&gradients) {
+            assert!(host_float(&gradient).iter().all(|&value|value==0.0));
+        }}
     }
 
     #[test]
@@ -973,9 +1404,9 @@ mod tests {
         padded_data.extend(vec![23.5;65*width]);
         let padded=float(padded_data,[4*65,width],&device).require_grad();
         let mut outside:Vec<_>=(0..3*65).map(|i|!matches!(i%65,0|1|64)).collect();
-        let (scores,features)=scorer.compare_options(input.clone(),boolean(outside.clone(),[3,65],&device));
+        let (scores,features)=scorer.compare_options(scorer.mlp.first.forward(input.clone()),boolean(outside.clone(),[3,65],&device));
         outside.extend((0..65).map(|option|option!=64));
-        let (padded_scores,padded_features)=scorer.compare_options(padded.clone(),boolean(outside,[4,65],&device));
+        let (padded_scores,padded_features)=scorer.compare_options(scorer.mlp.first.forward(padded.clone()),boolean(outside,[4,65],&device));
         let padded_scores=padded_scores.slice([0..3,0..65]);
         let close=|left:Vec<f32>,right:Vec<f32>| {
             assert_eq!(left.len(),right.len());
@@ -1259,7 +1690,6 @@ mod tests {
     #[test]
     fn exp004_boundary_provided_onehot_features_and_gradients_are_finite_cpu() {
         use crate::learned_output::probability_entropy;
-        use crate::remask::{RemaskFrame,observed_fields};
         let device=Device::ndarray().autodiff();
         let (_,_,context,_,step,source)=fixture(&device);
         let point=|token,byte_offset|Some(PointerEndpoint{token,byte_offset});
@@ -1279,18 +1709,17 @@ mod tests {
         assert!(source_features.iter().all(|value|value.is_finite()));
         assert_eq!(&source_features[4..8],&[0.0;4],"observed NONE has an empty source mean");
         let valid=float(context.slot_documents.iter().flat_map(|row|row.iter().map(|doc|if doc.is_some(){1.0}else{0.0})).collect(),[3,4],&device);
-        let decoded=Tensor::cat(vec![step.annotations.relation.clone().argmax(2),
-            step.pointers.token[0].clone().argmax(2),step.pointers.token[1].clone().argmax(2),
-            step.pointers.token[2].clone().argmax(2),step.pointers.token[3].clone().argmax(2)],2);
-        let frame=RemaskFrame::from_output(&step,&state,0,context.none,&valid,&decoded);
-        let features=frame.features(None,&observed_fields(&state));
-        assert!(host_float(&features).iter().all(|value|value.is_finite()),"actual Remask features at fixed points");
+        let byte_values=Tensor::<1,Int>::arange(0..context.byte_classes as i64,&device)
+            .reshape([1,1,context.byte_classes]).expand([3,4,context.byte_classes]);
+        let bytes=byte_values.equal(state.observed_offsets.clone().slice([0..3,0..4,0..1]).expand([3,4,context.byte_classes]))
+            .float().mask_fill(valid.clone().lower_elem(0.5).unsqueeze_dim(2),0.0).require_grad();
+        let features=crate::commitment::writing_statistics(&state.token[0],&bytes,&state.token[0].clone().argmax(2),context.none);
+        assert!(host_float(&features).iter().all(|value|value.is_finite()),"writing summaries at supplied point values are finite");
         let point_entropies:Vec<_>=candidates.token_probabilities.iter().map(|probability|
             probability_entropy(probability.clone().reshape([12,context.none+1]))
         ).collect();
         for entropy in &point_entropies {assert_eq!(host_float(entropy),vec![0.0;12]);}
         // Real fixed-byte distributions include both one-hot rows and all-zero padded rows.
-        let bytes=frame.factors[2].clone().inner().autodiff().require_grad();
         let byte_entropy=probability_entropy(bytes.clone().reshape([12,context.byte_classes]));
         assert_eq!(host_float(&byte_entropy),vec![0.0;12]);
         let byte_log_input=bytes.clone().reshape([12,context.byte_classes]);
@@ -1298,7 +1727,7 @@ mod tests {
         assert!(host_float(&byte_log_feature).iter().all(|value|value.is_finite()));
         let real_rows=int(vec![0,1,4],[3],&device);
         let entropy_loss=Tensor::cat(point_entropies.into_iter().map(|entropy|entropy.select(0,real_rows.clone())).collect(),0).sum();
-        let loss=features.sum()+entropy_loss+byte_entropy.select(0,real_rows.clone()).sum()
+        let loss=entropy_loss+byte_entropy.select(0,real_rows.clone()).sum()
             +byte_log_feature.reshape([12,context.byte_classes]).select(0,real_rows).sum()+output.selected_span_features.sum();
         assert!(host_float(&loss)[0].is_finite());
         let gradients=loss.backward();
@@ -1334,7 +1763,8 @@ mod tests {
         let token_indices=host_int(&candidates.token_indices);
         let first=candidates.interior_indices.clone().slice([0..count,0..1]).reshape([count]);
         let last=candidates.interior_indices.clone().slice([0..count,1..2]).reshape([count]);
-        let interior=(candidates.prefix.clone().select(0,last)-candidates.prefix.clone().select(0,first))
+        let prefix=source_prefix(candidates.interior_source());
+        let interior=(prefix.clone().select(0,last)-prefix.select(0,first))
             /candidates.widths.clone().clamp_min(1.0);
         let values=host_float(&interior);let source_values=host_float(&context.h_final);
         let mut nonempty=Vec::with_capacity(count);let mut same_token=0;let mut adjacent=0;let mut interior_count=0;

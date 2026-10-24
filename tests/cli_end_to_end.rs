@@ -3,15 +3,13 @@
 //! grounded: entity spans are the provided ones, every relation points at provided entity ids with an ontology
 //! label other than `NO_RELATION`, every evidence span slices the original bytes on character boundaries, and
 //! `source_text_unchanged` is true. The verification report shows the source and token ids unchanged after each
-//! of the eight learned-refinement rounds. File and stdin input give the same JSON;
+//! of the eight diagnostic circuit calls. File and stdin input give the same JSON;
 //! explicit provided-entity mode requires mentions.
 //!
 //! Full-source boundary-query extraction has its own `pointer_modes` acceptance test. Long-document
 //! reconciliation (PLAN D5 / M11) is outside this regression.
 
-mod common;
-#[path = "common/output.rs"]
-mod output;
+use super::{common, output};
 use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -156,7 +154,7 @@ fn cli_end_to_end() {
 
     let report: Value = serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
     let checks = report["step_checks"].as_array().expect("step checks");
-    assert_eq!(checks.len(),8,"retention never skips a real denoiser call");
+    assert_eq!(checks.len(),8,"absorbing commitments never skip a real denoiser call");
     for check in checks {
         assert_eq!(check["source_unchanged"], Value::Bool(true));
         assert_eq!(check["input_ids_unchanged"], Value::Bool(true));
@@ -169,8 +167,8 @@ fn cli_end_to_end() {
     assert_eq!(refinement["rounds"].as_array().unwrap().len(),8);
     for round in refinement["rounds"].as_array().unwrap(){
         for field in 1..5{
-            assert_eq!(round["eligible"][field],0,"provided boundaries are never eligible for remasking");
-            assert!(round["remask_rate"][field].is_null());
+            assert_eq!(round["eligible"][field],0,"supplied boundaries are never commitment candidates");
+            assert!(round["commitment_rate"][field].is_null());
         }
     }
 

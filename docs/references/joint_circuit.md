@@ -1,85 +1,183 @@
-# Joint annotation circuit (EXP-004-A4)
+# A5 Codpula joint circuit: v6 / 64 states
 
-Status: approved by the user on 21 October 2026 for implementation and deployment after a CUDA safety trial; no separate gating experiment. Policy `learned_output_heads_v4`. Implemented 21 October 2026 (`crates/dre-relations/src/joint_circuit.rs` plus rollout, terminal, training and migration integration); CPU and Spark CUDA tests pass. Deployment status: `docs/benchmarks/prod_training.md`.
+## Scope, sources and status
 
-## Why
+This is the current five-field extraction contract. It replaces the historical raw-field-CE-plus-correction objective and A3 learned remasking. Production uses the grown A5 encoder and **three span calls followed by seven fixed-bank pair calls**. The baseline/synthetic factory has a separately identified eight-call diagnostic architecture, not a second production identity. Historical A4/v5 bundles are not accepted as native v6.
 
-Each refinement call predicts the relation and the four span endpoints of a query in parallel from one hidden vector (`denoiser.rs`, `pointer.rs::logits`). Apart from the soft conditioning of each end pointer on its start (`pointer.rs:418-422`), these distributions are independent, so their product cannot express which values belong together. Codpula (Shao et al., arXiv 2610.25723, §2.1–§3) replaces such a factorized denoiser output with a tractable joint distribution whose coupling depends on the context, and trains the backbone through it. The joint objective adds supervision the factorized losses never provide: how fields depend on each other. The decision to adopt it is the user's; no gain on relation F1 has been measured.
+The nongrown diagnostic retains one full-source-query layout: proposed queries may activate all five fields (maximum candidate width five), with configured cap eight. Diagnostic supplied-endpoint queries activate only R and commit it on their first call. Both use the same exact sampler, absolute dependence, strict threshold, minimum and absorbing rules; neither is the production three-plus-seven layout. Its distinct policy payload records its actual single cap/candidate set instead of production caps3/10.
 
-At step 5850, false negatives split into 937 gold spans never decoded (69%), 256 decoded but never paired (19%) and 158 paired with a wrong relation or rejected (12%) (`docs/benchmarks/prod_training.md`). Coupling mainly targets the last two groups and the boundary choices within the first; it cannot create an entity the pointers never consider.
+Primary source: Shao et al., *Learning to Couple: Context-Adaptive Joint Denoising for Diffusion Language Models*, [arXiv:2610.25723v1](https://arxiv.org/html/2610.25723): [§3 Eq. 7](https://arxiv.org/html/2610.25723#S3.E7), [§4 Eqs. 10–11](https://arxiv.org/html/2610.25723#S4.E10), [§5 Eq. 12](https://arxiv.org/html/2610.25723#S5.E12), [Appendix D.1 Eq. 16](https://arxiv.org/html/2610.25723#A4.SS1), [Appendix E](https://arxiv.org/html/2610.25723#A5), and [shared training settings](https://arxiv.org/html/2610.25723#A1.SS1). [A5 architecture and import](a5_mentions_first.md) records the extraction-specific continuation contract. The complete remaining-deviation register is below; none is a quality or theoretical-equivalence claim.
 
-## Model
+**Verification/deployment status:** v6 integration, CPU mathematical tests, explicitly authorized CUDA/sanitizer checks, fresh import and training smoke, and deployment are pending until the integrating owner exercises and records them. Historical tests and training measurements do not verify this cutover. Documentation changes do not launch training or mutate a checkpoint.
 
-Variables of one query, in chain order: `R` (relation, `R` values including NO_RELATION), `SS`, `SE`, `OS`, `OE` (token positions of the query's document plus NONE, `W = none + 1` values). Evidence and within-token byte offsets stay outside the circuit: evidence labels are mostly unknown, and byte offsets are conditioned on the chosen token as today.
+## Five-field normalized joint model
 
-Neural potentials are the existing logits of the call: `ℓ_R` (`StepOutput.relation`) and `ℓ_f` (`PointerLogits.token[f]`), with factorized distributions `p_f = softmax(ℓ_f)` over legal values.
+Field IDs/order are `0=R, 1=SS, 2=SE, 3=OS, 4=OE`. R includes `NO_RELATION`. Endpoint values are inclusive absolute packed-source token coordinates belonging to the query's document, plus `context.none`. Raw byte spans retain exclusive end offsets; bytes and evidence are not extra circuit variables.
 
-A hidden-state chain with `K` states (default 32) couples them:
+Let neural relation/pointer logits, including the cached mention prior and legality masks, be `ℓ_f`. Training uses `ψ_f=softmax(ℓ_f)`. Decode temperature `γ` divides **only the neural logits before local normalization**; production imports record `γ=1`. Transition probabilities and normalized circuit marginals are not tempered.
 
-```text
-P(x) = Σ_{z_1..z_5} π(z_1) Π_{e=1..4} T_e(z_e, z_{e+1}) Π_{f=1..5} g_{f,z_f}(x_f)
-g_{f,z}(v) = p_f(v) · exp(e_{f,z}(v)) / E_{f,z},   E_{f,z} = Σ_v p_f(v) exp(e_{f,z}(v))
-```
+For state z and field f, the leaf is
 
-Every leaf `g_{f,z}` is a normalized distribution, so `P` is normalized and every query is exact (a smooth, decomposable circuit; paper App. F.1).
+`g_{f,z}(v) = ψ_f(v) exp(e_{f,z}(v)) / Σ_u ψ_f(u) exp(e_{f,z}(u))`.
 
-- **Relation reweighting:** `e_{R,z}(r) = c·tanh(U[z,r]/c)`, table `U: [K,R]`.
-- **Endpoint reweighting (adaptation):** endpoint values are positions in a different document each time, not a fixed vocabulary, so the per-state term is content based: `e_{f,z}(t) = c·tanh((V_f h_t)[z]/c)`, where `h_t` is the source value row of position `t` including the NONE row (`SourcePointerContext.values`), `V_f: Linear(H→K)`. The table `[B, W, K]` is computed once per rollout, because source values do not change across the eight calls.
-- **Bound (adaptation):** `c = 8`, so `exp(e) ∈ [e^-16, e^16]`. This keeps every normalizer strictly positive in FP32 (no `log 0`), which the paper does not need for vocabulary leaves.
-- **Context-dependent coupling (paper §4.2, Eq. 11):** gates from the query hidden vector reweight the shared weights, `π_q = RowNorm(softmax(π) ⊙ exp(a_0(q)))`, `T_{e,q} = RowNorm(softmax_rows(T_e) ⊙ (1 ⊗ exp(a_e(q))))`, `a_e = Linear(H→K)` with zero-initialized weight and bias, so gates start at one.
-- **Parameters:** `U` `K·R`, `V_f` `4(HK+K)`, `π` `K`, `T_e` `4K²`, gates `5(HK+K)`: total `K(R + 9H + 4K + 10)` = **182,016** at `K=32, H=512, R=942`.
-- **Optimizer (deviation):** all circuit parameters are trained with the existing AdamW through softmax parameterizations, not the paper's dual-flow multiplicative update (§3, Eq. 8–9), which exists to keep raw sum weights valid; softmax keeps them valid by construction.
-- **Initialization:** `π`, `T_e` and gate weights zero (uniform chain, unit gates). `U` and `V_f` small random (std `0.01/√fan_in`), because with all reweighting terms exactly zero every hidden state is identical and gradients can never separate them. At import the joint therefore equals the factorized product up to these small terms.
+The relation table and source-content endpoint projections produce log reweighting terms with `c=8`. Subtracting a statewise maximum changes the exponential to `exp(e-max)`; its range on supported values is `[exp(-16),1]`, not `[exp(-8),exp(8)]`. That numerical shift cancels in the local normalizer. It cannot create support for an empty leaf.
 
-All leaf normalizers are matrix products, never `[B,M,W,K]` tensors: `E_{f,z} = Σ_t p_f(t)·exp(e_{f,z}(t) − m_{b,z})·exp(m_{b,z})`, with `m` the maximum over the row's legal positions: `[B,M,W] @ [B,W,K] → [B,M,K]`. Extra work per field and call is `K/H = 6%` of the pointer logit computation at `K=32`.
+The joint distribution for one call/query is
 
-## Use inside each of the eight calls
+`P(x)=Σ_{z₀…z₄} a(z₀) [Π_{e=0}³ T_e(z_e,z_{e+1})] [Π_{f=0}⁴ g_{f,z_f}(x_f)]`.
 
-1. **Proposals (joint-aware commitment, paper §5):** replace the independent per-field argmaxes that feed A3 acceptance and replacement (`RemaskFrame::from_output`) with greedy decoding in chain order `R → SS → SE → OS → OE`, each choice the argmax of the exact conditional `P(X_f | earlier choices, supplied endpoints)`. Each conditional is `p_f(v) · Σ_z w(z) exp(e_{f,z}(v))`, again one matrix product. Byte logits are recomputed at the jointly chosen tokens (`PointerHead::byte_logits`), so byte offsets match them.
-2. **Next soft state (conditional-marginal feedback):** for every field, the next convex update (`normal_distribution`) uses `P(X_f | X_C = x_C)` instead of `p_f`, where `C` is the supplied endpoints plus the **other** fields' retained A3 values that are visible in the next call (not remasked). A field is never conditioned on its own retained value: that value already enters the next call through the retained input path, and collapsing its own distribution onto it would change A3's retention semantics.
-3. **Decider features:** six new features per query appended to the 112: for each circuit field, `log P(x̂_f | x̂_others) − log P(x̂_f)` at the proposed tuple `x̂`, plus `log P(x̂) − Σ_f log p_f(x̂_f)`. They tell acceptance and remasking how strongly a proposal depends on the others (the paper's dependency-adaptive commitment, §5, Eq. 12). Total decider input features: 118.
-4. The last call does the same; A3 still runs no remasking action after call 8.
+Initial and transition rows remain softmax-normalized, using destination-state context gates from that call's hidden vector. Endpoint tables are shared over the cached source across calls. All potentials, gates, supports and local normalizers stay frozen across evidence/conditional queries **within** a call: reconditioning does not rerun projections or the denoiser. Source-shared matrix multiplication normalizers avoid a `[batch,query,position,state]` allocation.
 
-## Terminal readout
+Normalization requires nonempty supported leaves and positive local normalizers. Conditioning additionally requires positive total evidence mass. An unknown empty-support leaf contributes `log_total_mass=-∞`, not log mass zero. Illegal known values have zero mass. Impossible conditioning leaves all conditional log probabilities at `-∞`; it does not fabricate a delta for a known field, a uniform posterior, or a raw-head fallback.
 
-- `BoundaryPairScorer` takes its top-8 starts and ends from the final call's joint conditional distributions `P(SS | ...)`, `P(SE | ...)` (and object) instead of the raw token logits, conditioned as in step 2.
-- For a non-retained relation, the relation probabilities passed to the output heads and the positive-label choice use `P(R | chosen subject span, chosen object span, supplied endpoints)` from the circuit. Retained labels and their stored posteriors stay fixed exactly as in A3.
+At H=512, R=942 and K=64 the circuit contains exactly
 
-## Training
+`K(R+9H+4K+10) = 372,224`
 
-Per call, for each query whose relation and both spans are known (supplied spans count as known) and that has at least one consistent gold combination, add
+parameters (K32: 182,016). Transitions grow fourfold; leaf/router widths double. These are shape/count consequences, not measured memory or speed results. Initialization remains small-random leaves, uniform initial/transitions and zero gate logits.
 
-```text
-L_coupling = −log Σ_{c∈G} P(c | supplied) + log Σ_{c∈G} Π_f p_f(c_f)
-```
+## Distinct evidence sets
 
-`G` is the set of consistent gold combinations from the existing call-8 content assignment: each gold relation of the target's label set × each subject mention × each object mention, where a span's start and end come from the same mention. `L_coupling` is exactly the joint negative log-likelihood minus the factorized one over the same gold set, so existing per-field losses plus `L_coupling` equal the joint likelihood objective (paper §3, Eq. 7) when alternatives coincide, and `L_coupling = 0` when the circuit reduces to the product. Weight 1.0, averaged over calls and documents like the raw losses. Queries with any unknown field get no term: they are removed on the host before any circuit arithmetic, so they contribute exactly zero loss and gradient (marginalizing an unknown field inside a coupled likelihood would still train it). All A3 losses stay.
+- `E_sup`: real externally supplied endpoints from `PointerState::circuit_evidence`; no known relation. Empty in span calls; four known endpoints in pair calls. Padding is never evidence.
+- `E_commit`: supplied evidence plus fieldwise model commitments made **before** the call. Used for proposals/dependence; supplied values take priority and never change.
+- `E_loss = E_sup`: the recurrent supervised likelihood conditions on supplied endpoints, not model commitments. Model-generated context still affects the hidden state and call's parameters.
+- `E_out`: exact endpoint tokens selected for output, supplied endpoints taking priority and R unknown. Used for terminal relation confidence.
 
-## Numerical and CUDA contract
+Thus training optimizes the exact conditional `P_{θ_r}(gold event | E_sup)` for each instantiated recurrent model. It is **not** the literal iid-corruption `p(x₀|xₜ)` when recurrent model commitments differ from gold. Promoting wrong sampled values to observations would make gold impossible; promoting a complete correct tuple would extinguish subsequent losses. Supplied-only conditioning is an explicit deep-supervision adaptation, not a proof of equivalence.
 
-Masked or padded queries, positions and NONE handling follow the existing contract: invalid values are removed with boolean masks before projections and reductions; no `0 × NaN`; real values are never clamped (the `tanh` bound is part of the model). All gather indices and evidence masks are built on the host and uploaded with the `int(...)`/`boolean(...)` helpers; no device-side concatenation of computed and uploaded masks (A3 step-5826 failure); Bool tensors are read back through `.int()`.
+### Observed neural-potential gradients
 
-Lessons from the CUDA bring-up (each covered by CPU and ignored CUDA regressions):
+Before neural log-softmax and local normalization, each observed field logit vector is replaced by its detached value with an exact-shape selection mask:
 
-- **Integer dtypes follow the backend.** `argmax` and `int(...)` uploads both use the backend's default integer dtype (I32 on CUDA, I64 on ndarray); forcing `I32` on one operand broke integer `mask_where` on ndarray.
-- **Masks have the full shape.** ndarray's `mask_where`/`mask_fill` do not broadcast a narrower mask; masks are expanded explicitly.
-- **No transposed or zero-stride views into fused elementwise chains.** The relation table is stored as contiguous `[R, K]` (not `[K, R]` read through `transpose()`), relation rows are read with `select` instead of gathering from an `expand`ed view, and operands that would broadcast in different dimensions are expanded to the full shape first. The transposed-and-broadcast form gave an out-of-bounds read in a fused CUDA kernel (compute-sanitizer: `elemwise_fuse`, ~12.7 GB past a 24-byte buffer).
-- **Every index is valid before use.** CUDA `argmax` over a row with no finite value returns an undefined index (ndarray returns 0). Rows without a finite score are given finite placeholders and then index 0 explicitly; decoded, evidence and gold coordinates are zeroed for fixed, missing or unknown fields **before** any gather or select. Impossible evidence keeps zero mass; undefined dependency features are 0. An unmasked gather of the decoded tuple caused the second out-of-bounds read.
+`ℓ_used = where(E_loss.known, stop_gradient(ℓ), ℓ)`.
 
-## Implementation notes and deviations
+Forward values do not change. The same masked potential feeds positive/conditioning passes and every differentiable conditional from that call. Detaching only gathered gold scores or the complete conditioning denominator is wrong. Circuit tables, gates, transitions and unobserved potentials retain gradients; observing a neural endpoint vector does not freeze every source-encoder contextual path. A separately differentiable commitment-conditioned readout must instantiate its matching evidence-gradient mask.
 
-- Dependency features and the coupling loss condition on supplied endpoints in both terms: supplied fields contribute no dependency (feature 0), and the sixth feature is `log P(x̂_free | supplied) − Σ_free log p_f(x̂_f)`.
-- Greedy decoding and dependency features run without autodiff (they feed decisions and decider inputs); the conditional-marginal feedback keeps gradients. Supplied-evidence emissions and chain messages are computed once per call and shared.
-- The coupling loss reuses each call's circuit tensors (row selection) instead of rebuilding the circuit; unknown or partially known queries are removed on the host and get exactly zero loss and gradient.
-- Terminal token and relation probabilities are renormalized with a softmax over legal values, so singleton support is exactly one-hot. Supplied roles keep their exact constant features. Relation probabilities entering the duplicate head are detached, matching A3's detach policy for output-head inputs.
-- Training now builds terminal boundary candidates from the final pointer state, as extraction already did (A3 training used the initial state, so the two paths diverged).
-- With `schedule.temperature ≠ 1` the temperature no longer affects relation and token feedback (it still applies to evidence); production uses 1.0.
-- Config validation rejects `circuit_leaf_bound` outside `(0, 8]`.
+## Direct partial-event conditional likelihood
 
-## Migration
+A group g has one supervised field mask `A_g`, mutually exclusive alternatives `V_g` on those coordinates, and positive finite query weight. Its event is `G_g = ⋃_{v∈V_g}{x:x[A_g]=v}`. The only optimized five-field objective is
 
-`learned_output_heads_v4`, strict native load. `prod_train --import-v3 SOURCE NEW_OUTPUT` verifies a v3 bundle, keeps every existing parameter, Adam state, loader position and token/LR schedule, initializes the circuit as above, and widens the decider's first layer by six zero-initialized input columns (zero Adam moments for them). No pending-failure record may be present in the source. Config: `circuit_states = 32`, `circuit_leaf_bound = 8.0`, `coupling_loss_weight = 1.0`.
+`ℓ_{r,g}=log Z_r(E_loss,g) - log Σ_{v∈V_g} Z_r(E_loss,g ∧ x[A_g]=v)`.
 
-## Deployment
+Unknown fields are summed out exactly. Deduplicate alternatives on known coordinates, including byte aliases mapping to the same token event. All alternatives in one group share the same mask, so the union is disjoint. Subject endpoints come from one annotated mention and object endpoints from one annotated mention; starts/ends are not independently cross-producted. A multi-label target is `-log(p₁+p₂)`, not an average of per-label negative logs.
 
-A CUDA safety trial on a copy of the latest A3 checkpoint (finite updates, peak memory against the existing limit, seconds per update against A3's ~30 s, one native validation), then production continues from a fresh v4 import of the then-latest checkpoint. Quality is read from the production validation curve against A3's trajectory at matched tokens.
+Unknown, padded and zero-weight queries are omitted **before** tensor normalization/gather. No groups returns graph-free scalar zero/count zero. A valid positive-weight event of zero probability has `+∞` NLL; an impossible conditioning event is explicitly invalid/nonfinite and follows existing nonfinite handling. Neither is silently dropped or clipped. Illegal known coordinates/ownership are target errors with query/group context; unknown coordinate placeholders are sanitized before any gather.
+
+### All ten supervised calls and reduction
+
+Calls 1–3 reuse the **same first-call detached matching assignment**. Matched released triples preserve relation labels and coherent span alternatives. Relation remains latent during span inference but receives likelihood gradients when labelled. Unknown relation and one-role-only targets genuinely use partial-event marginalization; unmatched queries without any supervised coordinate have no joint term. Known-only all-mention supervision does not invent an unlabelled relation pair.
+
+Calls 4–10 optimize the sum of known-label conditional probabilities `P(R∈L_q | supplied fixed bank endpoints)`. Endpoints are evidence in both passes, not additional endpoint targets. Entity identity eligibility remains the old known-relation eligibility; legal predicted-bank endpoints need not be an exact annotated mention. Labelled `NO_RELATION` is supervised; unresolved/unknown relation is absent.
+
+Let D be the original logical batch document count. Within each document and phase, ordinary/positive group weight is 1 and explicit all-NO_RELATION pair groups use the existing `no_relation_weight`; zero means omitted. Normalize once to `v_g=a_g/Σ_h a_h`. The optimized joint term is
+
+`L_joint=(1/(10D)) Σ_d [Σ_{r=1}³ Σ_{g∈span(d)}v_g ℓ_{r,g} + Σ_{r=4}¹⁰ Σ_{g∈pair(d)}v_g ℓ_{r,g}]`.
+
+Empty documents contribute zero but remain in D. There is no independent `/3 + /7` phase average, alternative-count average, physical-row average, or optional joint coefficient. Metrics are `joint_nll` and `joint_known_queries`; any baseline relation diagnostic remains separate.
+
+### Why equal-round weights are an adaptation
+
+Appendix E assumes an independent absorbing corruption with differentiable increasing `α(t)` and timestep density `ρ(t)`, giving `w(t)=α̇(t)/(α(t)ρ(t))`. For independent linear `α(t)=t` and uniform sampling this is `1/t`; its result is an ELBO lower bound, not equality to marginal denoising losses.
+
+A5 has no such corruption distribution. Before span call 1 its hard-mask fraction is 1; before calls 2/3 it is `(5-c_r)/5` for query-dependent committed endpoint count c. Before pair call 4 it is 1/5. Positive-mass pair queries commit singleton R immediately, so before calls 5–10 it is zero. Source/pair rows are different populations and the round-3/4 transition is not a single five-field sample path. Realized fractions define neither α̇ nor ρ.
+
+Therefore use `w₁=…=w₁₀=1`, policy **`a5_uniform_round_joint_nll_v1`**, with the `/10D` reduction above. This is equal-round conditional likelihood, not Appendix-E weighting or a diffusion ELBO. Do not use inverse realized mask fractions, epsilon clamping, `10/r`, or an arbitrary pair factor five.
+
+### Removed and retained tasks
+
+Remove the factorized likelihood-ratio correction, independent production relation CE, independent token-endpoint CE, and every A3 acceptance/replacement/keep/remask/exploration objective and parameter. Neural relation/pointer heads remain trainable through joint likelihood.
+
+Retain conditional byte NLL (without multiplying a raw token posterior), evidence CE and uncoupled soft evidence updates with terminal last-call evidence, query-independent mention BCE/byte loss/prior/top-K (`mention_head_loss_weight=0.2`), BoundaryPairScorer, fact, duplicate, linker, energy and baseline/phase-1 tasks. Preserve their existing coefficients, eligible-document/query reductions, phase intervals and detach behavior.
+
+Re-DocRED mention coverage replaces the raw token product with the same circuit's exact partial-role probability:
+
+`L_cov(m)=-log[(1/(2Q)) Σ_a P(X_role=(token_start,token_end)|E_sup) p_byte,start p_byte,end]`.
+
+Preserve exact raw-span representations, query/role mixture, document normalization and coefficient; deduplicate token/byte representations. R and the other role are marginalized. This retained extraction auxiliary supplies real unknown-relation supervision and is not a second raw token CE.
+
+## Exact sampling and absorbing commitment
+
+Every real positive-mass query samples all still-uncommitted active fields from the current call's exact conditional. Sequential inverse-CDF categorical sampling in fixed field order is an exact joint sampler; sequential argmax is not. Span proposals integrate R out. Pair proposals sample R given supplied endpoints.
+
+Use one explicit uniform in `[0,1)` per logical document/query/global-round/field. Training keys include resume RNG seed, update, occurrence and document identity; inference uses `train.sampling_seed` plus stable source/document identity. Padding, packed row, chunk order and retries are not identities. Consume each indexed variate regardless of skipped known/padded branches. Choose the first ascending legal value whose cumulative mass is strictly greater than the uniform, with last positive class only for final cumulative roundoff. No backend-global draw, retry, extra denoiser call, best-of-N or argmax fallback is allowed.
+
+For candidate subset C and proposals held fixed, use
+
+`δ_i=|log Z(E_commit∪C)-log Z(E_commit∪(C\{i}))-log Z(E_commit∪{i})+log Z(E_commit)|`.
+
+Commit **simultaneously** every finite `δ_i<0.05` nats. Equality defers unless selected by the minimum or cap rule. If none qualifies, commit exactly one minimum, breaking ties by `R,SS,SE,OS,OE`. Do not update evidence/recompute dependence partway through a selection. A singleton commits immediately with δ=0 and no leave-one-out work; no candidates is a no-op. A final layout call commits all remaining active fields. Undefined zero-mass conditionals produce no commitment/fact and enter invalid-query handling, not the minimum rule.
+
+The threshold is an operating point borrowed from the paper's deferral example, not a universal optimum. Candidate width is all remaining active fields: at most four for spans and one for pairs. The state is `commit.known:[B,Q,5]` / `commit.values:[B,Q,5]`. Supplied/committed fields are hard-visible with exact ordinary field embeddings; deferred fields use mask embeddings and visibility zero. No soft proposal leaks into a deferred field; no retained-marker parameter remains.
+
+Calls 1–3 activate only SS/SE/OS/OE; relation/evidence inputs stay hidden. Each endpoint stores legal byte argmax at its sampled token when committed (NONE offset zero). Endpoints can commit on different rounds; a complete role's writing round is their maximum. Only coherent complete non-NONE raw roles enter the bank. Incoherent roles are not swapped, repaired, resampled or invented into a fallback mention. At round 3 the cap completes remaining endpoints, not R.
+
+After round 3 merge the head and complete committed mention streams, link once, select the existing 32-entity predicted bank and freeze it. New pair rows get new empty R commitment. All endpoints are supplied; singleton **R commits in round 4 and never changes in 5–10**. Those later calls remain for approved recurrent deep supervision, evidence/output heads and terminal confidence, not seven dependence decisions. Genuine provided-entity inference uses its ten-call single layout and commits R on its first call. The explicitly labelled equal-eight-call diagnostic uses the same commitment rule.
+
+## Current relation confidence, never a retained raw posterior
+
+For exact output endpoint tokens `s_out`, read
+
+`p_out(R=l)=P_last(R=l,s_out)/Σ_j P_last(R=j,s_out)`.
+
+Ignore R commitment as conditioning evidence. The sampled committed label remains the label; confidence is its component in this **last-call current circuit conditional**, not a replacement argmax. Committed NO_RELATION stays no fact. This distribution feeds confidence, entropy/margin features, duplicate features with their existing detach, slot reports, calibration and diagnostics. Supplied endpoint token representations/bytes remain exact. No writing-call raw posterior cache or hidden fallback is retained.
+
+Hard output projection receives committed labels as explicit per-fact domains, not as negative-infinity score sentinels. Both exact search and limited-search fallback may keep that positive label or reject the fact, never replace it with another positive label. Unfixed diagnostic projection retains its separate all-hard-allowed-label behavior, including underflowed scores. Replay comparisons must also preserve source identity: it is part of the deterministic proposal stream, alongside source bytes, seed, query, round and field.
+
+## Identities, strict load and fresh import
+
+- `learned_output_policy="learned_output_heads_v6"`
+- `model="multilingual_diffusion_relation_extractor_exp004_a5_codpula"`
+- posterior policy `version=11`
+- `candidate_policy="length_scaled_mentions_first_codpula_a5_20261024"`
+- `joint_weighting_policy="a5_uniform_round_joint_nll_v1"`
+- `commitment_policy="codpula_absolute_dependence_commit_v1"`
+- `proposal_rng_policy="codpula_joint_sample_document_query_round_field_v1"`
+- threshold 0.05 nats; neural-potential decode temperature 1.0; K64; leaf c=8.
+
+The fingerprint binds model shape, identities, threshold, replay seed/indexing policies, both caps, current-conditional confidence and observed-gradient semantics. Native v4/v5↔v6 mismatches are errors; missing defaults or unmatched tensors cannot turn an old bundle into v6. No existing calibration attaches to the target.
+
+Policy metadata separates proposed and provided modes explicitly: production `proposed_window_caps=[3,10]`, versus `provided_window_caps=[10]` with four supplied endpoints, only R active, and relation commitment on call1. Nongrown diagnostics record `[8]` for each mode. Assertions cover these payloads; they are added acceptance checks, not reported execution results.
+
+Use `prod_train --import-v4 SOURCE_STEP8700 NEW_OUTPUT`. The destination must not exist and must be outside the immutable source. Verify checksums of **all** source members, including calibration that will be discarded, and verify `manifest.optimizer_steps == resume.next_step == 8700`. A directory name/latest symlink is not the persisted position. Pending nonfinite records fail. Earlier retained import entries precisely reject unsupported sources.
+
+The immutable source manifest's `pointer_candidates` wire value is exactly `"any_source_byte_boundary"`, without a descriptive suffix. The import regression reads the captured step-8700 manifest fixture directly and checks every required historical policy value; an invented self-consistent test manifest is not evidence of compatibility with the real source.
+
+The import-only A4 schema verifies policy, exact historical names/shapes/dtypes and unique parameter IDs without constructing a legacy controller or running legacy inference. Initialize a separate v6 target and apply only this exhaustive mapping:
+
+1. Preserve compatible source encoder operators, pair/baseline/energy and relation/pointer/byte/evidence/boundary/fact/duplicate/linker parameters, IDs, bytes, moments and per-parameter Adam counters, subject only to the existing encoder name remap.
+2. Remove every `refinement_decider.*` tensor/state and `denoiser.retained_markers` tensor/state.
+3. Discard/reinitialize the **entire** old `denoiser.joint_circuit.*` namespace with fresh K64 IDs and lazy-zero Adam states. No padding, state duplication, moment carryover or prediction-preservation claim.
+4. Extend **only** `denoiser.step_embedding.weight` from 8×512 to 10×512. Preserve ID/rows 0–7/counter/moments; append independent copies of row 7 and zero appended moment rows. This adds **1,024** learned weights, not 2,048.
+5. Preserve the approved five-block A5 growth, identity wrapper initialization, training-only mention-capacity inventory and mention-byte initialization.
+
+The report separates removed decider/marker, reinitialized old circuit, retained, extended embedding and new A5 growth. It records source/target K, objective/policies, source manifest checksum and counters. Preserve loader, source-token/RNG/update history, actual phase-1 finish and source fingerprints. `continuation_start_tokens` is the source persisted token count. Keep the existing A5 bank curriculum and continuation LR policy. The first resumed update follows the persisted production step convention; no zero reset or guessed off-by-one label. Import nothing from the superseded A5 run.
+
+## Complete remaining-deviation register
+
+This is the exhaustive intended list relative to the paper's recipe. Removed discrepancies are not excuses or retained deviations.
+
+| Deviation | Why retained / exact limitation |
+|---|---|
+| Five heterogeneous annotation fields rather than 16/32 text positions; bytes/evidence outside the PC | Required source-anchored extraction representation. Exact five-field conditional likelihood is not a text-generation reproduction. |
+| 64 latent states rather than 1,024 | User-approved capacity; no equivalent-capacity/quality claim. |
+| Four edge-specific transitions rather than homogeneous position-shared transitions | Existing heterogeneous roles; changing tying is outside the cutover. Smoothness/decomposability remain intact. |
+| Destination-only context gates rather than a general grouped 2-D gate grid | Existing compact router is valid but less expressive; it does not reproduce the full gate class. |
+| Source-content endpoint leaves, c=8 log reweighting and small-random leaf initialization | Variable source domains and FP32 normalizer stability, not full-vocabulary categorical base leaves. Shifted exponentials range `[exp(-16),1]` on support and do not repair empty support. |
+| Full legal relation/source support, no top-k neural-potential truncation | Manageable domains and existing recall contract. Exact support, not a top-k approximation; legality/padding masks stay. |
+| AdamW over softmax parameters rather than dual-flow/Anemone EM | Explicit user decision. Maintains normalized nonnegative weights without Eq. 9 update equivalence, first-order result or optimization guarantees. |
+| Existing full-module/backbone training and A4→A5 growth rather than the paper's LoRA/two-stage backbone recipe | Approved continuing architecture; optimizer/LR/data machinery stays except declared new/removed parameters. |
+| Recurrent generated context, supplied-only likelihood evidence and repeated supervision after commitments complete | Necessary fixed A5 deep supervision without impossible wrong-commitment gold or extinguished late losses. Not literal iid corruption. |
+| Equal-round `w_r=1` rather than Eq. 21 independent-mask weights | Adaptive changing-layout schedule defines neither α̇ nor ρ. Explicit `a5_uniform_round_joint_nll_v1`; no diffusion-ELBO claim. |
+| Partial/alternative annotation events, known-only eligibility and document/class weighting | Real ambiguity/missing labels and existing balance. Unknowns exactly marginalized; multi-label union is not uniform-target CE. |
+| Fixed 3+7 budget, immutable bank change; span inference integrates R even when R is supervised | Required A5 architecture; caps 3/10. Pair singleton commits immediately; later calls are not hidden remasking. |
+| τ=0.05 and candidate width 4/1 | Borrowed example operating point and tiny application block; not universal optimum/tuning. Joint sampling/absolute dependence/deferral/minimum/cap otherwise follow the paper. |
+| Deterministically seeded circuit sampling, byte argmax and separate coherence/output rejection | Reproducible extraction/byte grounding; these checks are outside the PC. No exact joint MAP or coherent-span-only normalization claim. |
+| Detached Hungarian matching/mention mixture; byte/evidence/mention/boundary/fact/duplicate/linker/energy auxiliaries and hard constraints | Explicitly retained extraction tasks outside the pure five-field objective. Total training is multi-task, not standalone paper denoising. |
+| Cached source encoder, batched messages, fixed-endpoint specialization and decision-only autodiff elision | Mathematically equivalent efficiency paths, not likelihood/gradient approximations. |
+| Fresh K64 circuit and discarded A3 state at source step 8700 | Explicit cutover. Compatible backbone/head training resumes, not shape-incompatible circuit learning. |
+
+Not remaining deviations: raw CE plus correction, zero loss for impossible gold, unit mass for an empty unknown leaf, unmasked observed potential gradients, greedy proposals, learned A3 acceptance/remasking, or retained raw relation confidence.
+
+## Acceptance work for the integrating owner
+
+Run once after all implementation slices land, serially: independent FP64 enumeration over tuples/hidden paths and all evidence masks; direct union-event NLL and finite differences; observed-logit stop-gradient oracle; empty-support/impossible-evidence/gold/dirty-padding tests; deterministic CDF and candidate-subset absolute dependence selection; caps/singleton/fieldwise provenance/packing replay; all ten production likelihood calls and `/10D` reduction; retained auxiliary gradients and current-conditional confidence; fixed-endpoint optimized/general equivalence; strict step-8700 import/source-byte/Adam/identity safety and parameter inventory. Then, only with authorization, CUDA/sanitizer regressions and real-K64 import/training/performance smoke. No test result is claimed here.

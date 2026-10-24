@@ -25,7 +25,7 @@ use crate::train::checkpoint_bundle::{BundleError, BundleManifest, MANIFEST_FILE
 use crate::eval::calibration::{self, Calibration, CalibrationField};
 
 mod rounds;
-pub use rounds::{RefinementDiagnostics,RoundReadout,RoundFact,RoundRemaskStatistics};
+pub use rounds::{RefinementDiagnostics,RoundReadout,RoundFact,RoundCommitmentStatistics};
 #[cfg(all(test,feature="cuda"))]
 mod probability_integrity;
 #[cfg(test)]
@@ -81,7 +81,7 @@ pub struct SlotReport {
     #[serde(skip_serializing_if="Option::is_none")]
     pub calibrated_relation_probability:Option<f32>,
     pub raw_score:f32,
-    /// Raw relation posterior from the writing call for a retained label, otherwise the terminal call.
+    /// Current last-call circuit P(R | exact selected endpoint tokens), excluding R commitment.
     pub distribution:Vec<f32>,
     #[serde(skip_serializing_if="Option::is_none")]
     pub calibrated_distribution:Option<Vec<f32>>,
@@ -89,8 +89,7 @@ pub struct SlotReport {
     pub boundary_none_probabilities:[f32;2],
     /// Actual learned option index; null when this role was supplied and never scored.
     pub boundary_selected_options:[Option<usize>;2],
-    /// Ordinary roles expose terminal token probabilities; retained roles expose the current soft
-    /// proposal, not a reconstructed writing-call distribution. Retained confidence uses cached statistics.
+    /// Endpoint readouts (hard points for committed fields); never used to rewrite committed bytes.
     pub pointer_distributions:[Vec<f32>;4],
     pub byte_offsets:[usize;4],
 }
@@ -244,6 +243,35 @@ fn read_ids(input_ids: &Tensor<2, Int>) -> Vec<i64> {
     input_ids.to_data().iter::<i64>().collect()
 }
 
+/// Every logical field has its own replayable variate, independent of physical execution order.
+pub(crate) fn inference_proposal_uniforms(plan:&SlotPlan,seed:u64,source_id:&str,source_digest:&[u8;32],
+    first_round:usize,end_round:usize,device:&Device)->Vec<Tensor<3>> {
+    use sha2::{Digest,Sha256};
+    let (b,q)=(plan.batch(),plan.slots_per_row());
+    let mut source=Sha256::new();
+    for part in [b"codpula_inference_joint_proposal_v1".as_slice(),source_id.as_bytes(),source_digest.as_slice()] {
+        source.update((part.len() as u64).to_le_bytes());source.update(part);
+    }
+    source.update(seed.to_le_bytes());source.update([u8::from(plan.is_source_query_plan())]);
+    (first_round..end_round).map(|round| {
+        let mut uniforms=vec![0.5f32;b*q*5];
+        for (row,slots) in plan.rows().iter().enumerate() {
+            let mut document_queries=std::collections::BTreeMap::<usize,usize>::new();
+            for (query,slot) in slots.iter().enumerate() {
+                let logical=document_queries.entry(slot.document).or_default();
+                for field in 0..5 {
+                    let mut digest=source.clone();
+                    for value in [*logical,slot.subject,slot.object,round,field] {digest.update((value as u64).to_le_bytes());}
+                    let hash=digest.finalize();let bits=u32::from_le_bytes(hash[..4].try_into().expect("four hash bytes"));
+                    uniforms[(row*q+query)*5+field]=(bits>>8) as f32/16_777_216.0;
+                }
+                *logical+=1;
+            }
+        }
+        Tensor::from_data(TensorData::new(uniforms,[b,q,5]),device)
+    }).collect()
+}
+
 impl Extractor {
     /// Loads a checkpoint bundle onto the GPU (no autodiff).
     pub fn from_bundle(dir: &Path) -> Result<Self, ExtractError> {
@@ -326,6 +354,7 @@ impl Extractor {
         use crate::learned_output::{ProvidedEntity,prepare_head_batch_observed,decide_outputs,decide_outputs_at_threshold};
         let profile=std::env::var("DRE_VALIDATION_PROFILE").as_deref()==Ok("1");
         let mut schedule=self.config.schedule();
+        assert_eq!(self.config.train.commitment_threshold,dre_relations::COMMITMENT_THRESHOLD);
         if let Some(steps)=provided_steps {schedule.steps=steps;}
         if (mode==ExtractionMode::ProvidedEntities)!=provided.is_some(){
             return Err(ExtractError::Entity("provided_entities requires mentions; proposed_entities accepts source text only".into()));
@@ -411,21 +440,22 @@ impl Extractor {
                 let priors=scored.token_priors(&layout);
                 let priors=std::array::from_fn(|field|priors[field].clone()*strengths[field].clone().reshape([1,1]));
                 if self.config.mentions_first.entity_bank_on {
+                    let uniforms=inference_proposal_uniforms(&plan,self.config.train.sampling_seed,source_id,&snapshot,0,3,&self.device);
                     let spans=self.model.denoiser.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,None,
-                        &schedule,&self.model.refinement_decider,self.config.no_relation_label(),
+                        &schedule,self.config.no_relation_label(),
                         RefinementWindow {first_round:0,end_round:3,spans_only:self.config.mentions_first.schedule_on},
-                        self.config.mentions_first.prior_on.then_some(&priors),|step|{
+                        &uniforms,self.config.mentions_first.prior_on.then_some(&priors),|step|{
                             step_checks.push(StepCheck {step,source_unchanged:sha256(text_raw)==snapshot&&source.matches(text_raw),
                                 input_ids_unchanged:read_ids(&input_ids)==frozen_device_ids&&tokenized.ids()==frozen_ids.as_slice()});
                         });
-                    span_statistics=Some(rounds::statistics_window(&spans,&plan,0,self.config.mentions_first.schedule_on).map_err(ExtractError::Output)?);
+                    span_statistics=Some(rounds::statistics_window(&spans,&plan,0).map_err(ExtractError::Output)?);
                     average_refinement_steps=spans.average_steps;
                     if self.record_round_readouts {
                         let (readouts,endpoints)=rounds::episode_readouts(&self.model,&self.config,&plan,&pairs,&context,&source_docs,&spans,None,0,true)
                             .map_err(ExtractError::Output)?;
                         round_readouts.extend(readouts);cached_query_endpoints.extend(endpoints);
                     }
-                    let bank=crate::mentions_first::predicted_bank(&self.model,&layout,&context,&source_docs,&proposals,&spans.retained,
+                    let bank=crate::mentions_first::predicted_bank(&self.model,&layout,&context,&source_docs,&proposals,&spans.commit,
                         self.config.mentions_first.max_predicted_entities)
                         .map_err(|error|ExtractError::Output(error.to_string()))?;
                     mention_bank=Some(bank.counts.clone());mention_union=bank.mentions.clone();
@@ -454,9 +484,10 @@ impl Extractor {
                         query_endpoints:cached_query_endpoints.clone(),threshold_replays:Vec::new()});
                 }
             }else{
+            let uniforms=inference_proposal_uniforms(&plan,self.config.train.sampling_seed,source_id,&snapshot,first_round,schedule.steps,&self.device);
             let episode=self.model.denoiser.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,initial.as_ref(),
-                &schedule,&self.model.refinement_decider,self.config.no_relation_label(),
-                dre_relations::diffusion_scheduler::RefinementWindow {first_round,end_round:schedule.steps,spans_only:false},None,|step|{
+                &schedule,self.config.no_relation_label(),
+                dre_relations::diffusion_scheduler::RefinementWindow {first_round,end_round:schedule.steps,spans_only:false},&uniforms,None,|step|{
                 if profile {eprintln!("{}",serde_json::json!({"kind":"validation_round","id":source_id,
                     "mode":mode,"round":step,"tokens":t,"queries":plan.slot_count(),
                     "provenance":"host refinement callback, not kernel origin"}));}
@@ -466,7 +497,7 @@ impl Extractor {
             if let Some(&check)=step_checks.iter().find(|check|!check.source_unchanged||!check.input_ids_unchanged){
                 return Err(ExtractError::SourceChanged{step:check.step,check});
             }
-            refinement=rounds::statistics_window(&episode,&plan,first_round,false).map_err(ExtractError::Output)?;
+            refinement=rounds::statistics_window(&episode,&plan,first_round).map_err(ExtractError::Output)?;
             if let Some(statistics)=span_statistics {refinement.merge_layout(&statistics);}
             let batched=if self.record_round_readouts&&mode==ExtractionMode::ProposedEntities&&!self.config.is_a5(){
                 Some(rounds::batch(&self.model,&plan,&context,&pairs,&source_docs,&episode).map_err(ExtractError::Output)?)
@@ -474,9 +505,9 @@ impl Extractor {
             let last=episode.output.last.as_ref().ok_or_else(||ExtractError::Output("joint pointer episode has no terminal output".into()))?;
             let terminal=episode.rounds.last().ok_or_else(||ExtractError::Output("joint pointer episode has no terminal circuit".into()))?;
             let (head_plan,head_context,head_pairs,head_last,head_pointers,head_docs,head_retained,head_circuit,head_supplied,head_tokens,final_row)=if let Some(batch)=&batched{
-                (&batch.plan,&batch.context,&batch.pairs,&batch.output,&batch.pointers,batch.documents.as_slice(),&batch.retained,
+                (&batch.plan,&batch.context,&batch.pairs,&batch.output,&batch.pointers,batch.documents.as_slice(),&batch.commit,
                     &batch.circuit,&batch.supplied,&batch.conditional_tokens,batch.final_row)
-            }else{(&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),&episode.retained,
+            }else{(&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),&episode.commit,
                 &terminal.circuit,&terminal.supplied,&terminal.conditional_tokens,0)};
             let candidates=self.model.boundary_pair_scorer.candidates(&self.model.denoiser.pointer_head,head_context,head_pointers,head_last,
                 head_tokens,Some(head_retained));
@@ -548,9 +579,10 @@ impl Extractor {
                 for (&role,&option) in candidates.scored_roles.iter().zip(&scored_options){selected_options[role]=Some(option as usize);}
             }
             let byte_offsets=boundary.selected_byte_offsets.to_data().try_to_vec_as::<i32>().map_err(|error|ExtractError::Output(error.to_string()))?;
-            let evidence=decode(&plan,&episode.output.annotations,usize::MAX,1.0);
-            let retained_filled=episode.retained.filled.clone().int().to_data().try_to_vec_as::<i32>().map_err(|error|ExtractError::Output(error.to_string()))?;
-            let retained_values=episode.retained.value.to_data().try_to_vec_as::<i32>().map_err(|error|ExtractError::Output(error.to_string()))?;
+            let mut terminal_annotations=episode.output.annotations.clone();
+            terminal_annotations.evidence_start=burn::tensor::activation::softmax(last.annotations.evidence_start.clone(),2);
+            terminal_annotations.evidence_end=burn::tensor::activation::softmax(last.annotations.evidence_end.clone(),2);
+            let evidence=decode(&plan,&terminal_annotations,usize::MAX,1.0);
             let labels=self.config.ontology.labels.len();let mut report_slot_indices=Vec::new();
             for (index,row) in prepared.fact_rows.iter().enumerate().filter(|(_,row)|row.row==final_row){
                 let (Some(subject),Some(object))=(row.subject_span,row.object_span)else{output_diagnostics.boundary_no_answer+=1;continue;};
@@ -576,10 +608,7 @@ impl Extractor {
                     let predicate=self.ontology.find(&self.config.ontology.labels[label]).expect("native positive predicate");
                     overlay.resolve_predicate(slot,predicate,raw_score)
                         .map_err(|error|predicate_output_error(error,row.query,&self.config.ontology.labels[label]))?;
-                    let evidence=if retained_filled[row.query*4+3]!=0 {
-                        let start=retained_values[row.query*11+9] as usize;let end=retained_values[row.query*11+10] as usize;
-                        Some(tokens_to_raw(tokenized.tokens(),dre_relations::TokenSpan::new(start,end+1)))
-                    }else{evidence[row.query].evidence.map(|span|tokens_to_raw(tokenized.tokens(),span))};
+                    let evidence=evidence[row.query].evidence.map(|span|tokens_to_raw(tokenized.tokens(),span));
                     overlay.resolve_evidence(slot,evidence.into_iter().collect())
                         .map_err(|error|ExtractError::Output(error.to_string()))?;
                 }

@@ -35,13 +35,13 @@ pub mod mention_head;
 pub mod plan;
 pub mod pointer;
 pub mod read;
-pub mod remask;
+pub mod commitment;
 pub mod same_entity;
 pub mod sparse_global_attention;
 pub mod state;
 pub mod training;
 
-#[cfg(all(test, feature = "cuda"))]
+#[cfg(test)]
 mod graph_attention_tests;
 
 pub use baseline::{BaselineHeadConfig, BaselineRelationHead};
@@ -56,14 +56,13 @@ pub use fact_output::{FactOutputDecider,FactOutputDeciderConfig,FactOutputFeatur
     FACT_ENERGY_TERMS,FACT_GEOMETRY_FEATURES,FACT_SCALAR_FEATURES,fact_output_feature_width};
 pub use graph::{GraphMixer, GraphMixerConfig};
 pub use joint_circuit::{JointCircuit, JointCircuitConfig, EndpointTables, CircuitCall, CircuitEvidence,
-    GoldCombinations, CIRCUIT_FIELDS, CIRCUIT_FEATURES};
+    JointGoldEvents, CircuitSample, CIRCUIT_FIELDS};
 pub use learned_output::{BinaryLoss,KnownBinaryTargets,LearnedOutputMlp,PreparedBinaryTargets,LEARNED_OUTPUT_CHUNK,
     LEARNED_OUTPUT_WIDTH,binary_bce,binary_bce_soft_f1,binary_output_logits,connected_components,output_row_bucket,output_row_logits,probability_entropy,symmetric_features};
 pub use plan::{Candidates, DocumentEntities, Entity, PlanError, Slot, SlotPlan, SlotTensors, TokenSpan,
     query_axis_bucket, pair_axis_bucket, PAIR_SLOT_GRANULE};
 pub use pointer::{PointerDenoiseOutput, PointerEndpoint, PointerFieldLoss, PointerHead, PointerLogits, PointerState, PointerStepOutput, PointerTargets, SourcePointerContext, SourcePointerDocument, SourceToken, POINTER_FIELDS, SUBJECT_START, SUBJECT_END, OBJECT_START, OBJECT_END, source_byte_bucket};
-pub use remask::{RefinementDecider,RemaskFrame,RetainedAnswer,RetainedSnapshot,
-    REMASK_FIELDS,REFINEMENT_ROUNDS,REMASK_FEATURES,REMASK_FACTORS,FACTOR_FEATURES,RETAINED_FIELDS,RETAINED_STATS};
+pub use commitment::{CommitState, COMMITMENT_THRESHOLD, ENDPOINT_STATISTICS, COMMIT_STATISTICS};
 pub use same_entity::{SameEntityLinker,SameEntityLinkerConfig,LinkMention,LinkBatch,LinkError,LinkTarget,LinkLoss,
     LinkedEntity,LinkedEntities,LINK_HOST_FEATURES,LINK_PROBABILITY,link_targets,link_groups};
 pub use sparse_global_attention::{

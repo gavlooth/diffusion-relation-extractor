@@ -114,7 +114,8 @@ pub struct TrainOptions {
 pub struct StepRecord {
     pub step: usize,
     pub loss: f64,
-    pub relation_loss: f64,
+    pub baseline_loss: Option<f64>,
+    pub joint_nll: Option<f64>,
     /// Weighted evidence boundary loss (phase 2 only).
     pub evidence_loss: Option<f64>,
     /// Global gradient L2 norm before clipping.
@@ -440,7 +441,7 @@ fn export_heldout(dir: &Path, examples: &[Example]) -> Result<(), TrainError> {
 struct StepOutcome {
     grads: GradientsParams,
     loss: f64,
-    relation: f64,
+    primary: f64,
     evidence: Option<f64>,
     tokens: usize,
     rows: usize,
@@ -521,7 +522,7 @@ fn phase2_step(
         let objective = phase2_objective(model, config, group, physical, step, seed, 0, *first, pad, documents.len(), device)
             .map_err(TrainError::Options)?;
         let values = host_f32(Tensor::cat(
-            vec![objective.total.clone().inner(), objective.relation.clone().inner(), objective.evidence.clone().inner()],
+            vec![objective.total.clone().inner(), objective.joint_nll.clone().inner(), objective.evidence.clone().inner()],
             0,
         ));
         for (total, value) in totals.iter_mut().zip(values) {
@@ -537,7 +538,7 @@ fn phase2_step(
     Ok(StepOutcome {
         grads: accumulator.grads(),
         loss: totals[0],
-        relation: totals[1],
+        primary: totals[1],
         evidence: Some(totals[2]),
         tokens,
         rows,
@@ -692,7 +693,7 @@ pub fn train(options: &TrainOptions) -> Result<TrainReport, TrainError> {
                 StepOutcome {
                     grads: GradientsParams::from_grads(relation.backward(), &model),
                     loss: value,
-                    relation: value,
+                    primary: value,
                     evidence: None,
                     tokens: inputs.layout.host.tokens(),
                     rows: inputs.layout.host.batch(),
@@ -720,7 +721,8 @@ pub fn train(options: &TrainOptions) -> Result<TrainReport, TrainError> {
         let record = StepRecord {
             step,
             loss: loss_value,
-            relation_loss: outcome.relation,
+            baseline_loss: (options.phase==Phase::Baseline).then_some(outcome.primary),
+            joint_nll: (options.phase==Phase::Denoiser).then_some(outcome.primary),
             evidence_loss: outcome.evidence,
             gradient_norm,
             learning_rate,

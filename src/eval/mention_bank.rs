@@ -89,7 +89,8 @@ mod tests {
     use crate::mentions_first::RetainedMentionRecord;
     #[test]
     fn origin_coverage_deduplicates_exact_spans_and_merge_losses_require_no_distinct_group_alternative_cpu(){
-        let retained=||RetainedMentionRecord{query:0,role:0,writing_round:3,age:0.0,token_start:0,token_end:1,start_byte:0,end_byte:1,writing_statistics:[0.0;24]};
+        let retained=||RetainedMentionRecord{query:0,role:0,writing_round:3,endpoint_rounds:[2,3],age:0.0,
+            token_start:0,token_end:1,start_byte:0,end_byte:1,writing_statistics:[0.0;14]};
         let mention=|start,end,head,retained:Vec<RetainedMentionRecord>|UnionMention{row:0,document:0,raw_start:start,raw_end:end,
             token_start:0,token_end:1,head_score:head,retained,kept:true};
         let mentions=vec![mention(0,1,Some(1.0),Vec::new()),mention(2,3,None,vec![retained()]),

@@ -6,7 +6,7 @@ use crate::denoiser::{AnnotationDenoiser,AnnotationDenoiserConfig};
 use crate::pointer::{PointerState,PointerTargets,PointerStepOutput,SourcePointerDocument};
 use crate::state::{DenoiseSchedule,SoftState,StepOutput};
 use crate::diffusion_scheduler::RefinementRound;
-use crate::remask::{RetainedAnswer,REMASK_FIELDS,REMASK_FEATURES,REMASK_FACTORS,observed_fields};
+use crate::commitment::CommitState;
 use crate::SlotPlan;
 use rand::{Rng,SeedableRng};
 
@@ -14,35 +14,30 @@ fn point(token:usize,byte_offset:usize)->PointerEndpoint {PointerEndpoint {token
 fn span(start:PointerEndpoint,end:PointerEndpoint)->SpanTarget {SpanTarget {start,end}}
 fn host<const D:usize>(tensor:&Tensor<D>)->Vec<f32> {tensor.to_data().try_to_vec_as::<f32>().unwrap()}
 fn seeds()->Vec<StdRng> {(0..4).map(|index|StdRng::seed_from_u64(4301+index*71)).collect()}
-// Independent logit-only loss references do not exercise controller actions.
-// Their circuit is finite and independent of deliberately invalid raw-loss-only logits.
+// Loss-only references keep the actual differentiable circuit but do not perform commitments.
 fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,model:&AnnotationDenoiser,
     context:&SourcePointerContext,plan:&SlotPlan)->QueryRefinement {
     let device=initial.observed.device();let (batch,slots)=(plan.batch(),plan.slots_per_row());
     let slot_tensors=plan.tensors(&device);
     let annotations=SoftState::initial(plan,&slot_tensors,3,None,&device);
-    let observed=observed_fields(&initial);
-    let retained=RetainedAnswer::empty(batch,slots,3,&device);
+    let commit=CommitState::empty(batch,slots,&device);
     let tables=model.joint_circuit.endpoint_tables(context);
     let supplied=initial.circuit_evidence(&slot_tensors.slot_valid);
     let rounds=outputs.into_iter().map(|output| {
-        let circuit=model.joint_circuit.call(output.hidden.clone(),Tensor::zeros([batch,slots,3],&device),
-            &std::array::from_fn(|_|Tensor::zeros([batch,slots,context.none+1],&device)
-                .mask_fill(context.outside.clone(),f32::NEG_INFINITY)),&tables,&slot_tensors.slot_valid);
+        let circuit=model.joint_circuit.call(output.hidden.clone(),output.annotations.relation.clone(),
+            &output.pointers.token,&tables,&slot_tensors.slot_valid,&supplied);
         let (conditional_relation,conditional_tokens)=circuit.conditional_log_marginals(&supplied,true);
         RefinementRound {
-        output,circuit,supplied:supplied.clone(),conditional_relation,conditional_tokens,
-        annotations:annotations.clone(),pointers:initial.clone(),
-        acceptance_logits:Tensor::zeros([batch,slots,8],&device),acceptance_eligible:Tensor::zeros([batch,slots,4],&device),
-        outcome_logits:None,outcome_features:None,
-        active:slot_tensors.slot_valid.clone().reshape([batch,slots]),
-        remasked:Tensor::zeros([batch,slots,REMASK_FIELDS],&device),policy_remasked:Tensor::zeros([batch,slots,REMASK_FIELDS],&device),
-        exploration_flipped:Tensor::zeros([batch,slots,REMASK_FIELDS],&device),
-        acceptance_features:Tensor::zeros([batch,slots,REMASK_FEATURES],&device),observed:observed.clone(),
-        retained:retained.snapshot(),accepted:Tensor::zeros([batch,slots,4],&device),replaced:Tensor::zeros([batch,slots,4],&device),
-        argmaxes:Tensor::<3,Int>::zeros([batch,slots,REMASK_FACTORS],&device),
-    }}).collect();
-    QueryRefinement {rounds,initial_pointers:initial,retained}
+            output,circuit,supplied:supplied.clone(),commit_evidence:supplied.clone(),conditional_relation,conditional_tokens,
+            annotations:annotations.clone(),pointers:initial.clone(),active:slot_tensors.slot_valid.clone().reshape([batch,slots]),
+            proposals:Tensor::<3,Int>::zeros([batch,slots,5],&device),
+            candidates:Tensor::<3,Bool>::from_data(TensorData::new(vec![false;batch*slots*5],[batch,slots,5]),&device),
+            dependence:Tensor::zeros([batch,slots,5],&device),
+            committed:Tensor::<3,Bool>::from_data(TensorData::new(vec![false;batch*slots*5],[batch,slots,5]),&device),
+            commit:commit.clone(),
+        }
+    }).collect();
+    QueryRefinement {rounds,initial_pointers:initial,commit}
 }
 type Fixture=(SourcePointerContext,RelationTargets,Vec<QueryLossDocument>,Vec<[Option<PointerEndpoint>;4]>,Tensor<3>,SlotPlan);
 fn fixture_with_batch_padding(model:&AnnotationDenoiser,device:&Device,padded_rows:usize)->Fixture {
@@ -116,8 +111,8 @@ fn evaluate(model:&AnnotationDenoiser,physical:bool,chunk:usize,device:&Device)-
     let mut terms=[0.0;4];let mut total=Tensor::zeros([1],device);
     if physical {
         let loss=model.joint_query_batch_loss(refinement,&context,&targets,&documents,&schedule,&mut rngs,chunk);
-        terms=[host(&loss.relation)[0],host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]];
-        total=total+loss.relation+loss.evidence+loss.pointer+loss.mention;
+        terms=[0.0,host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]];
+        total=total+loss.evidence+loss.pointer+loss.mention;
     } else {
         for (document,rng) in documents.iter().zip(&mut rngs) {
             let view=context.slot_view(document.row,document.queries.clone());
@@ -126,13 +121,13 @@ fn evaluate(model:&AnnotationDenoiser,physical:bool,chunk:usize,device:&Device)-
                 row:0,queries:(0,document.queries.len()),mentions:document.mentions.clone()}]};
             let loss=model.joint_query_loss(refinement.slot_view(document.row,document.queries.clone()),&view,
                 &targets.slot_view(document.row,document.queries.clone()),&pointers,&mentions,&schedule,rng);
-            for (sum,value) in terms.iter_mut().zip([host(&loss.relation)[0],host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]]) {*sum+=value;}
-            total=total+loss.relation+loss.evidence+loss.pointer+loss.mention;
+            for (sum,value) in terms.iter_mut().zip([0.0,host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]]) {*sum+=value;}
+            total=total+loss.evidence+loss.pointer+loss.mention;
         }
     }
     let next=rngs.iter_mut().map(|rng|rng.random::<u64>()).collect();
     let gradients=total.backward();
-    let mut gradient=vec![host(&relation.grad(&gradients).unwrap()),host(&start.grad(&gradients).unwrap()),host(&end.grad(&gradients).unwrap()),
+    let mut gradient=vec![relation.grad(&gradients).map(|value|host(&value)).unwrap_or_else(||vec![0.0;48]),host(&start.grad(&gradients).unwrap()),host(&end.grad(&gradients).unwrap()),
         host(&source.grad(&gradients).unwrap()),host(&model.pointer_head.none.val().grad(&gradients).unwrap())];
     for field in 0..4 {gradient.push(host(&token[field].grad(&gradients).unwrap()));gradient.push(host(&bytes[field].grad(&gradients).unwrap()));}
     let unknown_relation=[&gradient[0][6..9],&gradient[0][30..33]].concat();
@@ -146,7 +141,7 @@ fn exp004_batch_loss_matches_document_means_rng_and_sparse_gradients() {
     for chunk in [1,3,65_536] {
         let actual=evaluate(&model,true,chunk,&device);
         assert_eq!(actual.next,reference.next,"each document must retain its exact RNG continuation");
-        assert!(actual.unknown_relation.iter().all(|&gradient|gradient==0.0));
+        assert!(actual.unknown_relation.iter().all(|gradient|gradient.is_finite()),"unknown relation is marginalized, not a negative target");
         for (actual,expected) in actual.terms.iter().zip(reference.terms) {assert!((actual-expected).abs()<3e-5+2e-5*expected.abs(),"term {actual} != {expected}");}
         for (actual,expected) in actual.gradient.iter().zip(&reference.gradient) {for (&actual,&expected) in actual.iter().zip(expected) {
             assert!(actual.is_finite()&&expected.is_finite()&&(actual-expected).abs()<3e-5+2e-4*expected.abs(),"gradient {actual} != {expected}");
@@ -165,8 +160,8 @@ fn exp004_batch_loss_deduplicates_boundaries_and_prepares_rng_once() {
     assert_eq!(actual.iter_mut().map(|rng|rng.random::<u64>()).collect::<Vec<_>>(),expected.iter_mut().map(|rng|rng.random::<u64>()).collect::<Vec<_>>());
     assert!(prepared.boundary_count<prepared.pointer_count+2*prepared.mention_scores,"shared endpoints should be evaluated once");
     assert_eq!(prepared.mentions,4);
-    assert_eq!((prepared.relation_count,prepared.evidence_count),(4,2));
-    assert_eq!(prepared.query_count,16,"one token normalization row per referenced field/query");
+    assert_eq!(prepared.evidence_count,2);
+    assert_eq!(prepared.query_count,16,"one byte query projection per referenced field/query");
     assert_eq!(prepared.source_byte_scores.as_ref().unwrap().dims()[0],6,"only referenced source tokens and NONE are projected");
     let owners=prepared.query_owners.to_data().try_to_vec_as::<i32>().unwrap();
     assert!(owners.iter().all(|&owner|[0,1,8,9].contains(&(owner as usize%16))));
@@ -199,7 +194,8 @@ fn exp004_batch_mention_segments_keep_stable_logsumexp_and_f64_gradients() {
         let probability=f64::from(weights[mention])*(scores[index]-maximum[mention]).exp()/sum[mention];
         expected_gradient[start[index] as usize]+=probability;expected_gradient[end[index] as usize]+=probability;
     }
-    let loss=prepared.mention_loss(nll.clone());
+    let groups=prepared.mention_events.as_ref().unwrap().groups;
+    let loss=prepared.mention_loss(nll.clone(),Tensor::zeros([groups],&device));
     assert!((f64::from(host(&loss)[0])-expected).abs()<1e-3,"stable mention likelihood at large NLL");
     let gradient=host(&nll.grad(&loss.backward()).unwrap());
     for (&actual,&expected) in gradient.iter().zip(&expected_gradient) {
@@ -237,16 +233,14 @@ fn exp004_batch_zero_source_row_and_unknown_later_document_have_finite_zero_mass
     let schedule=DenoiseSchedule {steps:1,eta:0.5,temperature:1.0,slot_chunk:8};
     let mut rngs=seeds();rngs.truncate(2);
     let loss=model.joint_query_batch_loss(refinement,&context,&targets,&documents,&schedule,&mut rngs,65_536);
-    assert!((host(&loss.relation)[0]-(3.0f32).ln()).abs()<1e-6);
     assert!((host(&loss.evidence)[0]-2.0*(2.0f32).ln()).abs()<1e-6);
     assert_eq!(host(&loss.pointer),vec![0.0]);assert_eq!(host(&loss.mention),vec![0.0]);
-    let gradients=(loss.relation+loss.evidence).backward();
-    let relation_gradient=host(&relation_leaf.grad(&gradients).unwrap());
+    let gradients=loss.evidence.backward();
+    assert!(relation_leaf.grad(&gradients).is_none(),"no independent relation CE remains in auxiliaries");
     let evidence_gradient=host(&evidence_leaf.grad(&gradients).unwrap());
-    assert!(relation_gradient.iter().all(|value|value.is_finite())&&evidence_gradient.iter().all(|value|value.is_finite()));
-    assert!(relation_gradient[3..].iter().all(|&value|value==0.0));
+    assert!(evidence_gradient.iter().all(|value|value.is_finite()));
     assert!(evidence_gradient[2..].iter().all(|&value|value==0.0));
-    assert!(relation_gradient[1]<0.0&&evidence_gradient[1]<0.0);
+    assert!(evidence_gradient[1]<0.0);
     let expected=seeds().into_iter().take(2).map(|mut rng|rng.random::<u64>()).collect::<Vec<_>>();
     assert_eq!(rngs.iter_mut().map(|rng|rng.random::<u64>()).collect::<Vec<_>>(),expected);
 }
@@ -277,8 +271,8 @@ fn padding_snapshot(model:&AnnotationDenoiser,padded_rows:usize,device:&Device)-
     let refinement=synthetic_refinement(outputs,PointerState::initial(&context,&observed).unwrap(),model,&context,&plan);
     let schedule=DenoiseSchedule {steps:2,eta:0.5,temperature:1.0,slot_chunk:8};let mut rngs=seeds();
     let loss=model.joint_query_batch_loss(refinement,&context,&targets,&documents,&schedule,&mut rngs,65_536);
-    let terms=vec![host(&loss.relation)[0],host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]];
-    let gradients=(loss.relation+loss.evidence+loss.pointer+loss.mention).backward();
+    let terms=vec![host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]];
+    let gradients=(loss.evidence+loss.pointer+loss.mention).backward();
     macro_rules! gradient {($tensor:expr)=>{host(&$tensor.grad(&gradients).unwrap())};}
     let parameters=vec![gradient!(model.pointer_head.subject_start_query.weight.val()),gradient!(model.pointer_head.subject_end_query.weight.val()),
         gradient!(model.pointer_head.object_start_query.weight.val()),gradient!(model.pointer_head.object_end_query.weight.val()),

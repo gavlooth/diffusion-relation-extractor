@@ -7,6 +7,10 @@
 //!
 //! over **all** positions of the row; positions of other documents packed into the same row and padding
 //! positions are masked to `-inf` before the softmax. Query length is the slot chunk size `C`.
+//!
+//! The vendored autodiff softmax shares its output probabilities with the value
+//! product and reconstructs its Jacobian-vector product during backward. It does
+//! not retain an additional graph of shifted scores, exponentials and row sums.
 
 use burn::prelude::*;
 use burn::tensor::activation::softmax;
@@ -105,8 +109,8 @@ mod mask_tests {
         let view=|field:usize|inputs[field].clone().swap_dims(1,2);
         let output=if reference {
             let dense=Tensor::<4,Bool>::from_data(TensorData::new(dense_mask_values(),[B,H,C,T]),device);
-            softmax((view(0).matmul(view(1).swap_dims(2,3))/(D as f64).sqrt())
-                .mask_fill(dense,f32::NEG_INFINITY),3).matmul(view(2))
+            super::normalization_tests::reference((view(0).matmul(view(1).swap_dims(2,3))/(D as f64).sqrt())
+                .mask_fill(dense,f32::NEG_INFINITY),3,false).matmul(view(2))
         }else{exact_read(view(0),view(1),view(2),mask(device))};
         let values=host(&output);
         assert!(values.iter().all(|value|value.is_finite()));
@@ -174,5 +178,136 @@ mod mask_tests {
         assert!(physical.handle.size() as usize>=B*H*C*T*physical.dtype.size());
         assert_eq!(outside.to_data().try_to_vec_as::<bool>().unwrap(),dense_mask_values());
         compare_reads(&device);
+    }
+}
+
+#[cfg(test)]
+mod normalization_tests {
+    use super::*;
+    use burn::tensor::activation::log_softmax;
+
+    // The pre-compact ActivationOps implementation, kept as an independent
+    // arithmetic graph for forward/backward comparisons.
+    pub(super) fn reference<const R:usize>(input:Tensor<R>,dim:usize,logarithmic:bool)->Tensor<R> {
+        let maximum=input.clone().inner().max_dim(dim);
+        let shifted=input-maximum;
+        if logarithmic {
+            let total=shifted.clone().exp().sum_dim(dim).log();
+            shifted-total
+        }else{
+            let exponential=shifted.exp();
+            let total=exponential.clone().sum_dim(dim);
+            exponential/total
+        }
+    }
+
+    fn host<const R:usize>(tensor:&Tensor<R>)->Vec<f32> {
+        tensor.to_data().try_to_vec_as::<f32>().unwrap()
+    }
+
+    fn compare(device:&Device) {
+        for logarithmic in [false,true] {for dim in 0..3 {for zero_mass in [false,true] {for scale in [0.17,23.0] {
+            let inputs:[Tensor<3>;2]=std::array::from_fn(|_|Tensor::from_data(TensorData::new(
+                (0..24).map(|index|if index%7==0 {f32::NEG_INFINITY}else{
+                    ((index*13%17) as f32-8.0)*scale
+                }).collect::<Vec<_>>(),[2,3,4]),device).require_grad());
+            let outputs:[Tensor<3>;2]=std::array::from_fn(|index| {
+                // Exercise a noncontiguous input and each normalization axis.
+                let input=inputs[index].clone().swap_dims(0,2);
+                let input=if zero_mass {
+                    let mut shape=input.dims();shape[dim]=1;
+                    let mut absent=vec![false;shape.iter().product()];
+                    absent[0]=true;
+                    let absent=Tensor::<3,Bool>::from_data(TensorData::new(absent,shape),device).expand(input.dims());
+                    input.mask_fill(absent,f32::NEG_INFINITY)
+                }else{input};
+                let absent=input.clone().max_dim(dim).equal_elem(f32::NEG_INFINITY).expand(input.dims());
+                let input=input.mask_fill(absent.clone(),0.0);
+                let output=if index==0 {
+                    if logarithmic {log_softmax(input,dim)}else{softmax(input,dim)}
+                }else{reference(input,dim,logarithmic)};
+                output.mask_fill(absent,if logarithmic {f32::NEG_INFINITY}else{0.0})
+            });
+            let actual=host(&outputs[0]);let expected=host(&outputs[1]);
+            for (&actual,&expected) in actual.iter().zip(&expected) {
+                assert_eq!(actual.to_bits(),expected.to_bits(),"normalization values changed");
+            }
+            let gradients:Vec<_>=outputs.into_iter().map(|output| {
+                let shape=output.dims();
+                let weights=Tensor::from_data(TensorData::new((0..24)
+                    .map(|index|((index*11%19) as f32-9.0)/7.0).collect::<Vec<_>>(),shape),device);
+                let absent=output.clone().is_finite().bool_not();
+                (output.mask_fill(absent,0.0)*weights).sum().backward()
+            }).collect();
+            let actual=host(&inputs[0].grad(&gradients[0]).unwrap());
+            let expected=host(&inputs[1].grad(&gradients[1]).unwrap());
+            for (&actual,&expected) in actual.iter().zip(&expected) {
+                assert!(actual.is_finite()&&expected.is_finite());
+                assert!((actual-expected).abs()<3e-6+3e-5*expected.abs(),
+                    "logarithmic={logarithmic}, dim={dim}, zero_mass={zero_mass}: {actual} != {expected}");
+            }
+        }}}}
+    }
+
+    #[test]
+    fn a5_compact_normalizations_match_old_values_masks_zero_mass_and_gradients_cpu() {
+        compare(&Device::ndarray().autodiff());
+        compare(&Device::ndarray().autodiff().gradient_checkpointing());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn a5_compact_normalizations_match_old_values_masks_zero_mass_and_gradients_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        compare(&dre_core::gpu_device().autodiff());
+    }
+
+    fn observe(tensor:&Tensor<4>)->burn::backend::ndarray::NdArrayTensor {
+        tensor.clone().inner().try_into_primitive::<burn::backend::NdArray>().expect("NdArray fixture")
+    }
+
+    fn retained_bytes(logarithmic:bool,old:bool)->usize {
+        const SHAPE:[usize;4]=[1,8,4,512];
+        let device=Device::ndarray().autodiff();
+        let input=Tensor::<4>::from_data(TensorData::new((0..SHAPE.iter().product::<usize>())
+            .map(|index|((index*7%41) as f32-20.0)/9.0).collect::<Vec<_>>(),SHAPE),&device).require_grad();
+        let mut observers=Vec::new();
+        let output=if old {
+            let shifted=input.clone()-input.inner().max_dim(3);
+            observers.push(observe(&shifted));
+            let exponential=shifted.clone().exp();
+            observers.push(observe(&exponential));
+            let total=exponential.clone().sum_dim(3);
+            observers.push(observe(&total));
+            if logarithmic {shifted-total.log()}else{exponential/total}
+        }else if logarithmic {log_softmax(input,3)}else{softmax(input,3)};
+        observers.push(observe(&output));
+        // A downstream consumer retains the normalization output in both cases,
+        // just as attention and circuit products do. Observers hold only raw
+        // storage, not graph nodes; a second owner therefore belongs to the tape.
+        let loss=output.square().sum();
+        let mut addresses=std::collections::BTreeSet::new();
+        let bytes=observers.iter().map(|tensor| {
+            let burn::backend::ndarray::NdArrayTensor::F32(storage)=tensor else{panic!("FP32 fixture");};
+            let view=storage.view();
+            if !storage.is_unique()&&addresses.insert(view.as_ptr() as usize) {view.len()*4}else{0}
+        }).sum();
+        let _=loss.backward();
+        bytes
+    }
+
+    #[test]
+    fn a5_compact_normalizations_retain_only_output_storage_cpu() {
+        let elements=8*4*512;let rows=8*4;let slots=4;
+        for logarithmic in [false,true] {
+            let old=retained_bytes(logarithmic,true);
+            let compact=retained_bytes(logarithmic,false);
+            let old_matrices=if logarithmic {2}else{3};
+            assert_eq!(old,4*(old_matrices*elements+rows));
+            assert_eq!(compact,4*elements);
+            eprintln!("normalization_saved_bytes logarithmic={logarithmic} old_per_slot={} compact_per_slot={} saved_per_slot={}",
+                old/slots,compact/slots,(old-compact)/slots);
+        }
     }
 }

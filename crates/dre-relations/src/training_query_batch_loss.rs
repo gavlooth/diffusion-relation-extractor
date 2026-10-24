@@ -5,6 +5,7 @@ use crate::denoiser::AnnotationDenoiser;
 use super::super::query::SpanTarget;
 use crate::pointer::{PointerEndpoint,PointerLogits,SourcePointerContext};
 use crate::state::DenoiseSchedule;
+use crate::joint_circuit::JointGoldEvents;
 use burn::prelude::*;
 use burn::tensor::{DType,IndexingUpdateOp,activation::log_softmax};
 use rand::{Rng,rngs::StdRng};
@@ -25,18 +26,18 @@ struct Boundary {field:usize,owner:usize,endpoint:PointerEndpoint}
 #[derive(Default)]
 struct Boundaries {
     indices:HashMap<Boundary,usize>,
-    token:Vec<i32>,query:Vec<i32>,source:Vec<i32>,byte:Vec<i32>,
+    query:Vec<i32>,source:Vec<i32>,byte:Vec<i32>,
 }
 
 struct PreparedBatchLoss {
-    relation_distribution:Tensor<2>,relation_weight:Tensor<1>,relation_owners:Tensor<1,Int>,relation_count:usize,
     evidence_start:Tensor<2,Int>,evidence_end:Tensor<2,Int>,evidence_weight:Tensor<1>,evidence_owners:Tensor<1,Int>,evidence_count:usize,
-    token_indices:Tensor<1,Int>,query_indices:Tensor<1,Int>,source_indices:Tensor<1,Int>,byte_indices:Tensor<2,Int>,boundary_count:usize,
+    query_indices:Tensor<1,Int>,source_indices:Tensor<1,Int>,byte_indices:Tensor<2,Int>,boundary_count:usize,
     query_owners:Tensor<1,Int>,query_count:usize,
     source_byte_scores:Option<Tensor<2>>,source_byte_outside:Option<Tensor<2,Bool>>,
     pointer_indices:Tensor<1,Int>,pointer_weight:Tensor<1>,pointer_count:usize,
     mention_start:Tensor<1,Int>,mention_end:Tensor<1,Int>,mention_owner:Tensor<1,Int>,
     mention_normalizer:Tensor<1>,mention_weight:Tensor<1>,mentions:usize,mention_scores:usize,
+    mention_events:Option<JointGoldEvents>,mention_event_indices:Tensor<1,Int>,
 }
 
 fn debug_indices(values:&[i32],axis:usize,name:&str) {
@@ -81,7 +82,6 @@ impl PreparedBatchLoss {
             }
         }
         let mut selected=vec![false;slots];
-        let mut relation_weight=vec![0.0;slots];
         let mut evidence_start=targets.document_first.clone();let mut evidence_end=evidence_start.clone();
         let mut evidence_weight=vec![0.0;slots];
         let mut boundaries=Boundaries::default();
@@ -90,6 +90,8 @@ impl PreparedBatchLoss {
         let mut pointer_group_indices=Vec::new();
         let mut mention_start=Vec::new();let mut mention_end=Vec::new();let mut mention_owner=Vec::new();
         let mut mention_normalizer=Vec::new();let mut mention_weight=Vec::new();
+        let mut event_ids=HashMap::new();let mut event_queries=Vec::new();let mut event_values=Vec::new();
+        let mut event_groups=Vec::new();let mut event_known=Vec::new();let mut mention_event_indices=Vec::new();
         let mut insert=|field:usize,owner:usize,endpoint:PointerEndpoint| {
             debug_assert!(field<4&&owner<slots&&endpoint.token<positions&&endpoint.byte_offset<context.byte_classes);
             debug_assert!(endpoint.byte_offset<=i32::MAX as usize);
@@ -97,12 +99,10 @@ impl PreparedBatchLoss {
             match boundaries.indices.entry(boundary) {
                 std::collections::hash_map::Entry::Occupied(entry)=>*entry.get(),
                 std::collections::hash_map::Entry::Vacant(entry)=> {
-                    let index=boundaries.token.len();let field_query=field*slots+owner;
+                    let index=boundaries.query.len();let field_query=field*slots+owner;
                     debug_assert!(index<=i32::MAX as usize&&field_query<4*slots&&field_query<=i32::MAX as usize);
-                    debug_assert!(field_query*positions+endpoint.token<=i32::MAX as usize);
                     debug_assert!((owner/per_row)*positions+endpoint.token<=i32::MAX as usize);
                     entry.insert(index);
-                    boundaries.token.push((field_query*positions+endpoint.token) as i32);
                     boundaries.query.push(field_query as i32);
                     boundaries.source.push(((owner/per_row)*positions+endpoint.token) as i32);
                     boundaries.byte.push(endpoint.byte_offset as i32);index
@@ -115,12 +115,10 @@ impl PreparedBatchLoss {
             assert_eq!(document.pointer_alternatives.len(),range.len());
             assert_eq!(document.pointer_weights.len(),range.len());
             let first=document.row*per_row+range.start;let end=document.row*per_row+range.end;
-            let mass=targets.weights[first..end].iter().copied().sum::<f32>().max(f32::MIN_POSITIVE);
             let evidence_mass=(first..end).map(|flat|targets.evidence_weight(flat)).sum::<f32>().max(1.0);
             for (local,query) in range.clone().enumerate() {
                 let flat=document.row*per_row+query;
                 assert!(!selected[flat],"loss documents must not overlap query slots");selected[flat]=true;
-                relation_weight[flat]=targets.weights[flat]/mass;
                 let spans=&targets.evidence_sets[flat];
                 if !spans.is_empty() {
                     let (start,end)=spans[if spans.len()==1 {0}else{rng.random_range(0..spans.len())}];
@@ -170,32 +168,32 @@ impl PreparedBatchLoss {
                     mention_start.push(insert(first,flat,span.start) as i32);
                     mention_end.push(insert(first+1,flat,span.end) as i32);
                     mention_owner.push(mention as i32);
+                    let key=(flat,first,span.start.token,span.end.token);
+                    let next=event_queries.len();
+                    let event=*event_ids.entry(key).or_insert_with(|| {
+                        event_queries.push(flat as i64);event_groups.push(next as i64);
+                        let mut values=[0i64;5];values[first+1]=span.start.token as i64;values[first+2]=span.end.token as i64;
+                        event_values.extend(values);
+                        let mut known=[false;5];known[first+1]=true;known[first+2]=true;event_known.extend(known);
+                        next
+                    });
+                    mention_event_indices.push(event as i32);
                 }}}
             }
         }
         // Zero-loss and padded query rows never enter a softmax, including entirely masked rows.
-        let relation_owners=(0..slots).filter(|&owner|relation_weight[owner]>0.0).collect::<Vec<_>>();
         let evidence_owners=(0..slots).filter(|&owner|evidence_weight[owner]>0.0).collect::<Vec<_>>();
-        let relation_count=relation_owners.len();let evidence_count=evidence_owners.len();
-        debug_assert!(relation_owners.iter().chain(&evidence_owners).all(|&owner|owner<slots&&owner<=i32::MAX as usize));
-        let mut distribution=vec![0.0;relation_count*labels];
-        for (row,&owner) in relation_owners.iter().enumerate() {
-            debug_assert!(!targets.label_sets[owner].is_empty());
-            debug_assert!(targets.label_sets[owner].iter().all(|&label|label<labels));
-            for &label in &targets.label_sets[owner] {distribution[row*labels+label]=1.0/targets.label_sets[owner].len() as f32;}
-        }
-        let relation_weight=relation_owners.iter().map(|&owner|relation_weight[owner]).collect::<Vec<_>>();
+        let evidence_count=evidence_owners.len();
+        debug_assert!(evidence_owners.iter().all(|&owner|owner<slots&&owner<=i32::MAX as usize));
         let evidence_weight=evidence_owners.iter().map(|&owner|evidence_weight[owner]).collect::<Vec<_>>();
         let evidence_start=evidence_owners.iter().map(|&owner|evidence_start[owner]).collect::<Vec<_>>();
         let evidence_end=evidence_owners.iter().map(|&owner|evidence_end[owner]).collect::<Vec<_>>();
         debug_indices(&evidence_start,context.none,"evidence start");
         debug_indices(&evidence_end,context.none,"evidence end");
         let pointer_count=pointer_indices.len();let mention_scores=mention_start.len();let mentions=mention_normalizer.len();
-        let boundary_count=boundaries.token.len();
-        debug_assert_eq!(boundaries.query.len(),boundary_count);
+        let boundary_count=boundaries.query.len();
         debug_assert_eq!(boundaries.source.len(),boundary_count);
         debug_assert_eq!(boundaries.byte.len(),boundary_count);
-        debug_indices(&boundaries.token,4*slots*positions,"original field-query-token");
         debug_indices(&boundaries.query,4*slots,"original field-query");
         debug_indices(&boundaries.source,batch*positions,"original source token");
         debug_indices(&boundaries.byte,context.byte_classes,"local byte");
@@ -215,15 +213,12 @@ impl PreparedBatchLoss {
             if query_map[query]==usize::MAX {query_map[query]=query_owners.len();query_owners.push(query as i32);}
             if source_map[source]==usize::MAX {source_map[source]=source_owners.len();source_owners.push(source as i32);}
             debug_assert!(query_map[query]<query_owners.len()&&source_map[source]<source_owners.len());
-            debug_assert!(query_map[query]*positions+boundaries.token[index] as usize%positions<=i32::MAX as usize);
             debug_assert!(query_map[query]<=i32::MAX as usize&&source_map[source]<=i32::MAX as usize);
-            boundaries.token[index]=(query_map[query]*positions+boundaries.token[index] as usize%positions) as i32;
             boundaries.query[index]=query_map[query] as i32;boundaries.source[index]=source_map[source] as i32;
         }
         let query_count=query_owners.len();
         debug_indices(&query_owners,4*slots,"selected original field-query");
         debug_indices(&source_owners,batch*positions,"selected original source token");
-        debug_indices(&boundaries.token,query_count*positions,"compact field-query-token");
         debug_indices(&boundaries.query,query_count,"compact field-query");
         debug_indices(&boundaries.source,source_owners.len(),"compact source token");
         let (source_byte_scores,source_byte_outside)=if boundary_count==0 {(None,None)}else{
@@ -249,29 +244,29 @@ impl PreparedBatchLoss {
                 *Tensor::from_data(TensorData::new(pointer_inverse,[pointer_count]),&device)
         };
         Self {
-            relation_distribution:Tensor::from_data(TensorData::new(distribution,[relation_count,labels]),&device),
-            relation_weight:Tensor::from_data(TensorData::new(relation_weight,[relation_count]),&device),
-            relation_owners:int(relation_owners.into_iter().map(|owner|owner as i32).collect(),[relation_count]),relation_count,
             evidence_start:crate::plan::int(evidence_start,[evidence_count,1],&device),
             evidence_end:crate::plan::int(evidence_end,[evidence_count,1],&device),
             evidence_weight:Tensor::from_data(TensorData::new(evidence_weight,[evidence_count]),&device),
             evidence_owners:int(evidence_owners.into_iter().map(|owner|owner as i32).collect(),[evidence_count]),evidence_count,
-            token_indices:int(boundaries.token,[boundary_count]),query_indices:int(boundaries.query,[boundary_count]),
+            query_indices:int(boundaries.query,[boundary_count]),
             source_indices:int(boundaries.source,[boundary_count]),byte_indices:crate::plan::int(boundaries.byte,[boundary_count,1],&device),boundary_count,
             query_owners:int(query_owners,[query_count]),query_count,source_byte_scores,source_byte_outside,
             pointer_indices:int(pointer_indices,[pointer_count]),pointer_weight,pointer_count,
             mention_start:int(mention_start,[mention_scores]),mention_end:int(mention_end,[mention_scores]),
             mention_owner:int(mention_owner,[mention_scores]),mention_normalizer:Tensor::from_data(TensorData::new(mention_normalizer,[mentions]),&device),
             mention_weight:Tensor::from_data(TensorData::new(mention_weight,[mentions]),&device),mentions,mention_scores,
+            mention_events:(!event_queries.is_empty()).then(|| {
+                let groups=event_queries.len();
+                JointGoldEvents::from_host(event_queries,event_values,event_groups,event_known,groups,&device)
+            }),
+            mention_event_indices:int(mention_event_indices,[mention_scores]),
         }
     }
     fn boundary_nll(&self,logits:&PointerLogits,context:&SourcePointerContext,chunk:usize)->Tensor<1> {
         let count=self.boundary_count;let device=context.values.device();
         if count==0 {return Tensor::zeros([0],&device);}
-        let [batch,per_row,positions]=logits.token[0].dims();let slots=batch*per_row;
+        let [batch,per_row,_]=logits.token[0].dims();let slots=batch*per_row;
         let hidden=context.values.dims()[2];
-        let token=log_softmax(Tensor::cat(logits.token.to_vec(),0).cast(DType::F32).reshape([4*slots,positions])
-            .select(0,self.query_owners.clone()),1).reshape([self.query_count*positions]);
         let offsets=context.offset_features.clone().cast(DType::F32).transpose();
         let query=Tensor::cat(logits.byte_queries.to_vec(),0).cast(DType::F32).reshape([4*slots,hidden])
             .select(0,self.query_owners.clone()).matmul(offsets);
@@ -282,23 +277,24 @@ impl PreparedBatchLoss {
             let end=(first+chunk.max(1)).min(count);let size=end-first;
             let query_indices=self.query_indices.clone().slice([first..end]);
             let source_indices=self.source_indices.clone().slice([first..end]);
-            let token_indices=self.token_indices.clone().slice([first..end]);
             let byte_indices=self.byte_indices.clone().slice([first..end]);
             let byte=((query.clone().select(0,query_indices)+source.clone().select(0,source_indices.clone()))/(hidden as f64).sqrt())
                 .mask_fill(outside.clone().select(0,source_indices),f32::NEG_INFINITY);
             let picked=log_softmax(byte,1).gather(1,byte_indices).reshape([size]);
-            results.push((token.clone().select(0,token_indices)+picked).neg());
+            results.push(picked.neg());
         }
         if results.len()==1 {results.pop().unwrap()}else{Tensor::cat(results,0)}
     }
-    fn mention_loss(&self,nll:Tensor<1>)->Tensor<1> {
+    fn mention_loss(&self,nll:Tensor<1>,event_log_probability:Tensor<1>)->Tensor<1> {
         let device=nll.device();
         if self.mentions==0 {return Tensor::zeros([1],&device);}
-        let scores=(nll.clone().select(0,self.mention_start.clone())+nll.select(0,self.mention_end.clone())).neg();
+        let scores=event_log_probability.select(0,self.mention_event_indices.clone())
+            -(nll.clone().select(0,self.mention_start.clone())+nll.select(0,self.mention_end.clone()));
         // The detached per-mention shift cancels algebraically, avoiding a Max backward graph.
         let plain=scores.clone().inner();
         let maximum=Tensor::<1>::full([self.mentions],f32::NEG_INFINITY,&plain.device())
             .select_assign(0,self.mention_owner.clone().inner(),plain,IndexingUpdateOp::Max);
+        let maximum=maximum.clone().mask_fill(maximum.equal_elem(f32::NEG_INFINITY),0.0);
         let maximum=if device.is_autodiff() {maximum.autodiff()}else{maximum};
         let exponentials=(scores-maximum.clone().select(0,self.mention_owner.clone())).exp();
         let total=Tensor::<1>::zeros([self.mentions],&device)
@@ -308,25 +304,18 @@ impl PreparedBatchLoss {
 }
 
 impl AnnotationDenoiser {
-    /// Sum document means using one physical relation/evidence/pointer loss graph per refinement round.
+    /// Sum document means for retained evidence, conditional bytes and exact partial-event coverage.
     /// `rngs` retain the exact per-document evidence-sampling advances for subsequent energy supervision.
     #[allow(clippy::too_many_arguments)]
     pub fn joint_query_batch_loss(&self,mut refinement:QueryRefinement,context:&SourcePointerContext,
-        targets:&RelationTargets,documents:&[QueryLossDocument],schedule:&DenoiseSchedule,
+        targets:&RelationTargets,documents:&[QueryLossDocument],_schedule:&DenoiseSchedule,
         rngs:&mut[StdRng],boundary_chunk:usize)->JointDenoiserLoss {
         let prepared=PreparedBatchLoss::new(&refinement,context,targets,documents,rngs);
         let device=context.values.device();let [batch,per_row,_]=context.prior.dims();let slots=batch*per_row;
         let steps=refinement.rounds.len();assert!(steps>0);
-        let mut relation=Tensor::zeros([1],&device);let mut evidence=relation.clone();let mut pointer=relation.clone();let mut mention=relation.clone();
-        for round in &refinement.rounds {
+        let mut evidence=Tensor::zeros([1],&device);let mut pointer=evidence.clone();let mut mention=evidence.clone();
+        for (round_index,round) in refinement.rounds.iter().enumerate() {
             let output=&round.output;
-            if prepared.relation_count>0 {
-                let labels=output.annotations.relation.dims()[2];
-                let logits=output.annotations.relation.clone().reshape([slots,labels]).select(0,prepared.relation_owners.clone());
-                let probabilities=log_softmax(logits.cast(DType::F32)/schedule.temperature,1);
-                relation=relation-((probabilities*prepared.relation_distribution.clone()).sum_dim(1).reshape([prepared.relation_count])
-                    *prepared.relation_weight.clone()).sum();
-            }
             if prepared.evidence_count>0 {
                 let pick=|logits:Tensor<3>,indices:&Tensor<2,Int>| {
                     let positions=logits.dims()[2];
@@ -339,10 +328,17 @@ impl AnnotationDenoiser {
             if prepared.boundary_count>0 {
                 let nll=prepared.boundary_nll(&output.pointers,context,boundary_chunk);
                 if prepared.pointer_count>0 {pointer=pointer+(nll.clone().select(0,prepared.pointer_indices.clone())*prepared.pointer_weight.clone()).sum();}
-                if prepared.mention_scores>0 {mention=mention+prepared.mention_loss(nll);}
+                if let Some(events)=&prepared.mention_events {
+                    dre_core::profile::memory_phase("mention_coverage_joint_begin",&device,
+                        ||format!("{{\"layout_round\":{},\"events\":{}}}",round_index+1,events.groups));
+                    let event_log_probability=round.circuit.joint_event_nll(events,&round.supplied).neg();
+                    dre_core::profile::memory_phase("mention_coverage_joint_end",&device,
+                        ||format!("{{\"layout_round\":{},\"events\":{}}}",round_index+1,events.groups));
+                    mention=mention+prepared.mention_loss(nll,event_log_probability);
+                }
             }
         }
-        JointDenoiserLoss {relation:relation/steps as f64,evidence:evidence/steps as f64,
+        JointDenoiserLoss {evidence:evidence/steps as f64,
             pointer:pointer/steps as f64,mention:mention/steps as f64,
             last:refinement.rounds.pop().expect("positive refinement depth").output}
     }

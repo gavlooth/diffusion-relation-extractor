@@ -91,17 +91,15 @@ impl ModuleVisitor for GroupNorms<'_> {
 }
 
 /// Weighted terms of [`JointObjective`], in the order they are reported; their sum is the training loss.
-pub(super) const COMPONENTS: [&str; 14] = [
-    "relation", "evidence", "pointer", "mention", "energy",
-    "boundary_pair", "fact_output", "duplicate_fact", "same_entity",
-    "acceptance", "replacement", "keep_outcome", "remask_outcome",
-    "coupling",
+pub(super) const COMPONENTS: [&str; 10] = [
+    "baseline", "evidence", "pointer", "mention", "energy",
+    "boundary_pair", "fact_output", "duplicate_fact", "same_entity", "joint_nll",
 ];
 
 /// One reported term of the objective (`"total"` is the training loss itself).
 pub(super) fn objective_component(objective: &JointObjective, component: &str) -> Tensor<1> {
     match component {
-        "relation" => objective.relation.clone(),
+        "baseline" => objective.baseline.clone(),
         "evidence" => objective.evidence.clone(),
         "pointer" => objective.pointer.clone(),
         "mention" => objective.mention.clone(),
@@ -110,11 +108,7 @@ pub(super) fn objective_component(objective: &JointObjective, component: &str) -
         "fact_output" => objective.fact_output.clone(),
         "duplicate_fact" => objective.duplicate_fact.clone(),
         "same_entity" => objective.same_entity.clone(),
-        "acceptance" => objective.acceptance.clone(),
-        "replacement" => objective.replacement.clone(),
-        "keep_outcome" => objective.keep_outcome.clone(),
-        "remask_outcome" => objective.remask_outcome.clone(),
-        "coupling" => objective.coupling.clone(),
+        "joint_nll" => objective.joint_nll.clone(),
         "total" => objective.total.clone(),
         other => panic!("unknown objective component {other}"),
     }
@@ -122,13 +116,11 @@ pub(super) fn objective_component(objective: &JointObjective, component: &str) -
 /// Match the production pre-backward readback, including release of unrelated objective handles.
 pub(super) fn replay_objective(objective:JointObjective,component:&str)->Result<(Tensor<1>,f64),String> {
     let loss=objective_component(&objective,component);
-    let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.relation.inner(),
+    let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.baseline.inner(),
         objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
         objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
-        objective.acceptance.inner(),objective.replacement.inner(),objective.keep_outcome.inner(),objective.remask_outcome.inner(),
-        objective.coupling.inner(),
-        objective.policy_metric_counts.inner().flatten::<1>(0,1),
-        objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner()],0));
+        objective.joint_nll.inner(),objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner(),
+        objective.joint_round_metrics.inner().reshape([super::JOINT_METRIC_VALUES])],0));
     drop(objective.total);
     if values.iter().any(|value|!value.is_finite()) {return Err(format!("nonfinite objective readback: {values:?}"));}
     let index=if component=="total" {0}else{1+COMPONENTS.iter().position(|&name|name==component).unwrap()};
@@ -363,20 +355,19 @@ mod tests {
         assert_eq!(diagnostic_number(f64::INFINITY),json!("+Infinity"));
         assert_eq!(diagnostic_number(f64::NEG_INFINITY),json!("-Infinity"));
         assert_eq!(diagnostic_number(3.5),json!(3.5));
-        let mut components=[0.0;COMPONENTS.len()];components[0]=f64::NAN;components[12]=f64::INFINITY;components[13]=f64::NEG_INFINITY;
+        let mut components=[0.0;COMPONENTS.len()];components[0]=f64::NAN;components[8]=f64::INFINITY;components[9]=f64::NEG_INFINITY;
         let losses=loss_values(2.0,components);
         assert_eq!(losses.as_object().unwrap().len(),1+COMPONENTS.len());assert_eq!(losses["total"],2.0);
-        assert_eq!(losses["relation"],"NaN");assert_eq!(losses["remask_outcome"],"+Infinity");assert_eq!(losses["pointer"],0.0);
-        assert_eq!(losses["coupling"],"-Infinity");
+        assert_eq!(losses["baseline"],"NaN");assert_eq!(losses["same_entity"],"+Infinity");assert_eq!(losses["pointer"],0.0);
+        assert_eq!(losses["joint_nll"],"-Infinity");
     }
 
     fn objective_component_order_case(device:&Device) {
         let make=|| {
             let mut objective=JointObjective::zero(device,0);
-            let fields=[&mut objective.relation,&mut objective.evidence,&mut objective.pointer,&mut objective.mention,
+            let fields=[&mut objective.baseline,&mut objective.evidence,&mut objective.pointer,&mut objective.mention,
                 &mut objective.energy,&mut objective.boundary_pair,&mut objective.fact_output,&mut objective.duplicate_fact,
-                &mut objective.same_entity,&mut objective.acceptance,&mut objective.replacement,&mut objective.keep_outcome,
-                &mut objective.remask_outcome,&mut objective.coupling];
+                &mut objective.same_entity,&mut objective.joint_nll];
             for (index,field) in fields.into_iter().enumerate() {*field=Tensor::full([1],(index+1) as f32,device);}
             objective.total=Tensor::full([1],(COMPONENTS.len()*(COMPONENTS.len()+1)/2) as f32,device);
             objective
@@ -386,19 +377,19 @@ mod tests {
             assert_eq!(value,(index+1) as f64,"reported loss must match the selected gradient component");
             assert_eq!(host(loss),vec![(index+1) as f32]);
         }
-        let mut invalid=make();invalid.coupling=Tensor::full([1],f32::NAN,device);
-        assert!(replay_objective(invalid,"total").is_err(),"a nonfinite coupling term must fail even if total happens to be finite");
+        let mut invalid=make();invalid.joint_nll=Tensor::full([1],f32::NAN,device);
+        assert!(replay_objective(invalid,"total").is_err(),"a nonfinite joint NLL must fail even if total happens to be finite");
     }
 
     #[test]
-    fn exp004_coupling_diagnostic_order_and_nonfinite_readback_cpu() {
+    fn joint_nll_diagnostic_order_and_nonfinite_readback_cpu() {
         objective_component_order_case(&Device::ndarray());
     }
 
     #[cfg(feature="cuda")]
     #[test]
     #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
-    fn exp004_coupling_diagnostic_order_and_nonfinite_readback_cuda() {
+    fn joint_nll_diagnostic_order_and_nonfinite_readback_cuda() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
         objective_component_order_case(&dre_core::gpu_device());
     }

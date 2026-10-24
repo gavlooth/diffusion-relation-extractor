@@ -445,6 +445,10 @@ impl Loader {
     pub fn realized_mix(&self) -> &RealizedMix { &self.state.realized }
     pub fn allocation_recovery(&self) -> &RecoveryJournal { &self.state.allocation_recovery }
 
+    pub(crate) fn merge_allocation_recovery(&mut self,journal:RecoveryJournal)->Result<()> {
+        self.state.allocation_recovery.merge(journal)
+    }
+
     pub fn next_batch(&mut self, phase: u8) -> Result<Vec<ProductionExample>> {
         if let Some(error) = &self.failure { return Err(error.clone()); }
         if !(1..=2).contains(&phase) { return Err("training phase must be 1 or 2".into()); }
@@ -471,8 +475,10 @@ impl Loader {
         if self.exhausted { return Ok(Vec::new()); }
         let message = self.receiver.as_ref().ok_or("missing loader producer")?.recv().map_err(|_| "loader producer stopped before result")?;
         match message {
-            Ok((batch, state)) => {
+            Ok((batch, mut state)) => {
                 self.exhausted = batch.is_empty();
+                // Producer snapshots may predate an in-process training replan.
+                state.allocation_recovery.merge(std::mem::take(&mut self.state.allocation_recovery))?;
                 self.state = state;
                 Ok(batch)
             }

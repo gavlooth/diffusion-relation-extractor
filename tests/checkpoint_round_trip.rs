@@ -1,12 +1,12 @@
-//! `checkpoint_round_trip` (PLAN §7, M5): train phase 1 and phase 2, save a deployable bundle, then
-//! (1) every spec §8.3 artifact is present and loadable: config (dimensions, ontology version and label order,
-//!     corruption and self-conditioning schedules, optimizer, seeds), the exact tokenizer model with matching
+//! `checkpoint_round_trip` (PLAN §7, M5): train the synthetic diagnostic model and save/load its bundle.
+//! (1) every spec §8.3 artifact is present: config (dimensions, ontology version and label order,
+//!     commitment/proposal policies, optimizer, seeds), the exact tokenizer model with matching
 //!     checksums, Burnpack weights, manifest checksums;
 //! (2) the loaded tokenizer gives identical ids and every loaded parameter equals the trained one bit for bit;
 //! (3) outputs match under PLAN §8.1: in-process from the reloaded bundle, and in a fresh process (the `extract`
 //!     binary on the bundle), against the in-memory trained model.
 
-mod common;
+use super::common;
 use std::path::Path;
 use std::process::Command;
 
@@ -87,6 +87,7 @@ fn run_extract(bundle: &Path, input: &Path, entities: &Path, report: &Path) -> s
     let output = Command::new(env!("CARGO_BIN_EXE_extract"))
         .args(["--bundle", bundle.to_str().unwrap(), "--input", input.to_str().unwrap()])
         .args(["--entities", entities.to_str().unwrap(), "--report", report.to_str().unwrap()])
+        .args(["--source-id", "roundtrip"])
         .output()
         .expect("extract runs");
     assert!(output.status.success(), "extract failed: {}", String::from_utf8_lossy(&output.stderr));
@@ -143,6 +144,11 @@ fn checkpoint_round_trip() {
     assert_eq!(bundle.config.train.denoiser.no_relation_weight, 0.25);
     assert_eq!(bundle.config.train.denoiser.evidence_loss_weight, 1.0);
     assert_eq!(bundle.config.denoiser.refinement_steps, 8);
+    assert_eq!(bundle.config.learned_output_policy,"learned_output_heads_v6");
+    assert_eq!(bundle.config.model,diffusion_relation_extractor::config::DIAGNOSTIC_MODEL);
+    assert_eq!(bundle.config.denoiser.circuit_states,64);
+    assert_eq!(bundle.config.train.joint_weighting_policy,"a5_uniform_round_joint_nll_v1");
+    assert_eq!(bundle.config.train.commitment_threshold,0.05);
     assert_eq!(bundle.config.train.model_seed, report.config.train.model_seed);
     assert!(bundle.config.text.alignment_code_version.starts_with("dre-text "));
     assert_eq!(bundle.manifest.phase, 2);

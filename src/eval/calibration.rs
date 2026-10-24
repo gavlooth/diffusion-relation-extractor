@@ -17,62 +17,64 @@ pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
     sha256_hex(&sha256(&serde_json::to_vec(&posterior_policy(config)).expect("posterior policy serializes")))
 }
 fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
-    let schedule=config.schedule();
-    let refinement=serde_json::json!({"mode":"retained_answers_and_outcome_trained_remasking","rounds":8,
-        "features":"raw_factor_summaries_observations_visibilities_retained_filled_agreement_age_token_support_joint_dependencies",
-        "summary_width":118,"retained_factor_stats":72,"round_embedding":512,
-        "hidden_layers":2,"width":512,"activation":"GELU_LN_dropout_0.1",
-        "acceptance":"eight_prebuffer_forwards_accept_or_replace_ge_zero_coherent_complete_spans",
-        "outcomes":"seven_postbuffer_forwards_remask_iff_q_remask_gt_q_keep_ties_keep",
-        "input_priority":"external_observation_then_action_mask_then_retained_then_soft_proposal",
-        "retained_confidence":"writing_call_masked_normalized_factor_statistics_and_relation_posterior",
-        "training":"eight_live_calls_taken_arm_only_first_call_policy_assignment",
-        "inference":"eight_live_calls_no_exploration_no_settlement"});
     let definitions=serde_json::to_vec(&config.guidance.constraint_specs).expect("constraint definitions serialize");
-    let mut policy=serde_json::json!({"version":8,"learned_output_policy":config.learned_output_policy,
-        "candidate_policy":"length_scaled_joint_annotation_queries_exp004_a4_20261021",
-        "refinement":refinement,"schedule":{"steps":schedule.steps,"eta":schedule.eta,"temperature":schedule.temperature,"slot_chunk":schedule.slot_chunk},
+    serde_json::json!({
+        "version":11,"model":config.model,"learned_output_policy":config.learned_output_policy,
+        "candidate_policy":if config.is_a5() {"length_scaled_mentions_first_codpula_a5_20261024"}else{"codpula_eight_call_diagnostic"},
+        "joint_weighting_policy":config.train.joint_weighting_policy,
+        "commitment_policy":config.train.commitment_policy,"commitment_threshold":config.train.commitment_threshold,
+        "proposal_rng_policy":config.train.proposal_rng_policy,
+        "proposal_seed_policy":config.train.proposal_seed_policy,
+        "inference_proposal_seed_policy":config.train.inference_proposal_seed_policy,
+        "proposal_seed":config.train.sampling_seed,
+        "schedule":{"steps":config.denoiser.refinement_steps,
+            "proposed_window_caps":if config.is_a5() {serde_json::json!([3,10])}else{serde_json::json!([config.denoiser.refinement_steps])},
+            "provided_window_caps":[config.denoiser.refinement_steps],
+            "neural_potential_temperature":config.denoiser.temperature,"slot_chunk":config.train.slot_chunk},
+        "refinement":{"mode":"absorbing_fieldwise_absolute_dependence","field_order":["R","SS","SE","OS","OE"],
+            "proposed_layout":if config.is_a5() {
+                serde_json::json!({"kind":"mentions_first_three_span_seven_pair","span_candidates":["SS","SE","OS","OE"],
+                    "pair_candidates":["R"],"candidate_widths":[4,1],"pair_relation_commit_round":4})
+            }else{
+                serde_json::json!({"kind":"single_full_five_field_diagnostic","candidates":["R","SS","SE","OS","OE"],
+                    "maximum_candidate_width":5})
+            },
+            "provided_layout":{"kind":"single_supplied_endpoint_layout","steps":config.denoiser.refinement_steps,
+                "cap":config.denoiser.refinement_steps,"supplied_fields":["SS","SE","OS","OE"],
+                "candidates":["R"],"maximum_candidate_width":1,"relation_commit_call":1},
+            "threshold":"strict_less_than","minimum_ties":"field_order","selection":"simultaneous_precommit_candidate_subset",
+            "singleton":"immediate",
+            "visibility":"supplied_or_committed_exact_value_else_mask_no_deferred_leakage",
+            "evidence":"uncoupled_soft_updates_terminal_last_call"},
         "joint_circuit":{"states":config.denoiser.circuit_states,"leaf_bound":config.denoiser.circuit_leaf_bound,
-            "coupling_loss_weight":config.train.coupling_loss_weight,
-            "proposals":"greedy_chain_R_SS_SE_OS_OE_given_supplied",
-            "feedback":"conditional_marginals_supplied_and_other_visible_retained_values_exclude_own",
-            "dependencies":"five_conditional_minus_marginal_log_probabilities_and_joint_minus_factorized_log_probability"},
+            "objective":"conditional_partial_event_joint_nll","coefficient":1,
+            "proposals":"exact_chain_rule_conditional_inverse_cdf_ascending_legal_values",
+            "dependence":"absolute_complete_minus_leave_one_out_minus_singleton_plus_empty_log_mass",
+            "loss_evidence":"supplied_only_distinct_from_commitment",
+            "observed_gradients":"stop_neural_field_logits_before_softmax_and_local_normalizer",
+            "confidence":"last_call_relation_given_exact_selected_endpoint_tokens_excluding_relation_commitment",
+            "empty_support":"zero_leaf_mass","impossible_evidence":"invalid_no_commit_no_fact"},
+        "pointer_policy":"committed_token_and_legal_byte_argmax_immutable;endpointwise_round_provenance;incoherent_roles_not_mentions;boundary_rejection_NONE_only",
+        "entropy_policy":"current_circuit_relation_conditional;zero_mass_invalid;observed_pointer_entropy_zero",
+        "output_heads":{"width":512,"mlp_layers":3,"fact_feature_scalars":27,
+            "probability_convention":"current_circuit_relation_given_exact_chosen_spans_and_boundary_head_probabilities",
+            "fact":"sigmoid_ge_half;committed_label_no_substitution;committed_NR_no_fact_row;no_NR_posterior_gate;no_head_temperature",
+            "duplicate":"predicted_symmetric_links_ge_half;connected_components;maximum_fact_probability_then_source_index",
+            "same_entity":"predicted_symmetric_links_ge_half;connected_components;provided_groups_observed"},
         "guidance":{"energy_enabled":config.guidance.energy_enabled,"energy_rerank_candidates":config.guidance.energy_rerank_candidates,
             "max_component_slots":config.guidance.max_component_slots,"max_assignments":config.guidance.max_assignments,
             "max_total_assignments":config.guidance.max_total_assignments},
         "constraint_definitions_sha256":sha256_hex(&sha256(&definitions)),
-        "pointer_policy":"joint_conditional_top8_start_x_top8_end_plus_none_65_joint_span_argmax;masked_invalid_utf8_or_order;external_observed_roles_bypass;retained_roles_exact_span_plus_NONE_or_NONE_only_unobserved_scored_with_writing_call_stats;retained_non_NR_label_fixed_with_learned_rejection;retained_evidence_exact_pair",
-        "entropy_policy":"exact_zero_mass_selection_before_log;positive_probabilities_unclamped;invalid_nonfinite_inputs_preserved;observed_pointer_field_entropy_constant_zero",
-        "output_heads":{"width":512,"mlp_layers":3,"fact_feature_scalars":27,"probability_convention":"joint_relation_given_chosen_spans_or_retained_writing_call_relation_posterior_and_boundary_head_probabilities;no_duplicate_logits",
-            "fact":"sigmoid_ge_half;unretained_positive_label_argmax;retained_label_no_substitution;retained_NR_no_fact_row;no_NR_posterior_gate;no_head_temperature",
-            "duplicate":"predicted_symmetric_links_ge_half;connected_components;maximum_fact_probability_then_source_index",
-            "same_entity":"predicted_symmetric_links_ge_half;connected_components;no_byte_or_string_equality_merge;provided_groups_observed"},
-        "energy_context":"pre_link_endpoint_instances_or_provided_clusters_for_fact_features;actual_learned_groups_after_duplicate_selection_for_final_ranking;cached_textual_pair_encoder_local_terms",
-        "hard_projection":"mandatory_hard_rules_always_on;trusted_canonical_equivalence_union_predicted_groups;fact_mass_then_count_then_positive_scores;reported_hard_valid_priority_fallback;no_blanket_self_drop",
-        "grounding":"each_fact_selected_raw_spans_are_members_of_its_referenced_entity_groups",
-        "ontology":config.ontology,
-        "text":config.text,"encoder":config.encoder,"pairs":config.pairs,"denoiser":config.denoiser,"energy":config.energy,
+        "energy_context":"pre_link_endpoint_instances_or_provided_clusters;learned_groups_after_duplicate_selection;cached_pair_encoder",
+        "hard_projection":"mandatory_hard_rules_always_on;trusted_canonical_equivalence_union_predicted_groups;fact_mass_then_count_then_positive_scores",
+        "grounding":"selected_raw_spans_are_members_of_referenced_entity_groups",
         "energy_ranking":"categorical_host_f64_local_then_edges_then_feature_counts_candidate_index_v1",
-        "rerank_rng_seed":config.train.sampling_seed,
-        "training_exploration":{"probability":config.train.refinement_exploration_probability,
-            "seed":config.train.refinement_exploration_seed,"seed_contract":config.train.refinement_exploration_seed_contract}});
-    if config.is_a5(){
-        policy["version"]=serde_json::json!(10);
-        policy["candidate_policy"]=serde_json::json!("length_scaled_mentions_first_exp004_a5_20261023");
-        policy["refinement"]["rounds"]=serde_json::json!(config.denoiser.refinement_steps);
-        policy["refinement"]["acceptance"]=serde_json::json!("ten_live_calls_span_layout1_to3_pair_layout4_to10");
-        policy["refinement"]["outcomes"]=serde_json::json!("within_layout_taken_arm_only_no_outcome_across3_to4_or_after10");
-        policy["refinement"]["training"]=serde_json::json!("three_span_calls_seven_pair_calls_known_only_gold_predicted_bank_mixture");
-        policy["refinement"]["inference"]=serde_json::json!("spans1-3_bankfixed_pairs4-10_global_embeddings");
-        policy["joint_circuit"]["proposals"]=serde_json::json!("span_rounds_marginalize_relation_then_retained;pair_rounds_provided_endpoints");
-        policy["mention_head"]=serde_json::json!(config.mention_head);
-        policy["mentions_first"]=serde_json::json!(config.mentions_first);
-        policy["predicted_entity_selection"]=serde_json::json!("per_document_retained_span_first_then_maximum_head_score_then_earliest_raw_start_end");
-    }else{
-        // Legacy A4 fingerprints predate explicit per-block configs; omit the new absent field.
-        policy["encoder"]["backbone"].as_object_mut().expect("encoder backbone object").remove("block_configs");
-    }
-    policy
+        "ontology":config.ontology,"text":config.text,"encoder":config.encoder,"pairs":config.pairs,
+        "denoiser":config.denoiser,"energy":config.energy,"mention_head":config.mention_head,"mentions_first":config.mentions_first,
+        "predicted_entity_selection":if config.is_a5() {
+            "per_document_complete_committed_span_first_then_maximum_head_score_then_earliest_raw_start_end"
+        }else{"not_used_single_layout_diagnostic"}
+    })
 }
 
 /// Dominant Unicode script by scalar count, ignoring Common/Inherited/Unknown.
@@ -447,13 +449,13 @@ mod tests {
         changed.learned_output_policy="learned_output_heads_v2".into();
         assert_ne!(posterior_policy_sha256(&changed),identity);
         changed=config.clone();
-        changed.train.refinement_exploration_probability=0.0;
+        changed.train.commitment_threshold=0.1;
         assert_ne!(posterior_policy_sha256(&changed),identity);
         changed=config.clone();
-        changed.train.refinement_exploration_seed+=1;
+        changed.train.sampling_seed+=1;
         assert_ne!(posterior_policy_sha256(&changed),identity);
         changed=config.clone();
-        changed.train.refinement_exploration_seed_contract.push_str("_changed");
+        changed.train.proposal_rng_policy.push_str("_changed");
         assert_ne!(posterior_policy_sha256(&changed),identity);
         changed=config.clone();
         changed.denoiser.circuit_states+=1;
@@ -462,7 +464,7 @@ mod tests {
         changed.denoiser.circuit_leaf_bound=4.0;
         assert_ne!(posterior_policy_sha256(&changed),identity);
         changed=config.clone();
-        changed.train.coupling_loss_weight=0.5;
+        changed.train.joint_weighting_policy.push_str("_changed");
         assert_ne!(posterior_policy_sha256(&changed),identity);
     }
     #[test]
@@ -564,7 +566,7 @@ mod tests {
     }
 
     #[test]
-    fn exp004_policy_fingerprint_binds_learned_remask_output_rules_and_queries_not_generic_controls() {
+    fn exp004_policy_fingerprint_binds_commitment_output_rules_and_queries_not_generic_controls() {
         let config=crate::RelationExtractorConfig::for_tokenizer(
             crate::TextConfig::new("fixture.model".into(),"fixture".into(),4099),crate::OntologyConfig::synthetic());
         let hash=posterior_policy_sha256(&config);
@@ -584,36 +586,37 @@ mod tests {
         assert!(!restored.matches_policy(&changed));
     }
     #[test]
-    fn a5_policy_records_mention_chain_without_changing_a4_payload(){
-        let mut a4=crate::RelationExtractorConfig::for_tokenizer(
+    fn a5_policy_records_exact_codpula_identity_and_confidence_contract(){
+        let base=crate::RelationExtractorConfig::for_tokenizer(
             crate::TextConfig::new("fixture.model".into(),"fixture".into(),4099),crate::OntologyConfig::synthetic());
-        a4.guidance.constraint_specs.clear();
-        let legacy=posterior_policy(&a4);
-        assert_eq!(legacy["version"],8);
-        assert_eq!(legacy["refinement"]["rounds"],8);
-        assert!(legacy["encoder"]["backbone"].get("block_configs").is_none());
-        assert!(legacy.get("mention_head").is_none());assert!(legacy.get("mentions_first").is_none());
-        let mut a5=a4.clone();a5.model=crate::config::A5_MODEL.into();a5.learned_output_policy=crate::config::A5_LEARNED_OUTPUT_POLICY.into();
-        a5.denoiser.refinement_steps=10;a5.denoiser.max_refinement_steps=10;
-        a5.mentions_first.prior_on=true;a5.mentions_first.schedule_on=true;a5.mentions_first.entity_bank_on=true;
-        a5.mentions_first.max_predicted_entities=Some(32);
+        let mut a5=base.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(8),0).unwrap();
         let policy=posterior_policy(&a5);
-        assert_eq!(policy["version"],10);
-        assert_eq!(policy["candidate_policy"],"length_scaled_mentions_first_exp004_a5_20261023");
-        assert_eq!(policy["refinement"]["rounds"],10);
-        assert_eq!(policy["refinement"]["inference"],"spans1-3_bankfixed_pairs4-10_global_embeddings");
-        assert_eq!(policy["mentions_first"]["max_predicted_entities"],32);
-        assert_eq!(policy["predicted_entity_selection"],
-            "per_document_retained_span_first_then_maximum_head_score_then_earliest_raw_start_end");
-        let capped_hash=posterior_policy_sha256(&a5);
-        a5.mentions_first.max_predicted_entities=None;
-        assert_ne!(capped_hash,posterior_policy_sha256(&a5),"old uncapped calibration cannot be reused");
-        a5.mentions_first.max_predicted_entities=Some(32);
+        assert_eq!(policy["version"],11);
+        assert_eq!(policy["candidate_policy"],"length_scaled_mentions_first_codpula_a5_20261024");
+        assert_eq!(policy["schedule"]["proposed_window_caps"],serde_json::json!([3,10]));
+        assert_eq!(policy["refinement"]["proposed_layout"]["pair_relation_commit_round"],4);
+        assert_eq!(policy["schedule"]["provided_window_caps"],serde_json::json!([10]));
+        assert_eq!(policy["refinement"]["provided_layout"]["steps"],10);
+        assert_eq!(policy["refinement"]["provided_layout"]["cap"],10);
+        assert_eq!(policy["refinement"]["provided_layout"]["kind"],"single_supplied_endpoint_layout");
+        assert_eq!(policy["refinement"]["provided_layout"]["supplied_fields"],serde_json::json!(["SS","SE","OS","OE"]));
+        assert_eq!(policy["refinement"]["provided_layout"]["candidates"],serde_json::json!(["R"]));
+        assert_eq!(policy["refinement"]["provided_layout"]["relation_commit_call"],1);
+        assert_eq!(policy["joint_circuit"]["states"],64);
+        assert_eq!(policy["joint_circuit"]["confidence"],
+            "last_call_relation_given_exact_selected_endpoint_tokens_excluding_relation_commitment");
+        assert_eq!(policy["joint_weighting_policy"],crate::config::JOINT_WEIGHTING_POLICY);
+        let diagnostic=posterior_policy(&base);
+        assert_eq!(diagnostic["schedule"]["proposed_window_caps"],serde_json::json!([8]));
+        assert_eq!(diagnostic["schedule"]["provided_window_caps"],serde_json::json!([8]));
+        assert_eq!(diagnostic["refinement"]["proposed_layout"]["maximum_candidate_width"],5);
+        assert_eq!(diagnostic["refinement"]["proposed_layout"]["kind"],"single_full_five_field_diagnostic");
+        assert!(diagnostic["refinement"]["proposed_layout"].get("pair_relation_commit_round").is_none());
+        assert_eq!(diagnostic["refinement"]["provided_layout"]["relation_commit_call"],1);
         let hash=posterior_policy_sha256(&a5);a5.mentions_first.prior_on=false;
         assert_ne!(hash,posterior_policy_sha256(&a5));
-        // Historical A4 policy from commit 7a358e896e453de10d2e94c6fed0deb16821a1bd,
-        // using the same tokenizer/ontology defaults and an empty constraint list.
-        assert_eq!(posterior_policy_sha256(&a4),"82729ef7d84cff070a46054b22237b92ca946f953b93871beaf33c0718100b2a");
+        let mut old=policy.clone();old["version"]=10.into();
+        assert_ne!(sha256_hex(&sha256(&serde_json::to_vec(&old).unwrap())),hash);
     }
 
 }

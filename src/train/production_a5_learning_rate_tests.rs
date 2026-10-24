@@ -73,7 +73,7 @@ struct TinyBackbone {stages:Vec<Linear>}
 #[derive(Module,Debug)]
 struct TinyEncoder {backbone:TinyBackbone}
 #[derive(Module,Debug)]
-struct TinyModel {encoder:TinyEncoder,mention_head:Linear,denoiser:Linear,refinement_decider:Linear}
+struct TinyModel {encoder:TinyEncoder,mention_head:Linear,denoiser:Linear}
 
 fn weight(device:&Device)->Linear {
     let mut linear=LinearConfig::new(1,1).with_bias(false).init(device);
@@ -87,14 +87,14 @@ fn a5_parameter_groups_update_only_new_blocks_and_mention_head_at_fast_rate_cpu(
     state.consumed_tokens+=500_000;
     let device=Device::ndarray().autodiff();
     let model=TinyModel {encoder:TinyEncoder {backbone:TinyBackbone {stages:(0..20).map(|_|weight(&device)).collect()}},
-        mention_head:weight(&device),denoiser:weight(&device),refinement_decider:weight(&device)};
+        mention_head:weight(&device),denoiser:weight(&device)};
     let loss=model.encoder.backbone.stages.iter().fold(Tensor::zeros([1],&device),|loss,linear|loss+linear.weight.val().sum())
-        +model.mention_head.weight.val().sum()+model.denoiser.weight.val().sum()+model.refinement_decider.weight.val().sum();
+        +model.mention_head.weight.val().sum()+model.denoiser.weight.val().sum();
     let gradients=GradientsParams::from_grads(loss.backward(),&model);
     let mut optimizer:ModuleOptimizer=AdamWConfig::new().with_beta_1(0.0).with_beta_2(0.0).with_weight_decay(0.0).init();
     let imported=state.learning_rate(&config.train.optimizer,state.next_step);
     let rates=state.a5_module_learning_rate(imported);
-    for path in ["denoiser.step_embedding.weight","refinement_decider.round_embedding.weight"] {
+    for path in ["denoiser.step_embedding.weight","denoiser.joint_circuit.relation_table"] {
         assert_eq!(rates.lr_from_param(model.denoiser.weight.id,Some(path)),imported,"new embedding rows share their imported tensor group");
     }
     for path in ["mention_header.weight","encoder.backbone.stages.100.weight","encoder.backbone.stages.110.weight",
@@ -107,5 +107,5 @@ fn a5_parameter_groups_update_only_new_blocks_and_mention_head_at_fast_rate_cpu(
         assert!((value(linear)-expected).abs()<1e-8,"block {} receives its declared rate",index+1);
     }
     assert!((value(&model.mention_head)+1e-4).abs()<1e-8);
-    for linear in [&model.denoiser,&model.refinement_decider] {assert!((value(linear)+1e-5).abs()<1e-8);}
+    assert!((value(&model.denoiser)+1e-5).abs()<1e-8);
 }

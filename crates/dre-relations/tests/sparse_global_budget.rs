@@ -1,8 +1,8 @@
 //! `sparse_global_budget` (PLAN §7, spec §4.1.3 test 6, §15.2): over one inference episode the denoiser runs
 //! exactly `2·K_diff` sparse global-attention calls per slot chunk, each with query length `C`, key/value length
 //! `T` and logical scores `[B, heads, C, T]`, for a total score work of `2·K_diff·B·heads·M·T`; no operation of the
-//! episode, nor of a joint refinement training step's forward and backward (relation, evidence and source-boundary
-//! pointer losses over every refinement round), has a tensor with two `T`-sized axes.
+//! episode, nor of a joint refinement training step's forward and backward (conditional joint NLL,
+//! evidence and conditional bytes over every call), has a tensor with two `T`-sized axes.
 //!
 //! Observed with the process-wide fusion observer (PLAN §8.2). Both tests hold the same mutex for their
 //! entire device lifetime so neither observer receives the other test's operations. `T = 777` is unique here.
@@ -27,7 +27,7 @@ const HEADS: usize = 4;
 const HEAD_DIM: usize = 6;
 const LABELS: usize = 17;
 /// `K_diff`: the joint training chain always runs exactly this many rounds, and so does the inference episode here.
-const STEPS: usize = REFINEMENT_ROUNDS;
+const STEPS: usize = 8;
 const CHUNK: usize = 5;
 
 /// Shapes of one score or weighted-value matrix product.
@@ -215,8 +215,8 @@ fn sparse_global_budget() {
     });
     assert!(observed.scores.is_empty() && observed.values.is_empty(), "M = 0 ran source reads");
 
-    // Joint refinement training step (every round from the inference prior, relation + evidence + source-boundary
-    // pointer losses), forward and backward, on the autodiff device.
+    // The labelled eight-call diagnostic trains R|supplied endpoints and retained auxiliaries
+    // on every call; the observer includes the exact circuit likelihood forward and backward.
     let autodiff = device.clone().autodiff();
     let gold = vec![
         GoldRelation { row: 0, document: 0, subject: 0, object: 3, label: 5, evidence: Some(TokenSpan::new(470, 482)) },
@@ -228,7 +228,6 @@ fn sparse_global_budget() {
     let h_early = Tensor::<3>::from_data(h_early.to_data(), &autodiff).require_grad();
     let h_final = Tensor::<3>::from_data(h_final.to_data(), &autodiff).require_grad();
     let training = DenoiserTrainingConfig::new();
-    let decider = RefinementDecider::new(HIDDEN, REFINEMENT_ROUNDS, &autodiff);
     let layout = BatchLayout::new(layout.host.clone(), &autodiff);
     let texts: Vec<Vec<(String, Vec<(usize, usize)>)>> =
         LENGTHS.iter().map(|row| row.iter().map(|&tokens| source_text(tokens)).collect()).collect();
@@ -277,18 +276,35 @@ fn sparse_global_budget() {
         }
     }
     let mut rngs: Vec<StdRng> = (0..loss_documents.len()).map(|index| StdRng::seed_from_u64(31 + index as u64)).collect();
+    let mut owners=Vec::new();let mut values=Vec::new();let mut groups=Vec::new();
+    let mut known=Vec::new();let mut weights=Vec::new();
+    for document in &loss_documents {
+        let mass=document.queries.clone().map(|query|targets.relation_weight(document.row*m+query)).sum::<f32>();
+        for query in document.queries.clone() {
+            let owner=document.row*m+query;let weight=targets.relation_weight(owner);
+            if weight<=0.0 {continue;}
+            let group=weights.len();weights.push(weight/mass);known.extend([true,false,false,false,false]);
+            for &label in targets.labels(owner) {
+                owners.push(owner as i64);values.extend([label as i64,0,0,0,0]);groups.push(group as i64);
+            }
+        }
+    }
+    let count=weights.len();
+    let events=dre_relations::joint_circuit::JointGoldEvents::from_host_weighted(owners,values,groups,known,count,weights,&autodiff);
+    let uniforms=(0..STEPS).map(|round|Tensor::full([b,m,5],(round as f32+0.5)/STEPS as f32,&autodiff)).collect::<Vec<_>>();
     let observed_ops = observe(&autodiff, || {
         let slots = plan.tensors(&autodiff);
         let pairs = trained_encoder.forward(h_final.clone(), &slots);
         let cache = trained.prepare(h_early.clone(), h_final.clone(), &layout);
         let context = SourcePointerContext::new(&plan, h_final.clone(), &sources, trained.pointer_head.none.val())
             .expect("source pointer context");
-        let inputs = QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, observed: &observed, exploration_flips: None };
-        let refinement =
-            trained.joint_query_forward(inputs, &schedule, &training, &decider, 0).expect("joint refinement");
+        let inputs = QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, observed: &observed, proposal_uniforms: &uniforms };
+        let refinement = trained.joint_query_forward(inputs, &schedule, &training, 0).expect("joint refinement");
         assert_eq!(refinement.rounds.len(), STEPS, "every refinement round is trained");
+        let joint=refinement.rounds.iter().fold(Tensor::zeros([1],&autodiff),|sum,round|
+            sum+round.circuit.joint_nll_from_call(&events,&round.supplied).0/STEPS as f64);
         let loss = trained.joint_query_batch_loss(refinement, &context, &targets, &loss_documents, &schedule, &mut rngs, 65_536);
-        let total = loss.relation + loss.evidence + loss.pointer + loss.mention;
+        let total = joint + loss.evidence + loss.pointer + loss.mention;
         let grads = total.backward();
         assert!(h_early.grad(&grads).is_some() && h_final.grad(&grads).is_some(), "both banks receive gradients");
     });

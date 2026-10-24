@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! <dir>/config.json      RelationExtractorConfig: dimensions, ontology + label order + version,
-//!                        retained-answer policy, exploration replay contract, optimizer, sampling, seeds
+//!                        commitment policy, replayable proposal stream, optimizer, sampling, seeds
 //! <dir>/model.bpk        Burnpack weights
 //! <dir>/<name>.model     exact SentencePiece model copy
 //! <dir>/tokenizer.json   TokenizerConfig: model file, vocab size, model + vocab sha256, specials, spm flags
@@ -123,24 +123,29 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         "one document per row".to_string()
     };
     [
-        ("entity_mode", if config.is_a5() {"provided_entities/mentions_first_predicted_bank"}else{"provided_entities/proposed_source_pointers"}),
-        ("pointer_candidates", if config.is_a5() {"head_top_k_union_retained_exact_offsets_then_all_ordered_linked_entity_pairs"}else{"any_source_byte_boundary (EXP-004)"}),
+        ("entity_mode", if config.is_a5() {"provided_entities/mentions_first_predicted_bank"}else{"codpula_diagnostic_only"}),
+        ("pointer_candidates", if config.is_a5() {"head_top_k_union_complete_committed_exact_offsets_then_all_ordered_linked_entity_pairs"}
+            else {"any_source_byte_boundary"}),
         ("energy_guidance", if config.guidance.energy_enabled { "trained_rank_and_inference" } else { "disabled" }),
         ("exact_constraints", "embedded_ontology_definitions"),
         ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
-        ("refinement_updates", if config.is_a5() {"ten_calls_spans1_to3_fixed_bank_pairs4_to10_no_cross_layout_outcome"}else{"eight_joint_calls_retained_accept_replace_and_taken_arm_outcomes"}),
+        ("refinement_updates", if config.is_a5() {"ten_calls_spans1_to3_fixed_bank_pairs4_to10_absorbing_commitment"}else{"eight_call_codpula_diagnostic"}),
         ("learned_output_policy", config.learned_output_policy.as_str()),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value.to_string()))
     .chain([
         ("packing".to_string(), packing),
-        ("refinement_exploration_probability".to_string(),config.train.refinement_exploration_probability.to_string()),
-        ("refinement_exploration_seed".to_string(),config.train.refinement_exploration_seed.to_string()),
-        ("refinement_exploration_seed_contract".to_string(),config.train.refinement_exploration_seed_contract.clone()),
+        ("joint_weighting_policy".to_string(),config.train.joint_weighting_policy.clone()),
+        ("commitment_policy".to_string(),config.train.commitment_policy.clone()),
+        ("commitment_threshold".to_string(),config.train.commitment_threshold.to_string()),
+        ("proposal_rng_policy".to_string(),config.train.proposal_rng_policy.clone()),
+        ("proposal_seed_policy".to_string(),config.train.proposal_seed_policy.clone()),
+        ("inference_proposal_seed_policy".to_string(),config.train.inference_proposal_seed_policy.clone()),
+        ("proposal_seed".to_string(),config.train.sampling_seed.to_string()),
         ("circuit_states".to_string(),config.denoiser.circuit_states.to_string()),
         ("circuit_leaf_bound".to_string(),config.denoiser.circuit_leaf_bound.to_string()),
-        ("coupling_loss_weight".to_string(),config.train.coupling_loss_weight.to_string()),
+        ("posterior_policy_sha256".to_string(),crate::eval::calibration::posterior_policy_sha256(config)),
     ])
     .collect()
 }
@@ -222,23 +227,9 @@ pub struct Bundle {
 
 /// Verify recorded files before any configuration or model is loaded.
 pub fn verified_bundle_manifest(dir: &Path) -> Result<BundleManifest, BundleError> {
-    verified_manifest(dir,false).map(|(manifest,_)|manifest)
-}
-
-/// Only the explicit source5250 import may discard the retired manifest state.
-pub(crate) fn verified_legacy_bundle_manifest(dir:&Path) -> Result<(BundleManifest,Option<serde_json::Value>),BundleError> {
-    verified_manifest(dir,true)
-}
-
-fn verified_manifest(dir:&Path,legacy:bool) -> Result<(BundleManifest,Option<serde_json::Value>),BundleError> {
     let manifest_path = dir.join(MANIFEST_FILE);
     let manifest_json = std::fs::read_to_string(&manifest_path).map_err(io(&manifest_path))?;
-    let mut value:serde_json::Value=serde_json::from_str(&manifest_json)
-        .map_err(|error|BundleError::Json(manifest_path.clone(),error.to_string()))?;
-    let removed=if legacy {
-        value.as_object_mut().and_then(|object|object.remove("self_conditioning_converged_at"))
-    } else {None};
-    let manifest: BundleManifest = serde_json::from_value(value)
+    let manifest:BundleManifest=serde_json::from_str(&manifest_json)
         .map_err(|error| BundleError::Json(manifest_path.clone(), error.to_string()))?;
     if manifest.format != BUNDLE_FORMAT {
         return Err(BundleError::Format(format!("{} is not {BUNDLE_FORMAT}", manifest.format)));
@@ -260,7 +251,7 @@ fn verified_manifest(dir:&Path,legacy:bool) -> Result<(BundleManifest,Option<ser
             return Err(BundleError::Format(format!("bundle is missing checksum for {required}")));
         }
     }
-    Ok((manifest,removed))
+    Ok(manifest)
 }
 
 pub(crate) fn load_bundle_tokenizer(dir: &Path, config: &RelationExtractorConfig, manifest: &BundleManifest)
@@ -294,8 +285,8 @@ pub(crate) fn load_bundle_tokenizer(dir: &Path, config: &RelationExtractorConfig
 pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
-    if !matches!(policy,Some(crate::config::LEARNED_OUTPUT_POLICY|crate::config::A5_LEARNED_OUTPUT_POLICY)) {
-        return Err(BundleError::Format("native checkpoint lacks the required learned output heads; v3 requires prod_train --import-v3 SOURCE NEW_OUTPUT; v2 requires prod_train --import-v2 SOURCE NEW_OUTPUT".into()));
+    if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
+        return Err(BundleError::Format("native checkpoint requires v6 learned output heads; historical A4 v4 requires prod_train --import-v4 SOURCE_STEP8700 NEW_OUTPUT; v5 is superseded and cannot resume".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
@@ -305,16 +296,9 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     if policy!=Some(config.learned_output_policy.as_str()) {
         return Err(BundleError::Format("manifest learned output policy differs from its configuration".into()));
     }
-    for (key,expected) in [
-        ("refinement_exploration_probability",config.train.refinement_exploration_probability.to_string()),
-        ("refinement_exploration_seed",config.train.refinement_exploration_seed.to_string()),
-        ("refinement_exploration_seed_contract",config.train.refinement_exploration_seed_contract.clone()),
-        ("circuit_states",config.denoiser.circuit_states.to_string()),
-        ("circuit_leaf_bound",config.denoiser.circuit_leaf_bound.to_string()),
-        ("coupling_loss_weight",config.train.coupling_loss_weight.to_string()),
-    ] {
-        if manifest.ablation_switches.get(key) != Some(&expected) {
-            return Err(BundleError::Format(format!("native checkpoint refinement replay contract differs: {key}")));
+    for (key,expected) in ablation_switches(&config) {
+        if manifest.ablation_switches.get(&key) != Some(&expected) {
+            return Err(BundleError::Format(format!("native checkpoint policy differs: {key}")));
         }
     }
     let (tokenizer_files,tokenizer) = load_bundle_tokenizer(dir,&config,&manifest)?;
@@ -346,7 +330,7 @@ mod learned_output_tests {
         assert!(value.get("self_conditioning_converged_at").is_none());
         value["self_conditioning_converged_at"]=serde_json::Value::Null;
         assert!(serde_json::from_value::<BundleManifest>(value).is_err(),
-            "retired source state is accepted only by the explicit legacy import");
+            "retired pre-A4 source state is unsupported by the v6 loader and step-8700 import");
     }
 
     #[test]
@@ -364,7 +348,8 @@ mod learned_output_tests {
             std::fs::write(&path,bytes).unwrap();
             files.push(serde_json::json!({"file":name,"sha256":checksum(&path).unwrap()}));
         }
-        for policy in [None,Some("learned_output_heads_v1"),Some("learned_output_heads_v2"),Some("learned_output_heads_v3")] {
+        for policy in [None,Some("learned_output_heads_v1"),Some("learned_output_heads_v2"),Some("learned_output_heads_v3"),
+            Some("learned_output_heads_v4"),Some("learned_output_heads_v5")] {
             let mut switches=serde_json::json!({});
             if let Some(policy)=policy {switches["learned_output_policy"]=serde_json::Value::String(policy.into());}
             let manifest=serde_json::json!({"format":BUNDLE_FORMAT,"phase":2,"optimizer_steps":5251,
@@ -375,6 +360,39 @@ mod learned_output_tests {
                 other=>panic!("old native policy must fail before model/config fallback: {other:?}"),
             }
         }
+        drop(cleanup);
+    }
+
+    #[test]
+    fn native_config_save_load_preserves_measured_float_policy_identity() {
+        let root=std::env::temp_dir().join(format!("dre-native-float-policy-{}-{}",std::process::id(),burn::module::ParamId::new().val()));
+        std::fs::create_dir(&root).unwrap();
+        let cleanup=TestDirectory(root.clone());
+        let base=RelationExtractorConfig::for_tokenizer(
+            crate::TextConfig::new("fixture.model".into(),"0".repeat(64),32),crate::OntologyConfig::synthetic());
+        // Actual training-inventory values: ordinary JSON parsing previously moved each by one ULP.
+        let rho=0.44999999999999996_f64;
+        let density=0.11764705882352941_f64;
+        let mut config=base.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(28).with_rho(rho),97_268_124).unwrap();
+        config.mentions_first.inventory=Some(serde_json::json!({"measurement":{
+            "recommended_rho":rho,"strata":[{"distribution":{"density_p999":density}}]}}));
+        config.validate().unwrap();
+        let expected=ablation_switches(&config);
+        let path=root.join(CONFIG_FILE);
+        config.save(&path).unwrap();
+        let stored=std::fs::read_to_string(&path).unwrap();
+        assert!(stored.contains("0.44999999999999996"));
+        let restored=RelationExtractorConfig::from_bundle_json(&stored).unwrap();
+        assert_eq!(restored.mention_head.as_ref().unwrap().rho.to_bits(),rho.to_bits());
+        assert_eq!(restored.mentions_first.inventory,config.mentions_first.inventory);
+        assert_eq!(ablation_switches(&restored),expected,"saved config must pass the unchanged native policy comparison");
+        let mut changed=restored.clone();
+        changed.mention_head.as_mut().unwrap().rho=f64::from_bits(rho.to_bits()+1);
+        assert_ne!(ablation_switches(&changed)["posterior_policy_sha256"],expected["posterior_policy_sha256"]);
+        changed=restored;
+        changed.mentions_first.inventory.as_mut().unwrap()["measurement"]["recommended_rho"]=serde_json::json!(0.45);
+        assert_ne!(ablation_switches(&changed)["posterior_policy_sha256"],expected["posterior_policy_sha256"],
+            "inventory provenance must remain part of the strict policy identity");
         drop(cleanup);
     }
 
@@ -390,8 +408,8 @@ mod learned_output_tests {
         std::fs::write(root.join(TOKENIZER_CONFIG_FILE),b"must not load this tokenizer").unwrap();
         let files=[CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE].into_iter()
             .map(|file|FileChecksum {file:file.into(),sha256:checksum(&root.join(file)).unwrap()}).collect::<Vec<_>>();
-        for key in ["refinement_exploration_probability","refinement_exploration_seed","refinement_exploration_seed_contract",
-            "circuit_states","circuit_leaf_bound","coupling_loss_weight"] {
+        for key in ["joint_weighting_policy","commitment_policy","commitment_threshold","proposal_rng_policy",
+            "proposal_seed_policy","inference_proposal_seed_policy","proposal_seed","circuit_states","circuit_leaf_bound","posterior_policy_sha256"] {
             for missing in [false,true] {
                 let mut switches=ablation_switches(&config);
                 if missing {switches.remove(key);} else {switches.insert(key.into(),"different".into());}

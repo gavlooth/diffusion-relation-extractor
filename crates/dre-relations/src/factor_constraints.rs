@@ -600,12 +600,13 @@ impl ConstraintSolver {
 
     /// Project already Boundary-valid, Fact-true, duplicate-reduced candidates for one document.
     ///
-    /// NO_RELATION's input score is ignored. Every hard-allowed positive label remains an
-    /// alternative, including a model score of -infinity (probability underflow is not a hard
-    /// rule). Exact components maximize retained learned Fact probability, then retained count,
-    /// then positive posterior/energy score. Consequently all facts remain if any all-positive
-    /// assignment is feasible. Equal objectives prefer earlier input facts and smaller label IDs.
-    /// Learned group IDs add equivalences; they never erase matching trusted canonical IDs.
+    /// NO_RELATION's input score is ignored. Without a fixed label, every hard-allowed
+    /// positive remains an alternative, including a score of -infinity (underflow is
+    /// not a hard rule). A fixed label restricts the positive domain to that label;
+    /// NO_RELATION remains an unconditional rejection option, never a replacement label.
+    /// Exact components maximize retained Fact probability, then retained count, then
+    /// positive posterior/energy score. Ties prefer earlier facts and smaller label IDs.
+    /// Learned group IDs add equivalences; they never erase trusted canonical IDs.
     ///
     /// A limited component instead extends a hard-valid graph in descending learned Fact
     /// probability/source-index order, trying every allowed positive label. A removed fact then
@@ -613,10 +614,12 @@ impl ConstraintSolver {
     /// local limited-search conflict, never as a proof of global infeasibility.
     pub fn project_facts(&self, slots: &[ConstraintSlot], entities: &[EntityFacts],
         group_ids: &[usize], positive_scores: &[Vec<f64>], fact_probabilities: &[f64],
-        limits: SolverLimits) -> Result<FactProjection, String> {
+        fixed_labels: Option<&[Option<usize>]>, limits: SolverLimits) -> Result<FactProjection, String> {
         self.check_slots(slots, entities)?;
         if group_ids.len() != entities.len() || positive_scores.len() != slots.len()
             || fact_probabilities.len() != slots.len()
+            || fixed_labels.is_some_and(|fixed|fixed.len()!=slots.len()
+                ||fixed.iter().flatten().any(|&label|label>=self.labels))
             || fact_probabilities.iter().any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
             || positive_scores.iter().any(|row| row.len() != self.labels
                 || row.iter().enumerate().any(|(r,&score)| r != self.no_relation
@@ -625,7 +628,8 @@ impl ConstraintSolver {
         }
         let allowed = self.allowed_positive_labels(slots, entities)?;
         let domains: Vec<Vec<usize>> = allowed.iter().enumerate().map(|(i, row)| {
-            let mut domain: Vec<_> = (0..self.labels).filter(|&r| row[r]).collect();
+            let mut domain: Vec<_> = (0..self.labels).filter(|&r| row[r]
+                &&fixed_labels.and_then(|fixed|fixed[i]).is_none_or(|fixed|fixed==r)).collect();
             domain.sort_unstable_by(|&a,&b| positive_scores[i][b].total_cmp(&positive_scores[i][a]).then(a.cmp(&b)));
             domain
         }).collect();

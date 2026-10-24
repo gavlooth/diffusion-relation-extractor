@@ -6,7 +6,6 @@ use crate::state::DenoiseSchedule;
 use crate::entities::{PairEncoder,PairEncoderConfig};
 use crate::plan::{Candidates,DocumentEntities,Entity};
 use crate::pointer::{PointerEndpoint,SourcePointerDocument};
-use crate::remask::{RefinementDecider,REFINEMENT_ROUNDS};
 use dre_core::{BatchLayout,DocumentLayout};
 use rand::{Rng,SeedableRng};
 
@@ -15,11 +14,10 @@ const QUERIES:usize=64;
 const BYTES:usize=32;
 const HIDDEN:usize=4;
 
-fn parity_decider(device:&Device)->RefinementDecider {
-    let mut decider=RefinementDecider::new(HIDDEN,REFINEMENT_ROUNDS,device);
-    // Exact execution-layout references disable only stochastic masks, retaining the real 512-wide controller.
-    decider.mlp.first_dropout.prob=0.0;decider.mlp.second_dropout.prob=0.0;
-    decider
+const DIAGNOSTIC_STEPS:usize=8;
+fn uniforms(plan:&SlotPlan,device:&Device)->Vec<Tensor<3>> {
+    (0..DIAGNOSTIC_STEPS).map(|round|Tensor::full([plan.batch(),plan.slots_per_row(),5],
+        (round as f32+0.5)/DIAGNOSTIC_STEPS as f32,device)).collect()
 }
 const LENGTHS:[[usize;2];2]=[[3,4],[2,3]];
 
@@ -123,7 +121,7 @@ fn observed(plan:&SlotPlan,context:&SourcePointerContext,mode:Mode)->Vec<[Option
 fn capture(refinement:&QueryRefinement,context:&SourcePointerContext,document:usize,first:usize,last:usize)->Vec<Vec<f32>> {
     assert_eq!(context.none,TOKENS);
     assert_eq!(context.byte_classes,BYTES);
-    assert_eq!(refinement.rounds.len(),REFINEMENT_ROUNDS,"training must retain all eight rounds");
+    assert_eq!(refinement.rounds.len(),DIAGNOSTIC_STEPS,"the labelled diagnostic retains eight calls");
     let mut result=Vec::new();
     for round in &refinement.rounds {
         let output=&round.output;
@@ -141,15 +139,13 @@ fn capture(refinement:&QueryRefinement,context:&SourcePointerContext,document:us
         }
         assert!(context.slot_documents[0].iter().all(|&owner|owner==Some(document)));
         result.push(host(&output.hidden));
-        result.push(host(&round.acceptance_logits));
-        if let Some(logits)=&round.outcome_logits {result.push(host(logits));}
-        result.push(host(&round.acceptance_features));result.push(host(&round.observed));
-        let active=host(&round.active);
-        assert!(active.iter().all(|&value|value==1.0),"training must not stop a real query");
-        result.push(active);result.push(host(&round.remasked));result.push(host(&round.accepted));result.push(host(&round.replaced));
-        result.push(host(&round.retained.filled.clone().float()));result.push(host(&round.retained.value.clone().float()));
-        result.push(host(&round.retained.age));result.push(host(&round.retained.factor_stats));
-        result.push(host(&round.argmaxes.clone().float()));
+        result.push(host(&round.proposals.clone().float()));
+        result.push(host(&round.candidates.clone().float()));result.push(host(&round.dependence));
+        result.push(host(&round.committed.clone().float()));
+        result.push(host(&round.commit.known.clone().float()));result.push(host(&round.commit.values.clone().float()));
+        result.push(host(&round.commit.bytes.clone().float()));result.push(host(&round.commit.rounds.clone().float()));
+        result.push(host(&round.commit.statistics));
+        let active=host(&round.active);assert!(active.iter().all(|&value|value==1.0));result.push(active);
         result.push(host(&output.annotations.relation));
         result.push(host(&output.annotations.evidence_start));result.push(host(&output.annotations.evidence_end));
         for field in 0..4 {
@@ -171,12 +167,36 @@ fn loss_document(context:&SourcePointerContext,row:usize,queries:std::ops::Range
         context.span_endpoints(row,document,start,end).into_iter().map(|[start,end]|SpanTarget {start,end}).collect()).collect()}else{vec![]};
     QueryLossDocument {row,queries,pointer_alternatives,pointer_weights,mentions}
 }
+fn joint_objective(refinement:&QueryRefinement,context:&SourcePointerContext,targets:&RelationTargets,
+    documents:&[QueryLossDocument],mode:Mode)->Tensor<1> {
+    let device=context.values.device();let mut owners=Vec::new();let mut values=Vec::new();
+    let mut group=Vec::new();let mut known=Vec::new();let mut weights=Vec::new();
+    for document in documents {
+        let mass=document.queries.clone().map(|query|targets.relation_weight(document.row*context.prior.dims()[1]+query)).sum::<f32>();
+        for (local,query) in document.queries.clone().enumerate() {
+            let owner=document.row*context.prior.dims()[1]+query;let weight=targets.relation_weight(owner);
+            if weight<=0.0 {continue;}
+            let id=weights.len();weights.push(weight/mass);
+            known.extend([true,mode==Mode::Source,mode==Mode::Source,mode==Mode::Source,mode==Mode::Source]);
+            for &label in targets.labels(owner) {
+                owners.push(owner as i64);group.push(id as i64);values.push(label as i64);
+                for field in 0..4 {values.push(if mode==Mode::Source {document.pointer_alternatives[local][field][0].token as i64}else{0});}
+            }
+        }
+    }
+    if weights.is_empty() {return Tensor::zeros([1],&device);}
+    let groups=weights.len();
+    let events=crate::joint_circuit::JointGoldEvents::from_host_weighted(owners,values,group,known,groups,weights,&device);
+    refinement.rounds.iter().fold(Tensor::zeros([1],&device),|sum,round|
+        sum+round.circuit.joint_nll_from_call(&events,&round.supplied).0/refinement.rounds.len() as f64)
+}
 fn document_loss(model:&AnnotationDenoiser,refinement:QueryRefinement,context:&SourcePointerContext,
     targets:&RelationTargets,mode:Mode,original_row:usize,document:usize,first:usize,last:usize,schedule:&DenoiseSchedule)
     ->(Tensor<1>,[f32;4],Vec<Vec<f32>>,u64) {
     let device=context.values.device();
     let count=context.prior.dims()[1];
     let document_targets=loss_document(context,0,0..count,mode,original_row,document,first,last);
+    let joint=joint_objective(&refinement,context,targets,std::slice::from_ref(&document_targets),mode);
     let pointers=PointerTargets::new(context,&document_targets.pointer_alternatives,&document_targets.pointer_weights,&device).unwrap();
     let mentions=if document_targets.mentions.is_empty() {vec![]}else{
         vec![MentionBoundaryDocument {row:0,queries:(0,count),mentions:document_targets.mentions}]
@@ -184,15 +204,15 @@ fn document_loss(model:&AnnotationDenoiser,refinement:QueryRefinement,context:&S
     let snapshots=capture(&refinement,context,document,first,last);
     let mut rng=StdRng::seed_from_u64(1701+original_row as u64*19+document as u64);
     let loss=model.joint_query_loss(refinement,context,targets,&pointers,&mentions,schedule,&mut rng);
-    let values=[host(&loss.relation)[0],host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]];
-    (loss.relation+loss.evidence+loss.pointer+loss.mention,values,snapshots,rng.random::<u64>())
+    let values=[host(&joint)[0],host(&loss.evidence)[0],host(&loss.pointer)[0],host(&loss.mention)[0]];
+    (joint+loss.evidence+loss.pointer+loss.mention,values,snapshots,rng.random::<u64>())
 }
 struct ResultSnapshot {loss:f32,terms:Vec<f32>,forward:Vec<Vec<f32>>,gradients:Vec<(&'static str,Vec<f32>)>,forwards:usize,rng_next:Vec<u64>}
-fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RefinementDecider,modes:Modes,batched:bool,device:&Device)->ResultSnapshot {
+fn run(model:&AnnotationDenoiser,pool:&PairEncoder,modes:Modes,batched:bool,device:&Device)->ResultSnapshot {
     let early=Tensor::<3>::from_data(TensorData::new((0..2*TOKENS*HIDDEN).map(|i|((i%23) as f32-9.0)/17.0).collect::<Vec<_>>(),[2,TOKENS,HIDDEN]),device).require_grad();
     let final_source=Tensor::<3>::from_data(TensorData::new((0..2*TOKENS*HIDDEN).map(|i|((i%31) as f32-12.0)/19.0).collect::<Vec<_>>(),[2,TOKENS,HIDDEN]),device).require_grad();
     let config=DenoiserTrainingConfig::new().with_detach_between_steps(false);
-    let schedule=DenoiseSchedule {steps:REFINEMENT_ROUNDS,eta:0.5,temperature:1.0,slot_chunk:QUERIES};
+    let schedule=DenoiseSchedule {steps:DIAGNOSTIC_STEPS,eta:0.5,temperature:1.0,slot_chunk:QUERIES};
     let mut total=Tensor::zeros([1],device);let mut terms=vec![0.0;4];let mut forward=Vec::new();let mut count=0;let mut forwards=0;let mut rng_next=Vec::new();
     if batched {
         let layout=BatchLayout::new(DocumentLayout::packed(LENGTHS.iter().map(|row|row.to_vec()).collect(),TOKENS),device);
@@ -205,7 +225,8 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RefinementDecider,mo
             let context=base.for_plan(&plan).unwrap();let slots=plan.tensors(device);
             let pairs=if mode==Mode::Source {model.source_pairs(&plan)}else{pool.forward(final_source.clone(),&slots)};
             let observed=observed(&plan,&context,mode);
-            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,exploration_flips:None},&schedule,&config,decider,0).unwrap();
+            let draws=uniforms(&plan,device);
+            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,proposal_uniforms:&draws},&schedule,&config,0).unwrap();
             forwards+=1;
             let full_targets=targets(&plan,mode);
             let mut descriptors=Vec::new();let mut rngs=Vec::new();
@@ -220,10 +241,11 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RefinementDecider,mo
                 rngs.push(StdRng::seed_from_u64(1701+row as u64*19+document as u64));
                 count+=1;
             }}
+            let joint=joint_objective(&refinement,&context,&full_targets,&descriptors,mode);
             let objective=model.joint_query_batch_loss(refinement,&context,&full_targets,&descriptors,&schedule,&mut rngs,65_536);
-            let values=[host(&objective.relation)[0],host(&objective.evidence)[0],host(&objective.pointer)[0],host(&objective.mention)[0]];
+            let values=[host(&joint)[0],host(&objective.evidence)[0],host(&objective.pointer)[0],host(&objective.mention)[0]];
             for (total,value) in terms.iter_mut().zip(values) {*total+=value;}
-            total=total+objective.relation+objective.evidence+objective.pointer+objective.mention;
+            total=total+joint+objective.evidence+objective.pointer+objective.mention;
             rng_next.extend(rngs.iter_mut().map(|rng|rng.random::<u64>()));
         }
     } else {
@@ -241,7 +263,8 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RefinementDecider,mo
             let context=SourcePointerContext::new_padded(&plan,final_row.clone(),&documents(&[row]),model.pointer_head.none.val(),BYTES).unwrap();
             let pairs=if mode==Mode::Source {model.source_pairs(&plan)}else{pool.forward(final_row,&slots)};
             let observed=observed(&plan,&context,mode);
-            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,exploration_flips:None},&schedule,&config,decider,0).unwrap();
+            let draws=uniforms(&plan,device);
+            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,proposal_uniforms:&draws},&schedule,&config,0).unwrap();
             forwards+=1;
             let selected=targets(&plan,mode).slot_view(0,0..plan.slot_count());
             let (loss,values,snapshots,next)=document_loss(model,refinement,&context,&selected,mode,row,document,first,last,&schedule);
@@ -266,11 +289,10 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,decider:&RefinementDecider,mo
 fn compare(modes:Modes) {
     let device=Device::ndarray().autodiff();
     let model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
-        .with_graph_hidden(HIDDEN).with_labels(3).with_refinement_steps(REFINEMENT_ROUNDS).with_max_refinement_steps(REFINEMENT_ROUNDS).init(&device);
+        .with_graph_hidden(HIDDEN).with_labels(3).with_refinement_steps(DIAGNOSTIC_STEPS).with_max_refinement_steps(DIAGNOSTIC_STEPS).init(&device);
     let pool=PairEncoderConfig::new().with_hidden(HIDDEN).with_distance_features(2).init(&device);
-    let decider=parity_decider(&device);
-    let actual=run(&model,&pool,&decider,modes,true,&device);
-    let expected=run(&model,&pool,&decider,modes,false,&device);
+    let actual=run(&model,&pool,modes,true,&device);
+    let expected=run(&model,&pool,modes,false,&device);
     assert_eq!(actual.forwards,usize::from(modes.source)+usize::from(modes.provided));
     assert_eq!(expected.forwards,2*usize::from(modes.source)+usize::from(modes.provided));
     close(&[actual.loss],&[expected.loss],"document-mean total");close(&actual.terms,&expected.terms,"document-normalized term sums");
@@ -304,7 +326,7 @@ fn exp004_packed_chain_skips_empty_other_mode_without_changing_real_queries() {
     compare(Modes {source:false,provided:true});
 }
 
-fn source_chunk_snapshot(model:&AnnotationDenoiser,decider:&RefinementDecider,chunk:usize,device:&Device)->ResultSnapshot {
+fn source_chunk_snapshot(model:&AnnotationDenoiser,chunk:usize,device:&Device)->ResultSnapshot {
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[3],TOKENS),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![65]]).unwrap().with_slot_padding(128);
     assert_eq!((plan.slot_count(),plan.slots_per_row()),(65,128));
@@ -318,19 +340,21 @@ fn source_chunk_snapshot(model:&AnnotationDenoiser,decider:&RefinementDecider,ch
     let pairs=model.source_pairs(&plan);
     let cache=model.prepare(early.clone(),final_source.clone(),&layout);
     let observations=vec![[None;4];128];
-    let schedule=DenoiseSchedule {steps:REFINEMENT_ROUNDS,eta:0.5,temperature:0.8,slot_chunk:chunk};
+    let schedule=DenoiseSchedule {steps:DIAGNOSTIC_STEPS,eta:0.5,temperature:0.8,slot_chunk:chunk};
     let config=DenoiserTrainingConfig::new().with_detach_between_steps(false);
+    let draws=uniforms(&plan,device);
     let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,
-        cache:&cache,context:&context,observed:&observations,exploration_flips:None},&schedule,&config,decider,0).unwrap();
-    assert_eq!(refinement.rounds.len(),REFINEMENT_ROUNDS);
+        cache:&cache,context:&context,observed:&observations,proposal_uniforms:&draws},&schedule,&config,0).unwrap();
+    assert_eq!(refinement.rounds.len(),DIAGNOSTIC_STEPS);
     let forward=capture(&refinement.slot_view(0,0..65),&context.slot_view(0,0..65),0,0,2);
     let targets=targets(&plan,Mode::Source);
     let documents=[loss_document(&context,0,0..65,Mode::Source,0,0,0,2)];
     let mut rngs=[StdRng::seed_from_u64(1701)];
+    let joint=joint_objective(&refinement,&context,&targets,&documents,Mode::Source);
     let objective=model.joint_query_batch_loss(refinement,&context,&targets,&documents,&schedule,&mut rngs,65_536);
-    let terms=vec![host(&objective.relation)[0],host(&objective.evidence)[0],
+    let terms=vec![host(&joint)[0],host(&objective.evidence)[0],
         host(&objective.pointer)[0],host(&objective.mention)[0]];
-    let total=objective.relation+objective.evidence+objective.pointer+objective.mention;
+    let total=joint+objective.evidence+objective.pointer+objective.mention;
     let loss=host(&total)[0];
     let grads=total.backward();
     macro_rules! gradient {
@@ -381,11 +405,10 @@ fn source_chunk_snapshot(model:&AnnotationDenoiser,decider:&RefinementDecider,ch
 fn exp004_source_chain_slot_chunks_match_values_and_gradients() {
     let device=Device::ndarray().autodiff();
     let model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
-        .with_graph_hidden(HIDDEN).with_labels(3).with_refinement_steps(REFINEMENT_ROUNDS).with_max_refinement_steps(REFINEMENT_ROUNDS).init(&device);
-    let decider=parity_decider(&device);
-    let reference=source_chunk_snapshot(&model,&decider,64,&device);
+        .with_graph_hidden(HIDDEN).with_labels(3).with_refinement_steps(DIAGNOSTIC_STEPS).with_max_refinement_steps(DIAGNOSTIC_STEPS).init(&device);
+    let reference=source_chunk_snapshot(&model,64,&device);
     for chunk in [256usize,512,2048] {
-        let actual=source_chunk_snapshot(&model,&decider,chunk,&device);
+        let actual=source_chunk_snapshot(&model,chunk,&device);
         close(&[actual.loss],&[reference.loss],"source chunk total loss");
         close(&actual.terms,&reference.terms,"source chunk document-normalized terms");
         assert_eq!(actual.rng_next,reference.rng_next,"chunking must not change evidence RNG continuation");

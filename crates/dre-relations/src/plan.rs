@@ -200,7 +200,7 @@ pub fn query_axis_bucket(queries: usize) -> usize {
 /// Reuse pair-round GPU compilation/autotuning shapes without rounding a row up to a power of two.
 pub const PAIR_SLOT_GRANULE:usize=128;
 
-/// Pair rows execute independently, so each nonempty row adds fewer than one granule of padding.
+/// Pair execution groups use this axis; the caller limits padding before grouping unequal rows.
 pub fn pair_axis_bucket(slots:usize)->usize {
     slots.div_ceil(PAIR_SLOT_GRANULE).checked_mul(PAIR_SLOT_GRANULE).expect("pair axis fits usize")
 }

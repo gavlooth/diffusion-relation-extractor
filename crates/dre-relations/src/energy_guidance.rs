@@ -7,6 +7,182 @@ use burn::tensor::{DType, IndexingUpdateOp, activation::{softmax, softplus}};
 use rand::Rng;
 use crate::plan::{SlotPlan, boolean, int};
 
+/// Each term contributes to one or two output rows. The CSR lists retain every occurrence;
+/// the two destinations give its adjoint without atomics or saved floating-point values.
+#[derive(Debug, Clone)]
+struct IncidentReduction {
+    offsets: Tensor<1, Int>,
+    indices: Tensor<1, Int>,
+    destinations: Tensor<2, Int>,
+    rows: usize,
+    terms: usize,
+}
+
+impl IncidentReduction {
+    fn new(rows:usize, destinations:&[(usize,Option<usize>)], device:&Device)->Self{
+        let terms=destinations.len();
+        assert!(rows<=i32::MAX as usize&&terms<=i32::MAX as usize);
+        let mut offsets=vec![0i32;rows+1];
+        for &(left,right) in destinations{
+            assert!(left<rows&&right.is_none_or(|right|right<rows));
+            offsets[left+1]+=1;
+            if let Some(right)=right{offsets[right+1]+=1;}
+        }
+        for row in 0..rows{offsets[row+1]=offsets[row+1].checked_add(offsets[row]).expect("incident occurrence count must fit i32");}
+        let mut indices=vec![0i32;offsets[rows] as usize];
+        let mut cursor=offsets[..rows].to_vec();
+        // Match the previous left-then-right indexed-add ordering within each output row.
+        for right in [false,true]{
+            for (term,&(left,other)) in destinations.iter().enumerate(){
+                let destination=if right{other}else{Some(left)};
+                if let Some(row)=destination{
+                    indices[cursor[row] as usize]=term as i32;cursor[row]+=1;
+                }
+            }
+        }
+        let occurrences=indices.len();
+        Self{offsets:int(offsets,[rows+1],device),indices:int(indices,[occurrences],device),
+            destinations:int(destinations.iter().flat_map(|&(left,right)|
+                [left as i32,right.map_or(-1,|right|right as i32)]).collect(),[terms,2],device),
+            rows,terms}
+    }
+
+    fn index_bytes(&self)->usize{
+        (self.rows+1+self.indices.dims()[0]+self.terms*2)*std::mem::size_of::<i32>()
+    }
+
+    fn sum(&self, values:Tensor<1>)->Tensor<1>{
+        assert_eq!(values.dims(),[self.terms]);
+        assert_eq!(values.dtype(),DType::F32,"incident reductions require FP32");
+        let device=values.device();
+        if self.terms==0{return Tensor::zeros([self.rows],&device);}
+        #[cfg(any(test,feature="cpu-oracle"))]
+        if values.clone().inner().device()==Device::ndarray(){
+            let offsets=self.offsets.to_data().try_to_vec_as::<i32>().expect("CPU incident offsets");
+            let gathered=values.select(0,self.indices.clone());
+            return sum_documents(gathered,&offsets.windows(2)
+                .map(|ends|ends[0] as usize..ends[1] as usize).collect::<Vec<_>>());
+        }
+        Tensor::from_dispatch(<burn::backend::Dispatch as incident_ops::IncidentOps>::incident_sum(
+            values.into_dispatch(),self.offsets.clone().into_dispatch(),self.indices.clone().into_dispatch(),
+            self.destinations.clone().into_dispatch()))
+    }
+}
+
+mod incident_ops {
+    use burn::backend::{Backend,AutodiffBackend,TensorMetadata,backend_extension,
+        autodiff::{Autodiff,checkpoint::{base::Checkpointer,strategy::CheckpointStrategy},
+            grads::Gradients,ops::{Backward,Ops,OpsKind}},
+        cubecl::dtype_to_storage_type,fusion::custom::TensorSpec,ops::FloatTensorOps,
+        tensor::{FloatTensor,IntTensor},wgpu::{CubeBackend,CubeTensor}};
+    use burn::cubecl::prelude::*;
+    use burn::prelude::Shape;
+    use cubecl::frontend::Tensor as View;
+
+    fn sum_meta(_values:&TensorSpec,offsets:&TensorSpec,_indices:&TensorSpec,_destinations:&TensorSpec)->TensorSpec{
+        TensorSpec::new(Shape::new([offsets.shape[0]-1]),burn::tensor::DType::F32)
+    }
+    fn gather_meta(_grad:&TensorSpec,destinations:&TensorSpec)->TensorSpec{
+        TensorSpec::new(Shape::new([destinations.shape[0]]),burn::tensor::DType::F32)
+    }
+
+    #[backend_extension(Cube,Autodiff,Fusion)]
+    pub(super) trait IncidentOps:Backend{
+        #[fusion(meta = sum_meta)]
+        fn incident_sum(values:FloatTensor<Self>,offsets:IntTensor<Self>,indices:IntTensor<Self>,destinations:IntTensor<Self>)->FloatTensor<Self>;
+        #[fusion(meta = gather_meta)]
+        fn incident_gather(grad:FloatTensor<Self>,destinations:IntTensor<Self>)->FloatTensor<Self>;
+    }
+
+    #[cube(launch)]
+    fn sum_kernel<I:Int>(values:&View<f32>,offsets:&View<I>,indices:&View<I>,output:&mut View<f32>,
+        #[define(I)] _types:ElemType){
+        let row=ABSOLUTE_POS as usize;
+        if row>=output.shape(0){terminate!();}
+        let mut occurrence=u32::cast_from(offsets[row*offsets.stride(0)]) as usize;
+        let end=u32::cast_from(offsets[(row+1)*offsets.stride(0)]) as usize;
+        let mut total=0.0f32;
+        while occurrence<end{
+            let term=u32::cast_from(indices[occurrence*indices.stride(0)]) as usize;
+            total+=values[term*values.stride(0)];
+            occurrence+=1;
+        }
+        let destination=row*output.stride(0);
+        output[destination]=total;
+    }
+
+    #[cube(launch)]
+    fn gather_kernel<I:Int>(grad:&View<f32>,destinations:&View<I>,output:&mut View<f32>,
+        #[define(I)] _types:ElemType){
+        let term=ABSOLUTE_POS as usize;
+        if term>=output.shape(0){terminate!();}
+        let base=term*destinations.stride(0);
+        let left=u32::cast_from(destinations[base]) as usize;
+        let right=i32::cast_from(destinations[base+destinations.stride(1)]);
+        let mut total=grad[left*grad.stride(0)];
+        if right>=0{total+=grad[right as usize*grad.stride(0)];}
+        let destination=term*output.stride(0);
+        output[destination]=total;
+    }
+
+    fn dispatch(client:&Client,rows:usize)->CubeCount{
+        let groups=rows.div_ceil(256);
+        let (max_x,max_y,_)=client.properties().hardware.max_cube_count;
+        let x=groups.min(max_x.min(u16::MAX as u32) as usize);
+        let y=groups.div_ceil(x);
+        assert!(y<=max_y as usize,"incident reduction exceeds device workgroup limits");
+        CubeCount::Static(x as u32,y as u32,1)
+    }
+
+    impl IncidentOps for CubeBackend{
+        fn incident_sum(values:CubeTensor,offsets:CubeTensor,indices:CubeTensor,_destinations:CubeTensor)->CubeTensor{
+            let rows=offsets.shape().dims::<1>()[0]-1;
+            let output=Self::float_empty(Shape::new([rows]),&values.device,burn::tensor::DType::F32.into());
+            if rows>0{
+                let client=values.client.clone();let types=dtype_to_storage_type(offsets.dtype);
+                sum_kernel::launch(&client,dispatch(&client,rows),CubeDim::new_1d(256),
+                    values.into_tensor_arg(),offsets.into_tensor_arg(),indices.into_tensor_arg(),
+                    output.clone().into_tensor_arg(),types);
+            }
+            output
+        }
+        fn incident_gather(grad:CubeTensor,destinations:CubeTensor)->CubeTensor{
+            let terms=destinations.shape().dims::<2>()[0];
+            let output=Self::float_empty(Shape::new([terms]),&grad.device,burn::tensor::DType::F32.into());
+            if terms>0{
+                let client=grad.client.clone();let types=dtype_to_storage_type(destinations.dtype);
+                gather_kernel::launch(&client,dispatch(&client,terms),CubeDim::new_1d(256),
+                    grad.into_tensor_arg(),destinations.into_tensor_arg(),output.clone().into_tensor_arg(),types);
+            }
+            output
+        }
+    }
+
+    impl<B:Backend+IncidentOps,C:CheckpointStrategy> IncidentOps for Autodiff<B,C>{
+        fn incident_sum(values:FloatTensor<Self>,offsets:IntTensor<Self>,indices:IntTensor<Self>,destinations:IntTensor<Self>)->FloatTensor<Self>{
+            #[derive(Debug)] struct IncidentBackward;
+            impl<B:Backend+IncidentOps> Backward<B,1> for IncidentBackward{
+                type State=B::IntTensorPrimitive;
+                fn backward(self,ops:Ops<Self::State,1>,grads:&mut Gradients,_checkpointer:&mut Checkpointer){
+                    let grad=grads.consume::<B>(&ops.node);
+                    if let Some(parent)=ops.parents[0].as_ref(){
+                        grads.register::<B>(parent.id,B::incident_gather(grad,ops.state));
+                    }
+                }
+            }
+            let node=values.node();
+            let output=B::incident_sum(values.into_primitive(),offsets,indices,destinations.clone());
+            match IncidentBackward.prepare::<C>([node]).compute_bound().stateful(){
+                OpsKind::Tracked(prep)=>prep.finish(destinations,output),
+                OpsKind::UnTracked(prep)=>prep.finish(output),
+            }
+        }
+        fn incident_gather(grad:FloatTensor<Self>,destinations:IntTensor<Self>)->FloatTensor<Self>{
+            Self::from_inner(B::incident_gather(Self::inner(grad),destinations))
+        }
+    }
+}
+
 #[derive(Config, Debug)]
 pub struct EnergyGuidanceConfig {
     pub hidden: usize,
@@ -53,6 +229,7 @@ pub struct EnergyTopology {
     left: Option<Tensor<1, Int>>,
     right: Option<Tensor<1, Int>>,
     edge_ranges: Vec<std::ops::Range<usize>>,
+    incident: Option<IncidentReduction>,
     inactive: Option<Tensor<3,Bool>>,
     batch: usize,
     slots: usize,
@@ -111,8 +288,10 @@ impl EnergyTopology {
         debug_assert_eq!(left.len(),right.len());
         let local_ranges = document_ranges(document.into_iter(), documents.len());
         let edge_ranges = document_ranges(edge_document.into_iter(), documents.len());
+        let incident=(e>0).then(||IncidentReduction::new(b*m,&left.iter().zip(&right)
+            .map(|(&left,&right)|(left as usize,Some(right as usize))).collect::<Vec<_>>(),device));
         Self {
-            documents, real: int(real, [n], device), local_ranges, edge_ranges,
+            documents, real: int(real, [n], device), local_ranges, edge_ranges, incident,
             left: (e > 0).then(|| int(left, [e], device)),
             right: (e > 0).then(|| int(right, [e], device)),
             inactive:inactive.map(|values|boolean(values,[b,m,1],device)), batch:b, slots:m,
@@ -150,6 +329,8 @@ impl EnergyTopology {
         debug_assert_eq!(left.len(),right.len());
         let n=left.len();
         result.edge_ranges = document_ranges(documents.into_iter(), result.documents.len());
+        result.incident=(n>0).then(||IncidentReduction::new(result.batch*result.slots,&left.iter().zip(&right)
+            .map(|(&left,&right)|(left as usize,Some(right as usize))).collect::<Vec<_>>(),device));
         result.left=(n>0).then(||int(left,[n],device));
         result.right=(n>0).then(||int(right,[n],device));
         result
@@ -381,6 +562,120 @@ mod document_reduction_tests {
     }
 }
 
+#[cfg(test)]
+mod dense_rank_tests {
+    use super::*;
+    use crate::{Candidates,DocumentEntities,Entity,TokenSpan};
+
+    /// Preserve the previous per-edge projection as an independent algebra/adjoint reference.
+    fn old_dense_energy(model:&EnergyGuidance,local:Tensor<3>,z:Tensor<3>,
+        topology:&EnergyTopology,factors:&SoftConstraintFactors)->Tensor<1>{
+        let [b,m,r]=z.dims();
+        let flat=topology.zero_padding(z.clone().cast(DType::F32)).reshape([b*m,r]);
+        let local=topology.zero_padding(local.cast(DType::F32)).reshape([b*m,r]);
+        let terms=(local*flat.clone()).sum_dim(1).reshape([b*m]).select(0,topology.real.clone());
+        let mut energy=sum_documents(terms,&topology.local_ranges);
+        if let (Some(left),Some(right))=(&topology.left,&topology.right){
+            let terms=(flat.clone().select(0,left.clone()).matmul(model.compatibility())
+                *flat.select(0,right.clone())).sum_dim(1).squeeze_dim::<1>(1);
+            energy=energy+sum_documents(terms,&topology.edge_ranges);
+        }
+        energy+factors.energy(z,model.rule_weights.val())
+    }
+
+    #[test]
+    fn soft_rank_slot_projection_matches_old_dense_values_and_gradients_cpu(){
+        fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{
+            tensor.to_data().try_to_vec_as::<f32>().unwrap()
+        }
+        let device=Device::ndarray().autodiff();
+        let entities=|n|DocumentEntities{entities:(0..n).map(|i|
+            Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::packed(vec![vec![4,2],vec![2],vec![]],6),
+            &[vec![entities(4),entities(2)],vec![entities(2)],vec![]],&Candidates::AllOrderedPairs)
+            .unwrap().with_slot_padding(16);
+        let topology=EnergyTopology::from_plan(&plan,&device);
+        let (b,m,r)=(plan.batch(),plan.slots_per_row(),5);
+        assert!(topology.edge_count()>b*m,"fixture must reuse projections across edges");
+        let mut context=vec![f32::NAN;b*m*2];
+        let mut gold=vec![f32::NAN;b*m*r];
+        for (row,slots) in plan.rows().iter().enumerate(){for query in 0..slots.len(){
+            let flat=row*m+query;
+            for channel in 0..2{context[flat*2+channel]=((flat*7+channel*3)%29) as f32/37.0-0.4;}
+            let values=(0..r).map(|label|(1+(flat*3+label*5)%11) as f32).collect::<Vec<_>>();
+            let total=values.iter().sum::<f32>();
+            for label in 0..r{gold[flat*r+label]=values[label]/total;}
+        }}
+        let mut negative=gold.clone();
+        let mut terms=Vec::new();
+        for (document,&(row,doc)) in topology.documents.iter().enumerate(){
+            let flats=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|
+                (slot.document==doc).then_some(row*m+query)).collect::<Vec<_>>();
+            let first=flats[0];let last=*flats.last().unwrap();
+            // A uniform native label set coexists with posterior-filled soft labels.
+            gold[first*r..(first+1)*r].copy_from_slice(&[0.0,0.5,0.5,0.0,0.0]);
+            negative[first*r..(first+1)*r].copy_from_slice(&[0.0,0.0,0.0,1.0,0.0]);
+            terms.extend([
+                SoftFactor{document,left:first*r+1,right:None,feature:0},
+                SoftFactor{document,left:first*r+2,right:Some(last*r+3),feature:1},
+                SoftFactor{document,left:first*r+1,right:Some(first*r+1),feature:2},
+                SoftFactor{document,left:first*r+2,right:Some(last*r+4),feature:3},
+            ]);
+        }
+        let factors=SoftConstraintFactors::new(&terms,topology.documents.len(),b*m*r,&device);
+        let mut model=EnergyGuidanceConfig::new(2,r).init(&device);
+        model.local.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..2*r).map(|i|(i as f32-4.0)/17.0).collect::<Vec<_>>(),[2,r]),&device));
+        model.local.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..r).map(|i|(i as f32-2.0)/23.0).collect::<Vec<_>>(),[r]),&device)));
+        model.interaction.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..r*r).map(|i|((i*7%19) as f32-9.0)/29.0).collect::<Vec<_>>(),[r,r]),&device));
+        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.17,-0.23,0.31,0.11],&device));
+        let run=|old:bool|{
+            let context=Tensor::<3>::from_data(TensorData::new(context.clone(),[b,m,2]),&device).require_grad();
+            let gold=Tensor::<3>::from_data(TensorData::new(gold.clone(),[b,m,r]),&device).require_grad();
+            let negative=Tensor::<3>::from_data(TensorData::new(negative.clone(),[b,m,r]),&device).require_grad();
+            let local=model.local.forward(topology.zero_padding(context.clone()));
+            let energy=|z|if old{old_dense_energy(&model,local.clone(),z,&topology,&factors)}
+                else{model.forward_projected_with_factors(local.clone(),z,&topology,&factors)};
+            let good=energy(gold.clone());let bad=energy(negative.clone());
+            let losses=softplus(good.clone()-bad.clone()+0.3,1.0);
+            let loss=(losses.clone()*Tensor::from_floats([0.5,1.0/3.0,0.2],&device)).mean();
+            let mut observed=vec![host(good),host(bad),host(losses),host(loss.clone())];
+            let gradients=loss.backward();
+            let context_grad=host(context.grad(&gradients).unwrap());
+            let gold_grad=host(gold.grad(&gradients).unwrap());
+            let negative_grad=host(negative.grad(&gradients).unwrap());
+            for (row,slots) in plan.rows().iter().enumerate(){for query in slots.len()..m{
+                let flat=row*m+query;
+                assert!(context_grad[flat*2..(flat+1)*2].iter().all(|&v|v==0.0));
+                assert!(gold_grad[flat*r..(flat+1)*r].iter().chain(
+                    &negative_grad[flat*r..(flat+1)*r]).all(|&v|v==0.0));
+            }}
+            observed.extend([context_grad,gold_grad,negative_grad]);
+            for parameter in [model.local.weight.val(),model.interaction.weight.val()]{
+                observed.push(host(parameter.grad(&gradients).unwrap()));
+            }
+            for parameter in [model.local.bias.as_ref().unwrap().val(),model.rule_weights.val()]{
+                observed.push(host(parameter.grad(&gradients).unwrap()));
+            }
+            assert!(observed.iter().flatten().all(|v|v.is_finite()));
+            assert!(observed[4..].iter().all(|gradient|gradient.iter().any(|&v|v!=0.0)));
+            observed
+        };
+        let reference=run(true);let actual=run(false);
+        for (group,(actual,reference)) in actual.iter().zip(&reference).enumerate(){
+            assert_eq!(actual.len(),reference.len());
+            for (index,(&actual,&reference)) in actual.iter().zip(reference).enumerate(){
+                // Per-slot matmul and its gathered adjoint may reassociate FP32 reductions.
+                let tolerance=1e-6+1e-5*reference.abs();
+                assert!((actual-reference).abs()<=tolerance,
+                    "group {group}, index {index}: actual={actual}, reference={reference}, tolerance={tolerance}");
+            }
+        }
+    }
+}
+
 impl EnergyGuidance {
     fn compatibility(&self) -> Tensor<2> {
         let w = self.interaction.weight.val().cast(DType::F32);
@@ -396,13 +691,13 @@ impl EnergyGuidance {
         let local=topology.zero_padding(self.local.forward(topology.zero_padding(context.cast(DType::F32))));
         let z=topology.zero_padding(z.cast(DType::F32));
         let flat=z.clone().reshape([b*m,r]);
-        let mut incident=Tensor::zeros([b*m],&device);
-        if let (Some(left),Some(right))=(&topology.left,&topology.right){
-            let edge=(flat.clone().select(0,left.clone()).matmul(self.compatibility())
+        let incident=if let (Some(left),Some(right))=(&topology.left,&topology.right){
+            // Compatibility has no bias: project each query once, not each repeated endpoint.
+            let projected=flat.clone().matmul(self.compatibility());
+            let edge=(projected.select(0,left.clone())
                 *flat.select(0,right.clone())).sum_dim(1).reshape([left.dims()[0]]);
-            incident=incident.select_assign(0,left.clone(),edge.clone(),IndexingUpdateOp::Add)
-                .select_assign(0,right.clone(),edge,IndexingUpdateOp::Add);
-        }
+            topology.incident.as_ref().expect("edge incident reduction").sum(edge)
+        }else{Tensor::zeros([b*m],&device)};
         let rules=factors.incident_terms(z,self.rule_weights.val().cast(DType::F32));
         (local,Tensor::cat(vec![incident.reshape([b,m,1]),rules],2))
     }
@@ -412,17 +707,22 @@ impl EnergyGuidance {
     /// Edge intermediates have one value per edge, never one row per edge and label class.
     pub fn output_features_categorical(&self,context:Tensor<3>,labels:Tensor<2,Int>,
         topology:&EnergyTopology,factors:&SoftConstraintFactors)->(Tensor<3>,Tensor<3>){
+        let local=self.local.forward(topology.zero_padding(context.cast(DType::F32)));
+        self.output_features_categorical_from_local(local,labels,topology,factors)
+    }
+
+    /// Reuse an attached local projection across rounds with the same immutable pair context.
+    /// Label choices and incident compatibility/rule contributions remain specific to each round.
+    pub fn output_features_categorical_from_local(&self,local:Tensor<3>,labels:Tensor<2,Int>,
+        topology:&EnergyTopology,factors:&SoftConstraintFactors)->(Tensor<3>,Tensor<3>){
         let [b,m]=labels.dims();let device=labels.device();
         assert_eq!([b,m],[topology.batch,topology.slots]);
-        let local=topology.zero_padding(self.local.forward(topology.zero_padding(context.cast(DType::F32))));
+        assert_eq!(local.dims()[..2],[b,m]);
+        let local=topology.zero_padding(local.cast(DType::F32));
         let r=local.dims()[2];
-        let mut incident=Tensor::zeros([b*m],&device);
-        if let Some(edge)=self.categorical_edge_terms(labels.clone(),r,topology){
-            let left=topology.left.as_ref().expect("categorical edge left indices");
-            let right=topology.right.as_ref().expect("categorical edge right indices");
-            incident=incident.select_assign(0,left.clone(),edge.clone(),IndexingUpdateOp::Add)
-                .select_assign(0,right.clone(),edge,IndexingUpdateOp::Add);
-        }
+        let incident=if let Some(edge)=self.categorical_edge_terms(labels.clone(),r,topology){
+            topology.incident.as_ref().expect("categorical incident reduction").sum(edge)
+        }else{Tensor::zeros([b*m],&device)};
         let rules=factors.incident_terms_categorical(labels,r,self.rule_weights.val().cast(DType::F32));
         (local,Tensor::cat(vec![incident.reshape([b,m,1]),rules],2))
     }
@@ -443,7 +743,9 @@ impl EnergyGuidance {
     }
 
     /// Reuse one attached physical-mode local projection across gold/corrupted graphs and the
-    /// detached learned-output features. This method performs no neural local forward.
+    /// detached learned-output features. This method performs no neural local forward. Soft labels
+    /// are projected once per slot before gathering edges. The matmul and backward reductions
+    /// may reassociate FP32 sums; label distributions and document sums are unchanged.
     pub fn forward_projected(&self, local: Tensor<3>, z: Tensor<3>, topology: &EnergyTopology) -> Tensor<1> {
         let [b, m, r] = z.dims();
         assert_eq!([b, m], [topology.batch, topology.slots]);
@@ -453,7 +755,8 @@ impl EnergyGuidance {
         let terms = (local * z.clone()).sum_dim(1).reshape([b * m]).select(0, topology.real.clone());
         let mut result = sum_documents(terms, &topology.local_ranges);
         if let (Some(left), Some(right)) = (&topology.left, &topology.right) {
-            let terms = (z.clone().select(0, left.clone()).matmul(self.compatibility())
+            let projected = z.clone().matmul(self.compatibility());
+            let terms = (projected.select(0, left.clone())
                 * z.select(0, right.clone())).sum_dim(1).squeeze_dim::<1>(1);
             result = result + sum_documents(terms, &topology.edge_ranges);
         }
@@ -649,6 +952,9 @@ pub struct SoftConstraintFactors {
     groups: Vec<FactorGroup>,
     documents: usize,
     variables: usize,
+    /// Group-concatenation order, retained on the host to prepare query CSR without readback.
+    incident_endpoints: std::sync::Arc<Vec<[i32;3]>>,
+    incident_cache: std::sync::Arc<parking_lot::Mutex<Option<(usize,IncidentReduction)>>>,
 }
 
 impl SoftConstraintFactors {
@@ -657,11 +963,14 @@ impl SoftConstraintFactors {
             "factor variable and document indices must fit i32");
         assert!(terms.iter().all(|t| t.document < documents && t.left < variables && t.right.is_none_or(|i| i < variables) && t.feature < 4));
         let mut groups = Vec::new();
+        let mut incident_endpoints=Vec::with_capacity(terms.len());
         for (quadratic, feature) in [false, true].into_iter().flat_map(|quadratic| (0..4).map(move |feature| (quadratic, feature))) {
             let mut terms: Vec<_> = terms.iter().filter(|t| t.right.is_some() == quadratic && t.feature == feature).collect();
             if terms.is_empty() { continue; }
             terms.sort_by_key(|term| term.document);
             let n = terms.len();
+            incident_endpoints.extend(terms.iter().map(|term|[term.left as i32,
+                term.right.map_or(-1,|right|right as i32),term.feature as i32]));
             groups.push(FactorGroup {
                 ranges: document_ranges(terms.iter().map(|term| term.document as i32), documents),
                 left: int(terms.iter().map(|t| t.left as i32).collect(), [n], device),
@@ -669,13 +978,36 @@ impl SoftConstraintFactors {
                 feature,
             });
         }
-        Self { groups, documents, variables }
+        Self { groups, documents, variables, incident_endpoints:std::sync::Arc::new(incident_endpoints),
+            incident_cache:std::sync::Arc::new(parking_lot::Mutex::new(None)) }
     }
 
-    /// Host-known index footprint, for size-limited device-template caches; no device readback.
+    /// Current host-known index footprint; lazy incident indices may grow it after a shared clone is used.
+    /// Size-limited caches must retain their insertion snapshot rather than recomputing eviction sizes.
     pub fn index_bytes(&self) -> usize {
-        self.groups.iter().map(|g| (g.left.dims()[0] + g.right.as_ref().map_or(0, |r| r.dims()[0]))
-            * std::mem::size_of::<i32>()).sum()
+        let group_bytes=self.groups.iter().map(|g| (g.left.dims()[0] + g.right.as_ref().map_or(0, |r| r.dims()[0]))
+            * std::mem::size_of::<i32>()).sum::<usize>();
+        group_bytes+self.incident_endpoints.len()*std::mem::size_of::<[i32;3]>()
+            +self.incident_cache.lock().as_ref().map_or(0,|(_,reduction)|reduction.index_bytes())
+    }
+
+    fn sum_incident(&self,values:Vec<Tensor<1>>,classes:usize,device:&Device)->Tensor<1>{
+        assert!(classes>0&&self.variables%classes==0);
+        let rows=self.variables/classes*4;
+        if values.is_empty(){return Tensor::zeros([rows],device);}
+        let reduction={
+            let mut cache=self.incident_cache.lock();
+            if cache.as_ref().is_none_or(|(cached,_)|*cached!=classes){
+                let destinations=self.incident_endpoints.iter().map(|&[left,right,feature]|{
+                    let query=left as usize/classes;
+                    (query*4+feature as usize,(right>=0).then(||right as usize/classes)
+                        .filter(|&right|right!=query).map(|right|right*4+feature as usize))
+                }).collect::<Vec<_>>();
+                *cache=Some((classes,IncidentReduction::new(rows,&destinations,device)));
+            }
+            cache.as_ref().expect("prepared incident reduction").1.clone()
+        };
+        reduction.sum(Tensor::cat(values,0))
     }
 
     /// Expanded categorical reference: count active factors before applying learned weights.
@@ -719,20 +1051,14 @@ impl SoftConstraintFactors {
     /// cardinality order. A quadratic factor touching one query twice is counted once there.
     pub fn incident_terms(&self,z:Tensor<3>,weights:Tensor<1>)->Tensor<3>{
         let [b,m,r]=z.dims();let device=z.device();let z=z.reshape([self.variables]);
-        let mut result=Tensor::zeros([b*m*4],&device);
+        let mut values=Vec::with_capacity(self.groups.len());
         for group in &self.groups{
-            let left=group.left.clone().div_scalar(r as i32);
             let mut value=z.clone().select(0,group.left.clone())
                 *weights.clone().slice([group.feature..group.feature+1]);
             if let Some(right)=&group.right{value=value*z.clone().select(0,right.clone());}
-            result=result.select_assign(0,left.clone().mul_scalar(4).add_scalar(group.feature as i32),value.clone(),IndexingUpdateOp::Add);
-            if let Some(right)=&group.right{
-                let right=right.clone().div_scalar(r as i32);
-                let value=value.mask_fill(left.equal(right.clone()),0.0);
-                result=result.select_assign(0,right.mul_scalar(4).add_scalar(group.feature as i32),value,IndexingUpdateOp::Add);
-            }
+            values.push(value);
         }
-        result.reshape([b,m,4])
+        self.sum_incident(values,r,&device).reshape([b,m,4])
     }
 
     fn energy_categorical(&self,labels:Tensor<2,Int>,classes:usize,weights:Tensor<1>)->Tensor<1>{
@@ -751,18 +1077,11 @@ impl SoftConstraintFactors {
         let [b,m]=labels.dims();let device=labels.device();
         assert_eq!(b*m*classes,self.variables);
         let labels=labels.reshape([b*m]);
-        let mut result=Tensor::zeros([b*m*4],&device);
+        let mut values=Vec::with_capacity(self.groups.len());
         for group in &self.groups{
-            let left=group.left.clone().div_scalar(classes as i32);
-            let value=group.categorical_term(labels.clone(),classes,weights.clone());
-            result=result.select_assign(0,left.clone().mul_scalar(4).add_scalar(group.feature as i32),value.clone(),IndexingUpdateOp::Add);
-            if let Some(right)=&group.right{
-                let right=right.clone().div_scalar(classes as i32);
-                let value=value.mask_fill(left.equal(right.clone()),0.0);
-                result=result.select_assign(0,right.mul_scalar(4).add_scalar(group.feature as i32),value,IndexingUpdateOp::Add);
-            }
+            values.push(group.categorical_term(labels.clone(),classes,weights.clone()));
         }
-        result.reshape([b,m,4])
+        self.sum_incident(values,classes,&device).reshape([b,m,4])
     }
 
     pub fn gradient(&self, z: Tensor<3>, weights: Tensor<1>) -> Tensor<3> {
@@ -904,7 +1223,7 @@ mod exp004_output_feature_tests{
         model.rule_weights=Param::from_tensor(Tensor::from_floats([0.25,-0.5,0.75,0.125],&device));
         let host=|tensor:Tensor<1>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
         for projected in [false,true]{
-            let run=|categorical:bool|{
+            let run=|categorical:bool,cached:bool|{
                 let context=Tensor::<3>::from_data(TensorData::new(
                     (0..b*m*2).map(|i|((i%11) as f32-5.0)/16.0).collect::<Vec<_>>(),[b,m,2]),&device).require_grad();
                 let labels=int(choices.iter().map(|&label|label as i32).collect(),[b,m],&device);
@@ -917,7 +1236,10 @@ mod exp004_output_feature_tests{
                     (vec![host(energy.clone())],energy.square().sum())
                 }else{
                     let (local,terms)=if categorical{
-                        model.output_features_categorical(context.clone(),labels,&topology,&factors)
+                        if cached{
+                            let local=model.local.forward(topology.zero_padding(context.clone()));
+                            model.output_features_categorical_from_local(local,labels,&topology,&factors)
+                        }else{model.output_features_categorical(context.clone(),labels,&topology,&factors)}
                     }else{model.output_features(context.clone(),z,&topology,&factors)};
                     (vec![host(local.clone().flatten(0,2)),host(terms.clone().flatten(0,2))],
                         local.square().sum()+terms.square().sum())
@@ -934,7 +1256,11 @@ mod exp004_output_feature_tests{
                 assert!(observed.iter().flatten().all(|value|value.is_finite()));
                 observed
             };
-            assert_eq!(run(true),run(false),"categorical and dense values/actual parameter and context gradients; projected={projected}");
+            let categorical=run(true,false);
+            assert_eq!(categorical,run(false,false),"categorical and dense values/actual parameter and context gradients; projected={projected}");
+            if !projected{
+                assert_eq!(categorical,run(true,true),"cached local values and actual parameter/context gradients");
+            }
         }
     }
     #[test]
@@ -987,5 +1313,228 @@ mod exp004_output_feature_tests{
         for (index,pair) in pairs.iter_mut().enumerate().take(5){*pair=Some((2*index,2*index+1));}
         let graph=EnergyTopology::from_resolved_pairs(&plan,&pairs,&device);
         assert!(graph.left.is_none()&&graph.right.is_none());
+    }
+}
+
+#[cfg(test)]
+mod incident_reduction_tests{
+    use super::*;
+    use crate::{Candidates,DocumentEntities,Entity,TokenSpan};
+
+    fn host<const D:usize>(value:Tensor<D>)->Vec<f32>{
+        value.to_data().try_to_vec_as::<f32>().unwrap()
+    }
+
+    fn close(actual:&[Vec<f32>],reference:&[Vec<f32>]){
+        assert_eq!(actual.len(),reference.len());
+        for (group,(actual,reference)) in actual.iter().zip(reference).enumerate(){
+            assert_eq!(actual.len(),reference.len());
+            for (index,(&actual,&reference)) in actual.iter().zip(reference).enumerate(){
+                // CSR sums and projecting once per query may reassociate FP32 additions.
+                let tolerance=1e-5+1e-4*reference.abs();
+                assert!(actual.is_finite()&&reference.is_finite()&&(actual-reference).abs()<=tolerance,
+                    "group {group}, index {index}: {actual} != {reference}, tolerance={tolerance}");
+            }
+        }
+    }
+
+    /// Independent copy of the previous indexed-add path, including same-query right masking.
+    fn old_rules(factors:&SoftConstraintFactors,z:Tensor<3>,labels:Option<Tensor<2,Int>>,weights:Tensor<1>)->Tensor<3>{
+        let [b,m,r]=z.dims();let device=z.device();let z=z.reshape([factors.variables]);
+        let mut result=Tensor::zeros([b*m*4],&device);
+        for group in &factors.groups{
+            let left=group.left.clone().div_scalar(r as i32);
+            let value=if let Some(labels)=&labels{
+                group.categorical_term(labels.clone().reshape([b*m]),r,weights.clone())
+            }else{
+                let value=z.clone().select(0,group.left.clone())
+                    *weights.clone().slice([group.feature..group.feature+1]);
+                match &group.right{Some(right)=>value*z.clone().select(0,right.clone()),None=>value}
+            };
+            result=result.select_assign(0,left.clone().mul_scalar(4).add_scalar(group.feature as i32),value.clone(),IndexingUpdateOp::Add);
+            if let Some(right)=&group.right{
+                let right=right.clone().div_scalar(r as i32);
+                let value=value.mask_fill(left.equal(right.clone()),0.0);
+                result=result.select_assign(0,right.mul_scalar(4).add_scalar(group.feature as i32),value,IndexingUpdateOp::Add);
+            }
+        }
+        result.reshape([b,m,4])
+    }
+
+    fn old_features(model:&EnergyGuidance,context:Tensor<3>,z:Tensor<3>,labels:Option<Tensor<2,Int>>,
+        topology:&EnergyTopology,factors:&SoftConstraintFactors)->(Tensor<3>,Tensor<3>){
+        let [b,m,r]=z.dims();let device=z.device();
+        let local=topology.zero_padding(model.local.forward(topology.zero_padding(context)));
+        let z=topology.zero_padding(z);let flat=z.clone().reshape([b*m,r]);
+        let mut incident=Tensor::zeros([b*m],&device);
+        if let (Some(left),Some(right))=(&topology.left,&topology.right){
+            let edge=if let Some(labels)=&labels{
+                model.categorical_edge_terms(labels.clone(),r,topology).unwrap()
+            }else{
+                (flat.clone().select(0,left.clone()).matmul(model.compatibility())
+                    *flat.select(0,right.clone())).sum_dim(1).reshape([left.dims()[0]])
+            };
+            incident=incident.select_assign(0,left.clone(),edge.clone(),IndexingUpdateOp::Add)
+                .select_assign(0,right.clone(),edge,IndexingUpdateOp::Add);
+        }
+        let rules=old_rules(factors,z,labels,model.rule_weights.val());
+        (local,Tensor::cat(vec![incident.reshape([b,m,1]),rules],2))
+    }
+
+    fn compare_features(device:&Device){
+        let entities=|n|DocumentEntities{entities:(0..n).map(|i|
+            Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        // A high-degree document, another packed document, a two-query document and an empty row.
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::packed(vec![vec![10,3],vec![2],vec![]],13),
+            &[vec![entities(10),entities(3)],vec![entities(2)],vec![]],&Candidates::AllOrderedPairs)
+            .unwrap().with_slot_padding(100);
+        let topology=EnergyTopology::from_plan(&plan,device);
+        assert!(plan.max_degree()>32);
+        let (b,m,r)=(plan.batch(),plan.slots_per_row(),5);
+        let mut context=vec![f32::NAN;b*m*3];
+        let mut soft=vec![f32::NAN;b*m*r];
+        let choices=(0..b*m).map(|i|(i*3+1)%r).collect::<Vec<_>>();
+        let mut one_hot=vec![f32::NAN;b*m*r];
+        for (row,slots) in plan.rows().iter().enumerate(){for query in 0..slots.len(){
+            let flat=row*m+query;
+            for channel in 0..3{context[flat*3+channel]=((flat*7+channel*3)%29) as f32/37.0-0.4;}
+            for label in 0..r{
+                soft[flat*r+label]=(1+(flat*3+label*5)%11) as f32/41.0;
+                one_hot[flat*r+label]=if label==choices[flat]{1.0}else{0.0};
+            }
+        }}
+        let mut terms=Vec::new();
+        for (document,&(row,doc)) in topology.documents.iter().enumerate(){
+            let flats=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|
+                (slot.document==doc).then_some(row*m+query)).collect::<Vec<_>>();
+            let first=flats[0];let last=*flats.last().unwrap();
+            for &query in &flats{
+                let left=query*r+choices[query];
+                let right=last*r+choices[last];
+                terms.extend([
+                    SoftFactor{document,left,right:None,feature:0},
+                    SoftFactor{document,left,right:None,feature:1},
+                    SoftFactor{document,left,right:Some(right),feature:1},
+                    SoftFactor{document,left,right:Some(right),feature:1},
+                    SoftFactor{document,left,right:Some(left),feature:2},
+                    // Two different label variables of one query still count only once there.
+                    SoftFactor{document,left,right:Some(query*r+(choices[query]+1)%r),feature:2},
+                    SoftFactor{document,left,right:Some(first*r+choices[first]),feature:3},
+                    SoftFactor{document,left:query*r+(choices[query]+1)%r,right:None,feature:3},
+                ]);
+            }
+        }
+        let factors=SoftConstraintFactors::new(&terms,topology.documents.len(),b*m*r,device);
+        let clone=factors.clone();
+        assert!(std::sync::Arc::ptr_eq(&factors.incident_cache,&clone.incident_cache));
+        let mut model=EnergyGuidanceConfig::new(3,r).init(device);
+        model.local.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..3*r).map(|i|(i as f32-4.0)/17.0).collect::<Vec<_>>(),[3,r]),device));
+        model.local.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..r).map(|i|(i as f32-2.0)/23.0).collect::<Vec<_>>(),[r]),device)));
+        model.interaction.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
+            (0..r*r).map(|i|((i*7%19) as f32-9.0)/29.0).collect::<Vec<_>>(),[r,r]),device));
+        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.17,-0.23,0.31,0.11],device));
+        for categorical in [false,true]{
+            let run=|old:bool|{
+                let context=Tensor::<3>::from_data(TensorData::new(context.clone(),[b,m,3]),device).require_grad();
+                let z=Tensor::<3>::from_data(TensorData::new(
+                    if categorical{one_hot.clone()}else{soft.clone()},[b,m,r]),device).require_grad();
+                let labels=categorical.then(||int(choices.iter().map(|&label|label as i32).collect(),[b,m],device));
+                let (local,features)=if old{
+                    old_features(&model,context.clone(),z.clone(),labels,&topology,&factors)
+                }else if let Some(labels)=labels{
+                    model.output_features_categorical(context.clone(),labels,&topology,&clone)
+                }else{model.output_features(context.clone(),z.clone(),&topology,&clone)};
+                let mut observed=vec![host(local.clone()),host(features.clone())];
+                let gradients=(local.square().sum()+features.square().sum()).backward();
+                let context_gradient=host(context.grad(&gradients).unwrap());
+                for (row,slots) in plan.rows().iter().enumerate(){for query in slots.len()..m{
+                    assert!(context_gradient[(row*m+query)*3..(row*m+query+1)*3].iter().all(|&v|v==0.0));
+                }}
+                observed.push(context_gradient);
+                if !categorical{
+                    let gradient=host(z.grad(&gradients).unwrap());
+                    for (row,slots) in plan.rows().iter().enumerate(){for query in slots.len()..m{
+                        assert!(gradient[(row*m+query)*r..(row*m+query+1)*r].iter().all(|&v|v==0.0));
+                    }}
+                    observed.push(gradient);
+                }
+                for parameter in [model.local.weight.val(),model.interaction.weight.val()]{
+                    observed.push(host(parameter.grad(&gradients).unwrap()));
+                }
+                for parameter in [model.local.bias.as_ref().unwrap().val(),model.rule_weights.val()]{
+                    observed.push(host(parameter.grad(&gradients).unwrap()));
+                }
+                observed
+            };
+            let reference=run(true);
+            let actual=run(false);
+            close(&actual,&reference);
+            // Reusing both topology and cloned factor caches must be deterministic.
+            assert_eq!(actual,run(false));
+        }
+        assert_eq!(factors.incident_cache.lock().as_ref().unwrap().0,r);
+    }
+
+    fn compare_reduction(device:&Device){
+        for terms in [1,7,4099]{
+            let destinations=(0..terms).map(|term|
+                (if term%3==0{0}else{term%11},(term%2==0).then_some(term%7))).collect::<Vec<_>>();
+            let reduction=IncidentReduction::new(13,&destinations,device);
+            let values=(0..terms).map(|i|((i*17%101) as f32-50.0)/64.0).collect::<Vec<_>>();
+            let input=Tensor::<1>::from_data(TensorData::new(values.clone(),[terms]),device).require_grad();
+            let output=reduction.sum(input.clone());
+            let mut expected=vec![0.0f64;13];
+            for (&value,&(left,right)) in values.iter().zip(&destinations){
+                expected[left]+=f64::from(value);
+                if let Some(right)=right{expected[right]+=f64::from(value);}
+            }
+            assert_eq!(host(output.clone()),expected.into_iter().map(|v|v as f32).collect::<Vec<_>>());
+            let upstream=(0..13).map(|row|row as f32/8.0-0.25).collect::<Vec<_>>();
+            let gradients=(output*Tensor::from_data(TensorData::new(upstream.clone(),[13]),device)).sum().backward();
+            let expected=destinations.iter().map(|&(left,right)|upstream[left]+right.map_or(0.0,|right|upstream[right])).collect::<Vec<_>>();
+            assert_eq!(host(input.grad(&gradients).unwrap()),expected);
+        }
+        for rows in [0,9]{
+            let empty=IncidentReduction::new(rows,&[],device).sum(Tensor::zeros([0],device));
+            assert_eq!(host(empty),vec![0.0;rows]);
+        }
+    }
+
+    #[test]
+    fn incident_csr_values_gradients_multiplicity_and_empty_rows_cpu(){
+        compare_reduction(&Device::ndarray().autodiff());
+    }
+
+    #[test]
+    fn incident_csr_soft_categorical_features_match_old_values_and_all_gradients_cpu(){
+        compare_features(&Device::ndarray().autodiff());
+    }
+
+    #[test]
+    fn incident_csr_factor_cache_rebuilds_for_changed_label_axis_cpu(){
+        let device=Device::ndarray().autodiff();
+        let factors=SoftConstraintFactors::new(&[
+            SoftFactor{document:0,left:1,right:Some(2),feature:1},
+            SoftFactor{document:0,left:1,right:Some(1),feature:2},
+            SoftFactor{document:0,left:5,right:None,feature:0},
+        ],1,12,&device);
+        for classes in [3,2,3]{
+            let z=Tensor::from_data(TensorData::new((0..12).map(|i|i as f32/16.0).collect::<Vec<_>>(),[1,12/classes,classes]),&device);
+            let weights=Tensor::from_floats([0.25,-0.5,0.75,0.125],&device);
+            assert_eq!(host(factors.incident_terms(z.clone(),weights.clone())),host(old_rules(&factors,z,None,weights)));
+            assert_eq!(factors.incident_cache.lock().as_ref().unwrap().0,classes);
+        }
+    }
+
+    #[test]
+    #[cfg(feature="cuda")]
+    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn incident_csr_values_gradients_and_features_cuda(){
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device().autodiff();
+        compare_reduction(&device);
+        compare_features(&device);
     }
 }

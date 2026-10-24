@@ -1,5 +1,7 @@
 # End-to-end training experiments
 
+> **Historical experiment and amendment record.** All pre-v6 controller/policy descriptions below belong to the dated runs. Current native A5 objective/import requirements are in [`../references/joint_circuit.md`](../references/joint_circuit.md); this page does not describe a supported alternative native architecture.
+
 > **Historical record (pre-EXP-004).** The commands, options and runs below (proposer arms, span loss weights,
 > 64/96 caps, bank-aware adaptation, masked-pointer episodes, the self-conditioning fraction ramp and resume
 > format 4) describe the EXP-002 and EXP-003 work before EXP-004 (user approved, 18 October 2026). The current
@@ -53,7 +55,7 @@ CPU-only coverage (no GPU initialization):
 
 - `cargo test --release -p dre-relations --lib span_proposer::tests`
 - `cargo test --release --lib experiment_request_selection_is_separate_and_exclusive_cpu`
-- `cargo test --release --test production_data exp004_phase2_reschedule_preserves_history_and_resets_same_mode_champion`
+- `cargo test --release --test integration production_data::exp004_phase2_reschedule_preserves_history_and_resets_same_mode_champion`
 
 The existing GPU `packed_span_loss_equivalence` test exercises the unchanged unbalanced objective and its adjoints. Run it only in an exclusive guarded Spark scope when GPU verification is assigned.
 

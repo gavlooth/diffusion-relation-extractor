@@ -233,6 +233,7 @@ pub struct MentionBoundaryDocument {
 /// Caller supplies exhaustive Re-DocRED inventories only; missing representations add no loss.
 pub fn mention_boundary_loss(
     head:&PointerHead,logits:&PointerLogits,context:&SourcePointerContext,
+    circuit:&crate::joint_circuit::CircuitCall,supplied:&crate::joint_circuit::CircuitEvidence,
     documents:&[MentionBoundaryDocument],device:&Device,
 )->Tensor<1> {
     let [batch,slots,positions]=logits.token[0].dims();
@@ -243,7 +244,6 @@ pub fn mention_boundary_loss(
         assert_eq!(logits.token[field].dims(),[batch,slots,positions]);
         assert_eq!(logits.byte_queries[field].dims(),[batch,slots,hidden]);
     }
-    let mut log_token:Option<[Tensor<1>;4]>=None;
     let mut loss=Tensor::zeros([1],device);
     for doc in documents {
         let (q0,q1)=doc.queries;
@@ -254,8 +254,6 @@ pub fn mention_boundary_loss(
         let active=(q0..q1).map(|query|doc.row*slots+query).collect::<Vec<_>>();
         let indices=crate::plan::int(active.iter().map(|&value|value as i32).collect(),[active.len()],device);
         let compact=context.compact(doc.row,&indices,&active);
-        let log_token=log_token.get_or_insert_with(||std::array::from_fn(|field|
-            log_softmax(logits.token[field].clone().cast(DType::F32),2).reshape([batch*slots*positions])));
         let mut document_loss=Tensor::zeros([1],device);
         let mut mentions=0;
         for alternatives in &doc.mentions {
@@ -277,34 +275,39 @@ pub fn mention_boundary_loss(
             }
             let count=active.len()*spans.len();
             let mut owners=Vec::with_capacity(count);
-            let mut token_indices:[Vec<i32>;2]=std::array::from_fn(|_|Vec::with_capacity(count));
             let mut source_indices:[Vec<i32>;2]=std::array::from_fn(|_|Vec::with_capacity(count));
             let mut byte_indices:[Vec<i32>;2]=std::array::from_fn(|_|Vec::with_capacity(count));
             for &owner in &active {for span in &spans {
                 owners.push(owner as i32);
                 for (boundary,endpoint) in [span.start,span.end].into_iter().enumerate() {
-                    token_indices[boundary].push((owner*positions+endpoint.token) as i32);
                     source_indices[boundary].push(endpoint.token as i32);
                     byte_indices[boundary].push(endpoint.byte_offset as i32);
                 }
             }}
             let owners=crate::plan::int(owners,[count],device);
-            let token_indices=token_indices.map(|values|crate::plan::int(values,[count],device));
             let source_indices=source_indices.map(|values|crate::plan::int(values,[1,count],device));
             let byte_indices=byte_indices.map(|values|crate::plan::int(values,[1,count,1],device));
             let mut roles=Vec::with_capacity(2);
             for first in [0,2] {
+                let mut values=Vec::with_capacity(count*5);let mut known=Vec::with_capacity(count*5);
+                for _ in &active {for span in &spans {
+                    let mut assignment=[0i64;5];assignment[first+1]=span.start.token as i64;assignment[first+2]=span.end.token as i64;
+                    values.extend(assignment);let mut mask=[false;5];mask[first+1]=true;mask[first+2]=true;known.extend(mask);
+                }}
+                let events=crate::joint_circuit::JointGoldEvents::from_host(
+                    active.iter().flat_map(|&owner|std::iter::repeat_n(owner as i64,spans.len())).collect(),
+                    values,(0..count as i64).collect(),known,count,device);
+                let token_log_probability=circuit.joint_event_nll(&events,supplied).neg();
                 let boundary=|field:usize,index:usize| {
                     let query=logits.byte_queries[field].clone().reshape([batch*slots,hidden])
                         .select(0,owners.clone()).reshape([1,count,hidden]);
                     let bytes=head.byte_logits(query,&compact,source_indices[index].clone());
-                    log_token[field].clone().select(0,token_indices[index].clone())
-                        +log_softmax(bytes.cast(DType::F32),2).gather(2,byte_indices[index].clone()).reshape([count])
+                    log_softmax(bytes.cast(DType::F32),2).gather(2,byte_indices[index].clone()).reshape([count])
                 };
-                roles.push(boundary(first,0)+boundary(first+1,1));
+                roles.push(token_log_probability+boundary(first,0)+boundary(first+1,1));
             }
             let scores=Tensor::cat(roles,0);
-            let maximum=scores.clone().max();
+            let maximum=scores.clone().max();let maximum=maximum.clone().mask_fill(maximum.equal_elem(f32::NEG_INFINITY),0.0);
             let pooled=(scores-maximum.clone()).exp().sum().log()+maximum;
             document_loss=document_loss-pooled+((2*active.len()) as f64).ln();
             mentions+=1;
@@ -323,6 +326,20 @@ mod exp004_tests {
         tensor.to_data().try_to_vec_as::<f32>().unwrap()
     }
     fn endpoint(token:usize,byte_offset:usize)->PointerEndpoint {PointerEndpoint {token,byte_offset}}
+    fn coverage_loss(head:&PointerHead,logits:&PointerLogits,context:&SourcePointerContext,
+        documents:&[MentionBoundaryDocument],device:&Device)->Tensor<1> {
+        let [batch,queries,_]=context.prior.dims();let hidden=context.h_final.dims()[2];
+        let mut circuit=crate::joint_circuit::JointCircuitConfig::new(hidden,2).with_states(1).init(device);
+        for endpoint in &mut circuit.endpoints {
+            endpoint.weight=burn::module::Param::from_tensor(Tensor::zeros([hidden,1],device));
+            endpoint.bias=Some(burn::module::Param::from_tensor(Tensor::zeros([1],device)));
+        }
+        let supplied=crate::joint_circuit::CircuitEvidence::empty(batch,queries,device);
+        let valid=Tensor::<2>::ones([batch,queries],device);
+        let call=circuit.call(Tensor::zeros([batch,queries,hidden],device),Tensor::zeros([batch,queries,2],device),
+            &logits.token,&circuit.endpoint_tables(context),&valid,&supplied);
+        mention_boundary_loss(head,logits,context,&call,&supplied,documents,device)
+    }
     fn span(start:usize,end:usize)->SpanTarget {
         SpanTarget {start:endpoint(start,0),end:endpoint(end,1)}
     }
@@ -393,7 +410,18 @@ mod exp004_tests {
         let evidence_start=Tensor::<3>::zeros([1,3,3],&device).require_grad();
         let evidence_end=Tensor::<3>::zeros([1,3,3],&device).require_grad();
         let tensors=targets.tensors(&device);
-        let mut loss=super::super::relation_loss(relation.clone(),&tensors,1.0)
+        let circuit=crate::joint_circuit::JointCircuitConfig::new(2,3).with_states(1).init(&device);
+        let supplied=crate::joint_circuit::CircuitEvidence::empty(1,3,&device);
+        let call=circuit.call(Tensor::zeros([1,3,2],&device),relation.clone(),&pointer.token,
+            &circuit.endpoint_tables(&context),&plan.tensors(&device).slot_valid,&supplied);
+        let mut owners=Vec::new();let mut values=Vec::new();
+        for matched in &matching.matches {
+            owners.push(matched.query as i64);
+            values.extend([gold[matched.gold].label as i64,matched.subject.start.token as i64,matched.subject.end.token as i64,
+                matched.object.start.token as i64,matched.object.end.token as i64]);
+        }
+        let events=crate::joint_circuit::JointGoldEvents::from_host_weighted(owners,values,vec![0,1],vec![true;10],2,vec![0.5;2],&device);
+        let mut loss=call.joint_nll_from_call(&events,&supplied).0
             +super::super::evidence_loss(evidence_start.clone(),evidence_end.clone(),&tensors);
         for field in head.loss_fields(&pointer,&PointerState::masked(&context),&context,&pointer_targets) {
             loss=loss+field.mean();
@@ -422,7 +450,7 @@ mod exp004_tests {
     #[test]
     fn exp004_overflow_and_unavailable_gold_add_no_loss() {
         let device=Device::ndarray().autodiff();
-        let (plan,_,_)=fixture("ab",&[(0,1),(1,2)],2,&device);
+        let (plan,context,_)=fixture("ab",&[(0,1),(1,2)],2,&device);
         let values=vec![0.0f32,-1.0,-2.0,-100.0,0.0,-2.0,-100.0,-100.0];
         let mut gold=vec![
             QueryGold {label:1,subject:vec![span(0,0)],object:vec![span(1,1)],evidence:vec![]},
@@ -432,7 +460,17 @@ mod exp004_tests {
             let matching=match_queries(gold,&[0,1],|query,label|-f64::from(values[query*4+label]),|_,_,_|0.0).unwrap();
             let targets=RelationTargets::from_queries(&plan,&supervision(&matching,gold,2),4,0);
             let relation=Tensor::<3>::from_data(TensorData::new(values.clone(),[1,2,4]),&device).require_grad();
-            let loss=super::super::relation_loss(relation.clone(),&targets.tensors(&device),1.0);
+            let mut circuit=crate::joint_circuit::JointCircuitConfig::new(2,4).with_states(1).init(&device);
+            circuit.relation_table=burn::module::Param::from_tensor(Tensor::zeros([4,1],&device));
+            let supplied=crate::joint_circuit::CircuitEvidence::empty(1,2,&device);
+            let pointer=PointerLogits::empty(1,2,&context);
+            let call=circuit.call(Tensor::zeros([1,2,2],&device),relation.clone(),&pointer.token,
+                &circuit.endpoint_tables(&context),&plan.tensors(&device).slot_valid,&supplied);
+            let owners=matching.matches.iter().map(|matched|matched.query as i64).collect::<Vec<_>>();
+            let values=owners.iter().flat_map(|&owner|[targets.label(owner as usize) as i64,0,0,0,0]).collect();
+            let events=crate::joint_circuit::JointGoldEvents::from_host_weighted(owners,values,vec![0,1],
+                vec![true,false,false,false,false].repeat(2),2,vec![0.5;2],&device);
+            let loss=call.joint_nll_from_call(&events,&supplied).0;
             let scalar=host(&loss)[0];
             let gradient=host(&relation.grad(&loss.backward()).unwrap());
             (matching,scalar,gradient)
@@ -489,13 +527,13 @@ mod exp004_tests {
         let exact=SpanTarget {start:endpoint(0,0),end:endpoint(0,2)};
         let equivalent=SpanTarget {start:endpoint(0,0),end:endpoint(1,0)};
         let document=|mentions,queries|MentionBoundaryDocument {row:0,queries:(0,queries),mentions};
-        let loss=mention_boundary_loss(&head,&pointer,&context,&[document(vec![vec![exact]],2)],&device);
+        let loss=coverage_loss(&head,&pointer,&context,&[document(vec![vec![exact]],2)],&device);
         assert!((host(&loss)[0]-(36.0f32).ln()).abs()<1e-5);
-        let one_query=mention_boundary_loss(&head,&pointer,&context,&[document(vec![vec![exact]],1)],&device);
+        let one_query=coverage_loss(&head,&pointer,&context,&[document(vec![vec![exact]],1)],&device);
         assert!((host(&loss)[0]-host(&one_query)[0]).abs()<1e-5);
-        let duplicates=mention_boundary_loss(&head,&pointer,&context,&[document(vec![vec![exact,exact]],2)],&device);
+        let duplicates=coverage_loss(&head,&pointer,&context,&[document(vec![vec![exact,exact]],2)],&device);
         assert!((host(&loss)[0]-host(&duplicates)[0]).abs()<1e-5);
-        let alternatives=mention_boundary_loss(&head,&pointer,&context,&[document(vec![vec![exact,equivalent]],2)],&device);
+        let alternatives=coverage_loss(&head,&pointer,&context,&[document(vec![vec![exact,equivalent]],2)],&device);
         assert!((host(&alternatives)[0]-(18.0f32).ln()).abs()<1e-5);
         let gradients=loss.backward();
         for field in 0..4 {
@@ -506,9 +544,9 @@ mod exp004_tests {
             assert!(token_grad.iter().any(|value|value.abs()>1e-6));
             assert!(byte_grad.iter().any(|value|value.abs()>1e-6));
         }
-        let absent=mention_boundary_loss(&head,&pointer,&context,&[document(vec![vec![]],2)],&device);
+        let absent=coverage_loss(&head,&pointer,&context,&[document(vec![vec![]],2)],&device);
         assert_eq!(host(&absent),vec![0.0]);
-        assert_eq!(host(&mention_boundary_loss(&head,&pointer,&context,&[],&device)),vec![0.0]);
+        assert_eq!(host(&coverage_loss(&head,&pointer,&context,&[],&device)),vec![0.0]);
     }
 
     #[test]
@@ -536,7 +574,7 @@ mod exp004_tests {
         let device=Device::ndarray();
         let (_,context,head)=fixture("a a",&[(0,1),(2,3)],2,&device);
         let pointer=PointerLogits::empty(1,2,&context);
-        let loss=mention_boundary_loss(&head,&pointer,&context,
+        let loss=coverage_loss(&head,&pointer,&context,
             &[MentionBoundaryDocument {row:0,queries:(0,2),mentions:vec![vec![span(0,0)],vec![],vec![span(1,1)]]}],&device);
         assert!((host(&loss)[0]-(36.0f32).ln()).abs()<1e-5);
     }
@@ -548,7 +586,7 @@ mod exp004_tests {
         let (_,context,head)=fixture("a a",&[(0,1),(2,3)],2,&device);
         let pointer=PointerLogits::empty(1,2,&context);
         let documents=[MentionBoundaryDocument {row:0,queries:(0,2),mentions:vec![vec![span(0,0),span(1,1)]]}];
-        let _=mention_boundary_loss(&head,&pointer,&context,&documents,&device);
+        let _=coverage_loss(&head,&pointer,&context,&documents,&device);
     }
 
     #[test]

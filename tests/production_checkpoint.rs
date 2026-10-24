@@ -1,10 +1,6 @@
 //! Production checkpoint, optimizer continuation, phase selection and resume-policy regressions.
 //! Adam continuation runs on the CPU; its ignored CUDA variant runs only with an explicit GPU opt-in.
-mod common;
-#[path = "common/resume.rs"]
-mod resume;
-#[path = "../src/test_support.rs"]
-mod test_support;
+use super::{common, resume, test_support};
 
 use burn::optim::{AdamWConfig, GradientsParams, ModuleOptimizer};
 use diffusion_relation_extractor::{OntologyConfig, RelationExtractor, RelationExtractorConfig, TextConfig, TokenizerFiles, fixture_tokenizer_config, load_bundle};

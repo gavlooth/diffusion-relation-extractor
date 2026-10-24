@@ -170,6 +170,87 @@ fn select_add_sort_kernel<I: Numeric>(
     output.write(pair + pos - own_start + low - other_start, u32::cast_from(source));
 }
 
+// A lower bound for every destination also supplies the end of its previous segment.
+// The final entry excludes all selected-axis indices outside the destination extent.
+#[cube(launch, address_type = "dynamic")]
+fn select_add_segments_kernel<I: Numeric>(
+    positions: LinearView<'_, u32>,
+    indices: LinearView<'_, I>,
+    mut starts: cubecl::std::tensor::layout::linear::LinearViewMut<'_, u32>,
+    #[define(I)] _dtype: ElemType,
+) {
+    let destination = ABSOLUTE_POS;
+    if destination >= starts.shape() { terminate!(); }
+    let mut low = 0;
+    let mut high = positions.shape();
+    while low < high {
+        let mid = low + (high - low) / 2;
+        let source = usize::cast_from(positions.read(mid));
+        let key = usize::cast_from(indices.read(source));
+        if key < destination {
+            low = mid + 1;
+        } else {
+            high = mid;
+        }
+    }
+    starts.write(destination, u32::cast_from(low));
+}
+
+// Each destination/unit pair has one writer and visits only its own contributors.
+// Padding the unit extent to a block boundary keeps every block within one destination.
+#[cube(launch, address_type = "dynamic")]
+fn select_add_segmented_kernel<I: Numeric>(
+    tensor: &mut Tensor<f32>,
+    positions: LinearView<'_, u32>,
+    starts: LinearView<'_, u32>,
+    indices: LinearView<'_, I>,
+    value: &Tensor<f32>,
+    value_shape: Sequence<FastDivmod<usize>>,
+    working_units: usize,
+    padded_units: usize,
+    #[comptime] axis: usize,
+    #[define(I)] _dtype: ElemType,
+) {
+    let destination = ABSOLUTE_POS / padded_units;
+    let unit = ABSOLUTE_POS % padded_units;
+    if destination >= tensor.shape(axis) || unit >= working_units { terminate!(); }
+    let invalid_indices = usize::cast_from(starts.read(tensor.shape(axis))) != positions.shape();
+    if invalid_indices && destination != 0 { terminate!(); }
+    let start = usize::cast_from(starts.read(destination));
+    let end = usize::cast_from(starts.read(destination + 1));
+    // Do not even rewrite untouched values: retain signed zero and NaN payloads.
+    if !invalid_indices && start == end { terminate!(); }
+    let mut offset = unit;
+    let mut offset_tensor = destination * tensor.stride(axis);
+    let mut offset_value = 0;
+    #[unroll]
+    for i in 0..value_shape.len().comptime() {
+        let i = value_shape.len().comptime() - i - 1;
+        if i != axis {
+            let (rem, local_pos) = value_shape[i].div_mod(offset);
+            offset = rem;
+            offset_tensor += local_pos * tensor.stride(i);
+            offset_value += local_pos * value.stride(i);
+        }
+    }
+    if invalid_indices {
+        // Preserve the original checked flat-address behavior, including inner axes.
+        // Only destination zero's workers run this original-order serial loop.
+        for i in 0..value.shape(axis) {
+            let target = usize::cast_from(indices.read(i)) * tensor.stride(axis) + offset_tensor;
+            let sum = tensor[target] + value[offset_value + i * value.stride(axis)];
+            write_checked(tensor.as_mut_slice(), target, sum);
+        }
+        terminate!();
+    }
+    let mut sum = tensor[offset_tensor];
+    for pos in start..end {
+        let source = usize::cast_from(positions.read(pos));
+        sum += value[offset_value + source * value.stride(axis)];
+    }
+    tensor[offset_tensor] = sum;
+}
+
 #[cube(launch, address_type = "dynamic")]
 fn select_add_values_kernel(
     positions: LinearView<'_, u32>,
@@ -253,6 +334,63 @@ fn select_add_apply_kernel<I: Numeric>(
     tensor[target] += sums.read(ABSOLUTE_POS);
 }
 
+fn select_add_sorted_positions(indices: &CubeTensor, updates: usize) -> CubeTensor {
+    let client = &indices.client;
+    let allocate = || empty_device_dtype(client.clone(), indices.device.clone(), Shape::new([updates]), DType::U32);
+    let mut positions = allocate();
+    let mut positions_out = allocate();
+    let cube_dim = CubeDim::new(client, updates);
+    let cube_count = calculate_cube_count_elemwise(client, updates, cube_dim);
+    let dtype = dtype_to_storage_type(indices.dtype);
+    let sort_address_type = address_type!(positions, positions_out).max(indices.required_address_type());
+    select_add_positions_kernel::launch(client, cube_count.clone(), cube_dim,
+        address_type!(positions), positions.clone().into_linear_view());
+    let mut width = 1;
+    while width < updates {
+        select_add_sort_kernel::launch(client, cube_count.clone(), cube_dim,
+            sort_address_type,
+            positions.clone().into_linear_view(), positions_out.clone().into_linear_view(),
+            indices.clone().into_linear_view(), width, dtype);
+        core::mem::swap(&mut positions, &mut positions_out);
+        width *= 2;
+    }
+    positions
+}
+
+fn select_add_wide(
+    tensor: CubeTensor,
+    dim: usize,
+    indices: CubeTensor,
+    value: CubeTensor,
+) -> CubeTensor {
+    let tensor = if tensor.can_mut() && tensor.is_nonoverlapping() { tensor } else { tensor.copy() };
+    let client = &tensor.client;
+    let destinations = tensor.meta.shape()[dim];
+    let units = tensor.meta.num_elements() / destinations;
+    let positions = select_add_sorted_positions(&indices, value.meta.shape()[dim]);
+    let starts = empty_device_dtype(client.clone(), tensor.device.clone(),
+        Shape::new([destinations + 1]), DType::U32);
+    let cube_dim = CubeDim::new(client, destinations + 1);
+    let dtype = dtype_to_storage_type(indices.dtype);
+    select_add_segments_kernel::launch(client,
+        calculate_cube_count_elemwise(client, destinations + 1, cube_dim), cube_dim,
+        address_type!(positions, indices, starts), positions.clone().into_linear_view(),
+        indices.clone().into_linear_view(), starts.clone().into_linear_view(),
+        dtype);
+    let tile = units.min(256).next_power_of_two();
+    let padded_units = units.div_ceil(tile) * tile;
+    let launch_elements = destinations * padded_units;
+    let address_type = address_type!(tensor, positions, starts, indices, value)
+        .max(AddressType::from_len(launch_elements));
+    let cube_dim = CubeDim::new_1d(tile as u32);
+    select_add_segmented_kernel::launch(client,
+        calculate_cube_count_elemwise(client, launch_elements, cube_dim), cube_dim,
+        address_type, tensor.clone().into_tensor_arg(),
+        positions.into_linear_view(), starts.into_linear_view(), indices.into_linear_view(),
+        value.clone().into_tensor_arg(), shape_divmod(&value), units, padded_units, dim, dtype);
+    tensor
+}
+
 fn select_add_parallel(
     tensor: CubeTensor,
     dim: usize,
@@ -282,22 +420,7 @@ fn select_add_parallel(
             shape_divmod(&tensor), units, dim);
     } else {
         let allocate = |shape, dtype| empty_device_dtype(client.clone(), tensor.device.clone(), shape, dtype);
-        let mut positions = allocate(Shape::new([updates]), DType::U32);
-        let mut positions_out = allocate(Shape::new([updates]), DType::U32);
-        let cube_dim = CubeDim::new(&client, updates);
-        let cube_count = calculate_cube_count_elemwise(&client, updates, cube_dim);
-        select_add_positions_kernel::launch(&client, cube_count.clone(), cube_dim,
-            address_type!(positions), positions.clone().into_linear_view());
-        let mut width = 1;
-        while width < updates {
-            select_add_sort_kernel::launch(&client, cube_count.clone(), cube_dim,
-                address_type!(positions, positions_out, indices),
-                positions.clone().into_linear_view(), positions_out.clone().into_linear_view(),
-                indices.clone().into_linear_view(), width, dtype);
-            core::mem::swap(&mut positions, &mut positions_out);
-            width *= 2;
-        }
-        drop(positions_out);
+        let positions = select_add_sorted_positions(&indices, updates);
         let elements = updates * units;
         let mut sums = allocate(Shape::new([elements]), DType::F32);
         let mut sums_out = allocate(Shape::new([elements]), DType::F32);
@@ -331,6 +454,9 @@ fn select_assign_op<Op: BinaryOpFamily>(
     indices: CubeTensor,
     value: CubeTensor,
 ) -> CubeTensor {
+    if tensor.meta.num_elements() == 0 || value.meta.num_elements() == 0 {
+        return tensor;
+    }
     let tensor = match tensor.can_mut() && tensor.is_nonoverlapping() {
         true => tensor,
         false => tensor.copy(),
@@ -370,13 +496,20 @@ pub(crate) fn select_assign(
     value: CubeTensor,
     is_bool: bool,
 ) -> CubeTensor {
+    if tensor.meta.num_elements() == 0 || value.meta.num_elements() == 0 {
+        return tensor;
+    }
     let updates = value.meta.shape()[dim];
     let units = tensor.meta.num_elements() / tensor.meta.shape()[dim];
-    if !is_bool && tensor.dtype == DType::F32 && updates >= 1024 && units > 0 && units < 32
+    if !is_bool && tensor.dtype == DType::F32 && updates >= 1024 && units > 0
         && updates <= u32::MAX as usize
         && tensor.client.properties().hardware.num_cpu_cores.is_none()
     {
-        return select_add_parallel(tensor, dim, indices, value);
+        return if units >= 32 {
+            select_add_wide(tensor, dim, indices, value)
+        } else {
+            select_add_parallel(tensor, dim, indices, value)
+        };
     }
     match is_bool {
         true => select_assign_op::<OrOp>(tensor, dim, indices, value),

@@ -27,104 +27,113 @@ Burn 0.22 implementation of the source-anchored multilingual diffusion relation 
   `scripts/prod_service.py install|start|status|stop|watch` controls the persistent user service. See
   [`docs/benchmarks/prod_training.md`](docs/benchmarks/prod_training.md) for the data policy, commands and
   measured run settings.
-  Spark production started2026-10-15 at11:57UTC as `dre-prod-training.service`; do not start a second GPU process
-  while it is active. Check it with `./scripts/remote.sh python3 scripts/prod_service.py status`.
+  The recorded 15 October service launch is historical, not a v6 deployment. The Codpula
+  cutover launches nothing; its verification, fresh import smoke and deployment await Main.
 
 ## Extraction and grounded outputs
 
-The default proposed mode refines length-scaled relation queries against the full source, not a
-candidate entity shortlist. A learned joint scorer chooses a valid start/end pair or NONE from
-65 options for each subject and object. In-piece UTF-8 byte offsets preserve exact raw boundaries.
-Supplied boundaries and entity IDs remain observed and fixed in provided mode. Observed roles
-skip candidate generation, learned byte prediction and boundary scoring: their downstream span
-and byte probabilities are one, NONE probability and entropies zero (or NONE probability one
-for an observed NONE). Their source-span pooling remains differentiable during training.
+Production A5 v6 encodes once and runs the query-independent mention head once. Calls **1–3**
+jointly sample source endpoints using the K64 circuit with relation marginalized. Exact
+absolute-dependence scores select endpointwise absorbing commitments (`δ < 0.05` nats);
+if none qualifies one minimum commits, and the third-call cap commits all remaining endpoints.
+Supplied/committed fields are hard-visible; deferred fields remain masked with no proposal leakage.
+Each committed endpoint retains its legal UTF-8 byte argmax and actual writing round.
+Incoherent complete roles do not become invented or repaired mentions.
 
-`RefinementDecider` runs eight real rounds on every query. It keeps an editable proposal separate
-from a retained answer: acceptance/replacement chooses what to retain, while paired keep/remask
-estimates choose whether hiding a field will improve the next proposal. Remasking hides retained
-input without deleting its answer. Training explores alternative actions with independent 0.05
-flips and learns only from the action taken; extraction is deterministic. Round eight still
-accepts/replaces, but has no remasking action. There is no settled-slot freezing or early exit.
-See [the refinement contract](docs/references/refinement.md).
+After call 3, merge head proposals with complete coherent committed spans, link once, select
+the existing maximum 32 predicted entities/document, and freeze the bank. Gold/provided banks
+are not capped. Calls **4–10** use all ordered fixed-bank entity pairs with supplied endpoints.
+Only R is active, so it commits immediately in call 4 and never revises; later calls remain for
+recurrent deep supervision, evidence/output heads and current confidence. Genuine provided-entity
+inference uses ten calls in one layout and commits R on its first call. The explicitly labelled
+equal-eight-call diagnostic uses this same policy, not historical A3 remasking.
 
-The learned fact head's sigmoid decides whether to emit a fact. For an unretained relation,
-a `NO_RELATION` posterior preference cannot independently discard a fact accepted by that head.
-A retained positive label is fixed but may be rejected; retained `NO_RELATION` has no fact row.
-Learned duplicate links form components whose highest-fact-probability representative survives; learned same-entity links form
-proposed entity groups. Equal text or equal byte intervals do not themselves link or deduplicate
-outputs. All valid boundary mentions remain in the entity inventory, including those belonging to
-queries whose fact head declines to emit.
-Final energy factors use compact document-local learned groups; group IDs from other source rows
-or cached refinement rounds never become indices into that document's entity facts.
+Proposal randomness is explicit and replayable by stable source/document, logical query,
+global round and field, using `train.sampling_seed` at inference and persisted resume/update/
+occurrence keys in training. Padding, packed rows, chunks and retries do not change proposal draws.
+Proposals use exact circuit conditional inverse-CDF sampling, never sequential argmax.
 
-Mandatory frozen ontology rules are always enforced after learned grouping and duplicate selection.
-They may choose another positive predicate only for an unretained label; a retained label may
-be rejected but not silently changed. The configured limited search reports its hard-valid
-priority fallback explicitly; it does not establish global infeasibility.
-Energy can be switched on or off, but neither a CLI switch nor an external rule-file replacement can disable the bundled hard rules.
+The learned Fact head decides emission, duplicate links select representatives, and same-entity
+links form groups. A sampled committed label may be rejected but not silently replaced.
+Committed `NO_RELATION` stays no fact. Mandatory frozen ontology constraints remain on;
+energy is optional but cannot disable those rules. Equal text alone does not link entities.
+Every fact preserves selected exact raw byte spans and their membership in referenced groups.
 
-Energy reranking gives each source document its own stream initialized from `sampling_seed`.
-That stream advances across candidates in query/label order, skipping forbidden retained labels.
-Cached-round validation readouts therefore sample the same final candidates as single-document
-extraction; earlier rounds and other documents cannot shift its draws.
+`raw_score`, relation entropy/margin features, duplicate features, slot diagnostics and calibration
+always use the **last-call circuit `P(R | exact selected endpoint tokens)`**, excluding R's own
+commitment. The committed sampled label stays fixed even if that current distribution changes.
+There is no writing-call raw posterior cache/override/fallback. `fact_probability` remains the
+raw learned fact-correctness sigmoid; primary JSON stays `uncalibrated_fact_head` without a
+fitted Fact-head confidence. Relation-temperature reports remain diagnostics, not changed labels.
 
-Every relation carries its actual `subject_span` and `object_span` in raw bytes. Its entity-group
-references are separate from those selected mentions; every group's `mentions` list preserves its
-member intervals. Grounding checks UTF-8 boundaries and membership of each fact span in its
-referenced group. `fact_probability` is the raw learned fact-correctness score; `raw_score` is the
-selected predicate's relation probability (from its writing call when retained). No temperature is fitted to the output heads,
-so primary JSON reports `calibration_status: "uncalibrated_fact_head"` and omits `confidence`.
-Optional relation-temperature distributions are report diagnostics only.
+Source bytes/token IDs stay immutable. Supplied endpoint token/byte choices stay exact, bypass
+learned boundary generation/scoring, and retain their existing differentiable source pooling.
+Impossible circuit evidence has zero mass: no fabricated one-hot/uniform posterior, commitment
+or valid fact. Valid impossible supervised gold has infinite NLL, not zero loss; unknown/padded/
+zero-weight supervision is excluded before gathers. Existing invalid/nonfinite handling remains.
 
-`--report` includes query decisions, raw fact scores, selected boundary options, predicted duplicate
-and entity links, group membership, hard repairs, actual six-field remask rates, exploration
-flips, and four-field acceptance/replacement/retention counts across eight live calls. It observes
-the same decisions as ordinary extraction. Runtime controls are `--energy on|off`; the retired `--guidance` and `--constraint-spec`
-options are rejected.
-Entries in `boundary_selected_options` are null for supplied roles and hold an actual 65-option
-index only for learned roles; an observed span never gets a synthetic candidate index.
-Probability-range failures are errors, never clamped scores. Learned-head errors identify the
-head and first invalid value/index; invalid emitted relation scores identify the query and
-predicate. Production validation captures the current model, Adam and loader state and stops
-on the marked error instead of retrying inference or restarting past it.
-Set `DRE_DEBUG_INVALID_FACT_INPUTS=1` to inspect the stored nine Fact feature groups at the
-first invalid Fact output row. This debug-only path runs **after** the ordinary head has failed:
-it reports group dimensions, nonfinite positions/values and query context without recomputing
-feature producers or adding input-readback barriers to healthy inference.
-It also records the actual token-probability rows and outside masks, host FP64 entropy
-references, and fully-observed-role metadata; it does not replay the pointer producer.
-Entropy selects zero mass before taking the log, without clamping positive probabilities.
-Metadata-invalid token channels are selected to zero before arithmetic. Supplied pointer fields
-have exact zero entropy from their observation flags, including partially observed roles;
-unobserved fields use their actual terminal distributions and retain invalid values as errors.
+All ten training calls optimize direct full/partial-event conditional joint NLL. Span matching
+is fixed from the first call; known relation labels receive span-call gradients even though R is
+inference-latent. Pair calls condition on supplied bank endpoints, not sampled R. Likelihood
+evidence is supplied-only, deliberately distinct from commitment evidence. Neural potential
+gradients of observed fields are masked before local normalization, while gates/tables remain
+trainable. The joint component sums all calls with logical-batch **`/10D`** and within-document/
+phase query/class weights. Policy `a5_uniform_round_joint_nll_v1` explicitly records equal-round
+weighting as an adaptation, **not a continuous masking ELBO**.
 
-If visible circuit evidence has zero probability mass, refinement and boundary candidate
-normalization preserve the previous soft distribution rather than applying softmax to all `-inf`.
-Chosen spans with zero circuit mass receive finite uniform relation features but no fact row,
-so no arbitrary positive predicate can be emitted. `output_diagnostics.zero_mass_relation`
-counts those omitted queries separately from retained `NO_RELATION` queries. Positive-mass
-rows keep the same probability arithmetic.
+Independent production relation/token CE, the old factorized correction, and all A3 learned
+acceptance/replacement/keep/remask/exploration parameters/objectives are removed. Conditional
+byte, evidence, mention (weight 0.2), circuit-marginal mention coverage, boundary/fact/duplicate/
+linker/energy and phase-1 tasks retain their specified behavior. See the exact equations and
+complete paper-deviation register in [joint_circuit.md](docs/references/joint_circuit.md), and
+the [current A5 architecture/import](docs/references/a5_mentions_first.md).
 
-Debug builds check host-built gather/scatter indices against the physical source axis and GPU
-`i32` range before upload, and verify cached-round batch/query padding metadata before stacking.
-These checks do not introduce GPU index-value readbacks.
+Native production bundles require `learned_output_heads_v6`, model
+`multilingual_diffusion_relation_extractor_exp004_a5_codpula`, posterior policy version 11,
+K64/leaf c=8, threshold 0.05 and neural-potential temperature 1. Native v4/v5 loads are rejected.
+The nongrown synthetic/baseline factory has a distinct `codpula_diagnostic` identity. It keeps
+one full-source-query layout (up to five active fields, cap eight), or singleton R with supplied
+endpoints. Its separately hashed layout is diagnostic, not production A5's three-plus-seven chain.
 
-Native bundles require `learned_output_heads_v3`. To import a verified v2 bundle without training:
+To import **without launching training**:
 
 ```sh
-prod_train --import-v2 SOURCE_BUNDLE NEW_OUTPUT_DIRECTORY
+prod_train --import-v4 SOURCE_A4_STEP8700 NEW_OUTPUT_DIRECTORY
 ```
 
-The destination must be new and outside the source bundle. The importer writes `latest/` and
-`refinement_import.json`, preserves compatible weights, Adam state, loader position and the token/LR
-schedule, and initializes only the replacement decider and retained-context markers. It does not
-restart a service or rewarm the learning rate. A pending v2 non-finite-gradient record moves into
-`refinement_import.json` instead of the v3 resume state: the loader is unchanged, so the first v3
-update recomputes that same batch with its own attempt and single retry. Cumulative counters are kept.
+The destination must not exist and must be outside the immutable source. Both checksummed
+`manifest.optimizer_steps` and `resume.next_step` must equal **8700**, with a recorded actual
+phase-1 finish and no pending nonfinite record. The import-only A4 schema checks every original
+tensor's name/shape/dtype/unique ID and Adam record, rather than loading A4 into the v6 module.
+All source checksums, including discarded calibration, are verified.
+
+Preserve compatible source parameter bytes/IDs/moments/counters and the original loader, token,
+RNG/update and LR history, subject to the approved encoder remap. Remove decider/retained-marker
+namespaces and states. Reinitialize the entire old circuit with fresh K64 IDs/lazy-zero Adam
+states. Extend **only** the denoiser step embedding 8×512→10×512 (1,024 added weights), preserving
+rows/ID/counter and appending row-7 copies with zero new moment rows. Keep approved A5 encoder/
+mention initialization, training-only capacity inventory, bank curriculum and continuation LR.
+The report separates retained, removed, reinitialized, extended and new-growth tensors and records
+the source manifest checksum and policies. No superseded A5 weights/state/calibration are reused.
+Earlier import routes precisely reject unsupported source architectures. Deployment/tests remain
+pending until the integrating owner records actual results; historical run notes stay historical.
 
 
 ## Native validation
+
+Production training sets its cohort size with the top-level `validation_per_shard` field in
+`options.json` (default `8` per native shard). To use a smaller cohort, set it to a positive
+integer such as `2` and supply a **new** `experiment_start` request with a separate copied
+source checkpoint, a reason and the remaining token budget. An ordinary resume, an already
+applied request, or `phase2_restart` alone cannot change this field. The restart records the
+old/new values in `ScheduleChange.old_options.validation_per_shard` and
+`ScheduleChange.new_options.validation_per_shard`, clears the old validation identity and
+all cohort-dependent F1 selection state, and calculates the new identity at startup.
+An existing `best/` from another cohort is not compared with the new results.
+F1-bearing training, evaluation, best-checkpoint and completion records include
+`native_validation_documents`, `validation_per_shard` and `validation_identity`; checked
+diagnostic records separately include `checked_diagnostic_documents`. Compare F1 only
+within the same cohort identity and native document count.
 
 On the Spark, after reserving its sole GPU with the training owner:
 
@@ -150,13 +159,12 @@ It uses the same worker control but never produces per-round gold curves or cont
 native cohorts, calibration, fitting or champion selection. The native entry still rejects
 non-validation split metadata; checked records are neither filtered nor relabelled as validation.
 
-Validation also reports strict proposed F1 after each of the eight refinement rounds. The four
-output heads read cached executed rounds in one batch; they never feed back into refinement or
-trigger another encoder/denoiser pass. When the whole episode stops early, later curve points
-reuse its final lightweight readout. Throughput counts source tokens once and includes this
-validation-only readout time. Per-field remask rates divide actual visibility resets by active,
-real, unobserved fields before that round; a round with no eligible execution has a null rate,
-not zero. Mean settled round excludes censored slots, which are reported separately.
+Validation can read actual cached call outputs without another encoder/denoiser pass.
+Reports must label the span/pair layout and global call index, endpointwise commitment/
+provenance, zero-mass exclusions and current conditional confidence. A5 has three span and seven
+pair calls, with immediate singleton relation commitment; these are not historical acceptance/
+replacement/remask curves. Throughput counts source tokens once and includes optional
+downstream diagnostic readout work.
 
 Use `compare_modes --control A.json --treatment B.json --output PAIRED.json` for CPU-only paired
 document comparisons with matching evaluator, cohort and query-count rule. See the benchmark
@@ -164,6 +172,32 @@ documents for immutable historical measurements; results from an older output po
 describe the current heads.
 
 ## CPU checks and diagnostic tools
+
+Development and test profiles keep filename/line-number debug information without full
+type/variable debug data. Workspace code uses optimization level 1 and dependencies use
+level 2; debug assertions and integer-overflow checks remain enabled. No manual
+`CARGO_PROFILE_DEV_DEBUG` or `CARGO_PROFILE_TEST_DEBUG` settings are needed. The release
+profile and production `prod_train`/`eval_modes` build settings are unchanged.
+Stable Rust already uses bundled lld on local `x86_64-unknown-linux-gnu`; the separate
+Spark aarch64 linker configuration is unchanged.
+
+Root and `dre-relations` integration suites each use one `integration` binary. Former
+target names are module filters, and exact test names include that module prefix:
+
+```sh
+cargo test --workspace --no-run
+cargo test --lib a5_ -- --test-threads=1
+cargo test -p diffusion-relation-extractor --test integration -- --test-threads=1
+cargo test -p dre-relations --test integration -- --test-threads=1
+cargo test --test integration production_data::
+cargo test --test integration production_checkpoint::production_optimizer_and_atomic_bundles_resume_exactly -- --exact --test-threads=1
+```
+
+The former test source files and fixtures stay in place; `tests/integration/main.rs`
+lists their modules explicitly. Crates with a single integration target keep it.
+`.cargo/config.toml` keeps tests serial (`RUST_TEST_THREADS=1`) for process-global
+environment/RNG behavior. CPU-default subprocess tests re-execute their exact
+module-qualified name in the same merged binary.
 
 Encoder configurations reject `max_tokens` above the shared attention rotary-table
 length (4096). Training, calibration, and gradient replay require the tokenizer's
@@ -175,23 +209,38 @@ twins are ignored with `Spark CUDA; requires DRE_TEST_GPU=1`; running them requi
 both `--ignored` and `DRE_TEST_GPU=1`. `scripts/cuda_gates.sh` selects the ignored CUDA
 tests separately from the ordinary CPU twins.
 
-Six native optimizer restore tests run their bodies in isolated ndarray child
-processes: Burn 0.22 restores Adam tensors on `Device::default()` and has no explicit
-restore-device argument. The helper sets `BURN_DEVICE=ndarray` only for the child,
-leaving the calling shell, other tests, and `cargo run` device selection unchanged.
-No environment variable is needed:
+Native optimizer restore tests use isolated ndarray child processes: Burn 0.22 restores Adam
+tensors on `Device::default()` and has no explicit restore-device argument. The helper sets
+`BURN_DEVICE=ndarray` only for the child, leaving shell/other-test/device selection unchanged.
+Suggested CPU import checks for Main, after all slices land:
 
 ```sh
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
-  CUBECL_ENVIRONMENT=local-import-cpu cargo test --lib production_import::
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
-  CUBECL_ENVIRONMENT=local-pair-freeze-cpu cargo test --lib pair_freeze_tests::
+CUBECL_ENVIRONMENT=local-import-cpu cargo test --lib production_import::
+CUBECL_ENVIRONMENT=local-pair-freeze-cpu cargo test --lib pair_freeze_tests::
 ```
 
-These commands use the default feature set, not `--features cuda`; they do not run
-the CUDA-only import regression. Existing explicit bundle imports remain supported
-for immutable older source bundles. Their step and schema checks are intentional;
-ordinary resume does not perform a migration.
+These commands use the default features, not CUDA, and are suggestions rather than results.
+The only supported historical production cutover is explicit A4 step-8700 to v6/K64 import.
+Ordinary resume never migrates architecture or fills missing legacy fields.
+
+A5 training groups size-sorted pair rows within each physical microbatch and runs
+one shared seven-round chain per group. It minimizes group count, then padded
+slot count; each group and the entire physical microbatch use at most
+`real + 128 * nonempty_rows` slots or at most `1.25 * real`.
+Cached source banks keep original row order and use slice views for contiguous groups;
+graph/source attention remains document-local, and all losses and host RNG streams
+retain their per-document normalization and draw order. Gold/provided banks remain
+uncapped. Fixed pair-chain head preparation is shared across its seven rounds.
+Training dropout remains active at p=0.1. Grouping changes device-global dropout
+draw assignment, not the Bernoulli law; retries/resume replay the new layout from
+the same step seed. The layout-equivalence CPU test uses dropout disabled and
+compares three unequal pair rows, a packed multi-document row, round values/decisions,
+exact host RNG, and FP32 source/model gradients.
+A separate active-dropout test requires exact seeded batched replay.
+
+```sh
+CARGO_BUILD_JOBS=8 cargo test --lib exp004_a5_grouped_pair_rows_ -- --nocapture --test-threads=1
+```
 
 `scripts/nan_repro.py run` requires stopped production for full-model replay.
 Its small `regression` action instead requires an explicit GPU window and defaults

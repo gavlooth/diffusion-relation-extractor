@@ -88,7 +88,7 @@ fn exp004_query_formula_and_entity_independent_plan_cpu() {
 #[test]
 fn exp004_unicode_inpiece_decode_and_none_cpu() {
     let device = Device::ndarray();
-    let (_, _, context, head) = fixture(&device);
+    let (plan, _, context, head) = fixture(&device);
     assert!(context.endpoints(0, 0, 2).is_empty(), "inside é is not a UTF-8 boundary");
     assert!(context.endpoints(0, 0, 1).contains(&endpoint(1, 0)), "empty byte-fallback covers retain their exact offset");
     assert!(context.endpoints(0, 1, 4).contains(&endpoint(6, 1)), "in-piece combining-character start is retained");
@@ -109,7 +109,19 @@ fn exp004_unicode_inpiece_decode_and_none_cpu() {
         }
     }
     let schedule = dre_relations::DenoiseSchedule {steps: 8, eta: 0.5, temperature: 1.0, slot_chunk: 2};
-    let next = state.update(&logits, &schedule);
+    let model=AnnotationDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_labels(3).with_circuit_states(2).init(&device);
+    let slots=plan.tensors(&device);
+    let annotations=dre_relations::SoftState::initial(&plan,&slots,3,None,&device);
+    let supplied=state.circuit_evidence(&slots.slot_valid);
+    let mut commit=dre_relations::CommitState::empty(2,3,&device);
+    let step=dre_relations::PointerStepOutput {annotations:dre_relations::StepOutput {
+        relation:Tensor::zeros([2,3,3],&device),evidence_start:Tensor::zeros([2,3,10],&device),
+        evidence_end:Tensor::zeros([2,3,10],&device)},pointers:logits.clone(),hidden:Tensor::zeros([2,3,4],&device)};
+    let tables=model.joint_circuit.endpoint_tables(&context);
+    let next=dre_relations::diffusion_scheduler::refinement_transition_window(&annotations,&state,step,&mut commit,
+        &context,&model,&tables,&supplied,&schedule,0,&slots.slot_valid,0,&Tensor::zeros([2,3,5],&device),
+        false,dre_relations::diffusion_scheduler::RefinementWindow::full(8)).pointers;
     for field in 0..POINTER_FIELDS {assert_eq!(&host(&state.token[field])[..44], &host(&next.token[field])[..44]);}
     assert_eq!(state.observed_offsets.to_data(), next.observed_offsets.to_data());
     let mut reversed = observed.clone();
@@ -206,8 +218,9 @@ fn exp004_sparse_boundary_loss_unknowns_and_adjoints_cpu() {
     let (_, _, context, head) = fixture(&device);
     let hidden = tensor((0..24).map(|i| (i as f32 - 9.25) / 17.0).collect(), [2, 3, 4], &device).require_grad();
     let mut logits = head.logits(hidden.clone(), &context, 0..3);
-    // The direct observed-field loss adjoint is measured on a retained leaf, independently of other heads.
+    // Byte supervision masks supplied fields; raw token potentials belong only to the joint objective.
     logits.token[OBJECT_END] = logits.token[OBJECT_END].clone().inner().autodiff().require_grad();
+    logits.byte_queries[OBJECT_END] = logits.byte_queries[OBJECT_END].clone().inner().autodiff().require_grad();
     let mut observed = vec![[None; POINTER_FIELDS]; 6];
     observed[0][OBJECT_END] = Some(endpoint(3, 4));
     let state = PointerState::initial(&context, &observed).unwrap();
@@ -223,7 +236,6 @@ fn exp004_sparse_boundary_loss_unknowns_and_adjoints_cpu() {
     let legal_bytes = context.byte_outside.to_data().try_to_vec_as::<bool>().unwrap();
     let mut total = Tensor::zeros([1], &device);
     for field in 0..POINTER_FIELDS {
-        let token = host(&logits.token[field]);
         let byte_queries = host(&logits.byte_queries[field]);
         let mut numerator = 0.0f64; let mut mass = 0.0f64;
         for flat in 0..6 {
@@ -231,7 +243,6 @@ fn exp004_sparse_boundary_loss_unknowns_and_adjoints_cpu() {
             let choices: std::collections::BTreeSet<_> = alternatives[flat][field].iter().copied().collect();
             if choices.is_empty() {continue;}
             let weight = f64::from(weights[flat][field]); mass += weight;
-            let token = softmax64(&token[flat * 11..flat * 11 + 11].iter().map(|&value| f64::from(value)).collect::<Vec<_>>());
             for choice in &choices {
                 let source_base = ((flat / 3) * 11 + choice.token) * 4;
                 let scores: Vec<_> = (0..5).map(|offset| {
@@ -241,7 +252,7 @@ fn exp004_sparse_boundary_loss_unknowns_and_adjoints_cpu() {
                     }
                 }).collect();
                 let bytes = softmax64(&scores);
-                numerator -= weight * (token[choice.token].ln() + bytes[choice.byte_offset].ln()) / choices.len() as f64;
+                numerator -= weight * bytes[choice.byte_offset].ln() / choices.len() as f64;
             }
         }
         close(&host(&fields[field].numerator), &[numerator]);
@@ -251,10 +262,11 @@ fn exp004_sparse_boundary_loss_unknowns_and_adjoints_cpu() {
     let gradients = total.backward();
     let hidden_gradient = host(&hidden.grad(&gradients).unwrap());
     for flat in [1, 2, 4, 5] {assert!(hidden_gradient[flat * 4..flat * 4 + 4].iter().all(|&value| value == 0.0), "unknown query cannot become a negative pointer target");}
-    let observed_gradient = host(&logits.token[OBJECT_END].grad(&gradients).unwrap());
-    assert!(observed_gradient[..11].iter().all(|&value| value == 0.0));
-    assert!(observed_gradient[33..44].iter().any(|&value| value.abs() > 1e-8),
-        "the same retained field must still train its unobserved supervised query");
+    assert!(logits.token[OBJECT_END].grad(&gradients).is_none(),"conditional byte NLL must not add raw token CE");
+    let observed_gradient = host(&logits.byte_queries[OBJECT_END].grad(&gradients).unwrap());
+    assert!(observed_gradient[..4].iter().all(|&value| value == 0.0));
+    assert!(observed_gradient[12..16].iter().any(|&value| value.abs() > 1e-8),
+        "the same byte field must still train its unobserved supervised query");
     assert!(host(&head.subject_end_byte_query.weight.val().grad(&gradients).unwrap()).iter().any(|value| value.abs() > 1e-8));
     let empty = PointerTargets::new(&context, &(0..6).map(|_| std::array::from_fn(|_| Vec::new())).collect::<Vec<_>>(), &weights, &device).unwrap();
     for loss in head.loss_fields(&logits, &state, &context, &empty) {assert_eq!(loss.mean().into_scalar::<f32>(), 0.0);}
@@ -263,16 +275,31 @@ fn exp004_sparse_boundary_loss_unknowns_and_adjoints_cpu() {
 #[test]
 fn exp004_partial_progress_and_context_detach_cpu() {
     let device = Device::ndarray().autodiff();
-    let (_, _, context, head) = fixture(&device);
+    let (plan, _, context, head) = fixture(&device);
     let mut state = PointerState::masked(&context);
     let source = host(&context.values);
     let schedule = dre_relations::DenoiseSchedule {steps: 8, eta: 0.5, temperature: 1.0, slot_chunk: 2};
-    for _ in 0..8 {
+    let model=AnnotationDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_labels(3).with_circuit_states(2).init(&device);
+    let slots=plan.tensors(&device);
+    let mut annotations=dre_relations::SoftState::initial(&plan,&slots,3,None,&device);
+    let supplied=state.circuit_evidence(&slots.slot_valid);
+    let tables=model.joint_circuit.endpoint_tables(&context);
+    let mut commit=dre_relations::CommitState::empty(2,3,&device);
+    for round in 0..3 {
         let logits = head.logits(Tensor::ones([2, 3, 4], &device), &context, 0..3);
-        state = state.update(&logits, &schedule);
+        let step=dre_relations::PointerStepOutput {annotations:dre_relations::StepOutput {
+            relation:Tensor::zeros([2,3,3],&device),evidence_start:Tensor::zeros([2,3,10],&device),
+            evidence_end:Tensor::zeros([2,3,10],&device)},pointers:logits,hidden:Tensor::ones([2,3,4],&device)};
+        let next=dre_relations::diffusion_scheduler::refinement_transition_window(&annotations,&state,step,&mut commit,
+            &context,&model,&tables,&supplied,&schedule,0,&slots.slot_valid,round,&Tensor::full([2,3,5],0.5,&device),
+            true,dre_relations::diffusion_scheduler::RefinementWindow {first_round:0,end_round:3,spans_only:true});
+        state=next.pointers;annotations=next.annotations;
         for field in 0..POINTER_FIELDS {for row in host(&state.token[field]).chunks(11) {assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5);}}
+        assert!(host(&state.visibility).iter().all(|&value|value==0.0||value==1.0));
     }
-    assert!(host(&state.visibility).iter().all(|&value| value == 1.0));
+    let visibility=host(&state.visibility);
+    for flat in 0..6 {assert!(visibility[flat*4..flat*4+4].iter().all(|&value|value==if flat<4 {1.0}else{0.0}));}
     assert_eq!(host(&context.values), source);
     let detached = context.without_autodiff();
     assert_eq!(host(&detached.values), source);

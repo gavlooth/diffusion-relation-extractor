@@ -135,7 +135,7 @@ pub const A5_WARMUP_TOKENS:u64=500_000;
 const A5_PARAMETER_GROUPS:&str="a5_new_encoder_blocks_and_mention_head_v1";
 const A5_RATE_TOKEN_INDEX:&str="source_tokens_through_current_update_v1";
 
-/// The two extended round tables retain their original tensor group and optimizer state.
+/// The single extended denoiser round table retains its original tensor group and optimizer state.
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct A5ParameterGroups {
@@ -475,9 +475,6 @@ pub fn save_production_bundle(
     manifest.ablation_switches.insert("selection_mode".into(),
         serde_json::to_value(resume.selection_mode).expect("mode serializes").as_str().expect("mode string").into());
     manifest.ablation_switches.insert("selection_metric".into(),"native_validation_extraction_rated_pair_f1".into());
-    if !config.is_a5() {
-        manifest.ablation_switches.insert("pointer_candidates".into(),"any_source_byte_boundary".into());
-    }
     manifest.ablation_switches.insert("source_query_formula".into(),format!("max({},ceil(tokens*{}/{}))",
         config.denoiser.source_queries.minimum,config.denoiser.source_queries.density_numerator,
         config.denoiser.source_queries.density_denominator));

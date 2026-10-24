@@ -21,13 +21,15 @@ Changing only incident sums would leave this second serial path intact. Gather's
 uses `scatter`, not `select_assign`; this patch does not change the separate scatter kernel or
 its existing atomic-add behavior.
 
-The vendor fix therefore covers **FP32 additive select_assign** on GPU devices when there are
-at least 1,024 updates and 1–31 non-selected coordinates. Other operations, dtypes, empty tensors,
-CPU devices and small/already-parallel inputs retain the existing kernel and arithmetic order.
-There are no new floating-point atomics. The autodiff implementation and all project callers
-remain unchanged, so both explicit indexed additions and select's backward use this patch.
+The vendor fix covers **FP32 additive select_assign** on GPU devices with at least 1,024
+updates. Non-selected extents of 1–31 use the two narrow layouts below; extents of at least
+32 use the destination-segmented layout. Other operations, dtypes, CPU devices and small
+inputs retain the existing kernel and arithmetic order. Empty destinations or updates return
+without launching a kernel or dividing by the selected-axis extent. There are no new
+floating-point atomics. The autodiff implementation and all project callers remain unchanged,
+so both explicit indexed additions and select's backward use this patch.
 
-## Two deterministic layouts
+## Two deterministic narrow layouts
 
 Let `E` be the selected-axis input length, `U` the product of other dimensions, and `N` the
 number of output elements. Request `K = min(ceil(E/256), 1024)` consecutive input chunks.
@@ -70,10 +72,73 @@ is 16–22 additions, followed by one addition to the existing output. At 2.3 mi
 logical scratch peaks at 27.6 MB during the scan, independent of the 887,364 output entries.
 These figures describe work and storage only; GPU timing awaits an approved idle-GPU window.
 
+## Wide destination-segmented layout
+
+The second A5 trace (`runs/prod/diagnosis/a5-slowness/`) found 7.768 GPU seconds in 3,577
+wide serial launches with only two blocks. Parallelizing only the non-selected coordinates
+leaves a `[4096,512]` gradient destination with just 512 useful threads, each scanning every
+update, even though independent destination rows can run concurrently.
+
+For `E >= 1024`, `U >= 32`, and `E <= u32::MAX`, the wide path:
+
+1. Sorts only the `E` original positions by `(destination, original position)`, using the
+   same deterministic parallel merges as the narrow large-output layout. Values are not sorted
+   or copied to update-by-unit scratch tensors.
+2. Computes `D+1` segment starts, where `D` is the selected-axis output extent. Each start is
+   a parallel lower-bound search in the sorted positions. The final entry counts valid
+   selected-axis indices; empty segments require no special initialization.
+3. Launches one block per `(destination, unit tile)`, with consecutive lanes owning consecutive
+   logical non-selected units. A tile has `min(256, next_power_of_two(U))` threads, and the last
+   tile's excess lanes exit. Each worker starts from the existing destination value and adds
+   only that destination's contributors, in increasing **original update order**. Empty
+   segments exit without writing, preserving untouched signed zero and NaN payloads.
+
+The reduction address width includes the padded launch extent `D * padded_units`, as well
+as every tensor's required address width, so unit-tile padding cannot overflow U32 positions
+when the logical tensor itself would still fit in U32.
+
+The output/value offsets are reconstructed from their independent strides. Strided and expanded
+index vectors use their existing linear views. Exclusive, nonoverlapping destinations are
+updated in place; shared or overlapping destinations are copied before mutation, including when
+the values share the destination buffer. No trainable path, index dtype, public operation,
+or gradient implementation changes.
+
+If the final segment start differs from `E`, some index is outside the selected-axis extent.
+Only destination zero's unit workers then run the original checked serial loop, in original
+update order, instead of the segmented reduction. This preserves the old flat-address checks
+without a host synchronization or extra scratch: in particular an invalid positive inner-axis
+index can still address a subsequent outer slice, as before. Valid-index inputs never take
+this branch. Inputs that already caused overlapping writes through invalid indices retain
+that legacy behavior; they are not given a new deterministic interpretation.
+
+Scratch is two `E`-element U32 position arrays while sorting, followed by one position array and
+`D+1` U32 starts. Logical live scratch therefore peaks at
+`max(8*E, 4*E + 4*(D+1))` bytes, below the conservative `8*E + 4*(D+1)` bound and independent
+of the unit width. Allocator reuse/caching can retain released device memory separately.
+There are `ceil(log2(E))` merge launches, one position initialization, one segment-start launch
+and one reduction launch. Reduction work is `E_valid*U` FP32 additions; the longest individual
+worker processes the largest destination's contributor count. Unlike the narrow scan, an
+all-equal index vector still has only `U` useful reduction workers, intentionally retaining the
+original addition order. The narrow chunk/scan implementations remain unchanged.
+
+For **100,000 updates, 512 units and 4,096 destinations**, this yields:
+
+- **8,192 reduction blocks, 2,097,152 useful workers**, versus the old two blocks/512 workers;
+  nonempty destinations determine how much reduction work is available.
+- **800,000 bytes** peak logical scratch (about 0.763 MiB); the conservative bound is
+  816,388 bytes. The reduction retains 416,388 bytes after the spare positions are dropped.
+- **20 launches** (17 sort passes and the three other kernels), versus one serial launch.
+  There are no `E*U` scratch arrays (two such FP32 arrays would consume 409.6 MB).
+
+These are expected work/storage counts, not measured speedups. This wide path preserves the
+serial per-destination FP32 association, including cancellation-heavy sums and select-adjoint
+gradients; the narrow reassociation/error discussion below does not apply to the wide path.
+
+
 ## FP32 arithmetic and replay
 
-The addition association changes only on the new path. It is deterministic for a fixed input
-shape, indices and backend; it is **not bit-identical to the old optimizer trajectory**.
+The addition association changes only on the two narrow paths. Those are deterministic for a
+fixed input shape, indices and backend; they are **not bit-identical to the old optimizer trajectory**.
 Initial output values are added exactly once. No model term or gradient is dropped.
 
 For finite FP32 additions without overflow, write `gamma(n) = n*u/(1-n*u)`, `u=2^-24`, and
@@ -103,11 +168,44 @@ CPU tests also compare the two parallel-reference algorithms with ordered FP32 a
 sums under the error bounds above. Existing energy, guidance and learned-output CPU tests cover
 the model callers. CPU execution does not exercise the GPU kernels.
 
+The wide regressions additionally compare a host destination-segmented reference with ordered
+FP32 addition for first/middle/last selected axes, widths 32/34/512, cancellation, untouched
+signed zeros/NaN payloads, aliases between the values and destination, expanded indices and
+destinations, and empty selected/non-selected extents. CUDA-only coverage checks invalid signed
+indices, legacy checked inner-axis flat addressing, and exclusively owned transposed destinations
+and values while asserting retained destination strides. Explicit indexed-add gradients and select-backward gradients are compared
+with ordered references. Separate large CUDA cases use `[100000,512]` and `[131072,512]`
+updates into 4096 rows, including duplicate-heavy and power-of-two inputs, with exact replay.
+CPU tests exercise the reference/public CPU behavior, not CubeCL GPU dispatch.
+
+Run just the new wide CUDA regressions in the GPU window approved by the parent:
+
+```sh
+CARGO_TARGET_DIR=/home/heefoo/Documents/code/dre-perf2/target \
+  CARGO_BUILD_JOBS=8 \
+  DRE_TEST_GPU=1 cargo test --release --features cuda -p dre-relations --test integration \
+  select_assign::select_assign_wide_ -- --ignored --nocapture --test-threads=1
+```
+
+### Wide-path local verification (24 October 2026)
+
+With the target directory above, dev/test debug information disabled, and eight build jobs:
+
+- `cargo test -p dre-relations --test integration select_assign:: -- --nocapture` passed **4/4** CPU tests.
+- `cargo check -p dre-relations --features cuda --test integration` passed, including the
+  patched `burn-cubecl` implementation and the gated CUDA integration-test code.
+
+The standalone command `cargo check -p burn-cubecl --features cuda` cannot select features
+because this patched dependency is outside the workspace membership; the workspace command
+above enables that dependency's CUDA feature instead. No CUDA test or GPU execution was run.
+Runtime CubeCL CUDA compilation, GPU numerical acceptance, and timings remain unverified.
+The older recorded results below describe the preceding narrow-path patch.
+
+
 Local CPU regression (no GPU initialization):
 
 ```sh
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=8 \
-  cargo test -p dre-relations --test select_assign -- --nocapture
+CARGO_BUILD_JOBS=8 cargo test -p dre-relations --test integration select_assign:: -- --nocapture
 ```
 
 Only in the next GPU window approved by the parent, run both ignored CUDA regressions:
@@ -115,8 +213,8 @@ Only in the next GPU window approved by the parent, run both ignored CUDA regres
 ```sh
 ./scripts/remote.sh env CARGO_BUILD_JOBS=4 DRE_TEST_GPU=1 \
   CUBECL_ENVIRONMENT=select-add-parallel-20261023 \
-  cargo test --release --features cuda -p dre-relations --test select_assign \
-  -- --ignored --nocapture --test-threads=1
+  cargo test --release --features cuda -p dre-relations --test integration \
+  select_assign:: -- --ignored --nocapture --test-threads=1
 ```
 
 The production-size regression executes 2,300,003 updates into both 992 incident destinations
@@ -130,8 +228,8 @@ without replaying or modifying production state:
   CUBECL_ENVIRONMENT=select-add-profile-20261023 \
   nsys profile --trace=cuda --force-overwrite=true \
   --output=runs/prod/diagnosis/a5-throughput/select-add-parallel \
-  cargo test --release --features cuda -p dre-relations --test select_assign \
-  select_assign_a5_scale_cuda -- --ignored --nocapture --test-threads=1
+  cargo test --release --features cuda -p dre-relations --test integration \
+  select_assign::select_assign_a5_scale_cuda -- --ignored --nocapture --test-threads=1
 ```
 
 Neither CUDA command has been run by this patch's author; production owns the Spark GPU.
@@ -140,9 +238,9 @@ Neither CUDA command has been run by this patch's author; production owns the Sp
 
 With `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=8`, targeted local
 CPU tests passed: the new `select_assign` suite 2/2; `dre-relations --lib energy_guidance` 11/11;
-its `--test energy_guidance` 1/1; root `--lib guidance` 5/5; root `--test guidance` 2/2 with one
+its `--test integration energy_guidance::` 1/1; root `--lib guidance` 5/5; root `--test integration guidance::` 2/2 with one
 GPU test ignored; root `--lib learned_output` 16/16; root `--lib mentions_first` 13/13;
-`dre-relations --lib a5_` 6/6; and root `--test energy_batching` 3/3. Total: 59 passing CPU
+`dre-relations --lib a5_` 6/6; and root `--test integration energy_batching::` 3/3. Total: 59 passing CPU
 tests. Existing NdArray deprecation and unused-code warnings remain.
 
 After the zero-unit dispatch correction and expanded layout cases, the local `select_assign`

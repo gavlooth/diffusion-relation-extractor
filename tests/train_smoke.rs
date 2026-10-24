@@ -4,7 +4,7 @@
 //! (packing is on by default). Every loss and global gradient norm is finite, packing put several documents into a
 //! row, every phase-2 step supervised annotation slots, and the training loss decreases in both phases.
 
-mod common;
+use super::common;
 use std::path::PathBuf;
 
 use diffusion_relation_extractor::{Phase, TrainOptions, TrainReport, fixture_tokenizer_config, train};

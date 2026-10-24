@@ -26,7 +26,11 @@ impl LearnedOutputMlp {
             second_norm:LayerNormConfig::new(LEARNED_OUTPUT_WIDTH).init(device),second_dropout:DropoutConfig::new(0.1).init()}
     }
     pub fn forward(&self,input:Tensor<2>)->Tensor<2> {
-        let hidden=self.first_dropout.forward(self.first_norm.forward(gelu(self.first.forward(input))));
+        self.forward_from_first_linear(self.first.forward(input))
+    }
+    /// Continue from the complete first-layer preactivation, including its bias.
+    pub(crate) fn forward_from_first_linear(&self,first:Tensor<2>)->Tensor<2> {
+        let hidden=self.first_dropout.forward(self.first_norm.forward(gelu(first)));
         self.second_dropout.forward(self.second_norm.forward(gelu(self.second.forward(hidden))))
     }
 }

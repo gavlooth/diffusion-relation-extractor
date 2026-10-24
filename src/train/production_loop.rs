@@ -48,7 +48,7 @@ fn pair_parameters_for_phase(pairs:dre_relations::PairEncoder,phase:u8)->dre_rel
 }
 
 /// Tensor-presence only: inspect retained gradients without device readbacks or norm synchronization.
-fn learned_head_gradient_presence(model:&RelationExtractor,gradients:&GradientsParams)->[bool;8] {
+fn learned_head_gradient_presence(model:&RelationExtractor,gradients:&GradientsParams)->[bool;4] {
     fn present(module:&impl Module,gradients:&GradientsParams)->bool {
         struct Visitor<'a> {gradients:&'a GradientsParams,present:bool}
         impl ModuleVisitor for Visitor<'_> {
@@ -59,9 +59,7 @@ fn learned_head_gradient_presence(model:&RelationExtractor,gradients:&GradientsP
         let mut visitor=Visitor {gradients,present:false};module.visit(&mut visitor);visitor.present
     }
     [present(&model.boundary_pair_scorer,gradients),present(&model.fact_output_decider,gradients),
-        present(&model.duplicate_fact_detector,gradients),present(&model.same_entity_linker,gradients),
-        present(&model.refinement_decider,gradients),present(&model.refinement_decider.acceptance_output,gradients),
-        present(&model.refinement_decider.outcome_output,gradients),gradients.get::<2>(model.denoiser.retained_markers.id).is_some()]
+        present(&model.duplicate_fact_detector,gradients),present(&model.same_entity_linker,gradients)]
 }
 
 /// Counts are pooled over physical modes/microbatches before dividing; unknown and padded rows add no mass.
@@ -72,8 +70,6 @@ fn fact_output_supervision(known:usize,positive:usize,has_gradient_tensor:bool)-
 }
 
 fn is_true(value:&bool)->bool {*value}
-fn default_refinement_probability(value:&f64)->bool {*value==0.05}
-fn default_refinement_seed(value:&u64)->bool {*value==4}
 
 fn fixed_validation_identity(native:&[ProductionExample],checked:&[ProductionExample])->Result<String,String> {
     Ok(dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(
@@ -124,6 +120,7 @@ pub struct ProductionOptions {
     pub slot_chunk: usize,
     pub accumulation: usize,
     pub workers: usize,
+    /// Native documents per shard; changes require a new recorded experiment_start.
     pub validation_per_shard: usize,
     pub eval_interval: usize,
     pub checkpoint_minutes: f64,
@@ -131,11 +128,6 @@ pub struct ProductionOptions {
     #[serde(skip_serializing_if="Option::is_none")]
     pub checkpoint_steps: Option<usize>,
     pub seed: u64,
-    /// Independent per-field training action flips; zero selects the greedy policy.
-    #[serde(skip_serializing_if="default_refinement_probability")]
-    pub refinement_exploration_probability:f64,
-    #[serde(skip_serializing_if="default_refinement_seed")]
-    pub refinement_exploration_seed:u64,
     pub precision: Precision,
     pub learning_rate: f64,
     pub memory_headroom_bytes: u64,
@@ -201,7 +193,6 @@ impl Default for ProductionOptions {
             experiment_learning_rate_continue: false,
             workers: 6, validation_per_shard: 8, eval_interval: 200,
             checkpoint_minutes: 15.0, seed: 20261015, precision: Precision::Fp32,
-            refinement_exploration_probability:0.05,refinement_exploration_seed:4,
             checkpoint_steps: None,
             learning_rate: 2e-4, memory_headroom_bytes: MINIMUM_RESERVE_BYTES, trial: false, profile_encoder: false,
             throughput_only: false,
@@ -225,9 +216,6 @@ impl ProductionOptions {
     fn run_checked_diagnostics(&self,documents:usize)->bool {self.checked_diagnostics&&documents>0}
 
     fn restart_request(&self) -> Result<Option<(&'static str, &Phase2Restart)>, String> {
-        if !self.refinement_exploration_probability.is_finite()||!(0.0..=0.5).contains(&self.refinement_exploration_probability) {
-            return Err("refinement exploration probability must be finite and in [0,0.5]".into());
-        }
         if self.max_documents_per_microbatch==Some(0) {
             return Err("max_documents_per_microbatch must be positive".into());
         }
@@ -265,6 +253,15 @@ impl ProductionOptions {
             .transpose().map_err(|error|error.to_string())?.flatten();
         if previous!=self.max_documents_per_microbatch {
             return Err("physical microbatch document limit changed without an explicit restart".into());
+        }
+        Ok(())
+    }
+
+    fn validate_validation_resume(&self,state:&ResumeState,experimenting:bool)->Result<(),String> {
+        if self.validation_per_shard==0 {return Err("validation_per_shard must be positive".into());}
+        if state.validation_per_shard!=self.validation_per_shard
+            && !(experimenting&&self.experiment_start.is_some()) {
+            return Err("validation_per_shard changed without a new recorded experiment_start".into());
         }
         Ok(())
     }
@@ -366,10 +363,27 @@ fn rebind_loader_tokenizer(state:&mut ResumeState,tokenizer:&Path)->Result<(),St
     Ok(())
 }
 
+/// A previous best can compete only within the identical validation cohort.
+fn restore_best_selection(state:&mut ResumeState,saved:&ResumeState)->Result<(),String> {
+    if saved.validation_per_shard!=state.validation_per_shard || saved.validation_identity!=state.validation_identity {
+        return Ok(());
+    }
+    if saved.selection_phase!=Some(2) || saved.selection_mode!=state.selection_mode {
+        return Err("existing best has incompatible extraction selection phase or mode".into());
+    }
+    state.best_f1=match (state.best_f1,saved.best_f1) {
+        (Some(a),Some(b))=>Some(a.max(b)),
+        (a,b)=>a.or(b),
+    };
+    state.selection_phase=Some(2);
+    Ok(())
+}
+
 /// Recorded non-exact restore path. Preserve weights, Adam moments, RNG and phase-1 history.
 pub fn apply_phase2_restart(state: &mut ResumeState, config: &RelationExtractorConfig,
     options: &ProductionOptions, old_options: Value) -> Result<(), String> {
     let (_,restart) = options.restart_request()?.ok_or("restart request required")?;
+    options.validate_validation_resume(state,options.experiment_start.is_some())?;
     if options.experiment_start.is_some() {
         validate_experiment_output(options)?;
         let source = std::fs::canonicalize(&restart.checkpoint).map_err(|e|e.to_string())?;
@@ -407,6 +421,12 @@ pub fn apply_phase2_restart(state: &mut ResumeState, config: &RelationExtractorC
     if comparable != old_loader_config {
         return Err("phase-2 restart may change batching, not corpus, seed, workers or curriculum budgets".into());
     }
+    let validation_changed=state.validation_per_shard!=options.validation_per_shard;
+    let mut old_options=old_options;
+    if validation_changed {
+        old_options.as_object_mut().ok_or("restart source options must be an object")?
+            .insert("validation_per_shard".into(),json!(state.validation_per_shard));
+    }
     loader.config = new_loader_config;
     let delivered: u64 = loader.realized.strata.iter().filter(|(key,_)|key.starts_with("2/"))
         .map(|(_,count)|count.tokens).sum();
@@ -421,6 +441,11 @@ pub fn apply_phase2_restart(state: &mut ResumeState, config: &RelationExtractorC
     state.token_budget_schedule = !options.trial;
     state.loader = serde_json::to_value(loader).map_err(|e|e.to_string())?;
     if options.experiment_start.is_some() {
+        if validation_changed {
+            state.validation_identity.clear();
+            state.baseline_best_f1=None;
+        }
+        state.validation_per_shard=options.validation_per_shard;
         state.best_f1 = None;
         state.latest_f1 = None;
         state.selection_phase = None;
@@ -696,22 +721,17 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let bundled_tokenizer = options.output.join("latest").join(TOKENIZER_CONFIG_FILE);
     let mut loader_config = options.loader_config();
     if latest.exists() { loader_config.tokenizer_config = latest.join(TOKENIZER_CONFIG_FILE); }
-    let mut import_event:Option<Value>=None;
-    let model_profile=profile::begin("startup_model_import",profile::Context::default());
+    let model_profile=profile::begin("startup_model_load",profile::Context::default());
     let (config, mut model, tokenizer_files, tokenizer, mut state) = if latest.exists() {
         let source_config:Value=serde_json::from_slice(&std::fs::read(latest.join(super::checkpoint_bundle::CONFIG_FILE))
             .map_err(|error|error.to_string())?).map_err(|error|error.to_string())?;
-        let legacy=source_config["model"]!=super::production_import::EXP004_MODEL
-            &&source_config["model"]!=crate::config::A5_MODEL;
-        let (mut bundle,mut state)=if legacy {
-            if !options.experiment_start.as_ref().is_some_and(|request|request.checkpoint==latest) {
-                return Err("legacy source import requires a new explicit experiment_start".into());
-            }
-            let (bundle,state,event)=super::production_import::import_exp004_bundle(&latest,&device).map_err(|error|error.to_string())?;
-            import_event=Some(json!({"model":event}));
-            (bundle,state)
-        } else {(load_bundle(&latest,&device).map_err(|error|error.to_string())?,
-            read_resume(&latest).map_err(|error|error.to_string())?)};
+        let native=source_config["model"]==crate::config::A5_MODEL
+            ||options.trial&&source_config["model"]==crate::config::DIAGNOSTIC_MODEL;
+        if !native {
+            return Err("native resume requires v6 A5 Codpula (or a trial diagnostic bundle); import immutable A4 step 8700 explicitly into a new output".into());
+        }
+        let mut bundle=load_bundle(&latest,&device).map_err(|error|error.to_string())?;
+        let mut state=read_resume(&latest).map_err(|error|error.to_string())?;
         rebind_loader_tokenizer(&mut state,&loader_config.tokenizer_config)?;
         let current_options = serde_json::to_value(options).map_err(|e|e.to_string())?;
         let request_key = options.restart_request()?.map(|(key,_)|key);
@@ -738,12 +758,10 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             != serde_json::to_value(&comparable_guidance).map_err(|e|e.to_string())? {
             return Err("resume guidance options differ from checkpoint".into());
         }
-        if state.validation_per_shard != options.validation_per_shard
-            || (!experimenting && state.selection_mode != options.selection_mode)
+        options.validate_validation_resume(&state,experimenting)?;
+        if (!experimenting && state.selection_mode != options.selection_mode)
             || bundle.config.train.pointer_loss_weight != options.pointer_loss_weight
             || bundle.config.train.mention_boundary_loss_weight!=options.mention_boundary_loss_weight
-            || bundle.config.train.refinement_exploration_probability!=options.refinement_exploration_probability
-            || bundle.config.train.refinement_exploration_seed!=options.refinement_exploration_seed
             || bundle.config.train.energy_rank_weight != options.energy_rank_weight
             || bundle.config.train.energy_rank_margin != options.energy_rank_margin {
             return Err("resume feature-training or validation options differ from checkpoint".into());
@@ -801,8 +819,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         config.train.optimizer.warmup_steps = options.warmup_steps;
         config.train.pointer_loss_weight = options.pointer_loss_weight;
         config.train.mention_boundary_loss_weight=options.mention_boundary_loss_weight;
-        config.train.refinement_exploration_probability=options.refinement_exploration_probability;
-        config.train.refinement_exploration_seed=options.refinement_exploration_seed;
         config.denoiser.source_queries=options.source_queries.clone();
         config.train.energy_rank_weight = options.energy_rank_weight;
         config.train.energy_rank_margin = options.energy_rank_margin;
@@ -828,6 +844,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     };
     profile::finish(model_profile,|buffers|buffers.parameters(&model));
     config.validate().map_err(|e| e.to_string())?;
+    if !options.trial&&!config.is_a5() {
+        return Err("production training requires the native v6 A5 Codpula architecture; diagnostic layouts are trial-only".into());
+    }
     state.validate_a5_learning_rate(&config)?;
     validate_production_optimizer(&config.train.optimizer)?;
     if !state.schedule_changes.is_empty() {
@@ -856,26 +875,14 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let restore_profile=profile::begin("startup_optimizer_restore",profile::Context::default());
     let mut optimizer: ModuleOptimizer = AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32).with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32).with_weight_decay(config.train.optimizer.weight_decay as f32).init();
     if latest.exists() {
-        if let Some(event)=&mut import_event {
-            let (loaded,optimizer_event)=super::production_import::load_exp004_optimizer(&latest.join(OPTIMIZER_FILE),&model,&config.train.optimizer)?;
-            optimizer=loaded;
-            event["optimizer"]=serde_json::to_value(optimizer_event).map_err(|error|error.to_string())?;
-        } else {optimizer=optimizer.load(latest.join(OPTIMIZER_FILE)).map_err(|error|format!("optimizer load: {error:?}"))?;}
+        optimizer=optimizer.load(latest.join(OPTIMIZER_FILE)).map_err(|error|format!("optimizer load: {error:?}"))?;
     }
     profile::finish_host(restore_profile);
     let mut pair_training_phase=if state.phase1_finished_at.is_none() {1} else {2};
     model.pairs=pair_parameters_for_phase(model.pairs,pair_training_phase);
     if options.output.join("best").exists() {
         let saved = read_resume(&options.output.join("best")).map_err(|e| e.to_string())?;
-        if saved.selection_phase != Some(2) || saved.selection_mode != state.selection_mode {
-            return Err("existing best has incompatible extraction selection phase or mode".into());
-        }
-        let saved_best = saved.best_f1;
-        state.best_f1 = match (state.best_f1, saved_best) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        state.selection_phase=Some(2);
+        restore_best_selection(&mut state,&saved)?;
     }
     std::fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
     let mut metrics = OpenOptions::new().create(true).append(true).open(options.output.join("metrics.jsonl")).map_err(|e| e.to_string())?;
@@ -887,9 +894,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "byte_class_minimum":32,"byte_class_power_of_two":true,"maximum_mode_chains":(!config.is_a5()).then_some(2),
             "loss_reduction":"per_document","loss_execution":if config.is_a5() {"source_physical_batch_pairs_per_source_row"} else {"physical_mode"},
             "boundary_records_per_chunk":SOURCE_BOUNDARY_LOSS_CHUNK,"query_counts":"actual_document_tokens","pair_parameters":"frozen_with_input_gradients"}}))?;
-    if let Some(event)=import_event {
-        log(&mut metrics,json!({"kind":"exp004_import","step":state.next_step,"source":latest,"details":event}))?;
-    }
     if recovery_policy_changed {
         log(&mut metrics,json!({"kind":"nonfinite_gradient_recovery_enabled",
             "change":state.nonfinite_gradient_recovery_changes.last(),"step":state.next_step,
@@ -978,7 +982,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let step_profile=profile::begin("update",step_context);
         let load_profile=profile::begin("loader",step_context);
         let load_started = Instant::now();
-        let diagnostic_loader_before = (phase==2||options.retry_nonfinite_gradient_once).then(||loader.snapshot());
+        let mut diagnostic_loader_before = (phase==2||options.retry_nonfinite_gradient_once).then(||loader.snapshot());
         let mut examples = Vec::with_capacity(options.batch_documents * options.accumulation);
         let mut logical_batches = 0usize;
         for _ in 0..options.accumulation {
@@ -1023,34 +1027,30 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let planning_profile=profile::begin("physical_planning",step_context);
         let planned=if phase==2 {phase2_plans(&examples,&config,&limits,step,state.rng_seed)?}
             else {physical_plans(&examples,&limits)?};
-        let plans = super::production_recovery::constrain_plans(planned, &examples, &limits,
-            loader.allocation_recovery().batches.get(&logical_batch_identity),
+        let recovered=allocation_recovery.batch_limit(&logical_batch_identity);
+        let mut plans = super::production_recovery::constrain_plans(planned.clone(), &examples, &limits,
+            recovered.as_ref(),
             if phase==2 {options.max_documents_per_microbatch}else{None},|index|if phase==2 {
                 phase2_slot_count(&examples[index],&config,step,state.rng_seed)
             } else {examples[index].candidate_pairs.len()},if phase==2 {plan_query_microbatches} else {plan_microbatches})?;
-        if let Some(recovered) = loader.allocation_recovery().batches.get(&logical_batch_identity) {
+        if let Some(recovered) = recovered {
             log(&mut metrics,json!({"kind":"oom_recovery_replay","step":step,"batch_hash":logical_batch_identity,
                 "max_documents_per_microbatch":recovered.max_documents,"physical_microbatches":plans.len(),"reason":recovered.reason}))?;
         }
         profile::finish_host(planning_profile);
         let mut loss_value=0.0;
-        let mut relation_value=0.0;
+        let mut baseline_value=0.0;
         let mut evidence_value=0.0;
         let mut pointer_value=0.0;
         let mut mention_value=0.0;
         let mut mention_head_losses=[0.0f64;2];let mut mention_head_counts=[0usize;2];
         let mut predicted_bank_counts=[0usize;8];
         let mut energy_value=0.0;
-        let mut coupling_value=0.0;let mut coupling_known_queries=0usize;
-        let mut learned_losses=[0.0f64;8];let mut head_known=[0usize;8];let mut head_positive=[0usize;8];
+        let mut joint_nll_value=0.0;let mut joint_known_queries=0usize;
+        let mut joint_round_values=[0.0;JOINT_METRIC_VALUES];
+        let mut learned_losses=[0.0f64;4];let mut head_known=[0usize;4];let mut head_positive=[0usize;4];
         let mut fact_soft_f1_value=0.0f64;
-        let mut head_gradients=[false;8];
-        let rounds=if phase==2 {config.denoiser.refinement_steps}else{8};
-        let mut policy_counts=vec![[0.0f64;POLICY_METRIC_COLUMNS];rounds];
-        let mut acceptance_known=vec![[0usize;4];rounds];let mut acceptance_positive=acceptance_known.clone();
-        let mut replacement_known=vec![[0usize;4];rounds];let mut replacement_positive=replacement_known.clone();
-        let mut outcome_known=vec![[[0usize;6];2];rounds-1];let mut outcome_positive=outcome_known.clone();
-        let mut assignment_mismatches=0usize;let mut assignment_queries=0usize;
+        let mut head_gradients=[false;4];
         let mut tokens=0usize;
         let mut slots=0usize;
         let mut query_counts=[0usize;6];
@@ -1067,16 +1067,17 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let mut reset_attempt=false;
         let (grads,norm,optimizer_started,optimizer_profile)=loop {
         if reset_attempt {
-            loss_value=0.0;relation_value=0.0;evidence_value=0.0;pointer_value=0.0;mention_value=0.0;energy_value=0.0;
+            loss_value=0.0;baseline_value=0.0;evidence_value=0.0;pointer_value=0.0;mention_value=0.0;energy_value=0.0;
             mention_head_losses=[0.0;2];mention_head_counts=[0;2];
             predicted_bank_counts=[0;8];
-            coupling_value=0.0;coupling_known_queries=0;
-            learned_losses=[0.0;8];head_known=[0;8];head_positive=[0;8];head_gradients=[false;8];
+            joint_nll_value=0.0;joint_known_queries=0;
+            joint_round_values=[0.0;JOINT_METRIC_VALUES];
+            learned_losses=[0.0;4];head_known=[0;4];head_positive=[0;4];head_gradients=[false;4];
             fact_soft_f1_value=0.0;
-            policy_counts.fill([0.0;POLICY_METRIC_COLUMNS]);acceptance_known.fill([0;4]);acceptance_positive.fill([0;4]);
-            replacement_known.fill([0;4]);replacement_positive.fill([0;4]);outcome_known.fill([[0;6];2]);outcome_positive.fill([[0;6];2]);
-            assignment_mismatches=0;assignment_queries=0;tokens=0;slots=0;query_counts=[0;6];shapes.clear();
+            tokens=0;slots=0;query_counts=[0;6];shapes.clear();
         }
+        let allocation_memory_before=super::production_recovery::allocation_memory_usage();
+        let attempted=allocation_recovery.attempt(|| {
         let mut accumulator=GradientsAccumulator::<RelationExtractor>::new();
         let mut nonfinite_objective=None;
         for (micro,physical) in plans.iter().enumerate() {
@@ -1100,19 +1101,17 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 let relation=relation_loss(model.baseline_logits(&encoded,&batch.inputs.layout,&batch.inputs.slots,config.train.slot_chunk),
                     &batch.targets.tensors(&device),1.0)*(mass/baseline_mass.max(f64::MIN_POSITIVE));
                 let mut objective=JointObjective::zero(&device,batch.tokens);
-                objective.total=relation.clone();objective.relation=relation;
+                objective.total=relation.clone();objective.baseline=relation;
                 objective.slots=batch.inputs.plan.slot_count();objective.supervised=usize::from(mass>0.0);
                 objective.provided_documents=physical.placement.iter().flatten().count();objective
             };
             profile::finish(forward_profile,|buffers|buffers.push(objective.total.clone()));
             let readback_profile=profile::begin("loss_readback",micro_context);
-            let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.relation.inner(),
+            let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.baseline.inner(),
                 objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
                 objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
-                objective.acceptance.inner(),objective.replacement.inner(),objective.keep_outcome.inner(),objective.remask_outcome.inner(),
-                objective.coupling.inner(),
-                objective.policy_metric_counts.inner().flatten::<1>(0,1),
-                objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner()],0));
+                objective.joint_nll.inner(),objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner(),
+                objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES])],0));
             profile::finish_host(readback_profile);
             if values.iter().any(|value|!value.is_finite()) {
                 if phase==1&&!options.retry_nonfinite_gradient_once {
@@ -1136,34 +1135,20 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 accumulator.accumulate(&model,accumulated);
                 profile::finish_host(accumulation_profile);
             }
-            loss_value+=f64::from(values[0]);relation_value+=f64::from(values[1]);
+            loss_value+=f64::from(values[0]);baseline_value+=f64::from(values[1]);
             evidence_value+=f64::from(values[2]);pointer_value+=f64::from(values[3]);
             mention_value+=f64::from(values[4]);energy_value+=f64::from(values[5]);
-            coupling_value+=f64::from(values[14]);coupling_known_queries+=objective.coupling_known_queries;
-            let metric_start=1+gradient_diagnostics::COMPONENTS.len();
-            let head_start=metric_start+rounds*POLICY_METRIC_COLUMNS;
+            joint_nll_value+=f64::from(values[10]);joint_known_queries+=objective.joint_known_queries;
+            for (sum,value) in joint_round_values.iter_mut().zip(&values[14..]) {*sum+=f64::from(*value);}
+            let head_start=1+gradient_diagnostics::COMPONENTS.len();
             fact_soft_f1_value+=f64::from(values[head_start]);
             for index in 0..2 {mention_head_losses[index]+=f64::from(values[head_start+1+index]);}
             mention_head_counts[0]+=objective.mention_head_positive;mention_head_counts[1]+=objective.mention_head_negative;
             for (sum,count) in predicted_bank_counts.iter_mut().zip(objective.predicted_bank_counts) {*sum+=count;}
-            for index in 0..8 {
+            for index in 0..4 {
                 learned_losses[index]+=f64::from(values[6+index]);
                 head_known[index]+=objective.head_known[index];head_positive[index]+=objective.head_positive[index];
             }
-            for round in 0..rounds {
-                for role in 0..4 {
-                    acceptance_known[round][role]+=objective.acceptance_known[round][role];
-                    acceptance_positive[round][role]+=objective.acceptance_positive[round][role];
-                    replacement_known[round][role]+=objective.replacement_known[round][role];
-                    replacement_positive[round][role]+=objective.replacement_positive[round][role];
-                }
-                for column in 0..POLICY_METRIC_COLUMNS {policy_counts[round][column]+=f64::from(values[metric_start+round*POLICY_METRIC_COLUMNS+column]);}
-            }
-            for round in 0..rounds-1 {for arm in 0..2 {for field in 0..6 {
-                outcome_known[round][arm][field]+=objective.outcome_known[round][arm][field];
-                outcome_positive[round][arm][field]+=objective.outcome_positive[round][arm][field];
-            }}}
-            assignment_mismatches+=objective.policy_assignment_mismatches;assignment_queries+=objective.policy_assignment_queries;
             tokens+=objective.tokens;slots+=objective.slots;
             for (total,count) in query_counts.iter_mut().zip([objective.matched,objective.overflow,objective.unavailable,
                 objective.proposed_documents,objective.provided_documents,objective.unavailable_mentions]) {*total+=count;}
@@ -1173,6 +1158,35 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 "tokens_per_row":physical.tokens,"planned_slots_per_row":physical.slots_per_row,"real_slots":objective.slots,
                 "oversized_document":physical.oversized_document,"nonpadding_tokens":objective.tokens}));
         }
+        Ok((accumulator,nonfinite_objective))
+        })?;
+        let (mut accumulator,nonfinite_objective)=match attempted {
+            super::production_recovery::AllocationAttempt::Complete(value)=>value,
+            super::production_recovery::AllocationAttempt::Replan(mut event)=>{
+                allocation_recovery.release_failed_attempt(&model,&device)?;
+                event["cuda_memory_before_attempt"]=json!(allocation_memory_before);
+                event["cuda_memory_after_cleanup"]=json!(super::production_recovery::allocation_memory_usage());
+                let journal=allocation_recovery.journal();
+                if let Some(before)=&mut diagnostic_loader_before {before.allocation_recovery.merge(journal.clone())?;}
+                loader.merge_allocation_recovery(journal)?;
+                let recovered=allocation_recovery.batch_limit(&logical_batch_identity)
+                    .expect("splittable refusal records a microbatch document limit");
+                plans=super::production_recovery::constrain_plans(planned.clone(),&examples,&limits,
+                    Some(&recovered),if phase==2 {options.max_documents_per_microbatch}else{None},|index|if phase==2 {
+                        phase2_slot_count(&examples[index],&config,step,state.rng_seed)
+                    } else {examples[index].candidate_pairs.len()},if phase==2 {plan_query_microbatches}else{plan_microbatches})?;
+                if state.nonfinite_gradient_batch.is_some() {
+                    let identity=gradient_diagnostics::plan_identity(&gradient_diagnostics::physical_plans(&plans,state.rng_seed,step))?;
+                    state.bind_gradient_plans(&identity)?;
+                }
+                event["physical_microbatches"]=json!(plans.len());
+                event["optimizer_update"]=json!("not run; all attempt gradients discarded");
+                event["compiled_kernels"]=json!("retained");
+                log(&mut metrics,event)?;
+                reset_attempt=true;
+                continue;
+            },
+        };
         let optimizer_started = Instant::now();
         let optimizer_profile = dre_core::profile::component("optimizer_clip_update", || plain.clone());
         let (grads,norm)=if nonfinite_objective.is_some() {(accumulator.grads(),None)}else {
@@ -1194,9 +1208,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 log(&mut metrics,json!({"kind":"nonfinite_gradient_detected","step":step,"failed_update":step+1,
                     "batch_hash":logical_batch_identity,"quantity":quantity,"reason":reason,
                     "raw_gradient_norm":norm.map(gradient_diagnostics::diagnostic_number),
-                    "weighted_losses":gradient_diagnostics::loss_values(loss_value,[relation_value,evidence_value,
+                    "weighted_losses":gradient_diagnostics::loss_values(loss_value,[baseline_value,evidence_value,
                         pointer_value,mention_value,energy_value,learned_losses[0],learned_losses[1],
-                        learned_losses[2],learned_losses[3],learned_losses[4],learned_losses[5],learned_losses[6],learned_losses[7],coupling_value]),
+                        learned_losses[2],learned_losses[3],joint_nll_value]),
                     "nonfinite_gradient_retries":state.nonfinite_gradient_retries,
                     "nonfinite_gradient_failures":state.nonfinite_gradient_failures,"retry_scheduled":retry,
                     "optimizer_update":"aborted before optimizer.step"}))?;
@@ -1308,37 +1322,22 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         if last_gpu.elapsed().as_secs() >= 30 { telemetry = gpu_metrics(); last_gpu = Instant::now(); }
         telemetry["mem_available_bytes"] = json!(memory_available());
         update_cuda_memory_metrics(&mut telemetry);
-        let policy_rounds=(0..rounds).map(|round| {
-            let counts=policy_counts[round];
-            let rates=(0..6).map(|field|(counts[18+field]>0.0).then(||counts[6+field]/counts[18+field])).collect::<Vec<_>>();
-            json!({"round":round+1,"policy_remask_count":&counts[..6],"taken_remask_count":&counts[6..12],
-                "exploration_flip_count":&counts[12..18],"eligible_count":&counts[18..24],"taken_remask_rate":rates,
-                "accepted_count":&counts[24..28],"replaced_count":&counts[28..32],"real_slots":counts[32],
-                "acceptance_known":acceptance_known[round],"acceptance_positive":acceptance_positive[round],
-                "replacement_known":replacement_known[round],"replacement_positive":replacement_positive[round],
-                "keep_outcome_known":(round+1<rounds&&(!config.is_a5()||round!=2)).then(||outcome_known[round][0]),
-                "keep_outcome_positive":(round+1<rounds&&(!config.is_a5()||round!=2)).then(||outcome_positive[round][0]),
-                "remask_outcome_known":(round+1<rounds&&(!config.is_a5()||round!=2)).then(||outcome_known[round][1]),
-                "remask_outcome_positive":(round+1<rounds&&(!config.is_a5()||round!=2)).then(||outcome_positive[round][1]),
-                "coupling_known_queries":coupling_known_queries})
-        }).collect::<Vec<_>>();
+        let learned_head_supervision=json!({
+            "boundary_pair":{"known":head_known[0],"positive":head_positive[0],"has_gradient_tensor":head_gradients[0]},
+            "fact_output":fact_output_supervision(head_known[1],head_positive[1],head_gradients[1]),
+            "duplicate_fact":{"known":head_known[2],"positive":head_positive[2],"has_gradient_tensor":head_gradients[2]},
+            "same_entity":{"known":head_known[3],"positive":head_positive[3],"has_gradient_tensor":head_gradients[3]}});
         let mut step_metrics=json!({"kind":"step","step":state.next_step,"phase":phase,"loss":loss_value,
             "nonfinite_gradient_retries":state.nonfinite_gradient_retries,
             "nonfinite_gradient_failures":state.nonfinite_gradient_failures,"retried_nonfinite_gradient":retrying,
-            "relation_loss":relation_value,"evidence_loss":evidence_value,"pointer_loss_contribution":pointer_value,
+            "baseline_loss":baseline_value,"evidence_loss":evidence_value,"pointer_loss_contribution":pointer_value,
             "mention_loss_contribution":mention_value,"energy_loss_contribution":energy_value,"gradient_norm":norm,
-            "coupling_loss":coupling_value,"coupling_known_queries":coupling_known_queries,
+            "joint_nll":joint_nll_value,"joint_known_queries":joint_known_queries,
+            "joint_rounds":joint_round_report(&joint_round_values),
             "boundary_pair_loss":learned_losses[0],"fact_output_loss":learned_losses[1],
             "duplicate_fact_loss":learned_losses[2],"same_entity_loss":learned_losses[3],
-            "learned_head_supervision":{"boundary_pair":{"known":head_known[0],"positive":head_positive[0],"has_gradient_tensor":head_gradients[0]},
-                "fact_output":fact_output_supervision(head_known[1],head_positive[1],head_gradients[1]),
-                "duplicate_fact":{"known":head_known[2],"positive":head_positive[2],"has_gradient_tensor":head_gradients[2]},
-                "same_entity":{"known":head_known[3],"positive":head_positive[3],"has_gradient_tensor":head_gradients[3]},
-                "acceptance":{"known":head_known[4],"positive":head_positive[4]},
-                "replacement":{"known":head_known[5],"positive":head_positive[5]},
-                "keep_outcome":{"known":head_known[6],"positive":head_positive[6]},
-                "remask_outcome":{"known":head_known[7],"positive":head_positive[7]}},
-            "learned_head_reduction":"known weighted means; keep/remask arms reduced separately then summed; unknown/untaken zero; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents; fact_output_soft_f1_loss uses the same weighted sum; fact_output positive_rate pools known target counts",
+            "learned_head_supervision":learned_head_supervision,
+            "learned_head_reduction":"known weighted means; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents; fact_output_soft_f1_loss uses the same weighted sum; fact_output positive_rate pools known target counts",
             "learning_rate":lr,"encoder_learning_rate":if config.is_a5(){lr}else if phase==2 {lr*options.encoder_learning_rate/config.train.optimizer.learning_rate} else {lr},
             "tokens":tokens,"tokens_per_second":tokens as f64/seconds,"consumed_tokens":state.consumed_tokens,
             "seconds":seconds,"elapsed_seconds":state.elapsed_seconds,"f1":state.latest_f1,"gpu":telemetry,
@@ -1346,6 +1345,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "slots":slots,"logical_batches":logical_batches,"logical_batch_identity":logical_batch_identity,
             "physical_microbatches":plans.len(),"physical_shapes":shapes,"loader_wait_seconds":loader_wait_seconds,
             "optimizer_and_pending_backward_seconds":optimizer_seconds,"data_mix":loader.realized_mix()});
+        step_metrics["native_validation_documents"]=json!(heldout.len());
+        step_metrics["validation_per_shard"]=json!(state.validation_per_shard);
+        step_metrics["validation_identity"]=json!(state.validation_identity);
         if config.is_a5() {
             step_metrics["initialized_parameter_learning_rate"]=json!(initialized_learning_rate);
             step_metrics["mention_head_bce"]=json!(mention_head_losses[0]);
@@ -1360,22 +1362,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 "continuation_tokens":state.consumed_tokens.saturating_sub(tokens as u64).saturating_sub(config.mentions_first.continuation_start_tokens)});
             step_metrics["learned_head_reduction"]=json!("sum of per-document known-target means divided by logical documents; separate 3-call span and 7-call relation means; Fact BCE plus per-document soft-F1; unknown/untaken zero");
         }
-        step_metrics["acceptance_loss"]=json!(learned_losses[4]);
-        step_metrics["replacement_loss"]=json!(learned_losses[5]);
-        step_metrics["keep_outcome_loss"]=json!(learned_losses[6]);
-        step_metrics["remask_outcome_loss"]=json!(learned_losses[7]);
-        step_metrics["refinement_rounds"]=json!(policy_rounds);
-        step_metrics["policy_target_tracking"]=if config.is_a5() {json!({"span_assignment_call":1,"pair_assignment_call":4,
-            "span_calls":[1,2,3],"pair_calls":[4,5,6,7,8,9,10],"outcome_after_layout_change":false})}else {
-            json!({"assignment_call":1,"content_assignment_call":8,"assignment_mismatches":assignment_mismatches,"assignment_queries":assignment_queries})
-        };
-        step_metrics["coupling_reduction"]=json!({"assignment_call":if config.is_a5(){4}else{8},"weight":config.train.coupling_loss_weight,
-            "known_queries":"unique queries with known relation and both spans; supplied spans count as known",
-            "loss":"mean known queries per document, mean applicable calls, sum documents / logical_documents; unknown queries removed on host"});
-        step_metrics["refinement_decider_has_gradient_tensor"]=json!(head_gradients[4]);
-        step_metrics["refinement_acceptance_projection_has_gradient_tensor"]=json!(head_gradients[5]);
-        step_metrics["refinement_outcome_projection_has_gradient_tensor"]=json!(head_gradients[6]);
-        step_metrics["retained_context_markers_has_gradient_tensor"]=json!(head_gradients[7]);
+        step_metrics["joint_reduction"]=json!({"span_assignment_call":1,"weighting_policy":config.train.joint_weighting_policy,
+            "known_queries":"eligible full/partial events; supplied endpoints condition the loss; unknown fields marginalized",
+            "loss":"within-document and phase normalized class weights; equal call weights; sum / (10 * logical_documents) for A5"});
         step_metrics["fact_output_soft_f1_loss"]=json!(fact_soft_f1_value);
         log(&mut metrics,step_metrics)?;
         if phase==2 {
@@ -1401,17 +1390,20 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             state.latest_f1 = Some(f1);
             update_cuda_memory_metrics(&mut telemetry);
             log(&mut metrics,json!({"kind":"eval","step":state.next_step,"phase":phase,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"f1":f1,"gpu":telemetry,"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
+                "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
                 "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
             if state.record_selection(phase,f1) {
                 state.loader = loader_snapshot(&loader, &bundled_tokenizer)?;
                 state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
                 save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|error|error.to_string())?;
                 update_cuda_memory_metrics(&mut telemetry);
-                log(&mut metrics,json!({"kind":"checkpoint","bundle":"best","step":state.next_step,"f1":f1,"calibration":"none","confidence_policy":"raw_fact_sigmoid","gpu":telemetry,"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes()}))?;
+                log(&mut metrics,json!({"kind":"checkpoint","bundle":"best","step":state.next_step,"f1":f1,"calibration":"none","confidence_policy":"raw_fact_sigmoid","gpu":telemetry,"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
+                    "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity}))?;
                 if options.run_checked_diagnostics(checked.len()) {
                     let started = Instant::now();
                     let report = validation_with_failure_capture!(&checked,phase,checked)?;
                     log(&mut metrics, json!({"kind":"diagnostics","step":state.next_step,"phase":phase,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"selection":false,"reason":"new_native_validation_best",
+                        "native_validation_documents":heldout.len(),"checked_diagnostic_documents":checked.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
                         "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
                 }
             }
@@ -1435,22 +1427,26 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let f1 = report["f1"].as_f64().expect("validation F1");
         state.latest_f1 = Some(f1);
         log(&mut metrics,json!({"kind":"eval","step":state.next_step,"phase":2,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"f1":f1,"reason":"final_token_budget_exhausted",
+            "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
             "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
         if state.record_selection(2,f1) {
             state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
             save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|error|error.to_string())?;
-            log(&mut metrics,json!({"kind":"checkpoint","bundle":"best","step":state.next_step,"f1":f1,"calibration":"none","confidence_policy":"raw_fact_sigmoid"}))?;
+            log(&mut metrics,json!({"kind":"checkpoint","bundle":"best","step":state.next_step,"f1":f1,"calibration":"none","confidence_policy":"raw_fact_sigmoid",
+                "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity}))?;
             if options.run_checked_diagnostics(checked.len()) {
                 let started = Instant::now();
                 let report = validation_with_failure_capture!(&checked,2,checked)?;
                 log(&mut metrics,json!({"kind":"diagnostics","step":state.next_step,"phase":2,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"selection":false,"reason":"new_native_validation_best",
+                    "native_validation_documents":heldout.len(),"checked_diagnostic_documents":checked.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
                     "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
             }
         }
     }
     state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
     save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|error|error.to_string())?;
-    log(&mut metrics,json!({"kind":if STOP.load(Ordering::Relaxed) {"stopped"} else {"complete"},"step":state.next_step,"planned_steps":state.total_steps,"elapsed_seconds":state.elapsed_seconds,"tokens":state.consumed_tokens,"best_f1":state.best_f1,"baseline_best_f1":state.baseline_best_f1,"selection_phase":state.selection_phase,"selection_mode":state.selection_mode,"data_budget_exhausted":exhausted,"gpu":gpu_metrics(),"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes()}))?;
+    log(&mut metrics,json!({"kind":if STOP.load(Ordering::Relaxed) {"stopped"} else {"complete"},"step":state.next_step,"planned_steps":state.total_steps,"elapsed_seconds":state.elapsed_seconds,"tokens":state.consumed_tokens,"best_f1":state.best_f1,"baseline_best_f1":state.baseline_best_f1,"selection_phase":state.selection_phase,"selection_mode":state.selection_mode,"data_budget_exhausted":exhausted,"gpu":gpu_metrics(),"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
+        "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity}))?;
     if memory_guard.checkpoint_requested() { return Err("memory guard requested graceful checkpoint exit".into()); }
     Ok(())
 }
@@ -1464,22 +1460,11 @@ mod tests {
     use super::{label_set_counts, supervision_mass};
     use dre_relations::GoldRelation;
     #[test]
-    fn refinement_exploration_options_persist_nondefaults_and_validate_replay_settings_cpu() {
-        let mut options=super::ProductionOptions::default();
-        let defaults=serde_json::to_value(&options).unwrap();
-        assert!(defaults.get("refinement_exploration_probability").is_none());
-        assert!(defaults.get("refinement_exploration_seed").is_none());
-        for probability in [0.0,0.05,0.5] {
-            options.refinement_exploration_probability=probability;assert!(options.restart_request().is_ok());
-        }
-        options.refinement_exploration_probability=0.0;options.refinement_exploration_seed=17;
-        let recorded=serde_json::to_value(&options).unwrap();
-        assert_eq!(recorded["refinement_exploration_probability"],0.0);
-        assert_eq!(recorded["refinement_exploration_seed"],17);
-        let restored:super::ProductionOptions=serde_json::from_value(recorded).unwrap();
-        assert_eq!(restored.refinement_exploration_probability,0.0);assert_eq!(restored.refinement_exploration_seed,17);
-        for probability in [f64::NAN,f64::INFINITY,-0.01,0.51] {
-            options.refinement_exploration_probability=probability;assert!(options.restart_request().is_err());
+    fn removed_action_exploration_options_are_rejected_cpu() {
+        for name in ["refinement_exploration_probability","refinement_exploration_seed"] {
+            let mut recorded=serde_json::to_value(super::ProductionOptions::default()).unwrap();
+            recorded[name]=serde_json::json!(0);
+            assert!(serde_json::from_value::<super::ProductionOptions>(recorded).is_err());
         }
     }
     #[test]
@@ -1530,7 +1515,7 @@ mod gradient_diagnostics;
 #[path = "production_query.rs"]
 mod source_training;
 pub(crate) use source_training::{JointObjective,phase2_objective,phase2_plans};
-use source_training::{phase2_slot_count,POLICY_METRIC_COLUMNS};
+use source_training::{phase2_slot_count,JOINT_METRIC_VALUES,joint_round_report};
 
 #[path = "production_profile.rs"]
 mod profile;

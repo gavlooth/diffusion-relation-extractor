@@ -15,10 +15,15 @@ use dre_text::{Ontology, OverlayError};
 /// Relation labels of the synthetic task, `NO_RELATION` first (label index 0).
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
-/// Native bundles contain the joint annotation circuit, retained-answer refinement and learned output heads.
-pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v4";
-pub const A5_LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v5";
-pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5";
+/// Native bundles contain the K64 joint model and absorbing dependence-adaptive commitment.
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v6";
+pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_codpula";
+pub const JOINT_WEIGHTING_POLICY: &str = "a5_uniform_round_joint_nll_v1";
+pub const COMMITMENT_POLICY: &str = "codpula_absolute_dependence_commit_v1";
+pub const PROPOSAL_RNG_POLICY: &str = "codpula_joint_sample_document_query_round_field_v1";
+pub const PROPOSAL_SEED_POLICY: &str = "document_query_global_round_field_resume_rng_update_occurrence_v1";
+pub const COMMITMENT_THRESHOLD: f64 = 0.05;
+pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_codpula_diagnostic";
 
 /// Recorded mentions-first computation. Legacy A4 bundles have all three flags off.
 #[derive(Config, Debug)]
@@ -38,8 +43,8 @@ pub struct MentionFirstConfig {
     #[config(default = "None")]
     pub inventory: Option<serde_json::Value>,
 }
-/// Exact indexing contract for the independent, replayable refinement exploration stream.
-pub const REFINEMENT_EXPLORATION_SEED_CONTRACT: &str = "update_example_document_slot_round_field_v1";
+/// Stable proposal indexing is independent of packed rows, chunking and retry order.
+pub const INFERENCE_PROPOSAL_SEED_POLICY: &str = "sampling_seed_source_document_query_global_round_field_v1";
 
 /// spec §13 `text`.
 #[derive(Config, Debug)]
@@ -192,9 +197,6 @@ pub struct TrainConfig {
     /// Query-independent mention BCE and conditional-byte loss, computed once per document.
     #[config(default = 0.2)]
     pub mention_head_loss_weight: f64,
-    /// Joint annotation likelihood correction, averaged over refinement calls and documents.
-    #[config(default = 1.0)]
-    pub coupling_loss_weight: f64,
     #[config(default = 0.1)]
     pub energy_rank_weight: f64,
     #[config(default = 1.0)]
@@ -211,14 +213,19 @@ pub struct TrainConfig {
     /// Seed of batch sampling and the training refinement horizon.
     #[config(default = 3)]
     pub sampling_seed: u64,
-    /// Independent policy-action flip probability; zero enables deterministic greedy training.
-    #[config(default = 0.05)]
-    pub refinement_exploration_probability: f64,
-    /// Seed of the independent outcome-training action stream.
-    #[config(default = 4)]
-    pub refinement_exploration_seed: u64,
-    #[config(default = "REFINEMENT_EXPLORATION_SEED_CONTRACT.to_string()")]
-    pub refinement_exploration_seed_contract: String,
+    /// Equal-round conditional joint likelihood; the joint coefficient is always one.
+    #[config(default = "JOINT_WEIGHTING_POLICY.to_string()")]
+    pub joint_weighting_policy: String,
+    #[config(default = "COMMITMENT_POLICY.to_string()")]
+    pub commitment_policy: String,
+    #[config(default = "COMMITMENT_THRESHOLD")]
+    pub commitment_threshold: f64,
+    #[config(default = "PROPOSAL_RNG_POLICY.to_string()")]
+    pub proposal_rng_policy: String,
+    #[config(default = "PROPOSAL_SEED_POLICY.to_string()")]
+    pub proposal_seed_policy: String,
+    #[config(default = "INFERENCE_PROPOSAL_SEED_POLICY.to_string()")]
+    pub inference_proposal_seed_policy: String,
     #[config(default = 4000)]
     pub train_documents: usize,
     #[config(default = 96)]
@@ -260,7 +267,7 @@ pub struct RelationExtractorConfig {
     pub energy: EnergyGuidanceConfig,
     #[config(default = "GuidanceConfig::new()")]
     pub guidance: GuidanceConfig,
-    #[config(default = "\"multilingual_diffusion_relation_extractor_exp004\".to_string()")]
+    #[config(default = "DIAGNOSTIC_MODEL.to_string()")]
     pub model: String,
     #[config(default = "LEARNED_OUTPUT_POLICY.to_string()")]
     pub learned_output_policy: String,
@@ -297,16 +304,16 @@ impl RelationExtractorConfig {
         self.model==A5_MODEL
     }
 
-    /// Parses a bundle `config.json`. A4 bundles saved before A5 have no `mentions_first` section and no
-    /// `train.mention_head_loss_weight`; A4 has no mention head or mentions-first chain, so only those two absent
-    /// fields receive their switched-off and unused values. Every other field, and every A5 field, stays required.
+    /// Native loading never fills absent historical fields or interprets v4/v5 as v6.
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
-        let mut value:serde_json::Value=serde_json::from_str(text).map_err(|error|error.to_string())?;
-        let object=value.as_object_mut().ok_or("bundle config is not a JSON object")?;
-        if object.get("learned_output_policy").and_then(serde_json::Value::as_str)==Some(LEARNED_OUTPUT_POLICY) {
-            object.entry("mentions_first").or_insert_with(||serde_json::to_value(MentionFirstConfig::new()).expect("config serializes"));
-            if let Some(train)=object.get_mut("train").and_then(serde_json::Value::as_object_mut) {
-                train.entry("mention_head_loss_weight").or_insert(TrainConfig::new().mention_head_loss_weight.into());
+        let value:serde_json::Value=serde_json::from_str(text).map_err(|error|error.to_string())?;
+        if value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
+            return Err("native loading requires learned_output_heads_v6; A4 requires explicit --import-v4 into a new directory".into());
+        }
+        if let Some(train)=value.get("train") {
+            for retired in ["coupling_loss_weight","refinement_exploration_probability","refinement_exploration_seed",
+                "refinement_exploration_seed_contract"] {
+                if train.get(retired).is_some() {return Err(format!("retired native training field {retired}"));}
             }
         }
         serde_json::from_value(value).map_err(|error|error.to_string())
@@ -321,7 +328,7 @@ impl RelationExtractorConfig {
         next.denoiser.refinement_steps=10;
         next.denoiser.max_refinement_steps=10;
         next.model=A5_MODEL.into();
-        next.learned_output_policy=A5_LEARNED_OUTPUT_POLICY.into();
+        next.learned_output_policy=LEARNED_OUTPUT_POLICY.into();
         next.mention_head=Some(mention);
         next.mentions_first=MentionFirstConfig::new().with_prior_on(true).with_schedule_on(true)
             .with_entity_bank_on(true).with_max_predicted_entities(Some(32)).with_continuation_start_tokens(continuation_start_tokens);
@@ -352,15 +359,14 @@ impl RelationExtractorConfig {
     /// Checks that every section agrees on widths, vocabulary and label count.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let a5=self.is_a5();
-        if !a5&&self.model != "multilingual_diffusion_relation_extractor_exp004" {
+        if !a5&&self.model != DIAGNOSTIC_MODEL {
             return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
         }
-        let expected_policy=if a5 {A5_LEARNED_OUTPUT_POLICY}else{LEARNED_OUTPUT_POLICY};
-        if self.learned_output_policy != expected_policy {
-            return Err(ConfigError::Train("checkpoint policy does not match its declared architecture".into()));
+        if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
+            return Err(ConfigError::Train("native architecture requires learned_output_heads_v6; historical sources require explicit import".into()));
         }
         if a5!=self.mention_head.is_some() {
-            return Err(ConfigError::Train("A5 requires a mention head; A4 must not contain one".into()));
+            return Err(ConfigError::Train("A5 requires a mention head; the nongrown diagnostic must not contain one".into()));
         }
         if !a5&&(self.mentions_first.prior_on||self.mentions_first.schedule_on||self.mentions_first.entity_bank_on) {
             return Err(ConfigError::Train("mentions-first flags require an explicit A5 import".into()));
@@ -369,22 +375,27 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("A5 requires the mention prior, span-first schedule and predicted entity bank".into()));
         }
         if self.mentions_first.max_predicted_entities != if a5 {Some(32)} else {None} {
-            return Err(ConfigError::Train("A5 requires max_predicted_entities = 32; A4 requires None".into()));
+            return Err(ConfigError::Train("A5 requires max_predicted_entities = 32; the nongrown diagnostic requires None".into()));
         }
         let grown=self.encoder.backbone.block_configs.as_ref().is_some_and(|blocks|blocks.len()==20);
         if a5!=grown {
-            return Err(ConfigError::Encoder("the A4/A5 identifier must match the recorded fifteen/twenty-block layout".into()));
+            return Err(ConfigError::Encoder("the diagnostic/A5 identifier must match the recorded fifteen/twenty-block layout".into()));
         }
-        let probability=self.train.refinement_exploration_probability;
-        if !probability.is_finite() || !(0.0..=0.5).contains(&probability) {
-            return Err(ConfigError::Train("refinement exploration probability must be finite and in [0, 0.5]".into()));
+        if self.train.joint_weighting_policy != JOINT_WEIGHTING_POLICY
+            || self.train.commitment_policy != COMMITMENT_POLICY
+            || self.train.proposal_rng_policy != PROPOSAL_RNG_POLICY
+            || self.train.proposal_seed_policy != PROPOSAL_SEED_POLICY
+            || self.train.inference_proposal_seed_policy != INFERENCE_PROPOSAL_SEED_POLICY {
+            return Err(ConfigError::Train("unsupported joint weighting, commitment or proposal RNG policy".into()));
         }
-        if self.train.refinement_exploration_seed_contract != REFINEMENT_EXPLORATION_SEED_CONTRACT {
-            return Err(ConfigError::Train("unsupported refinement exploration seed contract".into()));
+        if self.train.commitment_threshold != COMMITMENT_THRESHOLD {
+            return Err(ConfigError::Train("native commitment threshold must be 0.05 nats".into()));
         }
-        if self.denoiser.circuit_states == 0 || !self.denoiser.circuit_leaf_bound.is_finite()
-            || self.denoiser.circuit_leaf_bound <= 0.0 || self.denoiser.circuit_leaf_bound > 8.0 {
-            return Err(ConfigError::Train("circuit states must be positive and the leaf bound in (0, 8] for FP32 normalizers".into()));
+        if self.denoiser.circuit_states != 64 || self.denoiser.circuit_leaf_bound != 8.0 {
+            return Err(ConfigError::Train("native circuit requires 64 states and leaf bound 8".into()));
+        }
+        if self.denoiser.temperature!=1.0 {
+            return Err(ConfigError::Train("native neural-potential decode temperature must be 1".into()));
         }
         self.encoder.validate().map_err(|error| ConfigError::Encoder(error.to_string()))?;
         if self.encoder.max_tokens > dre_attention::ROTARY_MAX_TOKENS {
@@ -440,7 +451,6 @@ impl RelationExtractorConfig {
         }
         for (name, weight) in [("pointer", self.train.pointer_loss_weight), ("mention boundary", self.train.mention_boundary_loss_weight),
             ("mention head",self.train.mention_head_loss_weight),
-            ("coupling", self.train.coupling_loss_weight),
             ("energy", self.train.energy_rank_weight), ("energy margin", self.train.energy_rank_margin)] {
             if !weight.is_finite() || weight < 0.0 { return Err(ConfigError::Train(format!("invalid {name} weight {weight}"))); }
         }
@@ -482,30 +492,10 @@ mod tests {
     }
 
     #[test]
-    fn a4_bundle_config_saved_before_a5_loads_as_a4_and_a5_fields_stay_required() {
-        // Production A4 config.json with its ontology-constraint rule lists shortened.
+    fn historical_a4_configuration_is_import_only() {
         let text=include_str!("../tests/fixtures/exp004_a4_bundle_config.json");
-        let config=RelationExtractorConfig::from_bundle_json(text).unwrap();
-        config.validate().unwrap();
-        assert!(!config.is_a5());
-        assert!(config.mention_head.is_none());
-        assert!(!(config.mentions_first.prior_on||config.mentions_first.schedule_on||config.mentions_first.entity_bank_on));
-        assert_eq!(config.schedule().steps,8);
-        let mention=dre_relations::mention_head::MentionHeadConfig::new(8);
-        let grown=config.grow_a4(mention,97_268_124).unwrap();
-        let restored=RelationExtractorConfig::from_bundle_json(&serde_json::to_string(&grown).unwrap()).unwrap();
-        restored.validate().unwrap();
-        assert!(restored.is_a5());
-        let mut missing:serde_json::Value=serde_json::to_value(&grown).unwrap();
-        missing.as_object_mut().unwrap().remove("mentions_first");
-        assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).is_err(),"A5 must record its chain");
-        let mut missing:serde_json::Value=serde_json::to_value(&grown).unwrap();
-        missing["train"].as_object_mut().unwrap().remove("mention_head_loss_weight");
-        assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).is_err(),"A5 must record its mention loss weight");
-        let mut missing:serde_json::Value=serde_json::to_value(&grown).unwrap();
-        missing["mentions_first"].as_object_mut().unwrap().remove("max_predicted_entities");
-        assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).unwrap().validate().is_err(),
-            "A5 without the recorded predicted-entity cap must be rejected");
+        assert!(RelationExtractorConfig::from_bundle_json(text).unwrap_err().contains("--import-v4"));
+        assert!(serde_json::from_str::<RelationExtractorConfig>(text).map_or(true,|config|config.validate().is_err()));
     }
 
     #[test]
@@ -570,27 +560,21 @@ mod tests {
     }
 
     #[test]
-    fn refinement_exploration_is_persisted_and_validated() {
+    fn commitment_and_proposal_policies_are_persisted_and_validated() {
         let mut config=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
-        assert_eq!(config.train.refinement_exploration_probability,0.05);
-        assert_eq!(config.train.refinement_exploration_seed_contract,REFINEMENT_EXPLORATION_SEED_CONTRACT);
-        config.train.refinement_exploration_seed=123456;
-        for probability in [0.0,0.05,0.5] {
-            config.train.refinement_exploration_probability=probability;
-            let restored:RelationExtractorConfig=serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
-            restored.validate().unwrap();
-            assert_eq!(restored.train.refinement_exploration_probability,probability);
-            assert_eq!(restored.train.refinement_exploration_seed,123456);
-            assert_eq!(restored.train.refinement_exploration_seed_contract,REFINEMENT_EXPLORATION_SEED_CONTRACT);
+        assert_eq!(config.train.commitment_threshold,0.05);
+        assert_eq!(config.train.joint_weighting_policy,JOINT_WEIGHTING_POLICY);
+        assert_eq!(config.train.proposal_rng_policy,PROPOSAL_RNG_POLICY);
+        let restored:RelationExtractorConfig=serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
+        restored.validate().unwrap();
+        for threshold in [-0.01,0.0,0.1,f64::NAN,f64::INFINITY] {
+            config.train.commitment_threshold=threshold;
+            assert!(config.validate().is_err());
         }
-        for probability in [-0.01,0.50001,f64::NAN,f64::INFINITY,f64::NEG_INFINITY] {
-            config.train.refinement_exploration_probability=probability;
-            assert!(matches!(config.validate(),Err(ConfigError::Train(_))));
-        }
-        config.train.refinement_exploration_probability=0.05;
-        config.train.refinement_exploration_seed_contract="different".into();
-        assert!(matches!(config.validate(),Err(ConfigError::Train(_))));
+        config.train.commitment_threshold=0.05;
+        config.train.proposal_seed_policy="different".into();
+        assert!(config.validate().is_err());
     }
 
     #[test]
@@ -630,26 +614,18 @@ mod tests {
     fn circuit_configuration_defaults_round_trip_and_rejects_invalid_values() {
         let config=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
-        assert_eq!(config.denoiser.circuit_states,32);
+        assert_eq!(config.denoiser.circuit_states,64);
         assert_eq!(config.denoiser.circuit_leaf_bound,8.0);
-        assert_eq!(config.train.coupling_loss_weight,1.0);
         let restored:RelationExtractorConfig=serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
         restored.validate().unwrap();
-        assert_eq!(restored.denoiser.circuit_states,32);
-        assert_eq!(restored.denoiser.circuit_leaf_bound,8.0);
-        assert_eq!(restored.train.coupling_loss_weight,1.0);
-        let mut invalid=config.clone();invalid.denoiser.circuit_states=0;
-        assert!(invalid.validate().is_err());
-        for value in [0.0,-1.0,f64::NAN,f64::INFINITY] {
+        for states in [0,2,32,128] {
+            let mut invalid=config.clone();invalid.denoiser.circuit_states=states;
+            assert!(invalid.validate().is_err());
+        }
+        for value in [0.0,-1.0,4.0,f64::NAN,f64::INFINITY] {
             let mut invalid=config.clone();invalid.denoiser.circuit_leaf_bound=value;
             assert!(invalid.validate().is_err());
         }
-        for value in [-1.0,f64::NAN,f64::INFINITY] {
-            let mut invalid=config.clone();invalid.train.coupling_loss_weight=value;
-            assert!(invalid.validate().is_err());
-        }
-        let mut disabled=config;disabled.train.coupling_loss_weight=0.0;
-        disabled.validate().unwrap();
     }
 
 }
@@ -671,7 +647,7 @@ mod mentions_first_tests {
         assert_eq!(restored.mentions_first.continuation_start_tokens,112_200_000);
         assert_eq!(restored.mentions_first.inventory,a5.mentions_first.inventory);
         assert_eq!(restored.mention_head.as_ref().unwrap().max_width,7);
-        a5.learned_output_policy=LEARNED_OUTPUT_POLICY.into();assert!(a5.validate().is_err());
+        a5.learned_output_policy="learned_output_heads_v5".into();assert!(a5.validate().is_err());
         let mut incompatible=a4.clone();incompatible.encoder=a4.encoder.grow_a4().unwrap();
         assert!(incompatible.validate().is_err(),"a depth-grown encoder cannot silently load as native A4");
         assert_eq!(a4.learned_output_policy,LEARNED_OUTPUT_POLICY);assert_eq!(a4.schedule().steps,8);
