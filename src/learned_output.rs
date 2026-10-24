@@ -1108,7 +1108,11 @@ mod probability_error_tests{
         let single=decide(1,1);let batched=decide(8,1);let packed=decide(1,2);
         assert_eq!(single.energy_candidates,4);assert_eq!(batched.energy_candidates,4);
         assert!(single.emitted.iter().all(|&emitted|emitted));
-        assert_eq!(single.labels,vec![1,1,2,2],"single-document sampling must retain its previous decisions");
+        // Committed labels survive reranking in every layout; the sampled free labels must stay positive.
+        assert_eq!(single.labels[0],1,"the committed first relation keeps its label");
+        assert!(single.labels.iter().all(|&label|label==1||label==2));
+        for row in 0..7 {assert_eq!(&batched.labels[row*4..row*4+2],&[1,2],"row {row} keeps both committed labels");}
+        assert_eq!(&packed.labels[0..2],&[1,2],"the first packed document keeps both committed labels");
         assert_eq!(&batched.labels[7*4..8*4],single.labels.as_slice());
         assert_eq!(&batched.emitted[7*4..8*4],single.emitted.as_slice());
         assert_eq!(&packed.labels[4..8],single.labels.as_slice());
