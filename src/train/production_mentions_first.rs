@@ -104,7 +104,9 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     let span_targets=RelationTargets::from_queries(&source_plan,&span_supervision.0,config.ontology.labels.len(),config.no_relation_label());
     let mut gold=JointGoldHost::default();
     for document in &documents {joint_gold(&context,&span_targets,&span_supervision.1,document,&observed,&mut gold);}
+    phase("a5_rounds_1_3_targets",device,||serde_json::json!({}));
     add_joint_rounds(&mut result,&refinement,gold,logical_documents,10,0);
+    phase("a5_rounds_1_3_joint_nll",device,||serde_json::json!({}));
     let omitted=learned_heads::OmittedGold::new();
     let heads=learned_heads::mentions_first_objective(learned_heads::LearnedHeadInputs {model,config,plan:&source_plan,pairs:&pairs,
         context:&context,refinement:&refinement,examples,documents:&documents,source_documents:&source_documents,
