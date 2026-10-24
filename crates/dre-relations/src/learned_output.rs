@@ -572,4 +572,74 @@ mod tests {
             assert!(gradient[i].is_finite()&&(f64::from(gradient[i])-expected).abs()<1e-6,"BCE gradient {} != {expected}",gradient[i]);
         }
     }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="CUDA; requires DRE_TEST_GPU=1"]
+    fn burn_cuda_small_document_scalar_and_masked_nll_reproducer() {
+        // This reproducer uses only public Burn ops; no project loss or reduction is called.
+        use std::collections::BTreeMap;
+        use burn::tensor::activation::log_softmax;
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=Device::cuda(0).autodiff();let rows=129;let rounds=7;
+        let raw=(0..rounds*rows*65).map(|index|(((index*17%97) as f32-48.0)/19.0)*0.75+0.125).collect::<Vec<_>>();
+        let mut cases=Vec::new();
+        for round in 0..rounds {
+            for document in 0..6 {
+                let parity=document/3;let owner=document%3;
+                let selected=(0..rows).filter(|&row|row%2==parity&&row%3==owner&&row%17!=16
+                    &&!(round%3==0&&owner==1)).collect::<Vec<_>>();
+                if selected.is_empty() {continue;}
+                let expected=selected.iter().map(|&row| {
+                    let values=[0,1,2,64].map(|option|f64::from(raw[(round*rows+row)*65+option]));
+                    let maximum=values.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+                    let mass=values.map(|value|(value-maximum).exp());let denominator=mass.iter().sum::<f64>();
+                    let event=if row%5==0 {mass[3]}else{mass[0]+mass[1]};
+                    -(event/denominator).ln()
+                }).sum::<f64>()/selected.len() as f64;
+                cases.push((round,document,selected,expected));
+            }
+        }
+        let mut results=Vec::new();
+        for masked in [false,true] {
+            for read_before_backward in [false,true] {
+                let input=if masked {Tensor::<1>::from_data(TensorData::new(raw.clone(),[raw.len()]),&device).require_grad()}
+                    else {Tensor::from_data(TensorData::new(cases.iter().map(|case|case.3 as f32).collect::<Vec<_>>(),[cases.len()]),&device).require_grad()};
+                let mut documents=BTreeMap::<usize,(Tensor<1>,usize)>::new();let mut expected=BTreeMap::<usize,(f64,usize)>::new();
+                for (index,(round,document,selected,oracle)) in cases.iter().enumerate() {
+                    let value=if masked {
+                        let n=selected.len();let selected_logits=input.clone().reshape([rounds*rows,65]).select(0,
+                            Tensor::<1,Int>::from_data(TensorData::new(selected.iter().map(|&row|(round*rows+row) as i32).collect::<Vec<_>>(),[n]),&device));
+                        let outside=Tensor::<2,Bool>::from_data(TensorData::new(selected.iter().flat_map(|_|(0..65)
+                            .map(|option|option>=3&&option!=64)).collect::<Vec<_>>(),[n,65]),&device);
+                        let other=Tensor::<2,Bool>::from_data(TensorData::new(selected.iter().flat_map(|&row|(0..65)
+                            .map(move |option|if row%5==0 {option!=64}else{option!=0&&option!=1})).collect::<Vec<_>>(),[n,65]),&device);
+                        let logs=log_softmax(selected_logits.mask_fill(outside,f32::NEG_INFINITY),1).mask_fill(other,f32::NEG_INFINITY);
+                        let maximum=logs.clone().max_dim(1);
+                        let terms=((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([n]).neg();
+                        let weights=Tensor::<1>::full([n],if document/3==0 {0.5}else{1.0},&device);
+                        (terms*weights.clone()).sum()/weights.sum()
+                    }else {input.clone().slice([index..index+1])};
+                    let entry=documents.entry(*document).or_insert_with(||(Tensor::zeros([1],&device),0));
+                    entry.0=entry.0.clone()+value;entry.1+=1;
+                    let entry=expected.entry(*document).or_default();
+                    entry.0+=if masked {*oracle}else{f64::from(*oracle as f32)};entry.1+=1;
+                }
+                let loss=documents.into_values().fold(Tensor::zeros([1],&device),|sum,(value,count)|sum+value/count as f64);
+                let oracle=expected.into_values().map(|(value,count)|value/count as f64).sum::<f64>();
+                let before=read_before_backward.then(||loss.to_data().try_to_vec_as::<f32>().unwrap()[0]);
+                let gradients=loss.clone().backward();
+                let value=loss.to_data().try_to_vec_as::<f32>().unwrap()[0];
+                let gradients=input.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+                let error=(f64::from(value)-oracle).abs();
+                eprintln!("plain Burn masked={masked} early_read={read_before_backward} before={before:?} after={value} expected={oracle} error={error} gradient_finite={}",
+                    gradients.iter().all(|value|value.is_finite()));
+                results.push((masked,read_before_backward,value,oracle,error));
+            }
+        }
+        for (masked,early,value,oracle,error) in results {
+            assert!(value.is_finite()&&error<=3e-5+2e-4*oracle.abs(),
+                "plain Burn masked={masked} early_read={early} value={value} oracle={oracle} error={error}");
+        }
+    }
 }

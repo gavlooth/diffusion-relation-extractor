@@ -881,3 +881,77 @@ fn a5_boundary_documents_cuda_masked_rounds_and_late_readback() {
         }
     }
 }
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+fn a5_binary_documents_cuda_f64_oracle_fused_rounds() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=Device::cuda(0).autodiff();let rounds=7;
+    let lengths=[1usize,0,3,19,65,4097,0,17];
+    let owners=lengths.iter().enumerate().flat_map(|(document,&length)|std::iter::repeat_n((0,document),length)).collect::<Vec<_>>();
+    let rows=owners.len();
+    let raw=(0..rounds*rows).map(|index|[-1000.0f32,-100.0,-20.0,-1.0,0.0,1.0,20.0,100.0,1000.0][index%9]).collect::<Vec<_>>();
+    let targets=(0..rounds).map(|round|KnownBinaryTargets {
+        labels:owners.iter().enumerate().map(|(row,&(_,document))|if document==2 {0.0}
+            else if document==3 {1.0}else{f32::from((row+round)%3==0)}).collect(),
+        weights:owners.iter().enumerate().map(|(row,&(_,document))|f32::from(document!=7&&row%11!=10
+            &&!(round%3==0&&document==4))).collect(),
+    }).collect::<Vec<_>>();
+    let unknown=Tensor::<1,Bool>::from_data(TensorData::new(targets.iter().flat_map(|targets|
+        targets.weights.iter().map(|&weight|weight==0.0)).collect::<Vec<_>>(),[rounds*rows]),&device);
+    for with_soft_f1 in [false,true] {
+        let mut oracle=0.0f64;let mut expected_gradient=vec![0.0f64;rounds*rows];
+        for document in 0..lengths.len() {
+            let eligible=(0..rounds).filter(|&round|owners.iter().enumerate()
+                .any(|(row,&(_,owner))|owner==document&&targets[round].weights[row]>0.0)).collect::<Vec<_>>();
+            for round in eligible.iter().copied() {
+                let known=owners.iter().enumerate().filter_map(|(row,&(_,owner))|
+                    (owner==document&&targets[round].weights[row]>0.0).then_some(row)).collect::<Vec<_>>();
+                let probability=known.iter().map(|&row| {
+                    let value=f64::from(raw[round*rows+row])*0.75+0.125;
+                    if value>=0.0 {1.0/(1.0+(-value).exp())}else{value.exp()/(1.0+value.exp())}
+                }).collect::<Vec<_>>();
+                let mut bce=0.0;let mut predicted=0.0;let mut gold=0.0;let mut true_positive=0.0;
+                for (&row,&probability) in known.iter().zip(&probability) {
+                    let value=f64::from(raw[round*rows+row])*0.75+0.125;let label=f64::from(targets[round].labels[row]);
+                    bce+=value.max(0.0)-value*label+(-value.abs()).exp().ln_1p();
+                    predicted+=probability;gold+=label;true_positive+=probability*label;
+                }
+                let numerator=true_positive*2.0+1e-7;let denominator=predicted+gold+1e-7;
+                oracle+=(bce/known.len() as f64+if with_soft_f1 {1.0-numerator/denominator}else{0.0})/eligible.len() as f64;
+                for (&row,&probability) in known.iter().zip(&probability) {
+                    let label=f64::from(targets[round].labels[row]);
+                    let soft=if with_soft_f1 {(numerator-2.0*label*denominator)/denominator.powi(2)*probability*(1.0-probability)}else{0.0};
+                    expected_gradient[round*rows+row]=0.75*((probability-label)/known.len() as f64+soft)/eligible.len() as f64;
+                }
+            }
+        }
+        for repeat in 0..3 {
+            let leaf=Tensor::<1>::from_data(TensorData::new(raw.clone(),[rounds*rows]),&device).require_grad();
+            let produced=(leaf.clone()*0.75+0.125).mask_fill(unknown.clone(),f32::NAN);
+            let mut losses=Vec::new();let mut soft=Vec::new();
+            for (round,targets) in targets.iter().enumerate() {
+                let selected=targets.weights.iter().enumerate().filter_map(|(row,&weight)|(weight>0.0).then_some(row)).collect::<Vec<_>>();
+                let known_owners=selected.iter().map(|&row|owners[row]).collect::<Vec<_>>();
+                let indices=Tensor::<1,Int>::from_data(TensorData::new(selected.iter().map(|&row|row as i32).collect::<Vec<_>>(),[selected.len()]),&device);
+                let (loss,detached_soft)=document_binary_losses(produced.clone().slice([round*rows..(round+1)*rows]).select(0,indices),
+                    targets,&known_owners,with_soft_f1);
+                losses.push(loss);
+                if with_soft_f1 {soft.push(detached_soft);}
+            }
+            let loss=mean_document_rounds(losses,&device);
+            let sibling=mean_document_rounds(soft,&device);
+            let gradients=loss.clone().backward();
+            let actual=f64::from(host(loss)[0]);let gradient=host(leaf.grad(&gradients).unwrap());
+            let gradient_error=gradient.iter().zip(&expected_gradient).fold(0.0f64,|error,(&actual,&expected)|
+                if !actual.is_finite() {f64::INFINITY}else{error.max((f64::from(actual)-expected).abs())});
+            eprintln!("binary f64 soft_f1={with_soft_f1} repeat={repeat} actual={actual} expected={oracle} gradient_max_error={gradient_error} detached_soft={:?}",host(sibling));
+            assert!(actual.is_finite()&&(actual-oracle).abs()<=3e-4+2e-5*oracle.abs());
+            assert!(gradient_error<3e-5);
+            for (&actual,unknown) in gradient.iter().zip(targets.iter().flat_map(|targets|targets.weights.iter().map(|&weight|weight==0.0))) {
+                if unknown {assert_eq!(actual,0.0);}
+            }
+        }
+    }
+}
