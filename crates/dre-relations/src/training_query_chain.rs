@@ -604,9 +604,9 @@ mod detached_transition_tests {
         for (index,round) in refinement.rounds.iter().enumerate() {
             let state=&round.annotations;let pointers=&round.pointers;let output=&round.output;
             assert_eq!(ints(&state.step),vec![(index+1) as i32,(index+1) as i32,0,0]);
-            assert_eq!(ints(&pointers.observed_offsets),vec![0,1,0,1,0,2,0,0,0,0,0,0,0,0,0,0]);
+            assert_eq!(ints(pointers.observed_offsets()),vec![0,1,0,1,0,2,0,0,0,0,0,0,0,0,0,0]);
             for value in [&state.relation,&state.evidence_start,&state.evidence_end,&state.visibility,
-                &pointers.visibility,&pointers.observed,&round.commit.statistics,&output.hidden] {
+                &pointers.visibility,pointers.observed(),&round.commit.statistics,&output.hidden] {
                 let values=host(value);
                 assert!(values.iter().all(|value|value.is_finite()),"saved state/features must be finite");
                 floats.push(values);
@@ -620,7 +620,7 @@ mod detached_transition_tests {
                 floats.push(host(value));
             }
             for field in 0..4 {
-                let values=host(&pointers.token[field]);
+                let values=host(&pointers.token()[field]);
                 assert!(values.iter().all(|value|value.is_finite()));
                 floats.push(values);
                 floats.push(host(&output.pointers.token[field]));
@@ -628,7 +628,7 @@ mod detached_transition_tests {
                 floats.push(host(&output.pointers.byte_queries[field]));
             }
             integers.extend([ints(&state.subject),ints(&state.object),ints(&state.step),
-                ints(&pointers.observed_offsets),ints(&round.proposals),ints(&round.commit.values),ints(&round.commit.rounds)]);
+                ints(pointers.observed_offsets()),ints(&round.proposals),ints(&round.commit.values),ints(&round.commit.rounds)]);
         }
         (floats,integers)
     }

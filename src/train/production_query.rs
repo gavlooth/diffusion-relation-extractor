@@ -666,7 +666,7 @@ mod exp004_tests {
         assert_eq!(observations,vec![[start,end,None,None],[None,None,start,end],[None;4]]);
         assert_eq!(unavailable,3,"one unavailable count per affected query, including when both roles are missing");
         let state=dre_relations::pointer::PointerState::initial(&context,&observations).unwrap();
-        assert_eq!(host(state.observed),vec![1.0,1.0,0.0,0.0,0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.0]);
+        assert_eq!(host(state.observed().clone()),vec![1.0,1.0,0.0,0.0,0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.0]);
         let targets=RelationTargets::new(&plan,&example.gold,config.ontology.labels.len(),
             config.no_relation_label(),config.train.denoiser.no_relation_weight).unwrap();
         assert_eq!(targets.labels(0),&[1]);assert_eq!(targets.labels(1),&[config.no_relation_label()]);

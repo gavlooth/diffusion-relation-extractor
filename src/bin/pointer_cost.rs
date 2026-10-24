@@ -248,7 +248,7 @@ impl Workload<'_> {
         prepared.push(context.prior.clone());
         prepared.push(context.offset_features.clone());
         prepared.push(state.visibility.clone());
-        prepared.push(state.observed.clone());
+        prepared.push(state.observed().clone());
         prepared.push(targets.weights.clone());
         prepared.synchronize()?;
         drop(prepared);

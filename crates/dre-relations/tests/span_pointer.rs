@@ -43,7 +43,7 @@ fn fixture(device: &Device) -> (SlotPlan, BatchLayout, SourcePointerContext, Poi
 }
 fn boundary_choices(head:&PointerHead,context:&SourcePointerContext,state:&PointerState,logits:&dre_relations::PointerLogits)
     ->dre_relations::boundary_pair::BoundaryPairOutput {
-    let [batch,queries,_]=state.token[0].dims();
+    let [batch,queries,_]=state.token()[0].dims();
     let hidden=context.h_final.dims()[2];
     let device=context.h_final.device();
     let step=dre_relations::PointerStepOutput {
@@ -122,8 +122,8 @@ fn exp004_unicode_inpiece_decode_and_none_cpu() {
     let next=dre_relations::diffusion_scheduler::refinement_transition_window(&annotations,&state,step,&mut commit,
         &context,&model,&tables,&supplied,&schedule,0,&slots.slot_valid,0,&Tensor::zeros([2,3,5],&device),
         false,dre_relations::diffusion_scheduler::RefinementWindow::full(8)).pointers;
-    for field in 0..POINTER_FIELDS {assert_eq!(&host(&state.token[field])[..44], &host(&next.token[field])[..44]);}
-    assert_eq!(state.observed_offsets.to_data(), next.observed_offsets.to_data());
+    for field in 0..POINTER_FIELDS {assert_eq!(&host(&state.token()[field])[..44], &host(&next.token()[field])[..44]);}
+    assert_eq!(state.observed_offsets().to_data(), next.observed_offsets().to_data());
     let mut reversed = observed.clone();
     reversed[0][0] = Some(endpoint(3, 4));
     reversed[0][1] = Some(endpoint(0, 0));
@@ -295,7 +295,7 @@ fn exp004_partial_progress_and_context_detach_cpu() {
             &context,&model,&tables,&supplied,&schedule,0,&slots.slot_valid,round,&Tensor::full([2,3,5],0.5,&device),
             true,dre_relations::diffusion_scheduler::RefinementWindow {first_round:0,end_round:3,spans_only:true});
         state=next.pointers;annotations=next.annotations;
-        for field in 0..POINTER_FIELDS {for row in host(&state.token[field]).chunks(11) {assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5);}}
+        for field in 0..POINTER_FIELDS {for row in host(&state.token()[field]).chunks(11) {assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5);}}
         assert!(host(&state.visibility).iter().all(|&value|value==0.0||value==1.0));
     }
     let visibility=host(&state.visibility);
@@ -456,7 +456,7 @@ fn exp004_execution_buckets_context_reuse_and_slot_views_cpu() {
     let state = SoftState::initial(&padded_plan, &slots, 3, None, &device);
     assert_eq!(state.slot_view(1, 0..1).relation.dims(), [1, 1, 3]);
     let pointer_state = PointerState::masked(&padded);
-    assert_eq!(pointer_state.slot_view(1, 0..1).token[0].dims(), [1, 1, 11]);
+    assert_eq!(pointer_state.slot_view(1, 0..1).token()[0].dims(), [1, 1, 11]);
     let logits = head.logits(Tensor::ones([2, 64, 4], &device), &padded, 0..64);
     let output = dre_relations::PointerStepOutput {annotations: dre_relations::StepOutput {
         relation: Tensor::ones([2, 64, 3], &device), evidence_start: Tensor::ones([2, 64, 10], &device), evidence_end: Tensor::ones([2, 64, 10], &device),
@@ -627,7 +627,7 @@ fn exp004_actual_tokenizer_reaches_every_raw_boundary_cpu() {
             observations.push([Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])]);
         }
         let state=PointerState::initial(&context,&observations).unwrap();
-        assert!(host(&state.observed).iter().all(|&value|value==1.0));
+        assert!(host(state.observed()).iter().all(|&value|value==1.0));
         for (character,pointer) in observations.iter().enumerate() {
             let object=(character+1)%characters;
             let expected=[boundaries[character],boundaries[character+1],boundaries[object],boundaries[object+1]];

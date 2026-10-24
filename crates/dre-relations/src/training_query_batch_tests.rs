@@ -17,7 +17,7 @@ fn seeds()->Vec<StdRng> {(0..4).map(|index|StdRng::seed_from_u64(4301+index*71))
 // Loss-only references keep the actual differentiable circuit but do not perform commitments.
 fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,model:&AnnotationDenoiser,
     context:&SourcePointerContext,plan:&SlotPlan)->QueryRefinement {
-    let device=initial.observed.device();let (batch,slots)=(plan.batch(),plan.slots_per_row());
+    let device=initial.observed().device();let (batch,slots)=(plan.batch(),plan.slots_per_row());
     let slot_tensors=plan.tensors(&device);
     let annotations=SoftState::initial(plan,&slot_tensors,3,None,&device);
     let commit=CommitState::empty(batch,slots,&device);
