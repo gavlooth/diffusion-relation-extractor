@@ -1,7 +1,7 @@
 //! One physical-mode learned-head objective; metadata loops never create per-document neural graphs.
 use super::*;
 use dre_relations::boundary_pair::{BoundaryCandidates,BoundaryGold,BoundaryOwner,BoundaryRole,BoundarySourceProjection,BoundaryTargets};
-use dre_relations::learned_output::KnownBinaryTargets;
+use dre_relations::learned_output::{KnownBinaryTargets,DocumentReduction};
 use dre_relations::duplicate_fact::{GoldTriple as DuplicateIdentity,duplicate_targets};
 use dre_relations::same_entity::{LinkTarget,link_targets};
 use super::head_targets::{GoldTriple,RawSpan,entity_identity,fact_target};
@@ -346,21 +346,31 @@ pub(super) fn normalize_binary_documents(targets:&mut KnownBinaryTargets,owners:
     mass.len()
 }
 
+fn document_rows(owners:&[(usize,usize)],device:&Device)->(Vec<(usize,usize)>,Tensor<1,Int>,DocumentReduction) {
+    let mut grouped=BTreeMap::<(usize,usize),Vec<i32>>::new();
+    for (index,&owner) in owners.iter().enumerate() {grouped.entry(owner).or_default().push(index as i32);}
+    let mut indices=Vec::with_capacity(owners.len());let mut ranges=Vec::with_capacity(grouped.len());let mut documents=Vec::with_capacity(grouped.len());
+    for (document,rows) in grouped {
+        let first=indices.len();indices.extend(rows);ranges.push(first..indices.len());documents.push(document);
+    }
+    (documents,Tensor::from_data(TensorData::new(indices,[owners.len()]),device),DocumentReduction::new(&ranges,device))
+}
+
 /// Logits and owners contain only known rows; unknown feature rows never enter a head forward.
 fn document_binary_losses(logits:Tensor<1>,targets:&KnownBinaryTargets,owners:&[(usize,usize)],with_soft_f1:bool)->(DocumentLosses,DocumentLosses) {
     let device=logits.device();
-    let mut documents=BTreeMap::<(usize,usize),Vec<usize>>::new();
-    for (index,&owner) in owners.iter().enumerate() {documents.entry(owner).or_default().push(index);}
+    if owners.is_empty() {return (BTreeMap::new(),BTreeMap::new());}
     let labels=targets.labels.iter().zip(&targets.weights).filter_map(|(&label,&weight)|(weight>0.0).then_some(label)).collect::<Vec<_>>();
+    assert_eq!(labels.len(),owners.len());
+    let (documents,indices,reduction)=document_rows(owners,&device);
+    let labels=Tensor::from_data(TensorData::new(labels,[owners.len()]),&device).select(0,indices.clone());
+    let loss=dre_relations::learned_output::document_binary_loss(logits.select(0,indices),labels,
+        Tensor::ones([owners.len()],&device),&reduction,with_soft_f1);
+    let soft=loss.soft_f1.inner().autodiff();
     let mut total=BTreeMap::new();let mut soft_f1=BTreeMap::new();
-    for (document,indices) in documents {
-        let selected=Tensor::<1,Int>::from_data(TensorData::new(indices.iter().map(|&index|index as i32).collect::<Vec<_>>(),[indices.len()]),&device);
-        let targets=KnownBinaryTargets {labels:indices.iter().map(|&index|labels[index]).collect(),weights:vec![1.0;indices.len()]};
-        let logits=logits.clone().select(0,selected);
-        if with_soft_f1 {
-            let loss=dre_relations::learned_output::binary_bce_soft_f1(logits,&targets);
-            total.insert(document,loss.total);soft_f1.insert(document,loss.soft_f1.inner().autodiff());
-        }else{total.insert(document,dre_relations::learned_output::binary_bce(logits,&targets));}
+    for (row,document) in documents.into_iter().enumerate() {
+        total.insert(document,loss.total.clone().slice([row..row+1]));
+        if with_soft_f1 {soft_f1.insert(document,soft.clone().slice([row..row+1]));}
     }
     (total,soft_f1)
 }
