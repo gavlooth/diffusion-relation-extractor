@@ -1,7 +1,7 @@
 //! One physical-mode learned-head objective; metadata loops never create per-document neural graphs.
 use super::*;
 use dre_relations::boundary_pair::{BoundaryCandidates,BoundaryGold,BoundaryOwner,BoundaryRole,BoundarySourceProjection,BoundaryTargets};
-use dre_relations::learned_output::KnownBinaryTargets;
+use dre_relations::learned_output::{KnownBinaryTargets,DocumentReduction};
 use dre_relations::duplicate_fact::{GoldTriple as DuplicateIdentity,duplicate_targets};
 use dre_relations::same_entity::{LinkTarget,link_targets};
 use super::head_targets::{GoldTriple,RawSpan,entity_identity,fact_target};
@@ -112,7 +112,7 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     let mut total=LearnedHeadObjective {boundary:Tensor::zeros([1],&device),fact:Tensor::zeros([1],&device),
         duplicate:Tensor::zeros([1],&device),entity:Tensor::zeros([1],&device),fact_soft_f1:Tensor::zeros([1],&device),
         known:[0;4],positive:[0;4],rank_cache:None,document_losses:None};
-    let mut by_document:[BTreeMap<(usize,usize),(Tensor<1>,usize)>;4]=std::array::from_fn(|_|BTreeMap::new());
+    let mut by_document:[Vec<DocumentLosses>;4]=std::array::from_fn(|_|Vec::new());
     let pair_chain=if inputs.provided{
         let first=inputs.refinement.rounds.first().ok_or("A5 pair chain has no rounds")?;
         let document_examples=inputs.documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
@@ -125,16 +125,12 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     for round in 0..inputs.refinement.rounds.len() {
         let loss=objective_impl(inputs,Some(round),pair_chain.as_ref(),span_boundaries.as_ref())?;
         for (aggregate,documents) in by_document.iter_mut().zip(loss.document_losses.expect("A5 document losses")) {
-            for (document,loss) in documents {
-                let entry=aggregate.entry(document).or_insert_with(||(Tensor::zeros([1],&device),0));
-                entry.0=entry.0.clone()+loss;entry.1+=1;
-            }
+            if !documents.is_empty() {aggregate.push(documents);}
         }
         total.rank_cache=loss.rank_cache;
         for index in 0..4 {total.known[index]+=loss.known[index];total.positive[index]+=loss.positive[index];}
     }
-    let [boundary,fact,duplicate,soft_f1]=by_document.map(|documents|documents.into_values()
-        .fold(Tensor::zeros([1],&device),|sum,(loss,rounds)|sum+loss/rounds as f64));
+    let [boundary,fact,duplicate,soft_f1]=by_document.map(|rounds|mean_document_rounds(rounds,&device));
     total.boundary=boundary;total.fact=fact;total.duplicate=duplicate;total.fact_soft_f1=soft_f1;
     Ok(total)
 }
@@ -321,6 +317,22 @@ fn head_phase(name:&str,device:&Device,round:Option<usize>,details:impl FnOnce()
 
 fn sum_document_losses(documents:&DocumentLosses,device:&Device)->Tensor<1> {
     documents.values().fold(Tensor::zeros([1],device),|sum,loss|sum+loss.clone())
+}
+
+fn mean_document_rounds(rounds:Vec<DocumentLosses>,device:&Device)->Tensor<1> {
+    if rounds.is_empty() {return Tensor::zeros([1],device);}
+    let owners=rounds.iter().flat_map(|round|round.keys().copied()).collect::<Vec<_>>();
+    let mut grouped=BTreeMap::<(usize,usize),Vec<i32>>::new();
+    for (index,&owner) in owners.iter().enumerate() {grouped.entry(owner).or_default().push(index as i32);}
+    let mut indices=Vec::with_capacity(owners.len());let mut ranges=Vec::with_capacity(grouped.len());
+    for rows in grouped.into_values() {
+        let first=indices.len();indices.extend(rows);ranges.push(first..indices.len());
+    }
+    let indices=Tensor::<1,Int>::from_data(TensorData::new(indices,[owners.len()]),device);
+    let reduction=DocumentReduction::new(&ranges,device);
+    let counts=reduction.sum(Tensor::ones([owners.len()],device).select(0,indices.clone()));
+    let losses=Tensor::cat(rounds.into_iter().map(|round|Tensor::cat(round.into_values().collect(),0)).collect(),0);
+    (reduction.sum(losses.select(0,indices))/counts).sum()
 }
 
 fn boundary_document_losses(candidates:&dre_relations::boundary_pair::BoundaryCandidates,targets:&BoundaryTargets,
