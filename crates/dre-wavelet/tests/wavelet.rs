@@ -418,3 +418,71 @@ fn wavelet_registration_counts_cpu() {
     assert_eq!(before.0 - after.0, 12 * 58);
     assert_eq!(before.1 - after.1, 12 * 58);
 }
+
+fn wavelet_production_case(device: &Device, documents: Vec<Vec<usize>>, case: &str) {
+    let shape = Shape { documents, tokens: 512, d: 512, groups: 8, levels: 4 };
+    let layout = DocumentLayout::packed(shape.documents.clone(), shape.tokens);
+    let valid = shape.valid();
+    let dims = [2, shape.tokens, shape.d];
+    let count = shape.rows() * shape.d;
+    let data: Vec<f32> = (0..count).map(|i| {
+        if valid[i / shape.d] { ((i * 17 + 3) % 127) as f32 / 64.0 - 0.75 } else { 0.0 }
+    }).collect();
+    let upstream: Vec<Vec<f32>> = (0..shape.bands()).map(|band| {
+        (0..count).map(|i| {
+            if valid[i / shape.d] { ((i * 11 + band * 7 + 1) % 97) as f32 / 64.0 - 0.5 } else { 0.0 }
+        }).collect()
+    }).collect();
+    let run = || {
+        device.seed(8705);
+        let x = Tensor::from_data(TensorData::new(data.clone(), dims), device).require_grad();
+        let bands = undecimated_bands(x.clone(), &layout, shape.levels);
+        let outputs = bands.clone();
+        // No readback/flush between the four smoothing levels or before backward.
+        let loss = bands.into_iter().zip(&upstream).map(|(band, grad)| {
+            (band * Tensor::from_data(TensorData::new(grad.clone(), dims), device)).sum()
+        }).reduce(|sum, term| sum + term).unwrap();
+        let gradients = loss.backward();
+        (outputs.into_iter().map(download).collect::<Vec<_>>(), download(x.grad(&gradients).unwrap()))
+    };
+    let first = run();
+    let second = run();
+    for (band, (a, b)) in first.0.iter().zip(&second.0).enumerate() {
+        assert_eq!(a.len(), b.len());
+        for (i, (&a, &b)) in a.iter().zip(b).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "{case} band {band}[{i}] is nondeterministic");
+        }
+    }
+    for (i, (&a, &b)) in first.1.iter().zip(&second.1).enumerate() {
+        assert_eq!(a.to_bits(), b.to_bits(), "{case} input gradient[{i}] is nondeterministic");
+    }
+    let expected = reference::bands(&shape, &widen(&data));
+    let gradient = reference::bands_transpose(&shape, &upstream.iter().map(|v| widen(v)).collect::<Vec<_>>());
+    for (band, (actual, expected)) in first.0.iter().zip(&expected).enumerate() {
+        assert_close(&format!("{case} production band {band}"), actual, expected, rms(expected));
+    }
+    assert_close(&format!("{case} production smoothing input gradient"), &first.1, &gradient, rms(&gradient));
+    for row in 0..shape.rows() {
+        if !valid[row] {
+            for band in &first.0 {
+                assert!(band[row * shape.d..(row + 1) * shape.d].iter().all(|&v| v == 0.0));
+            }
+            assert!(first.1[row * shape.d..(row + 1) * shape.d].iter().all(|&v| v == 0.0));
+        }
+    }
+    println!("{case}: shape={dims:?} levels={}, bitwise repeats and f64 bands/transpose passed", shape.levels);
+}
+
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn encoder_custom_kernels_production_wavelet_deterministic_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = gpu_device().autodiff();
+    type EncoderBackend = burn::backend::autodiff::Autodiff<
+        burn::backend::fusion::Fusion<burn::backend::wgpu::CubeBackend>>;
+    let _ = Tensor::<1>::zeros([1], &device).try_into_primitive::<EncoderBackend>()
+        .expect("the encoder test must use fusion wrapped in autodiff, not the raw Cube backend");
+    // Match the real B=2,T=512 physical packing with synthetic lengths, not document identifiers.
+    wavelet_production_case(&device, vec![vec![97, 83, 71, 67, 59, 43], vec![193, 257]], "six-two");
+    wavelet_production_case(&device, vec![vec![31, 34, 62, 130, 2, 129], vec![1, 510]], "tile-boundaries");
+}
