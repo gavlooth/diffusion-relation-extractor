@@ -1,6 +1,6 @@
 //! One physical-mode learned-head objective; metadata loops never create per-document neural graphs.
 use super::*;
-use dre_relations::boundary_pair::{BoundaryGold,BoundaryOwner,BoundaryRole,BoundaryTargets};
+use dre_relations::boundary_pair::{BoundaryCandidates,BoundaryGold,BoundaryOwner,BoundaryRole,BoundarySourceProjection,BoundaryTargets};
 use dre_relations::learned_output::KnownBinaryTargets;
 use dre_relations::duplicate_fact::{GoldTriple as DuplicateIdentity,duplicate_targets};
 use dre_relations::same_entity::{LinkTarget,link_targets};
@@ -32,6 +32,31 @@ pub(super) struct LearnedHeadObjective {
 
 pub(super) struct EnergyRankCache {
     pub local_energy:Tensor<3>,pub proposal:Tensor<3>,
+}
+
+/// Candidate/query features remain per round; invariant source features share one graph.
+struct SpanBoundaryHeads {
+    candidates:Vec<BoundaryCandidates>,targets:Vec<BoundaryTargets>,source:Option<BoundarySourceProjection>,
+}
+
+fn prepare_span_boundaries(inputs:LearnedHeadInputs<'_>)->Result<SpanBoundaryHeads,String> {
+    let scorer=&inputs.model.boundary_pair_scorer;let device=inputs.context.h_final.device();
+    let mut candidates=Vec::with_capacity(inputs.refinement.rounds.len());
+    let mut targets=Vec::with_capacity(inputs.refinement.rounds.len());
+    // Candidates retain raw context handles and masks, not per-round padded or interior source copies.
+    for (round,terminal) in inputs.refinement.rounds.iter().enumerate() {
+        let candidate_profile=profile::begin("boundary_pair_candidates",inputs.profile_context);
+        let candidate=scorer.candidates(&inputs.model.denoiser.pointer_head,inputs.context,&terminal.pointers,
+            &terminal.output,&terminal.conditional_tokens,Some(&terminal.retained.answer()));
+        profile::finish_host(candidate_profile);
+        head_phase("heads_boundary_candidates",&device,Some(round),||serde_json::json!({"owners":candidate.owners.len(),
+            "scored_roles":candidate.scored_roles.len(),"token_probabilities":candidate.token_probabilities[0].dims()}));
+        let (gold,weights)=boundary_labels(&candidate.owners,inputs.boundary_gold,false);
+        targets.push(BoundaryTargets::new(&candidate,&gold,&weights,&device)?);
+        candidates.push(candidate);
+    }
+    let source=scorer.prepare_source_projection(&candidates,targets.iter().any(|target|target.count>0));
+    Ok(SpanBoundaryHeads {candidates,targets,source})
 }
 
 fn binary_targets(values:impl IntoIterator<Item=Option<bool>>)->KnownBinaryTargets {
@@ -77,7 +102,7 @@ fn boundary_labels(owners:&[BoundaryOwner],gold:&BoundaryGoldSpans,provided:bool
 }
 
 pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjective,String> {
-    objective_impl(inputs,None,None)
+    objective_impl(inputs,None,None,None)
 }
 
 /// Average only the heads applicable to this A5 layout over its actual live calls.
@@ -96,8 +121,9 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
             &first.output,&first.pointers,&first.supplied,inputs.source_documents,
             supplied.ok_or("A5 pair chain is missing its supplied bank")?,Some(&select_mention))?)
     }else{None};
+    let span_boundaries=if inputs.provided {None}else{Some(prepare_span_boundaries(inputs)?)};
     for round in 0..inputs.refinement.rounds.len() {
-        let loss=objective_impl(inputs,Some(round),pair_chain.as_ref())?;
+        let loss=objective_impl(inputs,Some(round),pair_chain.as_ref(),span_boundaries.as_ref())?;
         for (aggregate,documents) in by_document.iter_mut().zip(loss.document_losses.expect("A5 document losses")) {
             for (document,loss) in documents {
                 let entry=aggregate.entry(document).or_insert_with(||(Tensor::zeros([1],&device),0));
@@ -113,8 +139,8 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     Ok(total)
 }
 
-fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain:Option<&crate::learned_output::PairChainHeads>)
-    ->Result<LearnedHeadObjective,String> {
+fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain:Option<&crate::learned_output::PairChainHeads>,
+    span_boundaries:Option<&SpanBoundaryHeads>)->Result<LearnedHeadObjective,String> {
     let a5=a5_round.is_some();
     let LearnedHeadInputs {model,config,plan,pairs,context,refinement,examples,documents,source_documents,
         boundary_gold,omitted_gold,provided,profile_context}=inputs;
@@ -123,20 +149,30 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
     let round_retained=a5.then(||terminal.retained.answer());
     let retained=round_retained.as_ref().unwrap_or(&refinement.retained);
     let last=&terminal.output;
-    let candidate_profile=profile::begin("boundary_pair_candidates",profile_context);
-    let fresh_candidates=pair_chain.is_none().then(||model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&terminal.pointers,last,
-        &terminal.conditional_tokens,Some(retained)));
-    let candidates=pair_chain.map(|chain|&chain.candidates).unwrap_or_else(||fresh_candidates.as_ref().expect("round boundary candidates"));
-    profile::finish_host(candidate_profile);
-    head_phase("heads_boundary_candidates",&device,a5_round,||serde_json::json!({"owners":candidates.owners.len(),
-        "scored_roles":candidates.scored_roles.len(),"token_probabilities":candidates.token_probabilities[0].dims()}));
+    let span_round=span_boundaries.map(|heads|a5_round.map(|round|(&heads.candidates[round],&heads.targets[round]))
+        .expect("shared boundary sources are used only by A5 span rounds"));
+    let fresh_candidates=if pair_chain.is_none()&&span_round.is_none() {
+        let candidate_profile=profile::begin("boundary_pair_candidates",profile_context);
+        let candidate=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&terminal.pointers,last,
+            &terminal.conditional_tokens,Some(retained));
+        profile::finish_host(candidate_profile);
+        head_phase("heads_boundary_candidates",&device,a5_round,||serde_json::json!({"owners":candidate.owners.len(),
+            "scored_roles":candidate.scored_roles.len(),"token_probabilities":candidate.token_probabilities[0].dims()}));
+        Some(candidate)
+    }else{None};
+    let candidates=span_round.map(|(candidates,_)|candidates).or_else(||pair_chain.map(|chain|&chain.candidates))
+        .unwrap_or_else(||fresh_candidates.as_ref().expect("round boundary candidates"));
     let (gold,weights)=boundary_labels(&candidates.owners,boundary_gold,provided);
     let mut document_losses:[DocumentLosses;4]=std::array::from_fn(|_|BTreeMap::new());
-    let boundary_targets=BoundaryTargets::new(&candidates,&gold,&weights,&device)?;
+    let fresh_targets=if span_round.is_none() {Some(BoundaryTargets::new(candidates,&gold,&weights,&device)?)}else{None};
+    let boundary_targets=span_round.map(|(_,targets)|targets).unwrap_or_else(||fresh_targets.as_ref().expect("round boundary targets"));
     let boundary_profile=profile::begin("boundary_pair_forward",profile::Context {
         queries:Some(candidates.scored_roles.len()),supervised:Some(boundary_targets.count),..profile_context});
     let fresh_boundary=pair_chain.is_none().then(||if candidates.scored_roles.is_empty() {candidates.fixed_output()}else {
-        model.boundary_pair_scorer.forward(candidates,&boundary_targets.score_gradients)
+        match span_boundaries.and_then(|heads|heads.source.as_ref()) {
+            Some(source)=>model.boundary_pair_scorer.forward_with_source_projection(candidates,&boundary_targets.score_gradients,source),
+            None=>model.boundary_pair_scorer.forward(candidates,&boundary_targets.score_gradients),
+        }
     });
     let boundary=pair_chain.map(|chain|&chain.boundary).unwrap_or_else(||fresh_boundary.as_ref().expect("round boundary output"));
     profile::finish(boundary_profile,|buffers| {

@@ -647,3 +647,35 @@ fn exp004_a5_fact_reduction_weights_documents_not_pair_counts_cpu() {
     assert!((host(sum_document_losses(&soft,&device))[0]-host(first.soft_f1+second.soft_f1)[0]).abs()<1e-6);
     let gradients=actual.backward();assert!(host(logits.grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));
 }
+
+#[test]
+fn a5_boundary_round_objective_reuses_source_projection_and_preserves_round_targets_cpu() {
+    let mut fixture=fixture_with_retention(false,true);let device=fixture.context.h_final.device();
+    fixture.refinement.rounds.truncate(3);
+    fixture.model.boundary_pair_scorer.mlp.first_dropout.prob=0.0;
+    fixture.model.boundary_pair_scorer.mlp.second_dropout.prob=0.0;
+    // One predicted role has no supervision; retained roles still use their writing-round candidates.
+    fixture.gold.remove(&(0,1,1));
+    let documents=[PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..2,provided:false}];
+    let source_documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:&fixture.example.record.text,token_offsets:&fixture.offsets}];
+    let inputs=LearnedHeadInputs {model:&fixture.model,config:&fixture.config,plan:&fixture.plan,pairs:&fixture.pairs,context:&fixture.context,
+        refinement:&fixture.refinement,examples:std::slice::from_ref(&fixture.example),documents:&documents,source_documents:&source_documents,
+        boundary_gold:&fixture.gold,omitted_gold:&fixture.omitted,provided:false,profile_context:profile::Context::default()};
+    let mut expected=Tensor::zeros([1],&device);let mut known=[0;4];let mut positive=[0;4];
+    for round in 0..3 {
+        let losses=objective_impl(inputs,Some(round),None,None).unwrap();
+        expected=expected+losses.boundary/3.0;
+        for head in 0..4 {known[head]+=losses.known[head];positive[head]+=losses.positive[head];}
+    }
+    let actual=mentions_first_objective(inputs,None).unwrap();
+    assert_eq!(actual.known,known);assert_eq!(actual.positive,positive);
+    assert!(known[0]>0&&known[0]<12,"known and prediction-only boundary roles must coexist");
+    let expected=host(expected)[0];let value=host(actual.boundary.clone())[0];
+    assert!(value.is_finite()&&(value-expected).abs()<2e-5+2e-4*expected.abs(),"{value} != {expected}");
+    assert_eq!(host(actual.fact),vec![0.0]);assert_eq!(host(actual.duplicate),vec![0.0]);assert_eq!(host(actual.entity),vec![0.0]);
+    let gradients=actual.boundary.backward();
+    assert_nonzero(fixture.model.boundary_pair_scorer.mlp.first.weight.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.model.boundary_pair_scorer.width_embedding.weight.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.streams.grad(&gradients).expect("shared boundary source projection must remain differentiable"));
+}

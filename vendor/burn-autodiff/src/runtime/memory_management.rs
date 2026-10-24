@@ -89,14 +89,19 @@ impl GraphMemoryManagement {
         }
     }
 
-    pub(crate) fn free_unused_roots(&mut self, mut on_free_graph: impl FnMut(&NodeId)) {
-        let mut deletables = Vec::new();
-        self.clear_unused_roots(&mut deletables);
-
-        for node_id in deletables {
-            self.nodes.remove(&node_id);
+    /// Release a graph only when none of its nodes has an external owner.
+    pub(crate) fn free_orphaned_nodes(&mut self, mut on_free_graph: impl FnMut(&NodeId)) {
+        if self.maybe_useful() {
+            return;
+        }
+        // With no referenced nodes, every backward path is abandoned. Repeated
+        // root sweeps used to reach this same result one layer per graph alias.
+        // Drain once while the graph is locked, without rescanning each layer.
+        for (node_id, _) in self.nodes.drain() {
             on_free_graph(&node_id);
         }
+        self.leaves.clear();
+        self.statuses.clear();
     }
 
     fn clear_unused_roots(&self, to_delete: &mut Vec<NodeId>) {
@@ -270,7 +275,7 @@ impl GraphMemoryManagement {
         }
     }
 
-    pub(crate) fn maybe_useful(&self) -> bool {
+    fn maybe_useful(&self) -> bool {
         self.nodes.keys().any(|node| Arc::strong_count(node) > 1)
     }
 }
@@ -552,6 +557,92 @@ mod tests {
                 "seed {seed}"
             );
             assert!(graph.statuses.is_empty());
+        }
+    }
+
+    fn legacy_orphan_cleanup(graph: &mut GraphMemoryManagement) -> HashSet<NodeId> {
+        let mut freed = HashSet::new();
+        // The old locator snapshot visited once per node alias. Each visit
+        // removed only the next root layer from an unreferenced graph.
+        for _ in 0..graph.nodes.len() {
+            if graph.maybe_useful() {
+                continue;
+            }
+            let mut deletables = Vec::new();
+            graph.clear_unused_roots(&mut deletables);
+            for node in deletables {
+                graph.nodes.remove(&node);
+                freed.insert(node);
+            }
+        }
+        freed
+    }
+
+    #[test]
+    fn orphan_cleanup_matches_alias_sweeps_for_chains_and_shared_graphs_cpu() {
+        for (columns, depth, leaves) in [(1, 128, 1), (32, 16, 64)] {
+            let mut graph = shared_graph(columns, depth, leaves);
+            let mut legacy = shared_graph(columns, depth, leaves);
+            let expected_freed = legacy_orphan_cleanup(&mut legacy);
+            let mut freed = HashSet::new();
+            graph.free_orphaned_nodes(|node| {
+                assert!(freed.insert(*node), "every saved node is released once");
+            });
+            assert_eq!(freed, expected_freed);
+            assert_eq!(freed.len(), (1 + columns * depth + leaves) as usize);
+            assert!(graph.nodes.is_empty());
+            assert!(graph.leaves.is_empty());
+            assert!(graph.statuses.is_empty());
+            assert!(legacy.nodes.is_empty());
+        }
+    }
+
+    #[test]
+    fn orphan_cleanup_matches_alias_sweeps_with_missing_parents_cpu() {
+        for seed in 0..32 {
+            let (mut graph, references) = mixed_graph(seed);
+            let (mut legacy, legacy_references) = mixed_graph(seed);
+            drop(references);
+            drop(legacy_references);
+            let expected_nodes = graph.nodes.keys().map(|node| **node).collect::<HashSet<_>>();
+            let expected_freed = legacy_orphan_cleanup(&mut legacy);
+            let mut freed = HashSet::new();
+            graph.free_orphaned_nodes(|node| {
+                assert!(freed.insert(*node));
+            });
+            assert_eq!(freed, expected_freed, "seed {seed}");
+            assert_eq!(freed, expected_nodes, "seed {seed}");
+            assert!(graph.nodes.is_empty());
+            assert!(graph.leaves.is_empty());
+            assert!(graph.statuses.is_empty());
+            assert!(legacy.nodes.is_empty());
+        }
+    }
+
+    #[test]
+    fn orphan_cleanup_preserves_referenced_roots_intermediates_and_leaves_cpu() {
+        for referenced in [0, 7, 33] {
+            let mut graph = shared_graph(2, 16, 8);
+            let mut legacy = shared_graph(2, 16, 8);
+            let reference = graph.nodes.get_key_value(&node_id(referenced)).unwrap().0.clone();
+            let legacy_reference = legacy.nodes.get_key_value(&node_id(referenced)).unwrap().0.clone();
+            let nodes = graph.nodes.keys().map(|node| **node).collect::<HashSet<_>>();
+            let leaves = graph.leaves.clone();
+            assert!(legacy_orphan_cleanup(&mut legacy).is_empty());
+            graph.free_orphaned_nodes(|_| panic!("a referenced graph must not be drained"));
+            assert_eq!(graph.nodes.keys().map(|node| **node).collect::<HashSet<_>>(), nodes);
+            assert_eq!(graph.leaves, leaves);
+            assert!(graph.statuses.is_empty());
+
+            drop(reference);
+            drop(legacy_reference);
+            let expected_freed = legacy_orphan_cleanup(&mut legacy);
+            let mut freed = HashSet::new();
+            graph.free_orphaned_nodes(|node| {
+                freed.insert(*node);
+            });
+            assert_eq!(freed, expected_freed);
+            assert_eq!(freed, nodes);
         }
     }
 

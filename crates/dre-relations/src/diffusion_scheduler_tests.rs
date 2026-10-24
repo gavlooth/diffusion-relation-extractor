@@ -552,6 +552,8 @@ fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:boo
         let (readout,history)=refinement_transition_window(&annotations,&pointers,output,&mut retained,previous.as_ref(),
             &fixture.context,&fixture.model,&tables,&supplied,&schedule,&decider,0,&fixture.slots.slot_valid,
             round,None,detach,window);
+        assert_eq!(readout.conditional_relation.is_tracked(),!(optimized&&detach));
+        for tensor in &readout.conditional_tokens {assert_eq!(tensor.is_tracked(),!(optimized&&detach));}
         for tensor in [&readout.output.hidden,&readout.output.annotations.relation,
             &readout.output.annotations.evidence_start,&readout.output.annotations.evidence_end,
             &readout.acceptance_features,&readout.acceptance_logits,&readout.annotations.relation,
@@ -565,7 +567,9 @@ fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:boo
             values.push(host(&readout.output.pointers.byte[field]));
             values.push(host(&readout.conditional_tokens[field]));
             values.push(host(&readout.pointers.token[field]));
-            loss=loss+readout.conditional_tokens[field].clone().exp().mask_fill(invalid.clone(),0.0).square().sum();
+            if !detach {
+                loss=loss+readout.conditional_tokens[field].clone().exp().mask_fill(invalid.clone(),0.0).square().sum();
+            }
         }
         for factor in &history.factors {values.push(host(factor));}
         decisions.push(readout.argmaxes.to_data().try_to_vec_as::<i64>().unwrap());
@@ -579,7 +583,10 @@ fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:boo
             +readout.output.annotations.evidence_start.clone().mask_fill(invalid.clone(),0.0)
                 .mask_fill(fixture.context.outside.clone().slice([0..2,0..2,0..4]),0.0).square().sum()
             +readout.acceptance_logits.clone().square().sum()
-            +readout.conditional_relation.clone().exp().mask_fill(invalid.clone(),0.0).square().sum();
+            +readout.circuit.relation_given_spans(&supplied).exp().mask_fill(invalid.clone(),0.0).square().sum();
+        if !detach {
+            loss=loss+readout.conditional_relation.clone().exp().mask_fill(invalid.clone(),0.0).square().sum();
+        }
         if let Some(logits)=&readout.outcome_logits {
             values.push(host(logits));values.push(host(readout.outcome_features.as_ref().unwrap()));
             loss=loss+logits.clone().square().sum();
@@ -641,4 +648,37 @@ fn a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cpu
 fn a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     observed_endpoint_chain_case(&dre_core::gpu_device().autodiff());
+}
+
+#[test]
+fn a5_detached_feedback_keeps_span_and_unobserved_endpoint_conditionals_differentiable_cpu() {
+    let device=Device::ndarray().autodiff();
+    for spans_only in [false,true] {
+        let mut fixture=fixture(&device);let decider=head(&device);
+        if spans_only {
+            fixture.observed[0]=[Some(PointerEndpoint {token:0,byte_offset:0});4];
+            fixture.observed[1]=[Some(PointerEndpoint {token:2,byte_offset:0});4];
+        }
+        let annotations=SoftState::initial(&fixture.plan,&fixture.slots,3,None,&device);
+        let pointers=PointerState::initial(&fixture.context,&fixture.observed).unwrap();
+        assert_eq!(pointers.all_endpoints_observed(),spans_only);
+        let supplied=pointers.circuit_evidence(&fixture.slots.slot_valid);
+        let tables=fixture.model.joint_circuit.endpoint_tables(&fixture.context);
+        let mut retained=RetainedAnswer::empty(2,2,3,&device);
+        let mut output=fixture.model.step_pointer_retained(&fixture.pairs,&fixture.cache,&fixture.slots,
+            &annotations,&pointers,&fixture.context,&retained,&Tensor::zeros([2,2,REMASK_FIELDS],&device),1);
+        let token=Tensor::zeros(output.pointers.token[0].dims(),&device).require_grad();
+        output.pointers.token[0]=output.pointers.token[0].clone()+token.clone();
+        let window=RefinementWindow {first_round:0,end_round:2,spans_only};
+        let (readout,_)=refinement_transition_window(&annotations,&pointers,output,&mut retained,None,
+            &fixture.context,&fixture.model,&tables,&supplied,&fixture.schedule,&decider,0,
+            &fixture.slots.slot_valid,0,None,true,window);
+        assert!(readout.conditional_relation.is_tracked());
+        for tensor in &readout.conditional_tokens {assert!(tensor.is_tracked());}
+        let loss=readout.conditional_tokens[0].clone().exp().slice([0..1,0..1,0..1]).sum();
+        let gradients=loss.backward();
+        let gradient=host(&token.grad(&gradients).unwrap());
+        assert!(gradient.iter().all(|value|value.is_finite()));
+        assert!(gradient.iter().any(|value|value.abs()>1e-10));
+    }
 }

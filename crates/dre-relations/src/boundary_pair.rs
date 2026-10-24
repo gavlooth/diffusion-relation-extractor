@@ -39,18 +39,29 @@ pub struct BoundaryPairScorer {
     pub score_projection: Linear,
 }
 
-/// Reuse first-layer feature projections without changing the 65-option nonlinear tensors.
+/// Invariant first-layer source, strict-interior and width features for one source batch.
+/// Tensor clones share their differentiable graph across all consuming refinement rounds.
+#[derive(Debug,Clone)]
+pub struct BoundarySourceProjection {
+    start:Tensor<2>,end:Tensor<2>,interior:Tensor<3>,width:Tensor<2>,
+    scalar_weight:Tensor<2>,bias:Option<Tensor<2>>,
+}
+impl BoundarySourceProjection {
+    fn without_grad(&self)->Self {
+        let detach=|value:&Tensor<2>|value.clone().inner().autodiff();
+        Self {start:detach(&self.start),end:detach(&self.end),interior:self.interior.clone().inner().autodiff(),
+            width:detach(&self.width),scalar_weight:detach(&self.scalar_weight),bias:self.bias.as_ref().map(detach)}
+    }
+}
+
+/// Query projections remain specific to each round; nonlinear option tensors are unchanged.
 #[derive(Debug,Clone)]
 struct BoundaryFirstProjection {
-    query:Tensor<2>,start:Tensor<2>,end:Tensor<2>,interior:Tensor<2>,width:Tensor<2>,
-    scalar_weight:Tensor<2>,bias:Option<Tensor<2>>,
+    query:Tensor<2>,source:BoundarySourceProjection,interior:Tensor<2>,
 }
 impl BoundaryFirstProjection {
     fn without_grad(&self)->Self {
-        let detach=|value:&Tensor<2>|value.clone().inner().autodiff();
-        Self {query:detach(&self.query),start:detach(&self.start),end:detach(&self.end),
-            interior:detach(&self.interior),width:detach(&self.width),scalar_weight:detach(&self.scalar_weight),
-            bias:self.bias.as_ref().map(detach)}
+        Self {query:self.query.clone().inner().autodiff(),source:self.source.without_grad(),interior:self.interior.clone().inner().autodiff()}
     }
 
     fn options(&self,queries:Tensor<2>,source_indices:Tensor<2,Int>,interior_indices:Tensor<2,Int>,
@@ -66,11 +77,11 @@ impl BoundaryFirstProjection {
         let interior=(self.interior.clone().select(0,column(interior_indices.clone(),1))
             -self.interior.clone().select(0,column(interior_indices,0)))/widths;
         let first=queries.unsqueeze_dim::<3>(1).expand([roles,65,width]).reshape([count,width])
-            +self.start.clone().select(0,column(source_indices.clone(),0))
-            +self.end.clone().select(0,column(source_indices,1))
-            +interior+self.width.clone().select(0,buckets.reshape([count]))
-            +scalars.matmul(self.scalar_weight.clone());
-        match &self.bias {Some(bias)=>first+bias.clone(),None=>first}
+            +self.source.start.clone().select(0,column(source_indices.clone(),0))
+            +self.source.end.clone().select(0,column(source_indices,1))
+            +interior+self.source.width.clone().select(0,buckets.reshape([count]))
+            +scalars.matmul(self.source.scalar_weight.clone());
+        match &self.source.bias {Some(bias)=>first+bias.clone(),None=>first}
     }
 }
 
@@ -92,10 +103,11 @@ pub struct BoundaryCandidates {
     /// Writing-call token entropies for retained endpoints; terminal entropies elsewhere.
     pub retained_token_entropies: Option<(Tensor<3, Bool>, Tensor<3>)>,
     query: Tensor<2>,
+    /// Raw source storage is shared with the context; candidate preparation makes no source copies.
     source: Tensor<2>,
     /// Only candidate endpoints enter the reusable source projection; pooled output spans use `source`.
     source_projection_missing:Tensor<2,Bool>,
-    interior_source:Tensor<3>,
+    interior_projection_missing:Tensor<3,Bool>,
     source_tokens: std::sync::Arc<Vec<std::sync::Arc<Vec<Option<SourceToken>>>>>,
     document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize,usize)>>>>,
     tokens_per_row: usize,
@@ -155,6 +167,17 @@ fn source_prefix(source:Tensor<3>)->Tensor<2> {
 }
 
 impl BoundaryCandidates {
+    fn source_with_dummy(&self)->Tensor<2> {
+        let h=self.source.dims()[1];
+        Tensor::cat(vec![self.source.clone(),Tensor::zeros([1,h],&self.source.device())],0)
+    }
+
+    fn interior_source(&self)->Tensor<3> {
+        let [_,h]=self.source.dims();
+        self.source.clone().reshape([self.source_tokens.len(),self.tokens_per_row,h])
+            .mask_fill(self.interior_projection_missing.clone(),0.0)
+    }
+
     /// Observed roles are source facts, not a learned span-versus-NONE decision.
     pub fn fixed(context:&SourcePointerContext,state:&PointerState,step:&PointerStepOutput)->Self {
         Self::prepare(None,context,state,step,None,None)
@@ -311,7 +334,7 @@ impl BoundaryCandidates {
                 (filled,entropy)
             }),
             query:Tensor::empty([0,h],&device),source:context.h_final.clone().reshape([b*t,h]),
-            interior_source:Tensor::empty([0,0,h],&device),
+            interior_projection_missing:Tensor::empty([0,0,1],&device),
             source_projection_missing:Tensor::empty([0,1],&device),
             source_tokens:context.token_offsets.clone(),document_ranges:context.document_ranges.clone(),tokens_per_row:t,
             source_indices:Tensor::empty([0,2],&device),interior_indices:Tensor::empty([0,2],&device),
@@ -529,8 +552,7 @@ impl BoundaryCandidates {
         let mut source_missing=vec![true;b*t+1];
         for &index in &sources {source_missing[index as usize]=false;}
         result.source_projection_missing=boolean(source_missing,[b*t+1,1],&device);
-        result.source=Tensor::cat(vec![context.h_final.clone().reshape([b*t,h]),Tensor::zeros([1,h],&device)],0);
-        result.interior_source=context.h_final.clone().mask_fill(source_union_missing(b,t,interior_ranges,&device),0.0);
+        result.interior_projection_missing=source_union_missing(b,t,interior_ranges,&device);
         result.source_indices=int(sources,[count,2],&device);result.interior_indices=int(interior,[count,2],&device);
         result.widths=float(widths,[count,1],&device);result.width_buckets=int(buckets,[count],&device);
         result.token_logp=Tensor::cat(log_columns,1);result.byte_probability=Tensor::cat(byte_columns,1);
@@ -555,22 +577,56 @@ impl BoundaryPairScorer {
         }
     }
 
-    fn project_first(&self,query:Tensor<2>,source:Tensor<2>,interior_source:Tensor<3>)->BoundaryFirstProjection {
-        let h=query.dims()[1];let width=LEARNED_OUTPUT_WIDTH;let [b,t,_]=interior_source.dims();
+    fn project_source_inputs(&self,source:Tensor<2>,interior_source:Tensor<3>)->BoundarySourceProjection {
+        let h=source.dims()[1];let width=LEARNED_OUTPUT_WIDTH;let [b,t,_]=interior_source.dims();
         // Match the dense path's lazy-parameter initialization before the first dropout draw.
         let width_features=self.width_embedding.weight.val();
         let weight=self.mlp.first.weight.val();
         debug_assert_eq!(weight.dims(),[4*h+WIDTH_FEATURES+5,width]);
         let block=|first,last|weight.clone().slice([first..last,0..width]);
-        BoundaryFirstProjection {
-            query:query.matmul(block(0,h)),start:source.clone().matmul(block(h,2*h)),
-            end:source.matmul(block(2*h,3*h)),
+        BoundarySourceProjection {
+            start:source.clone().matmul(block(h,2*h)),end:source.matmul(block(2*h,3*h)),
             // Project tokens before cumsum: large source prefixes must not enter a matmul.
-            interior:source_prefix(interior_source.reshape([b*t,h]).matmul(block(3*h,4*h)).reshape([b,t,width])),
+            interior:interior_source.reshape([b*t,h]).matmul(block(3*h,4*h)).reshape([b,t,width]),
             width:width_features.matmul(block(4*h,4*h+WIDTH_FEATURES)),
             scalar_weight:block(4*h+WIDTH_FEATURES,4*h+WIDTH_FEATURES+5),
             bias:self.mlp.first.bias.as_ref().map(|bias|bias.val().unsqueeze_dim::<2>(0)),
         }
+    }
+
+    fn project_query(&self,query:Tensor<2>,source:BoundarySourceProjection,interior:Tensor<2>)->BoundaryFirstProjection {
+        let h=query.dims()[1];
+        BoundaryFirstProjection {query:query.matmul(self.mlp.first.weight.val().slice([0..h,0..LEARNED_OUTPUT_WIDTH])),source,interior}
+    }
+
+    fn project_first(&self,query:Tensor<2>,source:Tensor<2>,interior_source:Tensor<3>)->BoundaryFirstProjection {
+        let source=self.project_source_inputs(source,interior_source);
+        let interior=source_prefix(source.interior.clone());
+        self.project_query(query,source,interior)
+    }
+
+    /// Prepare once for rounds sharing the same source context, with their original candidate sets.
+    /// Unused source rows are selected out before matmul, including unused real documents.
+    /// `score_gradients` must be true if any consuming round has supervised score rows.
+    pub fn prepare_source_projection(&self,rounds:&[BoundaryCandidates],score_gradients:bool)->Option<BoundarySourceProjection> {
+        let mut scored=rounds.iter().filter(|round|!round.scored_roles.is_empty());
+        let first=scored.next()?;let b=first.source_tokens.len();let t=first.tokens_per_row;
+        let h=first.source.dims()[1];let device=first.source.device();
+        let mut endpoint_missing=first.source_projection_missing.clone();
+        let mut interior_missing=first.interior_projection_missing.clone();
+        for round in scored {
+            assert!(std::sync::Arc::ptr_eq(&first.source_tokens,&round.source_tokens),"boundary rounds must share a source context");
+            debug_assert_eq!(round.source.dims(),[b*t,h]);
+            endpoint_missing=endpoint_missing.bool_and(round.source_projection_missing.clone());
+            interior_missing=interior_missing.bool_and(round.interior_projection_missing.clone());
+        }
+        let source=first.source_with_dummy().mask_fill(endpoint_missing,0.0);
+        let interior_source=first.source.clone().reshape([b,t,h]).mask_fill(interior_missing,0.0);
+        Some(if score_gradients||!device.is_autodiff() {
+            self.project_source_inputs(source,interior_source)
+        }else{
+            self.clone().set_require_grad(false).project_source_inputs(source.inner().autodiff(),interior_source.inner().autodiff())
+        })
     }
 
     pub fn candidates(&self,head:&PointerHead,context:&SourcePointerContext,state:&PointerState,step:&PointerStepOutput,
@@ -582,6 +638,17 @@ impl BoundaryPairScorer {
     /// The mask is in compact scored-role order; observed roles never enter this method.
     /// Known CE rows run first with gradients, then required prediction-only rows without score gradients.
     pub fn forward(&self,candidates:&BoundaryCandidates,score_gradients:&[bool])->BoundaryPairOutput {
+        self.forward_impl(candidates,score_gradients,None)
+    }
+
+    /// Reuse invariant projections while preserving each round's query and gradient policy.
+    pub fn forward_with_source_projection(&self,candidates:&BoundaryCandidates,score_gradients:&[bool],
+        source:&BoundarySourceProjection)->BoundaryPairOutput {
+        self.forward_impl(candidates,score_gradients,Some(source))
+    }
+
+    fn forward_impl(&self,candidates:&BoundaryCandidates,score_gradients:&[bool],
+        source:Option<&BoundarySourceProjection>)->BoundaryPairOutput {
         use burn::tensor::IndexingUpdateOp;
         let n=candidates.scored_roles.len();let device=candidates.query.device();
         assert!(n>0,"observed roles must use fixed_output");
@@ -597,13 +664,19 @@ impl BoundaryPairScorer {
         let score_input=|value:Tensor<2>| {
             if known>0||!device.is_autodiff() {value} else {value.inner().autodiff()}
         };
-        let interior_source=if known>0||!device.is_autodiff() {candidates.interior_source.clone()}
-            else {candidates.interior_source.clone().inner().autodiff()};
-        // Source/prefix/width projections are shared by every tile and gradient policy.
-        let projection=prediction_scorer.as_ref().unwrap_or(self).project_first(
-            score_input(candidates.query.clone()),
-            score_input(candidates.source.clone()).mask_fill(candidates.source_projection_missing.clone(),0.0),
-            interior_source);
+        let scorer=prediction_scorer.as_ref().unwrap_or(self);
+        // Source/width projections are shared across rounds, tiles and gradient policies.
+        let projection=if let Some(source)=source {
+            let source=if known>0||!device.is_autodiff() {source.clone()}else{source.without_grad()};
+            // Keep each round's original prefix summation, including its unused-token zeros.
+            let interior=source_prefix(source.interior.clone().mask_fill(candidates.interior_projection_missing.clone(),0.0));
+            scorer.project_query(score_input(candidates.query.clone()),source,interior)
+        }else{
+            let interior_source=candidates.interior_source();
+            let interior_source=if known>0||!device.is_autodiff() {interior_source}else{interior_source.inner().autodiff()};
+            scorer.project_first(score_input(candidates.query.clone()),
+                score_input(candidates.source_with_dummy()).mask_fill(candidates.source_projection_missing.clone(),0.0),interior_source)
+        };
         let mut logits=Tensor::full([n,65],f32::NEG_INFINITY,&device);
         if !supervised.is_empty() {
             let values=self.score_rows(candidates,&projection,&supervised,true);
@@ -935,6 +1008,134 @@ mod tests {
         let annotations=StepOutput{relation:Tensor::zeros([3,4,3],device),evidence_start:Tensor::zeros([3,4,8],device),evidence_end:Tensor::zeros([3,4,8],device)};
         (BoundaryPairScorer::new(4,device),head,context,state,PointerStepOutput{annotations,pointers,hidden},source)
     }
+    #[test]
+    fn boundary_source_projection_reuse_matches_three_round_values_gradients_and_dropout_cpu() {
+        if isolated_rng_test(concat!(module_path!(),"::boundary_source_projection_reuse_matches_three_round_values_gradients_and_dropout_cpu")) {return;}
+        use burn::module::{ModuleVisitor,Param};
+        struct InitializeParameters;
+        impl ModuleVisitor for InitializeParameters {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {let _=param.val();}
+        }
+        struct ParameterGradients<'a> {gradients:&'a burn::tensor::Gradients,values:Vec<Option<Vec<f32>>>}
+        impl ModuleVisitor for ParameterGradients<'_> {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+                self.values.push(param.val().grad(self.gradients).map(|value|host_float(&value)));
+            }
+        }
+        let device=Device::ndarray().autodiff();
+        let scorer=BoundaryPairScorer::new(4,&device);scorer.visit(&mut InitializeParameters);
+        let head=PointerHead::new(4,&device);let _=head.none.val();
+        let layout=DocumentLayout::packed(vec![vec![12],vec![]],16);
+        let plan=SlotPlan::queries(&layout,&[vec![2],vec![]]).unwrap().with_slot_padding(4);
+        let offsets=(0..12).map(|token|(token,token+1)).collect::<Vec<_>>();
+        let documents=[SourcePointerDocument{row:0,document:0,first_token:0,text:"abcdefghijkl",token_offsets:&offsets}];
+        let policies=[
+            [[true;3];3],
+            [[true,false,true],[false;3],[false,true,false]],
+            [[false;3];3],
+        ];
+        let close=|name:&str,actual:&[f32],expected:&[f32],absolute:f32,relative:f32| {
+            assert_eq!(actual.len(),expected.len(),"{name} shape");
+            for (index,(&actual,&expected)) in actual.iter().zip(expected).enumerate() {
+                if actual.is_finite()&&expected.is_finite() {
+                    assert!((actual-expected).abs()<=absolute+relative*expected.abs(),"{name}[{index}]: {actual} != {expected}");
+                }else{assert_eq!(actual,expected,"{name}[{index}]");}
+            }
+        };
+        for policy in policies {
+            let evaluate=|reuse:bool| {
+                // Physical padding and the empty row are deliberately dirty before context selection.
+                let source=float((0..128).map(|index|if index/64==0&&index%64/4<12 {
+                    ((index%37) as f32-17.0)/43.0
+                }else{f32::NAN}).collect(),[2,16,4],&device).require_grad();
+                let context=SourcePointerContext::new(&plan,source.clone(),&documents,head.none.val()).unwrap();
+                let mut observed=vec![[None;4];8];
+                observed[0][0]=Some(PointerEndpoint{token:0,byte_offset:0});
+                observed[0][1]=Some(PointerEndpoint{token:0,byte_offset:1});
+                let state=PointerState::initial(&context,&observed).unwrap();
+                let mut hidden_inputs=Vec::new();let mut byte_inputs=Vec::new();let mut token_inputs=Vec::new();
+                let mut rounds=Vec::new();
+                let prepare_round=|round:usize,hidden_inputs:&mut Vec<Tensor<3>>,byte_inputs:&mut Vec<[Tensor<3>;4]>,
+                    token_inputs:&mut Vec<[Tensor<3>;4]>| {
+                    let hidden=float((0..32).map(|index|((index%19) as f32-8.0+round as f32)/31.0).collect(),
+                        [2,4,4],&device).require_grad();
+                    let tokens=std::array::from_fn(|field|float((0..136).map(|index| {
+                        let token=index%17;let query=index/17%4;
+                        4.0-((token+round*4+query+field)%12) as f32/3.0
+                    }).collect(),[2,4,17],&device).require_grad());
+                    let bytes=std::array::from_fn(|field| {
+                        let values=if field%2==0 {vec![0.0,32.0,0.0,0.0]}else{vec![32.0,0.0,0.0,0.0]};
+                        float(values,[1,1,4],&device).expand([2,4,4]).inner().autodiff().require_grad()
+                    });
+                    let step=PointerStepOutput {hidden:hidden.clone(),pointers:PointerLogits {
+                        token:std::array::from_fn(|field|tokens[field].clone().mask_fill(context.outside.clone(),f32::NEG_INFINITY)),
+                        byte:std::array::from_fn(|_|Tensor::zeros([2,4,2],&device)),byte_queries:bytes.clone(),
+                    },annotations:StepOutput {relation:Tensor::zeros([2,4,3],&device),
+                        evidence_start:Tensor::zeros([2,4,16],&device),evidence_end:Tensor::zeros([2,4,16],&device)}};
+                    let candidates=scorer.candidates(&head,&context,&state,&step,&factorized_log_marginals(&step),None);
+                    assert_eq!(candidates.scored_roles,vec![1,2,3],"fixed roles and compact-row padding must be exercised");
+                    assert_eq!(candidates.source.dims(),[32,4],"round candidates keep raw source handles without a padded copy");
+                    hidden_inputs.push(hidden);byte_inputs.push(bytes);token_inputs.push(tokens);
+                    candidates
+                };
+                device.seed(621350);
+                if reuse {for round in 0..3 {rounds.push(prepare_round(round,&mut hidden_inputs,&mut byte_inputs,&mut token_inputs));}}
+                let projection=if reuse {scorer.prepare_source_projection(&rounds,policy.iter().flatten().any(|&value|value))}else{None};
+                let mut outputs=Vec::new();let mut decisions=Vec::new();let mut loss=Tensor::zeros([1],&device);
+                for round in 0..3 {
+                    if !reuse {rounds.push(prepare_round(round,&mut hidden_inputs,&mut byte_inputs,&mut token_inputs));}
+                    let candidates=&rounds[round];
+                    let output=match &projection {
+                        Some(source)=>scorer.forward_with_source_projection(candidates,&policy[round],source),
+                        None=>scorer.forward(candidates,&policy[round]),
+                    };
+                    outputs.push(vec![host_float(&output.logits),host_float(&output.probabilities),
+                        host_float(&output.selected_span_features),host_float(&output.selected_byte_probability),
+                        host_float(&output.selected_byte_entropies),host_float(&output.entropies)]);
+                    decisions.push((host_int(&output.selected_indices),output.chosen.clone(),output.chosen_tokens.clone()));
+                    let outside=boolean(candidates.valid.iter().flat_map(|row|row.iter().map(|&valid|!valid)).collect(),[3,65],&device);
+                    let upstream=float((0..195).map(|index|((index%23) as f32-10.0)/71.0).collect(),[3,65],&device);
+                    loss=loss+(output.logits.mask_fill(outside,0.0)*upstream).sum()
+                        +output.selected_span_features.sum()*0.03+output.selected_byte_probability.sum()*0.07
+                        +candidates.query.clone().square().sum()*0.01;
+                }
+                assert_ne!(rounds[0].tokens,rounds[1].tokens,"round-dependent candidate sets must not be reused");
+                let next_rng=host_float(&Tensor::<1>::random([17],Distribution::Uniform(0.0,1.0),&device));
+                let gradients=loss.backward();
+                let mut parameter_gradients=ParameterGradients {gradients:&gradients,values:Vec::new()};
+                scorer.visit(&mut parameter_gradients);
+                if !policy.iter().flatten().any(|&value|value) {
+                    assert!(parameter_gradients.values.iter().all(Option::is_none),"prediction-only rounds must not train scorer parameters");
+                }else{
+                    assert!(parameter_gradients.values.iter().flatten().flatten().any(|value|value.abs()>1e-8),
+                        "supervised rounds must retain their parameter gradients");
+                }
+                let mut input_gradients=vec![source.grad(&gradients).map(|value|host_float(&value))];
+                for hidden in hidden_inputs {input_gradients.push(hidden.grad(&gradients).map(|value|host_float(&value)));}
+                for bytes in byte_inputs {for value in bytes {input_gradients.push(value.grad(&gradients).map(|value|host_float(&value)));}}
+                for tokens in token_inputs {for value in tokens {input_gradients.push(value.grad(&gradients).map(|value|host_float(&value)));}}
+                (outputs,decisions,next_rng,parameter_gradients.values,input_gradients)
+            };
+            let expected=evaluate(false);let actual=evaluate(true);
+            assert_eq!(actual.1,expected.1,"selected options, raw spans and endpoint tokens must remain unchanged");
+            assert_eq!(actual.2,expected.2,"three-round reuse must preserve dropout masks and RNG consumption");
+            for (round,(actual,expected)) in actual.0.iter().zip(&expected.0).enumerate() {
+                for (field,(actual,expected)) in actual.iter().zip(expected).enumerate() {
+                    close(&format!("round {round} output {field}"),actual,expected,3e-5,3e-4);
+                }
+            }
+            for (kind,(actual,expected)) in [(&actual.3,&expected.3),(&actual.4,&expected.4)].into_iter().enumerate() {
+                for (index,(actual,expected)) in actual.iter().zip(expected).enumerate() {
+                    assert_eq!(actual.is_some(),expected.is_some(),"gradient presence {kind}/{index}");
+                    if let (Some(actual),Some(expected))=(actual,expected) {
+                        assert!(actual.iter().chain(expected).all(|value|value.is_finite()),"finite gradients {kind}/{index}");
+                        close(&format!("gradient {kind}/{index}"),actual,expected,2e-4,7e-4);
+                    }
+                }
+            }
+        }
+    }
+
     fn conditional_candidate_case(device:&Device) {
         let (scorer,head,context,state,mut step,_)=fixture(device);
         let joint=std::array::from_fn(|_|log_softmax(float((0..108).map(|index|(index%9) as f32).collect(),
@@ -1559,7 +1760,7 @@ mod tests {
         let token_indices=host_int(&candidates.token_indices);
         let first=candidates.interior_indices.clone().slice([0..count,0..1]).reshape([count]);
         let last=candidates.interior_indices.clone().slice([0..count,1..2]).reshape([count]);
-        let prefix=source_prefix(candidates.interior_source.clone());
+        let prefix=source_prefix(candidates.interior_source());
         let interior=(prefix.clone().select(0,last)-prefix.select(0,first))
             /candidates.widths.clone().clamp_min(1.0);
         let values=host_float(&interior);let source_values=host_float(&context.h_final);

@@ -3,8 +3,8 @@
 //! Source-dependent leaf tables are shared across calls. Leaf normalization and marginal
 //! evaluation use batched matrix products; no query × position × state tensor is built.
 //! Chain messages stay in log space, including likelihoods of complete gold tuples.
-//! Prepare each evidence set once: decision-only preparation omits autodiff, whereas
-//! conditional feedback retains it. Dependency readout evaluates only the proposed tuple.
+//! Prepare each evidence set once: decision-only and detached observed-pair feedback
+//! preparation omit autodiff; supervised and cross-call conditional readouts retain it.
 //! Coupling selects existing call tensors, never repeating projections or leaf normalizers.
 //! Undefined zero-mass conditionals remain zero-mass, not uniform. Their free-field
 //! decode choice is coordinate zero, and undefined dependency features are zero.
@@ -398,7 +398,7 @@ impl CircuitCall {
         self.prepare(evidence, false)
     }
 
-    /// Prepare decision-only messages without registering an autodiff graph.
+    /// Prepare messages for decisions or feedback-only reads without registering an autodiff graph.
     pub fn prepared_decisions(&self, evidence: &CircuitEvidence) -> PreparedCircuit<'_> {
         self.prepare(evidence, true)
     }

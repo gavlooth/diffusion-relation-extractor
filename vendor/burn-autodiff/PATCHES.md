@@ -71,3 +71,70 @@ also retain a real ndarray backward branch across failed-attempt cleanup and com
 gradient afterwards. CPU verification on 24 October 2026 passed:
 `cargo test -p burn-autodiff --lib` (5 passed) and
 `cargo test --lib train::production_recovery::` (15 passed). No GPU validation has been performed.
+
+## Distinct-graph orphan cleanup
+
+`src/runtime/graph.rs` snapshots graphs by their `Arc` allocation identity for both
+cleanup entry points. Each distinct graph contributes one retained `Arc`, rather
+than cloning the full node-to-graph locator map or cloning an `Arc` for every alias.
+Two surviving graph objects can share their original node ID when a consumed root
+is used again; pointer identity keeps both in the cleanup snapshot. The locator
+mutex is released before attempting any graph mutex. Contended graphs are still
+skipped with `try_lock`, including a graph already executing an outer backward on
+this thread.
+
+The old orphan cleanup revisited a graph for every locator alias, testing all its
+node owners each time and removing at most one root layer per visit. Merely
+deduplicating those visits would leave abandoned chain layers behind.
+`GraphMemoryManagement::free_orphaned_nodes` instead checks ownership once under
+the graph mutex: if any node has another strong reference, the entire graph is
+left unchanged. Otherwise all stored nodes are abandoned, so it drains their
+steps and saved checkpoint builders once and clears the obsolete leaf/status
+metadata. The normal unavailable/useful cleanup for mixed live graphs is unchanged.
+This removes repeated owner scans and root-layer scans without detaching any
+reachable backward path.
+
+CPU regressions compare complete freed-node sets with the previous per-alias
+root sweeps for a 128-operation chain, shared/forked graphs, and 32 deterministic
+graphs with missing leaf and intermediate parents. Referenced roots,
+intermediates and leaves each prevent a drain. A separate saved-state test merges
+two origins, removes the original locator entry, and supplies many aliases:
+the sweep visits 3 distinct graphs instead of 135 aliases, retains only one
+additional `Arc` per graph, releases each abandoned step/checkpoint exactly once,
+and preserves both a referenced sibling graph and a contended graph until safe.
+These are operation counts, not measured A5 wall-clock improvements.
+The same-origin regression recreates a consumed root's graph while its first graph
+still has descendants, then verifies both objects release every saved step and
+checkpoint rather than skipping either object.
+
+
+CPU verification after the pointer-identity follow-up:
+`cargo test -p burn-autodiff --lib` passed all 10 tests
+(0 failures, 0 ignored; 1.94 seconds in the test suite).
+After all related training changes landed,
+`BURN_DEVICE=ndarray cargo test --lib a5_ -- --test-threads=1` passed all 33
+top-level tests, with 0 failures and 0 ignored tests; all five isolated CPU
+child tests also passed. The main suite took 428.47 seconds, including the child
+runs. This includes grouped-pair values, decisions, RNG and gradient equivalence,
+active-dropout replay, and shared boundary-projection training coverage.
+
+## Compact softmax and log-softmax backward state
+
+`src/ops/activation.rs` provides dedicated autodiff implementations while forwarding
+softmax and log-softmax evaluation unchanged to the inner backend. Each backward
+operation retains only its output primitive and normalization axis, rather than
+the generic arithmetic graph's intermediate tensors. For incoming gradient `g`,
+softmax uses `p * (g - sum(g * p))`; log-softmax uses
+`g - exp(log_p) * sum(g)`. These equivalent derivatives permit FP32 reassociation;
+they do not change precision, masks, dropout or RNG consumption.
+The circuit's existing all-negative-infinity and zero-mass wrappers are unchanged.
+
+CPU regressions in `dre-relations::read::normalization_tests` compare the previous
+arithmetic decomposition with these operations for values, masks, zero mass and
+gradients. The `[1, 8, 4, 512]` FP32 saved-state fixture, including a common
+output-consuming square, reports per-slot softmax state decreasing from 49,184
+to 16,384 bytes and log-softmax state from 32,800 to 16,384 bytes. This counts
+unique saved ndarray storage, not A5/device peak memory. The corrected full
+`cargo test -p dre-relations --lib -- --nocapture --test-threads=1` run passed
+161 tests, with 0 failures and 1 ignored profiling test (150.90 seconds in the
+main suite). No GPU validation or A5 performance measurement was run.

@@ -251,7 +251,12 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
         (None,None,zero.clone(),zero.clone(),zero)
     };
     let evidence=visible_retained_evidence(supplied,retained,&remasked,valid,context);
-    let (conditional_relation,conditional_tokens)=circuit.prepared(&evidence).conditional_log_marginals(true);
+    // Observed-pair conditionals only feed the detached next state. Span and
+    // unobserved-endpoint readouts can also feed supervised boundary losses.
+    let feedback_only=detach_between_steps&&!window.spans_only&&pointers.all_endpoints_observed();
+    let (conditional_relation,conditional_tokens)=if feedback_only {
+        circuit.prepared_decisions(&evidence).conditional_log_marginals(true)
+    }else{circuit.prepared(&evidence).conditional_log_marginals(true)};
     dre_core::profile::memory_phase("round_conditional_marginals",&output.hidden.device(),||format!("{{\"round\":{}}}",round+1));
     // Circuit fields already represent the required probabilities. Only uncoupled evidence keeps tau.
     let evidence_logits=|logits:&Tensor<3>|if schedule.temperature==1.0 {logits.clone()}else{

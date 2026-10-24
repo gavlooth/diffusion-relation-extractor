@@ -11,9 +11,23 @@ use std::collections::VecDeque;
 use std::sync::LazyLock;
 use parking_lot::Mutex;
 
-static SOFT_TEMPLATES: LazyLock<Mutex<VecDeque<(Vec<u8>, SoftConstraintFactors)>>> =
+struct SoftTemplate {
+    key:Vec<u8>,factors:SoftConstraintFactors,bytes:usize,
+}
+static SOFT_TEMPLATES: LazyLock<Mutex<VecDeque<SoftTemplate>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 const SOFT_TEMPLATE_BYTES: usize = 256 * 1024 * 1024;
+
+fn insert_soft_template(cache:&mut VecDeque<SoftTemplate>,key:Vec<u8>,factors:&SoftConstraintFactors) {
+    // Clones may populate lazy incident indices later; eviction must subtract the same snapshot.
+    let bytes=key.len()+factors.index_bytes();
+    if bytes>SOFT_TEMPLATE_BYTES {return;}
+    let mut used:usize=cache.iter().map(|entry|entry.bytes).sum();
+    while used+bytes>SOFT_TEMPLATE_BYTES||cache.len()>=16 {
+        if let Some(entry)=cache.pop_front() {used-=entry.bytes;}else{break;}
+    }
+    cache.push_back(SoftTemplate {key,factors:factors.clone(),bytes});
+}
 
 fn soft_templates(config: &RelationExtractorConfig,
     documents: &[(Vec<usize>,Vec<ConstraintSlot>,Vec<EntityFacts>)], shape: [usize;3],
@@ -25,9 +39,9 @@ fn soft_templates(config: &RelationExtractorConfig,
         config.no_relation_label(),documents,shape,format!("{device:?}"))).map_err(|e|e.to_string())?;
     {
         let mut cache = SOFT_TEMPLATES.lock();
-        if let Some(index) = cache.iter().position(|(k,_)| *k == key) {
+        if let Some(index) = cache.iter().position(|entry| entry.key == key) {
             let entry = cache.remove(index).expect("soft template cache position");
-            let result = entry.1.clone();
+            let result = entry.factors.clone();
             cache.push_back(entry);
             return Ok(result);
         }
@@ -41,16 +55,7 @@ fn soft_templates(config: &RelationExtractorConfig,
         }
     }
     let result = SoftConstraintFactors::new(&terms,documents.len(),shape.iter().product(),device);
-    let bytes = key.len()+result.index_bytes();
-    if bytes <= SOFT_TEMPLATE_BYTES {
-        let mut cache = SOFT_TEMPLATES.lock();
-        let mut used: usize = cache.iter().map(|(k,v)|k.len()+v.index_bytes()).sum();
-        while used+bytes > SOFT_TEMPLATE_BYTES || cache.len() >= 16 {
-            if let Some((k,v)) = cache.pop_front() { used -= k.len()+v.index_bytes(); }
-            else { break; }
-        }
-        cache.push_back((key,result.clone()));
-    }
+    insert_soft_template(&mut SOFT_TEMPLATES.lock(),key,&result);
     Ok(result)
 }
 
@@ -445,6 +450,27 @@ pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::ou
 #[cfg(test)]
 mod diagnostic_tests {
     use super::*;
+
+    #[test]
+    fn soft_template_eviction_uses_insertion_size_after_lazy_incident_growth_cpu() {
+        use dre_relations::energy_guidance::SoftFactor;
+        let device=Device::ndarray();
+        let factors=SoftConstraintFactors::new(&[
+            SoftFactor {document:0,left:1,right:Some(4),feature:1},
+        ],1,6,&device);
+        let mut cache=VecDeque::new();
+        insert_soft_template(&mut cache,vec![0],&factors);
+        let inserted=cache[0].bytes;
+        let _=factors.incident_terms(Tensor::ones([1,2,3],&device),Tensor::ones([4],&device));
+        assert!(1+factors.index_bytes()>inserted,"a shared clone must populate actual lazy incident indices");
+        assert_eq!(cache[0].bytes,inserted,"cache accounting must keep the insertion snapshot");
+        for key in 1..=16 {insert_soft_template(&mut cache,vec![key],&factors);}
+        assert_eq!(cache.len(),16);
+        assert_eq!(cache.front().unwrap().key,vec![1],"the grown oldest entry must be evicted");
+        let expected=1+factors.index_bytes();
+        assert!(cache.iter().all(|entry|entry.bytes==expected));
+        assert_eq!(cache.iter().map(|entry|entry.bytes).sum::<usize>(),16*expected);
+    }
 
     #[test]
     fn categorical_energy_training_equals_dense_values_gradients_and_rng_cpu(){

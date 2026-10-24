@@ -527,6 +527,19 @@ The new-row gradient fixture caught and fixed a real import detail: concatenated
 
 Workspace-wide checking and the import/update/extraction smoke are separate integration checks. Real final-A4 pre-checks, the training-corpus inventory for that bundle, GPU numerical execution, and the representative memory/latency pilot remain required before continuation.
 
+### Boundary projection reuse in rounds 1–3
+
+For each proposed-mode training microbatch, learned-head preparation keeps each span round's original candidate set, query features, retained-answer statistics and supervision mask, then computes the boundary scorer's invariant source-start, source-end, strict-interior-token and width-embedding projections once. These tensors share their differentiable graph across the three round losses; source and parameter gradients accumulate from every supervised round. Candidate endpoint/interior masks are unioned before those shared matmuls so unused real documents and physical padding remain selected out.
+
+Round candidates retain only raw source tensor handles and their endpoint/interior masks. They do not concatenate a dummy source row or materialize masked interior-source copies during preparation. The shared scorer creates those projection inputs once; standalone calls create them only when scoring needs them.
+
+Strict-interior prefix sums still use each round's original token mask and summation order after the shared token projection. Query projections, scalar features, candidate comparison attention and both dropout calls remain round-specific. Known score rows execute before prediction-only rows with the original tile shapes; prediction-only scoring detaches only its scoring inputs and scorer parameters, not the selected source/byte features used downstream. Entirely observed batches keep the zero-candidate, zero-score bypass; the provided-pair chain is unchanged.
+
+CPU regression coverage compares shared versus repeated source projections over three rounds with changing top-eight candidate sets, fixed roles, compact-row padding, an empty source row, dirty physical padding, all-supervised/mixed/all-prediction-only policies, selected options and raw endpoint decisions, source/query/byte/token/parameter gradients, dropout outputs and subsequent RNG draws. A root objective fixture also compares the three-round document-averaged boundary loss with independent round calls and checks gradients through the encoder readout. Forward comparisons allow `3e-5 + 3e-4 * abs(reference)` and gradient comparisons `2e-4 + 7e-4 * abs(reference)` for FP32 gradient accumulation reassociation; decisions and subsequent RNG draws must match exactly. These are numerical acceptance tolerances, not measured production speed or memory savings.
+
+The soft-rule template cache records each entry's index footprint at insertion and uses that same stored size for eviction. Shared clones may build additional incident-index lists later; their changing footprint must not be subtracted from an earlier size total. A CPU regression populates those lazy lists through a clone and checks stable accounting and eviction.
+
+
 ## 9. Risks and unresolved measurements
 
 - **Coverage is still unmeasured across all queries.** The 0.482 statistic does not answer that question, although its pre-Fact nature is established from code. Final-A4 metrics and the contribution of excluded rows remain prerequisites.

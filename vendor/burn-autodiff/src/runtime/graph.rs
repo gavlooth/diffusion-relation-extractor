@@ -79,8 +79,7 @@ impl GraphMutexClient {
     /// Collect dropped forward branches, retaining every still-referenced backward graph.
     pub(crate) fn cleanup_dropped_graphs() {
         let graphs = match STATE.lock().as_ref() {
-            Some(state) => state.graphs.values().map(|graph| (graph.origin, graph.clone()))
-                .collect::<BTreeMap<_, _>>(),
+            Some(state) => state.unique_graphs(),
             None => return,
         };
         let mut removed = Vec::new();
@@ -155,32 +154,13 @@ impl<'a> GraphCleaner<'a> {
         let graphs = {
             // Get the available graphs and release the lock
             match STATE.lock().as_ref() {
-                Some(state) => state.graphs.clone(),
+                Some(state) => state.unique_graphs(),
                 None => return,
             }
         };
 
         let mut should_remove = Vec::new();
-        for graph in graphs.values() {
-            {
-                // Best-effort sweep: a graph whose mutex is contended is in
-                // use — possibly by this very thread, when a `Backward` step
-                // itself runs an inner `backward()` (the outer backward holds
-                // its graph's lock across step execution, and this mutex is
-                // not reentrant). Skip it; a later backward's sweep will
-                // collect its orphans.
-                let Some(mut guard) = graph.state.try_lock() else {
-                    continue;
-                };
-                // Double safety: in case it was marked as no longer useful, but other
-                // nodes are still relevant, we only check which nodes can safely be removed.
-                if !guard.server.maybe_useful() {
-                    guard
-                        .server
-                        .free_unused_roots(|node| should_remove.push(*node));
-                }
-            }
-        }
+        Self::free_orphaned_graphs(graphs.into_values(), |node| should_remove.push(*node));
 
         if !should_remove.is_empty() {
             let mut state = STATE.lock();
@@ -189,6 +169,22 @@ impl<'a> GraphCleaner<'a> {
                     state.remove_entry(&node);
                 }
             }
+        }
+    }
+
+    fn free_orphaned_graphs(
+        graphs: impl IntoIterator<Item = Arc<Graph>>,
+        mut on_free_graph: impl FnMut(&NodeId),
+    ) {
+        for graph in graphs {
+            // Best-effort sweep: a graph whose mutex is contended is in
+            // use — possibly by this very thread, when a backward operation
+            // itself runs an inner backward. Skip it rather than recursively
+            // locking the outer backward's graph.
+            let Some(mut guard) = graph.state.try_lock() else {
+                continue;
+            };
+            guard.server.free_orphaned_nodes(&mut on_free_graph);
         }
     }
 }
@@ -207,6 +203,15 @@ impl<'a> NodeCleaner for GraphCleaner<'a> {
 }
 
 impl GraphLocator {
+    /// Snapshot each graph once without retaining an Arc for every node alias.
+    fn unique_graphs(&self) -> BTreeMap<*const Graph, Arc<Graph>> {
+        let mut graphs = BTreeMap::new();
+        for graph in self.graphs.values() {
+            graphs.entry(Arc::as_ptr(graph)).or_insert_with(|| graph.clone());
+        }
+        graphs
+    }
+
     /// Selects a single graph for the given [NodeId], considering parent dependencies.
     ///
     /// If multiple graphs are found, they are merged into a single one.
@@ -389,6 +394,173 @@ mod tests {
         }
         fn depth(&self) -> usize { 0 }
         fn parents(&self) -> &[Parent] { &self.parents }
+    }
+
+    fn register_saved(
+        locator: &mut GraphLocator,
+        parents: Vec<Parent>,
+        dropped: &Arc<AtomicUsize>,
+    ) -> NodeRefCount {
+        let node = Arc::new(NodeId::new());
+        let graph = locator.select(*node, &parents);
+        let actions = CheckpointerBuilder::new(
+            vec![CheckpointingAction::Computed {
+                node_id: *node,
+                state_content: Box::new(Saved(dropped.clone())),
+            }],
+            Vec::new(),
+        );
+        graph.state.lock().server.register(
+            node.clone(),
+            Box::new(TestStep {
+                parents,
+                _saved: Saved(dropped.clone()),
+            }),
+            actions,
+        );
+        node
+    }
+
+    #[test]
+    fn cleanup_keeps_distinct_graphs_with_the_same_origin_cpu() {
+        let mut locator = GraphLocator::default();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let root = register_saved(&mut locator, Vec::new(), &dropped);
+        let child = register_saved(&mut locator, vec![Parent::new(*root, true)], &dropped);
+        let original = locator.graphs.get(child.as_ref()).unwrap().clone();
+        let root_id = *root;
+        let child_id = *child;
+        locator.remove_entry(&root_id);
+        // A second backward on a consumed root can recreate its original graph ID while
+        // descendants still locate the surviving first graph.
+        let recreated = locator.select(root_id, &[]);
+        assert_eq!(original.origin, recreated.origin);
+        assert!(!Arc::ptr_eq(&original, &recreated));
+        recreated.state.lock().server.register(
+            Arc::new(root_id),
+            Box::new(TestStep {parents: Vec::new(), _saved: Saved(dropped.clone())}),
+            CheckpointerBuilder::new(
+                vec![CheckpointingAction::Computed {
+                    node_id: root_id,
+                    state_content: Box::new(Saved(dropped.clone())),
+                }],
+                Vec::new(),
+            ),
+        );
+        drop(root);
+        drop(child);
+        let snapshots = locator.unique_graphs();
+        assert_eq!(snapshots.len(), 2, "allocation identity, not origin, determines distinct graphs");
+        let mut freed = Vec::new();
+        GraphCleaner::free_orphaned_graphs(snapshots.into_values(), |node| freed.push(*node));
+        freed.sort();
+        let mut expected = vec![root_id, root_id, child_id];
+        expected.sort();
+        assert_eq!(freed, expected);
+        assert_eq!(dropped.load(Ordering::Relaxed), 6, "both graphs release their steps and saved checkpoints");
+    }
+
+    #[test]
+    fn orphan_cleanup_visits_merged_graphs_once_and_preserves_live_saved_state_cpu() {
+        let mut locator = GraphLocator::default();
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let left = register_saved(&mut locator, Vec::new(), &dropped);
+        let right = register_saved(&mut locator, Vec::new(), &dropped);
+        let mut tail = register_saved(
+            &mut locator,
+            vec![Parent::new(*left, true), Parent::new(*right, true)],
+            &dropped,
+        );
+        let mut orphan_ids = HashSet::from_iter([*left, *right, *tail]);
+        drop(left);
+        drop(right);
+        for _ in 0..128 {
+            let next = register_saved(
+                &mut locator,
+                vec![Parent::new(*tail, false)],
+                &dropped,
+            );
+            orphan_ids.insert(*next);
+            tail = next;
+        }
+        let orphan = locator.graphs.get(tail.as_ref()).unwrap().clone();
+        drop(tail);
+        // A graph's original locator entry may already have been consumed.
+        locator.remove_entry(&orphan.origin);
+
+        let root = register_saved(&mut locator, Vec::new(), &dropped);
+        let live = register_saved(
+            &mut locator,
+            vec![Parent::new(*root, true)],
+            &dropped,
+        );
+        let sibling = register_saved(
+            &mut locator,
+            vec![Parent::new(*root, true)],
+            &dropped,
+        );
+        let live_ids = [*root, *live, *sibling];
+        drop(root);
+        drop(sibling);
+
+        let locked_root = register_saved(&mut locator, Vec::new(), &dropped);
+        let locked_leaf = register_saved(
+            &mut locator,
+            vec![Parent::new(*locked_root, true)],
+            &dropped,
+        );
+        let locked_ids = [*locked_root, *locked_leaf];
+        let locked_graph = locator.graphs.get(locked_leaf.as_ref()).unwrap().clone();
+        drop(locked_leaf);
+        drop(locked_root);
+        let in_use = locked_graph.state.lock();
+
+        let alias_visits = locator.graphs.len();
+        let orphan_owners = Arc::strong_count(&orphan);
+        let graphs = locator.unique_graphs();
+        assert_eq!(graphs.len(), 3);
+        assert_eq!(Arc::strong_count(&orphan), orphan_owners + 1);
+        let mut visits = 0;
+        let mut freed = HashSet::new();
+        GraphCleaner::free_orphaned_graphs(
+            graphs.into_values().inspect(|_| visits += 1),
+            |node| {
+                assert!(freed.insert(*node));
+            },
+        );
+        assert_eq!(visits, 3);
+        assert_eq!(alias_visits, 135);
+        assert_eq!(freed, orphan_ids);
+        assert_eq!(dropped.load(Ordering::Relaxed), orphan_ids.len() * 2);
+        for node in &freed {
+            locator.remove_entry(node);
+        }
+        assert!(live_ids.iter().all(|node| locator.graphs.contains_key(node)));
+        assert!(locked_ids.iter().all(|node| locator.graphs.contains_key(node)));
+
+        drop(in_use);
+        let mut freed = HashSet::new();
+        GraphCleaner::free_orphaned_graphs(locator.unique_graphs().into_values(), |node| {
+            freed.insert(*node);
+        });
+        assert_eq!(freed, HashSet::from_iter(locked_ids));
+        assert_eq!(dropped.load(Ordering::Relaxed), (orphan_ids.len() + 2) * 2);
+        for node in &freed {
+            locator.remove_entry(node);
+        }
+
+        drop(live);
+        let mut freed = HashSet::new();
+        GraphCleaner::free_orphaned_graphs(locator.unique_graphs().into_values(), |node| {
+            freed.insert(*node);
+        });
+        assert_eq!(freed, HashSet::from_iter(live_ids));
+        assert_eq!(dropped.load(Ordering::Relaxed), (orphan_ids.len() + 5) * 2);
+        for node in &freed {
+            locator.remove_entry(node);
+        }
+        assert!(locator.graphs.is_empty());
+        assert!(locator.keys.is_empty());
     }
 
     #[test]
