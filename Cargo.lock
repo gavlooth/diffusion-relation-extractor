@@ -2494,6 +2494,7 @@ dependencies = [
  "dre-gdn2",
  "dre-relations",
  "dre-text",
+ "dre-wavelet",
  "parking_lot",
  "rand 0.9.5",
  "rayon",
@@ -2694,6 +2695,7 @@ name = "dre-wavelet"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "cubecl",
  "dre-core",
 ]
 
