@@ -1084,7 +1084,7 @@ fn joint_training_step_preserves_features_and_observed_boundaries() {
         joint_chain(&denoiser, &f, &documents, &pairs, &cache, &schedule, &DenoiserTrainingConfig::new());
     assert_eq!(refinement.rounds.len(), DIAGNOSTIC_STEPS);
     let m = f.plan.slots_per_row();
-    let observed = host(&refinement.initial_pointers.observed);
+    let observed = host(refinement.initial_pointers.observed());
     for (row, slots) in f.plan.rows().iter().enumerate() {
         for query in 0..slots.len() {
             let flat = row * m + query;
@@ -1092,7 +1092,7 @@ fn joint_training_step_preserves_features_and_observed_boundaries() {
         }
     }
     for (index, round) in refinement.rounds.iter().enumerate() {
-        assert_eq!(host(&round.pointers.observed), observed, "round {index}: observed boundaries stay observed");
+        assert_eq!(host(round.pointers.observed()), observed, "round {index}: observed boundaries stay observed");
     }
     let mut rngs: Vec<StdRng> = (0..loss_documents.len()).map(|index| StdRng::seed_from_u64(21 + index as u64)).collect();
     let joint=chain_joint_nll(&refinement,&targets,&f.plan,&loss_documents,&device);

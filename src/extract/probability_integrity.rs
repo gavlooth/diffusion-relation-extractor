@@ -145,7 +145,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
         std::fs::write(path,serde_json::to_vec(&capture).unwrap()).unwrap();
     }
     // Inspect actual flags only after the uninterrupted pass, without introducing an early GPU barrier.
-    let observed_flags=host(&episode.output.pointers.observed);
+    let observed_flags=host(episode.output.pointers.observed());
     assert_eq!(observed_flags.len(),4*plan.slot_count());
     let observed_roles=observed_flags.chunks_exact(2).filter(|role|role.iter().all(|&field|field>0.5)).count();
     eprintln!("{}",json!({"kind":"native_pointer_observation_counts","stage":"after_uninterrupted_heads",

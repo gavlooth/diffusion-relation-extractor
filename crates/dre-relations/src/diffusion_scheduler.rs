@@ -109,16 +109,7 @@ fn advance_committed_state(annotations:&SoftState,pointers:&PointerState,output:
         next.visibility=next.visibility.slice_assign([0..b,0..q,EVIDENCE..EVIDENCE+1],rho);
     }
     next.step=annotations.step.clone().add_scalar(1).mask_where(valid.clone().lower_elem(0.5),annotations.step.clone());
-    let width=pointers.token[0].dims()[2];
-    let positions=Tensor::<1,Int>::arange(0..width as i64,&device).reshape([1,1,width]).expand([b,q,width]);
-    let token=std::array::from_fn(|field| {
-        let known=visible.known.clone().slice([0..b,0..q,field+1..field+2]);
-        let delta=positions.clone().equal(visible.values.clone().slice([0..b,0..q,field+1..field+2]).expand([b,q,width])).float();
-        pointers.token[field].clone().mask_where(known.expand([b,q,width]),delta)
-    });
-    let next_pointers=PointerState {token,visibility:visible.known.slice([0..b,0..q,1..5]).float(),
-        observed:pointers.observed.clone(),observed_offsets:pointers.observed_offsets.clone(),fixed_fields:pointers.fixed_fields.clone(),
-        host_observations:pointers.host_observations.clone()};
+    let next_pointers=pointers.advance_committed(&visible);
     (next,next_pointers)
 }
 

@@ -457,7 +457,7 @@ fn exp004_root_observed_roles_bypass_scoring_and_feed_fixed_fact_confidences_cpu
 #[test]
 fn exp004_root_source_fixture_keeps_unobserved_gold_choices_and_real_head_gradients_cpu() {
     let fixture=fixture();let device=fixture.context.h_final.device();
-    assert!(host(fixture.refinement.initial_pointers.observed.clone()).iter().all(|&value|value==0.0));
+    assert!(host(fixture.refinement.initial_pointers.observed().clone()).iter().all(|&value|value==0.0));
     let ties=Tensor::<2>::full([1,3],1e12,&device).argmax(1).into_data().try_to_vec_as::<i32>().unwrap();
     assert_eq!(ties,vec![0],"the CPU fixture deliberately uses the backend's first-equal-maximum contract");
     let last=&fixture.refinement.rounds.last().unwrap().output;
@@ -486,13 +486,13 @@ fn exp004_root_partial_provided_ranking_keeps_original_pairs_labels_and_encoder_
     fixture.example.record.source="klue".into();
     let original_record=serde_json::to_value(&fixture.example.record).unwrap();
     let positions=fixture.context.none+1;
-    fixture.refinement.initial_pointers.observed=fixture.refinement.initial_pointers.observed.clone()
-        .slice_assign([0..1,0..1,0..2],Tensor::zeros([1,1,2],&device));
+    fixture.refinement.initial_pointers.set_observed(fixture.refinement.initial_pointers.observed().clone()
+        .slice_assign([0..1,0..1,0..2],Tensor::zeros([1,1,2],&device)));
     fixture.refinement.initial_pointers.visibility=fixture.refinement.initial_pointers.visibility.clone()
         .slice_assign([0..1,0..1,0..2],Tensor::zeros([1,1,2],&device));
     for field in 0..2 {
-        fixture.refinement.initial_pointers.token[field]=fixture.refinement.initial_pointers.token[field].clone()
-            .slice_assign([0..1,0..1,0..positions],fixture.context.prior.clone().slice([0..1,0..1,0..positions]));
+        fixture.refinement.initial_pointers.set_token(field,fixture.refinement.initial_pointers.token()[field].clone()
+            .slice_assign([0..1,0..1,0..positions],fixture.context.prior.clone().slice([0..1,0..1,0..positions])));
     }
     // A fixed, independently specified source span is not any supplied alias.
     let predicted=fixture.context.span_endpoints(0,0,6,13)[0];

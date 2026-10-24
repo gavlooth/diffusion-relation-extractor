@@ -62,7 +62,7 @@ impl PreparedBatchLoss {
         let slots=batch*per_row;let labels=targets.label_count;let device=context.values.device();
         assert_eq!((targets.batch,targets.slots_per_row),(batch,per_row));
         assert_eq!(documents.len(),rngs.len());
-        assert_eq!(refinement.initial_pointers.observed.dims(),[batch,per_row,4]);
+        assert_eq!(refinement.initial_pointers.observed().dims(),[batch,per_row,4]);
         debug_assert_eq!(positions,context.none+1);
         debug_assert_eq!(targets.weights.len(),slots);
         debug_assert_eq!(targets.label_sets.len(),slots);
@@ -232,7 +232,7 @@ impl PreparedBatchLoss {
         };
         let int=|values,shape|crate::plan::int(values,shape,&device);
         let weights=Tensor::<1>::from_data(TensorData::new(raw_pointer_weight,[4*slots]),&device)
-            *refinement.initial_pointers.observed.clone().reshape([slots,4]).swap_dims(0,1).reshape([4*slots]).neg().add_scalar(1.0);
+            *refinement.initial_pointers.observed().clone().reshape([slots,4]).swap_dims(0,1).reshape([4*slots]).neg().add_scalar(1.0);
         let groups=int(pointer_groups,[4*slots]);
         let mass=if documents.is_empty() {Tensor::zeros([0],&device)}else{
             Tensor::<1>::zeros([documents.len()*4],&device).select_assign(0,groups,weights.clone(),IndexingUpdateOp::Add)

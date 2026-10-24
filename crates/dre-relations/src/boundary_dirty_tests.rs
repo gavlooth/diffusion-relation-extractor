@@ -92,13 +92,13 @@ fn exp004_pointer_inactive_visibility_and_observed_operands_are_selected_cpu() {
         context.values=values.inner().autodiff().require_grad();
         let mut state=PointerState::masked(&context);
         state.visibility=Tensor::full([3,4,4],rho,&device).mask_fill(context.query_missing.clone(),f32::NAN);
-        state.observed=state.observed.mask_fill(context.query_missing.clone(),f32::NAN);
-        state.observed_offsets=Tensor::full([3,4,4],i32::MAX as i64,&device);
+        state.set_observed(state.observed().clone().mask_fill(context.query_missing.clone(),f32::NAN));
+        state.set_observed_offsets(Tensor::full([3,4,4],i32::MAX as i64,&device));
         for field in 0..4 {
             let token=if rho==0.0 {Tensor::full([3,4,9],f32::NAN,&device)} else {
-                state.token[field].clone().mask_fill(context.outside.clone(),f32::NAN).mask_fill(context.query_missing.clone(),f32::NAN)
+                state.token()[field].clone().mask_fill(context.outside.clone(),f32::NAN).mask_fill(context.query_missing.clone(),f32::NAN)
             };
-            state.token[field]=token.inner().autodiff().require_grad();
+            state.set_token(field,token.inner().autodiff().require_grad());
         }
         let mut scorer=head.clone();
         if rho==1.0 {scorer.masks=Param::from_tensor(Tensor::full([4,4],f32::NAN,&device).require_grad());}
@@ -109,7 +109,7 @@ fn exp004_pointer_inactive_visibility_and_observed_operands_are_selected_cpu() {
         let value_gradient=host_float(&context.values.grad(&gradients).unwrap());
         assert!(value_gradient.iter().all(|value|value.is_finite()));
         for field in 0..4 {
-            let gradient=host_float(&state.token[field].grad(&gradients).unwrap());
+            let gradient=host_float(&state.token()[field].grad(&gradients).unwrap());
             assert!(gradient.iter().all(|value|value.is_finite()));
             if rho==0.0 {assert!(gradient.iter().all(|&value|value==0.0));}
         }
@@ -204,7 +204,7 @@ fn prefix_case(head:&PointerHead,device:&Device,dirty:bool,scored:bool,used_nan:
             [None;4],[None;4],[None;4],
         ]).unwrap()
     };
-    if dirty {for field in 0..4 {state.token[field]=state.token[field].clone().mask_fill(context.query_missing.clone(),f32::NAN);}}
+    if dirty {for field in 0..4 {state.set_token(field,state.token()[field].clone().mask_fill(context.query_missing.clone(),f32::NAN));}}
     let logits=float((0..36).map(|i|2.0-(i%9) as f32/3.0).collect(),[1,4,9],device).mask_fill(context.outside.clone(),f32::NEG_INFINITY);
     let pointers=PointerLogits{token:std::array::from_fn(|_|logits.clone()),byte:std::array::from_fn(|_|Tensor::zeros([1,4,2],device)),
         byte_queries:std::array::from_fn(|field|float(if field%2==0 {vec![0.0,32.0,0.0,0.0]}else{vec![32.0,0.0,0.0,0.0]},[1,1,4],device).expand([1,4,4]))};

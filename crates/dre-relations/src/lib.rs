@@ -44,6 +44,22 @@ pub mod training;
 #[cfg(test)]
 mod graph_attention_tests;
 
+/// NdArray RNG and autodiff registration counters are process-global. Tests that compare
+/// their state must run alone, not merely lock the subset of consumers in one test module.
+#[cfg(test)]
+pub(crate) fn isolated_rng_test(name:&str)->bool {
+    const CHILD:&str="DRE_RELATIONS_RNG_TEST";
+    let name=name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"),"::")).expect("test module path");
+    let current=std::thread::current();
+    assert_eq!(current.name(),Some(name),"RNG subprocess must select the running test");
+    if std::env::var(CHILD).as_deref()==Ok(name) {return false;}
+    let status=std::process::Command::new(std::env::current_exe().expect("test executable"))
+        .args(["--exact",name,"--nocapture","--test-threads=1"])
+        .env(CHILD,name).status().expect("isolated RNG test process");
+    assert!(status.success(),"isolated RNG test failed: {name}");
+    true
+}
+
 pub use baseline::{BaselineHeadConfig, BaselineRelationHead};
 pub use boundary_pair::BoundaryPairScorer;
 pub use decode::{SlotPrediction, decode};

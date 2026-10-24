@@ -80,9 +80,9 @@ fn independently_committed_endpoints_are_exact_and_deferred_proposals_do_not_lea
     let output=f.model.step_pointer_committed(&f.pairs,&f.cache,&f.slots,&state,&pointers,&f.context,&commit,1);
     let (next,pointers)=advance_committed_state(&state,&pointers,&output,&commit,&supplied,&f.schedule,&f.slots.slot_valid,true);
     assert_eq!(&host(&pointers.visibility)[..4],&[1.0,0.0,0.0,0.0]);
-    assert_eq!(&host(&pointers.token[0])[..5],&[0.0,1.0,0.0,0.0,0.0]);
+    assert_eq!(&host(&pointers.token()[0])[..5],&[0.0,1.0,0.0,0.0,0.0]);
     let original=f.model.queries_pointer_committed(&f.pairs,&f.cache,&f.slots,&next,&pointers,&f.context,&commit);
-    let mut dirty=pointers.clone();for field in 1..4 {dirty.token[field]=Tensor::full(dirty.token[field].dims(),f32::NAN,&device);}
+    let mut dirty=pointers.clone();for field in 1..4 {dirty.set_token(field,Tensor::full(dirty.token()[field].dims(),f32::NAN,&device));}
     let hidden=f.model.queries_pointer_committed(&f.pairs,&f.cache,&f.slots,&next,&dirty,&f.context,&commit);
     close(&host(&original),&host(&hidden),0.0);
     let old=ints(&commit.values);commit.write(&Tensor::zeros([2,2,5],&device),&Tensor::zeros([2,2,4],&device),
@@ -135,7 +135,7 @@ fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:boo
             &readout.annotations.evidence_start,&readout.annotations.evidence_end,&readout.pointers.visibility,readout.conditional_relation()] {
             values.push(host(tensor));
         }
-        for field in 0..4 {values.push(host(&readout.conditional_tokens()[field]));values.push(host(&readout.pointers.token[field]));}
+        for field in 0..4 {values.push(host(&readout.conditional_tokens()[field]));values.push(host(&readout.pointers.token()[field]));}
         decisions.extend([ints(&readout.proposals),ints(&readout.commit.values),ints(&readout.commit.rounds),
             ints(&readout.committed.clone().int()),ints(&readout.candidates.clone().int())]);
         let labels=ints(&readout.commit.values);let known=ints(&readout.commit.known.clone().int());
@@ -163,7 +163,10 @@ fn observed_endpoint_chain_case(device:&Device) {
     }}
 }
 #[test]
-fn a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cpu(){observed_endpoint_chain_case(&Device::ndarray().autodiff());}
+fn a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cpu(){
+    if crate::isolated_rng_test(concat!(module_path!(),"::a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cpu")) {return;}
+    observed_endpoint_chain_case(&Device::ndarray().autodiff());
+}
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="CUDA; requires DRE_TEST_GPU=1"]
@@ -241,7 +244,7 @@ fn cached_rollout_run(device:&Device,optimized:bool,spans_only:bool)->CachedRun 
         }
         for field in 0..4 {
             for tensor in [&round.output.pointers.token[field],&round.output.pointers.byte[field],
-                &round.output.pointers.byte_queries[field],&round.pointers.token[field]] {values.push(host(tensor));}
+                &round.output.pointers.byte_queries[field],&round.pointers.token()[field]] {values.push(host(tensor));}
         }
         if optimized&&!spans_only {assert!(round.conditional_relation.is_none()&&round.conditional_tokens.is_none());}
         decisions.extend([ints(&round.proposals),ints(&round.committed.clone().int()),ints(&round.candidates.clone().int()),
@@ -273,6 +276,7 @@ fn cached_rollout_run(device:&Device,optimized:bool,spans_only:bool)->CachedRun 
 
 #[test]
 fn cached_a5_rounds_preserve_values_gradients_rng_and_commitments_cpu() {
+    if crate::isolated_rng_test(concat!(module_path!(),"::cached_a5_rounds_preserve_values_gradients_rng_and_commitments_cpu")) {return;}
     let device=Device::ndarray().autodiff();
     for spans_only in [true,false] {
         let expected=cached_rollout_run(&device,false,spans_only);
@@ -322,6 +326,7 @@ fn shared_endpoint_tables_run(device:&Device,shared:bool)->(Vec<f32>,Vec<Vec<f32
 
 #[test]
 fn shared_endpoint_tables_preserve_multi_document_reordered_row_gradients_cpu() {
+    if crate::isolated_rng_test(concat!(module_path!(),"::shared_endpoint_tables_preserve_multi_document_reordered_row_gradients_cpu")) {return;}
     let device=Device::ndarray().autodiff();
     let (expected,expected_gradients)=shared_endpoint_tables_run(&device,false);
     let (actual,actual_gradients)=shared_endpoint_tables_run(&device,true);
@@ -329,4 +334,64 @@ fn shared_endpoint_tables_preserve_multi_document_reordered_row_gradients_cpu() 
         expected.iter().map(|value|value.to_bits()).collect::<Vec<_>>());
     assert_eq!(actual_gradients.len(),expected_gradients.len());
     for (actual,expected) in actual_gradients.iter().zip(&expected_gradients) {close(actual,expected,1e-4);}
+}
+
+fn mutated_pointer_evidence_and_decisions(f:&Fixture,pointers:&PointerState,
+    observations:&[[Option<PointerEndpoint>;4]],window:RefinementWindow) {
+    assert!(pointers.host_observations().is_none(),"setters invalidate constructor observations");
+    assert!(!pointers.all_endpoints_observed(),"setters invalidate fixed endpoint embeddings");
+    let expected=PointerState::initial(&f.context,observations).unwrap();
+    let cached=expected.host_circuit_evidence(&f.context).expect("constructor observations");
+    let downloaded=expected.circuit_evidence(&f.slots.slot_valid);
+    let actual=pointers.host_circuit_evidence(&f.context)
+        .unwrap_or_else(||pointers.circuit_evidence(&f.slots.slot_valid));
+    assert_eq!(ints(&actual.values),ints(&cached.values));
+    assert_eq!(actual.known.to_data(),cached.known.to_data());
+    assert_eq!(ints(&downloaded.values),ints(&cached.values));
+    assert_eq!(downloaded.known.to_data(),cached.known.to_data());
+    let draws=uniforms(&f.context.values.device(),window.len());
+    let run=|initial:&PointerState|f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,
+        &f.context,Some(initial),&f.schedule,0,window,&draws,None,|_|{});
+    let expected=run(&expected);let actual=run(pointers);
+    assert_eq!(actual.rounds.len(),expected.rounds.len());
+    for (actual,expected) in actual.rounds.iter().zip(&expected.rounds) {
+        assert_eq!(ints(&actual.supplied.values),ints(&expected.supplied.values));
+        assert_eq!(actual.supplied.known.to_data(),expected.supplied.known.to_data());
+        assert_eq!(ints(&actual.proposals),ints(&expected.proposals));
+        assert_eq!(actual.candidates.to_data(),expected.candidates.to_data());
+        assert_eq!(actual.committed.to_data(),expected.committed.to_data());
+        assert_eq!(actual.commit.known.to_data(),expected.commit.known.to_data());
+        assert_eq!(ints(&actual.commit.values),ints(&expected.commit.values));
+        assert_eq!(ints(&actual.commit.bytes),ints(&expected.commit.bytes));
+        assert_eq!(ints(&actual.commit.rounds),ints(&expected.commit.rounds));
+    }
+}
+
+#[test]
+fn masked_pointer_setters_refresh_supplied_evidence_and_span_decisions_cpu() {
+    let device=Device::ndarray();device.seed(28713);let f=fixture(&device);
+    let mut pointers=PointerState::masked(&f.context);
+    let mut observed=vec![[None;4];4];observed[0][0]=Some(PointerEndpoint {token:0,byte_offset:0});
+    assert!(pointers.host_observations().is_some());
+    pointers.set_observed(pointers.observed().clone().slice_assign([0..1,0..1,0..1],Tensor::ones([1,1,1],&device)));
+    pointers.visibility=pointers.observed().clone();
+    mutated_pointer_evidence_and_decisions(&f,&pointers,&observed,RefinementWindow {first_round:0,end_round:3,spans_only:true});
+}
+
+#[test]
+fn observed_pointer_setters_refresh_changed_endpoint_evidence_and_pair_decisions_cpu() {
+    let device=Device::ndarray();device.seed(28717);let f=fixture(&device);
+    let original=PointerState::initial(&f.context,&observations()).unwrap();
+    assert!(original.host_observations().is_some()&&original.all_endpoints_observed());
+    let window=RefinementWindow {first_round:3,end_round:10,spans_only:false};
+    let mut observed=observations();let mut pointers=original.clone();
+    observed[0][0]=Some(PointerEndpoint {token:1,byte_offset:0});
+    pointers.set_token(0,pointers.token()[0].clone().slice_assign([0..1,0..1,0..5],
+        Tensor::from_data([[[0.0f32,1.0,0.0,0.0,0.0]]],&device)));
+    mutated_pointer_evidence_and_decisions(&f,&pointers,&observed,window);
+    let mut observed=observations();let mut pointers=original;
+    observed[0][0]=Some(PointerEndpoint {token:0,byte_offset:1});
+    pointers.set_observed_offsets(pointers.observed_offsets().clone().slice_assign([0..1,0..1,0..1],
+        Tensor::<3,Int>::ones([1,1,1],&device)));
+    mutated_pointer_evidence_and_decisions(&f,&pointers,&observed,window);
 }

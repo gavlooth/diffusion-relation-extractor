@@ -113,13 +113,13 @@ pub(super) fn batch<'a>(model:&RelationExtractor,plan:&SlotPlan,context:&SourceP
         debug_assert_eq!(&frame.output.annotations.evidence_start.dims()[..2],&[1,m]);
         debug_assert_eq!(&frame.output.annotations.evidence_end.dims()[..2],&[1,m]);
         debug_assert_eq!(frame.pointers.visibility.dims(),[1,m,4]);
-        debug_assert_eq!(frame.pointers.observed.dims(),[1,m,4]);
-        debug_assert_eq!(frame.pointers.observed_offsets.dims(),[1,m,4]);
+        debug_assert_eq!(frame.pointers.observed().dims(),[1,m,4]);
+        debug_assert_eq!(frame.pointers.observed_offsets().dims(),[1,m,4]);
         for field in 0..4{
             debug_assert_eq!(frame.output.pointers.token[field].dims(),[1,m,t+1]);
             debug_assert_eq!(&frame.output.pointers.byte[field].dims()[..2],&[1,m]);
             debug_assert_eq!(frame.output.pointers.byte_queries[field].dims(),[1,m,h]);
-            debug_assert_eq!(frame.pointers.token[field].dims(),[1,m,t+1]);
+            debug_assert_eq!(frame.pointers.token()[field].dims(),[1,m,t+1]);
         }
     }
     let layout=dre_core::DocumentLayout::one_document_per_row(&vec![last-first+1;executed],t);

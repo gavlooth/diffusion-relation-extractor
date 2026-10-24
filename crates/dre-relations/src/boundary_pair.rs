@@ -307,13 +307,13 @@ impl BoundaryCandidates {
         token_log_marginals:Option<&[Tensor<3>;4]>,commit:Option<&CommitState>,observations:BoundaryObservations<'_>)->Self {
         use burn::tensor::IndexingUpdateOp;
         let [b,q,h]=step.hidden.dims();let t=context.none;let width=t+1;let device=step.hidden.device();
-        assert_eq!(context.h_final.dims(),[b,t,h]);assert_eq!(state.observed.dims(),[b,q,4]);
+        assert_eq!(context.h_final.dims(),[b,t,h]);assert_eq!(state.observed().dims(),[b,q,4]);
         debug_assert_eq!(context.values.dims(),[b,width,h]);
         debug_assert_eq!(context.byte_outside.dims(),[b,width,context.byte_classes]);
         debug_assert_eq!(context.slot_documents.len(),b);
         debug_assert!(context.slot_documents.iter().all(|row|row.len()==q));
         for field in 0..4 {
-            debug_assert_eq!(state.token[field].dims(),[b,q,width]);
+            debug_assert_eq!(state.token()[field].dims(),[b,q,width]);
             debug_assert_eq!(step.pointers.token[field].dims(),[b,q,width]);
             debug_assert_eq!(step.pointers.byte_queries[field].dims(),[b,q,h]);
         }
@@ -328,7 +328,7 @@ impl BoundaryCandidates {
             assert_eq!(observations.len(),b*q,"one host observation per query");
         }
         let downloaded_observed=if count>0&&matches!(observations,BoundaryObservations::Device) {
-            host_float(&state.observed)
+            host_float(state.observed())
         }else{Vec::new()};
         let observed=|flat:usize,field:usize|match observations {
             BoundaryObservations::Device=>downloaded_observed[flat*4+field],
@@ -360,9 +360,9 @@ impl BoundaryCandidates {
             committed_endpoint(owner,field)&&committed_endpoint(owner,field+1)
         };
         let fixed_data=if count==0||!matches!(observations,BoundaryObservations::Device)||!downloaded_observed.iter().any(|&flag|flag>0.5) {Vec::new()} else {
-            let mut parts:Vec<_>=state.token.iter().map(|value|value.clone().mask_fill(context.outside.clone(),0.0)
+            let mut parts:Vec<_>=state.token().iter().map(|value|value.clone().mask_fill(context.outside.clone(),0.0)
                 .mask_fill(context.query_missing.clone(),0.0).argmax(2).reshape([b*q])).collect();
-            parts.push(state.observed_offsets.clone().reshape([b*q*4]));
+            parts.push(state.observed_offsets().clone().reshape([b*q*4]));
             host_int(&Tensor::cat(parts,0))
         };
         let endpoint=|owner:&BoundaryOwner,field:usize| {
@@ -392,9 +392,9 @@ impl BoundaryCandidates {
         let scored=scored_roles.len();
         let mut result=Self {
             owners,scored_roles,fixed,spans:Vec::with_capacity(scored),tokens:Vec::with_capacity(scored),valid:Vec::with_capacity(scored),
-            token_probabilities:std::array::from_fn(|field|state.token[field].clone()
+            token_probabilities:std::array::from_fn(|field|state.token()[field].clone()
                 .mask_fill(context.outside.clone(),0.0).mask_fill(context.query_missing.clone(),0.0)),
-            field_observed:state.observed.clone(),
+            field_observed:state.observed().clone(),
             committed_token_entropies:commit.map(|answer| {
                 let known=answer.known.clone().slice([0..b,0..q,1..5]);
                 let entropy=Tensor::cat((0..4).map(|field|answer.statistics.clone()
@@ -892,20 +892,7 @@ mod tests {
     use crate::pointer::{PointerLogits, SourcePointerDocument};
     use crate::state::StepOutput;
 
-    // NdArray initialization and dropout share one process RNG, including unrelated parallel tests.
-    // Run RNG-order assertions alone rather than locking only some of its consumers.
-    fn isolated_rng_test(name:&str)->bool {
-        const CHILD:&str="DRE_BOUNDARY_RNG_TEST";
-        let name=name.strip_prefix(concat!(env!("CARGO_CRATE_NAME"),"::")).expect("test module path");
-        let current=std::thread::current();
-        assert_eq!(current.name(),Some(name),"RNG subprocess must select the running test");
-        if std::env::var(CHILD).as_deref()==Ok(name) {return false;}
-        let status=std::process::Command::new(std::env::current_exe().expect("test executable"))
-            .args(["--exact",name,"--nocapture","--test-threads=1"])
-            .env(CHILD,name).status().expect("isolated RNG test process");
-        assert!(status.success(),"isolated RNG test failed: {name}");
-        true
-    }
+    use crate::isolated_rng_test;
     use crate::plan::SlotPlan;
     use dre_core::DocumentLayout;
     fn factorized_log_marginals(step:&PointerStepOutput)->[Tensor<3>;4] {
@@ -1503,7 +1490,7 @@ mod tests {
         use crate::joint_circuit::{CircuitEvidence,JointCircuitConfig};
         let device=Device::ndarray().autodiff();
         let (scorer,head,context,mut state,mut step,source)=fixture(&device);
-        state.token=state.token.map(Tensor::require_grad);
+        for field in 0..4 {state.set_token(field,state.token()[field].clone().require_grad());}
         let mut absent=vec![false;3*4*9];absent[1]=true;
         step.pointers.token[0]=step.pointers.token[0].clone().mask_fill(
             boolean(absent,[3,4,9],&device),f32::NEG_INFINITY);
@@ -1537,7 +1524,7 @@ mod tests {
             host_float(&scorer.score_projection.weight.val().grad(&gradients).unwrap())] {
             assert!(gradient.iter().all(|value|value.is_finite()));
         }
-        for field in 1..4 {if let Some(gradient)=state.token[field].grad(&gradients) {
+        for field in 1..4 {if let Some(gradient)=state.token()[field].grad(&gradients) {
             assert!(host_float(&gradient).iter().all(|&value|value==0.0));
         }}
     }
@@ -1574,7 +1561,7 @@ mod tests {
                 .slice_assign([0..1,0..1,0..4],Tensor::full([1,1,4],f32::NAN,&device));
         }
         let candidates=scorer.candidates(&head,&context,&state,&step,&factorized_log_marginals(&step),None);
-        assert_eq!(host_float(&candidates.field_observed),host_float(&state.observed));
+        assert_eq!(host_float(&candidates.field_observed),host_float(state.observed()));
         assert_eq!(candidates.owners,vec![
             BoundaryOwner{row:0,query:0,role:BoundaryRole::Subject,document:0},
             BoundaryOwner{row:0,query:0,role:BoundaryRole::Object,document:0},
@@ -1937,7 +1924,7 @@ mod tests {
             assert_eq!(prepared.byte_probability.dims(),[0,2]);
             assert_eq!(prepared.query.dims(),[0,4]);
             for field in 0..4 {assert_eq!(host_float(&prepared.token_probabilities[field]),
-                host_float(&state.token[field].clone().mask_fill(context.outside.clone(),0.0).mask_fill(context.query_missing.clone(),0.0)));}
+                host_float(&state.token()[field].clone().mask_fill(context.outside.clone(),0.0).mask_fill(context.query_missing.clone(),0.0)));}
         }
         let output=candidates.fixed_output();
         let actual_rng=host_float(&Tensor::<1>::random([11],Distribution::Uniform(0.0,1.0),&device));
@@ -2015,7 +2002,7 @@ mod tests {
         observations[1]=[point(3,0),point(3,1),point(4,0),point(4,1)];
         observations[4]=[point(0,0),point(0,2),point(1,0),point(1,1)];
         let mut state=PointerState::initial(&context,&observations).unwrap();
-        for field in 0..4 {state.token[field]=state.token[field].clone().inner().autodiff().require_grad();}
+        for field in 0..4 {state.set_token(field,state.token()[field].clone().inner().autodiff().require_grad());}
         let candidates=BoundaryCandidates::fixed(&context,&state,&step);
         let output=candidates.fixed_output();
         assert!(candidates.scored_roles.is_empty());
@@ -2028,9 +2015,9 @@ mod tests {
         let valid=float(context.slot_documents.iter().flat_map(|row|row.iter().map(|doc|if doc.is_some(){1.0}else{0.0})).collect(),[3,4],&device);
         let byte_values=Tensor::<1,Int>::arange(0..context.byte_classes as i64,&device)
             .reshape([1,1,context.byte_classes]).expand([3,4,context.byte_classes]);
-        let bytes=byte_values.equal(state.observed_offsets.clone().slice([0..3,0..4,0..1]).expand([3,4,context.byte_classes]))
+        let bytes=byte_values.equal(state.observed_offsets().clone().slice([0..3,0..4,0..1]).expand([3,4,context.byte_classes]))
             .float().mask_fill(valid.clone().lower_elem(0.5).unsqueeze_dim(2),0.0).require_grad();
-        let features=crate::commitment::writing_statistics(&state.token[0],&bytes,&state.token[0].clone().argmax(2),context.none);
+        let features=crate::commitment::writing_statistics(&state.token()[0],&bytes,&state.token()[0].clone().argmax(2),context.none);
         assert!(host_float(&features).iter().all(|value|value.is_finite()),"writing summaries at supplied point values are finite");
         let point_entropies:Vec<_>=candidates.token_probabilities.iter().map(|probability|
             probability_entropy(probability.clone().reshape([12,context.none+1]))
@@ -2049,7 +2036,7 @@ mod tests {
         assert!(host_float(&loss)[0].is_finite());
         let gradients=loss.backward();
         for field in 0..4 {
-            let gradient=host_float(&state.token[field].grad(&gradients).expect("point-feature backward"));
+            let gradient=host_float(&state.token()[field].grad(&gradients).expect("point-feature backward"));
             assert!(gradient.iter().all(|value|value.is_finite()));
             for row in 0..12 {if ![0,1,4].contains(&row) {
                 assert!(gradient[row*9..(row+1)*9].iter().all(|&value|value==0.0),"padded point features have zero gradients");
@@ -2117,7 +2104,7 @@ mod tests {
         let state=PointerState::initial(&context,&observations).unwrap();
         let candidates=scorer.candidates(&head,&context,&state,&step,&factorized_log_marginals(&step),None);
         assert_eq!(candidates.field_observed.dims(),[3,4,4]);
-        assert_eq!(host_float(&candidates.field_observed),host_float(&state.observed));
+        assert_eq!(host_float(&candidates.field_observed),host_float(state.observed()));
         assert_eq!(&host_float(&candidates.field_observed)[..4],&[1.0,0.0,0.0,0.0],
             "a predicted role still retains its single observed endpoint flag");
         assert!(host_float(&candidates.token_logp).iter().all(|value|value.is_finite()));

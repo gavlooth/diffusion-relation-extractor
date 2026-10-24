@@ -627,16 +627,49 @@ impl HostPointerObservations {
 
 #[derive(Debug, Clone)]
 pub struct PointerState {
-    pub token: [Tensor<3>; POINTER_FIELDS],
+    token: [Tensor<3>; POINTER_FIELDS],
     pub visibility: Tensor<3>,
-    pub observed: Tensor<3>,
-    pub observed_offsets: Tensor<3, Int>,
+    observed: Tensor<3>,
+    observed_offsets: Tensor<3, Int>,
     /// Source-derived inputs for a fully supplied chain, not recurrent state.
     /// Their differentiable graph survives soft-state truncation between calls.
     pub(crate) fixed_fields: Option<[Tensor<3>; 2]>,
-    pub(crate) host_observations: Option<HostPointerObservations>,
+    host_observations: Option<HostPointerObservations>,
 }
 impl PointerState {
+    pub fn token(&self)->&[Tensor<3>;POINTER_FIELDS] {&self.token}
+    pub fn observed(&self)->&Tensor<3> {&self.observed}
+    pub fn observed_offsets(&self)->&Tensor<3,Int> {&self.observed_offsets}
+
+    /// Replacing any supplied endpoint tensor invalidates both host observations and
+    /// attached fixed endpoint embeddings. Subsequent consumers derive the current values.
+    pub fn set_token(&mut self,field:usize,token:Tensor<3>) {
+        self.token[field]=token;self.invalidate_supplied();
+    }
+    pub fn set_observed(&mut self,observed:Tensor<3>) {
+        self.observed=observed;self.invalidate_supplied();
+    }
+    pub fn set_observed_offsets(&mut self,offsets:Tensor<3,Int>) {
+        self.observed_offsets=offsets;self.invalidate_supplied();
+    }
+    fn invalidate_supplied(&mut self) {self.host_observations=None;self.fixed_fields=None;}
+
+    /// Recurrent commitments retain this state's supplied endpoint values. Only the
+    /// scheduler calls this with evidence formed from those same supplied observations.
+    pub(crate) fn advance_committed(&self,visible:&CircuitEvidence)->Self {
+        let [b,q,width]=self.token[0].dims();
+        let positions=Tensor::<1,Int>::arange(0..width as i64,&self.visibility.device())
+            .reshape([1,1,width]).expand([b,q,width]);
+        let token=std::array::from_fn(|field| {
+            let known=visible.known.clone().slice([0..b,0..q,field+1..field+2]);
+            let delta=positions.clone().equal(visible.values.clone().slice([0..b,0..q,field+1..field+2]).expand([b,q,width])).float();
+            self.token[field].clone().mask_where(known.expand([b,q,width]),delta)
+        });
+        Self {token,visibility:visible.known.clone().slice([0..b,0..q,1..5]).float(),
+            observed:self.observed.clone(),observed_offsets:self.observed_offsets.clone(),
+            fixed_fields:self.fixed_fields.clone(),host_observations:self.host_observations.clone()}
+    }
+
     pub fn masked(context: &SourcePointerContext) -> Self {
         let [b, m, _] = context.prior.dims();
         let device = context.values.device();
@@ -696,8 +729,6 @@ impl PointerState {
     pub fn host_observations(&self)->Option<&[[Option<PointerEndpoint>; POINTER_FIELDS]]> {
         self.host_observations.as_ref().map(HostPointerObservations::as_slice)
     }
-    /// Call before replacing public supplied-endpoint tensors independently of their construction.
-    pub fn forget_host_observations(&mut self) {self.host_observations=None;self.fixed_fields=None;}
 
     pub(crate) fn host_circuit_evidence(&self, context:&SourcePointerContext)->Option<CircuitEvidence> {
         let observed=self.host_observations()?;
@@ -893,7 +924,7 @@ mod coherence_tests {
         observations[1][3]=None;
         let mut partial=PointerState::initial(&context,&observations).unwrap();
         assert!(!partial.all_endpoints_observed());
-        partial.observed=Tensor::ones([1,4,4],&device);
+        partial.set_observed(Tensor::ones([1,4,4],&device));
         assert!(!partial.all_endpoints_observed(),"device values do not select the specialized path");
     }
 
