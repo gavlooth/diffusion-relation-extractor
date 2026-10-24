@@ -749,3 +749,127 @@ fn a5_boundary_document_batch_matches_known_union_losses_gradients_and_tape_cpu(
     eprintln!("boundary_document registration_counts old={:?} new={:?}; documents=3 known_rows=3",old.2,new.2);
     if old.2.0>0 {assert!(new.2.0<old.2.0);assert!(new.2.1<old.2.1);}
 }
+
+#[test]
+fn a5_boundary_multidocument_union_matches_base_values_gradients_and_round_eligibility_cpu() {
+    use dre_relations::boundary_pair::BoundaryPairScorer;
+    use dre_relations::pointer::{PointerHead,PointerLogits};
+    use burn::tensor::activation::log_softmax;
+    let device=Device::ndarray().autodiff();device.seed(20261024);
+    let layout=DocumentLayout::packed(vec![vec![5;5],vec![5;3]],32);
+    let plan=SlotPlan::queries(&layout,&[vec![4,3,2,2,1],vec![3,2,1]]).unwrap().with_slot_padding(16);
+    let offsets=[(0,1),(0,1),(1,2),(2,3),(3,4)];
+    let mut documents=Vec::new();
+    for row in 0..2 {for document in 0..if row==0 {5}else{3} {
+        documents.push(SourcePointerDocument {row,document,first_token:document*5,text:"ABCD",token_offsets:&offsets});
+    }}
+    let source=Tensor::from_data(TensorData::new((0..2*32*4).map(|index| {
+        let row=index/(32*4);let token=index/4%32;
+        if token<if row==0 {25}else{15} {(token/5*7+index%4) as f32/19.0}else{f32::NAN}
+    }).collect::<Vec<_>>(),[2,32,4]),&device);
+    let head=PointerHead::new(4,&device);
+    let context=SourcePointerContext::new(&plan,source,&documents,head.none.val()).unwrap();
+    let hidden=Tensor::from_data(TensorData::new((0..2*16*4).map(|index| {
+        let row=index/(16*4);let query=index/4%16;
+        if query<if row==0 {12}else{6} {(index%23) as f32/31.0}else{f32::NAN}
+    }).collect::<Vec<_>>(),[2,16,4]),&device);
+    let scores=Tensor::from_data(TensorData::new((0..2*16*33).map(|index|4.0-(index%33) as f32/9.0)
+        .collect::<Vec<_>>(),[2,16,33]),&device).mask_fill(context.outside.clone(),f32::NEG_INFINITY);
+    let step=PointerStepOutput {hidden:hidden.clone(),pointers:PointerLogits {
+        token:std::array::from_fn(|_|scores.clone()),byte:std::array::from_fn(|_|Tensor::zeros([2,16,2],&device)),
+        byte_queries:std::array::from_fn(|field|hidden.clone()+Tensor::from_data(TensorData::new(
+            if field%2==0 {vec![0.0,32.0,0.0,0.0]}else{vec![32.0,0.0,0.0,0.0]},[1,1,4]),&device)),
+    },annotations:StepOutput {relation:Tensor::zeros([2,16,3],&device),
+        evidence_start:Tensor::zeros([2,16,32],&device),evidence_end:Tensor::zeros([2,16,32],&device)}};
+    let conditional=std::array::from_fn(|field|log_softmax(step.pointers.token[field].clone(),2));
+    let candidates=BoundaryPairScorer::new(4,&device).candidates_unobserved(&head,&context,&PointerState::masked(&context),
+        &step,&conditional,None);
+    assert_eq!(candidates.owners.len(),36,"physical query padding never becomes a loss row");
+    let mut duplicate_events=0;
+    let gold=candidates.scored_roles.iter().enumerate().map(|(row,&full)| {
+        if full%9==0 {return BoundaryGold::Unknown;}
+        if full%11==1 {return BoundaryGold::Spans(vec![(99,100)]);}
+        if full%13==2 {return BoundaryGold::None;}
+        let mut spans=BTreeMap::<RawSpan,usize>::new();
+        for option in 0..64 {if candidates.valid[row][option] {
+            if let Some(span)=candidates.spans[row][option] {*spans.entry(span).or_default()+=1;}
+        }}
+        let span=spans.into_iter().find_map(|(span,count)|(count>1).then_some(span)).expect("equivalent source coordinates");
+        duplicate_events+=1;BoundaryGold::Spans(vec![span])
+    }).collect::<Vec<_>>();
+    assert!(duplicate_events>16,"several gold events must contain multiple equivalent options");
+    let weights=(0..gold.len()).map(|full|if full%10==3 {0.0}else{0.25+(full%7) as f32}).collect::<Vec<_>>();
+    let round_weights=(0..3).map(|round|candidates.owners.iter().zip(&weights).map(|(owner,&weight)|
+        if round>0&&(owner.row+owner.document+round)%4==0 {0.0}else{weight}).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let targets=round_weights.iter().map(|weights|BoundaryTargets::new(&candidates,&gold,weights,&device).unwrap()).collect::<Vec<_>>();
+    let rows=candidates.scored_roles.len();
+    let raw=targets.iter().enumerate().map(|(round,target)|(0..rows).flat_map(|row| {
+        let valid=&candidates.valid[row];let known=target.score_gradients[row];
+        (0..65).map(move |option|if !known {if row%2==0 {f32::NAN}else{f32::NEG_INFINITY}}
+            else if !valid[option] {f32::NEG_INFINITY}
+            else {match round {0=>((row*17+option*13)%41) as f32/19.0-1.0,
+                1=>1e12,_=>((row*11+option*37)%101) as f32*13.0-650.0}})
+    }).collect::<Vec<_>>()).collect::<Vec<_>>();
+    // Independent pmxzttrt formula: rebuild and select each document's targets BEFORE
+    // log_softmax, then reduce its weighted union-event CE and eligible-round mean.
+    let base_documents=|logits:&Tensor<2>,weights:&[f32]| {
+        let mut grouped=BTreeMap::<(usize,usize),Vec<(i32,[f32;65],f32)>>::new();
+        for (row,&full) in candidates.scored_roles.iter().enumerate() {
+            let matching=match &gold[full] {BoundaryGold::Unknown=>Vec::new(),BoundaryGold::None=>vec![64],
+                BoundaryGold::Spans(spans)=>(0..64).filter(|&option|candidates.valid[row][option]
+                    &&candidates.spans[row][option].is_some_and(|span|spans.contains(&span))).collect::<Vec<_>>()};
+            if weights[full]==0.0||matching.is_empty() {continue;}
+            let mut label=[0.0;65];for option in matching {label[option]=1.0;}
+            let owner=&candidates.owners[full];
+            grouped.entry((owner.row,owner.document)).or_default().push((row as i32,label,weights[full]));
+        }
+        let mut documents=Vec::new();let mut losses=Vec::new();
+        for (document,rows) in grouped {
+            let count=rows.len();documents.push(document);
+            let selected=Tensor::<1,Int>::from_data(TensorData::new(rows.iter().map(|row|row.0).collect::<Vec<_>>(),[count]),&device);
+            let labels=Tensor::<2>::from_data(TensorData::new(rows.iter().flat_map(|row|row.1).collect::<Vec<_>>(),[count,65]),&device);
+            let weights=Tensor::from_data(TensorData::new(rows.iter().map(|row|row.2).collect::<Vec<_>>(),[count]),&device);
+            let logs=log_softmax(logits.clone().select(0,selected),1).mask_fill(labels.equal_elem(0.0),f32::NEG_INFINITY);
+            let maximum=logs.clone().max_dim(1);
+            let event=(logs-maximum.clone()).exp().sum_dim(1).log()+maximum;
+            losses.push((event.reshape([count]).neg()*weights.clone()).sum()/weights.sum());
+        }
+        DocumentLosses {documents,losses:Tensor::cat(losses,0)}
+    };
+    let evaluate=|batched:bool| {
+        let inputs=raw.iter().map(|raw|Tensor::from_data(TensorData::new(raw.clone(),[rows,65]),&device).require_grad()).collect::<Vec<_>>();
+        let documents=inputs.iter().enumerate().map(|(round,logits)|if batched {
+            boundary_document_losses(&candidates,&targets[round],logits)
+        }else{base_documents(logits,&round_weights[round])}).collect::<Vec<_>>();
+        let eligibility=documents.iter().map(|round|round.documents.clone()).collect::<Vec<_>>();
+        let value=if batched {mean_document_rounds(documents,&device)}else {
+            let mut sums=BTreeMap::<(usize,usize),(Tensor<1>,usize)>::new();
+            for round in documents {for (index,document) in round.documents.into_iter().enumerate() {
+                let entry=sums.entry(document).or_insert_with(||(Tensor::zeros([1],&device),0));
+                entry.0=entry.0.clone()+round.losses.clone().slice([index..index+1]);entry.1+=1;
+            }}
+            sums.into_values().fold(Tensor::zeros([1],&device),|sum,(loss,count)|sum+loss/count as f64)
+        };
+        let result=host(value.clone());let gradients=value.backward();
+        (result,inputs.iter().map(|input|host(input.grad(&gradients).unwrap())).collect::<Vec<_>>(),eligibility)
+    };
+    let old=evaluate(false);let new=evaluate(true);
+    assert_eq!(old.2,new.2);assert!(new.2[1].len()<new.2[0].len(),"eligibility must vary by document and round");
+    let close=|name:&str,actual:&[f32],reference:&[f32],scale:f64| {
+        let rms=(reference.iter().map(|&value|f64::from(value).powi(2)).sum::<f64>()/reference.len() as f64).sqrt();
+        let mut maximum=0.0f64;
+        for (index,(&actual,&expected)) in actual.iter().zip(reference).enumerate() {
+            assert!(actual.is_finite()&&expected.is_finite(),"{name}[{index}] must be finite");
+            let error=(f64::from(actual)-f64::from(expected)).abs();maximum=maximum.max(error);
+            assert!(error<=1e-5*rms.max(scale)+1e-4*f64::from(expected).abs(),"{name}[{index}]: {actual} != {expected}");
+        }
+        eprintln!("boundary base union {name}: max_abs={maximum:.6e}");
+    };
+    close("value",&new.0,&old.0,1.0);
+    for round in 0..3 {
+        close(&format!("gradient round {round}"),&new.1[round],&old.1[round],0.0);
+        for row in 0..rows {if !targets[round].score_gradients[row] {
+            assert!(new.1[round][row*65..(row+1)*65].iter().all(|&value|value==0.0),"dirty unknown gradient");
+        }}
+    }
+}
