@@ -60,10 +60,11 @@ trait SmoothingOps: Backend {
     #[fusion(meta = transpose_meta)]
     fn smooth_transpose(grad: FloatTensor<Self>, offsets: IntTensor<Self>, occurrences: IntTensor<Self>, filter: FloatTensor<Self>, level: usize) -> FloatTensor<Self>;
 }
+// Optimized allocations can pad channel rows; logical indices are not storage offsets.
 #[cube(launch)]
 fn forward_kernel<I: Int>(x: &View<f32>, sources: &View<I>, filter: &View<f32>, out: &mut View<f32>, level: usize, #[define(I)] _ty: ElemType) {
     let index = ABSOLUTE_POS as usize;
-    if index >= out.len() { terminate!(); }
+    if index >= out.shape(0) * out.shape(1) { terminate!(); }
     let rows = x.shape(0); let channels = x.shape(1); let row = index / channels; let c = index % channels;
     let first = u32::cast_from(sources[(level * 20usize * rows + row) * sources.stride(0)]) as usize;
     let mut total = x[first * x.stride(0) + c * x.stride(1)] * filter[0];
@@ -73,12 +74,13 @@ fn forward_kernel<I: Int>(x: &View<f32>, sources: &View<I>, filter: &View<f32>, 
         let product = x[source * x.stride(0) + c * x.stride(1)] * filter[k * filter.stride(0)];
         total += product; k += 1;
     }
-    out[index] = total;
+    let destination = row * out.stride(0) + c * out.stride(1);
+    out[destination] = total;
 }
 #[cube(launch)]
 fn transpose_kernel<I: Int>(grad: &View<f32>, offsets: &View<I>, occurrences: &View<I>, filter: &View<f32>, out: &mut View<f32>, level: usize, #[define(I)] _ty: ElemType) {
     let index = ABSOLUTE_POS as usize;
-    if index >= out.len() { terminate!(); }
+    if index >= out.shape(0) * out.shape(1) { terminate!(); }
     let rows = grad.shape(0); let channels = grad.shape(1); let row = index / channels; let c = index % channels;
     let base = level * (rows + 1usize);
     let mut occurrence = u32::cast_from(offsets[(base + row) * offsets.stride(0)]) as usize;
@@ -90,7 +92,8 @@ fn transpose_kernel<I: Int>(grad: &View<f32>, offsets: &View<I>, occurrences: &V
         let product = grad[target * grad.stride(0) + c * grad.stride(1)] * filter[k * filter.stride(0)];
         total += product; occurrence += 1;
     }
-    out[index] = total;
+    let destination = row * out.stride(0) + c * out.stride(1);
+    out[destination] = total;
 }
 fn cubes(client: &Client, count: usize) -> CubeCount {
     let groups = count.div_ceil(256); let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
