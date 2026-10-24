@@ -364,6 +364,39 @@ mod learned_output_tests {
     }
 
     #[test]
+    fn native_config_save_load_preserves_measured_float_policy_identity() {
+        let root=std::env::temp_dir().join(format!("dre-native-float-policy-{}-{}",std::process::id(),burn::module::ParamId::new().val()));
+        std::fs::create_dir(&root).unwrap();
+        let cleanup=TestDirectory(root.clone());
+        let base=RelationExtractorConfig::for_tokenizer(
+            crate::TextConfig::new("fixture.model".into(),"0".repeat(64),32),crate::OntologyConfig::synthetic());
+        // Actual training-inventory values: ordinary JSON parsing previously moved each by one ULP.
+        let rho=0.44999999999999996_f64;
+        let density=0.11764705882352941_f64;
+        let mut config=base.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(28).with_rho(rho),97_268_124).unwrap();
+        config.mentions_first.inventory=Some(serde_json::json!({"measurement":{
+            "recommended_rho":rho,"strata":[{"distribution":{"density_p999":density}}]}}));
+        config.validate().unwrap();
+        let expected=ablation_switches(&config);
+        let path=root.join(CONFIG_FILE);
+        config.save(&path).unwrap();
+        let stored=std::fs::read_to_string(&path).unwrap();
+        assert!(stored.contains("0.44999999999999996"));
+        let restored=RelationExtractorConfig::from_bundle_json(&stored).unwrap();
+        assert_eq!(restored.mention_head.as_ref().unwrap().rho.to_bits(),rho.to_bits());
+        assert_eq!(restored.mentions_first.inventory,config.mentions_first.inventory);
+        assert_eq!(ablation_switches(&restored),expected,"saved config must pass the unchanged native policy comparison");
+        let mut changed=restored.clone();
+        changed.mention_head.as_mut().unwrap().rho=f64::from_bits(rho.to_bits()+1);
+        assert_ne!(ablation_switches(&changed)["posterior_policy_sha256"],expected["posterior_policy_sha256"]);
+        changed=restored;
+        changed.mentions_first.inventory.as_mut().unwrap()["measurement"]["recommended_rho"]=serde_json::json!(0.45);
+        assert_ne!(ablation_switches(&changed)["posterior_policy_sha256"],expected["posterior_policy_sha256"],
+            "inventory provenance must remain part of the strict policy identity");
+        drop(cleanup);
+    }
+
+    #[test]
     fn native_refinement_replay_contract_is_verified_before_weight_loading() {
         let root=std::env::temp_dir().join(format!("dre-native-refinement-replay-{}-{}",std::process::id(),burn::module::ParamId::new().val()));
         std::fs::create_dir(&root).unwrap();
