@@ -225,6 +225,13 @@ impl MentionHead {
     pub fn decode(&self, output: &MentionOutput, context: &SourcePointerContext, layout: &BatchLayout) -> Result<Vec<ScoredMention>, MentionDecodeError> {
         let scores = output.logits.to_data().try_to_vec_as::<f32>()
             .map_err(|error| MentionDecodeError::Readback(format!("mention logits: {error:?}")))?;
+        self.decode_with_logits(output,context,layout,&scores)
+    }
+
+    /// Reuse the detached existence scores already read for training's hard-negative selection.
+    pub fn decode_with_logits(&self,output:&MentionOutput,context:&SourcePointerContext,layout:&BatchLayout,scores:&[f32])
+        ->Result<Vec<ScoredMention>,MentionDecodeError> {
+        assert_eq!(scores.len(),output.spans.len());
         let starts = output.start_byte_log_probs.to_data().try_to_vec_as::<f32>()
             .map_err(|error| MentionDecodeError::Readback(format!("mention start bytes: {error:?}")))?;
         let ends = output.end_byte_log_probs.to_data().try_to_vec_as::<f32>()
@@ -523,11 +530,8 @@ pub struct MentionLoss {
 pub fn mention_loss(output: &MentionOutput, targets: &MentionTargets) -> MentionLoss {
     let device = output.logits.device();
     let mut bce = Tensor::zeros([1], &device);
-    let mut byte = Tensor::zeros([1], &device);
+    let mut byte_documents=Vec::new();
     let mut normalization = 0.0f64;
-    let classes = output.start_byte_log_probs.dims()[1];
-    let start = output.start_byte_log_probs.clone().reshape([output.spans.len() * classes]);
-    let end = output.end_byte_log_probs.clone().reshape([output.spans.len() * classes]);
     for document in &targets.documents {
         if document.weight == 0.0 || (document.positive.is_empty() && document.negative.is_empty()) { continue; }
         normalization += document.weight as f64;
@@ -542,22 +546,50 @@ pub fn mention_loss(output: &MentionOutput, targets: &MentionTargets) -> Mention
             (true, true) => unreachable!(),
         };
         bce = bce + existence * document.weight;
-        if !document.byte_mentions.is_empty() {
-            let mut losses = Vec::with_capacity(document.byte_mentions.len());
-            for representations in &document.byte_mentions {
-                let count = representations.len();
-                let indices = |is_end: bool| int(representations.iter().map(|target| (target.interval * classes
-                    + if is_end { target.end_byte } else { target.start_byte }) as i32).collect(), [count], &device);
-                let log_probability = start.clone().select(0, indices(false)) + end.clone().select(0, indices(true));
-                let intervals = representations.iter().map(|target| target.interval).collect::<BTreeSet<_>>().len();
-                losses.push((log_sum_exp(log_probability.reshape([1, count]), 1) - (intervals as f64).ln()).neg().reshape([1]));
-            }
-            byte = byte + Tensor::cat(losses, 0).mean() * document.weight;
-        }
+        if !document.byte_mentions.is_empty() {byte_documents.push(document);}
     }
+    let mut byte=mention_byte_loss(output,&byte_documents);
     if normalization > 0.0 { bce = bce / normalization; byte = byte / normalization; }
     MentionLoss { total: bce.clone() + byte.clone(), bce, byte, positive_intervals: targets.positive_intervals,
         negative_intervals: targets.negative_intervals, unavailable_mentions: targets.unavailable_mentions }
+}
+
+/// Group equal-size unions on compact row lists, so each log-sum-exp keeps the original
+/// representation order and arithmetic, without one neural graph per gold mention.
+fn mention_byte_loss(output:&MentionOutput,documents:&[&MentionDocumentTargets])->Tensor<1> {
+    let device=output.logits.device();
+    if documents.is_empty() {return Tensor::zeros([1],&device);}
+    let classes=output.start_byte_log_probs.dims()[1];
+    let mut groups=BTreeMap::<usize,Vec<(usize,usize,&Vec<MentionByteTarget>)>>::new();
+    for (document,targets) in documents.iter().enumerate() {
+        for (mention,representations) in targets.byte_mentions.iter().enumerate() {
+            groups.entry(representations.len()).or_default().push((document,mention,representations));
+        }
+    }
+    let start=output.start_byte_log_probs.clone().reshape([output.spans.len()*classes]);
+    let end=output.end_byte_log_probs.clone().reshape([output.spans.len()*classes]);
+    let mut losses=Vec::with_capacity(groups.len());let mut owners=Vec::new();
+    for (width,mentions) in groups {
+        let rows=mentions.len();
+        let indices=|is_end|int(mentions.iter().flat_map(|(_,_,representations)|representations.iter().map(move |target|
+            (target.interval*classes+if is_end {target.end_byte}else{target.start_byte}) as i32)).collect(),[rows*width],&device);
+        let probability=start.clone().select(0,indices(false))+end.clone().select(0,indices(true));
+        let normalization=float(mentions.iter().map(|(_,_,representations)|
+            (representations.iter().map(|target|target.interval).collect::<BTreeSet<_>>().len() as f64).ln() as f32).collect(),[rows],&device);
+        losses.push((log_sum_exp(probability.reshape([rows,width]),1).reshape([rows])-normalization).neg());
+        owners.extend(mentions.iter().map(|(document,mention,_)|(*document,*mention)));
+    }
+    let mut indices=(0..owners.len()).collect::<Vec<_>>();
+    indices.sort_by_key(|&index|owners[index]);
+    let mut cursor=0;
+    let ranges=(0..documents.len()).map(|document| {
+        let first=cursor;while cursor<indices.len()&&owners[indices[cursor]].0==document {cursor+=1;}first..cursor
+    }).collect::<Vec<_>>();
+    let count=indices.len();
+    let selected=Tensor::cat(losses,0).select(0,int(indices.into_iter().map(|index|index as i32).collect(),[count],&device));
+    let means=crate::learned_output::DocumentReduction::new(&ranges,&device).sum(selected)
+        /float(documents.iter().map(|document|document.byte_mentions.len() as f32).collect(),[documents.len()],&device);
+    (means*float(documents.iter().map(|document|document.weight).collect(),[documents.len()],&device)).sum()
 }
 
 /// Already-tokenized **training** document. The context must use the exact A4 tokenizer and unchanged bytes.
@@ -732,3 +764,86 @@ fn distribution(mut rows: InventoryRows) -> MentionDistribution {
 #[cfg(test)]
 #[path = "mention_head_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod byte_union_tests {
+    use super::*;
+    fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32> {tensor.to_data().try_to_vec_as::<f32>().unwrap()}
+    #[test]
+    fn mention_byte_unions_preserve_document_means_unknown_rows_gradients_and_tape_cpu() {
+        let device=Device::ndarray().autodiff();let classes=5;let rows=8*17;
+        let documents=(0..8).map(|document|MentionDocumentTargets {
+            row:document/2,document:document%2,weight:if document%2==0 {0.5}else{1.0},
+            positive:(document*17..document*17+16).collect(),negative:Vec::new(),
+            byte_mentions:(0..24).map(|mention|(0..1+mention%4).map(|representation|MentionByteTarget {
+                interval:document*17+(mention+representation/2)%16,start_byte:representation%classes,
+                end_byte:(representation+2)%classes,
+            }).collect()).collect(),
+        }).collect::<Vec<_>>();
+        let raw=(0..rows*classes).map(|index|if index/classes%17==16 {f32::NAN}
+            else {-((index*13%31) as f32+1.0)/11.0}).collect::<Vec<_>>();
+        let evaluate=|batched:bool| {
+            let start=Tensor::from_data(TensorData::new(raw.clone(),[rows,classes]),&device).require_grad();
+            let end=Tensor::from_data(TensorData::new(raw.iter().map(|value|value*0.75).collect::<Vec<_>>(),[rows,classes]),&device).require_grad();
+            let output=MentionOutput {spans:(0..rows).map(|index|MentionSpan {row:index/34,document:index/17%2,
+                token_start:index%17,token_end:index%17+1}).collect(),logits:Tensor::zeros([rows],&device),
+                start_byte_log_probs:start.clone(),end_byte_log_probs:end.clone()};
+            let before=burn::backend::autodiff::profile::registration_counts();
+            let loss=if batched {mention_byte_loss(&output,&documents.iter().collect::<Vec<_>>())}else {
+                let mut byte=Tensor::zeros([1],&device);
+                for document in &documents {
+                    let losses=document.byte_mentions.iter().map(|representations| {
+                        let count=representations.len();
+                        let indices=|is_end|int(representations.iter().map(|target|(target.interval*classes
+                            +if is_end {target.end_byte}else{target.start_byte}) as i32).collect(),[count],&device);
+                        let probability=start.clone().reshape([rows*classes]).select(0,indices(false))
+                            +end.clone().reshape([rows*classes]).select(0,indices(true));
+                        let intervals=representations.iter().map(|target|target.interval).collect::<BTreeSet<_>>().len();
+                        (log_sum_exp(probability.reshape([1,count]),1)-(intervals as f64).ln()).neg().reshape([1])
+                    }).collect();
+                    byte=byte+Tensor::cat(losses,0).mean()*document.weight;
+                }
+                byte
+            };
+            let after=burn::backend::autodiff::profile::registration_counts();
+            let value=host(loss.clone())[0];let gradients=loss.backward();
+            (value,host(start.grad(&gradients).unwrap()),host(end.grad(&gradients).unwrap()),(after.0-before.0,after.1-before.1))
+        };
+        let old=evaluate(false);let new=evaluate(true);
+        // Union arithmetic is unchanged; document sums and repeated-byte adjoints may reassociate.
+        assert!((new.0-old.0).abs()<=3e-5+2e-4*old.0.abs());
+        for (actual,expected) in new.1.iter().zip(&old.1).chain(new.2.iter().zip(&old.2)) {
+            assert!((actual-expected).abs()<=3e-5+2e-4*expected.abs());
+        }
+        let mut expected=0.0f64;
+        let mut expected_start=vec![0.0f64;rows*classes];let mut expected_end=expected_start.clone();
+        for document in &documents {
+            let mut sum=0.0;
+            for representations in &document.byte_mentions {
+                let probability=representations.iter().map(|target| {
+                    let a=f64::from(raw[target.interval*classes+target.start_byte]);
+                    let b=f64::from(raw[target.interval*classes+target.end_byte]*0.75);(a+b).exp()
+                }).sum::<f64>();
+                let intervals=representations.iter().map(|target|target.interval).collect::<BTreeSet<_>>().len();
+                sum+=-(probability/intervals as f64).ln();
+                for target in representations {
+                    let start=target.interval*classes+target.start_byte;let end=target.interval*classes+target.end_byte;
+                    let mass=(f64::from(raw[start])+f64::from(raw[end]*0.75)).exp();
+                    let gradient=-f64::from(document.weight)/document.byte_mentions.len() as f64*mass/probability;
+                    expected_start[start]+=gradient;expected_end[end]+=gradient;
+                }
+            }
+            expected+=sum/document.byte_mentions.len() as f64*f64::from(document.weight);
+        }
+        assert!((f64::from(new.0)-expected).abs()<=3e-5+2e-4*expected.abs());
+        for (&actual,expected) in new.1.iter().zip(expected_start).chain(new.2.iter().zip(expected_end)) {
+            assert!((f64::from(actual)-expected).abs()<=3e-5+2e-4*expected.abs());
+        }
+        for row in (16..rows).step_by(17) {
+            assert_eq!(&new.1[row*classes..(row+1)*classes],&[0.0;5]);
+            assert_eq!(&new.2[row*classes..(row+1)*classes],&[0.0;5]);
+        }
+        eprintln!("mention_byte registration_counts old={:?} new={:?}; documents=8 mentions=192",old.3,new.3);
+        if old.3.0>0 {assert!(new.3.0<old.3.0);assert!(new.3.1<old.3.1);}
+    }
+}
