@@ -596,3 +596,123 @@ fn exp004_document_cap_options_are_recorded_and_checked_on_native_resume_cpu() {
         "enabling a cap is a recorded restart, not a silent exact-resume layout change");
     std::fs::remove_dir_all(root).unwrap();
 }
+
+fn validation_size_fixture(name:&str)->(PathBuf,ProductionOptions,RelationExtractorConfig,ResumeState) {
+    let root=std::env::temp_dir().join(format!("dre-validation-size-{name}-{}",std::process::id()));
+    let data=root.join("prepared/klue/en");
+    std::fs::create_dir_all(&data).unwrap();
+    for split in ["train","validation"] {
+        let records:String=(0..8).map(|id|serde_json::to_string(&fixture_record(split,id)).unwrap()+"\n").collect();
+        std::fs::write(data.join(format!("{split}.jsonl")),records).unwrap();
+    }
+    let options=ProductionOptions {output:root.join("runs/exp/validation-size"),
+        prepared_root:root.join("prepared"),checked_root:root.join("checked"),
+        tokenizer:crate::fixture_tokenizer_config(),workers:1,batch_documents:2,batch_tokens:8192,
+        warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000,
+        ..Default::default()};
+    let (files,tokenizer)=TokenizerFiles::read(&options.tokenizer).unwrap();
+    let config=fixture_config(&files,&tokenizer);
+    write_source_selection_resume(&options,None);
+    let mut state=read_resume(&options.output.join("latest")).unwrap();
+    let mut loader=Loader::new(options.loader_config(),&config.ontology).unwrap();
+    assert!(!loader.next_batch(2).unwrap().is_empty());
+    state.loader=serde_json::to_value(loader.snapshot()).unwrap();
+    (root,options,config,state)
+}
+
+#[test]
+fn validation_size_ordinary_resume_rejects_changed_value_cpu() {
+    let (root,mut options,_,state)=validation_size_fixture("ordinary");
+    assert!(options.validate_validation_resume(&state,false).is_ok());
+    options.validation_per_shard=2;
+    assert!(options.validate_validation_resume(&state,false).unwrap_err().contains("experiment_start"));
+    options.experiment_start=Some(Phase2Restart {checkpoint:root.join("source/latest"),
+        reason:"already recorded request".into(),remaining_tokens:1000,trial_steps:None});
+    assert!(options.validate_validation_resume(&state,false).is_err(),
+        "keeping an already applied experiment_start in options is not a new restart");
+    options.validation_per_shard=0;
+    assert!(options.validate_validation_resume(&state,true).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn validation_size_phase2_restart_alone_rejects_changed_value_cpu() {
+    let (root,mut options,config,mut state)=validation_size_fixture("phase2");
+    options.validation_per_shard=2;
+    options.phase2_restart=Some(Phase2Restart {checkpoint:root.join("source/latest"),
+        reason:"batching only".into(),remaining_tokens:1000,trial_steps:None});
+    let before=serde_json::to_value(&state).unwrap();
+    assert!(apply_phase2_restart(&mut state,&config,&options,Value::Null).unwrap_err().contains("experiment_start"));
+    assert_eq!(serde_json::to_value(&state).unwrap(),before);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn validation_size_recorded_restart_updates_state_and_resets_selection_cpu() {
+    let (root,mut options,config,mut state)=validation_size_fixture("recorded");
+    let source=state.clone();
+    let source_path=root.join("source/latest");
+    std::fs::create_dir_all(&source_path).unwrap();
+    options.validation_per_shard=2;
+    options.experiment_start=Some(Phase2Restart {checkpoint:source_path,
+        reason:"smaller native validation cohort".into(),remaining_tokens:1000,trial_steps:None});
+    let mut old_options=state.recorded_options.clone();
+    old_options["validation_per_shard"]=json!(999);
+    options.validate_validation_resume(&state,true).unwrap();
+    apply_phase2_restart(&mut state,&config,&options,old_options).unwrap();
+    assert_eq!(state.validation_per_shard,2);
+    assert!(state.validation_identity.is_empty());
+    assert_eq!(state.best_f1,None);
+    assert_eq!(state.baseline_best_f1,None);
+    assert_eq!(state.latest_f1,None);
+    assert_eq!(state.selection_phase,None);
+    assert_eq!(state.selection_mode,source.selection_mode);
+    assert_eq!(state.next_step,source.next_step);
+    assert_eq!(state.consumed_tokens,source.consumed_tokens);
+    assert_eq!(state.rng_seed,source.rng_seed);
+    assert_eq!(state.elapsed_seconds,source.elapsed_seconds);
+    let before:LoaderState=serde_json::from_value(source.loader.clone()).unwrap();
+    let after:LoaderState=serde_json::from_value(state.loader.clone()).unwrap();
+    assert_eq!(after.positions,before.positions);
+    assert_eq!(after.pending,before.pending);
+    assert_eq!(after.rng_state,before.rng_state);
+    let change=state.schedule_changes.last().unwrap();
+    assert_eq!(change.old_options["validation_per_shard"],8,"record the actual source state, not stale options");
+    assert_eq!(change.new_options["validation_per_shard"],2);
+    assert_eq!(state.recorded_options["validation_per_shard"],2);
+    let restored:ResumeState=serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
+    assert_eq!(restored.validation_per_shard,2);
+    assert!(restored.validation_identity.is_empty());
+    options.validate_validation_resume(&restored,false).unwrap();
+    let validation=fixed_validation(&options.loader_config(),&config.ontology,state.validation_per_shard).unwrap();
+    let (native,checked):(Vec<_>,Vec<_>)=validation.examples.into_iter().partition(|example|example.record.split=="validation");
+    assert_eq!(native.len(),2);
+    state.validation_identity=fixed_validation_identity(&native,&checked).unwrap();
+    assert!(!state.validation_identity.is_empty());
+    restore_best_selection(&mut state,&source).unwrap();
+    assert_eq!(state.best_f1,None,"a previous output best cannot restore the old cohort's score");
+    assert!(state.record_selection(2,0.0),"the first new-cohort result selects best even below the old F1");
+    options.validation_per_shard=1;
+    assert!(options.validate_validation_resume(&state,false).is_err(),"the applied request cannot change the cohort again");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn validation_size_best_restore_requires_matching_size_and_identity_cpu() {
+    let (root,_,_,mut state)=validation_size_fixture("best");
+    let mut saved=state.clone();
+    saved.best_f1=Some(0.9);
+    saved.validation_per_shard=2;
+    restore_best_selection(&mut state,&saved).unwrap();
+    assert_eq!(state.best_f1,Some(0.2),"even matching identity metadata cannot override a different configured size");
+    saved.validation_per_shard=state.validation_per_shard;
+    saved.validation_identity="another-cohort".into();
+    restore_best_selection(&mut state,&saved).unwrap();
+    assert_eq!(state.best_f1,Some(0.2),"equal document limits do not prove the cohort matches");
+    saved.validation_identity=state.validation_identity.clone();
+    restore_best_selection(&mut state,&saved).unwrap();
+    assert_eq!(state.best_f1,Some(0.9),"ordinary same-cohort best restoration remains unchanged");
+    saved.selection_mode=ExtractionMode::ProvidedEntities;
+    assert!(restore_best_selection(&mut state,&saved).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}

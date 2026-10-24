@@ -132,6 +132,20 @@ update recomputes that same batch with its own attempt and single retry. Cumulat
 
 ## Native validation
 
+Production training sets its cohort size with the top-level `validation_per_shard` field in
+`options.json` (default `8` per native shard). To use a smaller cohort, set it to a positive
+integer such as `2` and supply a **new** `experiment_start` request with a separate copied
+source checkpoint, a reason and the remaining token budget. An ordinary resume, an already
+applied request, or `phase2_restart` alone cannot change this field. The restart records the
+old/new values in `ScheduleChange.old_options.validation_per_shard` and
+`ScheduleChange.new_options.validation_per_shard`, clears the old validation identity and
+all cohort-dependent F1 selection state, and calculates the new identity at startup.
+An existing `best/` from another cohort is not compared with the new results.
+F1-bearing training, evaluation, best-checkpoint and completion records include
+`native_validation_documents`, `validation_per_shard` and `validation_identity`; checked
+diagnostic records separately include `checked_diagnostic_documents`. Compare F1 only
+within the same cohort identity and native document count.
+
 On the Spark, after reserving its sole GPU with the training owner:
 
 ```sh

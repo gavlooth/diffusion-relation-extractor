@@ -124,6 +124,7 @@ pub struct ProductionOptions {
     pub slot_chunk: usize,
     pub accumulation: usize,
     pub workers: usize,
+    /// Native documents per shard; changes require a new recorded experiment_start.
     pub validation_per_shard: usize,
     pub eval_interval: usize,
     pub checkpoint_minutes: f64,
@@ -269,6 +270,15 @@ impl ProductionOptions {
         Ok(())
     }
 
+    fn validate_validation_resume(&self,state:&ResumeState,experimenting:bool)->Result<(),String> {
+        if self.validation_per_shard==0 {return Err("validation_per_shard must be positive".into());}
+        if state.validation_per_shard!=self.validation_per_shard
+            && !(experimenting&&self.experiment_start.is_some()) {
+            return Err("validation_per_shard changed without a new recorded experiment_start".into());
+        }
+        Ok(())
+    }
+
     fn checkpoint_due(&self, completed_steps: usize, elapsed_seconds: f64) -> bool {
         self.checkpoint_steps.map_or_else(
             || elapsed_seconds >= self.checkpoint_minutes * 60.0,
@@ -366,10 +376,27 @@ fn rebind_loader_tokenizer(state:&mut ResumeState,tokenizer:&Path)->Result<(),St
     Ok(())
 }
 
+/// A previous best can compete only within the identical validation cohort.
+fn restore_best_selection(state:&mut ResumeState,saved:&ResumeState)->Result<(),String> {
+    if saved.validation_per_shard!=state.validation_per_shard || saved.validation_identity!=state.validation_identity {
+        return Ok(());
+    }
+    if saved.selection_phase!=Some(2) || saved.selection_mode!=state.selection_mode {
+        return Err("existing best has incompatible extraction selection phase or mode".into());
+    }
+    state.best_f1=match (state.best_f1,saved.best_f1) {
+        (Some(a),Some(b))=>Some(a.max(b)),
+        (a,b)=>a.or(b),
+    };
+    state.selection_phase=Some(2);
+    Ok(())
+}
+
 /// Recorded non-exact restore path. Preserve weights, Adam moments, RNG and phase-1 history.
 pub fn apply_phase2_restart(state: &mut ResumeState, config: &RelationExtractorConfig,
     options: &ProductionOptions, old_options: Value) -> Result<(), String> {
     let (_,restart) = options.restart_request()?.ok_or("restart request required")?;
+    options.validate_validation_resume(state,options.experiment_start.is_some())?;
     if options.experiment_start.is_some() {
         validate_experiment_output(options)?;
         let source = std::fs::canonicalize(&restart.checkpoint).map_err(|e|e.to_string())?;
@@ -407,6 +434,12 @@ pub fn apply_phase2_restart(state: &mut ResumeState, config: &RelationExtractorC
     if comparable != old_loader_config {
         return Err("phase-2 restart may change batching, not corpus, seed, workers or curriculum budgets".into());
     }
+    let validation_changed=state.validation_per_shard!=options.validation_per_shard;
+    let mut old_options=old_options;
+    if validation_changed {
+        old_options.as_object_mut().ok_or("restart source options must be an object")?
+            .insert("validation_per_shard".into(),json!(state.validation_per_shard));
+    }
     loader.config = new_loader_config;
     let delivered: u64 = loader.realized.strata.iter().filter(|(key,_)|key.starts_with("2/"))
         .map(|(_,count)|count.tokens).sum();
@@ -421,6 +454,11 @@ pub fn apply_phase2_restart(state: &mut ResumeState, config: &RelationExtractorC
     state.token_budget_schedule = !options.trial;
     state.loader = serde_json::to_value(loader).map_err(|e|e.to_string())?;
     if options.experiment_start.is_some() {
+        if validation_changed {
+            state.validation_identity.clear();
+            state.baseline_best_f1=None;
+        }
+        state.validation_per_shard=options.validation_per_shard;
         state.best_f1 = None;
         state.latest_f1 = None;
         state.selection_phase = None;
@@ -738,8 +776,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             != serde_json::to_value(&comparable_guidance).map_err(|e|e.to_string())? {
             return Err("resume guidance options differ from checkpoint".into());
         }
-        if state.validation_per_shard != options.validation_per_shard
-            || (!experimenting && state.selection_mode != options.selection_mode)
+        options.validate_validation_resume(&state,experimenting)?;
+        if (!experimenting && state.selection_mode != options.selection_mode)
             || bundle.config.train.pointer_loss_weight != options.pointer_loss_weight
             || bundle.config.train.mention_boundary_loss_weight!=options.mention_boundary_loss_weight
             || bundle.config.train.refinement_exploration_probability!=options.refinement_exploration_probability
@@ -867,15 +905,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     model.pairs=pair_parameters_for_phase(model.pairs,pair_training_phase);
     if options.output.join("best").exists() {
         let saved = read_resume(&options.output.join("best")).map_err(|e| e.to_string())?;
-        if saved.selection_phase != Some(2) || saved.selection_mode != state.selection_mode {
-            return Err("existing best has incompatible extraction selection phase or mode".into());
-        }
-        let saved_best = saved.best_f1;
-        state.best_f1 = match (state.best_f1, saved_best) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
-        state.selection_phase=Some(2);
+        restore_best_selection(&mut state,&saved)?;
     }
     std::fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
     let mut metrics = OpenOptions::new().create(true).append(true).open(options.output.join("metrics.jsonl")).map_err(|e| e.to_string())?;
@@ -1378,6 +1408,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "slots":slots,"logical_batches":logical_batches,"logical_batch_identity":logical_batch_identity,
             "physical_microbatches":plans.len(),"physical_shapes":shapes,"loader_wait_seconds":loader_wait_seconds,
             "optimizer_and_pending_backward_seconds":optimizer_seconds,"data_mix":loader.realized_mix()});
+        step_metrics["native_validation_documents"]=json!(heldout.len());
+        step_metrics["validation_per_shard"]=json!(state.validation_per_shard);
+        step_metrics["validation_identity"]=json!(state.validation_identity);
         if config.is_a5() {
             step_metrics["initialized_parameter_learning_rate"]=json!(initialized_learning_rate);
             step_metrics["mention_head_bce"]=json!(mention_head_losses[0]);
@@ -1433,17 +1466,20 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             state.latest_f1 = Some(f1);
             update_cuda_memory_metrics(&mut telemetry);
             log(&mut metrics,json!({"kind":"eval","step":state.next_step,"phase":phase,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"f1":f1,"gpu":telemetry,"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
+                "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
                 "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
             if state.record_selection(phase,f1) {
                 state.loader = loader_snapshot(&loader, &bundled_tokenizer)?;
                 state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
                 save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|error|error.to_string())?;
                 update_cuda_memory_metrics(&mut telemetry);
-                log(&mut metrics,json!({"kind":"checkpoint","bundle":"best","step":state.next_step,"f1":f1,"calibration":"none","confidence_policy":"raw_fact_sigmoid","gpu":telemetry,"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes()}))?;
+                log(&mut metrics,json!({"kind":"checkpoint","bundle":"best","step":state.next_step,"f1":f1,"calibration":"none","confidence_policy":"raw_fact_sigmoid","gpu":telemetry,"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
+                    "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity}))?;
                 if options.run_checked_diagnostics(checked.len()) {
                     let started = Instant::now();
                     let report = validation_with_failure_capture!(&checked,phase,checked)?;
                     log(&mut metrics, json!({"kind":"diagnostics","step":state.next_step,"phase":phase,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"selection":false,"reason":"new_native_validation_best",
+                        "native_validation_documents":heldout.len(),"checked_diagnostic_documents":checked.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
                         "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
                 }
             }
@@ -1467,22 +1503,26 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let f1 = report["f1"].as_f64().expect("validation F1");
         state.latest_f1 = Some(f1);
         log(&mut metrics,json!({"kind":"eval","step":state.next_step,"phase":2,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"f1":f1,"reason":"final_token_budget_exhausted",
+            "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
             "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
         if state.record_selection(2,f1) {
             state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
             save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|error|error.to_string())?;
-            log(&mut metrics,json!({"kind":"checkpoint","bundle":"best","step":state.next_step,"f1":f1,"calibration":"none","confidence_policy":"raw_fact_sigmoid"}))?;
+            log(&mut metrics,json!({"kind":"checkpoint","bundle":"best","step":state.next_step,"f1":f1,"calibration":"none","confidence_policy":"raw_fact_sigmoid",
+                "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity}))?;
             if options.run_checked_diagnostics(checked.len()) {
                 let started = Instant::now();
                 let report = validation_with_failure_capture!(&checked,2,checked)?;
                 log(&mut metrics,json!({"kind":"diagnostics","step":state.next_step,"phase":2,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"selection":false,"reason":"new_native_validation_best",
+                    "native_validation_documents":heldout.len(),"checked_diagnostic_documents":checked.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
                     "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
             }
         }
     }
     state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
     save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|error|error.to_string())?;
-    log(&mut metrics,json!({"kind":if STOP.load(Ordering::Relaxed) {"stopped"} else {"complete"},"step":state.next_step,"planned_steps":state.total_steps,"elapsed_seconds":state.elapsed_seconds,"tokens":state.consumed_tokens,"best_f1":state.best_f1,"baseline_best_f1":state.baseline_best_f1,"selection_phase":state.selection_phase,"selection_mode":state.selection_mode,"data_budget_exhausted":exhausted,"gpu":gpu_metrics(),"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes()}))?;
+    log(&mut metrics,json!({"kind":if STOP.load(Ordering::Relaxed) {"stopped"} else {"complete"},"step":state.next_step,"planned_steps":state.total_steps,"elapsed_seconds":state.elapsed_seconds,"tokens":state.consumed_tokens,"best_f1":state.best_f1,"baseline_best_f1":state.baseline_best_f1,"selection_phase":state.selection_phase,"selection_mode":state.selection_mode,"data_budget_exhausted":exhausted,"gpu":gpu_metrics(),"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
+        "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity}))?;
     if memory_guard.checkpoint_requested() { return Err("memory guard requested graceful checkpoint exit".into()); }
     Ok(())
 }
