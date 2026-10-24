@@ -395,3 +395,82 @@ fn observed_pointer_setters_refresh_changed_endpoint_evidence_and_pair_decisions
         Tensor::<3,Int>::ones([1,1,1],&device)));
     mutated_pointer_evidence_and_decisions(&f,&pointers,&observed,window);
 }
+
+fn localize_hoisted_cache_lazy_history_case(device:&Device) {
+    let evaluate=|optimized:bool| {
+        device.seed(20261028);let mut f=fixture(device);
+        struct Initialize;
+        impl ModuleVisitor for Initialize {fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){let _=param.val();}}
+        f.model.visit(&mut Initialize);
+        let source=f.context.h_final.clone().inner().autodiff().require_grad();let [b,_,h]=source.dims();
+        f.context.h_final=source.clone();
+        f.context.values=Tensor::cat(vec![source.clone(),f.model.pointer_head.none.val().reshape([1,1,h]).expand([b,1,h])],1);
+        f.cache=f.model.prepare(source.clone(),source.clone(),&BatchLayout::new(
+            DocumentLayout::packed(vec![vec![2,2],vec![1]],4),device));
+        let mut pointers=PointerState::initial(&f.context,&observations()).unwrap();
+        let supplied=if optimized {pointers.host_circuit_evidence(&f.context).unwrap()}
+            else {pointers.circuit_evidence(&f.slots.slot_valid)};
+        let tables=f.model.joint_circuit.endpoint_tables(&f.context);
+        let prepared=f.model.prepare_refinement(&f.pairs,&f.slots,&pointers,1);
+        let events=JointGoldEvents::from_host(vec![1],vec![2,0,0,0,0],vec![0],vec![true,false,false,false,false],1,device);
+        let second=JointGoldEvents::from_host(vec![0],vec![1,0,0,0,0],vec![0],vec![true,false,false,false,false],1,device);
+        let mut first_prepared=None;let mut second_prepared=None;
+        let mut state=SoftState::initial(&f.plan,&f.slots,3,None,device);state.step=state.step.add_scalar(3);
+        let mut commit=CommitState::empty(2,2,device);let draws=uniforms(device,7);
+        let window=RefinementWindow {first_round:3,end_round:10,spans_only:false};
+        let mut loss=Tensor::zeros([1],device);let mut snapshots=Vec::new();let mut decisions=Vec::new();
+        for round in 3..10 {
+            let output=if optimized {
+                f.model.step_pointer_features(&f.pairs,&f.cache,&f.slots,&state,&pointers,&f.context,&commit,1,&prepared)
+            }else {
+                let output=f.model.step_pointer_committed(&f.pairs,&f.cache,&f.slots,&state,&pointers,&f.context,&commit,1);
+                PointerStepFeatures {annotations:output.annotations,hidden:output.hidden,
+                    pointers:PointerFeatures {token:output.pointers.token,byte_queries:output.pointers.byte_queries}}
+            };
+            let readout=refinement_transition_features(&state,&pointers,output,&mut commit,&f.context,&f.model,&tables,&supplied,
+                &f.schedule,0,&f.slots.slot_valid,round,&draws[round-3],true,window,false);
+            if optimized {
+                let first=first_prepared.get_or_insert_with(||readout.circuit.prepare_events(&events,&supplied));
+                let second=second_prepared.get_or_insert_with(||readout.circuit.prepare_events(&second,&supplied));
+                loss=loss+(readout.joint_event_nll(first)+readout.joint_event_nll(second)*0.37).sum()/7.0;
+            }else {
+                loss=loss+(readout.circuit.joint_event_nll(&events,&supplied)
+                    +readout.circuit.joint_event_nll(&second,&supplied)*0.37).sum()/7.0;
+            }
+            snapshots.push(readout.output.hidden.clone().reshape([8]));
+            snapshots.push(readout.output.annotations.relation.clone().reshape([12]));
+            decisions.push(readout.proposals.clone().reshape([20]));
+            state=readout.annotations;pointers=readout.pointers;
+        }
+        // This is intentionally one late drain: existing per-round oracles download many
+        // intermediate values and never exercise seven lazily queued cache consumers.
+        let gradients=loss.clone().backward();
+        let mut visitor=Gradients {gradients:&gradients,values:vec![host(&source.grad(&gradients).unwrap())]};
+        f.model.visit(&mut visitor);
+        (host(&loss),host(&Tensor::cat(snapshots,0)),ints(&Tensor::cat(decisions,0)),visitor.values)
+    };
+    for _repeat in 0..2 {
+        let new=evaluate(true);let old=evaluate(false);
+        assert_eq!(new.2,old.2,"seven-round proposals");
+        close(&new.0,&old.0,1e-4);close(&new.1,&old.1,1e-4);
+        assert_eq!(new.3.len(),old.3.len());
+        for (index,(new,old)) in new.3.iter().zip(&old.3).enumerate() {
+            assert!(new.iter().chain(old).all(|value|value.is_finite()),"cache parameter/input gradient {index}");
+            close(new,old,2e-4);
+        }
+    }
+}
+
+#[test]
+fn localize_hoisted_cache_lazy_history_cpu() {
+    if crate::isolated_rng_test(concat!(module_path!(),"::localize_hoisted_cache_lazy_history_cpu")) {return;}
+    localize_hoisted_cache_lazy_history_case(&Device::ndarray().autodiff());
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+fn localize_hoisted_cache_lazy_history_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    localize_hoisted_cache_lazy_history_case(&dre_core::gpu_device().autodiff());
+}

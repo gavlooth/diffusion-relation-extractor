@@ -815,4 +815,120 @@ mod tests {
             assert!(gradient[i].is_finite()&&(f64::from(gradient[i])-expected).abs()<1e-6,"BCE gradient {} != {expected}",gradient[i]);
         }
     }
+    // Investigation oracle: exercise the real Cube kernels without intermediate readbacks.
+    fn localize_document_tail_stride_dtype_history_case(device:&Device,large_grid:bool) {
+        let mut row_counts=vec![1usize,2,3,5,7,9,33,65];
+        if large_grid {row_counts.push(262_145);} // Cross the launcher's 65,535-block x cap.
+        for rows in row_counts {
+            let mut cursor=0;
+            let ranges=(0..rows).map(|row| {
+                let length=if rows>65 {usize::from(row%13!=0)}
+                    else {[0usize,1,31,32,33,63,65,129,4097][row%9]};
+                let first=cursor;cursor+=length;first..cursor
+            }).collect::<Vec<_>>();
+            if cursor==0 {continue;}
+            let raw=(0..cursor).map(|index|((index*7%37) as f32-18.0)/64.0).collect::<Vec<_>>();
+            let groups=ranges.iter().map(|range|range.clone().map(|index|cursor-1-index).collect::<Vec<_>>()).collect::<Vec<_>>();
+            let upstream=(0..rows).map(|row|(row%7+1) as f32/8.0).collect::<Vec<_>>();
+            let mut expected_gradient=vec![0.0f32;cursor];
+            for (row,range) in ranges.iter().enumerate() {
+                for index in range.clone() {expected_gradient[index]+=upstream[row];}
+                for &index in &groups[row] {expected_gradient[index]+=2.0*upstream[row];}
+            }
+            for dtype in [DType::I32,DType::I64] {
+                let mut direct=DocumentReduction::new(&ranges,device);
+                let mut indexed=DocumentReduction::from_groups(&groups,device);
+                for reduction in [&mut direct,&mut indexed] {
+                    reduction.offsets=reduction.offsets.clone().cast(dtype);
+                    reduction.owners=reduction.owners.clone().cast(dtype);
+                    reduction.indices=reduction.indices.take().map(|indices|indices.cast(dtype));
+                }
+                for repeat in 0..3 {
+                    // A non-contiguous one-dimensional view, with dirty unused interleaved lanes.
+                    let storage=Tensor::<2>::from_data(TensorData::new(raw.iter()
+                        .flat_map(|&value|[value,f32::NAN]).collect::<Vec<_>>(),[cursor,2]),device).require_grad();
+                    let terms=storage.clone().slice([0..cursor,0..1]).reshape([cursor]);
+                    let sums=direct.sum(terms.clone());
+                    let other=indexed.sum(terms*2.0+1.0);
+                    let counts=indexed.sum(Tensor::ones([cursor],device));
+                    let weight=Tensor::from_data(TensorData::new(upstream.clone(),[rows]),device);
+                    // Keep both siblings live through a backward and allocator churn. No host read
+                    // may accidentally repair a lazy producer or saved-owner lifetime beforehand.
+                    let loss=(sums.clone()*weight.clone()+other.clone()*weight).sum();
+                    let gradients=loss.backward();
+                    let churn=Tensor::<1>::full([cursor+rows],-23.0,device).sum();
+                    let actual=host(&sums);let actual_other=host(&other);let actual_counts=host(&counts);
+                    let gradient=storage.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+                    for (row,range) in ranges.iter().enumerate() {
+                        let expected=raw[range.clone()].iter().map(|&value|f64::from(value)).sum::<f64>();
+                        let expected_other=groups[row].iter().map(|&index|f64::from(raw[index])*2.0+1.0).sum::<f64>();
+                        assert_eq!(f64::from(actual[row]),expected,"direct rows={rows} row={row} {dtype:?} repeat={repeat}");
+                        assert_eq!(f64::from(actual_other[row]),expected_other,"indexed rows={rows} row={row} {dtype:?} repeat={repeat}");
+                        assert_eq!(actual_counts[row],groups[row].len() as f32,"empty/tail output row");
+                    }
+                    for index in 0..cursor {
+                        assert_eq!(gradient[2*index],expected_gradient[index],"saved-owner adjoint {index}");
+                        assert_eq!(gradient[2*index+1],0.0,"unused interleaved input adjoint {index}");
+                    }
+                    assert!(host(&churn)[0].is_finite());
+                }
+            }
+        }
+    }
+
+    fn localize_document_binary_lazy_case(device:&Device) {
+        for documents in [1usize,3,5,17] {
+            let mut cursor=0;
+            let ranges=(0..documents).map(|row| {
+                let first=cursor;cursor+=[1usize,31,33,65,257][row%5];first..cursor
+            }).collect::<Vec<_>>();
+            let raw=(0..cursor).map(|index|((index*17%73) as f32-36.0)/19.0).collect::<Vec<_>>();
+            let labels=(0..cursor).map(|index|f32::from(index%3==0)).collect::<Vec<_>>();
+            let evaluate=|batched:bool| {
+                let input=Tensor::from_data(TensorData::new(raw.clone(),[cursor]),device).require_grad();
+                let parameter=Tensor::from_data([0.875f32],device).require_grad();
+                let reduction=DocumentReduction::new(&ranges,device);
+                let mut total=Tensor::zeros([1],device);let mut diagnostics=Vec::new();
+                for round in 0..7 {
+                    let logits=input.clone()*parameter.clone()+(round as f64)*0.03125;
+                    let losses=if batched {
+                        document_binary_loss(logits,Tensor::from_data(TensorData::new(labels.clone(),[cursor]),device),
+                            Tensor::ones([cursor],device),&reduction,true).total
+                    }else {
+                        Tensor::cat(ranges.iter().map(|range|binary_bce_soft_f1(logits.clone().slice([range.clone()]),
+                            &KnownBinaryTargets {labels:labels[range.clone()].to_vec(),weights:vec![1.0;range.len()]}).total).collect(),0)
+                    };
+                    diagnostics.push(losses.clone().inner().autodiff());
+                    total=total+losses.sum()/7.0;
+                }
+                let gradients=total.clone().backward();
+                [host(&total),host(&input.grad(&gradients).unwrap()),
+                    host(&parameter.grad(&gradients).unwrap()),host(&Tensor::cat(diagnostics,0))]
+            };
+            let new=evaluate(true);let old=evaluate(false);
+            for (field,(new,old)) in new.iter().zip(&old).enumerate() {
+                let rms=(old.iter().map(|&value|f64::from(value).powi(2)).sum::<f64>()/old.len() as f64).sqrt();
+                for (index,(&new,&old)) in new.iter().zip(old).enumerate() {
+                    assert!(new.is_finite()&&old.is_finite(),"binary documents={documents} field={field} index={index}");
+                    assert!((f64::from(new)-f64::from(old)).abs()<=1e-5*rms+1e-4*f64::from(old).abs(),
+                        "binary documents={documents} field={field} index={index}: {new} != {old}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn localize_document_tail_stride_dtype_history_cpu() {
+        localize_document_tail_stride_dtype_history_case(&Device::ndarray().autodiff(),false);
+        localize_document_binary_lazy_case(&Device::ndarray().autodiff());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn localize_document_tail_stride_dtype_history_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        localize_document_tail_stride_dtype_history_case(&dre_core::gpu_device().autodiff(),true);
+        localize_document_binary_lazy_case(&dre_core::gpu_device().autodiff());
+    }
 }
