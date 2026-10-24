@@ -8,7 +8,49 @@ The separate nongrown `multilingual_diffusion_relation_extractor_codpula_diagnos
 
 The [joint-circuit reference](joint_circuit.md) supplies the exact probability equations, event representation, gradient and zero-mass contracts, policy identities and **complete remaining-deviation register**. It is normative for those mechanisms. [The superseded A5 design and run record](a5_mentions_first_history.md) preserves earlier observations, planning arithmetic and then-recorded CPU results; those do not verify v6 and are not instructions to revive v5 behavior. [A3 refinement](refinement.md) is historical only.
 
-The historical record reports immutable final A4 at **persisted step 8700 / 97,268,124 source tokens**, a measured training mention inventory W=28/rho=0.45, and a superseded A5 v5 continuation. Import still verifies the actual source bytes, counters and corpus rather than trusting those descriptions. No data, optimizer state or calibration from the superseded A5 run enters this cutover. Implementation documentation does not authorize a launch. CPU integration, authorized CUDA/sanitizer regressions, fresh import/training smoke and deployment remain pending until recorded by the integrating owner.
+The immutable A4 source is **persisted step 8700 / 97,268,124 source tokens**. The completed import verified its actual bytes, counters and corpus, with W=28 and measured rho=0.44999999999999996. No model, optimizer state or calibration from the superseded A5 run enters this cutover. CPU integration, the repaired CUDA gates, native-checkpoint probability verification and a three-update real-data training smoke have completed; the production continuation and evidence are recorded below.
+
+## Verified cutover, 24 October 2026
+
+The five previously failing CUDA checks now pass: full denoiser precision,
+committed-label calibration, mandatory hard projection, fresh-process checkpoint
+roundtrip and source immutability. The imported native-checkpoint check also
+passes over ten calls, 90 real queries and 942 relation labels, with no invalid
+probabilities or nonfinite logits. These were targeted checks, not another full
+suite or a sanitizer run.
+
+The import retained 84,125,615 source parameters and 950 Adam moment tensors.
+It removed 14 obsolete controller/marker tensors and 21 old circuit tensors,
+including their 35 optimizer IDs, and initialized the 372,224-parameter K64
+circuit. All seven immutable A4 source files remained SHA256-identical.
+
+| Completed smoke update | Joint NLL | Raw gradient norm | Update seconds | Source tokens/s |
+|---:|---:|---:|---:|---:|
+| 8701 | 2.039284 | 8.750391 | 473.479 | 17.234 |
+| 8702 | 3.511836 | 13.928277 | 161.133 | 50.170 |
+| 8703 | 3.283206 | 16.435026 | 97.972 | 82.748 |
+
+All ten per-call NLLs were finite in every update, with valid commitment counts
+and no new allocation or nonfinite failures. The aggregate raw rate was 33.240
+source tokens/s, including first-use work; three updates do not establish
+steady-state throughput or extraction quality. Peak CUDA backing pages reached
+79,040,765,440 bytes against the 80,000,000,000-byte allocation limit, so the
+existing retry/splitting path remains necessary.
+
+Production run `runs/prod/exp004-codpula-final-20261024` was launched from the
+completed step-8703 smoke checkpoint, retaining its 24,351 continuation tokens
+and optimizer/RNG/loader state. Its remaining budget is 19,975,649 source tokens,
+with the original endpoint 117,268,124, microbatch document limit 8, a checkpoint
+every update, normal validation enabled and two validation documents per shard.
+No v6 validation F1 is available yet; the historical v5 score is not a v6 result.
+
+The pinned trainer SHA256 is
+`48b6ff311951c7de87930a8c13b38d20c5870a8e32d4e541b4d6f1e909766db3`.
+Spark evidence is under `runs/exp/codpula-final-20261024/`:
+`gate-results.json`, `source/mentions_first_import.json`,
+`smoke-inspection.json`, `policy-hash-reconstruction.json` and
+`handoff-validation.json`. The production run records its own deployment
+metadata and subsequent live observations.
 
 ## Retained architecture and encoder growth
 

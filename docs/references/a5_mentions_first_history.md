@@ -22,6 +22,23 @@ Candidate B below is the recommendation. FactOutputDecider threshold tuning is a
 
 Related designs: [source pointers](span_pointer.md), [A4 joint circuit](joint_circuit.md), and [A3 retained answers and remasking](refinement.md).
 
+## Last pre-Codpula A5 validation
+
+Run `exp004-a5b-20261024-r7` completed this native validation on 24 October 2026.
+It used **54 documents**, two per shard, rather than the earlier 216-document cohort.
+Do not compare its score directly with that cohort or interpret it as a v6/K64 result.
+
+| Persisted step | Proposed precision | Proposed recall | Proposed F1 | True positives | False positives | False negatives |
+|---:|---:|---:|---:|---:|---:|---:|
+| 8850 | 0.661538 | 0.149826 | 0.244318 | 43 | 22 | 244 |
+
+The complete two-mode evaluation took 1,645.62 seconds; proposed-entity mode took
+925.74 seconds. The run recorded validation identity
+`f1c5eab7678be85f9b423a24c03ce74c0cbd46f458d20d0333862c0f5dc2a8d7`.
+Evidence is the run's `small-validation-observation.json` and `metrics.jsonl`.
+Training stopped cooperatively only after this evaluation completed, to verify
+the separate Codpula cutover.
+
 ## 1. Problem and evidence
 
 ### Measured A4h native validation
