@@ -69,6 +69,22 @@ impl AnnotationDenoiser {
     pub fn joint_query_forward_window(&self,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
         config:&DenoiserTrainingConfig,no_relation:usize,
         window:crate::diffusion_scheduler::RefinementWindow,prior:Option<&[Tensor<2>;2]>)->Result<QueryRefinement,String> {
+        self.joint_query_forward_impl(inputs,schedule,config,no_relation,window,prior,None,true)
+    }
+
+    /// A5 supplied-pair training consumes the likelihood and fact-head posterior, not auxiliary marginals.
+    #[allow(clippy::too_many_arguments)]
+    pub fn joint_query_forward_supplied_window(&self,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
+        config:&DenoiserTrainingConfig,no_relation:usize,window:crate::diffusion_scheduler::RefinementWindow,
+        prior:Option<&[Tensor<2>;2]>,tables:Option<&crate::joint_circuit::EndpointTables>)->Result<QueryRefinement,String> {
+        if window.spans_only {return Err("supplied-pair training requires a relation window".into());}
+        self.joint_query_forward_impl(inputs,schedule,config,no_relation,window,prior,tables,false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn joint_query_forward_impl(&self,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
+        config:&DenoiserTrainingConfig,no_relation:usize,window:crate::diffusion_scheduler::RefinementWindow,
+        prior:Option<&[Tensor<2>;2]>,tables:Option<&crate::joint_circuit::EndpointTables>,readouts:bool)->Result<QueryRefinement,String> {
         if window.first_round>=window.end_round||window.end_round>schedule.steps {
             return Err("refinement window must be a nonempty interval inside the recorded horizon".into());
         }
@@ -82,10 +98,13 @@ impl AnnotationDenoiser {
         debug_assert!(schedule.steps<=self.step_embedding.weight.dims()[0]);
         debug_assert!(no_relation<self.labels());
         let initial_pointers=PointerState::initial(inputs.context,inputs.observed)?;
+        if !readouts&&!initial_pointers.all_endpoints_observed() {
+            return Err("supplied-pair training requires all real endpoint observations".into());
+        }
         if inputs.proposal_uniforms.len()!=window.len() {return Err("proposal uniform calls do not match the query window".into());}
         let rollout=self.refinement_rollout_window(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,initial_pointers.clone(),
             schedule,None,no_relation,inputs.proposal_uniforms,config.detach_between_steps,
-            window,prior,|_,output,_|output,|_|{});
+            window,prior,tables,readouts,|_,output,_|output,|_|{});
         Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,commit:rollout.commit})
     }
 

@@ -274,10 +274,10 @@ fn pair_rows_case(replay:bool) {
                 for round in &refinement.rounds {
                     let view=round.slot_view(row,0..count);
                     for tensor in [&view.output.hidden,&view.output.annotations.relation,&view.output.annotations.evidence_start,
-                        &view.output.annotations.evidence_end,&view.conditional_relation,&view.dependence] {
+                        &view.output.annotations.evidence_end,view.conditional_relation(),&view.dependence] {
                         row_values.push(host(tensor.clone()));
                     }
-                    for tensor in &view.conditional_tokens {row_values.push(host(tensor.clone()));}
+                    for tensor in view.conditional_tokens() {row_values.push(host(tensor.clone()));}
                     let row_decisions=decisions.entry(original).or_default();
                     for tensor in [&view.committed,&view.candidates,&view.commit.known] {
                         row_decisions.push(tensor.to_data().try_to_vec::<bool>().unwrap().into_iter().map(i32::from).collect());

@@ -148,7 +148,7 @@ pub(super) fn batch<'a>(model:&RelationExtractor,plan:&SlotPlan,context:&SourceP
     let commit=CommitState::cat_rows(&frames.iter().map(|frame|frame.commit.clone()).collect::<Vec<_>>());
     let circuit=CircuitCall::cat_rows(&frames.iter().map(|frame|frame.circuit.clone()).collect::<Vec<_>>());
     let supplied=CircuitEvidence::cat_rows(&frames.iter().map(|frame|frame.supplied.clone()).collect::<Vec<_>>());
-    let conditional_tokens=std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.conditional_tokens[field].clone()).collect()));
+    let conditional_tokens=std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.conditional_tokens()[field].clone()).collect()));
     Ok(BatchedRounds{plan:batched_plan,context:batched_context,pairs,output,pointers,documents,commit,circuit,supplied,conditional_tokens,final_row:executed-1})
 }
 
@@ -178,7 +178,7 @@ pub(super) fn episode_readouts(model:&RelationExtractor,config:&crate::RelationE
     for (index,frame) in episode.rounds.iter().enumerate() {
         let commit=&frame.commit;
         let candidates=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&frame.pointers,
-            &frame.output,&frame.conditional_tokens,Some(commit));
+            &frame.output,frame.conditional_tokens(),Some(commit));
         let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}
             else{model.boundary_pair_scorer.forward(&candidates,&vec![false;candidates.scored_roles.len()])};
         let first=endpoints.len();
