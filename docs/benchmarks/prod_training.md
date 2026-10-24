@@ -7,8 +7,12 @@
 > and [the current A5 architecture/import](../references/a5_mentions_first.md).
 > Existing run measurements and older model descriptions below are historical evidence for their
 > recorded revisions only. They are not K64 throughput, correctness or deployment results.
-> v6 CPU integration, authorized GPU checks, a fresh import smoke and deployment remain pending
-> until the integrating owner records their actual results; this edit launches nothing.
+> v6 CPU integration, the repaired CUDA checks, a fresh import and three real K64
+> training updates have completed. Production run `exp004-codpula-final-20261024`
+> continued from step 8703 and checkpointed step 8704 with finite losses, all ten
+> per-call NLLs finite and zero service restarts. See the
+> [verified cutover record](../references/a5_mentions_first.md#verified-cutover-24-october-2026)
+> for exact coverage, measured costs, identities and remaining quality limits.
 
 # Production training on DGX Spark
 
