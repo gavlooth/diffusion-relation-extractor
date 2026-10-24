@@ -883,6 +883,43 @@ impl BoundaryTargets {
         let log_event=(logs-maximum.clone()).exp().sum_dim(1).log()+maximum;
         log_event.reshape([self.count]).neg()*self.weights.clone()
     }
+
+    /// Scratch replay diagnostics: callers must materialize CE before requesting other tensors.
+    pub fn diagnostic_known_rows(&self,candidates:&BoundaryCandidates,logits:&Tensor<2>,losses:&Tensor<1>)->serde_json::Value {
+        fn number(value:f64)->serde_json::Value {
+            if value.is_finite(){serde_json::json!(value)}else{serde_json::json!(value.to_string())}
+        }
+        let losses=host_float(losses); // First readback: do not flush the logits before their CE.
+        let weights=host_float(&self.weights);let selected=host_int(&self.rows);
+        let labels=host_float(&self.labels);let raw=host_float(logits);
+        serde_json::Value::Array(selected.iter().enumerate().map(|(known,&scored)| {
+            let scored=scored as usize;let full=candidates.scored_roles[scored];let owner=&candidates.owners[full];
+            let values=&raw[scored*65..(scored+1)*65];let label=&labels[known*65..(known+1)*65];
+            let gold=(0..65).filter(|&option|label[option]>0.0).collect::<Vec<_>>();
+            let maximum=values.iter().copied().map(f64::from).fold(f64::NEG_INFINITY,f64::max);
+            let gold_maximum=gold.iter().map(|&option|f64::from(values[option])).fold(f64::NEG_INFINITY,f64::max);
+            let denominator=values.iter().map(|&value|(f64::from(value)-maximum).exp()).sum::<f64>().ln();
+            let numerator=gold.iter().map(|&option|(f64::from(values[option])-gold_maximum).exp()).sum::<f64>().ln();
+            let host_ce=(maximum-gold_maximum)+denominator-numerator;
+            let nonfinite=!losses[known].is_finite();
+            let mut row=serde_json::json!({"known_row":known,"scored_row":scored,"full_role":full,
+                "owner":{"row":owner.row,"document":owner.document,"query":owner.query,
+                    "role":match owner.role {BoundaryRole::Subject=>"subject",BoundaryRole::Object=>"object"}},
+                "numerator":number(f64::from(losses[known])),"denominator":number(f64::from(weights[known])),
+                "loss":number(f64::from(losses[known])/f64::from(weights[known])),"weight":number(f64::from(weights[known])),
+                "host_log_numerator":number(gold_maximum+numerator),"host_log_denominator":number(maximum+denominator),
+                "host_ce":number(host_ce),"nonfinite":nonfinite,
+                "valid_count":candidates.valid[scored].iter().filter(|&&valid|valid).count(),
+                "finite_logits":values.iter().filter(|value|value.is_finite()).count(),"gold_indices":gold});
+            if nonfinite {
+                row["logits"]=serde_json::Value::Array(values.iter().map(|&value|number(f64::from(value))).collect());
+                row["valid_mask"]=serde_json::json!(candidates.valid[scored].as_slice());
+                row["gold_mask"]=serde_json::json!(label);
+                row["candidate_spans"]=serde_json::json!(candidates.spans[scored].as_slice());
+            }
+            row
+        }).collect())
+    }
 }
 
 #[cfg(test)]

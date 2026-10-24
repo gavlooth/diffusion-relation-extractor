@@ -722,7 +722,7 @@ fn a5_boundary_document_batch_matches_known_union_losses_gradients_and_tape_cpu(
     let evaluate=|batched:bool| {
         let logits=Tensor::from_data(TensorData::new(raw.clone(),[rows,65]),&device).require_grad();
         let before=burn::backend::autodiff::profile::registration_counts();
-        let losses=if batched {boundary_document_losses(&candidates,&targets,&logits).losses}else {
+        let losses=if batched {boundary_document_losses(&candidates,&targets,&logits,None).losses}else {
             let mut losses=Vec::new();
             for document in [(0,0),(0,1),(1,0)] {
                 let weights=candidates.owners.iter().zip(&weights).map(|(owner,&weight)|

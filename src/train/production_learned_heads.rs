@@ -190,7 +190,7 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
         "selected_span_features":boundary.map(|boundary|boundary.selected_span_features.dims())}));
     let boundary_profile=profile::begin("boundary_pair_loss",profile::Context {supervised:Some(boundary_targets.count),..profile_context});
     let boundary_loss=if a5 {
-        document_losses[0]=boundary_document_losses(candidates,boundary_targets,logits);
+        document_losses[0]=boundary_document_losses(candidates,boundary_targets,logits,a5_round);
         Tensor::zeros([1],&device)
     }else if boundary_targets.count==0 {Tensor::zeros([1],&device)}else{boundary_targets.loss_logits(logits)};
     profile::finish(boundary_profile,|buffers|buffers.push(if a5 {document_losses[0].losses.clone()}else{boundary_loss.clone()}));
@@ -341,15 +341,37 @@ fn document_rows(owners:&[(usize,usize)],device:&Device)->(Vec<(usize,usize)>,Te
     (documents,Tensor::from_data(TensorData::new(indices,[owners.len()]),device),DocumentReduction::new(&ranges,device))
 }
 
-fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTargets,logits:&Tensor<2>)->DocumentLosses {
-    if targets.count==0 {return DocumentLosses::empty(&logits.device());}
+fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTargets,logits:&Tensor<2>,round:Option<usize>)->DocumentLosses {
+    let probe=std::env::var("DRE_DIAG_BOUNDARY_PROBE").as_deref()==Ok("1");
+    if targets.count==0 {
+        if probe {eprintln!("{}",serde_json::json!({"kind":"boundary_loss_probe_empty","round":round}));}
+        return DocumentLosses::empty(&logits.device());
+    }
     let device=logits.device();let mut owners=Vec::with_capacity(targets.count);
     for (&full,&known) in candidates.scored_roles.iter().zip(&targets.score_gradients){
         if known{let owner=&candidates.owners[full];owners.push((owner.row,owner.document));}
     }
     let (documents,indices,reduction)=document_rows(&owners,&device);
-    let losses=reduction.sum(targets.known_row_losses(logits).select(0,indices.clone()))
-        /reduction.sum(targets.weights().select(0,indices));
+    let flush=probe&&std::env::var("DRE_DIAG_BOUNDARY_FLUSH_BEFORE_CE").as_deref()==Ok("1");
+    if flush {let _=logits.to_data();}
+    let known_losses=targets.known_row_losses(logits);
+    if probe {
+        // diagnostic_known_rows reads the completed CE first; no earlier diagnostic readback.
+        let rows=targets.diagnostic_known_rows(candidates,logits,&known_losses);
+        eprintln!("{}",serde_json::json!({"kind":"boundary_loss_probe_rows","round":round,"flush_before_ce":flush,"rows":rows}));
+    }
+    let numerator=reduction.sum(known_losses.select(0,indices.clone()));
+    let denominator=reduction.sum(targets.weights().select(0,indices));
+    let losses=if probe {
+        let losses=numerator.clone()/denominator.clone();
+        let actual=host(losses.clone());let numerator=host(numerator);let denominator=host(denominator);
+        let number=|value:f32|if value.is_finite(){serde_json::json!(value)}else{serde_json::json!(value.to_string())};
+        eprintln!("{}",serde_json::json!({"kind":"boundary_loss_probe_documents","round":round,"flush_before_ce":flush,
+            "documents":documents,"numerator":numerator.into_iter().map(number).collect::<Vec<_>>(),
+            "denominator":denominator.into_iter().map(number).collect::<Vec<_>>(),
+            "loss":actual.into_iter().map(number).collect::<Vec<_>>()}));
+        losses
+    }else{numerator/denominator};
     DocumentLosses{documents,losses}
 }
 
@@ -357,9 +379,20 @@ fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTarg
 fn mean_document_rounds(rounds:Vec<DocumentLosses>,device:&Device)->Tensor<1> {
     if rounds.is_empty() {return Tensor::zeros([1],device);}
     let owners=rounds.iter().flat_map(|round|round.documents.iter().copied()).collect::<Vec<_>>();
-    let (_,indices,reduction)=document_rows(&owners,device);
+    let (documents,indices,reduction)=document_rows(&owners,device);
     let counts=reduction.sum(Tensor::ones([owners.len()],device).select(0,indices.clone()));
-    (reduction.sum(Tensor::cat(rounds.into_iter().map(|round|round.losses).collect(),0).select(0,indices))/counts).sum()
+    let numerator=reduction.sum(Tensor::cat(rounds.into_iter().map(|round|round.losses).collect(),0).select(0,indices));
+    if std::env::var("DRE_DIAG_BOUNDARY_PROBE").as_deref()==Ok("1") {
+        let means=numerator.clone()/counts.clone();let loss=means.clone().sum();
+        let actual=host(loss.clone());let means=host(means);let numerator=host(numerator);let counts=host(counts);
+        let number=|value:f32|if value.is_finite(){serde_json::json!(value)}else{serde_json::json!(value.to_string())};
+        eprintln!("{}",serde_json::json!({"kind":"head_loss_probe_round_means","documents":documents,
+            "numerator":numerator.into_iter().map(number).collect::<Vec<_>>(),
+            "denominator":counts.into_iter().map(number).collect::<Vec<_>>(),
+            "means":means.into_iter().map(number).collect::<Vec<_>>(),
+            "loss":actual.into_iter().map(number).collect::<Vec<_>>()}));
+        loss
+    }else{(numerator/counts).sum()}
 }
 
 pub(super) fn normalize_binary_documents(targets:&mut KnownBinaryTargets,owners:&[(usize,usize)])->usize {
