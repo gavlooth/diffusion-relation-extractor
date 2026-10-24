@@ -77,9 +77,9 @@ impl SlotDiagnostics {
             "raw_slot_gate":{"tp":tp,"fp":fp,"fn_":fn_,"precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),
                 "f1":ratio(2*tp,2*tp+fp+fn_),"total_slots":self.total_slots,"eligible_slots":self.eligible_slots,
                 "raw_kept_slots":self.raw_kept_slots,"unscored_slots":self.unscored_slots,"retained_no_relation":self.retained_no_relation,
-                "rule":"readout relation argmax including NO_RELATION is non-NR and both selected boundaries are non-NONE; retained labels use writing-call posterior; no Fact/Duplicate/hard-rule gate",
+                "rule":"diagnostic current-circuit relation argmax is non-NR and both selected boundaries are non-NONE; committed NR rows are absent; confidence conditions on exact output endpoint tokens, never on R itself; no Fact/Duplicate/hard-rule gate",
                 "scoring":"strict selected-byte aliases; rated pairs only; unknown outputs unscored, never false positives; triples deduplicated"},
-            "scope":"same assembled retained/terminal readout; Fact distribution includes actual fact rows including Boundary NONE, excludes retained NO_RELATION without inventing a probability; no extra neural forwards or device readbacks; champion unchanged"})
+            "scope":"same current-circuit readout; Fact distribution includes actual fact rows including Boundary NONE, excludes committed NO_RELATION without inventing a probability; no extra neural forwards or device readbacks"})
     }
 }
 

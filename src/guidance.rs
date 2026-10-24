@@ -426,14 +426,15 @@ pub fn run_guided_episode(model:&RelationExtractor,config:&RelationExtractorConf
     Ok(GuidedInference{state,decision,slot_steps:result.slot_steps,average_steps:result.average_steps})
 }
 
+#[cfg(all(test,feature="cuda"))]
 /// Match training's raw joint terminal output. Hard rule projection happens after learned
 /// boundaries, output decisions, duplicate links and entity links have all resolved.
 pub(crate) fn run_pointer_episode(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,
     slots:&dre_relations::SlotTensors,pairs:&dre_relations::PairFeatures,cache:&dre_relations::DocumentCache,
     context:&dre_relations::SourcePointerContext,initial:Option<&dre_relations::PointerState>,
-    observe:impl FnMut(usize))->dre_relations::ScheduledPointerOutput{
-    model.denoiser.run_pointer_with_remask_hooks(plan,pairs,cache,slots,context,initial,&config.schedule(),
-        None,&model.refinement_decider,config.no_relation_label(),|_,output,_|output,observe)
+    uniforms:&[Tensor<3>],observe:impl FnMut(usize))->dre_relations::ScheduledPointerOutput{
+    model.denoiser.run_pointer_with_hooks(plan,pairs,cache,slots,context,initial,&config.schedule(),
+        None,config.no_relation_label(),uniforms,|_,output,_|output,observe)
 }
 
 pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::output::ConstraintOutput>{

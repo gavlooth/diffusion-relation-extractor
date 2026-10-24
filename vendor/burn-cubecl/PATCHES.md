@@ -182,17 +182,17 @@ Run just the new wide CUDA regressions in the GPU window approved by the parent:
 
 ```sh
 CARGO_TARGET_DIR=/home/heefoo/Documents/code/dre-perf2/target \
-  CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=8 \
-  DRE_TEST_GPU=1 cargo test --release --features cuda -p dre-relations --test select_assign \
-  select_assign_wide_ -- --ignored --nocapture --test-threads=1
+  CARGO_BUILD_JOBS=8 \
+  DRE_TEST_GPU=1 cargo test --release --features cuda -p dre-relations --test integration \
+  select_assign::select_assign_wide_ -- --ignored --nocapture --test-threads=1
 ```
 
 ### Wide-path local verification (24 October 2026)
 
 With the target directory above, dev/test debug information disabled, and eight build jobs:
 
-- `cargo test -p dre-relations --test select_assign -- --nocapture` passed **4/4** CPU tests.
-- `cargo check -p dre-relations --features cuda --test select_assign` passed, including the
+- `cargo test -p dre-relations --test integration select_assign:: -- --nocapture` passed **4/4** CPU tests.
+- `cargo check -p dre-relations --features cuda --test integration` passed, including the
   patched `burn-cubecl` implementation and the gated CUDA integration-test code.
 
 The standalone command `cargo check -p burn-cubecl --features cuda` cannot select features
@@ -205,8 +205,7 @@ The older recorded results below describe the preceding narrow-path patch.
 Local CPU regression (no GPU initialization):
 
 ```sh
-CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=8 \
-  cargo test -p dre-relations --test select_assign -- --nocapture
+CARGO_BUILD_JOBS=8 cargo test -p dre-relations --test integration select_assign:: -- --nocapture
 ```
 
 Only in the next GPU window approved by the parent, run both ignored CUDA regressions:
@@ -214,8 +213,8 @@ Only in the next GPU window approved by the parent, run both ignored CUDA regres
 ```sh
 ./scripts/remote.sh env CARGO_BUILD_JOBS=4 DRE_TEST_GPU=1 \
   CUBECL_ENVIRONMENT=select-add-parallel-20261023 \
-  cargo test --release --features cuda -p dre-relations --test select_assign \
-  -- --ignored --nocapture --test-threads=1
+  cargo test --release --features cuda -p dre-relations --test integration \
+  select_assign:: -- --ignored --nocapture --test-threads=1
 ```
 
 The production-size regression executes 2,300,003 updates into both 992 incident destinations
@@ -229,8 +228,8 @@ without replaying or modifying production state:
   CUBECL_ENVIRONMENT=select-add-profile-20261023 \
   nsys profile --trace=cuda --force-overwrite=true \
   --output=runs/prod/diagnosis/a5-throughput/select-add-parallel \
-  cargo test --release --features cuda -p dre-relations --test select_assign \
-  select_assign_a5_scale_cuda -- --ignored --nocapture --test-threads=1
+  cargo test --release --features cuda -p dre-relations --test integration \
+  select_assign::select_assign_a5_scale_cuda -- --ignored --nocapture --test-threads=1
 ```
 
 Neither CUDA command has been run by this patch's author; production owns the Spark GPU.
@@ -239,9 +238,9 @@ Neither CUDA command has been run by this patch's author; production owns the Sp
 
 With `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 CARGO_BUILD_JOBS=8`, targeted local
 CPU tests passed: the new `select_assign` suite 2/2; `dre-relations --lib energy_guidance` 11/11;
-its `--test energy_guidance` 1/1; root `--lib guidance` 5/5; root `--test guidance` 2/2 with one
+its `--test integration energy_guidance::` 1/1; root `--lib guidance` 5/5; root `--test integration guidance::` 2/2 with one
 GPU test ignored; root `--lib learned_output` 16/16; root `--lib mentions_first` 13/13;
-`dre-relations --lib a5_` 6/6; and root `--test energy_batching` 3/3. Total: 59 passing CPU
+`dre-relations --lib a5_` 6/6; and root `--test integration energy_batching::` 3/3. Total: 59 passing CPU
 tests. Existing NdArray deprecation and unused-code warnings remain.
 
 After the zero-unit dispatch correction and expanded layout cases, the local `select_assign`

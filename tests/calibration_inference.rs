@@ -1,7 +1,5 @@
 //! Relation temperatures are diagnostic; learned fact confidence stays raw. Spark GPU only.
-mod common;
-#[path = "common/output.rs"]
-mod output;
+use super::{common, output};
 use diffusion_relation_extractor::{EntityMentions, Extractor, OntologyConfig, RelationExtractorConfig, SpanInput, TextConfig, fixture_tokenizer_config};
 use diffusion_relation_extractor::eval::calibration::{Calibration, CalibrationConfig, CalibrationExample, CalibrationField, model_sha256, write_bundle};
 use dre_core::gpu_device;
@@ -11,16 +9,32 @@ use diffusion_relation_extractor::train::checkpoint_bundle::{BundleState, Tokeni
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn exp004_relation_temperatures_are_diagnostic_and_fact_confidence_remains_raw_gpu() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    relation_temperatures_case(gpu_device(),|dir,_|Extractor::from_bundle(dir).unwrap());
+}
+
+#[test]
+fn current_relation_calibration_and_committed_label_rejection_cpu() {
+    relation_temperatures_case(burn::prelude::Device::ndarray(),|dir,device| {
+        let bundle=diffusion_relation_extractor::train::checkpoint_bundle::load_bundle(dir,device).unwrap();
+        let mut extractor=Extractor::new(bundle.config,bundle.model,bundle.tokenizer,device.clone()).unwrap();
+        extractor.manifest=Some(bundle.manifest);
+        extractor.calibration=diffusion_relation_extractor::eval::calibration::read_bundle(dir).unwrap();
+        extractor
+    });
+}
+
+fn relation_temperatures_case(device:burn::prelude::Device,
+    load:impl Fn(&std::path::Path,&burn::prelude::Device)->Extractor) {
     let (tokenizer_files,tokenizer) = TokenizerFiles::read(&fixture_tokenizer_config()).unwrap();
     let text_config = TextConfig::new("fixture_unigram_4099.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size());
     let ontology=OntologyConfig::new(vec!["NO_RELATION".into(),"fixture:works".into(),"fixture:other".into()],"NO_RELATION".into());
     let mut config = RelationExtractorConfig::for_tokenizer(text_config,ontology);
     config.guidance.energy_enabled=false;
-    let device=gpu_device(); device.seed(391);
+    device.seed(391);
     let mut model=config.init(&device).unwrap();
     // A constant non-NO_RELATION head makes JSON score assertions non-vacuous.
     let labels=config.ontology.labels.len();
-    let mut bias=vec![-4.0f32;labels]; bias[0]=0.0; bias[1]=2.0;
+    let mut bias=vec![-1000.0f32;labels]; bias[1]=1000.0;
     output::set_output_biases(&mut model,&bias,&device);
     // Independent validation fixture: model odds 9 and empirical odds 3 imply T=2.
     let rows: Vec<_>=[0usize,0,0,1].into_iter().map(|label| CalibrationExample {
@@ -32,7 +46,7 @@ fn exp004_relation_temperatures_are_diagnostic_and_fact_confidence_remains_raw_g
     let calibration=Calibration::fit(&rows,model_sha256(&dir).unwrap(),diffusion_relation_extractor::eval::calibration::posterior_policy_sha256(&config),CalibrationConfig::default()).unwrap();
     write_bundle(&dir,&calibration,&calibration.report(&rows).unwrap()).unwrap();
     drop(model);
-    let mut extractor=Extractor::from_bundle(&dir).unwrap();
+    let mut extractor=load(&dir,&device);
     let text=b"Alice founded Acme.";
     let entities=vec![EntityMentions {id:"alice".into(),mentions:vec![SpanInput {start_byte:0,end_byte:5}]},
         EntityMentions {id:"acme".into(),mentions:vec![SpanInput {start_byte:14,end_byte:18}]}];
@@ -70,8 +84,8 @@ fn exp004_relation_temperatures_are_diagnostic_and_fact_confidence_remains_raw_g
     let changed=extractor.extract("constraints-policy",text,&entities).unwrap();
     assert_eq!(changed.output.calibration_status,"uncalibrated_fact_head");
     assert!(changed.output.relations.iter().all(|relation|relation.confidence.is_none()));
-    assert_eq!(changed.output.relations.len(),2,"Fact acceptance must use the legal positive alternative, not the more likely NO_RELATION");
-    assert!(changed.output.relations.iter().any(|relation|relation.predicate_id=="fixture:other"));
+    assert_eq!(changed.output.relations.len(),1,"a hard rule rejects the forbidden direction without relabeling the committed sample");
+    assert!(changed.output.relations.iter().all(|relation|relation.predicate_id=="fixture:works"));
     extractor.config.guidance.constraint_specs=vec![dre_relations::factor_constraints::OntologyConstraints::from_json(
         r#"{"version":1,"namespace":"fixture","rules":[{"id":"types-a","hard":true,"source":"test ontology","kind":"type_domain_range","label":"fixture:works","domain":["PER"],"range":["ORG"]},{"id":"types-b","hard":true,"source":"test ontology","kind":"type_domain_range","label":"fixture:other","domain":["PER"],"range":["ORG"]}]}"#).unwrap()];
     let repaired=extractor.extract("all-positives-forbidden",text,&entities).unwrap();

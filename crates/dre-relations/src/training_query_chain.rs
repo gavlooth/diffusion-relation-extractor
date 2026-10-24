@@ -5,16 +5,12 @@ use crate::pointer::{PointerLogits, PointerState, PointerStepOutput, SourcePoint
 #[cfg(test)]
 use crate::SoftState;
 use crate::diffusion_scheduler::RefinementRound;
-#[cfg(test)]
-use crate::diffusion_scheduler::{advance_with_remask,advance_query_training_state};
-use crate::remask::{RefinementDecider, RetainedAnswer};
-#[cfg(test)]
-use crate::remask::REFINEMENT_ROUNDS;
+use crate::commitment::CommitState;
 #[cfg(test)]
 use crate::pointer::PointerTargets;
 use crate::denoiser::DocumentCache;
 #[cfg(test)]
-use super::query::{MentionBoundaryDocument,mention_boundary_loss};
+use super::query::MentionBoundaryDocument;
 
 #[path="training_query_batch_loss.rs"]
 mod batch_loss;
@@ -27,13 +23,13 @@ pub struct QueryForwardInputs<'a> {
     pub cache:&'a DocumentCache,
     pub context:&'a SourcePointerContext,
     pub observed:&'a [[Option<crate::pointer::PointerEndpoint>;4]],
-    pub exploration_flips:Option<&'a Tensor<4>>,
+    pub proposal_uniforms:&'a [Tensor<3>],
 }
 
 pub struct QueryRefinement {
     pub rounds:Vec<RefinementRound>,
     pub initial_pointers:PointerState,
-    pub retained:RetainedAnswer,
+    pub commit:CommitState,
 }
 
 impl QueryRefinement {
@@ -43,7 +39,7 @@ impl QueryRefinement {
         Self {
             rounds:self.rounds.iter().map(|round|round.slot_view(row,queries.clone())).collect(),
             initial_pointers:self.initial_pointers.slot_view(row,queries.clone()),
-            retained:self.retained.slot_view(row,queries),
+            commit:self.commit.slot_view(row,queries),
         }
     }
 }
@@ -53,7 +49,6 @@ impl QueryRefinement {
 mod packed_tests;
 
 pub struct JointDenoiserLoss {
-    pub relation:Tensor<1>,
     pub evidence:Tensor<1>,
     pub pointer:Tensor<1>,
     pub mention:Tensor<1>,
@@ -64,15 +59,15 @@ pub struct JointDenoiserLoss {
 impl AnnotationDenoiser {
     /// Retain the actual refinement outputs for assignment and subsequent supervised losses.
     pub fn joint_query_forward(&self,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
-        config:&DenoiserTrainingConfig,decider:&RefinementDecider,no_relation:usize)->Result<QueryRefinement,String> {
-        self.joint_query_forward_window(inputs,schedule,config,decider,no_relation,
+        config:&DenoiserTrainingConfig,no_relation:usize)->Result<QueryRefinement,String> {
+        self.joint_query_forward_window(inputs,schedule,config,no_relation,
             crate::diffusion_scheduler::RefinementWindow::full(schedule.steps),None)
     }
 
     /// Run one query layout on its global call interval, sharing the extraction transitions.
     #[allow(clippy::too_many_arguments)]
     pub fn joint_query_forward_window(&self,inputs:QueryForwardInputs<'_>,schedule:&DenoiseSchedule,
-        config:&DenoiserTrainingConfig,decider:&RefinementDecider,no_relation:usize,
+        config:&DenoiserTrainingConfig,no_relation:usize,
         window:crate::diffusion_scheduler::RefinementWindow,prior:Option<&[Tensor<2>;2]>)->Result<QueryRefinement,String> {
         if window.first_round>=window.end_round||window.end_round>schedule.steps {
             return Err("refinement window must be a nonempty interval inside the recorded horizon".into());
@@ -87,38 +82,34 @@ impl AnnotationDenoiser {
         debug_assert!(schedule.steps<=self.step_embedding.weight.dims()[0]);
         debug_assert!(no_relation<self.labels());
         let initial_pointers=PointerState::initial(inputs.context,inputs.observed)?;
+        if inputs.proposal_uniforms.len()!=window.len() {return Err("proposal uniform calls do not match the query window".into());}
         let rollout=self.refinement_rollout_window(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,initial_pointers.clone(),
-            schedule,None,decider,no_relation,inputs.exploration_flips,config.detach_between_steps,
+            schedule,None,no_relation,inputs.proposal_uniforms,config.detach_between_steps,
             window,prior,|_,output,_|output,|_|{});
-        Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,retained:rollout.retained})
+        Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,commit:rollout.commit})
     }
 
     /// Independent per-document reference for the physical-batch loss regression tests.
     #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
-    pub fn joint_query_loss(&self,mut refinement:QueryRefinement,context:&SourcePointerContext,
+    pub fn joint_query_loss(&self,refinement:QueryRefinement,context:&SourcePointerContext,
         targets:&RelationTargets,pointers:&PointerTargets,mentions:&[MentionBoundaryDocument],
         schedule:&DenoiseSchedule,rng:&mut StdRng)->JointDenoiserLoss {
-        let device=context.values.device();
-        let targets=targets.sampled_tensors(&device,rng);
-        let steps=refinement.rounds.len();
-        let mut relation=Tensor::zeros([1],&device);
-        let mut evidence=Tensor::zeros([1],&device);
-        let mut pointer=Tensor::zeros([1],&device);
-        let mut mention=Tensor::zeros([1],&device);
-        for round in &refinement.rounds {
-            let output=&round.output;
-            relation=relation+relation_loss(output.annotations.relation.clone(),&targets,schedule.temperature);
-            evidence=evidence+evidence_loss(output.annotations.evidence_start.clone(),output.annotations.evidence_end.clone(),&targets);
-            for field in self.pointer_head.loss_fields(&output.pointers,&refinement.initial_pointers,context,pointers) {
-                pointer=pointer+field.mean();
-            }
-            if !mentions.is_empty() {
-                mention=mention+mention_boundary_loss(&self.pointer_head,&output.pointers,context,mentions,&device);
-            }
+        let [b,q,width]=context.prior.dims();assert_eq!(b,1,"reference loss receives one logical document");
+        let weights=pointers.weights.to_data().try_to_vec_as::<f32>().expect("pointer weights");
+        let mut alternatives:Vec<[Vec<crate::pointer::PointerEndpoint>;4]>=(0..q).map(|_|std::array::from_fn(|_|Vec::new())).collect();
+        for field in 0..4 {
+            let target=&pointers.fields[field];
+            let owners=target.owners.to_data().try_to_vec_as::<i32>().unwrap();
+            let source=target.source_indices.to_data().try_to_vec_as::<i32>().unwrap();
+            let bytes=target.byte_indices.to_data().try_to_vec_as::<i32>().unwrap();
+            for index in 0..target.count {alternatives[owners[index] as usize][field].push(crate::pointer::PointerEndpoint {
+                token:source[index] as usize%width,byte_offset:bytes[index] as usize});}
         }
-        JointDenoiserLoss {relation:relation/steps as f64,evidence:evidence/steps as f64,
-            pointer:pointer/steps as f64,mention:mention/steps as f64,last:refinement.rounds.pop().expect("positive refinement depth").output}
+        let document=QueryLossDocument {row:0,queries:0..q,pointer_alternatives:alternatives,
+            pointer_weights:weights.chunks_exact(4).map(|weight|weight.try_into().unwrap()).collect(),
+            mentions:mentions.iter().flat_map(|document|document.mentions.clone()).collect()};
+        self.joint_query_batch_loss(refinement,context,targets,&[document],schedule,std::slice::from_mut(rng),schedule.slot_chunk)
     }
 }
 
@@ -559,14 +550,13 @@ mod detached_transition_tests {
     use super::*;
     use burn::module::{Module,ModuleVisitor,Param};
     use crate::denoiser::AnnotationDenoiserConfig;
-    use crate::learned_output::KnownBinaryTargets;
     use crate::pointer::{PointerEndpoint,SourcePointerDocument};
-    use crate::state::StepOutput;
     use crate::training::query::QuerySupervision;
     use dre_core::{BatchLayout,DocumentLayout};
     use rand::SeedableRng;
 
     const HIDDEN:usize=4;
+    const CALLS:usize=8;
     fn host<const D:usize>(tensor:&Tensor<D>)->Vec<f32> {
         tensor.to_data().try_to_vec_as::<f32>().unwrap()
     }
@@ -590,15 +580,14 @@ mod detached_transition_tests {
         gradients:Vec<Option<Vec<f32>>>,
     }
     fn capture(refinement:&QueryRefinement)->(Vec<Vec<f32>>,Vec<Vec<i32>>) {
-        assert_eq!(refinement.rounds.len(),REFINEMENT_ROUNDS);
+        assert_eq!(refinement.rounds.len(),CALLS);
         let mut floats=Vec::new();let mut integers=Vec::new();
         for (index,round) in refinement.rounds.iter().enumerate() {
             let state=&round.annotations;let pointers=&round.pointers;let output=&round.output;
             assert_eq!(ints(&state.step),vec![(index+1) as i32,(index+1) as i32,0,0]);
             assert_eq!(ints(&pointers.observed_offsets),vec![0,1,0,1,0,2,0,0,0,0,0,0,0,0,0,0]);
             for value in [&state.relation,&state.evidence_start,&state.evidence_end,&state.visibility,
-                &pointers.visibility,&pointers.observed,&round.acceptance_features,&round.observed,
-                &round.remasked,&round.acceptance_logits,&output.hidden] {
+                &pointers.visibility,&pointers.observed,&round.commit.statistics,&output.hidden] {
                 let values=host(value);
                 assert!(values.iter().all(|value|value.is_finite()),"saved state/features must be finite");
                 floats.push(values);
@@ -620,7 +609,7 @@ mod detached_transition_tests {
                 floats.push(host(&output.pointers.byte_queries[field]));
             }
             integers.extend([ints(&state.subject),ints(&state.object),ints(&state.step),
-                ints(&pointers.observed_offsets),ints(&round.argmaxes)]);
+                ints(&pointers.observed_offsets),ints(&round.proposals),ints(&round.commit.values),ints(&round.commit.rounds)]);
         }
         (floats,integers)
     }
@@ -635,7 +624,7 @@ mod detached_transition_tests {
         }
     }
 
-    fn run_with_padding(model:&AnnotationDenoiser,decider:&RefinementDecider,detach:bool,
+    fn run_with_padding(model:&AnnotationDenoiser,detach:bool,
         device:&Device,dirty_padding:bool)->Snapshot {
         let batch=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2],vec![1]],4),device);
         let plan=SlotPlan::queries(&batch.host,&[vec![1,1],vec![0]]).unwrap();
@@ -661,20 +650,17 @@ mod detached_transition_tests {
             [endpoint(context.none,0);4],[endpoint(context.none,0);4],
         ];
         let observed=[gold[0].map(Some),[None,Some(gold[1][1]),None,None],[None;4],[None;4]];
-        let schedule=DenoiseSchedule {steps:REFINEMENT_ROUNDS,eta:0.5,temperature:1.0,slot_chunk:1};
+        let schedule=DenoiseSchedule {steps:CALLS,eta:0.5,temperature:1.0,slot_chunk:1};
         let config=DenoiserTrainingConfig::new().with_detach_between_steps(detach);
-        let inputs=QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,exploration_flips:None};
-        let refinement=model.joint_query_forward(inputs,&schedule,&config,decider,0).unwrap();
+        let uniforms=(0..CALLS).map(|_|Tensor::full([2,2,5],0.37,device)).collect::<Vec<_>>();
+        let inputs=QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,proposal_uniforms:&uniforms};
+        let refinement=model.joint_query_forward(inputs,&schedule,&config,0).unwrap();
         let (floats,integers)=capture(&refinement);
         let mut total=Tensor::<1>::zeros([1],device);
+        let events=crate::joint_circuit::JointGoldEvents::from_host(vec![0,1],
+            vec![1,0,0,1,1,2,2,2,3,3],vec![0,1],vec![true;10],2,device);
         for round in &refinement.rounds {
-            let mut labels=vec![0.0;4*8];let mut weights=vec![0.0;4*8];
-            for query in 0..2 {for field in 0..8 {
-                labels[query*8+field]=((query+field)%2) as f32;
-                weights[query*8+field]=1.0;
-            }}
-            total=total+crate::learned_output::binary_bce(round.acceptance_logits.clone().reshape([4*8]),
-                &KnownBinaryTargets {labels,weights})/REFINEMENT_ROUNDS as f64;
+            total=total+round.circuit.joint_event_nll(&events,&round.supplied).sum()/CALLS as f64;
         }
         let targets=RelationTargets::from_queries(&plan,&[
             QuerySupervision {labels:vec![1,2],evidence:vec![(0,1)],relation_weight:1.0},
@@ -682,15 +668,18 @@ mod detached_transition_tests {
             QuerySupervision::default(),QuerySupervision::default(),
         ],3,0);
         let alternatives=gold.into_iter().map(|fields|fields.map(|field|vec![field])).collect::<Vec<_>>();
-        let pointer_targets=PointerTargets::new(&context,&alternatives,
-            &[[1.0;4],[1.0;4],[0.0;4],[0.0;4]],device).unwrap();
-        let mut rng=StdRng::seed_from_u64(7291);
-        let objective=model.joint_query_loss(refinement,&context,&targets,&pointer_targets,&[],&schedule,&mut rng);
-        total=total+objective.relation+objective.evidence+objective.pointer;
+        let objective=model.joint_query_batch_loss(refinement,&context,&targets,&[
+            QueryLossDocument {row:0,queries:0..1,pointer_alternatives:alternatives[0..1].to_vec(),
+                pointer_weights:vec![[1.0;4]],mentions:Vec::new()},
+            QueryLossDocument {row:0,queries:1..2,pointer_alternatives:alternatives[1..2].to_vec(),
+                pointer_weights:vec![[1.0;4]],mentions:Vec::new()},
+            QueryLossDocument {row:1,queries:0..0,pointer_alternatives:Vec::new(),pointer_weights:Vec::new(),mentions:Vec::new()},
+        ],&schedule,&mut [StdRng::seed_from_u64(7291),StdRng::seed_from_u64(7292),StdRng::seed_from_u64(7293)],1);
+        total=total+objective.evidence+objective.pointer;
         let loss=host(&total)[0];assert!(loss.is_finite());
         let gradients=total.backward();
         let mut visitor=ParameterGradients {gradients:&gradients,values:Vec::new()};
-        model.visit(&mut visitor);decider.visit(&mut visitor);
+        model.visit(&mut visitor);
         let early_gradient=host(&early.grad(&gradients).expect("H_early gradient"));
         let final_gradient=host(&final_source.grad(&gradients).expect("H_final gradient"));
         for (name,values) in [("H_early",&early_gradient),("H_final",&final_gradient)] {
@@ -701,9 +690,6 @@ mod detached_transition_tests {
             ("relation head",host(&model.relation_head.weight.val().grad(&gradients).unwrap())),
             ("token head",host(&model.pointer_head.subject_start_query.weight.val().grad(&gradients).unwrap())),
             ("byte head",host(&model.pointer_head.subject_start_byte_query.weight.val().grad(&gradients).unwrap())),
-            ("remask trunk",host(&decider.mlp.first.weight.val().grad(&gradients).unwrap())),
-            ("acceptance logits",host(&decider.acceptance_output.weight.val().grad(&gradients).unwrap())),
-            ("round embedding",host(&decider.round_embedding.weight.val().grad(&gradients).unwrap())),
         ] {assert!(values.iter().any(|value|value.abs()>1e-8),"{name} must keep its AD loss path");}
         visitor.values.extend([Some(early_gradient),Some(final_gradient)]);
         Snapshot {floats,integers,loss,gradients:visitor.values}
@@ -715,11 +701,9 @@ mod detached_transition_tests {
         let device=Device::ndarray().autodiff();device.seed(7293);
         let model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
             .with_graph_hidden(4).with_labels(3).init(&device);
-        let mut decider=RefinementDecider::new(HIDDEN,REFINEMENT_ROUNDS,&device);
-        decider.mlp.first_dropout.prob=0.0;decider.mlp.second_dropout.prob=0.0;
         for detach in [true,false] {
-            let clean=run_with_padding(&model,&decider,detach,&device,false);
-            let dirty=run_with_padding(&model,&decider,detach,&device,true);
+            let clean=run_with_padding(&model,detach,&device,false);
+            let dirty=run_with_padding(&model,detach,&device,true);
             assert_eq!(dirty.integers,clean.integers);
             for (dirty,clean) in dirty.floats.iter().zip(&clean.floats) {
                 assert_eq!(dirty.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
@@ -820,73 +804,4 @@ mod detached_transition_tests {
         }}
     }
 
-    /// Manual transition inputs keep the registration probe independent of GPU-only profiling regions.
-    fn transition_inputs(device:&Device)->(SoftState,PointerState,PointerStepOutput,Tensor<3>,Tensor<2>,DenoiseSchedule) {
-        let leaf=|tensor:Tensor<3>|if device.is_autodiff() {tensor.require_grad()}else{tensor};
-        let logits=||leaf(Tensor::<3>::from_data(TensorData::new(vec![0.2f32,-0.4,0.7,0.0,0.0,0.0],[1,2,3]),device));
-        let state=SoftState {
-            relation:leaf(Tensor::<3>::full([1,2,3],1.0/3.0,device)),
-            evidence_start:Tensor::full([1,2,3],1.0/3.0,device),evidence_end:Tensor::full([1,2,3],1.0/3.0,device),
-            visibility:Tensor::zeros([1,2,4],device),subject:Tensor::<2,Int>::full([1,2],-1,device),
-            object:Tensor::<2,Int>::full([1,2],-1,device),step:Tensor::<2,Int>::zeros([1,2],device),
-        };
-        let pointers=PointerState {token:std::array::from_fn(|_|Tensor::full([1,2,3],1.0/3.0,device)),
-            visibility:Tensor::zeros([1,2,4],device),observed:Tensor::zeros([1,2,4],device),
-            observed_offsets:Tensor::<3,Int>::zeros([1,2,4],device),fixed_fields:None};
-        let output=PointerStepOutput {annotations:StepOutput {relation:logits(),evidence_start:logits(),evidence_end:logits()},
-            pointers:PointerLogits {token:std::array::from_fn(|_|logits()),byte:std::array::from_fn(|_|logits()),
-                byte_queries:std::array::from_fn(|_|logits())},hidden:logits()};
-        (state,pointers,output,Tensor::zeros([1,2,6],device),
-            Tensor::from_data(TensorData::new(vec![1.0f32,0.0],[1,2]),device),
-            DenoiseSchedule {steps:REFINEMENT_ROUNDS,eta:0.5,temperature:1.0,slot_chunk:1})
-    }
-
-    #[test]
-    fn exp004_detached_transition_cuts_only_next_input_gradient_and_keeps_native_path_cpu() {
-        let device=Device::ndarray().autodiff();
-        for detach in [true,false] {
-            let (state,pointers,output,actions,active,schedule)=transition_inputs(&device);
-            let (next,_)=advance_query_training_state(&state,&pointers,&output,&schedule,&actions,&active,detach);
-            let anchor=Tensor::<1>::ones([1],&device).require_grad();
-            let gradients=(next.relation.slice([0..1,0..1,0..1]).sum()+anchor).backward();
-            let old=state.relation.grad(&gradients);
-            let raw=output.annotations.relation.grad(&gradients);
-            if detach {
-                assert!(old.is_none()&&raw.is_none(),"next input must not reach the preceding round");
-            } else {
-                assert!(host(&old.expect("unrolled old-state gradient")).iter().any(|value|value.abs()>0.0));
-                assert!(host(&raw.expect("unrolled raw-logit gradient")).iter().any(|value|value.abs()>0.0));
-            }
-        }
-        let device=Device::ndarray();
-        let (state,pointers,output,actions,active,schedule)=transition_inputs(&device);
-        let (actual,actual_pointers)=advance_query_training_state(&state,&pointers,&output,&schedule,&actions,&active,true);
-        let (expected,expected_pointers)=advance_with_remask(&state,&pointers,&output,&schedule,&actions,&active);
-        assert_eq!(actual.relation.device(),device);
-        assert_eq!(host(&actual.relation),host(&expected.relation));
-        assert_eq!(host(&actual_pointers.visibility),host(&expected_pointers.visibility));
-    }
-
-    #[test]
-    #[ignore="run alone with DRE_EXP004_PROFILE=1 and --test-threads=1; no neural/GPU profiling regions"]
-    fn exp004_detached_transition_avoids_dead_autodiff_registrations_cpu() {
-        assert_eq!(std::env::var("DRE_EXP004_PROFILE").as_deref(),Ok("1"));
-        let device=Device::ndarray().autodiff();
-        let (state,pointers,output,actions,active,schedule)=transition_inputs(&device);
-        let before=burn::backend::autodiff::profile::registration_counts();
-        let (actual,actual_pointers)=advance_query_training_state(&state,&pointers,&output,&schedule,&actions,&active,true);
-        let after=burn::backend::autodiff::profile::registration_counts();
-        let actual_counts=(after.0-before.0,after.1-before.1);
-        let before=after;
-        let (former,former_pointers)=advance_with_remask(&state,&pointers,&output,&schedule,&actions,&active);
-        let former=former.without_autodiff().with_autodiff();
-        let former_pointers=former_pointers.without_autodiff().with_autodiff();
-        let after=burn::backend::autodiff::profile::registration_counts();
-        let former_counts=(after.0-before.0,after.1-before.1);
-        assert_eq!(host(&actual.relation),host(&former.relation));
-        for field in 0..4 {assert_eq!(host(&actual_pointers.token[field]),host(&former_pointers.token[field]));}
-        assert!(former_counts.0>actual_counts.0,"dead transition registrations must be removed");
-        assert!(former_counts.1>actual_counts.1,"dead transition step-map insertions must be removed");
-        eprintln!("detached transition registration calls/insertions: native={actual_counts:?}, former={former_counts:?}");
-    }
 }

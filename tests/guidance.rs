@@ -1,6 +1,5 @@
 //! Pinned mandatory ontology provenance and learned-output hard projection with energy on/off.
-#[path = "common/output.rs"]
-mod output;
+use super::output;
 use burn::module::Param;
 use burn::prelude::*;
 use diffusion_relation_extractor::{EntityMentions,Extractor,OntologyConfig,RelationExtractorConfig,SpanInput,TextConfig,fixture_tokenizer_config};
@@ -42,18 +41,24 @@ fn guidance_pinned_rules_are_mandatory_and_snapshots_match_checksums() {
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn exp004_mandatory_hard_projection_keeps_positive_facts_with_energy_on_or_off_gpu() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    hard_projection_case(dre_core::gpu_device());
+}
+
+#[test]
+fn committed_labels_survive_hard_projection_with_energy_on_or_off_cpu() {
+    hard_projection_case(Device::ndarray());
+}
+
+fn hard_projection_case(device:Device) {
     let (tokenizer,_)=SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
     let text_config=TextConfig::new("fixture_unigram_4099.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size());
     let ontology=OntologyConfig::new(vec!["NO_RELATION".into(),"toy:a".into(),"toy:b".into()],"NO_RELATION".into());
     let mut config=RelationExtractorConfig::for_tokenizer(text_config,ontology);
     config.guidance.constraint_specs=vec![OntologyConstraints::from_json(r#"{"version":1,"namespace":"toy","rules":[{"id":"a-direction","hard":true,"source":"explicit test ontology","kind":"antisymmetric","label":"toy:a"}]}"#).unwrap()];
-    let device=dre_core::gpu_device();device.seed(803);
+    device.seed(803);
     let mut model=config.init(&device).unwrap();
-    output::set_output_biases(&mut model,&[0.0,12.0,-4.0],&device);
-    model.refinement_decider.acceptance_output.weight=Param::from_tensor(Tensor::zeros(model.refinement_decider.acceptance_output.weight.val().dims(),&device));
-    model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::from_floats([-8.0;8],&device)));
-    model.refinement_decider.outcome_output.weight=Param::from_tensor(Tensor::zeros(model.refinement_decider.outcome_output.weight.val().dims(),&device));
-    model.refinement_decider.outcome_output.bias=Some(Param::from_tensor(Tensor::zeros([12],&device)));
+    // A singleton supported relation distribution fixes the sampled label without a controller.
+    output::set_output_biases(&mut model,&[-1000.0,1000.0,-1000.0],&device);
     model.energy.local.weight=Param::from_tensor(Tensor::zeros([512,3],&device));
     model.energy.local.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,-1.0,1.0],&device)));
     model.energy.interaction.weight=Param::from_tensor(Tensor::zeros([3,3],&device));
@@ -64,21 +69,15 @@ fn exp004_mandatory_hard_projection_keeps_positive_facts_with_energy_on_or_off_g
         extractor.config.guidance.energy_enabled=energy;
         let output=extractor.extract("toy","Alice Acme".as_bytes(),&mentions).unwrap();
         let positive=output.slots.iter().filter(|slot|slot.predicate_id=="toy:a").count();
-        assert_eq!(positive,1);assert_eq!(output.output.relations.len(),2);
+        assert_eq!(positive,2);assert_eq!(output.output.relations.len(),1);
         assert!(!output.output.constraints[0].fallback);
-        assert!(output.slots.iter().all(|slot|slot.emitted&&!slot.hard_constraint_repair));
+        assert!(output.slots.iter().all(|slot|slot.predicate_id=="toy:a"),"hard rules may reject but never relabel a committed sample");
+        assert_eq!(output.slots.iter().filter(|slot|slot.emitted).count(),1);
+        assert!(output.slots.iter().any(|slot|slot.hard_constraint_repair&&!slot.emitted));
         assert_eq!(output.energy_candidates,if energy{4}else{1});
         assert!(output.output.source_text_unchanged);assert!(output.step_checks.iter().all(|s|s.source_unchanged&&s.input_ids_unchanged));
         assert_eq!(output.average_refinement_steps,8.0);
     }
-    extractor.model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::from_floats(
-        [8.0,-8.0,-8.0,-8.0,-8.0,-8.0,-8.0,-8.0],&extractor.model.refinement_decider.acceptance_output.weight.val().device())));
-    let retained=extractor.extract("retained","Alice Acme".as_bytes(),&mentions).unwrap();
-    assert_eq!(retained.output.relations.len(),1,"mandatory antisymmetry may reject, not relabel, a retained fact");
-    assert!(retained.slots.iter().all(|slot|slot.predicate_id=="toy:a"));
-    assert_eq!(retained.slots.iter().filter(|slot|slot.emitted).count(),1);
-    extractor.model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::from_floats(
-        [-8.0;8],&extractor.model.refinement_decider.acceptance_output.weight.val().device())));
     extractor.config.guidance.energy_enabled=false;
     extractor.config.guidance.max_component_slots=1;
     let fallback=extractor.extract("dense","Alice Acme".as_bytes(),&mentions).unwrap();

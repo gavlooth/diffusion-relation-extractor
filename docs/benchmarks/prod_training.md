@@ -1,3 +1,15 @@
+> **Current architecture cutover (24 October 2026): A5 Codpula v6/K64.**
+> The current implementation requires a fresh `prod_train --import-v4 SOURCE_STEP8700 NEW_OUTPUT`
+> from the checksummed immutable A4 checkpoint with both persisted update counters equal to 8700.
+> Do not resume the superseded A5 v5 run or reuse its calibration, weights, counters or Adam state.
+> The source's actual consumed-token counter defines the continuation origin; prior history stays intact.
+> See [the exact likelihood/commitment contract and deviation register](../references/joint_circuit.md)
+> and [the current A5 architecture/import](../references/a5_mentions_first.md).
+> Existing run measurements and older model descriptions below are historical evidence for their
+> recorded revisions only. They are not K64 throughput, correctness or deployment results.
+> v6 CPU integration, authorized GPU checks, a fresh import smoke and deployment remain pending
+> until the integrating owner records their actual results; this edit launches nothing.
+
 # Production training on DGX Spark
 
 ## In-process allocation recovery, 24 October 2026 (not yet GPU-validated)
@@ -2066,7 +2078,7 @@ experimental checkpoints lacking the policy are rejected instead of changing the
   `84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907`.
   TokenizerCorpus reported successful real training/runtime checks; model/config are installed in `models/tokenizer/`.
 - Final v3 CUDA optimizer/atomic-checkpoint regression:
-  `env DRE_TEST_GPU=1 cargo test --release --features cuda --test production_checkpoint production_optimizer_and_atomic_bundles_resume_exactly_cuda -- --ignored --exact --nocapture --test-threads=1`
+  `env DRE_TEST_GPU=1 cargo test --release --features cuda --test integration production_checkpoint::production_optimizer_and_atomic_bundles_resume_exactly_cuda -- --ignored --exact --nocapture --test-threads=1`
   through `scripts/prod_tune.py::run_guarded` — **1 passed, 0 failed, 3.96 s** in the 70G/65G scope with the
   70 GB allocator cap, 30 GB reserve and active 35 GB stop watcher. Minimum available **111,876,886,528 bytes**;
   scope peak **5,885,014,016 bytes including the Cargo build**.

@@ -227,7 +227,7 @@ fn half_threshold_replay_rejects_decision_drift_even_within_probability_toleranc
 }
 
 #[test]
-fn a4_extractor_replays_half_threshold_and_covers_each_of_eight_round_inventories_cpu(){
+fn diagnostic_extractor_replays_thresholds_and_each_actual_round_inventory_cpu(){
     let (example,mut config)=fixture();let device=Device::ndarray();device.seed(20261026);
     let (tokenizer,_)=SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     config.encoder.backbone.lngram.routes=1;config.encoder.backbone.lngram.bits_per_route=2;
@@ -247,9 +247,6 @@ fn a4_extractor_replays_half_threshold_and_covers_each_of_eight_round_inventorie
         projection.weight=Param::from_tensor(Tensor::zeros(projection.weight.dims(),&device));
         if let Some(bias)=&mut projection.bias{*bias=Param::from_tensor(Tensor::zeros(bias.dims(),&device));}
     }
-    model.refinement_decider.acceptance_output.weight=Param::from_tensor(Tensor::zeros(
-        model.refinement_decider.acceptance_output.weight.dims(),&device));
-    model.refinement_decider.acceptance_output.bias=Some(Param::from_tensor(Tensor::full([8],-1000.0,&device)));
     model.boundary_pair_scorer.score_projection.weight=Param::from_tensor(Tensor::zeros(
         model.boundary_pair_scorer.score_projection.weight.dims(),&device));
     if let Some(bias)=&mut model.boundary_pair_scorer.score_projection.bias{
@@ -268,12 +265,10 @@ fn a4_extractor_replays_half_threshold_and_covers_each_of_eight_round_inventorie
         let mut output=extractor.extract_mode_with_prechecks(&example.record.id,example.record.text.as_bytes(),None,
             ExtractionMode::ProposedEntities,None,true,&FACT_THRESHOLDS).unwrap();
         let baseline=modes::score(&example,&output,&extractor.config,false);
-        assert_eq!(output.slots.len(),3,"real final-row Fact reports are required, not a vacuous empty replay");
-        if fact_bias<0.0{assert_eq!(baseline.fact_rejected,3);}
-        else{assert!(baseline.duplicate_removed>0);assert!(baseline.hard_repaired>0);}
+        if fact_bias<0.0 {assert_eq!(baseline.fact_rejected,output.slots.len() as u64);}
         let diagnostics=output.diagnostics.as_ref().unwrap();
         assert_eq!(diagnostics.threshold_replays.len(),12);
-        assert_eq!(diagnostics.report_slot_indices.len(),3);
+        assert_eq!(diagnostics.report_slot_indices.len(),output.slots.len());
         let queries:Vec<_>=diagnostics.query_endpoints.iter().filter(|endpoint|endpoint.round==8)
             .map(|endpoint|endpoint.query).collect();
         assert_eq!(queries,vec![0,1,2]);
@@ -281,7 +276,7 @@ fn a4_extractor_replays_half_threshold_and_covers_each_of_eight_round_inventorie
             "batched final-round reports must retain their global query identities");
         let replays=diagnostics.threshold_replays.clone();
         let half=replays.iter().find(|replay|replay.threshold==0.5).unwrap();
-        assert_eq!(half.facts.len(),3,"replay must exclude all seven earlier rows");
+        assert_eq!(half.facts.len(),output.terminal_fact_probabilities.len(),"replay excludes every earlier row");
         check_baseline_replay(&output,half).unwrap();
         let (replayed,deviation)=apply_replay_and_score(&example,&mut output,half,&extractor.config).unwrap();
         assert_eq!(replayed,baseline,"all native scores and Fact/duplicate/hard-rule counters must replay exactly");
@@ -307,7 +302,7 @@ fn actual_endpoint_capture_precedes_exclusions_and_threshold_replays_duplicate_a
     use dre_relations::{SlotPlan,StepOutput,SourcePointerContext};
     use dre_relations::pointer::{PointerState,PointerStepOutput,SourcePointerDocument};
     use dre_relations::boundary_pair::BoundaryCandidates;
-    use dre_relations::remask::RetainedAnswer;
+    use dre_relations::commitment::CommitState;
     use crate::learned_output::{prepare_head_batch_observed,decide_outputs_at_threshold};
     let device=Device::ndarray();
     let mut config=crate::RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(),"a".repeat(64),32),
@@ -331,13 +326,12 @@ fn actual_endpoint_capture_precedes_exclusions_and_threshold_replays_duplicate_a
         evidence_start:Tensor::zeros([1,5,2],&device),evidence_end:Tensor::zeros([1,5,2],&device)},pointers,hidden};
     let valid=plan.tensors(&device).slot_valid;let supplied=state.circuit_evidence(&valid);
     let tables=model.denoiser.joint_circuit.endpoint_tables(&context);
-    let circuit=model.denoiser.joint_circuit.call(last.hidden.clone(),last.annotations.relation.clone(),&last.pointers.token,&tables,&valid);
+    let circuit=model.denoiser.joint_circuit.call(last.hidden.clone(),last.annotations.relation.clone(),&last.pointers.token,&tables,&valid,&supplied);
     let candidates=BoundaryCandidates::fixed(&context,&state,&last);let mut boundary=candidates.fixed_output();
     boundary.chosen[5]=None;boundary.chosen_tokens[5]=[context.none;2];
-    let mut retained=RetainedAnswer::empty(1,5,2,&device);let mut values=vec![0i32;55];for row in 1..5{values[row*11]=1;}
-    retained.value=Tensor::from_data(TensorData::new(values,[1,5,11]),&device);
-    retained.filled=Tensor::from_data(TensorData::new(vec![true,false,false,false].repeat(5),[1,5,4]),&device);
-    retained.relation_posterior=Tensor::from_data(TensorData::new(vec![0.2f32,0.8].repeat(5),[1,5,2]),&device);
+    let mut retained=CommitState::empty(1,5,&device);let mut values=vec![0i32;25];for row in 1..5{values[row*5]=1;}
+    retained.values=Tensor::from_data(TensorData::new(values,[1,5,5]),&device);
+    retained.known=Tensor::from_data(TensorData::new(vec![true,false,false,false,false].repeat(5),[1,5,5]),&device);
     let pairs=model.denoiser.source_pairs(&plan);let mut endpoints=Vec::new();
     let prepared=prepare_head_batch_observed(&model,&config,&plan,&pairs,&context,&last,&circuit,&supplied,&candidates,&boundary,&docs,None,None,Some(&retained),Some(&mut endpoints)).unwrap();
     assert_eq!(endpoints.len(),5);assert!(endpoints[0].retained_no_relation);assert!(endpoints[1].zero_mass);

@@ -1,5 +1,7 @@
 # Learned relation-existence head
 
+> **Historical head/controller record.** The A3 source-policy description below is also superseded by native v6 A5; see [`../references/joint_circuit.md`](../references/joint_circuit.md). No controller or training-policy option is retained by this experiment log.
+
 > **Historical record, before the19 October EXP-004 amendment.** This separate frozen capture/fitting
 > experiment and its commands are not the deployed training path. Current EXP-004 uses the jointly
 > trained FactOutputDecider with BoundaryPairScorer, DuplicateFactDetector, SameEntityLinker and

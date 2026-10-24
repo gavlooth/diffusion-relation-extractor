@@ -12,7 +12,7 @@ Run CPU work with `nice -n 10`, at most 12 build jobs, and no GPU:
 ./scripts/remote.sh nice -n 10 python3 scripts/prepare_relations.py --root /home/christos/data/dre/relations --heldout-only
 ./scripts/remote.sh nice -n 10 python3 scripts/expand_eval_wikipedia_links.py --heldout /home/christos/data/dre/relations/heldout_texts.jsonl --root /home/christos/data/dre/tokenizer --source-manifest data/relations_manifest.json
 ./scripts/remote.sh nice -n 10 python3 scripts/prepare_relations.py --root /home/christos/data/dre/relations --family-links /home/christos/data/dre/tokenizer/eval-web-wikipedia-links.jsonl
-./scripts/remote.sh nice -n 10 cargo test --release -p diffusion-relation-extractor --test relation_conversion
+./scripts/remote.sh nice -n 10 cargo test --release -p diffusion-relation-extractor --test integration relation_conversion::
 ```
 
 The download driver records the resolved source URL, immutable revision, licence, size and SHA-256 for every source shard. It checks all pinned publisher file sizes and, for the 57 LFS-backed assets, verifies the publisher's pinned SHA-256 before admitting the file. Interrupted large transfers resume only with a matching HTTP range; incomplete responses are not published as complete files. GitHub LFS files use the pinned media endpoint, not the small Git LFS pointer. Publisher Python loaders are separately labelled Apache-2.0 rather than inheriting the dataset's CC BY-SA licence. Preparation writes `/prepared/SOURCE/LANGUAGE/SPLIT.jsonl`, per-shard `/reports/SOURCE/LANGUAGE/SPLIT.json`, `/conversion_manifest.json`, and `/heldout_texts.jsonl` under the same data root. No large source or prepared shard belongs in the repository.

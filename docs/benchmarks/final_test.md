@@ -7,7 +7,7 @@
 > instructions (`--cap 96`, proposer, veto) do not apply to current code. Do not rerun or reinterpret it: it was
 > a once-only evaluation, and its protocol, results, cohort and hashes are kept exactly as recorded.
 
-## Current use of `eval_modes --split test` (after EXP-004)
+## Historical A3 use of `eval_modes --split test`
 
 Validation remains the default split. `--split test` evaluates the given native
 `learned_output_heads_v3` bundle in proposed/source-boundary and provided-entities modes,
@@ -18,6 +18,8 @@ not optional attachments. Explicit final-test evaluation has no per-round valida
 passes. There is no fitting, operating-point change, calibration fitting or model selection
 on test. A final test of an EXP-004 checkpoint needs its own predeclared protocol and report;
 the diagnostic-overlap disclosure below still applies.
+
+Current native v6 A5 admission, call layouts and confidence semantics are specified in [`../references/joint_circuit.md`](../references/joint_circuit.md). Neither historical protocol authorizes a new test-set run or supplies verification evidence for that cutover.
 
 ## Frozen protocol (historical, pre-EXP-004)
 

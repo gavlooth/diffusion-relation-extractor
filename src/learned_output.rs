@@ -13,7 +13,7 @@ use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry,within_docum
 use dre_relations::same_entity::{LinkBatch,LinkMention};
 use dre_relations::factor_constraints::{EntityFacts,TypeProvenance};
 use dre_relations::learned_output::probability_entropy;
-use dre_relations::remask::RetainedAnswer;
+use dre_relations::commitment::CommitState;
 use crate::{RelationExtractor,RelationExtractorConfig};
 
 #[derive(Clone,Debug)]
@@ -275,7 +275,7 @@ fn chosen_span_evidence(supplied:&CircuitEvidence,candidates:&BoundaryCandidates
 pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
     context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,supplied:&CircuitEvidence,
     candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source_docs:&[SourcePointerDocument<'_>],
-    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&RetainedAnswer>)->Result<PreparedOutputHeads,String>{
+    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&CommitState>)->Result<PreparedOutputHeads,String>{
     prepare_head_batch_observed(model,config,plan,pairs,context,last,circuit,supplied,candidates,boundary,
         source_docs,provided,selection,retained,None)
 }
@@ -283,7 +283,7 @@ pub fn prepare_head_batch(model:&RelationExtractor,config:&RelationExtractorConf
 pub fn prepare_head_batch_observed(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
     context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,supplied:&CircuitEvidence,
     candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source_docs:&[SourcePointerDocument<'_>],
-    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&RetainedAnswer>,
+    provided:Option<&[ProvidedEntity]>,selection:Option<&HeadPairSelection<'_>>,retained:Option<&CommitState>,
     endpoints:Option<&mut Vec<QueryEndpoint>>)->Result<PreparedOutputHeads,String>{
     let source=HeadBatchSource::Fresh {supplied,source_docs,provided,mention_selection:selection.map(|selection|selection.mention)};
     prepare_head_batch_impl(model,config,plan,pairs,context,last,circuit,candidates,boundary,
@@ -292,7 +292,7 @@ pub fn prepare_head_batch_observed(model:&RelationExtractor,config:&RelationExtr
 
 pub(crate) fn prepare_pair_round(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
     context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,fact_selection:Option<&dyn Fn(&FactRow)->bool>,
-    retained:&RetainedAnswer,chain:&PairChainHeads)->Result<PreparedOutputHeads,String>{
+    retained:&CommitState,chain:&PairChainHeads)->Result<PreparedOutputHeads,String>{
     prepare_head_batch_impl(model,config,plan,pairs,context,last,circuit,&chain.candidates,&chain.boundary,
         HeadBatchSource::PairChain(chain),fact_selection,Some(retained),None)
 }
@@ -307,7 +307,7 @@ enum HeadBatchSource<'a,'source> {
 fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&PairFeatures,
     context:&SourcePointerContext,last:&PointerStepOutput,circuit:&CircuitCall,
     candidates:&BoundaryCandidates,boundary:&BoundaryPairOutput,source:HeadBatchSource<'_,'_>,
-    fact_selection:Option<&dyn Fn(&FactRow)->bool>,retained:Option<&RetainedAnswer>,
+    fact_selection:Option<&dyn Fn(&FactRow)->bool>,retained:Option<&CommitState>,
     mut endpoints:Option<&mut Vec<QueryEndpoint>>)->Result<PreparedOutputHeads,String>{
     let device=last.annotations.relation.device();let [b,m,r]=last.annotations.relation.dims();let h=config.denoiser.hidden;
     debug_assert_eq!([b,m],[plan.batch(),plan.slots_per_row()]);
@@ -332,21 +332,18 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
     let doc_indices:BTreeMap<_,_>=docs.keys().copied().enumerate().map(|(index,key)|(key,index)).collect();
     let relation_logits=circuit.relation_given_spans(&span_evidence);
     let zero_mass=relation_logits.clone().max_dim(2).equal_elem(f32::NEG_INFINITY);
-    // Impossible span evidence has no posterior. Keep a finite uniform feature distribution,
-    // but omit its fact row below rather than inventing an emittable positive predicate.
+    // Impossible endpoint evidence has zero mass, not an invented normalized distribution.
+    // Remove it from output rows below; selecting zeros also keeps unused feature arithmetic safe.
     let full_relation_probabilities=burn::tensor::activation::softmax(
-        relation_logits.mask_fill(zero_mass.clone().expand([b,m,r]),0.0),2);
-    let full_relation_probabilities=if let Some(answer)=retained {
-        full_relation_probabilities.mask_where(answer.filled.clone().slice([0..b,0..m,0..1]).expand([b,m,r]),
-            answer.relation_posterior.clone())
-    }else{full_relation_probabilities};
+        relation_logits.mask_fill(zero_mass.clone().expand([b,m,r]),0.0),2)
+        .mask_fill(zero_mass.clone().expand([b,m,r]),0.0);
     // All five values are exact integer metadata. Packing them does not round probabilities,
     // and no score-network/RNG operation moves across a round.
     let round_data=chain.map(|chain|{
         let answer=retained.expect("pair chains retain relation decisions per round");
         let positive=full_relation_probabilities.clone().mask_fill(chain.no_relation.clone(),-1.0);
-        Tensor::cat(vec![zero_mass.clone().int(),answer.filled.clone().slice([0..b,0..m,0..1]).int(),
-            answer.value.clone().slice([0..b,0..m,0..1]),positive.clone().argmax(2),
+        Tensor::cat(vec![zero_mass.clone().int(),answer.known.clone().slice([0..b,0..m,0..1]).int(),
+            answer.values.clone().slice([0..b,0..m,0..1]),positive.clone().argmax(2),
             positive.mask_fill(chain.forbidden.clone(),-1.0).argmax(2)],2)
             .to_data().try_to_vec_as::<i32>().map_err(|e|e.to_string())
     }).transpose()?;
@@ -361,12 +358,12 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
         (Cow::Owned(facts),inventory,Cow::Owned(observed),lookup)
     };
     let mut rows=Vec::with_capacity(n);let mut query_indices=Vec::with_capacity(n);let mut prelink_pairs=vec![None;b*m];
-    let retained_filled=retained.filter(|_|chain.is_none()).map(|answer|answer.filled.clone().int().to_data().try_to_vec_as::<i32>().expect("retained fields"));
-    let retained_values=retained.filter(|_|chain.is_none()).map(|answer|answer.value.to_data().try_to_vec_as::<i32>().expect("retained choices"));
+    let retained_filled=retained.filter(|_|chain.is_none()).map(|answer|answer.known.clone().int().to_data().try_to_vec_as::<i32>().expect("committed fields"));
+    let retained_values=retained.filter(|_|chain.is_none()).map(|answer|answer.values.to_data().try_to_vec_as::<i32>().expect("committed choices"));
     let fixed_relation=|flat:usize|if let Some(data)=&round_data {
         (data[flat*5+1]!=0).then_some(data[flat*5+2] as usize)
-    }else{retained_filled.as_ref().filter(|filled|filled[flat*4]!=0)
-        .map(|_|retained_values.as_ref().expect("retained values")[flat*11] as usize)};
+    }else{retained_filled.as_ref().filter(|filled|filled[flat*5]!=0)
+        .map(|_|retained_values.as_ref().expect("committed values")[flat*5] as usize)};
     let mut owner_indices=Vec::with_capacity(n);let mut fixed_labels=Vec::with_capacity(n);
     let mut geometry=Vec::with_capacity(n*3);
     let scored_roles:std::collections::BTreeSet<_>=candidates.scored_roles.iter().copied().collect();
@@ -489,7 +486,7 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
             }
             let observed=candidates.field_observed.clone().slice([0..b,0..m,field..field+1]).greater_elem(0.5);
             let entropy=pointer_entropy(probabilities.clone(),context.outside.clone(),observed);
-            let entropy=if let Some((filled,cached))=&candidates.retained_token_entropies {
+            let entropy=if let Some((filled,cached))=&candidates.committed_token_entropies {
                 entropy.mask_where(filled.clone().slice([0..b,0..m,field..field+1]),
                     cached.clone().slice([0..b,0..m,field..field+1]))
             }else{entropy};
@@ -759,10 +756,11 @@ pub fn decide_outputs_at_threshold(model:&RelationExtractor,config:&RelationExtr
     let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,nr)?;
     let limits=SolverLimits{max_component_slots:config.guidance.max_component_slots,max_assignments:config.guidance.max_assignments,
         max_total_assignments:config.guidance.max_total_assignments.unwrap_or(usize::MAX)};
+    let fixed:Vec<Vec<_>>=documents.values().map(|rows|rows.iter().map(|&index|prepared.fixed_labels[index]).collect()).collect();
     struct Candidate{labels:Vec<usize>,reports:BTreeMap<(usize,usize),crate::guidance::DocumentConstraintReport>,
         repairs:Vec<bool>,limited:Vec<bool>,retained:BTreeMap<(usize,usize),(f64,usize,f64)>,counts:Vec<[u64;4]>}
     let count=if config.guidance.energy_enabled{config.guidance.energy_rerank_candidates}else{1};
-    // Every document replays single-document draws, including fixed-label skips across candidates.
+    // Every document replays single-document draws independently across candidates.
     let mut rngs:Vec<_>=(0..if count>1{documents.len()}else{0})
         .map(|_|StdRng::seed_from_u64(config.train.sampling_seed)).collect();
     let mut candidates=Vec::with_capacity(count);
@@ -776,13 +774,12 @@ pub fn decide_outputs_at_threshold(model:&RelationExtractor,config:&RelationExtr
                 ConstraintSlot{subject,object}
             }).collect();
             let scores:Vec<Vec<f64>>=rows.iter().map(|&index|(0..r).map(|label|{
-                if label!=nr&&prepared.fixed_labels[index].is_some_and(|fixed|fixed!=label){return f64::NEG_INFINITY;}
                 let probability=f64::from(result.relation_probabilities[index*r+label]);
                 let noise=if candidate==0{0.0}else{-(-rngs[document_index].random::<f64>().clamp(1e-12,1.0-1e-12).ln()).ln()};
                 probability.ln()+noise
             }).collect()).collect();
             let fact:Vec<_>=rows.iter().map(|&index|f64::from(result.fact_probabilities[index])).collect();
-            let projected=solver.project_facts(&slots,&prepared.prelink_facts[row][document],&ids[row][document],&scores,&fact,limits)?;
+            let projected=solver.project_facts(&slots,&prepared.prelink_facts[row][document],&ids[row][document],&scores,&fact,Some(&fixed[document_index]),limits)?;
             if !solver.validate_assignments(&slots,&prepared.prelink_facts[row][document],&ids[row][document],&projected.solution.labels)?{
                 return Err("learned output projection violated a mandatory hard rule".into());
             }
@@ -907,16 +904,15 @@ mod probability_error_tests{
                 }
                 let last=PointerStepOutput{annotations:StepOutput{relation:relation.clone(),evidence_start:Tensor::zeros([1,8,4],&device),
                     evidence_end:Tensor::zeros([1,8,4],&device)},pointers,hidden:hidden.clone()};
-                let circuit=model.denoiser.joint_circuit.call(hidden.clone(),relation.clone(),&last.pointers.token,&tables,&valid);
-                let mut retained=RetainedAnswer::empty(1,8,3,&device);let mut filled=vec![false;8*4];let mut labels=vec![0i32;8*11];
+                let circuit=model.denoiser.joint_circuit.call(hidden.clone(),relation.clone(),&last.pointers.token,&tables,&valid,&supplied);
+                let mut retained=CommitState::empty(1,8,&device);let mut filled=vec![false;8*5];let mut labels=vec![0i32;8*5];
                 for query in 0..4{
                     if round==5||(round%3==1&&query==0)||(round%3==2&&query==1){
-                        filled[query*4]=true;labels[query*11]=if round==5||query==0{0}else{2};
+                        filled[query*5]=true;labels[query*5]=if round==5||query==0{0}else{2};
                     }
                 }
-                retained.filled=Tensor::from_data(TensorData::new(filled,[1,8,4]),&device);
-                retained.value=Tensor::from_data(TensorData::new(labels,[1,8,11]),&device);
-                retained.relation_posterior=Tensor::from_data(TensorData::new(vec![0.1f32,0.2,0.7].repeat(8),[1,8,3]),&device);
+                retained.known=Tensor::from_data(TensorData::new(filled,[1,8,5]),&device);
+                retained.values=Tensor::from_data(TensorData::new(labels,[1,8,5]),&device);
                 let fresh=chain.is_none().then(||BoundaryCandidates::fixed(&context,&state,&last));
                 let candidates=chain.as_ref().map(|chain|&chain.candidates).unwrap_or_else(||fresh.as_ref().unwrap());
                 let fresh_boundary=chain.is_none().then(||candidates.fixed_output());
@@ -1014,7 +1010,7 @@ mod probability_error_tests{
             evidence_start:Tensor::zeros([1,1,2],device),evidence_end:Tensor::zeros([1,1,2],device)},
             pointers:model.denoiser.pointer_head.logits(hidden.clone(),&context,0..1),hidden};
         let tables=model.denoiser.joint_circuit.endpoint_tables(&context);
-        let circuit=model.denoiser.joint_circuit.call(last.hidden.clone(),last.annotations.relation.clone(),&last.pointers.token,&tables,&valid);
+        let circuit=model.denoiser.joint_circuit.call(last.hidden.clone(),last.annotations.relation.clone(),&last.pointers.token,&tables,&valid,&supplied);
         let candidates=BoundaryCandidates::fixed(&context,&state,&last);
         let boundary=candidates.fixed_output();
         assert_eq!(boundary.chosen,vec![Some((0,1));2],"supplied spans bypass the learned boundary scorer unchanged");
@@ -1042,14 +1038,15 @@ mod probability_error_tests{
         let actual=prepared.fact.relation_probabilities.to_data().try_to_vec_as::<f32>().unwrap();
         for (actual,expected) in actual.iter().zip(&expected) {assert!((actual-expected).abs()<1e-6);}
         assert!(actual[1]>actual[2]);
-        let mut retained=RetainedAnswer::empty(1,1,3,device);
-        retained.filled=Tensor::from_data([[[true,false,false,false]]],device);
-        retained.value=Tensor::from_data(TensorData::new(vec![2i32,0,0,0,0,0,0,0,0,0,0],[1,1,11]),device);
-        retained.relation_posterior=Tensor::from_data([[[0.1f32,0.2,0.7]]],device);
+        let mut retained=CommitState::empty(1,1,device);
+        retained.known=Tensor::from_data([[[true,false,false,false,false]]],device);
+        retained.values=Tensor::from_data([[[2i32,0,0,0,0]]],device);
         let prepared=prepare(Some(&retained));
         assert_eq!(prepared.fixed_labels,vec![Some(2)]);
         assert_eq!(prepared.fact_rows[0].positive_label,2,"retained labels must not follow the new span-conditioned proposal");
-        assert_eq!(prepared.fact.relation_probabilities.to_data().try_to_vec_as::<f32>().unwrap(),vec![0.1,0.2,0.7]);
+        let current=prepared.fact.relation_probabilities.to_data().try_to_vec_as::<f32>().unwrap();
+        for (actual,expected) in current.iter().zip(&expected) {assert!((actual-expected).abs()<1e-6,
+            "a committed label never overrides current endpoint-conditioned confidence");}
     }
 
     #[test]
@@ -1089,7 +1086,7 @@ mod probability_error_tests{
                 pointers:model.denoiser.pointer_head.logits(hidden.clone(),&context,0..queries),hidden};
             let candidates=BoundaryCandidates::fixed(&context,&state,&last);let boundary=candidates.fixed_output();
             let tables=model.denoiser.joint_circuit.endpoint_tables(&context);let valid=plan.tensors(&device).slot_valid;
-            let circuit=model.denoiser.joint_circuit.call(last.hidden.clone(),last.annotations.relation.clone(),&last.pointers.token,&tables,&valid);
+            let circuit=model.denoiser.joint_circuit.call(last.hidden.clone(),last.annotations.relation.clone(),&last.pointers.token,&tables,&valid,&state.circuit_evidence(&valid));
             let provided=(0..batch).flat_map(|row|(0..documents).flat_map(move|document|(0..3).map(move|entity|ProvidedEntity{
                 row,document,entity,id:format!("e{entity}"),mentions:vec![(2*entity,2*entity+1)],facts:None}))).collect::<Vec<_>>();
             let pairs=model.pairs.forward(source,&plan.tensors(&device));
@@ -1150,7 +1147,7 @@ mod probability_error_tests{
         let valid=plan.tensors(&device).slot_valid;
         let supplied=state.circuit_evidence(&valid);
         let tables=model.denoiser.joint_circuit.endpoint_tables(&context);
-        let circuit=model.denoiser.joint_circuit.call(hidden.clone(),relation.clone(),&last.pointers.token,&tables,&valid);
+        let circuit=model.denoiser.joint_circuit.call(hidden.clone(),relation.clone(),&last.pointers.token,&tables,&valid,&supplied);
         let candidates=BoundaryCandidates::fixed(&context,&state,&last);let boundary=candidates.fixed_output();
         let logs=circuit.relation_given_spans(&chosen_span_evidence(&supplied,&candidates,&boundary));
         assert!(logs.clone().slice([0..1,0..1]).to_data().try_to_vec_as::<f32>().unwrap()
@@ -1162,7 +1159,7 @@ mod probability_error_tests{
             &candidates,&boundary,&docs,Some(&provided),None,None).unwrap();
         let actual=prepared.full_relation_probabilities.to_data().try_to_vec_as::<f32>().unwrap();
         assert!(actual.iter().all(|value|value.is_finite()));
-        assert_eq!(&actual[..3],&[1.0f32/3.0;3],"impossible span evidence must express uncertainty, not invent a label");
+        assert_eq!(&actual[..3],&[0.0f32;3],"impossible span evidence cannot invent conditional probability mass");
         let expected=burn::tensor::activation::softmax(logs.slice([0..1,1..2]),2).to_data().try_to_vec_as::<f32>().unwrap();
         assert_eq!(actual[3..].iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
             expected.iter().map(|value|value.to_bits()).collect::<Vec<_>>());
@@ -1396,7 +1393,7 @@ mod probability_error_tests{
                 evidence_start:Tensor::zeros([1,m,t],&device),evidence_end:Tensor::zeros([1,m,t],&device)},
                 pointers:model.denoiser.pointer_head.logits(hidden.clone(),&context,0..m),hidden};
             let supplied_evidence=state.circuit_evidence(&valid);
-            let circuit=model.denoiser.joint_circuit.call(last.hidden.clone(),last.annotations.relation.clone(),&last.pointers.token,&tables,&valid);
+            let circuit=model.denoiser.joint_circuit.call(last.hidden.clone(),last.annotations.relation.clone(),&last.pointers.token,&tables,&valid,&supplied_evidence);
             let (_,conditional_tokens)=circuit.conditional_log_marginals(&supplied_evidence,true);
             let candidates=if case==0{BoundaryCandidates::fixed(&context,&state,&last)}
                 else{model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,&context,&state,&last,&conditional_tokens,None)};

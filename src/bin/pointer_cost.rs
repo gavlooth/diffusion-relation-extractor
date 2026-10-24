@@ -2,6 +2,7 @@
 //! Run one token length per process so CUDA allocation peaks belong to one shape.
 //! Pointer contexts use the unpadded extraction constructor, unlike production training's padded byte classes.
 //! `--source-model` compares retired entity-pointer/proposer parameters, not current model totals.
+//! The measured loss is conditional byte NLL only; five-field token likelihood belongs to the joint circuit.
 
 use std::{env, fs, path::PathBuf, time::Instant};
 use burn::{module::{Module, ModuleVisitor, Param}, optim::GradientsParams, prelude::*, tensor::TensorData};
@@ -270,9 +271,9 @@ impl Workload<'_> {
 
         let loss_started = Instant::now();
         let loss = self.head.loss_fields(&logits, &state, &context, &targets).into_iter()
-            .map(|field| field.mean()).reduce(|left, right| left + right).expect("four pointer losses");
+            .map(|field| field.mean()).reduce(|left, right| left + right).expect("four conditional byte losses");
         let loss_value: f32 = loss.clone().inner().into_scalar();
-        if !loss_value.is_finite() { return Err(format!("nonfinite pointer loss {loss_value}")); }
+        if !loss_value.is_finite() { return Err(format!("nonfinite conditional byte loss {loss_value}")); }
         let loss_forward_seconds = loss_started.elapsed().as_secs_f64();
 
         let backward_started = Instant::now();
@@ -280,7 +281,7 @@ impl Workload<'_> {
         let source_gradient = self.source_features.grad(&gradients).ok_or("missing source-feature gradient")?;
         let query_gradient = self.query_features.grad(&gradients).ok_or("missing query-feature gradient")?;
         let gradients = GradientsParams::from_grads(gradients, self.head);
-        if gradients.len() < POINTER_FIELDS * 2 { return Err("missing pointer-head gradients".into()); }
+        if gradients.len() < POINTER_FIELDS { return Err("missing conditional-byte-head gradients".into()); }
         let mut backward_buffers = Buffers::default();
         backward_buffers.push(source_gradient);
         backward_buffers.push(query_gradient);

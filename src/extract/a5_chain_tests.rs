@@ -61,3 +61,26 @@ fn a5_extraction_keeps_proposed_mode_runs_three_plus_seven_and_skips_head_in_pro
     assert_eq!(extractor.config.schedule().steps,10,"a diagnostic must not mutate native checkpoint metadata");
     assert!(extractor.extract_provided_diagnostic("fixture",text,&supplied,None,9).is_err());
 }
+
+#[test]
+fn inference_proposals_replay_by_source_query_round_field_not_padding_or_call_slices_cpu() {
+    let device=Device::ndarray();
+    let layout=DocumentLayout::one_document_per_row(&[3],4);
+    let plan=SlotPlan::queries(&layout,&[vec![3]]).unwrap();
+    let padded=plan.clone().with_slot_padding(plan.slots_per_row()+8);
+    let digest=sha256(b"same immutable document");
+    let full=inference_proposal_uniforms(&plan,17,"source-id",&digest,0,10,&device);
+    let padded_draws=inference_proposal_uniforms(&padded,17,"source-id",&digest,0,10,&device);
+    let window=inference_proposal_uniforms(&plan,17,"source-id",&digest,3,10,&device);
+    for round in 0..10 {
+        let original=full[round].clone().slice([0..1,0..3]).to_data().try_to_vec_as::<f32>().unwrap();
+        let padded=padded_draws[round].clone().slice([0..1,0..3]).to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(original,padded);assert!(original.iter().all(|&value|(0.0..1.0).contains(&value)));
+        if round>=3 {assert_eq!(full[round].to_data(),window[round-3].to_data());}
+        assert!(original.windows(2).any(|pair|pair[0]!=pair[1]),"fields have independently indexed variates");
+    }
+    let changed=inference_proposal_uniforms(&plan,18,"source-id",&digest,0,1,&device);
+    assert_ne!(full[0].to_data(),changed[0].to_data());
+    let changed=inference_proposal_uniforms(&plan,17,"other-source",&digest,0,1,&device);
+    assert_ne!(full[0].to_data(),changed[0].to_data());
+}

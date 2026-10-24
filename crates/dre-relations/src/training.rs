@@ -1,7 +1,6 @@
-//! Training targets and losses of the relation modules (spec §8.1): gold targets per slot, the
-//! `NO_RELATION`-weighted cross-entropy and the evidence boundary loss. The denoiser's training chain is
-//! [`query_chain`] (joint source-pointer refinement from the inference prior); there is no separate
-//! gold-corruption or self-conditioning path.
+//! Annotation target metadata, baseline-only relation classification, and retained evidence loss.
+//! Production five-field supervision uses exact conditional event likelihoods from `joint_circuit`;
+//! [`query_chain`] supplies the recurrent per-call circuits without separate raw relation/token CE.
 
 use std::collections::HashMap;
 
@@ -250,7 +249,7 @@ fn plan_documents(plan: &SlotPlan, row: usize) -> usize {
     (0..).take_while(|&document| plan.try_document_range(row, document).is_some()).count()
 }
 
-/// Weighted mean cross-entropy against a uniform distribution over each slot's annotated label set.
+/// Baseline/annotation-only weighted cross-entropy; never part of the production circuit objective.
 pub fn relation_loss(logits: Tensor<3>, targets: &TargetTensors, temperature: f64) -> Tensor<1> {
     let [b, m, _] = logits.dims();
     let picked = (log_softmax(logits.cast(DType::F32).div_scalar(temperature), 2) * targets.relation_distribution.clone()).sum_dim(2);
@@ -269,8 +268,8 @@ pub fn evidence_loss(start: Tensor<3>, end: Tensor<3>, targets: &TargetTensors) 
     (total * targets.evidence_weights.clone()).sum().neg() / targets.evidence_weights.clone().sum().clamp_min(1.0)
 }
 
-/// Loss weights of the denoiser's joint refinement chain ([`query_chain`]); the chain always runs
-/// [`crate::REFINEMENT_ROUNDS`] rounds.
+/// Retained auxiliary weights and recurrent gradient behavior for [`query_chain`].
+/// The model's configured call count determines the chain length.
 #[derive(Config, Debug)]
 pub struct DenoiserTrainingConfig {
     /// `λ_span` for the evidence boundary loss.

@@ -2,9 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-mod common;
-#[path = "common/resume.rs"]
-mod resume;
+use super::{common, resume};
 
 use diffusion_relation_extractor::config::OntologyConfig;
 use diffusion_relation_extractor::data::{Record, convert};

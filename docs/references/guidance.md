@@ -249,14 +249,14 @@ Observed commands (CUDA, serial test execution):
 ```sh
 ./scripts/remote.sh timeout 600 env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=guidance-final-core-UNIQUE \
   cargo test --release --features cuda -p dre-relations \
-  --test energy_guidance -- --ignored --nocapture --test-threads=1
+  --test integration energy_guidance:: -- --ignored --nocapture --test-threads=1
 ./scripts/remote.sh timeout 600 env CUBECL_ENVIRONMENT=guidance-constraints-UNIQUE \
   cargo test --release --features cuda -p dre-relations \
-  --test constraints -- --nocapture --test-threads=1
-cargo test --test guidance -- --test-threads=1
+  --test integration constraints:: -- --nocapture --test-threads=1
+cargo test --test integration guidance:: -- --test-threads=1
 ./scripts/remote.sh timeout 600 env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=guidance-final-extract-UNIQUE \
   cargo test --release --features cuda -p diffusion-relation-extractor \
-  --test guidance -- --ignored --nocapture --test-threads=1
+  --test integration guidance:: -- --ignored --nocapture --test-threads=1
 ```
 
 Primary definitions: [Wikidata constraint portal](https://www.wikidata.org/wiki/Help:Property_constraints_portal), [single value](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Single_value), [type](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Type), [value type](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Value_type), [conflicts with](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Conflicts_with). The spec's motivation is [energy-based diffusion](https://proceedings.iclr.cc/paper_files/paper/2025/hash/535baca36883a4e0450423b26b150a48-Abstract-Conference.html) and [FactorDLM](https://arxiv.org/abs/2609.32900); this implementation uses its own small explicit exhaustive solver, not a reproduction of FactorDLM's model or sampling algorithm.
@@ -376,7 +376,7 @@ review groups were run serially on CUDA. Every process used a fresh CubeCL envir
 | Group | Final result | Test time | Xid |
 |---|---|---:|---|
 | Root `train::production_loop::review_regressions` | 2/2 PASS | 72.46 s | 4 → 4 |
-| `dre-relations --test span_pointer` | 10/10 PASS | 43.76 s | 4 → 4 |
+| `dre-relations --test integration span_pointer::` | 10/10 PASS | 43.76 s | 4 → 4 |
 | Exact production optimizer/atomic resume | 1/1 PASS | 8.96 s | 4 → 4 |
 | `calibration_inference` | 1/1 PASS | 43.24 s | 4 → 4 |
 | `cli_end_to_end` | 1/1 PASS | 175.49 s | 4 → 4 |

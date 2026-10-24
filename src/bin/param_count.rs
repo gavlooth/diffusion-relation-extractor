@@ -54,24 +54,23 @@ fn relation_rows(model: &RelationExtractor) {
             + denoiser.evidence_start_query.num_params()
             + denoiser.evidence_end_query.num_params(),
     );
-    row("denoiser: retained-context markers (4H)",denoiser.retained_markers.num_params());
     row("denoiser: joint annotation circuit",denoiser.joint_circuit.num_params());
     row("denoiser total", denoiser.num_params());
     let boundary=model.boundary_pair_scorer.num_params();
     let fact=model.fact_output_decider.num_params();
     let duplicate=model.duplicate_fact_detector.num_params();
     let linker=model.same_entity_linker.num_params();
-    let remask=model.refinement_decider.num_params();
     row("learned boundary pair scorer",boundary);
     row("learned fact output decider",fact);
     row("learned duplicate fact detector",duplicate);
     row("learned same-entity linker",linker);
-    row("learned acceptance/replacement and keep/remask outcome decider",remask);
-    row("learned output and refinement modules total",boundary+fact+duplicate+linker+remask);
+    row("learned output modules total",boundary+fact+duplicate+linker);
+    if let Some(head)=&model.mention_head {row("query-independent mention head",head.num_params());}
 }
 
 fn main() {
-    let device = Device::ndarray();
+    let device = Device::default();
+    println!("K64 circuit at H=512/R=942: {} parameters (K*(R+9H+4K+10)).",64*(942+9*512+4*64+10));
     for (title, vocab) in [("spec vocabulary V = 131072", 131_072usize), ("fixture tokenizer V = 4099", 4099)] {
         let text = TextConfig::new("(none)".to_string(), String::new(), vocab);
         let config = RelationExtractorConfig::for_tokenizer(text, OntologyConfig::synthetic());

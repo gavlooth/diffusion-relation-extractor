@@ -100,7 +100,9 @@ fn exp004_native_relation_probability_integrity_gpu(){
         [Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])]
     }).collect::<Vec<_>>();
     let pointers=dre_relations::PointerState::initial(&context,&observed).unwrap();
-    let episode=crate::guidance::run_pointer_episode(&extractor.model,&extractor.config,&plan,&slots,&pairs,&cache,&context,Some(&pointers),|_|{
+    let uniforms=inference_proposal_uniforms(&plan,extractor.config.train.sampling_seed,&example.record.id,&sha256(text.as_bytes()),
+        0,extractor.config.schedule().steps,device);
+    let episode=crate::guidance::run_pointer_episode(&extractor.model,&extractor.config,&plan,&slots,&pairs,&cache,&context,Some(&pointers),&uniforms,|_|{
         assert_eq!(read_ids(&input),frozen_i64,"same per-round source-id readback as ordinary extraction");
     });
     let last=episode.output.last.as_ref().expect("terminal raw step");
@@ -127,22 +129,12 @@ fn exp004_native_relation_probability_integrity_gpu(){
     // Keep this path uninterrupted through Fact and the other terminal heads: an early readback
     // could hide a fusion, reduction, or input-ownership error.
     let prepared=prepare_head_batch(&extractor.model,&extractor.config,&plan,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
-        &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.retained)).unwrap();
+        &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.commit)).unwrap();
     let uninterrupted=decide_outputs(&extractor.model,&extractor.config,&plan,&context,&candidates,&prepared,false);
     let after_terminal=host(&prepared.fact.relation_probabilities);
     let terminal_raw=host(&terminal.circuit.relation_given_spans(&terminal.supplied));let relations=extractor.config.ontology.labels.len();
     let cached_relation_logits=host(&last.annotations.relation);
-    let mut raw=terminal_raw.clone();
-    // Read provenance only after the uninterrupted terminal heads. Retained relation rows are
-    // compared against their actual writing logits, never a later proposal or invented one-hot.
-    for frame in &episode.rounds{
-        let written=host(&(frame.accepted.clone()+frame.replaced.clone()));
-        if !written.chunks_exact(4).any(|fields|fields[0]>0.5){continue;}
-        let writing=host(&frame.output.annotations.relation);
-        for (query,fields) in written.chunks_exact(4).enumerate(){
-            if fields[0]>0.5{raw[query*relations..(query+1)*relations].copy_from_slice(&writing[query*relations..(query+1)*relations]);}
-        }
-    }
+    let raw=terminal_raw.clone();
     if let Some(path)=std::env::var_os("DRE_PROBABILITY_REPLAY"){
         let path=std::path::PathBuf::from(path);
         assert!(path.starts_with("runs/exp/ptx-repair-5700"));
@@ -174,7 +166,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
     let candidates=dre_relations::boundary_pair::BoundaryCandidates::fixed(&context,&episode.output.pointers,last);
     let boundary=candidates.fixed_output();
     let staged=prepare_head_batch(&extractor.model,&extractor.config,&plan,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
-        &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.retained)).unwrap();
+        &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.commit)).unwrap();
     summaries.push(summarize("staged_full_softmax_before_fact",&host(&staged.full_relation_probabilities),&raw,&all_queries,relations));
     summaries.push(summarize("staged_before_fact",&host(&staged.fact.relation_probabilities),&raw,&staged.query_indices,relations));
     // These explicit readbacks are confined to this diagnostic variant and happen BEFORE any
@@ -210,7 +202,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
     assert!(cached_relation_logits.iter().zip(&raw_after).all(|(before,after)|before.to_bits()==after.to_bits()),
         "terminal readouts must not mutate raw cached relation logits, including nonfinite bit patterns");
     assert!(uninterrupted.is_ok()&&staged_result.is_ok(),"terminal-head execution errors are printed above");
-    assert!(summaries.iter().all(healthy),"relation distributions must be finite, normalized, within[0,1] and agree with circuit conditional or retained writing distributions; stage reports above");
+    assert!(summaries.iter().all(healthy),"relation distributions must agree with the current circuit conditional, regardless of the committed writing-call label");
 }
 
 #[test]

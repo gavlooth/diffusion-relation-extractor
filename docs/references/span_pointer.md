@@ -1,5 +1,7 @@
 # Source-boundary pointers (M10, EXP-004)
 
+> **Historical implementation record through A4.** Controller names, raw token losses and eight-call regression descriptions below record the earlier implementation. For current endpoint-wise absorbing commitment, conditional-byte-only pointer loss, joint token likelihood and A5 call layouts, use [`joint_circuit.md`](joint_circuit.md) and [`a5_mentions_first.md`](a5_mentions_first.md). Source/UTF-8 coordinate conventions remain unchanged.
+
 Normative source: `docs/SPEC.md` v1.3 with the recorded deviation EXP-004 (§0.1 mode 2, §1.3, §5, §6.2, §6.2.1,
 §6.4 D, §8.1); deviation record and acceptance tests: `PLAN.md` §3 EXP-004, M10 and §7 (`exp004_*`). This is the
 spec's discriminative source-pointer adaptation, not a text-generation implementation. No backbone layer, text

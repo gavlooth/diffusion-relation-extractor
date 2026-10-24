@@ -47,7 +47,7 @@ fn prepare_span_boundaries(inputs:LearnedHeadInputs<'_>)->Result<SpanBoundaryHea
     for (round,terminal) in inputs.refinement.rounds.iter().enumerate() {
         let candidate_profile=profile::begin("boundary_pair_candidates",inputs.profile_context);
         let candidate=scorer.candidates(&inputs.model.denoiser.pointer_head,inputs.context,&terminal.pointers,
-            &terminal.output,&terminal.conditional_tokens,Some(&terminal.retained.answer()));
+            &terminal.output,&terminal.conditional_tokens,Some(&terminal.commit));
         profile::finish_host(candidate_profile);
         head_phase("heads_boundary_candidates",&device,Some(round),||serde_json::json!({"owners":candidate.owners.len(),
             "scored_roles":candidate.scored_roles.len(),"token_probabilities":candidate.token_probabilities[0].dims()}));
@@ -146,15 +146,14 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
         boundary_gold,omitted_gold,provided,profile_context}=inputs;
     let device=context.h_final.device();
     let terminal=&refinement.rounds[a5_round.unwrap_or(refinement.rounds.len()-1)];
-    let round_retained=a5.then(||terminal.retained.answer());
-    let retained=round_retained.as_ref().unwrap_or(&refinement.retained);
+    let commit=a5.then_some(&terminal.commit).unwrap_or(&refinement.commit);
     let last=&terminal.output;
     let span_round=span_boundaries.map(|heads|a5_round.map(|round|(&heads.candidates[round],&heads.targets[round]))
         .expect("shared boundary sources are used only by A5 span rounds"));
     let fresh_candidates=if pair_chain.is_none()&&span_round.is_none() {
         let candidate_profile=profile::begin("boundary_pair_candidates",profile_context);
         let candidate=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&terminal.pointers,last,
-            &terminal.conditional_tokens,Some(retained));
+            &terminal.conditional_tokens,Some(commit));
         profile::finish_host(candidate_profile);
         head_phase("heads_boundary_candidates",&device,a5_round,||serde_json::json!({"owners":candidate.owners.len(),
             "scored_roles":candidate.scored_roles.len(),"token_probabilities":candidate.token_probabilities[0].dims()}));
@@ -211,12 +210,12 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
     };
     let prepare_profile=profile::begin("learned_head_feature_prepare",profile_context);
     let prepared=if let Some(chain)=pair_chain{
-        crate::learned_output::prepare_pair_round(model,config,plan,pairs,context,last,&terminal.circuit,Some(&known_fact),retained,chain)?
+        crate::learned_output::prepare_pair_round(model,config,plan,pairs,context,last,&terminal.circuit,Some(&known_fact),commit,chain)?
     }else{
         let select_mention=|mention:&dre_relations::same_entity::LinkMention|known_mention(examples,&document_examples,mention);
         let selection=crate::learned_output::HeadPairSelection {mention:&select_mention,fact:&known_fact};
         crate::learned_output::prepare_head_batch(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,candidates,boundary,
-            source_documents,supplied.as_deref(),Some(&selection),Some(retained))?
+            source_documents,supplied.as_deref(),Some(&selection),Some(commit))?
     };
     profile::finish(prepare_profile,|buffers| {
         buffers.push(prepared.fact.query_hidden.clone());buffers.push(prepared.fact.relation_probabilities.clone());

@@ -5,7 +5,7 @@ use burn::tensor::activation::{log_softmax, softmax};
 use crate::learned_output::{LearnedOutputMlp, LEARNED_OUTPUT_WIDTH, probability_entropy, zero_loss};
 use crate::plan::{boolean, float, int, raw_covers_to_tokens,source_union_missing};
 use crate::pointer::{debug_assert_index_bounds, PointerEndpoint, PointerHead, PointerState, PointerStepOutput, SourcePointerContext, SourceToken};
-use crate::remask::RetainedAnswer;
+use crate::commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTICS};
 
 pub const BOUNDARY_RANKS: usize = 8;
 pub const BOUNDARY_OPTIONS: usize = 65;
@@ -96,12 +96,12 @@ pub struct BoundaryCandidates {
     pub spans: Vec<[Option<(usize, usize)>; BOUNDARY_OPTIONS]>,
     tokens: Vec<[[usize;2]; BOUNDARY_OPTIONS]>,
     pub valid: Vec<[bool; BOUNDARY_OPTIONS]>,
-    /// Circuit conditional probabilities for ordinary roles; current soft proposals for retained roles.
+    /// Circuit readouts for free endpoints and hard points for supplied/committed endpoints.
     pub token_probabilities: [Tensor<3>; 4],
-    /// External observation flags only; model-retained roles remain scored.
+    /// External observation flags only; model-committed roles remain scored.
     pub field_observed: Tensor<3>,
-    /// Writing-call token entropies for retained endpoints; terminal entropies elsewhere.
-    pub retained_token_entropies: Option<(Tensor<3, Bool>, Tensor<3>)>,
+    /// Endpoint writing-call entropies, without a retained relation distribution.
+    pub committed_token_entropies: Option<(Tensor<3, Bool>, Tensor<3>)>,
     query: Tensor<2>,
     /// Raw source storage is shared with the context; candidate preparation makes no source copies.
     source: Tensor<2>,
@@ -261,7 +261,7 @@ impl BoundaryCandidates {
     }
 
     fn prepare(head:Option<&PointerHead>,context:&SourcePointerContext,state:&PointerState,step:&PointerStepOutput,
-        token_log_marginals:Option<&[Tensor<3>;4]>,retained:Option<&RetainedAnswer>)->Self {
+        token_log_marginals:Option<&[Tensor<3>;4]>,commit:Option<&CommitState>)->Self {
         use burn::tensor::IndexingUpdateOp;
         let [b,q,h]=step.hidden.dims();let t=context.none;let width=t+1;let device=step.hidden.device();
         assert_eq!(context.h_final.dims(),[b,t,h]);assert_eq!(state.observed.dims(),[b,q,4]);
@@ -283,16 +283,21 @@ impl BoundaryCandidates {
         }}
         let observed=if count==0 {Vec::new()} else {host_float(&state.observed)};
         // A completely supplied batch must retain its zero-candidate, zero-score bypass.
-        let retained=retained.filter(|_|owners.iter().any(|owner| {
+        let commit=commit.filter(|_|owners.iter().any(|owner| {
             let field=if owner.role==BoundaryRole::Subject {0}else{2};
             let base=(owner.row*q+owner.query)*4+field;
             observed[base]<0.5||observed[base+1]<0.5
         }));
-        let retained_filled=retained.map(|answer|host_int(&answer.filled.clone().int()));
-        let retained_values=retained.map(|answer|host_int(&answer.value));
-        let retained_stats=retained.map(|answer|host_float(&answer.factor_stats));
-        let retained_role=|owner:&BoundaryOwner|retained_filled.as_ref().is_some_and(|filled|
-            filled[(owner.row*q+owner.query)*4+if owner.role==BoundaryRole::Subject {1}else{2}]!=0);
+        let committed_known=commit.map(|answer|host_int(&answer.known.clone().int()));
+        let committed_values=commit.map(|answer|host_int(&answer.values));
+        let committed_bytes=commit.map(|answer|host_int(&answer.bytes));
+        let committed_stats=commit.map(|answer|host_float(&answer.statistics));
+        let committed_endpoint=|owner:&BoundaryOwner,field:usize|committed_known.as_ref().is_some_and(|known|
+            known[(owner.row*q+owner.query)*5+field+1]!=0);
+        let committed_role=|owner:&BoundaryOwner| {
+            let field=if owner.role==BoundaryRole::Subject {0}else{2};
+            committed_endpoint(owner,field)&&committed_endpoint(owner,field+1)
+        };
         let fixed_data=if count==0 {Vec::new()} else {
             let mut parts:Vec<_>=state.token.iter().map(|value|value.clone().mask_fill(context.outside.clone(),0.0)
                 .mask_fill(context.query_missing.clone(),0.0).argmax(2).reshape([b*q])).collect();
@@ -326,12 +331,11 @@ impl BoundaryCandidates {
             token_probabilities:std::array::from_fn(|field|state.token[field].clone()
                 .mask_fill(context.outside.clone(),0.0).mask_fill(context.query_missing.clone(),0.0)),
             field_observed:state.observed.clone(),
-            retained_token_entropies:retained.map(|answer| {
-                let filled=Tensor::cat(vec![answer.filled.clone().slice([0..b,0..q,1..2]).expand([b,q,2]),
-                    answer.filled.clone().slice([0..b,0..q,2..3]).expand([b,q,2])],2);
-                let entropy=Tensor::cat((0..4).map(|field|answer.factor_stats.clone()
-                    .slice([0..b,0..q,14+field*12..15+field*12])).collect(),2);
-                (filled,entropy)
+            committed_token_entropies:commit.map(|answer| {
+                let known=answer.known.clone().slice([0..b,0..q,1..5]);
+                let entropy=Tensor::cat((0..4).map(|field|answer.statistics.clone()
+                    .slice([0..b,0..q,2+field*ENDPOINT_STATISTICS..3+field*ENDPOINT_STATISTICS])).collect(),2);
+                (known,entropy)
             }),
             query:Tensor::empty([0,h],&device),source:context.h_final.clone().reshape([b*t,h]),
             interior_projection_missing:Tensor::empty([0,0,1],&device),
@@ -378,26 +382,25 @@ impl BoundaryCandidates {
         let mut initial_logs=vec![log_zero;ranks];let mut initial_none=vec![log_zero;endpoints];
         for (role,&full) in result.scored_roles.iter().enumerate() {
             let owner=&result.owners[full];let field=field_of(owner.role);let flat=owner.row*q+owner.query;
-            if retained_role(owner) {
-                let values=retained_values.as_ref().expect("retained values");
-                let stats=retained_stats.as_ref().expect("retained statistics");
-                for side in 0..2 {
-                    let endpoint_field=field+side;let base=(role*2+side)*8;
-                    let value=(flat*11)+1+endpoint_field*2;let summary=flat*72+12+endpoint_field*12;
-                    let token=values[value] as usize;let byte=values[value+1] as usize;
+            for side in 0..2 {
+                let endpoint_field=field+side;let base=(role*2+side)*8;
+                if observed[flat*4+endpoint_field]>0.5 {
+                    let point=endpoint(owner,endpoint_field);
+                    tokens[base]=point.token;offsets[base]=point.byte_offset;legal[base]=point.token!=t;
+                    initial_logs[base]=if point.token==t {log_zero}else{0.0};
+                    initial_none[role*2+side]=if point.token==t {0.0}else{log_zero};
+                }else if committed_endpoint(owner,endpoint_field) {
+                    let values=committed_values.as_ref().expect("committed values");
+                    let bytes=committed_bytes.as_ref().expect("committed bytes");
+                    let stats=committed_stats.as_ref().expect("committed statistics");
+                    let summary=flat*COMMIT_STATISTICS+endpoint_field*ENDPOINT_STATISTICS;
+                    let token=values[flat*5+endpoint_field+1] as usize;let byte=bytes[flat*4+endpoint_field] as usize;
                     debug_assert!(token<=t&&byte<context.byte_classes);
                     tokens[base]=token;offsets[base]=byte;legal[base]=token!=t;
                     initial_logs[base]=if stats[summary]==0.0 {log_zero}else{stats[summary].ln()};
                     initial_none[role*2+side]=if stats[summary+3]==0.0 {log_zero}else{stats[summary+3].ln()};
                 }
-                continue;
             }
-            for side in 0..2 {if observed[flat*4+field+side]>0.5 {
-                let point=endpoint(owner,field+side);let base=(role*2+side)*8;
-                tokens[base]=point.token;offsets[base]=point.byte_offset;legal[base]=point.token!=t;
-                initial_logs[base]=if point.token==t {log_zero} else {0.0};
-                initial_none[role*2+side]=if point.token==t {0.0} else {log_zero};
-            }}
         }
         let mut token_logs=float(initial_logs,[endpoints,8],&device);
         let mut none_logs=float(initial_none,[endpoints,1],&device);
@@ -408,7 +411,7 @@ impl BoundaryCandidates {
             let mut active=Vec::with_capacity(scored);let mut queries=Vec::with_capacity(scored);let mut source_rows=Vec::with_capacity(scored);
             for (role,&full) in result.scored_roles.iter().enumerate() {
                 let owner=&result.owners[full];let first=field_of(owner.role);let flat=owner.row*q+owner.query;
-                if field>=first&&field<first+2&&observed[flat*4+field]<0.5&&!retained_role(owner) {
+                if field>=first&&field<first+2&&observed[flat*4+field]<0.5&&!committed_endpoint(owner,field) {
                     active.push((role*2+field-first) as i32);queries.push(flat as i32);source_rows.push((owner.row*width) as i32);
                 }
             }
@@ -421,8 +424,7 @@ impl BoundaryCandidates {
             let logits=token_log_marginals[field].clone().reshape([b*q,width]).select(0,indices.clone())
                 .mask_fill(outside.clone(),f32::NEG_INFINITY);
             let absent=logits.clone().max_dim(1).equal_elem(f32::NEG_INFINITY).expand([n,width]);
-            let probabilities=softmax(logits.mask_fill(absent.clone(),0.0),1).mask_where(absent,
-                state.token[field].clone().reshape([b*q,width]).select(0,indices.clone()));
+            let probabilities=softmax(logits.mask_fill(absent.clone(),0.0),1).mask_fill(absent,0.0);
             result.token_probabilities[field]=result.token_probabilities[field].clone().reshape([b*q,width])
                 .select_assign(0,indices.clone(),probabilities.clone(),IndexingUpdateOp::Assign).reshape([b,q,width]);
             let (rank_values,rank_tokens)=probabilities.clone().slice([0..n,0..t])
@@ -471,15 +473,16 @@ impl BoundaryCandidates {
             }}
             integer_offset+=2*len;value_offset+=len;
         }
-        if let Some(stats)=&retained_stats {
+        if let Some(stats)=&committed_stats {
             let mut indices=Vec::new();let mut probabilities=Vec::new();let mut entropies=Vec::new();
             for (role,&full) in result.scored_roles.iter().enumerate() {
-                let owner=&result.owners[full];if !retained_role(owner){continue;}
-                let flat=owner.row*q+owner.query;let first=field_of(owner.role);
+                let owner=&result.owners[full];let flat=owner.row*q+owner.query;let first=field_of(owner.role);
                 for side in 0..2 {
-                    indices.push((role*2+side) as i32);let summary=flat*72+12+(first+side)*12;
-                    probabilities.extend(std::iter::repeat_n(stats[summary+6],8));
-                    entropies.extend(std::iter::repeat_n(stats[summary+8],8));
+                    if !committed_endpoint(owner,first+side) {continue;}
+                    indices.push((role*2+side) as i32);
+                    let summary=flat*COMMIT_STATISTICS+(first+side)*ENDPOINT_STATISTICS;
+                    probabilities.extend(std::iter::repeat_n(stats[summary+4],8));
+                    entropies.extend(std::iter::repeat_n(stats[summary+6],8));
                 }
             }
             if !indices.is_empty() {
@@ -508,8 +511,8 @@ impl BoundaryCandidates {
                 let raw=context.raw_offset(owner.row,start).zip(context.raw_offset(owner.row,end));
                 let own=|token:usize|context.token_offsets[owner.row].get(token).and_then(Option::as_ref)
                     .is_some_and(|token|token.document==owner.document);
-                let allowed=!is_none&&(!retained_role(owner)||option==0)&&legal[si]&&legal[ei]
-                    &&(retained_role(owner)||start.token<=end.token)
+                let allowed=!is_none&&(!committed_role(owner)||option==0)&&legal[si]&&legal[ei]
+                    &&(committed_role(owner)||start.token<=end.token)
                     &&own(start.token)&&own(end.token)&&raw.is_some_and(|span|span.0<span.1&&overlaps_source(owner,span));
                 if allowed {spans[option]=raw;}valid[option]=allowed||is_none;
                 if !is_none {option_tokens[option]=[start.token,end.token];}
@@ -630,8 +633,8 @@ impl BoundaryPairScorer {
     }
 
     pub fn candidates(&self,head:&PointerHead,context:&SourcePointerContext,state:&PointerState,step:&PointerStepOutput,
-        token_log_marginals:&[Tensor<3>;4],retained:Option<&RetainedAnswer>)->BoundaryCandidates {
-        BoundaryCandidates::prepare(Some(head),context,state,step,Some(token_log_marginals),retained)
+        token_log_marginals:&[Tensor<3>;4],commit:Option<&CommitState>)->BoundaryCandidates {
+        BoundaryCandidates::prepare(Some(head),context,state,step,Some(token_log_marginals),commit)
     }
 
 
@@ -1179,7 +1182,7 @@ mod tests {
     }
 
     #[test]
-    fn zero_mass_boundary_conditionals_keep_previous_tokens_and_finite_gradients_cpu() {
+    fn zero_mass_boundary_conditionals_stay_absent_with_finite_gradients_cpu() {
         use crate::joint_circuit::{CircuitEvidence,JointCircuitConfig};
         let device=Device::ndarray().autodiff();
         let (scorer,head,context,mut state,mut step,source)=fixture(&device);
@@ -1190,10 +1193,10 @@ mod tests {
         let model=JointCircuitConfig::new(4,3).with_states(2).init(&device);
         let tables=model.endpoint_tables(&context);
         let valid=float(vec![1.0,1.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[3,4],&device);
-        let circuit=model.call(step.hidden.clone(),step.annotations.relation.clone(),&step.pointers.token,&tables,&valid);
         let mut known=vec![false;3*4*5];known[1]=true;
         let mut values=vec![0;known.len()];values[1]=1;
         let evidence=CircuitEvidence::from_host(values,known,3,4,&device);
+        let circuit=model.call(step.hidden.clone(),step.annotations.relation.clone(),&step.pointers.token,&tables,&valid,&evidence);
         let (_,conditional)=circuit.conditional_log_marginals(&evidence,true);
         assert!(host_float(&conditional[1].clone().slice([0..1,0..1])).iter().all(|&value|value==f32::NEG_INFINITY));
         let candidates=scorer.candidates(&head,&context,&state,&step,&conditional,None);
@@ -1201,8 +1204,8 @@ mod tests {
         for field in 0..4 {
             let actual=&candidates.token_probabilities[field];
             assert!(host_float(actual).iter().all(|value|value.is_finite()));
-            if field>0 {assert_eq!(host_float(&actual.clone().slice([0..1,0..1])),
-                host_float(&state.token[field].clone().slice([0..1,0..1])));}
+            if field>0 {assert_eq!(host_float(&actual.clone().slice([0..1,0..1])),vec![0.0;9],
+                "undefined conditionals cannot reuse a previous distribution");}
             assert_eq!(host_float(&actual.clone().slice([0..1,1..2])),
                 host_float(&softmax(conditional[field].clone().slice([0..1,1..2]),2)),
                 "positive-mass candidate rows must remain bit-identical");
@@ -1217,7 +1220,9 @@ mod tests {
             host_float(&scorer.score_projection.weight.val().grad(&gradients).unwrap())] {
             assert!(gradient.iter().all(|value|value.is_finite()));
         }
-        for field in 1..4 {assert!(host_float(&state.token[field].grad(&gradients).unwrap()).iter().all(|value|value.is_finite()));}
+        for field in 1..4 {if let Some(gradient)=state.token[field].grad(&gradients) {
+            assert!(host_float(&gradient).iter().all(|&value|value==0.0));
+        }}
     }
 
     #[test]
@@ -1685,7 +1690,6 @@ mod tests {
     #[test]
     fn exp004_boundary_provided_onehot_features_and_gradients_are_finite_cpu() {
         use crate::learned_output::probability_entropy;
-        use crate::remask::{RemaskFrame,observed_fields};
         let device=Device::ndarray().autodiff();
         let (_,_,context,_,step,source)=fixture(&device);
         let point=|token,byte_offset|Some(PointerEndpoint{token,byte_offset});
@@ -1705,18 +1709,17 @@ mod tests {
         assert!(source_features.iter().all(|value|value.is_finite()));
         assert_eq!(&source_features[4..8],&[0.0;4],"observed NONE has an empty source mean");
         let valid=float(context.slot_documents.iter().flat_map(|row|row.iter().map(|doc|if doc.is_some(){1.0}else{0.0})).collect(),[3,4],&device);
-        let decoded=Tensor::cat(vec![step.annotations.relation.clone().argmax(2),
-            step.pointers.token[0].clone().argmax(2),step.pointers.token[1].clone().argmax(2),
-            step.pointers.token[2].clone().argmax(2),step.pointers.token[3].clone().argmax(2)],2);
-        let frame=RemaskFrame::from_output(&step,&state,0,context.none,&valid,&decoded);
-        let features=frame.features(None,&observed_fields(&state));
-        assert!(host_float(&features).iter().all(|value|value.is_finite()),"actual Remask features at fixed points");
+        let byte_values=Tensor::<1,Int>::arange(0..context.byte_classes as i64,&device)
+            .reshape([1,1,context.byte_classes]).expand([3,4,context.byte_classes]);
+        let bytes=byte_values.equal(state.observed_offsets.clone().slice([0..3,0..4,0..1]).expand([3,4,context.byte_classes]))
+            .float().mask_fill(valid.clone().lower_elem(0.5).unsqueeze_dim(2),0.0).require_grad();
+        let features=crate::commitment::writing_statistics(&state.token[0],&bytes,&state.token[0].clone().argmax(2),context.none);
+        assert!(host_float(&features).iter().all(|value|value.is_finite()),"writing summaries at supplied point values are finite");
         let point_entropies:Vec<_>=candidates.token_probabilities.iter().map(|probability|
             probability_entropy(probability.clone().reshape([12,context.none+1]))
         ).collect();
         for entropy in &point_entropies {assert_eq!(host_float(entropy),vec![0.0;12]);}
         // Real fixed-byte distributions include both one-hot rows and all-zero padded rows.
-        let bytes=frame.factors[2].clone().inner().autodiff().require_grad();
         let byte_entropy=probability_entropy(bytes.clone().reshape([12,context.byte_classes]));
         assert_eq!(host_float(&byte_entropy),vec![0.0;12]);
         let byte_log_input=bytes.clone().reshape([12,context.byte_classes]);
@@ -1724,7 +1727,7 @@ mod tests {
         assert!(host_float(&byte_log_feature).iter().all(|value|value.is_finite()));
         let real_rows=int(vec![0,1,4],[3],&device);
         let entropy_loss=Tensor::cat(point_entropies.into_iter().map(|entropy|entropy.select(0,real_rows.clone())).collect(),0).sum();
-        let loss=features.sum()+entropy_loss+byte_entropy.select(0,real_rows.clone()).sum()
+        let loss=entropy_loss+byte_entropy.select(0,real_rows.clone()).sum()
             +byte_log_feature.reshape([12,context.byte_classes]).select(0,real_rows).sum()+output.selected_span_features.sum();
         assert!(host_float(&loss)[0].is_finite());
         let gradients=loss.backward();

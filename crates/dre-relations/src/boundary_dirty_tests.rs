@@ -1,7 +1,7 @@
 use super::*;
 use crate::plan::SlotPlan;
 use crate::pointer::{PointerLogits,PointerTargets,SourcePointerDocument};
-use crate::state::{DenoiseSchedule,StepOutput};
+use crate::state::StepOutput;
 use burn::module::Param;
 use dre_core::DocumentLayout;
 
@@ -126,20 +126,15 @@ fn exp004_pointer_inactive_visibility_and_observed_operands_are_selected_cpu() {
             Some(PointerEndpoint{token,byte_offset:0}),Some(PointerEndpoint{token,byte_offset:end})];
     }
     let state=PointerState::initial(&context,&observed).unwrap();
-    let raw: [Tensor<3>;4]=std::array::from_fn(|_|Tensor::zeros([3,4,9],&device)
-        .mask_fill(context.query_missing.clone().bool_not(),f32::NAN).inner().autodiff().require_grad());
-    let output=PointerLogits{token:raw.clone(),byte:std::array::from_fn(|_|Tensor::zeros([3,4,3],&device)),
-        byte_queries:std::array::from_fn(|_|Tensor::zeros([3,4,4],&device))};
-    let updated=state.update(&output,&DenoiseSchedule{steps:8,eta:0.5,temperature:1.0,slot_chunk:4});
-    let anchor=Tensor::<1>::ones([1],&device).require_grad();let mut loss=anchor.clone();
-    for field in 0..4 {
-        let selected=updated.token[field].clone().mask_fill(context.query_missing.clone(),0.0);
-        assert!(host_float(&selected).iter().all(|value|value.is_finite()));
-        close(host_float(&selected),host_float(&state.token[field].clone().mask_fill(context.query_missing.clone(),0.0)));
-        loss=loss+selected.sum();
-    }
-    let gradients=loss.backward();assert_eq!(host_float(&anchor.grad(&gradients).unwrap()),vec![1.0]);
-    for field in raw {assert!(host_float(&field.grad(&gradients).unwrap()).iter().all(|&value|value==0.0));}
+    let supplied=head.fields(&state,&context);
+    let mut commit=crate::CommitState::empty(3,4,&device);
+    commit.known=boolean(vec![true;3*4*5],[3,4,5],&device);
+    commit.values=Tensor::full([3,4,5],context.none as i64,&device);
+    let committed=head.fields_committed(&state,&context,&commit);
+    close(host_float(&committed.0),host_float(&supplied.0));
+    close(host_float(&committed.1),host_float(&supplied.1));
+    assert!(host_float(&committed.0).iter().chain(&host_float(&committed.1)).all(|value|value.is_finite()),
+        "supplied exact bytes and values take priority over conflicting model commitments");
 }
 
 #[test]
@@ -177,10 +172,11 @@ fn exp004_pointer_zero_weight_dirty_logits_have_zero_gradients_cpu() {
     let gradients=loss.backward();let other_gradients=other.backward();
     close(host_float(&a.values.grad(&gradients).unwrap()),host_float(&b.values.grad(&other_gradients).unwrap()));
     for field in 0..4 {
-        let token=host_float(&bt[field].grad(&other_gradients).unwrap());let bytes=host_float(&bb[field].grad(&other_gradients).unwrap());
-        assert!(token.iter().chain(&bytes).all(|value|value.is_finite()));
-        assert!(token[9..].iter().chain(&bytes[4..]).all(|&value|value==0.0));
-        close(host_float(&at[field].grad(&gradients).unwrap()),token);
+        assert!(at[field].grad(&gradients).is_none()&&bt[field].grad(&other_gradients).is_none(),
+            "conditional byte supervision has no independent token CE");
+        let bytes=host_float(&bb[field].grad(&other_gradients).unwrap());
+        assert!(bytes.iter().all(|value|value.is_finite()));
+        assert!(bytes[4..].iter().all(|&value|value==0.0));
         close(host_float(&ab[field].grad(&gradients).unwrap()),bytes);
     }
 }

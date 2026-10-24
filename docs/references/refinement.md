@@ -1,3 +1,10 @@
+> **Historical A3 behavior, not the current native model.** The v6/K64 cutover removes
+> `RefinementDecider`, retained markers, reversible actions, their objectives and the
+> writing-call relation posterior. Current inference uses exact joint sampling and
+> absorbing fieldwise commitment; see [joint_circuit.md](joint_circuit.md) and
+> [a5_mentions_first.md](a5_mentions_first.md). The descriptions and results below are
+> retained solely as history; old bundles cannot load as native v6.
+
 # Retained answers and outcome-trained remasking
 
 ## Status and scope

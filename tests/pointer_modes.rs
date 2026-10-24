@@ -1,6 +1,5 @@
 //! EXP-004 immutable mixed-script inference acceptance. Run only on the Spark GPU.
-#[path = "common/output.rs"]
-mod output;
+use super::output;
 use diffusion_relation_extractor::{EntityMentions,Extractor,OntologyConfig,RelationExtractorConfig,SpanInput,TextConfig,fixture_tokenizer_config};
 use diffusion_relation_extractor::extract::{ExtractionMode,verify_grounding};
 use dre_core::gpu_device;
@@ -22,7 +21,7 @@ fn exp004_mode_separation_gpu() {
     let device=gpu_device();device.seed(191);
     let mut model=config.init(&device).unwrap();
     let labels=config.ontology.labels.len();let nr=config.no_relation_label();
-    let mut bias=vec![0.0;labels];bias[nr]=8.0;
+    let mut bias=vec![-1000.0;labels];bias[1]=1000.0;bias[nr]=-1000.0;
     output::set_output_biases(&mut model,&bias,&device);
     let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
     extractor.capture_diagnostics=true;
@@ -31,7 +30,7 @@ fn exp004_mode_separation_gpu() {
     let provided=extractor.extract_mode("mixed",text.as_bytes(),Some(&mentions),ExtractionMode::ProvidedEntities).unwrap();
     assert_eq!(provided.mode,ExtractionMode::ProvidedEntities);
     assert_eq!(provided.output.entities.len(),2);
-    assert_eq!(provided.output.relations.len(),2,"Fact acceptance overrides the dominant NO_RELATION posterior");
+    assert_eq!(provided.output.relations.len(),2,"the supported positive label commits on the first supplied-entity call");
     for slot in &provided.slots{
         assert_eq!(slot.boundary_probabilities,[1.0;2],"observed spans are not learned confidence estimates");
         assert_eq!(slot.boundary_none_probabilities,[0.0;2]);
@@ -42,7 +41,7 @@ fn exp004_mode_separation_gpu() {
     assert_eq!(proposed.output_diagnostics.queries,extractor.config.denoiser.source_queries.count(proposed.input_ids.len()) as u64);
     assert!(!proposed.step_checks.is_empty());
     assert!(proposed.slots.iter().all(|slot|(0.0..=1.0).contains(&slot.fact_probability)));
-    assert_eq!(proposed.diagnostics.as_ref().unwrap().fact_probabilities.len(),proposed.output_diagnostics.queries as usize);
+    assert_eq!(proposed.diagnostics.as_ref().unwrap().fact_probabilities.len(),proposed.terminal_fact_probabilities.len());
     assert_eq!(extractor.report(text.as_bytes(),&proposed).mode,ExtractionMode::ProposedEntities);
     assert_eq!(provided.input_ids,proposed.input_ids);
     for result in [&provided,&proposed] {

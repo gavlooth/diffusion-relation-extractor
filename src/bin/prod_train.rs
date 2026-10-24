@@ -139,13 +139,13 @@ fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args.first().is_some_and(|arg|arg=="--import-v4") {
         if args.len()!=3 {
-            eprintln!("usage: prod_train --import-v4 SOURCE_BUNDLE NEW_OUTPUT");
+            eprintln!("usage: prod_train --import-v4 IMMUTABLE_A4_STEP8700 NEW_OUTPUT");
             return ExitCode::from(2);
         }
         return match diffusion_relation_extractor::train::production_import::import_v4_bundle(
             Path::new(&args[1]),Path::new(&args[2]),&burn::prelude::Device::default().autodiff()) {
             Ok(report)=>{println!("{}",serde_json::to_string_pretty(&report).expect("import report serializes"));ExitCode::SUCCESS}
-            Err(error)=>{eprintln!("v4 mentions-first import failed: {error}");ExitCode::FAILURE}
+            Err(error)=>{eprintln!("A4 step-8700 to A5 Codpula v6/K64 import failed: {error}");ExitCode::FAILURE}
         };
     }
     if args.first().is_some_and(|arg|arg=="--import-v3") {

@@ -1,4 +1,4 @@
-//! The assembled extractor, including the five jointly learned output and refinement modules.
+//! The assembled extractor, including the joint circuit and learned extraction heads.
 
 use burn::module::ParamId;
 use burn::prelude::*;
@@ -9,7 +9,6 @@ use dre_relations::{
     SparseGlobalAttention1, SparseGlobalAttention2,
     BoundaryPairScorer, FactOutputDecider, DuplicateFactDetector, SameEntityLinker, SameEntityLinkerConfig,
 };
-use dre_relations::remask::RefinementDecider;
 use serde::Serialize;
 
 use crate::config::{ConfigError, RelationExtractorConfig};
@@ -29,7 +28,6 @@ pub struct RelationExtractor {
     pub fact_output_decider: FactOutputDecider,
     pub duplicate_fact_detector: DuplicateFactDetector,
     pub same_entity_linker: SameEntityLinker,
-    pub refinement_decider: RefinementDecider,
     pub mention_head: Option<dre_relations::mention_head::MentionHead>,
 }
 
@@ -40,8 +38,6 @@ pub struct ParameterInventory {
     pub pairs: usize,
     pub baseline: usize,
     pub denoiser: usize,
-    /// Included in `denoiser`; exposed separately so refinement capacity is auditable.
-    pub retained_context_markers: usize,
     /// Included in `denoiser`; the normalized joint annotation distribution.
     pub joint_circuit: usize,
     pub energy: usize,
@@ -49,7 +45,6 @@ pub struct ParameterInventory {
     pub fact_output_decider: usize,
     pub duplicate_fact_detector: usize,
     pub same_entity_linker: usize,
-    pub refinement_decider: usize,
     pub mention_head: usize,
     pub learned_output_total: usize,
     pub total: usize,
@@ -69,7 +64,6 @@ impl RelationExtractorConfig {
             fact_output_decider: FactOutputDecider::new(self.denoiser.hidden,self.denoiser.labels,device),
             duplicate_fact_detector: DuplicateFactDetector::new(self.denoiser.hidden,self.denoiser.labels,device),
             same_entity_linker: SameEntityLinkerConfig::new().with_source_hidden(self.denoiser.hidden).init(device),
-            refinement_decider: RefinementDecider::new(self.denoiser.hidden,self.denoiser.max_refinement_steps,device),
             mention_head: self.mention_head.as_ref().map(|config|config.init(device)),
         })
     }
@@ -86,13 +80,12 @@ impl RelationExtractor {
         let fact_output_decider=self.fact_output_decider.num_params();
         let duplicate_fact_detector=self.duplicate_fact_detector.num_params();
         let same_entity_linker=self.same_entity_linker.num_params();
-        let refinement_decider=self.refinement_decider.num_params();
         let mention_head=self.mention_head.as_ref().map_or(0,Module::num_params);
-        let learned_output_total=boundary_pair_scorer+fact_output_decider+duplicate_fact_detector+same_entity_linker+refinement_decider;
-        ParameterInventory {encoder,pairs,baseline,denoiser,retained_context_markers:self.denoiser.retained_markers.num_params(),
+        let learned_output_total=boundary_pair_scorer+fact_output_decider+duplicate_fact_detector+same_entity_linker;
+        ParameterInventory {encoder,pairs,baseline,denoiser,
             joint_circuit:self.denoiser.joint_circuit.num_params(),
             energy,boundary_pair_scorer,fact_output_decider,duplicate_fact_detector,same_entity_linker,
-            refinement_decider,mention_head,learned_output_total,total:encoder+pairs+baseline+denoiser+energy+learned_output_total+mention_head}
+            mention_head,learned_output_total,total:encoder+pairs+baseline+denoiser+energy+learned_output_total+mention_head}
     }
 
     /// Parameter ids of every Lngram n-gram table (trained with their own learning-rate multiplier and decay).
@@ -154,8 +147,8 @@ mod tests {
         assert_eq!(inventory.total,model.num_params());
         assert_eq!(inventory.total,inventory.encoder+inventory.pairs+inventory.baseline+inventory.denoiser
             +inventory.energy+inventory.learned_output_total+inventory.mention_head);
-        assert_eq!(inventory.refinement_decider,512*(config.denoiser.hidden+118+512)
-            +512+2*512+512*512+512+2*512+512*8+512*20+20);
+        let production_circuit=dre_relations::joint_circuit::JointCircuitConfig::new(512,942).with_states(64).init(&Device::ndarray());
+        assert_eq!(production_circuit.num_params(),372_224);
     }
 }
 
@@ -165,10 +158,10 @@ mod a5_identity_tests {
     use dre_relations::{Candidates,DocumentEntities,Entity,SlotPlan,TokenSpan,SourcePointerContext};
     use dre_relations::pointer::{PointerState,SourcePointerDocument};
     use dre_relations::diffusion_scheduler::RefinementWindow;
-    use dre_relations::joint_circuit::GoldCombinations;
+    use dre_relations::joint_circuit::JointGoldEvents;
 
     #[test]
-    fn a5_encoder_only_growth_preserves_a4_relation_outputs_and_coupling_loss_cpu() {
+    fn a5_encoder_only_growth_preserves_diagnostic_relation_outputs_and_joint_nll_cpu() {
         let device=Device::ndarray();device.seed(20261028);
         let mut config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("fixture.model".into(),"a".repeat(64),32),
             crate::OntologyConfig::synthetic());
@@ -180,8 +173,8 @@ mod a5_identity_tests {
         let before=original.encode(&input,&layout);let after=grown.encode(&input,&layout);
         let close=|left:Vec<f32>,right:Vec<f32>| {
             assert_eq!(left.len(),right.len());
-            for (reference,actual) in left.into_iter().zip(right) {
-                assert!((actual-reference).abs()<=1e-6+1e-5*reference.abs());
+            for (index,(reference,actual)) in left.into_iter().zip(right).enumerate() {
+                assert!((actual-reference).abs()<=1e-6+1e-5*reference.abs(),"{index}: {actual} != {reference}");
             }
         };
         close(before.h_early.to_data().try_to_vec_as::<f32>().unwrap(),after.h_early.to_data().try_to_vec_as::<f32>().unwrap());
@@ -201,8 +194,9 @@ mod a5_identity_tests {
                 [Some(s[0]),Some(s[1]),Some(o[0]),Some(o[1])]
             }).collect::<Vec<_>>();
             let initial=PointerState::initial(&context,&observed).unwrap();
+            let uniforms:Vec<_>=(0..8).map(|_|Tensor::full([slots.batch,slots.slots_per_row,5],0.5,&device)).collect();
             model.denoiser.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,Some(&initial),&config.schedule(),
-                &model.refinement_decider,config.no_relation_label(),RefinementWindow::full(8),None,|_|{})
+                config.no_relation_label(),RefinementWindow::full(8),&uniforms,None,|_|{})
         };
         let old=run(&original,before);let new=run(&grown,after);
         for (old,new) in old.rounds.iter().zip(&new.rounds) {
@@ -210,11 +204,16 @@ mod a5_identity_tests {
             close(old.output.annotations.evidence_start.to_data().try_to_vec_as::<f32>().unwrap(),new.output.annotations.evidence_start.to_data().try_to_vec_as::<f32>().unwrap());
             close(old.output.annotations.evidence_end.to_data().try_to_vec_as::<f32>().unwrap(),new.output.annotations.evidence_end.to_data().try_to_vec_as::<f32>().unwrap());
         }
-        let gold=GoldCombinations::from_host(vec![0,1],vec![1,0,0,1,1,2,1,1,0,0],vec![0,1],2,&device);
+        // Pair endpoints are supplied evidence, including their exact token aliases, not gold targets.
+        let gold=JointGoldEvents::from_host(vec![0,1],vec![1,0,0,0,0,2,0,0,0,0],vec![0,1],
+            vec![true,false,false,false,false].repeat(2),2,&device);
         let old=old.rounds.last().unwrap();let new=new.rounds.last().unwrap();
-        let (old_loss,old_groups)=old.circuit.coupling_loss_from_call(&gold,&old.supplied);
-        let (new_loss,new_groups)=new.circuit.coupling_loss_from_call(&gold,&new.supplied);
+        let (old_loss,old_groups)=old.circuit.joint_nll_from_call(&gold,&old.supplied);
+        let (new_loss,new_groups)=new.circuit.joint_nll_from_call(&gold,&new.supplied);
         assert_eq!((old_groups,new_groups),(2,2));
-        close(old_loss.to_data().try_to_vec_as::<f32>().unwrap(),new_loss.to_data().try_to_vec_as::<f32>().unwrap());
+        let old_loss=old_loss.to_data().try_to_vec_as::<f32>().unwrap();
+        let new_loss=new_loss.to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(old_loss.iter().chain(&new_loss).all(|value|value.is_finite()),"supported pair events have finite NLL");
+        close(old_loss,new_loss);
     }
 }

@@ -1,5 +1,7 @@
 # Multilingual Diffusion Relation Extractor
 
+> **Historical architecture record through A4.** The A2–A4 controller, objective, call-count and checkpoint descriptions below are superseded, not native runtime options. The current v6/K64 A5 contract is [`references/joint_circuit.md`](references/joint_circuit.md) and [`references/a5_mentions_first.md`](references/a5_mentions_first.md); it takes precedence over those historical sections. Unchanged source-grounding and extraction-task requirements remain applicable.
+
 **Engineering architecture specification — v1.3, agent-locked (14 October 2026)**  
 **Amendment:** v1.3 = v1.2 plus the **normative** correction [`SPEC_v1_3_correction.md`](SPEC_v1_3_correction.md): encoder stages **6 and 11** become hybrid **local-window + 16 global relay** sparse attention; no 16th stage is added. Where v1.2 text conflicted with the correction, this file carries the corrected text.  
 **Recorded deviation EXP-004 (approved by the user, 18 October 2026; record in `PLAN.md` §3):** subject/object pointers no longer select entries of a proposed span bank. `pointer_candidates` changes from `existing_source_span_bank_only` to `any_source_byte_boundary`: each relation query points at a start and an end boundary anywhere in the source document (§6.2.1). The span proposer, its trainable scorer, the 64/96 candidate cap and the old masked-pointer mode are removed. The provided-entities mode is unchanged.  

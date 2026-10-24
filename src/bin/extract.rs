@@ -142,6 +142,12 @@ mod tests{
     use super::*;
     fn args(values:&[&str])->impl Iterator<Item=String>{values.iter().map(|value|(*value).to_owned()).collect::<Vec<_>>().into_iter()}
     #[test]
+    fn explicit_source_identity_is_preserved_for_replay(){
+        let options=parse(args(&["--bundle","bundle","--input","document.txt","--source-id","roundtrip"])).unwrap();
+        assert_eq!(options.source_id.as_deref(),Some("roundtrip"));
+        assert_eq!(options.input,Some(PathBuf::from("document.txt")));
+    }
+    #[test]
     fn exp004_cli_has_only_energy_control_and_no_hard_rule_override(){
         assert_eq!(parse(args(&["--bundle","bundle","--energy","off"])).unwrap().energy,Some(false));
         assert_eq!(parse(args(&["--bundle","bundle","--energy","on"])).unwrap().energy,Some(true));
