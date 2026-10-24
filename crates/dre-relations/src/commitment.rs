@@ -67,6 +67,13 @@ impl CommitState {
         self.statistics=self.statistics.clone().mask_where(mask,detached);
         self.known=self.known.clone().bool_or(write);
     }
+    /// Supplied endpoints cannot be candidates, so their byte/statistic tensors stay unchanged.
+    pub(crate) fn write_relation(&mut self,proposed:&Tensor<3,Int>,selected:&Tensor<3,Bool>,round:usize) {
+        let write=selected.clone().bool_and(self.known.clone().bool_not());
+        self.values=self.values.clone().mask_where(write.clone(),proposed.clone());
+        self.rounds=self.rounds.clone().mask_fill(write.clone(),(round+1) as i64);
+        self.known=self.known.clone().bool_or(write);
+    }
 }
 
 /// All scores use one unchanged candidate set; no sequential acceptance/replacement exists.

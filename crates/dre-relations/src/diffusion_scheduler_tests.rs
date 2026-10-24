@@ -132,10 +132,10 @@ fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:boo
             assert_eq!(readout.committed.clone().slice([0..1,0..1]).int().sum().into_scalar::<i64>(),0);
         }
         for tensor in [&readout.output.hidden,&readout.output.annotations.relation,&readout.annotations.relation,
-            &readout.annotations.evidence_start,&readout.annotations.evidence_end,&readout.pointers.visibility,&readout.conditional_relation] {
+            &readout.annotations.evidence_start,&readout.annotations.evidence_end,&readout.pointers.visibility,readout.conditional_relation()] {
             values.push(host(tensor));
         }
-        for field in 0..4 {values.push(host(&readout.conditional_tokens[field]));values.push(host(&readout.pointers.token[field]));}
+        for field in 0..4 {values.push(host(&readout.conditional_tokens()[field]));values.push(host(&readout.pointers.token[field]));}
         decisions.extend([ints(&readout.proposals),ints(&readout.commit.values),ints(&readout.commit.rounds),
             ints(&readout.committed.clone().int()),ints(&readout.candidates.clone().int())]);
         let labels=ints(&readout.commit.values);let known=ints(&readout.commit.known.clone().int());
@@ -183,4 +183,150 @@ fn neural_temperature_is_applied_before_circuit_normalization_only_cpu() {
     let actual=refinement_transition_window(&state,&pointers,output,&mut CommitState::empty(2,2,&device),&f.context,&f.model,&tables,
         &supplied,&schedule,0,&f.slots.slot_valid,0,draw,false,RefinementWindow::full(10));
     assert_eq!(ints(&actual.proposals),ints(&expected.values));
+}
+
+struct CachedRun {
+    values:Vec<Vec<f32>>,decisions:Vec<Vec<i64>>,gradients:Vec<Vec<f32>>,next_random:Vec<f32>,
+    forward_steps:u64,loss_steps:u64,
+}
+fn cached_rollout_run(device:&Device,optimized:bool,spans_only:bool)->CachedRun {
+    device.seed(20261024);let mut f=fixture(device);
+    let source=f.context.h_final.clone().require_grad();let [b,_,h]=source.dims();
+    f.context.values=Tensor::cat(vec![source.clone(),f.model.pointer_head.none.val().reshape([1,1,h]).expand([b,1,h])],1);
+    struct Initialize;impl ModuleVisitor for Initialize {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {let _=param.val();}
+    }
+    f.model.visit(&mut Initialize);device.seed(8271);
+    let observed=if spans_only {vec![[None;4];4]}else{observations()};
+    let window=if spans_only {RefinementWindow {first_round:0,end_round:3,spans_only:true}}
+        else{RefinementWindow {first_round:3,end_round:10,spans_only:false}};
+    let draws=uniforms(device,window.len());
+    let before=burn::backend::autodiff::profile::registration_counts().0;
+    let rounds=if optimized {
+        let inputs=QueryForwardInputs {plan:&f.plan,slots:&f.slots,pairs:&f.pairs,cache:&f.cache,
+            context:&f.context,observed:&observed,proposal_uniforms:&draws};
+        let config=DenoiserTrainingConfig::new().with_detach_between_steps(true);
+        if spans_only {f.model.joint_query_forward_window(inputs,&f.schedule,&config,0,window,None).unwrap().rounds}
+        else{f.model.joint_query_forward_supplied_window(inputs,&f.schedule,&config,0,window,None,None).unwrap().rounds}
+    }else{
+        let mut pointers=PointerState::initial(&f.context,&observed).unwrap();
+        let supplied=pointers.circuit_evidence(&f.slots.slot_valid);
+        let tables=f.model.joint_circuit.endpoint_tables(&f.context);
+        let mut annotations=SoftState::initial(&f.plan,&f.slots,3,None,device);
+        annotations.step=annotations.step.add_scalar(window.first_round as i64);
+        let mut commit=CommitState::empty(2,2,device);let mut rounds=Vec::new();
+        for round in window.first_round..window.end_round {
+            let output=f.model.step_pointer_committed(&f.pairs,&f.cache,&f.slots,&annotations,&pointers,&f.context,&commit,1);
+            // The original circuit rebuilt its relation transform on every call.
+            let tables=tables.clone();
+            let next=refinement_transition_window(&annotations,&pointers,output,&mut commit,&f.context,&f.model,&tables,
+                &supplied,&f.schedule,0,&f.slots.slot_valid,round,&draws[round-window.first_round],true,window);
+            annotations=next.annotations.clone();pointers=next.pointers.clone();rounds.push(next);
+        }
+        rounds
+    };
+    let after_forward=burn::backend::autodiff::profile::registration_counts().0;
+    let known=if spans_only {[false,true,true,true,true]}else{[true,false,false,false,false]};
+    let events=JointGoldEvents::from_host(vec![0,0,1],
+        vec![1,0,1,0,1,2,1,1,0,1,2,2,2,3,3],vec![0,0,1],known.repeat(2),2,device);
+    let coverage=JointGoldEvents::from_host(vec![0,1],vec![0,0,1,0,0,0,2,2,0,0],
+        vec![0,1],[false,true,true,false,false].repeat(2),2,device);
+    let prepared=optimized.then(||rounds[0].circuit.prepare_events(&events,&rounds[0].supplied));
+    let coverage_prepared=(optimized&&spans_only).then(||rounds[0].circuit.prepare_events(&coverage,&rounds[0].supplied));
+    let mut loss=Tensor::zeros([1],device);let mut values=Vec::new();let mut decisions=Vec::new();
+    for round in &rounds {
+        for tensor in [&round.output.hidden,&round.output.annotations.relation,&round.output.annotations.evidence_start,
+            &round.output.annotations.evidence_end,&round.annotations.relation,&round.annotations.visibility,&round.pointers.visibility] {
+            values.push(host(tensor));
+        }
+        for field in 0..4 {
+            for tensor in [&round.output.pointers.token[field],&round.output.pointers.byte[field],
+                &round.output.pointers.byte_queries[field],&round.pointers.token[field]] {values.push(host(tensor));}
+        }
+        if optimized&&!spans_only {assert!(round.conditional_relation.is_none()&&round.conditional_tokens.is_none());}
+        decisions.extend([ints(&round.proposals),ints(&round.committed.clone().int()),ints(&round.candidates.clone().int()),
+            ints(&round.commit.values),ints(&round.commit.bytes),ints(&round.commit.rounds)]);
+        let nll=if let Some(events)=&prepared {round.joint_event_nll(events)}
+            else{round.circuit.joint_event_nll(&events,&round.supplied)};
+        loss=loss+nll.sum()/window.len() as f64;
+        if spans_only {
+            let nll=if let Some(events)=&coverage_prepared {round.joint_event_nll(events)}
+                else{round.circuit.joint_event_nll(&coverage,&round.supplied)};
+            loss=loss+nll.sum()/window.len() as f64;
+        }
+    }
+    let after_loss=burn::backend::autodiff::profile::registration_counts().0;
+    let pointers=&rounds[0].pointers;
+    assert_eq!(pointers.host_observations(),Some(observed.as_slice()));
+    let second=pointers.slot_view(0,0..2).slot_view(0,1..2);
+    assert_eq!(second.host_observations(),Some(&observed[1..2]));
+    let reordered=PointerState::cat_rows(&[second,pointers.slot_view(0,0..1)]);
+    assert_eq!(reordered.host_observations(),Some([observed[1],observed[0]].as_slice()));
+    values.push(host(&loss));
+    let next_random=host(&Tensor::<1>::random([8],burn::tensor::Distribution::Uniform(0.0,1.0),device));
+    let gradients=loss.backward();
+    let mut visitor=Gradients {gradients:&gradients,values:vec![host(&source.grad(&gradients).unwrap())]};
+    f.model.visit(&mut visitor);
+    CachedRun {values,decisions,gradients:visitor.values,next_random,
+        forward_steps:after_forward-before,loss_steps:after_loss-after_forward}
+}
+
+#[test]
+fn cached_a5_rounds_preserve_values_gradients_rng_and_commitments_cpu() {
+    let device=Device::ndarray().autodiff();
+    for spans_only in [true,false] {
+        let expected=cached_rollout_run(&device,false,spans_only);
+        let actual=cached_rollout_run(&device,true,spans_only);
+        assert_eq!(actual.decisions,expected.decisions);assert_eq!(actual.next_random,expected.next_random);
+        assert_eq!(actual.values.len(),expected.values.len());
+        for (actual,expected) in actual.values.iter().zip(&expected.values) {
+            assert_eq!(actual.len(),expected.len());
+            for (actual,expected) in actual.iter().zip(expected) {assert_eq!(actual.to_bits(),expected.to_bits());}
+        }
+        assert_eq!(actual.gradients.len(),expected.gradients.len());
+        for (actual,expected) in actual.gradients.iter().zip(&expected.gradients) {close(actual,expected,1e-4);}
+        eprintln!("A5 {} fixture tape steps: forward {} -> {}; joint losses {} -> {}",
+            if spans_only {"source (3 rounds)"}else{"supplied pair (7 rounds)"},
+            expected.forward_steps,actual.forward_steps,expected.loss_steps,actual.loss_steps);
+        if expected.forward_steps>0 {assert!(actual.forward_steps<expected.forward_steps);}
+        if spans_only&&expected.loss_steps>0 {assert!(actual.loss_steps<expected.loss_steps);}
+    }
+}
+
+fn shared_endpoint_tables_run(device:&Device,shared:bool)->(Vec<f32>,Vec<Vec<f32>>) {
+    device.seed(20261029);let mut f=fixture(device);
+    let source=f.context.h_final.clone().require_grad();let [b,_,h]=source.dims();
+    f.context.values=Tensor::cat(vec![source.clone(),f.model.pointer_head.none.val().reshape([1,1,h]).expand([b,1,h])],1);
+    let hidden=Tensor::from_data(TensorData::new(vec![0.1f32;8],[2,2,2]),device);
+    let relation=Tensor::from_data(TensorData::new((0..12).map(|i|i as f32/17.0).collect::<Vec<_>>(),[2,2,3]),device);
+    let token=std::array::from_fn(|field|Tensor::from_data(TensorData::new(
+        (0..20).map(|i|((i+field)%7) as f32/11.0).collect::<Vec<_>>(),[2,2,5]),device));
+    let tables=f.model.joint_circuit.endpoint_tables(&f.context);
+    let empty=CircuitEvidence::empty(2,2,device);
+    let call=f.model.joint_circuit.call(hidden.clone(),relation.clone(),&token,&tables,&f.slots.slot_valid,&empty);
+    let gold=JointGoldEvents::from_host(vec![0,1],vec![1,0,1,0,1,2,2,2,3,3],vec![0,1],vec![true;10],2,device);
+    let source_loss=call.joint_nll_from_call(&gold,&empty).0;
+    let layout=DocumentLayout::packed(vec![vec![1],vec![2,2]],4);
+    let plan=SlotPlan::queries(&layout,&[vec![1],vec![1,1]]).unwrap();let slots=plan.tensors(device);
+    let context=f.context.for_rows_plan(&[1,0],&plan).unwrap();
+    let selected=if shared {call.endpoint_tables(&f.context).for_rows(&[1,0],&context)}
+        else{f.model.joint_circuit.endpoint_tables(&context)};
+    let call=f.model.joint_circuit.call(hidden,relation,&token,&selected,&slots.slot_valid,&empty);
+    let gold=JointGoldEvents::from_host(vec![0,2,3],
+        vec![1,0,0,0,0,1,0,1,0,1,2,2,2,3,3],vec![0,1,2],vec![true;15],3,device);
+    let pair_loss=call.joint_nll_from_call(&gold,&empty).0;
+    let values=host(&(source_loss.clone()+pair_loss.clone()));let gradients=(source_loss+pair_loss).backward();
+    let mut visitor=Gradients {gradients:&gradients,values:vec![host(&source.grad(&gradients).unwrap())]};
+    f.model.visit(&mut visitor);(values,visitor.values)
+}
+
+#[test]
+fn shared_endpoint_tables_preserve_multi_document_reordered_row_gradients_cpu() {
+    let device=Device::ndarray().autodiff();
+    let (expected,expected_gradients)=shared_endpoint_tables_run(&device,false);
+    let (actual,actual_gradients)=shared_endpoint_tables_run(&device,true);
+    assert_eq!(actual.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
+        expected.iter().map(|value|value.to_bits()).collect::<Vec<_>>());
+    assert_eq!(actual_gradients.len(),expected_gradients.len());
+    for (actual,expected) in actual_gradients.iter().zip(&expected_gradients) {close(actual,expected,1e-4);}
 }
