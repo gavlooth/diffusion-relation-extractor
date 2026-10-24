@@ -146,12 +146,12 @@ pub fn binary_bce_soft_f1(logits:Tensor<1>,targets:&KnownBinaryTargets)->BinaryL
     else {prepared.bce_soft_f1(prepared.select_logits(logits))}
 }
 
-/// Contiguous segments retain their input order, including empty documents. CPU sums use
-/// the original ndarray reduction; GPU sums may reassociate within a fixed hardware plane.
-/// The backward gathers one document adjoint per term instead of per-document slice graphs.
+/// Stable document sums. Contiguous segments and grouped original terms keep the same
+/// order within each document; CPU uses the original ndarray reduction in that order.
+/// The backward gathers one document adjoint per original term instead of scatter graphs.
 #[derive(Debug,Clone)]
 pub struct DocumentReduction {
-    offsets:Tensor<1,Int>,owners:Tensor<1,Int>,pub rows:usize,terms:usize,
+    offsets:Tensor<1,Int>,owners:Tensor<1,Int>,indices:Option<Tensor<1,Int>>,pub rows:usize,terms:usize,
 }
 impl DocumentReduction {
     pub fn new(ranges:&[std::ops::Range<usize>],device:&Device)->Self {
@@ -166,13 +166,42 @@ impl DocumentReduction {
         }
         let rows=ranges.len();let terms=owners.len();
         Self {offsets:crate::plan::int(offsets,[rows+1],device),
-            owners:crate::plan::int(owners,[terms],device),rows,terms}
+            owners:crate::plan::int(owners,[terms],device),indices:None,rows,terms}
+    }
+    /// Sort document identities while retaining original term order within each document.
+    /// Each input position is emitted exactly once; owners address the original term axis.
+    pub fn grouped(owners:&[(usize,usize)],device:&Device)->(Vec<(usize,usize)>,Self) {
+        let mut grouped=std::collections::BTreeMap::<(usize,usize),Vec<usize>>::new();
+        for (term,&owner) in owners.iter().enumerate() {grouped.entry(owner).or_default().push(term);}
+        let (documents,groups):(Vec<_>,Vec<_>)=grouped.into_iter().unzip();
+        (documents,Self::from_groups(&groups,device))
+    }
+    fn from_groups(groups:&[Vec<usize>],device:&Device)->Self {
+        let rows=groups.len();let terms=groups.iter().map(Vec::len).sum::<usize>();
+        assert!(rows<=i32::MAX as usize&&terms<=i32::MAX as usize);
+        let mut offsets=Vec::with_capacity(rows+1);let mut indices=Vec::with_capacity(terms);
+        let mut owners=vec![-1;terms];offsets.push(0);
+        for (row,group) in groups.iter().enumerate() {
+            for &term in group {
+                assert!(term<terms,"grouped document indices must address the original term axis");
+                assert_eq!(owners[term],-1,"grouped document indices must be a permutation");
+                owners[term]=row as i32;indices.push(term as i32);
+            }
+            offsets.push(indices.len() as i32);
+        }
+        // There are `terms` distinct, in-range indices, so every original term has one owner.
+        Self {offsets:crate::plan::int(offsets,[rows+1],device),owners:crate::plan::int(owners,[terms],device),
+            indices:Some(crate::plan::int(indices,[terms],device)),rows,terms}
     }
     pub fn sum(&self,terms:Tensor<1>)->Tensor<1> {
         assert_eq!(terms.dims(),[self.terms]);assert_eq!(terms.dtype(),DType::F32);
         if self.terms==0 {return Tensor::zeros([self.rows],&terms.device());}
-        Tensor::from_dispatch(<burn::backend::Dispatch as document_ops::DocumentOps>::document_sum(
-            terms.into_dispatch(),self.offsets.clone().into_dispatch(),self.owners.clone().into_dispatch()))
+        Tensor::from_dispatch(match &self.indices {
+            Some(indices)=><burn::backend::Dispatch as document_ops::DocumentOps>::document_sum_indexed(
+                terms.into_dispatch(),self.offsets.clone().into_dispatch(),indices.clone().into_dispatch(),self.owners.clone().into_dispatch()),
+            None=><burn::backend::Dispatch as document_ops::DocumentOps>::document_sum(
+                terms.into_dispatch(),self.offsets.clone().into_dispatch(),self.owners.clone().into_dispatch()),
+        })
     }
 }
 
@@ -189,10 +218,16 @@ mod document_ops {
     fn sum_meta(_terms:&TensorSpec,offsets:&TensorSpec,_owners:&TensorSpec)->TensorSpec {
         TensorSpec::new(Shape::new([offsets.shape[0]-1]),burn::tensor::DType::F32)
     }
+    fn indexed_meta(_terms:&TensorSpec,offsets:&TensorSpec,_indices:&TensorSpec,_owners:&TensorSpec)->TensorSpec {
+        TensorSpec::new(Shape::new([offsets.shape[0]-1]),burn::tensor::DType::F32)
+    }
     #[backend_extension(Cube,NdArray: cfg(any(test,feature="cpu-oracle")),Autodiff,Fusion)]
     pub(super) trait DocumentOps:Backend {
         #[fusion(meta = sum_meta)]
         fn document_sum(terms:FloatTensor<Self>,offsets:IntTensor<Self>,owners:IntTensor<Self>)->FloatTensor<Self>;
+        #[fusion(meta = indexed_meta)]
+        fn document_sum_indexed(terms:FloatTensor<Self>,offsets:IntTensor<Self>,indices:IntTensor<Self>,
+            owners:IntTensor<Self>)->FloatTensor<Self>;
     }
     #[cube(launch)]
     fn sum_kernel<I:Int>(terms:&View<f32>,offsets:&View<I>,output:&mut View<f32>,
@@ -204,6 +239,22 @@ mod document_ops {
         let end=u32::cast_from(offsets[(row+1)*offsets.stride(0)]) as usize;
         let mut total=0.0f32;
         while term<end {total+=terms[term*terms.stride(0)];term+=lane_width;}
+        if comptime!(lane_width>1) {total=plane_sum(total);}
+        if lane==0 {let destination=row*output.stride(0);output[destination]=total;}
+    }
+    #[cube(launch)]
+    fn sum_indexed_kernel<I:Int>(terms:&View<f32>,offsets:&View<I>,indices:&View<I>,output:&mut View<f32>,
+        #[comptime] lane_width:usize,#[define(I)] _types:ElemType) {
+        let row=CUBE_POS as usize*CUBE_DIM_Y as usize+UNIT_POS_Y as usize;
+        let lane=UNIT_POS_X as usize;
+        if row>=output.shape(0) {terminate!();}
+        let mut position=u32::cast_from(offsets[row*offsets.stride(0)]) as usize+lane;
+        let end=u32::cast_from(offsets[(row+1)*offsets.stride(0)]) as usize;
+        let mut total=0.0f32;
+        while position<end {
+            let term=u32::cast_from(indices[position*indices.stride(0)]) as usize;
+            total+=terms[term*terms.stride(0)];position+=lane_width;
+        }
         if comptime!(lane_width>1) {total=plane_sum(total);}
         if lane==0 {let destination=row*output.stride(0);output[destination]=total;}
     }
@@ -228,6 +279,26 @@ mod document_ops {
             }
             output
         }
+        fn document_sum_indexed(terms:CubeTensor,offsets:CubeTensor,indices:CubeTensor,_owners:CubeTensor)->CubeTensor {
+            let rows=offsets.shape().dims::<1>()[0]-1;
+            let output=Self::float_empty(Shape::new([rows]),&terms.device,burn::tensor::DType::F32.into());
+            if rows>0 {
+                let client=terms.client.clone();let types=dtype_to_storage_type(offsets.dtype);
+                let properties=client.properties();let hardware=&properties.hardware;
+                let (lane_width,cube_dim)=if properties.features.plane.contains(PlaneFeature::Ops)
+                    &&hardware.plane_size_min==hardware.plane_size_max&&hardware.plane_size_max>1 {
+                    (hardware.plane_size_max as usize,CubeDim::new_2d(hardware.plane_size_max,4))
+                }else {(1,CubeDim::new_2d(1,32))};
+                let groups=rows.div_ceil(cube_dim.y as usize);
+                let (max_x,max_y,_)=hardware.max_cube_count;
+                let x=groups.min(max_x.min(u16::MAX as u32) as usize);let y=groups.div_ceil(x);
+                assert!(y<=max_y as usize,"document reduction exceeds device workgroup limits");
+                sum_indexed_kernel::launch(&client,CubeCount::Static(x as u32,y as u32,1),cube_dim,
+                    terms.into_tensor_arg(),offsets.into_tensor_arg(),indices.into_tensor_arg(),
+                    output.clone().into_tensor_arg(),lane_width,types);
+            }
+            output
+        }
     }
     #[cfg(any(test,feature="cpu-oracle"))]
     impl DocumentOps for burn::backend::NdArray {
@@ -245,6 +316,10 @@ mod document_ops {
                 Self::float_sum(Self::float_slice(terms.clone(),&[burn::tensor::Slice::from(ends[0] as usize..ends[1] as usize)]))
             }).collect(),0)
         }
+        fn document_sum_indexed(terms:FloatTensor<Self>,offsets:IntTensor<Self>,indices:IntTensor<Self>,
+            owners:IntTensor<Self>)->FloatTensor<Self> {
+            Self::document_sum(Self::float_select(terms,0,indices),offsets,owners)
+        }
     }
     impl<B:Backend+DocumentOps,C:CheckpointStrategy> DocumentOps for Autodiff<B,C> {
         fn document_sum(terms:FloatTensor<Self>,offsets:IntTensor<Self>,owners:IntTensor<Self>)->FloatTensor<Self> {
@@ -258,6 +333,25 @@ mod document_ops {
             }
             let node=terms.node();let output=B::document_sum(terms.into_primitive(),offsets,owners.clone());
             match DocumentBackward.prepare::<C>([node]).compute_bound().stateful() {
+                OpsKind::Tracked(prep)=>prep.finish(owners,output),OpsKind::UnTracked(prep)=>prep.finish(output),
+            }
+        }
+        fn document_sum_indexed(terms:FloatTensor<Self>,offsets:IntTensor<Self>,indices:IntTensor<Self>,
+            owners:IntTensor<Self>)->FloatTensor<Self> {
+            #[derive(Debug)] struct IndexedDocumentBackward;
+            impl<B:Backend> Backward<B,1> for IndexedDocumentBackward {
+                type State=B::IntTensorPrimitive;
+                fn backward(self,ops:Ops<Self::State,1>,grads:&mut Gradients,_checkpointer:&mut Checkpointer) {
+                    let grad=grads.consume::<B>(&ops.node);
+                    if let Some(parent)=ops.parents[0].as_ref() {
+                        let gathered=B::float_select(grad,0,ops.state);
+                        // The removed permutation backward added each adjoint to initialized +0.
+                        grads.register::<B>(parent.id,B::float_add_scalar(gathered,0f32.into()));
+                    }
+                }
+            }
+            let node=terms.node();let output=B::document_sum_indexed(terms.into_primitive(),offsets,indices,owners.clone());
+            match IndexedDocumentBackward.prepare::<C>([node]).compute_bound().stateful() {
                 OpsKind::Tracked(prep)=>prep.finish(owners,output),OpsKind::UnTracked(prep)=>prep.finish(output),
             }
         }
@@ -422,6 +516,156 @@ mod tests {
         for (document,range) in ranges.iter().enumerate() {assert!(gradients[range.clone()].iter().all(|&value|value==(document+1) as f32));}
     }
 
+
+    fn indexed_reduction_case(device:&Device) {
+        let groups=vec![vec![1,5,7],vec![],vec![0,3,8],vec![],vec![2,4,6],vec![9]];
+        let raw=[16_777_216.0f32,1.0,-16_777_216.0,0.5,-0.25,1.5,-2.0,4.0,-0.0,-0.0];
+        let indices=groups.iter().flatten().map(|&index|index as i32).collect::<Vec<_>>();
+        let mut cursor=0;let ranges=groups.iter().map(|group| {
+            let first=cursor;cursor+=group.len();first..cursor
+        }).collect::<Vec<_>>();
+        let evaluate=|indexed:bool| {
+            let input=Tensor::from_data(TensorData::new(raw.to_vec(),[raw.len()]),device).require_grad();
+            let sums=if indexed {DocumentReduction::from_groups(&groups,device).sum(input.clone())}
+                else {DocumentReduction::new(&ranges,device).sum(input.clone().select(0,
+                    crate::plan::int(indices.clone(),[indices.len()],device)))};
+            let values=host(&sums);
+            let upstream=Tensor::from_data([0.25f32,-2.0,-0.0,3.0,1.5,-0.0],device);
+            let gradients=host(&input.grad(&(sums*upstream).sum().backward()).unwrap());
+            (values,gradients)
+        };
+        let old=evaluate(false);let new=evaluate(true);
+        for (name,(new,old)) in ["values","gradients"].into_iter().zip([(&new.0,&old.0),(&new.1,&old.1)]) {
+            assert_eq!(new.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
+                old.iter().map(|value|value.to_bits()).collect::<Vec<_>>(),"{name}");
+        }
+        for index in [0,3,8,9] {assert_eq!(new.1[index].to_bits(),0.0f32.to_bits(),"removed scatter's +0 initialization");}
+        let empty=Tensor::<1>::zeros([0],device).require_grad();
+        let reduction=DocumentReduction::from_groups(&[vec![],vec![]],device);
+        let loss=reduction.sum(empty.clone()).sum();
+        assert_eq!(host(&loss),vec![0.0]);
+        let anchor=Tensor::<1>::ones([1],device).require_grad();
+        assert!(empty.grad(&(loss+anchor).backward()).is_none());
+        let (documents,reduction)=DocumentReduction::grouped(&[(1,3),(0,2),(1,3),(0,1),(0,2)],device);
+        assert_eq!(documents,vec![(0,1),(0,2),(1,3)]);
+        assert_eq!(host(&reduction.sum(Tensor::from_data([1.0f32,2.0,4.0,8.0,16.0],device))),vec![8.0,18.0,5.0]);
+        let (documents,reduction)=DocumentReduction::grouped(&[],device);
+        assert!(documents.is_empty());assert_eq!(reduction.sum(Tensor::zeros([0],device)).dims(),[0]);
+    }
+
+    #[test]
+    fn document_indexed_reduction_preserves_permutations_empty_groups_and_signed_zero_cpu() {
+        indexed_reduction_case(&Device::ndarray().autodiff());
+    }
+
+    #[test]
+    #[should_panic(expected="grouped document indices must be a permutation")]
+    fn document_indexed_reduction_rejects_duplicate_positions_cpu() {
+        DocumentReduction::from_groups(&[vec![0],vec![0]],&Device::ndarray());
+    }
+
+    #[test]
+    #[should_panic(expected="grouped document indices must address the original term axis")]
+    fn document_indexed_reduction_rejects_missing_positions_cpu() {
+        DocumentReduction::from_groups(&[vec![0],vec![2]],&Device::ndarray());
+    }
+
+    fn grouped_reduction_history_case(device:&Device) {
+        use burn::tensor::activation::log_softmax;
+        let owner_rows=|count:usize,round:usize|(0..count).map(|term|((term+round)%2,(term*3+round)%5)).collect::<Vec<_>>();
+        let prepare=|owners:&[(usize,usize)]| {
+            let mut groups=std::collections::BTreeMap::<(usize,usize),Vec<usize>>::new();
+            for (index,&owner) in owners.iter().enumerate() {groups.entry(owner).or_default().push(index);}
+            let (documents,groups):(Vec<_>,Vec<_>)=groups.into_iter().unzip();
+            let indices=groups.iter().flatten().map(|&index|index as i32).collect::<Vec<_>>();
+            let mut cursor=0;let ranges=groups.iter().map(|group| {
+                let first=cursor;cursor+=group.len();first..cursor
+            }).collect::<Vec<_>>();
+            (documents,crate::plan::int(indices,[owners.len()],device),DocumentReduction::new(&ranges,device))
+        };
+        let evaluate=|indexed:bool| {
+            let parameter=Tensor::<1>::from_data([0.875f32],device).require_grad();
+            let mut losses=Vec::new();let mut diagnostics=Vec::new();let mut input_gradients=Vec::new();
+            let mut accumulated:Option<Tensor<1>>=None;
+            // Separate microbatch backwards retain gradient buffers, not completed forward graphs.
+            for (micro,base) in [33usize,65,129,17,7].into_iter().enumerate() {
+                let mut inputs=Vec::new();let mut round_documents=Vec::new();let mut round_losses=Vec::new();
+                let mut detached=Vec::new();
+                for round in 0..10 {
+                    let rows=base+round*3;let owners=owner_rows(rows,round);
+                    let raw=(0..rows*65).map(|index|((index*13+micro*17+round*7)%101) as f32/31.0-1.5).collect::<Vec<_>>();
+                    let input=Tensor::from_data(TensorData::new(raw,[rows,65]),device).require_grad();
+                    let scores=input.clone()*parameter.clone().reshape([1,1]);
+                    let labels=Tensor::<2>::from_data(TensorData::new((0..rows*65).map(|index|
+                        if index%65==0||(index/65%2==0&&index%65==2) {1.0}else{0.0}).collect::<Vec<_>>(),[rows,65]),device);
+                    let logs=log_softmax(scores,1).mask_fill(labels.equal_elem(0.0),f32::NEG_INFINITY);
+                    let maximum=logs.clone().max_dim(1);
+                    let ce=((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([rows]).neg();
+                    let (documents,means)=if indexed {
+                        let (documents,reduction)=DocumentReduction::grouped(&owners,device);
+                        let counts=reduction.sum(Tensor::ones([rows],device));
+                        let numerator=reduction.sum(ce);
+                        (documents,numerator/counts)
+                    }else {
+                        let (documents,indices,reduction)=prepare(&owners);
+                        let counts=reduction.sum(Tensor::ones([rows],device).select(0,indices.clone()));
+                        let numerator=reduction.sum(ce.select(0,indices));
+                        (documents,numerator/counts)
+                    };
+                    detached.push(means.clone().inner().autodiff());round_documents.extend(documents);
+                    round_losses.push(means);inputs.push(input);
+                }
+                let values=Tensor::cat(round_losses,0);
+                let total=if indexed {
+                    let (_,reduction)=DocumentReduction::grouped(&round_documents,device);
+                    let counts=reduction.sum(Tensor::ones([round_documents.len()],device));
+                    let numerator=reduction.sum(values);
+                    (numerator/counts).sum()
+                }else {
+                    let (_,indices,reduction)=prepare(&round_documents);
+                    let counts=reduction.sum(Tensor::ones([round_documents.len()],device).select(0,indices.clone()));
+                    let numerator=reduction.sum(values.select(0,indices));
+                    (numerator/counts).sum()
+                };
+                // No row, CE, sibling-count or sibling-numerator readback precedes this scalar.
+                losses.extend(host(&total));
+                let gradients=total.backward();
+                for input in inputs {input_gradients.push(input.grad(&gradients).unwrap().reshape([input.dims().iter().product::<usize>()]));}
+                let gradient=parameter.grad(&gradients).unwrap();
+                accumulated=Some(match accumulated {Some(previous)=>previous+gradient,None=>gradient});
+                diagnostics.extend(host(&Tensor::cat(detached,0).sum()));
+            }
+            (losses,host(&accumulated.unwrap()),input_gradients.iter().flat_map(host).collect::<Vec<_>>(),diagnostics)
+        };
+        let old=evaluate(false);let new=evaluate(true);
+        for (name,(actual,reference)) in ["loss","accumulated gradient","input gradients","detached diagnostics"].into_iter()
+            .zip([(&new.0,&old.0),(&new.1,&old.1),(&new.2,&old.2),(&new.3,&old.3)]) {
+            assert_eq!(actual.len(),reference.len(),"{name} shape");
+            let rms=(reference.iter().map(|&value|f64::from(value).powi(2)).sum::<f64>()/reference.len() as f64).sqrt();
+            let mut maximum=0.0f64;
+            for (index,(&actual,&reference)) in actual.iter().zip(reference).enumerate() {
+                assert!(actual.is_finite()&&reference.is_finite(),"{name}[{index}] must be finite");
+                let error=(f64::from(actual)-f64::from(reference)).abs();maximum=maximum.max(error);
+                assert!(error<=1e-5*rms+1e-4*f64::from(reference).abs(),"{name}[{index}]: {actual} != {reference}");
+            }
+            eprintln!("indexed document history {name}: max_abs={maximum:.6e}");
+        }
+    }
+
+    #[test]
+    fn document_grouped_reduction_preserves_lazy_siblings_and_microbatch_history_cpu() {
+        grouped_reduction_history_case(&Device::ndarray().autodiff());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn document_indexed_reduction_cuda_permutations_empty_groups_and_lazy_history() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device().autodiff();
+        indexed_reduction_case(&device);
+        grouped_reduction_history_case(&device);
+    }
     fn entropy_zero_and_subnormal_gradients(device:&Device) {
         let raw=[0.0f32,1.0,0.0, 0.0,0.0,0.0, 0.25,0.75,0.0, 1e-20,0.0,0.0, 1e-40,0.0,0.0];
         let probability=Tensor::<2>::from_data(TensorData::new(raw.to_vec(),[5,3]),device).require_grad();
