@@ -846,4 +846,65 @@ mod byte_union_tests {
         eprintln!("mention_byte registration_counts old={:?} new={:?}; documents=8 mentions=192",old.3,new.3);
         if old.3.0>0 {assert!(new.3.0<old.3.0);assert!(new.3.1<old.3.1);}
     }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn mention_byte_unions_cuda_fused_producers_and_late_readback() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device().autodiff();let classes=65;let rows=3*17;
+        let documents=(0..3).map(|document|MentionDocumentTargets {
+            row:0,document,weight:if document==1 {0.5}else{1.0},
+            positive:(document*17..document*17+16).collect(),negative:Vec::new(),
+            byte_mentions:(0..43).map(|mention|(0..[1,2,3,5,17][mention%5]).map(|representation|MentionByteTarget {
+                interval:document*17+(mention+representation/2)%16,
+                start_byte:representation%13,end_byte:(representation+2)%13,
+            }).collect()).collect(),
+        }).collect::<Vec<_>>();
+        let raw=(0..rows*classes).map(|index|((index*13%97) as f32-48.0)/11.0).collect::<Vec<_>>();
+        let outside=boolean((0..rows*classes).map(|index|index%classes>=13).collect(),[rows,classes],&device);
+        let unknown=boolean((0..rows*classes).map(|index|index/classes%17==16).collect(),[rows,classes],&device);
+        let evaluate=|batched:bool| {
+            let leaf=float(raw.clone(),[rows,classes],&device).require_grad();
+            let start=log_softmax((leaf.clone()*0.75+0.125).mask_fill(outside.clone(),f32::NEG_INFINITY),1)
+                .mask_fill(unknown.clone(),f32::NAN);
+            let end=log_softmax((leaf.clone()*0.5-0.25).mask_fill(outside.clone(),f32::NEG_INFINITY),1)
+                .mask_fill(unknown.clone(),f32::NAN);
+            let output=MentionOutput {spans:(0..rows).map(|index|MentionSpan {row:0,document:index/17,
+                token_start:index%17,token_end:index%17+1}).collect(),logits:Tensor::zeros([rows],&device),
+                start_byte_log_probs:start.clone(),end_byte_log_probs:end.clone()};
+            let loss=if batched {mention_byte_loss(&output,&documents.iter().collect::<Vec<_>>())}else {
+                let mut byte=Tensor::zeros([1],&device);
+                for document in &documents {
+                    let losses=document.byte_mentions.iter().map(|representations| {
+                        let count=representations.len();
+                        let indices=|is_end|int(representations.iter().map(|target|(target.interval*classes
+                            +if is_end {target.end_byte}else{target.start_byte}) as i32).collect(),[count],&device);
+                        let probability=start.clone().reshape([rows*classes]).select(0,indices(false))
+                            +end.clone().reshape([rows*classes]).select(0,indices(true));
+                        let intervals=representations.iter().map(|target|target.interval).collect::<BTreeSet<_>>().len();
+                        (log_sum_exp(probability.reshape([1,count]),1)-(intervals as f64).ln()).neg().reshape([1])
+                    }).collect();
+                    byte=byte+Tensor::cat(losses,0).mean()*document.weight;
+                }
+                byte
+            };
+            // The sibling output and backward run before any host read can split a fused trace.
+            let sibling=(start.clone().mask_fill(unknown.clone(),0.0).mask_fill(outside.clone(),0.0)*0.125).sum();
+            let gradients=loss.clone().backward();
+            (host(loss)[0],host(leaf.grad(&gradients).unwrap()),host(sibling)[0])
+        };
+        let old=evaluate(false);
+        for _ in 0..3 {
+            let new=evaluate(true);
+            assert!(old.0.is_finite()&&new.0.is_finite());
+            assert!((new.0-old.0).abs()<=3e-5+2e-4*old.0.abs(),"byte union losses: {} vs {}",new.0,old.0);
+            assert!((new.2-old.2).abs()<=3e-5+2e-4*old.2.abs());
+            for (index,(&actual,&expected)) in new.1.iter().zip(&old.1).enumerate() {
+                assert!(actual.is_finite()&&expected.is_finite(),"byte union gradient {index}: {actual} vs {expected}");
+                assert!((actual-expected).abs()<=3e-5+2e-4*expected.abs(),"byte union gradient {index}: {actual} vs {expected}");
+                if index/classes%17==16||index%classes>=13 {assert_eq!(actual,0.0);}
+            }
+        }
+    }
 }

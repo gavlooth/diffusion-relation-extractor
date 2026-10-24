@@ -742,3 +742,142 @@ fn a5_boundary_document_batch_matches_known_union_losses_gradients_and_tape_cpu(
     eprintln!("boundary_document registration_counts old={:?} new={:?}; documents=3 known_rows=3",old.2,new.2);
     if old.2.0>0 {assert!(new.2.0<old.2.0);assert!(new.2.1<old.2.1);}
 }
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+fn a5_boundary_documents_cuda_masked_rounds_and_late_readback() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    // Candidate construction is host metadata; only the loss graph is under test on CUDA.
+    let fixture=head_fixture(false);let terminal=fixture.refinement.rounds.last().unwrap();
+    let mut candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&fixture.refinement.initial_pointers,&terminal.output,&terminal.conditional_tokens,None);
+    let rows=129;let rounds=7;let device=dre_core::gpu_device().autodiff();
+    let owner=candidates.owners[0];
+    candidates.owners=(0..rows).map(|row|BoundaryOwner {row:row%2,document:row%3,..owner}).collect();
+    candidates.scored_roles=(0..rows).collect();
+    candidates.valid=(0..rows).map(|_|std::array::from_fn(|option|option<3||option==64)).collect();
+    candidates.spans=(0..rows).map(|_|std::array::from_fn(|option|match option {
+        0|1=>Some((1,4)),2=>Some((4,7)),_=>None,
+    })).collect();
+    let gold=(0..rows).map(|row|if row%17==16 {BoundaryGold::Unknown}
+        else if row%5==0 {BoundaryGold::None}else{BoundaryGold::Spans(vec![(1,4)])}).collect::<Vec<_>>();
+    let weights=(0..rounds).map(|round|(0..rows).map(|row|if round%3==0&&row%3==1 {0.0}
+        else if row%2==0 {0.5}else{1.0}).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let raw=(0..rounds*rows*65).map(|index|((index*17%97) as f32-48.0)/19.0).collect::<Vec<_>>();
+    let outside=Tensor::<2,Bool>::from_data(TensorData::new((0..rounds*rows*65)
+        .map(|index|index%65>=3&&index%65!=64).collect::<Vec<_>>(),[rounds*rows,65]),&device);
+    let unknown=Tensor::<2,Bool>::from_data(TensorData::new((0..rounds*rows*65)
+        .map(|index|index/65%rows%17==16).collect::<Vec<_>>(),[rounds*rows,65]),&device);
+    let oracle_gold=Tensor::<2>::from_data(TensorData::new((0..rows).flat_map(|row|(0..65).map({
+        let candidates=&candidates;let gold=&gold;
+        move |option|match &gold[row] {
+            BoundaryGold::Unknown=>0.0,BoundaryGold::None=>f32::from(option==64),
+            BoundaryGold::Spans(spans)=>f32::from(candidates.valid[row][option]
+                &&candidates.spans[row][option].is_some_and(|span|spans.contains(&span))),
+        }
+    })).collect::<Vec<_>>(),[rows,65]),&device);
+    let oracle_weights=Tensor::<2>::from_data(TensorData::new(weights.iter().flatten().copied().collect::<Vec<_>>(),[rounds,rows]),&device);
+    let oracle_owners=Tensor::<2,Int>::from_data(TensorData::new(candidates.owners.iter()
+        .flat_map(|owner|[owner.row as i32,owner.document as i32]).collect::<Vec<_>>(),[rows,2]),&device);
+    let evaluate=|batched:bool| {
+        let leaf=Tensor::from_data(TensorData::new(raw.clone(),[rounds*rows,65]),&device).require_grad();
+        let logits=(leaf.clone()*0.75+0.125).mask_fill(outside.clone(),f32::NEG_INFINITY)
+            .mask_fill(unknown.clone(),f32::NAN);
+        let mut batched_rounds=Vec::new();
+        let mut reference=BTreeMap::<(usize,usize),(Tensor<1>,usize)>::new();
+        for (round,weights) in weights.iter().enumerate() {
+            let logits=logits.clone().slice([round*rows..(round+1)*rows]);
+            let targets=BoundaryTargets::new(&candidates,&gold,weights,&device).unwrap();
+            if batched {
+                batched_rounds.push(boundary_document_losses(&candidates,&targets,&gold,weights,&logits));
+            }else {
+                let documents=candidates.scored_roles.iter().zip(&targets.score_gradients).filter_map(|(&full,&known)| {
+                    let owner=&candidates.owners[full];known.then_some((owner.row,owner.document))
+                }).collect::<BTreeSet<_>>();
+                for document in documents {
+                    let weights=candidates.owners.iter().zip(weights).map(|(owner,&weight)|
+                        if (owner.row,owner.document)==document {weight}else{0.0}).collect::<Vec<_>>();
+                    let targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();
+                    let output=dre_relations::boundary_pair::BoundaryPairOutput {logits:logits.clone(),
+                        probabilities:Tensor::zeros([0,65],&device),selected_indices:Tensor::zeros([0],&device),
+                        chosen:Vec::new(),chosen_tokens:Vec::new(),selected_span_features:Tensor::zeros([0,0],&device),
+                        selected_byte_probability:Tensor::zeros([0,2],&device),selected_probability:Tensor::zeros([0],&device),
+                        selected_byte_entropies:Tensor::zeros([0,2],&device),selected_byte_offsets:Tensor::zeros([0,2],&device),
+                        none_probability:Tensor::zeros([0],&device),entropies:Tensor::zeros([0],&device)};
+                    let entry=reference.entry(document).or_insert_with(||(Tensor::zeros([1],&device),0));
+                    entry.0=entry.0.clone()+targets.loss(&output);entry.1+=1;
+                }
+            }
+        }
+        let loss=if batched {mean_document_rounds(batched_rounds,&device)}else {
+            reference.into_values().fold(Tensor::zeros([1],&device),|sum,(loss,count)|sum+loss/count as f64)
+        };
+        let sibling=logits.clone().mask_fill(unknown.clone(),0.0).mask_fill(outside.clone(),0.0).sum();
+        let gradients=loss.clone().backward();
+        // Download only after backward: the oracle must not change which CUDA traces execute.
+        let stored_logits=host(logits.reshape([rounds*rows*65]));
+        let stored_outside=outside.to_data().try_to_vec_as::<bool>().unwrap();
+        let stored_unknown=unknown.to_data().try_to_vec_as::<bool>().unwrap();
+        let stored_gold=host(oracle_gold.clone().reshape([rows*65]));
+        let stored_weights=host(oracle_weights.clone().reshape([rounds*rows]));
+        let stored_owners=oracle_owners.to_data().try_to_vec_as::<i32>().unwrap();
+        let mut document_rounds=BTreeMap::<(i32,i32),Vec<(f64,f64)>>::new();
+        let mut row_events=Vec::new();
+        for round in 0..rounds {
+            let mut documents=BTreeMap::<(i32,i32),(f64,f64)>::new();
+            for row in 0..rows {
+                let weight=f64::from(stored_weights[round*rows+row]);
+                let first=(round*rows+row)*65;let gold=&stored_gold[row*65..(row+1)*65];
+                if weight==0.0||gold.iter().all(|&label|label==0.0) {continue;}
+                assert!(!stored_unknown[first..first+65].iter().any(|&value|value));
+                let values=&stored_logits[first..first+65];
+                for (option,&value) in values.iter().enumerate() {
+                    if stored_outside[first+option] {assert_eq!(value,f32::NEG_INFINITY);}
+                    else {assert!(value.is_finite());}
+                }
+                let maximum=values.iter().copied().map(f64::from).fold(f64::NEG_INFINITY,f64::max);
+                let mass=values.iter().map(|&value|(f64::from(value)-maximum).exp()).collect::<Vec<_>>();
+                let denominator=mass.iter().sum::<f64>();
+                let event=mass.iter().zip(gold).filter_map(|(&value,&label)|(label!=0.0).then_some(value)).sum::<f64>();
+                let owner=(stored_owners[row*2],stored_owners[row*2+1]);
+                let entry=documents.entry(owner).or_default();
+                entry.0+=-(event/denominator).ln()*weight;entry.1+=weight;
+                row_events.push((round,row,owner,weight,mass,denominator,event));
+            }
+            for (owner,(loss,mass)) in documents {document_rounds.entry(owner).or_default().push((loss,mass));}
+        }
+        let oracle=document_rounds.values().map(|rounds|rounds.iter().map(|(loss,mass)|loss/mass).sum::<f64>()/rounds.len() as f64).sum::<f64>();
+        let mut oracle_gradient=vec![0.0f64;rounds*rows*65];
+        for (round,row,owner,weight,mass,denominator,event) in row_events {
+            let round_mass=(0..rows).filter(|&other|(stored_owners[other*2],stored_owners[other*2+1])==owner
+                &&stored_gold[other*65..(other+1)*65].iter().any(|&label|label!=0.0))
+                .map(|other|f64::from(stored_weights[round*rows+other])).sum::<f64>();
+            let scale=0.75*weight/round_mass/document_rounds[&owner].len() as f64;
+            for option in 0..65 {
+                let label=stored_gold[row*65+option];
+                oracle_gradient[(round*rows+row)*65+option]=scale*(mass[option]/denominator
+                    -if label==0.0 {0.0}else{mass[option]/event});
+            }
+        }
+        (host(loss)[0],host(leaf.grad(&gradients).unwrap().reshape([rounds*rows*65])),host(sibling)[0],oracle,oracle_gradient)
+    };
+    let old=evaluate(false);
+    for _ in 0..3 {
+        let new=evaluate(true);
+        let old_error=(f64::from(old.0)-old.3).abs();let new_error=(f64::from(new.0)-new.3).abs();
+        let gradient_error=|actual:&[f32],expected:&[f64]|actual.iter().zip(expected).fold(0.0f64,|error,(&actual,&expected)|
+            if !actual.is_finite() {f64::INFINITY}else{error.max((f64::from(actual)-expected).abs())});
+        let old_gradient_error=gradient_error(&old.1,&old.4);let new_gradient_error=gradient_error(&new.1,&new.4);
+        eprintln!("boundary oracle old={} expected={} error={} gradient_max_error={} new={} expected={} error={} gradient_max_error={}",
+            old.0,old.3,old_error,old_gradient_error,new.0,new.3,new_error,new_gradient_error);
+        assert!(new_error<=3e-5+2e-4*new.3.abs(),"batched boundary graph differs from f64 oracle: {new_error}");
+        assert!(old_error<=3e-5+2e-4*old.3.abs(),"per-document boundary graph differs from f64 oracle: {old_error}");
+        assert!(new_gradient_error<=3e-5,"batched boundary gradient differs from f64 oracle: {new_gradient_error}");
+        assert!(old_gradient_error<=3e-5,"per-document boundary gradient differs from f64 oracle: {old_gradient_error}");
+        assert!((new.2-old.2).abs()<=3e-5+2e-4*old.2.abs());
+        for (index,&actual) in new.1.iter().enumerate() {
+            if index/65%rows%17==16||(index%65>=3&&index%65!=64) {assert_eq!(actual,0.0);}
+        }
+    }
+}
