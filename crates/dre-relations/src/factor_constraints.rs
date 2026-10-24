@@ -134,7 +134,7 @@ pub struct FactProjection {
     /// These are local extension conflicts, not proofs of global positive infeasibility.
     pub limited_search_conflicts: Vec<usize>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 struct CompiledRule { declaration: ConstraintRule, labels: Vec<usize> }
 #[derive(Clone, Debug)]
 pub struct ConstraintSolver { namespace: String, rules: Arc<[CompiledRule]>, labels: usize, no_relation: usize }
@@ -218,30 +218,23 @@ impl OntologyConstraints {
     /// addresses the complete batch's slot axis, preserving packed-document separation.
     pub fn soft_factors(&self, slots: &[ConstraintSlot], entities: &[EntityFacts], labels: &[String],
         no_relation: usize, flat_slots: &[usize], document: usize) -> Result<Vec<crate::energy_guidance::SoftFactor>,String> {
-        use crate::energy_guidance::SoftFactor;
-        if slots.len() != flat_slots.len() { return Err("soft factor slot mapping".into()); }
-        let key = serde_json::to_vec(&(self, slots, entities, labels, no_relation)).map_err(|e| e.to_string())?;
-        let cached = FACTORS.lock().iter().find(|(k, _)| *k == key).map(|(_, factors)| factors.clone());
-        let template = if let Some(factors) = cached { factors } else {
-            let relative: Vec<_> = (0..slots.len()).collect();
-            let factors = Arc::new(self.build_soft_factors(slots, entities, labels, no_relation, &relative, 0)?);
-            let bytes = key.len() + factors.len() * std::mem::size_of::<crate::energy_guidance::SoftFactor>();
-            if bytes <= FACTOR_CACHE_BYTES {
-                let mut cache = FACTORS.lock();
-                let mut used: usize = cache.iter().map(|(k, v)| k.len() + v.len() * std::mem::size_of::<crate::energy_guidance::SoftFactor>()).sum();
-                while used + bytes > FACTOR_CACHE_BYTES {
-                    if let Some((k, v)) = cache.pop_front() {
-                        used -= k.len() + v.len() * std::mem::size_of::<crate::energy_guidance::SoftFactor>();
-                    } else { break; }
-                }
-                cache.push_back((key, factors.clone()));
-            }
-            factors
-        };
-        let variable = |v: usize| flat_slots[v / labels.len()] * labels.len() + v % labels.len();
-        Ok(template.iter().map(|f| SoftFactor { document, left: variable(f.left),
-            right: f.right.map(variable), feature: f.feature }).collect())
+        if slots.len()!=flat_slots.len(){return Err("soft factor slot mapping".into());}
+        let template=self.relative_soft_factors(slots,entities,labels,no_relation)?;
+        let variable=|v:usize|flat_slots[v/labels.len()]*labels.len()+v%labels.len();
+        Ok(template.iter().map(|f|crate::energy_guidance::SoftFactor{document,left:variable(f.left),
+            right:f.right.map(variable),feature:f.feature}).collect())
     }
+
+    /// Compile nonmandatory rules once before preparing multiple documents.
+    pub fn compile_soft(&self,labels:&[String],no_relation:usize)->Result<ConstraintSolver,String>{
+        self.compile_mode(labels,no_relation,false)
+    }
+
+    pub fn relative_soft_factors(&self,slots:&[ConstraintSlot],entities:&[EntityFacts],labels:&[String],
+        no_relation:usize)->Result<Arc<Vec<crate::energy_guidance::SoftFactor>>,String>{
+        self.compile_soft(labels,no_relation)?.relative_soft_factors(slots,entities)
+    }
+
 
     /// Exact integer sufficient statistics of the same soft-factor polynomial on a categorical
     /// graph. Duplicate resolved pointer pairs remain distinct slots; grouping counts every i<j
@@ -312,17 +305,42 @@ impl OntologyConstraints {
         }
         Ok(result)
     }
-    fn build_soft_factors(&self, slots: &[ConstraintSlot], entities: &[EntityFacts], labels: &[String],
-        no_relation: usize, flat_slots: &[usize], document: usize) -> Result<Vec<crate::energy_guidance::SoftFactor>,String> {
+}
+impl ConstraintSolver {
+    /// Immutable document-local factors. Consumers with changing live rows can filter this
+    /// template without repeating rule expansion or serializing the same ontology and facts.
+    pub fn relative_soft_factors(&self,slots:&[ConstraintSlot],entities:&[EntityFacts])
+        ->Result<Arc<Vec<crate::energy_guidance::SoftFactor>>,String>{
+        let key=serde_json::to_vec(&(self.rules.as_ref(),self.labels,slots,entities)).map_err(|e|e.to_string())?;
+        let cached=FACTORS.lock().iter().find(|(k,_)|*k==key).map(|(_,factors)|factors.clone());
+        let template=if let Some(factors)=cached{factors}else{
+            let relative: Vec<_> = (0..slots.len()).collect();
+            let factors=Arc::new(self.build_soft_factors(slots,entities,&relative,0)?);
+            let bytes = key.len() + factors.len() * std::mem::size_of::<crate::energy_guidance::SoftFactor>();
+            if bytes <= FACTOR_CACHE_BYTES {
+                let mut cache = FACTORS.lock();
+                let mut used: usize = cache.iter().map(|(k, v)| k.len() + v.len() * std::mem::size_of::<crate::energy_guidance::SoftFactor>()).sum();
+                while used + bytes > FACTOR_CACHE_BYTES {
+                    if let Some((k, v)) = cache.pop_front() {
+                        used -= k.len() + v.len() * std::mem::size_of::<crate::energy_guidance::SoftFactor>();
+                    } else { break; }
+                }
+                cache.push_back((key, factors.clone()));
+            }
+            factors
+        };
+        Ok(template)
+    }
+    fn build_soft_factors(&self,slots:&[ConstraintSlot],entities:&[EntityFacts],flat_slots:&[usize],document:usize)
+        ->Result<Vec<crate::energy_guidance::SoftFactor>,String>{
         use crate::energy_guidance::SoftFactor;
-        let compiled = self.compile_mode(labels,no_relation,false)?;
         let mut terms = Vec::new();
-        let pairs: Vec<_> = if compiled.rules.iter().any(|r| !matches!(r.declaration.rule, Rule::TypeDomainRange { .. })) {
+        let pairs: Vec<_> = if self.rules.iter().any(|r| !matches!(r.declaration.rule, Rule::TypeDomainRange { .. })) {
             slots.iter().map(|&s| canonical_pair(s, entities)).collect()
         } else { Vec::new() };
-        for rule in compiled.rules.iter() {
+        for rule in self.rules.iter() {
             let eligible = |i| !ConstraintSolver::excepted(rule,slots[i],entities);
-            let variable = |i: usize,r| flat_slots[i]*labels.len()+r;
+            let variable=|i:usize,r|flat_slots[i]*self.labels+r;
             if matches!(rule.declaration.rule,Rule::TypeDomainRange { .. }) {
                 for (i,&slot) in slots.iter().enumerate() {
                     if ConstraintSolver::type_incompatible(rule,slot,entities) {
@@ -370,8 +388,6 @@ impl OntologyConstraints {
         }
         Ok(terms)
     }
-}
-impl ConstraintSolver {
     fn excepted(rule: &CompiledRule, slot: ConstraintSlot, entities: &[EntityFacts]) -> bool {
         if rule.declaration.exceptions.is_empty() { return false; }
         let pair=canonical_pair(slot,entities);

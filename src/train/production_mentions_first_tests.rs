@@ -14,12 +14,41 @@ fn host_bank(example:&ProductionExample,device:&Device)->(Vec<PackedDocument>,So
         let [start,end]=context.span_endpoints(0,0,start,end)[0];Entity::provided(vec![dre_relations::TokenSpan::new(start.token,end.token+1)])
     }).collect();
     let documents=vec![vec![DocumentEntities {entities}]];
-    let plan=SlotPlan::new(&layout,&documents,&Candidates::AllOrderedPairs).unwrap();
     let bank=PredictedEntityBank {documents,entities:spans.iter().enumerate().map(|(entity,&span)|PredictedEntity {
         row:0,document:0,entity,id:format!("predicted_{entity}"),mentions:vec![span]}).collect(),mentions:Vec::new(),
         linked_entities_before_cap:vec![vec![2]],
-        link_batch:LinkBatch::within_documents(Vec::new()).unwrap(),link_logits:Tensor::zeros([0],device),plan,counts:MentionBankCounts::default()};
+        link_batch:LinkBatch::within_documents(Vec::new()).unwrap(),link_logits:Tensor::zeros([0],device),counts:MentionBankCounts::default()};
     (vec![PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..2,provided:false}],context,bank)
+}
+
+#[test]
+fn bank_endpoints_reuse_first_exact_representative_across_documents_cpu(){
+    let device=Device::ndarray();
+    let lengths=vec![vec![14];191];
+    let layout=DocumentLayout::packed(lengths,14);
+    let entities=DocumentEntities{entities:(0..14).map(|i|Entity::provided(vec![dre_relations::TokenSpan::new(i,i+1)])).collect()};
+    let start=std::time::Instant::now();
+    let plan=SlotPlan::new(&layout,&vec![vec![entities];191],&Candidates::AllOrderedPairs).unwrap().with_slot_padding(192);
+    let plan_time=start.elapsed();
+    let text=(0..14).map(|_|"é").collect::<Vec<_>>().join(" ");
+    let offsets=(0..14).map(|i|(3*i,3*i+2)).collect::<Vec<_>>();
+    let documents=(0..191).map(|row|SourcePointerDocument{row,document:0,first_token:0,text:&text,token_offsets:&offsets}).collect::<Vec<_>>();
+    let context=SourcePointerContext::new_padded(&plan,Tensor::zeros([191,14,2],&device),&documents,Tensor::zeros([2],&device),4).unwrap();
+    let supplied=(0..191).flat_map(|row|(0..14).map(move|entity|ProvidedEntity{row,document:0,entity,id:format!("r{row}e{entity}"),
+        mentions:vec![(1,2),(3*entity,3*entity+2),(0,2)],facts:None})).collect::<Vec<_>>();
+    let start=std::time::Instant::now();
+    let mut expected=vec![[None;4];191*192];
+    for (row,slots) in plan.rows().iter().enumerate(){for (query,slot) in slots.iter().enumerate(){
+        let endpoints=|entity|supplied.iter().find(|entry|entry.row==row&&entry.document==slot.document&&entry.entity==entity)
+            .and_then(|entry|entry.mentions.iter().find_map(|&(start,end)|context.span_endpoints(row,slot.document,start,end).into_iter().next())).unwrap();
+        let [ss,se]=endpoints(slot.subject);let [os,oe]=endpoints(slot.object);
+        expected[row*192+query]=[Some(ss),Some(se),Some(os),Some(oe)];
+    }}
+    let before=start.elapsed();let start=std::time::Instant::now();
+    let actual=bank_observations(&plan,&context,&supplied).unwrap();let after=start.elapsed();
+    assert_eq!(actual,expected,"representative order, UTF-8 rejection, document separation and padding must be unchanged");
+    eprintln!("bank host fixture: docs=191 entities=14 queries={} endpoint_resolutions={}->{} before={before:?} after={after:?} unused_predicted_plan={plan_time:?}",
+        plan.slot_count(),2*plan.slot_count(),supplied.len());
 }
 
 #[test]
@@ -47,14 +76,16 @@ fn exp004_a5_partial_pairs_and_proposal_failures_remain_unknown_cpu() {
     let (mut example,config)=super::super::exp004_tests::example();example.record.source="klue".into();
     example.gold.retain(|gold|gold.label!=config.no_relation_label());let device=Device::ndarray();
     let (documents,context,bank)=host_bank(&example,&device);
+    let layout=DocumentLayout::one_document_per_row(&[example.tokenized.len()],example.tokenized.len());
+    let plan=bank.plan(&layout).unwrap();
     let supplied=bank.entities.iter().map(|entity|ProvidedEntity {row:0,document:0,entity:entity.entity,id:entity.id.clone(),mentions:entity.mentions.clone(),facts:None}).collect::<Vec<_>>();
-    let documents=pair_documents(&documents,&bank.plan);
-    let targets=pair_targets(&config,std::slice::from_ref(&example),&documents,&bank.plan,&supplied,
+    let documents=pair_documents(&documents,&plan);
+    let targets=pair_targets(&config,std::slice::from_ref(&example),&documents,&plan,&supplied,
         &mut JointObjective::zero(&device,0));
     assert_eq!(targets.labels(0),&[1]);assert_eq!(targets.relation_weight(1),0.0,"unrated reverse pair is not NO_RELATION");
     let mut shifted=supplied.clone();shifted[0].mentions.insert(0,(0,5));
-    let observed=bank_observations(&bank.plan,&context,&shifted).unwrap();
-    let targets=pair_targets(&config,std::slice::from_ref(&example),&documents,&bank.plan,&shifted,
+    let observed=bank_observations(&plan,&context,&shifted).unwrap();
+    let targets=pair_targets(&config,std::slice::from_ref(&example),&documents,&plan,&shifted,
         &mut JointObjective::zero(&device,0));
     assert_eq!(targets.labels(0),&[1],"a linked bank entity still contains a legitimate gold alias");
     let mut gold=JointGoldHost::default();
@@ -63,7 +94,7 @@ fn exp004_a5_partial_pairs_and_proposal_failures_remain_unknown_cpu() {
     assert_eq!(gold.known,vec![true,false,false,false,false]);
     let mut missed=supplied;missed[1].mentions=vec![(0,5)];
     let mut result=JointObjective::zero(&device,0);
-    let targets=pair_targets(&config,&[example],&documents,&bank.plan,&missed,&mut result);
+    let targets=pair_targets(&config,&[example],&documents,&plan,&missed,&mut result);
     assert!((0..2).all(|query|targets.relation_weight(query)==0.0));assert_eq!(result.unavailable,1);
 }
 
@@ -367,13 +398,14 @@ fn a5_bank_mix_and_global_proposal_streams_replay_across_retry_resume_cpu() {
     let (example,_)=super::super::exp004_tests::example();
     let device=Device::ndarray();let (documents,_,bank)=host_bank(&example,&device);
     let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[example.tokenized.len()],example.tokenized.len()),&[vec![2]]).unwrap();
+    let pair_plan=bank.plan(&DocumentLayout::one_document_per_row(&[example.tokenized.len()],example.tokenized.len())).unwrap();
     let before=refinement_rng::proposal_uniforms(std::slice::from_ref(&example),&documents,&plan,None,17,23,7,0,3,&device);
-    let after=refinement_rng::proposal_uniforms(std::slice::from_ref(&example),&documents,&bank.plan,None,17,23,7,3,10,&device);
+    let after=refinement_rng::proposal_uniforms(std::slice::from_ref(&example),&documents,&pair_plan,None,17,23,7,3,10,&device);
     let mut unrelated=StdRng::seed_from_u64(123);
     for _ in 0..100 {let _:u64=rand::Rng::random(&mut unrelated);}
     let host_draws=|draws:Vec<Tensor<3>>|draws.into_iter().map(host).collect::<Vec<_>>();
     assert_eq!(host_draws(before.clone()),host_draws(refinement_rng::proposal_uniforms(std::slice::from_ref(&example),&documents,&plan,None,17,23,7,0,3,&device)));
-    assert_eq!(host_draws(after),host_draws(refinement_rng::proposal_uniforms(std::slice::from_ref(&example),&documents,&bank.plan,None,17,23,7,3,10,&device)));
+    assert_eq!(host_draws(after),host_draws(refinement_rng::proposal_uniforms(std::slice::from_ref(&example),&documents,&pair_plan,None,17,23,7,3,10,&device)));
     assert_eq!(before.len(),3,"every call gets indexed field draws, including the span cap");
     let mut counts=[0;2];
     for occurrence in 0..4096 {

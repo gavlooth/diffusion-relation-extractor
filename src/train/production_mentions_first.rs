@@ -57,7 +57,9 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     phase("a5_mention_head_forward",device,||serde_json::json!({"spans":output.spans.len(),"logits":output.logits.dims(),
         "start_byte_log_probs":output.start_byte_log_probs.dims(),"end_byte_log_probs":output.end_byte_log_probs.dims()}));
     let decode_profile=profile::begin("a5_mention_head_decode_and_loss",profile::Context::default());
-    let decoded=match head.decode(&output,&context,&layout) {
+    let scores=output.logits.to_data().try_to_vec_as::<f32>()
+        .map_err(|error|dre_relations::mention_head::MentionDecodeError::Readback(format!("mention logits: {error:?}")).to_string())?;
+    let decoded=match head.decode_with_logits(&output,&context,&layout,&scores) {
         Ok(decoded)=>decoded,
         Err(dre_relations::mention_head::MentionDecodeError::Nonfinite)=>{
             // Do not decode invalid values or bypass the existing objective retry/exclusion path.
@@ -65,7 +67,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         },
         Err(error)=>return Err(error.to_string()),
     };
-    let scores=output.logits.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
     let mut mention_targets=MentionTargets::default();
     for document in &documents {
         let example=&examples[document.example];
@@ -108,13 +109,14 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     add_joint_rounds(&mut result,&refinement,gold,logical_documents,10,0);
     phase("a5_rounds_1_3_joint_nll",device,||serde_json::json!({}));
     let omitted=learned_heads::OmittedGold::new();
-    let heads=learned_heads::mentions_first_objective(learned_heads::LearnedHeadInputs {model,config,plan:&source_plan,pairs:&pairs,
+    let mut heads=learned_heads::mentions_first_objective(learned_heads::LearnedHeadInputs {model,config,plan:&source_plan,pairs:&pairs,
         context:&context,refinement:&refinement,examples,documents:&documents,source_documents:&source_documents,
         boundary_gold:&boundary,omitted_gold:&omitted,provided:false,profile_context:profile::Context::default()},None)?;
+    let final_boundary_snapshot=heads.final_boundary_snapshot.take();
     add_heads(&mut result,heads,document_weight);
     phase("a5_rounds_1_3_learned_heads",device,||serde_json::json!({}));
     let bank=match crate::mentions_first::predicted_bank(model,&layout,&context,&source_documents,&decoded,&refinement.commit,
-        config.mentions_first.max_predicted_entities) {
+        config.mentions_first.max_predicted_entities,final_boundary_snapshot.as_deref()) {
         Ok(bank)=>bank,
         Err(crate::mentions_first::MentionBankError::NonfiniteLinks)=>{
             result.total=Tensor::full([1],f32::NAN,device);return Ok(result);
@@ -156,6 +158,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     result.supervised+=result.head_known[3];
     phase("a5_same_entity_loss",device,||serde_json::json!({}));
     let mut rngs=document_rngs(examples,&documents,rng_seed,step,occurrence_offset,5);
+    let circuit_tables=refinement.rounds.first().map(|terminal|terminal.circuit.endpoint_tables(&context));
     let loss=model.denoiser.joint_query_batch_loss(refinement,&context,&span_targets,&loss_documents,&config.schedule(),&mut rngs,SOURCE_BOUNDARY_LOSS_CHUNK);
     result.pointer=loss.pointer*(document_weight*config.train.pointer_loss_weight);
     result.mention=result.mention+loss.mention*(document_weight*config.train.mention_boundary_loss_weight);
@@ -192,9 +195,10 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
             .filter(move |document|document.row==original).map(move |document|SourcePointerDocument {row,..*document})).collect::<Vec<_>>();
         phase("a5_pair_features",device,||serde_json::json!({"source_rows":rows,"pairs":pairs.pairs.dims()}));
         let uniforms=refinement_rng::proposal_uniforms(examples,&documents,&plan,None,rng_seed,step,occurrence_offset,3,10,device);
-        let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,
+        let tables=circuit_tables.as_ref().map(|tables|tables.for_rows(&rows,&context));
+        let refinement=model.denoiser.joint_query_forward_supplied_window(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,
             context:&context,observed:&observed,proposal_uniforms:&uniforms},&config.schedule(),&config.train.denoiser,
-            config.no_relation_label(),RefinementWindow {first_round:3,end_round:10,spans_only:false},None)?;
+            config.no_relation_label(),RefinementWindow {first_round:3,end_round:10,spans_only:false},None,tables.as_ref())?;
         check_rollout(&refinement,step,"relations")?;
         phase("a5_rounds_4_10_forward",device,||serde_json::json!({"source_rows":rows,"rounds":refinement.rounds.len(),"batch":plan.batch(),
             "slots_per_row":plan.slots_per_row(),"tokens":plan.tokens()}));
@@ -375,10 +379,14 @@ fn pair_documents(source:&[PackedDocument],plan:&SlotPlan)->Vec<PackedDocument> 
 }
 
 fn bank_observations(plan:&SlotPlan,context:&SourcePointerContext,supplied:&[ProvidedEntity])->Result<Vec<[Option<PointerEndpoint>;4]>,String> {
+    let mut endpoints=BTreeMap::new();
+    for entry in supplied{
+        endpoints.entry((entry.row,entry.document,entry.entity)).or_insert_with(||
+            entry.mentions.iter().find_map(|&(start,end)|context.span_endpoints(entry.row,entry.document,start,end).into_iter().next()));
+    }
     let mut observed=vec![[None;4];plan.batch()*plan.slots_per_row()];
     for (row,slots) in plan.rows().iter().enumerate() {for (query,slot) in slots.iter().enumerate() {
-        let endpoints=|entity|supplied.iter().find(|entry|entry.row==row&&entry.document==slot.document&&entry.entity==entity)
-            .and_then(|entry|entry.mentions.iter().find_map(|&(start,end)|context.span_endpoints(row,slot.document,start,end).into_iter().next()))
+        let endpoints=|entity|endpoints.get(&(row,slot.document,entity)).copied().flatten()
             .ok_or_else(||"fixed bank entity has no legal exact source mention".to_string());
         let [ss,se]=endpoints(slot.subject)?;let [os,oe]=endpoints(slot.object)?;
         observed[row*plan.slots_per_row()+query]=[Some(ss),Some(se),Some(os),Some(oe)];

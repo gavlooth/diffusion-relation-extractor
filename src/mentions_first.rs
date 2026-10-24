@@ -7,6 +7,7 @@ use dre_relations::{Candidates,DocumentEntities,Entity,SlotPlan,TokenSpan};
 use dre_relations::mention_head::ScoredMention;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTICS};
+use dre_relations::boundary_pair::BoundaryCommitSnapshot;
 use dre_relations::same_entity::{LinkBatch,LinkMention,LinkedEntity,link_groups};
 use serde::Serialize;
 use crate::RelationExtractor;
@@ -73,36 +74,49 @@ pub struct PredictedEntityBank {
     pub mentions:Vec<UnionMention>,
     pub link_batch:LinkBatch,
     pub link_logits:Tensor<1>,
-    pub plan:SlotPlan,
     pub counts:MentionBankCounts,
 }
 impl PredictedEntityBank {
+    /// Materialize pair rows only for consumers that execute the predicted bank unchanged.
+    /// Training first mixes gold/predicted documents and constructs its grouped plans instead.
+    pub fn plan(&self,layout:&dre_core::DocumentLayout)->Result<SlotPlan,String>{
+        SlotPlan::new(layout,&self.documents,&Candidates::AllOrderedPairs).map_err(|error|error.to_string())
+    }
     /// Fixed supplied endpoints for the new pair rows. No old query row supplies relation state.
-    pub fn observed(&self,context:&SourcePointerContext)->Result<Vec<[Option<PointerEndpoint>;4]>,String> {
-        let mut values=vec![[None;4];self.plan.batch()*self.plan.slots_per_row()];
-        for (row,slots) in self.plan.rows().iter().enumerate() {for (query,slot) in slots.iter().enumerate() {
-            let endpoints=|entity:usize|->Result<[PointerEndpoint;2],String> {
-                let metadata=self.entities.iter().find(|entry|entry.row==row&&entry.document==slot.document&&entry.entity==entity)
-                    .ok_or_else(||"predicted pair entity is missing from its immutable bank".to_string())?;
-                metadata.mentions.iter().find_map(|&(start,end)|context.span_endpoints(row,slot.document,start,end).into_iter().next())
-                    .ok_or_else(||"predicted entity has no legal exact source representation".to_string())
-            };
-            let subject=endpoints(slot.subject)?;let object=endpoints(slot.object)?;
-            values[row*self.plan.slots_per_row()+query]=[Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])];
+    pub fn observed(&self,plan:&SlotPlan,context:&SourcePointerContext)->Result<Vec<[Option<PointerEndpoint>;4]>,String> {
+        let mut endpoints=BTreeMap::new();
+        for entry in &self.entities{
+            endpoints.entry((entry.row,entry.document,entry.entity)).or_insert_with(||
+                entry.mentions.iter().find_map(|&(start,end)|context.span_endpoints(entry.row,entry.document,start,end).into_iter().next()));
+        }
+        let mut values=vec![[None;4];plan.batch()*plan.slots_per_row()];
+        for (row,slots) in plan.rows().iter().enumerate() {for (query,slot) in slots.iter().enumerate() {
+            let endpoint=|entity|endpoints.get(&(row,slot.document,entity))
+                .ok_or_else(||"predicted pair entity is missing from its immutable bank".to_string())?
+                .ok_or_else(||"predicted entity has no legal exact source representation".to_string());
+            let subject=endpoint(slot.subject)?;let object=endpoint(slot.object)?;
+            values[row*plan.slots_per_row()+query]=[Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])];
         }}
         Ok(values)
     }
 }
 
 /// Deduplicate exact document-local byte intervals; only complete coherent commitments enter.
+/// A supplied snapshot must come from this same commitment state and writing round.
 pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],
-    commit:&CommitState,horizon:usize,current_round:usize)->Result<Vec<UnionMention>,String> {
+    commit:&CommitState,horizon:usize,current_round:usize,snapshot:Option<&BoundaryCommitSnapshot>)->Result<Vec<UnionMention>,String> {
     let [batch,queries,_]=commit.known.dims();
-    let known=commit.known.clone().int().to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
-    let values=commit.values.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
-    let bytes=commit.bytes.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
+    let snapshot=match snapshot{
+        Some(snapshot)=>std::borrow::Cow::Borrowed(snapshot),
+        None=>std::borrow::Cow::Owned(BoundaryCommitSnapshot{
+            known:commit.known.clone().int().to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?,
+            values:commit.values.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?,
+            bytes:commit.bytes.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?,
+            statistics:commit.statistics.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?,
+        }),
+    };
+    let (known,values,bytes,stats)=(&snapshot.known,&snapshot.values,&snapshot.bytes,&snapshot.statistics);
     let rounds=commit.rounds.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
-    let stats=commit.statistics.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
     let mut merged=BTreeMap::<(usize,usize,usize,usize),UnionMention>::new();
     let canonical=|row,document,start,end|->Result<(usize,usize),String> {
         context.span_endpoints(row,document,start,end).into_iter().map(|[start,end]|(start.token,end.token+1)).min()
@@ -180,11 +194,11 @@ fn cap_entity_groups(mut groups:Vec<LinkedEntity>,mentions:&[UnionMention],limit
     (groups,capped_documents,dropped_entities,dropped_mentions)
 }
 
-/// Freeze the round-three union into an ordinary distinct ordered-pair provided plan, with no gold input.
+/// Freeze the round-three union into immutable linked entity membership, with no gold input.
 pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&SourcePointerContext,
     documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],commit:&CommitState,
-    max_predicted_entities:Option<usize>)->Result<PredictedEntityBank,MentionBankError> {
-    let mut mentions=mention_union(context,documents,head,commit,10,3)?;
+    max_predicted_entities:Option<usize>,snapshot:Option<&BoundaryCommitSnapshot>)->Result<PredictedEntityBank,MentionBankError> {
+    let mut mentions=mention_union(context,documents,head,commit,10,3,snapshot)?;
     let links=mentions.iter().map(|mention| {
         let source=documents.iter().find(|source|source.row==mention.row&&source.document==mention.document)
             .ok_or_else(||"head mention source document is missing".to_string())?;
@@ -217,8 +231,7 @@ pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&Sour
         retained_only:mentions.iter().filter(|mention|mention.head_score.is_none()).count(),
         overlap:mentions.iter().filter(|mention|mention.head_score.is_some()&&!mention.retained.is_empty()).count(),
         union:mentions.len(),linked_entities,capped_documents,dropped_entities,dropped_mentions};
-    let plan=SlotPlan::new(&layout.host,&bank_documents,&Candidates::AllOrderedPairs).map_err(|error|error.to_string())?;
-    Ok(PredictedEntityBank {documents:bank_documents,entities,linked_entities_before_cap,mentions,link_batch,link_logits,plan,counts})
+    Ok(PredictedEntityBank {documents:bank_documents,entities,linked_entities_before_cap,mentions,link_batch,link_logits,counts})
 }
 
 #[cfg(test)]

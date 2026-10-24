@@ -2494,6 +2494,7 @@ dependencies = [
  "dre-gdn2",
  "dre-relations",
  "dre-text",
+ "dre-wavelet",
  "parking_lot",
  "rand 0.9.5",
  "rayon",

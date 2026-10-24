@@ -456,15 +456,16 @@ impl Extractor {
                         round_readouts.extend(readouts);cached_query_endpoints.extend(endpoints);
                     }
                     let bank=crate::mentions_first::predicted_bank(&self.model,&layout,&context,&source_docs,&proposals,&spans.commit,
-                        self.config.mentions_first.max_predicted_entities)
+                        self.config.mentions_first.max_predicted_entities,None)
                         .map_err(|error|ExtractError::Output(error.to_string()))?;
                     mention_bank=Some(bank.counts.clone());mention_union=bank.mentions.clone();
                     predicted_entities=bank.entities.iter().map(|entity|EntityMentions {id:entity.id.clone(),
                         mentions:entity.mentions.iter().map(|&(start_byte,end_byte)|SpanInput {start_byte,end_byte}).collect()}).collect();
-                    context=context.for_plan(&bank.plan).map_err(ExtractError::Output)?;
-                    let observed=bank.observed(&context).map_err(ExtractError::Output)?;
+                    plan=bank.plan(&layout.host).map_err(ExtractError::Output)?;
+                    context=context.for_plan(&plan).map_err(ExtractError::Output)?;
+                    let observed=bank.observed(&plan,&context).map_err(ExtractError::Output)?;
                     initial=Some(dre_relations::PointerState::initial(&context,&observed).map_err(ExtractError::Output)?);
-                    plan=bank.plan;slots=plan.tensors(&self.device);pairs=self.model.pair_features(&encoded,&slots);
+                    slots=plan.tensors(&self.device);pairs=self.model.pair_features(&encoded,&slots);
                     first_round=3;
                 }
             }
