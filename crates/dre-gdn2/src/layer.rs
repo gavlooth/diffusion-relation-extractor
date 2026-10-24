@@ -1,11 +1,5 @@
 //! GDN-2 token-mixer projections and document-aware short convolutions.
 
-#[path = "short_conv.rs"]
-mod short_conv;
-#[cfg(test)]
-#[path = "short_conv_tests.rs"]
-mod short_conv_tests;
-
 use burn::module::{Module, Param};
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
@@ -290,12 +284,6 @@ fn normalize_heads(x: Tensor<4>) -> Tensor<4> {
     x / norm
 }
 fn causal_depthwise(x: Tensor<3>, weights: Tensor<2>, layout: &BatchLayout, kernel: usize) -> Tensor<3> {
-    assert_eq!(weights.dims(), [kernel, x.dims()[2]]);
-    short_conv::forward(x, weights, layout.doc_start.clone(), layout.doc_end.clone())
-}
-
-#[cfg(test)]
-fn causal_depthwise_reference(x: Tensor<3>, weights: Tensor<2>, layout: &BatchLayout, kernel: usize) -> Tensor<3> {
     let [batch, tokens, channels] = x.dims();
     let mut result = Tensor::zeros([batch, tokens, channels], &x.device());
     let starts = layout.doc_start.clone().unsqueeze_dim(2);

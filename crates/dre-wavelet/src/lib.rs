@@ -16,8 +16,6 @@
 //! Every level is computed per document of a packed row with a symmetric boundary extension, so no information
 //! crosses document edges and documents of any length (including shorter than the filter) are handled.
 
-mod smoothing;
-
 use burn::module::Param;
 use burn::nn::{Linear, LinearConfig};
 use burn::prelude::*;
@@ -128,12 +126,20 @@ pub fn undecimated_bands(v: Tensor<3>, layout: &DocumentLayout, levels: usize) -
         "input [B, T] does not match the document layout"
     );
     let rows = batch * tokens;
-    let smoothing = smoothing::Smoothing::new(tap_sources(layout, levels), rows, levels, v.is_tracked(), &v.device());
+    let filter = smoothing_filter();
+    let sources = Tensor::<1, Int>::from_data(
+        TensorData::new(tap_sources(layout, levels), [levels * FILTER_TAPS * rows]),
+        &v.device(),
+    );
+    let tap = |input: &Tensor<2>, level: usize, k: usize| {
+        let indices = sources.clone().narrow(0, (level * FILTER_TAPS + k) * rows, rows);
+        input.clone().select(0, indices).mul_scalar(filter[k])
+    };
 
     let mut approximation = v.reshape([rows, channels]);
     let mut details = Vec::with_capacity(levels);
     for level in 0..levels {
-        let smoothed = smoothing.forward(approximation.clone(), level);
+        let smoothed = (1..FILTER_TAPS).fold(tap(&approximation, level, 0), |sum, k| sum + tap(&approximation, level, k));
         details.push(approximation - smoothed.clone());
         approximation = smoothed;
     }

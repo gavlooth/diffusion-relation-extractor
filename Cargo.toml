@@ -87,7 +87,6 @@ sha2 = "=0.10.9"
 burn = { workspace = true, features = ["ndarray"] }
 dre-attention = { workspace = true, features = ["cpu-oracle"] }
 dre-gdn2 = { workspace = true, features = ["cpu-oracle"] }
-dre-wavelet = { workspace = true, features = ["cpu-oracle"] }
 dre-relations = { workspace = true, features = ["cpu-oracle"] }
 
 # Keep CPU tensor tests practical without discarding source locations or debug checks.
