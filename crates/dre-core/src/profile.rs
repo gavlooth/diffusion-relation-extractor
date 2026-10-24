@@ -54,6 +54,28 @@ pub fn memory_phases_enabled() -> bool {
     *ENABLED
 }
 
+/// Host-only phase timestamps; unlike memory profiling this never resolves or waits for tensors.
+pub fn time_phases_enabled() -> bool {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var("DRE_TIME_PHASES").is_ok_and(|value| value == "1"));
+    *ENABLED
+}
+
+/// Times an existing host download without introducing any additional tensor work.
+#[track_caller]
+pub fn host_readback<T>(name: &str, read: impl FnOnce() -> T) -> T {
+    if !time_phases_enabled() {
+        return read();
+    }
+    let caller = std::panic::Location::caller();
+    let unix_start = SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_secs_f64();
+    let started = Instant::now();
+    let result = read();
+    let seconds = started.elapsed().as_secs_f64();
+    eprintln!("{{\"kind\":\"time_readback\",\"name\":{},\"unix_start\":{unix_start},\"seconds\":{seconds},\"file\":{},\"line\":{}}}",
+        json_string(Some(name)), json_string(Some(caller.file())), caller.line());
+    result
+}
+
 /// Drains queued GPU work, then reports CUDA backing bytes (retained pool pages), live tensor bytes, host
 /// `MemAvailable` and the backing high-water mark since the previous phase, and restarts that mark.
 /// `details` must render a JSON value; it is evaluated only when enabled. With `DRE_MEMORY_PHASES_CLEANUP=1`
@@ -61,6 +83,13 @@ pub fn memory_phases_enabled() -> bool {
 /// The device barrier does not surface failed lazy allocations; refusals appear on stderr between phase records
 /// with `DRE_CUDA_BUDGET_DIAGNOSTICS=1`.
 pub fn memory_phase(name: &str, device: &Device, details: impl FnOnce() -> String) {
+    if time_phases_enabled() && !memory_phases_enabled() {
+        let unix_time = SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_secs_f64();
+        let registrations = burn::backend::autodiff::profile::registration_counts();
+        eprintln!("{{\"kind\":\"time_phase\",\"name\":{},\"unix_time\":{unix_time},\"autodiff_registration_calls\":{},\"autodiff_new_step_insertions\":{},\"details\":{}}}",
+            json_string(Some(name)), registrations.0, registrations.1, details());
+        return;
+    }
     if !memory_phases_enabled() {
         return;
     }

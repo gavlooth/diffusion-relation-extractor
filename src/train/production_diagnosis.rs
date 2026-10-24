@@ -370,7 +370,9 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 dre_core::profile::memory_phase("replay_accumulate",&device,||json!({}).to_string());
             }
             let gradients = accumulator.grads();
+            dre_core::profile::memory_phase("replay_microbatches_end",&device,||json!({}).to_string());
             let production_norm = super::super::training_loop::global_gradient_norm(&model,&gradients);
+            dre_core::profile::memory_phase("replay_production_norm_end",&device,||json!({}).to_string());
             let norms = gradient_groups(&model,&gradients);
             let nonfinite=gradient_diagnostics::nonfinite_parameters(&model,&gradients).unwrap();
             log(&mut out,json!({"kind":"component_gradient","loader_step":step,"batch_hash":hash,"component":component,"repeat":repeat,"loss":gradient_diagnostics::diagnostic_number(value),"production_gradient_norm":gradient_diagnostics::diagnostic_number(production_norm),"norms":norms,"nonfinite_gradients":nonfinite})).unwrap();
@@ -393,6 +395,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                     log(&mut out,json!({"kind":"direct_head_adjoint_comparison","batch_hash":hash,"differences":differences})).unwrap();
                 }
             }
+            dre_core::profile::memory_phase("replay_diagnostic_gradients_end",&device,||json!({}).to_string());
             if let Some(optimizer)=profile_optimizer.as_mut() {
                 let optimizer_profile=profile::begin("replay_optimizer_clip_update",profile::Context {step:Some(step),..Default::default()});
                 let (gradients,_,_)=clip_and_split(&model,gradients,&HashSet::new(),config.train.optimizer.gradient_clip_norm);
@@ -400,6 +403,9 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 let rate=super::super::production_import::module_learning_rate(
                     state.learning_rate(&config.train.optimizer,step),encoder_learning_rate,config.train.optimizer.learning_rate);
                 let updated=optimizer.step(rate,model.clone(),gradients);
+                if dre_core::profile::time_phases_enabled() {
+                    recovery.finish_optimizer(&updated);
+                }
                 profile::finish(optimizer_profile,|buffers|buffers.parameters(&updated));
                 log(&mut out,json!({"kind":"profile_optimizer_discarded","step":step,
                     "semantics":"AdamW applied to a clone; fixed replay weights and production bundle unchanged"})).unwrap();

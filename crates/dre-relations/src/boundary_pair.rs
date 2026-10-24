@@ -143,8 +143,14 @@ pub struct BoundaryPairOutput {
     pub entropies: Tensor<1>,
 }
 
-fn host_int<const D: usize>(value: &Tensor<D, Int>) -> Vec<i32> { value.to_data().try_to_vec_as::<i32>().expect("integer tensor") }
-fn host_float<const D: usize>(value: &Tensor<D>) -> Vec<f32> { value.to_data().try_to_vec_as::<f32>().expect("float tensor") }
+#[track_caller]
+fn host_int<const D: usize>(value: &Tensor<D, Int>) -> Vec<i32> {
+    dre_core::profile::host_readback("boundary_pair_host_int", || value.to_data().try_to_vec_as::<i32>().expect("integer tensor"))
+}
+#[track_caller]
+fn host_float<const D: usize>(value: &Tensor<D>) -> Vec<f32> {
+    dre_core::profile::host_readback("boundary_pair_host_float", || value.to_data().try_to_vec_as::<f32>().expect("float tensor"))
+}
 
 /// Finite feature for zero or absent candidates; positive probabilities keep their exact logarithm.
 fn log_probability_feature(probability:Tensor<2>,zero_or_absent:Tensor<2,Bool>)->Tensor<2> {
