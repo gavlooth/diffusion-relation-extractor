@@ -508,7 +508,7 @@ impl Extractor {
                 (&batch.plan,&batch.context,&batch.pairs,&batch.output,&batch.pointers,batch.documents.as_slice(),&batch.commit,
                     &batch.circuit,&batch.supplied,&batch.conditional_tokens,batch.final_row)
             }else{(&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),&episode.commit,
-                &terminal.circuit,&terminal.supplied,&terminal.conditional_tokens,0)};
+                &terminal.circuit,&terminal.supplied,terminal.conditional_tokens(),0)};
             let candidates=self.model.boundary_pair_scorer.candidates(&self.model.denoiser.pointer_head,head_context,head_pointers,head_last,
                 head_tokens,Some(head_retained));
             let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}

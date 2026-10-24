@@ -68,15 +68,6 @@ struct LeafTable {
 
 
 impl LeafTable {
-    /// One `[count, K]` term per gold alternative: `row` names the source row of its query
-    /// (ignored for the shared relation table), `value` its already-validated coordinate.
-    fn selected_rows(&self, row: Tensor<1, Int>, value: Tensor<1, Int>, detached: bool) -> Tensor<2> {
-        let [rows, positions, states] = self.shifted.dims();
-        let flat = computation(&self.shifted, detached).reshape([rows * positions, states]);
-        let index = if rows == 1 { value } else { row.mul_scalar(positions as i32) + value };
-        flat.select(0, index)
-    }
-
     /// Callers remove unknown, missing and out-of-axis coordinates before this selection.
     fn selected(&self, values: Tensor<3, Int>, detached: bool) -> Tensor<3> {
         let [batch, queries, _] = values.dims();
@@ -96,9 +87,38 @@ impl LeafTable {
 pub struct EndpointTables {
     tables: [LeafTable; 4],
     outside: Tensor<3, Bool>,
+    relation: std::sync::OnceLock<LeafTable>,
+    coordinates:std::sync::OnceLock<[Tensor<3,Int>;CIRCUIT_FIELDS]>,
     query_documents: std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,
     document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
     none: usize,
+}
+
+impl EndpointTables {
+    /// Select source rows for a different query layout without repeating attached leaf projections.
+    pub fn for_rows(&self,rows:&[usize],context:&SourcePointerContext)->Self {
+        let device=context.values.device();
+        let source_rows=self.tables[0].shifted.dims()[0];
+        let tables=if rows.len()==source_rows&&rows.iter().copied().eq(0..source_rows) {self.tables.clone()}
+        else if !rows.is_empty()&&rows.windows(2).all(|pair|pair[1]==pair[0]+1) {
+            let range=rows[0]..rows[0]+rows.len();
+            self.tables.each_ref().map(|table|LeafTable {
+                shifted:table.shifted.clone().slice([range.clone()]),
+                exponential:table.exponential.clone().slice([range.clone()]),
+            })
+        }else {
+            let indices=int(rows.iter().map(|&row|i32::try_from(row).expect("source row fits i32")).collect(),[rows.len()],&device);
+            self.tables.each_ref().map(|table|LeafTable {
+                shifted:table.shifted.clone().select(0,indices.clone()),
+                exponential:table.exponential.clone().select(0,indices.clone()),
+            })
+        };
+        Self {tables,
+            relation:self.relation.clone(),outside:context.outside.clone(),
+            coordinates:self.coordinates.clone(),
+            query_documents:context.slot_documents.clone(),document_ranges:context.document_ranges.clone(),none:context.none,
+        }
+    }
 }
 
 /// Evidence values are integer field coordinates in order R, SS, SE, OS, OE.
@@ -215,6 +235,32 @@ impl JointGoldEvents {
             host_owner: std::sync::Arc::new(owners.into_iter().map(Option::unwrap).collect()),
         }
     }
+}
+
+/// Validated immutable event indices, shared by all circuit rounds on one query layout.
+#[derive(Debug,Clone)]
+pub struct PreparedJointGoldEvents {
+    gold:JointGoldEvents,
+    fields:[PreparedEventField;CIRCUIT_FIELDS],
+    invalid:Tensor<2,Bool>,
+    owner:Tensor<1,Int>,
+    shape:[usize;2],
+    classes:[usize;CIRCUIT_FIELDS],
+    none:usize,
+    document_ranges:std::sync::Arc<Vec<std::sync::Arc<Vec<(usize,usize)>>>>,
+    query_documents:std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,
+}
+#[derive(Debug,Clone)]
+struct PreparedEventField {
+    value:Tensor<2,Int>,
+    table_index:Tensor<1,Int>,
+    unknown:Tensor<2,Bool>,
+    unused:Tensor<2,Bool>,
+    outside:Tensor<2,Bool>,
+}
+impl PreparedJointGoldEvents {
+    pub fn groups(&self)->usize {self.gold.groups}
+    pub fn weighted_sum(&self,nll:Tensor<1>)->Tensor<1> {(nll*self.gold.group_weight.clone()).sum()}
 }
 
 /// Detached exact joint draw. `valid` is false for padding or undefined evidence;
@@ -346,7 +392,7 @@ impl JointCircuit {
             let shifted = (terms - maximum).mask_fill(missing.clone(), f32::NEG_INFINITY);
             LeafTable { exponential: shifted.clone().exp(), shifted }
         });
-        EndpointTables { tables, outside: context.outside.clone(),
+        EndpointTables { tables,coordinates:std::sync::OnceLock::new(),outside: context.outside.clone(),relation:std::sync::OnceLock::new(),
             query_documents: context.slot_documents.clone(), document_ranges: context.document_ranges.clone(), none: context.none }
     }
 
@@ -369,14 +415,20 @@ impl JointCircuit {
                 .expand([batch, queries, self.states, self.states]);
             log_softmax_with_zero_mass(base + gate, 3)
         });
-        let relation = (self.relation_table.val() / self.leaf_bound).tanh() * self.leaf_bound;
-        let relation = relation.clone() - relation.max_dim(0);
-        let relation = LeafTable { shifted: relation.clone().unsqueeze_dim::<3>(0),
-            exponential: relation.exp().unsqueeze_dim::<3>(0) };
+        let relation = tables.relation.get_or_init(|| {
+            let relation = (self.relation_table.val() / self.leaf_bound).tanh() * self.leaf_bound;
+            let relation = relation.clone() - relation.max_dim(0);
+            LeafTable { shifted: relation.clone().unsqueeze_dim::<3>(0),
+                exponential: relation.exp().unsqueeze_dim::<3>(0) }
+        });
+        let coordinates=tables.coordinates.get_or_init(||std::array::from_fn(|field| {
+            let classes=if field==0 {relation_logits.dims()[2]}else{token_logits[field-1].dims()[2]};
+            int((0..classes).map(|value|i32::try_from(value).expect("field axis fits i32")).collect(),[1,1,classes],&device)
+        }));
         let leaves = std::array::from_fn(|field| {
             let (logits, table) = if field == 0 { (relation_logits.clone(), relation.clone()) }
                 else { (token_logits[field - 1].clone(), tables.tables[field - 1].clone()) };
-            let classes = logits.dims()[2];
+            assert_eq!(logits.dims()[2],coordinates[field].dims()[2]);
             let logits = logits.cast(DType::F32).mask_fill(missing.clone(), 0.0);
             let logits = if field == 0 { logits } else { logits.mask_fill(tables.outside.clone(), f32::NEG_INFINITY) };
             let neural_logits = logits.clone();
@@ -392,8 +444,7 @@ impl JointCircuit {
                 .mask_fill(empty.clone(), f32::NEG_INFINITY);
             // Select the unused divisor before log, never subtract -inf from -inf.
             let log_normalizer = normalizer.mask_fill(empty, 1.0).log();
-            let coordinates = int((0..classes).map(|value| i32::try_from(value).expect("field axis fits i32")).collect(),
-                [1, 1, classes], &device);
+            let coordinates=coordinates[field].clone();
             Leaf { neural_logits, log_probability, table, log_normalizer, log_total_mass, coordinates }
         });
         CircuitCall { leaves, initial, transitions, missing, query_documents: tables.query_documents.clone(),
@@ -402,6 +453,16 @@ impl JointCircuit {
 }
 
 impl CircuitCall {
+    /// Retain only source/parameter leaf tables, not this call's query-dependent graph.
+    pub fn endpoint_tables(&self,context:&SourcePointerContext)->EndpointTables {
+        EndpointTables {
+            tables:std::array::from_fn(|field|self.leaves[field+1].table.clone()),
+            relation:std::sync::OnceLock::from(self.leaves[0].table.clone()),
+            coordinates:std::sync::OnceLock::from(self.leaves.each_ref().map(|leaf|leaf.coordinates.clone())),
+            outside:context.outside.clone(),query_documents:context.slot_documents.clone(),
+            document_ranges:context.document_ranges.clone(),none:context.none,
+        }
+    }
     fn shape(&self) -> (usize, usize, usize) {
         let [batch, queries, states] = self.initial.dims();
         (batch, queries, states)
@@ -554,9 +615,13 @@ impl CircuitCall {
     /// A positive-weight impossible event is +infinity. Undefined conditioning is
     /// also nonfinite, so the existing training nonfinite path can reject it.
     pub fn joint_event_nll(&self, gold: &JointGoldEvents, loss_evidence: &CircuitEvidence) -> Tensor<1> {
-        let (batch, queries, states) = self.shape();
-        let device = self.initial.device();
-        if gold.groups == 0 { return Tensor::zeros([0], &device); }
+        if gold.groups==0 {return Tensor::zeros([0],&self.initial.device());}
+        let prepared=self.prepare_events(gold,loss_evidence);
+        self.joint_event_nll_prepared(&prepared,&self.log_evidence(loss_evidence))
+    }
+
+    pub fn prepare_events(&self,gold:&JointGoldEvents,loss_evidence:&CircuitEvidence)->PreparedJointGoldEvents {
+        let (batch,queries,_)=self.shape();let device=self.initial.device();
         for (index, &owner) in gold.host_query.iter().enumerate() {
             let id = gold.host_group[index] as usize;
             assert!((owner as usize) < batch * queries,
@@ -576,36 +641,69 @@ impl CircuitCall {
                 }
             }
         }
-        let count = gold.host_query.len();
-        let supplied = self.evidence(loss_evidence);
-        let row = int(gold.host_query.iter().map(|&query| (query as usize / queries) as i32).collect(), [count], &device);
-        let supplied_known = supplied.known.reshape([batch * queries, CIRCUIT_FIELDS]).select(0, gold.query.clone());
-        let supplied_values = supplied.values.reshape([batch * queries, CIRCUIT_FIELDS]).select(0, gold.query.clone());
-        let target_known = gold.known.clone().select(0, gold.group.clone());
-        let compatible = supplied_values.clone().equal(gold.values.clone())
+        let count=gold.host_query.len();
+        let supplied=self.evidence(loss_evidence);
+        let row=int(gold.host_query.iter().map(|&query|(query as usize/queries) as i32).collect(),[count],&device);
+        let supplied_known=supplied.known.reshape([batch*queries,CIRCUIT_FIELDS]).select(0,gold.query.clone());
+        let supplied_values=supplied.values.reshape([batch*queries,CIRCUIT_FIELDS]).select(0,gold.query.clone());
+        let target_known=gold.known.clone().select(0,gold.group.clone());
+        let compatible=supplied_values.clone().equal(gold.values.clone())
             .bool_or(supplied_known.clone().bool_and(target_known.clone()).bool_not())
             .int().sum_dim(1).equal_elem(CIRCUIT_FIELDS as i64);
-        let known = supplied_known.bool_or(target_known.clone());
-        let values = supplied_values.mask_where(target_known, gold.values.clone());
-        let missing = self.missing.clone().reshape([batch * queries, 1]).select(0, gold.query.clone());
+        let known=supplied_known.bool_or(target_known.clone());
+        let values=supplied_values.mask_where(target_known,gold.values.clone());
+        let missing=self.missing.clone().reshape([batch*queries,1]).select(0,gold.query.clone());
+        let fields=std::array::from_fn(|field| {
+            let value=values.clone().slice([0..count,field..field+1]);
+            let unknown=known.clone().slice([0..count,field..field+1]).bool_not();
+            let outside=outside_axis(&value,self.leaves[field].log_probability.dims()[2]);
+            let unused=unknown.clone().bool_or(outside.clone()).bool_or(missing.clone());
+            let value=value.mask_fill(unused.clone(),0);
+            let [rows,positions,_]=self.leaves[field].table.shifted.dims();
+            let table_index=if rows==1 {value.clone().reshape([count])}
+                else{row.clone().mul_scalar(positions as i32)+value.clone().reshape([count])};
+            PreparedEventField {value,table_index,unused,
+                outside:outside.bool_and(unknown.clone().bool_not()),unknown}
+        });
+        PreparedJointGoldEvents {
+            gold:gold.clone(),
+            fields,invalid:compatible.bool_not().bool_or(missing),
+            owner:int(gold.host_owner.iter().map(|&owner|owner as i32).collect(),[gold.groups],&device),
+            shape:[batch,queries],query_documents:self.query_documents.clone(),
+            classes:self.leaves.each_ref().map(|leaf|leaf.log_probability.dims()[2]),none:self.none,
+            document_ranges:self.document_ranges.clone(),
+        }
+    }
+
+    /// Reuse an attached denominator for the same supplied evidence; never replace it by zero.
+    pub fn joint_event_nll_prepared(&self,prepared:&PreparedJointGoldEvents,log_evidence:&Tensor<3>)->Tensor<1> {
+        let (batch,queries,states)=self.shape();let device=self.initial.device();
+        assert_eq!(prepared.shape,[batch,queries]);
+        assert_eq!(prepared.classes,self.leaves.each_ref().map(|leaf|leaf.log_probability.dims()[2]));
+        assert_eq!(prepared.none,self.none);
+        assert!(std::sync::Arc::ptr_eq(&prepared.document_ranges,&self.document_ranges)
+            ||prepared.document_ranges==self.document_ranges,"prepared events share source documents");
+        assert!(std::sync::Arc::ptr_eq(&prepared.query_documents,&self.query_documents)
+            ||prepared.query_documents==self.query_documents,
+            "prepared events belong to this query layout");
+        let gold=&prepared.gold;
+        if gold.groups==0 {return Tensor::zeros([0],&device);}
+        let count = gold.host_query.len();
         let emissions: [Tensor<2>; CIRCUIT_FIELDS] = std::array::from_fn(|field| {
             let leaf = &self.leaves[field];
             let classes = leaf.log_probability.dims()[2];
-            let value = values.clone().slice([0..count, field..field + 1]);
-            let unknown = known.clone().slice([0..count, field..field + 1]).bool_not();
-            let outside = outside_axis(&value, classes);
-            let unused = unknown.clone().bool_or(outside.clone()).bool_or(missing.clone());
-            let value = value.mask_fill(unused.clone(), 0);
-            let probability = leaf.log_probability.clone().reshape([batch * queries, classes]).select(0, gold.query.clone())
-                .gather(1, value.clone()).mask_fill(unused.clone(), 0.0);
-            let table = leaf.table.selected_rows(row.clone(), value.reshape([count]), false)
-                .mask_fill(unused.clone().expand([count, states]), 0.0);
-            let normalizer = leaf.log_normalizer.clone().reshape([batch * queries, states]).select(0, gold.query.clone())
-                .mask_fill(unused.expand([count, states]), 0.0);
-            let total = leaf.log_total_mass.clone().reshape([batch * queries, states]).select(0, gold.query.clone());
-            (probability + table - normalizer)
-                .mask_fill(outside.bool_and(unknown.clone().bool_not()).expand([count, states]), f32::NEG_INFINITY)
-                .mask_where(unknown.expand([count, states]), total)
+            let field=&prepared.fields[field];
+            let probability=leaf.log_probability.clone().reshape([batch*queries,classes]).select(0,gold.query.clone())
+                .gather(1,field.value.clone()).mask_fill(field.unused.clone(),0.0);
+            let [rows,positions,_]=leaf.table.shifted.dims();
+            let table=leaf.table.shifted.clone().reshape([rows*positions,states]).select(0,field.table_index.clone())
+                .mask_fill(field.unused.clone().expand([count,states]),0.0);
+            let normalizer=leaf.log_normalizer.clone().reshape([batch*queries,states]).select(0,gold.query.clone())
+                .mask_fill(field.unused.clone().expand([count,states]),0.0);
+            let total=leaf.log_total_mass.clone().reshape([batch*queries,states]).select(0,gold.query.clone());
+            (probability+table-normalizer)
+                .mask_fill(field.outside.clone().expand([count,states]),f32::NEG_INFINITY)
+                .mask_where(field.unknown.clone().expand([count,states]),total)
         });
         let mut forward = self.initial.clone().reshape([batch * queries, states]).select(0, gold.query.clone()) + emissions[0].clone();
         for edge in 0..4 {
@@ -614,7 +712,7 @@ impl CircuitCall {
                 .reshape([count, states]) + emissions[edge + 1].clone();
         }
         let scores = logsumexp(forward, 1)
-            .mask_fill(compatible.bool_not().bool_or(missing), f32::NEG_INFINITY).reshape([count]);
+            .mask_fill(prepared.invalid.clone(), f32::NEG_INFINITY).reshape([count]);
         // Detached segment maxima are only a stability shift, not a stopped normalizer.
         let maximum = Tensor::<1>::full([gold.groups], f32::NEG_INFINITY, &device)
             .select_assign(0, gold.group.clone(), scores.clone().detach(), IndexingUpdateOp::Max);
@@ -623,8 +721,7 @@ impl CircuitCall {
         let total = Tensor::<1>::zeros([gold.groups], &device).select_assign(0, gold.group.clone(),
             (scores - maximum.clone().select(0, gold.group.clone())).exp(), IndexingUpdateOp::Add);
         let numerator = (total.mask_fill(absent.clone(), 1.0).log() + maximum).mask_fill(absent, f32::NEG_INFINITY);
-        let owner = int(gold.host_owner.iter().map(|&owner| owner as i32).collect(), [gold.groups], &device);
-        let denominator = self.log_evidence(loss_evidence).reshape([batch * queries]).select(0, owner);
+        let denominator = log_evidence.clone().reshape([batch * queries]).select(0,prepared.owner.clone());
         -conditional_log_mass(numerator, denominator)
     }
 
