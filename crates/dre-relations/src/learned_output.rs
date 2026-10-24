@@ -581,6 +581,10 @@ mod tests {
         use std::collections::BTreeMap;
         use burn::tensor::activation::log_softmax;
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        use burn::cubecl::config::{CubeClRuntimeConfig,RuntimeConfig};
+        let mut config=CubeClRuntimeConfig::from_current_dir().override_from_env();
+        config.memory.cuda.allocator=burn::cubecl::config::memory::CudaAllocator::Sync;
+        assert!(CubeClRuntimeConfig::try_set(config),"run this reproducer alone before CUDA initialization");
         let device=Device::cuda(0).autodiff();let rows=129;let rounds=7;
         let raw=(0..rounds*rows*65).map(|index|(((index*17%97) as f32-48.0)/19.0)*0.75+0.125).collect::<Vec<_>>();
         let mut cases=Vec::new();

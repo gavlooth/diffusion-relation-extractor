@@ -887,7 +887,7 @@ fn a5_boundary_documents_cuda_masked_rounds_and_late_readback() {
 #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
 fn a5_binary_documents_cuda_f64_oracle_fused_rounds() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=Device::cuda(0).autodiff();let rounds=7;
+    let device=dre_core::gpu_device().autodiff();let rounds=7;
     let lengths=[1usize,0,3,19,65,4097,0,17];
     let owners=lengths.iter().enumerate().flat_map(|(document,&length)|std::iter::repeat_n((0,document),length)).collect::<Vec<_>>();
     let rows=owners.len();
@@ -953,5 +953,51 @@ fn a5_binary_documents_cuda_f64_oracle_fused_rounds() {
                 if unknown {assert_eq!(actual,0.0);}
             }
         }
+    }
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+fn a5_document_rounds_cuda_f64_oracle_strided_producers() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();let rounds=7;let documents=129;
+    let eligible=|round:usize,document:usize|document%17!=16&&!(round%3==0&&document%5==1);
+    let raw=(0..rounds*documents*2).map(|index|((index*17%257) as f32-128.0)/8.0).collect::<Vec<_>>();
+    let unknown=Tensor::<2,Bool>::from_data(TensorData::new((0..rounds*documents*2)
+        .map(|index|!eligible(index/2/documents,index/2%documents)).collect::<Vec<_>>(),[rounds*documents,2]),&device);
+    let mut oracle=0.0f64;let mut expected=vec![0.0f64;raw.len()];
+    for document in 0..documents {
+        let count=(0..rounds).filter(|&round|eligible(round,document)).count();
+        for round in 0..rounds {
+            if !eligible(round,document) {continue;}
+            let index=(round*documents+document)*2;
+            oracle+=(f64::from(raw[index])*0.75+0.125)/count as f64;
+            expected[index]=0.75/count as f64;
+        }
+    }
+    for repeat in 0..3 {
+        let leaf=Tensor::<2>::from_data(TensorData::new(raw.clone(),[rounds*documents,2]),&device).require_grad();
+        let produced=(leaf.clone()*0.75+0.125).mask_fill(unknown.clone(),f32::NAN);
+        let mut losses=Vec::new();
+        for round in 0..rounds {
+            let selected=(0..documents).rev().filter(|&document|eligible(round,document)).collect::<Vec<_>>();
+            let count=selected.len();
+            let ids=selected.iter().map(|&document|(document/8,document%8)).collect::<Vec<_>>();
+            let indices=Tensor::<1,Int>::from_data(TensorData::new(selected.iter().map(|&document|document as i32).collect::<Vec<_>>(),[count]),&device);
+            // Slice the first column of a two-column producer before each round's reordering.
+            let values=produced.clone().slice([round*documents..(round+1)*documents,0..1]).reshape([documents]).select(0,indices);
+            losses.push(DocumentLosses {documents:ids,losses:values});
+        }
+        let loss=mean_document_rounds(losses,&device);
+        let sibling=produced.mask_fill(unknown.clone(),0.0).sum();
+        let gradients=loss.clone().backward();
+        let actual=f64::from(host(loss)[0]);
+        let gradient=host(leaf.grad(&gradients).unwrap().reshape([rounds*documents*2]));
+        let error=gradient.iter().zip(&expected).fold(0.0f64,|error,(&actual,&expected)|
+            if !actual.is_finite() {f64::INFINITY}else{error.max((f64::from(actual)-expected).abs())});
+        eprintln!("round oracle repeat={repeat} actual={actual} expected={oracle} gradient_max_error={error} sibling={:?}",host(sibling));
+        assert!(actual.is_finite()&&(actual-oracle).abs()<=3e-5+2e-4*oracle.abs());
+        assert!(error<1e-6);
     }
 }
