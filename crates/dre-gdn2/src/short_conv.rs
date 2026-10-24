@@ -26,10 +26,12 @@ pub(super) fn forward(x: Tensor<3>, w: Tensor<2>, start: Tensor<2, TensorInt>, e
     Tensor::from_dispatch(Dispatch::short_conv(x.into_dispatch(), w.into_dispatch(), start.into_dispatch(), end.into_dispatch()))
 }
 
+// float_empty may return row-aligned storage. Threads enumerate logical elements;
+// every output address must use that tensor's strides, just like its input reads.
 #[cube(launch)]
 fn forward_kernel<I: Int>(x: &View<f32>, w: &View<f32>, start: &View<I>, end: &View<I>, out: &mut View<f32>, #[define(I)] _ty: ElemType) {
     let index = ABSOLUTE_POS as usize;
-    if index >= out.len() { terminate!(); }
+    if index >= out.shape(0) * out.shape(1) * out.shape(2) { terminate!(); }
     let channels = x.shape(2); let tokens = x.shape(1);
     let c = index % channels; let t = (index / channels) % tokens; let b = index / (channels * tokens);
     let s = i32::cast_from(start[b * start.stride(0) + t * start.stride(1)]);
@@ -45,13 +47,14 @@ fn forward_kernel<I: Int>(x: &View<f32>, w: &View<f32>, start: &View<I>, end: &V
         total += product;
         lag += 1;
     }
-    out[index] = total;
+    let destination = b * out.stride(0) + t * out.stride(1) + c * out.stride(2);
+    out[destination] = total;
 }
 
 #[cube(launch)]
 fn input_backward_kernel<I: Int>(w: &View<f32>, start: &View<I>, end: &View<I>, grad: &View<f32>, dx: &mut View<f32>, #[define(I)] _ty: ElemType) {
     let index = ABSOLUTE_POS as usize;
-    if index >= dx.len() { terminate!(); }
+    if index >= dx.shape(0) * dx.shape(1) * dx.shape(2) { terminate!(); }
     let channels = dx.shape(2); let tokens = dx.shape(1);
     let c = index % channels; let t = (index / channels) % tokens; let b = index / (channels * tokens);
     let mut total = 0.0f32;
@@ -67,13 +70,14 @@ fn input_backward_kernel<I: Int>(w: &View<f32>, start: &View<I>, end: &View<I>, 
             }
         }
     }
-    dx[index] = total;
+    let destination = b * dx.stride(0) + t * dx.stride(1) + c * dx.stride(2);
+    dx[destination] = total;
 }
 
 #[cube(launch)]
 fn weight_backward_kernel<I: Int>(x: &View<f32>, start: &View<I>, end: &View<I>, grad: &View<f32>, dw: &mut View<f32>, #[define(I)] _ty: ElemType) {
     let index = ABSOLUTE_POS as usize;
-    if index >= dw.len() { terminate!(); }
+    if index >= dw.shape(0) * dw.shape(1) { terminate!(); }
     let channels = x.shape(2); let lag = index / channels; let c = index % channels;
     let mut total = 0.0f32; let mut b = 0usize;
     while b < x.shape(0) {
@@ -90,7 +94,8 @@ fn weight_backward_kernel<I: Int>(x: &View<f32>, start: &View<I>, end: &View<I>,
         }
         total += row_sum; b += 1;
     }
-    dw[index] = total;
+    let destination = lag * dw.stride(0) + c * dw.stride(1);
+    dw[destination] = total;
 }
 
 fn cubes(client: &Client, count: usize) -> CubeCount {
