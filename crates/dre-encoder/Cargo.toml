@@ -23,4 +23,5 @@ dre-gdn2.workspace = true
 burn = { workspace = true, features = ["ndarray"] }
 dre-attention = { workspace = true, features = ["cpu-oracle"] }
 dre-gdn2 = { workspace = true, features = ["cpu-oracle"] }
+dre-wavelet = { workspace = true, features = ["cpu-oracle"] }
 serde_json = "=1.0.154"
