@@ -146,6 +146,143 @@ pub fn binary_bce_soft_f1(logits:Tensor<1>,targets:&KnownBinaryTargets)->BinaryL
     else {prepared.bce_soft_f1(prepared.select_logits(logits))}
 }
 
+/// Contiguous segments retain their input order, including empty documents. CPU sums use
+/// the original ndarray reduction; GPU sums may reassociate within a fixed hardware plane.
+/// The backward gathers one document adjoint per term instead of per-document slice graphs.
+#[derive(Debug,Clone)]
+pub struct DocumentReduction {
+    offsets:Tensor<1,Int>,owners:Tensor<1,Int>,pub rows:usize,terms:usize,
+}
+impl DocumentReduction {
+    pub fn new(ranges:&[std::ops::Range<usize>],device:&Device)->Self {
+        assert!(ranges.len()<=i32::MAX as usize);
+        let mut offsets=Vec::with_capacity(ranges.len()+1);
+        let mut owners=Vec::with_capacity(ranges.last().map_or(0,|range|range.end));
+        offsets.push(0i32);
+        for (row,range) in ranges.iter().enumerate() {
+            assert_eq!(range.start,owners.len(),"document ranges must partition the term axis");
+            assert!(range.end>=range.start&&range.end<=i32::MAX as usize);
+            owners.resize(range.end,row as i32);offsets.push(range.end as i32);
+        }
+        let rows=ranges.len();let terms=owners.len();
+        Self {offsets:crate::plan::int(offsets,[rows+1],device),
+            owners:crate::plan::int(owners,[terms],device),rows,terms}
+    }
+    pub fn sum(&self,terms:Tensor<1>)->Tensor<1> {
+        assert_eq!(terms.dims(),[self.terms]);assert_eq!(terms.dtype(),DType::F32);
+        if self.terms==0 {return Tensor::zeros([self.rows],&terms.device());}
+        Tensor::from_dispatch(<burn::backend::Dispatch as document_ops::DocumentOps>::document_sum(
+            terms.into_dispatch(),self.offsets.clone().into_dispatch(),self.owners.clone().into_dispatch()))
+    }
+}
+
+mod document_ops {
+    use burn::backend::{Backend,TensorMetadata,backend_extension,
+        autodiff::{Autodiff,checkpoint::{base::Checkpointer,strategy::CheckpointStrategy},
+            grads::Gradients,ops::{Backward,Ops,OpsKind}},
+        cubecl::dtype_to_storage_type,fusion::custom::TensorSpec,ops::FloatTensorOps,
+        tensor::{FloatTensor,IntTensor},wgpu::{CubeBackend,CubeTensor}};
+    use burn::cubecl::prelude::*;
+    use burn::prelude::Shape;
+    use cubecl::frontend::Tensor as View;
+    use cubecl::features::Plane as PlaneFeature;
+    fn sum_meta(_terms:&TensorSpec,offsets:&TensorSpec,_owners:&TensorSpec)->TensorSpec {
+        TensorSpec::new(Shape::new([offsets.shape[0]-1]),burn::tensor::DType::F32)
+    }
+    #[cfg_attr(any(test,feature="cpu-oracle"),backend_extension(Cube,NdArray,Autodiff,Fusion))]
+    #[cfg_attr(not(any(test,feature="cpu-oracle")),backend_extension(Cube,Autodiff,Fusion))]
+    pub(super) trait DocumentOps:Backend {
+        #[fusion(meta = sum_meta)]
+        fn document_sum(terms:FloatTensor<Self>,offsets:IntTensor<Self>,owners:IntTensor<Self>)->FloatTensor<Self>;
+    }
+    #[cube(launch)]
+    fn sum_kernel<I:Int>(terms:&View<f32>,offsets:&View<I>,output:&mut View<f32>,
+        #[comptime] lane_width:usize,#[define(I)] _types:ElemType) {
+        let row=CUBE_POS as usize*CUBE_DIM_Y as usize+UNIT_POS_Y as usize;
+        let lane=UNIT_POS_X as usize;
+        if row>=output.shape(0) {terminate!();}
+        let mut term=u32::cast_from(offsets[row*offsets.stride(0)]) as usize+lane;
+        let end=u32::cast_from(offsets[(row+1)*offsets.stride(0)]) as usize;
+        let mut total=0.0f32;
+        while term<end {total+=terms[term*terms.stride(0)];term+=lane_width;}
+        if comptime!(lane_width>1) {total=plane_sum(total);}
+        if lane==0 {let destination=row*output.stride(0);output[destination]=total;}
+    }
+    impl DocumentOps for CubeBackend {
+        fn document_sum(terms:CubeTensor,offsets:CubeTensor,_owners:CubeTensor)->CubeTensor {
+            let rows=offsets.shape().dims::<1>()[0]-1;
+            let output=Self::float_empty(Shape::new([rows]),&terms.device,burn::tensor::DType::F32.into());
+            if rows>0 {
+                let client=terms.client.clone();let types=dtype_to_storage_type(offsets.dtype);
+                let properties=client.properties();let hardware=&properties.hardware;
+                // Match graph attention's fixed-plane requirement; variable-size subgroups use serial rows.
+                let (lane_width,cube_dim)=if properties.features.plane.contains(PlaneFeature::Ops)
+                    &&hardware.plane_size_min==hardware.plane_size_max&&hardware.plane_size_max>1 {
+                    (hardware.plane_size_max as usize,CubeDim::new_2d(hardware.plane_size_max,4))
+                }else {(1,CubeDim::new_2d(1,32))};
+                let groups=rows.div_ceil(cube_dim.y as usize);
+                let (max_x,max_y,_)=hardware.max_cube_count;
+                let x=groups.min(max_x.min(u16::MAX as u32) as usize);let y=groups.div_ceil(x);
+                assert!(y<=max_y as usize,"document reduction exceeds device workgroup limits");
+                sum_kernel::launch(&client,CubeCount::Static(x as u32,y as u32,1),cube_dim,
+                    terms.into_tensor_arg(),offsets.into_tensor_arg(),output.clone().into_tensor_arg(),lane_width,types);
+            }
+            output
+        }
+    }
+    #[cfg(any(test,feature="cpu-oracle"))]
+    impl DocumentOps for burn::backend::NdArray {
+        fn document_sum(terms:FloatTensor<Self>,offsets:IntTensor<Self>,_owners:IntTensor<Self>)->FloatTensor<Self> {
+            // Use ndarray's original sum on each original slice: CPU values remain bitwise identical.
+            let offsets=match offsets {
+                burn::backend::ndarray::NdArrayTensor::I32(storage)=>storage.view().iter().copied().collect::<Vec<_>>(),
+                burn::backend::ndarray::NdArrayTensor::I64(storage)=>storage.view().iter().map(|&value|value as i32).collect(),
+                _=>panic!("CPU document offsets must be signed integer indices"),
+            };
+            let device=terms.device();
+            Self::float_cat(offsets.windows(2).map(|ends|if ends[0]==ends[1] {
+                Self::float_zeros(Shape::new([1]),&device,burn::tensor::DType::F32.into())
+            }else {
+                Self::float_sum(Self::float_slice(terms.clone(),&[burn::tensor::Slice::from(ends[0] as usize..ends[1] as usize)]))
+            }).collect(),0)
+        }
+    }
+    impl<B:Backend+DocumentOps,C:CheckpointStrategy> DocumentOps for Autodiff<B,C> {
+        fn document_sum(terms:FloatTensor<Self>,offsets:IntTensor<Self>,owners:IntTensor<Self>)->FloatTensor<Self> {
+            #[derive(Debug)] struct DocumentBackward;
+            impl<B:Backend> Backward<B,1> for DocumentBackward {
+                type State=B::IntTensorPrimitive;
+                fn backward(self,ops:Ops<Self::State,1>,grads:&mut Gradients,_checkpointer:&mut Checkpointer) {
+                    let grad=grads.consume::<B>(&ops.node);
+                    if let Some(parent)=ops.parents[0].as_ref() {grads.register::<B>(parent.id,B::float_select(grad,0,ops.state));}
+                }
+            }
+            let node=terms.node();let output=B::document_sum(terms.into_primitive(),offsets,owners.clone());
+            match DocumentBackward.prepare::<C>([node]).compute_bound().stateful() {
+                OpsKind::Tracked(prep)=>prep.finish(owners,output),OpsKind::UnTracked(prep)=>prep.finish(output),
+            }
+        }
+    }
+}
+
+/// All logits are already compact known rows. Segment denominators and soft-F1 are
+/// independent per document; unknown labels never enter nonlinear arithmetic.
+pub fn document_binary_loss(logits:Tensor<1>,labels:Tensor<1>,weights:Tensor<1>,
+    reduction:&DocumentReduction,with_soft_f1:bool)->BinaryLoss {
+    assert_eq!(logits.dims(),labels.dims());assert_eq!(logits.dims(),weights.dims());
+    let logits=logits.cast(DType::F32);
+    let mass=reduction.sum(weights.clone()).clamp_min(f32::MIN_POSITIVE);
+    let bce=reduction.sum((softplus(logits.clone(),1.0)-logits.clone()*labels.clone())*weights.clone())/mass;
+    if !with_soft_f1 {
+        return BinaryLoss {total:bce.clone(),soft_f1:Tensor::zeros([reduction.rows],&logits.device()),bce};
+    }
+    let probability=sigmoid(logits);
+    let true_positive=reduction.sum(probability.clone()*labels.clone()*weights.clone());
+    let predicted=reduction.sum(probability*weights.clone());let gold=reduction.sum(labels*weights);
+    let soft_f1=((true_positive*2.0+1e-7)/(predicted+gold+1e-7)).neg()+1.0;
+    BinaryLoss {total:bce.clone()+soft_f1.clone(),bce,soft_f1}
+}
+
 /// Exact entropy on nonnegative mass: zero terms and their adjoints are zero, without clipping positive mass.
 /// `DRE_DIAG_ENTROPY_INPUTS=1` enables host diagnostics; the setting is read on the first call only.
 #[track_caller]
@@ -197,6 +334,95 @@ pub fn connected_components(nodes:usize,edges:impl IntoIterator<Item=(usize,usiz
 mod tests {
     use super::*;
     fn host(tensor:&Tensor<1>)->Vec<f32> {tensor.to_data().try_to_vec_as::<f32>().unwrap()}
+    #[test]
+    fn document_binary_values_gradients_and_tape_match_independent_document_reference_cpu() {
+        let device=Device::ndarray().autodiff();
+        let lengths=[3usize,17,5,29,11,7,23,13];
+        let mut cursor=0;let ranges=lengths.map(|length| {let first=cursor;cursor+=length;first..cursor});
+        let raw=(0..cursor).map(|i|((i*17%73) as f32-36.0)/19.0).collect::<Vec<_>>();
+        let labels=(0..cursor).map(|i|f32::from(i%3==0)).collect::<Vec<_>>();
+        let weights=(0..cursor).map(|i|if i%5==0 {0.5}else{1.0}).collect::<Vec<_>>();
+        let evaluate=|batched:bool| {
+            let input=Tensor::from_data(TensorData::new(raw.clone(),[cursor]),&device).require_grad();
+            let before=burn::backend::autodiff::profile::registration_counts();
+            let loss=if batched {
+                document_binary_loss(input.clone(),Tensor::from_data(TensorData::new(labels.clone(),[cursor]),&device),
+                    Tensor::from_data(TensorData::new(weights.clone(),[cursor]),&device),&DocumentReduction::new(&ranges,&device),true)
+            }else {
+                let losses=ranges.iter().map(|range|binary_bce_soft_f1(input.clone().slice([range.clone()]),&KnownBinaryTargets {
+                    labels:labels[range.clone()].to_vec(),weights:weights[range.clone()].to_vec()})).collect::<Vec<_>>();
+                BinaryLoss {bce:Tensor::cat(losses.iter().map(|loss|loss.bce.clone()).collect(),0),
+                    soft_f1:Tensor::cat(losses.iter().map(|loss|loss.soft_f1.clone()).collect(),0),
+                    total:Tensor::cat(losses.into_iter().map(|loss|loss.total).collect(),0)}
+            };
+            let after=burn::backend::autodiff::profile::registration_counts();
+            let bce=host(&loss.bce);let soft=host(&loss.soft_f1);
+            let gradient=host(&input.grad(&loss.total.sum().backward()).unwrap());
+            (bce,soft,gradient,(after.0-before.0,after.1-before.1))
+        };
+        let old=evaluate(false);let new=evaluate(true);
+        let bits=|values:&Vec<f32>|values.iter().map(|value|value.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&new.0),bits(&old.0),"each CPU BCE retains its original reduction order");
+        assert_eq!(bits(&new.1),bits(&old.1),"each CPU soft-F1 retains its original reduction order");
+        assert_eq!(bits(&new.2),bits(&old.2),"elementwise CPU adjoints retain their original arithmetic");
+        for (document,range) in ranges.iter().enumerate() {
+            let probability=range.clone().map(|i|1.0/(1.0+(-f64::from(raw[i])).exp())).collect::<Vec<_>>();
+            let mass=range.clone().map(|i|f64::from(weights[i])).sum::<f64>();
+            let numerator=2.0*range.clone().zip(&probability).map(|(i,p)|p*f64::from(labels[i]*weights[i])).sum::<f64>()+1e-7;
+            let denominator=range.clone().zip(&probability).map(|(i,p)|f64::from(weights[i])*(p+f64::from(labels[i]))).sum::<f64>()+1e-7;
+            let expected_bce=range.clone().map(|i|f64::from(weights[i])*((1.0+f64::from(raw[i]).exp()).ln()-f64::from(raw[i]*labels[i]))).sum::<f64>()/mass;
+            assert!((f64::from(new.0[document])-expected_bce).abs()<1e-6);
+            assert!((f64::from(new.1[document])-(1.0-numerator/denominator)).abs()<1e-6);
+            for (i,p) in range.clone().zip(probability) {
+                let expected=f64::from(weights[i])*((p-f64::from(labels[i]))/mass
+                    +(numerator-2.0*f64::from(labels[i])*denominator)/denominator.powi(2)*p*(1.0-p));
+                assert!((f64::from(new.2[i])-expected).abs()<1e-6);
+                assert!((new.2[i]-old.2[i]).abs()<1e-6);
+            }
+        }
+        eprintln!("document_binary registration_counts old={:?} new={:?}; documents={} rows={cursor}",old.3,new.3,lengths.len());
+        if old.3.0>0 {assert!(new.3.0<old.3.0);assert!(new.3.1<old.3.1);}
+    }
+
+    #[test]
+    fn document_reduction_preserves_empty_rows_values_and_gradients_cpu() {
+        let device=Device::ndarray().autodiff();let ranges=[0..3,3..3,3..8,8..8,8..9];
+        let raw=[16_777_216.0f32,1.0,-16_777_216.0,0.5,-0.25,1.5,-2.0,4.0,-0.0];
+        let input=Tensor::from_data(TensorData::new(raw.to_vec(),[raw.len()]),&device).require_grad();
+        let actual=DocumentReduction::new(&ranges,&device).sum(input.clone());
+        let expected=Tensor::cat(ranges.iter().map(|range|if range.is_empty() {Tensor::zeros([1],&device)}
+            else {input.clone().slice([range.clone()]).sum()}).collect(),0);
+        assert_eq!(host(&actual).iter().map(|value|value.to_bits()).collect::<Vec<_>>(),
+            host(&expected).iter().map(|value|value.to_bits()).collect::<Vec<_>>());
+        let upstream=Tensor::from_data([0.25f32,-2.0,1.5,3.0,-0.5],&device);
+        let actual=host(&input.grad(&(actual*upstream).sum().backward()).unwrap());
+        assert_eq!(actual,vec![0.25,0.25,0.25,1.5,1.5,1.5,1.5,1.5,-0.5]);
+        let empty=Tensor::<1>::zeros([0],&device).require_grad();
+        let loss=DocumentReduction::new(&[0..0,0..0],&device).sum(empty.clone()).sum();
+        let anchor=Tensor::<1>::ones([1],&device).require_grad();
+        assert!(empty.grad(&(loss+anchor).backward()).is_none());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn document_reduction_cuda_matches_f64_sums_and_exact_adjoints() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device().autodiff();
+        let lengths=[3usize,0,2049,2047,31,8193,0,1];
+        let mut cursor=0;let ranges=lengths.map(|length| {let first=cursor;cursor+=length;first..cursor});
+        let raw=(0..cursor).map(|i|((i*17%101) as f32-50.0)/64.0).collect::<Vec<_>>();
+        let terms=Tensor::from_data(TensorData::new(raw.clone(),[cursor]),&device).require_grad();
+        let sums=DocumentReduction::new(&ranges,&device).sum(terms.clone());
+        for (&actual,range) in host(&sums).iter().zip(&ranges) {
+            let expected=raw[range.clone()].iter().map(|&value|f64::from(value)).sum::<f64>();
+            assert!((f64::from(actual)-expected).abs()<=1e-5+1e-4*expected.abs());
+        }
+        let weights=Tensor::from_data(TensorData::new((1..=lengths.len()).map(|i|i as f32).collect::<Vec<_>>(),[lengths.len()]),&device);
+        let gradients=host(&terms.grad(&(sums*weights).sum().backward()).unwrap());
+        for (document,range) in ranges.iter().enumerate() {assert!(gradients[range.clone()].iter().all(|&value|value==(document+1) as f32));}
+    }
+
     fn entropy_zero_and_subnormal_gradients(device:&Device) {
         let raw=[0.0f32,1.0,0.0, 0.0,0.0,0.0, 0.25,0.75,0.0, 1e-20,0.0,0.0, 1e-40,0.0,0.0];
         let probability=Tensor::<2>::from_data(TensorData::new(raw.to_vec(),[5,3]),device).require_grad();

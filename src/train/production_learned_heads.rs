@@ -1,7 +1,7 @@
 //! One physical-mode learned-head objective; metadata loops never create per-document neural graphs.
 use super::*;
 use dre_relations::boundary_pair::{BoundaryCandidates,BoundaryGold,BoundaryOwner,BoundaryRole,BoundarySourceProjection,BoundaryTargets};
-use dre_relations::learned_output::KnownBinaryTargets;
+use dre_relations::learned_output::{KnownBinaryTargets,DocumentReduction};
 use dre_relations::duplicate_fact::{GoldTriple as DuplicateIdentity,duplicate_targets};
 use dre_relations::same_entity::{LinkTarget,link_targets};
 use super::head_targets::{GoldTriple,RawSpan,entity_identity,fact_target};
@@ -323,19 +323,39 @@ fn sum_document_losses(documents:&DocumentLosses,device:&Device)->Tensor<1> {
     documents.values().fold(Tensor::zeros([1],device),|sum,loss|sum+loss.clone())
 }
 
+fn document_rows(owners:&[(usize,usize)],device:&Device)->(Vec<(usize,usize)>,Tensor<1,Int>,DocumentReduction) {
+    let mut grouped=BTreeMap::<(usize,usize),Vec<i32>>::new();
+    for (index,&owner) in owners.iter().enumerate() {grouped.entry(owner).or_default().push(index as i32);}
+    let mut indices=Vec::with_capacity(owners.len());let mut ranges=Vec::with_capacity(grouped.len());let mut documents=Vec::with_capacity(grouped.len());
+    for (document,rows) in grouped {
+        let first=indices.len();indices.extend(rows);ranges.push(first..indices.len());documents.push(document);
+    }
+    (documents,Tensor::from_data(TensorData::new(indices,[owners.len()]),device),DocumentReduction::new(&ranges,device))
+}
+
 fn boundary_document_losses(candidates:&dre_relations::boundary_pair::BoundaryCandidates,targets:&BoundaryTargets,
     gold:&[BoundaryGold],weights:&[f32],output:&dre_relations::boundary_pair::BoundaryPairOutput)->Result<DocumentLosses,String> {
-    let documents=candidates.scored_roles.iter().zip(&targets.score_gradients).filter_map(|(&full,&known)| {
-        let owner=&candidates.owners[full];known.then_some((owner.row,owner.document))
-    }).collect::<BTreeSet<_>>();
-    let mut losses=BTreeMap::new();
-    for document in documents {
-        let weights=candidates.owners.iter().zip(weights).map(|(owner,&weight)|
-            if (owner.row,owner.document)==document {weight}else{0.0}).collect::<Vec<_>>();
-        let targets=BoundaryTargets::new(candidates,gold,&weights,&output.logits.device())?;
-        losses.insert(document,targets.loss(output));
+    if targets.count==0 {return Ok(BTreeMap::new());}
+    let logits=&output.logits;let device=logits.device();
+    let mut owners=Vec::with_capacity(targets.count);let mut rows=Vec::with_capacity(targets.count);
+    let mut labels=Vec::with_capacity(targets.count*65);let mut mass=Vec::with_capacity(targets.count);
+    for (row,(&full,&known)) in candidates.scored_roles.iter().zip(&targets.score_gradients).enumerate() {
+        if !known {continue;}
+        let owner=&candidates.owners[full];owners.push((owner.row,owner.document));rows.push(row as i32);mass.push(weights[full]);
+        labels.extend((0..65).map(|option|match &gold[full] {
+            BoundaryGold::Unknown=>0.0,BoundaryGold::None=>f32::from(option==64),
+            BoundaryGold::Spans(spans)=>f32::from(option<64&&candidates.valid[row][option]
+                &&candidates.spans[row][option].is_some_and(|span|spans.contains(&span))),
+        }));
     }
-    Ok(losses)
+    let (documents,indices,reduction)=document_rows(&owners,&device);
+    let logs=burn::tensor::activation::log_softmax(logits.clone().select(0,Tensor::from_data(TensorData::new(rows,[targets.count]),&device)),1)
+        .mask_fill(Tensor::<2>::from_data(TensorData::new(labels,[targets.count,65]),&device).equal_elem(0.0),f32::NEG_INFINITY);
+    let maximum=logs.clone().max_dim(1);
+    let terms=((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([targets.count]).neg();
+    let mass=Tensor::from_data(TensorData::new(mass,[targets.count]),&device);
+    let losses=reduction.sum((terms*mass.clone()).select(0,indices.clone()))/reduction.sum(mass.select(0,indices));
+    Ok(documents.into_iter().enumerate().map(|(row,document)|(document,losses.clone().slice([row..row+1]))).collect())
 }
 
 pub(super) fn normalize_binary_documents(targets:&mut KnownBinaryTargets,owners:&[(usize,usize)])->usize {
