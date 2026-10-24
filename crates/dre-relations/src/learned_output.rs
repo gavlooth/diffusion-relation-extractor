@@ -666,6 +666,82 @@ mod tests {
         indexed_reduction_case(&device);
         grouped_reduction_history_case(&device);
     }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn document_reduction_cuda_production_sizes_are_bitwise_deterministic() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device().autodiff();
+        let bits=|values:&[f32]|values.iter().map(|value|value.to_bits()).collect::<Vec<_>>();
+        for rows in [1usize,8,33,191,513] {
+            let widths=[1usize,2,31,32,33,63,64,65,127,1023,2049,8193,16385];
+            let lengths=(0..rows).map(|row|if row%17==16 {0}else{widths[(row+rows)%widths.len()]}).collect::<Vec<_>>();
+            let terms=lengths.iter().sum::<usize>();
+            let mut groups=vec![Vec::new();rows];let mut original=Vec::with_capacity(terms);
+            let mut original_owners=Vec::with_capacity(terms);
+            for position in 0..*lengths.iter().max().unwrap() {
+                for row in 0..rows {
+                    if position<lengths[row] {
+                        groups[row].push(original.len());original_owners.push(row);
+                        // Dyadic terms keep every intermediate sum exact in FP32. The f64
+                        // oracle therefore checks bits, not a tolerance that could hide races.
+                        original.push(((position*17+row*13)%101) as f32/1024.0-50.0/1024.0);
+                    }
+                }
+            }
+            let mut cursor=0;let ranges=lengths.iter().map(|&length| {
+                let first=cursor;cursor+=length;first..cursor
+            }).collect::<Vec<_>>();
+            let expected=groups.iter().map(|group|group.iter().map(|&term|f64::from(original[term])).sum::<f64>() as f32).collect::<Vec<_>>();
+            let expected_counts=lengths.iter().map(|&length|length as f32).collect::<Vec<_>>();
+            let weights=(0..rows).map(|row|[0.25f32,-0.5,1.0,2.0][row%4]).collect::<Vec<_>>();
+            for indexed in [false,true] {
+                let values=if indexed {original.clone()}else{groups.iter().flatten().map(|&term|original[term]).collect()};
+                let owners=if indexed {original_owners.clone()}else{lengths.iter().enumerate()
+                    .flat_map(|(row,&length)|std::iter::repeat_n(row,length)).collect()};
+                for integer_dtype in [DType::I32,DType::I64] {
+                    let evaluate=|| {
+                        // A sliced backing allocation exercises nonzero input binding offsets.
+                        let mut padded=Vec::with_capacity(terms+2);padded.push(f32::NAN);
+                        padded.extend_from_slice(&values);padded.push(f32::NAN);
+                        let input=Tensor::<1>::from_data(TensorData::new(padded,[terms+2]),&device).require_grad();
+                        let selected=input.clone().slice([1..terms+1]);
+                        let (sums,counts)={
+                            let mut reduction=if indexed {DocumentReduction::from_groups(&groups,&device)}
+                                else {DocumentReduction::new(&ranges,&device)};
+                            reduction.offsets=reduction.offsets.cast(integer_dtype);
+                            reduction.owners=reduction.owners.cast(integer_dtype);
+                            reduction.indices=reduction.indices.map(|indices|indices.cast(integer_dtype));
+                            // Both siblings remain deferred, share index metadata and have different
+                            // values. Expanded ones exercise a possible zero-stride term input.
+                            let counts=reduction.sum(Tensor::<1>::ones([1],&device).expand([terms]));
+                            let sums=reduction.sum(selected);
+                            (sums,counts)
+                        };
+                        // Reduction metadata is already dropped. Its queued inputs and backward
+                        // owner state must remain live without a row/count/numerator readback.
+                        let loss=(sums.clone()*Tensor::from_data(TensorData::new(weights.clone(),[rows]),&device)).sum()
+                            +counts.clone().sum();
+                        let loss_value=host(&loss);let gradients=loss.backward();
+                        let gradient=host(&input.grad(&gradients).unwrap());
+                        let actual=host(&sums);let counts=host(&counts);
+                        assert_eq!(bits(&actual),bits(&expected),"rows={rows} indexed={indexed} {integer_dtype:?} sums");
+                        assert_eq!(bits(&counts),bits(&expected_counts),"rows={rows} indexed={indexed} {integer_dtype:?} counts");
+                        assert_eq!(gradient[0].to_bits(),0.0f32.to_bits());assert_eq!(gradient[terms+1].to_bits(),0.0f32.to_bits());
+                        for (term,&owner) in owners.iter().enumerate() {
+                            assert_eq!(gradient[term+1].to_bits(),weights[owner].to_bits(),
+                                "rows={rows} indexed={indexed} {integer_dtype:?} term={term} adjoint");
+                        }
+                        (bits(&actual),bits(&counts),bits(&gradient),bits(&loss_value))
+                    };
+                    let first=evaluate();let second=evaluate();
+                    assert_eq!(first,second,"rows={rows} indexed={indexed} {integer_dtype:?}: repeated execution differs");
+                }
+            }
+        }
+    }
+
     fn entropy_zero_and_subnormal_gradients(device:&Device) {
         let raw=[0.0f32,1.0,0.0, 0.0,0.0,0.0, 0.25,0.75,0.0, 1e-20,0.0,0.0, 1e-40,0.0,0.0];
         let probability=Tensor::<2>::from_data(TensorData::new(raw.to_vec(),[5,3]),device).require_grad();

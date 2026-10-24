@@ -873,3 +873,83 @@ fn a5_boundary_multidocument_union_matches_base_values_gradients_and_round_eligi
         }}
     }
 }
+
+#[test]
+fn a5_fact_document_rounds_match_old_gradients_with_empty_unknown_and_single_class_documents_cpu() {
+    let device=Device::ndarray().autodiff();
+    // Document (0,0) is empty; (0,1) is entirely unknown. The other documents
+    // are intermittent, positive-only, negative-only and mixed respectively.
+    let owners=[(0,1),(0,1),(0,2),(0,2),(0,3),(0,3),(1,0),(1,0),(1,1),(1,1)];
+    let base_labels=[None,None,Some(true),Some(false),Some(true),Some(true),Some(false),Some(false),Some(true),Some(false)];
+    let evaluate=|batched:bool| {
+        let parameter=Tensor::<1>::from_data([1.0f32],&device).require_grad();
+        let anchor=Tensor::<1>::ones([1],&device).require_grad();
+        let mut inputs=Vec::new();let mut rounds=Vec::new();let mut diagnostics=Vec::new();
+        let mut old=BTreeMap::<(usize,usize),(Tensor<1>,Tensor<1>,usize)>::new();
+        for round in 0..7 {
+            let labels=base_labels.iter().enumerate().map(|(row,&label)| {
+                if round==6||(owners[row]==(0,2)&&round%2==1)||(owners[row]==(1,1)&&round==2) {None}else{label}
+            }).collect::<Vec<_>>();
+            let targets=binary_targets(labels.iter().copied());
+            let raw=labels.iter().enumerate().map(|(row,label)|if label.is_none() {f32::NAN}else{
+                [-1000.0f32,1000.0,-100.0,100.0,-30.0,30.0,-1e-40,1e-40,-0.75,0.625][(row+round)%10]
+            }).collect::<Vec<_>>();
+            let input=Tensor::<1>::from_data(TensorData::new(raw,[owners.len()]),&device).require_grad();
+            let selected=targets.prepare(&device);let count=selected.count;
+            let known_owners=owners.iter().zip(&targets.weights).filter_map(|(&owner,&weight)|(weight>0.0).then_some(owner)).collect::<Vec<_>>();
+            if count==0 {
+                let (loss,soft)=document_binary_losses(Tensor::zeros([0],&device),&targets,&[],true);
+                assert!(loss.documents.is_empty()&&soft.documents.is_empty());
+                inputs.push((input,false));continue;
+            }
+            // Production selects unknown features before the head, not after a parameterized forward.
+            let logits=selected.select_logits(input.clone())*parameter.clone();
+            if batched {
+                let (loss,soft)=document_binary_losses(logits,&targets,&known_owners,true);
+                assert!(!soft.losses.is_require_grad(),"soft-F1 diagnostics remain detached");
+                rounds.push(loss);diagnostics.push(soft);
+            }else {
+                let known_labels=targets.labels.iter().zip(&targets.weights).filter_map(|(&label,&weight)|(weight>0.0).then_some(label)).collect::<Vec<_>>();
+                let mut documents=BTreeMap::<(usize,usize),Vec<usize>>::new();
+                for (row,&owner) in known_owners.iter().enumerate() {documents.entry(owner).or_default().push(row);}
+                for (document,rows) in documents {
+                    let indices=Tensor::<1,Int>::from_data(TensorData::new(rows.iter().map(|&row|row as i32).collect::<Vec<_>>(),[rows.len()]),&device);
+                    let targets=KnownBinaryTargets {labels:rows.iter().map(|&row|known_labels[row]).collect(),weights:vec![1.0;rows.len()]};
+                    let loss=dre_relations::learned_output::binary_bce_soft_f1(logits.clone().select(0,indices),&targets);
+                    let entry=old.entry(document).or_insert_with(||(Tensor::zeros([1],&device),Tensor::zeros([1],&device),0));
+                    entry.0=entry.0.clone()+loss.total;entry.1=entry.1.clone()+loss.soft_f1.inner().autodiff();entry.2+=1;
+                }
+            }
+            inputs.push((input,true));
+        }
+        let (loss,diagnostic)=if batched {(mean_document_rounds(rounds,&device),mean_document_rounds(diagnostics,&device))}else {
+            old.into_values().fold((Tensor::zeros([1],&device),Tensor::zeros([1],&device)),|(total,soft),(loss,diagnostic,count)|
+                (total+loss/count as f64,soft+diagnostic/count as f64))
+        };
+        let value=host(loss.clone());let diagnostic=host(diagnostic);
+        let gradients=(loss+anchor).backward();
+        let parameter_gradient=host(parameter.grad(&gradients).unwrap());
+        let input_gradients=inputs.into_iter().map(|(input,known)| {
+            let gradient=input.grad(&gradients);
+            assert_eq!(gradient.is_some(),known,"wholly unsupervised rounds have absent gradients");
+            gradient.map(host)
+        }).collect::<Vec<_>>();
+        (value,diagnostic,parameter_gradient,input_gradients)
+    };
+    let old=evaluate(false);let new=evaluate(true);
+    for (actual,expected) in new.0.iter().zip(&old.0).chain(new.1.iter().zip(&old.1)).chain(new.2.iter().zip(&old.2)) {
+        assert!(actual.is_finite()&&expected.is_finite());
+        assert!((actual-expected).abs()<=1e-6*(1.0+expected.abs()),"{actual} != {expected}");
+    }
+    for (actual,expected) in new.3.iter().zip(&old.3) {
+        match (actual,expected) {
+            (Some(actual),Some(expected))=>for (row,(&actual,&expected)) in actual.iter().zip(expected).enumerate() {
+                assert!(actual.is_finite()&&expected.is_finite());
+                assert!((actual-expected).abs()<=1e-6*(1.0+expected.abs()),"row {row}: {actual} != {expected}");
+                if row<2 {assert_eq!(actual.to_bits(),0.0f32.to_bits(),"unknown NaN rows have exact zero gradients");}
+            },
+            (None,None)=>{},
+            _=>panic!("old and batched gradient presence differ"),
+        }
+    }
+}
