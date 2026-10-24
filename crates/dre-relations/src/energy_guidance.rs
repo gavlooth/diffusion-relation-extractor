@@ -60,8 +60,8 @@ impl IncidentReduction {
         if values.clone().inner().device()==Device::ndarray(){
             let offsets=self.offsets.to_data().try_to_vec_as::<i32>().expect("CPU incident offsets");
             let gathered=values.select(0,self.indices.clone());
-            return sum_documents(gathered,&offsets.windows(2)
-                .map(|ends|ends[0] as usize..ends[1] as usize).collect::<Vec<_>>());
+            let ranges=offsets.windows(2).map(|ends|ends[0] as usize..ends[1] as usize).collect::<Vec<_>>();
+            return crate::learned_output::DocumentReduction::new(&ranges,&device).sum(gathered);
         }
         Tensor::from_dispatch(<burn::backend::Dispatch as incident_ops::IncidentOps>::incident_sum(
             values.into_dispatch(),self.offsets.clone().into_dispatch(),self.indices.clone().into_dispatch(),
@@ -225,10 +225,10 @@ pub struct DiscreteEnergyDiagnostics {
 pub struct EnergyTopology {
     pub documents: Vec<(usize, usize)>,
     real: Tensor<1, Int>,
-    local_ranges: Vec<std::ops::Range<usize>>,
+    local_ranges: DocumentRanges,
     left: Option<Tensor<1, Int>>,
     right: Option<Tensor<1, Int>>,
-    edge_ranges: Vec<std::ops::Range<usize>>,
+    edge_ranges: DocumentRanges,
     incident: Option<IncidentReduction>,
     inactive: Option<Tensor<3,Bool>>,
     batch: usize,
@@ -338,7 +338,7 @@ impl EnergyTopology {
 }
 
 /// Topology construction emits terms grouped by document. Keep the ranges on the host: no readback.
-fn document_ranges(documents: impl Iterator<Item = i32>, count: usize) -> Vec<std::ops::Range<usize>> {
+fn document_ranges(documents: impl Iterator<Item = i32>, count: usize) -> DocumentRanges {
     let mut documents = documents.peekable();
     let mut cursor = 0;
     debug_assert!(count<=i32::MAX as usize,"document range IDs must fit i32");
@@ -348,20 +348,21 @@ fn document_ranges(documents: impl Iterator<Item = i32>, count: usize) -> Vec<st
         start..cursor
     }).collect();
     debug_assert!(documents.next().is_none(),"document terms must have ordered in-range document IDs");
-    ranges
+    DocumentRanges {ranges,reduction:std::sync::Arc::new(std::sync::OnceLock::new())}
 }
 
-/// Parallel reductions replace a scalar indexed-add kernel that serializes every graph edge.
-/// Every local/edge term is retained exactly once; only FP32 reduction association changes.
-fn sum_documents(terms: Tensor<1>, ranges: &[std::ops::Range<usize>]) -> Tensor<1> {
-    let device = terms.device();
-    debug_assert!(ranges.iter().all(|range|range.start<=range.end&&range.end<=terms.dims()[0]),
-        "energy document slices must stay inside the term axis");
-    if ranges.is_empty() { return Tensor::zeros([0], &device); }
-    Tensor::cat(ranges.iter().map(|range| {
-        if range.is_empty() { Tensor::zeros([1], &device) }
-        else { terms.clone().slice([range.clone()]).sum() }
-    }).collect(), 0)
+/// Host ranges serve final FP64 ranking unchanged; differentiable calls share uploaded indices.
+#[derive(Debug,Clone)]
+struct DocumentRanges {
+    ranges:Vec<std::ops::Range<usize>>,
+    reduction:std::sync::Arc<std::sync::OnceLock<crate::learned_output::DocumentReduction>>,
+}
+impl std::ops::Deref for DocumentRanges {
+    type Target=[std::ops::Range<usize>];
+    fn deref(&self)->&Self::Target {&self.ranges}
+}
+fn sum_documents(terms: Tensor<1>, ranges: &DocumentRanges) -> Tensor<1> {
+    ranges.reduction.get_or_init(||crate::learned_output::DocumentReduction::new(ranges,&terms.device())).sum(terms)
 }
 
 /// Final categorical ranking deliberately has a different reduction boundary from training:
@@ -546,7 +547,17 @@ mod document_reduction_tests {
         let values: Vec<f32> = (0..4099).map(|i| ((i * 17 % 101) as f32 - 50.0) / 64.0).collect();
         let terms = Tensor::<1>::from_data(TensorData::new(values.clone(), [values.len()]), &device).require_grad();
         let ranges = vec![0..3, 3..3, 3..2052, 2052..4099];
-        let sums = sum_documents(terms.clone(), &ranges);
+        let documents=DocumentRanges {ranges:ranges.clone(),reduction:std::sync::Arc::new(std::sync::OnceLock::new())};
+        let before=burn::backend::autodiff::profile::registration_counts();
+        let sums = sum_documents(terms.clone(), &documents);
+        let after=burn::backend::autodiff::profile::registration_counts();
+        let reference=Tensor::cat(ranges.iter().map(|range|if range.is_empty() {Tensor::zeros([1],&device)}
+            else {terms.clone().slice([range.clone()]).sum()}).collect(),0);
+        let end=burn::backend::autodiff::profile::registration_counts();
+        assert_eq!(sums.to_data(),reference.to_data());
+        eprintln!("energy_document registration_counts old=({}, {}) new=({}, {})",
+            end.0-after.0,end.1-after.1,after.0-before.0,after.1-before.1);
+        if end.0>after.0 {assert!(after.0-before.0<end.0-after.0);}
         let actual = sums.clone().inner().into_data().try_to_vec::<f32>().unwrap();
         for (value, range) in actual.iter().zip(&ranges) {
             let expected: f64 = values[range.clone()].iter().map(|&v| f64::from(v)).sum();
@@ -558,7 +569,7 @@ mod document_reduction_tests {
         for (document, range) in ranges.iter().enumerate() {
             assert!(gradient[range.clone()].iter().all(|&v| v == (document+1) as f32));
         }
-        assert_eq!(document_ranges([0,0,2,2,3].into_iter(), 5), vec![0..2,2..2,2..4,4..5,5..5]);
+        assert_eq!(&*document_ranges([0,0,2,2,3].into_iter(), 5), &[0..2,2..2,2..4,4..5,5..5]);
     }
 }
 
@@ -928,7 +939,7 @@ pub struct SoftFactor {
 
 #[derive(Clone, Debug)]
 struct FactorGroup {
-    ranges: Vec<std::ops::Range<usize>>,
+    ranges: DocumentRanges,
     left: Tensor<1, Int>,
     right: Option<Tensor<1, Int>>,
     feature: usize,
