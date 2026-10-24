@@ -347,9 +347,8 @@ fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTarg
     for (&full,&known) in candidates.scored_roles.iter().zip(&targets.score_gradients){
         if known{let owner=&candidates.owners[full];owners.push((owner.row,owner.document));}
     }
-    let (documents,indices,reduction)=document_rows(&owners,&device);
-    let losses=reduction.sum(targets.known_row_losses(logits).select(0,indices.clone()))
-        /reduction.sum(targets.weights().select(0,indices));
+    let (documents,reduction)=DocumentReduction::grouped(&owners,&device);
+    let losses=reduction.sum(targets.known_row_losses(logits))/reduction.sum(targets.weights());
     DocumentLosses{documents,losses}
 }
 
@@ -357,9 +356,9 @@ fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTarg
 fn mean_document_rounds(rounds:Vec<DocumentLosses>,device:&Device)->Tensor<1> {
     if rounds.is_empty() {return Tensor::zeros([1],device);}
     let owners=rounds.iter().flat_map(|round|round.documents.iter().copied()).collect::<Vec<_>>();
-    let (_,indices,reduction)=document_rows(&owners,device);
-    let counts=reduction.sum(Tensor::ones([owners.len()],device).select(0,indices.clone()));
-    (reduction.sum(Tensor::cat(rounds.into_iter().map(|round|round.losses).collect(),0).select(0,indices))/counts).sum()
+    let (_,reduction)=DocumentReduction::grouped(&owners,device);
+    let counts=reduction.sum(Tensor::ones([owners.len()],device));
+    (reduction.sum(Tensor::cat(rounds.into_iter().map(|round|round.losses).collect(),0))/counts).sum()
 }
 
 pub(super) fn normalize_binary_documents(targets:&mut KnownBinaryTargets,owners:&[(usize,usize)])->usize {
