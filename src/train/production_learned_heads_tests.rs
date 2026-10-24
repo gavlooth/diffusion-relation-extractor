@@ -652,6 +652,12 @@ fn a5_boundary_round_objective_reuses_source_projection_and_preserves_round_targ
         for head in 0..4 {known[head]+=losses.known[head];positive[head]+=losses.positive[head];}
     }
     let actual=mentions_first_objective(inputs,None).unwrap();
+    let snapshot=actual.final_boundary_snapshot.as_ref().expect("last source boundary commitment snapshot");
+    let commit=&fixture.refinement.rounds.last().unwrap().commit;
+    assert_eq!(snapshot.known,commit.known.clone().int().to_data().try_to_vec_as::<i32>().unwrap());
+    assert_eq!(snapshot.values,commit.values.to_data().try_to_vec_as::<i32>().unwrap());
+    assert_eq!(snapshot.bytes,commit.bytes.to_data().try_to_vec_as::<i32>().unwrap());
+    assert_eq!(snapshot.statistics,commit.statistics.to_data().try_to_vec_as::<f32>().unwrap());
     assert_eq!(actual.known,known);assert_eq!(actual.positive,positive);
     assert!(known[0]>0&&known[0]<12,"known and prediction-only boundary roles must coexist");
     let expected=host(expected)[0];let value=host(actual.boundary.clone())[0];
@@ -703,7 +709,7 @@ fn a5_boundary_document_batch_matches_known_union_losses_gradients_and_tape_cpu(
     let fixture=head_fixture(false);let device=fixture.context.h_final.device();
     let terminal=fixture.refinement.rounds.last().unwrap();
     let mut candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,&terminal.output,&terminal.conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,&terminal.output,terminal.conditional_tokens(),None);
     let (mut gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,false);
     gold[1]=BoundaryGold::Unknown;
     for (owner,(row,document)) in candidates.owners.iter_mut().zip([(0,0),(0,0),(0,1),(1,0)]) {
@@ -716,7 +722,7 @@ fn a5_boundary_document_batch_matches_known_union_losses_gradients_and_tape_cpu(
     let evaluate=|batched:bool| {
         let logits=Tensor::from_data(TensorData::new(raw.clone(),[rows,65]),&device).require_grad();
         let before=burn::backend::autodiff::profile::registration_counts();
-        let losses=if batched {boundary_document_losses(&candidates,&targets,&gold,&weights,&logits).losses}else {
+        let losses=if batched {boundary_document_losses(&candidates,&targets,&logits).losses}else {
             let mut losses=Vec::new();
             for document in [(0,0),(0,1),(1,0)] {
                 let weights=candidates.owners.iter().zip(&weights).map(|(owner,&weight)|

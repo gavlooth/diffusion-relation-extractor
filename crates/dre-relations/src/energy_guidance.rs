@@ -313,14 +313,27 @@ impl EnergyTopology {
                     if object!=subject{incident.entry(object).or_default().push(flat);}
                 }
             }
-            let mut edges=std::collections::BTreeSet::new();
-            for slots in incident.values(){
-                for first in 0..slots.len(){for second in first+1..slots.len(){edges.insert((slots[first],slots[second]));}}
-            }
-            for (a,b) in edges{
-                debug_assert!(a<pairs.len()&&b<pairs.len()&&a<=i32::MAX as usize&&b<=i32::MAX as usize,
-                    "resolved energy edges must be valid before their signed casts");
-                left.push(a as i32);right.push(b as i32);documents.push(d as i32);
+            // Merge each query's two already ordered incident lists. Emitting by left
+            // query then right query preserves the original BTreeSet edge order.
+            for (query,_) in plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document){
+                let a=row*plan.slots_per_row()+query;
+                let Some((subject,object))=pairs[a] else {continue;};
+                let subject=&incident[&subject];
+                let object=&incident[&object];
+                let (mut first,mut second)=(subject.partition_point(|&b|b<=a),object.partition_point(|&b|b<=a));
+                while first<subject.len()||second<object.len(){
+                    let b=match (subject.get(first),object.get(second)){
+                        (Some(&left),Some(&right))=>left.min(right),
+                        (Some(&left),None)=>left,
+                        (None,Some(&right))=>right,
+                        (None,None)=>unreachable!(),
+                    };
+                    if subject.get(first)==Some(&b){first+=1;}
+                    if object.get(second)==Some(&b){second+=1;}
+                    debug_assert!(a<pairs.len()&&b<pairs.len()&&a<=i32::MAX as usize&&b<=i32::MAX as usize,
+                        "resolved energy edges must be valid before their signed casts");
+                    left.push(a as i32);right.push(b as i32);documents.push(d as i32);
+                }
             }
         }
         debug_assert!(left.iter().chain(&right).all(|&index|index>=0&&(index as usize)<pairs.len()
@@ -972,20 +985,27 @@ impl SoftConstraintFactors {
     pub fn new(terms: &[SoftFactor], documents: usize, variables: usize, device: &Device) -> Self {
         debug_assert!(variables<=i32::MAX as usize&&documents<=i32::MAX as usize,
             "factor variable and document indices must fit i32");
-        assert!(terms.iter().all(|t| t.document < documents && t.left < variables && t.right.is_none_or(|i| i < variables) && t.feature < 4));
-        let mut groups = Vec::new();
+        let mut buckets:[Vec<&SoftFactor>;8]=Default::default();
+        for term in terms{
+            assert!(term.document<documents&&term.left<variables&&term.right.is_none_or(|i|i<variables)&&term.feature<4);
+            buckets[usize::from(term.right.is_some())*4+term.feature].push(term);
+        }
+        let mut groups=Vec::with_capacity(8);
         let mut incident_endpoints=Vec::with_capacity(terms.len());
-        for (quadratic, feature) in [false, true].into_iter().flat_map(|quadratic| (0..4).map(move |feature| (quadratic, feature))) {
-            let mut terms: Vec<_> = terms.iter().filter(|t| t.right.is_some() == quadratic && t.feature == feature).collect();
-            if terms.is_empty() { continue; }
-            terms.sort_by_key(|term| term.document);
-            let n = terms.len();
+        for (index,mut terms) in buckets.into_iter().enumerate(){
+            if terms.is_empty(){continue;}
+            // Layout templates are already document ordered. The fallback remains stable
+            // for callers that provide interleaved documents.
+            if !terms.windows(2).all(|pair|pair[0].document<=pair[1].document){
+                terms.sort_by_key(|term|term.document);
+            }
+            let n=terms.len();let quadratic=index>=4;let feature=index%4;
             incident_endpoints.extend(terms.iter().map(|term|[term.left as i32,
                 term.right.map_or(-1,|right|right as i32),term.feature as i32]));
-            groups.push(FactorGroup {
-                ranges: document_ranges(terms.iter().map(|term| term.document as i32), documents),
-                left: int(terms.iter().map(|t| t.left as i32).collect(), [n], device),
-                right: quadratic.then(|| int(terms.iter().map(|t| t.right.unwrap() as i32).collect(), [n], device)),
+            groups.push(FactorGroup{
+                ranges:document_ranges(terms.iter().map(|term|term.document as i32),documents),
+                left:int(terms.iter().map(|t|t.left as i32).collect(),[n],device),
+                right:quadratic.then(||int(terms.iter().map(|t|t.right.unwrap() as i32).collect(),[n],device)),
                 feature,
             });
         }
@@ -1196,6 +1216,52 @@ fn corrupt_document<R: Rng + ?Sized>(range: std::ops::Range<usize>, gold: &[f32]
 mod exp004_output_feature_tests{
     use super::*;
     use crate::{Candidates,DocumentEntities,Entity,TokenSpan};
+
+
+    #[test]
+    fn resolved_edges_and_factor_groups_preserve_document_and_factor_order_cpu(){
+        let device=Device::ndarray().autodiff();
+        let layout=dre_core::DocumentLayout::packed(vec![vec![3,2],vec![2],vec![]],5);
+        let plan=SlotPlan::queries(&layout,&[vec![7,4],vec![5],vec![]]).unwrap().with_slot_padding(16);
+        let mut pairs=vec![None;plan.batch()*plan.slots_per_row()];
+        for (row,slots) in plan.rows().iter().enumerate(){for (query,slot) in slots.iter().enumerate(){
+            pairs[row*16+query]=if query%5==3{None}else{Some(((query+slot.document)%3,(query*2)%3))};
+        }}
+        let topology=EnergyTopology::from_resolved_pairs(&plan,&pairs,&device);
+        let mut expected=Vec::new();
+        for &(row,document) in &topology.documents{
+            for (query,slot) in plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document){
+                let left=row*16+query;let Some((a,b))=pairs[left]else{continue;};
+                for (other,other_slot) in plan.rows()[row].iter().enumerate().skip(query+1){
+                    if other_slot.document!=slot.document{continue;}
+                    let right=row*16+other;let Some((c,d))=pairs[right]else{continue;};
+                    if a==c||a==d||b==c||b==d{expected.push((left as i32,right as i32));}
+                }
+            }
+        }
+        let actual=topology.left.as_ref().unwrap().to_data().try_to_vec_as::<i32>().unwrap().into_iter()
+            .zip(topology.right.as_ref().unwrap().to_data().try_to_vec_as::<i32>().unwrap()).collect::<Vec<_>>();
+        assert_eq!(actual,expected);
+        let terms=(0..97).map(|index|SoftFactor{document:(index*7)%3,left:index%48,
+            right:(index%3!=0).then_some((index*11)%48),feature:index%4}).collect::<Vec<_>>();
+        for terms in [terms.clone(),{let mut sorted=terms;sorted.sort_by_key(|factor|factor.document);sorted}]{
+            let factors=SoftConstraintFactors::new(&terms,3,48,&device);
+            let mut expected=Vec::new();let mut group_index=0;
+            for quadratic in [false,true]{for feature in 0..4{
+                let mut selected=terms.iter().filter(|factor|factor.right.is_some()==quadratic&&factor.feature==feature).collect::<Vec<_>>();
+                if selected.is_empty(){continue;}
+                selected.sort_by_key(|factor|factor.document);
+                let group=&factors.groups[group_index];group_index+=1;
+                assert_eq!(group.feature,feature);
+                assert_eq!(group.ranges.to_vec(),document_ranges(selected.iter().map(|factor|factor.document as i32),3).to_vec());
+                assert_eq!(group.left.to_data().try_to_vec_as::<i32>().unwrap(),selected.iter().map(|factor|factor.left as i32).collect::<Vec<_>>());
+                assert_eq!(group.right.as_ref().map(|right|right.to_data().try_to_vec_as::<i32>().unwrap()),
+                    quadratic.then(||selected.iter().map(|factor|factor.right.unwrap() as i32).collect::<Vec<_>>()));
+                expected.extend(selected.iter().map(|factor|[factor.left as i32,factor.right.map_or(-1,|right|right as i32),feature as i32]));
+            }}
+            assert_eq!(*factors.incident_endpoints,expected);
+        }
+    }
 
     #[test]
     fn categorical_energy_features_and_projected_energy_match_dense_values_and_gradients_cpu(){

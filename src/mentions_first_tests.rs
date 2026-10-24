@@ -25,7 +25,16 @@ fn a5_exact_union_keeps_retained_only_spans_all_writing_records_and_utf8_bytes_c
     let head=[ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:1},raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:2.0},
         ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:1},raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:3.0},
         ScoredMention {span:MentionSpan {row:0,document:0,token_start:1,token_end:3},raw_start:2,raw_end:6,start_byte:0,end_byte:1,score:1.0}];
-    let union=mention_union(&context,&documents,&head,&retained,10,3).unwrap();
+    let union=mention_union(&context,&documents,&head,&retained,10,3,None).unwrap();
+    let snapshot=BoundaryCommitSnapshot{
+        known:retained.known.clone().int().to_data().try_to_vec_as::<i32>().unwrap(),
+        values:retained.values.to_data().try_to_vec_as::<i32>().unwrap(),
+        bytes:retained.bytes.to_data().try_to_vec_as::<i32>().unwrap(),
+        statistics:retained.statistics.to_data().try_to_vec_as::<f32>().unwrap(),
+    };
+    let reused=mention_union(&context,&documents,&head,&retained,10,3,Some(&snapshot)).unwrap();
+    assert_eq!(serde_json::to_value(&union).unwrap(),serde_json::to_value(&reused).unwrap(),
+        "host snapshot reuse must preserve exact intervals, writing rounds, ages, scores and FP32 statistics");
     assert_eq!(union.iter().map(|mention|(mention.raw_start,mention.raw_end)).collect::<Vec<_>>(),vec![(0,2),(2,5),(2,6)]);
     assert_eq!(union[0].head_score,Some(3.0));assert_eq!(union[0].retained.len(),2);
     assert_eq!((union[0].retained[0].query,union[0].retained[0].role,union[0].retained[0].writing_round),(0,0,1));
@@ -37,7 +46,7 @@ fn a5_exact_union_keeps_retained_only_spans_all_writing_records_and_utf8_bytes_c
     assert_eq!(union[1].retained[0].age,0.1);
     assert!(union[2].retained.is_empty(),"overlapping head-only spans are not suppressed");
     let invalid=[ScoredMention {raw_start:1,raw_end:2,..head[0].clone()}];
-    assert!(mention_union(&context,&documents,&invalid,&retained,10,3).is_err(),"never repair a mid-codepoint prediction");
+    assert!(mention_union(&context,&documents,&invalid,&retained,10,3,None).is_err(),"never repair a mid-codepoint prediction");
 }
 
 #[test]
@@ -56,26 +65,27 @@ fn a5_predicted_bank_links_once_and_never_receives_gold_ids_or_types_cpu() {
     let retained=CommitState::empty(1,1,&device);
     let head=[ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:1},raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:1.0},
         ScoredMention {span:MentionSpan {row:0,document:0,token_start:1,token_end:2},raw_start:2,raw_end:5,start_byte:0,end_byte:3,score:1.0}];
-    let bank=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32)).unwrap();
-    assert_eq!(bank.counts.union,2);assert_eq!(bank.counts.linked_entities,2);assert_eq!(bank.plan.slot_count(),2);
+    let bank=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32),None).unwrap();
+    let plan=bank.plan(&layout.host).unwrap();
+    assert_eq!(bank.counts.union,2);assert_eq!(bank.counts.linked_entities,2);assert_eq!(plan.slot_count(),2);
     assert!(bank.entities.iter().all(|entity|entity.id.starts_with("predicted_entity_")));
     assert!(bank.documents[0][0].entities.iter().all(|entity|entity.entity_type.is_none()));
-    let pair_context=context.for_plan(&bank.plan).unwrap();assert!(bank.observed(&pair_context).unwrap().iter().all(|fields|fields.iter().all(Option::is_some)));
-    let capped=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(1)).unwrap();
+    let pair_context=context.for_plan(&plan).unwrap();assert!(bank.observed(&plan,&pair_context).unwrap().iter().all(|fields|fields.iter().all(Option::is_some)));
+    let capped=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(1),None).unwrap();
     assert_eq!(capped.entities[0].mentions,vec![(0,2)],"equal head scores prefer the earliest exact byte span");
     assert_eq!(capped.mentions.len(),2);assert_eq!(capped.mentions.iter().filter(|mention|mention.kept).count(),1);
-    assert!(capped.mentions[0].kept);assert!(!capped.mentions[1].kept);assert_eq!(capped.plan.slot_count(),0);
+    assert!(capped.mentions[0].kept);assert!(!capped.mentions[1].kept);assert_eq!(capped.plan(&layout.host).unwrap().slot_count(),0);
     assert_eq!(capped.linked_entities_before_cap,vec![vec![2]]);
     assert_eq!((capped.counts.capped_documents,capped.counts.dropped_entities,capped.counts.dropped_mentions),(1,1,1));
     assert_eq!(capped.link_batch.mentions().len(),2);assert_eq!(capped.link_logits.dims(),[1],
         "linker supervision still includes mentions removed from the relation bank");
     model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],1000.0,&device)));
-    let merged=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32)).unwrap();
-    assert_eq!(merged.entities.len(),1);assert_eq!(merged.entities[0].mentions,vec![(0,2),(2,5)]);assert_eq!(merged.plan.slot_count(),0);
-    let empty=predicted_bank(&model,&layout,&context,&documents,&[],&retained,Some(32)).unwrap();
-    assert!(empty.entities.is_empty());assert_eq!(empty.plan.slot_count(),0,"no missing-gold fallback");
+    let merged=predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32),None).unwrap();
+    assert_eq!(merged.entities.len(),1);assert_eq!(merged.entities[0].mentions,vec![(0,2),(2,5)]);assert_eq!(merged.plan(&layout.host).unwrap().slot_count(),0);
+    let empty=predicted_bank(&model,&layout,&context,&documents,&[],&retained,Some(32),None).unwrap();
+    assert!(empty.entities.is_empty());assert_eq!(empty.plan(&layout.host).unwrap().slot_count(),0,"no missing-gold fallback");
     model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],f32::NAN,&device)));
-    assert!(matches!(predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32)),Err(MentionBankError::NonfiniteLinks)),
+    assert!(matches!(predicted_bank(&model,&layout,&context,&documents,&head,&retained,Some(32),None),Err(MentionBankError::NonfiniteLinks)),
         "invalid linker output must not become an invented singleton bank");
 }
 
@@ -84,7 +94,7 @@ fn a5_unknown_relation_and_missing_mentions_do_not_create_extra_union_entries_cp
     let device=Device::ndarray();let (context,mut retained)=context(&device);
     retained.known=Tensor::from_data(TensorData::new(vec![true,true,false,false,true,true,false,true,true,false],[1,2,5]),&device);
     let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
-    assert!(mention_union(&context,&documents,&[],&retained,10,3).unwrap().is_empty());
+    assert!(mention_union(&context,&documents,&[],&retained,10,3,None).unwrap().is_empty());
 }
 
 #[test]
@@ -93,14 +103,14 @@ fn incomplete_or_incoherent_committed_roles_never_become_repaired_mentions_cpu()
     let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
     commit.values=Tensor::from_data(TensorData::new(vec![0i32,1,0,3,3,0,0,0,3,3],[1,2,5]),&device);
     commit.known=Tensor::from_data(TensorData::new(vec![false,true,true,true,true,false,true,false,false,false],[1,2,5]),&device);
-    assert!(mention_union(&context,&documents,&[],&commit,10,3).unwrap().is_empty());
+    assert!(mention_union(&context,&documents,&[],&commit,10,3,None).unwrap().is_empty());
 }
 
 #[test]
 fn a5_entity_cap_prioritizes_retained_then_maximum_score_then_exact_offsets_deterministically_cpu() {
     let device=Device::ndarray();let (context,retained)=context(&device);
     let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
-    let record=mention_union(&context,&documents,&[],&retained,10,3).unwrap()[0].retained[0].clone();
+    let record=mention_union(&context,&documents,&[],&retained,10,3,None).unwrap()[0].retained[0].clone();
     let mut mentions=Vec::new();
     for (start,end,score,kept) in [(0,2,Some(100.0),false),(10,11,None,true),(20,21,Some(2.0),true),
         (21,22,Some(7.0),false),(30,32,Some(5.0),false),(30,31,Some(5.0),false)] {

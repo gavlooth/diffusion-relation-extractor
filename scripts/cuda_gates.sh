@@ -69,5 +69,5 @@ run_gate encoder_cpu fp32 cargo test --release -p dre-encoder --lib -- --nocaptu
 run_gate gdn2_cpu fp32 cargo test --release -p dre-gdn2 --lib -- --nocapture --test-threads=1
 run_gate lngram_cpu fp32 cargo test --release -p dre-lngram --test lngram -- --nocapture --test-threads=1
 run_gate ohc_cpu fp32 cargo test --release -p dre-ohc --lib -- --nocapture --test-threads=1
-run_gate wavelet_cpu fp32 cargo test --release -p dre-wavelet --test wavelet -- --nocapture --test-threads=1
+run_gate wavelet_cpu fp32 cargo test --release -p dre-wavelet --features cpu-oracle --test wavelet -- --nocapture --test-threads=1
 exit "$overall_status"

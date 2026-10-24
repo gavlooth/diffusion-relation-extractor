@@ -10,6 +10,8 @@ use crate::{config::RelationExtractorConfig, model::RelationExtractor};
 use std::collections::VecDeque;
 use std::sync::LazyLock;
 use parking_lot::Mutex;
+use std::sync::Arc;
+use dre_relations::energy_guidance::SoftFactor;
 
 struct SoftTemplate {
     key:Vec<u8>,factors:SoftConstraintFactors,bytes:usize,
@@ -47,11 +49,15 @@ fn soft_templates(config: &RelationExtractorConfig,
         }
     }
     let mut terms = Vec::new();
-    if config.guidance.energy_enabled {
-        for (d,(flats,slots,entities)) in documents.iter().enumerate() {
-            for spec in &config.guidance.constraint_specs {
-                terms.extend(spec.soft_factors(slots,entities,&config.ontology.labels,config.no_relation_label(),flats,d)?);
-            }
+    let classes=config.ontology.labels.len();
+    let solvers=config.guidance.constraint_specs.iter().map(|spec|
+        spec.compile_soft(&config.ontology.labels,config.no_relation_label())).collect::<Result<Vec<_>,_>>()?;
+    for (document,(flats,slots,entities)) in documents.iter().enumerate(){
+        let variable=|relative:usize|flats[relative/classes]*classes+relative%classes;
+        for solver in &solvers{
+            let template=solver.relative_soft_factors(slots,entities)?;
+            terms.extend(template.iter().map(|factor|SoftFactor{document,left:variable(factor.left),
+                right:factor.right.map(variable),feature:factor.feature}));
         }
     }
     let result = SoftConstraintFactors::new(&terms,documents.len(),shape.iter().product(),device);
@@ -59,10 +65,48 @@ fn soft_templates(config: &RelationExtractorConfig,
     Ok(result)
 }
 
+type RelativeOutputFactors=Vec<Vec<Arc<Vec<SoftFactor>>>>;
+struct OutputHeadTemplate {
+    documents:Vec<(Vec<usize>,Vec<ConstraintSlot>,Vec<EntityFacts>)>,
+    relative:std::sync::OnceLock<RelativeOutputFactors>,
+    classes:usize,
+}
+
+impl OutputHeadTemplate {
+    fn relative(&self,config:&RelationExtractorConfig)->Result<&RelativeOutputFactors,String>{
+        if self.relative.get().is_none(){
+            let solvers=if config.guidance.energy_enabled{config.guidance.constraint_specs.iter().map(|spec|
+                spec.compile_soft(&config.ontology.labels,config.no_relation_label())).collect::<Result<Vec<_>,_>>()?}
+                else{Vec::new()};
+            let relative=self.documents.iter().map(|(_,slots,entities)|{
+                solvers.iter().map(|solver|solver.relative_soft_factors(slots,entities)).collect::<Result<Vec<_>,_>>()
+            }).collect::<Result<Vec<_>,String>>()?;
+            let _=self.relative.set(relative);
+        }
+        Ok(self.relative.get().expect("prepared relative output factors"))
+    }
+
+    fn factors(&self,config:&RelationExtractorConfig,pairs:&[Option<(usize,usize)>],device:&Device)->Result<SoftConstraintFactors,String>{
+        let mut terms=Vec::new();let classes=self.classes;
+        for (document,((flats,_,_),templates)) in self.documents.iter().zip(self.relative(config)?).enumerate(){
+            let variable=|relative:usize|flats[relative/classes]*classes+relative%classes;
+            for template in templates{
+                terms.extend(template.iter().filter_map(|factor|{
+                    let left=variable(factor.left);let right=factor.right.map(variable);
+                    if pairs[left/classes].is_none()||right.is_some_and(|right|pairs[right/classes].is_none()){return None;}
+                    Some(SoftFactor{document,left,right,feature:factor.feature})
+                }));
+            }
+        }
+        Ok(SoftConstraintFactors::new(&terms,self.documents.len(),pairs.len()*classes,device))
+    }
+}
+
 pub(crate) struct OutputHeadGraph {
     pub topology:EnergyTopology,
     pub factors:SoftConstraintFactors,
     pub allowed_positive:Vec<Vec<bool>>,
+    template:Arc<OutputHeadTemplate>,
 }
 
 /// Pre-link graph metadata for the shared training/inference output-head features. Proposed
@@ -75,7 +119,7 @@ pub(crate) fn output_head_graph(config:&RelationExtractorConfig,plan:&SlotPlan,
     let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,nr)?;
     let mut documents=Vec::with_capacity(topology.documents.len());
     for &(row,document) in &topology.documents{
-        let entities=facts.get(row).and_then(|documents|documents.get(document)).ok_or("missing output-head facts")?.clone();
+        let entities=facts.get(row).and_then(|documents|documents.get(document)).ok_or("missing output-head facts")?;
         let mut flats=Vec::new();let mut slots=Vec::new();
         for (query,_) in plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document){
             let flat=row*plan.slots_per_row()+query;
@@ -84,12 +128,27 @@ pub(crate) fn output_head_graph(config:&RelationExtractorConfig,plan:&SlotPlan,
                 flats.push(flat);slots.push(ConstraintSlot{subject,object});
             }
         }
-        let masks=solver.allowed_positive_labels(&slots,&entities)?;
+        let masks=solver.allowed_positive_labels(&slots,entities)?;
         for (&flat,mask) in flats.iter().zip(masks){allowed_positive[flat]=mask;}
-        documents.push((flats,slots,entities));
+        documents.push((flats,slots,entities.clone()));
     }
     let factors=soft_templates(config,&documents,[plan.batch(),plan.slots_per_row(),r],device)?;
-    Ok(OutputHeadGraph{topology,factors,allowed_positive})
+    let template=Arc::new(OutputHeadTemplate{documents,relative:std::sync::OnceLock::new(),classes:r});
+    Ok(OutputHeadGraph{topology,factors,allowed_positive,template})
+}
+
+impl OutputHeadGraph {
+    /// Removing rows cannot change any surviving unary/pair rule. Filtering each immutable
+    /// document template preserves rule, slot and label order, including duplicate pairs.
+    pub(crate) fn with_live_pairs(&self,config:&RelationExtractorConfig,plan:&SlotPlan,pairs:&[Option<(usize,usize)>],device:&Device)->Result<Self,String>{
+        let topology=EnergyTopology::from_resolved_pairs(plan,pairs,device);
+        let mut allowed_positive=self.allowed_positive.clone();
+        for (pair,allowed) in pairs.iter().zip(&mut allowed_positive){
+            if pair.is_none(){allowed.fill(false);}
+        }
+        let factors=self.template.factors(config,pairs,device)?;
+        Ok(Self{topology,factors,allowed_positive,template:self.template.clone()})
+    }
 }
 
 /// Frozen per-namespace definitions are copied into config.json, so checkpoint execution does
@@ -451,6 +510,76 @@ pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::ou
 #[cfg(test)]
 mod diagnostic_tests {
     use super::*;
+
+
+    #[test]
+    fn output_live_templates_match_fresh_graph_values_gradients_and_masks_cpu(){
+        use dre_relations::{Candidates,DocumentEntities,Entity,TokenSpan};
+        use dre_relations::energy_guidance::EnergyGuidanceConfig;
+        let device=Device::ndarray().autodiff();
+        let mut config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(),"0".repeat(64),16),
+            crate::OntologyConfig::new(vec!["NO_RELATION".into(),"toy:a".into(),"toy:b".into()],"NO_RELATION".into()));
+        config.guidance.energy_enabled=true;
+        config.guidance.constraint_specs=vec![OntologyConstraints::from_json(r#"{"version":1,"namespace":"toy","rules":[
+            {"id":"types","hard":false,"source":"test","kind":"type_domain_range","label":"toy:a","domain":["Q5"],"range":[]},
+            {"id":"reverse","hard":false,"source":"test","kind":"antisymmetric","label":"toy:a","exceptions":["excepted"]},
+            {"id":"exclude","hard":false,"source":"test","kind":"mutual_exclusion","labels":["toy:a","toy:b"],"scope":"subject"},
+            {"id":"functional","hard":false,"source":"test","kind":"cardinality","label":"toy:b","anchor":"object","maximum":1},
+            {"id":"hard","hard":true,"source":"test","kind":"type_domain_range","label":"toy:b","domain":[],"range":["Q5"]}
+        ]}"#).unwrap()];
+        let entities=|n|DocumentEntities{entities:(0..n).map(|i|Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::packed(vec![vec![4,3],vec![3],vec![]],7),
+            &[vec![entities(4),entities(3)],vec![entities(3)],vec![]],&Candidates::AllOrderedPairs).unwrap().with_slot_padding(24);
+        let (b,m,r)=(plan.batch(),plan.slots_per_row(),3);
+        let mut pairs=vec![None;b*m];
+        for (row,slots) in plan.rows().iter().enumerate(){for (query,slot) in slots.iter().enumerate(){
+            pairs[row*m+query]=Some((slot.subject,slot.object));
+        }}
+        let mut facts=unknown_facts(&plan);
+        for documents in &mut facts{for entities in documents{for (index,entity) in entities.iter_mut().enumerate(){
+            entity.types=vec![if index%2==0{"Q5".into()}else{"Q1".into()}];entity.provenance=TypeProvenance::Provided;entity.types_complete=true;
+            if index==1{entity.canonical_id=Some("excepted".into());}
+            if index==2{entity.canonical_id=Some("shared".into());}
+        }}}
+        let full=output_head_graph(&config,&plan,&pairs,&facts,&device).unwrap();
+        let model=EnergyGuidanceConfig::new(2,r).init(&device);
+        for pass in 0..4{
+            let live=pairs.iter().enumerate().map(|(flat,pair)|if pass==3||flat%4==pass{None}else{*pair}).collect::<Vec<_>>();
+            let before=burn::backend::autodiff::profile::registration_counts();
+            let reused=full.with_live_pairs(&config,&plan,&live,&device).unwrap();
+            let fresh=output_head_graph(&config,&plan,&live,&facts,&device).unwrap();
+            let after=burn::backend::autodiff::profile::registration_counts();
+            if pass==0{eprintln!("live graph metadata registration calls/new steps: {}/{}",after.0-before.0,after.1-before.1);}
+            assert_eq!(reused.allowed_positive,fresh.allowed_positive);
+            assert_eq!(reused.topology.documents,fresh.topology.documents);
+            assert_eq!(reused.topology.edge_count(),fresh.topology.edge_count());
+            let terms=|graph:&OutputHeadGraph|graph.template.documents.iter().zip(graph.template.relative(&config).unwrap())
+                .enumerate().flat_map(|(document,((flats,_,_),templates))|{
+                let live=&live;
+                templates.iter().flat_map(move|factors|factors.iter().filter_map(move|factor|{
+                    let variable=|index:usize|flats[index/r]*r+index%r;
+                    let left=variable(factor.left);let right=factor.right.map(variable);
+                    (live[left/r].is_some()&&right.is_none_or(|right|live[right/r].is_some()))
+                        .then_some((document,left,right,factor.feature))
+                }))
+            }).collect::<Vec<_>>();
+            assert_eq!(terms(&reused),terms(&fresh),"live filtering must preserve factor order and duplicates");
+            let run=|graph:&OutputHeadGraph|{
+                let context=Tensor::<3>::from_data(TensorData::new((0..b*m*2).map(|i|(i%17) as f32/32.0).collect::<Vec<_>>(),[b,m,2]),&device).require_grad();
+                let z=Tensor::<3>::from_data(TensorData::new((0..b*m*r).map(|i|((i%7)+1) as f32/16.0).collect::<Vec<_>>(),[b,m,r]),&device).require_grad();
+                let (local,features)=model.output_features(context.clone(),z.clone(),&graph.topology,&graph.factors);
+                let energy=model.forward_with_factors(context.clone(),z.clone(),&graph.topology,&graph.factors);
+                let mut values=vec![local.to_data().try_to_vec_as::<f32>().unwrap(),features.to_data().try_to_vec_as::<f32>().unwrap(),
+                    energy.to_data().try_to_vec_as::<f32>().unwrap()];
+                let gradients=(local.square().sum()+features.square().sum()+energy.sum()).backward();
+                values.extend([context.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(),
+                    z.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()]);
+                let rules=model.rule_weights.val().grad(&gradients).map(|gradient|gradient.to_data().try_to_vec_as::<f32>().unwrap());
+                (values,rules)
+            };
+            assert_eq!(run(&reused),run(&fresh),"live graph values and gradients must remain bitwise identical");
+        }
+    }
 
     #[test]
     fn soft_template_eviction_uses_insertion_size_after_lazy_incident_growth_cpu() {

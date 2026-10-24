@@ -186,7 +186,7 @@ pub(super) fn episode_readouts(model:&RelationExtractor,config:&crate::RelationE
             &frame.circuit,&frame.supplied,&candidates,&boundary,documents,provided,None,Some(commit),Some(&mut endpoints))?;
         let round=first_round+index+1;for endpoint in &mut endpoints[first..] {endpoint.round=round;}
         if spans_only {
-            let mentions=crate::mentions_first::mention_union(context,documents,&[],commit,config.denoiser.refinement_steps,round)?
+            let mentions=crate::mentions_first::mention_union(context,documents,&[],commit,config.denoiser.refinement_steps,round,None)?
                 .iter().map(|mention|ByteSpan::new(mention.raw_start,mention.raw_end).map_err(|error|error.to_string()))
                 .collect::<Result<Vec<_>,_>>()?;
             readouts.push(RoundReadout {round,facts:Vec::new(),mentions});

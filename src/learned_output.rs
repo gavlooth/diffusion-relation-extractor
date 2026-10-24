@@ -72,6 +72,7 @@ pub(crate) struct PairChainHeads {
     facts:Arc<Vec<Vec<Vec<EntityFacts>>>>,
     pairs:Vec<Option<(usize,usize)>>,
     graphs:RefCell<BTreeMap<Vec<bool>,Rc<crate::guidance::OutputHeadGraph>>>,
+    full_graph:Rc<crate::guidance::OutputHeadGraph>,
     local:Tensor<3>,
     forbidden:Tensor<3,Bool>,
     no_relation:Tensor<3,Bool>,
@@ -81,9 +82,11 @@ pub(crate) fn prepare_pair_chain(model:&RelationExtractor,config:&RelationExtrac
     pairs:&PairFeatures,context:&SourcePointerContext,first:&PointerStepOutput,state:&dre_relations::pointer::PointerState,
     supplied:&CircuitEvidence,source_docs:&[SourcePointerDocument<'_>],provided:&[ProvidedEntity],
     mention_selection:Option<&dyn Fn(&LinkMention)->bool>)->Result<PairChainHeads,String>{
-    let candidates=BoundaryCandidates::fixed(context,state,first);
+    let observations=state.host_observations().ok_or("fixed pair chain is missing its host endpoint observations")?;
+    let candidates=BoundaryCandidates::fixed_with_observations(context,state,first,observations);
     let boundary=candidates.fixed_output();
-    let span_evidence=chosen_span_evidence(supplied,&candidates,&boundary);
+    // Every real pair endpoint is externally supplied; no learned choice can replace it.
+    let span_evidence=supplied.clone();
     let docs:BTreeMap<_,_>=source_docs.iter().map(|doc|((doc.row,doc.document),doc)).collect();
     let doc_indices:BTreeMap<_,_>=docs.keys().copied().enumerate().map(|(index,key)|(key,index)).collect();
     let (facts,inventory,observed,lookup)=provided_inventory(plan,&docs,Some(provided))?;
@@ -122,10 +125,10 @@ pub(crate) fn prepare_pair_chain(model:&RelationExtractor,config:&RelationExtrac
     let mut nr_mask=vec![false;r];nr_mask[config.no_relation_label()]=true;
     let no_relation=Tensor::<1,Bool>::from_data(TensorData::new(nr_mask,[r]),&device).reshape([1,1,r]).expand([b,m,r]);
     let document_bytes=docs.iter().map(|(&key,doc)|(key,doc.text.len())).collect();
-    let key=vec![true;rows.len()];let mut graphs=BTreeMap::new();graphs.insert(key,Rc::new(graph));
+    let graph=Rc::new(graph);let key=vec![true;rows.len()];let mut graphs=BTreeMap::new();graphs.insert(key,graph.clone());
     let link_batch=Arc::new(prepare_link_batch(inventory,mention_selection)?);
     Ok(PairChainHeads{candidates,boundary,span_evidence,rows,geometry,link_batch,observed:Arc::new(observed),
-        facts:Arc::new(facts),pairs:resolved,graphs:RefCell::new(graphs),local,forbidden,no_relation,document_bytes})
+        facts:Arc::new(facts),pairs:resolved,graphs:RefCell::new(graphs),full_graph:graph,local,forbidden,no_relation,document_bytes})
 }
 
 type ProvidedInventory=(Vec<Vec<Vec<EntityFacts>>>,Vec<LinkMention>,Vec<Option<(usize,usize,usize)>>,
@@ -420,7 +423,7 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
         }).collect::<Vec<_>>();
         let mut graphs=chain.graphs.borrow_mut();
         if let Some(graph)=graphs.get(&live){graph.clone()}else{
-            let graph=Rc::new(crate::guidance::output_head_graph(config,plan,&prelink_pairs,&facts,&device)?);
+            let graph=Rc::new(chain.full_graph.with_live_pairs(config,plan,&prelink_pairs,&device)?);
             graphs.insert(live,graph.clone());graph
         }
     }else{Rc::new(crate::guidance::output_head_graph(config,plan,&prelink_pairs,&facts,&device)?)};
