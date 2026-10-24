@@ -978,7 +978,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let step_profile=profile::begin("update",step_context);
         let load_profile=profile::begin("loader",step_context);
         let load_started = Instant::now();
-        let diagnostic_loader_before = (phase==2||options.retry_nonfinite_gradient_once).then(||loader.snapshot());
+        let mut diagnostic_loader_before = (phase==2||options.retry_nonfinite_gradient_once).then(||loader.snapshot());
         let mut examples = Vec::with_capacity(options.batch_documents * options.accumulation);
         let mut logical_batches = 0usize;
         for _ in 0..options.accumulation {
@@ -1023,12 +1023,13 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let planning_profile=profile::begin("physical_planning",step_context);
         let planned=if phase==2 {phase2_plans(&examples,&config,&limits,step,state.rng_seed)?}
             else {physical_plans(&examples,&limits)?};
-        let plans = super::production_recovery::constrain_plans(planned, &examples, &limits,
-            loader.allocation_recovery().batches.get(&logical_batch_identity),
+        let recovered=allocation_recovery.batch_limit(&logical_batch_identity);
+        let mut plans = super::production_recovery::constrain_plans(planned.clone(), &examples, &limits,
+            recovered.as_ref(),
             if phase==2 {options.max_documents_per_microbatch}else{None},|index|if phase==2 {
                 phase2_slot_count(&examples[index],&config,step,state.rng_seed)
             } else {examples[index].candidate_pairs.len()},if phase==2 {plan_query_microbatches} else {plan_microbatches})?;
-        if let Some(recovered) = loader.allocation_recovery().batches.get(&logical_batch_identity) {
+        if let Some(recovered) = recovered {
             log(&mut metrics,json!({"kind":"oom_recovery_replay","step":step,"batch_hash":logical_batch_identity,
                 "max_documents_per_microbatch":recovered.max_documents,"physical_microbatches":plans.len(),"reason":recovered.reason}))?;
         }
@@ -1077,6 +1078,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             replacement_known.fill([0;4]);replacement_positive.fill([0;4]);outcome_known.fill([[0;6];2]);outcome_positive.fill([[0;6];2]);
             assignment_mismatches=0;assignment_queries=0;tokens=0;slots=0;query_counts=[0;6];shapes.clear();
         }
+        let allocation_memory_before=super::production_recovery::allocation_memory_usage();
+        let attempted=allocation_recovery.attempt(|| {
         let mut accumulator=GradientsAccumulator::<RelationExtractor>::new();
         let mut nonfinite_objective=None;
         for (micro,physical) in plans.iter().enumerate() {
@@ -1173,6 +1176,35 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 "tokens_per_row":physical.tokens,"planned_slots_per_row":physical.slots_per_row,"real_slots":objective.slots,
                 "oversized_document":physical.oversized_document,"nonpadding_tokens":objective.tokens}));
         }
+        Ok((accumulator,nonfinite_objective))
+        })?;
+        let (mut accumulator,nonfinite_objective)=match attempted {
+            super::production_recovery::AllocationAttempt::Complete(value)=>value,
+            super::production_recovery::AllocationAttempt::Replan(mut event)=>{
+                allocation_recovery.release_failed_attempt(&model,&device)?;
+                event["cuda_memory_before_attempt"]=json!(allocation_memory_before);
+                event["cuda_memory_after_cleanup"]=json!(super::production_recovery::allocation_memory_usage());
+                let journal=allocation_recovery.journal();
+                if let Some(before)=&mut diagnostic_loader_before {before.allocation_recovery.merge(journal.clone())?;}
+                loader.merge_allocation_recovery(journal)?;
+                let recovered=allocation_recovery.batch_limit(&logical_batch_identity)
+                    .expect("splittable refusal records a microbatch document limit");
+                plans=super::production_recovery::constrain_plans(planned.clone(),&examples,&limits,
+                    Some(&recovered),if phase==2 {options.max_documents_per_microbatch}else{None},|index|if phase==2 {
+                        phase2_slot_count(&examples[index],&config,step,state.rng_seed)
+                    } else {examples[index].candidate_pairs.len()},if phase==2 {plan_query_microbatches}else{plan_microbatches})?;
+                if state.nonfinite_gradient_batch.is_some() {
+                    let identity=gradient_diagnostics::plan_identity(&gradient_diagnostics::physical_plans(&plans,state.rng_seed,step))?;
+                    state.bind_gradient_plans(&identity)?;
+                }
+                event["physical_microbatches"]=json!(plans.len());
+                event["optimizer_update"]=json!("not run; all attempt gradients discarded");
+                event["compiled_kernels"]=json!("retained");
+                log(&mut metrics,event)?;
+                reset_attempt=true;
+                continue;
+            },
+        };
         let optimizer_started = Instant::now();
         let optimizer_profile = dre_core::profile::component("optimizer_clip_update", || plain.clone());
         let (grads,norm)=if nonfinite_objective.is_some() {(accumulator.grads(),None)}else {

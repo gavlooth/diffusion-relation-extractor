@@ -96,6 +96,9 @@ impl<B: Backend, C: CheckpointStrategy> Backend for Autodiff<B, C> {
     }
 
     fn memory_cleanup(device: &Self::Device) {
+        // Dropping a failed forward's output does not run backward's usual graph sweep.
+        // Free saved activations before asking the underlying pools to release their pages.
+        crate::runtime::graph::GraphMutexClient::cleanup_dropped_graphs();
         B::memory_cleanup(device)
     }
 

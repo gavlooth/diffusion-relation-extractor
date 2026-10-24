@@ -1,5 +1,5 @@
-//! Allocation refusals replay from latest; illegal CUDA access or a poisoned context stops immediately.
-//! Physical split recovery never handles CUDA execution faults, and fatal capture never reads GPU state.
+//! Splittable allocation refusals retry before the optimizer; poisoned CUDA contexts stop immediately.
+//! Failed attempts drop all gradients and forward graphs before pool cleanup and device checks.
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
@@ -63,6 +63,16 @@ impl ModuleVisitor for ParameterBuffers {
             .expect("production parameter must use the fused Cube backend");
         self.0.push(fused.client.clone().resolve_tensor_float::<burn::backend::wgpu::CubeBackend>(fused));
     }
+    fn visit_int<const D:usize>(&mut self,param:&Param<Tensor<D,burn::tensor::Int>>) {
+        let fused=param.val().try_into_primitive::<burn::backend::fusion::Fusion<burn::backend::wgpu::CubeBackend>>()
+            .expect("production integer parameter must use the fused Cube backend");
+        self.0.push(fused.client.clone().resolve_tensor_int::<burn::backend::wgpu::CubeBackend>(fused));
+    }
+    fn visit_bool<const D:usize>(&mut self,param:&Param<Tensor<D,burn::tensor::Bool>>) {
+        let fused=param.val().try_into_primitive::<burn::backend::fusion::Fusion<burn::backend::wgpu::CubeBackend>>()
+            .expect("production boolean parameter must use the fused Cube backend");
+        self.0.push(fused.client.clone().resolve_tensor_bool::<burn::backend::wgpu::CubeBackend>(fused));
+    }
 }
 
 pub const JOURNAL_FILE: &str = "allocation-recovery.json";
@@ -70,6 +80,23 @@ pub const RECOVERABLE_EXIT: i32 = 70;
 pub const UNRECORDED_EXIT: i32 = 78;
 pub const CURRENT_BATCH_FILE:&str="current-batch.json";
 pub const FATAL_CUDA_PREFIX:&str="fatal CUDA execution:";
+
+#[derive(Clone,Copy,Serialize)]
+pub(crate) struct AllocationMemory {
+    committed_bytes:u64,peak_committed_bytes:u64,reserved_bytes:u64,peak_reserved_bytes:u64,
+}
+
+/// Host atomic loads only; take the snapshot before every attempt, serialize only after refusal.
+pub(crate) fn allocation_memory_usage()->Option<AllocationMemory> {
+    #[cfg(feature="cuda")]
+    {
+        let usage=burn::cubecl::cuda::cuda_memory_usage();
+        Some(AllocationMemory {committed_bytes:usage.committed_bytes,peak_committed_bytes:usage.peak_committed_bytes,
+            reserved_bytes:usage.reserved_bytes,peak_reserved_bytes:usage.peak_reserved_bytes})
+    }
+    #[cfg(not(feature="cuda"))]
+    {None}
+}
 
 #[derive(Serialize)]
 struct CurrentBatch<'a> {
@@ -295,6 +322,21 @@ struct RecoveryContext {
     current_batch_temp:PathBuf,
     journal: Mutex<RecoveryJournal>,
     active: Mutex<Option<ActiveBatch>>,
+    attempt_thread: Mutex<Option<std::thread::ThreadId>>,
+    split_batch: Mutex<Option<(usize,String)>>,
+}
+
+impl RecoveryContext {
+    fn needs_fresh_process(&self,active:&ActiveBatch)->bool {
+        active.single_document.is_some()&&self.split_batch.lock().as_ref()
+            .is_some_and(|(step,hash)|*step==active.step&&*hash==active.hash)
+    }
+
+    fn exit_before_exclusion(&self,active:&ActiveBatch,reason:&str)->! {
+        eprintln!("{}",serde_json::json!({"kind":"oom_recovery","action":"retry_single_document_in_fresh_process",
+            "step":active.step,"batch_hash":active.hash,"document_hash":active.single_document,"reason":reason}));
+        std::process::exit(RECOVERABLE_EXIT);
+    }
 }
 
 static CURRENT_RECOVERY: Mutex<Option<Arc<RecoveryContext>>> = Mutex::new(None);
@@ -322,6 +364,12 @@ static RECOVERY_HOOK: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
             eprintln!("Allocation refusal outside a training microbatch; stopping without automatic retry");
             std::process::exit(UNRECORDED_EXIT);
         };
+        // Allocation errors belong to failed buffers, not the device. Only a complete
+        // pre-optimizer attempt may unwind and discard them; other callers still replay.
+        if *context.attempt_thread.lock()==Some(std::thread::current().id()) && active.documents>1 {
+            return;
+        }
+        if context.needs_fresh_process(active) {context.exit_before_exclusion(active,&message);}
         let mut journal = context.journal.lock();
         let event = journal.record(active, &message);
         if let Err(error) = journal.write(&context.path) {
@@ -329,7 +377,7 @@ static RECOVERY_HOOK: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
             std::process::exit(UNRECORDED_EXIT);
         }
         eprintln!("{event}");
-        // The async submit server may be poisoned. Replay only in a fresh CUDA-owning process.
+        // Single-document failures and work outside the attempt still replay in a fresh process.
         std::process::exit(RECOVERABLE_EXIT);
     }));
 });
@@ -338,15 +386,98 @@ pub struct AllocationRecovery {
     context: Arc<RecoveryContext>,
 }
 
+pub(crate) enum AllocationAttempt<T> {
+    Complete(T),
+    Replan(serde_json::Value),
+}
+
+struct CatchingAttempt<'a>(&'a Mutex<Option<std::thread::ThreadId>>);
+impl Drop for CatchingAttempt<'_> {
+    fn drop(&mut self) { *self.0.lock()=None; }
+}
+
+fn panic_message(payload:&(dyn std::any::Any+Send))->Option<&str> {
+    payload.downcast_ref::<String>().map(String::as_str)
+        .or_else(||payload.downcast_ref::<&'static str>().copied())
+}
+
 impl AllocationRecovery {
     pub fn install(path: PathBuf, journal: RecoveryJournal) -> Self {
         install_cuda_failure_hook(path.parent().unwrap_or_else(||Path::new(".")));
         let current_batch=path.with_file_name(CURRENT_BATCH_FILE);
         let current_batch_temp=current_batch.with_extension("json.tmp");
-        let context = Arc::new(RecoveryContext {path,current_batch,current_batch_temp,journal:Mutex::new(journal),active:Mutex::new(None)});
+        let context = Arc::new(RecoveryContext {path,current_batch,current_batch_temp,journal:Mutex::new(journal),
+            active:Mutex::new(None),attempt_thread:Mutex::new(None),split_batch:Mutex::new(None)});
         *CURRENT_RECOVERY.lock() = Some(Arc::clone(&context));
         std::sync::LazyLock::force(&RECOVERY_HOOK);
         Self { context }
+    }
+
+    pub(crate) fn batch_limit(&self,hash:&str)->Option<BatchRecovery> {
+        self.context.journal.lock().batches.get(hash).cloned()
+    }
+
+    pub(crate) fn journal(&self)->RecoveryJournal {self.context.journal.lock().clone()}
+
+    /// The closure owns every temporary tensor and accumulated gradient. Its unwind must
+    /// finish before cleanup, and no optimizer operation may be inside this closure.
+    pub(crate) fn attempt<T>(&self,run:impl FnOnce()->Result<T,String>)->Result<AllocationAttempt<T>,String> {
+        let previous=self.context.attempt_thread.lock().replace(std::thread::current().id());
+        assert!(previous.is_none(),"nested allocation attempt");
+        let catching=CatchingAttempt(&self.context.attempt_thread);
+        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
+        drop(catching);
+        let reason=match result {
+            Ok(Ok(value))=>{self.leave();return Ok(AllocationAttempt::Complete(value));},
+            Ok(Err(reason))=>reason,
+            Err(payload)=>{
+                let recoverable=panic_message(payload.as_ref())
+                    .is_some_and(|message|is_allocation_refusal(message)&&!is_fatal_cuda_error(message));
+                if !recoverable {std::panic::resume_unwind(payload);}
+                panic_message(payload.as_ref()).expect("classified string panic").to_owned()
+            }
+        };
+        if !is_allocation_refusal(&reason)||is_fatal_cuda_error(&reason) {
+            self.leave();
+            return Err(reason);
+        }
+        let active=self.context.active.lock();
+        let active=active.as_ref().ok_or_else(||format!(
+            "{FATAL_CUDA_PREFIX} allocation refusal outside an attributed microbatch: {reason}"))?;
+        if self.context.needs_fresh_process(active) {self.context.exit_before_exclusion(active,&reason);}
+        let mut journal=self.context.journal.lock();
+        let mut event=journal.record(active,&reason);
+        journal.write(&self.context.path).map_err(|error|format!(
+            "{FATAL_CUDA_PREFIX} cannot persist allocation recovery: {error}"))?;
+        if active.single_document.is_some() {
+            eprintln!("{event}");
+            std::process::exit(RECOVERABLE_EXIT);
+        }
+        *self.context.split_batch.lock()=Some((active.step,active.hash.clone()));
+        event["action"]=serde_json::json!("split_logical_batch_in_process");
+        eprintln!("{event}");
+        Ok(AllocationAttempt::Replan(event))
+    }
+
+    /// Called only after the attempt closure and all its tensors have been dropped.
+    /// Drain fusion after freeing abandoned autodiff branches, release all CubeCL stream
+    /// pools, then check retained parameters as well as the device's execution status.
+    pub(crate) fn release_failed_attempt(&self,model:&impl Module,device:&burn::prelude::Device)->Result<(),String> {
+        self.leave();
+        device.memory_cleanup();
+        let plain=device.clone().without_autodiff();
+        plain.sync().map_err(|error|format!("{FATAL_CUDA_PREFIX} fusion/device check after allocation refusal: {error}"))?;
+        if let burn::backend::DispatchDevice::Cube(raw)=plain.as_dispatch() {
+            raw.client().memory_cleanup().map_err(|error|format!(
+                "{FATAL_CUDA_PREFIX} pool cleanup after allocation refusal: {error}"))?;
+            let mut buffers=ParameterBuffers(Vec::new());
+            model.visit(&mut buffers);
+            if let Some(first)=buffers.0.first() {
+                burn::cubecl::future::block_on(first.client.sync_buffers(buffers.0.iter().map(|tensor|&tensor.handle)))
+                    .map_err(|error|format!("{FATAL_CUDA_PREFIX} retained parameters after allocation refusal: {error}"))?;
+            }
+        }
+        plain.sync().map_err(|error|format!("{FATAL_CUDA_PREFIX} device check after pool cleanup: {error}"))
     }
 
     pub fn enter(&self, hash: &str, step: usize, plan: &PlannedMicrobatch, examples: &[ProductionExample]) {
@@ -409,6 +540,8 @@ fn contains_ascii_case(message:&str,needle:&str)->bool {
 pub fn is_fatal_cuda_error(message:&str)->bool {
     [FATAL_CUDA_PREFIX,"cuda_error_illegal_address","cuda_error_launch_failed","cuda_error_assert",
         "cuda_error_context_is_destroyed","cuda_error_launch_timeout","cuda_error_unknown",
+        "cuda_error_ecc_uncorrectable","cuda_error_hardware_stack_error","cuda_error_illegal_instruction",
+        "cuda_error_misaligned_address","cuda_error_invalid_address_space","cuda_error_invalid_pc",
         "an illegal memory access was encountered","device-side assert triggered",
         "cuda context is poisoned","cuda context poisoned","cuda context has been destroyed",
         "cuda server is poisoned","cuda server poisoned","gpu server panicked","gpu server is poisoned",
@@ -429,6 +562,8 @@ mod tests {
     fn cuda_fault_classifier_separates_execution_errors_from_allocation_refusals_cpu() {
         for message in ["CUDA_ERROR_ILLEGAL_ADDRESS","cuda_error_launch_failed","CUDA_ERROR_CONTEXT_IS_DESTROYED",
             "CUDA context is poisoned","DevicePoisoned","an illegal memory access was encountered",
+            "CUDA_ERROR_ECC_UNCORRECTABLE","CUDA_ERROR_HARDWARE_STACK_ERROR","CUDA_ERROR_ILLEGAL_INSTRUCTION",
+            "CUDA_ERROR_MISALIGNED_ADDRESS","CUDA_ERROR_INVALID_ADDRESS_SPACE","CUDA_ERROR_INVALID_PC",
             "out of device memory; CUDA_ERROR_ILLEGAL_ADDRESS"] {
             assert!(is_fatal_cuda_error(message),"{message}");
         }
@@ -620,3 +755,7 @@ mod tests {
 #[cfg(test)]
 #[path = "production_recovery_regressions.rs"]
 mod regressions;
+
+#[cfg(test)]
+#[path = "production_allocation_retry_tests.rs"]
+mod allocation_retry_tests;

@@ -76,6 +76,27 @@ impl core::fmt::Debug for Graph {
 static STATE: Mutex<Option<GraphLocator>> = Mutex::new(None);
 
 impl GraphMutexClient {
+    /// Collect dropped forward branches, retaining every still-referenced backward graph.
+    pub(crate) fn cleanup_dropped_graphs() {
+        let graphs = match STATE.lock().as_ref() {
+            Some(state) => state.graphs.values().map(|graph| (graph.origin, graph.clone()))
+                .collect::<BTreeMap<_, _>>(),
+            None => return,
+        };
+        let mut removed = Vec::new();
+        for graph in graphs.into_values() {
+            // Cleanup can also be requested from a profiled backward operation. Such a
+            // graph is still in use (possibly by this thread); never lock it recursively.
+            let Some(mut state) = graph.state.try_lock() else { continue; };
+            state.server.free_unreferenced_nodes(|node| removed.push(*node));
+        }
+        if let Some(state) = STATE.lock().as_mut() {
+            for node in removed {
+                state.remove_entry(&node);
+            }
+        }
+    }
+
     /// Retrieves or creates a graph for the given [NodeId] and parent dependencies.
     ///
     /// # Parameters
@@ -344,4 +365,68 @@ enum GraphAnalysis {
     NoCollision(Arc<Graph>),
     /// Collision detected, contains a map of node IDs to their associated graphs.
     Collisions(BTreeMap<NodeId, Arc<Graph>>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::boxed::Box;
+    use crate::checkpoint::{base::Checkpointer, builder::CheckpointingAction};
+    use crate::graph::Step;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Debug)]
+    struct Saved(Arc<AtomicUsize>);
+    impl Drop for Saved {
+        fn drop(&mut self) { self.0.fetch_add(1, Ordering::Relaxed); }
+    }
+
+    #[derive(Debug)]
+    struct TestStep { parents: Vec<Parent>, _saved: Saved }
+    impl Step for TestStep {
+        fn step(self: Box<Self>, _: &mut Gradients, _: &mut Checkpointer) {
+            panic!("collecting abandoned graphs must never execute backward");
+        }
+        fn depth(&self) -> usize { 0 }
+        fn parents(&self) -> &[Parent] { &self.parents }
+    }
+
+    #[test]
+    fn explicit_cleanup_drops_abandoned_steps_and_checkpoints_but_keeps_live_branches_cpu() {
+        let dropped=Arc::new(AtomicUsize::new(0));
+        let register=|parents:Vec<Parent>| {
+            let node=Arc::new(NodeId::new());
+            let actions=CheckpointerBuilder::new(vec![CheckpointingAction::Computed {
+                node_id:*node,state_content:Box::new(Saved(dropped.clone())),
+            }],Vec::new());
+            GraphMutexClient.register(node.clone(),Box::new(TestStep {parents,_saved:Saved(dropped.clone())}),actions);
+            node
+        };
+        let root=register(Vec::new());
+        let abandoned=register(vec![Parent::new(*root,true)]);
+        let abandoned_leaf=register(vec![Parent::new(*abandoned,false)]);
+        let live=register(vec![Parent::new(*root,true)]);
+        let abandoned_ids=[*abandoned,*abandoned_leaf];
+        drop(abandoned_leaf);drop(abandoned);
+        let graph=GraphMutexClient::graph(*live,&[]);
+        let in_use=graph.state.lock();
+        GraphMutexClient::cleanup_dropped_graphs();
+        assert_eq!(dropped.load(Ordering::Relaxed),0,"a graph locked by backward must be skipped, not locked recursively");
+        drop(in_use);
+        GraphMutexClient::cleanup_dropped_graphs();
+        assert_eq!(dropped.load(Ordering::Relaxed),4,"two steps and their saved checkpoints must be released");
+        {
+            let state=STATE.lock();
+            let state=state.as_ref().unwrap();
+            assert!(abandoned_ids.iter().all(|node|!state.graphs.contains_key(node)));
+            assert!(state.graphs.contains_key(root.as_ref()));
+            assert!(state.graphs.contains_key(live.as_ref()));
+        }
+        drop(live);
+        GraphMutexClient::cleanup_dropped_graphs();
+        assert_eq!(dropped.load(Ordering::Relaxed),6);
+        drop(root);
+        GraphMutexClient::cleanup_dropped_graphs();
+        assert_eq!(dropped.load(Ordering::Relaxed),8);
+    }
 }

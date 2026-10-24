@@ -48,3 +48,26 @@ regressions and the existing reachable-graph profiling test).
 tests), including the grouped-pair equivalence and active-dropout replay CPU tests.
 The root test run finished in 445.05 seconds; this is suite duration, not an isolated
 cleanup benchmark. No post-change GPU or A5 cleanup wall-clock measurement was run.
+
+## Explicit collection of abandoned forward graphs
+
+`Autodiff::memory_cleanup` now collects unreferenced forward branches before invoking the
+inner backend's pool cleanup. Forward allocation refusals can surface at a host readback,
+before `backward` runs its usual sweep; dropping the output alone previously retained saved
+steps and checkpoint activations in the graph server. A pool-only cleanup cannot free those.
+
+The new graph-client sweep visits each distinct graph once and uses the existing
+`free_unavailable_nodes` rules. It removes abandoned steps/checkpoint builders and their
+locator entries without running backward or discarding still-referenced branches/parameters.
+Graph locks use `try_lock`: cleanup requested from inside a profiled backward, or concurrent
+with another graph's backward, skips that in-use graph instead of locking recursively.
+It does not reset the graph registry, tensor IDs or underlying compiled kernels.
+
+The CPU regression
+`runtime::graph::tests::explicit_cleanup_drops_abandoned_steps_and_checkpoints_but_keeps_live_branches_cpu`
+counts actual saved-state destruction, checks locator removal, preserves a referenced root
+and sibling branch, and calls cleanup while that graph is locked. The production retry tests
+also retain a real ndarray backward branch across failed-attempt cleanup and compare its
+gradient afterwards. CPU verification on 24 October 2026 passed:
+`cargo test -p burn-autodiff --lib` (5 passed) and
+`cargo test --lib train::production_recovery::` (15 passed). No GPU validation has been performed.

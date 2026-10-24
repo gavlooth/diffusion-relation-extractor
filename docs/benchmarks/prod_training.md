@@ -1,5 +1,151 @@
 # Production training on DGX Spark
 
+## In-process allocation recovery, 24 October 2026 (not yet GPU-validated)
+
+A5 now retries a splittable training allocation refusal before the optimizer in the same process.
+The existing `allocation-recovery.json` format and document-limit halving are unchanged. A failed
+attempt owns the complete logical batch's temporary forward tensors and gradient accumulator;
+unwinding drops them all, including gradients from earlier successful physical microbatches.
+Every retry starts from the original physical placement plus the latest journal limit, not the
+previous split's reordered rows. Plans and per-microbatch seeds therefore match a fresh-process
+replay at that limit, including repeated splits of unequal documents. It does not draw another
+loader batch, update weights, touch AdamW, advance token counters or save a partial checkpoint.
+The loader and diagnostic snapshots receive each new journal limit, including across already
+prefetched batches, so a relocated checkpoint carries these limits without its old sidecar file.
+
+Cleanup has three parts:
+
+1. `Device::memory_cleanup()` on the autodiff device now also collects abandoned forward
+   branches and their saved activations. Previously that collection happened after backward:
+   dropping a forward that failed during a readback was not enough to free its saved tensors.
+   Still-referenced branches and parameters remain valid; a graph currently running backward
+   is skipped rather than locking it recursively.
+2. Drain the fusion queue and check the device, then call CubeCL's error-returning
+   `client.memory_cleanup()` across its streams. This waits for pending frees, releases unused
+   pool pages and the unpinned metadata cache. It does not clear compiled kernels or fusion
+   execution-plan caches.
+3. Resolve and check all retained model parameter handles and synchronize again. Any error
+   here is terminal (`fatal CUDA execution:`, exit 78), not another allocation retry on an
+   uncertain device. A bare device synchronization is not a substitute for checking handles:
+   the former deliberately does not report a failed buffer's deferred allocation error.
+
+The panic hook allows unwinding only on the thread running the complete pre-optimizer attempt,
+while the failed physical microbatch has more than one document. A host readback panic must
+include the original allocation-refusal error; an opaque panic is never treated as OOM.
+Allocation panics on other threads retain process replay and journal recording. Illegal
+address, launch failure, assertion and every sticky device status listed by the CUDA backend
+remain terminal. A singleton refusal after this process has split the batch exits 70 without
+excluding the document: the supervisor retries the recorded smaller plan in a fresh process
+before deciding whether the document is irreducible. A singleton refusal in that fresh process
+retains the existing recorded exclusion policy. Optimizer or unattributed refusals are not
+retried in process. An existing nonfinite retry's physical-plan identity remains enforced, so
+an allocation replan cannot silently change that recorded retry.
+
+Returned allocation errors now use this same split/fresh-process/exclusion policy; previously
+they propagated as ordinary errors (exit 1, no journal entry). Unknown returned errors are
+unchanged. The metrics event is `oom_recovery` with `action: split_logical_batch_in_process`;
+`cuda_memory_before_attempt` and `cuda_memory_after_cleanup` contain CubeCL's four backing-memory
+counters (null without CUDA), and normal step timing includes failed work and cleanup. These
+are not total physical GPU usage. Retained float, integer and boolean module tensors are all checked.
+
+### Why allocation refusals do not require a new CUDA process
+
+The checked dependency versions are `cubecl-cuda`/`cubecl-server` 0.11.0 and `burn-fusion` 0.22.0:
+
+- Vendored `cubecl-cuda/src/compute/storage/gpu.rs::alloc` rejects the budget before obtaining
+  storage or calling the driver. A driver OOM also returns `IoError::OutOfMemory` and rolls
+  back its byte reservation. Neither marks the context poisoned; `compute/events.rs` lists
+  execution faults separately.
+- `cubecl-server::stream::ExecuteScope` records failure on the outputs that were not written
+  and skips dependent launches. Its failure store explicitly has no independent device-wide
+  allocation-error state. The diagnostic about buffers still holding a failure describes
+  those live buffers, not a poisoned server. Pool reclamation/rebinding clears their failure
+  references; unallocated-buffer records hold only weak references.
+- `burn-fusion` consumes failed/skipped operations, restores its operation lists, resets
+  relative execution metadata and releases last-use local handles even when an operation did
+  not run (`stream/queue/execution.rs`, `stream/execution/ordering.rs`, `FusionRuntime::free_handle`).
+  It does not leave the failed block queued to run against old tensors on the retry.
+
+These are source-code findings, not a completed CUDA recovery experiment. GPU validation must
+still establish that actual A5 forward/backward refusals release their working set and that the
+subsequent update is finite and equivalent to a fresh run with the same smaller plan.
+
+### Comparison with predictive planning
+
+Before execution, documents, padded tokens, source-query counts and model dimensions can
+estimate encoder and three-call source-query storage. They do not determine the decoded
+mention union, same-entity linking work or the eventual pair bank. After linking, for document
+entity counts `E_d`, the exact ordered-pair count of a source row is
+`P_r = sum_d E_d * (E_d - 1)`. A pair group's padded work is its row count times
+`pair_axis_bucket(max_r P_r)`, and seven retained relation calls scale with that work and the
+source/label/circuit dimensions. A useful peak estimator would also need calibrated saved
+activation, backward-temporary and pool-overhead terms, not just the largest allocation.
+
+A5 already groups rows to limit pair-axis padding. Merely making those groups smaller does
+not release their saved graphs: their losses are added into one `JointObjective` and backward
+runs afterwards. Separate group backwards cannot reuse the shared encoded source/cache:
+Burn intentionally has no `retain_graph`, and a second backward through consumed ancestry
+is rejected. A complete lower-memory version therefore needs replayed encoder/source
+forwards per group, or an explicit gradient transfer through independently rebuilt source
+graphs, preserving dropout, bank decisions, per-document reductions and encoder gradients.
+That is a larger compute/semantic change than recovering the existing failed batch. No
+uncalibrated predictive byte limit or partial group-backward implementation was added.
+
+### Observed restart cost and expected effect
+
+CPU-only reads of `exp004-a5b-20261023-r2/metrics.jsonl` found 9 `start` events and 17 completed
+step records for only 8 distinct optimizer step numbers (8729–8736). The log spans 2,579.990
+seconds; the distinct updates contain 63,826 tokens, or **24.739 tokens/s** over that span.
+Repeated completed updates alone consumed **953.230 seconds**. The eight matching recent
+journal entries are all batch splits (limits 2–16 documents); there are no document exclusions.
+
+For allocation refusals that pass cleanup and retained-parameter checks, the intended process
+restart count is zero: only the interrupted logical batch is recomputed, rather than restarting
+the runtime and replaying every uncheckpointed update. This should remove both cold-kernel
+startup and checkpoint replay from that failure pattern. The failed attempt, whole-batch
+recomputation, smaller-plan execution and pool refill still cost time. No new throughput or
+restart-reduction measurement is claimed.
+
+### CPU coverage and verification
+
+New isolated CPU tests inject forward/readback, backward and gradient-accumulation refusals,
+plus returned allocation errors, with a real ndarray autodiff/AdamW model and the real physical
+planner. They exercise `8 -> 4 -> 2` replanning, dropping all failed-attempt gradients, journal
+persistence, unchanged checkpoint/AdamW state until success, exactly one update and preservation
+of a separate live backward branch. Unequal-document tests compare repeated-split plans and
+seeds with fresh-process builds; loader tests preserve the embedded journal across prefetch
+and restore. Opaque panics, mixed OOM/illegal-address messages, other-thread allocation panics
+and singleton refusals retain their required stop/replay behavior. A vendor regression checks
+actual saved-step/checkpoint destruction, retained live branches and non-recursive cleanup.
+The following CPU checks passed on 24 October 2026, run one at a time with
+`CARGO_TARGET_DIR=/home/heefoo/Documents/code/dre-perf2/target`,
+`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0` and `CARGO_BUILD_JOBS=8`:
+
+```text
+cargo test -p burn-autodiff --lib
+cargo test --lib train::production_recovery::
+cargo test --lib train::production_loop::
+cargo test --bin prod_train
+cargo test --lib a5_
+```
+
+| Command selection | Parent-suite result |
+|---|---|
+| `-p burn-autodiff --lib` | 5 passed, 0 failed |
+| `--lib train::production_recovery::` | 15 passed, 0 failed |
+| `--lib train::production_loop::` | 104 passed, 0 failed, 5 ignored; 560.65 s |
+| `--bin prod_train` | 8 passed, 0 failed, 1 ignored |
+| `--lib a5_` | 32 passed, 0 failed; 418.39 s |
+
+The recovery suite initially exposed an invalid loader test fixture (empty KLUE annotations
+produce no eligible candidates); changing that fixture to the supported empty Re-DocRED
+phase-2 case fixed it, and the complete recovery suite passed afterwards. The supervisor
+suite intentionally runs a failing `supervisor_signal_fixture` child to test panic handling;
+its parent suite passed. Ndarray deprecation and dead-code warnings remain. These are CPU
+control-flow/numerical checks, not CUDA allocation-recovery or throughput measurements.
+
+No GPU or production service action was taken.
+
 ## Audit fixes deployed as `exp004-a4h-20261022`, 22 October 2026
 
 Commit `a5ad4e4a`, binary `a3dcca87…`, started from a copy of `exp004-a4g-20261022` at step 7374 (86,564,364
