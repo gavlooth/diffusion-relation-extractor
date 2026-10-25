@@ -827,6 +827,7 @@ impl PreparedCircuit<'_> {
     fn candidates(&self, candidate: &Tensor<3, Bool>) -> Tensor<3, Bool> {
         let (batch, queries, _) = self.call.shape();
         assert_eq!(candidate.dims(), [batch, queries, CIRCUIT_FIELDS]);
+        if batch * queries == 0 { return candidate.clone().inner(); }
         candidate.clone().inner().bool_and(self.evidence.known.clone().inner().bool_not())
             .bool_and(self.call.missing.clone().inner().bool_not().expand(candidate.dims()))
     }
@@ -1904,30 +1905,33 @@ mod tests {
         let sample = joined.prepared_decisions(&joined_evidence).sample(
             &boolean(vec![true; 10], [2, 1, 5], device), &tensor(&[0.3; 10], [2, 1, 5], device));
         assert_eq!(sample.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true, false]);
-        // Empty query layouts must not dispatch reductions with an empty workgroup grid.
-        let mut empty = call.clone();
-        empty.initial = Tensor::zeros([1, 0, states], device);
-        empty.transitions = std::array::from_fn(|_| Tensor::zeros([1, 0, states, states], device));
-        empty.missing = boolean(Vec::new(), [1, 0, 1], device);
-        empty.query_documents = std::sync::Arc::new(vec![std::sync::Arc::new(Vec::new())]);
-        for leaf in &mut empty.leaves {
-            leaf.neural_logits = Tensor::zeros([1, 0, 3], device);
-            leaf.log_probability = Tensor::zeros([1, 0, 3], device);
-            leaf.log_normalizer = Tensor::zeros([1, 0, states], device);
-            leaf.log_total_mass = Tensor::zeros([1, 0, states], device);
+        // Empty batch/query layouts must not reach broadcasts or empty-grid reductions.
+        for [batch, queries] in [[1, 0], [0, 1], [0, 0]] {
+            let mut empty = call.clone();
+            empty.initial = Tensor::zeros([batch, queries, states], device);
+            empty.transitions = std::array::from_fn(|_| Tensor::zeros([batch, queries, states, states], device));
+            empty.missing = boolean(Vec::new(), [batch, queries, 1], device);
+            empty.query_documents = std::sync::Arc::new(vec![std::sync::Arc::new(Vec::new()); batch]);
+            for leaf in &mut empty.leaves {
+                leaf.neural_logits = Tensor::zeros([batch, queries, 3], device);
+                leaf.log_probability = Tensor::zeros([batch, queries, 3], device);
+                leaf.log_normalizer = Tensor::zeros([batch, queries, states], device);
+                leaf.log_total_mass = Tensor::zeros([batch, queries, states], device);
+            }
+            let e = CircuitEvidence::empty(batch, queries, device);
+            assert_eq!(empty.log_evidence(&e).dims(), [batch, queries, 1]);
+            assert_eq!(empty.relation_given_spans(&e).dims(), [batch, queries, 3]);
+            assert_eq!(empty.conditional_log_marginals(&e, true).0.dims(), [batch, queries, 3]);
+            let prepared = empty.prepared_decisions(&e);
+            let c = boolean(Vec::new(), [batch, queries, 5], device);
+            let u = Tensor::zeros([batch, queries, 5], device);
+            assert_eq!(prepared.candidates(&c).dims(), [batch, queries, 5]);
+            let sample = prepared.sample(&c, &u);
+            assert_eq!(sample.values.dims(), [batch, queries, 5]);
+            assert_eq!(sample.valid.dims(), [batch, queries, 1]);
+            assert_eq!(prepared.sample_observed_endpoints(&u).valid.dims(), [batch, queries, 1]);
+            assert_eq!(prepared.absolute_dependence(&sample.values, &c).dims(), [batch, queries, 5]);
         }
-        let e = CircuitEvidence::empty(1, 0, device);
-        assert_eq!(empty.log_evidence(&e).dims(), [1, 0, 1]);
-        assert_eq!(empty.relation_given_spans(&e).dims(), [1, 0, 3]);
-        assert_eq!(empty.conditional_log_marginals(&e, true).0.dims(), [1, 0, 3]);
-        let prepared = empty.prepared_decisions(&e);
-        let c = boolean(Vec::new(), [1, 0, 5], device);
-        let u = Tensor::zeros([1, 0, 5], device);
-        let sample = prepared.sample(&c, &u);
-        assert_eq!(sample.values.dims(), [1, 0, 5]);
-        assert_eq!(sample.valid.dims(), [1, 0, 1]);
-        assert_eq!(prepared.sample_observed_endpoints(&u).valid.dims(), [1, 0, 1]);
-        assert_eq!(prepared.absolute_dependence(&sample.values, &c).dims(), [1, 0, 5]);
     }
     #[test]
     fn joint_circuit_fused_s64_consumers_fp64_messages_events_padding_and_empty_cpu() {
