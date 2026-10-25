@@ -715,7 +715,7 @@ fn a5_boundary_document_batch_matches_known_union_losses_gradients_and_tape_cpu(
     let evaluate=|batched:bool| {
         let logits=Tensor::from_data(TensorData::new(raw.clone(),[rows,65]),&device).require_grad();
         let before=burn::backend::autodiff::profile::registration_counts();
-        let losses=if batched {boundary_document_losses(&candidates,&targets,&gold,&weights,&logits).losses}else {
+        let losses=if batched {boundary_document_losses(&candidates,&targets,&logits).losses}else {
             let mut losses=Vec::new();
             for document in [(0,0),(0,1),(1,0)] {
                 let weights=candidates.owners.iter().zip(&weights).map(|(owner,&weight)|
@@ -741,4 +741,46 @@ fn a5_boundary_document_batch_matches_known_union_losses_gradients_and_tape_cpu(
     assert_eq!(&new.1[65..130],&[0.0;65],"unknown dirty logits are selected out, not masked after nonlinear arithmetic");
     eprintln!("boundary_document registration_counts old={:?} new={:?}; documents=3 known_rows=3",old.2,new.2);
     if old.2.0>0 {assert!(new.2.0<old.2.0);assert!(new.2.1<old.2.1);}
+}
+
+fn boundary_excluded_rows_case(device:&Device) {
+    let fixture=head_fixture(false);let terminal=fixture.refinement.rounds.last().unwrap();
+    let mut candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&fixture.refinement.initial_pointers,&terminal.output,&terminal.conditional_tokens,None);
+    let owner=candidates.owners[0];let rows=6;
+    candidates.owners=(0..rows).map(|row|BoundaryOwner {row:0,document:usize::from(row==5),..owner}).collect();
+    candidates.scored_roles=(0..rows).collect();
+    candidates.valid=(0..rows).map(|_|std::array::from_fn(|option|option==0||option==64)).collect();
+    candidates.spans=(0..rows).map(|_|std::array::from_fn(|option|if option==0 {Some((1,4))}else{None})).collect();
+    candidates.valid[4][0]=false;
+    let mut gold=vec![BoundaryGold::Spans(vec![(1,4)]);rows];
+    gold[1]=BoundaryGold::Unknown;gold[2]=BoundaryGold::Spans(vec![(100,200)]);
+    let weights=[1.0,1.0,1.0,0.0,1.0,1.0];
+    let targets=BoundaryTargets::new(&candidates,&gold,&weights,device).unwrap();
+    assert_eq!(targets.score_gradients,vec![true,false,false,false,false,true]);
+    let raw=(0..rows).flat_map(|row|(0..65).map(move |option|if row==1||row==3 {f32::NAN}
+        else if row==2||row==4||(option!=0&&option!=64) {f32::NEG_INFINITY}else{0.0})).collect::<Vec<_>>();
+    let leaf=Tensor::<2>::from_data(TensorData::new(raw,[rows,65]),device).require_grad();
+    let losses=boundary_document_losses(&candidates,&targets,&leaf);
+    assert_eq!(losses.documents,vec![(0,0),(0,1)]);
+    let gradients=losses.losses.clone().sum().backward();
+    for value in host(losses.losses) {assert!((f64::from(value)-2.0f64.ln()).abs()<1e-6);}
+    for (index,value) in host(leaf.grad(&gradients).unwrap().reshape([rows*65])).into_iter().enumerate() {
+        let row=index/65;let option=index%65;
+        let expected=if row==0||row==5 {if option==0 {-0.5}else if option==64 {0.5}else{0.0}}else{0.0};
+        assert!(value.is_finite()&&(value-expected).abs()<1e-6,"boundary gradient {index}: {value} vs {expected}");
+    }
+}
+
+#[test]
+fn a5_boundary_excludes_all_masked_missing_gold_and_dirty_unknown_rows_cpu() {
+    boundary_excluded_rows_case(&Device::ndarray().autodiff());
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+fn a5_boundary_excludes_all_masked_missing_gold_and_dirty_unknown_rows_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    boundary_excluded_rows_case(&dre_core::gpu_device().autodiff());
 }

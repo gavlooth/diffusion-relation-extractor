@@ -189,7 +189,8 @@ mod document_ops {
     fn sum_meta(_terms:&TensorSpec,offsets:&TensorSpec,_owners:&TensorSpec)->TensorSpec {
         TensorSpec::new(Shape::new([offsets.shape[0]-1]),burn::tensor::DType::F32)
     }
-    #[backend_extension(Cube,NdArray,Autodiff,Fusion)]
+    #[cfg_attr(any(test,feature="cpu-oracle"),backend_extension(Cube,NdArray,Autodiff,Fusion))]
+    #[cfg_attr(not(any(test,feature="cpu-oracle")),backend_extension(Cube,Autodiff,Fusion))]
     pub(super) trait DocumentOps:Backend {
         #[fusion(meta = sum_meta)]
         fn document_sum(terms:FloatTensor<Self>,offsets:IntTensor<Self>,owners:IntTensor<Self>)->FloatTensor<Self>;

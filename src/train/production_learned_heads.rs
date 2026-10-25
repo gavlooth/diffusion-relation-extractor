@@ -180,7 +180,7 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
         "selected_span_features":boundary.selected_span_features.dims()}));
     let boundary_profile=profile::begin("boundary_pair_loss",profile::Context {supervised:Some(boundary_targets.count),..profile_context});
     let boundary_loss=if a5 {
-        document_losses[0]=boundary_document_losses(candidates,boundary_targets,&gold,&weights,&boundary.logits);
+        document_losses[0]=boundary_document_losses(candidates,boundary_targets,&boundary.logits);
         Tensor::zeros([1],&device)
     }else if boundary_targets.count==0 {Tensor::zeros([1],&device)}else{boundary_targets.loss(boundary)};
     profile::finish(boundary_profile,|buffers|buffers.push(if a5 {document_losses[0].losses.clone()}else{boundary_loss.clone()}));
@@ -329,27 +329,24 @@ fn document_rows(owners:&[(usize,usize)],device:&Device)->(Vec<(usize,usize)>,Te
     (documents,Tensor::from_data(TensorData::new(indices,[owners.len()]),device),DocumentReduction::new(&ranges,device))
 }
 
-fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTargets,gold:&[BoundaryGold],
-    weights:&[f32],logits:&Tensor<2>)->DocumentLosses {
+fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTargets,logits:&Tensor<2>)->DocumentLosses {
     if targets.count==0 {return DocumentLosses::empty(&logits.device());}
-    let device=logits.device();let mut owners=Vec::with_capacity(targets.count);let mut rows=Vec::with_capacity(targets.count);
-    let mut labels=Vec::with_capacity(targets.count*65);let mut mass=Vec::with_capacity(targets.count);
-    for (row,(&full,&known)) in candidates.scored_roles.iter().zip(&targets.score_gradients).enumerate() {
+    let device=logits.device();let mut groups=BTreeMap::<(usize,usize),Vec<i32>>::new();let mut position=0i32;
+    for (&full,&known) in candidates.scored_roles.iter().zip(&targets.score_gradients) {
         if !known {continue;}
-        let owner=&candidates.owners[full];owners.push((owner.row,owner.document));rows.push(row as i32);mass.push(weights[full]);
-        labels.extend((0..65).map(|option|match &gold[full] {
-            BoundaryGold::Unknown=>0.0,BoundaryGold::None=>f32::from(option==64),
-            BoundaryGold::Spans(spans)=>f32::from(option<64&&candidates.valid[row][option]
-                &&candidates.spans[row][option].is_some_and(|span|spans.contains(&span))),
-        }));
+        let owner=&candidates.owners[full];groups.entry((owner.row,owner.document)).or_default().push(position);position+=1;
     }
-    let (documents,indices,reduction)=document_rows(&owners,&device);
-    let logs=burn::tensor::activation::log_softmax(logits.clone().select(0,Tensor::from_data(TensorData::new(rows,[targets.count]),&device)),1)
-        .mask_fill(Tensor::<2>::from_data(TensorData::new(labels,[targets.count,65]),&device).equal_elem(0.0),f32::NEG_INFINITY);
-    let maximum=logs.clone().max_dim(1);
-    let terms=((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([targets.count]).neg();
-    let mass=Tensor::from_data(TensorData::new(mass,[targets.count]),&device);
-    let losses=reduction.sum((terms*mass.clone()).select(0,indices.clone()))/reduction.sum(mass.select(0,indices));
+    let mut documents=Vec::with_capacity(groups.len());let mut ranges=Vec::with_capacity(groups.len());
+    let mut indices=Vec::with_capacity(targets.count);let mut chunks=Vec::with_capacity(groups.len());
+    for (document,rows) in groups {
+        let count=rows.len();let first=indices.len();indices.extend(rows.iter().copied());
+        documents.push(document);ranges.push(first..indices.len());
+        let rows=Tensor::<1,Int>::from_data(TensorData::new(rows,[count]),&device);
+        chunks.push(targets.known_row_losses_selected(logits,rows));
+    }
+    let reduction=DocumentReduction::new(&ranges,&device);
+    let weights=targets.weights().select(0,Tensor::<1,Int>::from_data(TensorData::new(indices,[targets.count]),&device));
+    let losses=reduction.sum(Tensor::cat(chunks,0))/reduction.sum(weights);
     DocumentLosses {documents,losses}
 }
 

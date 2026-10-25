@@ -88,6 +88,11 @@ linker/energy and phase-1 tasks retain their specified behavior. See the exact e
 complete paper-deviation register in [joint_circuit.md](docs/references/joint_circuit.md), and
 the [current A5 architecture/import](docs/references/a5_mentions_first.md).
 
+Boundary gold-event normalization keeps the original per-document known-row shapes and order.
+Unknown, zero-weight and missing-gold rows are selected out before log-softmax. Document reductions
+still accumulate weighted row losses and eligible-round means; binary-head batching
+and the encoder/output-head execution optimizations are unchanged.
+
 Native production bundles require `learned_output_heads_v6`, model
 `multilingual_diffusion_relation_extractor_exp004_a5_codpula`, posterior policy version 11,
 K64/leaf c=8, threshold 0.05 and neural-potential temperature 1. Native v4/v5 loads are rejected.
