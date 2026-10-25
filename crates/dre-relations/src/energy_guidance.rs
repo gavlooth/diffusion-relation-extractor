@@ -47,8 +47,13 @@ impl IncidentReduction {
             rows,terms}
     }
 
+    fn index_bytes_bound(rows:usize,terms:usize,occurrences:usize)->usize{
+        rows.saturating_add(1).saturating_add(occurrences).saturating_add(terms.saturating_mul(2))
+            .saturating_mul(std::mem::size_of::<i32>())
+    }
+
     fn index_bytes(&self)->usize{
-        (self.rows+1+self.indices.dims()[0]+self.terms*2)*std::mem::size_of::<i32>()
+        Self::index_bytes_bound(self.rows,self.terms,self.indices.dims()[0])
     }
 
     fn sum(&self, values:Tensor<1>)->Tensor<1>{
@@ -955,6 +960,8 @@ pub struct SoftConstraintFactors {
     /// Group-concatenation order, retained on the host to prepare query CSR without readback.
     incident_endpoints: std::sync::Arc<Vec<[i32;3]>>,
     incident_cache: std::sync::Arc<parking_lot::Mutex<Option<(usize,IncidentReduction)>>>,
+    /// Maximum lazy CSR index payload over every positive class count, without allocating it.
+    incident_index_bytes_bound: usize,
 }
 
 impl SoftConstraintFactors {
@@ -964,13 +971,20 @@ impl SoftConstraintFactors {
         assert!(terms.iter().all(|t| t.document < documents && t.left < variables && t.right.is_none_or(|i| i < variables) && t.feature < 4));
         let mut groups = Vec::new();
         let mut incident_endpoints=Vec::with_capacity(terms.len());
+        let mut incident_occurrences=0usize;
         for (quadratic, feature) in [false, true].into_iter().flat_map(|quadratic| (0..4).map(move |feature| (quadratic, feature))) {
             let mut terms: Vec<_> = terms.iter().filter(|t| t.right.is_some() == quadratic && t.feature == feature).collect();
             if terms.is_empty() { continue; }
             terms.sort_by_key(|term| term.document);
             let n = terms.len();
-            incident_endpoints.extend(terms.iter().map(|term|[term.left as i32,
-                term.right.map_or(-1,|right|right as i32),term.feature as i32]));
+            for term in &terms{
+                // At classes=1, every distinct variable endpoint is a distinct query. Larger
+                // class counts can only merge endpoints and reduce the incident row count.
+                incident_occurrences=incident_occurrences.saturating_add(
+                    1+usize::from(term.right.is_some_and(|right|right!=term.left)));
+                incident_endpoints.push([term.left as i32,
+                    term.right.map_or(-1,|right|right as i32),term.feature as i32]);
+            }
             groups.push(FactorGroup {
                 ranges: document_ranges(terms.iter().map(|term| term.document as i32), documents),
                 left: int(terms.iter().map(|t| t.left as i32).collect(), [n], device),
@@ -978,17 +992,37 @@ impl SoftConstraintFactors {
                 feature,
             });
         }
+        let incident_index_bytes_bound=if incident_endpoints.is_empty(){0}else{
+            IncidentReduction::index_bytes_bound(variables.saturating_mul(4),incident_endpoints.len(),incident_occurrences)
+        };
         Self { groups, documents, variables, incident_endpoints:std::sync::Arc::new(incident_endpoints),
-            incident_cache:std::sync::Arc::new(parking_lot::Mutex::new(None)) }
+            incident_cache:std::sync::Arc::new(parking_lot::Mutex::new(None)),incident_index_bytes_bound }
     }
 
-    /// Current host-known index footprint; lazy incident indices may grow it after a shared clone is used.
-    /// Size-limited caches must retain their insertion snapshot rather than recomputing eviction sizes.
+    fn static_index_bytes(&self)->usize{
+        self.groups.iter().fold(0usize,|bytes,group|{
+            let indices=group.left.dims()[0].saturating_add(group.right.as_ref().map_or(0,|right|right.dims()[0]));
+            bytes.saturating_add(indices.saturating_mul(std::mem::size_of::<i32>()))
+        }).saturating_add(self.incident_endpoints.len().saturating_mul(std::mem::size_of::<[i32;3]>()))
+    }
+
+    /// Current logical index payload; shared clones may populate or replace lazy incident CSR.
+    /// This diagnostic is not a stable cache reservation: use `max_index_bytes` for admission
+    /// and retain that fixed reservation for eviction instead of recomputing current sizes.
     pub fn index_bytes(&self) -> usize {
-        let group_bytes=self.groups.iter().map(|g| (g.left.dims()[0] + g.right.as_ref().map_or(0, |r| r.dims()[0]))
-            * std::mem::size_of::<i32>()).sum::<usize>();
-        group_bytes+self.incident_endpoints.len()*std::mem::size_of::<[i32;3]>()
-            +self.incident_cache.lock().as_ref().map_or(0,|(_,reduction)|reduction.index_bytes())
+        self.static_index_bytes().saturating_add(
+            self.incident_cache.lock().as_ref().map_or(0,|(_,reduction)|reduction.index_bytes()))
+    }
+
+    /// Conservative maximum logical index payload, including future lazy CSR on shared clones.
+    /// For V variables, T terms and Q terms with distinct right/left variables, classes=1
+    /// maximizes offsets (4V+1) and occurrences (T+Q); destinations always contain 2T indices.
+    /// Reserve 4*(4V+1+3T+Q) lazy bytes, or zero for no terms, without allocating GPU indices.
+    /// All later positive class counts are covered, including replacing a warm incident cache.
+    /// The classes=1 proxy may exceed the CSR's i32 row limit, but is never constructed.
+    /// Saturating arithmetic remains an upper bound and makes oversized cache admission fail.
+    pub fn max_index_bytes(&self)->usize{
+        self.static_index_bytes().saturating_add(self.incident_index_bytes_bound)
     }
 
     fn sum_incident(&self,values:Vec<Tensor<1>>,classes:usize,device:&Device)->Tensor<1>{

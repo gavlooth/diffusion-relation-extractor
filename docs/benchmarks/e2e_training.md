@@ -512,24 +512,43 @@ Additional chain-local retention is one combined hard solver (its namespace and 
 rule/declaration payload) and one serialized ontology identity shared by `Arc`; neither
 contains source text or model tensors. There is no new global cache. The existing global
 soft-template cache now charges its structured key's boxed axes, entity structs, string
-capacities, type-vector capacities and ontology/device payloads, plus the existing factor
-index insertion snapshot, against the same byte limit. A shared ontology is conservatively
-charged in full to every entry. Lazy incident-index growth keeps the existing insertion-size
-accounting convention. These are allocation/complexity bounds, not measured RSS/VRAM deltas.
+capacities, type-vector capacities and ontology/device payloads, plus a fixed reservation
+for the maximum logical factor-index payload, against the same byte limit. A shared ontology
+is conservatively charged in full to every entry. `index_bytes()` remains a current diagnostic;
+cache admission/eviction uses the stable `max_index_bytes()` bound instead, including future
+lazy incident-index growth through shared clones.
+
+For `V` variables, `T` terms and `Q` terms whose right variable differs from the left variable,
+lazy CSR needs at most `4 * (4V + 1 + 3T + Q)` bytes: offsets `4V+1`, occurrences `T+Q`,
+and two destinations per term. No terms need no CSR allocation/reservation. This worst case
+uses a hypothetical class count of one and covers every later supported positive class count,
+including replacement of an already warm CSR. The reservation is computed during existing
+endpoint assembly, with saturating/checked arithmetic, and allocates no additional GPU indices.
+Eviction subtracts the original fixed reservation rather than a changing current footprint.
+
+The bound deliberately does not assume the original class count stays fixed. It can therefore
+be very conservative: `V=4,000,000` reserves about **64 MB** for offsets even when 1,000 actual
+classes would require only about **64 KB**. Fewer entries may fit and cache-hit/performance
+effects must be measured later; the 256 MiB cap is not raised to compensate. The byte policy
+covers owned key payloads and logical index payloads, not backend allocator backing-page
+rounding, transient caller-owned tensor graphs, or a claim of a process RSS/VRAM cap.
 
 New CPU consumer coverage compares cached versus freshly assembled graph energy values,
 input/parameter gradients and hard masks after changes to facts, canonical/native identity,
 type provenance/completeness, rules/exceptions, label/NO_RELATION placement, endpoint
 presence/topology and physical padding, including returning to the original key. Error
-coverage retains invalid hard-declaration and missing fact/index errors. The existing
-eviction regression now exercises a nontrivial resident structured key.
+coverage retains invalid hard-declaration and missing fact/index errors. The budget regression
+uses real unary/quadratic incident consumers through a shared cached clone, changes the class
+count after warming, and checks that current payload remains within the original reservation.
+A small local byte budget forces actual eviction independently of the 16-entry limit; empty
+factors and the original entry-count bound are covered too.
 
 Exact filters for the parent verifier, in existing binaries only:
 
 - Root `--lib`:
   - `guidance::diagnostic_tests::prepared_soft_templates_match_fresh_energy_values_and_gradients_after_metadata_changes_cpu`
   - `guidance::diagnostic_tests::ranking_graph_keeps_guidance_configuration_and_fact_validation_cpu`
-  - `guidance::diagnostic_tests::soft_template_eviction_uses_insertion_size_after_lazy_incident_growth_cpu`
+  - `guidance::diagnostic_tests::soft_template_budget_reserves_lazy_incident_growth_and_eviction_cpu`
   - `guidance::diagnostic_tests::categorical_energy_training_equals_dense_values_gradients_and_rng_cpu`
   - `learned_output::probability_error_tests::a5_prepared_pair_chain_matches_per_round_values_decisions_and_gradients_cpu`
 - Existing `--test energy_batching` (independent f64 scalar/finite-difference/RNG oracles unchanged):

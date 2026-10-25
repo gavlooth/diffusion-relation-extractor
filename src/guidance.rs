@@ -76,12 +76,13 @@ static SOFT_TEMPLATES: LazyLock<Mutex<VecDeque<SoftTemplate>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 const SOFT_TEMPLATE_BYTES: usize = 256 * 1024 * 1024;
 
-fn insert_soft_template(cache:&mut VecDeque<SoftTemplate>,key:SoftTemplateKey,factors:&SoftConstraintFactors) {
-    // Clones may populate lazy incident indices later; eviction must subtract the same snapshot.
-    let bytes=key.bytes()+factors.index_bytes();
-    if bytes>SOFT_TEMPLATE_BYTES {return;}
+fn insert_soft_template(cache:&mut VecDeque<SoftTemplate>,key:SoftTemplateKey,factors:&SoftConstraintFactors,byte_limit:usize) {
+    // Reserve every possible later lazy incident payload up front. The fixed charge remains
+    // valid as shared clones warm/reclassify the CSR, and is also the exact eviction subtraction.
+    let Some(bytes)=key.bytes().checked_add(factors.max_index_bytes())else{return;};
+    if bytes>byte_limit {return;}
     let mut used:usize=cache.iter().map(|entry|entry.bytes).sum();
-    while used+bytes>SOFT_TEMPLATE_BYTES||cache.len()>=16 {
+    while used>byte_limit-bytes||cache.len()>=16 {
         if let Some(entry)=cache.pop_front() {used-=entry.bytes;}else{break;}
     }
     cache.push_back(SoftTemplate {key,factors:factors.clone(),bytes});
@@ -112,7 +113,7 @@ fn soft_templates<T:AsRef<[EntityFacts]>>(config: &RelationExtractorConfig,ontol
     }
     let result = SoftConstraintFactors::new(&terms,documents.len(),shape.iter().product(),device);
     let key=SoftTemplateKey::new(identity.clone(),documents,shape,device_key);
-    insert_soft_template(&mut SOFT_TEMPLATES.lock(),key,&result);
+    insert_soft_template(&mut SOFT_TEMPLATES.lock(),key,&result,SOFT_TEMPLATE_BYTES);
     Ok(result)
 }
 
@@ -533,11 +534,13 @@ mod diagnostic_tests {
     use super::*;
 
     #[test]
-    fn soft_template_eviction_uses_insertion_size_after_lazy_incident_growth_cpu() {
+    fn soft_template_budget_reserves_lazy_incident_growth_and_eviction_cpu() {
         use dre_relations::energy_guidance::SoftFactor;
         let device=Device::ndarray();
         let factors=SoftConstraintFactors::new(&[
             SoftFactor {document:0,left:1,right:Some(4),feature:1},
+            SoftFactor {document:0,left:2,right:None,feature:0},
+            SoftFactor {document:0,left:3,right:Some(3),feature:2},
         ],1,6,&device);
         let key=|tag:u8|SoftTemplateKey::new(Arc::from(vec![tag].into_boxed_slice()),&[
             (vec![0,1],vec![ConstraintSlot{subject:0,object:1}],vec![
@@ -545,18 +548,43 @@ mod diagnostic_tests {
                     provenance:TypeProvenance::Provided,types_complete:true},
             ]),
         ],[1,2,3],"ndarray".into());
+        let reserved=key(0).bytes()+factors.max_index_bytes();
+        let byte_limit=2*reserved;
         let mut cache=VecDeque::new();
-        insert_soft_template(&mut cache,key(0),&factors);
-        let inserted=cache[0].bytes;let key_bytes=cache[0].key.bytes();
-        let _=factors.incident_terms(Tensor::ones([1,2,3],&device),Tensor::ones([4],&device));
-        assert!(key_bytes+factors.index_bytes()>inserted,"a shared clone must populate actual lazy incident indices");
-        assert_eq!(cache[0].bytes,inserted,"cache accounting must keep the insertion snapshot");
-        for tag in 1..=16 {insert_soft_template(&mut cache,key(tag),&factors);}
-        assert_eq!(cache.len(),16);
-        assert_eq!(cache.front().unwrap().key.ontology.as_ref(),&[1],"the grown oldest entry must be evicted");
-        let expected=key_bytes+factors.index_bytes();
-        assert!(cache.iter().all(|entry|entry.bytes==expected));
-        assert_eq!(cache.iter().map(|entry|entry.bytes).sum::<usize>(),16*expected);
+        for tag in 0..2 {insert_soft_template(&mut cache,key(tag),&factors,byte_limit);}
+        let initial=factors.index_bytes();
+        let shared=cache.front().unwrap().factors.clone();
+        for classes in [3,1,6,3]{
+            let shape=[1,6/classes,classes];
+            let actual=shared.incident_terms(Tensor::ones(shape,&device),Tensor::ones([4],&device))
+                .to_data().try_to_vec_as::<f32>().unwrap();
+            let mut expected=vec![0.0;shape[1]*4];
+            expected[1/classes*4+1]=1.0;
+            if 4/classes!=1/classes {expected[4/classes*4+1]=1.0;}
+            expected[2/classes*4]=1.0;
+            expected[3/classes*4+2]=1.0;
+            assert_eq!(actual,expected,"the real incident consumer must retain every endpoint");
+            assert!(factors.index_bytes()>initial,"shared cache entries must actually acquire lazy indices");
+            let current=cache.iter().map(|entry|entry.key.bytes()+entry.factors.index_bytes()).sum::<usize>();
+            let charged=cache.iter().map(|entry|entry.bytes).sum::<usize>();
+            assert!(current<=charged&&charged<=byte_limit,"future incident growth must fit the original byte reservation");
+            assert!(cache.iter().all(|entry|entry.bytes==reserved),"warm/reclassified entries keep their fixed charge");
+        }
+        insert_soft_template(&mut cache,key(2),&factors,byte_limit);
+        assert_eq!(cache.len(),2,"the byte limit, not the entry-count limit, must evict the oldest template");
+        assert_eq!(cache.front().unwrap().key.ontology.as_ref(),&[1]);
+        assert_eq!(cache.iter().map(|entry|entry.bytes).sum::<usize>(),byte_limit);
+        let mut entry_limited=VecDeque::new();
+        for tag in 0..=16 {insert_soft_template(&mut entry_limited,key(tag),&factors,SOFT_TEMPLATE_BYTES);}
+        assert_eq!(entry_limited.len(),16);
+        assert_eq!(entry_limited.front().unwrap().key.ontology.as_ref(),&[1]);
+        assert!(entry_limited.iter().all(|entry|entry.bytes==reserved));
+        let empty=SoftConstraintFactors::new(&[],1,6,&device);
+        let zeros=empty.incident_terms(Tensor::ones([1,2,3],&device),Tensor::ones([4],&device))
+            .to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(zeros,vec![0.0;8]);
+        assert_eq!(empty.index_bytes(),0);
+        assert_eq!(empty.max_index_bytes(),0,"empty consumers never allocate lazy incident indices");
     }
 
     #[test]
