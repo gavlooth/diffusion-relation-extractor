@@ -20,8 +20,8 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     phase("a5_encoder",device,||serde_json::json!({"rows":physical.placement.len(),"tokens_per_row":physical.tokens,"real_tokens":tokens,
         "documents":physical.placement.iter().map(|row|row.iter().map(|&example|serde_json::json!({"example":example,
             "id":examples[example].record.id,"tokens":examples[example].tokenized.len()})).collect::<Vec<_>>()).collect::<Vec<_>>()}));
-    // Let the encoder run while document/query layouts and raw offsets are built.
-    dre_core::publish_pending_gpu_work(device).map_err(|error|format!("publishing encoder work: {error:?}"))?;
+    // Let CUDA run the encoder while document/query layouts and raw offsets are built.
+    dre_core::publish_pending_cuda_work(device).map_err(|error|format!("publishing encoder work: {error:?}"))?;
     let mut result=JointObjective::zero(device,tokens);
     let mut documents=Vec::new();let mut counts=Vec::new();
     for (row,indices) in physical.placement.iter().enumerate() {

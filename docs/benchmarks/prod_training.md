@@ -16,6 +16,58 @@
 
 # Production training on DGX Spark
 
+## Selective CUDA work publication, 25 October 2026
+
+The candidate adds [`dre_core::publish_pending_cuda_work`](../../crates/dre-core/src/lib.rs)
+at grouped CPU-preparation boundaries. It is CUDA-only: CPU and Vulkan scheduling
+are unchanged, including builds without `--features cuda`. This is a separate
+execution change from the already-deployed retained-head/circuit batching below.
+There is no new option, microbatch cap, planner change or channel batch/sleep change.
+
+The helper covers **both** queue layers in pinned Burn 0.22.1 / CubeCL 0.11.1:
+
+1. `get_client::<CubeBackend>().try_sync` publishes the upstream partial channel
+   batch and drains the calling stream's pending Fusion segment on the upstream runner.
+   Here `try_sync` means host-side graph dispatch, not `Device::sync` or a GPU barrier.
+2. After that drain, the existing typed
+   `DeviceHandle::<<CudaRuntime as Runtime>::Server>` uses the raw `CudaDevice` id
+   and calls `flush_queue` on the downstream channel. This is the same service,
+   stage and registry key used by CUDA's `Runtime::client`; an existing service is
+   reused, not duplicated. The channel pads the partial batch with no-op tasks so
+   it is published without waiting for another 32 real tasks.
+
+The public `Device::flush` was considered but is not used: although it drains
+Fusion and publishes CubeCL, CUDA's server flush also retires backing pages,
+including `cuMemFree` for the production synchronous allocator. Vulkan's normal
+flush can likewise wait in its submission-load throttler. A backend extension
+or new vendor API is unnecessary because Fusion's drain and the runtime's typed
+service handle are already public. The only new dependency edge is the existing
+pinned `cubecl-runtime = 0.11.1`, optional behind `dre-core/cuda`.
+
+Training publishes after encoder submission before document/query/offset planning,
+after each retained pair-round feature batch before fact/duplicate target metadata,
+and after diagnostic boundary-head loss before supplied-bank metadata. The
+head/energy preparation helpers also publish at their grouped CPU boundaries.
+There are no per-tensor-operation flushes. No tensor is read, detached, moved to
+another stream or replaced by publication; model math, checkpoint identity,
+normalization, dropout/corruption draw order and masks remain unchanged. Dispatch
+still has its ordinary compilation/autotuning/allocation behavior on cold paths.
+The helper adds no GPU-completion wait or backing-page cleanup.
+
+**Verification remains pending; no performance improvement or deployment is claimed.**
+The new ignored CUDA consumer regression in the existing `dre-gpu-check` binary,
+`tests::gpu_cuda_publication_drains_lazy_work_and_keeps_shared_gradients`, observes
+an actual kernel dispatch before any result read, then checks shared-consumer
+values and gradients across repeated publication and intermediate drops. It is
+not a timing-based asynchrony proof. Run it with `DRE_TEST_GPU=1`, CUDA enabled,
+`--ignored --exact --test-threads=1`. Consolidated verification must also retain
+the existing head/energy value, gradient and RNG oracles and real recorded micro0,
+then compare matched warm short/dense Nsight captures, including kernel+memcpy
+idle-union intervals and absence of new synchronization/readbacks. Fusion cuts
+can change kernel grouping, so exact decision/RNG checks and existing numerical
+tolerances remain required. Training must not be replaced before the copied
+latest-checkpoint optimizer-update and deployment gates pass.
+
 ## Retained-head batching and circuit-message fusion, 25 October 2026
 
 Candidate `1da7b67f` batches auxiliary head scoring after each complete refinement

@@ -80,16 +80,17 @@ pub fn gpu_device() -> Device {
     { Device::vulkan(DeviceKind::IntegratedGpu(0)) }
 }
 
-/// Dispatch the calling stream's queued GPU work before a substantial host-only phase.
+/// Dispatch the calling stream's queued CUDA work before a substantial host-only phase.
 ///
-/// Drains Burn's lazy fusion segment, then publishes CubeCL's partial task batch.
+/// On CUDA, drains Burn's lazy fusion segment, then publishes CubeCL's partial task batch.
 /// This can wait for host-side fusion/dispatch, but adds no GPU-completion barrier
 /// or tensor read. Ordinary cold dispatch can still compile/autotune kernels.
 /// Tensor ownership, autodiff graphs and the caller's stream are unchanged.
+/// Devices other than CUDA are unchanged; this is a no-op without the `cuda` feature.
 ///
 /// Use at grouped CPU-preparation boundaries, not after individual tensor ops:
 /// draining a segment also ends its opportunity to fuse with later operations.
-pub fn publish_pending_gpu_work(device: &Device) -> Result<(), burn::tensor::ExecutionError> {
+pub fn publish_pending_cuda_work(device: &Device) -> Result<(), burn::tensor::ExecutionError> {
     #[cfg(feature = "cuda")]
     {
         use burn::backend::{Device as _, DeviceHandle, DispatchDevice, fusion::get_client, wgpu::CubeBackend};
@@ -114,13 +115,15 @@ pub fn publish_pending_gpu_work(device: &Device) -> Result<(), burn::tensor::Exe
                     DeviceHandle::<<CudaRuntime as Runtime>::Server>::new(downstream_id).flush_queue();
                 })
                 .map_err(|error| burn::tensor::ExecutionError::with_context(
-                    format!("publishing pending GPU work: {error:?}")
+                    format!("publishing pending CUDA work: {error:?}")
                 ));
         }
     }
-    // Vulkan's flush drains fusion, executes the scheduler and submits its
-    // command buffer without polling for completion. CPU flush is a no-op.
-    device.flush()
+    // CUDA-only optimization: leave other backends' scheduling unchanged.
+    // In particular, Vulkan's normal flush can wait in its submission throttler.
+    #[cfg(not(feature = "cuda"))]
+    let _ = device;
+    Ok(())
 }
 
 /// Document layout of a `[B, T]` batch, kept both on the host (for kernels and planners) and on the device.
