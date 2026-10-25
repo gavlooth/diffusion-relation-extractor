@@ -1,7 +1,7 @@
 //! FP32 log-space transition messages and their exact transpose, without `[B,Q,S,S]`
 //! score/probability temporaries. One thread owns an output state (or a reduced-input
 //! state in the VJP); every matrix element has one writer, so no atomics are needed.
-use burn::backend::{Backend, TensorMetadata, backend_extension,
+use burn::backend::{AutodiffBackend, Backend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
     fusion::custom::TensorSpec, ops::FloatTensorOps,
