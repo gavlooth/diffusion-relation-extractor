@@ -64,6 +64,8 @@ impl<'a> LaunchPlanExecutor<'a> {
             return Ok(tune_output);
         }
 
+        let diagnostic_scope = log_scalar_launch::<Runner>(&plan, self.resources, context);
+
         let mut inputs = GlobalArgsLaunch::default();
         let mut outputs = GlobalArgsLaunch::default();
 
@@ -173,6 +175,13 @@ impl<'a> LaunchPlanExecutor<'a> {
             configs.push(config);
         }
 
+        if let Some(scope) = diagnostic_scope {
+            for (block, config) in configs.iter().enumerate() {
+                eprintln!("fusion_scalar_launch scope={scope} block={block} config={config:?}");
+            }
+            eprintln!("fusion_scalar_launch scope={scope} event=submit");
+        }
+
         Runner::run(runner, client, inputs, outputs, &configs).map_err(|err| {
             ExecutionError::new(
                 TraceError::RunnerError(err),
@@ -181,8 +190,127 @@ impl<'a> LaunchPlanExecutor<'a> {
             )
         })?;
 
+        if let Some(scope) = diagnostic_scope {
+            eprintln!("fusion_scalar_launch scope={scope} event=submitted");
+        }
+
         Ok(tune_output)
     }
+}
+
+// Temporary, opt-in host metadata diagnostic. Borrowing the plan and handles must not change
+// tensor liveness, alias eligibility, or the operations submitted to the device.
+fn log_scalar_launch<Runner: TraceRunner>(
+    plan: &LaunchPlan<'_>,
+    resources: &FuseResources,
+    context: &Context<CubeFusionHandle>,
+) -> Option<u64> {
+    use std::sync::{
+        LazyLock,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| {
+        std::env::var_os("DRE_DIAG_FUSION_SCALAR_LAUNCHES")
+            .is_some_and(|value| value == "1")
+    });
+    static NEXT_SCOPE: AtomicU64 = AtomicU64::new(0);
+
+    if !*ENABLED
+        || !plan
+            .global_outputs
+            .iter()
+            .any(|tensor| tensor.shape.num_elements() == 1)
+    {
+        return None;
+    }
+
+    let scope = NEXT_SCOPE.fetch_add(1, Ordering::Relaxed);
+    eprintln!(
+        "fusion_scalar_launch scope={scope} event=begin runner={} thread={:?} rank={} blocks={} inputs={} outputs={}",
+        std::any::type_name::<Runner>(),
+        std::thread::current().id(),
+        plan.rank,
+        plan.blocks.len(),
+        plan.handle_inputs.len(),
+        plan.handle_outputs.len(),
+    );
+
+    for (pos, (registered, input)) in resources
+        .inputs
+        .iter()
+        .zip(&plan.handle_inputs)
+        .enumerate()
+    {
+        match input {
+            HandleInput::Normal(input) => eprintln!(
+                "fusion_scalar_launch scope={scope} input={pos} relative={registered:?} global={:?} strides={:?} vector_size={} broadcasted={} backing={:?}",
+                input.global_ir,
+                input.handle.strides,
+                input.vector_size,
+                input.broadcated,
+                input.handle.handle,
+            ),
+            HandleInput::QuantValues(input) => eprintln!(
+                "fusion_scalar_launch scope={scope} input={pos} relative={registered:?} global={:?} strides={:?} vector_size={} backing={:?}",
+                input.global_ir,
+                input.handle.strides,
+                input.vector_size,
+                input.handle.handle,
+            ),
+            HandleInput::QuantParams(input) => eprintln!(
+                "fusion_scalar_launch scope={scope} input={pos} relative={registered:?} shape={:?} strides={:?} backing={:?}",
+                input.shape,
+                input.handle.strides,
+                input.handle.handle,
+            ),
+        }
+    }
+
+    for (pos, ((registered, global), output)) in resources
+        .outputs
+        .iter()
+        .zip(&plan.global_outputs)
+        .zip(&plan.handle_outputs)
+        .enumerate()
+    {
+        match output {
+            HandleOutput::Alias {
+                input_pos,
+                precision,
+                global_shape,
+                strides,
+                ..
+            } => eprintln!(
+                "fusion_scalar_launch scope={scope} output={pos} relative={registered:?} global={global:?} kind=alias input={input_pos} precision={precision:?} shape={global_shape:?} strides={strides:?} backing={:?}",
+                plan.handle_inputs
+                    .get(*input_pos)
+                    .and_then(HandleInput::as_normal)
+                    .map(|input| &input.handle.handle),
+            ),
+            HandleOutput::Owned {
+                handle,
+                vectorization,
+                ..
+            } => eprintln!(
+                "fusion_scalar_launch scope={scope} output={pos} relative={registered:?} global={global:?} kind=owned strides={:?} vector_size={vectorization} backing={:?}",
+                handle.strides,
+                handle.handle,
+            ),
+        }
+    }
+
+    for (pos, (precision, id)) in resources.scalars.iter().enumerate() {
+        eprintln!(
+            "fusion_scalar_launch scope={scope} scalar={pos} precision={precision:?} id={id} value={:?}",
+            context.scalars.get(&ScalarId { value: *id }),
+        );
+    }
+    eprintln!(
+        "fusion_scalar_launch scope={scope} runtime_layouts={:?} views={:?}",
+        plan.runtime_layouts, resources.views,
+    );
+    Some(scope)
 }
 
 fn register_inputs(handle_inputs: Vec<HandleInput>, inputs: &mut GlobalArgsLaunch) {
