@@ -222,3 +222,35 @@ This is independent of the logarithm adjoint correction and recovery changes. Th
 exact-update-5527 clean-process replay completed with finite gradients and zero
 `DRE_DIAG_FUSION_EXPORTS=1` reuse events. The original update-5527 failure has not been reproduced
 in a clean process, and this export defect is not established as its cause.
+
+## Empty iteration domains with nonempty outputs (25 October 2026)
+
+Elementwise fusion could combine `Zeros([0])` with `Zeros([1])` and choose the empty
+output as its reference. The resulting launch had zero work, so it allocated but
+never initialized the scalar output. A later addition read that buffer. In the
+boundary-loss regression this affected all six document accumulators: forward
+losses varied with allocation history while gradients remained correct.
+
+`ElemwiseOptimization::run` now resolves the reference dimensions for the current
+invocation. If the reference is empty but an output is nonempty, it executes the
+original operations through the existing fallbacks, before launch planning takes
+inputs or registers outputs. `ReduceBroadcastedOptimization::execute` applies the
+same check before running nested elementwise blocks, whose direct `execute` calls
+otherwise bypass the standalone check. Representable traces retain normal fusion;
+there are no tensor readbacks, added synchronization, or arithmetic changes.
+
+The check uses dimension predicates rather than shape products or allocations.
+Replaying this invalid combination is preferable to changing the reference:
+that alternative also needs empty-operation removal and vectorization changes.
+Encoding zero dimensions specially in relative IR would change a wider contract
+without being necessary for this correction.
+
+The unchanged CUDA boundary oracle retains 129 rows, 7 rounds, unknown/masked rows,
+and backward-before-readback order. With production `max_blocks = 1`, the unfixed
+0.22.1 stack returned 6.441755 fresh and 6.7704673 warm instead of the f64
+6.091895800747971. The correction returns 6.091896 in both processes
+(absolute error 2.5638093515e-7; maximum gradient error 1.2600792319e-9).
+The direct `a5_empty_placeholder_preserves_nonempty_initializer_cuda` regression
+also checks retained scalar/vector values and gradients with changing scalar
+bindings. Both regressions share the existing root library test binary and are
+included in `scripts/cuda_gates.sh`; no additional test binary is introduced.

@@ -39,6 +39,7 @@ run_gate() {
   # Continue so every component gets a result, including BF16 failures.
 }
 run_gate matmul fp32 cargo test --release --features cuda -p dre-gpu-check gpu_matmul_correctness -- --ignored --nocapture --test-threads=1
+run_gate fusion_scalar_initializers fp32 cargo test --release --locked --features cuda --lib -- --ignored --nocapture --test-threads=1 a5_empty_placeholder_preserves_nonempty_initializer_cuda a5_boundary_documents_cuda_masked_rounds_and_late_readback
 run_gate attention fp32 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --ignored --nocapture --test-threads=1
 run_gate relay fp32 cargo test --release --features cuda -p dre-attention --lib relay_ -- --ignored --nocapture --test-threads=1
 run_gate split fp32 cargo test --release --features cuda -p dre-attention --lib forced_split -- --ignored --nocapture --test-threads=1

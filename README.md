@@ -1,6 +1,6 @@
 # diffusion-relation-extractor
 
-Burn 0.22 implementation of the source-anchored multilingual diffusion relation extractor specified in
+Burn 0.22.1 implementation of the source-anchored multilingual diffusion relation extractor specified in
 [`docs/SPEC.md`](docs/SPEC.md). Vulkan remains the default for Intel GPUs; optional CUDA targets the DGX Spark.
 
 - [`PLAN.md`](PLAN.md): implementation plan, platform measurements, open decisions, milestones.

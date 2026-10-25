@@ -16,6 +16,50 @@
 
 # Production training on DGX Spark
 
+## Burn 0.22.1 upgrade and scalar fusion repair, 25 October 2026
+
+The upgrade uses Burn 0.22.1, CubeCL 0.11.1 and CubeK 0.3.1, retaining all seven local
+vendor overrides and their patches. Upstream indexed-operation reference and
+first-operation binding-limit fixes are included. The separate upstream held-input
+change is not present in the published 0.22.1 fusion sources.
+
+A small CUDA regression exposed an additional defect: fusion combined an empty
+initializer with a scalar initializer and selected the empty iteration domain.
+The kernel performed zero writes, leaving document-loss accumulators uninitialized.
+Correct gradients did not establish correct forward losses.
+
+The repair rejects that unrepresentable execution plan at run time and submits its
+original operations through existing fallbacks. The same guard covers nested
+elementwise execution in reduction/broadcast plans. Normal fusion remains enabled;
+the loss formula, model, masks, precision and backward graph are unchanged.
+
+The independent f64 loss is 6.091895800747971. These are the unchanged 129-row,
+7-round oracle results with the exact production `burn.toml` (`max_blocks = 1`):
+
+| Source | Process/cache | Observed loss | Absolute error |
+|---|---|---:|---:|
+| Upgraded, before repair | Fresh | 6.441755 | 0.349859 |
+| Upgraded, before repair | Warm | 6.7704673 | 0.678571 |
+| Repaired `0b3c3038` | Fresh | 6.091896 | 2.5638093515e-7 |
+| Repaired `0b3c3038` | Warm | 6.091896 | 2.5638093515e-7 |
+
+Maximum gradient error remained 1.2600792319e-9. No oracle graph or tolerance was
+changed to obtain the passing result. The diagnostic tensor/launch logging was
+removed before building the repaired candidate.
+
+Root test binary SHA256:
+`8221ef4bbd0174ab6d5100bf8ac823cc3dcca0f6c90ae93a1ddd6281fcad58a3`.
+Evidence is under Spark
+`runs/exp/burn0221-verify-20261025/{production-fusion,scalar-shape-fix}`.
+Build output, CubeCL environments and CUDA driver caches are outside the repository,
+under `/home/christos/dre-scratch`. External test working directories must carry the
+production `burn.toml` as well as their cache-specific `cubecl.toml`; otherwise they
+silently use different fusion search settings.
+
+At this verification checkpoint, the upgraded trainer has not been deployed.
+The remaining promotion checks are the repaired matched training microbatch and an
+isolated optimizer update from the latest production checkpoint.
+
 ## A5 throughput optimizations deployed, 25 October 2026
 
 Production run `exp004-codpula-final-20261024` resumed at step 8912 as an ordinary resume with trainer
