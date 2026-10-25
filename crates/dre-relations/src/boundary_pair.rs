@@ -876,12 +876,23 @@ impl BoundaryTargets {
     pub fn known_row_losses(&self,logits:&Tensor<2>)->Tensor<1> {
         debug_assert_eq!(logits.dims(),[self.score_gradients.len(),65]);
         debug_assert_eq!(self.rows.dims(),[self.count]);
-        let logits=logits.clone().select(0,self.rows.clone());
+        Self::row_losses(logits.clone().select(0,self.rows.clone()),self.labels.clone(),self.weights.clone())
+    }
+    /// Select positions in the prepared known-row axis before normalization, preserving each
+    /// document's original row shape and order. Unknown rows never enter nonlinear arithmetic.
+    pub fn known_row_losses_selected(&self,logits:&Tensor<2>,known_rows:Tensor<1,Int>)->Tensor<1> {
+        debug_assert_eq!(logits.dims(),[self.score_gradients.len(),65]);
+        let rows=self.rows.clone().select(0,known_rows.clone());
+        Self::row_losses(logits.clone().select(0,rows),self.labels.clone().select(0,known_rows.clone()),
+            self.weights.clone().select(0,known_rows))
+    }
+    fn row_losses(logits:Tensor<2>,labels:Tensor<2>,weights:Tensor<1>)->Tensor<1> {
+        let count=logits.dims()[0];
         // Equivalent source coordinates form one gold-span event, not competing target classes.
-        let logs=log_softmax(logits,1).mask_fill(self.labels.clone().equal_elem(0.0),f32::NEG_INFINITY);
+        let logs=log_softmax(logits,1).mask_fill(labels.equal_elem(0.0),f32::NEG_INFINITY);
         let maximum=logs.clone().max_dim(1);
         let log_event=(logs-maximum.clone()).exp().sum_dim(1).log()+maximum;
-        log_event.reshape([self.count]).neg()*self.weights.clone()
+        log_event.reshape([count]).neg()*weights
     }
 }
 

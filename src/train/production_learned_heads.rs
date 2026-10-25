@@ -343,12 +343,21 @@ fn document_rows(owners:&[(usize,usize)],device:&Device)->(Vec<(usize,usize)>,Te
 
 fn boundary_document_losses(candidates:&BoundaryCandidates,targets:&BoundaryTargets,logits:&Tensor<2>)->DocumentLosses {
     if targets.count==0 {return DocumentLosses::empty(&logits.device());}
-    let device=logits.device();let mut owners=Vec::with_capacity(targets.count);
-    for (&full,&known) in candidates.scored_roles.iter().zip(&targets.score_gradients){
-        if known{let owner=&candidates.owners[full];owners.push((owner.row,owner.document));}
+    let device=logits.device();let mut groups=BTreeMap::<(usize,usize),Vec<i32>>::new();let mut position=0i32;
+    for (&full,&known) in candidates.scored_roles.iter().zip(&targets.score_gradients) {
+        if !known {continue;}
+        let owner=&candidates.owners[full];groups.entry((owner.row,owner.document)).or_default().push(position);position+=1;
+    }
+    let mut owners=Vec::with_capacity(targets.count);let mut indices=Vec::with_capacity(targets.count);
+    let mut chunks=Vec::with_capacity(groups.len());
+    for (document,rows) in groups {
+        let count=rows.len();owners.extend(std::iter::repeat_n(document,count));indices.extend(rows.iter().copied());
+        let rows=Tensor::<1,Int>::from_data(TensorData::new(rows,[count]),&device);
+        chunks.push(targets.known_row_losses_selected(logits,rows));
     }
     let (documents,reduction)=DocumentReduction::grouped(&owners,&device);
-    let losses=reduction.sum(targets.known_row_losses(logits))/reduction.sum(targets.weights());
+    let weights=targets.weights().select(0,Tensor::<1,Int>::from_data(TensorData::new(indices,[targets.count]),&device));
+    let losses=reduction.sum(Tensor::cat(chunks,0))/reduction.sum(weights);
     DocumentLosses{documents,losses}
 }
 
