@@ -873,3 +873,73 @@ fn a5_boundary_multidocument_union_matches_base_values_gradients_and_round_eligi
         }}
     }
 }
+
+fn boundary_exclusion_f64_case(device:&Device) {
+    let fixture=head_fixture(false);let terminal=fixture.refinement.rounds.last().unwrap();
+    let mut candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&fixture.refinement.initial_pointers,&terminal.output,terminal.conditional_tokens(),None);
+    let rows=257;let owner=candidates.owners[0];
+    candidates.owners=(0..rows).map(|row|BoundaryOwner {row:row%2,document:row%3,..owner}).collect();
+    candidates.scored_roles=(0..rows).collect();
+    candidates.valid=(0..rows).map(|row|std::array::from_fn(|option|option==64||option==0||(row%3==0&&option==1))).collect();
+    candidates.spans=(0..rows).map(|_|std::array::from_fn(|option|if option<2 {Some((1,4))}else{None})).collect();
+    candidates.valid[4][0]=false;candidates.valid[4][1]=false;
+    let mut gold=(0..rows).map(|row|if row%5==0 {BoundaryGold::None}else{BoundaryGold::Spans(vec![(1,4)])}).collect::<Vec<_>>();
+    gold[1]=BoundaryGold::Unknown;gold[2]=BoundaryGold::Spans(vec![(100,200)]);
+    let mut weights=vec![1.0;rows];weights[3]=0.0;
+    let targets=BoundaryTargets::new(&candidates,&gold,&weights,device).unwrap();
+    assert_eq!(&targets.score_gradients[1..5],&[false,false,false,false]);
+    let raw=(0..rows).flat_map(|row|(0..65).map({
+        let candidates=&candidates;
+        move |option|if row==1||row==3 {f32::NAN}
+            else if row==2||row==4||!candidates.valid[row][option] {f32::NEG_INFINITY}
+            else {((row*17+option*13)%41) as f32/19.0}
+    })).collect::<Vec<_>>();
+    let mut expected=BTreeMap::<(usize,usize),(f64,usize)>::new();
+    let mut expected_gradient=vec![0.0f64;raw.len()];
+    let mut row_events=Vec::new();
+    for row in 0..rows {
+        if !targets.score_gradients[row] {continue;}
+        let values=&raw[row*65..(row+1)*65];let maximum=values.iter().copied().map(f64::from).fold(f64::NEG_INFINITY,f64::max);
+        let mass=values.iter().map(|&value|(f64::from(value)-maximum).exp()).collect::<Vec<_>>();
+        let labels=(0..65).map(|option|match &gold[row] {
+            BoundaryGold::None=>option==64,BoundaryGold::Spans(_)=>option<2&&candidates.valid[row][option],
+            BoundaryGold::Unknown=>false,
+        }).collect::<Vec<_>>();
+        let denominator=mass.iter().sum::<f64>();let event=mass.iter().zip(&labels).filter_map(|(&value,&gold)|gold.then_some(value)).sum::<f64>();
+        let owner=(candidates.owners[row].row,candidates.owners[row].document);
+        let entry=expected.entry(owner).or_default();entry.0+=-(event/denominator).ln();entry.1+=1;
+        row_events.push((row,owner,mass,labels,denominator,event));
+    }
+    for (row,owner,mass,labels,denominator,event) in row_events {
+        for option in 0..65 {expected_gradient[row*65+option]=(mass[option]/denominator
+            -if labels[option] {mass[option]/event}else{0.0})/expected[&owner].1 as f64;}
+    }
+    let leaf=Tensor::<2>::from_data(TensorData::new(raw,[rows,65]),device).require_grad();
+    let losses=boundary_document_losses(&candidates,&targets,&leaf);
+    assert_eq!(losses.documents,expected.keys().copied().collect::<Vec<_>>());
+    let values=losses.losses;
+    let gradients=values.clone().sum().backward();
+    let actual=host(values);let gradient=host(leaf.grad(&gradients).unwrap().reshape([rows*65]));
+    for (&actual,(_, &(sum,count))) in actual.iter().zip(&expected) {
+        let oracle=sum/count as f64;
+        assert!(actual.is_finite()&&(f64::from(actual)-oracle).abs()<3e-5+2e-4*oracle.abs());
+    }
+    for (index,(&actual,&expected)) in gradient.iter().zip(&expected_gradient).enumerate() {
+        assert!(actual.is_finite()&&(f64::from(actual)-expected).abs()<3e-5,"boundary gradient {index}: {actual} vs {expected}");
+        if (1..5).contains(&(index/65)) {assert_eq!(actual,0.0);}
+    }
+}
+
+#[test]
+fn a5_boundary_excludes_all_masked_missing_gold_and_dirty_unknown_rows_cpu() {
+    boundary_exclusion_f64_case(&Device::ndarray().autodiff());
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+fn a5_boundary_excludes_all_masked_missing_gold_and_dirty_unknown_rows_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    boundary_exclusion_f64_case(&dre_core::gpu_device().autodiff());
+}
