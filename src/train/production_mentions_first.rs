@@ -121,35 +121,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         },
         Err(error)=>return Err(error.to_string()),
     };
-    #[cfg(test)]
-    if std::env::var("DRE_DIAG_STOP_AFTER_MENTION_BANK").is_ok_and(|value|value=="1") {
-        eprintln!("{}",serde_json::json!({"kind":"mention_bank_decisions",
-            "mentions":&bank.mentions,"entities":&bank.entities,"counts":&bank.counts,
-            "limit":config.mentions_first.max_predicted_entities}));
-        let first=&refinement.rounds[0];
-        let call=first.circuit.slot_view(1,19..20);
-        let original=first.commit_evidence.slot_view(1,19..20);
-        let proposals=first.proposals.clone().slice([1..2,19..20,0..5]);
-        let candidates=first.candidates.clone().slice([1..2,19..20,0..5]);
-        let earlier=Tensor::<3,Bool>::from_data([[[true,true,true,true,false]]],device);
-        let evidence=dre_relations::joint_circuit::CircuitEvidence {
-            values:proposals.clone(),
-            known:original.known.bool_or(candidates.clone().bool_and(earlier)),
-        };
-        let (_,endpoints)=call.prepared_decisions(&evidence).conditional_log_marginals(false);
-        let scores=&endpoints[3];
-        let probability=scores.clone().exp();
-        eprintln!("{}",serde_json::json!({"kind":"retained_sample_cdf","row":1,"query":19,"round":1,
-            "uniforms":uniforms[0].clone().slice([1..2,19..20,0..5]).to_data().try_to_vec_as::<f32>().expect("proposal uniforms"),
-            "proposals":proposals.to_data().try_to_vec_as::<i32>().expect("round proposals"),
-            "candidates":candidates.int().to_data().try_to_vec_as::<i32>().expect("round candidates"),
-            "known":evidence.known.clone().int().to_data().try_to_vec_as::<i32>().expect("conditioned fields"),
-            "log_probabilities":scores.to_data().try_to_vec_as::<f32>().expect("conditional scores"),
-            "probabilities":probability.to_data().try_to_vec_as::<f32>().expect("conditional probabilities"),
-            "cdf":scores.clone().exp().cumsum(2).to_data().try_to_vec_as::<f32>().expect("conditional CDF")}));
-        eprintln!("{}",serde_json::json!({"kind":"mention_bank_diagnostic_complete","exit_code":77}));
-        std::process::exit(77);
-    }
     phase("a5_linking_predicted_bank",device,||serde_json::json!({"union_mentions_before_cap":bank.counts.union,
         "head_only_before_cap":bank.counts.head_only,"retained_only_before_cap":bank.counts.retained_only,
         "overlap_before_cap":bank.counts.overlap,"linked_entities_before_cap":bank.counts.linked_entities,

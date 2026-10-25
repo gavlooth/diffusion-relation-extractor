@@ -268,11 +268,6 @@ fn chosen_span_evidence(supplied:&CircuitEvidence,candidates:&BoundaryCandidates
             known[index]=true;
         }
     }
-    #[cfg(test)]
-    if std::env::var("DRE_DIAG_HEAD_ROWS").is_ok_and(|value|value=="1") {
-        eprintln!("{}",serde_json::json!({"kind":"head_span_evidence","batch":b,"queries":m,
-            "values":&values,"known":&known}));
-    }
     CircuitEvidence::from_host(values,known,b,m,&supplied.values.device())
 }
 
@@ -369,40 +364,6 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
         (data[flat*5+1]!=0).then_some(data[flat*5+2] as usize)
     }else{retained_filled.as_ref().filter(|filled|filled[flat*5]!=0)
         .map(|_|retained_values.as_ref().expect("committed values")[flat*5] as usize)};
-    #[cfg(test)]
-    if std::env::var("DRE_DIAG_HEAD_ROWS").is_ok_and(|value|value=="1") {
-        let decisions=candidates.owners.chunks_exact(2).enumerate().map(|(index,owners)| {
-            let owner=owners[0];let flat=owner.row*m+owner.query;let fixed=fixed_relation(flat);
-            serde_json::json!({"row":owner.row,"document":owner.document,"query":owner.query,
-                "zero_mass":zero_mass_relation[flat],"fixed_relation":fixed,
-                "included":zero_mass_relation[flat]==0&&fixed!=Some(config.no_relation_label()),
-                "subject_tokens":boundary.chosen_tokens[2*index],
-                "object_tokens":boundary.chosen_tokens[2*index+1],
-                "subject_span":boundary.chosen[2*index],"object_span":boundary.chosen[2*index+1]})
-        }).collect::<Vec<_>>();
-        eprintln!("{}",serde_json::json!({"kind":"head_row_decisions","batch":b,"queries":m,
-            "pair_chain":chain.is_some(),"no_relation":config.no_relation_label(),"decisions":decisions,
-            "scored_roles":&candidates.scored_roles,
-            "candidate_spans":candidates.spans.iter().map(|row|row.as_slice()).collect::<Vec<_>>(),
-            "candidate_valid":candidates.valid.iter().map(|row|row.as_slice()).collect::<Vec<_>>()}));
-        // Row decisions and selected boundaries were already downloaded before this optional
-        // snapshot. These reads cannot change the first decision being diagnosed.
-        if std::env::var("DRE_DIAG_HEAD_VALUES").is_ok_and(|value|value=="1") {
-            let boundary_logits=boundary.logits.to_data().try_to_vec_as::<f32>().expect("completed boundary logits");
-            eprintln!("{}",serde_json::json!({"kind":"head_completed_values",
-                "boundary_shape":boundary.logits.dims(),
-                "boundary_logits":&boundary_logits,
-                "boundary_nan_count":boundary_logits.iter().filter(|value|value.is_nan()).count(),
-                "boundary_positive_infinity_count":boundary_logits.iter().filter(|&&value|value==f32::INFINITY).count(),
-                "selected_indices":boundary.selected_indices.to_data().try_to_vec_as::<i32>().expect("completed boundary indices"),
-                "relation_shape":full_relation_probabilities.dims(),
-                "relation_probabilities":full_relation_probabilities.to_data().try_to_vec_as::<f32>().expect("completed relation probabilities")}));
-        }
-        if std::env::var("DRE_DIAG_STOP_AFTER_HEAD_ROWS").is_ok_and(|value|value=="1") {
-            eprintln!("{}",serde_json::json!({"kind":"head_row_diagnostic_complete","exit_code":77}));
-            std::process::exit(77);
-        }
-    }
     let mut owner_indices=Vec::with_capacity(n);let mut fixed_labels=Vec::with_capacity(n);
     let mut geometry=Vec::with_capacity(n*3);
     let scored_roles:std::collections::BTreeSet<_>=candidates.scored_roles.iter().copied().collect();

@@ -56,9 +56,26 @@ under `/home/christos/dre-scratch`. External test working directories must carry
 production `burn.toml` as well as their cache-specific `cubecl.toml`; otherwise they
 silently use different fusion search settings.
 
-At this verification checkpoint, the upgraded trainer has not been deployed.
-The remaining promotion checks are the repaired matched training microbatch and an
-isolated optimizer update from the latest production checkpoint.
+The repaired real microbatch has finite loss and gradients, with zero NaN/Inf in
+the parameter diagnostics. Fused and unfused runs choose different fact-row layouts
+(798 versus 790), but this was traced to one inverse-CDF sample in round 1, query 19:
+the object-end token changes from 17 to 16. All 409 shared mentions have identical
+structural provenance and entity-cap membership.
+
+A post-decision reconstruction conditions on the actual preceding sampled fields
+and reproduces both original choices. The identical uniform is 0.16047489643096924;
+the token 16 cumulative probabilities are 0.1604749858379364 with fusion and
+0.16047462821006775 without fusion. Their difference straddles the uniform. Host
+f64 and sequential FP32 sums independently reproduce the respective GPU choices.
+Maximum individual probability difference is 5.9604644775e-7; distribution L1
+difference is 2.2423223656e-6. This explains the discrete downstream layout change
+without changing sampling, precision, masks or model semantics. The reconstruction
+is not a recording of the original sampler kernel, but its choices match the
+retained original proposals in both executions.
+
+The matched replay is numerical evidence only: CPU compilation overlapped one run,
+so those timings are not a throughput comparison. At this checkpoint the isolated
+latest-checkpoint optimizer update remains the final deployment check.
 
 ## A5 throughput optimizations deployed, 25 October 2026
 
