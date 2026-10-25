@@ -253,6 +253,9 @@ Fact unknowns and duplicate unknown pairs are removed before their neural forwar
 Fact inputs remain detached; duplicate query/source features and supervised boundary
 source/query features retain gradients. Energy ranking keeps only the final pair
 round's original proposal and source projection.
+The cache regression backpropagates the actual ranking loss and compares energy/source
+gradients and frozen pair/head isolation against the per-round reference; it does not
+require the derived cache tensor to retain its own intermediate gradient.
 
 This post-rollout packing does not redefine training dropout: it captures first/second
 Bernoulli masks in the original per-round Fact→duplicate order and original execution
