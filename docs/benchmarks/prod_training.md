@@ -16,6 +16,98 @@
 
 # Production training on DGX Spark
 
+## Retained-head batching and circuit-message fusion, 25 October 2026
+
+Candidate `1da7b67f` batches auxiliary head scoring after each complete refinement
+window, using compact known rows across rounds and grouped document/round reductions.
+The dependent denoiser rollout remains sequential. Original padded dropout draws,
+unknown-row exclusion, equal-document/live-round weighting and final-round-only
+energy-ranking cache are retained. Fact and duplicate forwards were already batched
+within a round; this change combines work across completed rounds.
+
+The circuit uses a private FP32 transition-message operator and custom VJP for its
+forward/reverse log-sum-exp recurrence. Each edge needs one output kernel instead
+of materializing the state-by-state score/reduction intermediates. Actual strides,
+impossible support, observed evidence gradient masks and selective tracked parents
+are covered by independent references. No state count or mathematical circuit change.
+
+Controlled Nsight comparisons use the same step-8703 weights, saved batch states,
+physical placements, seeds, production fusion settings and existing memory limits.
+Each process runs twice; these are warm second-repeat measurements, without
+concurrent CPU compilation. Baseline is deployed runtime `0b3c3038`, not the older
+pre-upgrade binary.
+
+| Recorded batch | Baseline seconds | Candidate seconds | Speed-up | Baseline launches | Candidate launches |
+|---|---:|---:|---:|---:|---:|
+| Short 8720 | 59.226 | 52.849 | 1.121× | 161,882 | 137,227 |
+| Dense 8706 | 179.845 | 147.866 | 1.216× | 870,779 | 736,756 |
+
+Both repeats of each case have finite losses and norms, with zero NaN/Inf in the
+parameter diagnostics. All gradient groups pass `1e-6 + 1e-4*abs(reference)`;
+maximum relative loss/norm differences are below `4e-5`. Shared recorded layout
+details match exactly in these whole-batch comparisons.
+
+The known step-8705 micro0 sampling-sensitive branch instead matches the retained
+unfused-reference layout. Its gradients also pass the same absolute-plus-relative
+check; the earlier uniform/CDF threshold analysis explains why exact categorical
+choices are not a numerical equivalence requirement.
+
+Twelve distinct targeted CPU contracts and twelve fresh/warm CUDA test executions
+passed. Coverage includes independent f64 forward/full VJP checks, S64 circuit
+consumers, strides, nonfinite/impossible/empty cases, grouped losses, original
+129-row/seven-round loss oracle, captured-dropout RNG behavior and actual retained
+energy-ranking consumer gradients. No full-suite queue or standalone evaluator.
+
+Verification also found and corrected prediction-only boundary views mutating
+shared lazy parameter gradient flags; a prediction-first/supervision-later
+consumer regression retains strict gradient checks.
+
+Reports: Spark `runs/exp/head-circuit-verify-20261025/`,
+`comparison-step-8720.json` and `comparison-step-8706.json`.
+Sampled system memory headroom is not a native GPU allocation peak.
+
+The isolated update from a copied checkpoint 9131 passed, then the deployed trainer
+resumed the original production checkpoint 9131 and saved a finite live step 9132
+at 17:14:46 UTC. Live loss was 2.996386244893074, gradient norm 9.370409032144087.
+All production options, model configuration, ablation switches, selection phase and
+LR schedule were retained. The service had zero restarts; the watchdog resumed after
+the finite checkpoint proof.
+
+Trainer SHA256:
+`964f2c56a71f9e2ef4779f45f068430fe6cd61cfe6b31312332fff1544c594a5`.
+Runtime source is `1da7b67f`; previous `202a4530` trainer and original checkpoint
+are preserved for rollback. External working directory/cache settings and
+80 GB / 27 GB memory cap/reserve remain unchanged. Deployment proof:
+`runs/exp/head-circuit-verify-20261025/deployment/result.json`.
+
+Physical microbatch limits and the eight-document cap are unchanged; increasing
+them is explicitly deferred.
+
+### Remaining GPU idle intervals
+
+The existing warm Nsight captures confirm intermittent GPU work after these
+optimizations. Intervals below merge overlapping kernel and memcpy activity,
+clipped to the measured update; this is not summed kernel duration or SM occupancy.
+
+| Candidate workload | Kernel/copy active fraction | No recorded kernel/copy running |
+|---|---:|---:|
+| Short 8720 | 64.27% | 18.882 s |
+| Dense 8706 | 62.85% | 54.928 s |
+
+Idle gaps of at least 1 ms account for most idle time, despite median individual
+gaps near 4 microseconds. Recorded `clock_nanosleep` stacks resolve to
+`std::thread::sleep` inside CubeCL's `custom_channel::Server::start`, not driver JIT.
+The channel source fetches batches at 32 queued tasks, spins/yields, then sleeps
+150 microseconds. Sleeping therefore does not establish that its queue is empty:
+partial task batches or a producer still building work can also leave it waiting.
+
+The sleep overlap does not prove that removing sleeps would recover all idle time.
+Producer CPU instruction/context-switch samples were not captured. The next
+execution bottleneck to investigate is task production/publication and partial-batch
+waiting, not model parameter count or an unsupported claim of slow CUDA readbacks.
+This analysis reused existing captures; no new profiling run interrupted training.
+Evidence: `runs/exp/head-circuit-verify-20261025/islands/`.
+
 ## Burn 0.22.1 upgrade and scalar fusion repair, 25 October 2026
 
 The upgrade uses Burn 0.22.1, CubeCL 0.11.1 and CubeK 0.3.1, retaining all seven local

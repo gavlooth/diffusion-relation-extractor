@@ -39,7 +39,8 @@ run_gate() {
   # Continue so every component gets a result, including BF16 failures.
 }
 run_gate matmul fp32 cargo test --release --features cuda -p dre-gpu-check gpu_matmul_correctness -- --ignored --nocapture --test-threads=1
-run_gate fusion_scalar_initializers fp32 cargo test --release --locked --features cuda --lib -- --ignored --nocapture --test-threads=1 a5_empty_placeholder_preserves_nonempty_initializer_cuda a5_boundary_documents_cuda_masked_rounds_and_late_readback
+run_gate fusion_scalar_initializers fp32 cargo test --release --locked --features cuda --lib -- --ignored --nocapture --test-threads=1 a5_empty_placeholder_preserves_nonempty_initializer_cuda a5_boundary_documents_cuda_masked_rounds_and_late_readback a5_grouped_boundary_129_rows_seven_rounds_masked_unknown_and_missing_rounds_f64_cuda
+run_gate circuit_and_grouped_losses fp32 cargo test --release --locked --features cuda -p dre-relations --lib -- --ignored --nocapture --test-threads=1 circuit_message_fp64_forward_full_vjp_strides_support_and_empty_cuda joint_circuit_fused_s64_consumers_fp64_messages_events_padding_and_empty_cuda a5_grouped_binary_unequal_documents_missing_rounds_unknown_and_empty_f64_cuda
 run_gate attention fp32 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --ignored --nocapture --test-threads=1
 run_gate relay fp32 cargo test --release --features cuda -p dre-attention --lib relay_ -- --ignored --nocapture --test-threads=1
 run_gate split fp32 cargo test --release --features cuda -p dre-attention --lib forced_split -- --ignored --nocapture --test-threads=1
