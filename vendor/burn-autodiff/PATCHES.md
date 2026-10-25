@@ -1,7 +1,61 @@
 # Local patches
 
-Pinned dependency: `burn-autodiff` **0.22.0**. Original license files are preserved.
+Pinned dependency: `burn-autodiff` **0.22.1**. Original license files are preserved.
 The workspace patches this dependency locally.
+
+## Stable 0.22.1 reconciliation (25 October 2026)
+
+The baseline is the published crates.io archive, not an unreleased branch:
+
+| Version | Immutable archive | SHA-256 |
+| --- | --- | --- |
+| 0.22.0 comparison base | <https://static.crates.io/crates/burn-autodiff/burn-autodiff-0.22.0.crate> | `1db9c1868928b1c33b176f9004c38c8a782e905aab6e89bad7f91eab8ea455ae` |
+| 0.22.1 baseline | <https://static.crates.io/crates/burn-autodiff/burn-autodiff-0.22.1.crate> | `a60d3db71557485596b984b7e627328f85ef596c82c3f3a2c900b687b26e5e24` |
+
+Published VCS provenance changed from
+`b8d75ad07f426537594a5beb9309d62d916bcf05` to
+`907ab111a02c2dea47bc41633754f095c6b2220e` (`crates/burn-autodiff`).
+The two pristine releases have identical Rust sources, original manifest, README and
+license files; upstream changed only the normalized manifest, bundled lockfile and VCS
+metadata. The normalized manifest now requests Burn 0.22.1. The vendored crate continues
+to omit its bundled `Cargo.lock`; the application workspace owns dependency resolution.
+
+Comparison of the complete original vendor tree against pristine 0.22.0 found these
+remaining local source deltas, all retained without replacement or conflict:
+
+| File | Retained local behavior |
+| --- | --- |
+| `src/backend.rs` | Collect dropped forward graphs before inner-backend memory cleanup. |
+| `src/lib.rs` | Export the hidden, `std`-only local `profile` module. |
+| `src/ops/activation.rs` | Compact output-only softmax/log-softmax backward state. |
+| `src/ops/tensor.rs` | Compute the logarithm adjoint as `grad / input`, not `grad * recip(input)`. |
+| `src/profile.rs` | Opt-in tape-registration counters, reachable-graph statistics, phase timings and metadata regression. |
+| `src/runtime/graph.rs` | Explicit abandoned-forward cleanup, pointer-identity distinct-graph snapshots, nonblocking orphan cleanup and regressions. |
+| `src/runtime/memory_management.rs` | Shared-ancestor linear classification, insertion-stack node set, whole-orphan drain and regressions. |
+| `src/runtime/server.rs` | Profiling hooks and saved-step/checkpoint release for explicit/unreferenced and orphan cleanup. |
+
+No local source delta was dropped as upstream-equivalent: none was incorporated into
+this release. Existing `Cargo.toml.orig` and license files remain unchanged; normalized
+manifest and `.cargo_vcs_info.json` carry the published 0.22.1 versions/provenance.
+
+No builds, tests, linters, formatters or GPU runs were performed for this upgrade.
+Verification results recorded below are historical 0.22.0 patch results, not 0.22.1
+acceptance. Integration should rerun `cargo test -p burn-autodiff --lib` and the existing
+normalization, logarithm-gradient, recovery and A5 regression suites after lockfile cutover.
+
+## Logarithm adjoint and optional graph diagnostics
+
+The previously undocumented `src/ops/tensor.rs` patch divides the incoming gradient by
+the saved logarithm input directly. A tiny input's reciprocal can overflow even when
+the quotient is finite; the patch avoids that intermediate overflow without clamping
+inputs or suppressing invalid arithmetic.
+
+The previously undocumented `profile` module is enabled only with
+`DRE_EXP004_PROFILE=1` or `DRE_TIME_PHASES=1`, and is exposed only with `std`.
+It records registration calls/new step insertions, reachable backward operations,
+leaf/edge counts, root depth and backward phase durations. Counts describe tape entries,
+not tensor handles or kernel launches. Server registration/backward hooks and the
+existing metadata-only regression are retained.
 
 ## Linear shared-ancestor graph cleanup
 

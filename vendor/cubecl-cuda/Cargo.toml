@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "cubecl-cuda"
-version = "0.11.0"
+version = "0.11.1"
 authors = ["nathanielsimard <nathaniel.simard.42@gmail.com>"]
 build = "build.rs"
 autolib = false
@@ -74,26 +74,26 @@ path = "tests/graph.rs"
 version = "1.16.1"
 
 [dependencies.cubecl-common]
-version = "0.11.0"
+version = "0.11.1"
 features = ["hash"]
 default-features = false
 
 [dependencies.cubecl-core]
-version = "0.11.0"
+version = "0.11.1"
 features = ["nvidia"]
 default-features = false
 
 [dependencies.cubecl-cpp]
-version = "0.11.0"
+version = "0.11.1"
 features = []
 default-features = false
 
 [dependencies.cubecl-environment]
-version = "0.11.0"
+version = "0.11.1"
 default-features = false
 
 [dependencies.cubecl-llvm]
-version = "0.11.0"
+version = "0.11.1"
 features = [
     "std",
     "nvptx",
@@ -101,7 +101,7 @@ features = [
 default-features = false
 
 [dependencies.cubecl-monitoring]
-version = "0.11.0"
+version = "0.11.1"
 features = [
     "gpu-engine-counters",
     "nvml",
@@ -109,7 +109,7 @@ features = [
 default-features = false
 
 [dependencies.cubecl-server]
-version = "0.11.0"
+version = "0.11.1"
 features = ["std"]
 default-features = false
 
@@ -158,11 +158,11 @@ optional = true
 default-features = false
 
 [dev-dependencies.cubecl-core]
-version = "0.11.0"
+version = "0.11.1"
 features = ["export_tests"]
 
 [dev-dependencies.cubecl-std]
-version = "0.11.0"
+version = "0.11.1"
 features = ["export_tests"]
 
 [dev-dependencies.paste]

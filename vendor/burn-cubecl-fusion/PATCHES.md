@@ -1,7 +1,69 @@
 # DRE fused select broadcast correction
 
-Pinned dependency: `burn-cubecl-fusion` **0.22.0**. Original license files are preserved. The workspace
+Pinned dependency: `burn-cubecl-fusion` **0.22.1**. Published license metadata is preserved. The workspace
 patches this dependency locally; fusion remains enabled.
+
+## Stable 0.22.1 reconciliation (25 October 2026)
+
+The baseline is the published crates.io archive, not an unreleased branch:
+
+| Version | Immutable archive | SHA-256 |
+| --- | --- | --- |
+| 0.22.0 comparison base | <https://static.crates.io/crates/burn-cubecl-fusion/burn-cubecl-fusion-0.22.0.crate> | `f0ab3f9e821880a1872dbc078ffbe841b300f01780a255e7f8d9e68ab45476ae` |
+| 0.22.1 baseline | <https://static.crates.io/crates/burn-cubecl-fusion/burn-cubecl-fusion-0.22.1.crate> | `cc9bd97d88c053b3c4d62159b21681f6d67018fe1b63d48317cc15e8b349925d` |
+
+Published VCS provenance changed from
+`b8d75ad07f426537594a5beb9309d62d916bcf05` to
+`907ab111a02c2dea47bc41633754f095c6b2220e` (`crates/burn-cubecl-fusion`).
+The published original manifest and VCS metadata, previously absent locally, are
+restored. The normalized manifest includes Burn 0.22.1, CubeCL 0.11.1, CubeK 0.3.1
+and upstream's optional `branches` dependency for `doc`. The bundled `Cargo.lock`
+remains omitted in favor of workspace resolution. README and declared
+`MIT OR Apache-2.0` licensing are unchanged; neither published archive bundles separate
+license files in this crate.
+
+### Published fuser improvements retained
+
+The entire 0.22.1 source delta is in `src/engine/fuser.rs`, which had no local changes:
+
+- [Burn #5991](https://github.com/tracel-ai/burn/pull/5991) fixes indexed-operation
+  reference layouts. Select and Cat must have exactly the block's reference output
+  shape. `reference_fixed` prevents a later operation from widening that reference,
+  and is cleared at reset/new-block boundaries.
+- [Burn #6053](https://github.com/tracel-ai/burn/pull/6053) checks estimated binding
+  usage for the first fused operation as well as later operations. The published
+  oversized, under-limit and at-limit Cat regressions are included.
+
+The upstream reference lock deliberately changes fusion eligibility. Historical
+four-select and singleton/sibling reproductions below may now split into separate
+blocks or kernels; their public values/gradient checks remain relevant, but a single
+specific fused kernel is no longer required or implied. The local logical-length and
+physical-stride fixes are retained, not substituted for or allowed to bypass the new
+reference lock. No unreleased held-input/lifetime fix is included.
+
+### Remaining local source patches
+
+Complete-tree comparison against pristine 0.22.0 found exactly four locally modified
+Rust files. Their pristine files are unchanged in 0.22.1, so all local hunks and existing
+regressions remain without overlapping-source conflicts:
+
+| File | Retained local behavior |
+| --- | --- |
+| `src/engine/codegen/kernel.rs` | Select uses its index tensor's logical length and trailing physical stride; Gather/Select/Cat broadcast singleton vector lanes using zero lane stride instead of reading beyond the view. |
+| `src/engine/trace/block.rs` | Deduplicate repeated exports by tensor and local/global kind, count distinct export slots independently of map length, retain optional trace-build diagnostics and CPU/CUDA regressions. |
+| `src/optim/reduce_broadcasted/fuser/base.rs` | Commit the already-validated candidate rather than replaying `fuse_no_check`, retaining the candidate-vs-replay GPU regression. |
+| `src/optim/matmul/optimization.rs` | Route matmuls with any zero operand/output extent through the existing eager fallback before fused setup. |
+
+The singleton-lane codegen guards and empty-matmul fallback above were previously
+undocumented here. The pre-existing storage-tiled matmul fallback is already in
+pristine 0.22.0/0.22.1, so it is upstream baseline, not a remaining local patch.
+No executable local hunk was removed as upstream-equivalent.
+
+No builds, tests, linters, formatters or GPU runs were performed for this upgrade.
+All results below are historical 0.22.0 evidence, not 0.22.1 acceptance. Integration
+should rerun the published `cat_*max_bindings*` fuser tests, repeated-export CPU/CUDA
+tests, `reduce_broadcast_candidate_commit_matches_replay_gpu`, existing fused-select
+tests and empty-matmul regressions after lockfile cutover and in an approved GPU window.
 
 ## Production failure
 

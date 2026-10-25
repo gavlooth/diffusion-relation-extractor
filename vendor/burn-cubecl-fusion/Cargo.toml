@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "burn-cubecl-fusion"
-version = "0.22.0"
+version = "0.22.1"
 authors = ["nathanielsimard <nathaniel.simard.42@gmail.com>"]
 build = false
 autolib = false
@@ -51,7 +51,10 @@ default = [
     "cubecl/default",
     "burn-fusion/default",
 ]
-doc = ["default"]
+doc = [
+    "default",
+    "dep:branches",
+]
 std = [
     "cubecl/std",
     "burn-backend/std",
@@ -69,21 +72,27 @@ tracing = [
 name = "burn_cubecl_fusion"
 path = "src/lib.rs"
 
+[dependencies.branches]
+version = "0.4.6"
+features = ["std"]
+optional = true
+default-features = false
+
 [dependencies.burn-backend]
-version = "0.22.0"
+version = "0.22.1"
 features = ["cubecl"]
 default-features = false
 
 [dependencies.burn-fusion]
-version = "0.22.0"
+version = "0.22.1"
 default-features = false
 
 [dependencies.burn-ir]
-version = "0.22.0"
+version = "0.22.1"
 default-features = false
 
 [dependencies.burn-std]
-version = "0.22.0"
+version = "0.22.1"
 features = ["default"]
 default-features = false
 
@@ -92,11 +101,11 @@ version = "0.2"
 default-features = false
 
 [dependencies.cubecl]
-version = "0.11.0"
+version = "0.11.1"
 default-features = false
 
 [dependencies.cubek]
-version = "0.3.0"
+version = "0.3.1"
 features = [
     "matmul",
     "matmul-multi-level",
@@ -140,7 +149,7 @@ features = [
 ]
 
 [dev-dependencies.cubecl]
-version = "0.11.0"
+version = "0.11.1"
 features = ["test-runtime"]
 default-features = false
 

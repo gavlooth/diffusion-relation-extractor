@@ -514,7 +514,7 @@ impl CudaContext {
                 let mut driver_version = 0;
                 let version_result = cudarc::driver::sys::cuDriverGetVersion(&mut driver_version);
                 let metadata = format!(
-                    "cubecl-cuda=0.11.0\ncubecl-llvm=0.11.0\nkernel_id={kernel_id:?}\n\
+                    "cubecl-cuda=0.11.1\ncubecl-llvm=0.11.1\nkernel_id={kernel_id:?}\n\
                      entrypoint={}\nbackend={:?}\narchitecture=sm_{}\n\
                      configured_ptx_version={:?}\ncache_origin={origin}\n\
                      build_id={:?}\nptx_bytes={}\nptx_stable_hash={:?}\n\

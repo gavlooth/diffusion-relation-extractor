@@ -15,8 +15,8 @@ cpu-oracle = ["burn/ndarray"]
 [dependencies]
 burn.workspace = true
 dre-core.workspace = true
-cubecl = { version = "=0.11.0", features = ["stdlib"] }
+cubecl = { version = "=0.11.1", features = ["stdlib"] }
 
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray"] }
-burn-std = "=0.22.0"
+burn-std = "=0.22.1"

@@ -22,7 +22,7 @@ dre-core.workspace = true
 dre-attention.workspace = true
 dre-encoder.workspace = true
 rand = "=0.9.5"
-cubecl = { version = "=0.11.0", features = ["stdlib"] }
+cubecl = { version = "=0.11.1", features = ["stdlib"] }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
 parking_lot = "=0.12.5"

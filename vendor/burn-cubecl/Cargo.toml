@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "burn-cubecl"
-version = "0.22.0"
+version = "0.22.1"
 authors = ["nathanielsimard <nathaniel.simard.42@gmail.com>"]
 build = false
 autolib = false
@@ -67,6 +67,7 @@ doc = [
     "default",
     "wgpu",
     "fft",
+    "dep:branches",
 ]
 fft = ["cubek/fft"]
 fusion = [
@@ -83,6 +84,7 @@ metal = [
     "cubecl/metal",
     "burn-backend/cubecl-metal",
 ]
+persistence = ["cubecl/persistence"]
 std = [
     "cubecl/std",
     "burn-backend/std",
@@ -117,8 +119,14 @@ wgpu = [
 name = "burn_cubecl"
 path = "src/lib.rs"
 
+[dependencies.branches]
+version = "0.4.6"
+features = ["std"]
+optional = true
+default-features = false
+
 [dependencies.burn-backend]
-version = "0.22.0"
+version = "0.22.1"
 features = [
     "cubecl",
     "cubecl-device",
@@ -126,30 +134,30 @@ features = [
 default-features = false
 
 [dependencies.burn-cubecl-fusion]
-version = "0.22.0"
+version = "0.22.1"
 optional = true
 default-features = false
 
 [dependencies.burn-fusion]
-version = "0.22.0"
+version = "0.22.1"
 optional = true
 default-features = false
 
 [dependencies.burn-ir]
-version = "0.22.0"
+version = "0.22.1"
 default-features = false
 
 [dependencies.burn-std]
-version = "0.22.0"
+version = "0.22.1"
 default-features = false
 
 [dependencies.cubecl]
-version = "0.11.0"
+version = "0.11.1"
 features = ["stdlib"]
 default-features = false
 
 [dependencies.cubek]
-version = "0.3.0"
+version = "0.3.1"
 features = [
     "attention",
     "matmul",
@@ -197,7 +205,7 @@ optional = true
 default-features = false
 
 [dev-dependencies.cubecl]
-version = "0.11.0"
+version = "0.11.1"
 features = ["test-runtime"]
 default-features = false
 

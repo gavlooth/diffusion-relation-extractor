@@ -12,7 +12,7 @@
 [package]
 edition = "2024"
 name = "cubecl-wgpu"
-version = "0.11.0"
+version = "0.11.1"
 authors = ["nathanielsimard <nathaniel.simard.42@gmail.com>"]
 build = "build.rs"
 autolib = false
@@ -35,9 +35,12 @@ resolver = "2"
 
 [features]
 default = [
+    "std",
     "cubecl-server/default",
     "cubecl-common/default",
     "cubecl-core/default",
+    "cubecl-cpp?/default",
+    "cubecl-spirv?/default",
 ]
 deny-validation-errors = ["wgpu-hal/validation_canary"]
 exclusive-memory-only = ["cubecl-server/exclusive-memory-only"]
@@ -67,7 +70,8 @@ std = [
     "cubecl-server/std",
     "cubecl-common/std",
     "cubecl-core/std",
-    "cubecl-cpp/std",
+    "cubecl-cpp?/std",
+    "cubecl-spirv?/std",
     "cubecl-opt/std",
     "pliron/std",
     "sanitize-filename",
@@ -97,6 +101,10 @@ name = "device_poisoned"
 path = "tests/device_poisoned.rs"
 
 [[test]]
+name = "dry_run_profiling"
+path = "tests/dry_run_profiling.rs"
+
+[[test]]
 name = "graph"
 path = "tests/graph.rs"
 
@@ -123,28 +131,29 @@ version = "1.16.1"
 version = "1.0.0"
 
 [dependencies.cubecl-common]
-version = "0.11.0"
+version = "0.11.1"
 default-features = false
 
 [dependencies.cubecl-core]
-version = "0.11.0"
+version = "0.11.1"
 default-features = false
 
 [dependencies.cubecl-cpp]
-version = "0.11.0"
+version = "0.11.1"
 features = ["metal"]
 optional = true
+default-features = false
 
 [dependencies.cubecl-environment]
-version = "0.11.0"
+version = "0.11.1"
 default-features = false
 
 [dependencies.cubecl-ir]
-version = "0.11.0"
+version = "0.11.1"
 default-features = false
 
 [dependencies.cubecl-monitoring]
-version = "0.11.0"
+version = "0.11.1"
 features = [
     "amdgpu-busy-percent",
     "gpu-engine-counters",
@@ -155,16 +164,17 @@ features = [
 default-features = false
 
 [dependencies.cubecl-opt]
-version = "0.11.0"
+version = "0.11.1"
 default-features = false
 
 [dependencies.cubecl-server]
-version = "0.11.0"
+version = "0.11.1"
 default-features = false
 
 [dependencies.cubecl-spirv]
-version = "0.11.0"
+version = "0.11.1"
 optional = true
+default-features = false
 
 [dependencies.derive-new]
 version = "0.7.0"
@@ -237,11 +247,11 @@ version = "^30.0.0"
 optional = true
 
 [dev-dependencies.cubecl-core]
-version = "0.11.0"
+version = "0.11.1"
 features = ["export_tests"]
 
 [dev-dependencies.cubecl-std]
-version = "0.11.0"
+version = "0.11.1"
 features = ["export_tests"]
 
 [dev-dependencies.half]

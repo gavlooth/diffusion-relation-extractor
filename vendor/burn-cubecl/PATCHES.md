@@ -1,7 +1,57 @@
 # DRE deterministic parallel indexed addition
 
-Pinned dependency: `burn-cubecl` **0.22.0**. Original license files are preserved. The workspace
+Pinned dependency: `burn-cubecl` **0.22.1**. Original license files are preserved. The workspace
 patches this dependency locally. Fusion stays enabled.
+
+## Stable 0.22.1 reconciliation (25 October 2026)
+
+The baseline is the published crates.io archive, not an unreleased branch:
+
+| Version | Immutable archive | SHA-256 |
+| --- | --- | --- |
+| 0.22.0 comparison base | <https://static.crates.io/crates/burn-cubecl/burn-cubecl-0.22.0.crate> | `c3148435a918946ac264ce33e0972c9fe8f1474f83056c2a1332424bf6ec6208` |
+| 0.22.1 baseline | <https://static.crates.io/crates/burn-cubecl/burn-cubecl-0.22.1.crate> | `8d00b95290d2a8de2529aea94c1106a96c7f433eb314da1bba133c068479e3ce` |
+
+Published VCS provenance changed from
+`b8d75ad07f426537594a5beb9309d62d916bcf05` to
+`907ab111a02c2dea47bc41633754f095c6b2220e` (`crates/burn-cubecl`).
+Upstream 0.22.1 adds the `persistence = ["cubecl/persistence"]` feature and optional
+`branches` dependency for `doc`, updates the Burn/CubeCL/CubeK manifest requirements to
+0.22.1/0.11.1/0.3.1, and removes the broken `template` module documentation link.
+All those published changes are included. The original published `Cargo.toml.orig`
+and `.cargo_vcs_info.json`, previously absent locally, are restored for provenance.
+The crate's bundled `Cargo.lock` remains omitted; the workspace owns resolution.
+
+Complete-tree comparison against pristine 0.22.0 found exactly three locally modified
+Rust source files, all retained without replacement or overlapping upstream hunks:
+
+| File | Retained local behavior |
+| --- | --- |
+| `src/kernel/index/select_assign.rs` | Empty-tensor no-launch handling and deterministic FP32 GPU narrow chunk/scan and wide destination-segmented select-add dispatch/kernels, respecting strides and copy-on-write. |
+| `src/kernel/matmul/base.rs` | Empty-operand matmul returns an empty output or explicitly fills a nonempty zero-reduction output with zero. |
+| `src/ops/module.rs` | Force `AttentionStrategy::FlashUnit` for FP32 attention so accelerated F16 fragments cannot silently lower precision. |
+
+None of these three source patches is upstream-equivalent in 0.22.1; their pristine
+0.22.0 and 0.22.1 files are identical. Existing README and MIT/Apache license files are
+unchanged. Other source files remain the published release sources.
+
+No builds, tests, linters, formatters or GPU runs were performed for this upgrade.
+All verification results below describe historical 0.22.0 patches, not 0.22.1
+acceptance. Integration should rerun the existing CPU and CUDA `select_assign::`
+regressions, empty-matmul and FP32-attention regressions after workspace lockfile cutover.
+GPU commands below require the parent's approved idle-device window; they are not a
+request to run remotely or against production.
+
+## Empty matmul and FP32 attention dispatch
+
+Two patches found by the full-tree comparison were not previously documented here.
+`src/kernel/matmul/base.rs` checks both operand shapes before kernel setup. Zero output
+elements return immediately; a nonempty result with an empty reduction is filled with
+zero using the existing dtype-aware fill path instead of reading uninitialized output.
+
+`src/ops/module.rs` selects `FlashUnit` only for FP32 attention; all other dtypes keep
+the default strategy. This preserves both FP32 arithmetic and the no-score-matrix
+memory contract. It does not disable attention or change model callers.
 
 ## A5 profile and choice
 
