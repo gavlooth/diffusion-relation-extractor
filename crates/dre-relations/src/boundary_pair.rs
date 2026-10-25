@@ -644,6 +644,22 @@ impl BoundaryPairScorer {
         }
     }
 
+    /// A lazy prediction view must not change the original parameters' initialization flags.
+    /// Burn's plain `clone().set_require_grad(false)` shares and mutates those flags before
+    /// initialization; a prediction-only first round would otherwise freeze later supervision.
+    fn prediction_view(&self)->Self {
+        use burn::module::{ModuleMapper,Param};
+        struct PredictionParameters;
+        impl ModuleMapper for PredictionParameters {
+            fn map_float<const D:usize>(&mut self,param:Param<Tensor<D>>)->Param<Tensor<D>> {
+                // Identity init-mapping forks only the deferred view. Its first read still
+                // materializes the original parameter at the original RNG position.
+                param.init_mapper(|value|value).set_require_grad(false)
+            }
+        }
+        self.clone().map(&mut PredictionParameters)
+    }
+
     fn project_source_inputs(&self,source:Tensor<2>,interior_source:Tensor<3>)->BoundarySourceProjection {
         let h=source.dims()[1];let width=LEARNED_OUTPUT_WIDTH;let [b,t,_]=interior_source.dims();
         // Match the dense path's lazy-parameter initialization before the first dropout draw.
@@ -692,7 +708,7 @@ impl BoundaryPairScorer {
         Some(if score_gradients||!device.is_autodiff() {
             self.project_source_inputs(source,interior_source)
         }else{
-            self.clone().set_require_grad(false).project_source_inputs(source.inner().autodiff(),interior_source.inner().autodiff())
+            self.prediction_view().project_source_inputs(source.inner().autodiff(),interior_source.inner().autodiff())
         })
     }
 
@@ -803,7 +819,7 @@ impl BoundaryPairScorer {
             if enabled {supervised.push(row);} else {predictions.push(row);}
         }
         let prediction_scorer=if known==0&&device.is_autodiff() {
-            Some(self.clone().set_require_grad(false))
+            Some(self.prediction_view())
         } else {None};
         let score_input=|value:Tensor<2>| {
             if known>0||!device.is_autodiff() {value} else {value.inner().autodiff()}
@@ -828,7 +844,7 @@ impl BoundaryPairScorer {
         }
         if !predictions.is_empty() {
             let values=if device.is_autodiff() {
-                let scorer=prediction_scorer.unwrap_or_else(||self.clone().set_require_grad(false));
+                let scorer=prediction_scorer.unwrap_or_else(||self.prediction_view());
                 scorer.score_rows(candidates,&projection.without_grad(),&predictions,false)
             } else {self.score_rows(candidates,&projection,&predictions,false)};
             logits=logits.select_assign(0,int(predictions.into_iter().map(|row|row as i32).collect(),[n-known],&device),values,IndexingUpdateOp::Assign);
@@ -1186,6 +1202,42 @@ mod tests {
         (BoundaryPairScorer::new(4,device),head,context,state,PointerStepOutput{annotations,pointers,hidden},source)
     }
     #[test]
+    fn a5_boundary_prediction_only_lazy_first_call_preserves_later_supervised_gradients_cpu() {
+        if isolated_rng_test(concat!(module_path!(),"::a5_boundary_prediction_only_lazy_first_call_preserves_later_supervised_gradients_cpu")) {return;}
+        use burn::module::{ModuleVisitor,Param};
+        struct Check<'a> {gradients:&'a burn::tensor::Gradients,supervised:bool}
+        impl ModuleVisitor for Check<'_> {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+                let value=param.val();
+                assert!(value.is_require_grad(),"prediction-only initialization must not freeze an original training parameter");
+                assert_eq!(value.grad(self.gradients).is_some(),self.supervised,"parameter gradient presence follows supervision");
+            }
+        }
+        let device=Device::ndarray().autodiff();
+        for shared_source in [false,true] {
+            device.seed(519460);
+            let (scorer,head,context,state,step,source)=fixture(&device);
+            let candidates=scorer.candidates(&head,&context,&state,&step,&factorized_log_marginals(&step),None);
+            let prediction_source=if shared_source {scorer.prepare_source_projection(std::slice::from_ref(&candidates),false)}else{None};
+            let logits=scorer.forward_logits(&candidates,&vec![false;candidates.scored_roles.len()],prediction_source.as_ref());
+            assert!(!logits.is_require_grad(),"prediction-only logits must remain detached");
+            let anchor=Tensor::<1>::ones([1],&device).require_grad();let gradients=anchor.sum().backward();
+            scorer.visit(&mut Check {gradients:&gradients,supervised:false});
+            assert!(source.grad(&gradients).is_none());assert!(step.hidden.grad(&gradients).is_none());
+            let targets=BoundaryTargets::new(&candidates,&vec![BoundaryGold::None;candidates.owners.len()],
+                &vec![1.0;candidates.owners.len()],&device).unwrap();
+            let supervised_source=if shared_source {scorer.prepare_source_projection(std::slice::from_ref(&candidates),true)}else{None};
+            let logits=scorer.forward_logits(&candidates,&targets.score_gradients,supervised_source.as_ref());
+            let loss=targets.loss_logits(&logits);assert!(host_float(&loss)[0].is_finite());
+            let gradients=loss.backward();scorer.visit(&mut Check {gradients:&gradients,supervised:true});
+            for values in [host_float(&source.grad(&gradients).expect("later supervised source gradient")),
+                host_float(&step.hidden.grad(&gradients).expect("later supervised query gradient"))] {
+                assert!(values.iter().all(|value|value.is_finite()));
+            }
+        }
+    }
+
+    #[test]
     fn a5_boundary_posthoc_rounds_match_reference_dropout_rng_outputs_and_all_gradients_cpu() {
         if isolated_rng_test(concat!(module_path!(),"::a5_boundary_posthoc_rounds_match_reference_dropout_rng_outputs_and_all_gradients_cpu")) {return;}
         use std::collections::BTreeMap;
@@ -1194,7 +1246,9 @@ mod tests {
         struct Collect<'a> {gradients:&'a burn::tensor::Gradients,values:Vec<Option<Vec<f32>>>}
         impl ModuleVisitor for Collect<'_> {
             fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
-                self.values.push(param.val().grad(self.gradients).map(|value|host_float(&value)));
+                let value=param.val();
+                assert!(value.is_require_grad(),"prediction-only views must preserve the original training parameters");
+                self.values.push(value.grad(self.gradients).map(|value|host_float(&value)));
             }
         }
         let device=Device::ndarray().autodiff();
@@ -1262,8 +1316,8 @@ mod tests {
                 if expected.is_finite() {assert!(actual.is_finite()&&(actual-expected).abs()<=3e-5+3e-4*expected.abs());}
                 else {assert_eq!(actual,expected);}
             }
-            for (actual,expected) in actual.3.iter().chain(&actual.4).zip(expected.3.iter().chain(&expected.4)) {
-                assert_eq!(actual.is_some(),expected.is_some(),"retained gradient presence");
+            for (index,(actual,expected)) in actual.3.iter().chain(&actual.4).zip(expected.3.iter().chain(&expected.4)).enumerate() {
+                assert_eq!(actual.is_some(),expected.is_some(),"retained gradient presence {index}, dropout={dropout}, missing_round={missing_round}");
                 if let (Some(actual),Some(expected))=(actual,expected) {
                     assert_eq!(actual.len(),expected.len());
                     for (&actual,&expected) in actual.iter().zip(expected) {
