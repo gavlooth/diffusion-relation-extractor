@@ -55,7 +55,6 @@ cuda = [
     "burn-backend/cubecl-cuda",
 ]
 default = [
-    "autotune",
     "std",
     "fusion",
     "cubecl/default",

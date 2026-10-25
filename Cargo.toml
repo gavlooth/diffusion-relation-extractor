@@ -28,7 +28,7 @@ license = "MIT OR Apache-2.0"
 # Default features already bring `std`, `optim` and `autodiff`.
 # `extension` exposes `burn::backend` (`#[backend_extension]`, `CubeBackend`, `Autodiff`, fusion custom ops),
 # `cubecl` exposes `burn::cubecl` for kernels, `store` exposes the burnpack snapshot stores.
-burn = { version = "0.22", features = ["vulkan", "fusion", "autotune", "extension", "cubecl", "store"] }
+burn = { version = "0.22", features = ["vulkan", "fusion", "extension", "cubecl", "store"] }
 dre-core = { path = "crates/dre-core" }
 dre-text = { path = "crates/dre-text" }
 dre-ohc = { path = "crates/dre-ohc" }
@@ -48,6 +48,9 @@ cubecl-cuda = { path = "vendor/cubecl-cuda" }
 cubecl-llvm = { path = "vendor/cubecl-llvm" }
 burn-cubecl-fusion = { path = "vendor/burn-cubecl-fusion" }
 burn-autodiff = { path = "vendor/burn-autodiff" }
+burn-cuda = { path = "vendor/burn-cuda" }
+burn-wgpu = { path = "vendor/burn-wgpu" }
+burn-cpu = { path = "vendor/burn-cpu" }
 
 [package]
 name = "diffusion-relation-extractor"
