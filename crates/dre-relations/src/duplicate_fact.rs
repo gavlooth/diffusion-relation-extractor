@@ -3,7 +3,7 @@ use burn::nn::{Linear,LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::sigmoid;
 use std::collections::BTreeMap;
-use crate::learned_output::{KnownBinaryTargets,LearnedOutputMlp,LEARNED_OUTPUT_CHUNK,LEARNED_OUTPUT_WIDTH,binary_output_logits,connected_components,symmetric_features};
+use crate::learned_output::{KnownBinaryTargets,LearnedOutputDropout,LearnedOutputMlp,LEARNED_OUTPUT_CHUNK,LEARNED_OUTPUT_WIDTH,binary_output_logits,output_row_logits_with_dropout,connected_components,symmetric_features};
 
 pub const DUPLICATE_GEOMETRY_FEATURES:usize=5;
 pub fn duplicate_fact_feature_width(hidden:usize,relations:usize)->usize {3*(3*hidden+relations)+DUPLICATE_GEOMETRY_FEATURES}
@@ -22,6 +22,15 @@ impl DuplicateFactDetector {
     /// Base rows are actual query hidden, pooled subject, pooled object and all native relation probabilities.
     /// Pair rows span the whole physical mode; execution tiles do not change the pair set.
     pub fn forward(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>)->Tensor<1> {
+        self.forward_impl(base,left,right,geometry,None)
+    }
+    /// Retained-round pair rows with their original dropout masks, including old bucket padding draws.
+    pub fn forward_with_dropout(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>,
+        draw:&LearnedOutputDropout)->Tensor<1> {
+        self.forward_impl(base,left,right,geometry,Some(draw))
+    }
+    fn forward_impl(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>,
+        draw:Option<&LearnedOutputDropout>)->Tensor<1> {
         let pairs=left.dims()[0];assert_eq!(right.dims(),[pairs]);assert_eq!(geometry.dims(),[pairs,DUPLICATE_GEOMETRY_FEATURES]);
         assert_eq!(base.dims()[1],3*self.hidden+self.relations);
         if pairs==0 {return Tensor::zeros([0],&base.device());}
@@ -33,7 +42,10 @@ impl DuplicateFactDetector {
             let a=base.clone().select(0,left.clone().slice([first..end]));
             let b=base.clone().select(0,right.clone().slice([first..end]));
             let input=Tensor::cat(vec![symmetric_features(a,b),geometry.clone().slice([first..end])],1);
-            outputs.push(binary_output_logits(&self.mlp,&self.output,input));
+            outputs.push(match draw {
+                Some(draw)=>output_row_logits_with_dropout(&self.mlp,&self.output,input,&draw.slice(first,end)).reshape([end-first]),
+                None=>binary_output_logits(&self.mlp,&self.output,input),
+            });
         }
         if outputs.len()==1 {outputs.pop().unwrap()}else{Tensor::cat(outputs,0)}
     }

@@ -242,6 +242,38 @@ A separate active-dropout test requires exact seeded batched replay.
 CARGO_BUILD_JOBS=8 cargo test --lib exp004_a5_grouped_pair_rows_ -- --nocapture --test-threads=1
 ```
 
+After each dependent refinement window has finished, auxiliary-head training packs
+the three span rounds or seven fixed-bank pair rounds into one compact row list
+per head. It does **not** batch denoiser feedback calls. Boundary source projections
+and fixed pair-chain preparation remain shared. Boundary union-event CE and binary
+BCE/soft-F1 use document/round segment metadata, without separate neural loss graphs
+or document-sized padded tensors. Each head still averages each document's **live**
+rounds before summing documents; unknown/empty rounds never enter that denominator.
+Fact unknowns and duplicate unknown pairs are removed before their neural forwards.
+Fact inputs remain detached; duplicate query/source features and supervised boundary
+source/query features retain gradients. Energy ranking keeps only the final pair
+round's original proposal and source projection.
+
+This post-rollout packing does not redefine training dropout: it captures first/second
+Bernoulli masks in the original per-round Fact→duplicate order and original execution
+buckets, including padding. Span scoring likewise consumes the original known→prediction
+mask sequence, although unused prediction-only neural scoring/decoding is omitted.
+Captured real-row masks are then applied to the packed forwards; no new padding draws
+are made. Training flags, p=0.1, model tensors, checkpoint identity and proposal-uniform
+policy are unchanged. FP32 regrouping can change rounding, so gradient/value reference
+checks use tolerances; discrete inverse-CDF identity near a tiny FP32 threshold is not
+the distribution-correctness criterion.
+
+Focused integration-owner checks (suggested, not results):
+
+```sh
+cargo test -p dre-relations --lib a5_grouped_binary_ -- --nocapture --test-threads=1
+cargo test -p dre-relations --lib a5_posthoc_dropout_ -- --nocapture --test-threads=1
+cargo test -p dre-relations --lib a5_boundary_posthoc_ -- --nocapture --test-threads=1
+cargo test --lib a5_posthoc_ -- --nocapture --test-threads=1
+cargo test --lib a5_grouped_boundary_ -- --nocapture --test-threads=1
+```
+
 `scripts/nan_repro.py run` requires stopped production for full-model replay.
 Its small `regression` action instead requires an explicit GPU window and defaults
 to a 2 GB allocation limit, without requiring the trainer to stop. It builds release

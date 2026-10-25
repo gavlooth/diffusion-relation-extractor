@@ -2,7 +2,7 @@
 use burn::nn::{Linear,LinearConfig};
 use burn::prelude::*;
 use burn::tensor::{DType,activation::sigmoid};
-use crate::learned_output::{BinaryLoss,KnownBinaryTargets,LearnedOutputMlp,LEARNED_OUTPUT_WIDTH,binary_output_logits};
+use crate::learned_output::{BinaryLoss,KnownBinaryTargets,LearnedOutputDropout,LearnedOutputMlp,LEARNED_OUTPUT_WIDTH,binary_output_logits,output_row_logits_with_dropout};
 
 pub const FACT_ENTROPY_FEATURES:usize=11;
 pub const FACT_ENERGY_TERMS:usize=5;
@@ -69,7 +69,22 @@ impl FactOutputDecider {
     pub fn forward(&self,features:&FactOutputFeatures)->Tensor<1> {
         let rows=features.rows();let device=features.query_hidden.device();
         if rows==0 {return Tensor::zeros([0],&device);}
-        binary_output_logits(&self.mlp,&self.output,features.detached_tensor(self.hidden,self.relations))
+        binary_output_logits(&self.mlp,&self.output,self.prepare_features(features))
+    }
+    /// Pack and detach known rows immediately, so retaining rounds does not retain feature graphs.
+    pub fn prepare_features(&self,features:&FactOutputFeatures)->Tensor<2> {
+        features.detached_tensor(self.hidden,self.relations)
+    }
+    /// Batch post-rollout known rows without retaining gradients through any Fact input.
+    /// Draws were captured in their original per-round execution buckets, before the duplicate head.
+    pub fn forward_rounds(&self,rounds:Vec<Tensor<2>>,draw:&LearnedOutputDropout)->Tensor<1> {
+        assert!(!rounds.is_empty());
+        let width=fact_output_feature_width(self.hidden,self.relations);
+        for round in &rounds {assert_eq!(round.dims()[1],width);}
+        let rows=rounds.iter().map(|round|round.dims()[0]).sum::<usize>();
+        let input=Tensor::cat(rounds,0);
+        let input=if input.device().is_autodiff() {input.inner().autodiff()}else{input};
+        output_row_logits_with_dropout(&self.mlp,&self.output,input,draw).reshape([rows])
     }
     pub fn probabilities(&self,features:&FactOutputFeatures)->Tensor<1> {sigmoid(self.forward(features))}
     /// Unknown rows are removed before any feature concatenation or neural forward.
@@ -216,5 +231,32 @@ mod tests {
         absent!(model.mlp.second_norm.gamma.val());absent!(model.mlp.second_norm.beta.as_ref().unwrap().val());
         absent!(model.output.weight.val());absent!(model.output.bias.as_ref().unwrap().val());
         assert!(features.query_hidden.grad(&gradients).is_none());
+    }
+    #[test]
+    fn a5_fact_posthoc_packed_rows_exclude_unknown_features_and_detach_all_inputs_cpu() {
+        use crate::learned_output::{DocumentRoundReduction,LearnedOutputDropout,output_row_dropout};
+        let device=Device::ndarray().autodiff();let model=FactOutputDecider::new(4,3,&device);
+        let features=features(&device);
+        let targets=KnownBinaryTargets {labels:vec![1.0,f32::NAN],weights:vec![1.0,0.0]}.prepare(&device);
+        let known=features.select(targets.indices.unwrap());
+        let mut rounds=Vec::new();let mut draws=Vec::new();
+        for _ in 0..7 {
+            rounds.push(model.prepare_features(&known));
+            draws.push(output_row_dropout(&model.mlp,&model.output,1,&device));
+        }
+        let logits=model.forward_rounds(rounds,&LearnedOutputDropout::cat(draws));
+        assert_eq!(logits.dims(),[7]);assert!(host(&logits).iter().all(|value|value.is_finite()));
+        let targets=KnownBinaryTargets {labels:vec![1.0;7],weights:vec![1.0;7]}.prepare(&device);
+        let owners=(0..7).map(|round|(round,0,0)).collect::<Vec<_>>();
+        let reduction=DocumentRoundReduction::new(&owners,&[1.0;7],&device);
+        let loss=targets.document_round_bce_soft_f1(logits,&reduction);
+        assert!(host(&loss.total).iter().all(|value|value.is_finite()));
+        let gradients=loss.total.backward();
+        assert!(model.mlp.first.weight.val().grad(&gradients).is_some());
+        assert!(model.output.weight.val().grad(&gradients).is_some());
+        for input in [&features.query_hidden,&features.relation_probabilities,&features.span_probabilities,&features.none_probabilities,
+            &features.byte_probabilities,&features.entropies,&features.local_energy,&features.energy_terms,&features.geometry] {
+            assert!(input.grad(&gradients).is_none(),"all packed Fact fields remain detached, including unknown NaN rows");
+        }
     }
 }

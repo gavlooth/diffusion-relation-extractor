@@ -1,7 +1,7 @@
 //! Shared fixed-width learned output layers, exact known-label losses and link components.
 use burn::nn::{Dropout,DropoutConfig,LayerNorm,LayerNormConfig,Linear,LinearConfig};
 use burn::prelude::*;
-use burn::tensor::{DType,activation::{gelu,sigmoid,softplus}};
+use burn::tensor::{DType,IndexingUpdateOp,activation::{gelu,sigmoid,softplus}};
 use std::sync::LazyLock;
 
 pub const LEARNED_OUTPUT_WIDTH:usize=512;
@@ -35,29 +35,104 @@ impl LearnedOutputMlp {
     }
 }
 
+/// Original execution-tile dropout draws, retained in real-row order for a later batched forward.
+/// Padding is discarded only after drawing; combining rounds never changes device RNG consumption.
+#[derive(Debug,Clone,Default)]
+pub struct LearnedOutputDropout {first:Option<Tensor<2>>,second:Option<Tensor<2>>}
+impl LearnedOutputDropout {
+    pub fn cat(draws:Vec<Self>)->Self {
+        let join=|values:Vec<Option<Tensor<2>>>| {
+            if values.iter().all(Option::is_none) {return None;}
+            assert!(values.iter().all(Option::is_some),"one dropout policy per batched head");
+            Some(Tensor::cat(values.into_iter().map(Option::unwrap).collect(),0))
+        };
+        Self {first:join(draws.iter().map(|draw|draw.first.clone()).collect()),
+            second:join(draws.into_iter().map(|draw|draw.second).collect())}
+    }
+    pub(crate) fn slice(&self,first:usize,end:usize)->Self {
+        let slice=|value:&Option<Tensor<2>>|value.as_ref().map(|value|value.clone().slice([first..end]));
+        Self {first:slice(&self.first),second:slice(&self.second)}
+    }
+    pub(crate) fn padded(&self,rows:usize,execution:usize)->Self {
+        let pad=|value:&Option<Tensor<2>>|value.as_ref().map(|value| {
+            assert_eq!(value.dims(),[rows,LEARNED_OUTPUT_WIDTH]);
+            if rows==execution {value.clone()}else {
+                Tensor::cat(vec![value.clone(),Tensor::zeros([execution-rows,LEARNED_OUTPUT_WIDTH],&value.device())],0)
+            }
+        });
+        Self {first:pad(&self.first),second:pad(&self.second)}
+    }
+}
+impl LearnedOutputMlp {
+    /// Materialize lazy parameters and draw in precisely the ordinary MLP's forward order.
+    pub(crate) fn draw_dropout(&self,rows:usize,device:&Device)->LearnedOutputDropout {
+        let draw=|layer:&Dropout| {
+            if !layer.training.is_enabled()||!device.is_autodiff()||layer.prob==0.0 {return None;}
+            Some(Tensor::<2>::random([rows,LEARNED_OUTPUT_WIDTH],burn::tensor::Distribution::Bernoulli(1.0-layer.prob),
+                (device,self.first.weight.val().dtype())))
+        };
+        let _=self.first.weight.val();let _=self.first.bias.as_ref().map(|bias|bias.val());
+        let _=self.first_norm.gamma.val();let _=self.first_norm.beta.as_ref().map(|beta|beta.val());
+        let first=draw(&self.first_dropout);
+        let _=self.second.weight.val();let _=self.second.bias.as_ref().map(|bias|bias.val());
+        let _=self.second_norm.gamma.val();let _=self.second_norm.beta.as_ref().map(|beta|beta.val());
+        LearnedOutputDropout {first,second:draw(&self.second_dropout)}
+    }
+    pub(crate) fn forward_from_first_linear_with_dropout(&self,first:Tensor<2>,draw:&LearnedOutputDropout)->Tensor<2> {
+        let apply=|input:Tensor<2>,mask:&Option<Tensor<2>>,layer:&Dropout|match mask {
+            Some(mask)=>(input*mask.clone())*(1.0/(1.0-layer.prob)),None=>input,
+        };
+        let hidden=apply(self.first_norm.forward(gelu(first)),&draw.first,&self.first_dropout);
+        apply(self.second_norm.forward(gelu(self.second.forward(hidden))),&draw.second,&self.second_dropout)
+    }
+}
+
+/// Capture the exact former row-bucket draws before executing another head or refinement round.
+pub fn output_row_dropout(mlp:&LearnedOutputMlp,output:&Linear,rows:usize,device:&Device)->LearnedOutputDropout {
+    // The ordinary scorer reads the output width before entering its first MLP tile.
+    if rows>0 {let _=output.weight.val();}
+    let mut draws=Vec::with_capacity(rows.div_ceil(LEARNED_OUTPUT_CHUNK));
+    for first in (0..rows).step_by(LEARNED_OUTPUT_CHUNK) {
+        let real=(rows-first).min(LEARNED_OUTPUT_CHUNK);
+        draws.push(mlp.draw_dropout(output_row_bucket(real),device).slice(0,real));
+        let _=output.weight.val();let _=output.bias.as_ref().map(|bias|bias.val());
+    }
+    LearnedOutputDropout::cat(draws)
+}
+
 pub fn output_row_bucket(rows:usize)->usize {
     assert!(rows<=LEARNED_OUTPUT_CHUNK);
     rows.max(1).next_power_of_two()
 }
 /// Keep the MLP and its projection on execution row buckets, then remove padding before any loss.
 pub fn output_row_logits(mlp:&LearnedOutputMlp,output:&Linear,input:Tensor<2>)->Tensor<2> {
+    output_row_logits_impl(mlp,output,input,None)
+}
+pub fn output_row_logits_with_dropout(mlp:&LearnedOutputMlp,output:&Linear,input:Tensor<2>,draw:&LearnedOutputDropout)->Tensor<2> {
+    output_row_logits_impl(mlp,output,input,Some(draw))
+}
+fn output_row_logits_impl(mlp:&LearnedOutputMlp,output:&Linear,input:Tensor<2>,draw:Option<&LearnedOutputDropout>)->Tensor<2> {
     let [rows,width]=input.dims();let device=input.device();let columns=output.weight.val().dims()[1];
     if rows==0 {return Tensor::zeros([0,columns],&device);}
-    let score=|tile:Tensor<2>| {
+    let score=|tile:Tensor<2>,first:usize| {
         let count=tile.dims()[0];let bucket=output_row_bucket(count);
         debug_assert!(count>0&&count<=bucket&&bucket<=LEARNED_OUTPUT_CHUNK,"output tile rows outside execution bucket");
         debug_assert_eq!(tile.dims()[1],width,"output tile feature width");
         let tile=if count==bucket {tile}else{Tensor::cat(vec![tile,Tensor::zeros([bucket-count,width],&device)],0)};
-        let logits=output.forward(mlp.forward(tile));
+        let hidden=match draw {
+            Some(draw)=>mlp.forward_from_first_linear_with_dropout(mlp.first.forward(tile),&draw.slice(first,first+count).padded(count,bucket)),
+            None=>mlp.forward(tile),
+        };
+        let logits=output.forward(hidden);
         debug_assert_eq!(logits.dims(),[bucket,columns],"output tile projection shape");
         if count==bucket {logits}else{logits.slice([0..count])}
     };
-    if rows<=LEARNED_OUTPUT_CHUNK {return score(input);}
+    if rows<=LEARNED_OUTPUT_CHUNK {return score(input,0);}
     let mut outputs=Vec::with_capacity(rows.div_ceil(LEARNED_OUTPUT_CHUNK));
     for first in (0..rows).step_by(LEARNED_OUTPUT_CHUNK) {
         let end=(first+LEARNED_OUTPUT_CHUNK).min(rows);
         debug_assert!(first<end&&end<=rows&&end-first<=LEARNED_OUTPUT_CHUNK,"output tail slice outside source rows");
-        outputs.push(score(input.clone().slice([first..end])));
+        outputs.push(score(input.clone().slice([first..end]),first));
     }
     Tensor::cat(outputs,0)
 }
@@ -144,6 +219,61 @@ pub fn binary_bce_soft_f1(logits:Tensor<1>,targets:&KnownBinaryTargets)->BinaryL
     let prepared=targets.prepare(&logits.device());
     if prepared.count==0 {let zero=zero_loss(logits);BinaryLoss {bce:zero.clone(),soft_f1:zero.clone(),total:zero}}
     else {prepared.bce_soft_f1(prepared.select_logits(logits))}
+}
+
+/// Compact live document/round segments. Empty rounds contribute neither a denominator nor a graph.
+/// Row losses are already weighted; each document first averages its live rounds, then documents sum.
+pub struct DocumentRoundReduction {
+    groups:Tensor<1,Int>,row_scale:Tensor<1>,round_scale:Tensor<1>,count:usize,
+}
+impl DocumentRoundReduction {
+    /// Owners are `(round, row, document)` in the known-row order used by the forward.
+    pub fn new(owners:&[(usize,usize,usize)],weights:&[f32],device:&Device)->Self {
+        use std::collections::BTreeMap;
+        assert_eq!(owners.len(),weights.len());
+        let mut mass=BTreeMap::<(usize,usize,usize),f32>::new();
+        for (&owner,&weight) in owners.iter().zip(weights) {
+            assert!(weight.is_finite()&&weight>0.0,"grouped losses accept only known positive-weight rows");
+            *mass.entry(owner).or_default()+=weight;
+        }
+        let mut live=BTreeMap::<(usize,usize),usize>::new();
+        for &(_,row,document) in mass.keys() {*live.entry((row,document)).or_default()+=1;}
+        let ids=mass.keys().copied().enumerate().map(|(id,owner)|(owner,id)).collect::<BTreeMap<_,_>>();
+        let groups=owners.iter().map(|owner|ids[owner] as i32).collect::<Vec<_>>();
+        let row_scale=owners.iter().map(|owner|1.0/mass[owner]/live[&(owner.1,owner.2)] as f32).collect::<Vec<_>>();
+        let round_scale=mass.keys().map(|&(_,row,document)|1.0/live[&(row,document)] as f32).collect::<Vec<_>>();
+        Self {groups:crate::plan::int(groups,[owners.len()],device),
+            row_scale:crate::plan::float(row_scale,[owners.len()],device),
+            round_scale:crate::plan::float(round_scale,[mass.len()],device),count:mass.len()}
+    }
+    pub fn mean_sum(&self,weighted_rows:Tensor<1>)->Tensor<1> {
+        assert_eq!(weighted_rows.dims(),self.row_scale.dims());
+        if self.count==0 {return zero_loss(weighted_rows);}
+        (weighted_rows*self.row_scale.clone()).sum()
+    }
+    fn sum_groups(&self,values:Tensor<1>)->Tensor<1> {
+        Tensor::zeros([self.count],&values.device()).select_assign(0,self.groups.clone(),values,IndexingUpdateOp::Add)
+    }
+}
+impl PreparedBinaryTargets {
+    pub fn document_round_bce(&self,known_logits:Tensor<1>,reduction:&DocumentRoundReduction)->Tensor<1> {
+        assert_eq!(known_logits.dims(),[self.count]);
+        if self.count==0 {return zero_loss(known_logits);}
+        let logits=known_logits.cast(DType::F32);
+        reduction.mean_sum((softplus(logits.clone(),1.0)-logits*self.labels.clone())*self.weights.clone())
+    }
+    pub fn document_round_bce_soft_f1(&self,known_logits:Tensor<1>,reduction:&DocumentRoundReduction)->BinaryLoss {
+        assert_eq!(known_logits.dims(),[self.count]);
+        if self.count==0 {let zero=zero_loss(known_logits);return BinaryLoss {bce:zero.clone(),soft_f1:zero.clone(),total:zero};}
+        let bce=self.document_round_bce(known_logits.clone(),reduction);
+        let probability=sigmoid(known_logits.cast(DType::F32));
+        let true_positive=reduction.sum_groups(probability.clone()*self.labels.clone()*self.weights.clone());
+        let predicted=reduction.sum_groups(probability*self.weights.clone());
+        let gold=reduction.sum_groups(self.labels.clone()*self.weights.clone());
+        let soft_f1=((true_positive*2.0+1e-7)/(predicted+gold+1e-7)).neg()+1.0;
+        let soft_f1=(soft_f1*reduction.round_scale.clone()).sum();
+        BinaryLoss {total:bce.clone()+soft_f1.clone(),bce,soft_f1}
+    }
 }
 
 /// Exact entropy on nonnegative mass: zero terms and their adjoints are zero, without clipping positive mass.
@@ -344,6 +474,142 @@ mod tests {
             let probability=if value>=0.0 {1.0/(1.0+(-value).exp())}else{value.exp()/(1.0+value.exp())};
             let expected=(probability-f64::from(labels[i]))/6.0;
             assert!(gradient[i].is_finite()&&(f64::from(gradient[i])-expected).abs()<1e-6,"BCE gradient {} != {expected}",gradient[i]);
+        }
+    }
+    fn grouped_binary_f64_reference(device:&Device) {
+        use std::collections::BTreeMap;
+        // Unequal packed documents, a missing middle round, an unknown-only document and empty rows.
+        let owners=[(0,0,0),(0,0,1),(0,0,1),(0,2,0),(1,0,0),(1,0,0),(2,0,1),(2,0,1),(2,0,1),(2,3,0)];
+        let raw=[-1000.0f32,0.0,4.0,f32::NAN,-2.0,1.0,-4.0,2.0,1000.0,f32::NAN];
+        let labels=[1.0f32,0.0,1.0,f32::NAN,0.0,1.0,1.0,0.0,0.0,f32::NAN];
+        let weights=[0.5f32,1.0,0.25,0.0,2.0,1.0,0.5,1.0,0.25,0.0];
+        let targets=KnownBinaryTargets {labels:labels.to_vec(),weights:weights.to_vec()}.prepare(device);
+        let known=weights.iter().enumerate().filter_map(|(row,&weight)|(weight>0.0).then_some(row)).collect::<Vec<_>>();
+        let reduction=DocumentRoundReduction::new(&known.iter().map(|&row|owners[row]).collect::<Vec<_>>(),
+            &known.iter().map(|&row|weights[row]).collect::<Vec<_>>(),device);
+        let leaf=Tensor::<1>::from_data(TensorData::new(raw.to_vec(),[raw.len()]),device).require_grad();
+        let loss=targets.document_round_bce_soft_f1(targets.select_logits(leaf.clone()),&reduction);
+        let mut groups=BTreeMap::<(usize,usize,usize),[f64;5]>::new();
+        for &row in &known {
+            let x=f64::from(raw[row]);let y=f64::from(labels[row]);let w=f64::from(weights[row]);
+            let p=if x>=0.0 {1.0/(1.0+(-x).exp())}else{x.exp()/(1.0+x.exp())};
+            let group=groups.entry(owners[row]).or_default();
+            group[0]+=(x.max(0.0)-x*y+(-x.abs()).exp().ln_1p())*w;
+            group[1]+=w;group[2]+=p*y*w;group[3]+=p*w;group[4]+=y*w;
+        }
+        let mut live=BTreeMap::<(usize,usize),usize>::new();
+        for &(_,row,document) in groups.keys() {*live.entry((row,document)).or_default()+=1;}
+        let mut expected_bce=0.0;let mut expected_soft=0.0;let mut expected_gradient=vec![0.0;raw.len()];
+        for (&(_,row,document),&[bce,mass,tp,predicted,gold]) in &groups {
+            let rounds=live[&(row,document)] as f64;
+            expected_bce+=bce/mass/rounds;expected_soft+=(1.0-(2.0*tp+1e-7)/(predicted+gold+1e-7))/rounds;
+        }
+        for &row in &known {
+            let [_,mass,tp,predicted,gold]=groups[&owners[row]];let x=f64::from(raw[row]);let y=f64::from(labels[row]);
+            let w=f64::from(weights[row]);let rounds=live[&(owners[row].1,owners[row].2)] as f64;
+            let p=if x>=0.0 {1.0/(1.0+(-x).exp())}else{x.exp()/(1.0+x.exp())};
+            let denominator=predicted+gold+1e-7;
+            expected_gradient[row]=(w*(p-y)/mass
+                +w*((2.0*tp+1e-7)-2.0*y*denominator)/denominator.powi(2)*p*(1.0-p))/rounds;
+        }
+        // No host synchronization until after backward, including CUDA fusion execution.
+        let gradients=loss.total.clone().backward();
+        for (actual,expected) in [(host(&loss.bce)[0],expected_bce),(host(&loss.soft_f1)[0],expected_soft),
+            (host(&loss.total)[0],expected_bce+expected_soft)] {
+            assert!(actual.is_finite()&&(f64::from(actual)-expected).abs()<=3e-5+2e-6*expected.abs(),"{actual} != {expected}");
+        }
+        let actual=host(&leaf.grad(&gradients).unwrap());
+        for (row,(&actual,&expected)) in actual.iter().zip(&expected_gradient).enumerate() {
+            assert!(actual.is_finite()&&(f64::from(actual)-expected).abs()<3e-6,"grouped row {row}: {actual} != {expected}");
+            if weights[row]==0.0 {assert_eq!(actual,0.0);}
+        }
+        let empty_targets=KnownBinaryTargets::default().prepare(device);
+        let empty=Tensor::<1>::zeros([0],device).require_grad();
+        let reduction=DocumentRoundReduction::new(&[],&[],device);
+        let zero=empty_targets.document_round_bce_soft_f1(empty.clone(),&reduction);
+        assert_eq!(host(&zero.total),vec![0.0]);
+        let anchor=Tensor::<1>::ones([1],device).require_grad();let gradients=(zero.total+anchor).backward();
+        assert!(empty.grad(&gradients).is_none(),"empty heads must remain outside optimizer gradients");
+    }
+    #[test]
+    fn a5_grouped_binary_unequal_documents_missing_rounds_unknown_and_empty_f64_cpu() {
+        grouped_binary_f64_reference(&Device::ndarray().autodiff());
+    }
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn a5_grouped_binary_unequal_documents_missing_rounds_unknown_and_empty_f64_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        grouped_binary_f64_reference(&dre_core::gpu_device().autodiff());
+    }
+
+    #[test]
+    fn a5_posthoc_dropout_preserves_interleaved_round_masks_rng_outputs_and_gradients_cpu() {
+        // Global ndarray RNG must be isolated from every other test, including parameter initialization.
+        const CHILD:&str="DRE_HEAD_DROPOUT_TEST";
+        let name=concat!(module_path!(),"::a5_posthoc_dropout_preserves_interleaved_round_masks_rng_outputs_and_gradients_cpu")
+            .strip_prefix(concat!(env!("CARGO_CRATE_NAME"),"::")).unwrap();
+        if std::env::var(CHILD).as_deref()!=Ok(name) {
+            let status=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact",name,"--nocapture","--test-threads=1"]).env(CHILD,name).status().unwrap();
+            assert!(status.success());return;
+        }
+        use burn::module::{ModuleVisitor,Param};
+        struct Collect<'a> {gradients:&'a burn::tensor::Gradients,values:Vec<Option<Vec<f32>>>}
+        impl ModuleVisitor for Collect<'_> {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+                self.values.push(param.val().grad(self.gradients).map(|value|value.to_data().try_to_vec_as::<f32>().unwrap()));
+            }
+        }
+        let device=Device::ndarray().autodiff();
+        for probability in [0.0,0.1] {
+            let evaluate=|batched:bool| {
+                device.seed(510729);
+                let mut first=LearnedOutputMlp::new(4,&device);let first_output=LinearConfig::new(512,1).init(&device);
+                let mut second=LearnedOutputMlp::new(4,&device);let second_output=LinearConfig::new(512,1).init(&device);
+                first.first_dropout.prob=probability;first.second_dropout.prob=probability;
+                second.first_dropout.prob=probability;second.second_dropout.prob=probability;
+                let mut inputs=[Vec::new(),Vec::new()];let mut draws=[Vec::new(),Vec::new()];let mut outputs=[Vec::new(),Vec::new()];
+                for (round,counts) in [[3,1],[0,3],[129,5],[1,0]].into_iter().enumerate() {
+                    for (head,rows) in counts.into_iter().enumerate() {
+                        if rows==0 {continue;}
+                        let input=Tensor::<2>::from_data(TensorData::new((0..rows*4).map(|index|
+                            ((index*7+round*3+head)%31) as f32/23.0-0.5).collect::<Vec<_>>(),[rows,4]),&device).require_grad();
+                        let (mlp,output)=if head==0 {(&first,&first_output)}else{(&second,&second_output)};
+                        if batched {draws[head].push(output_row_dropout(mlp,output,rows,&device));}
+                        else {outputs[head].push(binary_output_logits(mlp,output,input.clone()));}
+                        inputs[head].push(input);
+                    }
+                }
+                if batched {
+                    for head in 0..2 {
+                        let (mlp,output)=if head==0 {(&first,&first_output)}else{(&second,&second_output)};
+                        let input=Tensor::cat(inputs[head].clone(),0);let rows=input.dims()[0];
+                        outputs[head].push(output_row_logits_with_dropout(mlp,output,input,
+                            &LearnedOutputDropout::cat(std::mem::take(&mut draws[head]))).reshape([rows]));
+                    }
+                }
+                let outputs=outputs.map(|values|Tensor::cat(values,0));
+                let next=host(&Tensor::<1>::random([19],burn::tensor::Distribution::Uniform(0.0,1.0),&device));
+                let values=outputs.clone().map(|value|host(&value));
+                let gradients=(outputs[0].clone().square().mean()+outputs[1].clone().square().mean()).backward();
+                let mut collected=Collect {gradients:&gradients,values:Vec::new()};
+                first.visit(&mut collected);first_output.visit(&mut collected);second.visit(&mut collected);second_output.visit(&mut collected);
+                let input_gradients=inputs.into_iter().flatten().map(|input|Some(input.grad(&gradients).unwrap()
+                    .to_data().try_to_vec_as::<f32>().unwrap())).collect::<Vec<_>>();
+                (values,next,collected.values,input_gradients)
+            };
+            let expected=evaluate(false);let actual=evaluate(true);
+            assert_eq!(actual.1,expected.1,"original padded draw consumption must survive round batching");
+            for (actual,expected) in actual.0.iter().zip(&expected.0) {for (&actual,&expected) in actual.iter().zip(expected) {
+                assert!(actual.is_finite()&&(actual-expected).abs()<=3e-5+3e-4*expected.abs(),"{actual} != {expected}");
+            }}
+            for (actual,expected) in actual.2.iter().chain(&actual.3).zip(expected.2.iter().chain(&expected.3)) {
+                assert_eq!(actual.is_some(),expected.is_some());
+                if let (Some(actual),Some(expected))=(actual,expected) {for (&actual,&expected) in actual.iter().zip(expected) {
+                    assert!(actual.is_finite()&&(actual-expected).abs()<=5e-5+8e-4*expected.abs(),"{actual} != {expected}");
+                }}
+            }
         }
     }
 }

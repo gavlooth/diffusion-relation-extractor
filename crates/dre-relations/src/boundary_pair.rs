@@ -1,14 +1,15 @@
 //! Jointly learned choice among top-eight source boundaries and an explicit NONE option.
 //!
-//! Source projections are shared across options and refinement rounds. The option MLP keeps
-//! its original padded execution shape and both dropout draws; only the following shared
-//! attention linears fold role/option axes into one GEMM. With 128 roles their operands are
-//! `[8320,512] @ [512,512]`, rather than a broadcast `[128,65,512] @ [1,512,512]`.
-//! Training can request logits without decoding; inference retains the complete span readout.
+//! Source projections are shared across options and refinement rounds. Ordinary scoring retains
+//! its per-round padded execution. Post-rollout span training packs only known roles across
+//! retained rounds, replaying both original padded dropout draws (including unused predictions).
+//! Shared attention linears fold role/option axes into one GEMM. With 128 roles their operands
+//! are `[8320,512] @ [512,512]`, not broadcast `[128,65,512] @ [1,512,512]`.
+//! Training omits unused decoding; inference retains the complete span readout.
 use burn::nn::{Embedding, EmbeddingConfig, LayerNorm, LayerNormConfig, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::{log_softmax, softmax};
-use crate::learned_output::{LearnedOutputMlp, LEARNED_OUTPUT_WIDTH, probability_entropy, zero_loss};
+use crate::learned_output::{LearnedOutputDropout,LearnedOutputMlp, LEARNED_OUTPUT_WIDTH, probability_entropy, zero_loss};
 use crate::plan::{boolean, float, int, raw_covers_to_tokens,source_union_missing};
 use crate::pointer::{debug_assert_index_bounds, PointerEndpoint, PointerHead, PointerState, PointerStepOutput, SourcePointerContext, SourceToken};
 use crate::commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTICS};
@@ -719,6 +720,76 @@ impl BoundaryPairScorer {
         candidates.output(self.forward_logits(candidates,score_gradients,Some(source)))
     }
 
+    /// Post-rollout training rows from all retained span rounds, in round/known-role order.
+    /// Prediction-only logits/readouts are unused here, but their original dropout draws are retained.
+    pub fn supervised_round_logits(&self,rounds:&[BoundaryCandidates],targets:&[BoundaryTargets],
+        source:Option<&BoundarySourceProjection>)->Tensor<2> {
+        assert_eq!(rounds.len(),targets.len());
+        let device=rounds.first().expect("a retained boundary round").query.device();
+        let fresh_source=if source.is_none() {self.prepare_source_projection(rounds,targets.iter().any(|target|target.count>0))}else{None};
+        let source=source.or(fresh_source.as_ref());
+        let mut projections=Vec::with_capacity(rounds.len());let mut rows=Vec::new();let mut draws=Vec::new();
+        for (round,(candidates,targets)) in rounds.iter().zip(targets).enumerate() {
+            assert_eq!(targets.score_gradients.len(),candidates.scored_roles.len());
+            let known=targets.score_gradients.iter().enumerate().filter_map(|(row,&known)|known.then_some(row)).collect::<Vec<_>>();
+            projections.push(if known.is_empty() {None}else {
+                let query=candidates.query.clone().select(0,int(known.iter().map(|&row|row as i32).collect(),[known.len()],&device));
+                Some(match source {
+                    Some(source)=>self.project_query(query,source.clone(),
+                        source_prefix(source.interior.clone().mask_fill(candidates.interior_projection_missing.clone(),0.0))),
+                    None=>self.project_first(query,candidates.source_with_dummy()
+                        .mask_fill(candidates.source_projection_missing.clone(),0.0),candidates.interior_source()),
+                })
+            });
+            for first in (0..known.len()).step_by(TILE) {
+                let real=(known.len()-first).min(TILE);
+                draws.push(self.draw_compare_dropout(real.next_power_of_two(),&device).slice(0,real*65));
+            }
+            // The former forward scored unknown roles without gradients after the known roles.
+            // Keep both original padded Bernoulli draws even though no consumer needs those logits.
+            let predictions=candidates.scored_roles.len()-known.len();
+            for first in (0..predictions).step_by(TILE) {
+                let real=(predictions-first).min(TILE);
+                let _=self.draw_compare_dropout(real.next_power_of_two(),&device);
+            }
+            rows.extend(known.into_iter().enumerate().map(|(compact,row)|(round,row,compact)));
+        }
+        if rows.is_empty() {return Tensor::zeros([0,65],&device);}
+        let draw=LearnedOutputDropout::cat(draws);let mut logits=Vec::with_capacity(rows.len().div_ceil(TILE));
+        for first in (0..rows.len()).step_by(TILE) {
+            let end=(first+TILE).min(rows.len());let real=end-first;let execution=real.next_power_of_two();
+            let mut inputs=Vec::new();let mut outside=Vec::with_capacity(execution*65);let mut cursor=first;
+            while cursor<end {
+                let round=rows[cursor].0;let mut next=cursor+1;
+                while next<end&&rows[next].0==round {next+=1;}
+                let selected=rows[cursor..next].iter().map(|&(_,row,_)|row).collect::<Vec<_>>();
+                let queries=rows[cursor..next].iter().map(|&(_,_,compact)|compact).collect::<Vec<_>>();
+                let candidates=&rounds[round];
+                inputs.push(self.option_first(candidates,projections[round].as_ref().expect("known round projection"),
+                    &selected,&queries,selected.len(),true));
+                for row in selected {outside.extend(candidates.valid[row].iter().map(|&valid|!valid));}
+                cursor=next;
+            }
+            if execution>real {inputs.push(Tensor::zeros([(execution-real)*65,LEARNED_OUTPUT_WIDTH],&device));}
+            for _ in real..execution {outside.extend((0..65).map(|option|option!=64));}
+            let input=if inputs.len()==1 {inputs.pop().unwrap()}else{Tensor::cat(inputs,0)};
+            let draw=draw.slice(first*65,end*65).padded(real*65,execution*65);
+            logits.push(self.compare_options_impl(input,boolean(outside,[execution,65],&device),Some(&draw)).0.slice([0..real]));
+        }
+        if logits.len()==1 {logits.pop().unwrap()}else{Tensor::cat(logits,0)}
+    }
+
+    fn draw_compare_dropout(&self,roles:usize,device:&Device)->LearnedOutputDropout {
+        let draw=self.mlp.draw_dropout(roles*65,device);
+        // Match lazy initialization between the second dropout and the next original tile.
+        for layer in [&self.attention_query,&self.attention_key,&self.attention_value,&self.attention_output] {
+            let _=layer.weight.val();let _=layer.bias.as_ref().map(|bias|bias.val());
+        }
+        let _=self.attention_norm.gamma.val();let _=self.attention_norm.beta.as_ref().map(|beta|beta.val());
+        let _=self.score_projection.weight.val();let _=self.score_projection.bias.as_ref().map(|bias|bias.val());
+        draw
+    }
+
     /// Execute every score/dropout call in its original order, without decoding unused outputs.
     pub fn forward_logits(&self,candidates:&BoundaryCandidates,score_gradients:&[bool],
         source:Option<&BoundarySourceProjection>)->Tensor<2> {
@@ -773,36 +844,11 @@ impl BoundaryPairScorer {
             "boundary flattened option indices must fit i32");
         debug_assert_eq!(candidates.source_indices.dims(),[candidates.scored_roles.len()*65,2]);
         debug_assert_eq!(candidates.interior_indices.dims(),candidates.source_indices.dims());
-        let score_input=|value:Tensor<2>| {
-            if score_gradients||!device.is_autodiff() {value} else {value.inner().autodiff()}
-        };
-        let token_logp=score_input(candidates.token_logp.clone());
-        let byte_probability=score_input(candidates.byte_probability.clone());
         let mut logits=Vec::with_capacity(n.div_ceil(TILE));
         for begin in (0..n).step_by(TILE) {
             let end=(begin+TILE).min(n);let real=end-begin;let execution=real.next_power_of_two();
-            let count=execution*65;let real_count=real*65;
-            let row_index=int(rows[begin..end].iter().map(|&row|row as i32).collect(),[real],&device);
-            let flat_index=int(rows[begin..end].iter().flat_map(|&row|(row*65..(row+1)*65).map(|index|index as i32)).collect(),[real_count],&device);
-            let pad_float=|value:Tensor<2>| {
-                if real==execution {return value;}let width=value.dims()[1];
-                Tensor::cat(vec![value,Tensor::zeros([count-real_count,width],&device)],0)
-            };
-            let pad_int=|value:Tensor<2,Int>| {
-                if real==execution {return value;}let width=value.dims()[1];
-                Tensor::cat(vec![value,Tensor::zeros([count-real_count,width],&device)],0)
-            };
-            let indices=pad_int(candidates.source_indices.clone().select(0,flat_index.clone()));
-            let interior_indices=pad_int(candidates.interior_indices.clone().select(0,flat_index.clone()));
-            let widths=pad_float(candidates.widths.clone().select(0,flat_index.clone())).clamp_min(1.0);
-            let queries=projection.query.clone().select(0,row_index);
-            let queries=if real==execution {queries} else {Tensor::cat(vec![queries,Tensor::zeros([execution-real,LEARNED_OUTPUT_WIDTH],&device)],0)};
-            let none=Tensor::<1,Int>::arange(0..65,&device).equal_elem(64).float().reshape([1,65,1]).expand([execution,65,1]).reshape([count,1]);
-            let buckets=pad_int(candidates.width_buckets.clone().select(0,flat_index.clone()).reshape([real_count,1]));
-            let scalars=Tensor::cat(vec![pad_float(token_logp.clone().select(0,flat_index.clone())),
-                pad_float(byte_probability.clone().select(0,flat_index)),none],1);
-            let first=projection.options(queries,indices,interior_indices,widths,buckets,scalars);
-            let mut outside=Vec::with_capacity(count);
+            let first=self.option_first(candidates,projection,&rows[begin..end],&rows[begin..end],execution,score_gradients);
+            let mut outside=Vec::with_capacity(execution*65);
             for &row in &rows[begin..end] {outside.extend(candidates.valid[row].iter().map(|&value|!value));}
             for _ in real..execution {outside.extend((0..65).map(|option|option!=64));}
             logits.push(self.compare_options(first,boolean(outside,[execution,65],&device)).0.slice([0..real,0..65]));
@@ -810,11 +856,45 @@ impl BoundaryPairScorer {
         if logits.len()==1 {logits.pop().unwrap()} else {Tensor::cat(logits,0)}
     }
 
+    fn option_first(&self,candidates:&BoundaryCandidates,projection:&BoundaryFirstProjection,rows:&[usize],
+        query_rows:&[usize],execution:usize,score_gradients:bool)->Tensor<2> {
+        let real=rows.len();let count=execution*65;let real_count=real*65;let device=candidates.query.device();
+        let score_input=|value:Tensor<2>| {
+            if score_gradients||!device.is_autodiff() {value} else {value.inner().autodiff()}
+        };
+        let row_index=int(query_rows.iter().map(|&row|row as i32).collect(),[real],&device);
+        let flat_index=int(rows.iter().flat_map(|&row|(row*65..(row+1)*65).map(|index|index as i32)).collect(),[real_count],&device);
+        let pad_float=|value:Tensor<2>| {
+            if real==execution {return value;}let width=value.dims()[1];
+            Tensor::cat(vec![value,Tensor::zeros([count-real_count,width],&device)],0)
+        };
+        let pad_int=|value:Tensor<2,Int>| {
+            if real==execution {return value;}let width=value.dims()[1];
+            Tensor::cat(vec![value,Tensor::zeros([count-real_count,width],&device)],0)
+        };
+        let indices=pad_int(candidates.source_indices.clone().select(0,flat_index.clone()));
+        let interior_indices=pad_int(candidates.interior_indices.clone().select(0,flat_index.clone()));
+        let widths=pad_float(candidates.widths.clone().select(0,flat_index.clone())).clamp_min(1.0);
+        let queries=projection.query.clone().select(0,row_index);
+        let queries=if real==execution {queries} else {Tensor::cat(vec![queries,Tensor::zeros([execution-real,LEARNED_OUTPUT_WIDTH],&device)],0)};
+        let none=Tensor::<1,Int>::arange(0..65,&device).equal_elem(64).float().reshape([1,65,1]).expand([execution,65,1]).reshape([count,1]);
+        let buckets=pad_int(candidates.width_buckets.clone().select(0,flat_index.clone()).reshape([real_count,1]));
+        let scalars=Tensor::cat(vec![pad_float(score_input(candidates.token_logp.clone()).select(0,flat_index.clone())),
+            pad_float(score_input(candidates.byte_probability.clone()).select(0,flat_index)),none],1);
+        projection.options(queries,indices,interior_indices,widths,buckets,scalars)
+    }
+
     /// All neural comparisons share one execution row shape; roles never attend to another role.
     fn compare_options(&self,first:Tensor<2>,outside:Tensor<2,Bool>)->(Tensor<2>,Tensor<3>) {
+        self.compare_options_impl(first,outside,None)
+    }
+
+    fn compare_options_impl(&self,first:Tensor<2>,outside:Tensor<2,Bool>,draw:Option<&LearnedOutputDropout>)->(Tensor<2>,Tensor<3>) {
         let rows=outside.dims()[0];
-        let hidden=self.mlp.forward_from_first_linear(first).reshape([rows,65,512])
-            .mask_fill(outside.clone().unsqueeze_dim::<3>(2),0.0);
+        let hidden=match draw {
+            Some(draw)=>self.mlp.forward_from_first_linear_with_dropout(first,draw),
+            None=>self.mlp.forward_from_first_linear(first),
+        }.reshape([rows,65,512]).mask_fill(outside.clone().unsqueeze_dim::<3>(2),0.0);
         let split=|value:Tensor<3>|value.reshape([rows,65,4,128]).swap_dims(1,2);
         let q=split(row_linear(&self.attention_query,hidden.clone()));
         let k=split(row_linear(&self.attention_key,hidden.clone()));
@@ -876,12 +956,26 @@ impl BoundaryTargets {
     pub fn known_row_losses(&self,logits:&Tensor<2>)->Tensor<1> {
         debug_assert_eq!(logits.dims(),[self.score_gradients.len(),65]);
         debug_assert_eq!(self.rows.dims(),[self.count]);
-        let logits=logits.clone().select(0,self.rows.clone());
+        self.known_logits_losses(logits.clone().select(0,self.rows.clone()))
+    }
+    fn known_logits_losses(&self,logits:Tensor<2>)->Tensor<1> {
         // Equivalent source coordinates form one gold-span event, not competing target classes.
         let logs=log_softmax(logits,1).mask_fill(self.labels.clone().equal_elem(0.0),f32::NEG_INFINITY);
         let maximum=logs.clone().max_dim(1);
         let log_event=(logs-maximum.clone()).exp().sum_dim(1).log()+maximum;
         log_event.reshape([self.count]).neg()*self.weights.clone()
+    }
+    /// One union-event graph over all known rows; no per-document label or log-softmax copies.
+    pub fn round_row_losses(rounds:&[Self],known_logits:Tensor<2>)->Tensor<1> {
+        let count=rounds.iter().map(|round|round.count).sum::<usize>();
+        assert_eq!(known_logits.dims(),[count,65]);
+        if count==0 {return Tensor::zeros([0],&known_logits.device());}
+        let labels=Tensor::cat(rounds.iter().filter(|round|round.count>0).map(|round|round.labels.clone()).collect(),0);
+        let weights=Tensor::cat(rounds.iter().filter(|round|round.count>0).map(|round|round.weights.clone()).collect(),0);
+        let logs=log_softmax(known_logits,1).mask_fill(labels.equal_elem(0.0),f32::NEG_INFINITY);
+        let maximum=logs.clone().max_dim(1);
+        let log_event=(logs-maximum.clone()).exp().sum_dim(1).log()+maximum;
+        log_event.reshape([count]).neg()*weights
     }
 }
 
@@ -1091,6 +1185,95 @@ mod tests {
         let annotations=StepOutput{relation:Tensor::zeros([3,4,3],device),evidence_start:Tensor::zeros([3,4,8],device),evidence_end:Tensor::zeros([3,4,8],device)};
         (BoundaryPairScorer::new(4,device),head,context,state,PointerStepOutput{annotations,pointers,hidden},source)
     }
+    #[test]
+    fn a5_boundary_posthoc_rounds_match_reference_dropout_rng_outputs_and_all_gradients_cpu() {
+        if isolated_rng_test(concat!(module_path!(),"::a5_boundary_posthoc_rounds_match_reference_dropout_rng_outputs_and_all_gradients_cpu")) {return;}
+        use std::collections::BTreeMap;
+        use burn::module::{ModuleVisitor,Param};
+        use crate::learned_output::DocumentRoundReduction;
+        struct Collect<'a> {gradients:&'a burn::tensor::Gradients,values:Vec<Option<Vec<f32>>>}
+        impl ModuleVisitor for Collect<'_> {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+                self.values.push(param.val().grad(self.gradients).map(|value|host_float(&value)));
+            }
+        }
+        let device=Device::ndarray().autodiff();
+        for (dropout,missing_round) in [(0.0,1),(0.1,1),(0.1,0)] {
+            let evaluate=|batched:bool| {
+                device.seed(740195);
+                let (mut scorer,head,context,state,step,source)=fixture(&device);
+                scorer.mlp.first_dropout.prob=dropout;scorer.mlp.second_dropout.prob=dropout;
+                let mut candidates=Vec::new();let mut targets=Vec::new();let mut round_inputs=Vec::new();
+                let mut host_weights=Vec::new();let mut owners=Vec::new();let mut weights=Vec::new();
+                for round in 0..3 {
+                    let mut step=step.clone();
+                    step.hidden=(step.hidden+round as f64*0.03).inner().autodiff().require_grad();
+                    round_inputs.push(step.hidden.clone());
+                    let candidate=scorer.candidates(&head,&context,&state,&step,&factorized_log_marginals(&step),None);
+                    let gold=vec![BoundaryGold::None;candidate.owners.len()];
+                    let round_weights=candidate.owners.iter().enumerate().map(|(role,owner)| {
+                        if round==missing_round||(round==0&&owner.row==1)||(round==2&&owner.document==0&&owner.row==0)||role==3 {0.0}
+                        else if role%2==0 {0.5}else{1.0}
+                    }).collect::<Vec<_>>();
+                    let target=BoundaryTargets::new(&candidate,&gold,&round_weights,&device).unwrap();
+                    for (&full,&known) in candidate.scored_roles.iter().zip(&target.score_gradients) {
+                        if known {let owner=candidate.owners[full];owners.push((round,owner.row,owner.document));weights.push(round_weights[full]);}
+                    }
+                    candidates.push(candidate);targets.push(target);host_weights.push(round_weights);
+                }
+                assert_eq!(targets[missing_round].count,0,"a fully missing round still consumes its original prediction dropout");
+                let projection=scorer.prepare_source_projection(&candidates,true).unwrap();
+                let (logits,loss)=if batched {
+                    let logits=scorer.supervised_round_logits(&candidates,&targets,Some(&projection));
+                    let reduction=DocumentRoundReduction::new(&owners,&weights,&device);
+                    let loss=reduction.mean_sum(BoundaryTargets::round_row_losses(&targets,logits.clone()));
+                    (logits,loss)
+                }else{
+                    let mut known=Vec::new();let mut documents=BTreeMap::<(usize,usize),(Tensor<1>,usize)>::new();
+                    for round in 0..3 {
+                        let candidate=&candidates[round];
+                        let logits=scorer.forward_logits(candidate,&targets[round].score_gradients,Some(&projection));
+                        if targets[round].count>0 {known.push(logits.clone().select(0,targets[round].rows.clone()));}
+                        let gold=vec![BoundaryGold::None;candidate.owners.len()];
+                        let live=candidate.scored_roles.iter().zip(&targets[round].score_gradients).filter_map(|(&full,&known)| {
+                            let owner=candidate.owners[full];known.then_some((owner.row,owner.document))
+                        }).collect::<std::collections::BTreeSet<_>>();
+                        for document in live {
+                            let weights=candidate.owners.iter().zip(&host_weights[round]).map(|(owner,&weight)|
+                                if (owner.row,owner.document)==document {weight}else{0.0}).collect::<Vec<_>>();
+                            let target=BoundaryTargets::new(candidate,&gold,&weights,&device).unwrap();
+                            let entry=documents.entry(document).or_insert_with(||(Tensor::zeros([1],&device),0));
+                            entry.0=entry.0.clone()+target.loss_logits(&logits);entry.1+=1;
+                        }
+                    }
+                    (Tensor::cat(known,0),documents.into_values().fold(Tensor::zeros([1],&device),|sum,(loss,count)|sum+loss/count as f64))
+                };
+                let next=host_float(&Tensor::<1>::random([23],Distribution::Uniform(0.0,1.0),&device));
+                let gradients=loss.clone().backward();let mut collected=Collect {gradients:&gradients,values:Vec::new()};
+                scorer.visit(&mut collected);
+                let inputs=std::iter::once(source.grad(&gradients).map(|value|host_float(&value)))
+                    .chain(round_inputs.iter().map(|input|input.grad(&gradients).map(|value|host_float(&value)))).collect::<Vec<_>>();
+                (host_float(&logits),host_float(&loss)[0],next,collected.values,inputs)
+            };
+            let expected=evaluate(false);let actual=evaluate(true);
+            assert_eq!(actual.2,expected.2,"prediction-only and padded-role draw consumption must remain exact");
+            assert!((actual.1-expected.1).abs()<=3e-5+2e-4*expected.1.abs());
+            for (&actual,&expected) in actual.0.iter().zip(&expected.0) {
+                if expected.is_finite() {assert!(actual.is_finite()&&(actual-expected).abs()<=3e-5+3e-4*expected.abs());}
+                else {assert_eq!(actual,expected);}
+            }
+            for (actual,expected) in actual.3.iter().chain(&actual.4).zip(expected.3.iter().chain(&expected.4)) {
+                assert_eq!(actual.is_some(),expected.is_some(),"retained gradient presence");
+                if let (Some(actual),Some(expected))=(actual,expected) {
+                    assert_eq!(actual.len(),expected.len());
+                    for (&actual,&expected) in actual.iter().zip(expected) {
+                        assert!(actual.is_finite()&&(actual-expected).abs()<=8e-5+1e-3*expected.abs(),"{actual} != {expected}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn boundary_source_projection_reuse_matches_three_round_values_gradients_and_dropout_cpu() {
         if isolated_rng_test(concat!(module_path!(),"::boundary_source_projection_reuse_matches_three_round_values_gradients_and_dropout_cpu")) {return;}
