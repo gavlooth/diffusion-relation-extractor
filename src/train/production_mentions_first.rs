@@ -121,6 +121,14 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         },
         Err(error)=>return Err(error.to_string()),
     };
+    #[cfg(test)]
+    if std::env::var("DRE_DIAG_STOP_AFTER_MENTION_BANK").is_ok_and(|value|value=="1") {
+        eprintln!("{}",serde_json::json!({"kind":"mention_bank_decisions",
+            "mentions":&bank.mentions,"entities":&bank.entities,"counts":&bank.counts,
+            "limit":config.mentions_first.max_predicted_entities}));
+        eprintln!("{}",serde_json::json!({"kind":"mention_bank_diagnostic_complete","exit_code":77}));
+        std::process::exit(77);
+    }
     phase("a5_linking_predicted_bank",device,||serde_json::json!({"union_mentions_before_cap":bank.counts.union,
         "head_only_before_cap":bank.counts.head_only,"retained_only_before_cap":bank.counts.retained_only,
         "overlap_before_cap":bank.counts.overlap,"linked_entities_before_cap":bank.counts.linked_entities,
