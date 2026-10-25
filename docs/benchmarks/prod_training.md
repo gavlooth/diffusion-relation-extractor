@@ -54,19 +54,44 @@ normalization, dropout/corruption draw order and masks remain unchanged. Dispatc
 still has its ordinary compilation/autotuning/allocation behavior on cold paths.
 The helper adds no GPU-completion wait or backing-page cleanup.
 
-**Verification remains pending; no performance improvement or deployment is claimed.**
-The new ignored CUDA consumer regression in the existing root library test binary,
-`train::production_loop::source_training::learned_heads::tests::gpu_cuda_publication_drains_lazy_work_and_keeps_shared_gradients`, observes
-an actual kernel dispatch before any result read, then checks shared-consumer
-values and gradients across repeated publication and intermediate drops. It is
-not a timing-based asynchrony proof. Run it with `DRE_TEST_GPU=1`, CUDA enabled,
-`--ignored --exact --test-threads=1`. Consolidated verification must also retain
-the existing head/energy value, gradient and RNG oracles and real recorded micro0,
-then compare matched warm short/dense Nsight captures, including kernel+memcpy
-idle-union intervals and absence of new synchronization/readbacks. Fusion cuts
-can change kernel grouping, so exact decision/RNG checks and existing numerical
-tolerances remain required. Training must not be replaced before the copied
-latest-checkpoint optimizer-update and deployment gates pass.
+**Deployed from original checkpoint 9161; three finite live updates observed.**
+Five targeted CPU contracts passed, including metadata/cache invalidation, energy
+values/gradients/RNG and conservative lazy-index cache reservation. The publication
+consumer regression and six inherited independent CUDA oracles each passed fresh
+and warm (fourteen executions). The publication test observes dispatch before a
+tensor read and checks shared-consumer values/gradients; it is not a timing-based
+proof of asynchronous overlap.
+
+The user then requested direct deployment and ordinary live measurement rather than
+the remaining offline queue. The in-flight recorded-microbatch replay was canceled,
+not failed. No completed micro0 gradient comparison, copied-checkpoint optimizer
+trial, or matched short/dense profiler comparison was obtained for this revision.
+
+Runtime source: `81dd6fe2`. Trainer SHA256:
+`9deaa355cc6f35bbc5f01fca91430bfaf8528669ed05421ee662021a203b4dba`.
+Normal resume retained options, model, sampling/selection policy, LR schedule,
+memory limits and the eight-document cap. Previous `964f2c56` trainer and original
+checkpoint remain available for rollback.
+
+| Live step | Startup condition | Seconds | Tokens | Query slots | Microbatches |
+|---|---|---:|---:|---:|---:|
+| 9162 | First process, fresh cache namespace | 402.978 | 8,065 | 27,798 | 7 |
+| 9163 | Subsequent update | 93.324 | 7,969 | 28,139 | 4 |
+| 9164 | Subsequent update | 108.319 | 8,024 | 30,972 | 5 |
+
+All three had finite losses/gradient norms, no gradient retry and zero service
+restarts. Checkpoint 9164 was saved; the watchdog resumed after the first finite
+checkpoint. Native reserved/pool peak reached 79,642,023,424 bytes against the
+unchanged 80 GB allocation limit.
+
+The user observed worse utilization islands and explicitly requested no revert
+while the run settled. No rollback or restart occurred; automatic rollback was
+disabled. These are different workloads, and a cold namespace alone does not prove
+JIT caused the initial delay. Neither a speed-up nor an idle-fraction improvement
+has been established. The bounded three-update observer finished; ordinary
+production metrics continue without additional profiling or synchronizing probes.
+Evidence: `runs/exp/submit-host-verify-20261025/`, and local
+`~/.cache/dre-submit-host/deployment/{result.json,live-updates.json}`.
 
 ## Retained-head batching and circuit-message fusion, 25 October 2026
 
