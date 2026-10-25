@@ -349,10 +349,30 @@ fn boundary_document_losses(candidates:&dre_relations::boundary_pair::BoundaryCa
         }));
     }
     let (documents,indices,reduction)=document_rows(&owners,&device);
-    let logs=burn::tensor::activation::log_softmax(logits.clone().select(0,Tensor::from_data(TensorData::new(rows,[targets.count]),&device)),1)
-        .mask_fill(Tensor::<2>::from_data(TensorData::new(labels,[targets.count,65]),&device).equal_elem(0.0),f32::NEG_INFINITY);
-    let maximum=logs.clone().max_dim(1);
-    let terms=((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([targets.count]).neg();
+    let row_terms=|selected:Tensor<2>,labels:Vec<f32>,count:usize| {
+        let logs=burn::tensor::activation::log_softmax(selected,1)
+            .mask_fill(Tensor::<2>::from_data(TensorData::new(labels,[count,65]),&device).equal_elem(0.0),f32::NEG_INFINITY);
+        let maximum=logs.clone().max_dim(1);
+        ((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([count]).neg()
+    };
+    static DOCUMENT_SHAPES:std::sync::LazyLock<bool>=std::sync::LazyLock::new(||
+        std::env::var("DRE_DIAG_BOUNDARY_DOCUMENT_SHAPES").as_deref()==Ok("1"));
+    let terms=if *DOCUMENT_SHAPES {
+        let mut groups=BTreeMap::<(usize,usize),Vec<usize>>::new();
+        for (position,&owner) in owners.iter().enumerate() {groups.entry(owner).or_default().push(position);}
+        let mut chunks=Vec::with_capacity(groups.len());let mut inverse=vec![0i32;targets.count];let mut cursor=0;
+        for positions in groups.into_values() {
+            let count=positions.len();
+            let selected=Tensor::<1,Int>::from_data(TensorData::new(
+                positions.iter().map(|&position|rows[position]).collect::<Vec<_>>(),[count]),&device);
+            let local_labels=positions.iter().flat_map(|&position|labels[position*65..(position+1)*65].iter().copied()).collect();
+            chunks.push(row_terms(logits.clone().select(0,selected),local_labels,count));
+            for position in positions {inverse[position]=cursor as i32;cursor+=1;}
+        }
+        Tensor::cat(chunks,0).select(0,Tensor::<1,Int>::from_data(TensorData::new(inverse,[targets.count]),&device))
+    }else {
+        row_terms(logits.clone().select(0,Tensor::from_data(TensorData::new(rows,[targets.count]),&device)),labels,targets.count)
+    };
     let mass=Tensor::from_data(TensorData::new(mass,[targets.count]),&device);
     let losses=reduction.sum((terms*mass.clone()).select(0,indices.clone()))/reduction.sum(mass.select(0,indices));
     Ok(documents.into_iter().enumerate().map(|(row,document)|(document,losses.clone().slice([row..row+1]))).collect())
