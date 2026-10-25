@@ -15,6 +15,83 @@ mod refinement_rng;
 #[path="production_mentions_first.rs"]
 mod mentions_first;
 
+#[cfg(test)]
+pub(super) mod boundary_rows {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::LazyLock;
+
+    pub(crate) struct RowBatch {
+        round:Option<usize>,provided:bool,logits:Tensor<2>,terms:Option<Tensor<1>>,
+        rows:Vec<i32>,labels:Vec<f32>,weights:Vec<f32>,owners:Vec<(usize,usize)>,
+    }
+    struct Capture {step:usize,round:Option<usize>,provided:bool,batches:Vec<RowBatch>}
+    thread_local! {static CAPTURE:RefCell<Option<Capture>>=const {RefCell::new(None)};}
+    fn enabled()->bool {
+        static ENABLED:LazyLock<bool>=LazyLock::new(||
+            std::env::var("DRE_DIAG_BOUNDARY_ROWS").as_deref()==Ok("1"));
+        *ENABLED
+    }
+    pub(crate) fn begin(step:usize,micro:usize) {
+        if !enabled() {return;}
+        CAPTURE.with(|capture|*capture.borrow_mut()=if micro==0 {
+            Some(Capture {step,round:None,provided:false,batches:Vec::new()})
+        }else{None});
+    }
+    pub(crate) fn set_round(round:Option<usize>,provided:bool) {
+        if !enabled() {return;}
+        CAPTURE.with(|capture|if let Some(capture)=capture.borrow_mut().as_mut() {
+            capture.round=round;capture.provided=provided;
+        });
+    }
+    pub(crate) fn prepare(logits:&Tensor<2>,rows:&[i32],labels:&[f32],weights:&[f32],owners:&[(usize,usize)])->Option<RowBatch> {
+        if !enabled() {return None;}
+        CAPTURE.with(|capture|capture.borrow().as_ref().map(|capture|RowBatch {
+            round:capture.round,provided:capture.provided,logits:logits.clone(),terms:None,
+            rows:rows.to_vec(),labels:labels.to_vec(),weights:weights.to_vec(),owners:owners.to_vec(),
+        }))
+    }
+    pub(crate) fn finish(batch:Option<RowBatch>,terms:&Tensor<1>) {
+        let Some(mut batch)=batch else {return;};batch.terms=Some(terms.clone());
+        CAPTURE.with(|capture|capture.borrow_mut().as_mut().expect("active boundary capture").batches.push(batch));
+    }
+    fn log_sum_exp(values:impl Iterator<Item=f64>)->f64 {
+        let values=values.collect::<Vec<_>>();
+        if values.iter().any(|value|value.is_nan()) {return f64::NAN;}
+        let maximum=values.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+        if !maximum.is_finite() {return maximum;}
+        maximum+values.iter().map(|value|(value-maximum).exp()).sum::<f64>().ln()
+    }
+    pub(crate) fn after_backward() {
+        if !enabled() {return;}
+        let Some(capture)=CAPTURE.with(|capture|capture.borrow_mut().take()) else {return;};
+        for batch in capture.batches {
+            // Holding existing handles adds no forward op or read. Downloads happen only here.
+            let logits=batch.logits.to_data().try_to_vec_as::<f32>().expect("boundary diagnostic logits");
+            let terms=batch.terms.expect("boundary diagnostic row losses").to_data().try_to_vec_as::<f32>()
+                .expect("boundary diagnostic row losses");
+            let rows=batch.rows.iter().enumerate().map(|(index,&row)| {
+                let values=&logits[row as usize*65..(row as usize+1)*65];
+                let labels=&batch.labels[index*65..(index+1)*65];
+                let denominator=log_sum_exp(values.iter().copied().map(f64::from));
+                let event=log_sum_exp(values.iter().zip(labels).filter_map(|(&value,&label)|
+                    (label!=0.0).then_some(f64::from(value))));
+                let oracle=denominator-event;let actual=f64::from(terms[index]);
+                let number=gradient_diagnostics::diagnostic_number;
+                json!({"scored_row":row,"owner":batch.owners[index],"weight":batch.weights[index],
+                    "loss":number(actual),"f64_nll":number(oracle),"error":number(actual-oracle),
+                    "finite_options":values.iter().filter(|value|value.is_finite()).count(),
+                    "nan_options":values.iter().filter(|value|value.is_nan()).count(),
+                    "gold_options":labels.iter().filter(|&&label|label!=0.0).count(),
+                    "gold_neg_inf":values.iter().zip(labels).filter(|&(&value,&label)|label!=0.0&&value==f32::NEG_INFINITY).count()})
+            }).collect::<Vec<_>>();
+            eprintln!("{}",json!({"kind":"boundary_row_oracle","step":capture.step,"microbatch":0,
+                "round":batch.round,"provided":batch.provided,"known_rows":batch.rows.len(),
+                "input_rows":logits.len()/65,"rows":rows}));
+        }
+    }
+}
+
 
 pub(super) const JOINT_METRIC_ROUNDS:usize=10;
 pub(super) const JOINT_METRIC_WIDTH:usize=6;

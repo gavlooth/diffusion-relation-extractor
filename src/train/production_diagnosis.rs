@@ -349,6 +349,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 poison_cubecl_pool(&device, poison_mib);
                 dre_core::profile::memory_phase("replay_microbatch_begin",&device,||json!({"batch_hash":hash,"microbatch":micro,
                     "placement":physical.placement,"tokens_per_row":physical.tokens}).to_string());
+                super::source_training::boundary_rows::begin(step,micro);
                 let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device).unwrap();
                 let readback_profile=profile::begin("replay_loss_readbacks",profile::Context {step:Some(step),micro:Some(micro),..Default::default()});
                 let (loss,weighted_loss)=gradient_diagnostics::replay_objective(objective,component).unwrap();
@@ -358,6 +359,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 if !loss.is_tracked() {recovery.leave();continue;}
                 let backward_profile=profile::begin("replay_backward",profile::Context {step:Some(step),micro:Some(micro),..Default::default()});
                 let fresh=GradientsParams::from_grads(loss.backward(),&model);
+                super::source_training::boundary_rows::after_backward();
                 profile::finish(backward_profile,|buffers|buffers.gradients(&model,&fresh));
                 dre_core::profile::memory_phase("replay_backward",&device,||json!({}).to_string());
                 let accumulate_profile=profile::begin("replay_accumulate",profile::Context {step:Some(step),micro:Some(micro),..Default::default()});

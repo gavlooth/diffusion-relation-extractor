@@ -181,6 +181,8 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
         "selected_span_features":boundary.selected_span_features.dims()}));
     let boundary_profile=profile::begin("boundary_pair_loss",profile::Context {supervised:Some(boundary_targets.count),..profile_context});
     let boundary_loss=if a5 {
+        #[cfg(test)]
+        super::boundary_rows::set_round(a5_round,provided);
         document_losses[0]=boundary_document_losses(&candidates,&boundary_targets,&gold,&weights,&boundary)?;
         sum_document_losses(&document_losses[0],&device)
     }else if boundary_targets.count==0 {Tensor::zeros([1],&device)}else{boundary_targets.loss(&boundary)};
@@ -349,10 +351,14 @@ fn boundary_document_losses(candidates:&dre_relations::boundary_pair::BoundaryCa
         }));
     }
     let (documents,indices,reduction)=document_rows(&owners,&device);
+    #[cfg(test)]
+    let diagnostic=super::boundary_rows::prepare(logits,&rows,&labels,&mass,&owners);
     let logs=burn::tensor::activation::log_softmax(logits.clone().select(0,Tensor::from_data(TensorData::new(rows,[targets.count]),&device)),1)
         .mask_fill(Tensor::<2>::from_data(TensorData::new(labels,[targets.count,65]),&device).equal_elem(0.0),f32::NEG_INFINITY);
     let maximum=logs.clone().max_dim(1);
     let terms=((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([targets.count]).neg();
+    #[cfg(test)]
+    super::boundary_rows::finish(diagnostic,&terms);
     let mass=Tensor::from_data(TensorData::new(mass,[targets.count]),&device);
     let losses=reduction.sum((terms*mass.clone()).select(0,indices.clone()))/reduction.sum(mass.select(0,indices));
     Ok(documents.into_iter().enumerate().map(|(row,document)|(document,losses.clone().slice([row..row+1]))).collect())
