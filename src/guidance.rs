@@ -8,19 +8,77 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use crate::{config::RelationExtractorConfig, model::RelationExtractor};
 use std::collections::VecDeque;
-use std::sync::LazyLock;
+use std::sync::{Arc,LazyLock};
 use parking_lot::Mutex;
 
+/// One immutable ontology identity and combined hard solver per preparation scope. Pair-chain
+/// graphs share this value; their changing live rows must still run context-dependent masks.
+pub(crate) struct PreparedOntology {
+    pub(crate) solver:ConstraintSolver,
+    identity:Option<Arc<[u8]>>,
+}
+impl PreparedOntology {
+    pub(crate) fn new(config:&RelationExtractorConfig)->Result<Self,String>{
+        let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,
+            &config.ontology.labels,config.no_relation_label())?;
+        let identity=if config.guidance.energy_enabled {
+            Some(Arc::from(serde_json::to_vec(&(&config.guidance.constraint_specs,&config.ontology.labels,
+                config.no_relation_label())).map_err(|error|error.to_string())?.into_boxed_slice()))
+        }else{None};
+        Ok(Self{solver,identity})
+    }
+}
+
+struct SoftTemplateDocument {
+    flats:Box<[usize]>,slots:Box<[ConstraintSlot]>,entities:Box<[EntityFacts]>,
+}
+struct SoftTemplateKey {
+    ontology:Arc<[u8]>,documents:Box<[SoftTemplateDocument]>,shape:[usize;3],device:String,
+}
+impl SoftTemplateKey {
+    fn matches<T:AsRef<[EntityFacts]>>(&self,ontology:&Arc<[u8]>,
+        documents:&[(Vec<usize>,Vec<ConstraintSlot>,T)],shape:[usize;3],device:&str)->bool{
+        self.shape==shape&&self.device==device
+            &&(Arc::ptr_eq(&self.ontology,ontology)||self.ontology==*ontology)
+            &&self.documents.len()==documents.len()
+            &&self.documents.iter().zip(documents).all(|(cached,(flats,slots,entities))|
+                cached.flats.as_ref()==flats.as_slice()&&cached.slots.as_ref()==slots.as_slice()
+                    &&cached.entities.as_ref()==entities.as_ref())
+    }
+    fn new<T:AsRef<[EntityFacts]>>(ontology:Arc<[u8]>,
+        documents:&[(Vec<usize>,Vec<ConstraintSlot>,T)],shape:[usize;3],device:String)->Self{
+        let documents=documents.iter().map(|(flats,slots,entities)|SoftTemplateDocument{
+            flats:flats.clone().into_boxed_slice(),slots:slots.clone().into_boxed_slice(),
+            entities:entities.as_ref().to_vec().into_boxed_slice(),
+        }).collect::<Vec<_>>().into_boxed_slice();
+        Self{ontology,documents,shape,device}
+    }
+    fn bytes(&self)->usize{
+        // Count all resident key payloads, conservatively charging a shared ontology in full
+        // for every entry. Boxed axes have exact lengths; strings/type vectors retain capacity.
+        std::mem::size_of::<Self>()+2*std::mem::size_of::<usize>()+self.ontology.len()+self.device.capacity()
+            +self.documents.len()*std::mem::size_of::<SoftTemplateDocument>()
+            +self.documents.iter().map(|document|{
+                document.flats.len()*std::mem::size_of::<usize>()
+                    +document.slots.len()*std::mem::size_of::<ConstraintSlot>()
+                    +document.entities.len()*std::mem::size_of::<EntityFacts>()
+                    +document.entities.iter().map(|entity|entity.id.capacity()
+                        +entity.canonical_id.as_ref().map_or(0,String::capacity)
+                        +entity.types.capacity()*std::mem::size_of::<String>()
+                        +entity.types.iter().map(String::capacity).sum::<usize>()).sum::<usize>()
+            }).sum::<usize>()
+    }
+}
 struct SoftTemplate {
-    key:Vec<u8>,factors:SoftConstraintFactors,bytes:usize,
+    key:SoftTemplateKey,factors:SoftConstraintFactors,bytes:usize,
 }
 static SOFT_TEMPLATES: LazyLock<Mutex<VecDeque<SoftTemplate>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 const SOFT_TEMPLATE_BYTES: usize = 256 * 1024 * 1024;
 
-fn insert_soft_template(cache:&mut VecDeque<SoftTemplate>,key:Vec<u8>,factors:&SoftConstraintFactors) {
+fn insert_soft_template(cache:&mut VecDeque<SoftTemplate>,key:SoftTemplateKey,factors:&SoftConstraintFactors) {
     // Clones may populate lazy incident indices later; eviction must subtract the same snapshot.
-    let bytes=key.len()+factors.index_bytes();
+    let bytes=key.bytes()+factors.index_bytes();
     if bytes>SOFT_TEMPLATE_BYTES {return;}
     let mut used:usize=cache.iter().map(|entry|entry.bytes).sum();
     while used+bytes>SOFT_TEMPLATE_BYTES||cache.len()>=16 {
@@ -29,17 +87,17 @@ fn insert_soft_template(cache:&mut VecDeque<SoftTemplate>,key:Vec<u8>,factors:&S
     cache.push_back(SoftTemplate {key,factors:factors.clone(),bytes});
 }
 
-fn soft_templates(config: &RelationExtractorConfig,
-    documents: &[(Vec<usize>,Vec<ConstraintSlot>,Vec<EntityFacts>)], shape: [usize;3],
+fn soft_templates<T:AsRef<[EntityFacts]>>(config: &RelationExtractorConfig,ontology:&PreparedOntology,
+    documents: &[(Vec<usize>,Vec<ConstraintSlot>,T)], shape: [usize;3],
     device: &Device) -> Result<SoftConstraintFactors,String> {
     if !config.guidance.energy_enabled {
         return Ok(SoftConstraintFactors::new(&[],documents.len(),shape.iter().product(),device));
     }
-    let key = serde_json::to_vec(&(&config.guidance.constraint_specs,&config.ontology.labels,
-        config.no_relation_label(),documents,shape,format!("{device:?}"))).map_err(|e|e.to_string())?;
+    let identity=ontology.identity.as_ref().expect("enabled prepared ontology identity");
+    let device_key=format!("{device:?}");
     {
         let mut cache = SOFT_TEMPLATES.lock();
-        if let Some(index) = cache.iter().position(|entry| entry.key == key) {
+        if let Some(index) = cache.iter().position(|entry| entry.key.matches(identity,documents,shape,&device_key)) {
             let entry = cache.remove(index).expect("soft template cache position");
             let result = entry.factors.clone();
             cache.push_back(entry);
@@ -47,14 +105,13 @@ fn soft_templates(config: &RelationExtractorConfig,
         }
     }
     let mut terms = Vec::new();
-    if config.guidance.energy_enabled {
-        for (d,(flats,slots,entities)) in documents.iter().enumerate() {
-            for spec in &config.guidance.constraint_specs {
-                terms.extend(spec.soft_factors(slots,entities,&config.ontology.labels,config.no_relation_label(),flats,d)?);
-            }
+    for (d,(flats,slots,entities)) in documents.iter().enumerate() {
+        for spec in &config.guidance.constraint_specs {
+            terms.extend(spec.soft_factors(slots,entities.as_ref(),&config.ontology.labels,config.no_relation_label(),flats,d)?);
         }
     }
     let result = SoftConstraintFactors::new(&terms,documents.len(),shape.iter().product(),device);
+    let key=SoftTemplateKey::new(identity.clone(),documents,shape,device_key);
     insert_soft_template(&mut SOFT_TEMPLATES.lock(),key,&result);
     Ok(result)
 }
@@ -67,29 +124,45 @@ pub(crate) struct OutputHeadGraph {
 
 /// Pre-link graph metadata for the shared training/inference output-head features. Proposed
 /// endpoint instances are not merged here; supplied entity clusters remain observed inputs.
-pub(crate) fn output_head_graph(config:&RelationExtractorConfig,plan:&SlotPlan,
+pub(crate) fn output_head_graph(config:&RelationExtractorConfig,ontology:&PreparedOntology,plan:&SlotPlan,
     pairs:&[Option<(usize,usize)>],facts:&[Vec<Vec<EntityFacts>>],device:&Device)->Result<OutputHeadGraph,String>{
     let topology=EnergyTopology::from_resolved_pairs(plan,pairs,device);
-    let r=config.ontology.labels.len();let nr=config.no_relation_label();
+    let r=config.ontology.labels.len();
     let mut allowed_positive=vec![vec![false;r];plan.batch()*plan.slots_per_row()];
-    let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,nr)?;
-    let mut documents=Vec::with_capacity(topology.documents.len());
-    for &(row,document) in &topology.documents{
-        let entities=facts.get(row).and_then(|documents|documents.get(document)).ok_or("missing output-head facts")?.clone();
-        let mut flats=Vec::new();let mut slots=Vec::new();
-        for (query,_) in plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document){
-            let flat=row*plan.slots_per_row()+query;
-            if let Some((subject,object))=pairs[flat]{
-                if subject>=entities.len()||object>=entities.len(){return Err("output-head pair has missing entity facts".into());}
-                flats.push(flat);slots.push(ConstraintSlot{subject,object});
-            }
-        }
-        let masks=solver.allowed_positive_labels(&slots,&entities)?;
+    let documents=constraint_documents(plan,Some(pairs),facts)?;
+    for (flats,slots,entities) in &documents{
+        let masks=ontology.solver.allowed_positive_labels(slots,entities)?;
         for (&flat,mask) in flats.iter().zip(masks){allowed_positive[flat]=mask;}
-        documents.push((flats,slots,entities));
     }
-    let factors=soft_templates(config,&documents,[plan.batch(),plan.slots_per_row(),r],device)?;
+    let factors=soft_templates(config,ontology,&documents,[plan.batch(),plan.slots_per_row(),r],device)?;
     Ok(OutputHeadGraph{topology,factors,allowed_positive})
+}
+
+/// Borrow immutable facts while preparing a graph. SlotPlan keeps each document contiguous,
+/// so this visits each real slot once instead of scanning the full row for every document.
+fn constraint_documents<'a>(plan:&SlotPlan,pairs:Option<&[Option<(usize,usize)>]>,facts:&'a [Vec<Vec<EntityFacts>>])
+    ->Result<Vec<(Vec<usize>,Vec<ConstraintSlot>,&'a [EntityFacts])>,String>{
+    let mut documents=Vec::new();
+    let missing_document=if pairs.is_some(){"missing output-head facts"}else{"missing guidance document facts"};
+    let missing_entity=if pairs.is_some(){"output-head pair has missing entity facts"}else{"missing guidance entity facts"};
+    for (row,queries) in plan.rows().iter().enumerate(){
+        let mut query=0;
+        while query<queries.len(){
+            let document=queries[query].document;
+            let entities=facts.get(row).and_then(|docs|docs.get(document)).ok_or(missing_document)?.as_slice();
+            let mut flats=Vec::new();let mut slots=Vec::new();
+            while query<queries.len()&&queries[query].document==document{
+                let slot=&queries[query];let flat=row*plan.slots_per_row()+query;
+                if let Some((subject,object))=pairs.map_or(Some((slot.subject,slot.object)),|pairs|pairs[flat]){
+                    if subject>=entities.len()||object>=entities.len(){return Err(missing_entity.into());}
+                    flats.push(flat);slots.push(ConstraintSlot{subject,object});
+                }
+                query+=1;
+            }
+            documents.push((flats,slots,entities));
+        }
+    }
+    Ok(documents)
 }
 
 /// Frozen per-namespace definitions are copied into config.json, so checkpoint execution does
@@ -161,27 +234,19 @@ impl GuidanceContext {
         soft_energy:bool,device:&Device)->Result<Self,String>{
         let topology=EnergyTopology::from_plan(plan,device);
         let r=config.ontology.labels.len(); let shape=[plan.batch(),plan.slots_per_row(),r];
-        let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,config.no_relation_label())?;
-        let mut documents=Vec::new(); let mut mask:Option<Vec<f32>>=None;
-        for &(row,document) in &topology.documents {
-            let entities=facts.get(row).and_then(|docs|docs.get(document)).ok_or("missing guidance document facts")?.clone();
-            let mut flats=Vec::new();let mut slots=Vec::new();
-            for (k,slot) in plan.rows()[row].iter().enumerate().filter(|(_,s)|s.document==document) {
-                let flat=row*shape[1]+k;
-                let (subject,object)=(slot.subject,slot.object);
-                if subject>=entities.len()||object>=entities.len(){return Err("missing guidance entity facts".into());}
-                flats.push(flat);slots.push(ConstraintSlot{subject,object});
-            }
-            for (&flat,allowed) in flats.iter().zip(solver.allowed_labels(&slots,&entities)){
+        let ontology=PreparedOntology::new(config)?;
+        let documents=constraint_documents(plan,None,facts)?;let mut mask:Option<Vec<f32>>=None;
+        for (flats,slots,entities) in &documents {
+            for (&flat,allowed) in flats.iter().zip(ontology.solver.allowed_labels(slots,entities)){
                 for (label,allowed) in allowed.into_iter().enumerate(){
                     if !allowed{mask.get_or_insert_with(||vec![0.0;shape.iter().product()])[flat*r+label]=f32::NEG_INFINITY;}
                 }
             }
-            documents.push((flats,slots,entities));
         }
-        let soft_factors=if soft_energy {soft_templates(config,&documents,shape,device)?}
+        let soft_factors=if soft_energy {soft_templates(config,&ontology,&documents,shape,device)?}
             else {SoftConstraintFactors::new(&[],documents.len(),shape.iter().product(),device)};
-        Ok(Self{topology,soft_factors,solver,documents,mask:mask.map(|values|Tensor::from_data(TensorData::new(values,shape),device)),shape})
+        let documents=documents.into_iter().map(|(flats,slots,entities)|(flats,slots,entities.to_vec())).collect();
+        Ok(Self{topology,soft_factors,solver:ontology.solver,documents,mask:mask.map(|values|Tensor::from_data(TensorData::new(values,shape),device)),shape})
     }
     /// Full-state derivative includes stopped neighbors; only selected active output logits are
     /// changed. The normal update performs softmax once, at its configured temperature.
@@ -300,12 +365,11 @@ impl GuidanceContext {
 }
 
 pub fn unknown_facts(plan:&SlotPlan)->Vec<Vec<Vec<EntityFacts>>>{
-    plan.rows().iter().enumerate().map(|(row,_)|{
-        let mut docs=Vec::new();let mut document=0;
-        while plan.try_document_range(row,document).is_some(){
-            let count=plan.rows()[row].iter().filter(|s|s.document==document).map(|s|s.subject.max(s.object)+1).max().unwrap_or(0);
-            docs.push((0..count).map(|i|EntityFacts{id:format!("e{i}"),canonical_id:None,types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false}).collect());document+=1;
-        }docs
+    plan.rows().iter().enumerate().map(|(row,slots)|{
+        let mut counts=vec![0;plan.documents_in_row(row)];
+        for slot in slots {counts[slot.document]=counts[slot.document].max(slot.subject.max(slot.object)+1);}
+        counts.into_iter().map(|count|(0..count).map(|i|EntityFacts{id:format!("e{i}"),
+            canonical_id:None,types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false}).collect()).collect()
     }).collect()
 }
 
@@ -321,6 +385,20 @@ fn splice_unknown_relation_context(gold:&mut [f32],posterior:&[f32],known:&[bool
     for (slot,&known) in known.iter().enumerate() {
         if !known {gold[slot*labels..(slot+1)*labels].copy_from_slice(&posterior[slot*labels..(slot+1)*labels]);}
     }
+}
+
+/// Ranking consumes only topology and soft factors, never GuidanceContext's posterior mask or
+/// terminal solver. Keep compilation and fact/index validation, but do not allocate/evaluate
+/// an unused hard mask or clone the unknown entity metadata into a terminal context.
+fn energy_training_graph(config:&RelationExtractorConfig,plan:&SlotPlan,device:&Device)
+    ->Result<(EnergyTopology,SoftConstraintFactors),String>{
+    let topology=EnergyTopology::from_plan(plan,device);
+    let ontology=PreparedOntology::new(config)?;
+    let facts=unknown_facts(plan);
+    let documents=constraint_documents(plan,None,&facts)?;
+    let factors=soft_templates(config,&ontology,&documents,
+        [plan.batch(),plan.slots_per_row(),config.ontology.labels.len()],device)?;
+    Ok((topology,factors))
 }
 
 /// One ranking loss per real document in a physical mode, in row/document order. Targets must
@@ -349,6 +427,9 @@ pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtr
     if eligibility.is_some_and(|mask|mask.relation.len()!=b*m){
         return Err("energy relation eligibility shape mismatch".into());
     }
+    // Submit existing GPU work before dense host target preparation; this never waits for it.
+    let device=local_energy.device();
+    dre_core::publish_pending_cuda_work(&device).map_err(|error|format!("publishing energy preparation: {error:?}"))?;
     let mut gold=vec![0.0;b*m*r];
     let mut known=vec![false;b*m];
     for flat in 0..b*m {
@@ -378,9 +459,8 @@ pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtr
             Some(index as i32)
         }else{None}
     }).collect();
-    let device=local_energy.device();
     if active.is_empty(){return Ok(Tensor::zeros([documents],&device));}
-    let context=GuidanceContext::new(config,plan,&unknown_facts(plan),&device)?;
+    let (topology,factors)=energy_training_graph(config,plan,&device)?;
     let (good,bad)=if categorical{
         let gold_labels=(0..b*m).map(|flat|targets.labels(flat)[0] as i32).collect::<Vec<_>>();
         // The corruption law changes one categorical label; padding never contributes a term.
@@ -389,13 +469,13 @@ pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtr
         }).collect::<Vec<_>>();
         let gold=Tensor::<2,Int>::from_data(TensorData::new(gold_labels,[b,m]),&device);
         let negative=Tensor::<2,Int>::from_data(TensorData::new(negative_labels,[b,m]),&device);
-        (energy.forward_projected_categorical_with_factors(local_energy.clone(),gold,&context.topology,&context.soft_factors),
-            energy.forward_projected_categorical_with_factors(local_energy,negative,&context.topology,&context.soft_factors))
+        (energy.forward_projected_categorical_with_factors(local_energy.clone(),gold,&topology,&factors),
+            energy.forward_projected_categorical_with_factors(local_energy,negative,&topology,&factors))
     }else{
         let gold=Tensor::from_data(TensorData::new(gold,[b,m,r]),&device);
         let negative=Tensor::from_data(TensorData::new(negative,[b,m,r]),&device);
-        (energy.forward_projected_with_factors(local_energy.clone(),gold,&context.topology,&context.soft_factors),
-            energy.forward_projected_with_factors(local_energy,negative,&context.topology,&context.soft_factors))
+        (energy.forward_projected_with_factors(local_energy.clone(),gold,&topology,&factors),
+            energy.forward_projected_with_factors(local_energy,negative,&topology,&factors))
     };
     debug_assert_eq!(good.dims(),[documents]);debug_assert_eq!(bad.dims(),[documents]);
     let count=active.len();
@@ -459,18 +539,162 @@ mod diagnostic_tests {
         let factors=SoftConstraintFactors::new(&[
             SoftFactor {document:0,left:1,right:Some(4),feature:1},
         ],1,6,&device);
+        let key=|tag:u8|SoftTemplateKey::new(Arc::from(vec![tag].into_boxed_slice()),&[
+            (vec![0,1],vec![ConstraintSlot{subject:0,object:1}],vec![
+                EntityFacts{id:"entity".into(),canonical_id:Some("Q1".into()),types:vec!["Type".into()],
+                    provenance:TypeProvenance::Provided,types_complete:true},
+            ]),
+        ],[1,2,3],"ndarray".into());
         let mut cache=VecDeque::new();
-        insert_soft_template(&mut cache,vec![0],&factors);
-        let inserted=cache[0].bytes;
+        insert_soft_template(&mut cache,key(0),&factors);
+        let inserted=cache[0].bytes;let key_bytes=cache[0].key.bytes();
         let _=factors.incident_terms(Tensor::ones([1,2,3],&device),Tensor::ones([4],&device));
-        assert!(1+factors.index_bytes()>inserted,"a shared clone must populate actual lazy incident indices");
+        assert!(key_bytes+factors.index_bytes()>inserted,"a shared clone must populate actual lazy incident indices");
         assert_eq!(cache[0].bytes,inserted,"cache accounting must keep the insertion snapshot");
-        for key in 1..=16 {insert_soft_template(&mut cache,vec![key],&factors);}
+        for tag in 1..=16 {insert_soft_template(&mut cache,key(tag),&factors);}
         assert_eq!(cache.len(),16);
-        assert_eq!(cache.front().unwrap().key,vec![1],"the grown oldest entry must be evicted");
-        let expected=1+factors.index_bytes();
+        assert_eq!(cache.front().unwrap().key.ontology.as_ref(),&[1],"the grown oldest entry must be evicted");
+        let expected=key_bytes+factors.index_bytes();
         assert!(cache.iter().all(|entry|entry.bytes==expected));
         assert_eq!(cache.iter().map(|entry|entry.bytes).sum::<usize>(),16*expected);
+    }
+
+    #[test]
+    fn prepared_soft_templates_match_fresh_energy_values_and_gradients_after_metadata_changes_cpu(){
+        use burn::module::Param;
+        use crate::{TextConfig,OntologyConfig};
+        use dre_relations::{Candidates,DocumentEntities,Entity,TokenSpan};
+        use dre_relations::energy_guidance::EnergyGuidanceConfig;
+        fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{tensor.to_data().try_to_vec_as::<f32>().unwrap()}
+        let device=Device::ndarray().autodiff();
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("unused.model".into(),"0".repeat(64),16),
+            OntologyConfig::new(vec!["NO_RELATION".into(),"toy:a".into(),"toy:b".into()],"NO_RELATION".into()));
+        config.guidance.energy_enabled=true;
+        config.guidance.constraint_specs=vec![OntologyConstraints::from_json(r#"{"version":1,"namespace":"toy","rules":[
+            {"id":"hard_type","hard":true,"source":"test","kind":"type_domain_range","label":"toy:a","domain":["TypeA"],"range":["TypeA"]},
+            {"id":"soft_type","hard":false,"source":"test","kind":"type_domain_range","label":"toy:b","domain":["TypeA"],"range":["TypeA"]},
+            {"id":"reverse","hard":false,"source":"test","kind":"antisymmetric","label":"toy:a"},
+            {"id":"exclude","hard":false,"source":"test","kind":"mutual_exclusion","labels":["toy:a","toy:b"],"scope":"subject"},
+            {"id":"functional","hard":false,"source":"test","kind":"cardinality","label":"toy:a","anchor":"subject","maximum":1}
+        ]}"#).unwrap()];
+        let entities=DocumentEntities{entities:(0..3).map(|i|Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::packed(vec![vec![3,3],vec![]],6),
+            &[vec![entities.clone(),entities],vec![]],&Candidates::AllOrderedPairs).unwrap();
+        let facts=unknown_facts(&plan);
+        let pairs=plan.rows().iter().flat_map(|row|row.iter().map(|slot|Some((slot.subject,slot.object)))
+            .chain(std::iter::repeat_n(None,plan.slots_per_row()-row.len()))).collect::<Vec<_>>();
+        let mut model=EnergyGuidanceConfig::new(2,3).init(&device);
+        model.interaction.weight=Param::from_tensor(Tensor::full([3,3],0.125,&device));
+        model.rule_weights=Param::from_tensor(Tensor::from_data([0.125f32,-0.25,0.375,0.5],&device));
+        let verify=|config:&RelationExtractorConfig,ontology:&PreparedOntology,plan:&SlotPlan,
+            pairs:&[Option<(usize,usize)>],facts:&[Vec<Vec<EntityFacts>>]|{
+            let actual=output_head_graph(config,ontology,plan,pairs,facts,&device).unwrap();
+            let reference_topology=EnergyTopology::from_resolved_pairs(plan,pairs,&device);
+            let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,config.no_relation_label()).unwrap();
+            let mut terms=Vec::new();let mut allowed=vec![vec![false;3];plan.batch()*plan.slots_per_row()];
+            for (d,&(row,document)) in reference_topology.documents.iter().enumerate(){
+                let (flats,slots):(Vec<_>,Vec<_>)=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|{
+                    let flat=row*plan.slots_per_row()+query;
+                    (slot.document==document).then_some(pairs[flat]).flatten()
+                        .map(|(subject,object)|(flat,ConstraintSlot{subject,object}))
+                }).unzip();
+                for (&flat,mask) in flats.iter().zip(solver.allowed_positive_labels(&slots,&facts[row][document]).unwrap()){allowed[flat]=mask;}
+                if config.guidance.energy_enabled{
+                    for spec in &config.guidance.constraint_specs{
+                        terms.extend(spec.soft_factors(&slots,&facts[row][document],&config.ontology.labels,
+                            config.no_relation_label(),&flats,d).unwrap());
+                    }
+                }
+            }
+            assert_eq!(actual.allowed_positive,allowed,"context-dependent hard masks changed");
+            let shape=[plan.batch(),plan.slots_per_row(),3];let variables=shape.iter().product();
+            let reference=SoftConstraintFactors::new(&terms,reference_topology.documents.len(),variables,&device);
+            let evaluate=|topology:&EnergyTopology,factors:&SoftConstraintFactors|{
+                let local=Tensor::<3>::from_data(TensorData::new((0..variables).map(|i|(i%11) as f32/32.0)
+                    .collect::<Vec<_>>(),shape),&device).require_grad();
+                let z=Tensor::<3>::from_data(TensorData::new((0..variables).map(|i|[0.125f32,0.25,0.625][i%3])
+                    .collect::<Vec<_>>(),shape),&device).require_grad();
+                let energy=model.forward_projected_with_factors(local.clone(),z.clone(),topology,factors);
+                let values=host(energy.clone());let gradients=energy.sum().backward();
+                (values,host(local.grad(&gradients).unwrap()),host(z.grad(&gradients).unwrap()),
+                    model.interaction.weight.val().grad(&gradients).map(host),
+                    model.rule_weights.val().grad(&gradients).map(host))
+            };
+            assert_eq!(evaluate(&actual.topology,&actual.factors),evaluate(&reference_topology,&reference),
+                "a cached graph must equal freshly assembled factors and parameter/input adjoints");
+        };
+        let ontology=PreparedOntology::new(&config).unwrap();
+        verify(&config,&ontology,&plan,&pairs,&facts);
+        for change in 0..8{
+            let mut changed_facts=facts.clone();let mut changed_pairs=pairs.clone();
+            let entity=&mut changed_facts[0][0][0];
+            match change{
+                0=>{entity.canonical_id=Some("same".into());changed_facts[0][0][1].canonical_id=Some("same".into());},
+                1=>entity.id="e1".into(),
+                2..=4=>{entity.types=vec!["Other".into()];entity.types_complete=change!=4;
+                    entity.provenance=if change==3{TypeProvenance::Predicted}else{TypeProvenance::Provided};},
+                5=>changed_pairs[0]=None,
+                6=>changed_pairs[0]=Some((0,2)),
+                7=>changed_facts[0][0][1].canonical_id=Some("exception".into()),
+                _=>unreachable!(),
+            }
+            verify(&config,&ontology,&plan,&changed_pairs,&changed_facts);
+            verify(&config,&ontology,&plan,&pairs,&facts);
+        }
+        for change in 0..4{
+            let mut changed=config.clone();
+            match change{
+                0=>changed.guidance.constraint_specs[0].rules[2].exceptions=vec!["e0".into()],
+                1=>changed.guidance.constraint_specs[0].rules[2].rule=
+                    dre_relations::factor_constraints::Rule::Antisymmetric{label:"toy:b".into()},
+                2=>{changed.ontology.labels.swap(0,2);changed.train.denoiser.no_relation_label=2;},
+                3=>changed.guidance.energy_enabled=false,
+                _=>unreachable!(),
+            }
+            let prepared=PreparedOntology::new(&changed).unwrap();
+            verify(&changed,&prepared,&plan,&pairs,&facts);
+            verify(&config,&ontology,&plan,&pairs,&facts);
+        }
+        let padded=plan.clone().with_slot_padding(plan.slots_per_row()+2);
+        let padded_pairs=plan.rows().iter().enumerate().flat_map(|(row,slots)|{
+            pairs[row*plan.slots_per_row()..row*plan.slots_per_row()+slots.len()].iter().copied()
+                .chain(std::iter::repeat_n(None,padded.slots_per_row()-slots.len()))
+        }).collect::<Vec<_>>();
+        verify(&config,&ontology,&padded,&padded_pairs,&facts);
+        verify(&config,&ontology,&plan,&pairs,&facts);
+    }
+
+    #[test]
+    fn ranking_graph_keeps_guidance_configuration_and_fact_validation_cpu(){
+        use crate::{TextConfig,OntologyConfig};
+        use dre_relations::{Candidates,DocumentEntities,Entity,GoldRelation,RelationTargets,TokenSpan};
+        use dre_relations::energy_guidance::EnergyGuidanceConfig;
+        let device=Device::ndarray();
+        let mut config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("unused.model".into(),"0".repeat(64),16),
+            OntologyConfig::new(vec!["NO_RELATION".into(),"toy:a".into(),"toy:b".into()],"NO_RELATION".into()));
+        let entities=DocumentEntities{entities:(0..2).map(|i|Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
+        let plan=SlotPlan::new(&dre_core::DocumentLayout::packed(vec![vec![2]],2),&[vec![entities]],&Candidates::AllOrderedPairs).unwrap();
+        let targets=RelationTargets::new(&plan,&[GoldRelation{row:0,document:0,subject:0,object:1,label:1,evidence:None}],3,0,0.1).unwrap();
+        let model=EnergyGuidanceConfig::new(2,3).init(&device);
+        let facts=unknown_facts(&plan);
+        config.guidance.constraint_specs=vec![OntologyConstraints::from_json(r#"{"version":1,"namespace":"toy","rules":[
+            {"id":"invalid","hard":true,"source":"test","kind":"antisymmetric","label":"foreign:a"}
+        ]}"#).unwrap()];
+        let expected=GuidanceContext::new(&config,&plan,&facts,&device).unwrap_err();
+        let error=energy_training_losses(&model,&config,Tensor::zeros([1,2,3],&device),&plan,&targets,
+            Tensor::full([1,2,3],1.0/3.0,&device),&mut [StdRng::seed_from_u64(17)]).unwrap_err();
+        assert_eq!(error,expected,"ranking must keep hard-declaration validation even without an unused mask");
+        config.guidance.constraint_specs.clear();
+        assert_eq!(GuidanceContext::new(&config,&plan,&[],&device).unwrap_err(),"missing guidance document facts");
+        let mut missing=facts;missing[0][0].pop();
+        assert_eq!(GuidanceContext::new(&config,&plan,&missing,&device).unwrap_err(),"missing guidance entity facts");
+        let ontology=PreparedOntology::new(&config).unwrap();
+        let pairs=[Some((0,1)),Some((1,0))];
+        assert_eq!(output_head_graph(&config,&ontology,&plan,&pairs,&[],&device).err().unwrap(),"missing output-head facts");
+        assert_eq!(output_head_graph(&config,&ontology,&plan,&pairs,&missing,&device).err().unwrap(),
+            "output-head pair has missing entity facts");
     }
 
     #[test]

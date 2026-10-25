@@ -60,6 +60,8 @@ pub struct PreparedOutputHeads {
 /// Fixed supplied endpoints and bank metadata for one A5 relation chain. A graph is reused
 /// whenever the same set of relation rows is live; retained NO_RELATION and impossible
 /// span evidence still remove their rows exactly as in the ordinary preparation path.
+/// Ontology preparation shares the same immutable config/bank lifetime as this live-mask cache;
+/// new physical plans or changed facts/configs require a new chain, not a process-global graph.
 pub(crate) struct PairChainHeads {
     pub candidates:BoundaryCandidates,
     pub boundary:BoundaryPairOutput,
@@ -71,6 +73,7 @@ pub(crate) struct PairChainHeads {
     observed:Arc<Vec<Option<(usize,usize,usize)>>>,
     facts:Arc<Vec<Vec<Vec<EntityFacts>>>>,
     pairs:Vec<Option<(usize,usize)>>,
+    ontology:crate::guidance::PreparedOntology,
     graphs:RefCell<BTreeMap<Vec<bool>,Rc<crate::guidance::OutputHeadGraph>>>,
     local:Tensor<3>,
     forbidden:Tensor<3,Bool>,
@@ -84,10 +87,12 @@ pub(crate) fn prepare_pair_chain(model:&RelationExtractor,config:&RelationExtrac
     let candidates=BoundaryCandidates::fixed(context,state,first);
     let boundary=candidates.fixed_output();
     let span_evidence=chosen_span_evidence(supplied,&candidates,&boundary);
+    let device=pairs.pairs.device();
+    dre_core::publish_pending_cuda_work(&device).map_err(|error|format!("publishing pair-chain preparation: {error:?}"))?;
     let docs:BTreeMap<_,_>=source_docs.iter().map(|doc|((doc.row,doc.document),doc)).collect();
     let doc_indices:BTreeMap<_,_>=docs.keys().copied().enumerate().map(|(index,key)|(key,index)).collect();
     let (facts,inventory,observed,lookup)=provided_inventory(plan,&docs,Some(provided))?;
-    let (b,m)=(plan.batch(),plan.slots_per_row());let device=pairs.pairs.device();
+    let (b,m)=(plan.batch(),plan.slots_per_row());
     let mut rows=Vec::with_capacity(plan.slot_count());let mut geometry=Vec::with_capacity(plan.slot_count());
     let mut resolved=vec![None;b*m];
     for (index,owners) in candidates.owners.chunks_exact(2).enumerate(){
@@ -113,7 +118,8 @@ pub(crate) fn prepare_pair_chain(model:&RelationExtractor,config:&RelationExtrac
             positive_label:config.no_relation_label()});
         geometry.push(span_geometry(spans));
     }
-    let graph=crate::guidance::output_head_graph(config,plan,&resolved,&facts,&device)?;
+    let ontology=crate::guidance::PreparedOntology::new(config)?;
+    let graph=crate::guidance::output_head_graph(config,&ontology,plan,&resolved,&facts,&device)?;
     let local=graph.topology.zero_padding(model.energy.local.forward(
         graph.topology.zero_padding(pairs.pairs.clone().cast(burn::tensor::DType::F32))));
     let r=config.ontology.labels.len();
@@ -125,7 +131,7 @@ pub(crate) fn prepare_pair_chain(model:&RelationExtractor,config:&RelationExtrac
     let key=vec![true;rows.len()];let mut graphs=BTreeMap::new();graphs.insert(key,Rc::new(graph));
     let link_batch=Arc::new(prepare_link_batch(inventory,mention_selection)?);
     Ok(PairChainHeads{candidates,boundary,span_evidence,rows,geometry,link_batch,observed:Arc::new(observed),
-        facts:Arc::new(facts),pairs:resolved,graphs:RefCell::new(graphs),local,forbidden,no_relation,document_bytes})
+        facts:Arc::new(facts),pairs:resolved,ontology,graphs:RefCell::new(graphs),local,forbidden,no_relation,document_bytes})
 }
 
 type ProvidedInventory=(Vec<Vec<Vec<EntityFacts>>>,Vec<LinkMention>,Vec<Option<(usize,usize,usize)>>,
@@ -420,10 +426,15 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
         }).collect::<Vec<_>>();
         let mut graphs=chain.graphs.borrow_mut();
         if let Some(graph)=graphs.get(&live){graph.clone()}else{
-            let graph=Rc::new(crate::guidance::output_head_graph(config,plan,&prelink_pairs,&facts,&device)?);
+            dre_core::publish_pending_cuda_work(&device).map_err(|error|format!("publishing output graph preparation: {error:?}"))?;
+            let graph=Rc::new(crate::guidance::output_head_graph(config,&chain.ontology,plan,&prelink_pairs,&facts,&device)?);
             graphs.insert(live,graph.clone());graph
         }
-    }else{Rc::new(crate::guidance::output_head_graph(config,plan,&prelink_pairs,&facts,&device)?)};
+    }else{
+        dre_core::publish_pending_cuda_work(&device).map_err(|error|format!("publishing output graph preparation: {error:?}"))?;
+        let ontology=crate::guidance::PreparedOntology::new(config)?;
+        Rc::new(crate::guidance::output_head_graph(config,&ontology,plan,&prelink_pairs,&facts,&device)?)
+    };
     dre_core::profile::memory_phase("heads_output_head_graph",&device,||serde_json::json!({"fact_rows":n,"labels":r,
         "slots":[b,m],"energy_edges":graph.topology.edge_count(),"factor_index_bytes":graph.factors.index_bytes()}).to_string());
     let allowed:Vec<_>=query_indices.iter().map(|&flat|&graph.allowed_positive[flat]).collect();
@@ -660,7 +671,7 @@ pub fn decide_outputs_at_threshold(model:&RelationExtractor,config:&RelationExtr
     if !threshold.is_finite()||!(0.0..=1.0).contains(&threshold){return Err("Fact threshold must be in [0,1]".into());}
     use dre_relations::duplicate_fact::duplicate_groups;
     use dre_relations::same_entity::link_groups;
-    use dre_relations::factor_constraints::{ConstraintSlot,OntologyConstraints,SolverLimits};
+    use dre_relations::factor_constraints::{ConstraintSlot,SolverLimits};
     use rand::{Rng,SeedableRng,rngs::StdRng};
     let n=prepared.fact_rows.len();let r=config.ontology.labels.len();let nr=config.no_relation_label();
     let fact_probabilities=probabilities("fact_output_decider",model.fact_output_decider.probabilities(&prepared.fact),
@@ -753,7 +764,8 @@ pub fn decide_outputs_at_threshold(model:&RelationExtractor,config:&RelationExtr
         documents.entry((row.row,row.document)).or_default().push(index);
     }
     for rows in documents.values_mut(){rows.sort_by_key(|&index|prepared.query_indices[index]);}
-    let solver=OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,nr)?;
+    let ontology=crate::guidance::PreparedOntology::new(config)?;
+    let solver=&ontology.solver;
     let limits=SolverLimits{max_component_slots:config.guidance.max_component_slots,max_assignments:config.guidance.max_assignments,
         max_total_assignments:config.guidance.max_total_assignments.unwrap_or(usize::MAX)};
     let fixed:Vec<Vec<_>>=documents.values().map(|rows|rows.iter().map(|&index|prepared.fixed_labels[index]).collect()).collect();
@@ -764,7 +776,7 @@ pub fn decide_outputs_at_threshold(model:&RelationExtractor,config:&RelationExtr
     let mut rngs:Vec<_>=(0..if count>1{documents.len()}else{0})
         .map(|_|StdRng::seed_from_u64(config.train.sampling_seed)).collect();
     let mut candidates=Vec::with_capacity(count);
-    let graph=crate::guidance::output_head_graph(config,plan,&final_pairs,&grouped_facts,&context.h_final.device())?;
+    let graph=crate::guidance::output_head_graph(config,&ontology,plan,&final_pairs,&grouped_facts,&context.h_final.device())?;
     for candidate in 0..count{
         let mut labels=vec![nr;plan.batch()*plan.slots_per_row()];let mut reports=BTreeMap::new();
         let mut repairs=vec![false;n];let mut limited=vec![false;n];let mut retained=BTreeMap::new();

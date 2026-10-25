@@ -47,7 +47,7 @@ pub enum Scope { DirectedPair, UnorderedPair, Subject, Object }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TypeProvenance { Gold, Provided, Predicted, Unknown }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EntityFacts {
     pub id: String,
     /// Optional trusted ontology identity (e.g. Q42), separate from the output entity ID.
@@ -98,7 +98,7 @@ fn projection_groups(group_ids: &[usize], entities: &[EntityFacts]) -> Vec<usize
     for index in 0..parents.len() { parents[index] = root(&mut parents, index); }
     parents
 }
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 pub struct ConstraintSlot { pub subject: usize, pub object: usize }
 #[derive(Clone, Copy, Debug)]
 pub struct SolverLimits {

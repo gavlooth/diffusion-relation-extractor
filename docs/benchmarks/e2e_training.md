@@ -451,3 +451,94 @@ No full-denoiser CUDA gradient-equivalence measurement is asserted.
 
 **GPU released:** the final process exited, and the compute-process query returned no
 rows. No production bundle was modified and no production training was launched.
+
+## CPU head/energy preparation candidate, 25 October 2026
+
+This is an execution-only candidate for the current A5 trainer, not another architecture,
+an experiment arm, or a deployment result. The already deployed head/circuit batching is
+unchanged. No build, test, formatter, GPU run, remote action or CPU timing measurement was
+performed for this change; the consolidated verification/deployment gate remains pending.
+There is no measured speed-up or claim that the observed GPU idle time is removable.
+
+### Design comparison and selected scope
+
+The source-level comparison considered three concrete approaches:
+
+| Design | Work it removes | Limitation |
+|---|---|---|
+| Reuse/stream the existing serialized cache-key buffer | Repeated key-buffer allocation | Still encodes every ontology declaration and document fact on every lookup. |
+| Add a combined-solver entry to the existing process-wide compiled cache | Reassembly/deep cloning of combined hard rules | Still serializes the full immutable config for every new live graph, adds cache pressure, and leaves per-graph fact copies. |
+| Prepare one immutable ontology identity/combined solver per pair chain; use borrowed facts and exact structured keys in the existing soft-template LRU | Repeated combined compilation/key encoding within a chain, document JSON encoding on hits, and temporary fact clones | Retains one combined solver/identity for the existing chain lifetime; cold factor construction is unchanged. **Selected.** |
+
+For a chain with `G` distinct live graphs, combined hard-solver preparation and ontology-key
+encoding now happen once rather than `G` times. Context-dependent hard positive-label checks
+still run for every newly built live graph. The existing live-bitmask graph cache is reused;
+no second graph cache or larger graph is introduced. Its immutable config/bank/plan scope is
+unchanged.
+
+The soft-template cache still has its **16-entry / 256 MiB** limits and the same hit promotion
+and oldest-entry eviction policy. Its exact key covers serialized rule declarations and
+labels/NO_RELATION, ordered document flats and endpoint slots, every entity fact field
+(IDs, canonical IDs, types, provenance and completeness), physical shape and the same
+device identity string as before. No hash-only equality, address-only identity, or namespace
+shortcut is used. Documents/facts are compared without JSON encoding, and the resident key
+is copied only on a miss.
+
+Document constraint assembly and unknown-entity counts now visit each real slot once,
+instead of rescanning the entire packed row for every document. Facts are borrowed while
+building output graphs and ranking factors. Dynamic resolved-pair topology construction
+still occurs on live-graph misses; per-spec cold soft-factor construction and its existing
+lower-level cache are deliberately unchanged.
+
+`energy_training_losses` previously constructed a full `GuidanceContext` but read only its
+`topology` and `soft_factors`. Its replacement retains the same plan topology, unknown
+entity identity semantics, ontology compilation/error checks and entity-index validation.
+It does not evaluate/allocate the unused posterior hard mask, duplicate entity facts into
+terminal storage, or retain a terminal solver/context. Actual guidance and output-head hard
+mask consumers are unchanged. Dense gold/proposal/negative arrays, the corruption sampler,
+its distribution/draw order, dropout, normalization, energy arithmetic and gradients are
+not changed.
+
+Publication hooks use the coordinated `dre_core::publish_pending_cuda_work` helper: before
+pair-chain inventory preparation, before new output-graph CPU preparation (cache misses
+only), and before dense energy target preparation. These are grouped boundaries, not
+per-operation flushes. The helper is CUDA-specific, does not wait for GPU completion, and
+is a no-op on other backends; its implementation/phase hooks are a separate coordinated
+change.
+
+### Retained memory and pending consumer checks
+
+Additional chain-local retention is one combined hard solver (its namespace and compiled
+rule/declaration payload) and one serialized ontology identity shared by `Arc`; neither
+contains source text or model tensors. There is no new global cache. The existing global
+soft-template cache now charges its structured key's boxed axes, entity structs, string
+capacities, type-vector capacities and ontology/device payloads, plus the existing factor
+index insertion snapshot, against the same byte limit. A shared ontology is conservatively
+charged in full to every entry. Lazy incident-index growth keeps the existing insertion-size
+accounting convention. These are allocation/complexity bounds, not measured RSS/VRAM deltas.
+
+New CPU consumer coverage compares cached versus freshly assembled graph energy values,
+input/parameter gradients and hard masks after changes to facts, canonical/native identity,
+type provenance/completeness, rules/exceptions, label/NO_RELATION placement, endpoint
+presence/topology and physical padding, including returning to the original key. Error
+coverage retains invalid hard-declaration and missing fact/index errors. The existing
+eviction regression now exercises a nontrivial resident structured key.
+
+Exact filters for the parent verifier, in existing binaries only:
+
+- Root `--lib`:
+  - `guidance::diagnostic_tests::prepared_soft_templates_match_fresh_energy_values_and_gradients_after_metadata_changes_cpu`
+  - `guidance::diagnostic_tests::ranking_graph_keeps_guidance_configuration_and_fact_validation_cpu`
+  - `guidance::diagnostic_tests::soft_template_eviction_uses_insertion_size_after_lazy_incident_growth_cpu`
+  - `guidance::diagnostic_tests::categorical_energy_training_equals_dense_values_gradients_and_rng_cpu`
+  - `learned_output::probability_error_tests::a5_prepared_pair_chain_matches_per_round_values_decisions_and_gradients_cpu`
+- Existing `--test energy_batching` (independent f64 scalar/finite-difference/RNG oracles unchanged):
+  - `exp004_batched_energy_matches_independent_document_values_gradients_and_rng`
+  - `exp004_batched_energy_unknown_only_is_constant_zero_without_parameter_gradients_or_rng_draws`
+  - `exp004_projected_categorical_energy_reuses_local_scores_with_changed_final_topology`
+
+Run exact filters with `--exact`; no source/wiring echo checks or new test binaries.
+Consolidated CPU/CUDA checks, real micro0, matched short/dense kernel+memcpy idle unions,
+and one isolated update from a copied latest optimizer checkpoint are required before any
+production cutover. Physical limits, production options, checkpoint identities and selection
+phase remain unchanged.
