@@ -307,6 +307,8 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         buffers.push(encoded.h_early.clone());buffers.push(encoded.h_final.clone());
         buffers.push(encoded.relays_final.clone());
     });
+    // Document/query planning below is host-only; do not leave the encoder queued.
+    dre_core::publish_pending_gpu_work(device).map_err(|error|format!("publishing encoder work: {error:?}"))?;
     let mut result=JointObjective::zero(device,tokens);
     let plan_profile=profile::begin("document_layout_and_plan",batch_context);
     let mut documents=Vec::new();

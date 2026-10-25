@@ -335,6 +335,49 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "cuda")]
+    #[test]
+    #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+    fn gpu_publication_drains_lazy_work_and_keeps_shared_gradients() {
+        use burn::cubecl::logging::{LaunchObservation, LaunchObserver};
+        use dre_core::publish_pending_gpu_work;
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        struct Launches(AtomicUsize);
+        impl LaunchObserver for Launches {
+            fn launched(&self, _kernel: &'static str) {
+                self.0.fetch_add(1, Ordering::Release);
+            }
+        }
+
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        let device = gpu_device().autodiff();
+        let input = Tensor::<1>::from_floats([-2.0, -1.0, 0.0, 1.0, 2.0], &device).require_grad();
+        publish_pending_gpu_work(&device).unwrap();
+        let launches = Arc::new(Launches(AtomicUsize::new(0)));
+        let observation = LaunchObservation::new(launches.clone());
+
+        let shared = input.clone() * 2.0 + 1.0;
+        let left = shared.clone().square();
+        publish_pending_gpu_work(&device).unwrap();
+        // A real lazy GPU consumer must have reached kernel dispatch before
+        // any result read. Merely publishing an empty downstream queue fails this.
+        assert!(launches.0.load(Ordering::Acquire) > 0, "fusion work remained queued");
+        let right = shared * 3.0;
+        publish_pending_gpu_work(&device).unwrap();
+        let loss = (left + right).sum();
+        publish_pending_gpu_work(&device).unwrap();
+        publish_pending_gpu_work(&device).unwrap();
+        drop(observation);
+
+        // Both consumers outlive publication and the original shared tensor.
+        // Reads are deliberately after the dispatch assertion, not part of publication.
+        assert_eq!(loss.clone().into_scalar::<f32>(), 60.0);
+        let gradients = loss.backward();
+        publish_pending_gpu_work(&device).unwrap();
+        assert_eq!(tensor_values(input.grad(&gradients).unwrap()), vec![-6.0, 2.0, 10.0, 18.0, 26.0]);
+    }
+
     #[test]
     #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gpu_long_dispatches_then_swiglu_autodiff() {

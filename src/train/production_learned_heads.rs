@@ -145,6 +145,8 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
             buffers.push(prepared.fact.query_hidden.clone());buffers.push(prepared.fact.relation_probabilities.clone());
             buffers.push(prepared.duplicate_base.clone());
         });
+        // Publish the round's features before constructing all fact/duplicate labels.
+        dre_core::publish_pending_gpu_work(&device).map_err(|error|format!("publishing learned-head features: {error:?}"))?;
         let facts=prepared.fact_rows.iter().map(|row| {
             let example=document_examples[&(row.row,row.document)];
             fact_target(&inputs.examples[example].record,inputs.config,row.positive_label,row.subject_span,row.object_span,
@@ -240,6 +242,8 @@ pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjecti
     let boundary_loss=if boundary_targets.count==0 {Tensor::zeros([1],&device)}else{boundary_targets.loss(&boundary)};
     profile::finish(boundary_profile,|buffers|buffers.push(boundary_loss.clone()));
     head_phase("heads_boundary_loss",&device,a5_round,||serde_json::json!({"supervised":boundary_targets.count}));
+    // Boundary scoring/loss can overlap supplied-bank and decoded-head metadata.
+    dre_core::publish_pending_gpu_work(&device).map_err(|error|format!("publishing boundary-head work: {error:?}"))?;
 
     let document_examples=documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
     let supplied=provided.then(|| {

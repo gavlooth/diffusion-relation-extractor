@@ -8,10 +8,11 @@ license.workspace = true
 
 [features]
 default = []
-cuda = ["burn/cuda"]
+cuda = ["burn/cuda", "dep:cubecl-runtime"]
 
 [dependencies]
 burn.workspace = true
+cubecl-runtime = { version = "=0.11.1", default-features = false, optional = true }
 serde = { version = "=1.0.229", features = ["derive"] }
 
 [dev-dependencies]

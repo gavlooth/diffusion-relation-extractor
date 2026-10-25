@@ -80,6 +80,49 @@ pub fn gpu_device() -> Device {
     { Device::vulkan(DeviceKind::IntegratedGpu(0)) }
 }
 
+/// Dispatch the calling stream's queued GPU work before a substantial host-only phase.
+///
+/// Drains Burn's lazy fusion segment, then publishes CubeCL's partial task batch.
+/// This can wait for host-side fusion/dispatch, but adds no GPU-completion barrier
+/// or tensor read. Ordinary cold dispatch can still compile/autotune kernels.
+/// Tensor ownership, autodiff graphs and the caller's stream are unchanged.
+///
+/// Use at grouped CPU-preparation boundaries, not after individual tensor ops:
+/// draining a segment also ends its opportunity to fuse with later operations.
+pub fn publish_pending_gpu_work(device: &Device) -> Result<(), burn::tensor::ExecutionError> {
+    #[cfg(feature = "cuda")]
+    {
+        use burn::backend::{Device as _, DeviceHandle, DispatchDevice, fusion::get_client, wgpu::CubeBackend};
+        use burn::cubecl::cuda::CudaRuntime;
+        use cubecl_runtime::runtime::Runtime;
+
+        let dispatch = match device.as_dispatch() {
+            DispatchDevice::Autodiff(inner) => &**inner,
+            dispatch => dispatch,
+        };
+        if let DispatchDevice::Cube(cube_device) = dispatch
+            && let burn::cubecl::Device::Cuda(cuda_device) = cube_device
+        {
+            // Fusion uses runtime-stamped CubeDevice ids; CUDA's downstream
+            // service uses the raw CudaDevice id, exactly as Runtime::client does.
+            let downstream_id = cuda_device.to_id();
+            return get_client::<CubeBackend>(cube_device)
+                .try_sync(move || {
+                    // This looks up the same service/runner as CUDA's Client.
+                    // Publish only: Client::flush also retires backing pages via
+                    // cuMemFree with the production synchronous allocator.
+                    DeviceHandle::<<CudaRuntime as Runtime>::Server>::new(downstream_id).flush_queue();
+                })
+                .map_err(|error| burn::tensor::ExecutionError::with_context(
+                    format!("publishing pending GPU work: {error:?}")
+                ));
+        }
+    }
+    // Vulkan's flush drains fusion, executes the scheduler and submits its
+    // command buffer without polling for completion. CPU flush is a no-op.
+    device.flush()
+}
+
 /// Document layout of a `[B, T]` batch, kept both on the host (for kernels and planners) and on the device.
 ///
 /// For a valid position `t` in row `b`, `doc_start[b][t]` and `doc_end[b][t]` are the first and last positions of
