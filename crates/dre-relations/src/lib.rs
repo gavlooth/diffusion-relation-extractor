@@ -19,6 +19,7 @@
 
 pub mod baseline;
 pub mod boundary_pair;
+mod circuit_message;
 pub mod decode;
 pub mod denoiser;
 pub mod diffusion_scheduler;
