@@ -74,8 +74,35 @@ is not a recording of the original sampler kernel, but its choices match the
 retained original proposals in both executions.
 
 The matched replay is numerical evidence only: CPU compilation overlapped one run,
-so those timings are not a throughput comparison. At this checkpoint the isolated
-latest-checkpoint optimizer update remains the final deployment check.
+so those timings are not a throughput comparison.
+
+An isolated optimizer update from a copied step-9018 checkpoint passed with finite
+loss 4.3195760846138 and gradient norm 12.179441947492657, writing step 9019.
+Model configuration, all 23 compared policy fields and the saved token-LR endpoint
+117268124 were unchanged. Native CUDA pool/reserved peak was 56,975,897,600 bytes;
+this is allocator-reserved memory, not a measurement of live tensor storage.
+
+The repaired trainer was deployed as an ordinary resume from the original production
+step 9018, not from the trial output. Its first finite live update and normal step-9019
+checkpoint were observed at 10:37:22 UTC on 25 October. The service remained active
+with zero restarts; the watchdog resumed only after that proof. Production options,
+model configuration, ablation switches, selection phase and LR schedule were retained.
+
+Trainer SHA256:
+`202a45303a41e2471c36ac282fe9475d68ae1e6537cb9b98a7b8dd6153352100`.
+Runtime Rust source is `0b3c3038`; cleaned source and documentation snapshot is
+`489cc8d7`. The prior `97369dfe` trainer remains beside it for rollback.
+The service now uses `/home/christos/dre-scratch/burn0221-run` as its working directory
+with the exact production `burn.toml`, external CubeCL environment storage and
+CUDA driver cache. Absolute data/tokenizer/checkpoint paths were checked and the
+same directory was exercised by the isolated update before switching the service.
+Memory cap/reserve remain 80 GB / 27 GB. The reversible systemd override changes only
+working directory and cache-environment settings.
+
+Deployment evidence:
+`runs/exp/burn0221-verify-20261025/deployment/result.json`.
+`eval_modes` also built successfully, but no standalone evaluator or full validation
+was run as part of this upgrade; its next ordinary validation remains scheduled.
 
 ## A5 throughput optimizations deployed, 25 October 2026
 
