@@ -55,8 +55,8 @@ still has its ordinary compilation/autotuning/allocation behavior on cold paths.
 The helper adds no GPU-completion wait or backing-page cleanup.
 
 **Verification remains pending; no performance improvement or deployment is claimed.**
-The new ignored CUDA consumer regression in the existing `dre-gpu-check` binary,
-`tests::gpu_cuda_publication_drains_lazy_work_and_keeps_shared_gradients`, observes
+The new ignored CUDA consumer regression in the existing root library test binary,
+`train::production_loop::source_training::learned_heads::tests::gpu_cuda_publication_drains_lazy_work_and_keeps_shared_gradients`, observes
 an actual kernel dispatch before any result read, then checks shared-consumer
 values and gradients across repeated publication and intermediate drops. It is
 not a timing-based asynchrony proof. Run it with `DRE_TEST_GPU=1`, CUDA enabled,
