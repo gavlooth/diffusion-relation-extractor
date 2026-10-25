@@ -159,6 +159,21 @@ impl ReduceBroadcastedOptimization {
         context: &mut Context<CubeFusionHandle>,
         fallback: impl Fn(usize) -> Box<dyn FallbackOperation>,
     ) {
+        // Nested elementwise fallbacks execute directly, bypassing their top-level `run`.
+        // Check their iteration domains before constructing arguments or running any block,
+        // while the original operations and all input handles are still available.
+        if self.info.fallbacks.iter().any(|info| match info {
+            ReduceBlockOptimInfo::Elemwise(op) => {
+                op.has_empty_reference_with_nonempty_output(context)
+            }
+            ReduceBlockOptimInfo::Reduce(_) => false,
+        }) {
+            for index in 0..self.num_ops {
+                fallback(index).run(context);
+            }
+            return;
+        }
+
         let mut current_index = 0;
         let mut client = None;
         let mut device = None;

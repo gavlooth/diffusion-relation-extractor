@@ -73,6 +73,28 @@ impl ElemwiseOptimization {
             len: self.len,
         }
     }
+
+    pub(crate) fn has_empty_reference_with_nonempty_output(
+        &self,
+        context: &Context<CubeFusionHandle>,
+    ) -> bool {
+        // The trace stores relative dimension IDs, not lengths. Resolve them for this invocation:
+        // a cached graph can have an empty reference even when its scalar outputs are nonempty.
+        if !self.trace.blocks[0]
+            .shape_ref
+            .iter()
+            .any(|dim| context.shapes_relative2global[dim] == 0)
+        {
+            return false;
+        }
+
+        self.trace
+            .resources
+            .outputs
+            .iter()
+            .filter_map(|output| output.as_normal_tensor())
+            .any(|(tensor, _)| context.tensors[&tensor.id].shape.iter().all(|dim| *dim != 0))
+    }
 }
 
 pub struct ElemwiseRunner;
@@ -159,8 +181,19 @@ impl FusedOperation for ElemwiseOptimization {
     fn run(
         &mut self,
         context: &mut Context<CubeFusionHandle>,
-        _fallback: &dyn Fn(usize) -> Box<dyn FallbackOperation>,
+        fallback: &dyn Fn(usize) -> Box<dyn FallbackOperation>,
     ) {
+        // One empty iteration domain cannot materialize a nonempty surviving output. In
+        // particular, fusing an empty placeholder with a scalar initializer must not leave
+        // the scalar's newly allocated buffer unwritten. Replay before planning takes inputs
+        // or registers outputs; every representable trace keeps its normal fused path.
+        if self.has_empty_reference_with_nonempty_output(context) {
+            for index in 0..self.len {
+                fallback(index).run(context);
+            }
+            return;
+        }
+
         Self::execute(self, context)
     }
 

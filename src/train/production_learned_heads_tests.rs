@@ -785,3 +785,26 @@ fn a5_boundary_documents_cuda_masked_rounds_and_late_readback() {
     assert!(error<=3e-5+2e-4*actual.3.abs(),"per-document boundary graph differs from f64 oracle: {error}");
     assert!(gradient_error<=3e-5,"per-document boundary gradient differs from f64 oracle: {gradient_error}");
 }
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
+fn a5_empty_placeholder_preserves_nonempty_initializer_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
+    for scalar_value in [7.0f32,11.0] {
+        let leaf=Tensor::<1>::from_floats([2.0,3.0,5.0],&device).require_grad();
+        // These consecutive initializers may share a trace, but an empty reference domain
+        // cannot execute the nonempty scalar write. Retain both until after backward.
+        let empty=Tensor::<1>::zeros([0],&device);
+        let scalar=Tensor::<1>::full([1],scalar_value,&device);
+        let vector=leaf.clone()*scalar.clone();
+        let loss=vector.clone().sum();
+        let gradients=loss.clone().backward();
+        assert_eq!(host(scalar),vec![scalar_value]);
+        assert_eq!(host(vector),vec![2.0*scalar_value,3.0*scalar_value,5.0*scalar_value]);
+        assert_eq!(host(loss),vec![10.0*scalar_value]);
+        assert_eq!(host(leaf.grad(&gradients).unwrap()),vec![scalar_value;3]);
+        assert!(host(empty).is_empty());
+    }
+}
