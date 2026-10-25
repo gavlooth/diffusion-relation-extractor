@@ -12,7 +12,7 @@ static INSERTIONS: AtomicU64 = AtomicU64::new(0);
 static PREVIOUS_BEGIN: AtomicU64 = AtomicU64::new(0);
 
 /// Process-global `(registration calls, new entries inserted in server step maps)`.
-/// Counters advance only with `DRE_EXP004_PROFILE=1`; they are not reachable-graph sizes.
+/// Counters advance with `DRE_EXP004_PROFILE=1` or `DRE_TIME_PHASES=1`; they are not reachable-graph sizes.
 #[doc(hidden)]
 pub fn registration_counts() -> (u64,u64) {
     (REGISTRATIONS.load(Ordering::Relaxed),INSERTIONS.load(Ordering::Relaxed))
@@ -21,7 +21,8 @@ pub fn registration_counts() -> (u64,u64) {
 #[inline]
 fn enabled() -> bool {
     static ENABLED: LazyLock<bool> = LazyLock::new(||
-        std::env::var("DRE_EXP004_PROFILE").is_ok_and(|value|value=="1"));
+        std::env::var("DRE_EXP004_PROFILE").is_ok_and(|value|value=="1")
+        || std::env::var("DRE_TIME_PHASES").is_ok_and(|value|value=="1"));
     *ENABLED
 }
 

@@ -116,7 +116,8 @@ fn refresh_terminal_circuit(fixture:&mut Fixture) {
     let terminal=fixture.refinement.rounds.last_mut().unwrap();
     terminal.circuit=fixture.model.denoiser.joint_circuit.call(terminal.output.hidden.clone(),
         terminal.output.annotations.relation.clone(),&terminal.output.pointers.token,&tables,&valid,&supplied);
-    (terminal.conditional_relation,terminal.conditional_tokens)=terminal.circuit.conditional_log_marginals(&supplied,true);
+    let (relation,tokens)=terminal.circuit.conditional_log_marginals(&supplied,true);
+    terminal.conditional_relation=Some(relation);terminal.conditional_tokens=Some(tokens);
     terminal.supplied=supplied;
     terminal.pointers=fixture.refinement.initial_pointers.clone();
 }
@@ -166,7 +167,7 @@ fn exp004_retained_roles_restrict_candidates_keep_writing_statistics_and_skip_mi
     let mut fixture=head_fixture(false);let device=fixture.context.h_final.device();
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,Some(&fixture.refinement.commit));
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),Some(&fixture.refinement.commit));
     assert_eq!(candidates.scored_roles,vec![0,1,2,3]);
     assert!(host(candidates.field_observed.clone()).iter().all(|&value|value==0.0));
     for (spans,valid) in candidates.spans.iter().zip(&candidates.valid) {
@@ -206,7 +207,7 @@ fn exp004_retained_roles_restrict_candidates_keep_writing_statistics_and_skip_mi
         fixture.config.no_relation_label(),&fixture.plan.tensors(&device).slot_valid,7,&Tensor::full([1,2,5],0.5,&device),true,
         RefinementWindow {first_round:0,end_round:8,spans_only:false});
     let none_candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,&frame.output,&frame.conditional_tokens,Some(&none));
+        &fixture.context,&fixture.refinement.initial_pointers,&frame.output,frame.conditional_tokens(),Some(&none));
     for valid in &none_candidates.valid{
         assert_eq!(valid.iter().filter(|&&value|value).count(),1);assert!(valid[64]);
     }
@@ -232,7 +233,7 @@ fn committed_relation_keeps_label_but_uses_current_circuit_confidence_and_allows
     let terminal=fixture.refinement.rounds.last().unwrap();let last=&terminal.output;
     let expected=host(burn::tensor::activation::softmax(terminal.circuit.relation_given_spans(&terminal.supplied),2));
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&terminal.conditional_tokens,Some(&fixture.refinement.commit));
+        &fixture.context,&fixture.refinement.initial_pointers,last,terminal.conditional_tokens(),Some(&fixture.refinement.commit));
     let boundary=candidates.fixed_output();
     let prepared=prepare_fixture_head_batch(&fixture,&candidates,&boundary);
     assert_eq!(prepared.fixed_labels,vec![Some(1);2]);
@@ -435,7 +436,7 @@ fn exp004_root_zero_boundary_targets_keep_duplicate_encoder_span_gradients_witho
 fn exp004_root_observed_roles_bypass_scoring_and_feed_fixed_fact_confidences_cpu() {
     let fixture=fixture_in_mode(true);let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),None);
     assert_eq!(candidates.owners.len(),4);assert!(candidates.scored_roles.is_empty());
     assert!(candidates.spans.is_empty()&&candidates.valid.is_empty(),
         "supplied roles must not allocate top-eight candidate rows");
@@ -461,7 +462,7 @@ fn exp004_root_source_fixture_keeps_unobserved_gold_choices_and_real_head_gradie
     assert_eq!(ties,vec![0],"the CPU fixture deliberately uses the backend's first-equal-maximum contract");
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),None);
     assert_eq!(candidates.scored_roles,vec![0,1,2,3]);
     let (gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,false);
     let targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();assert_eq!(targets.count,4);
@@ -505,7 +506,7 @@ fn exp004_root_partial_provided_ranking_keeps_original_pairs_labels_and_encoder_
     refresh_terminal_circuit(&mut fixture);
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),None);
     assert_eq!(candidates.scored_roles,vec![0],"only the genuinely unobserved subject needs prediction");
     let (gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,true);
     let boundary_targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();
@@ -584,7 +585,7 @@ fn exp004_root_provided_onehot_fact_features_and_real_head_gradients_are_finite_
     refresh_terminal_circuit(&mut fixture);
     let last=&fixture.refinement.rounds.last().unwrap().output;
     let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
-        &fixture.context,&fixture.refinement.initial_pointers,last,&fixture.refinement.rounds.last().unwrap().conditional_tokens,None);
+        &fixture.context,&fixture.refinement.initial_pointers,last,fixture.refinement.rounds.last().unwrap().conditional_tokens(),None);
     assert!(candidates.scored_roles.is_empty());
     let fixed=candidates.fixed_output();let prepared=prepare_fixture_head_batch(&fixture,&candidates,&fixed);
     assert_eq!(host(prepared.fact.relation_probabilities.clone()),vec![0.0,1.0,0.0,1.0]);

@@ -41,7 +41,7 @@ pub(super) struct Region {
 }
 
 pub(super) fn begin(name: &'static str, context: Context) -> Option<Region> {
-    if !enabled() { return None; }
+    if !enabled() && !dre_core::profile::time_phases_enabled() { return None; }
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let started = Instant::now();
@@ -92,6 +92,14 @@ impl ModuleVisitor for ModelBuffers<'_> {
 pub(super) fn finish(region: Option<Region>, outputs: impl FnOnce(&mut Buffers)) {
     let Some(region) = region else { return; };
     let host_seconds = region.started.elapsed().as_secs_f64();
+    if dre_core::profile::time_phases_enabled() && !enabled() {
+        let registrations=burn::backend::autodiff::profile::registration_counts();
+        eprintln!("{}", json!({"kind":"time_region","id":region.id,"name":region.name,
+            "context":region.context,"unix_start":region.unix_start,"seconds":host_seconds,
+            "autodiff_registration_calls":registrations.0-region.registrations.0,
+            "autodiff_new_step_insertions":registrations.1-region.registrations.1}));
+        return;
+    }
     let resolving = Instant::now();
     let mut buffers = Buffers::default();
     outputs(&mut buffers);

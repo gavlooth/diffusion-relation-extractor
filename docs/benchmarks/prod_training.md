@@ -16,6 +16,37 @@
 
 # Production training on DGX Spark
 
+## A5 throughput optimizations deployed, 25 October 2026
+
+Production run `exp004-codpula-final-20261024` resumed at step 8912 as an ordinary resume with trainer
+`97369dfe…` (commit `b84ab76c`), kernel environment `dre-aed-20261025`. The previous trainer `48b6ff31…` is kept
+next to it as `executables/prod_train-48b6ff31`. Changes: fused GDN short convolution and wavelet smoothing
+kernels with explicit backward; boundary-scorer option projections run as one row-wise GEMM
+(`[roles·65,512]·[512,512]`) instead of a broadcast batched GEMM; the scheduler no longer prepares
+supplied-pair readouts it never consumes and reuses round-invariant tensors. Model, checkpoint, policy hash
+and objectives are unchanged.
+
+Fixed-weight replays of three recorded batches (step-8703 weights, warm second repeat, same Nsight flags as
+the baseline capture):
+
+| Batch | Baseline s | New s | Speed-up | Kernel launches | Device-to-host copies | Max rel. loss/norm diff |
+|---|---:|---:|---:|---:|---:|---:|
+| 8705 (90 docs) | 132.575 | 113.420 | 1.17× | 605,093 → 522,602 | 718 → 517 | 3.1e-5 |
+| 8706 (191 docs) | 215.145 | 171.011 | 1.26× | 979,491 → 877,797 | 1,276 → 901 | 7.2e-6 |
+| 8720 (25 docs) | 67.479 | 62.955 | 1.07× | 188,089 → 163,881 | 199 → 145 | 1.1e-5 |
+
+All replays had finite losses and gradient norms, with identical loader and physical plans. A copied-latest
+resume completed two finite updates (8913, 8914); the first production update after deployment reproduced
+its loss to 3.5e-6. Peak CUDA pool 79.65 GB of the 80 GB limit, so the allocation-retry path stays enabled.
+Evidence: Spark `runs/exp/perf-verify-aed-20261025/report.md`.
+
+**Not deployed:** the batched per-document learned-head losses (slice B). On CUDA, the full combination
+produced NaN gradient norms on real batches, although each of its three parts alone matched the baseline on
+the first microbatch. Cause not found; `runs/exp/bisect-20261024/bisect-report.md` has the bisection.
+**Open defect in the deployed code:** a CUDA oracle test shows the per-document boundary-loss *value* can be
+wrong and change between cold and warm runs (6.48 and 6.75 against an f64 value of 6.09), while its
+gradients match f64. Logged boundary-loss values are therefore not reliable on CUDA.
+
 ## In-process allocation recovery, 24 October 2026 (not yet GPU-validated)
 
 A5 now retries a splittable training allocation refusal before the optimizer in the same process.
