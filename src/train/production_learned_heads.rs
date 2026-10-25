@@ -352,6 +352,9 @@ fn boundary_document_losses(candidates:&dre_relations::boundary_pair::BoundaryCa
     let logs=burn::tensor::activation::log_softmax(logits.clone().select(0,Tensor::from_data(TensorData::new(rows,[targets.count]),&device)),1)
         .mask_fill(Tensor::<2>::from_data(TensorData::new(labels,[targets.count,65]),&device).equal_elem(0.0),f32::NEG_INFINITY);
     let maximum=logs.clone().max_dim(1);
+    static DETACH_MAX:std::sync::LazyLock<bool>=std::sync::LazyLock::new(||
+        std::env::var("DRE_DIAG_BOUNDARY_DETACH_MAX").as_deref()==Ok("1"));
+    let maximum=if *DETACH_MAX {maximum.inner().autodiff()}else{maximum};
     let terms=((logs-maximum.clone()).exp().sum_dim(1).log()+maximum).reshape([targets.count]).neg();
     let mass=Tensor::from_data(TensorData::new(mass,[targets.count]),&device);
     let losses=reduction.sum((terms*mass.clone()).select(0,indices.clone()))/reduction.sum(mass.select(0,indices));
