@@ -824,13 +824,14 @@ fn a5_posthoc_pair_objective_matches_live_round_reference_heads_gradients_and_fi
         assert!(status.success());return;
     }
     use burn::module::{ModuleVisitor,Param};
+    use rand::{SeedableRng,rngs::StdRng};
     struct Collect<'a> {gradients:&'a burn::tensor::Gradients,values:Vec<Option<Vec<f32>>>}
     impl ModuleVisitor for Collect<'_> {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
             self.values.push(param.val().grad(self.gradients).map(host));
         }
     }
-    for probability in [0.0,0.1] {
+    for (probability,rank_consumer) in [(0.0,false),(0.1,false),(0.0,true),(0.1,true)] {
         let evaluate=|batched:bool| {
             let mut fixture=head_fixture(true);let device=fixture.context.h_final.device();
             fixture.refinement.rounds.truncate(7);
@@ -894,16 +895,38 @@ fn a5_posthoc_pair_objective_matches_live_round_reference_heads_gradients_and_fi
                     known,positive,rank_cache}
             };
             assert!(!loss.fact_soft_f1.is_require_grad());
-            let values=[host(loss.fact.clone())[0],host(loss.duplicate.clone())[0],host(loss.fact_soft_f1)[0]];
+            let mut values=[host(loss.fact.clone())[0],host(loss.duplicate.clone())[0],host(loss.fact_soft_f1)[0],0.0];
             let next=host(Tensor::<1>::random([13],burn::tensor::Distribution::Uniform(0.0,1.0),&device));
-            let cache=loss.rank_cache.unwrap();assert!(cache.local_energy.is_require_grad());
-            let cache=(host(cache.local_energy),host(cache.proposal));
-            let gradients=(loss.fact+loss.duplicate).backward();let mut collected=Collect {gradients:&gradients,values:Vec::new()};
+            let cache=loss.rank_cache.unwrap();
+            // Exercise the actual ranking consumer below; intermediate gradient-retention
+            // predicates do not establish whether source/energy gradients survive this cache.
+            let cache_values=(host(cache.local_energy.clone()),host(cache.proposal.clone()));
+            let objective=if rank_consumer {
+                let targets=RelationTargets::new(&fixture.plan,&fixture.example.gold,fixture.config.ontology.labels.len(),
+                    fixture.config.no_relation_label(),fixture.config.train.denoiser.no_relation_weight).unwrap();
+                let mut rngs=[StdRng::seed_from_u64(77131)];
+                crate::guidance::energy_training_losses(&fixture.model.energy,&fixture.config,cache.local_energy,&fixture.plan,
+                    &targets,cache.proposal,&mut rngs).unwrap().sum()*fixture.config.train.energy_rank_weight
+            }else{loss.fact+loss.duplicate};
+            values[3]=host(objective.clone())[0];assert!(values[3].is_finite());
+            let gradients=objective.backward();let mut collected=Collect {gradients:&gradients,values:Vec::new()};
             fixture.model.fact_output_decider.visit(&mut collected);fixture.model.duplicate_fact_detector.visit(&mut collected);
+            if rank_consumer {
+                assert!(collected.values.iter().all(Option::is_none),"ranking must not train detached Fact/duplicate heads");
+                assert_nonzero(fixture.model.energy.local.weight.val().grad(&gradients).expect("ranking local-weight gradient"));
+                assert_nonzero(fixture.streams.grad(&gradients).expect("ranking source-stream gradient"));
+                assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients)
+                    .expect("ranking encoder gradient"));
+                assert!(fixture.model.denoiser.relation_head.weight.val().grad(&gradients).is_none(),
+                    "the final posterior is a host proposal, not a differentiable ranking input");
+            }else {
+                assert!(fixture.model.energy.local.weight.val().grad(&gradients).is_none(),"Fact energy features remain detached");
+            }
+            assert!(fixture.model.pairs.pair_projection.weight.val().grad(&gradients).is_none(),"pair parameters remain frozen");
+            fixture.model.energy.visit(&mut collected);
             collected.values.push(fixture.streams.grad(&gradients).map(host));
             collected.values.push(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).map(host));
-            assert!(fixture.model.energy.local.weight.val().grad(&gradients).is_none(),"Fact energy features remain detached");
-            (values,next,cache,loss.known,loss.positive,collected.values)
+            (values,next,cache_values,loss.known,loss.positive,collected.values)
         };
         let expected=evaluate(false);let actual=evaluate(true);
         assert_eq!(actual.1,expected.1,"interleaved Fact/duplicate masks retain the former round RNG consumption");
@@ -913,7 +936,7 @@ fn a5_posthoc_pair_objective_matches_live_round_reference_heads_gradients_and_fi
             assert!(actual.is_finite()&&(actual-expected).abs()<=3e-5+3e-4*expected.abs(),"{actual} != {expected}");
         }
         for (actual,expected) in actual.5.iter().zip(&expected.5) {
-            assert_eq!(actual.is_some(),expected.is_some());
+            assert_eq!(actual.is_some(),expected.is_some(),"retained consumer gradient presence, ranking={rank_consumer}");
             if let (Some(actual),Some(expected))=(actual,expected) {for (&actual,&expected) in actual.iter().zip(expected) {
                 assert!(actual.is_finite()&&(actual-expected).abs()<=8e-5+1e-3*expected.abs(),"{actual} != {expected}");
             }}
