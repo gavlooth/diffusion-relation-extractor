@@ -263,6 +263,10 @@ are made. Training flags, p=0.1, model tensors, checkpoint identity and proposal
 policy are unchanged. FP32 regrouping can change rounding, so gradient/value reference
 checks use tolerances; discrete inverse-CDF identity near a tiny FP32 threshold is not
 the distribution-correctness criterion.
+Prediction-only boundary views fork deferred parameter state before disabling
+gradients, preserving the original lazy initialization/draw position without freezing
+the training parameters. An initially unsupervised call must not remove parameter
+or source/query gradients from a later supervised call.
 
 Focused integration-owner checks (suggested, not results):
 
@@ -270,6 +274,7 @@ Focused integration-owner checks (suggested, not results):
 cargo test -p dre-relations --lib a5_grouped_binary_ -- --nocapture --test-threads=1
 cargo test -p dre-relations --lib a5_posthoc_dropout_ -- --nocapture --test-threads=1
 cargo test -p dre-relations --lib a5_boundary_posthoc_ -- --nocapture --test-threads=1
+cargo test -p dre-relations --lib a5_boundary_prediction_only_lazy_first_call_ -- --nocapture --test-threads=1
 cargo test --lib a5_posthoc_ -- --nocapture --test-threads=1
 cargo test --lib a5_grouped_boundary_ -- --nocapture --test-threads=1
 ```
