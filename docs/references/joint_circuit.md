@@ -36,6 +36,23 @@ At H=512, R=942 and K=64 the circuit contains exactly
 
 parameters (K32: 182,016). Transitions grow fourfold; leaf/router widths double. These are shape/count consequences, not measured memory or speed results. Initialization remains small-random leaves, uniform initial/transitions and zero gate logits.
 
+### Fused transition messages
+
+GPU circuit consumers use the same FP32 transition-step operation for attached likelihood/marginal messages, detached decisions/dependence, alternative-event scores, and sample-dependent forward updates:
+
+- Forward: `a_next[j] = logsumexp_i((a[i] + emission[i]) + T[i,j])`.
+- Backward: `b_prev[i] = logsumexp_j(T[i,j] + (emission[j] + b[j]))`.
+
+Each step launches one kernel and allocates only its `[B,Q,K]` result, rather than materializing broadcast-add and exponential `[B,Q,K,K]` intermediates. A thread owns one output state and makes two stable-reduction passes; accumulation, maximum, exponential and logarithm are FP32. The implementation reads actual strides for inputs and outputs, including broadcast, sliced and transposed views, without contiguous copies. There is no fixed K64 cap, shared-memory matrix, probability cache or per-step workspace. An all-`-∞` reduction returns `-∞` and has exactly zero VJP support without evaluating `-∞ - -∞`. Empty query layouts return empty tensors without an empty-grid dispatch.
+
+Only an actual all-`-∞` reduction is classified as impossible: NaN scores propagate through the maximum and result instead of being mistaken for absent support, including rows containing only NaNs and `-∞`. Invalid `+∞` scores also remain nonfinite. CUDA regressions exercise these forward/VJP paths separately from legitimate zero-mass rows.
+
+The custom first-order VJP uses one kernel: each reduced-input state owns its transition-gradient row (column in the backward-message direction) and sums its additive-input gradient. Message and emission gradients share one result buffer; transition gradients are allocated/written only when that parent is tracked, and unneeded vector gradients likewise have no full-sized allocation. It retains only the input handles and step output, not the broadcast scores or softmax probabilities. Evidence stop-gradient masks remain upstream and unchanged. Prepared evidence caches its identical final log mass for repeated proposal/dependence/conditional reads.
+
+A whole-chain kernel would remove another three dependent launches, but would need multi-output/checkpoint differentiation and cannot incorporate the sample-dependent emissions before each categorical draw. The common transition step covers those consumers without a second chain framework. These are launch/storage consequences of the implementation, **not measured speed or memory results**; integration timing remains required. Reordering FP32 reductions may move a sample lying extremely close to a CDF threshold without changing the intended distribution, so mathematical distribution/gradient checks must not be replaced by an exact discrete-identity claim.
+
+The existing relations library test binary contains independent scalar-FP64 forward/full-VJP checks at K1/K3/K32/K64, four-edge K64 chain gradients, strided/broadcast inputs and upstream gradients, all-impossible support, selective tracked parents, aliased additive inputs, detached decisions, and zero queries. Its K64 consumer checks cover both message directions, direct/prepared evidence, alternative-event loss, exact observed-neural-gradient masking, current relation confidence, general/fixed-endpoint sampling, singleton dependence, padding and empty layouts. These checks are added but unexecuted here; existing exhaustive small-state raw-parameter/finite-difference oracles remain independent.
+
 ## Distinct evidence sets
 
 - `E_sup`: real externally supplied endpoints from `PointerState::circuit_evidence`; no known relation. Empty in span calls; four known endpoints in pair calls. Padding is never evidence.
