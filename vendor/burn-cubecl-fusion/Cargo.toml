@@ -46,7 +46,6 @@ autotune-checks = [
     "half",
 ]
 default = [
-    "autotune",
     "std",
     "cubecl/default",
     "burn-fusion/default",
