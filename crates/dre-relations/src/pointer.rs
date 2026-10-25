@@ -392,6 +392,12 @@ impl PointerHead {
 
     /// Real queries mask outside tokens with `-inf`; padded queries return zero token and byte logits.
     pub fn logits(&self, hidden: Tensor<3>, context: &SourcePointerContext, range: std::ops::Range<usize>) -> PointerLogits {
+        self.features(hidden,context,range.clone()).with_bytes(self,context,range)
+    }
+
+    /// Token potentials and conditional-byte queries; token draws choose byte support later.
+    pub(crate) fn features(&self, hidden: Tensor<3>, context: &SourcePointerContext,
+        range: std::ops::Range<usize>) -> PointerFeatures {
         let [b, m, h] = hidden.dims();
         debug_assert!(range.start <= range.end && range.end-range.start == m && range.end <= context.prior.dims()[1]);
         debug_assert_eq!(context.values.dims(),[b,context.none+1,h]);
@@ -414,21 +420,13 @@ impl PointerHead {
         let object_end = score(&self.object_end_query, hidden.clone() + object_start_embedding);
         let token = [subject_start, subject_end, object_start, object_end];
         if let Some(profile) = token_profile { profile.finish_many(token.iter()); }
-        let byte_profile = dre_core::profile::exp004("pointer_byte_heads", &hidden)
-            .map(|profile| profile.dimensions(context.none, m, 0));
         let byte_queries = [
             self.subject_start_byte_query.forward(hidden.clone()), self.subject_end_byte_query.forward(hidden.clone()),
             self.object_start_byte_query.forward(hidden.clone()), self.object_end_byte_query.forward(hidden),
         ].map(|query|query.mask_fill(query_missing.clone(),0.0));
-        let byte=std::array::from_fn(|field| {
-            let indices=token[field].clone().argmax(2).reshape([b,m])
-                .mask_fill(query_missing.clone().reshape([b,m]),context.none as i64);
-            self.byte_logits(byte_queries[field].clone(),context,indices).mask_fill(query_missing.clone(),0.0)
-        });
         let token=token.map(|logits|logits.mask_fill(query_missing.clone(),0.0));
-        if let Some(profile) = byte_profile { profile.finish_many(byte.iter()); }
-        if let Some(profile) = profile { profile.finish_many(token.iter().chain(byte.iter()).chain(byte_queries.iter())); }
-        PointerLogits {token, byte, byte_queries}
+        if let Some(profile) = profile { profile.finish_many(token.iter().chain(byte_queries.iter())); }
+        PointerFeatures {token,byte_queries}
     }
 
     /// Uses the source token's legal byte offsets without allocating a full token-by-byte grid.
@@ -541,6 +539,34 @@ impl PointerHead {
 }
 
 
+#[derive(Debug, Clone)]
+pub(crate) struct PointerFeatures {
+    pub token: [Tensor<3>; POINTER_FIELDS],
+    pub byte_queries: [Tensor<3>; POINTER_FIELDS],
+}
+impl PointerFeatures {
+    pub(crate) fn with_bytes(self,head:&PointerHead,context:&SourcePointerContext,range:std::ops::Range<usize>)->PointerLogits {
+        let [b,m,_]=self.token[0].dims();
+        if m==0 {
+            let byte=std::array::from_fn(|_|Tensor::zeros([b,0,context.byte_classes],&context.values.device()));
+            return PointerLogits {token:self.token,byte_queries:self.byte_queries,byte};
+        }
+        let missing=context.query_missing.clone().slice([0..b,range]);
+        let byte=std::array::from_fn(|field| {
+            let indices=self.token[field].clone().argmax(2).reshape([b,m])
+                .mask_fill(missing.clone().reshape([b,m]),context.none as i64);
+            head.byte_logits(self.byte_queries[field].clone(),context,indices).mask_fill(missing.clone(),0.0)
+        });
+        PointerLogits {token:self.token,byte_queries:self.byte_queries,byte}
+    }
+    pub(crate) fn cat(chunks:Vec<Self>)->Self {
+        Self {
+            token:std::array::from_fn(|field|Tensor::cat(chunks.iter().map(|chunk|chunk.token[field].clone()).collect(),1)),
+            byte_queries:std::array::from_fn(|field|Tensor::cat(chunks.iter().map(|chunk|chunk.byte_queries[field].clone()).collect(),1)),
+        }
+    }
+}
+
 
 #[derive(Debug, Clone)]
 pub struct PointerLogits {
@@ -584,6 +610,21 @@ impl PointerLogits {
     }
 }
 
+#[derive(Debug,Clone)]
+pub(crate) struct HostPointerObservations {
+    values:std::sync::Arc<Vec<[Option<PointerEndpoint>;POINTER_FIELDS]>>,
+    range:std::ops::Range<usize>,
+}
+impl HostPointerObservations {
+    fn new(values:Vec<[Option<PointerEndpoint>;POINTER_FIELDS]>)->Self {
+        let range=0..values.len();Self {values:std::sync::Arc::new(values),range}
+    }
+    fn as_slice(&self)->&[[Option<PointerEndpoint>;POINTER_FIELDS]] {&self.values[self.range.clone()]}
+    fn slot_view(&self,range:std::ops::Range<usize>)->Self {
+        Self {values:self.values.clone(),range:self.range.start+range.start..self.range.start+range.end}
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct PointerState {
     pub token: [Tensor<3>; POINTER_FIELDS],
@@ -593,6 +634,7 @@ pub struct PointerState {
     /// Source-derived inputs for a fully supplied chain, not recurrent state.
     /// Their differentiable graph survives soft-state truncation between calls.
     pub(crate) fixed_fields: Option<[Tensor<3>; 2]>,
+    pub(crate) host_observations: Option<HostPointerObservations>,
 }
 impl PointerState {
     pub fn masked(context: &SourcePointerContext) -> Self {
@@ -600,12 +642,13 @@ impl PointerState {
         let device = context.values.device();
         Self {token: std::array::from_fn(|_| context.prior.clone()), visibility: Tensor::zeros([b, m, POINTER_FIELDS], &device),
             observed: Tensor::zeros([b, m, POINTER_FIELDS], &device), observed_offsets: int(vec![0; b * m * POINTER_FIELDS], [b, m, POINTER_FIELDS], &device),
-            fixed_fields: None}
+            fixed_fields: None, host_observations: Some(HostPointerObservations::new(vec![[None; POINTER_FIELDS]; b*m]))}
     }
     pub fn initial(context: &SourcePointerContext, observed: &[[Option<PointerEndpoint>; POINTER_FIELDS]]) -> Result<Self, String> {
         let [b, m, width] = context.prior.dims();
         debug_assert_eq!(width,context.none+1);
         if observed.len() != b * m {return Err("observed pointer count does not match query slots".into());}
+        let host_observations=Some(HostPointerObservations::new(observed.to_vec()));
         let device = context.values.device();
         let mut flags = vec![0.0; b * m * POINTER_FIELDS];
         let mut offsets = vec![0; b * m * POINTER_FIELDS];
@@ -645,10 +688,30 @@ impl PointerState {
                 float(std::mem::take(&mut values[field]),[b,m,width],&device))
         });
         Ok(Self {token, visibility: observed.clone(), observed, observed_offsets: int(offsets, [b, m, POINTER_FIELDS], &device),
-            fixed_fields})
+            fixed_fields, host_observations})
     }
     /// Derived only from the host observations supplied to `initial`, never a tensor reduction.
     pub(crate) fn all_endpoints_observed(&self)->bool {self.fixed_fields.is_some()}
+    /// Immutable supplied endpoints, retained from host construction across recurrent calls.
+    pub fn host_observations(&self)->Option<&[[Option<PointerEndpoint>; POINTER_FIELDS]]> {
+        self.host_observations.as_ref().map(HostPointerObservations::as_slice)
+    }
+    /// Call before replacing public supplied-endpoint tensors independently of their construction.
+    pub fn forget_host_observations(&mut self) {self.host_observations=None;self.fixed_fields=None;}
+
+    pub(crate) fn host_circuit_evidence(&self, context:&SourcePointerContext)->Option<CircuitEvidence> {
+        let observed=self.host_observations()?;
+        let [b,m,_]=context.prior.dims();
+        let mut values=vec![0;b*m*CIRCUIT_FIELDS];let mut known=vec![false;values.len()];
+        for (flat,fields) in observed.iter().enumerate() {
+            if context.slot_documents[flat/m][flat%m].is_none() {continue;}
+            for (field,endpoint) in fields.iter().enumerate() {if let Some(endpoint)=endpoint {
+                values[flat*CIRCUIT_FIELDS+field+1]=endpoint.token as i64;
+                known[flat*CIRCUIT_FIELDS+field+1]=true;
+            }}
+        }
+        Some(CircuitEvidence::from_host(values,known,b,m,&context.values.device()))
+    }
     /// Supplied endpoint tokens are immutable circuit evidence; padded rows carry no evidence.
     pub fn circuit_evidence(&self, valid: &Tensor<2>) -> CircuitEvidence {
         let [b, m, _] = self.observed.dims();
@@ -679,7 +742,11 @@ impl PointerState {
             observed: self.observed.clone().slice([row..row + 1, range.clone()]),
             observed_offsets: self.observed_offsets.clone().slice([row..row + 1, range.clone()]),
             fixed_fields:self.fixed_fields.as_ref().map(|fields|fields.each_ref().map(|field|
-                field.clone().slice([row..row+1,range.clone()])))}
+                field.clone().slice([row..row+1,range.clone()]))),
+            host_observations:self.host_observations.as_ref().map(|observed| {
+                let queries=self.observed.dims()[1];
+                observed.slot_view(row*queries+range.start..row*queries+range.end)
+            })}
     }
     pub fn cat_rows(rows:&[Self])->Self {
         assert!(!rows.is_empty());
@@ -688,17 +755,19 @@ impl PointerState {
             observed:Tensor::cat(rows.iter().map(|row|row.observed.clone()).collect(),0),
             observed_offsets:Tensor::cat(rows.iter().map(|row|row.observed_offsets.clone()).collect(),0),
             fixed_fields:rows.iter().all(Self::all_endpoints_observed).then(||std::array::from_fn(|field|
-                Tensor::cat(rows.iter().map(|row|row.fixed_fields.as_ref().unwrap()[field].clone()).collect(),0)))}
+                Tensor::cat(rows.iter().map(|row|row.fixed_fields.as_ref().unwrap()[field].clone()).collect(),0))),
+            host_observations:rows.iter().all(|row|row.host_observations.is_some()).then(||
+                HostPointerObservations::new(rows.iter().flat_map(|row|row.host_observations().unwrap().iter().copied()).collect()))}
     }
     pub fn without_autodiff(&self) -> Self {
         Self {token: std::array::from_fn(|field| self.token[field].clone().inner()), visibility: self.visibility.clone().inner(),
             observed: self.observed.clone().inner(), observed_offsets: self.observed_offsets.clone().inner(),
-            fixed_fields:self.fixed_fields.clone()}
+            fixed_fields:self.fixed_fields.clone(),host_observations:self.host_observations.clone()}
     }
     pub fn with_autodiff(&self) -> Self {
         Self {token: std::array::from_fn(|field| self.token[field].clone().autodiff()), visibility: self.visibility.clone().autodiff(),
             observed: self.observed.clone().autodiff(), observed_offsets: self.observed_offsets.clone().autodiff(),
-            fixed_fields:self.fixed_fields.clone()}
+            fixed_fields:self.fixed_fields.clone(),host_observations:self.host_observations.clone()}
     }
 }
 

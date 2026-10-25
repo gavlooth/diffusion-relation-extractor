@@ -35,7 +35,7 @@ use crate::sparse_global_attention::{
 };
 use crate::state::{DenoiseSchedule, EVIDENCE, RELATION, SoftState, StepOutput};
 use crate::read::mixed_matmul;
-use crate::pointer::{SourcePointerContext, PointerHead, PointerLogits, PointerState, PointerStepOutput, position_features};
+use crate::pointer::{SourcePointerContext, PointerFeatures, PointerHead, PointerLogits, PointerState, PointerStepOutput, position_features};
 use crate::commitment::CommitState;
 use crate::joint_circuit::{JointCircuit, JointCircuitConfig};
 
@@ -293,6 +293,20 @@ pub struct DenoiseOutput {
     pub steps: usize,
 }
 
+/// Attached per-layout transforms; discarded before any optimizer update.
+pub(crate) struct RefinementCache {
+    chunks:Vec<std::ops::Range<usize>>,
+    outside:Vec<Tensor<3,Bool>>,
+    invalid:Tensor<3,Bool>,
+    chunk_invalid:Vec<Tensor<3,Bool>>,
+    pair_fields:Option<std::sync::OnceLock<[Tensor<3>;2]>>,
+}
+pub(crate) struct PointerStepFeatures {
+    pub annotations:StepOutput,
+    pub pointers:PointerFeatures,
+    pub hidden:Tensor<3>,
+}
+
 impl AnnotationDenoiser {
     /// Extend only the learned horizon, preserving the original embedding ID and rows.
     pub fn grow_a4_rounds(mut self)->Self {
@@ -370,7 +384,7 @@ impl AnnotationDenoiser {
 
     /// `q_s` for every slot, `[B, M, h]` (§6.3).
     pub fn queries(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors, state: &SoftState) -> Tensor<3> {
-        self.queries_impl(pairs, cache, slots, state, None, None)
+        self.queries_impl(pairs, cache, slots, state, None, None, None)
     }
 
     /// Pointer-mode query assembly without model commitments.
@@ -378,16 +392,16 @@ impl AnnotationDenoiser {
         &self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
         state: &SoftState, pointers: &PointerState, bank: &SourcePointerContext,
     ) -> Tensor<3> {
-        self.queries_impl(pairs, cache, slots, state, Some((pointers, bank)), None)
+        self.queries_impl(pairs, cache, slots, state, Some((pointers, bank)), None, None)
     }
 
     pub fn queries_pointer_committed(&self,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,
         state:&SoftState,pointers:&PointerState,bank:&SourcePointerContext,commit:&CommitState)->Tensor<3> {
-        self.queries_impl(pairs,cache,slots,state,Some((pointers,bank)),Some(commit))
+        self.queries_impl(pairs,cache,slots,state,Some((pointers,bank)),Some(commit),None)
     }
 
     fn queries_impl(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors, state: &SoftState,
-        pointers: Option<(&PointerState, &SourcePointerContext)>,commit:Option<&CommitState>) -> Tensor<3> {
+        pointers: Option<(&PointerState, &SourcePointerContext)>,commit:Option<&CommitState>,prepared:Option<&RefinementCache>) -> Tensor<3> {
         let (b, m, h) = (slots.batch, slots.slots_per_row, self.hidden);
         let labels = self.labels;
         debug_assert_eq!(pairs.pairs.dims(),[b,m,h]);
@@ -398,7 +412,8 @@ impl AnnotationDenoiser {
         debug_assert_eq!(state.step.dims(),[b,m]);
         debug_assert_eq!(slots.slot_valid.dims(),[b,m]);
         debug_assert_eq!(cache.evidence_values.dims(),[b,slots.tokens,h]);
-        let invalid = slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
+        let invalid = prepared.map(|prepared|prepared.invalid.clone())
+            .unwrap_or_else(||slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2));
         let visible = |field: usize| state.visibility.clone().slice([0..b, 0..m, field..field + 1])
             .mask_fill(invalid.clone(), 0.0);
         let soft = |mask: &Param<Tensor<1>>, rho: Tensor<3>, expected: Tensor<3>| {
@@ -426,26 +441,33 @@ impl AnnotationDenoiser {
         let end = soft(&self.evidence_end_mask, evidence_rho, mixed_matmul(
             state.evidence_end.clone().mask_fill(hidden_evidence, 0.0), cache.evidence_values.clone(), self.mixed,
         ));
-        let (subject, object) = match pointers {
-            Some((state, bank)) if slots.source_queries => match commit {
-                Some(commit)=>self.pointer_head.fields_committed(state,bank,commit),
-                None=>self.pointer_head.fields(state,bank),
-            },
-            _ => {
-                let (subject, object) = slots.gather_pair_entities(pairs.entities.clone());
-                (subject.reshape([b, m, h]), object.reshape([b, m, h]))
-            }
+        let cached=prepared.and_then(|cache|cache.pair_fields.as_ref());
+        let endpoints=if cached.is_some_and(|fields|fields.get().is_some()) {None}else{
+            let (subject, object) = match pointers {
+                Some((state, bank)) if slots.source_queries => match commit {
+                    Some(commit)=>self.pointer_head.fields_committed(state,bank,commit),
+                    None=>self.pointer_head.fields(state,bank),
+                },
+                _ => {
+                    let (subject, object) = slots.gather_pair_entities(pairs.entities.clone());
+                    (subject.reshape([b, m, h]), object.reshape([b, m, h]))
+                }
+            };
+            Some([subject.mask_fill(invalid.clone(),0.0),object.mask_fill(invalid.clone(),0.0)])
         };
-        let subject = subject.mask_fill(invalid.clone(), 0.0);
-        let object = object.mask_fill(invalid.clone(), 0.0);
         let step = self.step_embedding.forward(state.step.clone().mask_fill(
             slots.slot_valid.clone().lower_elem(0.5), 0));
 
+        let query=pairs.pairs.clone().mask_fill(invalid.clone(),0.0)+project(&self.relation_field,relation,self.mixed);
+        // Initialize at the original projection site so lazy parameter initialization and RNG
+        // order are unchanged. Later rounds share the attached projection, not detached values.
+        let project_fields=|| {
+            let [subject,object]=endpoints.expect("uncached pair fields");
+            [project(&self.subject_field,subject,self.mixed),project(&self.object_field,object,self.mixed)]
+        };
+        let [subject,object]=if let Some(cached)=cached {cached.get_or_init(project_fields).clone()}else{project_fields()};
         self.query_norm.forward(
-            pairs.pairs.clone().mask_fill(invalid.clone(), 0.0)
-                + project(&self.relation_field, relation, self.mixed)
-                + project(&self.subject_field, subject, self.mixed)
-                + project(&self.object_field, object, self.mixed)
+            query + subject + object
                 + project(&self.evidence_start_field, start, self.mixed)
                 + project(&self.evidence_end_field, end, self.mixed)
                 + step,
@@ -462,25 +484,43 @@ impl AnnotationDenoiser {
         state: &SoftState,
         slot_chunk: usize,
     ) -> StepOutput {
-        self.step_impl(pairs, cache, slots, state, slot_chunk, None, None).0
+        self.step_impl(pairs, cache, slots, state, slot_chunk, None, None, None).0
     }
 
     pub fn step_pointer(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
         state: &SoftState, pointers: &PointerState, bank: &SourcePointerContext, slot_chunk: usize) -> PointerStepOutput {
-        let (annotations, pointers, hidden) = self.step_impl(pairs, cache, slots, state, slot_chunk, Some((pointers, bank)), None);
-        PointerStepOutput { annotations, pointers: pointers.expect("pointer heads requested"), hidden: hidden.expect("pointer hidden requested") }
+        let (annotations, pointers, hidden) = self.step_impl(pairs, cache, slots, state, slot_chunk, Some((pointers, bank)), None, None);
+        PointerStepOutput { annotations, pointers:pointers.expect("pointer heads requested").with_bytes(&self.pointer_head,bank,0..slots.slots_per_row),
+            hidden: hidden.expect("pointer hidden requested") }
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn step_pointer_committed(&self,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,state:&SoftState,
         pointers:&PointerState,bank:&SourcePointerContext,commit:&CommitState,slot_chunk:usize)->PointerStepOutput {
-        let (annotations,pointers,hidden)=self.step_impl(pairs,cache,slots,state,slot_chunk,Some((pointers,bank)),Some(commit));
-        PointerStepOutput {annotations,pointers:pointers.expect("pointer heads requested"),hidden:hidden.expect("pointer hidden requested")}
+        let (annotations,pointers,hidden)=self.step_impl(pairs,cache,slots,state,slot_chunk,Some((pointers,bank)),Some(commit),None);
+        PointerStepOutput {annotations,pointers:pointers.expect("pointer heads requested").with_bytes(&self.pointer_head,bank,0..slots.slots_per_row),
+            hidden:hidden.expect("pointer hidden requested")}
+    }
+
+    pub(crate) fn prepare_refinement(&self,_pairs:&PairFeatures,slots:&SlotTensors,pointers:&PointerState,slot_chunk:usize)->RefinementCache {
+        let m=slots.slots_per_row;
+        let chunks:Vec<_>=(0..m).step_by(slot_chunk).map(|start|start..(start+slot_chunk).min(m)).collect();
+        let outside=chunks.iter().map(|range|slots.outside_document(range.clone())).collect();
+        let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
+        let chunk_invalid=chunks.iter().map(|range|invalid.clone().slice([0..slots.batch,range.clone()])).collect();
+        let pair_fields=(!slots.source_queries||pointers.all_endpoints_observed()).then(std::sync::OnceLock::new);
+        RefinementCache {chunks,outside,invalid,chunk_invalid,pair_fields}
+    }
+
+    pub(crate) fn step_pointer_features(&self,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,state:&SoftState,
+        pointers:&PointerState,bank:&SourcePointerContext,commit:&CommitState,slot_chunk:usize,prepared:&RefinementCache)->PointerStepFeatures {
+        let (annotations,pointers,hidden)=self.step_impl(pairs,cache,slots,state,slot_chunk,Some((pointers,bank)),Some(commit),Some(prepared));
+        PointerStepFeatures {annotations,pointers:pointers.expect("pointer heads requested"),hidden:hidden.expect("pointer hidden requested")}
     }
 
     fn step_impl(&self, pairs: &PairFeatures, cache: &DocumentCache, slots: &SlotTensors,
-        state: &SoftState, slot_chunk: usize, pointers: Option<(&PointerState, &SourcePointerContext)>,commit:Option<&CommitState>)
-        -> (StepOutput, Option<PointerLogits>, Option<Tensor<3>>) {
+        state: &SoftState, slot_chunk: usize, pointers: Option<(&PointerState, &SourcePointerContext)>,commit:Option<&CommitState>,prepared:Option<&RefinementCache>)
+        -> (StepOutput, Option<PointerFeatures>, Option<Tensor<3>>) {
         assert!(slot_chunk > 0, "slot_chunk must be positive");
         let _profile = dre_core::profile::component("denoiser_forward", || cache.evidence_values.device());
         let (b, m, t) = (slots.batch, slots.slots_per_row, slots.tokens);
@@ -493,27 +533,36 @@ impl AnnotationDenoiser {
         debug_assert_eq!(cache.final_bank.key.dims()[2],t);
         if m == 0 {
             let output = self.empty_output(b, t, &cache.evidence_values.device());
-            let pointer = pointers.map(|(_, context)| PointerLogits::empty(b, 0, context));
+            let pointer = pointers.map(|(_, context)| {
+                let empty=PointerLogits::empty(b,0,context);
+                PointerFeatures {token:empty.token,byte_queries:empty.byte_queries}
+            });
             let hidden = pointers.map(|_| Tensor::empty([b, 0, self.hidden], &cache.evidence_values.device()));
             return (output, pointer, hidden);
         }
         let step_profile = dre_core::profile::exp004("denoiser_step", &pairs.pairs)
             .map(|profile| profile.dimensions(t, m, slots.graph_edges.dims()[0]));
-        let chunks: Vec<std::ops::Range<usize>> =
-            (0..m).step_by(slot_chunk).map(|start| start..(start + slot_chunk).min(m)).collect();
-        let outside: Vec<Tensor<3, Bool>> = chunks.iter().map(|range| slots.outside_document(range.clone())).collect();
+        let local;
+        let prepared=if let Some(prepared)=prepared {prepared}else{
+            let chunks:Vec<_>=(0..m).step_by(slot_chunk).map(|start|start..(start+slot_chunk).min(m)).collect();
+            let outside=chunks.iter().map(|range|slots.outside_document(range.clone())).collect();
+            let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
+            let chunk_invalid=chunks.iter().map(|range|invalid.clone().slice([0..b,range.clone()])).collect();
+            local=RefinementCache {chunks,outside,invalid,chunk_invalid,pair_fields:None};&local
+        };
+        let chunks=&prepared.chunks;let outside=&prepared.outside;
 
         let query_profile = dre_core::profile::component("denoiser_queries", || cache.evidence_values.device());
         let query_profile_exp004 = dre_core::profile::exp004("denoiser_query_fields", &pairs.pairs)
             .map(|profile| profile.dimensions(t, m, slots.graph_edges.dims()[0]));
-        let q = self.queries_impl(pairs, cache, slots, state, pointers, commit);
+        let q = self.queries_impl(pairs, cache, slots, state, pointers, commit,Some(prepared));
         if let Some(profile) = query_profile_exp004 { profile.finish(&q); }
         drop(query_profile);
         let attention_profile = dre_core::profile::component("sparse_attention_early", || cache.evidence_values.device());
         let a = Tensor::cat(
             chunks
                 .iter()
-                .zip(&outside)
+                .zip(outside)
                 .map(|(range, outside)| {
                     self.sparse_global_attention_1.forward(
                         q.clone().slice([0..b, range.clone()]),
@@ -525,7 +574,7 @@ impl AnnotationDenoiser {
             1,
         );
         drop(attention_profile);
-        let invalid = slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
+        let invalid = prepared.invalid.clone();
         let a = self.graph.forward(a.mask_fill(invalid.clone(),0.0), slots).mask_fill(invalid,0.0);
 
         let scale = 1.0 / (self.hidden as f64).sqrt();
@@ -534,7 +583,7 @@ impl AnnotationDenoiser {
         let mut evidence_end = Vec::with_capacity(chunks.len());
         let mut pointer_chunks = Vec::new();
         let mut hidden_chunks = Vec::new();
-        for (range, outside) in chunks.iter().zip(outside) {
+        for ((range, outside),invalid) in chunks.iter().zip(outside).zip(&prepared.chunk_invalid) {
             let attention_profile = dre_core::profile::component("sparse_attention_final", || cache.evidence_values.device());
             let b_chunk = self.sparse_global_attention_2.forward(
                 a.clone().slice([0..b, range.clone()]),
@@ -543,11 +592,10 @@ impl AnnotationDenoiser {
             );
             drop(attention_profile);
             let _head_profile = dre_core::profile::component("pointer_relation_evidence_heads", || cache.evidence_values.device());
-            let invalid = slots.slot_valid.clone().slice([0..b, range.clone()]).lower_elem(0.5).unsqueeze_dim::<3>(2);
             let normed = self.head_norm.forward(b_chunk.mask_fill(invalid.clone(), 0.0))
                 .mask_fill(invalid.clone(), 0.0);
             if let Some((_, bank)) = pointers {
-                pointer_chunks.push(self.pointer_head.logits(normed.clone(), bank, range.clone()));
+                pointer_chunks.push(self.pointer_head.features(normed.clone(), bank, range.clone()));
                 hidden_chunks.push(normed.clone());
             }
             relation.push(project(&self.relation_head, normed.clone(), self.mixed).mask_fill(invalid.clone(), 0.0));
@@ -562,7 +610,7 @@ impl AnnotationDenoiser {
             evidence_start.push(boundary(&self.evidence_start_query, &cache.evidence_start_keys));
             evidence_end.push(boundary(&self.evidence_end_query, &cache.evidence_end_keys));
         }
-        let pointers = pointers.map(|_| PointerLogits::cat(pointer_chunks));
+        let pointers = pointers.map(|_| PointerFeatures::cat(pointer_chunks));
         let hidden = pointers.as_ref().map(|_| Tensor::cat(hidden_chunks, 1));
         let annotations = StepOutput {
             relation: Tensor::cat(relation, 1),
@@ -572,7 +620,7 @@ impl AnnotationDenoiser {
         if let Some(profile) = step_profile {
             let annotation_outputs = [&annotations.relation, &annotations.evidence_start, &annotations.evidence_end];
             let pointer_outputs = pointers.as_ref().into_iter()
-                .flat_map(|pointers| pointers.token.iter().chain(pointers.byte.iter()).chain(pointers.byte_queries.iter()));
+                .flat_map(|pointers| pointers.token.iter().chain(pointers.byte_queries.iter()));
             profile.finish_many(annotation_outputs.into_iter().chain(pointer_outputs));
         }
         (annotations, pointers, hidden)

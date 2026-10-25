@@ -2,10 +2,11 @@
 use burn::prelude::*;
 use burn::tensor::{DType, activation::softmax};
 use crate::{AnnotationDenoiser, DenoiseOutput, DocumentCache, PairFeatures, SlotPlan, SlotTensors};
-use crate::pointer::{SourcePointerContext, PointerDenoiseOutput, PointerState, PointerStepOutput};
+use crate::pointer::{SourcePointerContext, PointerDenoiseOutput, PointerFeatures, PointerLogits, PointerState, PointerStepOutput};
+use crate::denoiser::PointerStepFeatures;
 use crate::commitment::{CommitState, select_commitments, writing_statistics};
 use crate::state::{DenoiseSchedule, EVIDENCE, FIELDS, MASKED_FIELDS, RELATION, SoftState, StepOutput};
-use crate::joint_circuit::{CircuitCall, CircuitEvidence, EndpointTables, CIRCUIT_FIELDS};
+use crate::joint_circuit::{CircuitCall, CircuitEvidence, EndpointTables, PreparedJointGoldEvents, CIRCUIT_FIELDS};
 
 /// Half-open global call indices. The old layout's final call commits its remaining fields.
 #[derive(Clone,Copy,Debug)]
@@ -46,8 +47,9 @@ pub struct RefinementRound {
     /// Pre-call proposal evidence, including earlier model commitments.
     pub commit_evidence:CircuitEvidence,
     /// Readouts for auxiliary heads, never soft visible circuit answers.
-    pub conditional_relation:Tensor<3>,
-    pub conditional_tokens:[Tensor<3>;4],
+    pub conditional_relation:Option<Tensor<3>>,
+    pub conditional_tokens:Option<[Tensor<3>;4]>,
+    pub(crate) loss_denominator:std::sync::OnceLock<Tensor<3>>,
     pub annotations:SoftState,
     pub pointers:PointerState,
     pub active:Tensor<2>,
@@ -58,11 +60,22 @@ pub struct RefinementRound {
     pub commit:CommitState,
 }
 impl RefinementRound {
+    pub fn conditional_relation(&self)->&Tensor<3> {self.conditional_relation.as_ref().expect("conditional readouts requested")}
+    pub fn conditional_tokens(&self)->&[Tensor<3>;4] {self.conditional_tokens.as_ref().expect("conditional readouts requested")}
+    /// Shared attached supplied-evidence normalizer for supervised and mention-coverage events.
+    pub fn loss_log_evidence(&self)->&Tensor<3> {
+        self.loss_denominator.get_or_init(||self.circuit.log_evidence(&self.supplied))
+    }
+    pub fn joint_event_nll(&self,gold:&PreparedJointGoldEvents)->Tensor<1> {
+        self.circuit.joint_event_nll_prepared(gold,self.loss_log_evidence())
+    }
     pub fn slot_view(&self,row:usize,slots:std::ops::Range<usize>)->Self {
         let view=|tensor:&Tensor<3>|tensor.clone().slice([row..row+1,slots.clone()]);
         Self {output:self.output.slot_view(row,slots.clone()),circuit:self.circuit.slot_view(row,slots.clone()),
             supplied:self.supplied.slot_view(row,slots.clone()),commit_evidence:self.commit_evidence.slot_view(row,slots.clone()),
-            conditional_relation:view(&self.conditional_relation),conditional_tokens:self.conditional_tokens.each_ref().map(view),
+            conditional_relation:self.conditional_relation.as_ref().map(view),
+            conditional_tokens:self.conditional_tokens.as_ref().map(|tokens|tokens.each_ref().map(view)),
+            loss_denominator:std::sync::OnceLock::new(),
             annotations:self.annotations.slot_view(row,slots.clone()),pointers:self.pointers.slot_view(row,slots.clone()),
             active:self.active.clone().slice([row..row+1,slots.clone()]),proposals:self.proposals.clone().slice([row..row+1,slots.clone()]),
             candidates:self.candidates.clone().slice([row..row+1,slots.clone()]),dependence:view(&self.dependence),
@@ -104,15 +117,27 @@ fn advance_committed_state(annotations:&SoftState,pointers:&PointerState,output:
         pointers.token[field].clone().mask_where(known.expand([b,q,width]),delta)
     });
     let next_pointers=PointerState {token,visibility:visible.known.slice([0..b,0..q,1..5]).float(),
-        observed:pointers.observed.clone(),observed_offsets:pointers.observed_offsets.clone(),fixed_fields:pointers.fixed_fields.clone()};
+        observed:pointers.observed.clone(),observed_offsets:pointers.observed_offsets.clone(),fixed_fields:pointers.fixed_fields.clone(),
+        host_observations:pointers.host_observations.clone()};
     (next,next_pointers)
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerState,mut output:PointerStepOutput,
+pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerState,output:PointerStepOutput,
     commit:&mut CommitState,context:&SourcePointerContext,denoiser:&AnnotationDenoiser,tables:&EndpointTables,
     supplied:&CircuitEvidence,schedule:&DenoiseSchedule,no_relation:usize,valid:&Tensor<2>,round:usize,
     uniforms:&Tensor<3>,detach_between_steps:bool,window:RefinementWindow)->RefinementRound {
+    let features=PointerStepFeatures {annotations:output.annotations,hidden:output.hidden,
+        pointers:PointerFeatures {token:output.pointers.token,byte_queries:output.pointers.byte_queries}};
+    refinement_transition_features(annotations,pointers,features,commit,context,denoiser,tables,supplied,
+        schedule,no_relation,valid,round,uniforms,detach_between_steps,window,true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,output:PointerStepFeatures,
+    commit:&mut CommitState,context:&SourcePointerContext,denoiser:&AnnotationDenoiser,tables:&EndpointTables,
+    supplied:&CircuitEvidence,schedule:&DenoiseSchedule,no_relation:usize,valid:&Tensor<2>,round:usize,
+    uniforms:&Tensor<3>,detach_between_steps:bool,window:RefinementWindow,readouts:bool)->RefinementRound {
     let [b,q,_]=output.hidden.dims();assert!(no_relation<output.annotations.relation.dims()[2]);
     assert_eq!(uniforms.dims(),[b,q,CIRCUIT_FIELDS]);
     let invalid=valid.clone().lower_elem(0.5).unsqueeze_dim(2);
@@ -141,15 +166,17 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
             .mask_fill(candidates.clone().bool_and(sample.valid.clone().expand([b,q,CIRCUIT_FIELDS])),0.0)
     }else{prepared.absolute_dependence(&sample.values,&candidates)};
     let committed=select_commitments(&dependence,&candidates,&sample.valid,round+1==window.end_round);
-    output.pointers.byte=std::array::from_fn(|field| {
+    let byte=std::array::from_fn(|field| {
         let proposed=sample.values.clone().slice([0..b,0..q,field+1..field+2]).reshape([b,q]);
         // Undefined proposals do not commit. NONE here selects only unused legal byte support.
         let proposed=proposed.mask_fill(sample.valid.clone().bool_not().reshape([b,q]),context.none as i64);
         denoiser.pointer_head.byte_logits(output.pointers.byte_queries[field].clone().mask_fill(invalid.clone(),0.0),context,proposed)
             .mask_fill(invalid.clone(),0.0)
     });
-    let (bytes,statistics)=if pointers.all_endpoints_observed() {
-        (commit.bytes.clone(),commit.statistics.clone())
+    let output=PointerStepOutput {annotations:output.annotations,hidden:output.hidden,
+        pointers:PointerLogits {token:output.pointers.token,byte_queries:output.pointers.byte_queries,byte}};
+    if pointers.all_endpoints_observed() {
+        commit.write_relation(&sample.values,&committed,round);
     }else{
         let bytes=Tensor::cat(output.pointers.byte.iter().map(|field|field.clone().argmax(2)).collect(),2);
         let (_,proposal_tokens)=prepared.conditional_log_marginals(true);
@@ -158,17 +185,19 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
             let byte=softmax(output.pointers.byte[field].clone().cast(DType::F32).mask_fill(invalid.clone(),0.0),2);
             writing_statistics(&probability,&byte,&sample.values.clone().slice([0..b,0..q,field+1..field+2]),context.none)
         }).collect(),2);
-        (bytes,statistics)
-    };
-    commit.write(&sample.values,&bytes,&statistics,&committed,round);
-    let next_evidence=commit.evidence(supplied,valid);
-    // A differentiable auxiliary readout gets its own observed-potential mask. Its forward model
-    // is unchanged; the likelihood call above continues to condition gradients on E_sup alone.
-    let (conditional_relation,conditional_tokens)=if pointers.all_endpoints_observed()&&detach_between_steps {
-        circuit.prepared_decisions(&next_evidence).conditional_log_marginals(true)
-    }else{
-        circuit.with_gradient_evidence(&next_evidence).prepared(&next_evidence).conditional_log_marginals(true)
-    };
+        commit.write(&sample.values,&bytes,&statistics,&committed,round);
+    }
+    // Auxiliary readouts are explicitly absent for supplied-pair training, whose fact head
+    // constructs its own relation posterior. The likelihood still uses E_sup alone.
+    let readout=readouts.then(|| {
+        let next_evidence=commit.evidence(supplied,valid);
+        if pointers.all_endpoints_observed()&&detach_between_steps {
+            circuit.prepared_decisions(&next_evidence).conditional_log_marginals(true)
+        }else{
+            circuit.with_gradient_evidence(&next_evidence).prepared(&next_evidence).conditional_log_marginals(true)
+        }
+    });
+    let (conditional_relation,conditional_tokens)=readout.map_or((None,None),|(relation,tokens)|(Some(relation),Some(tokens)));
     let feedback_schedule=DenoiseSchedule {steps:window.len(),..*schedule};
     let (annotations,pointers)=if detach_between_steps&&output.hidden.device().is_autodiff() {
         let detached=PointerStepOutput {annotations:StepOutput {relation:output.annotations.relation.clone().inner(),
@@ -182,7 +211,8 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
         (next.with_autodiff(),pointers.with_autodiff())
     }else{advance_committed_state(annotations,pointers,&output,commit,supplied,&feedback_schedule,valid,window.spans_only)};
     RefinementRound {output,circuit,supplied:supplied.clone(),commit_evidence,conditional_relation,conditional_tokens,
-        annotations,pointers,active:valid.clone(),proposals:sample.values,candidates,dependence,committed,commit:commit.clone()}
+        annotations,pointers,active:valid.clone(),proposals:sample.values,candidates,dependence,committed,commit:commit.clone(),
+        loss_denominator:std::sync::OnceLock::new()}
 }
 
 #[derive(Debug,Clone)]
@@ -221,7 +251,7 @@ impl AnnotationDenoiser {
         no_relation:usize,window:RefinementWindow,uniforms:&[Tensor<3>],prior:Option<&[Tensor<2>;2]>,observe:impl FnMut(usize))->ScheduledPointerOutput {
         let initial=initial_pointers.cloned().unwrap_or_else(||PointerState::masked(context));
         self.refinement_rollout_window(plan,pairs,cache,slots,context,initial,schedule,None,no_relation,uniforms,false,
-            window,prior,|_,output,_|output,observe)
+            window,prior,None,true,|_,output,_|output,observe)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn run_pointer_with_hooks(&self,plan:&SlotPlan,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,
@@ -230,12 +260,13 @@ impl AnnotationDenoiser {
         observe:impl FnMut(usize))->ScheduledPointerOutput {
         let initial=initial_pointers.cloned().unwrap_or_else(||PointerState::masked(context));
         self.refinement_rollout_window(plan,pairs,cache,slots,context,initial,schedule,relation_prior,no_relation,uniforms,false,
-            RefinementWindow::full(schedule.steps),None,transform,observe)
+            RefinementWindow::full(schedule.steps),None,None,true,transform,observe)
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn refinement_rollout_window(&self,plan:&SlotPlan,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,
         context:&SourcePointerContext,initial_pointers:PointerState,schedule:&DenoiseSchedule,relation_prior:Option<&[f32]>,
         no_relation:usize,uniforms:&[Tensor<3>],detach_between_steps:bool,window:RefinementWindow,prior:Option<&[Tensor<2>;2]>,
+        tables:Option<&EndpointTables>,readouts:bool,
         mut transform:impl FnMut(&SoftState,StepOutput,&[usize])->StepOutput,mut observe:impl FnMut(usize))->ScheduledPointerOutput {
         self.check_schedule(schedule);window.validate(schedule.steps);assert_eq!(uniforms.len(),window.len());
         let (b,q)=(slots.batch,slots.slots_per_row);let device=pairs.pairs.device();
@@ -243,10 +274,13 @@ impl AnnotationDenoiser {
         let mut annotations=SoftState::initial(plan,slots,self.labels(),relation_prior,&device);
         annotations.step=annotations.step.add_scalar(window.first_round as i64);
         let mut pointers=initial_pointers;let mut commit=CommitState::empty(b,q,&device);
-        let tables=self.joint_circuit.endpoint_tables(context);let supplied=pointers.circuit_evidence(&slots.slot_valid);
+        let local_tables;
+        let tables=if let Some(tables)=tables {tables}else{local_tables=self.joint_circuit.endpoint_tables(context);&local_tables};
+        let supplied=pointers.host_circuit_evidence(context).unwrap_or_else(||pointers.circuit_evidence(&slots.slot_valid));
+        let prepared=self.prepare_refinement(pairs,slots,&pointers,schedule.slot_chunk);
         let mut rounds=Vec::with_capacity(window.len());let mut last=None;let indices:Vec<_>=(0..b*q).collect();
         if q>0 {for round in window.first_round..window.end_round {
-            let mut output=self.step_pointer_committed(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk);
+            let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,&prepared);
             if let Some(prior)=prior {for field in 0..4 {
                 let value=prior[field%2].clone().unsqueeze_dim::<3>(1).expand([b,q,slots.tokens+1]);
                 output.pointers.token[field]=(output.pointers.token[field].clone()+value).mask_fill(context.outside.clone(),f32::NEG_INFINITY);
@@ -256,8 +290,8 @@ impl AnnotationDenoiser {
                 evidence_start:output.annotations.evidence_start.reshape([1,b*q,t]),evidence_end:output.annotations.evidence_end.reshape([1,b*q,t])},&indices);
             output.annotations=StepOutput {relation:transformed.relation.reshape([b,q,self.labels()]),
                 evidence_start:transformed.evidence_start.reshape([b,q,t]),evidence_end:transformed.evidence_end.reshape([b,q,t])};
-            let readout=refinement_transition_window(&annotations,&pointers,output,&mut commit,context,self,&tables,&supplied,
-                schedule,no_relation,&slots.slot_valid,round,&uniforms[round-window.first_round],detach_between_steps,window);
+            let readout=refinement_transition_features(&annotations,&pointers,output,&mut commit,context,self,tables,&supplied,
+                schedule,no_relation,&slots.slot_valid,round,&uniforms[round-window.first_round],detach_between_steps,window,readouts);
             annotations=readout.annotations.clone();pointers=readout.pointers.clone();last=Some(readout.output.clone());
             rounds.push(readout);observe(round+1);
         }}

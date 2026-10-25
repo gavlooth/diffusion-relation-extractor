@@ -47,7 +47,7 @@ fn prepare_span_boundaries(inputs:LearnedHeadInputs<'_>)->Result<SpanBoundaryHea
     for (round,terminal) in inputs.refinement.rounds.iter().enumerate() {
         let candidate_profile=profile::begin("boundary_pair_candidates",inputs.profile_context);
         let candidate=scorer.candidates(&inputs.model.denoiser.pointer_head,inputs.context,&terminal.pointers,
-            &terminal.output,&terminal.conditional_tokens,Some(&terminal.commit));
+            &terminal.output,terminal.conditional_tokens(),Some(&terminal.commit));
         profile::finish_host(candidate_profile);
         head_phase("heads_boundary_candidates",&device,Some(round),||serde_json::json!({"owners":candidate.owners.len(),
             "scored_roles":candidate.scored_roles.len(),"token_probabilities":candidate.token_probabilities[0].dims()}));
@@ -153,7 +153,7 @@ fn objective_impl(inputs:LearnedHeadInputs<'_>,a5_round:Option<usize>,pair_chain
     let fresh_candidates=if pair_chain.is_none()&&span_round.is_none() {
         let candidate_profile=profile::begin("boundary_pair_candidates",profile_context);
         let candidate=model.boundary_pair_scorer.candidates(&model.denoiser.pointer_head,context,&terminal.pointers,last,
-            &terminal.conditional_tokens,Some(commit));
+            terminal.conditional_tokens(),Some(commit));
         profile::finish_host(candidate_profile);
         head_phase("heads_boundary_candidates",&device,a5_round,||serde_json::json!({"owners":candidate.owners.len(),
             "scored_roles":candidate.scored_roles.len(),"token_probabilities":candidate.token_probabilities[0].dims()}));
