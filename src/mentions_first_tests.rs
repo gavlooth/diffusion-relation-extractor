@@ -145,12 +145,12 @@ fn a5_entity_cap_keeps_32_per_document_and_preserves_every_selected_alias_cpu() 
     assert_eq!(bank.entities.len(),32);assert_eq!(bank.plan.slot_count(),992);
 }
 
-fn utility_fixture(device:&Device)->(BatchLayout,SourcePointerContext,Vec<UnionMention>,LinkBatch) {
+fn utility_fixture(device:&Device)->(BatchLayout,SourcePointerContext,Vec<UnionMention>,LinkBatch,Tensor<3>) {
     let layout=BatchLayout::new(dre_core::DocumentLayout::one_document_per_row(&[3],3),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![1]]).unwrap();
     let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"AlAlice B",token_offsets:&[(0,2),(2,7),(8,9)]}];
     let source=Tensor::from_data(TensorData::new((0..12).map(|value|value as f32/10.0).collect::<Vec<_>>(),[1,3,4]),device).require_grad();
-    let context=SourcePointerContext::new(&plan,source,&documents,Tensor::zeros([4],device)).unwrap();
+    let context=SourcePointerContext::new(&plan,source.clone(),&documents,Tensor::zeros([4],device)).unwrap();
     let head=[
         ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:1},raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:0.0},
         ScoredMention {span:MentionSpan {row:0,document:0,token_start:0,token_end:2},raw_start:0,raw_end:7,start_byte:0,end_byte:5,score:4.0},
@@ -160,7 +160,7 @@ fn utility_fixture(device:&Device)->(BatchLayout,SourcePointerContext,Vec<UnionM
     let links=LinkBatch::within_documents(mentions.iter().map(|mention|LinkMention {row:0,document:0,
         token_start:mention.token_start,token_end:mention.token_end,byte_start:mention.raw_start,byte_end:mention.raw_end,
         text:documents[0].text[mention.raw_start..mention.raw_end].into()}).collect()).unwrap();
-    (layout,context,mentions,links)
+    (layout,context,mentions,links,source)
 }
 
 fn evidence_scorer(device:&Device)->crate::mention_selection::MentionSelection {
@@ -179,7 +179,7 @@ fn evidence_scorer(device:&Device)->crate::mention_selection::MentionSelection {
 
 #[test]
 fn trained_head_only_component_displaces_retained_component_before_resource_top_k_cpu() {
-    let device=Device::ndarray().autodiff();let (layout,source,mut mentions,links)=utility_fixture(&device);
+    let device=Device::ndarray().autodiff();let (layout,source,mut mentions,links,_)=utility_fixture(&device);
     let (_,retained)=context(&device);
     let retained_documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"éBob!",token_offsets:&[(0,2),(2,5),(5,6)]}];
     mentions[0].retained=mention_union(&context(&device).0,&retained_documents,&[],&retained,10,3).unwrap()[0].retained.clone();
@@ -202,7 +202,7 @@ fn trained_head_only_component_displaces_retained_component_before_resource_top_
 
 #[test]
 fn trained_longer_alias_supplies_pair_endpoints_without_alias_cartesian_rows_cpu() {
-    let device=Device::ndarray().autodiff();let (layout,context,mentions,links)=utility_fixture(&device);
+    let device=Device::ndarray().autodiff();let (layout,context,mentions,links,_)=utility_fixture(&device);
     let groups=link_groups(&links,&[1.0,0.0,0.0]).entities;
     let mut scorer=evidence_scorer(&device);
     let output=scorer.forward(context.h_final.clone(),&mentions,groups.clone());
@@ -225,7 +225,7 @@ fn trained_longer_alias_supplies_pair_endpoints_without_alias_cartesian_rows_cpu
 
 #[test]
 fn selection_scores_receive_source_gradients_and_dirty_unknown_scores_are_excluded_cpu() {
-    let device=Device::ndarray().autodiff();let (_,context,mentions,links)=utility_fixture(&device);
+    let device=Device::ndarray().autodiff();let (_,context,mentions,links,source)=utility_fixture(&device);
     let groups=link_groups(&links,&[0.0,0.0,0.0]).entities;
     let scorer=crate::mention_selection::MentionSelection::new(4,&device);
     let output=scorer.forward(context.h_final.clone(),&mentions,groups.clone());
@@ -235,7 +235,7 @@ fn selection_scores_receive_source_gradients_and_dirty_unknown_scores_are_exclud
         scorer.alias.weight.val().grad(&gradients)] {
         assert!(tensor.unwrap().abs().sum().into_scalar::<f32>()>0.0);
     }
-    assert!(context.h_final.grad(&gradients).unwrap().abs().sum().into_scalar::<f32>()>0.0);
+    assert!(source.grad(&gradients).unwrap().abs().sum().into_scalar::<f32>()>0.0);
     let component=Tensor::from_data([0.0f32,0.0,f32::NAN],&device).require_grad();
     let alias=Tensor::from_data([0.0f32,0.0,f32::NAN],&device).require_grad();
     let output=crate::mention_selection::MentionSelectionOutput {component_logits:component.clone(),alias_logits:alias.clone(),
@@ -253,7 +253,7 @@ fn selection_scores_receive_source_gradients_and_dirty_unknown_scores_are_exclud
 #[test]
 fn false_same_entity_merge_is_a_different_link_and_negative_component_not_an_alias_fix_cpu() {
     use dre_relations::same_entity::{SameEntityLinkerConfig,LinkTarget,link_targets};
-    let device=Device::ndarray().autodiff();let (_,context,mentions,links)=utility_fixture(&device);
+    let device=Device::ndarray().autodiff();let (_,context,mentions,links,_)=utility_fixture(&device);
     let identities=[Some(0),Some(0),Some(1)];
     assert_eq!(link_targets(&links,&identities),vec![LinkTarget::Same,LinkTarget::Different,LinkTarget::Different]);
     let mut linker=SameEntityLinkerConfig::new().with_source_hidden(4).init(&device);
@@ -283,7 +283,7 @@ fn retained_age_uses_actual_document_transition_and_declared_horizon_cpu() {
 
 #[test]
 fn partial_source_known_unused_entities_are_unknown_admission_but_positive_grounding_cpu() {
-    let device=Device::ndarray().autodiff();let (_,context,mentions,links)=utility_fixture(&device);
+    let device=Device::ndarray().autodiff();let (_,context,mentions,links,_)=utility_fixture(&device);
     let groups=link_groups(&links,&[0.0,0.0,0.0]).entities;
     let scorer=evidence_scorer(&device);let output=scorer.forward(context.h_final.clone(),&mentions,groups);
     // The caller supplies None for unannotated relation use in REDFM/SREDFM, even when entity identity is known.
