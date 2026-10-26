@@ -68,6 +68,13 @@ cross-call changes and support/coverage summaries. A shared projection with dist
 action outputs is the initial design; report its parameter and latency cost rather
 than assuming another large network is needed.
 
+The current pair-layout marker and refinement windows assume a batch-wide phase.
+Implement document-level actions with compatible phase buckets or explicit
+per-document masks; do not make ready documents wait for a batch-wide vote or
+silently serialize every document. Preserve logical query identity across these
+layout changes and measure padding, fragmentation and transition overhead in the
+compute objective.
+
 Train the actions jointly with the source-rated extraction objectives and an
 explicit measured-compute objective. Supervise correctness and value of further
 refinement only where labels are known. Cached later-call losses can help construct
@@ -98,33 +105,58 @@ do not add oracle spans to primary inference or enlarge caps without evidence.
 Any new learned selection must preserve raw-byte aliases, unknown supervision and
 the same schema/task contract as A and B.
 
-The full 9450 replay exposes a specific selection defect: retained provenance is
+The full comparison exposes a specific selection defect: retained provenance is
 an unconditional lexicographic priority over head evidence. Of 60 positive-gold
-entities proposed exactly by the head alone, only four survived; 56 were discarded.
-Do not preserve that precedence in the new policy. Train component utility over
-the uncapped union using cached source features, mention evidence and retained
-writing confidence/age, with source-coverage-aware targets. Preserve the resource
-limit initially: all 54 baseline documents hit 32 selected components, yet none
-requires more than 22 entities to cover its positive gold relations. Increasing
-the cap is not the first remedy for selecting the wrong members.
+entities proposed exactly by the head alone at 9450, only four survived; at 9786,
+only eight of 64 survived. Both checkpoints discarded 56 such entities. Do not
+preserve that precedence in the new policy. Train component utility over the
+uncapped union using cached source features, mention evidence and retained writing
+confidence/age, with source-coverage-aware targets. Preserve the resource limit
+initially: all 54 documents hit 32 selected components, yet none requires more
+than 22 entities to cover its positive gold relations. Increasing the cap is not
+the first remedy for selecting the wrong members.
 
 Also replace first-legal-byte-order endpoint representatives with trained alias
 choice or within-component marginalization. An alias being present in output
 inventory is not enough when the immutable pair layout only uses another member.
 Keep grouping and choice distinct: falsely merging two entities removes their
 ordered self-component pair, while choosing a poor alias can lose exact grounding.
+At 9786, 62 of the 67 gold triples in the never-selected/lost-before-terminal
+pair buckets have an exact kept alias omitted by the fixed representative; four
+have a cap-excluded endpoint and one has both endpoints merged into one component.
+These are current reachability failures, not 67 new regressions. Three previously
+recovered triples specifically lose their correct fixed alias to a shorter member,
+despite the exact alias remaining head-proposed, retained and kept with a higher
+head score. Fix component admission and within-component choice separately.
+
+The subsequent encoder/H2-only replay reconciles every exact head flag on all 108
+document/checkpoint exposures. Of the positive-gold entities absent from both
+streams, 55 of 59 at 9450 and 43 of 45 at 9786 have a legal, above-cutoff byte
+alternative excluded by document top-K; the remaining four and two fail the saved
+joint-score cutoff. None in this subset fails span width or byte-alternative
+pruning. Audit/train the actual joint interval-plus-byte ranking under the declared
+proposal budget, not just interval classification. Use known positive alternatives
+and coverage-valid rivals; do not turn unknown spans into negative targets. Reuse
+the existing head before adding another network, increasing width/caps or sweeping
+rho/cutoffs. A resource top-K remains a compute limit, not a learned readiness test.
 
 **D. Train duplicate-group decisions and representative utility consistently.**
 The full trace includes correct, Fact-accepted facts removed by learned duplicate
-links and a different-pair representative. Jointly audit link targets, transitive
-group effects and representative selection, rather than lowering link thresholds.
-Do not rank representatives solely by Fact probability when grounding quality is
-different. Use actual predicted entity-group identity and exact relation semantics
-as inputs/eligibility constraints where justified; gold native IDs are not available
-at deployment and must not become an inference oracle. Distinguish observed final
-label differences from pre-projection fixed labels before adding compatibility rules.
-Train the representative decision on source-rated, known alias/triple equivalence;
-unknown annotations remain unknown. Carry this policy with A–C in the same versioned
+links and a different-pair representative. The three newly lost recoveries have
+direct duplicate links to another predicted subject group with the same fixed
+relation. A persistent place-of-death miss also has a two-edge path ending at a
+date-of-death representative; captured pre-projection labels confirm this is a
+relation-crossing link, not later output relabeling.
+
+Jointly audit link targets, transitive group effects and representative selection,
+rather than lowering link thresholds. Do not rank representatives solely by Fact
+probability when grounding quality is different. Use actual predicted entity-group
+identity and exact relation semantics as inputs/eligibility constraints where
+justified; gold native IDs are not available at deployment and must not become an
+inference oracle. Predicted IDs themselves can split true aliases, so a hard
+same-ID rule is not automatically correct. Train group consistency and
+representative utility on source-rated, known alias/triple equivalence; unknown
+annotations remain unknown. Carry this policy with A–C in the same versioned
 model update, not a disconnected postprocessing patch.
 
 **E. Keep stochastic query identity separate from bank rank.** All seven lost
@@ -195,6 +227,17 @@ No broad suite, unrelated architecture change or additional temporary workspaces
   gold at inference; no fixed three-call transition or first-relation-call commitment
   silently overrides them. Verify actual policy gradients, masking and resource-cap
   reporting on real recurrent trajectories.
+- Proposal/component/alias utility receives nonzero source-valid gradients and is
+  exercised on the actual selected rollout. Cover high-scoring head-only proposals,
+  a kept correct alias competing with a shorter member, and falsely merged entities
+  without injecting gold identities into inference. Preserve declared compute caps.
+- Duplicate training and representative selection distinguish known equivalent
+  assertions from different subjects/relations and unknown annotations. Exercise a
+  transitive relation-crossing group and a Fact-accepted correct fact displaced by
+  a worse-grounded representative; no manually tuned link or acceptance cutoff.
+- Stable pair draws survive unrelated bank reordering and physical packing;
+  document-level phase decisions preserve those identities without batch-wide
+  waiting or implicit per-document serialization.
 - Preserve exact sampler/circuit/gradient oracles, all-call objective normalization,
   source offsets, packing isolation and unknown-label semantics. Use targeted checks
   and representative runtime proof, not a new full-suite queue or an ablation campaign.

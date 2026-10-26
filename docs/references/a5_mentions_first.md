@@ -150,69 +150,171 @@ Main runs serial CPU mathematical/production/import tests once after all slices 
 
 Compare selected v6 with immutable final A4 only using clearly recorded matching cohorts/evaluator identities and actual execution policies. Native1000-row validation is for development/selection; historical216-row continuity is a separate view, not an independent test set. Open native test only after selection/threshold decisions. Preserve exact raw UTF-8 bytes, selected-span/group membership grounding, hard ontology constraints and unknown-output counts. Historical performance observations are not K64 forecasts; real memory/throughput must be measured without weakening mathematical correctness.
 
-## Per-gold recall trace, 26 October 2026
+## Per-gold recall diagnosis, 26 October 2026
 
-The root-library ignored test
+### Full native cohort and exact replay
+
+The test-only root-library diagnostic
 `train::production_loop::diagnosis::production_gold_pair_trace` consumes pinned
-phase-2 bundles and existing captured inference decisions. It opens validation
-only, selects the lowest eight distinct canonical record hashes from the actual
-native 54-row cohort, and uses identical identities for both checkpoints. It does
-not update the model, change thresholds, replay alternative gates, or add neural
-passes to extraction. The CPU attribution module is compiled only for tests.
+phase-2 bundles and existing captured inference decisions. `DRE_DIAG_COUNT=54`
+selects all 54 native validation rows in original order, including the repeated
+record: 53 unique hashes, 287 gold triples. Paired identity includes native row,
+canonical record hash and occurrence; deduplicating by hash would change weighting.
+The earlier eight-distinct-document, 33-gold diagnostic was exploratory and is
+superseded by this complete cohort.
 
 Environment inputs are `DRE_DIAG_WEIGHTS`, optional `DRE_DIAG_BASELINE_WEIGHTS`,
 their corresponding `*_SHA256` model pins, and a new relative `DRE_DIAG_REPORT`
 below ignored `runs/exp/`. Cohort settings come from the actual resume loader or
 explicit `DRE_DIAG_OPTIONS`, not a replacement validation seed. CUDA needs
-`DRE_TEST_GPU=1`; `DRE_DIAG_CPU=1` selects the plain CPU fallback. Reports retain
-exact checkpoint/cohort/tokenizer hashes and per-gold/query evidence.
+`DRE_TEST_GPU=1`; `DRE_DIAG_CPU=1` selects the plain CPU fallback.
+Full-cohort mode rejects `DRE_DIAG_RECORD_HASHES`. Checkpoint, policy, tokenizer
+and ordered cohort/shard identities are recorded.
 
-The executed comparison used best 9450 and pinned current 9786, **not 9750**:
+Baseline 9450 ran first and exactly reproduced recorded `[TP,FP,FN]=[28,14,259]`.
+The runner refuses the current comparison if that gate fails. The comparison is
+against pinned **9786, not 9750**; exact 9750 weights were overwritten.
 
-| Attribution, 33 gold triples in the same eight documents | Best 9450 | Current 9786 |
+| Native exact metric | Best 9450 | Pinned 9786 |
 |---|---:|---:|
-| Recovered | 2 | 1 |
-| Missing inventory endpoint | 19 | 20 |
-| Endpoint pair never selected | 2 | 3 |
-| Endpoint pair lost before terminal | 1 | 3 |
-| Retained wrong positive relation | 8 | 5 |
-| Fact-threshold loss | 1 | 1 |
+| True positives | 28 | 19 |
+| False positives | 14 | 13 |
+| False negatives | 259 | 268 |
+| Precision | 0.666667 | 0.593750 |
+| Recall | 0.097561 | 0.066202 |
+| F1 | 0.170213 | 0.119122 |
 
-Retained NO_RELATION, zero-mass, Duplicate-representative and final
-projection/energy-loss buckets were zero in this subset. This is not a population
-estimate of the complete 54-document validation change.
+There are **16 lost**, **7 gained**, 12 persistently recovered and 252 persistently
+missed gold triples. The lost recoveries partition into seven retained wrong
+relations, three Duplicate losses, three inventory losses and three endpoint
+representation losses (two lost before terminal, one never selected).
 
-The only lost recovery was document `689985-0`, gold pair `(0,5)`,
-`redfm:director`. Both checkpoints selected the correct spans. Current 9786
-retained/emitted `sredfm:director`, which is a different native ontology label;
-its terminal posterior favored that label 0.4710 versus 0.4436 for the gold label.
-Fact accepted it and Duplicate kept it. Thus this loss is not a threshold or
-missing-span failure, and evaluation must not silently collapse the namespaces.
+| Exclusive per-gold attribution | Best 9450 | Pinned 9786 |
+|---|---:|---:|
+| Recovered | 28 | 19 |
+| Missing inventory endpoint | 158 | 141 |
+| Endpoint pair never selected | 32 | 48 |
+| Endpoint pair lost before terminal | 13 | 19 |
+| Retained wrong positive relation | 37 | 37 |
+| Retained NO_RELATION | 5 | 8 |
+| Correct relation rejected by Fact | 7 | 7 |
+| Correct relation removed by Duplicate representative | 7 | 8 |
 
-All five current wrong-positive cases were already observed retained at the first
-relation-layout readout, round 4. In one other case, the terminal raw posterior
-ranked the gold relation first at 0.6717, but an earlier retained `sredfm:country`
-remained fixed and was emitted. Observation round is not a reconstructed
-commitment-writing timestamp; these traces demonstrate the inability to revise
-that retained label, not that delaying commitment alone would recover every miss.
+Zero-mass and final projection/energy-loss buckets are zero in both. These are
+earliest observed decisive categories with cross-query rescue, not additive counts
+of every failed alternative. Independent endpoint/gate flags can overlap and need
+not equal this partition. The old `wrong_boundary_or_no_answer` category uses
+SlotReports, which omit retained-NR/zero-mass rows; it never proved physical pair
+absence.
 
-The old `wrong_boundary_or_no_answer` bucket uses SlotReport endpoints and can also
-contain correctly paired queries omitted by retained NO_RELATION or zero mass.
-The new trace keeps that legacy partition for exact reconciliation, alongside
-pre-exclusion QueryEndpoint evidence. Multiple aliases/queries can rescue a gold
-triple; failed alternatives do not override recovery. Fixed wrong positives are
-separate from raw posterior errors and from unobservable projection-versus-energy
-causation.
+### Proposal, bank and alias failures
 
-Twelve targeted CPU tests and the complete sixteen-extraction CUDA run passed.
-The diagnostic had a strict 4 GB allocation cap and 27 GB reserve; production
-stayed active with the same PID and zero restarts. Execution timings are not a
-performance comparison: cold compilation, order and concurrent training differ.
-Evidence: `~/.cache/dre-recall-trace/trace/`, including
-`trace-cuda-result.json`, the complete JSONL and `per-gold-comparison.json`.
+Among 303 native entities participating in positive gold relations, exact head
+coverage improves **194 to 216** and final inventory coverage improves **171 to
+187**. Thus the relation regression is not an aggregate collapse of head coverage.
 
-Next quality work should distinguish losses in raw mention proposals versus
-linking/capping, and audit source-namespace supervision and the interaction of
-fixed pair endpoints with absorbing relation commitments. These findings do not
-justify lowering Fact thresholds or modifying the paper's commitment rule without
-a separate design decision.
+Component selection nevertheless has an unconditional retained-presence priority
+over head score. Of 60 head-only positive-gold entities at 9450, only four survive;
+of 64 at 9786, only eight survive. Both discard 56. All 54 documents select 32
+components; the maximum positive-gold entity requirement is 22. This supports
+learning which components enter the budget, not immediately raising the budget.
+All three newly lost inventory cases still have an exact proposal in at least one
+stream; cap selection removes it. In two, exact head scores actually increase.
+
+Admission and endpoint choice are different decisions. At 9786, 62 of the 67 gold
+triples in the never-selected/lost-before-terminal buckets have a kept exact alias
+omitted by first-legal-member endpoint construction. Four have a cap-excluded
+endpoint; one has both entities merged into a single component, whose self-pair
+is excluded. These are current reachability failures, not 67 newly regressed facts.
+The three newly lost representation cases preserve their exact head-proposed,
+retained and kept aliases, but select shorter members instead:
+`[130,144)` becomes `[130,142)` in row 25; `[70,76)` becomes `[70,75)` in row 41
+(two facts). Correct aliases have higher head scores in both examples.
+
+A CPU geometry probe using saved width **W=28** proves all 764 source-known aliases
+have legal representations; the largest minimum width among positive-relevant
+aliases is 16. An additional encoder/H2-only CUDA probe then runs the unchanged
+public decoder once per document and reconciles every entity/alias exact-head flag
+against the full extraction capture on all 108 exposures. It reads only targeted
+gold interval scores for attribution; gold does not condition the forward/decode.
+
+| H2 cause among positive-relevant entities absent from both streams | Best 9450 | Pinned 9786 |
+|---|---:|---:|
+| Above-cutoff legal alternative excluded by document top-K | 55 | 43 |
+| Saved joint-score cutoff | 4 | 2 |
+| Byte-alternative pruning | 0 | 0 |
+| Illegal geometry / saved width | 0 | 0 |
+| Total | 59 | 45 |
+
+These are observed decoder decisions, not promised recoveries from changing K.
+Train/audit the actual interval-plus-byte ranking and downstream component utility
+under resource limits, preserving unknown-span masks. Do not lower the score
+cutoff, sweep rho or enlarge W as a substitute.
+
+### Commitments, schema competition and random identity
+
+With fixed pair endpoints, relation R is the only unknown field; the paper's
+dependence is exactly zero for that singleton. The current first relation call
+(round 4) commits immediately and later calls cannot revise the label. Eight missed
+gold triples at each checkpoint have a terminal gold argmax blocked by a retained
+different label. First observed retention is not a reconstructed write timestamp,
+and a later correct posterior is not proof that a different rollout would recover.
+
+The model also competes over native namespace-qualified labels without a requested
+output-schema domain. The lost `689985-0` director example retains/emits
+`sredfm:director` instead of `redfm:director`, despite both mapping to P57.
+Other similarly named labels are not interchangeable (country P17 versus country
+of origin P495). Native evaluation must remain exact, not strip prefixes.
+
+All seven newly lost wrong-relation cases preserve selected source spans but move
+to different query indices. The current sampler seed includes query and bank
+indices; reconstructed first-relation uniforms change in every case. Therefore
+terminal posterior shifts alone cannot isolate learning from different draws or
+context. No same-draw counterfactual was run. The next policy needs stable logical
+pair identity, with an explicit seed-policy version, not argmax sampling.
+
+### Duplicate grouping is a separate observed loss
+
+An eight-extraction follow-up on four records preserves all original per-document
+primary scores and exports captured duplicate components, link paths, predicted
+entity IDs and prepared pre-projection relations. All three newly lost Duplicate
+cases have direct links to different predicted subject groups with the same
+prepared relation (probabilities approximately 0.959, 1.000 and 0.993).
+
+A persistent Dutch place-of-death miss follows `302 → 54 → 240` at 9450:
+both initial nodes retain place of death, while the representative retains date
+of death. The two captured edges have probabilities 0.777 and 0.815; predicted
+subject groups also differ. Current 9786 has the same kind of relation-crossing
+path. This is not a reported-label/projection artifact or raw-argmax substitution.
+Union-find transitivity and max-Fact representative selection need joint training
+targets and consistency review. Gold native IDs are not deployment inputs;
+predicted IDs can themselves split true aliases, so a hard ID-equality rule is
+not automatically a sound repair.
+
+### Verification and next model policy
+
+Full-cohort attribution passed 22 focused CPU checks and 108 CUDA extractions.
+The focused extension passed five additional CPU checks (four Duplicate, one
+geometry), its geometry command and eight CUDA extractions. The H2 probe passed
+three CPU ranking/alias checks and 108 encoder/head-only CUDA forwards, completing
+in 131 seconds. No broad suite or new standalone test binary was queued.
+
+Diagnostics used the existing root test binary and external build/kernel caches,
+a strict 4 GB allocation cap and 27 GB reserve, with admission accounting for
+training growth to 80 GB plus 2 GB margin. Training remained active with the same
+PID and zero restarts; no active validation was interrupted. No model, optimizer,
+threshold, training budget or service was changed. Timings are not controlled
+performance comparisons.
+
+`PLAN.md` section 0 is the single integrated correction: explicit schema domains,
+trained layout/commitment actions, joint-score proposal ranking, learned bank and
+alias selection, consistent Duplicate grouping/representative utility, and stable
+logical-pair randomness. The fixed three-call transition and singleton commitment
+are addressed together, not replaced by another hand-set round. This is a
+versioned extraction-policy adaptation, not a claim of unchanged paper decoding.
+No quality gain is measured until that policy is implemented and trained.
+
+Complete local evidence is under `~/.cache/dre-recall-trace/`:
+`full54/` (complete trace and per-gold lost/gained/persistent joins),
+`followup866/` (geometry and Duplicate components), and `proposals027/`
+(complete head probe, strict reconciliation and per-entity cause records).
