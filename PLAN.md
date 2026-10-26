@@ -13,6 +13,152 @@ internals of oHC, wavelet, Lngram and GDN-2 come from the reference gates in §4
 
 Burn source references below are relative to `~/.cargo/registry/src/index.crates.io-*/`.
 
+## 0. Integrated recall correction and full-cohort investigation — 26 October 2026
+
+This amendment is the current plan for the recall problems found in A5. The
+historical platform measurements and experiment records below are not rewritten.
+No part of this amendment changes the running training service, its token budget,
+checkpoint policy, or physical eight-document limit. Implementation of a new model
+policy follows the diagnosis and uses an explicitly versioned continuation.
+
+### 0.1 Non-negotiable decision rules
+
+- Prefer trained decisions over manual operating points. Do not lower, sweep, or
+  hand-tune Fact, Duplicate, linking, commitment, or phase-transition cutoffs as a
+  recall repair. Moving a fixed decision from round 4 to another round is not a fix.
+- Separate **semantic constraints**, **resource limits**, and **learned actions**.
+  Exact source offsets, supplied facts, output-schema legality and impossible
+  circuit support remain deterministic constraints. Memory limits and a declared
+  maximum compute budget are safety limits, not confidence or readiness decisions.
+- An ordinary argmax between trained action logits is a discrete classifier, not
+  a hand-fitted confidence threshold. Merely rewriting `p >= 0.5` as `logit >= 0`
+  does not create a learned policy. Existing trained binary heads need an objective
+  and target audit, not cosmetic threshold replacement.
+- Keep exact conditional sampling and circuit normalization. Do not substitute
+  relation argmax, best-of-N draws, namespace-stripped scoring, or hidden retries.
+  Gold labels and future outcomes are training/diagnostic information, never inputs
+  to the deployed decision policy.
+
+### 0.2 One model-policy design, not independent threshold patches
+
+**A. Make the requested output schema explicit.** Training examples and inference
+requests carry a known output-schema identifier distinct from document identity,
+language and calibration namespace. Build one checked legal-label domain for that
+schema, including NO_RELATION. Apply it before circuit normalization, supervised
+events, proposal sampling, commitments, Fact targets, energy corruption and final
+selection. Do not create a dense `[batch,query,label]` mask when a reusable domain
+view suffices. Preserve unknown-pair and source annotation-coverage semantics.
+
+Keep native labels and exact evaluation. Metadata-proven equivalents may share
+representations, but REDFM `P17` must not become SREDFM `P495`, and a foreign prefix
+must not silently count as a native true positive. An unspecified schema must have
+an explicit API/bundle contract; do not guess it from whichever label wins.
+
+**B. Train when to commit and when to change layouts.** The present round-4 behavior
+is structural: three span calls end at a fixed boundary, then fixed pair endpoints
+leave relation R as the only unknown field. Its Codpula dependence is zero, so it
+commits immediately even when uncertain. Later calls can improve the posterior but
+cannot revise the fixed label. Both the fixed span-to-bank timing and the irreversible
+relation decision belong in this design; changing only one can preserve the problem.
+
+Use trained categorical actions for document-level `continue span refinement /
+form entity bank` and query-level `continue relation refinement / commit proposal`.
+Reuse current hidden representations, exact posterior/dependence information,
+cross-call changes and support/coverage summaries. A shared projection with distinct
+action outputs is the initial design; report its parameter and latency cost rather
+than assuming another large network is needed.
+
+Train the actions jointly with the source-rated extraction objectives and an
+explicit measured-compute objective. Supervise correctness and value of further
+refinement only where labels are known. Cached later-call losses can help construct
+training targets, but are not exact counterfactual returns when an earlier action
+would have changed recurrent context; validate/train the controller on the trajectory
+it actually induces. Verify nonzero controller gradients and absence of collapse to
+always-commit, always-defer or always-hit-the-cap. No manually swept utility cutoff
+is introduced under a different name.
+
+The hard compute limit remains explicit and any forced decision at that limit is
+reported separately from a learned action. Preserve the requested compute capacity;
+do not quietly reduce the network or number of available refinement calls.
+Assess learned decisions by relation recall/F1 and latency jointly, not by halting
+accuracy alone.
+
+This changes the **extraction-specific selection policy**, not the probability
+identities in the paper. Record it as a necessary learned-selection adaptation.
+The paper's fixed `delta < 0.05` operating point cannot remain a hidden second
+hard acceptance rule that defeats the learned controller. Keep dependence as an
+exact signal; document precisely which selection/absorbing rules are retained or
+replaced. Do not claim unchanged paper-decoder equivalence.
+
+**C. Address missing mentions in the same correction.** Trace every missing gold
+endpoint through the head proposal stream, retained-query stream, exact-span union,
+linking, entity selection and final inventory. Separate absent proposals from
+correct proposals discarded later. Reuse already computed scores and metadata;
+do not add oracle spans to primary inference or enlarge caps without evidence.
+Any new learned selection must preserve raw-byte aliases, unknown supervision and
+the same schema/task contract as A and B.
+
+### 0.3 Design alternatives and return on cost
+
+| Candidate | Expected gain and evidence | Cost and decision |
+|---|---|---|
+| Explicit schema domains plus shared learned layout/commitment actions | Addresses demonstrated foreign-label competition and an early irreversible decision; lets existing recurrent capacity contribute to decisions. Gain is not yet measured. | Moderate policy/training change; reuse label widths and representations. Recommended integrated direction. |
+| Canonical semantic relation heads plus native-schema projection | Shares metadata-proven properties and can reduce label-axis work. Does not by itself fix premature commitments or annotation incompleteness. | Larger mapping/checkpoint migration. Defer unless its benefit justifies the added migration over schema domains. |
+| Preserve fixed singleton commitment and only improve first-call proposals | Highest fidelity to the current paper decoder, with no controller cost. Still cannot recover a wrong commitment when a later posterior is correct. | Useful reference, not a complete response to the learned-decision requirement. Manual threshold tuning and calibrated rejection alone are rejected as recall repairs. |
+
+### 0.4 Complete the 54-row diagnosis before selecting the final correction
+
+1. Pin the best 9450 bundle and the already pinned 9786 bundle, including model,
+   manifest, tokenizer, policy and loader identities. Exact 9750 weights were
+   overwritten; no result may be described as an exact 9450-to-9750 replay.
+2. Trace **all 54 native validation rows in original order**, including the repeated
+   canonical record (53 unique hashes). Do not use the eight-document deduplicating
+   selector. Record source-row identity plus canonical hash and occurrence so paired
+   joins and metric weighting preserve the referee's exposure.
+3. Reconcile the 9450 replay with recorded `[TP,FP,FN] = [28,14,259]` before claiming
+   that a paired comparison reproduces production evaluation. If it differs,
+   investigate policy/cohort/runtime/numerical or sampling differences rather than
+   silently replacing the reference or loosening scoring.
+4. Join every native gold triple into lost, gained, persistently recovered and
+   persistently missed sets. Sum them back to each exact primary score. Attribute
+   losses to the earliest observed decisive stage and retain independent alternative
+   query flags; a failed query must not override another query's recovery.
+5. Separate raw posterior deterioration from changed draws or query layouts.
+   Inspect source-namespace confusion, first observed commitments, later correct
+   posterior blocked by a fixed label, Fact/Duplicate decisions and constraint
+   effects. The legacy endpoint bucket excludes retained-NR/zero-mass rows and is
+   not proof that the physical pair was never selected.
+6. For persistently missing endpoints, report the observable head/retained/union/
+   linking/selection losses. When an existing capture cannot distinguish a cause,
+   extend that specific observation and execute the needed focused case; do not
+   label an unobserved mechanism as established.
+
+Use the existing root test binary, external build/kernel caches and a guarded
+small diagnostic allocation alongside training. Do not interrupt a validation or
+restart training for convenience. If coexistence cannot be made safe, use the CPU
+path or report the exact resource prerequisite rather than silently skipping rows.
+No broad suite, unrelated architecture change or additional temporary workspaces.
+
+### 0.5 Acceptance and migration
+
+- Per-gold stage counts and paired transitions reconcile on all 54 rows, including
+  duplicate exposure; scope limits and any unexplained replay differences are explicit.
+- Native schema domains work consistently in targets, normalization, sampling,
+  commitments, heads, energy and output. Same-property cross-schema examples and
+  different-property lookalikes have separate consumer checks.
+- Learned actions can defer a weak early decision and improve a later one without
+  gold at inference; no fixed three-call transition or first-relation-call commitment
+  silently overrides them. Verify actual policy gradients, masking and resource-cap
+  reporting on real recurrent trajectories.
+- Preserve exact sampler/circuit/gradient oracles, all-call objective normalization,
+  source offsets, packing isolation and unknown-label semantics. Use targeted checks
+  and representative runtime proof, not a new full-suite queue or an ablation campaign.
+- Introduce explicit model/policy/config identities and documented tensor/optimizer
+  migration. Do not load changed semantics as an unchanged checkpoint or reuse stale
+  calibration. The current run finishes under its current policy; any subsequent
+  training service starts from a declared continuation/import with its own output.
+
+
 ## 1. Target platform (measured on this machine, 2026-10-13)
 
 | Item | Value | Source |
