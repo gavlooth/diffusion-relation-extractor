@@ -19,6 +19,12 @@
 //! A failed reconciliation preserves the summary/expected/actual JSONL and stops before current.
 //! The CUDA byte-limit/reserve environment is inherited unchanged. No optimizer, autodiff,
 //! training-state writes, threshold replay, provided mode, checked data, or test data is used.
+//!
+//! `production_gold_mention_representability` is CPU-only offset geometry over all 54 native rows.
+//! It uses `DRE_DIAG_WEIGHTS`, `DRE_DIAG_REPORT`, and the same STATE/OPTIONS loader input.
+//! It verifies saved config/tokenizer bytes, never opens model/optimizer weights, and calls the
+//! existing exact pointer-offset and mention-interval enumerators with zero H=1 geometry tensors.
+//! Reported W availability is not a neural score, byte-alternative rank, threshold, or top-K probe.
 use super::*;
 use super::super::production_checkpoint::NonfiniteGradientBatch;
 
@@ -695,6 +701,248 @@ fn gold_pair_trace_shards(loader: &LoaderConfig) -> Result<Value, String> {
             "sha256":checksum(&path).map_err(|error| error.to_string())?}));
     }
     Ok(json!(shards))
+}
+
+#[derive(Debug, Serialize)]
+struct GoldMentionRepresentation {
+    token_span: [usize; 2],
+    byte_offsets: [usize; 2],
+    token_width: usize,
+    within_saved_max_width: bool,
+    enumerated_interval_legal: bool,
+    enumerated_interval_index: Option<usize>,
+    raw_round_trip_exact: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct GoldMentionAliasRepresentability {
+    alias_index: usize,
+    span: [usize; 2],
+    source_utf8_legal: bool,
+    exact_pointer_representable: bool,
+    minimum_token_width: Option<usize>,
+    within_saved_max_width: bool,
+    w_representable: bool,
+    status: &'static str,
+    representations: Vec<GoldMentionRepresentation>,
+}
+
+fn gold_mention_alias_representability(context: &dre_relations::pointer::SourcePointerContext,
+    intervals: &[dre_relations::mention_head::MentionSpan], max_width: usize, text: &str,
+    alias_index: usize, start: usize, end: usize) -> GoldMentionAliasRepresentability {
+    use dre_relations::mention_head::MentionSpan;
+    let representations: Vec<_> = context.span_endpoints(0, 0, start, end).into_iter().map(|[first,last]| {
+        let span = MentionSpan { row: 0, document: 0, token_start: first.token, token_end: last.token + 1 };
+        let index = intervals.binary_search(&span).ok();
+        GoldMentionRepresentation { token_span: [span.token_start,span.token_end],
+            byte_offsets: [first.byte_offset,last.byte_offset], token_width: span.token_end - span.token_start,
+            within_saved_max_width: span.token_end - span.token_start <= max_width,
+            enumerated_interval_legal: index.is_some(), enumerated_interval_index: index,
+            raw_round_trip_exact: context.raw_offset(0,first) == Some(start) && context.raw_offset(0,last) == Some(end) }
+    }).collect();
+    let minimum_token_width = representations.iter().map(|representation| representation.token_width).min();
+    let within_saved_max_width = minimum_token_width.is_some_and(|width| width <= max_width);
+    let w_representable = representations.iter().any(|representation| representation.enumerated_interval_legal);
+    let status = if w_representable { "representable_in_saved_W_enumeration" }
+        else if within_saved_max_width { "within_saved_W_but_not_enumerated" }
+        else if minimum_token_width.is_some() { "all_exact_representations_exceed_saved_W" }
+        else { "no_exact_pointer_representation" };
+    GoldMentionAliasRepresentability { alias_index, span: [start,end],
+        source_utf8_legal: start < end && text.get(start..end).is_some(),
+        exact_pointer_representable: !representations.is_empty(), minimum_token_width, within_saved_max_width,
+        w_representable, status, representations }
+}
+
+#[derive(Debug, Default, Serialize)]
+struct GoldMentionRepresentabilityCounts {
+    entities: u64,
+    aliases: u64,
+    entity_statuses: BTreeMap<&'static str,u64>,
+    alias_statuses: BTreeMap<&'static str,u64>,
+    alias_minimum_token_width_histogram: BTreeMap<usize,u64>,
+}
+
+impl GoldMentionRepresentabilityCounts {
+    fn add_entity(&mut self, status: &'static str, aliases: &[GoldMentionAliasRepresentability]) {
+        self.entities += 1;
+        self.aliases += aliases.len() as u64;
+        *self.entity_statuses.entry(status).or_default() += 1;
+        for alias in aliases {
+            *self.alias_statuses.entry(alias.status).or_default() += 1;
+            if let Some(width) = alias.minimum_token_width {
+                *self.alias_minimum_token_width_histogram.entry(width).or_default() += 1;
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "read-only CPU exact-offset geometry; requires an explicit pinned production config/tokenizer and actual loader input"]
+fn production_gold_mention_representability() -> Result<(), String> {
+    use super::super::checkpoint_bundle::{BUNDLE_FORMAT, BundleManifest, CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE,
+        checksum, load_bundle_tokenizer};
+    use super::super::production_data::fixed_native_validation;
+    use super::super::production_recovery::document_identity;
+    use dre_relations::pointer::{SourcePointerContext, SourcePointerDocument};
+    use dre_relations::mention_head::enumerate_mention_spans;
+    let weights = PathBuf::from(std::env::var_os("DRE_DIAG_WEIGHTS").ok_or("DRE_DIAG_WEIGHTS must select a pinned bundle")?);
+    let weights = std::fs::canonicalize(weights).map_err(|error| error.to_string())?;
+    let report = PathBuf::from(std::env::var_os("DRE_DIAG_REPORT").ok_or("DRE_DIAG_REPORT is required")?);
+    if !diagnosis_report_path_is_allowed(&report) || !report.starts_with("runs/exp") {
+        return Err("mention representability reports must be new relative files under ignored runs/exp/".into());
+    }
+    if std::env::var_os("DRE_DIAG_RECORD_HASHES").is_some() {
+        return Err("mention representability always retains all 54 native rows; unset DRE_DIAG_RECORD_HASHES".into());
+    }
+    std::fs::create_dir_all(report.parent().ok_or("report has no parent")?).map_err(|error| error.to_string())?;
+    let mut out = OpenOptions::new().write(true).create_new(true).open(&report).map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    log(&mut out,json!({"kind":"gold_mention_representability_begin","report_schema_version":1,"weights":weights,
+        "policy":"CPU-only exact raw-byte/token geometry; no model initialization, forward, decoding, probabilities, optimizer or training-state writes",
+        "geometry_features":"zero [1,T,1] CPU source features and zero NONE embedding only satisfy SourcePointerContext's geometry constructor",
+        "model_weights_opened":false,"optimizer_opened":false}))?;
+    let result = (|| {
+        let manifest_file = weights.join(MANIFEST_FILE);
+        let manifest: BundleManifest = serde_json::from_slice(&std::fs::read(&manifest_file).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+        if manifest.format != BUNDLE_FORMAT || manifest.phase != 2 {
+            return Err("mention representability requires a native phase-2 bundle manifest".into());
+        }
+        let mut verified_files = BTreeMap::new();
+        for file in [CONFIG_FILE,TOKENIZER_CONFIG_FILE] {
+            let expected = &manifest.files.iter().find(|entry| entry.file == file)
+                .ok_or_else(|| format!("manifest lacks {file} checksum"))?.sha256;
+            let actual = checksum(&weights.join(file)).map_err(|error| error.to_string())?;
+            if &actual != expected { return Err(format!("{file} SHA256 differs from its pinned manifest")); }
+            verified_files.insert(file.to_owned(),actual);
+        }
+        let config_text = std::fs::read_to_string(weights.join(CONFIG_FILE)).map_err(|error| error.to_string())?;
+        let config = RelationExtractorConfig::from_bundle_json(&config_text)?;
+        config.validate().map_err(|error| error.to_string())?;
+        let head = config.mention_head.as_ref().ok_or("saved bundle has no mention head configuration")?;
+        let (tokenizer_files,tokenizer) = load_bundle_tokenizer(&weights,&config,&manifest).map_err(|error| error.to_string())?;
+        let tokenizer_sha256 = tokenizer.model_sha256_hex();
+        let expected_tokenizer = &manifest.files.iter().find(|entry| entry.file == tokenizer_files.config.model_file)
+            .ok_or("manifest lacks tokenizer model checksum")?.sha256;
+        if &tokenizer_sha256 != expected_tokenizer { return Err("tokenizer model SHA256 differs from its pinned manifest".into()); }
+        verified_files.insert(tokenizer_files.config.model_file.clone(),tokenizer_sha256);
+        let model_sha256 = &manifest.files.iter().find(|entry| entry.file == WEIGHTS_FILE)
+            .ok_or("manifest lacks model identity")?.sha256;
+        if std::env::var("DRE_DIAG_WEIGHTS_SHA256").ok().is_some_and(|pin| pin.as_str() != model_sha256.as_str()) {
+            return Err("manifest-declared model identity differs from DRE_DIAG_WEIGHTS_SHA256".into());
+        }
+        let checkpoint = json!({"weights":weights,"optimizer_steps":manifest.optimizer_steps,
+            "manifest_sha256":checksum(&manifest_file).map_err(|error| error.to_string())?,
+            "model_sha256":model_sha256,"model_sha256_scope":"manifest-declared; model file deliberately not opened",
+            "verified_config_tokenizer_sha256s":verified_files,"posterior_policy_sha256":crate::eval::calibration::posterior_policy_sha256(&config)});
+        drop(tokenizer);
+        drop(tokenizer_files);
+        let (mut loader,per_shard,source) = gold_pair_trace_cohort_input(&weights)?;
+        loader.tokenizer_config = weights.join(TOKENIZER_CONFIG_FILE);
+        if loader.max_tokens != config.encoder.max_tokens || per_shard == 0 {
+            return Err("actual validation loader token limit/per-shard count differs from supported native cohort".into());
+        }
+        let shards = gold_pair_trace_shards(&loader)?;
+        let validation = fixed_native_validation(&loader,&config.ontology,per_shard)?;
+        let examples = validation.examples;
+        if examples.len() != 54 || examples.iter().any(|example| example.record.split != "validation") {
+            return Err(format!("expected unchanged native-54 validation rows, found {}; skipped {:?}",examples.len(),validation.skipped));
+        }
+        let hashes: Vec<_> = examples.iter().map(document_identity).collect();
+        let rows = gold_pair_trace_row_identities(&hashes);
+        let selected: Vec<_> = (0..examples.len()).collect();
+        let fingerprint = gold_pair_trace_fingerprint(&rows,&selected,&config.text.tokenizer_model_sha256,&shards);
+        log(&mut out,json!({"kind":"gold_mention_representability_inputs","checkpoint":checkpoint,
+            "cohort_source":source,"actual_loader_config":loader,"native_validation_shards":shards,
+            "cohort_fingerprint":fingerprint,"fingerprint_sha256":gold_pair_trace_digest(&fingerprint)?,
+            "native_documents":examples.len(),"unique_native_record_hashes":hashes.iter().collect::<HashSet<_>>().len(),
+            "native_row_index_base":0,"hash_occurrence_base":1,"skipped":validation.skipped,
+            "source_limits":{"encoder_max_tokens":config.encoder.max_tokens,"loader_max_tokens":loader.max_tokens,
+                "train_max_document_tokens":config.train.max_document_tokens,"layout":"one complete untruncated source document; no sliding windows",
+                "normalization":config.text.normalize,"alignment_code_version":config.text.alignment_code_version},
+            "saved_mention_head":head,"saved_source_queries":config.denoiser.source_queries,
+            "saved_mentions_first":config.mentions_first,"saved_refinement_steps":config.schedule().steps,
+            "saved_chunks":{"span_chunk":head.span_chunk,"train_slot_chunk":config.train.slot_chunk,"denoiser_slot_chunk":config.denoiser.slot_chunk},
+            "interpretation":"exact pointer representations are tested against the existing enumerate_mention_spans(saved W); radius is attention context, not a span-width eligibility limit",
+            "unobserved":["mention existence logits","conditional byte probabilities/ranks","byte-alternatives truncation outcome","score-threshold outcome","top-K ranking outcome"]}))?;
+        let device = Device::ndarray();
+        let mut all = GoldMentionRepresentabilityCounts::default();
+        let mut positive_gold_relevant = GoldMentionRepresentabilityCounts::default();
+        let mut gold_triples = 0usize;
+        for (example,row) in examples.iter().zip(&rows) {
+            let document_started = Instant::now();
+            let identity = json!({"native_row_index":row.native_row_index,"record_sha256":row.record_sha256,
+                "hash_occurrence":row.hash_occurrence,"id":example.record.id,"source":example.record.source,
+                "language":example.record.language,"split":example.record.split,"tokens":example.tokenized.len(),
+                "source_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes()))});
+            log(&mut out,json!({"kind":"gold_mention_representability_document_begin","identity":identity}))?;
+            let tokens = example.tokenized.len();
+            let layout = DocumentLayout::one_document_per_row(&[tokens],tokens);
+            let plan = SlotPlan::queries(&layout,&[vec![1]]).map_err(|error| error.to_string())?;
+            let offsets: Vec<_> = example.tokenized.tokens().iter().map(|token| (token.raw.start(),token.raw.end())).collect();
+            let documents = [SourcePointerDocument { row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets }];
+            let context = SourcePointerContext::new(&plan,Tensor::zeros([1,tokens,1],&device),&documents,Tensor::zeros([1],&device))?;
+            let intervals = enumerate_mention_spans(&layout,head.max_width);
+            let gold: std::collections::BTreeSet<_> = example.gold.iter().filter(|gold| gold.label != config.no_relation_label())
+                .map(|gold| (gold.subject,gold.object,gold.label)).collect();
+            gold_triples += gold.len();
+            let relevant: HashSet<_> = gold.iter().flat_map(|&(subject,object,_)| [subject,object]).collect();
+            let mut entities = Vec::with_capacity(example.record.entities.len());
+            for (entity_index,entity) in example.record.entities.iter().enumerate() {
+                let aliases: Vec<_> = entity.mentions.iter().enumerate().map(|(alias_index,alias)|
+                    gold_mention_alias_representability(&context,&intervals,head.max_width,&example.record.text,alias_index,alias.start,alias.end)).collect();
+                let status = if aliases.iter().any(|alias| alias.w_representable) { "representable_in_saved_W_enumeration" }
+                    else if aliases.iter().any(|alias| alias.within_saved_max_width) { "within_saved_W_but_not_enumerated" }
+                    else if aliases.iter().any(|alias| alias.exact_pointer_representable) { "all_exact_representations_exceed_saved_W" }
+                    else { "no_exact_pointer_representation" };
+                all.add_entity(status,&aliases);
+                if relevant.contains(&entity_index) { positive_gold_relevant.add_entity(status,&aliases); }
+                entities.push(json!({"entity_index":entity_index,"native_entity_id":entity.id,
+                    "positive_gold_relevant":relevant.contains(&entity_index),"status":status,"aliases":aliases}));
+            }
+            log(&mut out,json!({"kind":"gold_mention_representability_document","checkpoint":checkpoint,"identity":identity,
+                "tokens":tokens,"exact_token_offsets":offsets,"source_pointer_byte_classes":context.byte_classes,
+                "geometry_hidden_width":1,"geometry_query_slots":1,"saved_max_width":head.max_width,
+                "enumerated_intervals":intervals.len(),"saved_decode_topk_capacity":32.max((head.rho*tokens as f64).ceil() as usize),
+                "positive_gold_triples":gold.iter().map(|&(subject,object,label)| json!({"subject":subject,"object":object,
+                    "label_id":label,"label":config.ontology.labels[label]})).collect::<Vec<_>>(),
+                "entities":entities,"document_seconds":document_started.elapsed().as_secs_f64()}))?;
+        }
+        log(&mut out,json!({"kind":"gold_mention_representability_complete","checkpoint":checkpoint,"native_documents":examples.len(),
+            "gold_triples":gold_triples,"counts":{"all_native_entities":all,"positive_gold_relevant_entities":positive_gold_relevant},
+            "counting":"each native row counts, including duplicate; entities count once per row, aliases retain original entity mention order/multiplicity; positive relevance is endpoint membership of a deduplicated positive gold triple",
+            "bounds":"no exact pointer mapping or all aliases beyond saved W excludes head availability; W-representable does not prove the model scored, ranked, thresholded or selected the alias; this is not an inference-cause attribution",
+            "wall_seconds":started.elapsed().as_secs_f64()}))
+    })();
+    if let Err(error) = &result {
+        log(&mut out,json!({"kind":"gold_mention_representability_failed","error":error,"wall_seconds":started.elapsed().as_secs_f64()}))?;
+    }
+    result
+}
+
+#[test]
+fn gold_mention_representability_uses_exact_offsets_and_enumerated_intervals_cpu() {
+    use dre_relations::pointer::{SourcePointerContext,SourcePointerDocument};
+    use dre_relations::mention_head::enumerate_mention_spans;
+    let device = Device::ndarray();
+    let layout = DocumentLayout::one_document_per_row(&[3],3);
+    let plan = SlotPlan::queries(&layout,&[vec![1]]).unwrap();
+    let documents = [SourcePointerDocument {row:0,document:0,first_token:0,text:"é X",token_offsets:&[(0,2),(0,2),(2,4)]}];
+    let context = SourcePointerContext::new(&plan,Tensor::zeros([1,3,1],&device),&documents,Tensor::zeros([1],&device)).unwrap();
+    let intervals = enumerate_mention_spans(&layout,1);
+    let short = gold_mention_alias_representability(&context,&intervals,1,"é X",0,0,2);
+    assert_eq!(short.minimum_token_width,Some(1));
+    assert!(short.w_representable);
+    assert!(short.representations.len() > 1,"overlapping raw token covers retain every exact representation");
+    assert!(short.representations.iter().all(|representation| representation.raw_round_trip_exact));
+    let wide = gold_mention_alias_representability(&context,&intervals,1,"é X",1,0,4);
+    assert_eq!(wide.minimum_token_width,Some(2));
+    assert!(!wide.w_representable);
+    assert_eq!(wide.status,"all_exact_representations_exceed_saved_W");
+    let invalid_utf8 = gold_mention_alias_representability(&context,&intervals,1,"é X",2,1,2);
+    assert!(!invalid_utf8.source_utf8_legal);
+    assert!(!invalid_utf8.exact_pointer_representable);
+    assert_eq!(invalid_utf8.minimum_token_width,None);
 }
 
 fn gold_pair_trace_checkpoint(

@@ -44,13 +44,16 @@
 //! Evidence arrays are bounded, not their counts. Nearest wrong-boundary spans
 //! are diagnostics only. The preproposal top-K and causes of kept-but-missing
 //! output inventory are not captured, so neither is called a head/linker error.
+//! Duplicate components use only validated captured A5 fixed-pair Fact-row links.
+//! Retained R and unchanged non-emitted reports prove prepared positive labels;
+//! an emitted unfixed representative's raw argmax does not.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::{Value, json};
 
 use crate::RelationExtractorConfig;
-use crate::extract::{Extraction, ExtractionMode, SlotReport};
+use crate::extract::{Extraction, ExtractionDiagnostics, ExtractionMode, SlotReport};
 use crate::learned_output::QueryEndpoint;
 use crate::train::production_data::ProductionExample;
 use super::modes::{exact_entity_matches, native_entities, native_slot_matches, score};
@@ -115,6 +118,29 @@ struct TerminalSlot<'a> {
     objects: Vec<usize>,
     label: usize,
     raw_argmax: usize,
+}
+
+struct DuplicateEdge {
+    left: usize,
+    right: usize,
+    left_fact_row: usize,
+    right_fact_row: usize,
+    probability: f32,
+}
+
+struct DuplicateComponent {
+    representative: usize,
+    queries: Vec<usize>,
+    edges: Vec<usize>,
+}
+
+struct CapturedDuplicates {
+    fact_rows: usize,
+    fact_row_for_query: BTreeMap<usize, usize>,
+    edges: Vec<DuplicateEdge>,
+    adjacency: BTreeMap<usize, Vec<(usize, usize)>>,
+    component_for_query: BTreeMap<usize, usize>,
+    components: Vec<DuplicateComponent>,
 }
 
 fn layout(config: &RelationExtractorConfig, extraction: &Extraction, round: usize) -> &'static str {
@@ -382,9 +408,215 @@ fn entity_funnel(example: &ProductionExample, extraction: &Extraction, endpoints
             "boundary_diagnostics":"nearest non-exact observed span by sum of absolute start/end byte errors, then span/alias order; overlap never counts as exact",
             "evidence":"counts cover all matches; evidence arrays are bounded; retained provenance omits writing-score tensors"}}),summaries)
 }
+
+/// `duplicate_links` indexes all prepared Fact rows, not the final SlotReport list.
+/// Scope: the A5 proposed fixed-pair relation layout, whose physical row is zero.
+/// Its final prepare call appends a query-ordered endpoint suffix. NONE remains a
+/// Fact row, whereas retained NR and zero mass do not.
+fn captured_duplicates(diagnostics: &ExtractionDiagnostics, terminal_round: usize,
+    queries: usize, slots: &BTreeMap<usize, TerminalSlot<'_>>) -> Result<CapturedDuplicates, String> {
+    if diagnostics.fact_probabilities.is_empty() && diagnostics.duplicate_representatives.is_empty()
+        && diagnostics.duplicate_links.is_empty() {
+        return Err("captured Fact-row metadata is unavailable".into());
+    }
+    let first = diagnostics.query_endpoints.len().checked_sub(queries)
+        .ok_or("gold-pair trace duplicate capture lacks the final head-batch endpoint suffix")?;
+    let suffix = &diagnostics.query_endpoints[first..];
+    if queries == 0 || suffix.iter().enumerate().any(|(query, endpoint)|
+        endpoint.row != 0 || endpoint.query != query || endpoint.round != terminal_round) {
+        return Err("gold-pair trace duplicate capture has an inconsistent physical head-batch endpoint suffix".into());
+    }
+    let fact_rows: Vec<_> = suffix.iter().filter(|endpoint| !endpoint.retained_no_relation && !endpoint.zero_mass).collect();
+    if diagnostics.fact_probabilities.len() != fact_rows.len()
+        || diagnostics.duplicate_representatives.len() != fact_rows.len() {
+        return Err("gold-pair trace duplicate Fact-row arrays do not match the captured live head-batch endpoints".into());
+    }
+    let query_index = |endpoint: &QueryEndpoint| endpoint.query;
+    let mut graph = CapturedDuplicates {fact_rows:fact_rows.len(),fact_row_for_query:BTreeMap::new(),
+        edges:Vec::new(),adjacency:BTreeMap::new(),component_for_query:BTreeMap::new(),components:Vec::new()};
+    for (index, endpoint) in fact_rows.iter().enumerate() {
+        let probability = diagnostics.fact_probabilities[index];
+        if !probability.is_finite() || !(0.0..=1.0).contains(&probability) {
+            return Err("gold-pair trace duplicate capture has an invalid Fact probability".into());
+        }
+        let active = probability >= 0.5 && endpoint.subject_span.is_some() && endpoint.object_span.is_some();
+        let representative = diagnostics.duplicate_representatives[index];
+        if representative.is_some() != active || representative.is_some_and(|target| target >= fact_rows.len()) {
+            return Err("gold-pair trace duplicate representative does not identify an active captured Fact row".into());
+        }
+        if endpoint.subject_span.is_none() || endpoint.object_span.is_none() { continue; }
+        let query = query_index(endpoint);
+        let slot = slots.get(&query).ok_or("gold-pair trace duplicate Fact row lacks its terminal SlotReport")?;
+        if probability != slot.value.fact_probability
+            || representative.map(|target| query_index(fact_rows[target])) != slot.value.duplicate_representative {
+            return Err("gold-pair trace duplicate Fact-row/query mapping disagrees with the terminal SlotReport".into());
+        }
+        graph.fact_row_for_query.insert(query,index);
+        if active { graph.adjacency.insert(query,Vec::new()); }
+    }
+    if graph.fact_row_for_query.len() != slots.len() {
+        return Err("gold-pair trace duplicate Fact-row mapping does not cover all terminal SlotReports".into());
+    }
+    let mut seen_edges = BTreeSet::new();
+    for &(left, right, probability) in &diagnostics.duplicate_links {
+        if left >= fact_rows.len() || right >= fact_rows.len() || left == right
+            || !probability.is_finite() || !(0.5..=1.0).contains(&probability)
+            || !seen_edges.insert((left.min(right),left.max(right))) {
+            return Err("gold-pair trace duplicate link has an invalid captured Fact-row identity/probability".into());
+        }
+        let (a,b) = (fact_rows[left],fact_rows[right]);
+        if a.row != b.row || a.document != b.document
+            || a.subject_span.is_none() || a.object_span.is_none() || b.subject_span.is_none() || b.object_span.is_none()
+            || diagnostics.fact_probabilities[left] < 0.5 || diagnostics.fact_probabilities[right] < 0.5
+            || diagnostics.duplicate_representatives[left] != diagnostics.duplicate_representatives[right] {
+            return Err("gold-pair trace duplicate link is inconsistent with its active captured component".into());
+        }
+        let (a_query,b_query) = (query_index(a),query_index(b));
+        let edge = graph.edges.len();
+        graph.edges.push(DuplicateEdge {left:a_query,right:b_query,left_fact_row:left,right_fact_row:right,probability});
+        graph.adjacency.get_mut(&a_query).ok_or("gold-pair trace duplicate source is not a terminal active row")?
+            .push((b_query,edge));
+        graph.adjacency.get_mut(&b_query).ok_or("gold-pair trace duplicate target is not a terminal active row")?
+            .push((a_query,edge));
+    }
+    for adjacent in graph.adjacency.values_mut() { adjacent.sort_unstable_by_key(|&(query,_)| query); }
+    for &root in graph.adjacency.keys() {
+        if graph.component_for_query.contains_key(&root) { continue; }
+        let component_index = graph.components.len();
+        let mut queue = VecDeque::from([root]);
+        let mut component_queries = Vec::new();
+        graph.component_for_query.insert(root,component_index);
+        while let Some(query) = queue.pop_front() {
+            component_queries.push(query);
+            for &(neighbor,_) in &graph.adjacency[&query] {
+                if let std::collections::btree_map::Entry::Vacant(entry) = graph.component_for_query.entry(neighbor) {
+                    entry.insert(component_index);
+                    queue.push_back(neighbor);
+                }
+            }
+        }
+        component_queries.sort_unstable();
+        let representative = slots[&root].value.duplicate_representative
+            .ok_or("gold-pair trace duplicate active component lacks its representative")?;
+        if !component_queries.contains(&representative)
+            || component_queries.iter().any(|query| slots[query].value.duplicate_representative != Some(representative)) {
+            return Err("gold-pair trace duplicate captured links do not connect the reported representative/component".into());
+        }
+        graph.components.push(DuplicateComponent {representative,queries:component_queries,edges:Vec::new()});
+    }
+    for (edge_index, edge) in graph.edges.iter().enumerate() {
+        graph.components[graph.component_for_query[&edge.left]].edges.push(edge_index);
+    }
+    Ok(graph)
+}
+
+fn duplicate_edge(edge: &DuplicateEdge, index_to_query: &BTreeMap<usize,usize>) -> Value {
+    json!({"left_query_index":edge.left,"right_query_index":edge.right,
+        "left_query":index_to_query[&edge.left],"right_query":index_to_query[&edge.right],
+        "left_fact_row_index":edge.left_fact_row,"right_fact_row_index":edge.right_fact_row,
+        "probability":edge.probability})
+}
+
+fn duplicate_path(capture: &Result<CapturedDuplicates,String>, source: usize,
+    index_to_query: &BTreeMap<usize,usize>, moved: bool) -> Option<Value> {
+    let graph = match capture {
+        Ok(graph) => graph,
+        Err(reason) => return moved.then(|| json!({"capture_status":"not_observable","reason":reason,
+            "source_query_index":source})),
+    };
+    let component = &graph.components[*graph.component_for_query.get(&source)?];
+    if component.queries.len() == 1 { return None; }
+    let target = component.representative;
+    let mut parents = BTreeMap::new();
+    let mut queue = VecDeque::from([source]);
+    parents.insert(source,(source,usize::MAX));
+    while let Some(query) = queue.pop_front() {
+        if query == target { break; }
+        for &(neighbor, edge) in &graph.adjacency[&query] {
+            if let std::collections::btree_map::Entry::Vacant(entry) = parents.entry(neighbor) {
+                entry.insert((query,edge));
+                queue.push_back(neighbor);
+            }
+        }
+    }
+    let mut path_queries = vec![target];
+    let mut path_edges = Vec::new();
+    let mut cursor = target;
+    while cursor != source {
+        let &(previous,edge) = &parents[&cursor];
+        path_edges.push(edge);
+        path_queries.push(previous);
+        cursor = previous;
+    }
+    path_queries.reverse();
+    path_edges.reverse();
+    Some(json!({"capture_status":"validated_captured_links","component_id":target,
+        "source_query_index":source,"representative_query_index":target,
+        "connection":if source == target {"representative_self"} else if path_edges.len() == 1 {"direct_edge"}
+            else {"transitive_path"},
+        "path_query_indices":path_queries,
+        "path_queries":path_queries.iter().map(|index| index_to_query[index]).collect::<Vec<_>>(),
+        "path_edges":path_edges.iter().map(|&edge| duplicate_edge(&graph.edges[edge],index_to_query)).collect::<Vec<_>>(),
+        "path_selection":"shortest captured-link path with ascending query-index traversal; not a causal ordering"}))
+}
+
+fn preprojection_positive(slot: &TerminalSlot<'_>, endpoint: &QueryEndpoint) -> (Option<usize>, &'static str) {
+    if let Some(label) = endpoint.retained_relation { (Some(label),"captured_retained_relation") }
+    else if !slot.value.emitted { (Some(slot.label),"non_emitted_report_preserves_prepared_positive_label") }
+    else { (None,"unobservable_for_unfixed_emitted_representative") }
+}
+
+fn duplicate_components(capture: &Result<CapturedDuplicates,String>, slots: &BTreeMap<usize,TerminalSlot<'_>>,
+    terminal_endpoints: &BTreeMap<usize,&Endpoint<'_>>, index_to_query: &BTreeMap<usize,usize>,
+    gold: &BTreeSet<(usize,usize,usize)>, config: &RelationExtractorConfig) -> Value {
+    let graph = match capture {
+        Ok(graph) => graph,
+        Err(reason) => return json!({"capture_status":"not_observable","reason":reason,"components":[]}),
+    };
+    let gold_pairs: BTreeSet<_> = gold.iter().map(|&(subject,object,_)| (subject,object)).collect();
+    let components: Vec<_> = graph.components.iter().filter(|component| component.queries.len() > 1
+        && component.queries.iter().any(|query| {
+            let slot = &slots[query];
+            slot.subjects.iter().any(|subject| slot.objects.iter().any(|object| gold_pairs.contains(&(*subject,*object))))
+        })).map(|component| {
+            json!({"component_id":component.representative,"representative_query_index":component.representative,
+                "nodes":component.queries.iter().map(|query| {
+                    let slot = &slots[query];
+                    let endpoint = terminal_endpoints[&index_to_query[query]].value;
+                    let (positive, provenance) = preprojection_positive(slot,endpoint);
+                    let raw_positive = best_raw_label(&slot.value.distribution,|label| label != config.no_relation_label());
+                    json!({"query_index":query,"query":index_to_query[query],"fact_row_index":graph.fact_row_for_query[query],
+                        "subject_entity_id":slot.value.subject_entity_id,"object_entity_id":slot.value.object_entity_id,
+                        "subject_span":[slot.value.subject_span.start(),slot.value.subject_span.end()],
+                        "object_span":[slot.value.object_span.start(),slot.value.object_span.end()],
+                        "retained_relation":endpoint.retained_relation.map(|label| config.ontology.labels[label].as_str()),
+                        "retained_relation_id":endpoint.retained_relation,
+                        "preprojection_positive_label":positive.map(|label| config.ontology.labels[label].as_str()),
+                        "preprojection_positive_label_id":positive,"preprojection_positive_label_provenance":provenance,
+                        "preprojection_to_reported_label_changed":positive.map(|label| label != slot.label),
+                        "raw_positive_argmax_label":raw_positive.map(|label| config.ontology.labels[label].as_str()),
+                        "raw_positive_argmax_probability":raw_positive.map(|label| slot.value.distribution[label]),
+                        "reported_predicate_id":slot.value.predicate_id,"emitted":slot.value.emitted,
+                        "final_emitted_label":slot.value.emitted.then_some(slot.value.predicate_id.as_str()),
+                        "fact_probability":slot.value.fact_probability,
+                        "duplicate_representative_query_index":slot.value.duplicate_representative})
+                }).collect::<Vec<_>>(),
+                "edges":component.edges.iter().map(|&edge| duplicate_edge(&graph.edges[edge],index_to_query)).collect::<Vec<_>>()})
+        }).collect();
+    json!({"capture_status":"validated_captured_links","captured_fact_rows":graph.fact_rows,
+        "terminal_components":graph.components.len(),"gold_touching_nontrivial_components":components.len(),"components":components,
+        "semantics":{"index_mapping":"validated A5 proposed fixed-pair final endpoint suffix excluding retained NR/zero mass; mapped Fact scores/representatives reconcile to terminal SlotReports",
+            "links":"all captured positive Duplicate edges (existing >=0.5 decision); rejected pair probabilities are not captured",
+            "identity":"resolved entity ID strings come directly from SlotReports; no native-ID equality determines edges, paths, or representatives",
+            "preprojection":"retained R proves the prepared label; decide_outputs_at_threshold initializes result.labels from FactRow.positive_label and updates only emitted representatives; extract copies those labels to SlotReports, so a non-emitted report preserves the prepared label",
+            "raw_positive":"argmax excluding NR is diagnostic only, not proof of the allowed-mask/preprojection label",
+            "components":"complete captured terminal components touching an exact positive gold pair, stored once; paths reference component_id"}})
+}
+
 fn slot_details(slot: &TerminalSlot<'_>, endpoint: &QueryEndpoint, subject: usize, object: usize,
     label: usize, config: &RelationExtractorConfig, all_slots: &BTreeMap<usize, TerminalSlot<'_>>,
-    index_to_query: &BTreeMap<usize, usize>, limited: &BTreeSet<usize>) -> Value {
+    index_to_query: &BTreeMap<usize, usize>, limited: &BTreeSet<usize>,
+    duplicates: &Result<CapturedDuplicates,String>) -> Value {
     let report = slot.value;
     let gold_p = report.distribution[label];
     let raw_relation_summary = relation_summary(&report.distribution,label,config);
@@ -415,6 +647,8 @@ fn slot_details(slot: &TerminalSlot<'_>, endpoint: &QueryEndpoint, subject: usiz
         "fact_probability":report.fact_probability,"fact_passed":report.fact_probability >= 0.5,
         "duplicate_representative_query_index":report.duplicate_representative,
         "duplicate_is_self":report.duplicate_representative == Some(slot.query_index),"duplicate_target":target,
+        "duplicate_link_trace":if pair_matches(slot) {duplicate_path(duplicates,slot.query_index,index_to_query,
+            report.duplicate_representative.is_some_and(|target| target != slot.query_index))} else {None},
         "reported_predicate_id":report.predicate_id,"emitted":report.emitted,
         "final_emitted_label":report.emitted.then_some(report.predicate_id.as_str()),
         "final_label":if report.emitted {Some(report.predicate_id.as_str())}
@@ -559,6 +793,12 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
         round_emitted.insert(round,emitted);
     }
     let limited: BTreeSet<_> = diagnostics.limited_search_conflicts.iter().copied().collect();
+    let duplicate_capture = match terminal_round {
+        Some(round) if config.is_a5() && config.mentions_first.entity_bank_on && !provided
+            && extraction.mention_bank.is_some() && terminal_row == 0 && round > 3 =>
+                captured_duplicates(diagnostics,round,terminal_count,&slots),
+        _ => Err("outside the captured A5 proposed fixed-pair relation layout".into()),
+    };
     let rated: BTreeSet<_> = example.candidate_pairs.iter().copied().collect();
     let mut bucket_counts: BTreeMap<String,u64> = BUCKETS.iter().map(|&bucket| (bucket.into(),0)).collect();
     let mut legacy_counts: BTreeMap<String,u64> = ["recovered","missing_span","wrong_boundary_or_no_answer","wrong_relation"]
@@ -649,7 +889,7 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
             let pair_match = |e: &&Endpoint<'_>| e.subjects.contains(&subject) && e.objects.contains(&object);
             let terminal = terminal_endpoints.get(&query).filter(|e| e.layout == candidate_layout);
             let terminal_slot = terminal.and_then(|endpoint| slots.get(&(offset + query)).map(|slot|
-                slot_details(slot,endpoint.value,subject,object,label,config,&slots,&index_to_query,&limited)));
+                slot_details(slot,endpoint.value,subject,object,label,config,&slots,&index_to_query,&limited,&duplicate_capture)));
             candidate_rows.push(json!({"layout":candidate_layout,"query":query,
                 "raw_relation_summary_status":if terminal_slot.is_some() {"cached_terminal_slot"}
                     else {"not_observable_no_terminal_slot"},
@@ -727,6 +967,7 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
             "furthest_stages":stages,"emitted_positive_slots":exact.emitted_positive_slots,
             "unscored_positive_slots":exact.unscored_positive_slots},"gold_triples":triples,
         "entity_funnel":funnel,
+        "duplicate_components":duplicate_components(&duplicate_capture,&slots,&terminal_endpoints,&index_to_query,&gold,config),
         "semantics":{"matching":"exact native byte aliases; provided mode uses native supplied IDs as modes::score does",
             "scoring":"deduplicated triples; only source-rated candidate pairs; unknown outputs are unscored, not FP",
             "first_nr_round":"first observed diagnostic readout within this layout, not the commitment writing round",
@@ -822,6 +1063,36 @@ mod tests {
             overlap:mentions.iter().filter(|mention| mention.head_score.is_some() && !mention.retained.is_empty()).count(),
             union:mentions.len(),..Default::default()});
         output.mention_union = mentions;
+    }
+
+    fn a5_duplicate_fixture() -> (ProductionExample,RelationExtractorConfig,Extraction) {
+        let (example,mut config) = fixture();
+        config.model = crate::config::A5_MODEL.into();
+        config.mentions_first.entity_bank_on = true;
+        let mut nr = endpoint(0,Some((9,12)),Some((14,18)));
+        nr.retained_relation = Some(0); nr.retained_no_relation = true;
+        let mut zero = endpoint(1,Some((9,12)),Some((14,18))); zero.zero_mass = true;
+        let source = endpoint(2,Some((14,18)),Some((9,12)));
+        let mut representative = endpoint(3,Some((9,12)),Some((14,18)));
+        representative.retained_relation = Some(2);
+        let endpoints = vec![nr,zero,source,representative].into_iter().map(|mut endpoint| {endpoint.round=4;endpoint}).collect();
+        let mut removed = slot((14,18),(9,12),2);
+        removed.emitted = false; removed.fact_probability = 0.8; removed.duplicate_representative = Some(3);
+        let mut kept = slot((9,12),(14,18),3);
+        kept.subject_entity_id = "entity_1".into(); kept.object_entity_id = "entity_0".into();
+        kept.predicate_id = "redfm:S".into(); kept.fact_probability = 0.95;
+        let mut output = extraction(endpoints,vec![(2,removed),(3,kept)],&[(14,18),(9,12)]);
+        captured_union(&mut output,vec![union_mention((14,18),Some(0.8),true,true),
+            union_mention((9,12),Some(0.7),true,true)]);
+        let mut earlier = endpoint(0,Some((0,4)),Some((9,12))); earlier.round = 3;
+        let diagnostics = output.diagnostics.as_mut().unwrap();
+        diagnostics.query_endpoints.insert(0,earlier);
+        // Raw Fact rows 0/1 are queries 2/3; retained NR and zero mass have no Fact row.
+        diagnostics.fact_probabilities = vec![0.8,0.95];
+        diagnostics.duplicate_representatives = vec![Some(1),Some(1)];
+        diagnostics.duplicate_links = vec![(0,1,0.8)];
+        output.round_readouts.insert(0,RoundReadout {round:3,facts:Vec::new(),mentions:vec![span((0,4)),span((9,12))]});
+        (example,config,output)
     }
 
     #[test]
@@ -1202,6 +1473,115 @@ mod tests {
         assert!(summary["argmax"]["namespace"].is_null());
         assert_eq!(summary["gold_rank"],2,"ontology-order ties include NR");
         assert_eq!(summary["best_different_namespace_positive"]["rank"],4);
+    }
+
+    #[test]
+    fn gold_pair_trace_duplicate_a5_fact_rows_exclude_nr_zero_and_resolve_entity_ids_cpu() {
+        let (example,config,output) = a5_duplicate_fixture();
+        let trace = trace_document(&example,&output,&config).unwrap();
+        assert_eq!(only(&trace)["bucket"],"duplicate_representative_loss");
+        assert_eq!(trace["duplicate_components"]["capture_status"],"validated_captured_links");
+        assert_eq!(trace["duplicate_components"]["captured_fact_rows"],2);
+        let component = &trace["duplicate_components"]["components"][0];
+        assert_eq!(component["component_id"],3);
+        assert_eq!(component["nodes"][0]["query_index"],2);
+        assert_eq!(component["nodes"][0]["fact_row_index"],0);
+        assert_eq!(component["nodes"][1]["query_index"],3);
+        assert_eq!(component["nodes"][1]["fact_row_index"],1);
+        assert_eq!(component["nodes"][0]["subject_entity_id"],"entity_0");
+        assert_eq!(component["nodes"][1]["subject_entity_id"],"entity_1");
+        assert_eq!(component["nodes"][1]["object_entity_id"],"entity_0");
+        assert_eq!(component["nodes"][0]["preprojection_positive_label"],"redfm:R");
+        assert_eq!(component["nodes"][0]["preprojection_positive_label_provenance"],
+            "non_emitted_report_preserves_prepared_positive_label");
+        assert_eq!(component["nodes"][1]["retained_relation"],"redfm:S");
+        assert_eq!(component["nodes"][1]["preprojection_positive_label"],"redfm:S");
+        assert_eq!(component["nodes"][1]["raw_positive_argmax_label"],"redfm:R");
+        assert_eq!(component["nodes"][1]["final_emitted_label"],"redfm:S");
+        assert_eq!(component["edges"][0]["left_fact_row_index"],0);
+        assert_eq!(component["edges"][0]["left_query_index"],2);
+        let source = only(&trace)["candidate_queries"].as_array().unwrap().iter()
+            .find(|query| query["layout"] == "relation" && query["query"] == 2).unwrap();
+        let path = &source["terminal_slot"]["duplicate_link_trace"];
+        assert_eq!(path["connection"],"direct_edge");
+        assert_eq!(path["path_query_indices"],json!([2,3]));
+        assert_eq!(path["path_edges"][0]["right_fact_row_index"],1);
+    }
+
+    #[test]
+    fn gold_pair_trace_duplicate_unfixed_emitted_preprojection_is_not_raw_argmax_cpu() {
+        let (example,config,mut output) = a5_duplicate_fixture();
+        output.diagnostics.as_mut().unwrap().query_endpoints.last_mut().unwrap().retained_relation = None;
+        let trace = trace_document(&example,&output,&config).unwrap();
+        let representative = &trace["duplicate_components"]["components"][0]["nodes"][1];
+        assert_eq!(representative["raw_positive_argmax_label"],"redfm:R");
+        assert_eq!(representative["reported_predicate_id"],"redfm:S");
+        assert_eq!(representative["final_emitted_label"],"redfm:S");
+        assert!(representative["preprojection_positive_label"].is_null(),
+            "raw positive argmax does not prove the allowed-mask/preprojection label");
+        assert!(representative["preprojection_to_reported_label_changed"].is_null());
+        assert_eq!(representative["preprojection_positive_label_provenance"],"unobservable_for_unfixed_emitted_representative");
+        assert_eq!(only(&trace)["bucket"],"duplicate_representative_loss");
+    }
+
+    #[test]
+    fn gold_pair_trace_duplicate_transitive_bridge_and_representative_rescue_cpu() {
+        let (example,mut config) = fixture();
+        config.model = crate::config::A5_MODEL.into(); config.mentions_first.entity_bank_on = true;
+        let mut source = slot((0,4),(9,12),0);
+        source.fact_probability = 0.7; source.emitted = false; source.duplicate_representative = Some(2);
+        let mut bridge = slot((9,12),(0,4),1);
+        bridge.subject_entity_id = "entity_1".into(); bridge.object_entity_id = "entity_0".into();
+        bridge.predicate_id = "redfm:S".into(); bridge.distribution = vec![0.1,0.1,0.8];
+        bridge.fact_probability = 0.8; bridge.emitted = false; bridge.duplicate_representative = Some(2);
+        let mut representative = slot((14,18),(9,12),2); representative.fact_probability = 0.95;
+        let endpoints = vec![endpoint(0,Some((0,4)),Some((9,12))),endpoint(1,Some((9,12)),Some((0,4))),
+            endpoint(2,Some((14,18)),Some((9,12)))].into_iter().map(|mut endpoint| {
+                endpoint.round=4; endpoint.retained_relation=Some(if endpoint.query == 1 {2} else {1}); endpoint
+            }).collect();
+        let mut output = extraction(endpoints,vec![(0,source),(1,bridge),(2,representative)],&[(0,4),(9,12)]);
+        output.output.entities[0].mentions = Some(vec![span((0,4)),span((14,18))]);
+        captured_union(&mut output,vec![union_mention((0,4),Some(0.7),true,true),
+            union_mention((14,18),Some(0.8),true,true),union_mention((9,12),Some(0.7),true,true)]);
+        let diagnostics = output.diagnostics.as_mut().unwrap();
+        diagnostics.fact_probabilities = vec![0.7,0.8,0.95];
+        diagnostics.duplicate_representatives = vec![Some(2),Some(2),Some(2)];
+        diagnostics.duplicate_links = vec![(0,1,0.7),(1,2,0.9)];
+        let trace = trace_document(&example,&output,&config).unwrap();
+        assert_eq!(only(&trace)["bucket"],"recovered","a correct representative rescues the removed same-gold-pair source");
+        assert_eq!(only(&trace)["flags"]["recovered_despite_failed_alternative_query"],true);
+        let component = &trace["duplicate_components"]["components"][0];
+        assert_eq!(component["nodes"].as_array().unwrap().len(),3);
+        assert_eq!(component["edges"].as_array().unwrap().len(),2);
+        assert_eq!(component["nodes"][1]["retained_relation"],"redfm:S");
+        assert_eq!(component["nodes"][1]["subject_entity_id"],"entity_1");
+        let source = only(&trace)["candidate_queries"].as_array().unwrap().iter().find(|query| query["query"] == 0).unwrap();
+        let path = &source["terminal_slot"]["duplicate_link_trace"];
+        assert_eq!(path["connection"],"transitive_path");
+        assert_eq!(path["path_query_indices"],json!([0,1,2]));
+        assert_eq!(path["path_edges"].as_array().unwrap().len(),2);
+        assert_eq!(path["path_edges"][0]["left_query_index"],0);
+        assert_eq!(path["path_edges"][0]["right_query_index"],1);
+        assert_eq!(path["path_edges"][1]["left_query_index"],1);
+        assert_eq!(path["path_edges"][1]["right_query_index"],2);
+        let representative = only(&trace)["candidate_queries"].as_array().unwrap().iter().find(|query| query["query"] == 2).unwrap();
+        assert_eq!(representative["terminal_slot"]["duplicate_link_trace"]["connection"],"representative_self");
+    }
+
+    #[test]
+    fn gold_pair_trace_duplicate_ambiguous_capture_or_other_layout_preserves_attribution_cpu() {
+        let (example,config,mut output) = a5_duplicate_fixture();
+        let original = trace_document(&example,&output,&config).unwrap();
+        output.diagnostics.as_mut().unwrap().fact_probabilities.push(0.9);
+        let ambiguous = trace_document(&example,&output,&config).unwrap();
+        assert_eq!(ambiguous["duplicate_components"]["capture_status"],"not_observable");
+        assert_eq!(ambiguous["counts"],original["counts"]);
+        assert_eq!(only(&ambiguous)["bucket"],"duplicate_representative_loss");
+        let (_,other_config) = fixture();
+        let unsupported = trace_document(&example,&output,&other_config).unwrap();
+        assert_eq!(unsupported["duplicate_components"]["capture_status"],"not_observable");
+        assert_eq!(unsupported["counts"],original["counts"]);
+        assert_eq!(only(&unsupported)["bucket"],"duplicate_representative_loss");
     }
 }
 
