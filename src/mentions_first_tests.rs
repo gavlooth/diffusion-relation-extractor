@@ -260,15 +260,15 @@ fn false_same_entity_merge_is_a_different_link_and_negative_component_not_an_ali
     linker.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
     linker.output.bias=Some(Param::from_tensor(Tensor::full([1],2.0,&device)));
     let targets=[LinkTarget::Unknown,LinkTarget::Different,LinkTarget::Unknown];
-    let gradients=linker.training_loss(context.h_final.clone(),&links,None,&targets).loss.backward();
-    assert!(linker.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap().into_scalar::<f32>()>0.0,
-        "the falsely merged positive endpoints push the link logit downward");
+    let link_loss=linker.training_loss(context.h_final.clone(),&links,None,&targets).loss;
     let groups=link_groups(&links,&[1.0,1.0,1.0]).entities;
     let scorer=evidence_scorer(&device);
     let output=scorer.forward(context.h_final.clone(),&mentions,groups);
     let losses=crate::mention_selection::selection_loss(&output,&identities,&[Some(true);3]);
     assert_eq!(losses.known,[1,3]);assert_eq!(losses.positive,[0,3]);
-    let gradients=losses.component.backward();
+    let gradients=(link_loss+losses.component).backward();
+    assert!(linker.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap().into_scalar::<f32>()>0.0,
+        "the falsely merged positive endpoints push the link logit downward");
     assert!(scorer.component.bias.as_ref().unwrap().val().grad(&gradients).unwrap().into_scalar::<f32>()>0.0);
 }
 
