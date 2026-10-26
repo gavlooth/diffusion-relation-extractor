@@ -15,7 +15,7 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
   `manifest.json` with checksums) and `metrics.jsonl`. Documents are packed several per row (rows of
   `--packed-row-tokens`, default 256; documents stay separate through the batch layout); `--no-packing` puts one
   document per row.
-- `cargo run --release --features cuda --bin extract -- --bundle DIR [--entities MENTIONS.json] [--input FILE] [--report FILE] [--energy on|off]`:
+- `cargo run --release --features cuda --bin extract -- --bundle DIR [--schema ID] [--entities MENTIONS.json] [--input FILE] [--report FILE] [--energy on|off]`:
   raw UTF-8 → spec §9 JSON. With no entity file, `proposed_entities` finds its own source mentions;
   supplied entities select the fixed-input `provided_entities` diagnostic. Source bytes and token IDs
   are checked after every refinement round. A phase-2 bundle must contain the current learned output
@@ -32,91 +32,83 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
 
 ## Extraction and grounded outputs
 
-Production A5 v6 encodes once and runs the query-independent mention head once. Calls **1–3**
-jointly sample source endpoints using the K64 circuit with relation marginalized. Exact
-absolute-dependence scores select endpointwise absorbing commitments (`δ < 0.05` nats);
-if none qualifies one minimum commits, and the third-call cap commits all remaining endpoints.
-Supplied/committed fields are hard-visible; deferred fields remain masked with no proposal leakage.
-Each committed endpoint retains its legal UTF-8 byte argmax and actual writing round.
-Incoherent complete roles do not become invented or repaired mentions.
+The implemented **v7 learned-selection policy** keeps the existing encoder, K64
+circuit and exact conditional sampler. The running production service is not
+automatically upgraded; a migrated model needs trained decision outputs and
+quality/runtime verification before deployment.
 
-After call 3, merge head proposals with complete coherent committed spans, link once, select
-the existing maximum 32 predicted entities/document, and freeze the bank. Gold/provided banks
-are not capped. Calls **4–10** use all ordered fixed-bank entity pairs with supplied endpoints.
-Only R is active, so it commits immediately in call 4 and never revises; later calls remain for
-recurrent deep supervision, evidence/output heads and current confidence. Genuine provided-entity
-inference uses ten calls in one layout and commits R on its first call. The explicitly labelled
-equal-eight-call diagnostic uses this same policy, not historical A3 remasking.
+Encode once and run the query-independent mention head once. Each document learns
+whether to continue source-span refinement or form its entity bank. The bank
+combines head and retained proposals, links aliases, ranks components by learned
+utility and chooses an alias by learned grounding utility. Retained provenance and
+byte order no longer decide admission/grounding. Keep at most 32 predicted
+components and 992 ordered non-self pairs per document; preserve other aliases as
+metadata rather than expanding their Cartesian product.
 
-Proposal randomness is explicit and replayable by stable source/document, logical query,
-global round and field, using `train.sampling_seed` at inference and persisted resume/update/
-occurrence keys in training. Padding, packed rows, chunks and retries do not change proposal draws.
-Proposals use exact circuit conditional inverse-CDF sampling, never sequential argmax.
+After bank formation, each query learns whether to continue refining or commit its
+exact sampled relation. A singleton's zero mathematical dependence is not a readiness
+gate. Committed fields remain absorbing; before commitment, later calls may change
+the proposal. Ten calls remain available, with pair evaluation reserved before
+exhausting that resource limit. Forced completion is reported separately. Compatible
+formation-call groups share cached source representations; no batch-wide readiness
+vote changes another document's decision.
 
-The learned Fact head decides emission, duplicate links select representatives, and same-entity
-links form groups. A sampled committed label may be rejected but not silently replaced.
-Committed `NO_RELATION` stays no fact. Mandatory frozen ontology constraints remain on;
-energy is optional but cannot disable those rules. Equal text alone does not link entities.
-Every fact preserves selected exact raw byte spans and their membership in referenced groups.
+Supply an explicit `--schema ID` for a merged-schema bundle. Only a bundle declaring
+one default schema can omit it; calibration `--namespace` is a separate setting.
+The legal-label domain applies before normalization, targets, sampling, energy and
+projection. Native evaluation never strips namespace prefixes. Incompatible
+properties are not treated as aliases merely because their names resemble one another.
 
-`raw_score`, relation entropy/margin features, duplicate features, slot diagnostics and calibration
-always use the **last-call circuit `P(R | exact selected endpoint tokens)`**, excluding R's own
-commitment. The committed sampled label stays fixed even if that current distribution changes.
-There is no writing-call raw posterior cache/override/fallback. `fact_probability` remains the
-raw learned fact-correctness sigmoid; primary JSON stays `uncalibrated_fact_head` without a
-fitted Fact-head confidence. Relation-temperature reports remain diagnostics, not changed labels.
+Proposal randomness uses source/schema identity and exact selected subject/object
+spans, not bank rank or physical query ordinal. Source queries retain stable logical
+slot identity. Global call, field and training update/occurrence are explicit;
+learned action sampling has a separate replayable stream. Unrelated bank reordering,
+packing and retries do not change an unchanged pair's variates. Proposals remain
+exact conditional inverse-CDF samples, not sequential argmax.
 
-Source bytes/token IDs stay immutable. Supplied endpoint token/byte choices stay exact, bypass
-learned boundary generation/scoring, and retain their existing differentiable source pooling.
-Impossible circuit evidence has zero mass: no fabricated one-hot/uniform posterior, commitment
-or valid fact. Valid impossible supervised gold has infinite NLL, not zero loss; unknown/padded/
-zero-weight supervision is excluded before gathers. Existing invalid/nonfinite handling remains.
+Fact remains a trained validity decision. Duplicate handling uses learned admission
+to relation-compatible assertion groups and learned representative utility; it no
+longer applies unrestricted pairwise transitive closure or max-Fact-only selection.
+Unary Duplicate representations and small admission weights are captured in batches;
+sequential group decisions do not perform a GPU forward/readback per candidate.
+Unknown annotation targets remain masked; no gold entity IDs enter inference.
 
-All ten training calls optimize direct full/partial-event conditional joint NLL. Span matching
-is fixed from the first call; known relation labels receive span-call gradients even though R is
-inference-latent. Pair calls condition on supplied bank endpoints, not sampled R. Likelihood
-evidence is supplied-only, deliberately distinct from commitment evidence. Neural potential
-gradients of observed fields are masked before local normalization, while gates/tables remain
-trainable. The joint component sums all calls with logical-batch **`/10D`** and within-document/
-phase query/class weights. Policy `a5_uniform_round_joint_nll_v1` explicitly records equal-round
-weighting as an adaptation, **not a continuous masking ELBO**.
+Source bytes/token IDs stay immutable. Every output fact retains exact selected raw
+spans and their membership in its entity groups. Mandatory frozen ontology rules
+remain on; optional energy cannot disable them. Impossible evidence has zero mass,
+not a fabricated posterior. Confidence uses the query's last executed conditional
+circuit readout excluding its own committed R; a rejected label is not silently
+replaced. Calibration from the old policy is not reused.
 
-Independent production relation/token CE, the old factorized correction, and all A3 learned
-acceptance/replacement/keep/remask/exploration parameters/objectives are removed. Conditional
-byte, evidence, mention (weight 0.2), circuit-marginal mention coverage, boundary/fact/duplicate/
-linker/energy and phase-1 tasks retain their specified behavior. See the exact equations and
-complete paper-deviation register in [joint_circuit.md](docs/references/joint_circuit.md), and
-the [current A5 architecture/import](docs/references/a5_mentions_first.md).
+Executed calls retain direct conditional full/partial-event joint NLL with
+supplied-only likelihood evidence and equal available-call weighting `/10D`.
+Learned actions use source-rated candidate F1 on their actual recurrent trajectory,
+including gold absent from the bank, plus a learned baseline and dimension-weighted
+execution-cost estimate. That estimate includes padded token/query dimensions but
+is not measured wall time. Candidate-score losses precede discrete selection;
+gradients are not assumed to pass through top-K or argmax. Joint mention ranking,
+component/alias utility, group/representative utility and source-valid masks are
+trained explicitly. This selection policy is an extraction-specific adaptation,
+not a claim of unchanged paper decoding.
 
-Native production bundles require `learned_output_heads_v6`, model
-`multilingual_diffusion_relation_extractor_exp004_a5_codpula`, posterior policy version 11,
-K64/leaf c=8, threshold 0.05 and neural-potential temperature 1. Native v4/v5 loads are rejected.
-The nongrown synthetic/baseline factory has a distinct `codpula_diagnostic` identity. It keeps
-one full-source-query layout (up to five active fields, cap eight), or singleton R with supplied
-endpoints. Its separately hashed layout is diagnostic, not production A5's three-plus-seven chain.
-
-To import **without launching training**:
+Native bundles require `learned_output_heads_v7`, model
+`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v7` and
+posterior policy version 12. Ordinary loading rejects obsolete policies.
+To explicitly import a checksummed immutable v6 A5/K64/ten-call training bundle
+**without launching training**:
 
 ```sh
-prod_train --import-v4 SOURCE_A4_STEP8700 NEW_OUTPUT_DIRECTORY
+prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT_DIRECTORY
 ```
 
-The destination must not exist and must be outside the immutable source. Both checksummed
-`manifest.optimizer_steps` and `resume.next_step` must equal **8700**, with a recorded actual
-phase-1 finish and no pending nonfinite record. The import-only A4 schema checks every original
-tensor's name/shape/dtype/unique ID and Adam record, rather than loading A4 into the v6 module.
-All source checksums, including discarded calibration, are verified.
-
-Preserve compatible source parameter bytes/IDs/moments/counters and the original loader, token,
-RNG/update and LR history, subject to the approved encoder remap. Remove decider/retained-marker
-namespaces and states. Reinitialize the entire old circuit with fresh K64 IDs/lazy-zero Adam
-states. Extend **only** the denoiser step embedding 8×512→10×512 (1,024 added weights), preserving
-rows/ID/counter and appending row-7 copies with zero new moment rows. Keep approved A5 encoder/
-mention initialization, training-only capacity inventory, bank curriculum and continuation LR.
-The report separates retained, removed, reinitialized, extended and new-growth tensors and records
-the source manifest checksum and policies. No superseded A5 weights/state/calibration are reused.
-Earlier import routes precisely reject unsupported source architectures. Deployment/tests remain
-pending until the integrating owner records actual results; historical run notes stay historical.
+The destination must be new and outside the source. Import preserves compatible
+parameter values/IDs, Adam moments/counters, loader and training clocks. Only
+`mention_selection.*`, `output_selection.*` and
+`denoiser.refinement_actions.*` initialize fresh, with lazy optimizer state.
+Calibration and previous-policy validation-best values are cleared. The new
+bundle records explicit schema domains and the import report; old import routes
+and runtime policy shims are removed. See [the implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies)
+and [the measured recall diagnosis](docs/references/a5_mentions_first.md).
 
 
 ## Native validation
@@ -160,10 +152,10 @@ native cohorts, calibration, fitting or champion selection. The native entry sti
 non-validation split metadata; checked records are neither filtered nor relabelled as validation.
 
 Validation can read actual cached call outputs without another encoder/denoiser pass.
-Reports must label the span/pair layout and global call index, endpointwise commitment/
-provenance, zero-mass exclusions and current conditional confidence. A5 has three span and seven
-pair calls, with immediate singleton relation commitment; these are not historical acceptance/
-replacement/remask curves. Throughput counts source tokens once and includes optional
+Reports label the actual captured span/pair layout and global call index,
+commitment provenance, zero-mass exclusions, learned decisions and forced-at-cap
+completion. There is no inferred three-plus-seven split or automatic singleton
+commitment in v7. Throughput counts source tokens once and includes optional
 downstream diagnostic readout work.
 
 Use `compare_modes --control A.json --treatment B.json --output PAIRED.json` for CPU-only paired
@@ -223,20 +215,18 @@ These commands use the default features, not CUDA, and are suggestions rather th
 The only supported historical production cutover is explicit A4 step-8700 to v6/K64 import.
 Ordinary resume never migrates architecture or fills missing legacy fields.
 
-A5 training groups size-sorted pair rows within each physical microbatch and runs
-one shared seven-round chain per group. It minimizes group count, then padded
-slot count; each group and the entire physical microbatch use at most
-`real + 128 * nonempty_rows` slots or at most `1.25 * real`.
-Cached source banks keep original row order and use slice views for contiguous groups;
-graph/source attention remains document-local, and all losses and host RNG streams
-retain their per-document normalization and draw order. Gold/provided banks remain
-uncapped. Fixed pair-chain head preparation is shared across its seven rounds.
-Training dropout remains active at p=0.1. Grouping changes device-global dropout
-draw assignment, not the Bernoulli law; retries/resume replay the new layout from
-the same step seed. The layout-equivalence CPU test uses dropout disabled and
-compares three unequal pair rows, a packed multi-document row, round values/decisions,
-exact host RNG, and FP32 source/model gradients.
-A separate active-dropout test requires exact seeded batched replay.
+Training groups compatible formation-call windows and size-sorted pair rows within
+each physical microbatch. Each group and the physical microbatch retain the limits
+of `real + 128 * nonempty_rows` slots or `1.25 * real`.
+Cached source banks keep original row order and use slice views for contiguous
+groups; graph/source attention stays document-local. Losses preserve logical
+document normalization and host RNG identity. Every document's retained-span age
+uses its own formation call, not the slowest neighbor's call.
+Fixed-bank head preparation is shared across executed pair calls. Training dropout
+retains its Bernoulli law; grouping can change device-global dropout assignment,
+so layout gradient oracles explicitly disable dropout and separately check seeded
+active-dropout replay. Neither a fixed seven-call chain nor gold-bank substitution
+is part of the new policy.
 
 ```sh
 CARGO_BUILD_JOBS=8 cargo test --lib exp004_a5_grouped_pair_rows_ -- --nocapture --test-threads=1

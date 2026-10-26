@@ -1,14 +1,30 @@
 # A5 Codpula: mentions first, encoder growth and ten calls
 
-## Current scope and historical evidence
+## Implemented v7 policy and historical v6 evidence
 
-The native production target is **`multilingual_diffusion_relation_extractor_exp004_a5_codpula`**, learned-output policy **`learned_output_heads_v6`**, posterior-policy version **11**, candidate policy **`length_scaled_mentions_first_codpula_a5_20261024`**. It combines the approved twenty-block encoder, one H2 mention pass, a three-span/seven-pair recurrent chain, a K64 joint circuit and absorbing dependence-adaptive commitment. There is no A3 neural controller, reversible acceptance/replacement/remasking, retained-marker parameter or writing-call raw relation-posterior cache.
+The implemented target is
+`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v7`,
+`learned_output_heads_v7`, posterior policy version12. It keeps the encoder/K64
+circuit and replaces fixed selection with explicit schema domains, learned
+component/alias utilities, learned document layout/query commitment actions,
+compatible group admission and learned representative utility. The exact circuit
+and sampler remain; the selection decoder is an explicit paper adaptation.
 
-The separate nongrown `multilingual_diffusion_relation_extractor_codpula_diagnostic` factory is for baseline/synthetic fixtures and labelled diagnostics only. Its proposed path keeps one full-five-field source-query layout (maximum candidate width5, configured cap8); its supplied-endpoint path has singleton R on call1. It uses the same exact sampling/dependence/absorbing rule, with separately hashed actual layout metadata, not a production3+7 description.
+The active training service is not changed by this implementation. Verification
+and new-policy quality must be recorded before deployment. Import an immutable v6
+A5 training bundle with `prod_train --import-v6 SOURCE NEW_OUTPUT`; only the new
+selection/action outputs initialize fresh, compatible values/IDs/Adam state remain,
+and old-policy calibration/validation-best values are cleared. See
+[`PLAN.md` section0.6](../../PLAN.md#06-execution-plan-remove-the-conflicting-policies)
+for implementation and quality gates and [README](../../README.md#extraction-and-grounded-outputs)
+for current execution/API details.
 
-The [joint-circuit reference](joint_circuit.md) supplies the exact probability equations, event representation, gradient and zero-mass contracts, policy identities and **complete remaining-deviation register**. It is normative for those mechanisms. [The superseded A5 design and run record](a5_mentions_first_history.md) preserves earlier observations, planning arithmetic and then-recorded CPU results; those do not verify v6 and are not instructions to revive v5 behavior. [A3 refinement](refinement.md) is historical only.
-
-The immutable A4 source is **persisted step 8700 / 97,268,124 source tokens**. The completed import verified its actual bytes, counters and corpus, with W=28 and measured rho=0.44999999999999996. No model, optimizer state or calibration from the superseded A5 run enters this cutover. CPU integration, the repaired CUDA gates, native-checkpoint probability verification and a three-update real-data training smoke have completed; the production continuation and evidence are recorded below.
+The measurements and A4-to-v6 cutover below are historical evidence for the running
+v6 service, not v7 verification or instructions to restore the three-plus-seven
+chain, dependence cutoff, first-alias selection or old import path. The complete
+native-54 diagnosis later in this document is the evidence for replacing them.
+The [joint-circuit reference](joint_circuit.md) retains the probability equations
+and marks the historical selection/import/deviation sections explicitly.
 
 ## Verified cutover, 24 October 2026
 

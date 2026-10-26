@@ -1,4 +1,5 @@
 use super::*;
+use dre_relations::pointer::SourcePointerDocument;
 #[test]
 fn inference_proposals_replay_by_source_query_round_field_not_padding_or_call_slices_cpu() {
     let device=Device::ndarray();

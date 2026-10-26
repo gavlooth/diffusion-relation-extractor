@@ -1,14 +1,22 @@
-# A5 Codpula joint circuit: v6 / 64 states
+# A5 joint probability circuit: K64 and v7 learned extraction selection
 
 ## Scope, sources and status
 
-This is the current five-field extraction contract. It replaces the historical raw-field-CE-plus-correction objective and A3 learned remasking. Production uses the grown A5 encoder and **three span calls followed by seven fixed-bank pair calls**. The baseline/synthetic factory has a separately identified eight-call diagnostic architecture, not a second production identity. Historical A4/v5 bundles are not accepted as native v6.
+The normalized five-field circuit, exact conditional sampling, distinct evidence,
+observed-gradient and zero-mass contracts below remain applicable to v7. Neural
+relation logits additionally receive the explicitly requested legal-label domain
+before normalization. The current learned selection decoder is specified in
+[`PLAN.md` section0.6](../../PLAN.md#06-execution-plan-remove-the-conflicting-policies).
 
-The nongrown diagnostic retains one full-source-query layout: proposed queries may activate all five fields (maximum candidate width five), with configured cap eight. Diagnostic supplied-endpoint queries activate only R and commit it on their first call. Both use the same exact sampler, absolute dependence, strict threshold, minimum and absorbing rules; neither is the production three-plus-seven layout. Its distinct policy payload records its actual single cap/candidate set instead of production caps3/10.
+The fixed three-span/seven-pair rollout, dependence cutoff/minimum selection,
+automatic singleton commitment, native v6 identities and A4 import below are
+historical. They are not runtime alternatives in v7. The nongrown diagnostic uses
+the same learned actions, exact sampler and explicit domains, with its own declared
+resource limit.
 
 Primary source: Shao et al., *Learning to Couple: Context-Adaptive Joint Denoising for Diffusion Language Models*, [arXiv:2610.25723v1](https://arxiv.org/html/2610.25723): [§3 Eq. 7](https://arxiv.org/html/2610.25723#S3.E7), [§4 Eqs. 10–11](https://arxiv.org/html/2610.25723#S4.E10), [§5 Eq. 12](https://arxiv.org/html/2610.25723#S5.E12), [Appendix D.1 Eq. 16](https://arxiv.org/html/2610.25723#A4.SS1), [Appendix E](https://arxiv.org/html/2610.25723#A5), and [shared training settings](https://arxiv.org/html/2610.25723#A1.SS1). [A5 architecture and import](a5_mentions_first.md) records the extraction-specific continuation contract. The complete remaining-deviation register is below; none is a quality or theoretical-equivalence claim.
 
-**Verification/deployment status:** v6 integration, CPU mathematical tests, explicitly authorized CUDA/sanitizer checks, fresh import and training smoke, and deployment are pending until the integrating owner exercises and records them. Historical tests and training measurements do not verify this cutover. Documentation changes do not launch training or mutate a checkpoint.
+**Status:** current service and historical v6 measurements are not changed by the v7 implementation. New-policy verification and trained quality must be recorded separately; implementation alone is not deployment approval. V7 adds task-schema conditioning, learned phase/commit actions trained on source-rated trajectories, and learned mention/group/representative selection. These are explicit extraction adaptations relative to the paper, not probability-equivalent replacements for its decoder.
 
 ## Five-field normalized joint model
 
@@ -82,7 +90,13 @@ Unknown fields are summed out exactly. Deduplicate alternatives on known coordin
 
 Unknown, padded and zero-weight queries are omitted **before** tensor normalization/gather. No groups returns graph-free scalar zero/count zero. A valid positive-weight event of zero probability has `+∞` NLL; an impossible conditioning event is explicitly invalid/nonfinite and follows existing nonfinite handling. Neither is silently dropped or clipped. Illegal known coordinates/ownership are target errors with query/group context; unknown coordinate placeholders are sanitized before any gather.
 
-### All ten supervised calls and reduction
+### Historical v6 rollout and available-call likelihood reduction
+
+V7 uses variable executed calls and per-document formation windows, not the fixed
+sequence described in the historical paragraphs below. Each executed joint term
+retains equal available-call `/10D` weighting; learned-action and utility losses
+are separate objectives. Missing calls do not receive invented likelihood terms.
+
 
 Calls 1–3 reuse the **same first-call detached matching assignment**. Matched released triples preserve relation labels and coherent span alternatives. Relation remains latent during span inference but receives likelihood gradients when labelled. Unknown relation and one-role-only targets genuinely use partial-event marginalization; unmatched queries without any supervised coordinate have no joint term. Known-only all-mention supervision does not invent an unlabelled relation pair.
 
@@ -114,7 +128,13 @@ Re-DocRED mention coverage replaces the raw token product with the same circuit'
 
 Preserve exact raw-span representations, query/role mixture, document normalization and coefficient; deduplicate token/byte representations. R and the other role are marginalized. This retained extraction auxiliary supplies real unknown-relation supervision and is not a second raw token CE.
 
-## Exact sampling and absorbing commitment
+## Exact sampling and historical v6 commitment selection
+
+Exact sampling and the dependence formula remain. The cutoff/minimum and fixed
+layout selection paragraphs below describe v6 only. V7 instead trains categorical
+continue/form-bank and continue/commit actions; singleton zero dependence does not
+force readiness. Resource-limit completion is reported separately.
+
 
 Every real positive-mass query samples all still-uncommitted active fields from the current call's exact conditional. Sequential inverse-CDF categorical sampling in fixed field order is an exact joint sampler; sequential argmax is not. Span proposals integrate R out. Pair proposals sample R given supplied endpoints.
 
@@ -142,7 +162,7 @@ Ignore R commitment as conditioning evidence. The sampled committed label remain
 
 Hard output projection receives committed labels as explicit per-fact domains, not as negative-infinity score sentinels. Both exact search and limited-search fallback may keep that positive label or reject the fact, never replace it with another positive label. Unfixed diagnostic projection retains its separate all-hard-allowed-label behavior, including underflowed scores. Replay comparisons must also preserve source identity: it is part of the deterministic proposal stream, alongside source bytes, seed, query, round and field.
 
-## Identities, strict load and fresh import
+## Historical v6 identities and A4 import
 
 - `learned_output_policy="learned_output_heads_v6"`
 - `model="multilingual_diffusion_relation_extractor_exp004_a5_codpula"`
@@ -171,9 +191,9 @@ The import-only A4 schema verifies policy, exact historical names/shapes/dtypes 
 
 The report separates removed decider/marker, reinitialized old circuit, retained, extended embedding and new A5 growth. It records source/target K, objective/policies, source manifest checksum and counters. Preserve loader, source-token/RNG/update history, actual phase-1 finish and source fingerprints. `continuation_start_tokens` is the source persisted token count. Keep the existing A5 bank curriculum and continuation LR policy. The first resumed update follows the persisted production step convention; no zero reset or guessed off-by-one label. Import nothing from the superseded A5 run.
 
-## Complete remaining-deviation register
+## Historical v6 remaining-deviation register
 
-This is the exhaustive intended list relative to the paper's recipe. Removed discrepancies are not excuses or retained deviations.
+This was the v6 intended list relative to the paper's recipe. V7 additionally changes the selection policy as stated in the scope above; this historical table is not its exhaustive deviation register.
 
 | Deviation | Why retained / exact limitation |
 |---|---|
@@ -197,6 +217,10 @@ This is the exhaustive intended list relative to the paper's recipe. Removed dis
 
 Not remaining deviations: raw CE plus correction, zero loss for impossible gold, unit mass for an empty unknown leaf, unmasked observed potential gradients, greedy proposals, learned A3 acceptance/remasking, or retained raw relation confidence.
 
-## Acceptance work for the integrating owner
+## Historical v6 acceptance checklist
+
+The v7 focused verification and quality gates are in `PLAN.md` section0.6; do not
+rerun this historical broad integration list before every change.
+
 
 Run once after all implementation slices land, serially: independent FP64 enumeration over tuples/hidden paths and all evidence masks; direct union-event NLL and finite differences; observed-logit stop-gradient oracle; empty-support/impossible-evidence/gold/dirty-padding tests; deterministic CDF and candidate-subset absolute dependence selection; caps/singleton/fieldwise provenance/packing replay; all ten production likelihood calls and `/10D` reduction; retained auxiliary gradients and current-conditional confidence; fixed-endpoint optimized/general equivalence; strict step-8700 import/source-byte/Adam/identity safety and parameter inventory. Then, only with authorization, CUDA/sanitizer regressions and real-K64 import/training/performance smoke. No test result is claimed here.

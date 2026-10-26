@@ -23,7 +23,7 @@ fn fixture()->(ProductionExample,crate::RelationExtractorConfig){
     (crate::train::production_data::prepare_example(record,&tokenizer,&labels,4096).unwrap().unwrap(),config)
 }
 fn endpoint(query:usize,subject:Option<(usize,usize)>,object:Option<(usize,usize)>)->QueryEndpoint{
-    QueryEndpoint{row:0,document:0,query,round:8,subject_span:subject,object_span:object,retained_relation:None,
+    QueryEndpoint{row:0,document:0,query,round:8,source_query_plan:false,subject_span:subject,object_span:object,retained_relation:None,
         retained_no_relation:false,zero_mass:false,subject_none:subject.is_none(),object_none:object.is_none()}
 }
 fn slot(subject:(usize,usize),object:(usize,usize))->SlotReport{
@@ -333,11 +333,12 @@ fn actual_endpoint_capture_precedes_exclusions_and_threshold_replays_duplicate_a
     retained.values=Tensor::from_data(TensorData::new(values,[1,5,5]),&device);
     retained.known=Tensor::from_data(TensorData::new(vec![true,false,false,false,false].repeat(5),[1,5,5]),&device);
     let pairs=model.denoiser.source_pairs(&plan);let mut endpoints=Vec::new();
-    let prepared=prepare_head_batch_observed(&model,&config,&plan,&pairs,&context,&last,&circuit,&supplied,&candidates,&boundary,&docs,None,None,Some(&retained),Some(&mut endpoints)).unwrap();
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,config.ontology.labels.len(),config.no_relation_label(),&device);
+    let prepared=prepare_head_batch_observed(&model,&config,&plan,&domains,&pairs,&context,&last,&circuit,&supplied,&candidates,&boundary,&docs,None,None,Some(&retained),Some(&mut endpoints)).unwrap();
     assert_eq!(endpoints.len(),5);assert!(endpoints[0].retained_no_relation);assert!(endpoints[1].zero_mass);
     assert!(endpoints[2].object_none);assert_eq!(endpoints[2].subject_span,Some((0,1)));
     assert_eq!(prepared.fact_rows.iter().map(|row|row.query).collect::<Vec<_>>(),vec![2,3,4]);
-    let ordinary=crate::learned_output::prepare_head_batch(&model,&config,&plan,&pairs,&context,&last,&circuit,&supplied,
+    let ordinary=crate::learned_output::prepare_head_batch(&model,&config,&plan,&domains,&pairs,&context,&last,&circuit,&supplied,
         &candidates,&boundary,&docs,None,None,Some(&retained)).unwrap();
     assert_eq!(ordinary.query_indices,prepared.query_indices);
     assert_eq!(ordinary.fact.relation_probabilities.to_data().try_to_vec_as::<f32>().unwrap(),
