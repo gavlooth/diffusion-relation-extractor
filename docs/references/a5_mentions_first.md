@@ -149,3 +149,70 @@ The historical endpoint arithmetic is97,268,124+20M=117,268,124 tokens, but sour
 Main runs serial CPU mathematical/production/import tests once after all slices land, then only authorized real-K64 CUDA/sanitizer/import/training smoke. Required coverage includes exact enumeration/partial events/observed gradients/zero mass, candidate-subset absolute dependence and deterministic CDF, fieldwise bytes/provenance, singleton round4 commitment retained through10 while current confidence changes, logical-batch10D reduction, retained auxiliary gradients, optimized/general equivalence and strict source/Adam immutability. Encoder growth, mention enumeration/byte alignment, packed isolation, known-only partial sources, union/link/cap and existing LR regressions stay required.
 
 Compare selected v6 with immutable final A4 only using clearly recorded matching cohorts/evaluator identities and actual execution policies. Native1000-row validation is for development/selection; historical216-row continuity is a separate view, not an independent test set. Open native test only after selection/threshold decisions. Preserve exact raw UTF-8 bytes, selected-span/group membership grounding, hard ontology constraints and unknown-output counts. Historical performance observations are not K64 forecasts; real memory/throughput must be measured without weakening mathematical correctness.
+
+## Per-gold recall trace, 26 October 2026
+
+The root-library ignored test
+`train::production_loop::diagnosis::production_gold_pair_trace` consumes pinned
+phase-2 bundles and existing captured inference decisions. It opens validation
+only, selects the lowest eight distinct canonical record hashes from the actual
+native 54-row cohort, and uses identical identities for both checkpoints. It does
+not update the model, change thresholds, replay alternative gates, or add neural
+passes to extraction. The CPU attribution module is compiled only for tests.
+
+Environment inputs are `DRE_DIAG_WEIGHTS`, optional `DRE_DIAG_BASELINE_WEIGHTS`,
+their corresponding `*_SHA256` model pins, and a new relative `DRE_DIAG_REPORT`
+below ignored `runs/exp/`. Cohort settings come from the actual resume loader or
+explicit `DRE_DIAG_OPTIONS`, not a replacement validation seed. CUDA needs
+`DRE_TEST_GPU=1`; `DRE_DIAG_CPU=1` selects the plain CPU fallback. Reports retain
+exact checkpoint/cohort/tokenizer hashes and per-gold/query evidence.
+
+The executed comparison used best 9450 and pinned current 9786, **not 9750**:
+
+| Attribution, 33 gold triples in the same eight documents | Best 9450 | Current 9786 |
+|---|---:|---:|
+| Recovered | 2 | 1 |
+| Missing inventory endpoint | 19 | 20 |
+| Endpoint pair never selected | 2 | 3 |
+| Endpoint pair lost before terminal | 1 | 3 |
+| Retained wrong positive relation | 8 | 5 |
+| Fact-threshold loss | 1 | 1 |
+
+Retained NO_RELATION, zero-mass, Duplicate-representative and final
+projection/energy-loss buckets were zero in this subset. This is not a population
+estimate of the complete 54-document validation change.
+
+The only lost recovery was document `689985-0`, gold pair `(0,5)`,
+`redfm:director`. Both checkpoints selected the correct spans. Current 9786
+retained/emitted `sredfm:director`, which is a different native ontology label;
+its terminal posterior favored that label 0.4710 versus 0.4436 for the gold label.
+Fact accepted it and Duplicate kept it. Thus this loss is not a threshold or
+missing-span failure, and evaluation must not silently collapse the namespaces.
+
+All five current wrong-positive cases were already observed retained at the first
+relation-layout readout, round 4. In one other case, the terminal raw posterior
+ranked the gold relation first at 0.6717, but an earlier retained `sredfm:country`
+remained fixed and was emitted. Observation round is not a reconstructed
+commitment-writing timestamp; these traces demonstrate the inability to revise
+that retained label, not that delaying commitment alone would recover every miss.
+
+The old `wrong_boundary_or_no_answer` bucket uses SlotReport endpoints and can also
+contain correctly paired queries omitted by retained NO_RELATION or zero mass.
+The new trace keeps that legacy partition for exact reconciliation, alongside
+pre-exclusion QueryEndpoint evidence. Multiple aliases/queries can rescue a gold
+triple; failed alternatives do not override recovery. Fixed wrong positives are
+separate from raw posterior errors and from unobservable projection-versus-energy
+causation.
+
+Twelve targeted CPU tests and the complete sixteen-extraction CUDA run passed.
+The diagnostic had a strict 4 GB allocation cap and 27 GB reserve; production
+stayed active with the same PID and zero restarts. Execution timings are not a
+performance comparison: cold compilation, order and concurrent training differ.
+Evidence: `~/.cache/dre-recall-trace/trace/`, including
+`trace-cuda-result.json`, the complete JSONL and `per-gold-comparison.json`.
+
+Next quality work should distinguish losses in raw mention proposals versus
+linking/capping, and audit source-namespace supervision and the interaction of
+fixed pair endpoints with absorbing relation commitments. These findings do not
+justify lowering Fact thresholds or modifying the paper's commitment rule without
+a separate design decision.

@@ -1,6 +1,18 @@
 //! Explicit opt-in production replay at a separately selected weight bundle, or an isolated capture trial.
 //! Run serially on the Spark; every backward owns a fresh graph, so components cannot consume each other's tape.
 //! `DRE_DIAG_REPEATS` repeats each fixed-weight batch in one process to separate first-use from warm costs.
+//!
+//! `production_gold_pair_trace` is a separate, read-only proposed-mode diagnostic. Required:
+//! `DRE_DIAG_WEIGHTS` (explicit pinned bundle) and `DRE_DIAG_REPORT` (new JSONL under `runs/exp/`).
+//! Optional: `DRE_DIAG_BASELINE_WEIGHTS`, `DRE_DIAG_STATE` (resume directory/JSON; defaults to weights),
+//! or `DRE_DIAG_OPTIONS` (actual ProductionOptions JSON, mutually exclusive with STATE).
+//! Options without an explicit `validation_per_shard` use two, not the unrelated native-216 referee.
+//! `DRE_DIAG_COUNT` defaults to eight distinct canonical record hashes; `DRE_DIAG_RECORD_HASHES`
+//! selects an exact comma-separated full-hash subset within that cap. Both checkpoints must have
+//! the same native-54 cohort and selected identities. Optional `DRE_DIAG_WEIGHTS_SHA256` and
+//! `DRE_DIAG_BASELINE_WEIGHTS_SHA256` pin the expected model bytes as well as reporting their SHA.
+//! The CUDA byte-limit/reserve environment is inherited unchanged. No optimizer, autodiff,
+//! training-state writes, threshold replay, provided mode, checked data, or test data is used.
 use super::*;
 use super::super::production_checkpoint::NonfiniteGradientBatch;
 
@@ -485,6 +497,315 @@ fn production_native_mode_validation() {
     log(&mut out,json!({"kind":"native_mode_validation","mode":mode,"weights":weights,"validation":validation,
         "document_range":[start,end],"validation_documents":total_documents,
         "policy":"same extraction/graph/guidance/scoring entry points as production; native validation only; no fitting"})).unwrap();
+}
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct GoldPairTraceCounts {
+    gold_triples: u64,
+    recovered: u64,
+    false_negatives: u64,
+    score_exact: [u64; 3],
+    buckets: BTreeMap<String, u64>,
+    legacy_buckets: BTreeMap<String, u64>,
+    furthest_stages: BTreeMap<String, u64>,
+}
+
+impl GoldPairTraceCounts {
+    fn add_document(&mut self, trace: &Value) -> Result<(), String> {
+        let counts = Self::deserialize(&trace["counts"]).map_err(|error| format!("gold trace counts: {error}"))?;
+        if counts.gold_triples != counts.recovered + counts.false_negatives
+            || counts.score_exact[0] != counts.recovered
+            || counts.score_exact[2] != counts.false_negatives
+            || counts.buckets.values().sum::<u64>() != counts.gold_triples
+            || counts.legacy_buckets.values().sum::<u64>() != counts.gold_triples
+            || counts.furthest_stages.values().sum::<u64>() != counts.gold_triples {
+            return Err("gold trace counts do not reconcile with exact source-rated triples".into());
+        }
+        self.gold_triples += counts.gold_triples;
+        self.recovered += counts.recovered;
+        self.false_negatives += counts.false_negatives;
+        for (total, value) in self.score_exact.iter_mut().zip(counts.score_exact) { *total += value; }
+        for (total, values) in [
+            (&mut self.buckets, counts.buckets),
+            (&mut self.legacy_buckets, counts.legacy_buckets),
+            (&mut self.furthest_stages, counts.furthest_stages),
+        ] {
+            for (key, value) in values { *total.entry(key).or_default() += value; }
+        }
+        Ok(())
+    }
+}
+
+fn gold_pair_trace_selection(hashes: &[String], limit: usize, explicit: Option<&str>) -> Result<Vec<usize>, String> {
+    if limit == 0 { return Err("DRE_DIAG_COUNT must be positive".into()); }
+    let mut ordered: Vec<_> = hashes.iter().enumerate().collect();
+    ordered.sort_unstable_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0)));
+    ordered.dedup_by(|a, b| a.1 == b.1);
+    if let Some(raw) = explicit {
+        let mut requested = std::collections::BTreeSet::new();
+        for hash in raw.split(',').map(str::trim) {
+            if hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+                return Err("DRE_DIAG_RECORD_HASHES requires full lowercase canonical-record SHA256 hashes".into());
+            }
+            if !requested.insert(hash) { return Err(format!("duplicate requested record hash: {hash}")); }
+        }
+        if requested.len() > limit { return Err("explicit record hashes exceed DRE_DIAG_COUNT".into()); }
+        for hash in &requested {
+            if !hashes.iter().any(|candidate| candidate.as_str() == *hash) {
+                return Err(format!("requested record hash is absent from the fixed native cohort: {hash}"));
+            }
+        }
+        Ok(ordered.into_iter().filter(|(_, hash)| requested.contains(hash.as_str())).map(|(index, _)| index).collect())
+    } else {
+        if ordered.len() < limit {
+            return Err(format!("requested {limit} distinct documents, but fixed cohort has only {}", ordered.len()));
+        }
+        Ok(ordered.into_iter().take(limit).map(|(index, _)| index).collect())
+    }
+}
+
+fn gold_pair_trace_options(mut value: Value) -> Result<ProductionOptions, String> {
+    let options = value.as_object_mut().ok_or("DRE_DIAG_OPTIONS must contain a ProductionOptions object")?;
+    if !options.contains_key("prepared_root") {
+        return Err("DRE_DIAG_OPTIONS must explicitly identify the actual prepared_root".into());
+    }
+    options.entry("validation_per_shard").or_insert(json!(2));
+    serde_json::from_value(value).map_err(|error| format!("DRE_DIAG_OPTIONS: {error}"))
+}
+
+fn gold_pair_trace_cohort_input(weights: &Path) -> Result<(LoaderConfig, usize, Value), String> {
+    use super::super::checkpoint_bundle::checksum;
+    let state_path = std::env::var_os("DRE_DIAG_STATE").map(PathBuf::from);
+    if let Some(options_path) = std::env::var_os("DRE_DIAG_OPTIONS").map(PathBuf::from) {
+        if state_path.is_some() { return Err("select DRE_DIAG_OPTIONS or DRE_DIAG_STATE, not both".into()); }
+        let value = serde_json::from_slice(&std::fs::read(&options_path).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?;
+        let options = gold_pair_trace_options(value)?;
+        let metadata = json!({"kind":"production_options","path":options_path,
+            "sha256":checksum(&options_path).map_err(|error|error.to_string())?,
+            "validation_per_shard":options.validation_per_shard});
+        return Ok((options.loader_config(), options.validation_per_shard, metadata));
+    }
+    let path = state_path.unwrap_or_else(|| weights.to_owned());
+    let state = if path.is_dir() { read_resume(&path).map_err(|error| error.to_string())? } else {
+        serde_json::from_slice::<ResumeState>(&std::fs::read(&path).map_err(|error| error.to_string())?)
+            .map_err(|error| error.to_string())?
+    };
+    let file = if path.is_dir() { path.join(super::super::production_checkpoint::RESUME_FILE) } else { path };
+    let metadata = json!({"kind":"production_resume_loader","path":file,
+        "sha256":checksum(&file).map_err(|error|error.to_string())?,
+        "next_step":state.next_step,"rng_seed":state.rng_seed,
+        "recorded_validation_identity":state.validation_identity,
+        "validation_identity_scope":"saved production native-plus-checked identity; not recomputed by this native-only diagnostic",
+        "validation_per_shard":state.validation_per_shard});
+    let snapshot: LoaderState = serde_json::from_value(state.loader).map_err(|error| error.to_string())?;
+    Ok((snapshot.config, state.validation_per_shard, metadata))
+}
+
+fn gold_pair_trace_digest(value: &Value) -> Result<String, String> {
+    Ok(dre_text::source::sha256_hex(&dre_text::source::sha256(
+        &serde_json::to_vec(value).map_err(|error| error.to_string())?)))
+}
+
+fn gold_pair_trace_checkpoint(
+    role: &str, weights: &Path, expected_sha256: Option<&str>, input: &LoaderConfig,
+    per_shard: usize, source: &Value, limit: usize, explicit: Option<&str>,
+    reference: Option<&Value>, out: &mut File,
+) -> Result<(Value, Value), String> {
+    use super::super::checkpoint_bundle::{MANIFEST_FILE, WEIGHTS_FILE, checksum};
+    use super::super::production_data::fixed_native_validation;
+    use super::super::production_recovery::document_identity;
+    let started = Instant::now();
+    let weights = std::fs::canonicalize(weights).map_err(|error| error.to_string())?;
+    log(out, json!({"kind":"gold_pair_trace_checkpoint_loading","role":role,"weights":weights}))?;
+    // Plain Device + Extractor::new's model.valid() is the native validation inference context.
+    let device = if std::env::var_os("DRE_DIAG_CPU").is_some() { Device::ndarray() } else { gpu_device() };
+    device.seed(crate::eval::modes::COHORT_SEED);
+    let bundle = load_bundle(&weights, &device).map_err(|error| error.to_string())?;
+    if bundle.manifest.phase != 2 { return Err("gold-pair tracing requires a phase-2 production bundle".into()); }
+    let model_sha256 = &bundle.manifest.files.iter().find(|entry| entry.file == WEIGHTS_FILE)
+        .ok_or("verified bundle lacks model checksum")?.sha256;
+    if expected_sha256.is_some_and(|expected| expected != model_sha256.as_str()) {
+        return Err(format!("{role} model SHA256 differs from its explicit pin"));
+    }
+    let resume_file = weights.join(super::super::production_checkpoint::RESUME_FILE);
+    let resume = if resume_file.is_file() {
+        let state = read_resume(&weights).map_err(|error| error.to_string())?;
+        if state.next_step != bundle.manifest.optimizer_steps {
+            return Err(format!("{role} resume next_step differs from manifest optimizer_steps"));
+        }
+        Some(json!({"next_step":state.next_step,"sha256":checksum(&resume_file).map_err(|error|error.to_string())?,
+            "validation_per_shard":state.validation_per_shard,"recorded_validation_identity":state.validation_identity}))
+    } else { None };
+    let checkpoint = json!({"role":role,"weights":weights,"model_sha256":model_sha256,
+        "manifest_sha256":checksum(&weights.join(MANIFEST_FILE)).map_err(|error|error.to_string())?,
+        "phase":bundle.manifest.phase,"optimizer_steps":bundle.manifest.optimizer_steps,"resume":resume,
+        "tokenizer_model_sha256":bundle.config.text.tokenizer_model_sha256,
+        "proposal_sampling_seed":bundle.config.train.sampling_seed,
+        "posterior_policy_sha256":crate::eval::calibration::posterior_policy_sha256(&bundle.config)});
+    let mut loader = input.clone();
+    loader.tokenizer_config = weights.join(TOKENIZER_CONFIG_FILE);
+    if loader.max_tokens != bundle.config.encoder.max_tokens || per_shard == 0 {
+        return Err("actual validation loader token limit/per-shard count differs from supported native cohort".into());
+    }
+    let validation = fixed_native_validation(&loader, &bundle.config.ontology, per_shard)?;
+    let examples = validation.examples;
+    if examples.len() != 54 || examples.iter().any(|example| example.record.split != "validation") {
+        return Err(format!("expected the current native-54 validation cohort, found {} documents; skipped {:?}",
+            examples.len(), validation.skipped));
+    }
+    let hashes: Vec<_> = examples.iter().map(document_identity).collect();
+    let selected = gold_pair_trace_selection(&hashes, limit, explicit)?;
+    let selected_hashes: Vec<_> = selected.iter().map(|&index| hashes[index].as_str()).collect();
+    let mut canonical_hashes: Vec<_> = hashes.iter().map(String::as_str).collect();
+    canonical_hashes.sort_unstable();
+    let fingerprint = json!({"native_record_sha256s":canonical_hashes,"selected_record_sha256s":selected_hashes,
+        "tokenizer_model_sha256":bundle.config.text.tokenizer_model_sha256});
+    if reference.is_some_and(|previous| previous != &fingerprint) {
+        return Err("checkpoint comparison changed native cohort, selected record identities, or tokenizer bytes".into());
+    }
+    let native_sha256 = gold_pair_trace_digest(&fingerprint["native_record_sha256s"])?;
+    let subset_sha256 = gold_pair_trace_digest(&fingerprint["selected_record_sha256s"])?;
+    let cohort = json!({"native_documents":examples.len(),"unique_native_record_hashes":hashes.iter().collect::<HashSet<_>>().len(),
+        "validation_per_shard":per_shard,"loader_seed":loader.seed,"native_sha256":native_sha256,
+        "native_selection_seed_source":"actual_production_loader_config",
+        "subset_sha256":subset_sha256,"selected_record_sha256s":selected_hashes,"documents":selected.len(),
+        "selection":if explicit.is_some(){"explicit_full_record_hashes_sorted_canonically"}else{"lowest_distinct_canonical_record_sha256"},
+        "split":"validation","checked_data_opened":false,"test_data_opened":false,"skipped":validation.skipped});
+    log(out, json!({"kind":"gold_pair_trace_checkpoint_begin","checkpoint":checkpoint,"cohort":cohort,
+        "cohort_source":source,"actual_loader_config":loader,"device_seed":crate::eval::modes::COHORT_SEED,
+        "device_seed_controls_cohort":false,
+        "native_record_identities":examples.iter().zip(&hashes).map(|(example,hash)|json!({
+            "record_sha256":hash,"id":example.record.id,"source":example.record.source,"language":example.record.language,
+            "tokens":example.tokenized.len(),"candidate_pairs":example.candidate_pairs.len()})).collect::<Vec<_>>(),
+        "startup_seconds":started.elapsed().as_secs_f64(),"mode":"proposed_entities",
+        "execution":"one plain-device valid-mode model; one document at a time; native extraction and cached round readouts",
+        "device_execution":if std::env::var_os("DRE_DIAG_CPU").is_some() {"ndarray_cpu"} else {"cuda"},
+        "cuda_memory_limit_bytes":std::env::var("DRE_CUDA_MEMORY_LIMIT_BYTES").ok(),
+        "cuda_memory_reserve_bytes":std::env::var("DRE_CUDA_MEMORY_RESERVE_BYTES").ok()}))?;
+    let mut extractor = crate::extract::Extractor::new(bundle.config, bundle.model, bundle.tokenizer, device)
+        .map_err(|error| error.to_string())?;
+    extractor.capture_diagnostics = true;
+    extractor.record_round_readouts = true;
+    let mut total = GoldPairTraceCounts::default();
+    let mut extraction_seconds = 0.0;
+    let mut trace_seconds = 0.0;
+    for (position, &index) in selected.iter().enumerate() {
+        let example = &examples[index];
+        let identity = json!({"record_sha256":hashes[index],"id":example.record.id,"source":example.record.source,
+            "language":example.record.language,"split":example.record.split,"tokens":example.tokenized.len(),
+            "source_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes()))});
+        log(out, json!({"kind":"gold_pair_trace_document_begin","checkpoint":checkpoint,"cohort":cohort,
+            "document_index":position,"identity":identity}))?;
+        let document_started = Instant::now();
+        let extraction = extractor.extract_mode_with_facts(&example.record.id, example.record.text.as_bytes(),
+            None, ExtractionMode::ProposedEntities, None).map_err(|error| format!("{role}/{}: {error}", hashes[index]))?;
+        let infer_seconds = document_started.elapsed().as_secs_f64();
+        let trace_started = Instant::now();
+        let trace = crate::eval::gold_pair_trace::trace_document(example, &extraction, &extractor.config)?;
+        total.add_document(&trace)?;
+        let cpu_seconds = trace_started.elapsed().as_secs_f64();
+        extraction_seconds += infer_seconds;
+        trace_seconds += cpu_seconds;
+        log(out, json!({"kind":"gold_pair_trace_document","checkpoint":checkpoint,"cohort":cohort,
+            "document_index":position,"identity":identity,"extraction_seconds":infer_seconds,
+            "trace_seconds":cpu_seconds,"document_seconds":document_started.elapsed().as_secs_f64(),"trace":trace}))?;
+    }
+    let summary = json!({"checkpoint":checkpoint,"cohort":cohort,"counts":total,
+        "extraction_seconds":extraction_seconds,"trace_seconds":trace_seconds,"wall_seconds":started.elapsed().as_secs_f64()});
+    log(out, json!({"kind":"gold_pair_trace_checkpoint_summary","summary":summary}))?;
+    Ok((fingerprint, summary))
+}
+
+#[test]
+#[ignore = "read-only pinned native-54 proposed tracing; requires explicit Spark CUDA approval"]
+fn production_gold_pair_trace() -> Result<(), String> {
+    #[cfg(feature = "cuda")]
+    if std::env::var_os("DRE_DIAG_CPU").is_none() { require_gpu_test_enabled(); }
+    #[cfg(not(feature = "cuda"))]
+    if std::env::var_os("DRE_DIAG_CPU").is_none() {
+        return Err("select DRE_DIAG_CPU or --features cuda with DRE_TEST_GPU=1".into());
+    }
+    #[allow(unreachable_code)]
+    {
+        let weights = PathBuf::from(std::env::var_os("DRE_DIAG_WEIGHTS").ok_or("DRE_DIAG_WEIGHTS must select a pinned bundle")?);
+        let report = PathBuf::from(std::env::var_os("DRE_DIAG_REPORT").ok_or("DRE_DIAG_REPORT is required")?);
+        if !diagnosis_report_path_is_allowed(&report) || !report.starts_with("runs/exp") {
+            return Err("gold-pair trace reports must be new relative files under ignored runs/exp/".into());
+        }
+        let limit: usize = std::env::var("DRE_DIAG_COUNT").unwrap_or_else(|_| "8".into())
+            .parse().map_err(|_| "DRE_DIAG_COUNT must be a positive integer")?;
+        if limit == 0 { return Err("DRE_DIAG_COUNT must be positive".into()); }
+        let explicit = std::env::var("DRE_DIAG_RECORD_HASHES").ok();
+        let baseline = std::env::var_os("DRE_DIAG_BASELINE_WEIGHTS").map(PathBuf::from);
+        let expected = std::env::var("DRE_DIAG_WEIGHTS_SHA256").ok();
+        let baseline_expected = std::env::var("DRE_DIAG_BASELINE_WEIGHTS_SHA256").ok();
+        let (loader, per_shard, source) = gold_pair_trace_cohort_input(&weights)?;
+        std::fs::create_dir_all(report.parent().ok_or("report has no parent")?).map_err(|error| error.to_string())?;
+        let mut out = OpenOptions::new().write(true).create_new(true).open(&report).map_err(|error| error.to_string())?;
+        let started = Instant::now();
+        log(&mut out, json!({"kind":"gold_pair_trace_begin","report_schema_version":1,"weights":weights,"baseline_weights":baseline,
+            "document_limit":limit,"requested_record_hashes":explicit,"cohort_source":source,
+            "mode":"proposed_entities","policy":"diagnosis only; no optimizer/autodiff/training-state writes; no threshold replay or gold-conditioned forward"}))?;
+        let result = (|| {
+            let (fingerprint, current) = gold_pair_trace_checkpoint("current", &weights, expected.as_deref(),
+                &loader, per_shard, &source, limit, explicit.as_deref(), None, &mut out)?;
+            let mut summaries = vec![current];
+            if let Some(baseline) = baseline {
+                // The prior function owns and drops the complete model before another bundle is loaded.
+                let (_, summary) = gold_pair_trace_checkpoint("baseline", &baseline, baseline_expected.as_deref(),
+                    &loader, per_shard, &source, limit, explicit.as_deref(), Some(&fingerprint), &mut out)?;
+                summaries.push(summary);
+            }
+            Ok::<_, String>(summaries)
+        })();
+        match result {
+            Ok(summaries) => log(&mut out, json!({"kind":"gold_pair_trace_complete","checkpoints":summaries,
+                "wall_seconds":started.elapsed().as_secs_f64()})),
+            Err(error) => {
+                log(&mut out, json!({"kind":"gold_pair_trace_failed","error":error,"wall_seconds":started.elapsed().as_secs_f64()}))?;
+                Err(error)
+            }
+        }
+    }
+}
+
+#[test]
+fn production_gold_pair_trace_selection_is_checkpoint_independent_cpu() {
+    let hash = |value: u8| format!("{value:064x}");
+    let hashes = vec![hash(9), hash(2), hash(5), hash(2), hash(1)];
+    assert_eq!(gold_pair_trace_selection(&hashes, 3, None).unwrap(), vec![4, 1, 2]);
+    let reordered = vec![hash(2), hash(1), hash(9), hash(5)];
+    let selected = gold_pair_trace_selection(&reordered, 3, None).unwrap();
+    assert_eq!(selected.iter().map(|&index| &reordered[index]).collect::<Vec<_>>(),
+        vec![&hashes[4], &hashes[1], &hashes[2]]);
+    let explicit = format!("{},{}", hash(9), hash(1));
+    assert_eq!(gold_pair_trace_selection(&hashes, 8, Some(&explicit)).unwrap(), vec![4, 0]);
+    for invalid in ["".to_owned(), "short".to_owned(), hash(7), format!("{0},{0}", hash(1))] {
+        assert!(gold_pair_trace_selection(&hashes, 8, Some(&invalid)).is_err());
+    }
+    assert!(gold_pair_trace_selection(&hashes, 1, Some(&explicit)).is_err());
+    assert!(gold_pair_trace_selection(&hashes, 0, None).is_err());
+    assert!(gold_pair_trace_selection(&hashes, 5, None).is_err());
+}
+
+
+#[test]
+fn production_gold_pair_trace_counts_aggregate_exact_triples_cpu() {
+    let document = json!({"counts":{"gold_triples":3,"recovered":1,"false_negatives":2,"score_exact":[1,0,2],
+        "buckets":{"recovered":1,"retained_no_relation":1,"fact_threshold_loss":1},
+        "legacy_buckets":{"recovered":1,"missing_span":0,"wrong_boundary_or_no_answer":0,"wrong_relation":2},
+        "furthest_stages":{"recovered":1,"endpoint_pair_selected":2}}});
+    let mut totals = GoldPairTraceCounts::default();
+    totals.add_document(&document).unwrap();
+    totals.add_document(&document).unwrap();
+    assert_eq!(totals.gold_triples, 6);
+    assert_eq!(totals.score_exact, [2,0,4]);
+    assert_eq!(totals.buckets["retained_no_relation"], 2);
+    assert_eq!(totals.furthest_stages["endpoint_pair_selected"], 4);
+    let mut invalid = document;
+    invalid["counts"]["false_negatives"] = json!(1);
+    assert!(totals.add_document(&invalid).is_err());
+    assert_eq!(totals.gold_triples, 6, "malformed counts must not partially update totals");
 }
 
 
