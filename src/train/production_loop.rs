@@ -1348,9 +1348,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "joint_rounds":joint_round_report(&joint_round_values),
             "boundary_pair_loss":learned_losses[0],"fact_output_loss":learned_losses[1],
             "duplicate_fact_loss":learned_losses[2],"same_entity_loss":learned_losses[3],
-            "refinement_action_loss":action_losses[0],"refinement_baseline_loss":action_losses[1],
-            "refinement_compute_proxy":refinement_compute,
-            "selection_has_gradient":{"mention":selection_gradients[0],"output":selection_gradients[1],"refinement":selection_gradients[2]},
             "learned_head_supervision":learned_head_supervision,
             "learned_head_reduction":"known weighted means; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents; fact_output_soft_f1_loss uses the same weighted sum; fact_output positive_rate pools known target counts",
             "learning_rate":lr,"encoder_learning_rate":if config.is_a5(){lr}else if phase==2 {lr*options.encoder_learning_rate/config.train.optimizer.learning_rate} else {lr},
@@ -1360,6 +1357,10 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "slots":slots,"logical_batches":logical_batches,"logical_batch_identity":logical_batch_identity,
             "physical_microbatches":plans.len(),"physical_shapes":shapes,"loader_wait_seconds":loader_wait_seconds,
             "optimizer_and_pending_backward_seconds":optimizer_seconds,"data_mix":loader.realized_mix()});
+        step_metrics["refinement_action_loss"]=json!(action_losses[0]);
+        step_metrics["refinement_baseline_loss"]=json!(action_losses[1]);
+        step_metrics["refinement_compute_proxy"]=json!(refinement_compute);
+        step_metrics["selection_has_gradient"]=json!({"mention":selection_gradients[0],"output":selection_gradients[1],"refinement":selection_gradients[2]});
         step_metrics["native_validation_documents"]=json!(heldout.len());
         step_metrics["validation_per_shard"]=json!(state.validation_per_shard);
         step_metrics["validation_identity"]=json!(state.validation_identity);
