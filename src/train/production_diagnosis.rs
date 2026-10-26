@@ -25,8 +25,17 @@
 //! It verifies saved config/tokenizer bytes, never opens model/optimizer weights, and calls the
 //! existing exact pointer-offset and mention-interval enumerators with zero H=1 geometry tensors.
 //! Reported W availability is not a neural score, byte-alternative rank, threshold, or top-K probe.
+//!
+//! `mention_proposals::production_gold_mention_proposals` is an additional encoder/H2-only probe,
+//! not a changed extraction path. It uses the same pinned weights/loader and always all 54 rows.
+//! Optional `DRE_DIAG_PROPOSAL_TRACE_REFERENCE` selects the full combined trace JSONL for strict
+//! model/config/tokenizer/row/entity/alias replay checks. A mismatch preserves observations,
+//! suppresses that row's cause fields and stops; this never tunes the saved decoder policy.
 use super::*;
 use super::super::production_checkpoint::NonfiniteGradientBatch;
+
+#[path = "production_mention_proposals.rs"]
+mod mention_proposals;
 
 fn check_replay_batch(pending: &mut Option<NonfiniteGradientBatch>, offset: usize, step: usize, hash: &str)
     -> Result<(), String> {
