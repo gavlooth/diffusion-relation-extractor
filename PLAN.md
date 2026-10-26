@@ -13,13 +13,16 @@ internals of oHC, wavelet, Lngram and GDN-2 come from the reference gates in §4
 
 Burn source references below are relative to `~/.cargo/registry/src/index.crates.io-*/`.
 
-## 0. Integrated recall correction and full-cohort investigation — 26 October 2026
+## 0. Eliminate conflicting extraction policies — 26 October 2026
 
-This amendment is the current plan for the recall problems found in A5. The
-historical platform measurements and experiment records below are not rewritten.
-No part of this amendment changes the running training service, its token budget,
-checkpoint policy, or physical eight-document limit. Implementation of a new model
-policy follows the diagnosis and uses an explicitly versioned continuation.
+This is the implementation plan for the architectural failures established by the
+completed native-54 diagnosis. Section 0.6 specifies the removal list and execution
+order; sections 0.1–0.5 retain the mathematical, supervision and migration contracts.
+The goal is to eliminate deterministic overrides of better learned evidence, not
+promise perfect predictions. Historical platform measurements below are unchanged.
+This planning update does not change the running training service, token budget,
+checkpoint policy or physical eight-document limit. The replacement is one
+explicitly versioned model-policy continuation, not a silent change to this run.
 
 ### 0.1 Non-negotiable decision rules
 
@@ -183,7 +186,7 @@ relation argmax. Test reorder/padding invariance and actual sampled distribution
 | Canonical semantic relation heads plus native-schema projection | Shares metadata-proven properties and can reduce label-axis work. Does not by itself fix premature commitments or annotation incompleteness. | Larger mapping/checkpoint migration. Defer unless its benefit justifies the added migration over schema domains. |
 | Preserve fixed singleton commitment and only improve first-call proposals | Highest fidelity to the current paper decoder, with no controller cost. Still cannot recover a wrong commitment when a later posterior is correct. | Useful reference, not a complete response to the learned-decision requirement. Manual threshold tuning and calibrated rejection alone are rejected as recall repairs. |
 
-### 0.4 Complete the 54-row diagnosis before selecting the final correction
+### 0.4 Completed diagnostic protocol — retain for reproducibility
 
 1. Pin the best 9450 bundle and the already pinned 9786 bundle, including model,
    manifest, tokenizer, policy and loader identities. Exact 9750 weights were
@@ -245,6 +248,180 @@ No broad suite, unrelated architecture change or additional temporary workspaces
   migration. Do not load changed semantics as an unchanged checkpoint or reuse stale
   calibration. The current run finishes under its current policy; any subsequent
   training service starts from a declared continuation/import with its own output.
+
+### 0.6 Execution plan: remove the conflicting policies
+
+**Decision:** retain the encoder, existing mention and relation networks, exact
+circuit/sampler, raw-byte grounding and resource limits. Replace the competing
+selection rules together. No external validator, additional large network,
+threshold sweep, larger entity bank or extra encoder depth is part of this repair.
+
+#### Alternatives considered
+
+| Design | Expected benefit, grounded in the diagnosis | Cost / decision |
+|---|---|---|
+| Repair targets/ranking but keep the current fixed selection rules | Could improve initial proposals, with little execution overhead. Cannot remove retained-first exclusion, first-member alias choice or immediate singleton commitment. | Lowest implementation effort, incomplete correction; reject as the whole solution. |
+| Replace selection policies using existing representations and small trained outputs | Directly removes each observed deterministic override while retaining the expensive backbone and exact probability machinery. | Moderate implementation/training effort; recommended. New policy quality and runtime cost remain unmeasured. |
+| Replace the extraction system with a new end-to-end set decoder and canonical relation head | Could unify assignment and output decisions more extensively. No measured evidence that it would outperform the targeted replacement here. | Largest implementation, checkpoint and training migration; reject for now because the additional return is unproven. |
+
+#### Removal and replacement contract
+
+| Remove from the new execution path | Replacement | Observable guarantee |
+|---|---|---|
+| Unrestricted competition across native output schemas | Required output-schema domain, shared by every label-dependent operation | An out-of-schema label cannot be sampled, committed or emitted; native scoring stays exact. |
+| Bank rank/query ordinal as pair random identity | Document/schema/exact logical pair identity with call, field and occurrence | Reordering unrelated bank entries cannot change an unchanged pair's random variate. |
+| Retained-presence-first component ordering | One learned component-utility score over both proposal streams | A head-only component is not excluded merely because it lacks retained provenance. |
+| First legal alias as the fixed endpoint | Learned alias utility within each selected component | Byte order is only a deterministic tie-break, never the primary grounding decision. |
+| Fixed three-call layout transition | Learned per-document continue/form-bank action | Documents change layout because of a trained action, except explicitly reported compute-limit completion. |
+| Singleton zero dependence as automatic readiness | Learned per-query continue/commit action | A zero-dependence singleton can remain uncommitted while later calls refine its posterior. |
+| Unrestricted transitive Duplicate union and max-Fact representative | Relation-compatible learned group admission and learned representative utility | An accepted pairwise link alone cannot bridge incompatible assertions into one output group. |
+
+These guarantees eliminate the *rules* that caused the failures. A learned utility
+can still misrank candidates, a learned controller can commit incorrectly, and
+same-entity predictions can still be wrong. End-to-end quality must be measured.
+
+#### Step 1 — Make schema and logical identity explicit
+
+Implement schema-domain propagation through data preparation, training examples,
+inference requests, normalization, targets, sampling, commitment, Fact, energy and
+output. Require an explicit schema in new inference requests; a bundle may declare
+one default, but absence of both is an error rather than a guessed namespace.
+Use metadata-proven relation equivalence only where its annotation semantics allow.
+
+Define stable span/pair identities before changing bank construction. Pair identity
+uses the selected raw source spans and their subject/object roles, not group rank;
+changing the selected grounding legitimately changes identity. Training occurrence
+and proposal-slot identity remain explicit. Version both contracts in the bundle.
+
+**Exit:** same-property cross-schema and different-property examples behave
+correctly; all label consumers use the same domain; pair draws survive bank reorder
+and packing changes. No schema-stripped evaluation or obsolete API fallback.
+
+#### Step 2 — Make the mention head's evidence usable
+
+Train/audit the actual decoded joint interval-plus-byte score under the existing
+proposal budget. The measured H2 top-K misses justify ranking work, not a larger
+width or a manually lower cutoff. Preserve source-known negative masks: an
+unannotated span is not automatically a negative.
+
+Score each linked component using existing mention representations, head scores
+and retained evidence as learned features. Select at most the existing 32 by that
+utility; delete retained-presence precedence. Within each chosen component, select
+one alias by learned grounding utility rather than earliest byte order. Choose
+this single-alias design over alias Cartesian expansion: it addresses the observed
+shorter-alias failures without multiplying relation rows. Preserve other aliases
+in the entity representation/output for equivalence and supervision.
+
+Train component, alias and same-entity decisions with source-valid labels on
+model-produced candidates. Use losses on candidate scores before discrete
+selection; do not assume gradients pass through top-K or argmax. Include the
+observed false same-entity merge in the existing linker's target/gradient checks:
+alias selection cannot undo a component that incorrectly contains both endpoints.
+
+**Exit:** actual selection can retain a better head-only component over a worse
+retained component and can select the correct longer alias. Unknown examples
+remain masked. Retain at most 32 components and 992 ordered non-self pair rows per
+document; no gold candidates or entity IDs enter deployed inference.
+
+#### Step 3 — Let refinement influence the final decision
+
+Implement the two trained actions together, reusing current hidden/posterior
+features: document-level continue/form-bank and query-level continue/commit.
+Choose explicit commitment, not repeated overwriting of already committed facts:
+before commitment, later calls may change the candidate; after commitment, the
+existing absorbing-state semantics apply. No relation argmax replaces exact
+sampling. Dependence remains an input, not an automatic acceptance gate.
+
+Keep ten calls available initially. Treat ten as a declared maximum compute budget,
+not a learned stopping point. Reserve the work needed to construct and evaluate
+the pair layout before exhausting that budget; any forced transition/decision is
+reported separately and must not become the normal unreported execution path.
+Execute differing document phases in compatible batches with stable identities,
+not a batch-wide readiness vote.
+
+Warm-start action learning from source-rated intermediate outcomes, then train on
+the trajectories the new actions actually induce. Use a documented structured
+decision-loss estimator for the discrete actions; ordinary extraction
+backpropagation through an argmax is not sufficient. The objective combines
+source-valid extraction quality with measured execution cost. Its compute-cost
+weight is a declared training choice, not a validation-tuned acceptance threshold.
+
+**Exit:** a weak initial relation can remain uncommitted and a later better
+proposal can be committed; no fixed round-4 or hidden dependence gate overrides
+the action. Prove action gradients, known-label masking, phase packing and lack
+of always-commit/always-defer collapse on real recurrent execution.
+
+#### Step 4 — Replace destructive Duplicate grouping
+
+Keep the existing Duplicate network's representations, but replace pairwise
+union-find closure with learned admission to a compatible assertion group or a
+new group. Enforce deterministic relation compatibility using the explicit schema
+and proven semantic identity; place of death and date of death cannot belong to
+one equivalent-assertion group. Do not enforce gold-ID equality or assume different
+predicted entity IDs always mean different real entities.
+
+Train subject/object equivalence and group admission using known source aliases
+and triple equivalence, including model-produced false merges. Make admission
+depend on the proposed group's grounding evidence, not just one positive edge to
+one member. Use stable candidate ordering and compact group summaries; do not
+introduce an all-pairs dense tensor over every relation query.
+
+Select the output representative with learned grounding/assertion utility using
+Fact probability as one feature, not the entire ranking rule. Preserve Fact as
+the trained validity decision; align its targets with the requested schema and
+unknown annotations rather than removing rejection wholesale.
+
+**Exit:** relation-crossing transitive bridges cannot occur; the different-subject
+and displaced-correct-fact cases exercise the learned equivalence and representative
+decisions. A false prediction remains possible, but the old unrestricted closure
+and max-Fact-only override are gone. Document training targets and the new decoder
+as an extraction-specific adaptation.
+
+#### Step 5 — Train and release one replacement policy
+
+Steps 1–4 may use separate implementation changes, but ship as one policy version.
+Start from a pinned existing checkpoint; reuse compatible parameters and initialize
+only the changed outputs. Specify optimizer-state reuse/reset by parameter identity
+and rebuild calibration for the new policy. Finish the current run unchanged;
+any continuation uses a separate service/output directory and explicit import.
+
+Delete superseded execution branches, config selectors and incidental tests.
+Preserve historical source/checkpoints for reproducibility, not runtime aliases or
+silent compatibility paths. Update all training, validation and extraction callers.
+
+Train candidate utility and action outputs with the backbone initially reused;
+then jointly fine-tune on actual replacement-policy trajectories so frozen-bank or
+old-policy teacher outcomes do not become the permanent target. No automatic
+assumption that another fixed number of epochs will solve the problem.
+
+#### Verification, quality and cost
+
+Use small deterministic CPU cases for the removed mechanisms and existing
+mathematical oracles; no full-model regression suite before each edit. Build the
+existing root test binary once after integration. Then run a short real CUDA
+training/extraction scenario proving finite updates, nonzero new-policy gradients,
+real learned actions, unchanged source/unknown semantics and the resource limits.
+
+Replay the exact 54 validation rows to compare all lost/gained/persistent cases,
+including ReDocRED's persistent 0/58, not just the previously lost 16. This cohort
+is now development evidence; require broader held-out validation before deployment
+and leave the final test set unopened until selection is complete. Report native
+precision, recall, F1, source breakdown, selection coverage and forced-at-cap
+frequency. Architecture checks passing is not production readiness.
+
+At the existing 32-component cap, pair work remains at most 992 rows/document
+(7,936 for eight full documents). New small scorers add candidate work; phase
+fragmentation and group admission may add latency, while learned stopping may
+save work. These are structural estimates, not measured speedups. Measure peak
+memory and latency/throughput on the actual short and long validation documents
+and representative production batches. Keep current 80 GB/27 GB runtime settings
+and external caches; no claim of negligible overhead until measured.
+
+**Completion:** all listed old policies are absent from the new path, targeted
+behavior/gradient/runtime checks pass, and the trained replacement improves native
+validation quality without hiding precision, source or execution-cost regressions.
+If it does not, retain the existing deployed model and report the failed quality
+gate; do not rescue the result with hand-tuned thresholds or relaxed scoring.
 
 
 ## 1. Target platform (measured on this machine, 2026-10-13)
