@@ -142,3 +142,32 @@ fn ten_call_resource_limit_reserves_pair_evaluation_and_reports_forced_actions_c
     assert_eq!(ints(&relations.commit.rounds)[5],10);
     assert!(relations.rounds[0].forced.clone().int().sum().into_scalar::<i64>()>0);
 }
+
+#[test]
+fn dimension_weighted_compute_counts_padded_source_tokens_on_actual_decisions_cpu() {
+    let device=Device::ndarray();let f=fixture(&device);
+    let window=RefinementWindow {first_round:0,end_round:1,spans_only:true};
+    let draws=uniforms(&device,1);let actions=action_uniforms(&device,1);
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let original=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,
+        &f.schedule,0,window,&draws,&actions,None,|_|{});
+    let layout=DocumentLayout::packed(vec![vec![2,2],vec![1]],8);
+    let plan=SlotPlan::queries(&layout,&[vec![1,1],vec![0]]).unwrap();let slots=plan.tensors(&device);
+    assert_eq!((f.plan.batch(),f.plan.slots_per_row()),(plan.batch(),plan.slots_per_row()));
+    let source=Tensor::cat(vec![f.context.h_final.clone(),Tensor::zeros([2,4,2],&device)],1);
+    let context=SourcePointerContext::new(&plan,source.clone(),&[
+        SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        SourcePointerDocument {row:0,document:1,first_token:2,text:"éx",token_offsets:&[(0,2),(2,3)]},
+        SourcePointerDocument {row:1,document:0,first_token:0,text:"Z",token_offsets:&[(0,1)]},
+    ],f.model.pointer_head.none.val()).unwrap();
+    let cache=f.model.prepare(source.clone(),source,&BatchLayout::new(layout,&device));
+    let pairs=f.model.source_pairs(&plan);let domains=RelationDomains::all(&plan,3,0,&device);
+    let padded=f.model.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,&domains,None,
+        &f.schedule,0,window,&draws,&actions,None,|_|{});
+    let original=&original.rounds[0].actions;let padded=&padded.rounds[0].actions;
+    assert_eq!(original.owners,padded.owners);assert_eq!(original.eligible,padded.eligible);
+    assert_eq!(original.selected,padded.selected);assert_eq!(original.forced,padded.forced);
+    assert_eq!(original.executed_rows,padded.executed_rows);assert_eq!(original.padded_rows,padded.padded_rows);
+    assert!(padded.costs.iter().sum::<f32>()>original.costs.iter().sum::<f32>(),
+        "larger physical token axes cost more even with identical document and query counts");
+}

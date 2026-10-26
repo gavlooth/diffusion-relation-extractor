@@ -35,7 +35,7 @@ fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,mode
                 owners:Vec::new(),queries:Vec::new(),selected:Vec::new(),forced:Vec::new(),eligible:Vec::new(),
                 executed_rows:0,padded_rows:0,costs:Vec::new(),at_cap:false,
             },
-            forced:Tensor::<2,Bool>::from_data(TensorData::new(vec![false;batch*slots],[batch,slots]),&device),
+            forced:Tensor::<3,Bool>::from_data(TensorData::new(vec![false;batch*slots*5],[batch,slots,5]),&device),
             conditional_relation:Some(conditional_relation),conditional_tokens:Some(conditional_tokens),
             loss_denominator:std::sync::OnceLock::new(),
             annotations:annotations.clone(),pointers:initial.clone(),active:slot_tensors.slot_valid.clone().reshape([batch,slots]),
@@ -204,7 +204,8 @@ fn exp004_batch_mention_segments_keep_stable_logsumexp_and_f64_gradients() {
         expected_gradient[start[index] as usize]+=probability;expected_gradient[end[index] as usize]+=probability;
     }
     let groups=prepared.mention_events.as_ref().unwrap().groups;
-    let loss=prepared.mention_loss(nll.clone(),Tensor::zeros([groups],&device));
+    let loss=prepared.mention_loss(nll.clone(),Tensor::zeros([groups],&device),
+        &Tensor::ones([plan.batch()*plan.slots_per_row()],&device));
     assert!((f64::from(host(&loss)[0])-expected).abs()<1e-3,"stable mention likelihood at large NLL");
     let gradient=host(&nll.grad(&loss.backward()).unwrap());
     for (&actual,&expected) in gradient.iter().zip(&expected_gradient) {

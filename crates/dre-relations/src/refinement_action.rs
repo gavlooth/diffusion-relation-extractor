@@ -123,7 +123,14 @@ pub fn decide(actions:&RefinementActions,hidden:&Tensor<3>,relation:&Tensor<3>,t
     let mask=action_for_query.iter().map(|index|index.is_some_and(|index|eligible[index]&&(selected[index]||at_cap))).collect::<Vec<_>>();
     let executed_rows=eligible_host.iter().filter(|&&active|active).count();
     let action_count=eligible.iter().filter(|&&active|active).count().max(1);
-    let unit=(b*q+1) as f32/(action_count*992*horizon) as f32;
+    // Dimension-weighted execution estimate, not measured wall time: account for
+    // four source reads, query projections, relation output and this small scorer.
+    // One launch counts as one extra query. Units use the production reference
+    // T=512, H=512, R=942 over the declared 992-query, `horizon`-call budget.
+    let query_work=4.0*context.none as f64*h as f64+8.0*(h*h) as f64
+        +(h*r) as f64+((h+SUMMARY_WIDTH)*ACTION_HIDDEN) as f64;
+    let reference_work=4.0*512.0*512.0+8.0*512.0*512.0+512.0*942.0+(512.0+SUMMARY_WIDTH as f64)*ACTION_HIDDEN as f64;
+    let unit=((b*q+1) as f64*query_work/(action_count*992*horizon) as f64/reference_work) as f32;
     let costs=eligible.iter().map(|&active|if active {unit}else{0.0}).collect();
     (Tensor::from_data(TensorData::new(mask,[b,q]),&device),ActionRecord {log_probability,baseline,owners,queries,selected,forced,eligible,
         executed_rows,padded_rows:b*q-executed_rows,costs,at_cap})

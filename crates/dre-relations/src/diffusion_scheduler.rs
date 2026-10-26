@@ -179,7 +179,7 @@ fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,
                 (owner==&Some(*document)&&query.is_none_or(|query|query==index)).then_some(*row*q+index))
         }).collect::<std::collections::BTreeSet<_>>();
     let forced=Tensor::<2,Bool>::from_data(TensorData::new((0..b*q).map(|index|forced_queries.contains(&index)).collect::<Vec<_>>(),[b,q]),
-        &output.hidden.device()).unsqueeze_dim(2).expand([b,q,CIRCUIT_FIELDS]).bool_and(committed.clone());
+        &output.hidden.device()).unsqueeze_dim::<3>(2).expand([b,q,CIRCUIT_FIELDS]).bool_and(committed.clone());
     let byte=std::array::from_fn(|field| {
         let proposed=sample.values.clone().slice([0..b,0..q,field+1..field+2]).reshape([b,q]);
         // Undefined proposals do not commit. NONE here selects only unused legal byte support.
@@ -322,7 +322,7 @@ impl AnnotationDenoiser {
                 let finished=readout.actions.owners.iter().enumerate().filter_map(|(index,&owner)|
                     (readout.actions.eligible[index]&&(readout.actions.selected[index]||readout.actions.forced[index])).then_some(owner))
                     .collect::<std::collections::BTreeSet<_>>();
-                let keep=context.slot_documents.iter().flatten().enumerate().map(|(index,document)|
+                let keep=context.slot_documents.iter().flat_map(|slots|slots.iter()).enumerate().map(|(index,document)|
                     f32::from(document.is_some_and(|document|!finished.contains(&(index/q,document))))).collect::<Vec<_>>();
                 active=active*Tensor::<2>::from_data(TensorData::new(keep,[b,q]),&device);
             }else{

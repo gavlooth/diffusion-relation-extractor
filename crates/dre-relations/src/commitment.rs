@@ -81,7 +81,7 @@ pub fn select_commitments(actions:&Tensor<2,Bool>,candidates:&Tensor<3,Bool>,
     supported:&Tensor<3,Bool>)->Tensor<3,Bool> {
     let [b,q,f]=candidates.dims();assert_eq!(f,CIRCUIT_FIELDS);
     candidates.clone().bool_and(supported.clone().expand([b,q,f]))
-        .bool_and(actions.clone().unsqueeze_dim(2).expand([b,q,f]))
+        .bool_and(actions.clone().unsqueeze_dim::<3>(2).expand([b,q,f]))
 }
 
 pub(crate) fn writing_statistics(token: &Tensor<3>, byte: &Tensor<3>, chosen: &Tensor<3,Int>, none: usize) -> Tensor<3> {
