@@ -10,3 +10,4 @@ pub mod comparison;
 pub mod production_validation;
 pub mod final_test;
 pub mod prechecks;
+pub(crate) mod gold_pair_trace;
