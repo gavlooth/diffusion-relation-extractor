@@ -37,6 +37,13 @@
 //! Fact uses the existing >=0.5 decision, without replay. Projection versus energy
 //! attribution is unobservable here; hard-repair/conflict flags do not establish
 //! counterfactual causation. No neural calls, threshold replay, or device readbacks.
+//!
+//! Additive `entity_funnel` covers every native entity once, with exact per-alias
+//! proposal/head/retained/selection/output/query observations. Triple endpoint
+//! reports reference these entity indices; secondary counts never change buckets.
+//! Evidence arrays are bounded, not their counts. Nearest wrong-boundary spans
+//! are diagnostics only. The preproposal top-K and causes of kept-but-missing
+//! output inventory are not captured, so neither is called a head/linker error.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -52,6 +59,47 @@ const BUCKETS: [&str; 12] = ["recovered", "source_pair_unrated", "final_projecti
     "duplicate_representative_loss", "fact_threshold_loss", "raw_relation_not_gold",
     "retained_wrong_relation", "retained_no_relation", "zero_mass_relation", "endpoint_pair_lost_before_terminal",
     "missing_inventory_endpoint", "endpoint_pair_never_selected"];
+
+const FUNNEL_EVIDENCE_LIMIT: usize = 3;
+
+#[derive(Clone, Copy)]
+struct EndpointEvidence {
+    round: usize,
+    row: usize,
+    query: usize,
+    layout: &'static str,
+    role: &'static str,
+    terminal: bool,
+}
+
+#[derive(Default)]
+struct SpanEvidence<'a> {
+    union_indices: Vec<usize>,
+    output_entity_ids: BTreeSet<&'a str>,
+    endpoints: Vec<EndpointEvidence>,
+}
+
+struct EntityFunnelSummary {
+    status: &'static str,
+    alias_count: usize,
+    raw_union: bool,
+    kept: bool,
+    discarded: bool,
+    inventory: bool,
+    head_alias_count: usize,
+    retained_alias_count: usize,
+    inventory_alias_count: usize,
+}
+
+impl EntityFunnelSummary {
+    fn reference(&self, entity_index: usize) -> Value {
+        json!({"entity_index":entity_index,"inventory_status":self.status,"alias_count":self.alias_count,
+            "any_exact_raw_union":self.raw_union,"any_exact_kept_union":self.kept,
+            "any_exact_discarded_union":self.discarded,"final_inventory_exact":self.inventory,
+            "head_alias_count":self.head_alias_count,"retained_alias_count":self.retained_alias_count,
+            "inventory_alias_count":self.inventory_alias_count})
+    }
+}
 
 struct Endpoint<'a> {
     value: &'a QueryEndpoint,
@@ -111,13 +159,235 @@ fn stage(bucket: &str) -> &'static str {
     }
 }
 
+
+fn label_namespace(label: &str) -> Option<&str> {
+    label.split_once(':').map(|(namespace, _)| namespace)
+}
+
+fn raw_rank(distribution: &[f32], label: usize) -> usize {
+    let probability = distribution[label];
+    1 + distribution.iter().enumerate().filter(|&(index, &p)|
+        p > probability || (p == probability && index < label)).count()
+}
+
+fn best_raw_label(distribution: &[f32], eligible: impl Fn(usize) -> bool) -> Option<usize> {
+    distribution.iter().enumerate().filter(|&(index, _)| eligible(index))
+        .fold(None, |best: Option<usize>, (index, &p)|
+            if best.is_none_or(|old| p > distribution[old]) { Some(index) } else { best })
+}
+
+fn relation_summary(distribution: &[f32], gold: usize, config: &RelationExtractorConfig) -> Value {
+    let best = raw_argmax(distribution);
+    let nr = config.no_relation_label();
+    let gold_namespace = label_namespace(&config.ontology.labels[gold]);
+    let next = best_raw_label(distribution,|index| index != best);
+    let non_gold = if best != gold { Some(best) } else { next };
+    let foreign = gold_namespace.and_then(|namespace| best_raw_label(distribution,|index| index != nr
+        && label_namespace(&config.ontology.labels[index]).is_some_and(|candidate| candidate != namespace)));
+    let describe = |index: usize| {
+        let label = &config.ontology.labels[index];
+        let namespace = label_namespace(label);
+        json!({"label":label,"label_id":index,"namespace":namespace,"probability":distribution[index],
+            "rank":raw_rank(distribution,index),"kind":if index == nr {"no_relation"}
+                else if index == gold {"gold"} else {"wrong_positive"},
+            "same_namespace_as_gold":(index != nr && namespace.is_some() && gold_namespace.is_some())
+                .then_some(namespace == gold_namespace)})
+    };
+    json!({"gold_probability":distribution[gold],"gold_rank":raw_rank(distribution,gold),
+        "gold_label":config.ontology.labels[gold],"gold_label_id":gold,"gold_namespace":gold_namespace,
+        "argmax":describe(best),"next_ranked":next.map(describe),"best_non_gold":non_gold.map(describe),
+        "best_different_namespace_positive":foreign.map(describe),
+        "gold_minus_best_non_gold_probability":non_gold.map(|index| distribution[gold]-distribution[index]),
+        "different_namespace_definition":"positive label with an explicit namespace different from explicit gold namespace; not a correctness threshold"})
+}
+
+fn endpoint_evidence(endpoint: &EndpointEvidence) -> Value {
+    json!({"round":endpoint.round,"row":endpoint.row,"layout":endpoint.layout,"query":endpoint.query,
+        "role":endpoint.role,"terminal":endpoint.terminal})
+}
+
+fn span_evidence(evidence: &SpanEvidence<'_>, extraction: &Extraction) -> Value {
+    let union = evidence.union_indices.iter().map(|&index| &extraction.mention_union[index]);
+    json!({"raw_union_matches":evidence.union_indices.len(),
+        "head_matches":union.clone().filter(|mention| mention.head_score.is_some()).count(),
+        "retained_matches":union.clone().filter(|mention| !mention.retained.is_empty()).count(),
+        "kept_matches":union.clone().filter(|mention| mention.kept).count(),
+        "discarded_matches":union.filter(|mention| !mention.kept).count(),
+        "union_evidence":evidence.union_indices.iter().take(FUNNEL_EVIDENCE_LIMIT).map(|&index| {
+            let mention = &extraction.mention_union[index];
+            json!({"union_index":index,"row":mention.row,"document":mention.document,
+                "head_score":mention.head_score,"kept":mention.kept,"retained_count":mention.retained.len(),
+                "retained_evidence":mention.retained.iter().take(FUNNEL_EVIDENCE_LIMIT).map(|retained|
+                    json!({"query":retained.query,"role":if retained.role == 0 {"subject"} else {"object"},
+                        "writing_round":retained.writing_round,"endpoint_rounds":retained.endpoint_rounds}))
+                    .collect::<Vec<_>>()})
+        }).collect::<Vec<_>>(),
+        "output_entity_count":evidence.output_entity_ids.len(),
+        "output_entity_ids":evidence.output_entity_ids.iter().take(FUNNEL_EVIDENCE_LIMIT).collect::<Vec<_>>(),
+        "query_endpoint_count":evidence.endpoints.len(),
+        "subject_query_endpoint_count":evidence.endpoints.iter().filter(|endpoint| endpoint.role == "subject").count(),
+        "object_query_endpoint_count":evidence.endpoints.iter().filter(|endpoint| endpoint.role == "object").count(),
+        "terminal_query_endpoint_count":evidence.endpoints.iter().filter(|endpoint| endpoint.terminal).count(),
+        "query_endpoint_evidence":evidence.endpoints.iter().take(FUNNEL_EVIDENCE_LIMIT).map(endpoint_evidence).collect::<Vec<_>>(),
+        "terminal_query_endpoint_evidence":evidence.endpoints.iter().filter(|endpoint| endpoint.terminal)
+            .take(FUNNEL_EVIDENCE_LIMIT).map(endpoint_evidence).collect::<Vec<_>>()})
+}
+
+fn boundary_distance(left: (usize,usize), right: (usize,usize)) -> usize {
+    left.0.abs_diff(right.0).saturating_add(left.1.abs_diff(right.1))
+}
+
+fn overlap_bytes(left: (usize,usize), right: (usize,usize)) -> usize {
+    left.1.min(right.1).saturating_sub(left.0.max(right.0))
+}
+
+fn wrong_boundary_evidence(candidate: (usize,usize), alias: (usize,usize),
+    evidence: &SpanEvidence<'_>, extraction: &Extraction) -> Value {
+    let overlap = overlap_bytes(candidate,alias);
+    let union = (candidate.1-candidate.0)+(alias.1-alias.0)-overlap;
+    json!({"span":[candidate.0,candidate.1],"nearest_gold_alias":[alias.0,alias.1],
+        "exact_match":false,"counts_as_gold_match":false,"boundary_distance_bytes":boundary_distance(candidate,alias),
+        "overlap_bytes":overlap,"overlaps":overlap > 0,"intersection_over_union":if union == 0 {0.0}
+            else {overlap as f64/union as f64},
+        "same_start":candidate.0 == alias.0,"same_end":candidate.1 == alias.1,
+        "observed_sources":span_evidence(evidence,extraction)})
+}
+
+fn entity_funnel(example: &ProductionExample, extraction: &Extraction, endpoints: &[Endpoint<'_>],
+    present: &BTreeSet<usize>, gold: &BTreeSet<(usize,usize,usize)>, terminal_round: Option<usize>)
+    -> (Value, Vec<EntityFunnelSummary>) {
+    let captured = extraction.mention_bank.is_some() || !extraction.mention_union.is_empty();
+    let mut spans = BTreeMap::<(usize,usize),SpanEvidence<'_>>::new();
+    for (index, mention) in extraction.mention_union.iter().enumerate().filter(|(_,mention)| mention.document == 0) {
+        spans.entry((mention.raw_start,mention.raw_end)).or_default().union_indices.push(index);
+    }
+    for entity in &extraction.output.entities {
+        for raw in std::iter::once((entity.span.start(),entity.span.end()))
+            .chain(entity.mentions.iter().flatten().map(|span| (span.start(),span.end()))) {
+            spans.entry(raw).or_default().output_entity_ids.insert(entity.id.as_str());
+        }
+    }
+    for endpoint in endpoints {
+        let e = endpoint.value;
+        for (role, raw) in [("subject",e.subject_span),("object",e.object_span)] {
+            if let Some(raw) = raw {
+                spans.entry(raw).or_default().endpoints.push(EndpointEvidence {round:e.round,row:e.row,query:e.query,
+                    layout:endpoint.layout,role,terminal:Some(e.round) == terminal_round && endpoint.layout == "relation"});
+            }
+        }
+    }
+    let mut reports = Vec::with_capacity(example.record.entities.len());
+    let mut summaries = Vec::with_capacity(example.record.entities.len());
+    let mut entity_flags = BTreeMap::new();
+    let mut alias_flags = BTreeMap::new();
+    let mut statuses = BTreeMap::new();
+    let mut total_aliases = 0;
+    for (entity_index, entity) in example.record.entities.iter().enumerate() {
+        let aliases: BTreeSet<_> = entity.mentions.iter().map(|mention| (mention.start,mention.end)).collect();
+        total_aliases += aliases.len();
+        let mut alias_rows = Vec::with_capacity(aliases.len());
+        let mut flags = BTreeMap::<&str,bool>::new();
+        let mut covered_aliases = 0;
+        let mut head_alias_count = 0;
+        let mut retained_alias_count = 0;
+        for &alias in &aliases {
+            let empty = SpanEvidence::default();
+            let evidence = spans.get(&alias).unwrap_or(&empty);
+            let union = evidence.union_indices.iter().map(|&index| &extraction.mention_union[index]);
+            let head = union.clone().any(|mention| mention.head_score.is_some());
+            let retained = union.clone().any(|mention| !mention.retained.is_empty());
+            head_alias_count += usize::from(head);
+            retained_alias_count += usize::from(retained);
+            let kept = union.clone().any(|mention| mention.kept);
+            let discarded = union.clone().any(|mention| !mention.kept);
+            let alias_inventory = !evidence.output_entity_ids.is_empty();
+            covered_aliases += usize::from(alias_inventory);
+            let alias_observations = [
+                ("any_exact_raw_union",!evidence.union_indices.is_empty()),("any_exact_head",head),
+                ("any_exact_retained",retained),("any_exact_head_only",union.clone()
+                    .any(|mention| mention.head_score.is_some() && mention.retained.is_empty())),
+                ("any_exact_retained_only",union.clone()
+                    .any(|mention| mention.head_score.is_none() && !mention.retained.is_empty())),
+                ("any_exact_stream_overlap",union.clone()
+                    .any(|mention| mention.head_score.is_some() && !mention.retained.is_empty())),
+                ("any_exact_kept_union",kept),("any_exact_discarded_union",discarded),
+                ("final_inventory_exact",alias_inventory),("any_exact_query_endpoint",!evidence.endpoints.is_empty()),
+                ("any_exact_terminal_query_endpoint",evidence.endpoints.iter().any(|endpoint| endpoint.terminal)),
+            ];
+            for &(name, observed) in &alias_observations {
+                *flags.entry(name).or_default() |= observed;
+                if observed { increment(&mut alias_flags,name); } else { alias_flags.entry(name.into()).or_default(); }
+            }
+            alias_rows.push(json!({"span":[alias.0,alias.1],"flags":alias_observations.into_iter().collect::<BTreeMap<_,_>>(),
+                "evidence":span_evidence(evidence,extraction)}));
+        }
+        let get = |name: &str| flags.get(name).copied().unwrap_or(false);
+        let inventory = get("final_inventory_exact");
+        let raw_union = get("any_exact_raw_union");
+        let kept = get("any_exact_kept_union");
+        let discarded = get("any_exact_discarded_union");
+        let status = if inventory { "final_inventory_present" }
+            else if kept { "kept_union_missing_final_inventory" }
+            else if raw_union { "exact_union_selection_discarded" }
+            else if captured { "absent_from_both_captured_proposal_streams" }
+            else { "proposal_streams_not_captured" };
+        let mut nearest = None;
+        let mut nearest_overlap = None;
+        let mut overlapping_candidates = 0;
+        for (&candidate, evidence) in &spans {
+            if aliases.contains(&candidate) { continue; }
+            let mut overlaps = false;
+            for &alias in &aliases {
+                let key = (boundary_distance(candidate,alias),candidate,alias);
+                if nearest.as_ref().is_none_or(|(old,_)| key < *old) { nearest = Some((key,evidence)); }
+                if overlap_bytes(candidate,alias) > 0 {
+                    overlaps = true;
+                    if nearest_overlap.as_ref().is_none_or(|(old,_)| key < *old) {
+                        nearest_overlap = Some((key,evidence));
+                    }
+                }
+            }
+            overlapping_candidates += usize::from(overlaps);
+        }
+        flags.insert("inventory_alias_rescue",inventory && covered_aliases < aliases.len());
+        flags.insert("scoring_inventory_covered",present.contains(&entity_index));
+        for (&name, &observed) in &flags {
+            if observed { increment(&mut entity_flags,name); } else { entity_flags.entry(name.into()).or_default(); }
+        }
+        increment(&mut statuses,status);
+        reports.push(json!({"entity_index":entity_index,"source_entity_id":entity.id,
+            "source_mention_count":entity.mentions.len(),"alias_count":aliases.len(),
+            "positive_gold_triple_count":gold.iter().filter(|&&(subject,object,_)|
+                subject == entity_index || object == entity_index).count(),
+            "inventory_status":status,"flags":flags,"aliases":alias_rows,"inventory_alias_count":covered_aliases,
+            "head_alias_count":head_alias_count,"retained_alias_count":retained_alias_count,
+            "overlapping_wrong_boundary_candidate_count":overlapping_candidates,
+            "nearest_wrong_boundary_candidate":nearest.map(|((_,candidate,alias),evidence)|
+                wrong_boundary_evidence(candidate,alias,evidence,extraction)),
+            "nearest_overlapping_wrong_boundary_candidate":nearest_overlap.map(|((_,candidate,alias),evidence)|
+                wrong_boundary_evidence(candidate,alias,evidence,extraction))}));
+        summaries.push(EntityFunnelSummary {status,alias_count:aliases.len(),raw_union,kept,discarded,inventory,
+            head_alias_count,retained_alias_count,inventory_alias_count:covered_aliases});
+    }
+    (json!({"schema_version":1,"proposal_stream_capture":if captured {"captured_union"} else {"not_captured"},
+        "raw_topk_preproposal":"not_observable_in_existing_capture","evidence_limit":FUNNEL_EVIDENCE_LIMIT,
+        "mention_bank_counts":extraction.mention_bank,
+        "counts":{"entities":reports.len(),"aliases":total_aliases,"entity_flags":entity_flags,
+            "alias_flags":alias_flags,"inventory_statuses":statuses},"entities":reports,
+        "semantics":{"identity":"native entity index; aliases deduplicated within entity only; entities counted once per document row",
+            "proposal_absence":"no exact alias in either captured union stream; raw preproposal top-K/head failure is not observable",
+            "discarded":"exact union mention has kept=false after linked-entity selection/cap; not a learned linker error",
+            "kept_missing":"exact kept union alias absent from final output inventory; cause not observable",
+            "alias_rescue":"at least one but not every exact alias occurs in final inventory",
+            "boundary_diagnostics":"nearest non-exact observed span by sum of absolute start/end byte errors, then span/alias order; overlap never counts as exact",
+            "evidence":"counts cover all matches; evidence arrays are bounded; retained provenance omits writing-score tensors"}}),summaries)
+}
 fn slot_details(slot: &TerminalSlot<'_>, endpoint: &QueryEndpoint, subject: usize, object: usize,
     label: usize, config: &RelationExtractorConfig, all_slots: &BTreeMap<usize, TerminalSlot<'_>>,
     index_to_query: &BTreeMap<usize, usize>, limited: &BTreeSet<usize>) -> Value {
     let report = slot.value;
     let gold_p = report.distribution[label];
-    let gold_rank = 1 + report.distribution.iter().enumerate()
-        .filter(|&(index, &p)| p > gold_p || (p == gold_p && index < label)).count();
+    let raw_relation_summary = relation_summary(&report.distribution,label,config);
     let pair_matches = |other: &TerminalSlot<'_>|
         other.subjects.contains(&subject) && other.objects.contains(&object);
     let target = report.duplicate_representative.and_then(|index| all_slots.get(&index).map(|target| {
@@ -132,7 +402,8 @@ fn slot_details(slot: &TerminalSlot<'_>, endpoint: &QueryEndpoint, subject: usiz
     json!({"query_index":slot.query_index,"scoring_pair_matches":pair_matches(slot),
         "subject_span":[report.subject_span.start(),report.subject_span.end()],
         "object_span":[report.object_span.start(),report.object_span.end()],
-        "raw_gold_probability":gold_p,"raw_gold_rank":gold_rank,
+        "raw_gold_probability":gold_p,"raw_gold_rank":raw_relation_summary["gold_rank"],
+        "raw_relation_summary":raw_relation_summary,
         "raw_argmax_label":config.ontology.labels[slot.raw_argmax],"raw_argmax_label_id":slot.raw_argmax,
         "raw_argmax_probability":report.distribution[slot.raw_argmax],
         "raw_argmax_kind":if slot.raw_argmax == config.no_relation_label() {"no_relation"}
@@ -295,6 +566,10 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
     let mut stages = BTreeMap::new();
     let mut triples = Vec::with_capacity(gold.len());
     let mut recovered_count = 0u64;
+    let (mut funnel, entity_summaries) = entity_funnel(example,extraction,&endpoints,&present,&gold,terminal_round);
+    let mut gold_triple_funnel_flags = BTreeMap::new();
+    let mut missed_triple_funnel_flags = BTreeMap::new();
+    let mut triple_endpoint_statuses = BTreeMap::new();
     for &(subject, object, label) in &gold {
         let matching_slots: Vec<_> = slots.values().filter(|slot|
             slot.subjects.contains(&subject) && slot.objects.contains(&object)).collect();
@@ -324,6 +599,27 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
             else if matching_slots.is_empty() { "wrong_boundary_or_no_answer" } else { "wrong_relation" };
         increment(&mut bucket_counts,bucket); increment(&mut legacy_counts,legacy); increment(&mut stages,stage(bucket));
         recovered_count += u64::from(recovered);
+        let subject_funnel = &entity_summaries[subject];
+        let object_funnel = &entity_summaries[object];
+        let endpoint_statuses = [subject_funnel.status,object_funnel.status];
+        let funnel_flags = [
+            ("both_endpoints_exact_raw_union",subject_funnel.raw_union && object_funnel.raw_union),
+            ("both_endpoints_exact_kept_union",subject_funnel.kept && object_funnel.kept),
+            ("both_endpoints_final_inventory_exact",subject_funnel.inventory && object_funnel.inventory),
+            ("any_endpoint_missing_final_inventory",!subject_funnel.inventory || !object_funnel.inventory),
+            ("any_endpoint_absent_from_both_captured_streams",
+                endpoint_statuses.contains(&"absent_from_both_captured_proposal_streams")),
+            ("any_endpoint_selection_discarded",endpoint_statuses.contains(&"exact_union_selection_discarded")),
+            ("any_endpoint_kept_missing_final_inventory",endpoint_statuses.contains(&"kept_union_missing_final_inventory")),
+            ("any_endpoint_proposal_streams_not_captured",endpoint_statuses.contains(&"proposal_streams_not_captured")),
+        ];
+        for &(name, observed) in &funnel_flags {
+            if observed { increment(&mut gold_triple_funnel_flags,name); }
+            else { gold_triple_funnel_flags.entry(name.into()).or_default(); }
+            if !recovered && observed { increment(&mut missed_triple_funnel_flags,name); }
+            else { missed_triple_funnel_flags.entry(name.into()).or_default(); }
+        }
+        for status in endpoint_statuses { increment(&mut triple_endpoint_statuses,status); }
         let mut round_rows = Vec::with_capacity(readouts.len());
         for &round in readouts.keys() {
             let round_endpoints = by_round.get(&round).map_or(&[][..],Vec::as_slice);
@@ -355,6 +651,8 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
             let terminal_slot = terminal.and_then(|endpoint| slots.get(&(offset + query)).map(|slot|
                 slot_details(slot,endpoint.value,subject,object,label,config,&slots,&index_to_query,&limited)));
             candidate_rows.push(json!({"layout":candidate_layout,"query":query,
+                "raw_relation_summary_status":if terminal_slot.is_some() {"cached_terminal_slot"}
+                    else {"not_observable_no_terminal_slot"},
                 "first_selected_pair_round":observations.iter().find(|e| pair_match(e)).map(|e| e.value.round),
                 "first_retained_no_relation_observed_round":observations.iter().find(|e| e.value.retained_no_relation).map(|e| e.value.round),
                 "first_pair_retained_no_relation_observed_round":observations.iter().find(|e| pair_match(e) && e.value.retained_no_relation).map(|e| e.value.round),
@@ -381,6 +679,8 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
                 "subject_aliases":example.record.entities[subject].mentions.iter().map(|m| [m.start,m.end]).collect::<BTreeSet<_>>(),
                 "object_aliases":example.record.entities[object].mentions.iter().map(|m| [m.start,m.end]).collect::<BTreeSet<_>>()},
             "rounds":round_rows,"candidate_queries":candidate_rows,
+            "endpoint_reports":{"subject":subject_funnel.reference(subject),"object":object_funnel.reference(object)},
+            "endpoint_funnel_flags":funnel_flags.into_iter().collect::<BTreeMap<_,_>>(),
             "flags":{"inventory_pair_covered":inventory_covered,"selected_pair_any_round":selected_any,
                 "selected_pair_terminal":!matching_terminal.is_empty(),"terminal_slot_present":!matching_slots.is_empty(),
                 "terminal_retained_no_relation":matching_terminal.iter().any(|endpoint| endpoint.value.retained_no_relation),
@@ -416,12 +716,17 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
         || bucket_counts.values().sum::<u64>() != gold.len() as u64 {
         return Err("gold-pair trace outcomes do not reconcile with strict source-rated scoring".into());
     }
+    funnel["counts"]["gold_triples"] = json!(gold.len());
+    funnel["counts"]["gold_triple_flags"] = json!(gold_triple_funnel_flags);
+    funnel["counts"]["false_negative_triple_flags"] = json!(missed_triple_funnel_flags);
+    funnel["counts"]["gold_triple_endpoint_roles_by_status"] = json!(triple_endpoint_statuses);
     Ok(json!({"schema_version":1,"mode":extraction.mode,"terminal_round":terminal_round,
         "last_observed_round":readouts.keys().next_back(),"bucket_precedence":BUCKETS,
         "counts":{"gold_triples":gold.len(),"recovered":recovered_count,"false_negatives":exact.fn_,
             "score_exact":[exact.tp,exact.fp,exact.fn_],"buckets":bucket_counts,"legacy_buckets":legacy_counts,
             "furthest_stages":stages,"emitted_positive_slots":exact.emitted_positive_slots,
             "unscored_positive_slots":exact.unscored_positive_slots},"gold_triples":triples,
+        "entity_funnel":funnel,
         "semantics":{"matching":"exact native byte aliases; provided mode uses native supplied IDs as modes::score does",
             "scoring":"deduplicated triples; only source-rated candidate pairs; unknown outputs are unscored, not FP",
             "first_nr_round":"first observed diagnostic readout within this layout, not the commitment writing round",
@@ -499,6 +804,24 @@ mod tests {
     fn only(trace: &Value) -> &Value {
         assert_eq!(trace["gold_triples"].as_array().unwrap().len(),1);
         &trace["gold_triples"][0]
+    }
+
+    fn union_mention(raw: (usize,usize), head: Option<f32>, retained: bool, kept: bool)
+        -> crate::mentions_first::UnionMention {
+        crate::mentions_first::UnionMention {row:0,document:0,raw_start:raw.0,raw_end:raw.1,token_start:0,token_end:1,
+            head_score:head,retained:if retained {vec![crate::mentions_first::RetainedMentionRecord {
+                query:0,role:0,writing_round:2,endpoint_rounds:[1,2],age:0.1,token_start:0,token_end:1,
+                start_byte:0,end_byte:0,writing_statistics:[0.0;2*dre_relations::commitment::ENDPOINT_STATISTICS]}]}
+                else {Vec::new()},kept}
+    }
+
+    fn captured_union(output: &mut Extraction, mentions: Vec<crate::mentions_first::UnionMention>) {
+        output.mention_bank = Some(crate::mentions_first::MentionBankCounts {
+            head_only:mentions.iter().filter(|mention| mention.head_score.is_some() && mention.retained.is_empty()).count(),
+            retained_only:mentions.iter().filter(|mention| mention.head_score.is_none() && !mention.retained.is_empty()).count(),
+            overlap:mentions.iter().filter(|mention| mention.head_score.is_some() && !mention.retained.is_empty()).count(),
+            union:mentions.len(),..Default::default()});
+        output.mention_union = mentions;
     }
 
     #[test]
@@ -728,6 +1051,157 @@ mod tests {
         assert!(trace_document(&example,&output,&config).unwrap_err().contains("terminal query endpoints"));
         let mut test = example.clone(); test.record.split = "test".into();
         assert!(trace_document(&test,&output,&config).unwrap_err().contains("no test split"));
+    }
+
+    #[test]
+    fn gold_pair_trace_entity_funnel_alias_rescue_and_exact_output_mentions_cpu() {
+        let (example,config) = fixture();
+        let mut output = extraction(vec![endpoint(0,Some((14,18)),Some((9,12)))],
+            vec![(0,slot((14,18),(9,12),0))],&[(1,4),(9,12)]);
+        output.output.entities[0].mentions = Some(vec![span((14,18))]);
+        captured_union(&mut output,vec![union_mention((14,18),Some(0.8),false,true),
+            union_mention((9,12),None,true,true)]);
+        let trace = trace_document(&example,&output,&config).unwrap();
+        let entity = &trace["entity_funnel"]["entities"][0];
+        assert_eq!(entity["entity_index"],0,"native entity zero is a real identity");
+        assert_eq!(entity["inventory_status"],"final_inventory_present");
+        assert_eq!(entity["flags"]["inventory_alias_rescue"],true);
+        assert_eq!(entity["aliases"][0]["flags"]["any_exact_raw_union"],false);
+        assert_eq!(entity["aliases"][1]["flags"]["any_exact_raw_union"],true);
+        assert_eq!(entity["aliases"][1]["evidence"]["output_entity_ids"],json!(["entity_0"]));
+        assert_eq!(entity["aliases"][1]["evidence"]["terminal_query_endpoint_count"],1);
+        assert_eq!(trace["counts"]["score_exact"],json!([1,0,0]));
+        assert_eq!(only(&trace)["endpoint_reports"]["subject"]["entity_index"],0);
+        assert!(only(&trace)["endpoint_reports"]["subject"].get("aliases").is_none(),
+            "triple endpoint reports reference the entity report rather than copying its alias evidence");
+    }
+
+    #[test]
+    fn gold_pair_trace_entity_funnel_head_only_retained_only_and_stream_overlap_cpu() {
+        let (example,config) = fixture();
+        let mut output = extraction(vec![endpoint(0,None,None)],Vec::new(),&[]);
+        let mut overlap = union_mention((9,12),Some(0.7),true,true);
+        overlap.retained = vec![overlap.retained[0].clone();FUNNEL_EVIDENCE_LIMIT+1];
+        captured_union(&mut output,vec![union_mention((0,4),Some(0.9),false,true),
+            union_mention((14,18),None,true,true),overlap]);
+        let trace = trace_document(&example,&output,&config).unwrap();
+        let entities = &trace["entity_funnel"]["entities"];
+        assert_eq!(entities[0]["flags"]["any_exact_head_only"],true);
+        assert_eq!(entities[0]["flags"]["any_exact_retained_only"],true);
+        assert_eq!(entities[0]["aliases"][1]["evidence"]["union_evidence"][0]["retained_evidence"][0]["endpoint_rounds"],
+            json!([1,2]));
+        assert_eq!(entities[1]["flags"]["any_exact_stream_overlap"],true);
+        let evidence = &entities[1]["aliases"][0]["evidence"]["union_evidence"][0];
+        assert_eq!(evidence["retained_count"],FUNNEL_EVIDENCE_LIMIT+1);
+        assert_eq!(evidence["retained_evidence"].as_array().unwrap().len(),FUNNEL_EVIDENCE_LIMIT);
+        assert_eq!(trace["entity_funnel"]["counts"]["entity_flags"]["any_exact_head_only"],1);
+        assert_eq!(trace["entity_funnel"]["counts"]["alias_flags"]["any_exact_retained_only"],1);
+    }
+
+    #[test]
+    fn gold_pair_trace_entity_funnel_cap_discard_and_kept_missing_inventory_cpu() {
+        let (example,config) = fixture();
+        let mut output = extraction(vec![endpoint(0,None,None)],Vec::new(),&[]);
+        captured_union(&mut output,vec![union_mention((14,18),Some(0.8),false,false),
+            union_mention((9,12),None,true,true)]);
+        let counts = output.mention_bank.as_mut().unwrap();
+        counts.capped_documents = 1; counts.dropped_entities = 1; counts.dropped_mentions = 1;
+        let trace = trace_document(&example,&output,&config).unwrap();
+        assert_eq!(trace["entity_funnel"]["entities"][0]["inventory_status"],"exact_union_selection_discarded");
+        assert_eq!(trace["entity_funnel"]["entities"][1]["inventory_status"],"kept_union_missing_final_inventory");
+        assert_eq!(only(&trace)["bucket"],"missing_inventory_endpoint","secondary funnel does not replace bucket precedence");
+        assert_eq!(only(&trace)["endpoint_reports"]["subject"]["any_exact_discarded_union"],true);
+        assert_eq!(only(&trace)["endpoint_reports"]["object"]["any_exact_kept_union"],true);
+        assert_eq!(trace["entity_funnel"]["counts"]["false_negative_triple_flags"]["any_endpoint_selection_discarded"],1);
+        assert_eq!(trace["entity_funnel"]["counts"]["false_negative_triple_flags"]["any_endpoint_kept_missing_final_inventory"],1);
+        assert_eq!(trace["entity_funnel"]["mention_bank_counts"]["capped_documents"],1);
+    }
+
+    #[test]
+    fn gold_pair_trace_entity_funnel_absent_streams_and_uncaptured_are_distinct_cpu() {
+        let (example,config) = fixture();
+        let mut output = extraction(vec![endpoint(0,None,None)],Vec::new(),&[]);
+        let uncaptured = trace_document(&example,&output,&config).unwrap();
+        assert_eq!(uncaptured["entity_funnel"]["entities"][0]["inventory_status"],"proposal_streams_not_captured");
+        captured_union(&mut output,Vec::new());
+        let captured = trace_document(&example,&output,&config).unwrap();
+        assert_eq!(captured["entity_funnel"]["entities"][0]["inventory_status"],"absent_from_both_captured_proposal_streams");
+        assert_eq!(captured["entity_funnel"]["raw_topk_preproposal"],"not_observable_in_existing_capture");
+        assert_eq!(captured["entity_funnel"]["counts"]["inventory_statuses"]["absent_from_both_captured_proposal_streams"],2);
+        assert_eq!(captured["counts"],uncaptured["counts"],"observability never changes scoring or existing outcome counts");
+    }
+
+    #[test]
+    fn gold_pair_trace_entity_funnel_wrong_boundary_nearest_never_counts_exact_cpu() {
+        let (example,config) = fixture();
+        let mut output = extraction(vec![endpoint(0,Some((1,4)),Some((9,12)))],
+            vec![(0,slot((1,4),(9,12),0))],&[(1,4),(9,12)]);
+        captured_union(&mut output,vec![union_mention((1,4),Some(0.9),false,true),
+            union_mention((13,18),Some(0.7),false,true),union_mention((9,12),None,true,true)]);
+        let trace = trace_document(&example,&output,&config).unwrap();
+        let entity = &trace["entity_funnel"]["entities"][0];
+        let nearest = &entity["nearest_wrong_boundary_candidate"];
+        assert_eq!(nearest["span"],json!([1,4]),"equal byte-error ties use observed span order");
+        assert_eq!(nearest["nearest_gold_alias"],json!([0,4]));
+        assert_eq!(nearest["overlap_bytes"],3);
+        assert_eq!(nearest["boundary_distance_bytes"],1);
+        assert_eq!(nearest["counts_as_gold_match"],false);
+        assert_eq!(nearest["observed_sources"]["head_matches"],1);
+        assert_eq!(nearest["observed_sources"]["output_entity_count"],1);
+        assert_eq!(nearest["observed_sources"]["terminal_query_endpoint_count"],1);
+        assert_eq!(entity["overlapping_wrong_boundary_candidate_count"],2);
+        assert_eq!(entity["flags"]["any_exact_raw_union"],false);
+        assert_eq!(entity["flags"]["final_inventory_exact"],false);
+        assert_eq!(trace["counts"]["score_exact"],json!([0,0,1]),"non-exact/unknown output is not a TP or FP");
+    }
+
+    #[test]
+    fn gold_pair_trace_entity_funnel_duplicate_multilabel_native_entities_once_cpu() {
+        let (mut example,config) = fixture();
+        example.gold.push(example.gold[0].clone());
+        let mut second = example.gold[0].clone(); second.label = 2; example.gold.push(second);
+        let mut duplicate_entity = example.record.entities[0].clone(); duplicate_entity.id = 2;
+        example.record.entities.push(duplicate_entity);
+        let mut duplicate_gold = example.gold[0].clone(); duplicate_gold.subject = 2; example.gold.push(duplicate_gold);
+        example.candidate_pairs.push((2,1));
+        let mut output = extraction(vec![endpoint(0,Some((14,18)),Some((9,12)))],
+            vec![(0,slot((14,18),(9,12),0))],&[(14,18),(9,12)]);
+        captured_union(&mut output,vec![union_mention((14,18),Some(0.8),false,true),
+            union_mention((9,12),None,true,true)]);
+        let trace = trace_document(&example,&output,&config).unwrap();
+        assert_eq!(trace["counts"]["score_exact"],json!([2,0,1]));
+        assert_eq!(trace["entity_funnel"]["counts"]["entities"],3,"shared aliases do not merge native entity identities");
+        assert_eq!(trace["entity_funnel"]["counts"]["aliases"],5,"aliases deduplicate within each entity, not across native identities");
+        assert_eq!(trace["entity_funnel"]["counts"]["gold_triples"],3,"duplicate positive triples deduplicate, multilabel triples remain distinct");
+        assert_eq!(trace["entity_funnel"]["entities"][0]["positive_gold_triple_count"],2);
+        assert_eq!(trace["entity_funnel"]["entities"][2]["positive_gold_triple_count"],1);
+        assert_eq!(trace["entity_funnel"]["counts"]["entity_flags"]["final_inventory_exact"],3,
+            "entity coverage is not multiplied by relation labels or duplicate annotations");
+    }
+
+    #[test]
+    fn gold_pair_trace_query_relation_summary_namespace_next_label_and_ties_cpu() {
+        let (example,mut config) = fixture();
+        config.ontology.labels.push("docred:P57".into());
+        let mut report = slot((0,4),(9,12),0);
+        report.distribution = vec![0.05,0.4,0.1,0.45]; report.predicate_id = "docred:P57".into();
+        let mut output = extraction(vec![endpoint(0,Some((0,4)),Some((9,12)))],vec![(0,report)],&[(0,4),(9,12)]);
+        let trace = trace_document(&example,&output,&config).unwrap();
+        let summary = &only(&trace)["candidate_queries"][0]["terminal_slot"]["raw_relation_summary"];
+        assert_eq!(summary["gold_rank"],2);
+        assert_eq!(summary["gold_namespace"],"redfm");
+        assert_eq!(summary["argmax"]["label"],"docred:P57");
+        assert_eq!(summary["argmax"]["same_namespace_as_gold"],false);
+        assert_eq!(summary["next_ranked"]["label"],"redfm:R");
+        assert_eq!(summary["best_different_namespace_positive"]["label_id"],3);
+        assert_eq!(trace["counts"]["score_exact"],json!([0,1,1]));
+        output.slots[0].distribution = vec![0.4,0.4,0.1,0.1];
+        let tied = trace_document(&example,&output,&config).unwrap();
+        let summary = &only(&tied)["candidate_queries"][0]["terminal_slot"]["raw_relation_summary"];
+        assert_eq!(summary["argmax"]["kind"],"no_relation");
+        assert!(summary["argmax"]["namespace"].is_null());
+        assert_eq!(summary["gold_rank"],2,"ontology-order ties include NR");
+        assert_eq!(summary["best_different_namespace_positive"]["rank"],4);
     }
 }
 

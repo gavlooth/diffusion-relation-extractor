@@ -4,13 +4,19 @@
 //!
 //! `production_gold_pair_trace` is a separate, read-only proposed-mode diagnostic. Required:
 //! `DRE_DIAG_WEIGHTS` (explicit pinned bundle) and `DRE_DIAG_REPORT` (new JSONL under `runs/exp/`).
-//! Optional: `DRE_DIAG_BASELINE_WEIGHTS`, `DRE_DIAG_STATE` (resume directory/JSON; defaults to weights),
-//! or `DRE_DIAG_OPTIONS` (actual ProductionOptions JSON, mutually exclusive with STATE).
-//! Options without an explicit `validation_per_shard` use two, not the unrelated native-216 referee.
-//! `DRE_DIAG_COUNT` defaults to eight distinct canonical record hashes; `DRE_DIAG_RECORD_HASHES`
-//! selects an exact comma-separated full-hash subset within that cap. Both checkpoints must have
-//! the same native-54 cohort and selected identities. Optional `DRE_DIAG_WEIGHTS_SHA256` and
-//! `DRE_DIAG_BASELINE_WEIGHTS_SHA256` pin the expected model bytes as well as reporting their SHA.
+//! Optional: `DRE_DIAG_BASELINE_WEIGHTS` (runs first), `DRE_DIAG_STATE` (resume directory/JSON;
+//! defaults to baseline weights when supplied, otherwise current weights), or `DRE_DIAG_OPTIONS`
+//! (actual ProductionOptions JSON, mutually exclusive with STATE). Options without an explicit
+//! `validation_per_shard` use two, not the unrelated native-216 referee.
+//! `DRE_DIAG_COUNT` defaults to eight distinct canonical record hashes. Setting it to 54 selects
+//! every native row in original loader order, including duplicates, and forbids RECORD_HASHES.
+//! Otherwise `DRE_DIAG_RECORD_HASHES` selects an exact comma-separated full-hash subset within
+//! that cap. Both checkpoints must retain ordered native/selected row identities and input bytes.
+//! Optional `DRE_DIAG_WEIGHTS_SHA256` and `DRE_DIAG_BASELINE_WEIGHTS_SHA256` pin model bytes.
+//! Full-54 step-9450 replay must match [TP,FP,FN]=[28,14,259], 287 gold triples. An explicit
+//! `DRE_DIAG_BASELINE_REFERENCE` JSON file may replace the baseline reference; its required keys
+//! are `optimizer_steps`, `gold_triples`, `score_exact` (three exact integers, no tolerance).
+//! A failed reconciliation preserves the summary/expected/actual JSONL and stops before current.
 //! The CUDA byte-limit/reserve environment is inherited unchanged. No optimizer, autodiff,
 //! training-state writes, threshold replay, provided mode, checked data, or test data is used.
 use super::*;
@@ -515,6 +521,8 @@ impl GoldPairTraceCounts {
         if counts.gold_triples != counts.recovered + counts.false_negatives
             || counts.score_exact[0] != counts.recovered
             || counts.score_exact[2] != counts.false_negatives
+            || counts.buckets.get("recovered").copied().unwrap_or(0) != counts.recovered
+            || counts.legacy_buckets.get("recovered").copied().unwrap_or(0) != counts.recovered
             || counts.buckets.values().sum::<u64>() != counts.gold_triples
             || counts.legacy_buckets.values().sum::<u64>() != counts.gold_triples
             || counts.furthest_stages.values().sum::<u64>() != counts.gold_triples {
@@ -535,8 +543,79 @@ impl GoldPairTraceCounts {
     }
 }
 
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct GoldPairTraceRowIdentity<'a> {
+    native_row_index: usize,
+    record_sha256: &'a str,
+    hash_occurrence: usize,
+}
+
+fn gold_pair_trace_row_identities(hashes: &[String]) -> Vec<GoldPairTraceRowIdentity<'_>> {
+    let mut occurrences = std::collections::HashMap::new();
+    hashes.iter().enumerate().map(|(native_row_index, hash)| {
+        let occurrence = occurrences.entry(hash.as_str()).or_insert(0);
+        *occurrence += 1;
+        GoldPairTraceRowIdentity { native_row_index, record_sha256: hash, hash_occurrence: *occurrence }
+    }).collect()
+}
+
+fn gold_pair_trace_fingerprint(rows: &[GoldPairTraceRowIdentity<'_>], selected: &[usize],
+    tokenizer_model_sha256: &str, shards: &Value) -> Value {
+    json!({"native_row_identities":rows,
+        "selected_row_identities":selected.iter().map(|&index| &rows[index]).collect::<Vec<_>>(),
+        "tokenizer_model_sha256":tokenizer_model_sha256,"native_validation_shards":shards})
+}
+
+fn gold_pair_trace_reconcile_fingerprint(expected: &Value, actual: &Value) -> Result<(), String> {
+    for key in ["native_row_identities", "selected_row_identities", "tokenizer_model_sha256", "native_validation_shards"] {
+        if expected[key] != actual[key] {
+            return Err(format!("checkpoint comparison changed {key}; row order, duplicate exposure and input bytes must remain identical"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GoldPairTraceReference {
+    optimizer_steps: usize,
+    gold_triples: u64,
+    score_exact: [u64; 3],
+}
+
+const GOLD_PAIR_TRACE_9450_REFERENCE: GoldPairTraceReference = GoldPairTraceReference {
+    optimizer_steps: 9450, gold_triples: 287, score_exact: [28, 14, 259],
+};
+
+fn gold_pair_trace_reconcile_counts(counts: &GoldPairTraceCounts, optimizer_steps: usize,
+    reference: &GoldPairTraceReference) -> Result<(), String> {
+    if optimizer_steps != reference.optimizer_steps {
+        return Err(format!("reference step {} differs from replay step {optimizer_steps}", reference.optimizer_steps));
+    }
+    if reference.score_exact[0].checked_add(reference.score_exact[2]) != Some(reference.gold_triples) {
+        return Err("reference gold_triples must equal TP + FN".into());
+    }
+    if counts.score_exact != reference.score_exact || counts.gold_triples != reference.gold_triples {
+        return Err(format!("exact replay counts differ: expected {:?} with {} gold triples, observed {:?} with {}; drift is not an inference-cause attribution",
+            reference.score_exact, reference.gold_triples, counts.score_exact, counts.gold_triples));
+    }
+    Ok(())
+}
+
+fn gold_pair_trace_metrics(counts: &GoldPairTraceCounts) -> Value {
+    let [tp, fp, fn_] = counts.score_exact;
+    let ratio = |n: u64, d: u64| if d == 0 { 0.0 } else { n as f64 / d as f64 };
+    json!({"precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),"f1":ratio(2*tp,2*tp+fp+fn_)})
+}
+
 fn gold_pair_trace_selection(hashes: &[String], limit: usize, explicit: Option<&str>) -> Result<Vec<usize>, String> {
     if limit == 0 { return Err("DRE_DIAG_COUNT must be positive".into()); }
+    if limit == hashes.len() {
+        if explicit.is_some() {
+            return Err("full native-row mode (DRE_DIAG_COUNT equals native rows) cannot combine with DRE_DIAG_RECORD_HASHES".into());
+        }
+        return Ok((0..hashes.len()).collect());
+    }
     let mut ordered: Vec<_> = hashes.iter().enumerate().collect();
     ordered.sort_unstable_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(&b.0)));
     ordered.dedup_by(|a, b| a.1 == b.1);
@@ -606,12 +685,24 @@ fn gold_pair_trace_digest(value: &Value) -> Result<String, String> {
         &serde_json::to_vec(value).map_err(|error| error.to_string())?)))
 }
 
+fn gold_pair_trace_shards(loader: &LoaderConfig) -> Result<Value, String> {
+    use super::super::checkpoint_bundle::checksum;
+    let mut shards = Vec::new();
+    for (path, source, language) in super::super::production_data::prepared_paths(&loader.prepared_root, "validation")? {
+        let path = std::fs::canonicalize(path).map_err(|error| error.to_string())?;
+        shards.push(json!({"path":path,"source":source,"language":language,"split":"validation",
+            "bytes":std::fs::metadata(&path).map_err(|error| error.to_string())?.len(),
+            "sha256":checksum(&path).map_err(|error| error.to_string())?}));
+    }
+    Ok(json!(shards))
+}
+
 fn gold_pair_trace_checkpoint(
     role: &str, weights: &Path, expected_sha256: Option<&str>, input: &LoaderConfig,
     per_shard: usize, source: &Value, limit: usize, explicit: Option<&str>,
-    reference: Option<&Value>, out: &mut File,
+    cohort_reference: Option<&Value>, counts_reference: Option<&GoldPairTraceReference>, out: &mut File,
 ) -> Result<(Value, Value), String> {
-    use super::super::checkpoint_bundle::{MANIFEST_FILE, WEIGHTS_FILE, checksum};
+    use super::super::checkpoint_bundle::{CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE, checksum};
     use super::super::production_data::fixed_native_validation;
     use super::super::production_recovery::document_identity;
     let started = Instant::now();
@@ -639,6 +730,9 @@ fn gold_pair_trace_checkpoint(
     let checkpoint = json!({"role":role,"weights":weights,"model_sha256":model_sha256,
         "manifest_sha256":checksum(&weights.join(MANIFEST_FILE)).map_err(|error|error.to_string())?,
         "phase":bundle.manifest.phase,"optimizer_steps":bundle.manifest.optimizer_steps,"resume":resume,
+        "config_sha256":checksum(&weights.join(CONFIG_FILE)).map_err(|error|error.to_string())?,
+        "tokenizer_config_sha256":checksum(&weights.join(TOKENIZER_CONFIG_FILE)).map_err(|error|error.to_string())?,
+        "ablation_switches":bundle.manifest.ablation_switches,
         "tokenizer_model_sha256":bundle.config.text.tokenizer_model_sha256,
         "proposal_sampling_seed":bundle.config.train.sampling_seed,
         "posterior_policy_sha256":crate::eval::calibration::posterior_policy_sha256(&bundle.config)});
@@ -647,6 +741,7 @@ fn gold_pair_trace_checkpoint(
     if loader.max_tokens != bundle.config.encoder.max_tokens || per_shard == 0 {
         return Err("actual validation loader token limit/per-shard count differs from supported native cohort".into());
     }
+    let shards = gold_pair_trace_shards(&loader)?;
     let validation = fixed_native_validation(&loader, &bundle.config.ontology, per_shard)?;
     let examples = validation.examples;
     if examples.len() != 54 || examples.iter().any(|example| example.record.split != "validation") {
@@ -656,26 +751,35 @@ fn gold_pair_trace_checkpoint(
     let hashes: Vec<_> = examples.iter().map(document_identity).collect();
     let selected = gold_pair_trace_selection(&hashes, limit, explicit)?;
     let selected_hashes: Vec<_> = selected.iter().map(|&index| hashes[index].as_str()).collect();
-    let mut canonical_hashes: Vec<_> = hashes.iter().map(String::as_str).collect();
-    canonical_hashes.sort_unstable();
-    let fingerprint = json!({"native_record_sha256s":canonical_hashes,"selected_record_sha256s":selected_hashes,
-        "tokenizer_model_sha256":bundle.config.text.tokenizer_model_sha256});
-    if reference.is_some_and(|previous| previous != &fingerprint) {
-        return Err("checkpoint comparison changed native cohort, selected record identities, or tokenizer bytes".into());
+    let rows = gold_pair_trace_row_identities(&hashes);
+    let full_native_rows = limit == examples.len();
+    let fingerprint = gold_pair_trace_fingerprint(&rows, &selected, &bundle.config.text.tokenizer_model_sha256, &shards);
+    if let Some(previous) = cohort_reference {
+        if let Err(error) = gold_pair_trace_reconcile_fingerprint(previous, &fingerprint) {
+            log(out, json!({"kind":"gold_pair_trace_cohort_mismatch","checkpoint":checkpoint,
+                "expected":previous,"actual":fingerprint,"replay_reconciled":false,"error":error}))?;
+            return Err(error);
+        }
     }
-    let native_sha256 = gold_pair_trace_digest(&fingerprint["native_record_sha256s"])?;
-    let subset_sha256 = gold_pair_trace_digest(&fingerprint["selected_record_sha256s"])?;
+    let native_sha256 = gold_pair_trace_digest(&fingerprint["native_row_identities"])?;
+    let subset_sha256 = gold_pair_trace_digest(&fingerprint["selected_row_identities"])?;
     let cohort = json!({"native_documents":examples.len(),"unique_native_record_hashes":hashes.iter().collect::<HashSet<_>>().len(),
         "validation_per_shard":per_shard,"loader_seed":loader.seed,"native_sha256":native_sha256,
+        "native_row_order":"unchanged fixed_native_validation loader order; no sorting or deduplication in full mode",
+        "hash_occurrence_base":1,"native_row_index_base":0,"fingerprint_sha256":gold_pair_trace_digest(&fingerprint)?,
         "native_selection_seed_source":"actual_production_loader_config",
-        "subset_sha256":subset_sha256,"selected_record_sha256s":selected_hashes,"documents":selected.len(),
-        "selection":if explicit.is_some(){"explicit_full_record_hashes_sorted_canonically"}else{"lowest_distinct_canonical_record_sha256"},
+        "subset_sha256":subset_sha256,"selected_record_sha256s":selected_hashes,
+        "selected_row_identities":fingerprint["selected_row_identities"],"documents":selected.len(),
+        "selection":if full_native_rows {"all_native_rows_original_order_with_duplicates"}
+            else if explicit.is_some() {"explicit_full_record_hashes_sorted_canonically"}
+            else {"lowest_distinct_canonical_record_sha256"},
         "split":"validation","checked_data_opened":false,"test_data_opened":false,"skipped":validation.skipped});
     log(out, json!({"kind":"gold_pair_trace_checkpoint_begin","checkpoint":checkpoint,"cohort":cohort,
         "cohort_source":source,"actual_loader_config":loader,"device_seed":crate::eval::modes::COHORT_SEED,
-        "device_seed_controls_cohort":false,
-        "native_record_identities":examples.iter().zip(&hashes).map(|(example,hash)|json!({
-            "record_sha256":hash,"id":example.record.id,"source":example.record.source,"language":example.record.language,
+        "device_seed_controls_cohort":false,"native_validation_shards":shards,
+        "native_record_identities":examples.iter().zip(&rows).map(|(example,row)|json!({
+            "native_row_index":row.native_row_index,"record_sha256":row.record_sha256,"hash_occurrence":row.hash_occurrence,
+            "id":example.record.id,"source":example.record.source,"language":example.record.language,
             "tokens":example.tokenized.len(),"candidate_pairs":example.candidate_pairs.len()})).collect::<Vec<_>>(),
         "startup_seconds":started.elapsed().as_secs_f64(),"mode":"proposed_entities",
         "execution":"one plain-device valid-mode model; one document at a time; native extraction and cached round readouts",
@@ -691,7 +795,9 @@ fn gold_pair_trace_checkpoint(
     let mut trace_seconds = 0.0;
     for (position, &index) in selected.iter().enumerate() {
         let example = &examples[index];
-        let identity = json!({"record_sha256":hashes[index],"id":example.record.id,"source":example.record.source,
+        let row = &rows[index];
+        let identity = json!({"native_row_index":row.native_row_index,"hash_occurrence":row.hash_occurrence,
+            "record_sha256":row.record_sha256,"id":example.record.id,"source":example.record.source,
             "language":example.record.language,"split":example.record.split,"tokens":example.tokenized.len(),
             "source_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes()))});
         log(out, json!({"kind":"gold_pair_trace_document_begin","checkpoint":checkpoint,"cohort":cohort,
@@ -710,9 +816,26 @@ fn gold_pair_trace_checkpoint(
             "document_index":position,"identity":identity,"extraction_seconds":infer_seconds,
             "trace_seconds":cpu_seconds,"document_seconds":document_started.elapsed().as_secs_f64(),"trace":trace}))?;
     }
-    let summary = json!({"checkpoint":checkpoint,"cohort":cohort,"counts":total,
+    let builtin_reference = GOLD_PAIR_TRACE_9450_REFERENCE;
+    let reference = counts_reference.or_else(||
+        (full_native_rows && bundle.manifest.optimizer_steps == 9450).then_some(&builtin_reference));
+    let reconciliation = reference.map(|reference|
+        gold_pair_trace_reconcile_counts(&total, bundle.manifest.optimizer_steps, reference));
+    let summary = json!({"checkpoint":checkpoint,"cohort":cohort,"counts":total,"metrics":gold_pair_trace_metrics(&total),
+        "metric_definitions":{"score_exact":"[TP,FP,FN], same modes::score as production validation",
+            "gold_triples":"sum of deduplicated positive native (subject,object,label) triples within each row; repeated rows count again",
+            "micro_aggregation":"sum per-row counts, then precision=TP/(TP+FP), recall=TP/(TP+FN), F1=2TP/(2TP+FP+FN); zero denominator gives zero",
+            "source_coverage":"only released source-rated candidate pairs; unknown outputs are unscored, not false positives",
+            "legacy_buckets":"recovered plus missing_span/wrong_boundary_or_no_answer/wrong_relation partition all gold triples; latter three partition FN"},
+        "replay_reconciliation":{"expected":reference,"actual":{"optimizer_steps":bundle.manifest.optimizer_steps,
+                "gold_triples":total.gold_triples,"score_exact":total.score_exact},
+            "reference_source":if counts_reference.is_some() {"explicit_DRE_DIAG_BASELINE_REFERENCE"}
+                else if reference.is_some() {"recorded_native54_step9450"} else {"not_requested"},
+            "replay_reconciled":reconciliation.as_ref().map(Result::is_ok),
+            "exact_match_required":reference.is_some(),"drift_cause":"not_attributed"},
         "extraction_seconds":extraction_seconds,"trace_seconds":trace_seconds,"wall_seconds":started.elapsed().as_secs_f64()});
     log(out, json!({"kind":"gold_pair_trace_checkpoint_summary","summary":summary}))?;
+    if let Some(result) = reconciliation { result?; }
     Ok((fingerprint, summary))
 }
 
@@ -739,23 +862,38 @@ fn production_gold_pair_trace() -> Result<(), String> {
         let baseline = std::env::var_os("DRE_DIAG_BASELINE_WEIGHTS").map(PathBuf::from);
         let expected = std::env::var("DRE_DIAG_WEIGHTS_SHA256").ok();
         let baseline_expected = std::env::var("DRE_DIAG_BASELINE_WEIGHTS_SHA256").ok();
-        let (loader, per_shard, source) = gold_pair_trace_cohort_input(&weights)?;
+        let baseline_reference_path = std::env::var_os("DRE_DIAG_BASELINE_REFERENCE").map(PathBuf::from);
+        let (loader, per_shard, source) = gold_pair_trace_cohort_input(baseline.as_deref().unwrap_or(weights.as_path()))?;
         std::fs::create_dir_all(report.parent().ok_or("report has no parent")?).map_err(|error| error.to_string())?;
         let mut out = OpenOptions::new().write(true).create_new(true).open(&report).map_err(|error| error.to_string())?;
         let started = Instant::now();
-        log(&mut out, json!({"kind":"gold_pair_trace_begin","report_schema_version":1,"weights":weights,"baseline_weights":baseline,
+        log(&mut out, json!({"kind":"gold_pair_trace_begin","report_schema_version":2,"weights":weights,"baseline_weights":baseline,
+            "baseline_reference_path":baseline_reference_path,"checkpoint_order":"baseline_then_current_when_supplied",
             "document_limit":limit,"requested_record_hashes":explicit,"cohort_source":source,
             "mode":"proposed_entities","policy":"diagnosis only; no optimizer/autodiff/training-state writes; no threshold replay or gold-conditioned forward"}))?;
         let result = (|| {
-            let (fingerprint, current) = gold_pair_trace_checkpoint("current", &weights, expected.as_deref(),
-                &loader, per_shard, &source, limit, explicit.as_deref(), None, &mut out)?;
-            let mut summaries = vec![current];
-            if let Some(baseline) = baseline {
-                // The prior function owns and drops the complete model before another bundle is loaded.
-                let (_, summary) = gold_pair_trace_checkpoint("baseline", &baseline, baseline_expected.as_deref(),
-                    &loader, per_shard, &source, limit, explicit.as_deref(), Some(&fingerprint), &mut out)?;
+            let baseline_reference = if let Some(path) = baseline_reference_path.as_deref() {
+                if baseline.is_none() { return Err("DRE_DIAG_BASELINE_REFERENCE requires DRE_DIAG_BASELINE_WEIGHTS".into()); }
+                let reference: GoldPairTraceReference = serde_json::from_slice(
+                    &std::fs::read(path).map_err(|error| error.to_string())?).map_err(|error| format!("baseline reference: {error}"))?;
+                log(&mut out, json!({"kind":"gold_pair_trace_reference","path":path,"expected":reference,
+                    "sha256":super::super::checkpoint_bundle::checksum(path).map_err(|error| error.to_string())?,
+                    "policy":"explicit exact reference replaces recorded baseline counts; no tolerance or automatic fallback"}))?;
+                Some(reference)
+            } else { None };
+            let mut fingerprint = None;
+            let mut summaries = Vec::with_capacity(if baseline.is_some() { 2 } else { 1 });
+            if let Some(baseline) = baseline.as_deref() {
+                let (identity, summary) = gold_pair_trace_checkpoint("baseline", baseline, baseline_expected.as_deref(),
+                    &loader, per_shard, &source, limit, explicit.as_deref(), None, baseline_reference.as_ref(), &mut out)?;
+                fingerprint = Some(identity);
                 summaries.push(summary);
             }
+            // The completed baseline call drops its complete model and reconciles its summary
+            // before this call can load or execute current weights.
+            let (_, current) = gold_pair_trace_checkpoint("current", &weights, expected.as_deref(),
+                &loader, per_shard, &source, limit, explicit.as_deref(), fingerprint.as_ref(), None, &mut out)?;
+            summaries.push(current);
             Ok::<_, String>(summaries)
         })();
         match result {
@@ -785,7 +923,59 @@ fn production_gold_pair_trace_selection_is_checkpoint_independent_cpu() {
     }
     assert!(gold_pair_trace_selection(&hashes, 1, Some(&explicit)).is_err());
     assert!(gold_pair_trace_selection(&hashes, 0, None).is_err());
-    assert!(gold_pair_trace_selection(&hashes, 5, None).is_err());
+    assert!(gold_pair_trace_selection(&hashes, 6, None).is_err());
+}
+
+#[test]
+fn production_gold_pair_trace_full54_preserves_duplicate_rows_and_native_order_cpu() {
+    let hashes: Vec<_> = (0..54).map(|index| format!("{:064x}", if index == 37 { 5 } else { index + 1 })).collect();
+    assert_eq!(hashes.iter().collect::<HashSet<_>>().len(), 53);
+    let selected = gold_pair_trace_selection(&hashes, 54, None).unwrap();
+    assert_eq!(selected, (0..54).collect::<Vec<_>>());
+    let rows = gold_pair_trace_row_identities(&hashes);
+    assert_eq!(rows[4].record_sha256, rows[37].record_sha256);
+    assert_eq!((rows[4].native_row_index, rows[4].hash_occurrence), (4, 1));
+    assert_eq!((rows[37].native_row_index, rows[37].hash_occurrence), (37, 2));
+    assert!(rows.iter().enumerate().all(|(index, row)| row.native_row_index == index));
+    assert!(gold_pair_trace_selection(&hashes, 54, Some(&hashes[0])).is_err());
+    let subset = gold_pair_trace_selection(&hashes, 8, None).unwrap();
+    assert_eq!(subset, (0..8).collect::<Vec<_>>(), "legacy eight-hash mode still deduplicates before its cap");
+    assert!(!subset.contains(&37));
+    let requested = format!("{},{}", hashes[37], hashes[53]);
+    assert_eq!(gold_pair_trace_selection(&hashes, 8, Some(&requested)).unwrap(), vec![4, 53]);
+}
+
+#[test]
+fn production_gold_pair_trace_fingerprint_rejects_missing_extra_changed_or_reordered_rows_cpu() {
+    let hash = |value: usize| format!("{value:064x}");
+    let hashes = vec![hash(9), hash(2), hash(5), hash(2), hash(1)];
+    let selected = gold_pair_trace_selection(&hashes, hashes.len(), None).unwrap();
+    let shards = json!([{"path":"native/validation.jsonl","sha256":"fixed-shard-bytes"}]);
+    let reference = gold_pair_trace_fingerprint(&gold_pair_trace_row_identities(&hashes), &selected, "tokenizer", &shards);
+    gold_pair_trace_reconcile_fingerprint(&reference, &reference).unwrap();
+    let mut missing = hashes.clone(); missing.remove(1);
+    let mut extra = hashes.clone(); extra.push(hash(6));
+    let mut changed = hashes.clone(); changed[2] = hash(7);
+    let mut reordered = hashes.clone(); reordered.swap(0, 4);
+    for alternative in [missing, extra, changed, reordered] {
+        let selection = gold_pair_trace_selection(&alternative, alternative.len(), None).unwrap();
+        let actual = gold_pair_trace_fingerprint(&gold_pair_trace_row_identities(&alternative), &selection, "tokenizer", &shards);
+        assert!(gold_pair_trace_reconcile_fingerprint(&reference, &actual).is_err());
+        assert_ne!(gold_pair_trace_digest(&reference).unwrap(), gold_pair_trace_digest(&actual).unwrap());
+    }
+    for selection in [vec![0, 1, 2, 4], vec![4, 3, 2, 1, 0]] {
+        let actual = gold_pair_trace_fingerprint(&gold_pair_trace_row_identities(&hashes), &selection, "tokenizer", &shards);
+        assert!(gold_pair_trace_reconcile_fingerprint(&reference, &actual).is_err());
+    }
+    let mut changed_occurrence = reference.clone();
+    changed_occurrence["native_row_identities"][3]["hash_occurrence"] = json!(1);
+    assert!(gold_pair_trace_reconcile_fingerprint(&reference, &changed_occurrence).is_err());
+    let mut changed_shards = shards.clone();
+    changed_shards[0]["sha256"] = json!("different-shard-bytes");
+    for (tokenizer, input_shards) in [("different-tokenizer", &shards), ("tokenizer", &changed_shards)] {
+        let actual = gold_pair_trace_fingerprint(&gold_pair_trace_row_identities(&hashes), &selected, tokenizer, input_shards);
+        assert!(gold_pair_trace_reconcile_fingerprint(&reference, &actual).is_err());
+    }
 }
 
 
@@ -806,6 +996,50 @@ fn production_gold_pair_trace_counts_aggregate_exact_triples_cpu() {
     invalid["counts"]["false_negatives"] = json!(1);
     assert!(totals.add_document(&invalid).is_err());
     assert_eq!(totals.gold_triples, 6, "malformed counts must not partially update totals");
+}
+
+#[test]
+fn production_gold_pair_trace_native54_reconciles_287_gold_with_duplicate_row_weight_cpu() {
+    let hashes: Vec<_> = (0..54).map(|index| format!("{:064x}", if index == 1 { 0 } else { index })).collect();
+    let rows = gold_pair_trace_row_identities(&hashes);
+    let selected = gold_pair_trace_selection(&hashes, 54, None).unwrap();
+    let mut totals = GoldPairTraceCounts::default();
+    let mut deduplicated = GoldPairTraceCounts::default();
+    for index in selected {
+        let gold = if index < 17 { 6u64 } else { 5 };
+        let tp = u64::from(index < 28);
+        let fp = u64::from(index < 14);
+        let missed = gold - tp;
+        let document = json!({"counts":{"gold_triples":gold,"recovered":tp,"false_negatives":missed,
+            "score_exact":[tp,fp,missed],"buckets":{"recovered":tp,"retained_wrong_relation":missed},
+            "legacy_buckets":{"recovered":tp,"missing_span":0,"wrong_boundary_or_no_answer":0,"wrong_relation":missed},
+            "furthest_stages":{"recovered":tp,"endpoint_pair_selected":missed}}});
+        totals.add_document(&document).unwrap();
+        if rows[index].hash_occurrence == 1 { deduplicated.add_document(&document).unwrap(); }
+    }
+    assert_eq!(totals.gold_triples, 287);
+    assert_eq!(totals.score_exact, [28, 14, 259]);
+    assert_eq!(totals.legacy_buckets["recovered"], 28);
+    assert_eq!(totals.legacy_buckets["wrong_relation"], 259);
+    assert_eq!(gold_pair_trace_metrics(&totals)["f1"], json!(0.1702127659574468));
+    gold_pair_trace_reconcile_counts(&totals, 9450, &GOLD_PAIR_TRACE_9450_REFERENCE).unwrap();
+    assert_eq!(deduplicated.gold_triples, 281);
+    assert_eq!(deduplicated.score_exact, [27, 13, 254]);
+    assert!(gold_pair_trace_reconcile_counts(&deduplicated, 9450, &GOLD_PAIR_TRACE_9450_REFERENCE).is_err());
+    assert!(gold_pair_trace_reconcile_counts(&totals, 9786, &GOLD_PAIR_TRACE_9450_REFERENCE).is_err());
+    for field in 0..3 {
+        totals.score_exact[field] += 1;
+        assert!(gold_pair_trace_reconcile_counts(&totals, 9450, &GOLD_PAIR_TRACE_9450_REFERENCE).is_err());
+        totals.score_exact[field] -= 1;
+    }
+    totals.gold_triples -= 1;
+    assert!(gold_pair_trace_reconcile_counts(&totals, 9450, &GOLD_PAIR_TRACE_9450_REFERENCE).is_err());
+    totals.gold_triples += 1;
+    totals.score_exact[1] += 1;
+    let explicit_reference = GoldPairTraceReference { optimizer_steps: 9450, gold_triples: 287, score_exact: [28, 15, 259] };
+    gold_pair_trace_reconcile_counts(&totals, 9450, &explicit_reference).unwrap();
+    let inconsistent_reference = GoldPairTraceReference { gold_triples: 288, ..explicit_reference };
+    assert!(gold_pair_trace_reconcile_counts(&totals, 9450, &inconsistent_reference).is_err());
 }
 
 

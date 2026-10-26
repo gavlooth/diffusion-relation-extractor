@@ -267,7 +267,7 @@ fn children(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn prepared_paths(root: &Path, split: &str) -> Result<Vec<(PathBuf, String, String)>> {
+pub(super) fn prepared_paths(root: &Path, split: &str) -> Result<Vec<(PathBuf, String, String)>> {
     let mut paths = Vec::new();
     for (source, _) in SOURCES {
         let source_root = root.join(source);
