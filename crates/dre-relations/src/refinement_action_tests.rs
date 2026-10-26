@@ -1,0 +1,144 @@
+//! Consumer tests on the real recurrent denoiser, exact posterior and sampled actions.
+use super::*;
+
+fn linear_action_feature(model:&mut AnnotationDenoiser,spans:bool,feature:usize,scale:f32,offset:f32,decision_bias:f32,device:&Device) {
+    let input=model.refinement_actions.projection.weight.dims()[0];
+    let mut weights=vec![0.0;input*32];weights[feature*32]=scale;
+    model.refinement_actions.projection.weight=Param::from_tensor(Tensor::from_data(TensorData::new(weights,[input,32]),device));
+    let mut bias=vec![0.0;32];bias[0]=offset;
+    model.refinement_actions.projection.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(bias,[32]),device)));
+    let head=if spans {&mut model.refinement_actions.span}else{&mut model.refinement_actions.relation};
+    let mut weights=vec![0.0;64];weights[1]=10.0;
+    head.weight=Param::from_tensor(Tensor::from_data(TensorData::new(weights,[32,2]),device));
+    head.bias=Some(Param::from_tensor(Tensor::from_floats([decision_bias,0.0],device)));
+}
+
+fn posterior_change_draw(first:&[f32],later:&[f32])->(f32,usize) {
+    let mut boundaries=vec![0.0f32,1.0];
+    for distribution in [first,later] {let mut cdf=0.0;for &probability in distribution {cdf+=probability;boundaries.push(cdf.min(1.0));}}
+    boundaries.sort_by(f32::total_cmp);boundaries.dedup();
+    let label=|distribution:&[f32],uniform:f32| {let mut cdf=0.0;for (label,&probability) in distribution.iter().enumerate() {
+        cdf+=probability;if uniform<cdf {return label;}
+    }distribution.len()-1};
+    for pair in boundaries.windows(2) {
+        let uniform=(pair[0]+pair[1])*0.5;let old=label(first,uniform);let new=label(later,uniform);
+        if old!=new&&later[new]>first[new] {return (uniform,new);}
+    }
+    panic!("the real recurrent calls must expose an improving sampled relation alternative")
+}
+
+fn deferred_relation_episode(device:&Device)->(Fixture,ScheduledPointerOutput,usize) {
+    device.seed(88371);let mut f=fixture(device);
+    // The configured learned output reads the existing global-call feature. No
+    // readiness branch or dependence cutoff is added to the execution path.
+    linear_action_feature(&mut f.model,false,2+8,1.0,0.0,1.5,device);
+    let domains=RelationDomains::all(&f.plan,3,0,device);
+    let initial=PointerState::initial(&f.context,&observations()).unwrap();
+    let state=SoftState::initial(&f.plan,&f.slots,3,None,device);
+    let supplied=initial.circuit_evidence(&f.slots.slot_valid);let tables=f.model.joint_circuit.endpoint_tables(&f.context);
+    let draws=uniforms(device,10);let action_draws=action_uniforms(device,10);
+    let mut commit=CommitState::empty(2,2,device);
+    let first=f.model.step_pointer_committed(&f.pairs,&f.cache,&f.slots,&state,&initial,&f.context,&commit,1);
+    let first=refinement_transition_window(&state,&initial,first,&mut commit,&f.context,&domains,&f.model,&tables,&supplied,
+        &f.schedule,0,&f.slots.slot_valid,0,&draws[0],&action_draws[0],false,RefinementWindow::full(10));
+    assert_eq!(first.committed.clone().int().sum().into_scalar::<i64>(),0);
+    let later=f.model.step_pointer_committed(&f.pairs,&f.cache,&f.slots,&first.annotations,&first.pointers,&f.context,&commit,1);
+    let later=refinement_transition_window(&first.annotations,&first.pointers,later,&mut commit,&f.context,&domains,&f.model,&tables,&supplied,
+        &f.schedule,0,&f.slots.slot_valid,1,&draws[1],&action_draws[1],false,RefinementWindow::full(10));
+    let first_probability=host(&first.policy_relation);let later_probability=host(&later.policy_relation);
+    let (uniform,label)=posterior_change_draw(&first_probability[3..6],&later_probability[3..6]);
+    let draws=(0..10).map(|_|Tensor::full([2,2,5],uniform,device)).collect::<Vec<_>>();
+    let source_before=host(&f.context.h_final);let offsets_before=f.context.token_offsets.clone();
+    let episode=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,Some(&initial),
+        &f.schedule,0,RefinementWindow::full(10),&draws,&action_draws,None,|_|{});
+    assert_eq!(host(&f.context.h_final),source_before);assert_eq!(f.context.token_offsets,offsets_before);
+    assert_eq!(episode.output.pointers.host_observations(),initial.host_observations());
+    (f,episode,label)
+}
+
+#[test]
+fn learned_action_defers_zero_dependence_and_commits_improved_real_proposal_cpu() {
+    let (f,episode,label)=deferred_relation_episode(&Device::ndarray());
+    assert_eq!(episode.rounds.len(),2);assert_eq!(episode.slot_steps,vec![2,2,0,0]);
+    let first=&episode.rounds[0];let later=&episode.rounds[1];
+    assert_eq!(host(&first.dependence)[5],0.0,"singleton dependence cannot force readiness");
+    assert!(!first.commit.known.clone().to_data().try_to_vec_as::<bool>().unwrap()[5]);
+    assert_ne!(ints(&first.proposals)[5] as usize,label);
+    assert_eq!(ints(&episode.commit.values)[5] as usize,label);
+    assert_eq!(ints(&episode.commit.rounds)[5],2);
+    assert_eq!(later.forced.clone().int().sum().into_scalar::<i64>(),0);
+    assert!(episode.output.steps<=f.schedule.steps);
+}
+
+#[test]
+fn actual_sampled_action_objective_has_gradients_and_unknown_documents_are_masked_cpu() {
+    let device=Device::ndarray().autodiff();
+    let (f,episode,label)=deferred_relation_episode(&device);
+    let mut supervision=vec![crate::training::query::QuerySupervision::default();4];
+    supervision[1]=crate::training::query::QuerySupervision {labels:vec![label],relation_weight:1.0,..Default::default()};
+    let targets=crate::training::RelationTargets::from_queries(&f.plan,&supervision,3,0);
+    let records=episode.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
+    let loss=crate::refinement_action::trajectory_loss(&records,&f.plan,&targets,&episode.commit,0.01,0.5);
+    assert_eq!(loss.known_documents,1);assert!(loss.compute>0.0);
+    let gradients=(loss.policy+loss.baseline).backward();
+    let gradient=f.model.refinement_actions.relation.weight.val().grad(&gradients).unwrap();
+    assert!(host(&gradient).iter().any(|value|value.abs()>1e-7));
+    let baseline=f.model.refinement_actions.relation_baseline.weight.val().grad(&gradients).unwrap();
+    assert!(host(&baseline).iter().any(|value|value.abs()>1e-7));
+    let (f,episode,_)=deferred_relation_episode(&device);
+    let targets=crate::training::RelationTargets::from_queries(&f.plan,&vec![Default::default();4],3,0);
+    let records=episode.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
+    let loss=crate::refinement_action::trajectory_loss(&records,&f.plan,&targets,&episode.commit,0.01,0.5);
+    assert_eq!(loss.known_documents,0);assert_eq!(host(&(loss.policy.clone()+loss.baseline.clone())),vec![0.0]);
+    let gradients=(loss.policy+loss.baseline).backward();
+    for parameter in [&f.model.refinement_actions.relation.weight,&f.model.refinement_actions.relation_baseline.weight] {
+        assert!(parameter.val().grad(&gradients).is_none_or(|gradient|host(&gradient).iter().all(|&value|value==0.0)));
+    }
+}
+
+#[test]
+fn learned_document_actions_are_independent_of_other_document_waiting_cpu() {
+    let device=Device::ndarray();device.seed(99157);let mut f=fixture(&device);
+    let initial=PointerState::masked(&f.context);let state=SoftState::initial(&f.plan,&f.slots,3,None,&device);
+    let output=f.model.step_pointer_committed(&f.pairs,&f.cache,&f.slots,&state,&initial,&f.context,&CommitState::empty(2,2,&device),1);
+    let hidden=host(&output.hidden);
+    let feature=(0..2).max_by(|&a,&b|(hidden[a]-hidden[2+a]).abs().total_cmp(&(hidden[b]-hidden[2+b]).abs())).unwrap();
+    let sign=if hidden[2+feature]>hidden[feature] {1.0}else{-1.0};
+    let left=hidden[feature]*sign;let right=hidden[2+feature]*sign;assert!(right>left);
+    let offset=1.0-left.min(right).min(0.0);let midpoint=(left+right)*0.5+offset;
+    linear_action_feature(&mut f.model,true,feature,sign,offset,10.0*midpoint,&device);
+    let domains=RelationDomains::all(&f.plan,3,0,&device);let draws=uniforms(&device,9);let action_draws=action_uniforms(&device,9);
+    let window=RefinementWindow {first_round:0,end_round:9,spans_only:true};
+    let packed=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,window,
+        &draws,&action_draws,None,|_|{});
+    assert_eq!(packed.rounds[0].actions.selected,vec![false,true]);
+    assert_eq!(packed.slot_steps[1],1);assert!(packed.slot_steps[0]>1&&packed.slot_steps[0]<=9);
+    let visible=host(&packed.rounds[0].pointers.visibility)[4..8].to_vec();
+    for frame in packed.rounds.iter().skip(1) {
+        assert_eq!(host(&frame.active)[1],0.0);
+        assert_eq!(&host(&frame.pointers.visibility)[4..8],visible.as_slice(),"stopping cannot hide committed endpoints");
+    }
+    let layout=DocumentLayout::packed(vec![vec![2,2],vec![1]],4);
+    let plan=SlotPlan::queries(&layout,&[vec![1,0],vec![0]]).unwrap().with_slot_padding(2);
+    let slots=plan.tensors(&device);let context=f.context.for_plan(&plan).unwrap();let pairs=f.model.source_pairs(&plan);
+    let domains=RelationDomains::all(&plan,3,0,&device);
+    let alone=f.model.run_pointer_window_with_hooks(&plan,&pairs,&f.cache,&slots,&context,&domains,None,&f.schedule,0,window,
+        &draws,&action_draws,None,|_|{});
+    assert_eq!(packed.slot_steps[0],alone.slot_steps[0]);
+    assert_eq!(ints(&packed.commit.slot_view(0,0..1).values),ints(&alone.commit.slot_view(0,0..1).values));
+}
+
+#[test]
+fn ten_call_resource_limit_reserves_pair_evaluation_and_reports_forced_actions_cpu() {
+    let device=Device::ndarray();let f=fixture(&device);let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let spans=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,
+        RefinementWindow {first_round:0,end_round:9,spans_only:true},&uniforms(&device,9),&action_uniforms(&device,9),None,|_|{});
+    assert_eq!(spans.output.steps,9);assert_eq!(spans.rounds.last().unwrap().actions.forced,vec![true,true]);
+    let initial=PointerState::initial(&f.context,&observations()).unwrap();
+    let relations=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,Some(&initial),&f.schedule,0,
+        RefinementWindow {first_round:9,end_round:10,spans_only:false},&uniforms(&device,1),&action_uniforms(&device,1),None,|_|{});
+    assert_eq!(spans.output.steps+relations.output.steps,10);
+    assert!(relations.rounds[0].actions.forced.iter().all(|&forced|forced));
+    assert_eq!(ints(&relations.commit.rounds)[5],10);
+    assert!(relations.rounds[0].forced.clone().int().sum().into_scalar::<i64>()>0);
+}

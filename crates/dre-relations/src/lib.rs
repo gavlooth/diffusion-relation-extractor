@@ -36,6 +36,7 @@ pub mod mention_head;
 pub mod plan;
 pub mod pointer;
 pub mod read;
+pub mod refinement_action;
 pub mod commitment;
 pub mod same_entity;
 pub mod sparse_global_attention;
@@ -48,8 +49,8 @@ mod graph_attention_tests;
 pub use baseline::{BaselineHeadConfig, BaselineRelationHead};
 pub use boundary_pair::BoundaryPairScorer;
 pub use decode::{SlotPrediction, decode};
-pub use duplicate_fact::{DuplicateFactDetector,DuplicateFactDetectorConfig,DuplicateGroups,FactLocation,GoldTriple,
-    DUPLICATE_GEOMETRY_FEATURES,duplicate_fact_feature_width,duplicate_geometry,duplicate_groups,duplicate_targets,within_document_fact_pairs};
+pub use duplicate_fact::{DuplicateFactDetector,DuplicateFactDetectorConfig,FactLocation,GoldTriple,
+    DUPLICATE_GEOMETRY_FEATURES,duplicate_fact_feature_width,duplicate_geometry,duplicate_targets,within_document_fact_pairs};
 pub use denoiser::{AnnotationDenoiser, AnnotationDenoiserConfig, DenoiseOutput, DocumentCache, SourceQueryConfig};
 pub use diffusion_scheduler::{RefinementRound,ScheduledOutput,ScheduledPointerOutput};
 pub use entities::{PairEncoder, PairEncoderConfig, PairFeatures};
@@ -63,7 +64,7 @@ pub use learned_output::{BinaryLoss,KnownBinaryTargets,LearnedOutputMlp,Prepared
 pub use plan::{Candidates, DocumentEntities, Entity, PlanError, Slot, SlotPlan, SlotTensors, TokenSpan,
     query_axis_bucket, pair_axis_bucket, PAIR_SLOT_GRANULE};
 pub use pointer::{PointerDenoiseOutput, PointerEndpoint, PointerFieldLoss, PointerHead, PointerLogits, PointerState, PointerStepOutput, PointerTargets, SourcePointerContext, SourcePointerDocument, SourceToken, POINTER_FIELDS, SUBJECT_START, SUBJECT_END, OBJECT_START, OBJECT_END, source_byte_bucket};
-pub use commitment::{CommitState, COMMITMENT_THRESHOLD, ENDPOINT_STATISTICS, COMMIT_STATISTICS};
+pub use commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTICS};
 pub use same_entity::{SameEntityLinker,SameEntityLinkerConfig,LinkMention,LinkBatch,LinkError,LinkTarget,LinkLoss,
     LinkedEntity,LinkedEntities,LINK_HOST_FEATURES,LINK_PROBABILITY,link_targets,link_groups};
 pub use sparse_global_attention::{

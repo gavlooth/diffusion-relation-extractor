@@ -100,9 +100,12 @@ fn exp004_native_relation_probability_integrity_gpu(){
         [Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])]
     }).collect::<Vec<_>>();
     let pointers=dre_relations::PointerState::initial(&context,&observed).unwrap();
-    let uniforms=inference_proposal_uniforms(&plan,extractor.config.train.sampling_seed,&example.record.id,&sha256(text.as_bytes()),
-        0,extractor.config.schedule().steps,device);
-    let episode=crate::guidance::run_pointer_episode(&extractor.model,&extractor.config,&plan,&slots,&pairs,&cache,&context,Some(&pointers),&uniforms,|_|{
+    let domains=crate::schema_domain::relation_domains(&extractor.config,&plan,&[(0,0,example.output_schema.as_str())],device).unwrap();
+    let uniforms=crate::proposal_identity::inference_proposal_uniforms(&plan,extractor.config.train.sampling_seed,
+        &example.record.id,&sha256(text.as_bytes()),&example.output_schema,&context,&observed,0,extractor.config.schedule().steps,device);
+    let actions=crate::proposal_identity::inference_action_uniforms(&plan,extractor.config.train.sampling_seed,
+        &example.record.id,&sha256(text.as_bytes()),&example.output_schema,&context,&observed,0,extractor.config.schedule().steps,device);
+    let episode=crate::guidance::run_pointer_episode(&extractor.model,&extractor.config,&plan,&slots,&pairs,&cache,&context,&domains,Some(&pointers),&uniforms,&actions,|_|{
         assert_eq!(read_ids(&input),frozen_i64,"same per-round source-id readback as ordinary extraction");
     });
     let last=episode.output.last.as_ref().expect("terminal raw step");
@@ -110,6 +113,8 @@ fn exp004_native_relation_probability_integrity_gpu(){
     let facts=crate::guidance::record_facts(&example.record);
     let provided:Vec<_>=example.record.entities.iter().enumerate().map(|(entity,metadata)|ProvidedEntity{
         row:0,document:0,entity,id:format!("e{}",metadata.id),mentions:metadata.mentions.iter().map(|span|(span.start,span.end)).collect(),
+        selected_alias:metadata.mentions.iter().find(|span|!context.span_endpoints(0,0,span.start,span.end).is_empty())
+            .map(|span|(span.start,span.end)).expect("representable supplied alias"),
         facts:Some(facts[entity].clone()),
     }).collect();
     eprintln!("{}",json!({"kind":"native_relation_probability_integrity","bundle":bundle,
@@ -128,7 +133,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
         "initial_unobserved_fields":observed.iter().flatten().filter(|endpoint|endpoint.is_none()).count()}));
     // Keep this path uninterrupted through Fact and the other terminal heads: an early readback
     // could hide a fusion, reduction, or input-ownership error.
-    let prepared=prepare_head_batch(&extractor.model,&extractor.config,&plan,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
+    let prepared=prepare_head_batch(&extractor.model,&extractor.config,&plan,&domains,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
         &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.commit)).unwrap();
     let uninterrupted=decide_outputs(&extractor.model,&extractor.config,&plan,&context,&candidates,&prepared,false);
     let after_terminal=host(&prepared.fact.relation_probabilities);
@@ -165,7 +170,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
     summaries.push(summarize("isolated_immediate_terminal_circuit",&immediate,&terminal_raw,&all_queries,relations));
     let candidates=dre_relations::boundary_pair::BoundaryCandidates::fixed(&context,&episode.output.pointers,last);
     let boundary=candidates.fixed_output();
-    let staged=prepare_head_batch(&extractor.model,&extractor.config,&plan,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
+    let staged=prepare_head_batch(&extractor.model,&extractor.config,&plan,&domains,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
         &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.commit)).unwrap();
     summaries.push(summarize("staged_full_softmax_before_fact",&host(&staged.full_relation_probabilities),&raw,&all_queries,relations));
     summaries.push(summarize("staged_before_fact",&host(&staged.fact.relation_probabilities),&raw,&staged.query_indices,relations));
@@ -176,7 +181,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
         ("fact.span_probabilities",&staged.fact.span_probabilities),("fact.none_probabilities",&staged.fact.none_probabilities),
         ("fact.byte_probabilities",&staged.fact.byte_probabilities),("fact.entropies",&staged.fact.entropies),
         ("fact.local_energy",&staged.fact.local_energy),("fact.energy_terms",&staged.fact.energy_terms),("fact.geometry",&staged.fact.geometry),
-        ("duplicate.base",&staged.duplicate_base),("duplicate.geometry",&staged.duplicate_geometry),
+        ("duplicate.base",&staged.duplicate_base),
         ("boundary.selected_span_features",&boundary.selected_span_features),
     ]{eprintln!("{}",tensor_summary("staged_before_terminal_heads",name,tensor));}
     eprintln!("{}",tensor_summary("staged_before_terminal_heads","source.h_final",&context.h_final));

@@ -368,8 +368,8 @@ fn mention_mixed_source_loss_is_document_normalized_not_interval_count_normalize
     let output = MentionOutput { spans, logits: float(vec![0.0, 2.0, 2.0, 2.0], [4], &device),
         start_byte_log_probs: Tensor::zeros([4, 1], &device), end_byte_log_probs: Tensor::zeros([4, 1], &device) };
     let targets = MentionTargets { documents: vec![
-        MentionDocumentTargets { row: 0, document: 0, weight: 1.0, positive: vec![0], negative: vec![], byte_mentions: vec![] },
-        MentionDocumentTargets { row: 0, document: 1, weight: 3.0, positive: vec![1, 2, 3], negative: vec![], byte_mentions: vec![] },
+        MentionDocumentTargets { row: 0, document: 0, weight: 1.0, positive: vec![0], negative: vec![], byte_mentions: vec![],ranking_rivals:vec![] },
+        MentionDocumentTargets { row: 0, document: 1, weight: 3.0, positive: vec![1, 2, 3], negative: vec![], byte_mentions: vec![],ranking_rivals:vec![] },
     ], positive_intervals: 4, ..Default::default() };
     let expected = ((2.0f64).ln() + 3.0 * (1.0 + (-2.0f64).exp()).ln()) / 4.0;
     close(&host(&mention_loss(&output, &targets).total), &[expected as f32]);
@@ -446,4 +446,72 @@ fn mention_decode_reports_typed_nonfinite_errors_but_ignores_illegal_byte_classe
     let mut bad = output;
     bad.spans[0].token_start = 2;
     assert!(matches!(head.decode(&bad, &context, &layout), Err(MentionDecodeError::InvalidSource(_))));
+}
+
+#[test]
+fn mention_joint_interval_byte_ranking_has_exact_gradients_and_masks_unknown_rivals_cpu() {
+    let device=Device::ndarray().autodiff();
+    let spans=(0..3).map(|token|MentionSpan {row:0,document:0,token_start:token,token_end:token+1}).collect();
+    // The positive has the better interval score but worse decoded grounding score: 2-2-2 < 1+0+0.
+    let logits=float(vec![2.0,1.0,f32::NAN],[3],&device).require_grad();
+    let starts=float(vec![-2.0,-7.0,0.0,-8.0,f32::NAN,f32::NAN],[3,2],&device).require_grad();
+    let ends=float(vec![-9.0,-2.0,-8.0,0.0,f32::NAN,f32::NAN],[3,2],&device).require_grad();
+    let output=MentionOutput {spans,logits:logits.clone(),start_byte_log_probs:starts.clone(),end_byte_log_probs:ends.clone()};
+    let targets=MentionTargets {documents:vec![MentionDocumentTargets {row:0,document:0,weight:1.0,
+        positive:vec![0],negative:vec![1],byte_mentions:vec![vec![MentionByteTarget {interval:0,start_byte:0,end_byte:1}]],
+        ranking_rivals:vec![MentionByteTarget {interval:1,start_byte:0,end_byte:1}]}],positive_intervals:1,negative_intervals:1,
+        ..Default::default()};
+    let loss=mention_loss(&output,&targets);
+    close(&host(&loss.ranking),&[(1.0f32+3.0f32.exp()).ln()]);
+    let gradients=loss.ranking.backward();let probability=1.0/(1.0+(-3.0f32).exp());
+    close(&host(&logits.grad(&gradients).unwrap()),&[-probability,probability,0.0]);
+    close(&host(&starts.grad(&gradients).unwrap()),&[-probability,0.0,probability,0.0,0.0,0.0]);
+    close(&host(&ends.grad(&gradients).unwrap()),&[0.0,-probability,0.0,probability,0.0,0.0]);
+}
+
+#[test]
+fn mention_joint_ranking_recovers_a_gold_byte_proposal_excluded_by_actual_document_top_k_cpu() {
+    let device=Device::ndarray().autodiff();let offsets=(0..40).map(|token|(token,token+1)).collect::<Vec<_>>();
+    let (layout,context)=context(&device,&"a".repeat(40),&offsets);
+    let mut head=small_head(&device,1);head.rho=0.0;
+    let logits=float((0..40).map(|token|if token==39 {2.0}else{3.0}).collect(),[40],&device).require_grad();
+    let starts=Tensor::full([40,2],-(2.0f64).ln(),&device).require_grad();
+    let ends=Tensor::full([40,2],-(2.0f64).ln(),&device).require_grad();
+    let output=MentionOutput {spans:enumerate_mention_spans(&layout.host,1),logits:logits.clone(),
+        start_byte_log_probs:starts.clone(),end_byte_log_probs:ends.clone()};
+    let before=head.decode(&output,&context,&layout).unwrap();assert_eq!(before.len(),32);
+    assert!(!before.iter().any(|candidate|candidate.raw_start==39));
+    let targets=head.build_targets_seeded(&output,&context,&[MentionGoldDocument {row:0,document:0,source:"redocred",
+        gold_spans:&[(39,40)],weight:1.0}],&[7]).unwrap();
+    assert_eq!(targets.documents[0].byte_mentions[0][0].interval,39,"top-K cannot remove the positive loss row");
+    assert_eq!(targets.documents[0].ranking_rivals.len(),32,"ranking uses the unchanged proposal budget");
+    let loss=mention_loss(&output,&targets);assert!(host(&loss.ranking)[0]>0.0);
+    let gradients=loss.ranking.backward();
+    let improved=MentionOutput {spans:output.spans.clone(),
+        logits:logits.clone()-logits.grad(&gradients).unwrap()*2.0,
+        start_byte_log_probs:log_softmax(starts.clone()-starts.grad(&gradients).unwrap()*2.0,1),
+        end_byte_log_probs:log_softmax(ends.clone()-ends.grad(&gradients).unwrap()*2.0,1)};
+    assert!(head.decode(&improved,&context,&layout).unwrap().iter().any(|candidate|(candidate.raw_start,candidate.raw_end)==(39,40)));
+    let partial=head.build_targets_seeded(&output,&context,&[MentionGoldDocument {row:0,document:0,source:"redfm",
+        gold_spans:&[(39,40)],weight:1.0}],&[7]).unwrap();
+    assert!(partial.documents[0].ranking_rivals.is_empty(),"unannotated byte alternatives in partial sources remain unknown");
+    assert_eq!(host(&mention_loss(&output,&partial).ranking),vec![0.0]);
+}
+
+#[test]
+fn mention_same_interval_wrong_byte_rival_trains_grounding_not_interval_classification_cpu() {
+    let device=Device::ndarray().autodiff();let (layout,context)=context(&device,"abcd",&[(0,4)]);
+    let head=small_head(&device,1);
+    let logits=float(vec![5.0],[1],&device).require_grad();
+    let starts=float(vec![3.0,0.0,0.0,0.0,0.0],[1,5],&device).require_grad();
+    let ends=float(vec![0.0,4.0,0.0,0.0,1.0],[1,5],&device).require_grad();
+    let output=MentionOutput {spans:enumerate_mention_spans(&layout.host,1),logits:logits.clone(),
+        start_byte_log_probs:log_softmax(starts.clone(),1),end_byte_log_probs:log_softmax(ends.clone(),1)};
+    let targets=head.build_targets_seeded(&output,&context,&[MentionGoldDocument {row:0,document:0,source:"redocred",
+        gold_spans:&[(0,4)],weight:1.0}],&[17]).unwrap();
+    assert!(targets.documents[0].ranking_rivals.iter().any(|rival|rival.interval==0&&rival.start_byte==0&&rival.end_byte==1));
+    let gradients=mention_loss(&output,&targets).ranking.backward();
+    close(&host(&logits.grad(&gradients).unwrap()),&[0.0]);
+    let gradient=host(&ends.grad(&gradients).unwrap());
+    assert!(gradient[4]<0.0&&gradient[1]>0.0,"the byte projections must prefer the exact longer source interval");
 }

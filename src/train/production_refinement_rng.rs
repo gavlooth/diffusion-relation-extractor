@@ -10,7 +10,7 @@ fn mix(mut value:u64)->u64 {
 
 fn document_key(example:&ProductionExample)->u64 {
     let mut digest=Sha256::new();
-    for part in [example.record.source.as_bytes(),example.record.id.as_bytes(),example.record.text.as_bytes()] {
+    for part in [example.output_schema.as_bytes(),example.record.source.as_bytes(),example.record.id.as_bytes(),example.record.text.as_bytes()] {
         digest.update((part.len() as u64).to_le_bytes());digest.update(part);
     }
     let bytes=digest.finalize();
@@ -33,16 +33,22 @@ fn uniform(key:u64)->f32 {
 /// One indexed variate per logical query/global round/field, including observed/inactive fields.
 /// Packing, padding, independent evidence RNGs and physical retry order never enter the key.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn proposal_uniforms(examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
+fn indexed_uniforms(examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
     provided:Option<bool>,seed:u64,update:usize,occurrence_offset:usize,first_round:usize,end_round:usize,
-    device:&Device)->Vec<Tensor<3>> {
+    identity:Option<(&SourcePointerContext,&[[Option<dre_relations::pointer::PointerEndpoint>;4]])>,
+    device:&Device,fields:usize,stream:u64)->Vec<Tensor<3>> {
     assert!(first_round<end_round);
-    let [batch,slots,fields]=[plan.batch(),plan.slots_per_row(),5];
+    let (batch,slots)=(plan.batch(),plan.slots_per_row());
     let mut values=vec![vec![0.5;batch*slots*fields];end_round-first_round];
     for document in documents.iter().filter(|document|provided.is_none_or(|value|document.provided==value)) {
-        let key=stream_seed(seed,update,occurrence_offset+document.example,&examples[document.example],8);
+        let key=stream_seed(seed,update,occurrence_offset+document.example,&examples[document.example],stream);
         for (local,query) in document.queries.clone().enumerate() {
-            let query_key=extend_key(key,local as u64);
+            let logical=if plan.is_source_query_plan() {local as u64} else {
+                let (context,observed)=identity.expect("pair proposal draws require source-grounded identity");
+                crate::proposal_identity::observed_pair_key(&examples[document.example].output_schema,context,
+                    document.row,&observed[document.row*slots+query])
+            };
+            let query_key=extend_key(key,logical);
             for round in first_round..end_round {
                 let round_key=extend_key(query_key,round as u64);
                 for field in 0..fields {
@@ -54,15 +60,26 @@ pub(super) fn proposal_uniforms(examples:&[ProductionExample],documents:&[Packed
     values.into_iter().map(|values|Tensor::from_data(TensorData::new(values,[batch,slots,fields]),device)).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn proposal_uniforms(examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
+    provided:Option<bool>,seed:u64,update:usize,occurrence_offset:usize,first_round:usize,end_round:usize,
+    identity:Option<(&SourcePointerContext,&[[Option<dre_relations::pointer::PointerEndpoint>;4]])>,
+    device:&Device)->Vec<Tensor<3>> {
+    indexed_uniforms(examples,documents,plan,provided,seed,update,occurrence_offset,first_round,end_round,identity,device,5,8)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn action_uniforms(examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
+    provided:Option<bool>,seed:u64,update:usize,occurrence_offset:usize,first_round:usize,end_round:usize,
+    identity:Option<(&SourcePointerContext,&[[Option<dre_relations::pointer::PointerEndpoint>;4]])>,
+    device:&Device)->Vec<Tensor<3>> {
+    indexed_uniforms(examples,documents,plan,provided,seed,update,occurrence_offset,first_round,end_round,identity,device,2,9)
+}
+
 pub(super) fn stream_seed(seed:u64,update:usize,occurrence:usize,example:&ProductionExample,stream:u64)->u64 {
     extend_key(example_key(seed,update,occurrence,document_key(example)),stream)
 }
 
-/// The source-token clock changes only after a successful optimizer update.
-pub(super) fn gold_bank(example:&ProductionExample,seed:u64,update:usize,occurrence:usize,continuation_tokens:u64)->bool {
-    let key=stream_seed(seed,update,occurrence,example,3);
-    ((key>>11) as f64)*(1.0/9_007_199_254_740_992.0)<if continuation_tokens<1_000_000 {0.5}else{0.25}
-}
 
 #[cfg(test)]
 mod tests {
@@ -77,7 +94,8 @@ mod tests {
         let packed_docs=[
             PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..3,provided:false},
             PackedDocument {example:1,row:0,document:1,first_token:length,queries:3..5,provided:false}];
-        let draws=proposal_uniforms(&examples,&packed_docs,&packed,None,4,18,0,0,10,&device);
+        let draws=proposal_uniforms(&examples,&packed_docs,&packed,None,4,18,0,0,10,None,&device);
+        let actions=action_uniforms(&examples,&packed_docs,&packed,None,4,18,0,0,10,None,&device);
         let unpacked=SlotPlan::queries(&DocumentLayout::packed(vec![vec![length],vec![length],Vec::new()],length*2),
             &[vec![2],vec![3],Vec::new()]).unwrap().with_slot_padding(16);
         let unpacked_docs=[
@@ -85,17 +103,21 @@ mod tests {
             PackedDocument {example:0,row:1,document:0,first_token:0,queries:0..3,provided:false}];
         device.seed(999);let mut evidence=StdRng::seed_from_u64(123);
         for _ in 0..83 {let _:u64=rand::Rng::random(&mut evidence);}
-        let replay=proposal_uniforms(&examples,&unpacked_docs,&unpacked,None,4,18,0,0,10,&device);
+        let replay=proposal_uniforms(&examples,&unpacked_docs,&unpacked,None,4,18,0,0,10,None,&device);
+        let replay_actions=action_uniforms(&examples,&unpacked_docs,&unpacked,None,4,18,0,0,10,None,&device);
         for round in 0..10 {for (packed_queries,row,queries) in [(0..3,1,0..3),(3..5,0,0..2)] {
-            assert_eq!(host(&draws[round].clone().slice([0..1,packed_queries,0..5])),
-                host(&replay[round].clone().slice([row..row+1,queries,0..5])));
+            assert_eq!(host(&draws[round].clone().slice([0..1,packed_queries.clone(),0..5])),
+                host(&replay[round].clone().slice([row..row+1,queries.clone(),0..5])));
+            assert_eq!(host(&actions[round].clone().slice([0..1,packed_queries.clone(),0..2])),
+                host(&replay_actions[round].clone().slice([row..row+1,queries.clone(),0..2])));
         }}
         let single=SlotPlan::queries(&DocumentLayout::packed(vec![vec![length]],length),&[vec![2]]).unwrap();
         let single_doc=[PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..2,provided:false}];
-        let sliced=proposal_uniforms(&examples[1..],&single_doc,&single,None,4,18,1,3,10,&device);
+        let sliced=proposal_uniforms(&examples[1..],&single_doc,&single,None,4,18,1,3,10,None,&device);
         for round in 3..10 {assert_eq!(host(&draws[round].clone().slice([0..1,3..5,0..5])),host(&sliced[round-3]));}
         assert!(draws.iter().flat_map(host).all(|value|(0.0..1.0).contains(&value)));
         assert_ne!(host(&draws[0]),host(&draws[1]));
         assert_ne!(host(&draws[0].clone().slice([0..1,0..2,0..5])),host(&draws[0].clone().slice([0..1,3..5,0..5])));
+        assert_ne!(host(&actions[0]),host(&draws[0].clone().slice([0..1,0..5,0..2])));
     }
 }

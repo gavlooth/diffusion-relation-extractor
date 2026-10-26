@@ -433,10 +433,10 @@ pub fn evaluate_with_provided_steps(options:&Options,provided_steps:Option<usize
             let facts=provided.then(||crate::guidance::record_facts(&example.record));
             let now=Instant::now();
             let mut extraction=if provided&&provided_steps==Some(8){
-                extractor.extract_provided_diagnostic(&example.record.id,example.record.text.as_bytes(),&entities,facts.as_deref(),8)
+                extractor.extract_provided_diagnostic(&example.record.id,example.record.text.as_bytes(),&entities,facts.as_deref(),8,&example.output_schema)
             }else{
-                extractor.extract_mode_with_facts(&example.record.id,example.record.text.as_bytes(),
-                    provided.then_some(entities.as_slice()),mode,facts.as_deref())
+                extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
+                    provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)
             }.map_err(|e|format!("{name}/{}/{}/{}: {e}",example.record.source,example.record.language,example.record.id))?;
             let seconds=now.elapsed().as_secs_f64();
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);

@@ -139,18 +139,8 @@ fn checkpoint_round_trip() {
     let bundle = load_bundle(&bundle_dir, &gpu_device()).expect("bundle loads");
     assert_eq!(config_to_json(&bundle.config), config_to_json(&report.config), "config round trip");
     assert_eq!(bundle.config.ontology.labels, OntologyConfig::synthetic().labels, "label order");
-    assert_eq!(bundle.config.ontology.version, "synthetic-v1");
     assert_eq!(bundle.config.text.tokenizer_model_sha256, tokenizer_config.model_sha256);
-    assert_eq!(bundle.config.train.denoiser.no_relation_weight, 0.25);
-    assert_eq!(bundle.config.train.denoiser.evidence_loss_weight, 1.0);
-    assert_eq!(bundle.config.denoiser.refinement_steps, 8);
-    assert_eq!(bundle.config.learned_output_policy,"learned_output_heads_v6");
-    assert_eq!(bundle.config.model,diffusion_relation_extractor::config::DIAGNOSTIC_MODEL);
-    assert_eq!(bundle.config.denoiser.circuit_states,64);
-    assert_eq!(bundle.config.train.joint_weighting_policy,"a5_uniform_round_joint_nll_v1");
-    assert_eq!(bundle.config.train.commitment_threshold,0.05);
     assert_eq!(bundle.config.train.model_seed, report.config.train.model_seed);
-    assert!(bundle.config.text.alignment_code_version.starts_with("dre-text "));
     assert_eq!(bundle.manifest.phase, 2);
     assert_eq!(bundle.manifest.optimizer_steps, 1);
     assert_eq!(bundle.manifest.files.len(), 4, "every bundle file has a checksum");

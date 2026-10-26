@@ -2,7 +2,7 @@
 use super::*;
 use dre_relations::boundary_pair::{BoundaryCandidates,BoundaryGold,BoundaryOwner,BoundaryRole,BoundarySourceProjection,BoundaryTargets};
 use dre_relations::learned_output::{DocumentRoundReduction,KnownBinaryTargets,LearnedOutputDropout,output_row_dropout};
-use dre_relations::duplicate_fact::{GoldTriple as DuplicateIdentity,duplicate_targets};
+use crate::output_selection::{SelectionInputs,SelectionLossRows,SourceTarget,select_outputs};
 use dre_relations::same_entity::{LinkTarget,link_targets};
 use super::head_targets::{GoldTriple,RawSpan,entity_identity,fact_target};
 
@@ -50,7 +50,11 @@ fn prepare_span_boundaries(inputs:LearnedHeadInputs<'_>)->Result<SpanBoundaryHea
         profile::finish_host(candidate_profile);
         head_phase("heads_boundary_candidates",&device,Some(round),||serde_json::json!({"owners":candidate.owners.len(),
             "scored_roles":candidate.scored_roles.len(),"token_probabilities":candidate.token_probabilities[0].dims()}));
-        let (gold,weights)=boundary_labels(&candidate.owners,inputs.boundary_gold,false);
+        let (gold,mut weights)=boundary_labels(&candidate.owners,inputs.boundary_gold,false);
+        let active=terminal.active.to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string())?;
+        for (owner,weight) in candidate.owners.iter().zip(&mut weights){
+            if active[owner.row*inputs.plan.slots_per_row()+owner.query]<=0.0{*weight=0.0;}
+        }
         let target=BoundaryTargets::new(&candidate,&gold,&weights,&device)?;
         for (&full,&known) in candidate.scored_roles.iter().zip(&target.score_gradients) {
             if known {let owner=candidate.owners[full];owners.push((round,owner.row,owner.document));known_weights.push(weights[full]);}
@@ -74,10 +78,36 @@ fn binary_counts(targets:&KnownBinaryTargets)->(usize,usize) {
     })
 }
 
-fn known_mention(examples:&[ProductionExample],documents:&BTreeMap<(usize,usize),usize>,
-    mention:&dre_relations::same_entity::LinkMention)->bool {
-    let example=documents[&(mention.row,mention.document)];
-    entity_identity(&examples[example].record,std::iter::once((mention.byte_start,mention.byte_end))).known().is_some()
+
+fn selection_rows(inputs:LearnedHeadInputs<'_>,prepared:&crate::learned_output::PreparedOutputHeads,active:&[f32])->Result<SelectionLossRows,String>{
+    let documents=inputs.documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
+    let source=prepared.fact_rows.iter().map(|row|{
+        let record=&inputs.examples[documents[&(row.row,row.document)]].record;
+        let target=fact_target(record,inputs.config,&inputs.examples[documents[&(row.row,row.document)]].output_schema,row.positive_label,row.subject_span,row.object_span,
+            inputs.omitted_gold.get(&(row.row,row.document)));
+        SourceTarget {subject:entity_identity(record,row.subject_span.into_iter()).known(),
+            object:entity_identity(record,row.object_span.into_iter()).known(),valid:target.value}
+    }).collect::<Vec<_>>();
+    let (entities,_,_,_)=crate::learned_output::output_entity_groups(inputs.model,inputs.context,prepared,false)?;
+    let entity_ids=crate::learned_output::assertion_entity_ids(prepared,&entities);
+    let probabilities=inputs.model.fact_output_decider.valid().probabilities(&prepared.fact).to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string())?;
+    let eligible=prepared.fact_rows.iter().map(|row|active[row.row*inputs.plan.slots_per_row()+row.query]>0.0
+        &&prepared.relation_domains.contains(row.row,row.query,row.positive_label)).collect::<Vec<_>>();
+    let accepted=probabilities.iter().map(|&probability|probability>=0.5).collect::<Vec<_>>();
+    let mut result=select_outputs(&inputs.model.output_selection,&inputs.model.duplicate_fact_detector,
+        SelectionInputs{base:&prepared.duplicate_base,fact:&prepared.fact,locations:&prepared.fact_locations,
+            entity_ids:&entity_ids,probabilities:&probabilities,eligible:&eligible,accepted:&accepted},Some(&source))?.loss;
+    let owners=prepared.fact_rows.iter().map(|row|(row.document_index,(row.row,row.document))).collect::<BTreeMap<_,_>>();
+    for owner in &mut result.owners {*owner=owners[&owner.0];}
+    Ok(result)
+}
+
+fn selection_loss(rows:SelectionLossRows,device:&Device)->(Tensor<1>,usize,usize){
+    let (known,positive)=binary_counts(&rows.targets);
+    if known==0 {return (Tensor::zeros([1],device),known,positive);}
+    let owners=rows.owners.iter().map(|&(row,document)|(0,row,document)).collect::<Vec<_>>();
+    let reduction=DocumentRoundReduction::new(&owners,&rows.targets.weights,device);
+    (rows.targets.prepare(device).document_round_bce(Tensor::cat(rows.logits,0),&reduction),known,positive)
 }
 
 pub(super) fn raw_gold_spans(context:&SourcePointerContext,row:usize,spans:&[SpanTarget])->Vec<RawSpan> {
@@ -124,23 +154,18 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
             "retained_rounds":heads.targets.len()}));
         return Ok(total);
     }
-    let document_examples=inputs.documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
-    let select_mention=|mention:&dre_relations::same_entity::LinkMention|known_mention(inputs.examples,&document_examples,mention);
-    let chain=crate::learned_output::prepare_pair_chain(inputs.model,inputs.config,inputs.plan,inputs.pairs,inputs.context,
+    let schemas=inputs.documents.iter().map(|document|(document.row,document.document,inputs.examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
+    let relation_domains=crate::schema_domain::relation_domains(inputs.config,inputs.plan,&schemas,&device)?;
+    let chain=crate::learned_output::prepare_pair_chain(inputs.model,inputs.config,inputs.plan,&relation_domains,inputs.pairs,inputs.context,
         &first.output,&first.pointers,&first.supplied,inputs.source_documents,
-        supplied.ok_or("A5 pair chain is missing its supplied bank")?,Some(&select_mention))?;
-    let known_fact=|row:&crate::learned_output::FactRow| {
-        let example=document_examples[&(row.row,row.document)];
-        fact_target(&inputs.examples[example].record,inputs.config,row.positive_label,row.subject_span,row.object_span,
-            inputs.omitted_gold.get(&(row.row,row.document))).gold.is_some()
-    };
+        supplied.ok_or("pair chain is missing its supplied bank")?,None)?;
+    let document_examples=inputs.documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
     let mut fact_features=Vec::new();let mut fact_targets=KnownBinaryTargets::default();let mut fact_owners=Vec::new();let mut fact_draws=Vec::new();
-    let mut duplicate_base=Vec::new();let mut duplicate_left=Vec::new();let mut duplicate_right=Vec::new();let mut duplicate_geometry=Vec::new();
-    let mut duplicate_labels=KnownBinaryTargets::default();let mut duplicate_owners=Vec::new();let mut duplicate_draws=Vec::new();let mut base_rows=0usize;
+    let mut selection_logits=Vec::new();let mut selection_targets=KnownBinaryTargets::default();let mut selection_owners=Vec::new();
     for (round,terminal) in inputs.refinement.rounds.iter().enumerate() {
         let prepare_profile=profile::begin("learned_head_feature_prepare",inputs.profile_context);
         let prepared=crate::learned_output::prepare_pair_round(inputs.model,inputs.config,inputs.plan,inputs.pairs,inputs.context,
-            &terminal.output,&terminal.circuit,Some(&known_fact),&terminal.commit,&chain)?;
+            &terminal.output,&terminal.circuit,&terminal.commit,&chain)?;
         profile::finish(prepare_profile,|buffers| {
             buffers.push(prepared.fact.query_hidden.clone());buffers.push(prepared.fact.relation_probabilities.clone());
             buffers.push(prepared.duplicate_base.clone());
@@ -149,10 +174,12 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
         dre_core::publish_pending_cuda_work(&device).map_err(|error|format!("publishing learned-head features: {error:?}"))?;
         let facts=prepared.fact_rows.iter().map(|row| {
             let example=document_examples[&(row.row,row.document)];
-            fact_target(&inputs.examples[example].record,inputs.config,row.positive_label,row.subject_span,row.object_span,
+            fact_target(&inputs.examples[example].record,inputs.config,&inputs.examples[example].output_schema,row.positive_label,row.subject_span,row.object_span,
                 inputs.omitted_gold.get(&(row.row,row.document)))
         }).collect::<Vec<_>>();
-        let targets=binary_targets(facts.iter().map(|target|target.value));
+        let active=terminal.active.to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string())?;
+        let targets=binary_targets(facts.iter().zip(&prepared.fact_rows).map(|(target,row)|
+            (active[row.row*inputs.plan.slots_per_row()+row.query]>0.0).then_some(target.value).flatten()));
         let (known,positive)=binary_counts(&targets);total.known[1]+=known;total.positive[1]+=positive;
         if known>0 {
             let selected=targets.prepare(&device);
@@ -163,31 +190,16 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
             }
             fact_draws.push(output_row_dropout(&inputs.model.fact_output_decider.mlp,&inputs.model.fact_output_decider.output,known,&device));
         }
-        let identities=facts.iter().zip(&prepared.fact_rows).map(|(target,row)|target.gold.map(|gold|DuplicateIdentity {
-            document:document_examples[&(row.row,row.document)],subject:gold.subject,object:gold.object,relation:gold.label,
-        })).collect::<Vec<_>>();
-        let targets=duplicate_targets(&identities,&prepared.duplicate_pairs);
-        let (known,positive)=binary_counts(&targets);total.known[2]+=known;total.positive[2]+=positive;
-        if known>0 {
-            let selected=targets.prepare(&device);
-            let offset=i32::try_from(base_rows).expect("retained duplicate base exceeds index representation");
-            let pick=|tensor:Tensor<1,Int>|match &selected.indices {Some(indices)=>tensor.select(0,indices.clone()),None=>tensor};
-            duplicate_left.push(pick(prepared.duplicate_left).add_scalar(offset));
-            duplicate_right.push(pick(prepared.duplicate_right).add_scalar(offset));
-            duplicate_geometry.push(match selected.indices {Some(indices)=>prepared.duplicate_geometry.select(0,indices),None=>prepared.duplicate_geometry});
-            base_rows+=prepared.duplicate_base.dims()[0];duplicate_base.push(prepared.duplicate_base);
-            for (&(left,_),(&label,&weight)) in prepared.duplicate_pairs.iter().zip(targets.labels.iter().zip(&targets.weights)) {
-                if weight>0.0 {let row=&prepared.fact_rows[left];duplicate_labels.labels.push(label);duplicate_labels.weights.push(weight);
-                    duplicate_owners.push((round,row.row,row.document));}
-            }
-            duplicate_draws.push(output_row_dropout(&inputs.model.duplicate_fact_detector.mlp,&inputs.model.duplicate_fact_detector.output,known,&device));
-        }
+        let rows=selection_rows(inputs,&prepared,&active)?;
+        let (known,positive)=binary_counts(&rows.targets);total.known[2]+=known;total.positive[2]+=positive;
+        selection_logits.extend(rows.logits);selection_targets.labels.extend(rows.targets.labels);selection_targets.weights.extend(rows.targets.weights);
+        selection_owners.extend(rows.owners.into_iter().map(|(row,document)|(round,row,document)));
         // Fixed pair-chain local projection is shared, but ranking uses only the final call's proposal.
         if round+1==inputs.refinement.rounds.len()&&inputs.config.guidance.energy_enabled&&inputs.config.train.energy_rank_weight>0.0 {
             total.rank_cache=Some(EnergyRankCache {local_energy:prepared.full_local_energy,proposal:prepared.full_relation_probabilities});
         }
         head_phase("heads_prepare_batch",&device,Some(round),||serde_json::json!({"fact_rows":prepared.fact_rows.len(),
-            "duplicate_pairs":prepared.duplicate_pairs.len(),"fact_known":total.known[1],"duplicate_known":total.known[2]}));
+            "fact_known":total.known[1],"selection_known":total.known[2]}));
     }
     if !fact_features.is_empty() {
         let targets=fact_targets.prepare(&device);
@@ -198,15 +210,9 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
         total.fact=loss.total;total.fact_soft_f1=loss.soft_f1.inner().autodiff();
         profile::finish(forward_profile,|buffers|buffers.push(total.fact.clone()));
     }
-    if !duplicate_base.is_empty() {
-        assert!(base_rows<=i32::MAX as usize,"retained duplicate base exceeds index representation");
-        let targets=duplicate_labels.prepare(&device);
-        let reduction=DocumentRoundReduction::new(&duplicate_owners,&duplicate_labels.weights,&device);
-        let forward_profile=profile::begin("duplicate_fact_forward_loss",inputs.profile_context);
-        let logits=inputs.model.duplicate_fact_detector.forward_with_dropout(Tensor::cat(duplicate_base,0),Tensor::cat(duplicate_left,0),
-            Tensor::cat(duplicate_right,0),Tensor::cat(duplicate_geometry,0),&LearnedOutputDropout::cat(duplicate_draws));
-        total.duplicate=targets.document_round_bce(logits,&reduction);
-        profile::finish(forward_profile,|buffers|buffers.push(total.duplicate.clone()));
+    if !selection_logits.is_empty() {
+        let reduction=DocumentRoundReduction::new(&selection_owners,&selection_targets.weights,&device);
+        total.duplicate=selection_targets.prepare(&device).document_round_bce(Tensor::cat(selection_logits,0),&reduction);
     }
     Ok(total)
 }
@@ -253,30 +259,26 @@ pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjecti
                 row:document.row,document:document.document,entity,id:format!("e{entity}"),
                 mentions:record.mentions.iter().map(|mention|(mention.start,mention.end)).collect(),
                 facts:Some(facts[entity].clone()),
+                selected_alias:(record.mentions[0].start,record.mentions[0].end),
             }).collect::<Vec<_>>()
         }).collect::<Vec<_>>()
     });
-    let known_fact=|row:&crate::learned_output::FactRow| {
-        let example=document_examples[&(row.row,row.document)];
-        fact_target(&examples[example].record,config,row.positive_label,row.subject_span,row.object_span,
-            omitted_gold.get(&(row.row,row.document))).gold.is_some()
-    };
     let prepare_profile=profile::begin("learned_head_feature_prepare",profile_context);
-    let select_mention=|mention:&dre_relations::same_entity::LinkMention|known_mention(examples,&document_examples,mention);
-    let selection=crate::learned_output::HeadPairSelection {mention:&select_mention,fact:&known_fact};
-    let prepared=crate::learned_output::prepare_head_batch(model,config,plan,pairs,context,last,&terminal.circuit,&terminal.supplied,candidates,&boundary,
-        source_documents,supplied.as_deref(),Some(&selection),Some(commit))?;
+    let schemas=documents.iter().map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
+    let relation_domains=crate::schema_domain::relation_domains(config,plan,&schemas,&device)?;
+    let prepared=crate::learned_output::prepare_head_batch(model,config,plan,&relation_domains,pairs,context,last,&terminal.circuit,&terminal.supplied,candidates,&boundary,
+        source_documents,supplied.as_deref(),None,Some(commit))?;
     profile::finish(prepare_profile,|buffers| {
         buffers.push(prepared.fact.query_hidden.clone());buffers.push(prepared.fact.relation_probabilities.clone());
         buffers.push(prepared.fact.local_energy.clone());buffers.push(prepared.fact.energy_terms.clone());
         buffers.push(prepared.duplicate_base.clone());
     });
     head_phase("heads_prepare_batch",&device,a5_round,||serde_json::json!({"fact_rows":prepared.fact_rows.len(),
-        "duplicate_pairs":prepared.duplicate_pairs.len(),"link_pairs":prepared.link_batch.pair_count(),
+        "link_pairs":prepared.link_batch.pair_count(),
         "link_mentions":prepared.link_batch.mentions().len()}));
     let facts=prepared.fact_rows.iter().map(|row| {
         let example=document_examples[&(row.row,row.document)];
-        fact_target(&examples[example].record,config,row.positive_label,row.subject_span,row.object_span,
+        fact_target(&examples[example].record,config,&examples[example].output_schema,row.positive_label,row.subject_span,row.object_span,
             omitted_gold.get(&(row.row,row.document)))
     }).collect::<Vec<_>>();
     let fact_targets=binary_targets(facts.iter().map(|target|target.value));
@@ -291,19 +293,8 @@ pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjecti
     profile::finish(fact_profile,|buffers|buffers.push(fact_loss.clone()));
     head_phase("heads_fact_output",&device,a5_round,||serde_json::json!({"fact_known":fact_known}));
 
-    let duplicate_identities=facts.iter().zip(&prepared.fact_rows).map(|(target,row)|target.gold.map(|gold|DuplicateIdentity {
-        document:document_examples[&(row.row,row.document)],subject:gold.subject,object:gold.object,relation:gold.label,
-    })).collect::<Vec<_>>();
-    let duplicate_targets=duplicate_targets(&duplicate_identities,&prepared.duplicate_pairs);
-    let (duplicate_known,duplicate_positive)=binary_counts(&duplicate_targets);
-    let duplicate_profile=profile::begin("duplicate_fact_forward_loss",profile::Context {
-        pairs:Some(prepared.duplicate_pairs.len()),supervised:Some(duplicate_known),..profile_context});
-    let duplicate_loss=if duplicate_known==0 {Tensor::zeros([1],&device)}else {
-        model.duplicate_fact_detector.loss(prepared.duplicate_base,prepared.duplicate_left,prepared.duplicate_right,
-            prepared.duplicate_geometry,&duplicate_targets)
-    };
-    profile::finish(duplicate_profile,|buffers|buffers.push(duplicate_loss.clone()));
-    head_phase("heads_duplicate_fact",&device,a5_round,||serde_json::json!({"duplicate_known":duplicate_known}));
+    let active=vec![1.0;plan.batch()*plan.slots_per_row()];
+    let (duplicate_loss,duplicate_known,duplicate_positive)=selection_loss(selection_rows(inputs,&prepared,&active)?,&device);
 
     let identities=prepared.link_batch.mentions().iter().map(|mention| {
         let example=document_examples[&(mention.row,mention.document)];

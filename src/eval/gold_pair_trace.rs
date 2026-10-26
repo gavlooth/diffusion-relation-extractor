@@ -143,9 +143,9 @@ struct CapturedDuplicates {
     components: Vec<DuplicateComponent>,
 }
 
-fn layout(config: &RelationExtractorConfig, extraction: &Extraction, round: usize) -> &'static str {
-    if config.is_a5() && extraction.mode == ExtractionMode::ProposedEntities
-        && config.mentions_first.entity_bank_on && round <= 3 { "span" } else { "relation" }
+fn layout(_config:&RelationExtractorConfig,extraction:&Extraction,round:usize)->&'static str {
+    if extraction.diagnostics.as_ref().is_some_and(|diagnostics|diagnostics.query_endpoints.iter()
+        .any(|endpoint|endpoint.round==round&&endpoint.source_query_plan)) {"span"}else{"relation"}
 }
 
 fn raw_argmax(distribution: &[f32]) -> usize {
@@ -794,8 +794,8 @@ pub(crate) fn trace_document(example: &ProductionExample, extraction: &Extractio
     }
     let limited: BTreeSet<_> = diagnostics.limited_search_conflicts.iter().copied().collect();
     let duplicate_capture = match terminal_round {
-        Some(round) if config.is_a5() && config.mentions_first.entity_bank_on && !provided
-            && extraction.mention_bank.is_some() && terminal_row == 0 && round > 3 =>
+        Some(round) if config.is_a5() && !provided && extraction.mention_bank.is_some()
+            && terminal_row == 0 && layout(config,extraction,round) == "relation" =>
                 captured_duplicates(diagnostics,round,terminal_count,&slots),
         _ => Err("outside the captured A5 proposed fixed-pair relation layout".into()),
     };
@@ -1004,6 +1004,7 @@ mod tests {
 
     fn endpoint(query: usize, subject: Option<(usize,usize)>, object: Option<(usize,usize)>) -> QueryEndpoint {
         QueryEndpoint {row:0,document:0,query,round:2,subject_span:subject,object_span:object,retained_relation:None,
+            source_query_plan:false,
             retained_no_relation:false,zero_mass:false,subject_none:subject.is_none(),object_none:object.is_none()}
     }
 
@@ -1068,7 +1069,6 @@ mod tests {
     fn a5_duplicate_fixture() -> (ProductionExample,RelationExtractorConfig,Extraction) {
         let (example,mut config) = fixture();
         config.model = crate::config::A5_MODEL.into();
-        config.mentions_first.entity_bank_on = true;
         let mut nr = endpoint(0,Some((9,12)),Some((14,18)));
         nr.retained_relation = Some(0); nr.retained_no_relation = true;
         let mut zero = endpoint(1,Some((9,12)),Some((14,18))); zero.zero_mass = true;
@@ -1293,8 +1293,8 @@ mod tests {
     fn gold_pair_trace_earlier_pair_and_a5_layouts_do_not_fabricate_nr_writing_round_cpu() {
         let (example,mut config) = fixture();
         config.model = crate::config::A5_MODEL.into();
-        config.mentions_first.entity_bank_on = true;
         let mut span_endpoint = endpoint(0,Some((0,4)),Some((9,12))); span_endpoint.round = 3;
+        span_endpoint.source_query_plan=true;
         let mut relation_endpoint = endpoint(0,Some((14,18)),None); relation_endpoint.round = 4;
         relation_endpoint.retained_no_relation = true; relation_endpoint.retained_relation = Some(0);
         let mut output = extraction(vec![span_endpoint,relation_endpoint],Vec::new(),&[(14,18),(9,12)]);
@@ -1527,7 +1527,7 @@ mod tests {
     #[test]
     fn gold_pair_trace_duplicate_transitive_bridge_and_representative_rescue_cpu() {
         let (example,mut config) = fixture();
-        config.model = crate::config::A5_MODEL.into(); config.mentions_first.entity_bank_on = true;
+        config.model = crate::config::A5_MODEL.into();
         let mut source = slot((0,4),(9,12),0);
         source.fact_probability = 0.7; source.emitted = false; source.duplicate_representative = Some(2);
         let mut bridge = slot((9,12),(0,4),1);

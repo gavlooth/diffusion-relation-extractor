@@ -1,8 +1,8 @@
 //! Source-anchored extraction with supplied entities or full-source boundary queries (EXP-004).
 //!
 //! ```sh
-//! cargo run --release --bin extract -- --bundle runs/p2 --entities mentions.json --input document.txt
-//! cat document.txt | cargo run --release --bin extract -- --bundle runs/p2 --entities mentions.json
+//! cargo run --release --bin extract -- --bundle runs/p2 --schema redfm --entities mentions.json --input document.txt
+//! cat document.txt | cargo run --release --bin extract -- --bundle runs/p2 --schema redfm --entities mentions.json
 //! ```
 //!
 //! The input is raw UTF-8 (a file or stdin, read as bytes). `--entities` is a JSON file
@@ -12,6 +12,8 @@
 //! checks, every candidate slot's distribution).
 //! `--energy on|off` enables or disables energy-guided refinement.
 //! `--entity-facts` supplies optional trusted canonical IDs and complete known-type closures.
+//! `--schema` selects the exact native output task. It may be omitted only when the bundle records a default;
+//! `--namespace` selects calibration independently and never supplies an output schema.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -27,13 +29,14 @@ struct Options {
     source_id: Option<String>,
     report: Option<PathBuf>,
     namespace: Option<String>,
+    output_schema: Option<String>,
     language: Option<String>,
     energy:Option<bool>,
     entity_facts: Option<PathBuf>,
 }
 
 fn usage() -> &'static str {
-    "usage: extract --bundle DIR [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--namespace NAME] [--language CODE] [--energy on|off] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
+    "usage: extract --bundle DIR [--schema NAME] [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--namespace NAME] [--language CODE] [--energy on|off] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
      (reads stdin when --input is absent)"
 }
 
@@ -42,6 +45,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
     let mut mode = None;
     let (mut namespace, mut language) = (None, None);
     let (mut energy,mut entity_facts)=(None,None);
+    let mut output_schema = None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
@@ -51,6 +55,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
             "--source-id" => source_id = Some(value),
             "--report" => report = Some(PathBuf::from(value)),
             "--namespace" => namespace = Some(value),
+            "--schema" => output_schema = Some(value),
             "--language" => language = Some(value),
             "--energy"=>energy=Some(match value.as_str(){
                 "on"=>true,"off"=>false,_=>return Err(format!("energy must be on or off, got {value}")),
@@ -72,6 +77,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
         source_id,
         report,
         namespace,
+        output_schema,
         language,
         energy,
         entity_facts,
@@ -98,6 +104,7 @@ fn run(options: Options) -> Result<(), String> {
 
     let mut extractor = Extractor::from_bundle(&options.bundle).map_err(|e| e.to_string())?;
     extractor.calibration_namespace = options.namespace;
+    extractor.output_schema = options.output_schema;
     extractor.calibration_language = options.language;
     extractor.capture_diagnostics=options.report.is_some();
     if let Some(energy)=options.energy{extractor.config.guidance.energy_enabled=energy;}
@@ -146,6 +153,9 @@ mod tests{
         let options=parse(args(&["--bundle","bundle","--input","document.txt","--source-id","roundtrip"])).unwrap();
         assert_eq!(options.source_id.as_deref(),Some("roundtrip"));
         assert_eq!(options.input,Some(PathBuf::from("document.txt")));
+        let options=parse(args(&["--bundle","bundle","--schema","redfm","--namespace","temperature-fit"])).unwrap();
+        assert_eq!(options.output_schema.as_deref(),Some("redfm"));
+        assert_eq!(options.namespace.as_deref(),Some("temperature-fit"));
     }
     #[test]
     fn exp004_cli_has_only_energy_control_and_no_hard_rule_override(){

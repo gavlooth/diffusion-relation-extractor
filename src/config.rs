@@ -15,25 +15,18 @@ use dre_text::{Ontology, OverlayError};
 /// Relation labels of the synthetic task, `NO_RELATION` first (label index 0).
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
-/// Native bundles contain the K64 joint model and absorbing dependence-adaptive commitment.
-pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v6";
-pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_codpula";
+/// One integrated schema, refinement, mention and output-selection release.
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v7";
+pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v7";
 pub const JOINT_WEIGHTING_POLICY: &str = "a5_uniform_round_joint_nll_v1";
-pub const COMMITMENT_POLICY: &str = "codpula_absolute_dependence_commit_v1";
-pub const PROPOSAL_RNG_POLICY: &str = "codpula_joint_sample_document_query_round_field_v1";
-pub const PROPOSAL_SEED_POLICY: &str = "document_query_global_round_field_resume_rng_update_occurrence_v1";
-pub const COMMITMENT_THRESHOLD: f64 = 0.05;
-pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_codpula_diagnostic";
+pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_v1";
+pub const PROPOSAL_RNG_POLICY: &str = "codpula_joint_sample_logical_pair_round_field_v2";
+pub const PROPOSAL_SEED_POLICY: &str = "document_schema_span_or_logical_pair_global_call_field_episode_v2";
+pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v7";
 
-/// Recorded mentions-first computation. Legacy A4 bundles have all three flags off.
+/// Recorded mention capacity and training inventory for the learned selection policy.
 #[derive(Config, Debug)]
 pub struct MentionFirstConfig {
-    #[config(default = false)]
-    pub prior_on: bool,
-    #[config(default = false)]
-    pub schedule_on: bool,
-    #[config(default = false)]
-    pub entity_bank_on: bool,
     /// A5 keeps this many linked predicted entities per document; provided and gold banks are unchanged.
     #[config(default = "None")]
     pub max_predicted_entities: Option<usize>,
@@ -44,7 +37,7 @@ pub struct MentionFirstConfig {
     pub inventory: Option<serde_json::Value>,
 }
 /// Stable proposal indexing is independent of packed rows, chunking and retry order.
-pub const INFERENCE_PROPOSAL_SEED_POLICY: &str = "sampling_seed_source_document_query_global_round_field_v1";
+pub const INFERENCE_PROPOSAL_SEED_POLICY: &str = "sampling_seed_source_schema_span_or_logical_pair_call_field_v2";
 
 /// spec §13 `text`.
 #[derive(Config, Debug)]
@@ -218,8 +211,13 @@ pub struct TrainConfig {
     pub joint_weighting_policy: String,
     #[config(default = "COMMITMENT_POLICY.to_string()")]
     pub commitment_policy: String,
-    #[config(default = "COMMITMENT_THRESHOLD")]
-    pub commitment_threshold: f64,
+    /// Declared training cost weight, never an inference acceptance threshold.
+    #[config(default = 0.01)]
+    pub refinement_compute_weight: f64,
+    #[config(default = 1.0)]
+    pub refinement_action_loss_weight: f64,
+    #[config(default = 0.5)]
+    pub refinement_baseline_loss_weight: f64,
     #[config(default = "PROPOSAL_RNG_POLICY.to_string()")]
     pub proposal_rng_policy: String,
     #[config(default = "PROPOSAL_SEED_POLICY.to_string()")]
@@ -275,6 +273,12 @@ pub struct RelationExtractorConfig {
     pub mention_head: Option<dre_relations::mention_head::MentionHeadConfig>,
     #[config(default = "MentionFirstConfig::new()")]
     pub mentions_first: MentionFirstConfig,
+    #[config(default = "crate::schema_domain::SCHEMA_POLICY.to_string()")]
+    pub schema_policy: String,
+    #[config(default = "Vec::new()")]
+    pub output_schemas: Vec<crate::schema_domain::OutputSchemaConfig>,
+    #[config(default = "None")]
+    pub default_output_schema: Option<String>,
 }
 
 /// An inconsistent configuration.
@@ -304,19 +308,32 @@ impl RelationExtractorConfig {
         self.model==A5_MODEL
     }
 
-    /// Native loading never fills absent historical fields or interprets v4/v5 as v6.
+    /// Historical semantics are import-only, never silently initialized at native load.
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
         let value:serde_json::Value=serde_json::from_str(text).map_err(|error|error.to_string())?;
         if value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires learned_output_heads_v6; A4 requires explicit --import-v4 into a new directory".into());
+            return Err("native loading requires learned_output_heads_v7; v6 requires explicit --import-v6 into a new directory".into());
+        }
+        for field in ["schema_policy", "output_schemas", "default_output_schema"] {
+            if value.get(field).is_none() { return Err(format!("native configuration requires {field}")); }
+        }
+        if let Some(mentions)=value.get("mentions_first") {
+            for retired in ["prior_on","schedule_on","entity_bank_on"] {
+                if mentions.get(retired).is_some() {return Err(format!("retired native mention field {retired}"));}
+            }
         }
         if let Some(train)=value.get("train") {
             for retired in ["coupling_loss_weight","refinement_exploration_probability","refinement_exploration_seed",
-                "refinement_exploration_seed_contract"] {
+                "refinement_exploration_seed_contract", "commitment_threshold"] {
                 if train.get(retired).is_some() {return Err(format!("retired native training field {retired}"));}
             }
+            for field in ["refinement_compute_weight", "refinement_action_loss_weight", "refinement_baseline_loss_weight"] {
+                if train.get(field).is_none() { return Err(format!("native training configuration requires {field}")); }
+            }
         }
-        serde_json::from_value(value).map_err(|error|error.to_string())
+        let config:Self=serde_json::from_value(value).map_err(|error|error.to_string())?;
+        config.validate().map_err(|error|error.to_string())?;
+        Ok(config)
     }
 
     /// Explicit configuration growth; the caller supplies measured training-only mention capacity.
@@ -330,8 +347,8 @@ impl RelationExtractorConfig {
         next.model=A5_MODEL.into();
         next.learned_output_policy=LEARNED_OUTPUT_POLICY.into();
         next.mention_head=Some(mention);
-        next.mentions_first=MentionFirstConfig::new().with_prior_on(true).with_schedule_on(true)
-            .with_entity_bank_on(true).with_max_predicted_entities(Some(32)).with_continuation_start_tokens(continuation_start_tokens);
+        next.mentions_first=MentionFirstConfig::new().with_max_predicted_entities(Some(32))
+            .with_continuation_start_tokens(continuation_start_tokens);
         next.validate()?;
         Ok(next)
     }
@@ -340,6 +357,8 @@ impl RelationExtractorConfig {
     pub fn for_tokenizer(text: TextConfig, ontology: OntologyConfig) -> Self {
         let labels = ontology.labels.len();
         let no_relation = ontology.no_relation_index().unwrap_or(0);
+        let (output_schemas, default_output_schema) = crate::schema_domain::schemas_for_ontology(&ontology)
+            .expect("ontology labels define explicit output schemas");
         let encoder = EncoderConfig::new()
             .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(text.vocab_size));
         let train = TrainConfig::new().with_denoiser(
@@ -354,6 +373,7 @@ impl RelationExtractorConfig {
             AnnotationDenoiserConfig::new().with_labels(labels).with_refinement_steps(8),
             train,
         ).with_energy(EnergyGuidanceConfig::new(512, labels))
+            .with_output_schemas(output_schemas).with_default_output_schema(default_output_schema)
     }
 
     /// Checks that every section agrees on widths, vocabulary and label count.
@@ -363,16 +383,10 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
         }
         if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
-            return Err(ConfigError::Train("native architecture requires learned_output_heads_v6; historical sources require explicit import".into()));
+            return Err(ConfigError::Train("native architecture requires learned_output_heads_v7; historical sources require explicit import".into()));
         }
         if a5!=self.mention_head.is_some() {
             return Err(ConfigError::Train("A5 requires a mention head; the nongrown diagnostic must not contain one".into()));
-        }
-        if !a5&&(self.mentions_first.prior_on||self.mentions_first.schedule_on||self.mentions_first.entity_bank_on) {
-            return Err(ConfigError::Train("mentions-first flags require an explicit A5 import".into()));
-        }
-        if a5 && !(self.mentions_first.prior_on && self.mentions_first.schedule_on && self.mentions_first.entity_bank_on) {
-            return Err(ConfigError::Train("A5 requires the mention prior, span-first schedule and predicted entity bank".into()));
         }
         if self.mentions_first.max_predicted_entities != if a5 {Some(32)} else {None} {
             return Err(ConfigError::Train("A5 requires max_predicted_entities = 32; the nongrown diagnostic requires None".into()));
@@ -387,9 +401,6 @@ impl RelationExtractorConfig {
             || self.train.proposal_seed_policy != PROPOSAL_SEED_POLICY
             || self.train.inference_proposal_seed_policy != INFERENCE_PROPOSAL_SEED_POLICY {
             return Err(ConfigError::Train("unsupported joint weighting, commitment or proposal RNG policy".into()));
-        }
-        if self.train.commitment_threshold != COMMITMENT_THRESHOLD {
-            return Err(ConfigError::Train("native commitment threshold must be 0.05 nats".into()));
         }
         if self.denoiser.circuit_states != 64 || self.denoiser.circuit_leaf_bound != 8.0 {
             return Err(ConfigError::Train("native circuit requires 64 states and leaf bound 8".into()));
@@ -428,6 +439,7 @@ impl RelationExtractorConfig {
         check("denoiser labels", labels, self.denoiser.labels)?;
         check("energy labels", labels, self.energy.labels)?;
         self.ontology.ontology().map_err(|error| ConfigError::Ontology(error.to_string()))?;
+        crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
         let no_relation = self.ontology.no_relation_index().expect("checked by Ontology::new");
         check("NO_RELATION label index", no_relation, self.train.denoiser.no_relation_label)?;
         if self.denoiser.source_queries.minimum == 0 || self.denoiser.source_queries.density_numerator == 0
@@ -451,7 +463,10 @@ impl RelationExtractorConfig {
         }
         for (name, weight) in [("pointer", self.train.pointer_loss_weight), ("mention boundary", self.train.mention_boundary_loss_weight),
             ("mention head",self.train.mention_head_loss_weight),
-            ("energy", self.train.energy_rank_weight), ("energy margin", self.train.energy_rank_margin)] {
+            ("energy", self.train.energy_rank_weight), ("energy margin", self.train.energy_rank_margin),
+            ("refinement compute", self.train.refinement_compute_weight),
+            ("refinement action", self.train.refinement_action_loss_weight),
+            ("refinement baseline", self.train.refinement_baseline_loss_weight)] {
             if !weight.is_finite() || weight < 0.0 { return Err(ConfigError::Train(format!("invalid {name} weight {weight}"))); }
         }
         for spec in &self.guidance.constraint_specs {
@@ -494,7 +509,7 @@ mod tests {
     #[test]
     fn historical_a4_configuration_is_import_only() {
         let text=include_str!("../tests/fixtures/exp004_a4_bundle_config.json");
-        assert!(RelationExtractorConfig::from_bundle_json(text).unwrap_err().contains("--import-v4"));
+        assert!(RelationExtractorConfig::from_bundle_json(text).unwrap_err().contains("--import-v6"));
         assert!(serde_json::from_str::<RelationExtractorConfig>(text).map_or(true,|config|config.validate().is_err()));
     }
 
@@ -548,7 +563,7 @@ mod tests {
         assert_eq!(config.learned_output_policy,LEARNED_OUTPUT_POLICY);
         let mut value=serde_json::to_value(&config).unwrap();
         value.as_object_mut().unwrap().remove("learned_output_policy");
-        assert!(serde_json::from_value::<RelationExtractorConfig>(value).is_err(),"old native architecture must not initialize new heads silently");
+        assert!(RelationExtractorConfig::from_bundle_json(&value.to_string()).is_err(),"old native architecture must not initialize new heads silently");
         config.learned_output_policy="learned_output_heads_v2".into();
         assert!(matches!(config.validate(),Err(ConfigError::Train(_))),"v2 checkpoints require explicit verified import");
         config.learned_output_policy="learned_output_heads_v3".into();
@@ -563,16 +578,16 @@ mod tests {
     fn commitment_and_proposal_policies_are_persisted_and_validated() {
         let mut config=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
-        assert_eq!(config.train.commitment_threshold,0.05);
+        assert_eq!(config.train.refinement_compute_weight,0.01);
         assert_eq!(config.train.joint_weighting_policy,JOINT_WEIGHTING_POLICY);
         assert_eq!(config.train.proposal_rng_policy,PROPOSAL_RNG_POLICY);
         let restored:RelationExtractorConfig=serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
         restored.validate().unwrap();
-        for threshold in [-0.01,0.0,0.1,f64::NAN,f64::INFINITY] {
-            config.train.commitment_threshold=threshold;
+        for weight in [-0.01,f64::NAN,f64::INFINITY] {
+            config.train.refinement_compute_weight=weight;
             assert!(config.validate().is_err());
         }
-        config.train.commitment_threshold=0.05;
+        config.train.refinement_compute_weight=0.01;
         config.train.proposal_seed_policy="different".into();
         assert!(config.validate().is_err());
     }
@@ -642,7 +657,6 @@ mod mentions_first_tests {
         a5.mentions_first.inventory=Some(serde_json::json!({"split":"train","tokenizer_sha256":"fixture","records":3}));
         let restored:RelationExtractorConfig=serde_json::from_str(&serde_json::to_string(&a5).unwrap()).unwrap();
         restored.validate().unwrap();assert_eq!(restored.schedule().steps,10);assert_eq!(restored.denoiser.max_refinement_steps,10);
-        assert!(restored.mentions_first.prior_on&&restored.mentions_first.schedule_on&&restored.mentions_first.entity_bank_on);
         assert_eq!(restored.mentions_first.max_predicted_entities,Some(32));
         assert_eq!(restored.mentions_first.continuation_start_tokens,112_200_000);
         assert_eq!(restored.mentions_first.inventory,a5.mentions_first.inventory);
@@ -656,5 +670,44 @@ mod mentions_first_tests {
         assert!(invalid.validate().is_err());
         let mut invalid=restored;invalid.mentions_first.max_predicted_entities=Some(31);
         assert!(invalid.validate().is_err());
+    }
+}
+
+#[cfg(test)]
+mod schema_release_tests {
+    use super::*;
+
+    #[test]
+    fn native_release_requires_schema_and_action_training_identities() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("unused.model".into(),"0".repeat(64),32),OntologyConfig::synthetic());
+        let value=serde_json::to_value(&config).unwrap();
+        RelationExtractorConfig::from_bundle_json(&value.to_string()).unwrap();
+        for key in ["schema_policy","output_schemas","default_output_schema"] {
+            let mut missing=value.clone();missing.as_object_mut().unwrap().remove(key);
+            assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).is_err(),"missing {key}");
+        }
+        for key in ["refinement_compute_weight","refinement_action_loss_weight","refinement_baseline_loss_weight"] {
+            let mut missing=value.clone();missing["train"].as_object_mut().unwrap().remove(key);
+            assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).is_err(),"missing {key}");
+        }
+        for key in ["prior_on","schedule_on","entity_bank_on"] {
+            assert!(value["mentions_first"].get(key).is_none(),"retired selector {key}");
+            let mut retired=value.clone();retired["mentions_first"][key]=true.into();
+            assert!(RelationExtractorConfig::from_bundle_json(&retired.to_string()).unwrap_err().contains("retired"));
+        }
+        let mut retired=value.clone();retired["train"]["commitment_threshold"]=0.05.into();
+        assert!(RelationExtractorConfig::from_bundle_json(&retired.to_string()).unwrap_err().contains("retired"));
+        let mut historical=value;historical["learned_output_policy"]="learned_output_heads_v6".into();
+        assert!(RelationExtractorConfig::from_bundle_json(&historical.to_string()).unwrap_err().contains("--import-v6"));
+    }
+
+    #[test]
+    fn native_schema_rejects_foreign_members_even_when_the_suffix_matches() {
+        let mut config=RelationExtractorConfig::for_tokenizer(TextConfig::new("unused.model".into(),"0".repeat(64),32),
+            OntologyConfig::new(vec!["NO_RELATION".into(),"redfm:country".into(),"sredfm:country".into()],"NO_RELATION".into()));
+        let foreign=config.output_schemas.iter().find(|schema|schema.id=="sredfm").unwrap().labels[1].clone();
+        config.output_schemas.iter_mut().find(|schema|schema.id=="redfm").unwrap().labels.push(foreign);
+        assert!(config.validate().unwrap_err().to_string().contains("foreign label"));
     }
 }

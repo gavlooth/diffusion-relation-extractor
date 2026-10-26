@@ -79,8 +79,8 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
         }).collect()} else {Vec::new()};
         let facts=provided.then(||crate::guidance::record_facts(&example.record));
         let now=Instant::now();
-        let mut extraction=extractor.extract_mode_with_facts(&example.record.id,example.record.text.as_bytes(),
-            provided.then_some(entities.as_slice()),mode,facts.as_deref())
+        let mut extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
+            provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)
             .map_err(|e|format!("{mode:?}/{}/{}/{}: {e}",example.record.source,example.record.language,example.record.id))?;
         let seconds=now.elapsed().as_secs_f64();
         if profile {eprintln!("{}",json!({"kind":"validation_document_profile","mode":mode,
@@ -167,8 +167,8 @@ pub fn calibration_examples(model:&RelationExtractor,config:&RelationExtractorCo
             (ExtractionMode::ProvidedEntities,CalibrationField::Relation,true),
             (ExtractionMode::ProposedEntities,CalibrationField::ProposedRelation,false),
         ]{
-            let extraction=extractor.extract_mode_with_facts(&example.record.id,example.record.text.as_bytes(),
-                provided.then_some(entities.as_slice()),mode,provided.then_some(facts.as_slice())).map_err(|e|e.to_string())?;
+            let extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
+                provided.then_some(entities.as_slice()),mode,provided.then_some(facts.as_slice()),&example.output_schema).map_err(|e|e.to_string())?;
             let native=super::modes::native_entities(example,&extraction,provided);
             for slot in &extraction.slots{
                 let (subjects,objects)=super::modes::native_slot_matches(example,slot,provided,&native);

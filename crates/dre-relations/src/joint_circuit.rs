@@ -301,6 +301,106 @@ impl Leaf {
     }
 }
 
+/// Reusable legal relation sets, one per document rather than one per query.
+/// The small exclusion tensors broadcast over each contiguous document's queries.
+#[derive(Debug, Clone)]
+pub struct RelationDomains {
+    rows: Vec<Vec<(std::ops::Range<usize>, usize)>>,
+    labels: Vec<Vec<usize>>,
+    excluded: Vec<Tensor<3, Bool>>,
+    shape: [usize; 3],
+}
+
+impl RelationDomains {
+    pub fn new(plan: &crate::SlotPlan, documents: &[(usize, usize, Vec<usize>)],
+        labels: usize, no_relation: usize, device: &Device) -> Result<Self, String> {
+        if labels == 0 || no_relation >= labels {
+            return Err("relation domain requires an in-range NO_RELATION".into());
+        }
+        let mut supplied = std::collections::BTreeMap::new();
+        for (row, document, allowed) in documents {
+            if *row >= plan.batch() || supplied.contains_key(&(*row, *document)) {
+                return Err("relation domain document is repeated or outside the batch".into());
+            }
+            let mut allowed = allowed.clone();
+            allowed.sort_unstable();
+            if allowed.is_empty() || allowed.iter().any(|&label| label >= labels)
+                || allowed.windows(2).any(|pair| pair[0] == pair[1])
+                || allowed.binary_search(&no_relation).is_err() {
+                return Err("relation domain needs unique in-range labels including NO_RELATION".into());
+            }
+            supplied.insert((*row, *document), allowed);
+        }
+        let mut sets = vec![vec![no_relation]];
+        let mut rows = Vec::with_capacity(plan.batch());
+        for (row, slots) in plan.rows().iter().enumerate() {
+            let mut ranges = Vec::new();
+            let mut first = 0;
+            while first < slots.len() {
+                let document = slots[first].document;
+                let end = first + slots[first..].iter().take_while(|slot| slot.document == document).count();
+                let allowed = supplied.get(&(row, document))
+                    .ok_or_else(|| format!("missing relation domain for row {row} document {document}"))?;
+                let domain = sets.iter().position(|set| set == allowed).unwrap_or_else(|| {
+                    sets.push(allowed.clone());
+                    sets.len() - 1
+                });
+                ranges.push((first..end, domain));
+                first = end;
+            }
+            if first < plan.slots_per_row() {
+                ranges.push((first..plan.slots_per_row(), 0));
+            }
+            rows.push(ranges);
+        }
+        let excluded = sets.iter().map(|allowed| {
+            boolean((0..labels).map(|label| allowed.binary_search(&label).is_err()).collect(),
+                [1, 1, labels], device)
+        }).collect();
+        Ok(Self { rows, labels: sets, excluded, shape: [plan.batch(), plan.slots_per_row(), labels] })
+    }
+
+    /// An explicit single-schema domain for mathematical and diagnostic consumers.
+    pub fn all(plan: &crate::SlotPlan, labels: usize, no_relation: usize, device: &Device) -> Self {
+        let documents = plan.rows().iter().enumerate().flat_map(|(row, slots)| {
+            let mut documents = Vec::new();
+            for slot in slots {
+                if documents.last().is_none_or(|(_, document, _)| *document != slot.document) {
+                    documents.push((row, slot.document, (0..labels).collect()));
+                }
+            }
+            documents
+        }).collect::<Vec<_>>();
+        Self::new(plan, &documents, labels, no_relation, device).expect("explicit full relation domain")
+    }
+
+    pub fn labels(&self, row: usize, query: usize) -> &[usize] {
+        let domain = self.rows[row].iter().find(|(range, _)| range.contains(&query))
+            .expect("query is outside relation domains").1;
+        &self.labels[domain]
+    }
+
+    pub fn contains(&self, row: usize, query: usize, label: usize) -> bool {
+        self.labels(row, query).binary_search(&label).is_ok()
+    }
+
+    pub fn mask_logits(&self, logits: Tensor<3>) -> Tensor<3> {
+        assert_eq!(logits.dims(), self.shape, "relation logits do not match schema domains");
+        if self.shape[1] == 0 { return logits; }
+        let mut rows = Vec::with_capacity(self.shape[0]);
+        for (row, ranges) in self.rows.iter().enumerate() {
+            let mut pieces = Vec::with_capacity(ranges.len());
+            for (range, domain) in ranges {
+                let values = logits.clone().slice([row..row + 1, range.clone()]);
+                let mask = self.excluded[*domain].clone().expand(values.dims());
+                pieces.push(values.mask_fill(mask, f32::NEG_INFINITY));
+            }
+            rows.push(if pieces.len() == 1 { pieces.pop().unwrap() } else { Tensor::cat(pieces, 1) });
+        }
+        if rows.len() == 1 { rows.pop().unwrap() } else { Tensor::cat(rows, 0) }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CircuitCall {
     leaves: [Leaf; CIRCUIT_FIELDS],
@@ -1005,6 +1105,57 @@ mod tests {
     fn gold(device: &Device) -> JointGoldEvents {
         JointGoldEvents::from_host(vec![0, 0], GOLD.concat().into_iter().map(|value| value as i64).collect(),
             vec![0, 0], vec![true; 5], 1, device)
+    }
+
+    #[test]
+    fn schema_domain_masks_actual_joint_nll_gradients_and_exact_samples() {
+        let device=Device::ndarray().autodiff();
+        let mut model=JointCircuitConfig::new(2,3).with_states(2).init(&device);
+        model.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
+        for endpoint in &mut model.endpoints {
+            endpoint.weight=Param::from_tensor(Tensor::zeros([2,2],&device));
+            endpoint.bias=Some(Param::from_tensor(Tensor::zeros([2],&device)));
+        }
+        let plan=SlotPlan::queries(&DocumentLayout::packed(vec![vec![2]],2),&[vec![1]]).unwrap();
+        let domains=RelationDomains::new(&plan,&[(0,0,vec![0,1])],3,0,&device).unwrap();
+        let (_,context,inputs)=fixture_with_inputs(&model,&device);
+        let relation=tensor(&[-0.4,0.6,1000.0],[1,1,3],&device);
+        let supplied=CircuitEvidence::empty(1,1,&device);
+        let call=model.call(inputs.hidden,domains.mask_logits(relation.clone()),&inputs.tokens,
+            &model.endpoint_tables(&context),&Tensor::ones([1,1],&device),&supplied);
+        let target=JointGoldEvents::from_host(vec![0],vec![1,0,0,0,0],vec![0],
+            vec![true,false,false,false,false],1,&device);
+        let nll=call.joint_nll_from_call(&target,&supplied).0;
+        close(host(&nll)[0],(1.0+(-1.0f64).exp()).ln(),3e-6);
+        let gradients=nll.backward();
+        let gradient=host(&relation.grad(&gradients).unwrap());
+        assert!(gradient[0]>0.0&&gradient[1]<0.0);
+        assert_eq!(gradient[2],0.0,"foreign competition must have no training adjoint");
+        let marginal=host(&call.prepared_decisions(&supplied).conditional_log_marginals(false).0.exp());
+        assert_eq!(marginal[2],0.0);
+        let candidate=boolean(vec![true,false,false,false,false],[1,1,5],&device);
+        for draw in [0.0,0.2,0.5,0.999999] {
+            let sample=call.prepared_decisions(&supplied).sample(&candidate,
+                &Tensor::full([1,1,5],draw,&device));
+            let label=host_int(&sample.values)[0] as usize;
+            assert!(domains.contains(0,0,label),"exact sampler returned foreign label {label}");
+        }
+        let foreign=evidence([2,0,0,0,0],[true,false,false,false,false],&device);
+        assert_eq!(host(&call.log_evidence(&foreign))[0],f64::NEG_INFINITY,
+            "foreign retained evidence has impossible support");
+    }
+
+    #[test]
+    fn schema_domain_views_keep_packed_documents_and_padding_separate() {
+        let device=Device::ndarray();
+        let plan=SlotPlan::queries(&DocumentLayout::packed(vec![vec![1,1],vec![1]],2),&[vec![2,1],vec![1]])
+            .unwrap().with_slot_padding(4);
+        let domains=RelationDomains::new(&plan,&[(0,0,vec![0,1]),(0,1,vec![0,2]),(1,0,vec![0,2])],3,0,&device).unwrap();
+        let masked=host(&domains.mask_logits(Tensor::zeros([2,4,3],&device)));
+        for row in 0..2 { for query in 0..4 { for label in 0..3 {
+            assert_eq!(masked[(row*4+query)*3+label].is_finite(),domains.contains(row,query,label));
+        }}}
+        assert!(RelationDomains::new(&plan,&[(0,0,vec![0,1])],3,0,&device).is_err());
     }
     fn softmax(values: &[f64]) -> Vec<f64> {
         let maximum = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);

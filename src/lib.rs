@@ -18,6 +18,10 @@ pub mod guidance;
 pub mod learned_output;
 pub mod memory;
 pub mod mentions_first;
+pub mod mention_selection;
+pub mod output_selection;
+mod proposal_identity;
+pub mod schema_domain;
 pub mod model;
 pub mod text;
 pub mod train;
@@ -30,4 +34,4 @@ pub use extract::{EntityMentions, EntityMentionsFile, ExtractError, Extraction, 
 pub use model::RelationExtractor;
 pub use train::checkpoint_bundle::{Bundle, BundleManifest, TokenizerFiles, load_bundle, save_bundle};
 pub use train::training_loop::{Phase, TrainOptions, TrainReport, fixture_tokenizer_config, train};
-pub use train::production_import::{MentionImportReport, import_v4_bundle};
+pub use train::production_import::{SelectionImportReport, import_v6_bundle};

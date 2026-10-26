@@ -119,9 +119,32 @@ fn energy_corruption_respects_unknown_and_multilabel_targets() {
     let mut gold=vec![0.0;n*labels]; let proposal=vec![1.0;n*labels]; let mut known=vec![false;n];
     gold[0]=0.5;gold[1]=0.5;known[0]=true;
     let mut rng=StdRng::seed_from_u64(42);
-    let (negative,eligible)=corrupt_plausible_graph(&plan,&gold,&proposal,&known,labels,&mut rng);
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,labels,0,&Device::ndarray());
+    let (negative,eligible)=corrupt_plausible_graph(&plan,&domains,&gold,&proposal,&known,labels,&mut rng);
     assert_eq!(&negative[..3],&[0.0,0.0,1.0]);
     assert_eq!(&negative[3..],&gold[3..]);
+    assert_eq!(eligible,vec![1.0,0.0,0.0]);
+}
+
+#[test]
+fn energy_corruption_never_uses_foreign_labels_even_with_zero_native_proposal_mass() {
+    let plan=plan(); let labels=4; let n=plan.batch()*plan.slots_per_row();
+    let documents=plan.rows().iter().enumerate().flat_map(|(row,slots)| {
+        let mut documents=Vec::new();
+        for slot in slots {
+            if documents.last().is_none_or(|(_,document,_)|*document!=slot.document) {
+                documents.push((row,slot.document,vec![0,1]));
+            }
+        }
+        documents
+    }).collect::<Vec<_>>();
+    let domains=dre_relations::joint_circuit::RelationDomains::new(&plan,&documents,labels,0,&Device::ndarray()).unwrap();
+    let mut gold=vec![0.0;n*labels]; let mut known=vec![false;n]; let mut proposal=vec![0.0;n*labels];
+    gold[1]=1.0;known[0]=true;proposal[2]=1.0;
+    let original=gold.clone();
+    let (negative,eligible)=corrupt_plausible_graph(&plan,&domains,&gold,&proposal,&known,labels,&mut StdRng::seed_from_u64(31));
+    assert_eq!(&negative[..4],&[1.0,0.0,0.0,0.0]);
+    assert_eq!(&negative[4..],&original[4..],"unknown pairs stay untouched");
     assert_eq!(eligible,vec![1.0,0.0,0.0]);
 }
 

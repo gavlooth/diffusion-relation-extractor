@@ -12,8 +12,9 @@ struct Fixture {model:AnnotationDenoiser,plan:SlotPlan,slots:SlotTensors,pairs:P
 fn fixture(device:&Device)->Fixture {
     let layout=DocumentLayout::packed(vec![vec![2,2],vec![1]],4);
     let plan=SlotPlan::queries(&layout,&[vec![1,1],vec![0]]).unwrap();let slots=plan.tensors(device);
-    let model=AnnotationDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
+    let mut model=AnnotationDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
         .with_labels(3).with_circuit_states(2).with_refinement_steps(10).with_max_refinement_steps(10).with_slot_chunk(1).init(device);
+    defer_fixture_actions(&mut model,device);
     let source=Tensor::from_data(TensorData::new((0..16).map(|index|(index as f32*0.37).sin()).collect::<Vec<_>>(),[2,4,2]),device);
     let context=SourcePointerContext::new(&plan,source.clone(),&[
         SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
@@ -36,37 +37,21 @@ fn uniforms(device:&Device,n:usize)->Vec<Tensor<3>> {
     (0..n).map(|round|Tensor::from_data(TensorData::new((0..20).map(|field|
         ((round*13+field*7)%97) as f32/97.0).collect::<Vec<_>>(),[2,2,5]),device)).collect()
 }
+fn action_uniforms(device:&Device,n:usize)->Vec<Tensor<3>> {
+    (0..n).map(|_|Tensor::full([2,2,2],0.5,device)).collect()
+}
+fn defer_fixture_actions(model:&mut AnnotationDenoiser,device:&Device) {
+    for head in [&mut model.refinement_actions.span,&mut model.refinement_actions.relation] {
+        head.weight=Param::from_tensor(Tensor::zeros([32,2],device));
+        head.bias=Some(Param::from_tensor(Tensor::from_floats([100.0f32,0.0],device)));
+    }
+}
 fn observations()->Vec<[Option<PointerEndpoint>;4]> {
     let point=|token,byte_offset|Some(PointerEndpoint {token,byte_offset});
     vec![[point(0,0),point(1,1),point(4,0),point(4,0)],
         [point(2,0),point(2,2),point(3,0),point(3,1)],[None;4],[None;4]]
 }
 
-#[test]
-fn span_cap_three_keeps_relation_latent_and_binary_endpoint_visibility_cpu() {
-    let device=Device::ndarray();device.seed(2471);let f=fixture(&device);
-    let draws=uniforms(&device,3);let observed=vec![[None;4];4];
-    let window=RefinementWindow {first_round:0,end_round:3,spans_only:true};
-    let inference=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,None,
-        &f.schedule,0,window,&draws,None,|_|{});
-    let training=f.model.joint_query_forward_window(QueryForwardInputs {plan:&f.plan,slots:&f.slots,pairs:&f.pairs,
-        cache:&f.cache,context:&f.context,observed:&observed,proposal_uniforms:&draws},&f.schedule,
-        &DenoiserTrainingConfig::new(),0,window,None).unwrap();
-    assert_eq!(inference.output.steps,3);assert_eq!(inference.slot_steps,vec![3,3,0,0]);
-    for (round,(a,b)) in inference.rounds.iter().zip(&training.rounds).enumerate() {
-        assert_eq!(ints(&a.proposals),ints(&b.proposals));assert_eq!(a.committed.to_data(),b.committed.to_data());
-        assert_eq!(ints(&a.commit.values),ints(&b.commit.values));
-        assert!(host(&a.pointers.visibility).iter().all(|&value|value==0.0||value==1.0));
-        assert_eq!(ints(&a.annotations.step),vec![(round+1) as i64,(round+1) as i64,0,0]);
-        assert_eq!(host(&a.annotations.visibility.clone().slice([0..2,0..2,RELATION..RELATION+1])),vec![0.0;4]);
-        assert_eq!(a.candidates.clone().slice([0..2,0..2,0..1]).int().sum().into_scalar::<i64>(),0);
-        assert_eq!(a.commit.known.clone().slice([0..2,0..2,0..1]).int().sum().into_scalar::<i64>(),0);
-        assert_eq!(a.commit.known.clone().slice([1..2]).int().sum().into_scalar::<i64>(),0,"padding never commits");
-        for field in 0..4 {close(&host(&a.output.pointers.token[field]),&host(&b.output.pointers.token[field]),0.0);}
-    }
-    let known=inference.commit.known.int().to_data().try_to_vec_as::<i32>().unwrap();
-    assert_eq!(&known[..10],&[0,1,1,1,1,0,1,1,1,1]);
-}
 
 #[test]
 fn independently_committed_endpoints_are_exact_and_deferred_proposals_do_not_leak_cpu() {
@@ -78,7 +63,7 @@ fn independently_committed_endpoints_are_exact_and_deferred_proposals_do_not_lea
     let bytes=Tensor::<3,Int>::zeros([2,2,4],&device).slice_assign([0..1,0..1,0..1],Tensor::ones([1,1,1],&device));
     commit.write(&proposed,&bytes,&Tensor::zeros([2,2,28],&device),&selected,0);
     let output=f.model.step_pointer_committed(&f.pairs,&f.cache,&f.slots,&state,&pointers,&f.context,&commit,1);
-    let (next,pointers)=advance_committed_state(&state,&pointers,&output,&commit,&supplied,&f.schedule,&f.slots.slot_valid,true);
+    let (next,pointers)=advance_committed_state(&state,&pointers,&output,&commit,&supplied,&f.schedule,&f.slots.slot_valid,&f.slots.slot_valid,true);
     assert_eq!(&host(&pointers.visibility)[..4],&[1.0,0.0,0.0,0.0]);
     assert_eq!(&host(&pointers.token[0])[..5],&[0.0,1.0,0.0,0.0,0.0]);
     let original=f.model.queries_pointer_committed(&f.pairs,&f.cache,&f.slots,&next,&pointers,&f.context,&commit);
@@ -111,9 +96,10 @@ fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:boo
     let mut annotations=SoftState::initial(&f.plan,&f.slots,3,None,device);annotations.step=annotations.step.add_scalar(3);
     let supplied=pointers.circuit_evidence(&f.slots.slot_valid);let tables=f.model.joint_circuit.endpoint_tables(&f.context);
     let mut commit=CommitState::empty(2,2,device);let draws=uniforms(device,7);
+    let domains=RelationDomains::all(&f.plan,3,0,device);let action_draws=action_uniforms(device,7);
     let window=RefinementWindow {first_round:3,end_round:10,spans_only:false};
     let events=JointGoldEvents::from_host(vec![1],vec![2,0,0,0,0],vec![0],vec![true,false,false,false,false],1,device);
-    let mut loss=Tensor::zeros([1],device);let mut values=Vec::new();let mut decisions=Vec::new();let mut first_label=None;
+    let mut loss=Tensor::zeros([1],device);let mut values=Vec::new();let mut decisions=Vec::new();
     let mut observed_potentials=Vec::new();
     for round in 3..10 {
         let fields=f.model.pointer_head.fields(&pointers,&f.context);
@@ -123,8 +109,8 @@ fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:boo
         let token=Tensor::zeros(output.pointers.token[0].dims(),device).require_grad();
         output.pointers.token[0]=output.pointers.token[0].clone()+token.clone();
         if zero_mass {output.pointers.token[0]=output.pointers.token[0].clone().slice_assign([0..1,0..1,0..1],Tensor::full([1,1,1],f32::NEG_INFINITY,device));}
-        let readout=refinement_transition_window(&annotations,&pointers,output,&mut commit,&f.context,&f.model,&tables,&supplied,
-            &f.schedule,0,&f.slots.slot_valid,round,&draws[round-3],detach,window);
+        let readout=refinement_transition_window(&annotations,&pointers,output,&mut commit,&f.context,&domains,&f.model,&tables,&supplied,
+            &f.schedule,0,&f.slots.slot_valid,round,&draws[round-3],&action_draws[round-3],detach,window);
         loss=loss+readout.circuit.joint_event_nll(&events,&supplied).sum()/7.0;
         if zero_mass {
             let invalid=JointGoldEvents::from_host(vec![0],vec![1,0,0,0,0],vec![0],vec![true,false,false,false,false],1,device);
@@ -138,10 +124,6 @@ fn observed_endpoint_run(device:&Device,optimized:bool,zero_mass:bool,detach:boo
         for field in 0..4 {values.push(host(&readout.conditional_tokens()[field]));values.push(host(&readout.pointers.token[field]));}
         decisions.extend([ints(&readout.proposals),ints(&readout.commit.values),ints(&readout.commit.rounds),
             ints(&readout.committed.clone().int()),ints(&readout.candidates.clone().int())]);
-        let labels=ints(&readout.commit.values);let known=ints(&readout.commit.known.clone().int());
-        if let Some(first)=&first_label {assert_eq!(&labels,first,"R cannot revise after the first pair call");}
-        else {first_label=Some(labels);assert_eq!(known[5],1);}
-        if round>3 {assert_eq!(readout.candidates.clone().slice([0..1,1..2]).int().sum().into_scalar::<i64>(),0);}
         observed_potentials.push(token);
         annotations=readout.annotations;pointers=readout.pointers;
     }
@@ -163,11 +145,11 @@ fn observed_endpoint_chain_case(device:&Device) {
     }}
 }
 #[test]
-fn a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cpu(){observed_endpoint_chain_case(&Device::ndarray().autodiff());}
+fn learned_observed_endpoint_values_decisions_rng_and_gradients_cpu(){observed_endpoint_chain_case(&Device::ndarray().autodiff());}
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="CUDA; requires DRE_TEST_GPU=1"]
-fn a5_observed_endpoints_seven_pair_round_values_decisions_rng_and_gradients_cuda(){
+fn learned_observed_endpoint_values_decisions_rng_and_gradients_cuda(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));observed_endpoint_chain_case(&dre_core::gpu_device().autodiff());
 }
 
@@ -177,11 +159,12 @@ fn neural_temperature_is_applied_before_circuit_normalization_only_cpu() {
     let state=SoftState::initial(&f.plan,&f.slots,3,None,&device);let supplied=pointers.circuit_evidence(&f.slots.slot_valid);
     let tables=f.model.joint_circuit.endpoint_tables(&f.context);let output=f.model.step_pointer(&f.pairs,&f.cache,&f.slots,&state,&pointers,&f.context,1);
     let schedule=DenoiseSchedule {temperature:2.0,..f.schedule};let draw=&uniforms(&device,1)[0];
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
     let call=f.model.joint_circuit.call(output.hidden.clone(),output.annotations.relation.clone()/2.0,
         &output.pointers.token.each_ref().map(|field|field.clone()/2.0),&tables,&f.slots.slot_valid,&supplied);
     let expected=call.prepared_decisions(&supplied).sample_observed_endpoints(draw);
-    let actual=refinement_transition_window(&state,&pointers,output,&mut CommitState::empty(2,2,&device),&f.context,&f.model,&tables,
-        &supplied,&schedule,0,&f.slots.slot_valid,0,draw,false,RefinementWindow::full(10));
+    let actual=refinement_transition_window(&state,&pointers,output,&mut CommitState::empty(2,2,&device),&f.context,&domains,&f.model,&tables,
+        &supplied,&schedule,0,&f.slots.slot_valid,0,draw,&action_uniforms(&device,1)[0],false,RefinementWindow::full(10));
     assert_eq!(ints(&actual.proposals),ints(&expected.values));
 }
 
@@ -201,10 +184,11 @@ fn cached_rollout_run(device:&Device,optimized:bool,spans_only:bool)->CachedRun 
     let window=if spans_only {RefinementWindow {first_round:0,end_round:3,spans_only:true}}
         else{RefinementWindow {first_round:3,end_round:10,spans_only:false}};
     let draws=uniforms(device,window.len());
+    let action_draws=action_uniforms(device,window.len());let domains=RelationDomains::all(&f.plan,3,0,device);
     let before=burn::backend::autodiff::profile::registration_counts().0;
     let rounds=if optimized {
         let inputs=QueryForwardInputs {plan:&f.plan,slots:&f.slots,pairs:&f.pairs,cache:&f.cache,
-            context:&f.context,observed:&observed,proposal_uniforms:&draws};
+            context:&f.context,relation_domains:&domains,observed:&observed,proposal_uniforms:&draws,action_uniforms:&action_draws};
         let config=DenoiserTrainingConfig::new().with_detach_between_steps(true);
         if spans_only {f.model.joint_query_forward_window(inputs,&f.schedule,&config,0,window,None).unwrap().rounds}
         else{f.model.joint_query_forward_supplied_window(inputs,&f.schedule,&config,0,window,None,None).unwrap().rounds}
@@ -219,8 +203,8 @@ fn cached_rollout_run(device:&Device,optimized:bool,spans_only:bool)->CachedRun 
             let output=f.model.step_pointer_committed(&f.pairs,&f.cache,&f.slots,&annotations,&pointers,&f.context,&commit,1);
             // The original circuit rebuilt its relation transform on every call.
             let tables=tables.clone();
-            let next=refinement_transition_window(&annotations,&pointers,output,&mut commit,&f.context,&f.model,&tables,
-                &supplied,&f.schedule,0,&f.slots.slot_valid,round,&draws[round-window.first_round],true,window);
+            let next=refinement_transition_window(&annotations,&pointers,output,&mut commit,&f.context,&domains,&f.model,&tables,
+                &supplied,&f.schedule,0,&f.slots.slot_valid,round,&draws[round-window.first_round],&action_draws[round-window.first_round],true,window);
             annotations=next.annotations.clone();pointers=next.pointers.clone();rounds.push(next);
         }
         rounds
@@ -330,3 +314,6 @@ fn shared_endpoint_tables_preserve_multi_document_reordered_row_gradients_cpu() 
     assert_eq!(actual_gradients.len(),expected_gradients.len());
     for (actual,expected) in actual_gradients.iter().zip(&expected_gradients) {close(actual,expected,1e-4);}
 }
+
+#[path="refinement_action_tests.rs"]
+mod learned_actions;

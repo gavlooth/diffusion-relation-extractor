@@ -16,9 +16,9 @@ fn evaluate_document(extractor: &Extractor, example: &ProductionExample, provide
     }).collect()} else {Vec::new()};
     let facts = provided.then(|| crate::guidance::record_facts(&example.record));
     let started = Instant::now();
-    let extraction = extractor.extract_mode_with_facts(&example.record.id, example.record.text.as_bytes(),
+    let extraction = extractor.extract_mode_with_schema(&example.record.id, example.record.text.as_bytes(),
         provided.then_some(entities.as_slice()), if provided {ExtractionMode::ProvidedEntities} else {ExtractionMode::ProposedEntities},
-        facts.as_deref()).map_err(|e| format!("{}/{}/{}: {e}", example.record.source, example.record.language, example.record.id))?;
+        facts.as_deref(), &example.output_schema).map_err(|e| format!("{}/{}/{}: {e}", example.record.source, example.record.language, example.record.id))?;
     Ok(DocumentScore {id: example.record.id.clone(), source: example.record.source.clone(),
         language: example.record.language.clone(), record_sha256: record_digest(example),
         counts: score(example, &extraction, &extractor.config, provided), seconds: started.elapsed().as_secs_f64(),

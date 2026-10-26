@@ -75,6 +75,7 @@ fn real_spans_map_to_raw_unicode_and_keep_nfc_alignment_and_licence() {
     for record in records {
         let example = prepare_example(record.clone(), &tokenizer, &labels(&ontology), config.max_tokens).unwrap().unwrap();
         assert_eq!(example.record, record);
+        assert_eq!(example.output_schema,record.source,"native task schema is explicit independently of document identity");
         for (entity, mapped) in record.entities.iter().zip(&example.entities) {
             for (mention, &tokens) in entity.mentions.iter().zip(mapped) {
                 assert!(tokens.start < tokens.end && tokens.end <= example.tokenized.len());
@@ -178,8 +179,13 @@ fn source_semantics_keep_unknown_pairs_unknown_and_exhaustive_pairs_negative() {
     let root = FixtureRoot::new(); let config = root.config();
     let records = native_records(); let ontology = ontology(&records); let map = labels(&ontology);
     let tokenizer = SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
+    let model_config=diffusion_relation_extractor::RelationExtractorConfig::for_tokenizer(
+        diffusion_relation_extractor::TextConfig::new("unused.model".into(),"0".repeat(64),tokenizer.vocab_size()),ontology.clone());
     for record in &records {
         let example = prepare_example(record.clone(), &tokenizer, &map, config.max_tokens).unwrap().unwrap();
+        let domain=diffusion_relation_extractor::schema_domain::example_domain(&model_config,&example).unwrap();
+        assert_eq!(domain.id(),record.source);
+        assert!(example.gold.iter().all(|gold|domain.contains(gold.label)));
         let annotated: BTreeSet<_> = record.relations.iter().map(|relation| (relation.subject, relation.object)).collect();
         let candidates: BTreeSet<_> = example.candidate_pairs.iter().copied().collect();
         if record.source == "redocred" {

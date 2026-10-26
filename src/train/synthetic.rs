@@ -384,7 +384,7 @@ impl Example {
             source_title: None,
             converter_version: SYNTHETIC_CONVERTER_VERSION.to_string(),
         };
-        ProductionExample { record, tokenized: self.tokenized.clone(), entities: self.entities.clone(), gold, candidate_pairs }
+        ProductionExample { record, output_schema: SYNTHETIC_SOURCE.to_string(), tokenized: self.tokenized.clone(), entities: self.entities.clone(), gold, candidate_pairs }
     }
 }
 

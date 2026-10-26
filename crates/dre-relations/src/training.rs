@@ -252,7 +252,9 @@ fn plan_documents(plan: &SlotPlan, row: usize) -> usize {
 /// Baseline/annotation-only weighted cross-entropy; never part of the production circuit objective.
 pub fn relation_loss(logits: Tensor<3>, targets: &TargetTensors, temperature: f64) -> Tensor<1> {
     let [b, m, _] = logits.dims();
-    let picked = (log_softmax(logits.cast(DType::F32).div_scalar(temperature), 2) * targets.relation_distribution.clone()).sum_dim(2);
+    let log_probability=log_softmax(logits.cast(DType::F32).div_scalar(temperature),2)
+        .mask_fill(targets.relation_distribution.clone().equal_elem(0.0),0.0);
+    let picked=(log_probability*targets.relation_distribution.clone()).sum_dim(2);
     let weighted = picked.reshape([b, m]) * targets.weights.clone();
     weighted.sum().neg() / targets.weights.clone().sum().clamp_min(f32::MIN_POSITIVE)
 }
@@ -288,3 +290,27 @@ pub struct DenoiserTrainingConfig {
 #[cfg(test)]
 #[path = "eligibility_tests.rs"]
 mod eligibility_tests;
+
+#[cfg(test)]
+mod schema_loss_tests {
+    use super::*;
+
+    #[test]
+    fn schema_masked_baseline_nll_has_native_gradients_and_zero_unknown_gradients() {
+        let device=Device::ndarray().autodiff();
+        let plan=SlotPlan::queries(&dre_core::DocumentLayout::packed(vec![vec![1]],1),&[vec![2]]).unwrap();
+        let domains=crate::joint_circuit::RelationDomains::new(&plan,&[(0,0,vec![0,1])],3,0,&device).unwrap();
+        let targets=RelationTargets::from_queries(&plan,&[
+            super::query::QuerySupervision {labels:vec![1],evidence:Vec::new(),relation_weight:1.0},
+            super::query::QuerySupervision::default(),
+        ],3,0);
+        let logits=Tensor::from_data(TensorData::new(vec![-0.4f32,0.6,1000.0,1.0,2.0,1000.0],[1,2,3]),&device).require_grad();
+        let loss=relation_loss(domains.mask_logits(logits.clone()),&targets.tensors(&device),1.0);
+        let actual=loss.clone().to_data().try_to_vec_as::<f32>().unwrap()[0];
+        assert!((f64::from(actual)-(1.0+(-1.0f64).exp()).ln()).abs()<1e-6);
+        let gradients=loss.backward();
+        let gradient=logits.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(gradient[0]>0.0&&gradient[1]<0.0);
+        assert_eq!(&gradient[2..],&[0.0,0.0,0.0,0.0]);
+    }
+}

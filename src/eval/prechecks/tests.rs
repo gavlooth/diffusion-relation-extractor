@@ -263,7 +263,7 @@ fn diagnostic_extractor_replays_thresholds_and_each_actual_round_inventory_cpu()
         head.weight=Param::from_tensor(Tensor::zeros(head.weight.dims(),&device));
         head.bias=Some(Param::from_tensor(Tensor::full([1],fact_bias,&device)));
         let mut output=extractor.extract_mode_with_prechecks(&example.record.id,example.record.text.as_bytes(),None,
-            ExtractionMode::ProposedEntities,None,true,&FACT_THRESHOLDS).unwrap();
+            ExtractionMode::ProposedEntities,None,true,&FACT_THRESHOLDS,&example.output_schema).unwrap();
         let baseline=modes::score(&example,&output,&extractor.config,false);
         if fact_bias<0.0 {assert_eq!(baseline.fact_rejected,output.slots.len() as u64);}
         let diagnostics=output.diagnostics.as_ref().unwrap();

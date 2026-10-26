@@ -22,8 +22,10 @@ pub struct QueryForwardInputs<'a> {
     pub pairs:&'a PairFeatures,
     pub cache:&'a DocumentCache,
     pub context:&'a SourcePointerContext,
+    pub relation_domains:&'a crate::joint_circuit::RelationDomains,
     pub observed:&'a [[Option<crate::pointer::PointerEndpoint>;4]],
     pub proposal_uniforms:&'a [Tensor<3>],
+    pub action_uniforms:&'a [Tensor<3>],
 }
 
 pub struct QueryRefinement {
@@ -102,8 +104,8 @@ impl AnnotationDenoiser {
             return Err("supplied-pair training requires all real endpoint observations".into());
         }
         if inputs.proposal_uniforms.len()!=window.len() {return Err("proposal uniform calls do not match the query window".into());}
-        let rollout=self.refinement_rollout_window(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,initial_pointers.clone(),
-            schedule,None,no_relation,inputs.proposal_uniforms,config.detach_between_steps,
+        let rollout=self.refinement_rollout_window(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,inputs.relation_domains,initial_pointers.clone(),
+            schedule,None,no_relation,inputs.proposal_uniforms,inputs.action_uniforms,config.detach_between_steps,
             window,prior,tables,readouts,|_,output,_|output,|_|{});
         Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,commit:rollout.commit})
     }
@@ -672,7 +674,7 @@ mod detached_transition_tests {
         let schedule=DenoiseSchedule {steps:CALLS,eta:0.5,temperature:1.0,slot_chunk:1};
         let config=DenoiserTrainingConfig::new().with_detach_between_steps(detach);
         let uniforms=(0..CALLS).map(|_|Tensor::full([2,2,5],0.37,device)).collect::<Vec<_>>();
-        let inputs=QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,proposal_uniforms:&uniforms};
+        let inputs=QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &uniforms, action_uniforms: &(&uniforms).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>() };
         let refinement=model.joint_query_forward(inputs,&schedule,&config,0).unwrap();
         let (floats,integers)=capture(&refinement);
         let mut total=Tensor::<1>::zeros([1],device);
@@ -718,8 +720,10 @@ mod detached_transition_tests {
     #[test]
     fn exp004_denoiser_nan_source_and_query_padding_preserves_eight_round_outputs_and_gradients_cpu() {
         let device=Device::ndarray().autodiff();device.seed(7293);
-        let model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
+        let mut model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
             .with_graph_hidden(4).with_labels(3).init(&device);
+        model.refinement_actions.relation.weight=Param::from_tensor(Tensor::zeros(model.refinement_actions.relation.weight.val().dims(),&device));
+        model.refinement_actions.relation.bias=Some(Param::from_tensor(Tensor::from_floats([100.0,0.0],&device)));
         for detach in [true,false] {
             let clean=run_with_padding(&model,detach,&device,false);
             let dirty=run_with_padding(&model,detach,&device,true);

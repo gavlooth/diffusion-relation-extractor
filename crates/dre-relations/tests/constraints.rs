@@ -253,7 +253,7 @@ fn exp004_project_facts_ignores_nr_scores_and_keeps_underflowed_positives_and_se
     let slots = [ConstraintSlot { subject:0,object:1 },ConstraintSlot { subject:0,object:2 }];
     let result = solver.project_facts(&slots,&entities,&[7,7,9],
         &[vec![1e300,-10.0,-20.0],vec![f64::NAN,f64::NEG_INFINITY,f64::NEG_INFINITY]],
-        &[0.7,0.0],None,SolverLimits::default()).unwrap();
+        &[0.7,0.0],None,&vec![&[0,1,2][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(result.solution.labels,vec![1,1]);
     assert!(result.repaired.is_empty());
     assert!(!result.solution.report.fallback);
@@ -270,12 +270,12 @@ fn exp004_project_facts_hard_conflicts_use_fact_probability_before_relation_scor
         facts("c","person",TypeProvenance::Gold)];
     let slots = [ConstraintSlot { subject:0,object:1 },ConstraintSlot { subject:0,object:2 }];
     let scores = [vec![1e6,-1000.0],vec![1e9,1000.0]];
-    let result = solver.project_facts(&slots,&entities,&[0,1,2],&scores,&[0.9,0.8],None,SolverLimits::default()).unwrap();
+    let result = solver.project_facts(&slots,&entities,&[0,1,2],&scores,&[0.9,0.8],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(result.solution.labels,vec![1,0]);
     assert_eq!(result.repaired,vec![1]);
     assert!(result.limited_search_conflicts.is_empty());
     let tied = solver.project_facts(&slots,&entities,&[0,1,2],
-        &[vec![0.0,1.0],vec![0.0,1.0]],&[0.8,0.8],None,SolverLimits::default()).unwrap();
+        &[vec![0.0,1.0],vec![0.0,1.0]],&[0.8,0.8],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(tied.solution.labels,vec![1,0],"equal objectives keep the earlier source fact");
 }
 
@@ -286,7 +286,7 @@ fn exp004_project_facts_relabels_positive_alternatives_before_any_hard_repair() 
         facts("c","person",TypeProvenance::Gold)];
     let slots = [ConstraintSlot { subject:0,object:1 },ConstraintSlot { subject:0,object:2 }];
     let result = solver.project_facts(&slots,&entities,&[0,1,2],
-        &[vec![1e30,3.0,1.0],vec![1e30,4.0,1.0]],&[0.9,0.8],None,SolverLimits::default()).unwrap();
+        &[vec![1e30,3.0,1.0],vec![1e30,4.0,1.0]],&[0.9,0.8],None,&vec![&[0,1,2][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(result.solution.labels,vec![2,1]);
     assert!(result.repaired.is_empty());
     assert!(solver.validate_assignments(&slots,&entities,&[0,1,2],&result.solution.labels).unwrap());
@@ -303,13 +303,13 @@ fn exp004_project_facts_rechecks_final_group_cardinality_and_preserves_native_ex
     let solver = definition.compile(&labels,0).unwrap();
     assert!(solver.validate_assignments(&slots,&entities,&[0,1,2,3],&[1,1]).unwrap());
     assert!(!solver.validate_assignments(&slots,&entities,&[7,7,8,9],&[1,1]).unwrap());
-    let grouped = solver.project_facts(&slots,&entities,&[7,7,8,9],&scores,&[0.9,0.8],None,SolverLimits::default()).unwrap();
+    let grouped = solver.project_facts(&slots,&entities,&[7,7,8,9],&scores,&[0.9,0.8],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(grouped.solution.labels,vec![1,0],"learned groups override native IDs for structural factors");
-    let aliases = solver.project_facts(&slots,&entities,&[7,7,8,8],&scores,&[0.9,0.8],None,SolverLimits::default()).unwrap();
+    let aliases = solver.project_facts(&slots,&entities,&[7,7,8,8],&scores,&[0.9,0.8],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(aliases.solution.labels,vec![1,1],"one final target group is one distinct value");
     definition.rules[0].exceptions=vec!["Q0".into()];
     let excepted = definition.compile(&labels,0).unwrap().project_facts(&slots,&entities,&[7,7,8,9],
-        &scores,&[0.9,0.8],None,SolverLimits::default()).unwrap();
+        &scores,&[0.9,0.8],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(excepted.solution.labels,vec![1,1],"trusted source exceptions survive learned identities");
 }
 
@@ -322,15 +322,15 @@ fn exp004_project_facts_hard_types_do_not_use_predicted_types() {
     let mut entities = vec![facts("a","place",TypeProvenance::Gold),facts("b","person",TypeProvenance::Provided)];
     let slots = [ConstraintSlot { subject:0,object:1 }];
     let scores = [vec![f64::NEG_INFINITY,100.0]];
-    let hard = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,SolverLimits::default()).unwrap();
+    let hard = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(hard.solution.labels,vec![0]);assert_eq!(hard.repaired,vec![0]);
     assert!(!solver.validate_assignments(&slots,&entities,&[3,4],&[1]).unwrap());
     entities[0].provenance=TypeProvenance::Predicted;
-    let uncertain = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,SolverLimits::default()).unwrap();
+    let uncertain = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(uncertain.solution.labels,vec![1]);
     entities[0].provenance=TypeProvenance::Gold;
     entities[0].canonical_id=Some("exception".into());
-    let excepted = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,SolverLimits::default()).unwrap();
+    let excepted = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(excepted.solution.labels,vec![1]);
 }
 
@@ -343,7 +343,7 @@ fn exp004_project_facts_limited_search_is_hard_valid_and_reports_local_conflicts
         ConstraintSlot { subject:0,object:3 }];
     let result = solver.project_facts(&slots,&entities,&[0,1,2,3],
         &[vec![1e30,1000.0],vec![1e30,-1000.0],vec![1e30,500.0]],&[0.6,0.9,0.8],
-        None,SolverLimits { max_component_slots:1,..SolverLimits::default() }).unwrap();
+        None,&vec![&[0,1][..];slots.len()],SolverLimits { max_component_slots:1,..SolverLimits::default() }).unwrap();
     assert_eq!(result.solution.labels,vec![0,1,0]);
     assert_eq!(result.repaired,vec![0,2]);
     assert_eq!(result.limited_search_conflicts,vec![0,2]);
@@ -362,7 +362,7 @@ fn exp004_project_facts_limited_search_tries_every_allowed_positive_extension() 
         facts("c","person",TypeProvenance::Gold)];
     let slots = [ConstraintSlot { subject:0,object:1 },ConstraintSlot { subject:0,object:2 }];
     let result = solver.project_facts(&slots,&entities,&[0,1,2],&[vec![1e20,3.0,1.0],vec![1e20,4.0,1.0]],
-        &[0.9,0.8],None,SolverLimits { max_total_assignments:0,..SolverLimits::default() }).unwrap();
+        &[0.9,0.8],None,&vec![&[0,1,2][..];slots.len()],SolverLimits { max_total_assignments:0,..SolverLimits::default() }).unwrap();
     assert_eq!(result.solution.labels,vec![1,2]);
     assert!(result.repaired.is_empty());assert!(result.limited_search_conflicts.is_empty());
     assert!(result.solution.report.fallback);
@@ -395,7 +395,7 @@ fn exp004_project_facts_exact_objective_matches_independent_exhaustive_reference
             let score = selected.iter().enumerate().filter(|&(_,r)|*r!=0).map(|(i,&r)|scores[i][r]).sum::<f64>();
             (retained,count,score)
         };
-        let result = solver.project_facts(&slots,&entities,&[0,1,2],&scores,&probabilities,None,SolverLimits::default()).unwrap();
+        let result = solver.project_facts(&slots,&entities,&[0,1,2],&scores,&probabilities,None,&vec![&[0,1,2][..];slots.len()],SolverLimits::default()).unwrap();
         assert!(!result.solution.report.fallback);assert!(valid(&result.solution.labels));
         let mut best = (f64::NEG_INFINITY,0usize,f64::NEG_INFINITY);
         for mut code in 0..729 {
@@ -416,10 +416,10 @@ fn exp004_project_facts_rejects_invalid_metadata_without_panicking() {
     let solver = spec().compile(&labels(),0).unwrap();
     let entities = vec![facts("a","person",TypeProvenance::Gold),facts("b","person",TypeProvenance::Gold)];
     let slots = [ConstraintSlot { subject:0,object:1 }];
-    assert!(solver.project_facts(&slots,&entities,&[0],&[vec![0.0;3]],&[0.9],None,SolverLimits::default()).is_err());
-    assert!(solver.project_facts(&slots,&entities,&[0,1],&[vec![0.0;3]],&[f64::NAN],None,SolverLimits::default()).is_err());
+    assert!(solver.project_facts(&slots,&entities,&[0],&[vec![0.0;3]],&[0.9],None,&[&[0,1,2]],SolverLimits::default()).is_err());
+    assert!(solver.project_facts(&slots,&entities,&[0,1],&[vec![0.0;3]],&[f64::NAN],None,&[&[0,1,2]],SolverLimits::default()).is_err());
     for fixed in [vec![],vec![Some(3)]] {
-        assert!(solver.project_facts(&slots,&entities,&[0,1],&[vec![0.0;3]],&[0.9],Some(&fixed),SolverLimits::default()).is_err());
+        assert!(solver.project_facts(&slots,&entities,&[0,1],&[vec![0.0;3]],&[0.9],Some(&fixed),&[&[0,1,2]],SolverLimits::default()).is_err());
     }
     assert!(solver.validate_assignments(&slots,&entities,&[0,1],&[3]).is_err());
     assert!(solver.allowed_positive_labels(&[ConstraintSlot { subject:0,object:2 }],&entities).is_err());
@@ -433,10 +433,10 @@ fn exp004_project_facts_rechecks_exclusion_after_learned_subject_grouping() {
     let entities = (0..4).map(|i|facts(&format!("e{i}"),"person",TypeProvenance::Unknown)).collect::<Vec<_>>();
     let slots = [ConstraintSlot { subject:0,object:2 },ConstraintSlot { subject:1,object:3 }];
     let scores = [vec![1e20,4.0,1.0],vec![1e20,1.0,4.0]];
-    let separate = solver.project_facts(&slots,&entities,&[0,1,2,3],&scores,&[0.9,0.8],None,SolverLimits::default()).unwrap();
+    let separate = solver.project_facts(&slots,&entities,&[0,1,2,3],&scores,&[0.9,0.8],None,&vec![&[0,1,2][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(separate.solution.labels,vec![1,2]);
     assert!(!solver.validate_assignments(&slots,&entities,&[7,7,8,9],&separate.solution.labels).unwrap());
-    let grouped = solver.project_facts(&slots,&entities,&[7,7,8,9],&scores,&[0.9,0.8],None,SolverLimits::default()).unwrap();
+    let grouped = solver.project_facts(&slots,&entities,&[7,7,8,9],&scores,&[0.9,0.8],None,&vec![&[0,1,2][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(grouped.solution.labels,vec![1,1]);
     assert!(grouped.repaired.is_empty());
     assert!(solver.validate_assignments(&slots,&entities,&[7,7,8,9],&grouped.solution.labels).unwrap());
@@ -454,14 +454,14 @@ fn exp004_project_facts_preserves_trusted_canonical_cardinality_across_provided_
     let slots = [ConstraintSlot { subject:0,object:2 },ConstraintSlot { subject:1,object:3 }];
     assert!(!solver.validate_assignments(&slots,&entities,&groups,&[1,1]).unwrap());
     let result = solver.project_facts(&slots,&entities,&groups,&[vec![1e20,1.0],vec![1e20,1000.0]],
-        &[0.9,0.8],None,SolverLimits::default()).unwrap();
+        &[0.9,0.8],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(result.solution.labels,vec![1,0]);
     assert!(solver.validate_assignments(&slots,&entities,&groups,&result.solution.labels).unwrap());
     assert_eq!(entities.iter().map(|entity|entity.id.clone()).collect::<Vec<_>>(),public_ids);
     assert_eq!(groups,[10,20,30,40]);
     entities[3].canonical_id=Some("Q20".into());
     let same_value = solver.project_facts(&slots,&entities,&groups,&[vec![0.0,1.0],vec![0.0,1.0]],
-        &[0.9,0.8],None,SolverLimits::default()).unwrap();
+        &[0.9,0.8],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(same_value.solution.labels,vec![1,1],"aliases of one trusted canonical target are one value");
 }
 
@@ -479,7 +479,7 @@ fn exp004_project_facts_preserves_trusted_canonical_antisymmetry_across_provided
     let groups = [0,1,2,3];
     assert!(!solver.validate_assignments(&slots,&entities,&groups,&[1,1]).unwrap());
     let result = solver.project_facts(&slots,&entities,&groups,&[vec![0.0,1.0],vec![0.0,1.0]],
-        &[0.9,0.8],None,SolverLimits::default()).unwrap();
+        &[0.9,0.8],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(result.solution.labels,vec![1,0]);
     assert!(solver.validate_assignments(&slots,&entities,&groups,&result.solution.labels).unwrap());
     assert!(solver.validate_assignments(&[ConstraintSlot { subject:0,object:2 }],&entities,&groups,&[1]).unwrap(),
@@ -499,7 +499,7 @@ fn exp004_project_facts_unions_learned_and_trusted_equivalence_transitively() {
     let slots = [ConstraintSlot { subject:0,object:3 },ConstraintSlot { subject:2,object:4 }];
     assert!(!solver.validate_assignments(&slots,&entities,&groups,&[1,1]).unwrap());
     let result = solver.project_facts(&slots,&entities,&groups,&[vec![0.0,1.0],vec![0.0,1.0]],
-        &[0.6,0.9],None,SolverLimits::default()).unwrap();
+        &[0.6,0.9],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(result.solution.labels,vec![0,1]);
     assert!(solver.validate_assignments(&slots,&entities,&groups,&result.solution.labels).unwrap());
 }
@@ -512,12 +512,12 @@ fn committed_labels_restrict_exact_and_limited_fact_projection_without_score_sen
     let slots=[ConstraintSlot {subject:0,object:1},ConstraintSlot {subject:0,object:2}];
     let scores=[vec![f64::NEG_INFINITY,3.0,1000.0],vec![f64::NEG_INFINITY,4.0,1000.0]];
     for limits in [SolverLimits::default(),SolverLimits {max_total_assignments:0,..SolverLimits::default()}] {
-        let fixed=solver.project_facts(&slots,&entities,&[0,1,2],&scores,&[0.9,0.8],Some(&[Some(1),Some(1)]),limits).unwrap();
+        let fixed=solver.project_facts(&slots,&entities,&[0,1,2],&scores,&[0.9,0.8],Some(&[Some(1),Some(1)]),&vec![&[0,1,2][..];slots.len()],limits).unwrap();
         assert_eq!(fixed.solution.labels,vec![1,0],"a conflicting committed label is rejected, never replaced");
         assert_eq!(fixed.repaired,vec![1]);
-        let mixed=solver.project_facts(&slots,&entities,&[0,1,2],&scores,&[0.9,0.8],Some(&[Some(1),None]),limits).unwrap();
+        let mixed=solver.project_facts(&slots,&entities,&[0,1,2],&scores,&[0.9,0.8],Some(&[Some(1),None]),&vec![&[0,1,2][..];slots.len()],limits).unwrap();
         assert_eq!(mixed.solution.labels,vec![1,2],"only an unfixed row may select another positive label");
-        let absent=solver.project_facts(&slots,&entities,&[0,1,2],&scores,&[0.9,0.8],Some(&[Some(0),Some(1)]),limits).unwrap();
+        let absent=solver.project_facts(&slots,&entities,&[0,1,2],&scores,&[0.9,0.8],Some(&[Some(0),Some(1)]),&vec![&[0,1,2][..];slots.len()],limits).unwrap();
         assert_eq!(absent.solution.labels,vec![0,1],"committed NO_RELATION never becomes a positive fact");
     }
 }
@@ -531,10 +531,26 @@ fn hard_types_reject_a_forbidden_committed_label_even_when_another_positive_is_a
     let slots=[ConstraintSlot {subject:0,object:1}];
     let scores=[vec![f64::NAN,f64::NEG_INFINITY,1000.0]];
     for limits in [SolverLimits::default(),SolverLimits {max_total_assignments:0,..SolverLimits::default()}] {
-        let fixed=solver.project_facts(&slots,&entities,&[0,1],&scores,&[0.99],Some(&[Some(1)]),limits).unwrap();
+        let fixed=solver.project_facts(&slots,&entities,&[0,1],&scores,&[0.99],Some(&[Some(1)]),&[&[0,1,2]],limits).unwrap();
         assert_eq!(fixed.solution.labels,vec![0]);
         assert_eq!(fixed.repaired,vec![0]);
-        let free=solver.project_facts(&slots,&entities,&[0,1],&scores,&[0.99],None,limits).unwrap();
+        let free=solver.project_facts(&slots,&entities,&[0,1],&scores,&[0.99],None,&[&[0,1,2]],limits).unwrap();
         assert_eq!(free.solution.labels,vec![2]);
+    }
+}
+
+#[test]
+fn output_schema_restricts_uncommitted_exact_and_limited_fact_projection() {
+    let labels=vec!["NO_RELATION".into(),"redfm:country".into(),"sredfm:country of origin".into()];
+    let mut definition=spec();definition.rules.clear();
+    let solver=definition.compile(&labels,0).unwrap();
+    let entities=vec![facts("a","person",TypeProvenance::Unknown),facts("b","place",TypeProvenance::Unknown)];
+    let slots=[ConstraintSlot {subject:0,object:1}];
+    let scores=[vec![0.0,-1000.0,1000.0]];
+    for limits in [SolverLimits::default(),SolverLimits {max_total_assignments:0,..SolverLimits::default()}] {
+        let native=solver.project_facts(&slots,&entities,&[0,1],&scores,&[0.9],None,&[&[0,1]],limits).unwrap();
+        assert_eq!(native.solution.labels,vec![1],"foreign high-score alternatives must be absent before projection search");
+        let foreign_fixed=solver.project_facts(&slots,&entities,&[0,1],&scores,&[0.9],Some(&[Some(2)]),&[&[0,1]],limits).unwrap();
+        assert_eq!(foreign_fixed.solution.labels,vec![0],"foreign commitments have no legal positive output");
     }
 }

@@ -35,6 +35,7 @@ struct PreparedBatchLoss {
     query_owners:Tensor<1,Int>,query_count:usize,
     source_byte_scores:Option<Tensor<2>>,source_byte_outside:Option<Tensor<2,Bool>>,
     pointer_indices:Tensor<1,Int>,pointer_weight:Tensor<1>,pointer_count:usize,
+    pointer_slot_owners:Tensor<1,Int>,mention_slot_owners:Tensor<1,Int>,
     mention_start:Tensor<1,Int>,mention_end:Tensor<1,Int>,mention_owner:Tensor<1,Int>,
     mention_normalizer:Tensor<1>,mention_weight:Tensor<1>,mentions:usize,mention_scores:usize,
     mention_events:Option<JointGoldEvents>,mention_event_indices:Tensor<1,Int>,
@@ -89,6 +90,7 @@ impl PreparedBatchLoss {
         let mut raw_pointer_weight=vec![0.0;4*slots];let mut pointer_groups=vec![0i32;4*slots];
         let mut pointer_group_indices=Vec::new();
         let mut mention_start=Vec::new();let mut mention_end=Vec::new();let mut mention_owner=Vec::new();
+        let mut mention_slots=Vec::new();
         let mut mention_normalizer=Vec::new();let mut mention_weight=Vec::new();
         let mut event_ids=HashMap::new();let mut event_queries=Vec::new();let mut event_values=Vec::new();
         let mut event_groups=Vec::new();let mut event_known=Vec::new();let mut mention_event_indices=Vec::new();
@@ -163,6 +165,7 @@ impl PreparedBatchLoss {
                 let mention=mention_normalizer.len();
                 debug_assert!(mention<=i32::MAX as usize);
                 mention_normalizer.push(((2*range.len()) as f32).ln());mention_weight.push(1.0/available as f32);
+                mention_slots.push((document.row*per_row+range.start) as i32);
                 for query in range.clone() {for first in [0,2] {for span in &spans {
                     let flat=document.row*per_row+query;
                     mention_start.push(insert(first,flat,span.start) as i32);
@@ -243,6 +246,9 @@ impl PreparedBatchLoss {
             weights.select(0,owners)/mass.select(0,groups)
                 *Tensor::from_data(TensorData::new(pointer_inverse,[pointer_count]),&device)
         };
+        let pointer_slot_owners=pointer_indices.iter().map(|&index| {
+            let compact=boundaries.query[index as usize] as usize;query_owners[compact]%(slots as i32)
+        }).collect::<Vec<_>>();
         Self {
             evidence_start:crate::plan::int(evidence_start,[evidence_count,1],&device),
             evidence_end:crate::plan::int(evidence_end,[evidence_count,1],&device),
@@ -252,6 +258,7 @@ impl PreparedBatchLoss {
             source_indices:int(boundaries.source,[boundary_count]),byte_indices:crate::plan::int(boundaries.byte,[boundary_count,1],&device),boundary_count,
             query_owners:int(query_owners,[query_count]),query_count,source_byte_scores,source_byte_outside,
             pointer_indices:int(pointer_indices,[pointer_count]),pointer_weight,pointer_count,
+            pointer_slot_owners:int(pointer_slot_owners,[pointer_count]),mention_slot_owners:int(mention_slots,[mentions]),
             mention_start:int(mention_start,[mention_scores]),mention_end:int(mention_end,[mention_scores]),
             mention_owner:int(mention_owner,[mention_scores]),mention_normalizer:Tensor::from_data(TensorData::new(mention_normalizer,[mentions]),&device),
             mention_weight:Tensor::from_data(TensorData::new(mention_weight,[mentions]),&device),mentions,mention_scores,
@@ -285,7 +292,7 @@ impl PreparedBatchLoss {
         }
         if results.len()==1 {results.pop().unwrap()}else{Tensor::cat(results,0)}
     }
-    fn mention_loss(&self,nll:Tensor<1>,event_log_probability:Tensor<1>)->Tensor<1> {
+    fn mention_loss(&self,nll:Tensor<1>,event_log_probability:Tensor<1>,active:&Tensor<1>)->Tensor<1> {
         let device=nll.device();
         if self.mentions==0 {return Tensor::zeros([1],&device);}
         let scores=event_log_probability.select(0,self.mention_event_indices.clone())
@@ -299,7 +306,8 @@ impl PreparedBatchLoss {
         let exponentials=(scores-maximum.clone().select(0,self.mention_owner.clone())).exp();
         let total=Tensor::<1>::zeros([self.mentions],&device)
             .select_assign(0,self.mention_owner.clone(),exponentials,IndexingUpdateOp::Add);
-        (((total.log()+maximum).neg()+self.mention_normalizer.clone())*self.mention_weight.clone()).sum()
+        (((total.log()+maximum).neg()+self.mention_normalizer.clone())*self.mention_weight.clone()
+            *active.clone().select(0,self.mention_slot_owners.clone())).sum()
     }
 }
 
@@ -308,7 +316,7 @@ impl AnnotationDenoiser {
     /// `rngs` retain the exact per-document evidence-sampling advances for subsequent energy supervision.
     #[allow(clippy::too_many_arguments)]
     pub fn joint_query_batch_loss(&self,mut refinement:QueryRefinement,context:&SourcePointerContext,
-        targets:&RelationTargets,documents:&[QueryLossDocument],_schedule:&DenoiseSchedule,
+        targets:&RelationTargets,documents:&[QueryLossDocument],schedule:&DenoiseSchedule,
         rngs:&mut[StdRng],boundary_chunk:usize)->JointDenoiserLoss {
         let prepared=PreparedBatchLoss::new(&refinement,context,targets,documents,rngs);
         let device=context.values.device();let [batch,per_row,_]=context.prior.dims();let slots=batch*per_row;
@@ -318,6 +326,7 @@ impl AnnotationDenoiser {
         let mut evidence=Tensor::zeros([1],&device);let mut pointer=evidence.clone();let mut mention=evidence.clone();
         for (round_index,round) in refinement.rounds.iter().enumerate() {
             let output=&round.output;
+            let active=round.active.clone().reshape([slots]);
             if prepared.evidence_count>0 {
                 let pick=|logits:Tensor<3>,indices:&Tensor<2,Int>| {
                     let positions=logits.dims()[2];
@@ -325,23 +334,25 @@ impl AnnotationDenoiser {
                         .gather(1,indices.clone()).reshape([prepared.evidence_count])
                 };
                 evidence=evidence-((pick(output.annotations.evidence_start.clone(),&prepared.evidence_start)
-                    +pick(output.annotations.evidence_end.clone(),&prepared.evidence_end))*prepared.evidence_weight.clone()).sum();
+                    +pick(output.annotations.evidence_end.clone(),&prepared.evidence_end))*prepared.evidence_weight.clone()
+                    *active.clone().select(0,prepared.evidence_owners.clone())).sum();
             }
             if prepared.boundary_count>0 {
                 let nll=prepared.boundary_nll(&output.pointers,context,boundary_chunk);
-                if prepared.pointer_count>0 {pointer=pointer+(nll.clone().select(0,prepared.pointer_indices.clone())*prepared.pointer_weight.clone()).sum();}
+                if prepared.pointer_count>0 {pointer=pointer+(nll.clone().select(0,prepared.pointer_indices.clone())*prepared.pointer_weight.clone()
+                    *active.clone().select(0,prepared.pointer_slot_owners.clone())).sum();}
                 if let Some(events)=&mention_events {
                     dre_core::profile::memory_phase("mention_coverage_joint_begin",&device,
                         ||format!("{{\"layout_round\":{},\"events\":{}}}",round_index+1,events.groups()));
                     let event_log_probability=round.joint_event_nll(events).neg();
                     dre_core::profile::memory_phase("mention_coverage_joint_end",&device,
                         ||format!("{{\"layout_round\":{},\"events\":{}}}",round_index+1,events.groups()));
-                    mention=mention+prepared.mention_loss(nll,event_log_probability);
+                    mention=mention+prepared.mention_loss(nll,event_log_probability,&active);
                 }
             }
         }
-        JointDenoiserLoss {evidence:evidence/steps as f64,
-            pointer:pointer/steps as f64,mention:mention/steps as f64,
+        JointDenoiserLoss {evidence:evidence/schedule.steps as f64,
+            pointer:pointer/schedule.steps as f64,mention:mention/schedule.steps as f64,
             last:refinement.rounds.pop().expect("positive refinement depth").output}
     }
 }

@@ -614,10 +614,14 @@ impl ConstraintSolver {
     /// local limited-search conflict, never as a proof of global infeasibility.
     pub fn project_facts(&self, slots: &[ConstraintSlot], entities: &[EntityFacts],
         group_ids: &[usize], positive_scores: &[Vec<f64>], fact_probabilities: &[f64],
-        fixed_labels: Option<&[Option<usize>]>, limits: SolverLimits) -> Result<FactProjection, String> {
+        fixed_labels: Option<&[Option<usize>]>, output_domains: &[&[usize]], limits: SolverLimits) -> Result<FactProjection, String> {
         self.check_slots(slots, entities)?;
         if group_ids.len() != entities.len() || positive_scores.len() != slots.len()
             || fact_probabilities.len() != slots.len()
+            || output_domains.len() != slots.len()
+            || output_domains.iter().any(|domain| domain.binary_search(&self.no_relation).is_err()
+                || domain.iter().any(|&label| label>=self.labels)
+                || domain.windows(2).any(|pair|pair[0]>=pair[1]))
             || fixed_labels.is_some_and(|fixed|fixed.len()!=slots.len()
                 ||fixed.iter().flatten().any(|&label|label>=self.labels))
             || fact_probabilities.iter().any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
@@ -628,7 +632,7 @@ impl ConstraintSolver {
         }
         let allowed = self.allowed_positive_labels(slots, entities)?;
         let domains: Vec<Vec<usize>> = allowed.iter().enumerate().map(|(i, row)| {
-            let mut domain: Vec<_> = (0..self.labels).filter(|&r| row[r]
+            let mut domain: Vec<_> = output_domains[i].iter().copied().filter(|&r| row[r]
                 &&fixed_labels.and_then(|fixed|fixed[i]).is_none_or(|fixed|fixed==r)).collect();
             domain.sort_unstable_by(|&a,&b| positive_scores[i][b].total_cmp(&positive_scores[i][a]).then(a.cmp(&b)));
             domain

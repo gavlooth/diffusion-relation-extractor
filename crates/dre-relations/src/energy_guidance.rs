@@ -1152,20 +1152,20 @@ pub fn energy_rank_loss(gold: Tensor<1>, negative: Tensor<1>, eligible: Tensor<1
 /// targets are preserved elsewhere and all gold alternatives are excluded from negative sampling.
 /// `known[flat]` must be false for every unannotated silver pair and unrated WebRED candidate.
 /// Returns the corrupted distribution and one rank-loss eligibility value per topology document.
-pub fn corrupt_plausible_graph<R: Rng + ?Sized>(plan: &SlotPlan, gold: &[f32], proposal: &[f32], known: &[bool], labels: usize, rng: &mut R) -> (Vec<f32>, Vec<f32>) {
+pub fn corrupt_plausible_graph<R: Rng + ?Sized>(plan: &SlotPlan, domains: &crate::joint_circuit::RelationDomains, gold: &[f32], proposal: &[f32], known: &[bool], labels: usize, rng: &mut R) -> (Vec<f32>, Vec<f32>) {
     let n = plan.batch() * plan.slots_per_row();
     assert_eq!(gold.len(), n * labels);
     assert_eq!(proposal.len(), gold.len());
     assert_eq!(known.len(), n);
     let mut output = gold.to_vec();
     let eligible = document_slot_ranges(plan).map(|range|
-        corrupt_document(range, gold, proposal, known, labels, &mut output, rng)).collect();
+        corrupt_document(range, domains, plan.slots_per_row(), gold, proposal, known, labels, &mut output, rng)).collect();
     (output, eligible)
 }
 
 /// Same corruption law, but each real document continues its own existing host RNG stream.
 /// Physical row padding has no stream and no draw. Document order matches EnergyTopology.documents.
-pub fn corrupt_plausible_graph_per_document<R: Rng>(plan: &SlotPlan, gold: &[f32],
+pub fn corrupt_plausible_graph_per_document<R: Rng>(plan: &SlotPlan, domains: &crate::joint_circuit::RelationDomains, gold: &[f32],
     proposal: &[f32], known: &[bool], labels: usize, rngs: &mut [R]) -> (Vec<f32>, Vec<f32>) {
     let n = plan.batch() * plan.slots_per_row();
     assert_eq!(gold.len(), n * labels);
@@ -1175,7 +1175,7 @@ pub fn corrupt_plausible_graph_per_document<R: Rng>(plan: &SlotPlan, gold: &[f32
     assert_eq!(ranges.len(), rngs.len(), "one energy corruption RNG per real document");
     let mut output = gold.to_vec();
     let eligible = ranges.into_iter().zip(rngs).map(|(range,rng)|
-        corrupt_document(range, gold, proposal, known, labels, &mut output, rng)).collect();
+        corrupt_document(range, domains, plan.slots_per_row(), gold, proposal, known, labels, &mut output, rng)).collect();
     (output, eligible)
 }
 
@@ -1194,15 +1194,16 @@ fn document_slot_ranges(plan: &SlotPlan) -> impl Iterator<Item = std::ops::Range
     })
 }
 
-fn corrupt_document<R: Rng + ?Sized>(range: std::ops::Range<usize>, gold: &[f32],
-    proposal: &[f32], known: &[bool], labels: usize, output: &mut [f32], rng: &mut R) -> f32 {
+fn corrupt_document<R: Rng + ?Sized>(range: std::ops::Range<usize>, domains: &crate::joint_circuit::RelationDomains,
+    slots: usize, gold: &[f32], proposal: &[f32], known: &[bool], labels: usize, output: &mut [f32], rng: &mut R) -> f32 {
     let choices: Vec<_> = range.filter(|&flat| known[flat]
         && gold[flat * labels..(flat + 1) * labels].iter().any(|&x| x > 0.0)
-        && gold[flat * labels..(flat + 1) * labels].iter().any(|&x| x == 0.0)).collect();
+        && domains.labels(flat / slots, flat % slots).iter().any(|&label| gold[flat * labels + label] == 0.0)).collect();
     if choices.is_empty() { return 0.0; }
     let flat = choices[rng.random_range(0..choices.len())];
     let base = flat * labels;
-    let allowed: Vec<_> = (0..labels).filter(|&r| gold[base + r] == 0.0).collect();
+    let allowed: Vec<_> = domains.labels(flat / slots, flat % slots).iter().copied()
+        .filter(|&label| gold[base + label] == 0.0).collect();
     let weights: Vec<_> = allowed.iter().map(|&r| proposal[base + r].max(0.0) as f64).collect();
     let total: f64 = weights.iter().sum();
     let label = if total > 0.0 && total.is_finite() {

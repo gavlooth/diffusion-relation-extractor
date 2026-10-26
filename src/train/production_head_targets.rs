@@ -23,8 +23,12 @@ pub(super) struct FactTarget {
     pub value:Option<bool>,pub gold:Option<GoldTriple>,
 }
 
-pub(super) fn fact_target(record:&Record,config:&RelationExtractorConfig,label:usize,
+pub(super) fn fact_target(record:&Record,config:&RelationExtractorConfig,output_schema:&str,label:usize,
     subject:Option<RawSpan>,object:Option<RawSpan>,omitted:Option<&BTreeSet<GoldTriple>>)->FactTarget {
+    if !crate::schema_domain::relation_target(config,output_schema,label)
+        .expect("Fact supervision requires the example's declared output schema") {
+        return FactTarget {value:None,gold:None};
+    }
     let subject=entity_identity(record,subject.into_iter());
     let object=entity_identity(record,object.into_iter());
     let mut result=FactTarget {value:None,gold:None};
@@ -62,27 +66,29 @@ mod tests {
     fn fixture()->(Record,RelationExtractorConfig) {
         let (example,mut config)=super::super::exp004_tests::example();
         config.ontology.labels.push("redocred:other".into());
+        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
         (example.record,config)
     }
     fn fact(record:&Record,config:&RelationExtractorConfig,label:usize)->FactTarget {
-        fact_target(record,config,label,Some((1,4)),Some((14,18)),None)
+        fact_target(record,config,"redocred",label,Some((1,4)),Some((14,18)),None)
     }
 
     #[test]
     fn exp004_fact_targets_respect_exact_aliases_rated_pairs_and_exhaustive_absence_cpu() {
-        let (mut record,config)=fixture();record.source="klue".into();
+        let (mut record,config)=fixture();
+        record.source="klue".into();
         assert_eq!(fact(&record,&config,1).value,Some(true));
         assert_eq!(fact(&record,&config,2).value,Some(false),"wrong relation on a rated pair is known");
-        assert_eq!(fact_target(&record,&config,1,Some((14,18)),Some((1,4)),None).value,None,"unrated reverse is unknown");
-        assert_eq!(fact_target(&record,&config,1,Some((0,5)),Some((14,18)),None).value,None,"surface overlap is not exact alias matching");
-        assert_eq!(fact_target(&record,&config,1,None,Some((14,18)),None).value,None);
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((14,18)),Some((1,4)),None).value,None,"unrated reverse is unknown");
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((0,5)),Some((14,18)),None).value,None,"surface overlap is not exact alias matching");
+        assert_eq!(fact_target(&record,&config,"redocred",1,None,Some((14,18)),None).value,None);
         let mut explicit=record.relations[0].clone();explicit.subject=1;explicit.object=0;explicit.label="NO_RELATION".into();
         record.relations.push(explicit);
-        assert_eq!(fact_target(&record,&config,1,Some((14,18)),Some((1,4)),None).value,Some(false));
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((14,18)),Some((1,4)),None).value,Some(false));
         record.source="redocred".into();
-        assert_eq!(fact_target(&record,&config,1,Some((20,23)),Some((14,18)),None).value,Some(false));
-        assert_eq!(fact_target(&record,&config,1,Some((0,5)),Some((14,18)),None).value,Some(false));
-        assert_eq!(fact_target(&record,&config,1,None,Some((14,18)),None).value,Some(false));
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((20,23)),Some((14,18)),None).value,Some(false));
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((0,5)),Some((14,18)),None).value,Some(false));
+        assert_eq!(fact_target(&record,&config,"redocred",1,None,Some((14,18)),None).value,Some(false));
     }
 
     #[test]
@@ -101,7 +107,7 @@ mod tests {
         let (mut record,config)=fixture();
         let first=fact(&record,&config,1);assert_eq!(duplicate(first,first),Some(true));
         let mut other=record.relations[0].clone();other.object=2;record.relations.push(other);
-        let different=fact_target(&record,&config,1,Some((1,4)),Some((20,23)),None);
+        let different=fact_target(&record,&config,"redocred",1,Some((1,4)),Some((20,23)),None);
         assert_eq!(different.value,Some(true));assert_eq!(duplicate(first,different),Some(false));
         assert_eq!(duplicate(first,fact(&record,&config,2)),None,"known incorrect facts are not gold identities");
         let mut alias=record.entities[0].mentions[0].clone();alias.start=0;alias.end=5;alias.text="Alice".into();
@@ -127,23 +133,34 @@ mod tests {
         }
         assert_eq!(entity_identity(&record,std::iter::once((0,3))),EntityIdentity::Known(0));
         assert_eq!(entity_identity(&record,std::iter::once((8,11))),EntityIdentity::Known(1));
-        assert_eq!(fact_target(&record,&config,1,Some((0,3)),Some((8,11)),None).value,Some(true));
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((0,3)),Some((8,11)),None).value,Some(true));
     }
 
     #[test]
     fn exp004_overflow_gold_is_unknown_for_fact_and_duplicate_not_an_exhaustive_negative_cpu() {
         let (mut record,mut config)=fixture();
         let omitted=BTreeSet::from([GoldTriple {subject:0,object:1,label:1}]);
-        let selected=fact_target(&record,&config,1,Some((1,4)),Some((14,18)),Some(&omitted));
+        let selected=fact_target(&record,&config,"redocred",1,Some((1,4)),Some((14,18)),Some(&omitted));
         assert_eq!(selected.value,None);assert_eq!(selected.gold,None);
         assert_eq!(duplicate(selected,fact(&record,&config,1)),None);
-        assert_eq!(fact_target(&record,&config,2,Some((1,4)),Some((14,18)),Some(&omitted)).value,None,
+        assert_eq!(fact_target(&record,&config,"redocred",2,Some((1,4)),Some((14,18)),Some(&omitted)).value,None,
             "a rating belonging only to overflow gold cannot create a wrong-relation negative");
         let mut retained=record.relations[0].clone();retained.label=config.ontology.labels[2].clone();record.relations.push(retained);
-        assert_eq!(fact_target(&record,&config,2,Some((1,4)),Some((14,18)),Some(&omitted)).value,Some(true));
+        assert_eq!(fact_target(&record,&config,"redocred",2,Some((1,4)),Some((14,18)),Some(&omitted)).value,Some(true));
         config.ontology.labels.push("redocred:third".into());
-        assert_eq!(fact_target(&record,&config,3,Some((1,4)),Some((14,18)),Some(&omitted)).value,Some(false),
+        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+        assert_eq!(fact_target(&record,&config,"redocred",3,Some((1,4)),Some((14,18)),Some(&omitted)).value,Some(false),
             "a separately retained rating still establishes a known wrong relation");
         assert_eq!(entity_identity(&record,std::iter::once((1,4))).known(),Some(0),"entity identity is independent of fact overflow");
+    }
+
+    #[test]
+    fn wrong_schema_fact_candidates_are_not_negative_supervision() {
+        let (record,mut config)=fixture();
+        config.ontology.labels.push("sredfm:other".into());
+        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+        let foreign=config.ontology.labels.len()-1;
+        assert_eq!(fact_target(&record,&config,"redocred",foreign,Some((1,4)),Some((14,18)),None).value,None);
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((1,4)),Some((14,18)),None).value,Some(true));
     }
 }

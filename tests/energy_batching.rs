@@ -167,7 +167,8 @@ fn exp004_batched_energy_matches_independent_document_values_gradients_and_rng()
     let promoted=x.into_iter().map(f64::from).collect::<Vec<_>>();
     let expected=reference_losses(&plan,&promoted,&gold,&negative,&eligible,&p,config.train.energy_rank_margin);
     let local=model.local.forward(context.clone());
-    let losses=energy_training_losses(&model,&config,local,&plan,&targets,proposal_tensor.clone(),&mut actual_rngs).unwrap();
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
+    let losses=energy_training_losses(&model,&config,local,&plan,&domains,&targets,proposal_tensor.clone(),&mut actual_rngs).unwrap();
     close(&host(losses.clone()),&expected);
     for (actual,expected) in actual_rngs.iter_mut().zip(&mut expected_rngs) {assert_eq!(actual.random::<u64>(),expected.random::<u64>());}
     let gradients=losses.sum().div_scalar(7.0).backward();
@@ -198,7 +199,8 @@ fn exp004_batched_energy_unknown_only_is_constant_zero_without_parameter_gradien
     let context=Tensor::<3>::from_data(TensorData::new(x,[b,m,2]),&device).require_grad();
     let proposal=Tensor::<3>::from_data(TensorData::new(proposal,[b,m,3]),&device).require_grad();
     let mut actual_rngs=rngs();let mut expected_rngs=actual_rngs.clone();
-    let loss=energy_training_losses(&model,&config,model.local.forward(context.clone()),&plan,&targets,proposal.clone(),&mut actual_rngs).unwrap();
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
+    let loss=energy_training_losses(&model,&config,model.local.forward(context.clone()),&plan,&domains,&targets,proposal.clone(),&mut actual_rngs).unwrap();
     assert_eq!(host(loss.clone()),vec![0.0;3]);assert!(!loss.is_tracked());
     for (actual,expected) in actual_rngs.iter_mut().zip(&mut expected_rngs) {assert_eq!(actual.random::<u64>(),expected.random::<u64>());}
     let anchor=Tensor::<1>::ones([1],&device).require_grad();

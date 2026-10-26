@@ -284,7 +284,7 @@ pub fn evaluate(options:&Options,precheck:&PrecheckOptions)->Result<Value,String
         Check::Coverage=>{
             let documents=modes::document_map(&pool,&examples,options.threads,&|example|{
                 let now=Instant::now();let extraction=extractor.extract_mode_with_prechecks(&example.record.id,example.record.text.as_bytes(),None,
-                    ExtractionMode::ProposedEntities,None,true,&[]).map_err(|error|error.to_string())?;
+                    ExtractionMode::ProposedEntities,None,true,&[],&example.output_schema).map_err(|error|error.to_string())?;
                 coverage_document(example,&extraction,now.elapsed().as_secs_f64(),extractor.config.no_relation_label())
             })?;
             coverage_report(&documents,options)
@@ -306,7 +306,7 @@ pub fn evaluate(options:&Options,precheck:&PrecheckOptions)->Result<Value,String
 fn thresholds(examples:&[ProductionExample],extractor:&Extractor,pool:&rayon::ThreadPool,options:&Options)->Result<Value,String>{
     let rows=modes::document_map(pool,examples,options.threads,&|example|{
         let now=Instant::now();let mut extraction=extractor.extract_mode_with_prechecks(&example.record.id,example.record.text.as_bytes(),None,
-            ExtractionMode::ProposedEntities,None,true,&FACT_THRESHOLDS).map_err(|error|error.to_string())?;
+            ExtractionMode::ProposedEntities,None,true,&FACT_THRESHOLDS,&example.output_schema).map_err(|error|error.to_string())?;
         let seconds=now.elapsed().as_secs_f64();let baseline=document(example,modes::score(example,&extraction,&extractor.config,false),seconds);
         let replays=std::mem::take(&mut extraction.diagnostics.as_mut().ok_or("missing threshold capture")?.threshold_replays);
         if replays.len()!=FACT_THRESHOLDS.len(){return Err("threshold capture did not replay every threshold".into());}
@@ -362,7 +362,7 @@ fn proposer(examples:&[ProductionExample],extractor:&Extractor,pool:&rayon::Thre
     if precheck.correlated_drop{for drop in DROP_RATES{for precision in GOLD_MATCH_PRECISIONS{for seed in 0..precheck.seeds{settings.push((drop,precision,seed,true));}}}}
     settings.push((1.0,1.0,0,false));
     let rows=modes::document_map(pool,examples,options.threads,&|example|{
-        let now=Instant::now();let baseline=extractor.extract_mode_with_facts(&example.record.id,example.record.text.as_bytes(),None,ExtractionMode::ProposedEntities,None)
+        let now=Instant::now();let baseline=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),None,ExtractionMode::ProposedEntities,None,&example.output_schema)
             .map_err(|error|error.to_string())?;
         let baseline=document(example,modes::score(example,&baseline,&extractor.config,false),now.elapsed().as_secs_f64());
         let mut trials=Vec::<ProposerDocument>::with_capacity(settings.len());
@@ -373,7 +373,7 @@ fn proposer(examples:&[ProductionExample],extractor:&Extractor,pool:&rayon::Thre
                 trials.push(trials[independent].clone());continue;
             }
             let seed=document_seed(example,index);let (bank,proposer)=simulated_bank(example,drop,precision,seed,correlated);
-            let now=Instant::now();let extraction=extractor.extract_mode_with_facts(&example.record.id,example.record.text.as_bytes(),Some(&bank),ExtractionMode::ProvidedEntities,None)
+            let now=Instant::now();let extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),Some(&bank),ExtractionMode::ProvidedEntities,None,&example.output_schema)
                 .map_err(|error|error.to_string())?;
             trials.push(ProposerDocument{score:document(example,modes::score(example,&extraction,&extractor.config,false),now.elapsed().as_secs_f64()),proposer,seed});
         }

@@ -29,6 +29,8 @@ pub struct RelationExtractor {
     pub duplicate_fact_detector: DuplicateFactDetector,
     pub same_entity_linker: SameEntityLinker,
     pub mention_head: Option<dre_relations::mention_head::MentionHead>,
+    pub mention_selection: crate::mention_selection::MentionSelection,
+    pub output_selection: crate::output_selection::OutputSelection,
 }
 
 /// Native module shape counts; no forward computation or parameter data is read.
@@ -46,6 +48,8 @@ pub struct ParameterInventory {
     pub duplicate_fact_detector: usize,
     pub same_entity_linker: usize,
     pub mention_head: usize,
+    pub mention_selection: usize,
+    pub output_selection: usize,
     pub learned_output_total: usize,
     pub total: usize,
 }
@@ -65,6 +69,8 @@ impl RelationExtractorConfig {
             duplicate_fact_detector: DuplicateFactDetector::new(self.denoiser.hidden,self.denoiser.labels,device),
             same_entity_linker: SameEntityLinkerConfig::new().with_source_hidden(self.denoiser.hidden).init(device),
             mention_head: self.mention_head.as_ref().map(|config|config.init(device)),
+            mention_selection: crate::mention_selection::MentionSelection::new(self.denoiser.hidden,device),
+            output_selection: crate::output_selection::OutputSelection::new(self.denoiser.hidden,self.denoiser.labels,device),
         })
     }
 }
@@ -81,11 +87,15 @@ impl RelationExtractor {
         let duplicate_fact_detector=self.duplicate_fact_detector.num_params();
         let same_entity_linker=self.same_entity_linker.num_params();
         let mention_head=self.mention_head.as_ref().map_or(0,Module::num_params);
-        let learned_output_total=boundary_pair_scorer+fact_output_decider+duplicate_fact_detector+same_entity_linker;
+        let mention_selection=self.mention_selection.num_params();
+        let output_selection=self.output_selection.num_params();
+        let learned_output_total=boundary_pair_scorer+fact_output_decider+duplicate_fact_detector+same_entity_linker
+            +mention_selection+output_selection;
         ParameterInventory {encoder,pairs,baseline,denoiser,
             joint_circuit:self.denoiser.joint_circuit.num_params(),
             energy,boundary_pair_scorer,fact_output_decider,duplicate_fact_detector,same_entity_linker,
-            mention_head,learned_output_total,total:encoder+pairs+baseline+denoiser+energy+learned_output_total+mention_head}
+            mention_head,mention_selection,output_selection,learned_output_total,
+            total:encoder+pairs+baseline+denoiser+energy+learned_output_total+mention_head}
     }
 
     /// Parameter ids of every Lngram n-gram table (trained with their own learning-rate multiplier and decay).
@@ -195,8 +205,10 @@ mod a5_identity_tests {
             }).collect::<Vec<_>>();
             let initial=PointerState::initial(&context,&observed).unwrap();
             let uniforms:Vec<_>=(0..8).map(|_|Tensor::full([slots.batch,slots.slots_per_row,5],0.5,&device)).collect();
-            model.denoiser.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,Some(&initial),&config.schedule(),
-                config.no_relation_label(),RefinementWindow::full(8),&uniforms,None,|_|{})
+            let actions:Vec<_>=(0..8).map(|_|Tensor::full([slots.batch,slots.slots_per_row,2],0.5,&device)).collect();
+            let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,config.ontology.labels.len(),config.no_relation_label(),&device);
+            model.denoiser.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,&domains,Some(&initial),&config.schedule(),
+                config.no_relation_label(),RefinementWindow::full(8),&uniforms,&actions,None,|_|{})
         };
         let old=run(&original,before);let new=run(&grown,after);
         for (old,new) in old.rounds.iter().zip(&new.rounds) {

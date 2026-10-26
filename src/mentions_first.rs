@@ -1,4 +1,4 @@
-//! Exact-offset mention union and one learned grouping at the round-three layout transition.
+//! Exact-offset mention union, trained component admission and exact-alias choice at the learned layout change.
 use std::collections::BTreeMap;
 
 use burn::prelude::*;
@@ -10,15 +10,18 @@ use dre_relations::commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTIC
 use dre_relations::same_entity::{LinkBatch,LinkMention,LinkedEntity,link_groups};
 use serde::Serialize;
 use crate::RelationExtractor;
+use crate::mention_selection::{MentionSelectionOutput,MentionSelectionLoss};
 #[derive(Debug)]
 pub enum MentionBankError {
     NonfiniteLinks,
+    NonfiniteUtilities,
     InvalidSource(String),
 }
 impl std::fmt::Display for MentionBankError {
     fn fmt(&self,formatter:&mut std::fmt::Formatter<'_>)->std::fmt::Result {
         match self {
             Self::NonfiniteLinks=>formatter.write_str("nonfinite same-entity probabilities at the mention-bank transition"),
+            Self::NonfiniteUtilities=>formatter.write_str("nonfinite component or alias utility at the mention-bank transition"),
             Self::InvalidSource(message)=>formatter.write_str(message),
         }
     }
@@ -64,6 +67,11 @@ pub struct MentionBankCounts {
 pub struct PredictedEntity {
     pub row:usize,pub document:usize,pub entity:usize,pub id:String,
     pub mentions:Vec<(usize,usize)>,
+    /// The only exact raw grounding used by this entity's ordered-pair rows; other mentions remain aliases.
+    pub selected_alias:(usize,usize),
+    pub component:usize,
+    pub component_utility:f32,
+    pub alias_utility:f32,
 }
 
 pub struct PredictedEntityBank {
@@ -73,6 +81,7 @@ pub struct PredictedEntityBank {
     pub mentions:Vec<UnionMention>,
     pub link_batch:LinkBatch,
     pub link_logits:Tensor<1>,
+    pub selection:MentionSelectionOutput,
     pub plan:SlotPlan,
     pub counts:MentionBankCounts,
 }
@@ -84,8 +93,8 @@ impl PredictedEntityBank {
             let endpoints=|entity:usize|->Result<[PointerEndpoint;2],String> {
                 let metadata=self.entities.iter().find(|entry|entry.row==row&&entry.document==slot.document&&entry.entity==entity)
                     .ok_or_else(||"predicted pair entity is missing from its immutable bank".to_string())?;
-                metadata.mentions.iter().find_map(|&(start,end)|context.span_endpoints(row,slot.document,start,end).into_iter().next())
-                    .ok_or_else(||"predicted entity has no legal exact source representation".to_string())
+                context.span_endpoints(row,slot.document,metadata.selected_alias.0,metadata.selected_alias.1).into_iter().next()
+                    .ok_or_else(||"predicted entity's selected alias has no legal exact source representation".to_string())
             };
             let subject=endpoints(slot.subject)?;let object=endpoints(slot.object)?;
             values[row*self.plan.slots_per_row()+query]=[Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])];
@@ -97,6 +106,7 @@ impl PredictedEntityBank {
 /// Deduplicate exact document-local byte intervals; only complete coherent commitments enter.
 pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],
     commit:&CommitState,horizon:usize,current_round:usize)->Result<Vec<UnionMention>,String> {
+    if horizon==0||current_round>horizon {return Err("mention-bank round must lie within a positive compute horizon".into());}
     let [batch,queries,_]=commit.known.dims();
     let known=commit.known.clone().int().to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
     let values=commit.values.to_data().try_to_vec_as::<i32>().map_err(|error|error.to_string())?;
@@ -154,37 +164,34 @@ pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocu
     Ok(merged.into_values().collect())
 }
 
-/// Select linked entities independently per document, without changing the full-union linker loss.
-fn cap_entity_groups(mut groups:Vec<LinkedEntity>,mentions:&[UnionMention],limit:Option<usize>)
-    ->(Vec<LinkedEntity>,usize,usize,usize) {
-    let Some(limit)=limit else {return (groups,0,0,0);};
-    let priority=|group:&LinkedEntity| {
-        let retained=group.mentions.iter().any(|&index|!mentions[index].retained.is_empty());
-        let score=group.mentions.iter().filter_map(|&index|mentions[index].head_score).max_by(f32::total_cmp);
-        let earliest=group.mentions.iter().map(|&index|(mentions[index].raw_start,mentions[index].raw_end)).min().unwrap();
-        (retained,score.unwrap_or(f32::NEG_INFINITY),earliest)
-    };
-    groups.sort_by(|left,right| {
-        let a=priority(left);let b=priority(right);
-        (left.row,left.document).cmp(&(right.row,right.document))
-            .then_with(||b.0.cmp(&a.0)).then_with(||b.1.total_cmp(&a.1)).then_with(||a.2.cmp(&b.2))
+/// Resource top-K uses one trained utility per component; provenance never creates a separate priority.
+fn cap_entity_groups(groups:&[LinkedEntity],mentions:&[UnionMention],utilities:&[f32],limit:Option<usize>)
+    ->(Vec<usize>,usize,usize,usize) {
+    assert_eq!(groups.len(),utilities.len());
+    let limit=limit.unwrap_or(32).min(32);
+    let earliest=|group:&LinkedEntity|group.mentions.iter().map(|&index|(mentions[index].raw_start,mentions[index].raw_end)).min().unwrap();
+    let mut order=(0..groups.len()).collect::<Vec<_>>();
+    order.sort_unstable_by(|&left,&right| {
+        let a=&groups[left];let b=&groups[right];
+        (a.row,a.document).cmp(&(b.row,b.document))
+            .then_with(||utilities[right].total_cmp(&utilities[left])).then_with(||earliest(a).cmp(&earliest(b)))
     });
     let mut counts=BTreeMap::<(usize,usize),usize>::new();
     let mut capped_documents=0;let mut dropped_entities=0;let mut dropped_mentions=0;
-    groups.retain(|group| {
-        let count=counts.entry((group.row,group.document)).or_default();*count+=1;
+    order.retain(|&index| {
+        let group=&groups[index];let count=counts.entry((group.row,group.document)).or_default();*count+=1;
         if *count<=limit {return true;}
         capped_documents+=usize::from(*count==limit+1);
         dropped_entities+=1;dropped_mentions+=group.mentions.len();false
     });
-    (groups,capped_documents,dropped_entities,dropped_mentions)
+    (order,capped_documents,dropped_entities,dropped_mentions)
 }
 
-/// Freeze the round-three union into an ordinary distinct ordered-pair provided plan, with no gold input.
+/// Form a distinct ordered-pair plan from the current learned span trajectory, without gold inputs.
 pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&SourcePointerContext,
-    documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],commit:&CommitState,
-    max_predicted_entities:Option<usize>)->Result<PredictedEntityBank,MentionBankError> {
-    let mut mentions=mention_union(context,documents,head,commit,10,3)?;
+    documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],commit:&CommitState,horizon:usize,
+    formation_rounds:&BTreeMap<(usize,usize),usize>,max_predicted_entities:Option<usize>)->Result<PredictedEntityBank,MentionBankError> {
+    let mentions=bank_mentions(context,documents,head,commit,horizon,formation_rounds)?;
     let links=mentions.iter().map(|mention| {
         let source=documents.iter().find(|source|source.row==mention.row&&source.document==mention.document)
             .ok_or_else(||"head mention source document is missing".to_string())?;
@@ -197,28 +204,68 @@ pub fn predicted_bank(model:&RelationExtractor,layout:&BatchLayout,context:&Sour
     let probabilities=burn::tensor::activation::sigmoid(link_logits.clone()).to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
     if probabilities.iter().any(|value|!value.is_finite()) {return Err(MentionBankError::NonfiniteLinks);}
     let groups=link_groups(&link_batch,&probabilities);
-    let linked_entities=groups.entities.len();
+    let selection=model.mention_selection.forward(context.h_final.clone(),&mentions,groups.entities);
+    selected_bank(layout,documents,mentions,link_batch,link_logits,selection,max_predicted_entities)
+}
+
+/// Finished documents retain their own formation call even while another packed document keeps refining.
+fn bank_mentions(context:&SourcePointerContext,documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],
+    commit:&CommitState,horizon:usize,formation_rounds:&BTreeMap<(usize,usize),usize>)->Result<Vec<UnionMention>,String> {
+    for document in documents {
+        let round=formation_rounds.get(&(document.row,document.document)).copied()
+            .ok_or_else(||"mention-bank document is missing its formation call".to_string())?;
+        if round==0||round>horizon {return Err("mention-bank formation call lies outside its declared compute horizon".into());}
+    }
+    let mut mentions=mention_union(context,documents,head,commit,horizon,0)?;
+    for mention in &mut mentions {
+        let round=formation_rounds[&(mention.row,mention.document)];
+        for record in &mut mention.retained {
+            if record.writing_round>round {return Err("retained mention was written after its document formed the bank".into());}
+            record.age=(round-record.writing_round) as f32/horizon as f32;
+        }
+    }
+    Ok(mentions)
+}
+
+fn selected_bank(layout:&BatchLayout,documents:&[SourcePointerDocument<'_>],mut mentions:Vec<UnionMention>,
+    link_batch:LinkBatch,link_logits:Tensor<1>,selection:MentionSelectionOutput,max_predicted_entities:Option<usize>)
+    ->Result<PredictedEntityBank,MentionBankError> {
+    let linked_entities=selection.components.len();
     let mut linked_entities_before_cap=layout.host.documents_per_row().iter().map(|documents|vec![0;documents.len()]).collect::<Vec<_>>();
-    for group in &groups.entities {linked_entities_before_cap[group.row][group.document]+=1;}
-    let (groups,capped_documents,dropped_entities,dropped_mentions)=cap_entity_groups(groups.entities,&mentions,max_predicted_entities);
+    for group in &selection.components {linked_entities_before_cap[group.row][group.document]+=1;}
+    let component_utilities=selection.component_logits.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
+    let alias_utilities=selection.alias_logits.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
+    if component_utilities.iter().chain(&alias_utilities).any(|value|!value.is_finite()) {return Err(MentionBankError::NonfiniteUtilities);}
+    let (groups,capped_documents,dropped_entities,dropped_mentions)=cap_entity_groups(&selection.components,&mentions,&component_utilities,max_predicted_entities);
     for mention in &mut mentions {mention.kept=false;}
     let mut bank_documents=layout.host.documents_per_row().iter().map(|documents|vec![DocumentEntities::default();documents.len()]).collect::<Vec<_>>();
     let mut entities=Vec::with_capacity(groups.len());
-    for group in groups {
+    for component in groups {
+        let group=&selection.components[component];
         for &index in &group.mentions {mentions[index].kept=true;}
         let first=documents.iter().find(|document|document.row==group.row&&document.document==group.document)
             .ok_or_else(||"linked entity document is missing".to_string())?.first_token;
         let entity=bank_documents[group.row][group.document].entities.len();
-        let spans=group.mentions.iter().map(|&index|TokenSpan::new(mentions[index].token_start-first,mentions[index].token_end-first)).collect();
-        bank_documents[group.row][group.document].entities.push(Entity::provided(spans));
-        entities.push(PredictedEntity {row:group.row,document:group.document,entity,id:format!("predicted_entity_{entity}"),mentions:group.byte_spans});
+        let selected=*group.mentions.iter().max_by(|&&left,&&right|alias_utilities[left].total_cmp(&alias_utilities[right])
+            .then_with(||(mentions[right].raw_start,mentions[right].raw_end).cmp(&(mentions[left].raw_start,mentions[left].raw_end))))
+            .expect("linked component has a mention");
+        let chosen=&mentions[selected];let selected_alias=(chosen.raw_start,chosen.raw_end);
+        // Pair representations and supplied endpoints both use the selected alias, not a different inventory member.
+        bank_documents[group.row][group.document].entities.push(Entity::provided(vec![TokenSpan::new(chosen.token_start-first,chosen.token_end-first)]));
+        entities.push(PredictedEntity {row:group.row,document:group.document,entity,id:format!("predicted_entity_{entity}"),
+            mentions:group.byte_spans.clone(),selected_alias,component,component_utility:component_utilities[component],alias_utility:alias_utilities[selected]});
     }
     let counts=MentionBankCounts {head_only:mentions.iter().filter(|mention|mention.head_score.is_some()&&mention.retained.is_empty()).count(),
         retained_only:mentions.iter().filter(|mention|mention.head_score.is_none()).count(),
         overlap:mentions.iter().filter(|mention|mention.head_score.is_some()&&!mention.retained.is_empty()).count(),
         union:mentions.len(),linked_entities,capped_documents,dropped_entities,dropped_mentions};
     let plan=SlotPlan::new(&layout.host,&bank_documents,&Candidates::AllOrderedPairs).map_err(|error|error.to_string())?;
-    Ok(PredictedEntityBank {documents:bank_documents,entities,linked_entities_before_cap,mentions,link_batch,link_logits,plan,counts})
+    Ok(PredictedEntityBank {documents:bank_documents,entities,linked_entities_before_cap,mentions,link_batch,link_logits,selection,plan,counts})
+}
+
+/// Train all union candidates before the bank's discrete selection, with explicit source-coverage masks.
+pub fn selection_loss(bank:&PredictedEntityBank,identities:&[Option<usize>],mention_targets:&[Option<bool>])->MentionSelectionLoss {
+    crate::mention_selection::selection_loss(&bank.selection,identities,mention_targets)
 }
 
 #[cfg(test)]

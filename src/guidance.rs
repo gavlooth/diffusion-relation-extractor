@@ -414,7 +414,7 @@ fn energy_training_graph(config:&RelationExtractorConfig,plan:&SlotPlan,device:&
 /// of reusing the output heads' trusted-canonical graph. No eligible corruption means a true
 /// constant zero: energy parameters receive no gradient entry or optimizer decay from this loss.
 pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtractorConfig,
-    local_energy:Tensor<3>,plan:&SlotPlan,targets:&dre_relations::RelationTargets,
+    local_energy:Tensor<3>,plan:&SlotPlan,domains:&dre_relations::joint_circuit::RelationDomains,targets:&dre_relations::RelationTargets,
     proposal_probabilities:Tensor<3>,rngs:&mut[R])->Result<Tensor<1>,String>{
     let [b,m,r]=local_energy.dims();
     if [b,m]!=[plan.batch(),plan.slots_per_row()] || r!=config.ontology.labels.len()
@@ -436,7 +436,9 @@ pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtr
     for flat in 0..b*m {
         let labels=targets.labels(flat);
         for &label in labels {
-            if label>=r{return Err("energy gold label outside ontology".into());}
+            if label>=r || (flat % m < plan.rows()[flat / m].len() && !domains.contains(flat / m, flat % m, label)) {
+                return Err("energy gold label outside requested output schema".into());
+            }
             gold[flat*r+label]=1.0/labels.len() as f32;
         }
         known[flat]=targets.relation_weight(flat)>0.0
@@ -450,9 +452,25 @@ pub fn energy_training_losses<R:Rng>(energy:&EnergyGuidance,config:&RelationExtr
             targets.labels(flat).len()==1&&(eligibility.is_none()||known[flat])
         })
     });
-    let proposal=proposal_probabilities.to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string())?;
+    let mut proposal=proposal_probabilities.to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string())?;
+    for (row, slots) in plan.rows().iter().enumerate() {
+        for query in 0..slots.len() {
+            let base=(row*m+query)*r;
+            let mut removed=false;
+            for label in 0..r {
+                if !domains.contains(row,query,label) {
+                    removed|=proposal[base+label]!=0.0;
+                    proposal[base+label]=0.0;
+                }
+            }
+            if removed {
+                let total: f32=proposal[base..base+r].iter().sum();
+                if total>0.0 { for probability in &mut proposal[base..base+r] { *probability/=total; } }
+            }
+        }
+    }
     if eligibility.is_some(){splice_unknown_relation_context(&mut gold,&proposal,&known,r);}
-    let (negative,eligible)=corrupt_plausible_graph_per_document(plan,&gold,&proposal,&known,r,rngs);
+    let (negative,eligible)=corrupt_plausible_graph_per_document(plan,domains,&gold,&proposal,&known,r,rngs);
     debug_assert_eq!(eligible.len(),documents);
     let active:Vec<i32>=eligible.iter().enumerate().filter_map(|(index,&weight)|{
         if weight>0.0{
@@ -512,10 +530,11 @@ pub fn run_guided_episode(model:&RelationExtractor,config:&RelationExtractorConf
 /// boundaries, output decisions, duplicate links and entity links have all resolved.
 pub(crate) fn run_pointer_episode(model:&RelationExtractor,config:&RelationExtractorConfig,plan:&SlotPlan,
     slots:&dre_relations::SlotTensors,pairs:&dre_relations::PairFeatures,cache:&dre_relations::DocumentCache,
-    context:&dre_relations::SourcePointerContext,initial:Option<&dre_relations::PointerState>,
-    uniforms:&[Tensor<3>],observe:impl FnMut(usize))->dre_relations::ScheduledPointerOutput{
-    model.denoiser.run_pointer_with_hooks(plan,pairs,cache,slots,context,initial,&config.schedule(),
-        None,config.no_relation_label(),uniforms,|_,output,_|output,observe)
+    context:&dre_relations::SourcePointerContext,domains:&dre_relations::joint_circuit::RelationDomains,
+    initial:Option<&dre_relations::PointerState>,uniforms:&[Tensor<3>],action_uniforms:&[Tensor<3>],
+    observe:impl FnMut(usize))->dre_relations::ScheduledPointerOutput{
+    model.denoiser.run_pointer_with_hooks(plan,pairs,cache,slots,context,domains,initial,&config.schedule(),
+        None,config.no_relation_label(),uniforms,action_uniforms,|_,output,_|output,observe)
 }
 
 pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::output::ConstraintOutput>{
@@ -711,7 +730,8 @@ mod diagnostic_tests {
             {"id":"invalid","hard":true,"source":"test","kind":"antisymmetric","label":"foreign:a"}
         ]}"#).unwrap()];
         let expected=GuidanceContext::new(&config,&plan,&facts,&device).unwrap_err();
-        let error=energy_training_losses(&model,&config,Tensor::zeros([1,2,3],&device),&plan,&targets,
+        let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
+        let error=energy_training_losses(&model,&config,Tensor::zeros([1,2,3],&device),&plan,&domains,&targets,
             Tensor::full([1,2,3],1.0/3.0,&device),&mut [StdRng::seed_from_u64(17)]).unwrap_err();
         assert_eq!(error,expected,"ranking must keep hard-declaration validation even without an unused mask");
         config.guidance.constraint_specs.clear();
@@ -779,13 +799,15 @@ mod diagnostic_tests {
                 }).collect::<Vec<_>>();
                 let local=model.local.forward(context.clone());
                 let losses=if categorical{
-                    energy_training_losses(&model,&config,local,&plan,&targets,proposal_tensor.clone(),&mut streams).unwrap()
+                    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
+                    energy_training_losses(&model,&config,local,&plan,&domains,&targets,proposal_tensor.clone(),&mut streams).unwrap()
                 }else{
                     let mut gold=vec![0.0;b*m*3];
                     let known=(0..b*m).map(|flat|targets.relation_weight(flat)>0.0).collect::<Vec<_>>();
                     for flat in 0..b*m{gold[flat*3+targets.labels(flat)[0]]=1.0;}
                     if targets.eligibility().is_some(){splice_unknown_relation_context(&mut gold,&proposal,&known,3);}
-                    let (negative,eligible)=corrupt_plausible_graph_per_document(&plan,&gold,&proposal,&known,3,&mut streams);
+                    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
+                    let (negative,eligible)=corrupt_plausible_graph_per_document(&plan,&domains,&gold,&proposal,&known,3,&mut streams);
                     assert!(eligible.iter().all(|&value|value==1.0));
                     let graph=GuidanceContext::new(&config,&plan,&unknown_facts(&plan),&device).unwrap();
                     let state=|values|Tensor::from_data(TensorData::new(values,[b,m,3]),&device);

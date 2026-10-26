@@ -226,7 +226,7 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,modes:Modes,batched:bool,devi
             let pairs=if mode==Mode::Source {model.source_pairs(&plan)}else{pool.forward(final_source.clone(),&slots)};
             let observed=observed(&plan,&context,mode);
             let draws=uniforms(&plan,device);
-            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,proposal_uniforms:&draws},&schedule,&config,0).unwrap();
+            let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>() },&schedule,&config,0).unwrap();
             forwards+=1;
             let full_targets=targets(&plan,mode);
             let mut descriptors=Vec::new();let mut rngs=Vec::new();
@@ -264,7 +264,7 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,modes:Modes,batched:bool,devi
             let pairs=if mode==Mode::Source {model.source_pairs(&plan)}else{pool.forward(final_row,&slots)};
             let observed=observed(&plan,&context,mode);
             let draws=uniforms(&plan,device);
-            let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,context:&context,observed:&observed,proposal_uniforms:&draws},&schedule,&config,0).unwrap();
+            let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>() },&schedule,&config,0).unwrap();
             forwards+=1;
             let selected=targets(&plan,mode).slot_view(0,0..plan.slot_count());
             let (loss,values,snapshots,next)=document_loss(model,refinement,&context,&selected,mode,row,document,first,last,&schedule);
@@ -288,8 +288,10 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,modes:Modes,batched:bool,devi
 }
 fn compare(modes:Modes) {
     let device=Device::ndarray().autodiff();
-    let model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
+    let mut model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
         .with_graph_hidden(HIDDEN).with_labels(3).with_refinement_steps(DIAGNOSTIC_STEPS).with_max_refinement_steps(DIAGNOSTIC_STEPS).init(&device);
+    model.refinement_actions.relation.weight=burn::module::Param::from_tensor(Tensor::zeros(model.refinement_actions.relation.weight.val().dims(),&device));
+    model.refinement_actions.relation.bias=Some(burn::module::Param::from_tensor(Tensor::from_floats([100.0,0.0],&device)));
     let pool=PairEncoderConfig::new().with_hidden(HIDDEN).with_distance_features(2).init(&device);
     let actual=run(&model,&pool,modes,true,&device);
     let expected=run(&model,&pool,modes,false,&device);
@@ -343,8 +345,7 @@ fn source_chunk_snapshot(model:&AnnotationDenoiser,chunk:usize,device:&Device)->
     let schedule=DenoiseSchedule {steps:DIAGNOSTIC_STEPS,eta:0.5,temperature:0.8,slot_chunk:chunk};
     let config=DenoiserTrainingConfig::new().with_detach_between_steps(false);
     let draws=uniforms(&plan,device);
-    let refinement=model.joint_query_forward(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,
-        cache:&cache,context:&context,observed:&observations,proposal_uniforms:&draws},&schedule,&config,0).unwrap();
+    let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observations, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>() },&schedule,&config,0).unwrap();
     assert_eq!(refinement.rounds.len(),DIAGNOSTIC_STEPS);
     let forward=capture(&refinement.slot_view(0,0..65),&context.slot_view(0,0..65),0,0,2);
     let targets=targets(&plan,Mode::Source);
@@ -404,8 +405,10 @@ fn source_chunk_snapshot(model:&AnnotationDenoiser,chunk:usize,device:&Device)->
 #[test]
 fn exp004_source_chain_slot_chunks_match_values_and_gradients() {
     let device=Device::ndarray().autodiff();
-    let model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
+    let mut model=AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(1).with_head_dim(HIDDEN)
         .with_graph_hidden(HIDDEN).with_labels(3).with_refinement_steps(DIAGNOSTIC_STEPS).with_max_refinement_steps(DIAGNOSTIC_STEPS).init(&device);
+    model.refinement_actions.relation.weight=burn::module::Param::from_tensor(Tensor::zeros(model.refinement_actions.relation.weight.val().dims(),&device));
+    model.refinement_actions.relation.bias=Some(burn::module::Param::from_tensor(Tensor::from_floats([100.0,0.0],&device)));
     let reference=source_chunk_snapshot(&model,64,&device);
     for chunk in [256usize,512,2048] {
         let actual=source_chunk_snapshot(&model,chunk,&device);

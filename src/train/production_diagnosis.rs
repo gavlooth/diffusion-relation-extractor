@@ -1060,8 +1060,8 @@ fn gold_pair_trace_checkpoint(
         log(out, json!({"kind":"gold_pair_trace_document_begin","checkpoint":checkpoint,"cohort":cohort,
             "document_index":position,"identity":identity}))?;
         let document_started = Instant::now();
-        let extraction = extractor.extract_mode_with_facts(&example.record.id, example.record.text.as_bytes(),
-            None, ExtractionMode::ProposedEntities, None).map_err(|error| format!("{role}/{}: {error}", hashes[index]))?;
+        let extraction = extractor.extract_mode_with_schema(&example.record.id, example.record.text.as_bytes(),
+            None, ExtractionMode::ProposedEntities, None, &example.output_schema).map_err(|error| format!("{role}/{}: {error}", hashes[index]))?;
         let infer_seconds = document_started.elapsed().as_secs_f64();
         let trace_started = Instant::now();
         let trace = crate::eval::gold_pair_trace::trace_document(example, &extraction, &extractor.config)?;

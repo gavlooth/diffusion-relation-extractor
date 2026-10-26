@@ -29,6 +29,8 @@ const WARM_DOCUMENTS: u64 = 3_000_000;
 #[derive(Debug, Clone)]
 pub struct ProductionExample {
     pub record: Record,
+    /// Native source task declaration, separate from document and calibration identities.
+    pub output_schema: String,
     pub tokenized: TokenizedSource,
     pub entities: Vec<Vec<TokenSpan>>,
     /// Every native label is retained, including multiple labels on the same pair.
@@ -219,6 +221,7 @@ pub fn prepare_example(
     if !SOURCES.iter().any(|(source, _)| *source == record.source) {
         return Err(format!("unsupported annotation semantics: {}", record.source));
     }
+    let output_schema = record.source.clone();
     let tokenized = TokenizedSource::new(tokenizer, SourceText::new(&record.text)).map_err(|e| e.to_string())?;
     if tokenized.len() > max_tokens {
         return Ok(None);
@@ -258,7 +261,7 @@ pub fn prepare_example(
     // Coalesce only identical mapped supervision; the original record remains unchanged.
     gold.dedup();
     // Other sources expose only released annotated/rated pairs, never inverse/cartesian negatives.
-    Ok(Some(ProductionExample { record, tokenized, entities, gold, candidate_pairs: pairs.into_iter().collect() }))
+    Ok(Some(ProductionExample { record, output_schema, tokenized, entities, gold, candidate_pairs: pairs.into_iter().collect() }))
 }
 
 fn children(path: &Path) -> Result<Vec<PathBuf>> {

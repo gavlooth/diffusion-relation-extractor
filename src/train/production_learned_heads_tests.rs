@@ -78,6 +78,7 @@ fn head_fixture(provided:bool)->Fixture {
             &Candidates::Supplied(vec![vec![vec![(0,1),(0,2)]]])).unwrap()
     } else {SlotPlan::queries(&layout.host,&[vec![2]]).unwrap()};
     let slots=plan.tensors(&device);
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,config.ontology.labels.len(),config.no_relation_label(),&device);
     let streams=Tensor::from_data(TensorData::new((0..tokens*4*512).map(|index|((index%129) as f32-64.0)/71.0).collect::<Vec<_>>(),
         [1,tokens,4,512]),&device).require_grad();
     // Actual encoder readouts stay differentiable. The preceding encoder kernels require a GPU.
@@ -124,8 +125,8 @@ fn head_fixture(provided:bool)->Fixture {
     }
     let output=PointerStepOutput {annotations:output_annotations,pointers:logits,hidden};
     let frame=refinement_transition_window(&annotations,&pointers,output,&mut commit,
-        &context,&model.denoiser,&tables,&supplied,&config.schedule(),config.no_relation_label(),&slots.slot_valid,round,
-        &Tensor::full([1,2,5],0.5,&device),config.train.denoiser.detach_between_steps,
+        &context,&domains,&model.denoiser,&tables,&supplied,&config.schedule(),config.no_relation_label(),&slots.slot_valid,round,
+        &Tensor::full([1,2,5],0.5,&device),&Tensor::full([1,2,2],0.5,&device),config.train.denoiser.detach_between_steps,
         RefinementWindow {first_round:0,end_round:DIAGNOSTIC_STEPS,spans_only:false});
     annotations=frame.annotations.clone();pointers=frame.pointers.clone();rounds.push(frame);
     }
@@ -176,8 +177,10 @@ fn prepare_fixture_head_batch(fixture:&Fixture,candidates:&dre_relations::bounda
     let supplied=fixture.example.record.entities.iter().enumerate().map(|(entity,record)|crate::learned_output::ProvidedEntity {
         row:0,document:0,entity,id:format!("e{entity}"),
         mentions:record.mentions.iter().map(|mention|(mention.start,mention.end)).collect(),facts:Some(facts[entity].clone()),
+        selected_alias:(record.mentions[0].start,record.mentions[0].end),
     }).collect::<Vec<_>>();
-    crate::learned_output::prepare_head_batch(&fixture.model,&fixture.config,&fixture.plan,&fixture.pairs,
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&fixture.plan,fixture.config.ontology.labels.len(),fixture.config.no_relation_label(),&fixture.context.h_final.device());
+    crate::learned_output::prepare_head_batch(&fixture.model,&fixture.config,&fixture.plan,&domains,&fixture.pairs,
         &fixture.context,last,&terminal.circuit,&terminal.supplied,candidates,boundary,&source_documents,Some(&supplied),None,Some(&fixture.refinement.commit)).unwrap()
 }
 fn run(fixture:&Fixture)->LearnedHeadObjective {
@@ -193,15 +196,20 @@ fn assert_nonzero<const D:usize>(value:Tensor<D>) {
 
 #[test]
 fn exp004_joint_root_output_objective_trains_all_four_heads_and_encoder_boundary_path_cpu() {
-    let fixture=head_fixture(false);let losses=run(&fixture);
-    assert_eq!(losses.known,[4,2,1,6],"every actual output head must receive its known decoded targets");
-    assert_eq!(losses.positive,[4,2,0,1]);
+    let mut fixture=head_fixture(false);let device=fixture.context.h_final.device();
+    fixture.model.fact_output_decider.output.weight=burn::module::Param::from_tensor(Tensor::zeros([512,1],&device));
+    fixture.model.fact_output_decider.output.bias=Some(burn::module::Param::from_tensor(Tensor::zeros([1],&device)));
+    let losses=run(&fixture);
+    assert_eq!(losses.known,[4,2,6,6],"utility, endpoint equivalence and admission train on actual accepted candidates");
+    assert_eq!(losses.positive,[4,2,3,1]);
     let total=losses.boundary+losses.fact+losses.duplicate+losses.entity;
     assert!(host(total.clone())[0].is_finite());let gradients=total.backward();
     assert_nonzero(fixture.model.boundary_pair_scorer.score_projection.weight.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.fact_output_decider.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.duplicate_fact_detector.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.same_entity_linker.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.model.output_selection.admission.weight.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.model.output_selection.representative.weight.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.streams.grad(&gradients).expect("joint boundary/link loss must reach encoder streams"));
     assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).unwrap());
 }
@@ -247,8 +255,8 @@ fn exp004_retained_roles_restrict_candidates_keep_writing_statistics_and_skip_mi
     let tables=fixture.model.denoiser.joint_circuit.endpoint_tables(&fixture.context);
     let supplied=fixture.refinement.initial_pointers.circuit_evidence(&fixture.plan.tensors(&device).slot_valid);
     let frame=refinement_transition_window(&fixture.refinement.rounds[6].annotations,&fixture.refinement.initial_pointers,writing,
-        &mut none,&fixture.context,&fixture.model.denoiser,&tables,&supplied,&fixture.config.schedule(),
-        fixture.config.no_relation_label(),&fixture.plan.tensors(&device).slot_valid,7,&Tensor::full([1,2,5],0.5,&device),true,
+        &mut none,&fixture.context,&dre_relations::joint_circuit::RelationDomains::all(&fixture.plan,fixture.config.ontology.labels.len(),fixture.config.no_relation_label(),&device),&fixture.model.denoiser,&tables,&supplied,&fixture.config.schedule(),
+        fixture.config.no_relation_label(),&fixture.plan.tensors(&device).slot_valid,7,&Tensor::full([1,2,5],0.5,&device),&Tensor::full([1,2,2],0.5,&device),true,
         RefinementWindow {first_round:0,end_round:8,spans_only:false});
     let none_candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
         &fixture.context,&fixture.refinement.initial_pointers,&frame.output,frame.conditional_tokens(),Some(&none));
@@ -348,17 +356,19 @@ fn exp004_root_unknown_head_targets_are_constant_zero_without_input_or_head_grad
 }
 
 #[test]
-fn exp004_root_partial_known_entities_without_rated_relations_train_only_decoded_entity_links_cpu() {
+fn source_known_endpoints_without_rated_assertions_train_equivalence_but_not_validity_cpu() {
     let mut fixture=fixture();fixture.example.record.source="klue".into();fixture.example.record.relations.clear();
     fixture.example.gold.clear();fixture.example.candidate_pairs.clear();fixture.gold.clear();
-    let losses=run(&fixture);assert_eq!(losses.known,[0,0,0,6]);assert_eq!(losses.positive,[0,0,0,1]);
-    assert_eq!(host(losses.boundary+losses.fact+losses.duplicate),vec![0.0]);
-    let gradients=losses.entity.backward();
+    let device=fixture.context.h_final.device();
+    fixture.model.fact_output_decider.output.weight=burn::module::Param::from_tensor(Tensor::zeros([512,1],&device));
+    fixture.model.fact_output_decider.output.bias=Some(burn::module::Param::from_tensor(Tensor::zeros([1],&device)));
+    let losses=run(&fixture);assert_eq!(losses.known,[0,0,2,6]);assert_eq!(losses.positive,[0,0,1,1]);
+    assert_eq!(host(losses.boundary+losses.fact),vec![0.0]);
+    let gradients=(losses.entity+losses.duplicate).backward();
     assert_nonzero(fixture.model.same_entity_linker.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
-    assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).unwrap());
-    assert!(fixture.model.boundary_pair_scorer.score_projection.weight.val().grad(&gradients).is_none());
+    assert_nonzero(fixture.model.output_selection.admission.weight.val().grad(&gradients).unwrap());
+    assert!(fixture.model.output_selection.representative.weight.val().grad(&gradients).is_none());
     assert!(fixture.model.fact_output_decider.output.weight.val().grad(&gradients).is_none());
-    assert!(fixture.model.duplicate_fact_detector.output.weight.val().grad(&gradients).is_none());
 }
 
 #[test]
@@ -571,14 +581,11 @@ fn exp004_root_partial_provided_ranking_keeps_original_pairs_labels_and_encoder_
     let unknown=&prepared.prelink_facts[0][0][new_subject];
     assert_eq!(unknown.provenance,dre_relations::factor_constraints::TypeProvenance::Unknown);
     assert!(unknown.canonical_id.is_none()&&unknown.types.is_empty()&&!unknown.types_complete);
-    let facts=prepared.fact_rows.iter().map(|row|fact_target(&fixture.example.record,&fixture.config,
+    let facts=prepared.fact_rows.iter().map(|row|fact_target(&fixture.example.record,&fixture.config,&fixture.example.output_schema,
         row.positive_label,row.subject_span,row.object_span,None)).collect::<Vec<_>>();
     assert_eq!(facts[0].value,None,"a source-only prediction is not an invented partial-source negative");
     assert_eq!(facts[1].value,Some(true));
-    let duplicates=duplicate_targets(&facts.iter().map(|target|target.gold.map(|gold|DuplicateIdentity {
-        document:0,subject:gold.subject,object:gold.object,relation:gold.label,
-    })).collect::<Vec<_>>(),&prepared.duplicate_pairs);
-    assert_eq!(duplicates.weights,vec![0.0],"the real mixed pair is unknown, not a negative training example");
+    assert!(facts[0].gold.is_none(),"an unmatched source-only prediction has no assertion identity");
     let identities=prepared.link_batch.mentions().iter().map(|mention|entity_identity(&fixture.example.record,
         std::iter::once((mention.byte_start,mention.byte_end))).known()).collect::<Vec<_>>();
     assert_eq!(identities[mention_index],None);
@@ -858,134 +865,38 @@ fn a5_empty_placeholder_preserves_nonempty_initializer_cuda() {
 }
 
 #[test]
-fn a5_posthoc_pair_objective_matches_live_round_reference_heads_gradients_and_final_energy_cache_cpu() {
-    const CHILD:&str="DRE_PAIR_HEAD_ROUND_TEST";
-    let name=concat!(module_path!(),"::a5_posthoc_pair_objective_matches_live_round_reference_heads_gradients_and_final_energy_cache_cpu")
-        .strip_prefix(concat!(env!("CARGO_CRATE_NAME"),"::")).unwrap();
-    if std::env::var(CHILD).as_deref()!=Ok(name) {
-        let status=std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact",name,"--nocapture","--test-threads=1"]).env(CHILD,name).status().unwrap();
-        assert!(status.success());return;
+fn output_selection_objective_trains_actual_active_rounds_and_keeps_final_energy_cache_cpu() {
+    let mut fixture=head_fixture(true);let device=fixture.context.h_final.device();
+    fixture.model.fact_output_decider.output.weight=burn::module::Param::from_tensor(Tensor::zeros([512,1],&device));
+    fixture.model.fact_output_decider.output.bias=Some(burn::module::Param::from_tensor(Tensor::zeros([1],&device)));
+    for (round,frame) in fixture.refinement.rounds.iter_mut().enumerate(){
+        frame.active=Tensor::full([1,2],if round<3{1.0}else{0.0},&device);
+        let mut filled=frame.commit.known.to_data().try_to_vec_as::<bool>().unwrap();
+        let mut values=frame.commit.values.to_data().try_to_vec_as::<i32>().unwrap();
+        for query in 0..2{filled[query*5]=true;values[query*5]=1;}
+        frame.commit.known=Tensor::from_data(TensorData::new(filled,[1,2,5]),&device);
+        frame.commit.values=Tensor::from_data(TensorData::new(values,[1,2,5]),&device);
     }
-    use burn::module::{ModuleVisitor,Param};
-    use rand::{SeedableRng,rngs::StdRng};
-    struct Collect<'a> {gradients:&'a burn::tensor::Gradients,values:Vec<Option<Vec<f32>>>}
-    impl ModuleVisitor for Collect<'_> {
-        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
-            self.values.push(param.val().grad(self.gradients).map(host));
-        }
-    }
-    for (probability,rank_consumer) in [(0.0,false),(0.1,false),(0.0,true),(0.1,true)] {
-        let evaluate=|batched:bool| {
-            let mut fixture=head_fixture(true);let device=fixture.context.h_final.device();
-            fixture.refinement.rounds.truncate(7);
-            fixture.model.fact_output_decider.mlp.first_dropout.prob=probability;
-            fixture.model.fact_output_decider.mlp.second_dropout.prob=probability;
-            fixture.model.duplicate_fact_detector.mlp.first_dropout.prob=probability;
-            fixture.model.duplicate_fact_detector.mlp.second_dropout.prob=probability;
-            for (round,frame) in fixture.refinement.rounds.iter_mut().enumerate() {
-                let mut filled=frame.commit.known.to_data().try_to_vec_as::<bool>().unwrap();
-                let mut values=frame.commit.values.to_data().try_to_vec_as::<i32>().unwrap();
-                for query in 0..2 {
-                    filled[query*5]=true;
-                    values[query*5]=if round==2||(round==1&&query==1) {fixture.config.no_relation_label() as i32}else{1};
-                }
-                frame.commit.known=Tensor::from_data(TensorData::new(filled,[1,2,5]),&device);
-                frame.commit.values=Tensor::from_data(TensorData::new(values,[1,2,5]),&device);
-            }
-            let documents=[PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..2,provided:true}];
-            let source_documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:&fixture.example.record.text,token_offsets:&fixture.offsets}];
-            let facts=crate::guidance::record_facts(&fixture.example.record);
-            let supplied=fixture.example.record.entities.iter().enumerate().map(|(entity,record)|crate::learned_output::ProvidedEntity {
-                row:0,document:0,entity,id:format!("e{entity}"),
-                mentions:record.mentions.iter().map(|mention|(mention.start,mention.end)).collect(),facts:Some(facts[entity].clone()),
-            }).collect::<Vec<_>>();
-            let inputs=LearnedHeadInputs {model:&fixture.model,config:&fixture.config,plan:&fixture.plan,pairs:&fixture.pairs,context:&fixture.context,
-                refinement:&fixture.refinement,examples:std::slice::from_ref(&fixture.example),documents:&documents,source_documents:&source_documents,
-                boundary_gold:&fixture.gold,omitted_gold:&fixture.omitted,provided:true,profile_context:profile::Context::default()};
-            let loss=if batched {mentions_first_objective(inputs,Some(&supplied)).unwrap()}else {
-                let first=&fixture.refinement.rounds[0];
-                let chain=crate::learned_output::prepare_pair_chain(&fixture.model,&fixture.config,&fixture.plan,&fixture.pairs,&fixture.context,
-                    &first.output,&first.pointers,&first.supplied,&source_documents,&supplied,None).unwrap();
-                let mut fact=Tensor::zeros([1],&device);let mut soft=Tensor::zeros([1],&device);let mut duplicate=Tensor::zeros([1],&device);
-                let mut fact_rounds=0;let mut duplicate_rounds=0;let mut known=[0;4];let mut positive=[0;4];let mut rank_cache=None;
-                for (round,frame) in fixture.refinement.rounds.iter().enumerate() {
-                    let select=|row:&crate::learned_output::FactRow|fact_target(&fixture.example.record,&fixture.config,row.positive_label,
-                        row.subject_span,row.object_span,None).gold.is_some();
-                    let prepared=crate::learned_output::prepare_pair_round(&fixture.model,&fixture.config,&fixture.plan,&fixture.pairs,&fixture.context,
-                        &frame.output,&frame.circuit,Some(&select),&frame.commit,&chain).unwrap();
-                    let facts=prepared.fact_rows.iter().map(|row|fact_target(&fixture.example.record,&fixture.config,row.positive_label,
-                        row.subject_span,row.object_span,None)).collect::<Vec<_>>();
-                    let targets=binary_targets(facts.iter().map(|fact|fact.value));let counts=binary_counts(&targets);
-                    known[1]+=counts.0;positive[1]+=counts.1;
-                    if counts.0>0 {
-                        let loss=fixture.model.fact_output_decider.loss(&prepared.fact,&targets);
-                        fact=fact+loss.total;soft=soft+loss.soft_f1.inner().autodiff();fact_rounds+=1;
-                    }
-                    let identities=facts.iter().map(|fact|fact.gold.map(|gold|DuplicateIdentity {
-                        document:0,subject:gold.subject,object:gold.object,relation:gold.label,
-                    })).collect::<Vec<_>>();
-                    let targets=duplicate_targets(&identities,&prepared.duplicate_pairs);let counts=binary_counts(&targets);
-                    known[2]+=counts.0;positive[2]+=counts.1;
-                    if counts.0>0 {
-                        duplicate=duplicate+fixture.model.duplicate_fact_detector.loss(prepared.duplicate_base,prepared.duplicate_left,
-                            prepared.duplicate_right,prepared.duplicate_geometry,&targets);duplicate_rounds+=1;
-                    }
-                    if round==6 {rank_cache=Some(EnergyRankCache {local_energy:prepared.full_local_energy,proposal:prepared.full_relation_probabilities});}
-                }
-                assert_eq!((fact_rounds,duplicate_rounds),(6,5),"Fact and duplicate heads average only their own live rounds");
-                LearnedHeadObjective {boundary:Tensor::zeros([1],&device),fact:fact/fact_rounds as f64,
-                    fact_soft_f1:soft/fact_rounds as f64,duplicate:duplicate/duplicate_rounds as f64,entity:Tensor::zeros([1],&device),
-                    known,positive,rank_cache}
-            };
-            assert!(!loss.fact_soft_f1.is_require_grad());
-            let mut values=[host(loss.fact.clone())[0],host(loss.duplicate.clone())[0],host(loss.fact_soft_f1)[0],0.0];
-            let next=host(Tensor::<1>::random([13],burn::tensor::Distribution::Uniform(0.0,1.0),&device));
-            let cache=loss.rank_cache.unwrap();
-            // Exercise the actual ranking consumer below; intermediate gradient-retention
-            // predicates do not establish whether source/energy gradients survive this cache.
-            let cache_values=(host(cache.local_energy.clone()),host(cache.proposal.clone()));
-            let objective=if rank_consumer {
-                let targets=RelationTargets::new(&fixture.plan,&fixture.example.gold,fixture.config.ontology.labels.len(),
-                    fixture.config.no_relation_label(),fixture.config.train.denoiser.no_relation_weight).unwrap();
-                let mut rngs=[StdRng::seed_from_u64(77131)];
-                crate::guidance::energy_training_losses(&fixture.model.energy,&fixture.config,cache.local_energy,&fixture.plan,
-                    &targets,cache.proposal,&mut rngs).unwrap().sum()*fixture.config.train.energy_rank_weight
-            }else{loss.fact+loss.duplicate};
-            values[3]=host(objective.clone())[0];assert!(values[3].is_finite());
-            let gradients=objective.backward();let mut collected=Collect {gradients:&gradients,values:Vec::new()};
-            fixture.model.fact_output_decider.visit(&mut collected);fixture.model.duplicate_fact_detector.visit(&mut collected);
-            if rank_consumer {
-                assert!(collected.values.iter().all(Option::is_none),"ranking must not train detached Fact/duplicate heads");
-                assert_nonzero(fixture.model.energy.local.weight.val().grad(&gradients).expect("ranking local-weight gradient"));
-                assert_nonzero(fixture.streams.grad(&gradients).expect("ranking source-stream gradient"));
-                assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients)
-                    .expect("ranking encoder gradient"));
-                assert!(fixture.model.denoiser.relation_head.weight.val().grad(&gradients).is_none(),
-                    "the final posterior is a host proposal, not a differentiable ranking input");
-            }else {
-                assert!(fixture.model.energy.local.weight.val().grad(&gradients).is_none(),"Fact energy features remain detached");
-            }
-            assert!(fixture.model.pairs.pair_projection.weight.val().grad(&gradients).is_none(),"pair parameters remain frozen");
-            fixture.model.energy.visit(&mut collected);
-            collected.values.push(fixture.streams.grad(&gradients).map(host));
-            collected.values.push(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).map(host));
-            (values,next,cache_values,loss.known,loss.positive,collected.values)
-        };
-        let expected=evaluate(false);let actual=evaluate(true);
-        assert_eq!(actual.1,expected.1,"interleaved Fact/duplicate masks retain the former round RNG consumption");
-        assert_eq!(actual.2,expected.2,"only the final round may supply energy ranking tensors");
-        assert_eq!(actual.3,expected.3);assert_eq!(actual.4,expected.4);
-        for (&actual,&expected) in actual.0.iter().zip(&expected.0) {
-            assert!(actual.is_finite()&&(actual-expected).abs()<=3e-5+3e-4*expected.abs(),"{actual} != {expected}");
-        }
-        for (actual,expected) in actual.5.iter().zip(&expected.5) {
-            assert_eq!(actual.is_some(),expected.is_some(),"retained consumer gradient presence, ranking={rank_consumer}");
-            if let (Some(actual),Some(expected))=(actual,expected) {for (&actual,&expected) in actual.iter().zip(expected) {
-                assert!(actual.is_finite()&&(actual-expected).abs()<=8e-5+1e-3*expected.abs(),"{actual} != {expected}");
-            }}
-        }
-    }
+    let supplied=fixture.example.record.entities.iter().enumerate().map(|(entity,record)|crate::learned_output::ProvidedEntity{
+        row:0,document:0,entity,id:format!("e{entity}"),mentions:record.mentions.iter().map(|mention|(mention.start,mention.end)).collect(),
+        selected_alias:(record.mentions[0].start,record.mentions[0].end),facts:None,
+    }).collect::<Vec<_>>();
+    let documents=[PackedDocument{example:0,row:0,document:0,first_token:0,queries:0..2,provided:true}];
+    let source_documents=[SourcePointerDocument{row:0,document:0,first_token:0,text:&fixture.example.record.text,token_offsets:&fixture.offsets}];
+    let loss=mentions_first_objective(LearnedHeadInputs{model:&fixture.model,config:&fixture.config,plan:&fixture.plan,pairs:&fixture.pairs,context:&fixture.context,
+        refinement:&fixture.refinement,examples:std::slice::from_ref(&fixture.example),documents:&documents,source_documents:&source_documents,
+        boundary_gold:&fixture.gold,omitted_gold:&fixture.omitted,provided:true,profile_context:profile::Context::default()},Some(&supplied)).unwrap();
+    assert_eq!(loss.known[1],6);assert_eq!(loss.known[2],18,"inactive later calls cannot add utility or group targets");
+    assert_eq!(loss.positive[2],9);
+    let cache=loss.rank_cache.unwrap();assert!(host(cache.local_energy).iter().all(|value|value.is_finite()));
+    assert!(host(cache.proposal).iter().all(|value|value.is_finite()));
+    let gradients=loss.duplicate.backward();
+    assert_nonzero(fixture.model.output_selection.admission.weight.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.model.output_selection.representative.weight.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.model.duplicate_fact_detector.output.weight.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.streams.grad(&gradients).unwrap());
+    assert!(fixture.model.energy.local.weight.val().grad(&gradients).is_none());
+    assert!(fixture.model.pairs.pair_projection.weight.val().grad(&gradients).is_none());
 }
 
 #[test]
@@ -998,7 +909,9 @@ fn a5_posthoc_unknown_only_rows_leave_all_head_and_source_gradients_absent_cpu()
         let supplied=fixture.example.record.entities.iter().enumerate().map(|(entity,record)|crate::learned_output::ProvidedEntity {
             row:0,document:0,entity,id:format!("e{entity}"),
             mentions:record.mentions.iter().map(|mention|(mention.start,mention.end)).collect(),facts:Some(facts[entity].clone()),
+            selected_alias:(record.mentions[0].start,record.mentions[0].end),
         }).collect::<Vec<_>>();
+        fixture.example.record.entities.clear();
         let documents=[PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..2,provided}];
         let source_documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:&fixture.example.record.text,token_offsets:&fixture.offsets}];
         let loss=mentions_first_objective(LearnedHeadInputs {model:&fixture.model,config:&fixture.config,plan:&fixture.plan,pairs:&fixture.pairs,
@@ -1093,4 +1006,23 @@ fn a5_grouped_boundary_129_rows_seven_rounds_masked_unknown_and_missing_rounds_f
 fn a5_grouped_boundary_129_rows_seven_rounds_masked_unknown_and_missing_rounds_f64_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     grouped_boundary_f64_reference(&dre_core::gpu_device().autodiff());
+}
+
+#[test]
+fn boundary_objective_excludes_inactive_calls_but_trains_live_source_candidates_cpu(){
+    let mut fixture=head_fixture(false);let device=fixture.context.h_final.device();
+    let evaluate=|fixture:&Fixture|{
+        let documents=[PackedDocument{example:0,row:0,document:0,first_token:0,queries:0..2,provided:false}];
+        let source_documents=[SourcePointerDocument{row:0,document:0,first_token:0,text:&fixture.example.record.text,token_offsets:&fixture.offsets}];
+        mentions_first_objective(LearnedHeadInputs{model:&fixture.model,config:&fixture.config,plan:&fixture.plan,pairs:&fixture.pairs,context:&fixture.context,
+            refinement:&fixture.refinement,examples:std::slice::from_ref(&fixture.example),documents:&documents,source_documents:&source_documents,
+            boundary_gold:&fixture.gold,omitted_gold:&fixture.omitted,provided:false,profile_context:profile::Context::default()},None).unwrap()
+    };
+    for frame in &mut fixture.refinement.rounds{frame.active=Tensor::zeros([1,2],&device);}
+    let inactive=evaluate(&fixture);assert_eq!(inactive.known,[0;4]);assert_eq!(host(inactive.boundary),vec![0.0]);
+    fixture.refinement.rounds[0].active=Tensor::ones([1,2],&device);
+    let live=evaluate(&fixture);assert_eq!(live.known[0],4,"only the first live call contributes source-boundary targets");
+    let gradients=live.boundary.backward();
+    assert_nonzero(fixture.model.boundary_pair_scorer.score_projection.weight.val().grad(&gradients).unwrap());
+    assert_nonzero(fixture.streams.grad(&gradients).unwrap());
 }

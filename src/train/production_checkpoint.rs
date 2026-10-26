@@ -203,7 +203,7 @@ impl ResumeState {
         let groups=schedule.a5_parameter_groups.as_ref().expect("validated A5 parameter groups");
         static INITIALIZED:LazyLock<ParamGroup>=LazyLock::new(|| {
             let blocks=dre_encoder::A5_NEW_BLOCKS.map(|index|index.to_string()).join("|");
-            ParamGroup::from_regex(format!(r"^(mention_head\.|encoder\.backbone\.stages\.({blocks})\.)"))
+            ParamGroup::from_regex(format!(r"^(mention_head\.|mention_selection\.|output_selection\.|denoiser\.refinement_actions\.|encoder\.backbone\.stages\.({blocks})\.)"))
                 .expect("A5 parameter paths")
         });
         ModuleLrScheduler::new(imported_learning_rate).with_group((*INITIALIZED).clone(),

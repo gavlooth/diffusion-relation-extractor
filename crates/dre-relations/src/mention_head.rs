@@ -12,10 +12,10 @@
 //!   coordinates and original document-local byte offsets. Nested and overlapping spans are not suppressed.
 //!   [`MentionDecodeError::Nonfinite`] distinguishes numerical failures from source/readback errors using
 //!   the same readbacks; training can route it through its nonfinite-objective retry instead of aborting.
-//! - [`build_mention_targets`] is host-only: every legal gold interval is positive, only `redocred` supplies
-//!   negatives (four per positive, half hard / half seeded uniform; 32 for an empty complete document). Other
-//!   sources are positive-only. [`mention_loss`] class-balances BCE per document and marginalizes equivalent
-//!   gold byte representations. Unknown intervals are selected out before nonlinear arithmetic.
+//! - [`MentionHead::build_targets_seeded`] trains the decoded joint interval-plus-byte ranking against coverage-valid
+//!   rivals within the existing proposal budget, before threshold/top-K. Every source-known positive participates.
+//!   [`build_mention_targets`] constructs the existence/byte annotations; [`mention_loss`] combines balanced BCE,
+//!   marginal byte NLL and joint ranking. Unknown alternatives are removed before nonlinear arithmetic.
 //! - [`MentionInventoryBuilder`] streams raw prepared training records without tensors; [`measure_gold_mentions`]
 //!   inventories an existing [`SourcePointerContext`]. Both record tokenizer/data identities, deduplicated counts,
 //!   width/density quantiles and unavailable mappings. W covers 99.9% overall and 99.5% per source/language
@@ -223,44 +223,75 @@ impl MentionHead {
     }
 
     pub fn decode(&self, output: &MentionOutput, context: &SourcePointerContext, layout: &BatchLayout) -> Result<Vec<ScoredMention>, MentionDecodeError> {
-        let scores = output.logits.to_data().try_to_vec_as::<f32>()
-            .map_err(|error| MentionDecodeError::Readback(format!("mention logits: {error:?}")))?;
-        let starts = output.start_byte_log_probs.to_data().try_to_vec_as::<f32>()
-            .map_err(|error| MentionDecodeError::Readback(format!("mention start bytes: {error:?}")))?;
-        let ends = output.end_byte_log_probs.to_data().try_to_vec_as::<f32>()
-            .map_err(|error| MentionDecodeError::Readback(format!("mention end bytes: {error:?}")))?;
-        let mut candidates = Vec::new();
-        for (index, &span) in output.spans.iter().enumerate() {
-            let token = |position| context.token_offsets.get(span.row).and_then(|row| row.get(position)).and_then(Option::as_ref);
-            let start = token(span.token_start).ok_or_else(|| MentionDecodeError::InvalidSource("mention starts outside source tokens".into()))?;
-            let last = span.token_end.checked_sub(1).ok_or_else(|| MentionDecodeError::InvalidSource("empty mention token interval".into()))?;
-            let end = token(last).ok_or_else(|| MentionDecodeError::InvalidSource("mention ends outside source tokens".into()))?;
-            if start.document != span.document || end.document != span.document || span.token_start >= span.token_end {
-                return Err(MentionDecodeError::InvalidSource("mention crosses documents or has an empty token interval".into()));
-            }
-            if !scores[index].is_finite()
-                || start.valid_offsets.iter().any(|&offset| !starts[index * context.byte_classes + offset].is_finite())
-                || end.valid_offsets.iter().any(|&offset| !ends[index * context.byte_classes + offset].is_finite()) {
-                return Err(MentionDecodeError::Nonfinite);
-            }
-            let mut alternatives = Vec::new();
-            for &start_byte in &start.valid_offsets {
-                for &end_byte in &end.valid_offsets {
-                    let raw_start = start.start + start_byte;
-                    let raw_end = end.start + end_byte;
-                    if raw_start >= raw_end { continue; }
-                    let byte_score = starts[index * context.byte_classes + start_byte] + ends[index * context.byte_classes + end_byte];
-                    let score = byte_score + scores[index];
-                    if !score.is_finite() { return Err(MentionDecodeError::Nonfinite); }
-                    alternatives.push(ScoredMention { span, raw_start, raw_end, start_byte, end_byte, score });
-                }
-            }
-            alternatives.sort_unstable_by(compare_mentions);
-            alternatives.truncate(self.byte_alternatives);
-            candidates.extend(alternatives);
-        }
-        Ok(select_top_mentions(candidates, &layout.host, self.rho, self.score_threshold))
+        Ok(select_top_mentions(decoded_alternatives(output,context,self.byte_alternatives)?.1,&layout.host,self.rho,self.score_threshold))
     }
+
+    /// Uses the same legal byte alternatives and exact-offset maximum as decode, but neither the score cutoff
+    /// nor document top-K can remove a positive training target. Only exhaustive sources establish rivals.
+    pub fn build_targets_seeded(&self,output:&MentionOutput,context:&SourcePointerContext,documents:&[MentionGoldDocument<'_>],seeds:&[u64])
+        ->Result<MentionTargets,MentionDecodeError> {
+        assert_eq!(documents.len(),seeds.len(),"one recorded mention seed per document");
+        let (scores,mut alternatives)=decoded_alternatives(output,context,self.byte_alternatives)?;
+        let mut targets=MentionTargets::default();
+        for (document,&seed) in documents.iter().zip(seeds) {
+            let part=build_mention_targets(&output.spans,context,std::slice::from_ref(document),&scores,seed);
+            targets.documents.extend(part.documents);targets.positive_intervals+=part.positive_intervals;
+            targets.negative_intervals+=part.negative_intervals;targets.unavailable_mentions+=part.unavailable_mentions;
+            targets.beyond_width_mentions+=part.beyond_width_mentions;
+        }
+        alternatives.sort_unstable_by(compare_mentions);
+        let intervals=output.spans.iter().copied().enumerate().map(|(index,span)|(span,index)).collect::<BTreeMap<_,_>>();
+        for (document,target) in documents.iter().zip(&mut targets.documents) {
+            if !exhaustive_mention_source(document.source)||document.weight==0.0 {continue;}
+            let gold=document.gold_spans.iter().copied().collect::<BTreeSet<_>>();
+            let (first,last)=context.document_ranges[document.row][document.document];
+            let budget=32.max((self.rho*(last-first) as f64).ceil() as usize);
+            let mut seen=BTreeSet::new();
+            for alternative in alternatives.iter().filter(|candidate|candidate.span.row==document.row&&candidate.span.document==document.document) {
+                let raw=(alternative.raw_start,alternative.raw_end);
+                if gold.contains(&raw)||!seen.insert(raw) {continue;}
+                target.ranking_rivals.push(MentionByteTarget {interval:intervals[&alternative.span],
+                    start_byte:alternative.start_byte,end_byte:alternative.end_byte});
+                if target.ranking_rivals.len()==budget {break;}
+            }
+        }
+        Ok(targets)
+    }
+}
+
+/// One source-legal, byte-pruned proposal stream shared by inference and joint-score training.
+fn decoded_alternatives(output:&MentionOutput,context:&SourcePointerContext,byte_alternatives:usize)->Result<(Vec<f32>,Vec<ScoredMention>),MentionDecodeError> {
+    let scores=output.logits.to_data().try_to_vec_as::<f32>()
+        .map_err(|error|MentionDecodeError::Readback(format!("mention logits: {error:?}")))?;
+    let starts=output.start_byte_log_probs.to_data().try_to_vec_as::<f32>()
+        .map_err(|error|MentionDecodeError::Readback(format!("mention start bytes: {error:?}")))?;
+    let ends=output.end_byte_log_probs.to_data().try_to_vec_as::<f32>()
+        .map_err(|error|MentionDecodeError::Readback(format!("mention end bytes: {error:?}")))?;
+    let mut candidates=Vec::new();
+    for (index,&span) in output.spans.iter().enumerate() {
+        let token=|position|context.token_offsets.get(span.row).and_then(|row|row.get(position)).and_then(Option::as_ref);
+        let start=token(span.token_start).ok_or_else(||MentionDecodeError::InvalidSource("mention starts outside source tokens".into()))?;
+        let last=span.token_end.checked_sub(1).ok_or_else(||MentionDecodeError::InvalidSource("empty mention token interval".into()))?;
+        let end=token(last).ok_or_else(||MentionDecodeError::InvalidSource("mention ends outside source tokens".into()))?;
+        if start.document!=span.document||end.document!=span.document||span.token_start>=span.token_end {
+            return Err(MentionDecodeError::InvalidSource("mention crosses documents or has an empty token interval".into()));
+        }
+        if !scores[index].is_finite()
+            ||start.valid_offsets.iter().any(|&offset|!starts[index*context.byte_classes+offset].is_finite())
+            ||end.valid_offsets.iter().any(|&offset|!ends[index*context.byte_classes+offset].is_finite()) {
+            return Err(MentionDecodeError::Nonfinite);
+        }
+        let mut alternatives=Vec::new();
+        for &start_byte in &start.valid_offsets {for &end_byte in &end.valid_offsets {
+            let raw_start=start.start+start_byte;let raw_end=end.start+end_byte;
+            if raw_start>=raw_end {continue;}
+            let score=scores[index]+starts[index*context.byte_classes+start_byte]+ends[index*context.byte_classes+end_byte];
+            if !score.is_finite() {return Err(MentionDecodeError::Nonfinite);}
+            alternatives.push(ScoredMention {span,raw_start,raw_end,start_byte,end_byte,score});
+        }}
+        alternatives.sort_unstable_by(compare_mentions);alternatives.truncate(byte_alternatives);candidates.extend(alternatives);
+    }
+    Ok((scores,candidates))
 }
 
 /// Reset sums at every document so another packed document cannot affect even FP32 cancellation.
@@ -422,6 +453,8 @@ pub struct MentionDocumentTargets {
     pub negative: Vec<usize>,
     /// One list of equivalent legal token/byte representations per unique available gold mention.
     pub byte_mentions: Vec<Vec<MentionByteTarget>>,
+    /// Exact-byte rivals selected by the actual joint score and unchanged document proposal budget.
+    pub ranking_rivals:Vec<MentionByteTarget>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -448,7 +481,7 @@ pub fn build_mention_targets(spans: &[MentionSpan], context: &SourcePointerConte
         assert!(seen_documents.insert((document.row, document.document)), "repeated mention target document");
         assert!(document.weight.is_finite() && document.weight >= 0.0);
         let mut target = MentionDocumentTargets { row: document.row, document: document.document, weight: document.weight,
-            positive: Vec::new(), negative: Vec::new(), byte_mentions: Vec::new() };
+            positive: Vec::new(), negative: Vec::new(), byte_mentions: Vec::new(), ranking_rivals:Vec::new() };
         let gold: BTreeSet<_> = document.gold_spans.iter().copied().collect();
         for (start, end) in gold {
             let representations = context.span_endpoints(document.row, document.document, start, end);
@@ -512,22 +545,32 @@ pub struct MentionLoss {
     pub total: Tensor<1>,
     pub bce: Tensor<1>,
     pub byte: Tensor<1>,
+    pub ranking:Tensor<1>,
+    pub ranking_rivals:usize,
     pub positive_intervals: usize,
     pub negative_intervals: usize,
     pub unavailable_mentions: usize,
 }
 
-/// Class-balanced existence BCE plus marginal byte NLL, averaged per eligible document with source weights.
-/// Byte alternatives in one token interval are summed; equivalent token intervals form an equal-weight mixture.
+/// Class-balanced existence BCE, marginal byte NLL and exact decoded joint-score ranking, document averaged.
+/// Equivalent bytes marginalize for byte NLL; ranking uses the same maximum exact-offset representation as decode.
 /// Unknown rows never enter softplus, logsumexp or a product with zero, including dirty unknown logits.
 pub fn mention_loss(output: &MentionOutput, targets: &MentionTargets) -> MentionLoss {
     let device = output.logits.device();
     let mut bce = Tensor::zeros([1], &device);
     let mut byte = Tensor::zeros([1], &device);
+    let mut ranking=Tensor::zeros([1],&device);let mut ranking_rivals=0;
     let mut normalization = 0.0f64;
     let classes = output.start_byte_log_probs.dims()[1];
     let start = output.start_byte_log_probs.clone().reshape([output.spans.len() * classes]);
     let end = output.end_byte_log_probs.clone().reshape([output.spans.len() * classes]);
+    let joint=|representations:&[MentionByteTarget]| {
+        let count=representations.len();
+        let indices=|end:bool|int(representations.iter().map(|target|(target.interval*classes
+            +if end {target.end_byte}else{target.start_byte}) as i32).collect(),[count],&device);
+        output.logits.clone().select(0,int(representations.iter().map(|target|target.interval as i32).collect(),[count],&device))
+            +start.clone().select(0,indices(false))+end.clone().select(0,indices(true))
+    };
     for document in &targets.documents {
         if document.weight == 0.0 || (document.positive.is_empty() && document.negative.is_empty()) { continue; }
         normalization += document.weight as f64;
@@ -553,10 +596,17 @@ pub fn mention_loss(output: &MentionOutput, targets: &MentionTargets) -> Mention
                 losses.push((log_sum_exp(log_probability.reshape([1, count]), 1) - (intervals as f64).ln()).neg().reshape([1]));
             }
             byte = byte + Tensor::cat(losses, 0).mean() * document.weight;
+            if !document.ranking_rivals.is_empty() {
+                let rivals=joint(&document.ranking_rivals);
+                let losses=document.byte_mentions.iter().map(|positive|
+                    softplus(rivals.clone()-joint(positive).max(),1.0).mean()).collect::<Vec<_>>();
+                ranking=ranking+Tensor::cat(losses,0).mean()*document.weight;
+                ranking_rivals+=document.ranking_rivals.len();
+            }
         }
     }
-    if normalization > 0.0 { bce = bce / normalization; byte = byte / normalization; }
-    MentionLoss { total: bce.clone() + byte.clone(), bce, byte, positive_intervals: targets.positive_intervals,
+    if normalization > 0.0 { bce = bce / normalization; byte = byte / normalization;ranking=ranking/normalization; }
+    MentionLoss { total: bce.clone() + byte.clone()+ranking.clone(), bce, byte,ranking,ranking_rivals,positive_intervals: targets.positive_intervals,
         negative_intervals: targets.negative_intervals, unavailable_mentions: targets.unavailable_mentions }
 }
 

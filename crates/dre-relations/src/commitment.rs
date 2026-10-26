@@ -3,7 +3,6 @@ use burn::prelude::*;
 use crate::joint_circuit::{CircuitEvidence, CIRCUIT_FIELDS};
 use crate::learned_output::probability_entropy;
 
-pub const COMMITMENT_THRESHOLD: f64 = 0.05;
 pub const ENDPOINT_STATISTICS: usize = 7;
 pub const COMMIT_STATISTICS: usize = 4 * ENDPOINT_STATISTICS;
 
@@ -76,23 +75,13 @@ impl CommitState {
     }
 }
 
-/// All scores use one unchanged candidate set; no sequential acceptance/replacement exists.
-/// Invalid distributions never enter either the minimum rule or the final-call rule.
-pub fn select_commitments(scores: &Tensor<3>, candidates: &Tensor<3,Bool>,
-    supported: &Tensor<3,Bool>, final_call: bool) -> Tensor<3,Bool> {
-    let [b,q,f]=scores.dims();assert_eq!(f,CIRCUIT_FIELDS);
-    let eligible=candidates.clone().bool_and(supported.clone().expand([b,q,f]));
-    if final_call {return eligible;}
-    let finite=scores.clone().abs().lower_elem(f32::INFINITY);
-    let below=scores.clone().lower_elem(COMMITMENT_THRESHOLD).bool_and(finite.clone()).bool_and(eligible.clone());
-    let none=below.clone().int().sum_dim(2).equal_elem(0);
-    let ranked=scores.clone().mask_fill(eligible.clone().bool_not().bool_or(finite.bool_not()),f32::INFINITY);
-    // argmin returns the first field on ties, preserving R,SS,SE,OS,OE order.
-    let minimum=ranked.clone().argmin(2);
-    let indices=Tensor::<1,Int>::arange(0..f as i64,&scores.device()).reshape([1,1,f]).expand([b,q,f]);
-    let fallback=indices.equal(minimum.expand([b,q,f])).bool_and(none.expand([b,q,f]))
-        .bool_and(ranked.abs().lower_elem(f32::INFINITY)).bool_and(eligible);
-    below.bool_or(fallback)
+/// A learned action is the only readiness decision. Support and remaining compute
+/// are separate deterministic conditions, never substitutes for action logits.
+pub fn select_commitments(actions:&Tensor<2,Bool>,candidates:&Tensor<3,Bool>,
+    supported:&Tensor<3,Bool>)->Tensor<3,Bool> {
+    let [b,q,f]=candidates.dims();assert_eq!(f,CIRCUIT_FIELDS);
+    candidates.clone().bool_and(supported.clone().expand([b,q,f]))
+        .bool_and(actions.clone().unsqueeze_dim(2).expand([b,q,f]))
 }
 
 pub(crate) fn writing_statistics(token: &Tensor<3>, byte: &Tensor<3>, chosen: &Tensor<3,Int>, none: usize) -> Tensor<3> {
@@ -110,26 +99,3 @@ pub(crate) fn writing_statistics(token: &Tensor<3>, byte: &Tensor<3>, chosen: &T
         summary(byte)],2)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn strict_threshold_minimum_ties_and_cap() {
-        let device=Device::ndarray();
-        let scores=Tensor::from_data([[[0.05f32,0.05,0.2,0.01,0.9]]],&device);
-        let candidate=Tensor::from_data([[[true,true,true,false,false]]],&device);
-        let valid=Tensor::from_data([[[true]]],&device);
-        assert_eq!(select_commitments(&scores,&candidate,&valid,false).int().to_data().try_to_vec_as::<i32>().unwrap(),vec![1,0,0,0,0]);
-        assert_eq!(select_commitments(&scores,&candidate,&valid,true).int().to_data().try_to_vec_as::<i32>().unwrap(),vec![1,1,1,0,0]);
-        let invalid=valid.bool_not();
-        assert_eq!(select_commitments(&scores,&candidate,&invalid,true).int().sum().into_scalar::<i64>(),0);
-    }
-    #[test]
-    fn unknown_scores_cannot_force_a_commitment() {
-        let device=Device::ndarray();
-        let scores=Tensor::full([1,1,5],f32::INFINITY,&device);
-        let candidate=Tensor::from_data([[[true,true,true,true,true]]],&device);
-        let valid=Tensor::from_data([[[true]]],&device);
-        assert_eq!(select_commitments(&scores,&candidate,&valid,false).int().sum().into_scalar::<i64>(),0);
-    }
-}

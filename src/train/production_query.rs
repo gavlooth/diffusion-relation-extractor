@@ -17,7 +17,7 @@ mod mentions_first;
 
 
 pub(super) const JOINT_METRIC_ROUNDS:usize=10;
-pub(super) const JOINT_METRIC_WIDTH:usize=6;
+pub(super) const JOINT_METRIC_WIDTH:usize=10;
 pub(super) const JOINT_METRIC_VALUES:usize=JOINT_METRIC_ROUNDS*JOINT_METRIC_WIDTH;
 
 /// Round NLLs are contributions to the optimized sum, not independently averaged losses.
@@ -25,9 +25,11 @@ pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
     json!({"rounds":values.chunks_exact(JOINT_METRIC_WIDTH).enumerate().map(|(round,value)|
         json!({"round":round+1,"joint_nll":value[0],"candidates":value[1] as u64,
             "committed":value[2] as u64,"deferred":value[3] as u64,
-            "forced_by_cap":value[4] as u64,"cap_queries":value[5] as u64})).collect::<Vec<_>>(),
+            "forced_by_cap":value[4] as u64,"cap_queries":value[5] as u64,
+            "continue_actions":value[6] as u64,"finish_actions":value[7] as u64,
+            "forced_actions":value[8] as u64,"executed_query_rows":value[9] as u64})).collect::<Vec<_>>(),
         "joint_nll_semantics":"weighted contributions; sum equals step joint_nll",
-        "commitment_semantics":"raw field counts across real queries including unsupervised queries; candidates = committed + deferred; forced_by_cap counts final-layout-call writes without dependence evaluation; cap_queries counts queries written at that cap"})
+        "commitment_semantics":"learned document form-bank and query commit actions; cap completion is reported separately; dependence is a feature, never a readiness rule"})
 }
 
 pub(crate) struct JointObjective {
@@ -36,6 +38,7 @@ pub(crate) struct JointObjective {
     pub boundary_pair:Tensor<1>,pub fact_output:Tensor<1>,pub duplicate_fact:Tensor<1>,pub same_entity:Tensor<1>,
     pub joint_nll:Tensor<1>,pub joint_known_queries:usize,
     pub joint_round_metrics:Tensor<2>,
+    pub refinement_action:Tensor<1>,pub refinement_baseline:Tensor<1>,pub refinement_compute:f64,
     /// Diagnostic only: same physical-mode/document-weighted sum as the Fact loss, not a pooled F1.
     pub fact_output_soft_f1:Tensor<1>,
     pub head_known:[usize;4],pub head_positive:[usize;4],pub tokens:usize,pub slots:usize,
@@ -54,6 +57,7 @@ impl JointObjective {
             boundary_pair:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),
             joint_nll:zero(),joint_known_queries:0,fact_output_soft_f1:zero(),
             joint_round_metrics:Tensor::zeros([JOINT_METRIC_ROUNDS,JOINT_METRIC_WIDTH],device),
+            refinement_action:zero(),refinement_baseline:zero(),refinement_compute:0.0,
             head_known:[0;4],head_positive:[0;4],
             mention_head_bce:zero(),mention_head_byte:zero(),mention_head_positive:0,mention_head_negative:0,
             predicted_bank_counts:[0;8],
@@ -222,12 +226,16 @@ fn joint_events(host:JointGoldHost,device:&Device)->JointGoldEvents {
 fn add_joint_rounds(result:&mut JointObjective,refinement:&dre_relations::training::query_chain::QueryRefinement,
     host:JointGoldHost,logical_documents:usize,round_divisor:usize,first_round:usize) {
     let groups=host.weight.len();
+    let mut owners=vec![0i32;groups];
+    for (&owner,&group) in host.owners.iter().zip(&host.group) {owners[group as usize]=owner as i32;}
+    let owners=Tensor::<1,Int>::from_data(TensorData::new(owners,[groups]),&result.total.device());
     let gold=(groups>0).then(||refinement.rounds[0].circuit.prepare_events(
         &joint_events(host,&result.total.device()),&refinement.rounds[0].supplied));
     assert!(first_round+refinement.rounds.len()<=JOINT_METRIC_ROUNDS);
     for (index,round) in refinement.rounds.iter().enumerate() {
         let contribution=if let Some(gold)=&gold {
-            let nll=gold.weighted_sum(round.joint_event_nll(gold));
+            let active=round.active.clone().flatten::<1>(0,1).select(0,owners.clone());
+            let nll=gold.weighted_sum(round.joint_event_nll(gold)*active);
             assert_eq!(gold.groups(),groups);
             nll/(round_divisor*logical_documents.max(1)) as f64
         }else{Tensor::zeros([1],&result.total.device())};
@@ -235,14 +243,17 @@ fn add_joint_rounds(result:&mut JointObjective,refinement:&dre_relations::traini
         let candidates=round.candidates.clone().float().sum().inner();
         let committed=round.committed.clone().float().sum().inner();
         let deferred=candidates.clone()-committed.clone();
-        let final_call=index+1==refinement.rounds.len();
-        let zero=||Tensor::zeros([1],&result.total.device()).inner();
-        let forced=if final_call {committed.clone()}else{zero()};
-        let cap_queries=if final_call {
-            round.committed.clone().int().sum_dim(2).greater_elem(0).float().sum().inner()
-        }else{zero()};
+        let forced=round.forced.clone().float().sum().inner();
+        let cap_queries=round.forced.clone().int().sum_dim(2).greater_elem(0).float().sum().inner();
+        let record=&round.actions;
+        let continuing=record.eligible.iter().zip(&record.selected).zip(&record.forced)
+            .filter(|((eligible,selected),forced)|**eligible&&!**selected&&!**forced).count();
+        let finished=record.eligible.iter().zip(&record.selected).filter(|(eligible,selected)|**eligible&&**selected).count();
+        let forced_actions=record.forced.iter().filter(|&&forced|forced).count();
+        let action_metrics=Tensor::<1>::from_floats([continuing as f32,finished as f32,forced_actions as f32,record.executed_rows as f32],
+            &result.total.device()).inner();
         let metrics=Tensor::cat(vec![contribution.inner(),candidates,
-            committed,deferred,forced,cap_queries],0).reshape([1,JOINT_METRIC_WIDTH]);
+            committed,deferred,forced,cap_queries,action_metrics],0).reshape([1,JOINT_METRIC_WIDTH]);
         let global=first_round+index;
         let previous=result.joint_round_metrics.clone().slice([global..global+1,0..JOINT_METRIC_WIDTH]).inner();
         let metrics=previous+metrics;
@@ -287,6 +298,7 @@ fn first_nan_in_refinement(refinement:&dre_relations::training::query_chain::Que
 pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,step:usize,rng_seed:u64,consumed_tokens:u64,occurrence_offset:usize,pad:u32,
     logical_documents:usize,device:&Device)->Result<JointObjective,String> {
+    for &index in physical.placement.iter().flatten() {crate::schema_domain::example_domain(config,&examples[index])?;}
     if config.is_a5() {
         return mentions_first::objective(model,config,examples,physical,step,rng_seed,consumed_tokens,occurrence_offset,pad,logical_documents,device);
     }
@@ -405,7 +417,9 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         }
         profile::finish_host(gold_profile);
         let uniforms=refinement_rng::proposal_uniforms(examples,&documents,plan,Some(provided),rng_seed,step,occurrence_offset,
-            0,config.denoiser.refinement_steps,device);
+            0,config.denoiser.refinement_steps,Some((&context,&observed)),device);
+        let action_uniforms=refinement_rng::action_uniforms(examples,&documents,plan,Some(provided),rng_seed,step,occurrence_offset,
+            0,config.denoiser.refinement_steps,Some((&context,&observed)),device);
         if std::env::var_os("DRE_DEBUG_NONFINITE_REFINEMENT").is_some() {
             // Opt-in: name the first non-finite rollout input (see `first_nan_in_refinement`).
             let count=|values:Vec<f32>|values.iter().filter(|value|!value.is_finite()).count();
@@ -420,8 +434,11 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
             }
         }
         let chain_profile=profile::begin("refinement_chain_forward",mode_context);
+        let schemas=documents.iter().filter(|document|document.provided==provided)
+            .map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
+        let domains=crate::schema_domain::relation_domains(config,plan,&schemas,device)?;
         let refinement=model.denoiser.joint_query_forward(QueryForwardInputs {plan,slots:&slots,pairs:&pairs,
-            cache:&cache,context:&context,observed:&observed,proposal_uniforms:&uniforms},&config.schedule(),&config.train.denoiser,
+            cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
             config.no_relation_label())?;
         profile::finish(chain_profile,|buffers| {
             for round in &refinement.rounds {
@@ -523,8 +540,7 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         profile::finish_host(targets_profile);
         let mut gold=JointGoldHost::default();
         for &packed in &packed_indices {joint_gold(&context,&targets,&joint_spans,&documents[packed],&observed,&mut gold);}
-        let rounds=refinement.rounds.len();
-        add_joint_rounds(&mut result,&refinement,gold,logical_documents,rounds,0);
+        add_joint_rounds(&mut result,&refinement,gold,logical_documents,config.denoiser.refinement_steps,0);
         let heads=learned_heads::objective(learned_heads::LearnedHeadInputs {model,config,plan,pairs:&pairs,context:&context,
             refinement:&refinement,examples,documents:&documents,source_documents:&source_documents,boundary_gold:&boundary_gold,omitted_gold:&omitted_gold,
             provided,profile_context:mode_context})?;
@@ -536,6 +552,9 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         result.same_entity=result.same_entity+heads.entity*head_weight;
         for index in 0..4 {result.head_known[index]+=heads.known[index];result.head_positive[index]+=heads.positive[index];}
         result.supervised+=heads.known.iter().sum::<usize>();
+        let action_documents=documents.iter().filter(|document|document.provided==provided).collect::<Vec<_>>();
+        let returns=source_trajectory_returns(config,examples,&action_documents,plan,&context,&observed,&refinement.commit);
+        add_action_loss(&mut result,&refinement,&returns,config,logical_documents);
         let loss_profile=profile::begin("joint_query_losses",mode_context);
         let objective=model.denoiser.joint_query_batch_loss(refinement,&context,&targets,&loss_documents,
             &config.schedule(),&mut rngs,SOURCE_BOUNDARY_LOSS_CHUNK);
@@ -550,14 +569,70 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         if let Some(cache)=heads.rank_cache {
             let energy_profile=profile::begin("energy_ranking",profile::Context {
                 documents:Some(packed_indices.len()),pairs:Some(plan.slot_count()),..mode_context});
-            let energy=crate::guidance::energy_training_losses(&model.energy,config,cache.local_energy,plan,&targets,cache.proposal,&mut rngs)?;
+            let energy=crate::guidance::energy_training_losses(&model.energy,config,cache.local_energy,plan,&domains,&targets,cache.proposal,&mut rngs)?;
             result.energy=result.energy+energy.sum()*(weight*config.train.energy_rank_weight);
             profile::finish(energy_profile,|buffers|buffers.push(result.energy.clone()));
         }
     }
     result.total=result.joint_nll.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
-        +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone();
+        +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
+        +result.refinement_action.clone()+result.refinement_baseline.clone();
     Ok(result)
+}
+
+fn add_action_loss(result:&mut JointObjective,refinement:&dre_relations::training::query_chain::QueryRefinement,
+    returns:&BTreeMap<(usize,usize),f64>,config:&RelationExtractorConfig,logical_documents:usize) {
+    let records=refinement.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
+    let loss=dre_relations::refinement_action::loss_with_returns(&records,returns,
+        config.train.refinement_compute_weight,config.train.refinement_baseline_loss_weight,&result.total.device());
+    let weight=config.train.refinement_action_loss_weight/logical_documents.max(1) as f64;
+    result.refinement_action=result.refinement_action.clone()+loss.policy*weight;
+    result.refinement_baseline=result.refinement_baseline.clone()+loss.baseline*weight;
+    result.refinement_compute+=loss.compute;
+}
+
+/// Detached native candidate F1 on the induced trajectory. The denominator includes
+/// every released positive, even when its mention never entered the selected bank.
+/// Unrated pairs and ambiguous aliases contribute neither negative reward nor FP.
+fn source_trajectory_returns(config:&RelationExtractorConfig,examples:&[ProductionExample],documents:&[&PackedDocument],
+    plan:&SlotPlan,context:&SourcePointerContext,observed:&[[Option<PointerEndpoint>;4]],
+    commit:&dre_relations::commitment::CommitState)->BTreeMap<(usize,usize),f64> {
+    let q=plan.slots_per_row();
+    let known=commit.known.clone().to_data().try_to_vec_as::<bool>().expect("terminal commitments");
+    let values=commit.values.clone().to_data().try_to_vec_as::<i32>().expect("terminal values");
+    let bytes=commit.bytes.clone().to_data().try_to_vec_as::<i32>().expect("terminal bytes");
+    let mut returns=BTreeMap::new();
+    for document in documents {
+        let example=&examples[document.example];
+        let gold=example.record.relations.iter().filter_map(|relation| {
+            let label=config.ontology.labels.iter().position(|label|label==&relation.label)?;
+            (label!=config.no_relation_label()).then_some(head_targets::GoldTriple {subject:relation.subject,object:relation.object,label})
+        }).collect::<BTreeSet<_>>();
+        let mut true_positive=BTreeSet::new();let mut false_positive=BTreeSet::new();
+        let mut rated=example.record.source=="redocred"||!example.record.relations.is_empty();
+        for query in document.queries.clone() {
+            let flat=document.row*q+query;if !known[flat*5] {continue;}
+            let label=values[flat*5] as usize;if label==config.no_relation_label() {continue;}
+            let span=|role:usize| {
+                let endpoint=|field:usize|observed[flat][field].or_else(||known[flat*5+field+1].then_some(PointerEndpoint {
+                    token:values[flat*5+field+1] as usize,byte_offset:bytes[flat*4+field] as usize}));
+                context.coherent_span(document.row,query,endpoint(2*role)?,endpoint(2*role+1)?)
+            };
+            let subject=span(0);let object=span(1);
+            let target=head_targets::fact_target(&example.record,config,&example.output_schema,label,subject,object,None);
+            match target.value {
+                Some(true)=>{rated=true;if let Some(gold)=target.gold {true_positive.insert(gold);}},
+                Some(false)=>{rated=true;false_positive.insert((subject,object,label));},
+                None=>{},
+            }
+        }
+        if rated {
+            let denominator=gold.len()+true_positive.len()+false_positive.len();
+            let value=if denominator==0 {1.0}else{2.0*true_positive.len() as f64/denominator as f64};
+            returns.insert((document.row,document.document),value);
+        }
+    }
+    returns
 }
 
 #[cfg(test)]

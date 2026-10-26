@@ -29,6 +29,13 @@ fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,mode
         let (conditional_relation,conditional_tokens)=circuit.conditional_log_marginals(&supplied,true);
         RefinementRound {
             output,circuit,supplied:supplied.clone(),commit_evidence:supplied.clone(),
+            policy_relation:conditional_relation.clone().exp(),
+            actions:crate::refinement_action::ActionRecord {
+                log_probability:Tensor::zeros([0],&device),baseline:Tensor::zeros([0],&device),
+                owners:Vec::new(),queries:Vec::new(),selected:Vec::new(),forced:Vec::new(),eligible:Vec::new(),
+                executed_rows:0,padded_rows:0,costs:Vec::new(),at_cap:false,
+            },
+            forced:Tensor::<2,Bool>::from_data(TensorData::new(vec![false;batch*slots],[batch,slots]),&device),
             conditional_relation:Some(conditional_relation),conditional_tokens:Some(conditional_tokens),
             loss_denominator:std::sync::OnceLock::new(),
             annotations:annotations.clone(),pointers:initial.clone(),active:slot_tensors.slot_valid.clone().reshape([batch,slots]),

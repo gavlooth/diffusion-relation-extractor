@@ -129,7 +129,7 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         ("energy_guidance", if config.guidance.energy_enabled { "trained_rank_and_inference" } else { "disabled" }),
         ("exact_constraints", "embedded_ontology_definitions"),
         ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
-        ("refinement_updates", if config.is_a5() {"ten_calls_spans1_to3_fixed_bank_pairs4_to10_absorbing_commitment"}else{"eight_call_codpula_diagnostic"}),
+        ("refinement_updates", "ten_call_budget_learned_document_layout_and_query_commitment"),
         ("learned_output_policy", config.learned_output_policy.as_str()),
     ]
     .into_iter()
@@ -138,10 +138,12 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         ("packing".to_string(), packing),
         ("joint_weighting_policy".to_string(),config.train.joint_weighting_policy.clone()),
         ("commitment_policy".to_string(),config.train.commitment_policy.clone()),
-        ("commitment_threshold".to_string(),config.train.commitment_threshold.to_string()),
         ("proposal_rng_policy".to_string(),config.train.proposal_rng_policy.clone()),
         ("proposal_seed_policy".to_string(),config.train.proposal_seed_policy.clone()),
         ("inference_proposal_seed_policy".to_string(),config.train.inference_proposal_seed_policy.clone()),
+        ("schema_policy".to_string(),config.schema_policy.clone()),
+        ("output_schemas".to_string(),serde_json::to_string(&config.output_schemas).expect("schema configuration serializes")),
+        ("default_output_schema".to_string(),serde_json::to_string(&config.default_output_schema).expect("schema configuration serializes")),
         ("proposal_seed".to_string(),config.train.sampling_seed.to_string()),
         ("circuit_states".to_string(),config.denoiser.circuit_states.to_string()),
         ("circuit_leaf_bound".to_string(),config.denoiser.circuit_leaf_bound.to_string()),
@@ -286,7 +288,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint requires v6 learned output heads; historical A4 v4 requires prod_train --import-v4 SOURCE_STEP8700 NEW_OUTPUT; v5 is superseded and cannot resume".into()));
+        return Err(BundleError::Format("native checkpoint requires current learned output heads; use prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT for explicit migration".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
@@ -408,8 +410,9 @@ mod learned_output_tests {
         std::fs::write(root.join(TOKENIZER_CONFIG_FILE),b"must not load this tokenizer").unwrap();
         let files=[CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE].into_iter()
             .map(|file|FileChecksum {file:file.into(),sha256:checksum(&root.join(file)).unwrap()}).collect::<Vec<_>>();
-        for key in ["joint_weighting_policy","commitment_policy","commitment_threshold","proposal_rng_policy",
-            "proposal_seed_policy","inference_proposal_seed_policy","proposal_seed","circuit_states","circuit_leaf_bound","posterior_policy_sha256"] {
+        for key in ["joint_weighting_policy","commitment_policy","proposal_rng_policy",
+            "proposal_seed_policy","inference_proposal_seed_policy","proposal_seed","circuit_states","circuit_leaf_bound",
+            "schema_policy","output_schemas","default_output_schema","posterior_policy_sha256"] {
             for missing in [false,true] {
                 let mut switches=ablation_switches(&config);
                 if missing {switches.remove(key);} else {switches.insert(key.into(),"different".into());}

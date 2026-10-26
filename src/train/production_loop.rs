@@ -48,18 +48,18 @@ fn pair_parameters_for_phase(pairs:dre_relations::PairEncoder,phase:u8)->dre_rel
 }
 
 /// Tensor-presence only: inspect retained gradients without device readbacks or norm synchronization.
-fn learned_head_gradient_presence(model:&RelationExtractor,gradients:&GradientsParams)->[bool;4] {
-    fn present(module:&impl Module,gradients:&GradientsParams)->bool {
-        struct Visitor<'a> {gradients:&'a GradientsParams,present:bool}
-        impl ModuleVisitor for Visitor<'_> {
-            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
-                if !self.present {self.present=self.gradients.get::<D>(param.id).is_some();}
-            }
+fn module_gradient_presence(module:&impl Module,gradients:&GradientsParams)->bool {
+    struct Visitor<'a> {gradients:&'a GradientsParams,present:bool}
+    impl ModuleVisitor for Visitor<'_> {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            if !self.present {self.present=self.gradients.get::<D>(param.id).is_some();}
         }
-        let mut visitor=Visitor {gradients,present:false};module.visit(&mut visitor);visitor.present
     }
-    [present(&model.boundary_pair_scorer,gradients),present(&model.fact_output_decider,gradients),
-        present(&model.duplicate_fact_detector,gradients),present(&model.same_entity_linker,gradients)]
+    let mut visitor=Visitor {gradients,present:false};module.visit(&mut visitor);visitor.present
+}
+fn learned_head_gradient_presence(model:&RelationExtractor,gradients:&GradientsParams)->[bool;4] {
+    [module_gradient_presence(&model.boundary_pair_scorer,gradients),module_gradient_presence(&model.fact_output_decider,gradients),
+        module_gradient_presence(&model.duplicate_fact_detector,gradients),module_gradient_presence(&model.same_entity_linker,gradients)]
 }
 
 /// Counts are pooled over physical modes/microbatches before dividing; unknown and padded rows add no mass.
@@ -586,8 +586,9 @@ fn baseline_validation(model: &RelationExtractor, config: &RelationExtractorConf
         let batch = make_batch(examples, config, physical, pad, device)?;
         let i = &batch.inputs;
         let encoded = model.encode(&i.input_ids, &i.layout);
+        let domains=crate::schema_domain::example_relation_domains(config,&i.plan,examples,&physical.placement,device)?;
         let predictions: Vec<usize> =
-            host(model.baseline_logits(&encoded, &i.layout, &i.slots, config.train.slot_chunk)).chunks(labels)
+            host(domains.mask_logits(model.baseline_logits(&encoded, &i.layout, &i.slots, config.train.slot_chunk))).chunks(labels)
                 .map(|scores| scores.iter().enumerate().max_by(|a,b| a.1.total_cmp(b.1)).unwrap().0).collect();
         for (row, slots) in i.plan.rows().iter().enumerate() {
             for (k, slot) in slots.iter().enumerate() {
@@ -1044,6 +1045,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let mut pointer_value=0.0;
         let mut mention_value=0.0;
         let mut mention_head_losses=[0.0f64;2];let mut mention_head_counts=[0usize;2];
+        let mut action_losses=[0.0f64;2];let mut refinement_compute=0.0f64;
+        let mut selection_gradients=[false;3];
         let mut predicted_bank_counts=[0usize;8];
         let mut energy_value=0.0;
         let mut joint_nll_value=0.0;let mut joint_known_queries=0usize;
@@ -1069,6 +1072,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         if reset_attempt {
             loss_value=0.0;baseline_value=0.0;evidence_value=0.0;pointer_value=0.0;mention_value=0.0;energy_value=0.0;
             mention_head_losses=[0.0;2];mention_head_counts=[0;2];
+            action_losses=[0.0;2];refinement_compute=0.0;selection_gradients=[false;3];
             predicted_bank_counts=[0;8];
             joint_nll_value=0.0;joint_known_queries=0;
             joint_round_values=[0.0;JOINT_METRIC_VALUES];
@@ -1098,7 +1102,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 let encoded=encode_observed(&model.encoder,&batch.inputs.input_ids,&batch.inputs.layout,
                     &config,&plain,options.profile_encoder && step==1 && micro==0)?.0;
                 let mass=physical.placement.iter().flatten().map(|&index|baseline_masses[index]).sum::<f64>();
-                let relation=relation_loss(model.baseline_logits(&encoded,&batch.inputs.layout,&batch.inputs.slots,config.train.slot_chunk),
+                let domains=crate::schema_domain::example_relation_domains(&config,&batch.inputs.plan,&examples,&physical.placement,&device)?;
+                let relation=relation_loss(domains.mask_logits(model.baseline_logits(&encoded,&batch.inputs.layout,&batch.inputs.slots,config.train.slot_chunk)),
                     &batch.targets.tensors(&device),1.0)*(mass/baseline_mass.max(f64::MIN_POSITIVE));
                 let mut objective=JointObjective::zero(&device,batch.tokens);
                 objective.total=relation.clone();objective.baseline=relation;
@@ -1111,6 +1116,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
                 objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
                 objective.joint_nll.inner(),objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner(),
+                objective.refinement_action.inner(),objective.refinement_baseline.inner(),
                 objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES])],0));
             profile::finish_host(readback_profile);
             if values.iter().any(|value|!value.is_finite()) {
@@ -1125,6 +1131,10 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 let grads=GradientsParams::from_grads(objective.total.backward(),&model);
                 if phase==2 {
                     for (seen,present) in head_gradients.iter_mut().zip(learned_head_gradient_presence(&model,&grads)) {*seen|=present;}
+                    for (seen,present) in selection_gradients.iter_mut().zip([
+                        module_gradient_presence(&model.mention_selection,&grads),
+                        module_gradient_presence(&model.output_selection,&grads),
+                        module_gradient_presence(&model.denoiser.refinement_actions,&grads)]) {*seen|=present;}
                 }
                 profile::finish(backward_profile,|buffers|buffers.gradients(&model,&grads));
                 let accumulation_profile=profile::begin("gradient_accumulation_and_recovery_check",micro_context);
@@ -1139,7 +1149,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             evidence_value+=f64::from(values[2]);pointer_value+=f64::from(values[3]);
             mention_value+=f64::from(values[4]);energy_value+=f64::from(values[5]);
             joint_nll_value+=f64::from(values[10]);joint_known_queries+=objective.joint_known_queries;
-            for (sum,value) in joint_round_values.iter_mut().zip(&values[14..]) {*sum+=f64::from(*value);}
+            for (sum,value) in joint_round_values.iter_mut().zip(&values[16..]) {*sum+=f64::from(*value);}
+            action_losses[0]+=f64::from(values[14]);action_losses[1]+=f64::from(values[15]);
+            refinement_compute+=objective.refinement_compute;
             let head_start=1+gradient_diagnostics::COMPONENTS.len();
             fact_soft_f1_value+=f64::from(values[head_start]);
             for index in 0..2 {mention_head_losses[index]+=f64::from(values[head_start+1+index]);}
@@ -1336,6 +1348,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "joint_rounds":joint_round_report(&joint_round_values),
             "boundary_pair_loss":learned_losses[0],"fact_output_loss":learned_losses[1],
             "duplicate_fact_loss":learned_losses[2],"same_entity_loss":learned_losses[3],
+            "refinement_action_loss":action_losses[0],"refinement_baseline_loss":action_losses[1],
+            "refinement_compute_proxy":refinement_compute,
+            "selection_has_gradient":{"mention":selection_gradients[0],"output":selection_gradients[1],"refinement":selection_gradients[2]},
             "learned_head_supervision":learned_head_supervision,
             "learned_head_reduction":"known weighted means; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents; fact_output_soft_f1_loss uses the same weighted sum; fact_output positive_rate pools known target counts",
             "learning_rate":lr,"encoder_learning_rate":if config.is_a5(){lr}else if phase==2 {lr*options.encoder_learning_rate/config.train.optimizer.learning_rate} else {lr},
@@ -1360,7 +1375,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 "capped_documents":predicted_bank_counts[5],"dropped_entities":predicted_bank_counts[6],"dropped_mentions":predicted_bank_counts[7]});
             step_metrics["bank_training_mix"]=json!({"gold_documents":query_counts[4],"predicted_documents":query_counts[3],
                 "continuation_tokens":state.consumed_tokens.saturating_sub(tokens as u64).saturating_sub(config.mentions_first.continuation_start_tokens)});
-            step_metrics["learned_head_reduction"]=json!("sum of per-document known-target means divided by logical documents; separate 3-call span and 7-call relation means; Fact BCE plus per-document soft-F1; unknown/untaken zero");
+            step_metrics["learned_head_reduction"]=json!("sum of source-valid document means divided by logical documents; actual learned phase windows; Fact BCE plus per-document soft-F1; unknown targets zero");
         }
         step_metrics["joint_reduction"]=json!({"span_assignment_call":1,"weighting_policy":config.train.joint_weighting_policy,
             "known_queries":"eligible full/partial events; supplied endpoints condition the loss; unknown fields marginalized",
@@ -1519,3 +1534,7 @@ use source_training::{phase2_slot_count,JOINT_METRIC_VALUES,joint_round_report};
 
 #[path = "production_profile.rs"]
 mod profile;
+
+#[cfg(all(test,feature="cuda"))]
+#[path="production_policy_smoke.rs"]
+mod policy_smoke;

@@ -164,6 +164,7 @@ impl AnnotationDenoiserConfig {
             pointer_head: PointerHead::new(h, device),
             joint_circuit: JointCircuitConfig::new(h, self.labels)
                 .with_states(self.circuit_states).with_leaf_bound(self.circuit_leaf_bound).init(device),
+            refinement_actions: crate::refinement_action::RefinementActions::new(h,device),
             source_query: embedding.init([h], device),
             source_query_position: LinearConfig::new(h, h).with_bias(false).init(device),
             hidden: h,
@@ -218,6 +219,7 @@ pub struct AnnotationDenoiser {
     pub evidence_end_query: Linear,
     pub pointer_head: PointerHead,
     pub joint_circuit: JointCircuit,
+    pub refinement_actions: crate::refinement_action::RefinementActions,
     pub source_query: Param<Tensor<1>>,
     pub source_query_position: Linear,
     hidden: usize,

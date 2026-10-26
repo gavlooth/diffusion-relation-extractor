@@ -1,9 +1,9 @@
-//! Learned symmetric links between source-grounded facts, followed by transitive grouping.
+//! Learned source-grounded assertion representations and source-known equivalence targets.
 use burn::nn::{Linear,LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::sigmoid;
 use std::collections::BTreeMap;
-use crate::learned_output::{KnownBinaryTargets,LearnedOutputDropout,LearnedOutputMlp,LEARNED_OUTPUT_CHUNK,LEARNED_OUTPUT_WIDTH,binary_output_logits,output_row_logits_with_dropout,connected_components,symmetric_features};
+use crate::learned_output::{KnownBinaryTargets,LearnedOutputDropout,LearnedOutputMlp,LEARNED_OUTPUT_CHUNK,LEARNED_OUTPUT_WIDTH,binary_output_logits,output_row_logits_with_dropout,symmetric_features};
 
 pub const DUPLICATE_GEOMETRY_FEATURES:usize=5;
 pub fn duplicate_fact_feature_width(hidden:usize,relations:usize)->usize {3*(3*hidden+relations)+DUPLICATE_GEOMETRY_FEATURES}
@@ -18,6 +18,22 @@ impl DuplicateFactDetector {
         assert!(hidden>0&&relations>1);
         Self {mlp:LearnedOutputMlp::new(duplicate_fact_feature_width(hidden,relations),device),
             output:LinearConfig::new(LEARNED_OUTPUT_WIDTH,1).init(device),hidden,relations}
+    }
+    /// Cache one source-grounded representation per assertion, using the existing
+    /// symmetric self features. Admission compares projected cached rows, not repeated
+    /// pair MLP calls. Dropout is disabled on both paths so host actions and loss logits
+    /// use the same learned function while gradients still reach these parameters.
+    pub fn unary_representation(&self,base:Tensor<2>)->Tensor<2> {
+        let [rows,width]=base.dims();assert_eq!(width,3*self.hidden+self.relations);
+        let device=base.device();let mut outputs=Vec::with_capacity(rows.div_ceil(LEARNED_OUTPUT_CHUNK));
+        for first in (0..rows).step_by(LEARNED_OUTPUT_CHUNK){
+            let end=(first+LEARNED_OUTPUT_CHUNK).min(rows);let row=base.clone().slice([first..end]);
+            let geometry=Tensor::<2>::from_floats([[1.0,1.0,0.0,0.0,1.0]],&device).expand([end-first,DUPLICATE_GEOMETRY_FEATURES]);
+            let input=Tensor::cat(vec![symmetric_features(row.clone(),row),geometry],1);
+            outputs.push(self.mlp.forward_from_first_linear_with_dropout(self.mlp.first.forward(input),&LearnedOutputDropout::default()));
+        }
+        if outputs.is_empty(){Tensor::zeros([0,LEARNED_OUTPUT_WIDTH],&device)}
+        else if outputs.len()==1{outputs.pop().unwrap()}else{Tensor::cat(outputs,0)}
     }
     /// Base rows are actual query hidden, pooled subject, pooled object and all native relation probabilities.
     /// Pair rows span the whole physical mode; execution tiles do not change the pair set.
@@ -123,27 +139,6 @@ pub fn duplicate_geometry(facts:&[FactLocation],pairs:&[(usize,usize)],device:&D
     Tensor::from_data(TensorData::new(values,[pairs.len(),DUPLICATE_GEOMETRY_FEATURES]),device)
 }
 
-#[derive(Debug,Clone,PartialEq,Eq)]
-pub struct DuplicateGroups {pub representative_for:Vec<usize>,pub representatives:Vec<usize>}
-/// A sigmoid probability of at least one half creates a link. Components keep the highest fact score.
-pub fn duplicate_groups(facts:&[FactLocation],fact_probabilities:&[f32],pairs:&[(usize,usize)],link_probabilities:&[f32])->DuplicateGroups {
-    assert_eq!(facts.len(),fact_probabilities.len());assert_eq!(pairs.len(),link_probabilities.len());
-    assert!(fact_probabilities.iter().all(|&value|value.is_finite()&&(0.0..=1.0).contains(&value)));
-    for (&(left,right),&probability) in pairs.iter().zip(link_probabilities) {
-        assert!(left<facts.len()&&right<facts.len()&&left!=right);assert_eq!(facts[left].document,facts[right].document);
-        assert!(probability.is_finite()&&(0.0..=1.0).contains(&probability));
-    }
-    let components=connected_components(facts.len(),pairs.iter().zip(link_probabilities).filter_map(|(&pair,&probability)|(probability>=0.5).then_some(pair)));
-    let mut best=vec![None;facts.len()];
-    for (index,&component) in components.iter().enumerate() {
-        let replace=best[component].is_none_or(|previous:usize|fact_probabilities[index]>fact_probabilities[previous]
-            ||(fact_probabilities[index]==fact_probabilities[previous]&&(facts[index].source_index,index)<(facts[previous].source_index,previous)));
-        if replace {best[component]=Some(index);}
-    }
-    let representative_for=components.into_iter().map(|component|best[component].unwrap()).collect::<Vec<_>>();
-    let mut representatives=best.into_iter().flatten().collect::<Vec<_>>();representatives.sort_by_key(|&index|(facts[index].source_index,index));
-    DuplicateGroups {representative_for,representatives}
-}
 
 #[cfg(test)]
 mod tests {
@@ -173,16 +168,6 @@ mod tests {
         assert!(loss.to_data().try_to_vec_as::<f32>().unwrap()[0].is_finite());let gradients=loss.backward();
         assert!(base.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()[18..].iter().all(|&value|value==0.0));
         assert!(geometry.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()[5..].iter().all(|&value|value==0.0));
-    }
-    #[test]
-    fn exp004_duplicate_components_choose_highest_score_then_source_index() {
-        let facts=(0..4).map(|index|FactLocation {document:usize::from(index==3),subject:(0,1),object:(2,3),relation:1,document_bytes:3,
-            source_index:[17,4,9,2][index]}).collect::<Vec<_>>();
-        let result=duplicate_groups(&facts,&[0.8,0.9,0.9,0.7],&[(0,1),(1,2),(0,2)],&[0.5,0.8,0.1]);
-        assert_eq!(result.representative_for,vec![1,1,1,3]);assert_eq!(result.representatives,vec![3,1]);
-        assert_eq!(within_document_fact_pairs(&facts),vec![(0,1),(0,2),(1,2)]);
-        let forward=duplicate_geometry(&facts,&[(0,1)],&Device::ndarray()).to_data();
-        let reverse=duplicate_geometry(&facts,&[(1,0)],&Device::ndarray()).to_data();assert_eq!(forward,reverse);
     }
     #[test]
     fn exp004_duplicate_all_unknown_keeps_parameters_out_of_optimizer_updates() {
