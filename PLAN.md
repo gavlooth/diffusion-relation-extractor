@@ -98,6 +98,51 @@ do not add oracle spans to primary inference or enlarge caps without evidence.
 Any new learned selection must preserve raw-byte aliases, unknown supervision and
 the same schema/task contract as A and B.
 
+The full 9450 replay exposes a specific selection defect: retained provenance is
+an unconditional lexicographic priority over head evidence. Of 60 positive-gold
+entities proposed exactly by the head alone, only four survived; 56 were discarded.
+Do not preserve that precedence in the new policy. Train component utility over
+the uncapped union using cached source features, mention evidence and retained
+writing confidence/age, with source-coverage-aware targets. Preserve the resource
+limit initially: all 54 baseline documents hit 32 selected components, yet none
+requires more than 22 entities to cover its positive gold relations. Increasing
+the cap is not the first remedy for selecting the wrong members.
+
+Also replace first-legal-byte-order endpoint representatives with trained alias
+choice or within-component marginalization. An alias being present in output
+inventory is not enough when the immutable pair layout only uses another member.
+Keep grouping and choice distinct: falsely merging two entities removes their
+ordered self-component pair, while choosing a poor alias can lose exact grounding.
+
+**D. Train duplicate-group decisions and representative utility consistently.**
+The full trace includes correct, Fact-accepted facts removed by learned duplicate
+links and a different-pair representative. Jointly audit link targets, transitive
+group effects and representative selection, rather than lowering link thresholds.
+Do not rank representatives solely by Fact probability when grounding quality is
+different. Use actual predicted entity-group identity and exact relation semantics
+as inputs/eligibility constraints where justified; gold native IDs are not available
+at deployment and must not become an inference oracle. Distinguish observed final
+label differences from pre-projection fixed labels before adding compatibility rules.
+Train the representative decision on source-rated, known alias/triple equivalence;
+unknown annotations remain unknown. Carry this policy with A–C in the same versioned
+model update, not a disconnected postprocessing patch.
+
+**E. Keep stochastic query identity separate from bank rank.** All seven lost
+wrong-relation cases in the 54-row comparison kept the same selected source spans
+but moved to different query indices. The current proposal seed includes that
+ordinal and the bank entity indices, so the actual uniform changes as the bank is
+reordered. Reconstructed first-relation variates confirm the change; terminal
+posterior differences alone cannot isolate learning deterioration from changed
+draws or context.
+
+For the new policy, derive pair-phase randomness from stable document/schema and
+selected logical-pair identity, plus global call/field and the recorded training
+episode occurrence. Do not couple an unchanged pair's draw to unrelated bank
+membership or physical batching. Preserve genuine proposal-slot identity in the
+span phase. Version the seed policy and keep historical runs reproducible; do not
+silently reinterpret old seeds or replace conditional sampling with deterministic
+relation argmax. Test reorder/padding invariance and actual sampled distributions.
+
 ### 0.3 Design alternatives and return on cost
 
 | Candidate | Expected gain and evidence | Cost and decision |
