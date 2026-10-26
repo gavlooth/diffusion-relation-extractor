@@ -207,6 +207,16 @@ not equal this partition. The old `wrong_boundary_or_no_answer` category uses
 SlotReports, which omit retained-NR/zero-mass rows; it never proved physical pair
 absence.
 
+ReDocRED is a separate persistent failure: both native rows recover **0 of 58**
+gold triples at either checkpoint. At 9786 its exclusive misses are 15 inventory,
+29 never-selected pair, one lost-before-terminal pair, eight retained NO_RELATION,
+three retained wrong positives and two Fact rejections. Inventory misses improve
+from 26, but no relation is recovered; more head coverage alone is insufficient.
+These cases are included in the bank/alias, learned commitment and source-valid
+supervision requirements, not explained away by the 16 newly lost relations.
+The trace identifies where these facts fail; it does not prove a separate
+ReDocRED target-construction bug or isolate why its trained NR scores win.
+
 ### Proposal, bank and alias failures
 
 Among 303 native entities participating in positive gold relations, exact head
