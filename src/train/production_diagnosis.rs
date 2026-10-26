@@ -618,7 +618,7 @@ fn gold_pair_trace_checkpoint(
     let weights = std::fs::canonicalize(weights).map_err(|error| error.to_string())?;
     log(out, json!({"kind":"gold_pair_trace_checkpoint_loading","role":role,"weights":weights}))?;
     // Plain Device + Extractor::new's model.valid() is the native validation inference context.
-    let device = gpu_device();
+    let device = if std::env::var_os("DRE_DIAG_CPU").is_some() { Device::ndarray() } else { gpu_device() };
     device.seed(crate::eval::modes::COHORT_SEED);
     let bundle = load_bundle(&weights, &device).map_err(|error| error.to_string())?;
     if bundle.manifest.phase != 2 { return Err("gold-pair tracing requires a phase-2 production bundle".into()); }
@@ -679,6 +679,7 @@ fn gold_pair_trace_checkpoint(
             "tokens":example.tokenized.len(),"candidate_pairs":example.candidate_pairs.len()})).collect::<Vec<_>>(),
         "startup_seconds":started.elapsed().as_secs_f64(),"mode":"proposed_entities",
         "execution":"one plain-device valid-mode model; one document at a time; native extraction and cached round readouts",
+        "device_execution":if std::env::var_os("DRE_DIAG_CPU").is_some() {"ndarray_cpu"} else {"cuda"},
         "cuda_memory_limit_bytes":std::env::var("DRE_CUDA_MEMORY_LIMIT_BYTES").ok(),
         "cuda_memory_reserve_bytes":std::env::var("DRE_CUDA_MEMORY_RESERVE_BYTES").ok()}))?;
     let mut extractor = crate::extract::Extractor::new(bundle.config, bundle.model, bundle.tokenizer, device)
@@ -719,9 +720,11 @@ fn gold_pair_trace_checkpoint(
 #[ignore = "read-only pinned native-54 proposed tracing; requires explicit Spark CUDA approval"]
 fn production_gold_pair_trace() -> Result<(), String> {
     #[cfg(feature = "cuda")]
-    require_gpu_test_enabled();
+    if std::env::var_os("DRE_DIAG_CPU").is_none() { require_gpu_test_enabled(); }
     #[cfg(not(feature = "cuda"))]
-    return Err("production_gold_pair_trace requires --features cuda and DRE_TEST_GPU=1".into());
+    if std::env::var_os("DRE_DIAG_CPU").is_none() {
+        return Err("select DRE_DIAG_CPU or --features cuda with DRE_TEST_GPU=1".into());
+    }
     #[allow(unreachable_code)]
     {
         let weights = PathBuf::from(std::env::var_os("DRE_DIAG_WEIGHTS").ok_or("DRE_DIAG_WEIGHTS must select a pinned bundle")?);
