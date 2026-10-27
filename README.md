@@ -124,14 +124,48 @@ baselines, not evidence that the new decision outputs are ready to deploy.
 
 The old run was explicitly stopped at step 10,100 with its checkpoint preserved.
 The separate `dre-newv7-candidate-172c12ac.service` has started from imported best
-step 9,450; the natural-completion watcher is stopped. It preserves the source
-optimizer/loader state and remaining token endpoint, using the production 80 GB
-allocation limit, 27 GB reserve and 2 GB additional margin without overlapping
-the old trainer. No automatic deployment is configured.
+step 9,450; the natural-completion watcher is stopped. It has since converted
+from its trained step 9,469 checkpoint to indefinite training in the same output,
+preserving optimizer, loader and selection state. It uses the production 80 GB
+allocation limit, 27 GB reserve and 2 GB additional margin. No automatic
+deployment is configured.
 
 For subsequent training cutovers, use focused CUDA updates/extraction and a
 representative high-memory document for startup proof. Full-cohort validation
 measures model quality and should not become a redundant pre-training gate.
+
+## Indefinite training
+
+`train_indefinitely: true` removes the phase-2 token endpoint and per-source pass
+limits. Silver and native sources keep cycling with the existing source/language
+weights. Phase 1 remains finite. An entirely unusable input stream returns an
+error rather than repeatedly scanning it forever.
+
+To convert an existing trained run, keep its output and all training/data/validation
+options unchanged, set `train_indefinitely` to `true`, and add
+`indefinite_continuation` with `checkpoint` pointing to that output's current
+`latest` bundle and a nonempty `reason`. Clear active `phase2_restart`,
+`experiment_start` and `experiment_learning_rate_restart` requests, and set
+`experiment_learning_rate_continue` to `false`. The conversion records their
+previous values as history; it does not require a replacement token budget.
+
+Conversion preserves weights, Adam state, steps, consumed tokens, pending data,
+source cursors, RNG and same-cohort best-checkpoint selection. It captures the
+current effective learning rate once and holds it constant, retaining the A5
+initialized/imported parameter-group ratio. Ordinary resumes use the same
+converted options and saved rate, not a fresh rate capture.
+
+Periodic native validation and best-checkpoint saving continue. There is no
+automatic F1 threshold, patience rule or epoch limit: the operator decides when
+quality is sufficient and stops training. Memory protection, input errors and
+manual stop remain effective. Metrics identify the indefinite policy and report
+no planned endpoint; source pass counts are exposures, not a synchronized corpus
+epoch.
+
+The running candidate uses this policy. Its captured imported-parameter learning
+rate is `8.22695164589204e-6`; initialized parameter groups retain the 10× ratio.
+The service has `TimeoutStopSec=infinity` so an operator stop can wait for the
+current update and checkpoint instead of killing the worker after 90 seconds.
 
 
 ## Native validation
