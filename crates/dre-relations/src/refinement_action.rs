@@ -94,7 +94,7 @@ pub fn decide(actions:&RefinementActions,hidden:&Tensor<3>,relation:&Tensor<3>,t
         .to_data().try_to_vec_as::<bool>().expect("active action queries");
     let mut owners=Vec::new();let mut queries=Vec::new();let mut eligible=Vec::new();let mut pooled=Vec::new();
     let mut action_for_query=vec![None;b*q];
-    if spans {
+    let action_features=if spans {
         let mut documents=std::collections::BTreeMap::<(usize,usize),Vec<usize>>::new();
         for (row,slots) in context.slot_documents.iter().enumerate() {for (query,document) in slots.iter().enumerate() {
             if let Some(document)=document {documents.entry((row,*document)).or_default().push(row*q+query);}
@@ -108,16 +108,20 @@ pub fn decide(actions:&RefinementActions,hidden:&Tensor<3>,relation:&Tensor<3>,t
             uniforms.push(random[indices[0]*2+1]);
             owners.push(owner);queries.push(None);eligible.push(!active.is_empty());
         }
+        Tensor::cat(pooled,0)
     }else{
+        let mut indices=Vec::with_capacity(b*q);
         for (row,slots) in context.slot_documents.iter().enumerate() {for (query,document) in slots.iter().enumerate() {
             if let Some(document)=document {
                 action_for_query[row*q+query]=Some(owners.len());owners.push((row,*document));queries.push(Some(query));
-                eligible.push(eligible_host[row*q+query]);pooled.push(features.clone().slice([row*q+query..row*q+query+1]));
+                eligible.push(eligible_host[row*q+query]);indices.push((row*q+query) as i32);
                 uniforms.push(random[(row*q+query)*2]);
             }
         }}
-    }
-    let (logits,baseline)=actions.forward(Tensor::cat(pooled,0),spans);
+        let count=indices.len();
+        features.select(0,Tensor::<1,Int>::from_data(TensorData::new(indices,[count]),&device))
+    };
+    let (logits,baseline)=actions.forward(action_features,spans);
     let (log_probability,selected)=choose(logits,&uniforms,device.is_autodiff());
     let forced=eligible.iter().zip(&selected).map(|(&eligible,&selected)|at_cap&&eligible&&!selected).collect::<Vec<_>>();
     let mask=action_for_query.iter().map(|index|index.is_some_and(|index|eligible[index]&&(selected[index]||at_cap))).collect::<Vec<_>>();

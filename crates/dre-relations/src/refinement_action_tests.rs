@@ -171,3 +171,65 @@ fn dimension_weighted_compute_counts_padded_source_tokens_on_actual_decisions_cp
     assert!(padded.costs.iter().sum::<f32>()>original.costs.iter().sum::<f32>(),
         "larger physical token axes cost more even with identical document and query counts");
 }
+
+#[test]
+fn terminal_fact_inputs_stay_at_last_active_call_when_another_query_continues_cpu() {
+    let device=Device::ndarray().autodiff();device.seed(771942);let mut f=fixture(&device);
+    f.model.refinement_actions.relation.weight=Param::from_tensor(Tensor::zeros([32,2],&device));
+    f.model.refinement_actions.relation.bias=Some(Param::from_tensor(Tensor::zeros([2],&device)));
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let initial=PointerState::initial(&f.context,&observations()).unwrap();
+    let proposals=(0..10).map(|_|Tensor::full([2,2,5],0.37,&device)).collect::<Vec<_>>();
+    let run=|neighbor_call:usize,change_stopped_logits:bool| {
+        // Equiprobable trained actions with explicit independent categorical
+        // draws choose different lengths without changing the maximum budget.
+        let actions=(0..10).map(|round| {
+            let mut draws=vec![0.5f32;8];draws[0]=0.75;
+            draws[2]=if round+1>=neighbor_call {0.75}else{0.25};
+            Tensor::from_data(TensorData::new(draws,[2,2,2]),&device)
+        }).collect::<Vec<_>>();
+        let mut call=0;
+        f.model.refinement_rollout_window(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,initial.clone(),
+            &f.schedule,None,0,&proposals,&actions,false,RefinementWindow::full(10),None,None,true,
+            |_,mut output,_| {
+                if change_stopped_logits&&call>0 {
+                    output.relation=output.relation.slice_assign([0..1,0..1,0..3],
+                        Tensor::from_data([[[-40.0f32,40.0,-40.0]]],&device));
+                    output.evidence_start=output.evidence_start.slice_assign([0..1,0..1,0..4],Tensor::full([1,1,4],30.0,&device));
+                    output.evidence_end=output.evidence_end.slice_assign([0..1,0..1,0..4],Tensor::full([1,1,4],-30.0,&device));
+                }
+                call+=1;output
+            },|_|{})
+    };
+    let shorter=run(2,false);let longer=run(4,true);
+    assert!(longer.output.steps>shorter.output.steps);
+    assert_eq!(ints(&shorter.commit.rounds)[0],1);assert_eq!(ints(&longer.commit.rounds)[0],1);
+    assert!(ints(&longer.commit.rounds)[5]>ints(&shorter.commit.rounds)[5]);
+    let first=&longer.rounds[0].output;
+    let slot=|tensor:&Tensor<3>|host(&tensor.clone().slice([0..1,0..1]));
+    let first_round=&longer.rounds[0];
+    let first_fact=slot(&first_round.circuit.conditional_log_marginals(&first_round.supplied,true).0);
+    assert!(first_fact.iter().all(|value|value.is_finite()));
+    assert!(first_fact.iter().filter(|value|value.exp()>0.0).count()>1,
+        "Fact confidence must not be the retained relation's one-hot observation");
+    for episode in [&shorter,&longer] {
+        let terminal=episode.output.last.as_ref().unwrap();
+        assert_eq!(slot(&terminal.hidden),slot(&first.hidden),"Fact hidden features must come from the active call");
+        assert_eq!(slot(&terminal.annotations.relation),slot(&first.annotations.relation));
+        assert_eq!(slot(&terminal.annotations.evidence_start),slot(&first.annotations.evidence_start));
+        assert_eq!(slot(&terminal.annotations.evidence_end),slot(&first.annotations.evidence_end));
+        for field in 0..4 {
+            assert_eq!(slot(&terminal.pointers.token[field]),slot(&first.pointers.token[field]));
+            assert_eq!(slot(&terminal.pointers.byte_queries[field]),slot(&first.pointers.byte_queries[field]));
+        }
+        let terminal_round=episode.rounds.last().unwrap();
+        let terminal_fact=slot(&terminal_round.circuit.conditional_log_marginals(&terminal_round.supplied,true).0);
+        assert!(terminal_fact.iter().all(|value|value.is_finite()));
+        assert_eq!(terminal_fact,first_fact,
+            "Fact's supplied-only exact posterior excludes the retained relation and ignores later neural rewrites");
+    }
+    let loss=longer.output.last.as_ref().unwrap().annotations.relation.clone().slice([0..1,0..1,0..1]).sum();
+    let gradients=loss.backward();
+    assert!(f.model.relation_head.weight.val().grad(&gradients).is_some_and(|gradient|
+        host(&gradient).iter().any(|value|value.abs()>1e-7)),"preserving a completed query must retain its active-call graph");
+}

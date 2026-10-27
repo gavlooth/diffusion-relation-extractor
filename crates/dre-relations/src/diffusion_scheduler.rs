@@ -296,7 +296,7 @@ impl AnnotationDenoiser {
         let tables=if let Some(tables)=tables {tables}else{local_tables=self.joint_circuit.endpoint_tables(context);&local_tables};
         let supplied=pointers.host_circuit_evidence(context).unwrap_or_else(||pointers.circuit_evidence(&slots.slot_valid));
         let prepared=self.prepare_refinement(pairs,slots,&pointers,schedule.slot_chunk);
-        let mut rounds=Vec::with_capacity(window.len());let mut last=None;let indices:Vec<_>=(0..b*q).collect();
+        let mut rounds=Vec::with_capacity(window.len());let mut last:Option<PointerStepOutput>=None;let indices:Vec<_>=(0..b*q).collect();
         let mut active=slots.slot_valid.clone();
         let mut executed=vec![0usize;b*q];
         if q>0 {for round in window.first_round..window.end_round {
@@ -313,6 +313,23 @@ impl AnnotationDenoiser {
                 evidence_start:output.annotations.evidence_start.reshape([1,b*q,t]),evidence_end:output.annotations.evidence_end.reshape([1,b*q,t])},&indices);
             output.annotations=StepOutput {relation:transformed.relation.reshape([b,q,self.labels()]),
                 evidence_start:transformed.evidence_start.reshape([b,q,t]),evidence_end:transformed.evidence_end.reshape([b,q,t])};
+            if let Some(previous)=&last
+                && plan.rows().iter().enumerate().any(|(row,slots)|active_host[row*q..row*q+slots.len()].iter().any(|&value|value<0.5)) {
+                // Output heads consume the last call that each query actually
+                // chose to execute, even when its neighbors keep refining.
+                let inactive=active.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
+                let preserve=|current:Tensor<3>,previous:&Tensor<3>| {
+                    let shape=current.dims();current.mask_where(inactive.clone().expand(shape),previous.clone())
+                };
+                output.hidden=preserve(output.hidden,&previous.hidden);
+                output.annotations.relation=preserve(output.annotations.relation,&previous.annotations.relation);
+                output.annotations.evidence_start=preserve(output.annotations.evidence_start,&previous.annotations.evidence_start);
+                output.annotations.evidence_end=preserve(output.annotations.evidence_end,&previous.annotations.evidence_end);
+                for field in 0..4 {
+                    output.pointers.token[field]=preserve(output.pointers.token[field].clone(),&previous.pointers.token[field]);
+                    output.pointers.byte_queries[field]=preserve(output.pointers.byte_queries[field].clone(),&previous.pointers.byte_queries[field]);
+                }
+            }
             let readout=refinement_transition_features(&annotations,&pointers,output,&mut commit,context,domains,self,tables,&supplied,
                 schedule,no_relation,&slots.slot_valid,&active,&previous_relation,round,&uniforms[round-window.first_round],
                 &action_uniforms[round-window.first_round],detach_between_steps,window,readouts);
