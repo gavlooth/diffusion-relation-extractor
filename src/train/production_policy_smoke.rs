@@ -26,7 +26,7 @@ fn learned_policy_production_updates_and_grounded_extraction_cuda() {
         OntologyConfig::new(vec!["NO_RELATION".into(),"redocred:r".into()],"NO_RELATION".into()));
     base.encoder.embedding.embedding_dim=16;
     base.encoder.backbone.lngram.routes=1;base.encoder.backbone.lngram.bits_per_route=2;base.encoder.backbone.lngram.memory_dim=4;
-    base.encoder.backbone.swiglu.d_ff=32;
+    base.encoder.backbone.swiglu.d_ff=1024;
     base.denoiser.source_queries.minimum=2;base.denoiser.source_queries.density_numerator=1;base.denoiser.source_queries.density_denominator=4096;
     base.guidance.constraint_specs.clear();base.guidance.energy_enabled=false;base.train.energy_rank_weight=0.0;
     let config=base.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(8),0).unwrap();
