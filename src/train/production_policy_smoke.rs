@@ -30,12 +30,17 @@ fn learned_policy_production_updates_and_grounded_extraction_cuda() {
     base.denoiser.source_queries.minimum=2;base.denoiser.source_queries.density_numerator=1;base.denoiser.source_queries.density_denominator=4096;
     base.guidance.constraint_specs.clear();base.guidance.energy_enabled=false;base.train.energy_rank_weight=0.0;
     let config=base.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(8),0).unwrap();
-    let record:crate::data::Record=serde_json::from_value(json!({"id":"learned-policy-smoke","text":"AB",
-        "entities":[{"id":0,"mentions":[{"start":0,"end":1,"text":"A"}],"entity_type":"PER"},
-            {"id":1,"mentions":[{"start":1,"end":2,"text":"B"}],"entity_type":"ORG"}],
-        "relations":[{"subject":0,"object":1,"label":"redocred:r","evidence":[]}],
-        "language":"en","source":"redocred","split":"train","licence":"fixture","annotation_quality":"human",
-        "text_origin":"released_raw_text","converter_version":"learned-policy-smoke","metadata":{}})).unwrap();
+    let entity=|id,start,text:&str,kind:&str|crate::data::Entity {id,
+        mentions:vec![crate::data::Span {start,end:start+text.len(),text:text.into(),annotation_surfaceform:None}],
+        entity_type:kind.into(),source_id:None};
+    let record=crate::data::Record {id:"learned-policy-smoke".into(),text:"AB".into(),
+        entities:vec![entity(0,0,"A","PER"),entity(1,1,"B","ORG")],
+        relations:vec![crate::data::Relation {subject:0,object:1,label:"redocred:r".into(),
+            evidence:Vec::new(),evidence_granularity:None,metadata:serde_json::Value::Null}],
+        language:"en".into(),source:"redocred".into(),split:"train".into(),licence:"fixture".into(),
+        annotation_quality:"human".into(),text_origin:"released_raw_text".into(),
+        source_id:None,source_title:None,converter_version:"learned-policy-smoke".into()};
+    record.validate().unwrap();
     let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
     let example=super::super::production_data::prepare_example(record,&tokenizer,&labels,4096).unwrap().unwrap();
     let frozen=serde_json::to_vec(&example.record).unwrap();
