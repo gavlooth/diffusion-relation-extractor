@@ -69,7 +69,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
         tokenizer_config:bundle.join(crate::train::checkpoint_bundle::TOKENIZER_CONFIG_FILE),
         max_tokens:extractor.config.encoder.max_tokens,documents_per_batch:1,tokens_per_batch:0,
         workers:6,seed:crate::eval::modes::COHORT_SEED,warm_start_tokens:0,phase1_consolidation_tokens:0,
-        phase2_consolidation_tokens:0,allocation_recovery:None};
+        phase2_consolidation_tokens:0,train_indefinitely:false,allocation_recovery:None};
     let validation=fixed_native_validation(&loader,&extractor.config.ontology,8).expect("fixed native validation");
     let example=validation.examples.iter().find(|example|example.record.id==document
         &&source_filter.as_ref().is_none_or(|source|example.record.source==*source)

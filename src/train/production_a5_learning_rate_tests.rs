@@ -16,7 +16,7 @@ fn fixture()->(ResumeState,RelationExtractorConfig) {
         latest_f1:Some(0.1),loader:json!({"next_document":123}),validation_identity:"fixed".into(),validation_per_shard:1,
         token_budget_schedule:true,batch_tokens:8192,schedule_changes:Vec::new(),recorded_options:json!({"source":"A4"}),
         nonfinite_gradient_retries:2,nonfinite_gradient_failures:3,nonfinite_gradient_batch:None,excluded_nonfinite_batches:Vec::new(),
-        nonfinite_gradient_recovery_changes:Vec::new()};
+        nonfinite_gradient_recovery_changes:Vec::new(),indefinite_continuation:None};
     state.schedule_changes.push(ScheduleChange {step:100,phase1_finished_at:3,reason:"original A4 token curve".into(),checkpoint:"A4/latest".into(),
         old_options:Value::Null,new_options:state.recorded_options.clone(),remaining_tokens:1_000_000,phase2_steps:123,
         initial_learning_rate:2e-5,continue_learning_rate:false,token_learning_rate:Some(TokenLearningRateSchedule {
@@ -108,4 +108,27 @@ fn a5_parameter_groups_update_only_new_blocks_and_mention_head_at_fast_rate_cpu(
     }
     assert!((value(&model.mention_head)+1e-4).abs()<1e-8);
     assert!((value(&model.denoiser)+1e-5).abs()<1e-8);
+}
+
+#[test]
+fn indefinite_a5_rate_is_captured_once_and_survives_old_endpoint_and_resume_cpu() {
+    let (mut state,config)=fixture();
+    state.start_a5_learning_rate(&config,Path::new("final-A4/latest")).unwrap();
+    state.consumed_tokens+=2_000_000;
+    let imported=state.learning_rate(&config.train.optimizer,state.next_step);
+    let history=serde_json::to_value(&state.schedule_changes).unwrap();
+    state.capture_indefinite_learning_rate(&config,"current-v7/latest".into(),
+        "continue until manually stopped".into(),json!({"train_indefinitely":true})).unwrap();
+    assert_eq!(state.indefinite_continuation.as_ref().unwrap().a5_initialized_rate_ratio,Some(10.0));
+    assert_eq!(serde_json::to_value(&state.schedule_changes).unwrap(),history,"finite A5 schedule stays untouched");
+    for tokens in [20_000_000,100_000_000,1_000_000_000] {
+        state.consumed_tokens=config.mentions_first.continuation_start_tokens+tokens;
+        state.next_step+=1000;
+        assert_eq!(state.update_learning_rate(&config.train.optimizer,state.next_step,8192),imported);
+        let resumed:ResumeState=serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+        resumed.validate_indefinite_learning_rate(&config).unwrap();
+        assert_eq!(resumed.update_learning_rate(&config.train.optimizer,resumed.next_step,32768),imported);
+        assert_eq!(resumed.indefinite_continuation.as_ref().unwrap().a5_initialized_rate_ratio,Some(10.0));
+    }
+    assert!(state.capture_indefinite_learning_rate(&config,"other".into(),"recapture".into(),json!({})).is_err());
 }

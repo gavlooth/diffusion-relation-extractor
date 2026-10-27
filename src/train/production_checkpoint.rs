@@ -67,6 +67,9 @@ pub struct ResumeState {
     pub excluded_nonfinite_batches:Vec<ExcludedNonfiniteBatch>,
     #[serde(default)]
     pub nonfinite_gradient_recovery_changes:Vec<NonfiniteGradientRecoveryChange>,
+    /// Constant phase-2 policy, captured once; historical finite schedules remain provenance.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub indefinite_continuation:Option<IndefiniteContinuation>,
 }
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
@@ -101,6 +104,20 @@ pub struct ExcludedNonfiniteBatch {
 #[serde(deny_unknown_fields)]
 pub struct NonfiniteGradientRecoveryChange {
     pub step:usize,pub previous_enabled:bool,pub enabled:bool,pub approval:String,
+}
+
+#[derive(Debug,Clone,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndefiniteContinuation {
+    pub step:usize,
+    pub consumed_tokens:u64,
+    pub checkpoint:String,
+    pub reason:String,
+    pub old_options:serde_json::Value,
+    pub new_options:serde_json::Value,
+    pub learning_rate:f64,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub a5_initialized_rate_ratio:Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +170,46 @@ impl A5ParameterGroups {
 }
 
 impl ResumeState {
+    pub fn capture_indefinite_learning_rate(&mut self,config:&RelationExtractorConfig,checkpoint:String,
+        reason:String,new_options:serde_json::Value)->Result<(),String> {
+        if self.indefinite_continuation.is_some() {return Err("indefinite learning rate is already recorded".into());}
+        self.validate_a5_learning_rate(config)?;
+        let learning_rate=self.learning_rate(&config.train.optimizer,self.next_step);
+        if !learning_rate.is_finite()||learning_rate<=0.0 {
+            return Err("indefinite continuation requires a finite positive effective learning rate".into());
+        }
+        let a5_initialized_rate_ratio=if config.is_a5() {
+            let schedule=self.schedule_changes.iter().rev().find(|change|!change.continue_learning_rate)
+                .and_then(|change|change.token_learning_rate.as_ref()).expect("validated A5 schedule");
+            Some(schedule.a5_parameter_groups.as_ref().expect("validated A5 groups").initialized_peak_learning_rate
+                /schedule.peak_learning_rate)
+        } else {None};
+        self.indefinite_continuation=Some(IndefiniteContinuation {step:self.next_step,consumed_tokens:self.consumed_tokens,
+            checkpoint,reason,old_options:self.recorded_options.clone(),new_options:new_options.clone(),
+            learning_rate,a5_initialized_rate_ratio});
+        self.recorded_options=new_options;
+        Ok(())
+    }
+
+    pub fn validate_indefinite_learning_rate(&self,config:&RelationExtractorConfig)->Result<(),String> {
+        let Some(policy)=&self.indefinite_continuation else {return Ok(());};
+        if !policy.learning_rate.is_finite()||policy.learning_rate<=0.0
+            ||policy.step>self.next_step||policy.consumed_tokens>self.consumed_tokens {
+            return Err("invalid recorded indefinite learning-rate policy".into());
+        }
+        let expected=if config.is_a5() {
+            self.validate_a5_learning_rate(config)?;
+            let schedule=self.schedule_changes.iter().rev().find(|change|!change.continue_learning_rate)
+                .and_then(|change|change.token_learning_rate.as_ref()).expect("validated A5 schedule");
+            Some(schedule.a5_parameter_groups.as_ref().expect("validated A5 groups").initialized_peak_learning_rate
+                /schedule.peak_learning_rate)
+        } else {None};
+        if policy.a5_initialized_rate_ratio!=expected {
+            return Err("indefinite continuation changed the initialized/imported parameter-group ratio".into());
+        }
+        Ok(())
+    }
+
     /// Append the A5 continuation segment without changing any old schedule entry or source counter.
     pub fn start_a5_learning_rate(&mut self,config:&RelationExtractorConfig,source:&Path)->Result<(),String> {
         let phase1_finished_at=self.phase1_finished_at.filter(|_|self.phase()==2)
@@ -206,8 +263,10 @@ impl ResumeState {
             ParamGroup::from_regex(format!(r"^(mention_head\.|mention_selection\.|output_selection\.|denoiser\.refinement_actions\.|encoder\.backbone\.stages\.({blocks})\.)"))
                 .expect("A5 parameter paths")
         });
+        let ratio=self.indefinite_continuation.as_ref().and_then(|policy|policy.a5_initialized_rate_ratio)
+            .unwrap_or(groups.initialized_peak_learning_rate/schedule.peak_learning_rate);
         ModuleLrScheduler::new(imported_learning_rate).with_group((*INITIALIZED).clone(),
-            imported_learning_rate*(groups.initialized_peak_learning_rate/schedule.peak_learning_rate)).step()
+            imported_learning_rate*ratio).step()
     }
 
     /// An ordinary native resume may enable this policy only when every other recorded option matches.
@@ -365,6 +424,7 @@ impl ResumeState {
     }
 
     fn learning_rate_at_tokens(&self,optimizer:&crate::config::OptimizerConfig,step:usize,consumed_tokens:u64)->f64 {
+        if let Some(policy)=&self.indefinite_continuation {return policy.learning_rate;}
         match self.schedule_changes.iter().rev().find(|change|!change.continue_learning_rate) {
             Some(change) => {
                 if let Some(schedule)=&change.token_learning_rate {

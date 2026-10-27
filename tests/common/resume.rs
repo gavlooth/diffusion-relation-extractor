@@ -36,5 +36,6 @@ pub fn resume_state() -> ResumeState {
         nonfinite_gradient_batch: None,
         nonfinite_gradient_recovery_changes: vec![],
         excluded_nonfinite_batches: vec![],
+        indefinite_continuation:None,
     }
 }

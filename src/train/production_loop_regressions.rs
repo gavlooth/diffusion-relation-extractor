@@ -172,7 +172,7 @@ fn source_pointer_energy_resume_replays_next_loss_and_every_parameter() {
     let (files,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
     let config=fixture_config(&files,&tokenizer);
     let loader_config=LoaderConfig {prepared_root:root.join("prepared"),checked_root:root.join("checked"),tokenizer_config:crate::fixture_tokenizer_config(),
-        allocation_recovery:None,
+        train_indefinitely:false,allocation_recovery:None,
         max_tokens:4096,documents_per_batch:2,tokens_per_batch:0,workers:1,seed:17,warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000};
     let mut loader=Loader::new(loader_config,&config.ontology).unwrap();
     let device=gpu_device().autodiff();device.seed(8081);
@@ -184,6 +184,7 @@ fn source_pointer_energy_resume_replays_next_loss_and_every_parameter() {
         batch_tokens:0,schedule_changes:vec![],recorded_options:Value::Null,
         nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
         excluded_nonfinite_batches:vec![],
+        indefinite_continuation:None,
         packing:MicrobatchLimits {row_tokens:128,row_slots:64,max_padded_tokens:512,max_padded_slots:128,length_bucket:32,max_document_tokens:4096},
         packing_policy:PACKING_POLICY.into(),best_f1:None,baseline_best_f1:Some(0.99),selection_phase:None,selection_mode:ExtractionMode::ProposedEntities,latest_f1:None,
         loader:Value::Null,
@@ -251,6 +252,7 @@ fn write_source_selection_resume(options:&ProductionOptions,applied:Option<&Phas
         schedule_changes:vec![],recorded_options:serde_json::to_value(options).unwrap(),
         nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,nonfinite_gradient_batch:None,nonfinite_gradient_recovery_changes:vec![],
         excluded_nonfinite_batches:vec![],
+        indefinite_continuation:None,
     };
     if let Some(restart)=applied {
         state.schedule_changes.push(super::super::production_checkpoint::ScheduleChange {
@@ -346,7 +348,7 @@ fn resume_loader_tokenizer_rebind_uses_selected_bundle_without_changing_loader_p
     let ontology=OntologyConfig::new(vec!["NO_RELATION".into(),"klue:works".into(),"klue:other".into()],"NO_RELATION".into());
     let loader_config=LoaderConfig {
         prepared_root:root.join("prepared"),checked_root:root.join("checked"),
-        tokenizer_config:crate::fixture_tokenizer_config(),allocation_recovery:None,
+        tokenizer_config:crate::fixture_tokenizer_config(),train_indefinitely:false,allocation_recovery:None,
         max_tokens:4096,documents_per_batch:2,tokens_per_batch:0,workers:1,seed:17,
         warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000,
     };
@@ -710,5 +712,66 @@ fn validation_size_best_restore_requires_matching_size_and_identity_cpu() {
     assert_eq!(state.best_f1,Some(0.9),"ordinary same-cohort best restoration remains unchanged");
     saved.selection_mode=ExtractionMode::ProvidedEntities;
     assert!(restore_best_selection(&mut state,&saved).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn indefinite_conversion_preserves_trained_counters_stream_and_selection_cpu() {
+    let root=std::env::temp_dir().join(format!("dre-indefinite-conversion-{}",std::process::id()));
+    let original=ProductionOptions {output:root.clone(),..Default::default()};
+    write_source_selection_resume(&original,None);
+    let mut state=read_resume(&root.join("latest")).unwrap();
+    let config=RelationExtractorConfig::for_tokenizer(
+        TextConfig::new("fixture.model".into(),"0".repeat(64),32),OntologyConfig::synthetic());
+    let loader=LoaderState {version:1,config:original.loader_config(),labels:config.ontology.labels.clone(),
+        shards:vec![],phase:2,stage:2,
+        positions:vec![super::super::production_data::ShardPosition {shard_index:0,line_offset:5,
+            byte_offset:91,completed_passes:3,documents:77,tokens:4096,..Default::default()}],
+        rng_state:1234,phase_documents:77,phase_tokens:4096,stage_documents:77,stage_tokens:4096,
+        realized:Default::default(),pending:vec![super::super::production_data::BufferedPosition {
+            shard_index:0,byte_offset:91,phase:2,stage:2,sequence:88}],
+        next_sequence:89,emitted_documents:76,emitted_tokens:4000,allocation_recovery:Default::default()};
+    state.loader=serde_json::to_value(&loader).unwrap();
+    let before=serde_json::to_value(&state).unwrap();
+    let options=ProductionOptions {train_indefinitely:true,indefinite_continuation:Some(IndefiniteContinuationRequest {
+        checkpoint:root.join("latest"),reason:"user decides when F1 is sufficient".into()}),..original};
+    let mut wrong_source=options.clone();
+    wrong_source.indefinite_continuation.as_mut().unwrap().checkpoint=root.clone();
+    assert!(select_resume_checkpoint(&wrong_source).is_err(),"conversion must load current latest, never an arbitrary checkpoint string");
+    apply_indefinite_continuation(&mut state,&config,&options).unwrap();
+    let mut expected_loader=loader;expected_loader.config.train_indefinitely=true;
+    assert_eq!(state.loader,serde_json::to_value(expected_loader).unwrap());
+    let mut after=serde_json::to_value(&state).unwrap();
+    for key in ["loader","recorded_options","indefinite_continuation"] {
+        after.as_object_mut().unwrap().remove(key);
+    }
+    let mut expected=before;
+    for key in ["loader","recorded_options","indefinite_continuation"] {
+        expected.as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(after,expected,"all trained counters, finite provenance and same-cohort selection state survive");
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),root.join("latest"));
+    assert!(apply_indefinite_continuation(&mut state,&config,&options).is_err(),"ordinary resume must not recapture LR");
+    let mut changed=options;changed.trial=true;
+    assert!(changed.restart_request().is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn indefinite_loop_budget_ignores_old_step_endpoint_cpu() {
+    let options=ProductionOptions::default();
+    let legacy=serde_json::to_value(&options).unwrap();
+    assert!(legacy.get("train_indefinitely").is_none());
+    assert!(!serde_json::from_value::<ProductionOptions>(legacy).unwrap().train_indefinitely);
+    let root=std::env::temp_dir().join(format!("dre-indefinite-budget-{}",std::process::id()));
+    let finite=ProductionOptions {output:root.clone(),trial:true,..options};
+    write_source_selection_resume(&finite,None);
+    let mut state=read_resume(&root.join("latest")).unwrap();
+    state.next_step=state.total_steps+1;
+    assert!(!finite.loop_budget_allows(&state));
+    let indefinite=ProductionOptions {trial:false,train_indefinitely:true,..finite};
+    assert!(indefinite.loop_budget_allows(&state));
+    assert!(ProductionOptions::default().loop_budget_allows(&state),
+        "finite production still uses its loader token budget, not estimated steps");
     std::fs::remove_dir_all(root).unwrap();
 }

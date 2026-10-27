@@ -204,7 +204,7 @@ fn allocation_retry_loader_snapshots_keep_new_limits_across_prefetched_batches_c
     let config=LoaderConfig {prepared_root:root.join("prepared"),checked_root:root.join("checked"),
         tokenizer_config:crate::fixture_tokenizer_config(),max_tokens:4096,documents_per_batch:2,tokens_per_batch:0,
         workers:1,seed:77,warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000,
-        allocation_recovery:None};
+        train_indefinitely:false,allocation_recovery:None};
     let mut loader=Loader::new(config.clone(),&ontology).unwrap();
     assert_eq!(loader.next_batch(2).unwrap().len(),2);
     let journal=RecoveryJournal {batches:BTreeMap::from([("split-batch".into(),

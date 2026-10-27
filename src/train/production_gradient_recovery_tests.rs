@@ -56,6 +56,7 @@ fn state(next_step: usize, recorded_options: Value) -> ResumeState {
         nonfinite_gradient_batch: None,
         excluded_nonfinite_batches: vec![],
         nonfinite_gradient_recovery_changes: vec![],
+        indefinite_continuation:None,
     }
 }
 
@@ -438,7 +439,7 @@ fn exp004_excluded_nonfinite_batch_keeps_weights_adam_and_next_loader_batch_cpu(
     let config=LoaderConfig {prepared_root:root.join("prepared"),checked_root:root.join("checked"),
         tokenizer_config:crate::fixture_tokenizer_config(),max_tokens:4096,documents_per_batch:2,tokens_per_batch:0,
         workers:2,seed:77,warm_start_tokens:0,phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1000,
-        allocation_recovery:None};
+        train_indefinitely:false,allocation_recovery:None};
     let mut reference=Loader::new(config.clone(),&ontology).unwrap();
     let before=reference.snapshot();
     let mut skipped=Loader::restore(config.clone(),&ontology,before.clone()).unwrap();

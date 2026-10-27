@@ -59,6 +59,9 @@ pub struct LoaderConfig {
     pub phase1_consolidation_tokens: u64,
     /// Phase-2 all-source consolidation token budget; no second silver warm-start.
     pub phase2_consolidation_tokens: u64,
+    /// Repeat all phase-2 sources without a token or pass endpoint; phase 1 remains finite.
+    #[serde(default)]
+    pub train_indefinitely: bool,
     /// Durable allocation-recovery sidecar; known irreducible inputs are excluded like overlength inputs.
     #[serde(default)]
     pub allocation_recovery: Option<PathBuf>,
@@ -85,6 +88,12 @@ pub struct ShardPosition {
     pub documents: u64,
     pub tokens: u64,
     pub exhausted: bool,
+    /// None preserves an unknown partial-pass prefix in historical checkpoints.
+    #[serde(default)]
+    pub pass_had_usable_data: Option<bool>,
+    /// EOF has already contributed to completed_passes, even if a finite pass cap stopped here.
+    #[serde(default)]
+    pub pass_complete: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -134,6 +143,26 @@ pub struct LoaderState {
     pub emitted_tokens: u64,
     #[serde(default)]
     pub allocation_recovery: RecoveryJournal,
+}
+
+impl LoaderState {
+    /// Explicitly continue the current trained phase-2 stream without resetting committed draws.
+    /// Ordinary indefinite resumes must retain genuinely unusable shard exhaustion.
+    pub fn continue_indefinitely(&mut self) -> Result<()> {
+        if self.phase != 2 || self.stage != 2 {
+            return Err("indefinite continuation requires a current phase-2 consolidation checkpoint".into());
+        }
+        if self.config.train_indefinitely { return Ok(()); }
+        self.config.train_indefinitely = true;
+        for position in &mut self.positions {
+            if position.exhausted {
+                // Finite checkpoints stopped after accounting for EOF, with the cursor retained.
+                position.pass_complete = true;
+                position.exhausted = false;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -523,7 +552,9 @@ impl LoaderCore {
     pub fn new(config: LoaderConfig, ontology: &OntologyConfig) -> Result<Self> {
         check_config(&config)?;
         let shards = cached_inventory(&config)?.0;
-        if shards.is_empty() { return Err("no prepared training shards".into()); }
+        if shards.is_empty() {
+            return Err(if config.train_indefinitely { "no usable phase-2 training data: no nonempty prepared training shards" } else { "no prepared training shards" }.into());
+        }
         let positions = (0..shards.len()).map(|shard_index| ShardPosition { shard_index, ..Default::default() }).collect();
         let state = LoaderState { version: 2, rng_state: config.seed, config, labels: ontology.labels.clone(), shards, positions, phase: 0, stage: 0, phase_documents: 0, phase_tokens: 0, stage_documents: 0, stage_tokens: 0, realized: RealizedMix::default(), pending: Vec::new(), next_sequence: 0, emitted_documents: 0, emitted_tokens: 0, allocation_recovery:RecoveryJournal::default() };
         Self::restore_state(state, ontology)
@@ -542,6 +573,11 @@ impl LoaderCore {
         if cached_inventory(&state.config)?.0 != state.shards { return Err("prepared shard checksums differ from checkpoint".into()); }
         let recovered = RecoveryJournal::read(state.config.allocation_recovery.as_deref())?;
         state.allocation_recovery.merge(recovered)?;
+        for position in &mut state.positions {
+            if position.line_offset == 0 && !position.pass_complete {
+                position.pass_had_usable_data = Some(false);
+            }
+        }
         let mut readers = Vec::new();
         for (i, (shard, position)) in state.shards.iter().zip(&state.positions).enumerate() {
             if position.shard_index != i || position.byte_offset > shard.bytes || position.line_offset > shard.records {
@@ -640,7 +676,7 @@ impl LoaderCore {
     }
 
     /// Baseline phase 1 automatically moves from unique silver warm-start to consolidation.
-    /// Denoiser phase 2 starts fresh consolidation. Empty output means the budget/corpus is spent.
+    /// Denoiser phase 2 starts fresh consolidation; indefinite continuation preserves that stream.
     fn next_batch(&mut self, phase: u8) -> Result<Vec<ProductionExample>> {
         if self.failed { return Err("loader stopped after previous input error".into()); }
         if self.state.phase != phase { self.bucket.clear(); }
@@ -711,7 +747,7 @@ impl LoaderCore {
 
     fn reset_stage(&mut self, stage: u8) -> Result<()> {
         for (i, position) in self.state.positions.iter_mut().enumerate() {
-            *position = ShardPosition { shard_index: i, ..Default::default() };
+            *position = ShardPosition { shard_index: i, pass_had_usable_data: Some(false), ..Default::default() };
             self.readers[i].seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
             self.queues[i].clear();
         }
@@ -729,6 +765,10 @@ impl LoaderCore {
         }
     }
 
+    fn indefinite_phase2(&self) -> bool {
+        self.state.phase == 2 && self.state.config.train_indefinitely
+    }
+
     fn draw_samples(&mut self, phase: u8, limit: usize) -> Result<Vec<BufferedExample>> {
         if !(1..=2).contains(&phase) { return Err("training phase must be 1 (baseline) or 2 (denoiser)".into()); }
         if phase != self.state.phase {
@@ -744,24 +784,37 @@ impl LoaderCore {
             if self.state.stage == 1 && (self.state.stage_documents >= WARM_DOCUMENTS || self.state.stage_tokens >= self.state.config.warm_start_tokens) {
                 self.reset_stage(2)?;
             }
-            if self.state.stage == 2 && self.state.stage_tokens >= self.consolidation_tokens() { break; }
+            if self.state.stage == 2 && !self.indefinite_phase2() && self.state.stage_tokens >= self.consolidation_tokens() { break; }
             let Some(index) = self.select_shard() else {
                 if self.state.stage == 1 {
                     self.reset_stage(2)?;
                     continue;
                 }
+                if self.indefinite_phase2() {
+                    return Err("no usable phase-2 training data: every shard completed a full pass without usable documents".into());
+                }
                 break;
             };
             if self.queues[index].is_empty() { self.prefetch(index)?; }
             let Some(pending) = self.queues[index].pop_front() else {
+                let indefinite = self.indefinite_phase2();
                 let position = &mut self.state.positions[index];
-                position.completed_passes += 1;
+                if !position.pass_complete {
+                    position.completed_passes = position.completed_passes.saturating_add(1);
+                    position.pass_complete = true;
+                    if indefinite && position.pass_had_usable_data == Some(false) {
+                        position.exhausted = true;
+                    }
+                }
                 let max_passes = if self.state.stage == 1 || self.state.shards[index].source == "sredfm" { 1 } else { 20 };
-                if position.completed_passes >= max_passes {
+                if !indefinite && position.completed_passes >= max_passes {
                     position.exhausted = true;
-                } else {
+                }
+                if !position.exhausted {
                     position.line_offset = 0;
                     position.byte_offset = 0;
+                    position.pass_had_usable_data = Some(false);
+                    position.pass_complete = false;
                     self.readers[index].seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
                 }
                 continue;
@@ -786,6 +839,7 @@ impl LoaderCore {
             let tokens = example.tokenized.len() as u64;
             self.state.positions[index].documents += 1;
             self.state.positions[index].tokens += tokens;
+            self.state.positions[index].pass_had_usable_data = Some(true);
             self.state.phase_documents += 1;
             self.state.phase_tokens += tokens;
             self.state.stage_documents += 1;
@@ -824,10 +878,14 @@ impl LoaderCore {
             if !has_source("sredfm") { return None; }
             "sredfm"
         } else {
-            let missing: f64 = SOURCES.iter().filter(|(source, _)| *source != "sredfm" && !has_source(source)).map(|(source, weight)| {
-                let spent: u64 = self.state.positions.iter().zip(&self.state.shards).filter(|(_, shard)| shard.source == *source).map(|(position, _)| position.tokens).sum();
-                (weight - spent as f64 / self.consolidation_tokens() as f64).max(0.0)
-            }).sum();
+            let missing: f64 = if self.indefinite_phase2() {
+                0.0
+            } else {
+                SOURCES.iter().filter(|(source, _)| *source != "sredfm" && !has_source(source)).map(|(source, weight)| {
+                    let spent: u64 = self.state.positions.iter().zip(&self.state.shards).filter(|(_, shard)| shard.source == *source).map(|(position, _)| position.tokens).sum();
+                    (weight - spent as f64 / self.consolidation_tokens() as f64).max(0.0)
+                }).sum()
+            };
             let mut best = f64::INFINITY;
             let mut selected = None;
             for (source, weight) in SOURCES {

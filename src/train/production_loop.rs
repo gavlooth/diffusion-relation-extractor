@@ -92,6 +92,9 @@ pub struct ProductionOptions {
     pub warm_start_tokens: u64,
     pub phase1_consolidation_tokens: u64,
     pub phase2_consolidation_tokens: u64,
+    /// Phase 1 stays finite; phase 2 runs until manual stop or a safety/error condition.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub train_indefinitely:bool,
     pub warmup_steps: usize,
     pub batch_documents: usize,
     /// Nonpadding tokens per logical batch; zero retains document-count batching.
@@ -100,6 +103,9 @@ pub struct ProductionOptions {
     pub phase2_restart: Option<Phase2Restart>,
     /// Recorded objective/policy cutover into an isolated experiment or named production run.
     pub experiment_start: Option<Phase2Restart>,
+    /// Explicit same-policy conversion of an already-trained phase-2 checkpoint.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub indefinite_continuation:Option<IndefiniteContinuationRequest>,
     /// Explicit token-indexed LR reset; only valid at an experiment_start boundary.
     #[serde(skip_serializing_if="Option::is_none")]
     pub experiment_learning_rate_restart: Option<LearningRateRestart>,
@@ -160,6 +166,13 @@ pub struct Phase2Restart {
     pub trial_steps: Option<usize>,
 }
 
+#[derive(Debug,Clone,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndefiniteContinuationRequest {
+    pub checkpoint:PathBuf,
+    pub reason:String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LearningRateRestart {
@@ -189,6 +202,7 @@ impl Default for ProductionOptions {
             warmup_steps: 500, batch_documents: 16, row_tokens: 512, accumulation: 1,
             batch_tokens: 0, phase2_restart: None,
             experiment_start: None,
+            train_indefinitely:false,indefinite_continuation:None,
             experiment_learning_rate_restart: None,
             experiment_learning_rate_continue: false,
             workers: 6, validation_per_shard: 8, eval_interval: 200,
@@ -216,6 +230,15 @@ impl ProductionOptions {
     fn run_checked_diagnostics(&self,documents:usize)->bool {self.checked_diagnostics&&documents>0}
 
     fn restart_request(&self) -> Result<Option<(&'static str, &Phase2Restart)>, String> {
+        if self.train_indefinitely && (self.trial||self.phase2_restart.is_some()||self.experiment_start.is_some()
+            ||self.experiment_learning_rate_restart.is_some()||self.experiment_learning_rate_continue) {
+            return Err("train_indefinitely excludes trials and finite restart/experiment learning-rate modes".into());
+        }
+        if let Some(request)=&self.indefinite_continuation {
+            if !self.train_indefinitely||request.reason.trim().is_empty() {
+                return Err("indefinite_continuation requires train_indefinitely and a nonempty reason".into());
+            }
+        }
         if self.max_documents_per_microbatch==Some(0) {
             return Err("max_documents_per_microbatch must be positive".into());
         }
@@ -273,6 +296,10 @@ impl ProductionOptions {
         )
     }
 
+    fn loop_budget_allows(&self,state:&ResumeState)->bool {
+        self.train_indefinitely||!self.trial||state.next_step<state.total_steps
+    }
+
     fn loader_config(&self) -> LoaderConfig {
         LoaderConfig {
             prepared_root: self.prepared_root.clone(), checked_root: self.checked_root.clone(),
@@ -282,6 +309,7 @@ impl ProductionOptions {
             warm_start_tokens: self.warm_start_tokens,
             phase1_consolidation_tokens: self.phase1_consolidation_tokens,
             phase2_consolidation_tokens: self.phase2_consolidation_tokens,
+            train_indefinitely:self.train_indefinitely,
             allocation_recovery: Some(self.output.join(super::production_recovery::JOURNAL_FILE)),
         }
     }
@@ -332,6 +360,25 @@ fn validate_experiment_output(options:&ProductionOptions)->Result<(),String> {
 /// even if its historical copied source has since been retired.
 fn select_resume_checkpoint(options:&ProductionOptions)->Result<PathBuf,String> {
     let latest=options.output.join("latest");
+    if let Some(request)=&options.indefinite_continuation {
+        options.restart_request()?;
+        if latest.is_dir() {
+            let state=read_resume(&latest).map_err(|error|error.to_string())?;
+            if state.indefinite_continuation.as_ref().and_then(|policy|policy.new_options.get("indefinite_continuation"))
+                ==Some(&serde_json::to_value(request).map_err(|error|error.to_string())?) {
+                return Ok(latest);
+            }
+            if state.indefinite_continuation.is_some() {
+                return Err("output/latest already has an indefinite policy; resume its recorded request without replacing trained progress".into());
+            }
+            let source=std::fs::canonicalize(&request.checkpoint).map_err(|error|error.to_string())?;
+            if source!=std::fs::canonicalize(&latest).map_err(|error|error.to_string())? {
+                return Err("indefinite continuation must use current output/latest, not replace existing trained progress".into());
+            }
+            return Ok(latest);
+        }
+        return Err("indefinite continuation requires current output/latest".into());
+    }
     let Some((key,restart))=options.restart_request()? else {return Ok(latest);};
     validate_experiment_output(options)?;
     if latest.is_dir() {
@@ -376,6 +423,35 @@ fn restore_best_selection(state:&mut ResumeState,saved:&ResumeState)->Result<(),
         (a,b)=>a.or(b),
     };
     state.selection_phase=Some(2);
+    Ok(())
+}
+
+/// Deliberate policy-only conversion: no new finite endpoint, data replay, or selection reset.
+pub fn apply_indefinite_continuation(state:&mut ResumeState,config:&RelationExtractorConfig,
+    options:&ProductionOptions)->Result<(),String> {
+    options.restart_request()?;
+    let request=options.indefinite_continuation.as_ref().ok_or("indefinite_continuation request required")?;
+    if state.indefinite_continuation.is_some() {return Err("checkpoint is already indefinite; resume its recorded policy".into());}
+    if !state.token_budget_schedule||state.phase()!=2 {
+        return Err("indefinite continuation requires a trained production phase-2 checkpoint".into());
+    }
+    let current=serde_json::to_value(options).map_err(|error|error.to_string())?;
+    let mut previous=state.recorded_options.clone();
+    let mut comparable=current.clone();
+    // Historical finite requests are provenance, not active requests at the new boundary.
+    for value in [&mut previous,&mut comparable] {
+        let object=value.as_object_mut().ok_or("indefinite continuation requires recorded production options")?;
+        for key in ["train_indefinitely","indefinite_continuation","phase2_restart","experiment_start",
+            "experiment_learning_rate_restart","experiment_learning_rate_continue"] {object.remove(key);}
+    }
+    if previous!=comparable {
+        return Err("indefinite continuation may change only termination policy, not training/data/validation options".into());
+    }
+    let mut loader:LoaderState=serde_json::from_value(state.loader.clone()).map_err(|error|error.to_string())?;
+    loader.continue_indefinitely()?;
+    let loader=serde_json::to_value(loader).map_err(|error|error.to_string())?;
+    state.capture_indefinite_learning_rate(config,request.checkpoint.display().to_string(),request.reason.clone(),current)?;
+    state.loader=loader;
     Ok(())
 }
 
@@ -719,6 +795,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let mut recovery_policy_changed=false;
     let mut checked_diagnostics_changed=false;
     let mut evaluation_interval_changed=false;
+    let mut converted_indefinite=false;
     let bundled_tokenizer = options.output.join("latest").join(TOKENIZER_CONFIG_FILE);
     let mut loader_config = options.loader_config();
     if latest.exists() { loader_config.tokenizer_config = latest.join(TOKENIZER_CONFIG_FILE); }
@@ -735,6 +812,13 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let mut state=read_resume(&latest).map_err(|error|error.to_string())?;
         rebind_loader_tokenizer(&mut state,&loader_config.tokenizer_config)?;
         let current_options = serde_json::to_value(options).map_err(|e|e.to_string())?;
+        converted_indefinite=options.indefinite_continuation.is_some()&&state.indefinite_continuation.is_none();
+        if converted_indefinite {apply_indefinite_continuation(&mut state,&bundle.config,options)?;}
+        let recorded_indefinite=state.recorded_options.get("train_indefinitely").and_then(Value::as_bool).unwrap_or(false);
+        if recorded_indefinite!=options.train_indefinitely
+            ||state.indefinite_continuation.is_some()&&!options.train_indefinitely {
+            return Err("indefinite termination policy changed without an explicit indefinite_continuation".into());
+        }
         let request_key = options.restart_request()?.map(|(key,_)|key);
         rescheduled = request_key.is_some_and(|key|state.schedule_changes.last()
             .is_none_or(|change|change.new_options[key] != current_options[key]));
@@ -796,7 +880,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             bundle.config.guidance = options.guidance.clone();
             bundle.config.train.mention_boundary_loss_weight=options.mention_boundary_loss_weight;
         } else if (state.schedule_changes.is_empty() && state.total_steps != options.steps)
-            || (!state.schedule_changes.is_empty() && state.recorded_options != current_options)
+            || ((!state.schedule_changes.is_empty()||state.indefinite_continuation.is_some()) && state.recorded_options != current_options)
             || state.accumulation != options.accumulation || state.batch_documents != options.batch_documents
             || state.batch_tokens != options.batch_tokens || state.packing != options.packing_limits(&bundle.config)
             || bundle.config.train.slot_chunk != options.slot_chunk {
@@ -840,6 +924,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,nonfinite_gradient_batch:None,
             nonfinite_gradient_recovery_changes:vec![],
             excluded_nonfinite_batches:vec![],
+            indefinite_continuation:None,
             batch_tokens:options.batch_tokens,schedule_changes:vec![],recorded_options:serde_json::to_value(options).map_err(|error|error.to_string())?};
         (config, model, files, tokenizer, state)
     };
@@ -849,6 +934,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         return Err("production training requires the native v6 A5 Codpula architecture; diagnostic layouts are trial-only".into());
     }
     state.validate_a5_learning_rate(&config)?;
+    state.validate_indefinite_learning_rate(&config)?;
     validate_production_optimizer(&config.train.optimizer)?;
     if !state.schedule_changes.is_empty() {
         let saved_loader: LoaderState = serde_json::from_value(state.loader.clone()).map_err(|e|e.to_string())?;
@@ -888,6 +974,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     std::fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
     let mut metrics = OpenOptions::new().create(true).append(true).open(options.output.join("metrics.jsonl")).map_err(|e| e.to_string())?;
     log(&mut metrics,json!({"kind":"start","resume_step":state.next_step,"precision":config.train.precision,"options":options,"validation_identity":state.validation_identity,"validation_skipped":validation_skips,"native_validation_documents":heldout.len(),"checked_diagnostic_documents":checked.len(),
+        "termination_policy":if options.train_indefinitely {"indefinite_manual_stop_or_safety_error"} else {"finite"},
+        "planned_endpoint":if options.train_indefinitely {Value::Null} else {json!({"steps":state.total_steps,"phase2_tokens":loader_config.phase2_consolidation_tokens})},
+        "indefinite_continuation":state.indefinite_continuation,
         "packing_policy":PACKING_POLICY,"phase2_execution":{"batch_power_of_two":true,"document_power_of_two":true,"token_multiple":256,
             "query_minimum":64,"query_power_of_two":true,"query_axis_scope":if config.is_a5() {"source_rounds_1_3"} else {"all_refinement_rounds"},
             "pair_execution":if config.is_a5() {"one_chain_per_nonempty_source_row"} else {"physical_mode"},
@@ -913,7 +1002,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "checked_diagnostics":options.checked_diagnostics,"selection_mode":state.selection_mode,
             "optimizer":"preserved","loader":"preserved","learning_rate":"preserved"}))?;
     }
-    if rescheduled||recovery_policy_changed||checked_diagnostics_changed||evaluation_interval_changed {
+    if converted_indefinite||rescheduled||recovery_policy_changed||checked_diagnostics_changed||evaluation_interval_changed {
+        if converted_indefinite {log(&mut metrics,json!({"kind":"indefinite_continuation","change":state.indefinite_continuation}))?;}
         if rescheduled {log(&mut metrics,json!({"kind":"schedule_change","change":state.schedule_changes.last()}))?;}
         let checkpoint_profile=profile::begin("startup_checkpoint",profile::Context::default());
         save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|e|e.to_string())?;
@@ -968,12 +1058,21 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let mut exhausted = false;
     let mut gradient_diagnostics = gradient_diagnostics::GradientDiagnostics::new(&options.output,state.next_step)?;
     profile::finish_host(startup_profile);
-    while (!options.trial || state.next_step < state.total_steps) && !STOP.load(Ordering::Relaxed) {
+    while options.loop_budget_allows(&state) && !STOP.load(Ordering::Relaxed) {
         let step = state.next_step;
         if options.trial && step >= state.phase1_steps && state.phase1_finished_at.is_none() {
             state.phase1_finished_at = Some(step);
         }
         let phase = if state.phase1_finished_at.is_none() {1} else {2};
+        if options.train_indefinitely&&phase==2&&state.indefinite_continuation.is_none() {
+            state.capture_indefinite_learning_rate(&config,options.output.join("latest").display().to_string(),
+                "phase-2 indefinite policy selected at run creation".into(),serde_json::to_value(options).map_err(|error|error.to_string())?)?;
+            state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
+            state.elapsed_seconds=previous_elapsed+run_started.elapsed().as_secs_f64();
+            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state,None)
+                .map_err(|error|error.to_string())?;
+            log(&mut metrics,json!({"kind":"indefinite_continuation","change":state.indefinite_continuation}))?;
+        }
         if phase!=pair_training_phase {
             model.pairs=pair_parameters_for_phase(model.pairs,phase);
             pair_training_phase=phase;
@@ -1437,7 +1536,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
     let phase2 = state.phase() == 2;
     plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
-    if !options.trial && exhausted && phase2 && !STOP.load(Ordering::Relaxed) && !memory_guard.checkpoint_requested() {
+    if !options.train_indefinitely && !options.trial && exhausted && phase2 && !STOP.load(Ordering::Relaxed) && !memory_guard.checkpoint_requested() {
         let started = Instant::now();
         let report = validation_with_failure_capture!(&heldout,2)?;
         let f1 = report["f1"].as_f64().expect("validation F1");
@@ -1461,9 +1560,14 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     }
     state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
     save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|error|error.to_string())?;
-    log(&mut metrics,json!({"kind":if STOP.load(Ordering::Relaxed) {"stopped"} else {"complete"},"step":state.next_step,"planned_steps":state.total_steps,"elapsed_seconds":state.elapsed_seconds,"tokens":state.consumed_tokens,"best_f1":state.best_f1,"baseline_best_f1":state.baseline_best_f1,"selection_phase":state.selection_phase,"selection_mode":state.selection_mode,"data_budget_exhausted":exhausted,"gpu":gpu_metrics(),"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
+    log(&mut metrics,json!({"kind":if STOP.load(Ordering::Relaxed) {"stopped"} else if options.train_indefinitely&&exhausted {"error"} else {"complete"},"step":state.next_step,
+        "termination_policy":if options.train_indefinitely {"indefinite_manual_stop_or_safety_error"} else {"finite"},
+        "planned_steps":(!options.train_indefinitely).then_some(state.total_steps),"elapsed_seconds":state.elapsed_seconds,"tokens":state.consumed_tokens,"best_f1":state.best_f1,"baseline_best_f1":state.baseline_best_f1,"selection_phase":state.selection_phase,"selection_mode":state.selection_mode,"data_budget_exhausted":exhausted,"gpu":gpu_metrics(),"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
         "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity}))?;
     if memory_guard.checkpoint_requested() { return Err("memory guard requested graceful checkpoint exit".into()); }
+    if options.train_indefinitely&&exhausted&&!STOP.load(Ordering::Relaxed) {
+        return Err("indefinite phase-2 input stream exhausted without usable training data; checkpoint saved".into());
+    }
     Ok(())
 }
 
