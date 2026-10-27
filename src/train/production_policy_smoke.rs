@@ -35,7 +35,7 @@ fn learned_policy_production_updates_and_grounded_extraction_cuda() {
             {"id":1,"mentions":[{"start":1,"end":2,"text":"B"}],"entity_type":"ORG"}],
         "relations":[{"subject":0,"object":1,"label":"redocred:r","evidence":[]}],
         "language":"en","source":"redocred","split":"train","licence":"fixture","annotation_quality":"human",
-        "text_origin":"released_raw_text","converter_version":"learned-policy-smoke"})).unwrap();
+        "text_origin":"released_raw_text","converter_version":"learned-policy-smoke","metadata":{}})).unwrap();
     let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
     let example=super::super::production_data::prepare_example(record,&tokenizer,&labels,4096).unwrap().unwrap();
     let frozen=serde_json::to_vec(&example.record).unwrap();
