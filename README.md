@@ -110,6 +110,26 @@ bundle records explicit schema domains and the import report; old import routes
 and runtime policy shims are removed. See [the implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies)
 and [the measured recall diagnosis](docs/references/a5_mentions_first.md).
 
+The measured v6 import retains **101,079,201 parameters** and initializes **135,742**
+across the three new modules, for **101,214,943 total**. Existing Adam state,
+step 9,450 and 103,324,130 consumed tokens survive migration. Two real CUDA
+production-path optimizer updates produced finite losses and gradients, including
+nonzero gradients in each new module; both extraction modes passed grounding
+checks. These are migration/runtime checks, not evidence of improved F1: the new
+decision outputs still require joint training and native validation before use.
+Full 54-document validation remains a release gate. It has not completed for this
+policy: concurrent diagnostic runs exceeded either their allocation cap or the
+host-memory safety reserve. Do not interpret partial document progress as an F1
+result or deploy the newly initialized decision outputs on that basis.
+
+The separate `dre-newv7-candidate-watcher-172c12ac.service` is installed and waiting.
+It accepts only the reviewed current training invocation's natural budget completion,
+then runs the problem-document check and full native cohort before starting
+`dre-newv7-candidate-172c12ac.service`. Validation and candidate training use the
+production 80 GB allocation limit, 27 GB reserve and 2 GB additional margin,
+without overlapping the old trainer. A further restart, failed validation or changed
+input stops this sequence; no automatic deployment is configured.
+
 
 ## Native validation
 
