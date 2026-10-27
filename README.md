@@ -33,8 +33,8 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
 ## Extraction and grounded outputs
 
 The implemented **v7 learned-selection policy** keeps the existing encoder, K64
-circuit and exact conditional sampler. The running production service is not
-automatically upgraded; a migrated model needs trained decision outputs and
+circuit and exact conditional sampler. Existing v6 bundles are not automatically
+upgraded; a migrated model needs trained decision outputs and
 quality/runtime verification before deployment.
 
 Encode once and run the query-independent mention head once. Each document learns
@@ -117,18 +117,21 @@ production-path optimizer updates produced finite losses and gradients, includin
 nonzero gradients in each new module; both extraction modes passed grounding
 checks. These are migration/runtime checks, not evidence of improved F1: the new
 decision outputs still require joint training and native validation before use.
-Full 54-document validation remains a release gate. It has not completed for this
-policy: concurrent diagnostic runs exceeded either their allocation cap or the
-host-memory safety reserve. Do not interpret partial document progress as an F1
-result or deploy the newly initialized decision outputs on that basis.
+The original 54-document cohort completed in both modes with the migrated,
+untrained v7 decision outputs. End-to-end counts were TP7/FP3/FN280 (F1 4.71%);
+provided-entity counts were TP99/FP27/FN188 (F1 47.94%). These are pre-training
+baselines, not evidence that the new decision outputs are ready to deploy.
 
-The separate `dre-newv7-candidate-watcher-172c12ac.service` is installed and waiting.
-It accepts only the reviewed current training invocation's natural budget completion,
-then runs the problem-document check and full native cohort before starting
-`dre-newv7-candidate-172c12ac.service`. Validation and candidate training use the
-production 80 GB allocation limit, 27 GB reserve and 2 GB additional margin,
-without overlapping the old trainer. A further restart, failed validation or changed
-input stops this sequence; no automatic deployment is configured.
+The old run was explicitly stopped at step 10,100 with its checkpoint preserved.
+The separate `dre-newv7-candidate-172c12ac.service` has started from imported best
+step 9,450; the natural-completion watcher is stopped. It preserves the source
+optimizer/loader state and remaining token endpoint, using the production 80 GB
+allocation limit, 27 GB reserve and 2 GB additional margin without overlapping
+the old trainer. No automatic deployment is configured.
+
+For subsequent training cutovers, use focused CUDA updates/extraction and a
+representative high-memory document for startup proof. Full-cohort validation
+measures model quality and should not become a redundant pre-training gate.
 
 
 ## Native validation
