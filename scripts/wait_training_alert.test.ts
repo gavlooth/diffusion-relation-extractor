@@ -70,6 +70,36 @@ describe('terminal assistant notices', () => {
     });
   }
 
+  for (const action of ['alert', 'stop', 'unverified']) {
+    test(`healthy service delivers quality ${action} without losing progress or polling again`, async () => {
+      const reason = action === 'unverified' ? 'native54 identity mismatch' : 'native54 recall below approved reference';
+      const { result, reads, sleeps } = await scenario([report('healthy', epoch, {
+        alert: true, quality_action: action, quality: { reason },
+      })]);
+      expect(result).toMatchObject({ event: 'training_alert', health: 'healthy', pid: 123,
+        step: 9600, reason: `healthy: quality_${action}: ${reason}` });
+      expect(reads).toBe(1);
+      expect(sleeps).toEqual([]);
+    });
+  }
+
+  test('a recovered latest score cannot hide an earlier quality alert in the same observer record', async () => {
+    const { result, sleeps } = await scenario([report('healthy', epoch, {
+      alert: true, quality_action: 'none', quality: { reason: 'baseline passed' },
+      quality_events: [{ action: 'alert', reason: 'earlier native54 recall was below reference' },
+        { action: 'none', reason: 'baseline passed' }],
+    })]);
+    expect(result.reason).toBe('healthy: quality_alert: earlier native54 recall was below reference');
+    expect(sleeps).toEqual([]);
+  });
+
+  test('awaiting the first qualified quality event stays silent but a suppressed stop is malformed', async () => {
+    const waiting = report('healthy', epoch, { quality_action: 'unverified', quality: { reason: 'awaiting native54' } });
+    const { reads } = await scenario([waiting, report('inactive')]);
+    expect(reads).toBe(2);
+    expect(() => parseReport(report('healthy', epoch, { quality_action: 'stop', quality: { reason: 'recall fell' } }))).toThrow();
+  });
+
   test('stale means strictly more than two intervals plus explicit 60-second grace', async () => {
     const limit = 2 * remote.intervalSeconds * 1000 + freshnessGraceMs;
     const { result, reads, sleeps } = await scenario([report('healthy', epoch - limit), report('healthy', epoch - limit)]);

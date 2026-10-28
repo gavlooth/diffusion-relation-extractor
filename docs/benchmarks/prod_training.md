@@ -2790,6 +2790,9 @@ Restart, log rotation or a later improved result cannot clear a stop.
 The observer never stops/restarts the trainer, installs itself, chooses an
 unverified rollback checkpoint or returns to GDN automatically. Enable the
 reference only with the explicitly approved new training transition.
+The session alert waiter delivers a quality alert even while service health is
+healthy, retaining the quality reason and latest completed step. A recovered
+last result does not hide an earlier alert in the same observer record.
 
 Saved native-54 tokenizer offsets give document-token p50/p90/p95/p99/max
 153/575/798/887/887; 29/54 documents exceed 128 tokens. Of 287 gold relations,
