@@ -26,12 +26,12 @@ fn config_contract_defaults_are_spec_values() {
     assert_eq!(backbone.schedule.len(), 15);
     let names: Vec<&str> = backbone.schedule.iter().map(|kind| kind.name()).collect();
     let spec_names = [
-        "local", "wavelet", "lngram", "gdn2_bidir", "swiglu",
-        "local_global_relay_sparse", "wavelet", "lngram", "gdn2_bidir", "swiglu",
-        "local_global_relay_sparse", "wavelet", "lngram", "gdn2_bidir", "swiglu",
+        "local", "wavelet", "lngram", "kron_hola_bidir", "swiglu",
+        "local_global_relay_sparse", "wavelet", "lngram", "kron_hola_bidir", "swiglu",
+        "local_global_relay_sparse", "wavelet", "lngram", "kron_hola_bidir", "swiglu",
     ];
     assert_eq!(names, spec_names);
-    assert_eq!(schedule.letters(), "LWNDFHWNDFHWNDF");
+    assert_eq!(schedule.letters(), "LWNKFHWNKFHWNKF");
     assert_eq!(STREAMS, 4, "residual_streams");
     assert_eq!(ROTATION_LOGITS, 8, "hyperconnections: oHC_SO4 (two unit quaternions from 8 logits)");
     assert_eq!(backbone.ohc.d_model, 512);
@@ -76,13 +76,12 @@ fn config_contract_defaults_are_spec_values() {
     assert_eq!(lngram.surrogate, SurrogateGradient::OneBit, "surrogate gradient (one-bit counterfactual)");
     assert_eq!(lngram.d_model, 512);
 
-    // gdn2: {bidirectional: true, heads_per_direction: 4, key_dim: 32, value_dim: 64}; the bidirectional
-    // structure and the separate decay / erase / write gates are checked on the built module in
-    // `backbone_contract`.
-    assert_eq!(backbone.gdn2.heads, 4);
-    assert_eq!(backbone.gdn2.key_dim, 32);
-    assert_eq!(backbone.gdn2.value_dim, 64);
-    assert_eq!(backbone.gdn2.d_model, 512);
+    // Both source directions use independent Kron states/projections and HOLA reads.
+    // The built module's affine gate and cache parameter shapes are checked separately.
+    assert_eq!(backbone.kron_hola.heads, 4);
+    assert_eq!(backbone.kron_hola.key_dim, 32);
+    assert_eq!(backbone.kron_hola.value_dim, 64);
+    assert_eq!(backbone.kron_hola.d_model, 512);
 
     // swiglu: {count: 3, intermediate_dim: 1024}
     assert_eq!(schedule.count(OperatorKind::SwiGlu), 3);

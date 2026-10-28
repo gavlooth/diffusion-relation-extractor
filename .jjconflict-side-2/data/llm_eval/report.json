@@ -1,0 +1,282 @@
+{
+  "model": "gpt-6-luna-task",
+  "temperature": "host default; not exposed by task interface",
+  "prompt_sha256": "e06deda31767470cce2ca7ddfecf03f132aa31cb6f5844e92f111f455343e92c",
+  "languages": [
+    "ca",
+    "el",
+    "hi",
+    "ja",
+    "ko",
+    "nl",
+    "pl",
+    "pt",
+    "ru",
+    "sv",
+    "vi"
+  ],
+  "documents": 2200,
+  "relations": 14079,
+  "batches": [
+    {
+      "path": "data/llm_eval/batches/batch_000.jsonl",
+      "documents": 100,
+      "relations": 637,
+      "sha256": "bd0ea442de84588984f78bd35cdccbaca7211e54ae95c391fd58cf7ea1f96be0"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_001.jsonl",
+      "documents": 100,
+      "relations": 587,
+      "sha256": "90634204bc3601886fbc2da307ad7979256e6d839cf2ea2653624bf138287110"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_002.jsonl",
+      "documents": 100,
+      "relations": 589,
+      "sha256": "12140bd5e302dd460fb242b73db97a83ec8fc5d6983c8f4b594e5cafc9608cfc"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_003.jsonl",
+      "documents": 100,
+      "relations": 522,
+      "sha256": "f351f81ea127a01770218c5d98f8243ebd669f3820d91eef689fd23a0377a076"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_004.jsonl",
+      "documents": 100,
+      "relations": 821,
+      "sha256": "989ea3511257d89061a694ae99c21ff759080ccead8790db747ec8e7b82e93d3"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_005.jsonl",
+      "documents": 100,
+      "relations": 917,
+      "sha256": "b649b5526a706017bcdce07f1104b9c5f02f2482ea5bb5160a56924e6a370a3b"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_006.jsonl",
+      "documents": 100,
+      "relations": 796,
+      "sha256": "6756d2f4074e679b73ceb11e5888b9d18ae1393ec83f7f46e9da34c919bd9bb4"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_007.jsonl",
+      "documents": 100,
+      "relations": 843,
+      "sha256": "515cc1e97cfbaf6f3adbb53fb837af134103efea3410e5cc90bef586f2fb4b79"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_008.jsonl",
+      "documents": 100,
+      "relations": 514,
+      "sha256": "f583174661054118186dcf19b85adc12d0f5f3244682160d16d7225f022b0cd5"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_009.jsonl",
+      "documents": 100,
+      "relations": 530,
+      "sha256": "a3159e0ef225b25ecc59ef2c165bccedb273a7c32a8a48b716e6c8083fd23d7b"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_010.jsonl",
+      "documents": 100,
+      "relations": 615,
+      "sha256": "df60b845b42b2b5fe4ca2c23e66575d4e4a2c1dc94d4c41b0f6429884badee53"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_011.jsonl",
+      "documents": 100,
+      "relations": 732,
+      "sha256": "9b19e3aa585ec0a9c83a0436668bfe6296dd4c7067273fa074f5d34f6400e810"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_012.jsonl",
+      "documents": 100,
+      "relations": 686,
+      "sha256": "f3c2d860bec2be5652e61d7ae84831d9e9e46f19cacd2f3250d2b7a273cba6ad"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_013.jsonl",
+      "documents": 100,
+      "relations": 584,
+      "sha256": "342116f0e81444e2aa8fc035ea57b910f938e971951f85d4a0a5fdfe38c6d6cd"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_014.jsonl",
+      "documents": 100,
+      "relations": 661,
+      "sha256": "72b71113bc7af6375f093242ab5dffa48a8c13e8b5ab111eb962a274974008d8"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_015.jsonl",
+      "documents": 100,
+      "relations": 654,
+      "sha256": "59471cc046ccf454c648b3722028c73c09fa4533dcc6608bdd26ef9ca1b95978"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_016.jsonl",
+      "documents": 100,
+      "relations": 538,
+      "sha256": "27d7238a2c6e3af191717d4904d89baece2a975a94c392dcd96b458917bc24a5"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_017.jsonl",
+      "documents": 100,
+      "relations": 511,
+      "sha256": "f5dc6326fa972946a142b5489881b751d5bd003e1788d23e2ef659c1459da7c7"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_018.jsonl",
+      "documents": 100,
+      "relations": 625,
+      "sha256": "e7bf4020ed3933067e99798f408e000115a5b0399e3115bb2efee8f553e8d387"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_019.jsonl",
+      "documents": 100,
+      "relations": 588,
+      "sha256": "26392b90c71df64a8917358d6d0a63a19b6bcb17503072d74730bc657eef309e"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_020.jsonl",
+      "documents": 100,
+      "relations": 556,
+      "sha256": "321de73fef01e88059a87090f5e9b846c443fa045b38342b1ac315ec14dd6ccf"
+    },
+    {
+      "path": "data/llm_eval/batches/batch_021.jsonl",
+      "documents": 100,
+      "relations": 573,
+      "sha256": "c395f79b2913ba4fe9ed49822b6e103fb9a735f1b1519efac2c6c82da4ee7ac8"
+    }
+  ],
+  "statistics": {
+    "ca": {
+      "sampled_rows": 200,
+      "supported": 934,
+      "unsupported": 290,
+      "documents": 200,
+      "documents_with_supported_relations": 197,
+      "candidate_relations": 1224,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.7630718954248366
+    },
+    "el": {
+      "sampled_rows": 200,
+      "unsupported": 321,
+      "documents": 200,
+      "documents_with_supported_relations": 198,
+      "supported": 790,
+      "candidate_relations": 1111,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.7110711071107111
+    },
+    "hi": {
+      "sampled_rows": 200,
+      "supported": 1107,
+      "unsupported": 631,
+      "documents": 200,
+      "documents_with_supported_relations": 193,
+      "candidate_relations": 1738,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.6369390103567318
+    },
+    "ja": {
+      "sampled_rows": 200,
+      "supported": 1117,
+      "documents": 200,
+      "documents_with_supported_relations": 194,
+      "unsupported": 522,
+      "candidate_relations": 1639,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.6815131177547284
+    },
+    "ko": {
+      "sampled_rows": 200,
+      "supported": 812,
+      "documents": 200,
+      "documents_with_supported_relations": 199,
+      "unsupported": 232,
+      "candidate_relations": 1044,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.7777777777777778
+    },
+    "nl": {
+      "sampled_rows": 200,
+      "unsupported": 331,
+      "supported": 1016,
+      "documents": 200,
+      "documents_with_supported_relations": 200,
+      "candidate_relations": 1347,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.7542687453600594
+    },
+    "pl": {
+      "sampled_rows": 200,
+      "supported": 1017,
+      "documents": 200,
+      "documents_with_supported_relations": 197,
+      "unsupported": 253,
+      "candidate_relations": 1270,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.8007874015748031
+    },
+    "pt": {
+      "sampled_rows": 200,
+      "supported": 993,
+      "unsupported": 322,
+      "documents": 200,
+      "documents_with_supported_relations": 199,
+      "candidate_relations": 1315,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.7551330798479088
+    },
+    "ru": {
+      "sampled_rows": 200,
+      "supported": 837,
+      "unsupported": 212,
+      "documents": 200,
+      "documents_with_supported_relations": 195,
+      "candidate_relations": 1049,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.797902764537655
+    },
+    "sv": {
+      "sampled_rows": 200,
+      "supported": 962,
+      "unsupported": 251,
+      "documents": 200,
+      "documents_with_supported_relations": 200,
+      "candidate_relations": 1213,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.7930750206100577
+    },
+    "vi": {
+      "sampled_rows": 200,
+      "supported": 774,
+      "documents": 200,
+      "documents_with_supported_relations": 195,
+      "unsupported": 355,
+      "candidate_relations": 1129,
+      "unique_documents": 200,
+      "silver_agreement_rate": 0.6855624446412755
+    }
+  },
+  "cost": {
+    "model": "gpt-6-luna-task",
+    "cost_usd": null,
+    "temperature": null,
+    "status": "not exposed by the agent task interface",
+    "judge_agents": 25,
+    "batch_judges": 22,
+    "continuations": 3,
+    "judging_window": "2026-10-14",
+    "rejudgment": "batch_000 rows 61-100 were re-judged after a position mismatch; rejected tail preserved as batch_000.rejected_rows061_100.jsonl",
+    "discarded_calibrations": "Two typesafe judge_batch decisions and two smol completion decisions were used only to investigate model routing, never included in evaluation."
+  },
+  "unique_documents": 2200,
+  "duplicate_input_rows": 0,
+  "duplicate_verdict_rows": 0,
+  "metric_note": "Support rate against sampled silver assertions, not human-gold accuracy or exhaustive true-negative annotation."
+}
