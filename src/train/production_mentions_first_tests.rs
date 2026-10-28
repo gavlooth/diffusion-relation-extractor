@@ -47,7 +47,7 @@ fn exp004_a5_partial_pairs_and_proposal_failures_remain_unknown_cpu() {
     let mut missed=supplied;missed[1].selected_alias=(0,5);
     let mut result=JointObjective::zero(&device,0);
     let targets=pair_targets(&config,&[example],&documents,&bank.plan,&missed,&mut result);
-    assert!((0..2).all(|query|targets.relation_weight(query)==0.0));assert_eq!(result.unavailable,1);
+    assert!((0..2).all(|query|targets.relation_weight(query)==0.0));assert_eq!(result.unavailable_predicted_bank_gold,1);
 }
 
 #[test]
@@ -63,7 +63,7 @@ fn exp004_a5_dropped_entity_makes_gold_unavailable_even_when_no_pair_survives_cp
     let mut result=JointObjective::zero(&device,0);
     let targets=pair_targets(&config,&[example.clone()],&documents,&plan,&supplied,&mut result);
     assert_eq!(plan.slot_count(),0);assert_eq!(targets.tensors(&device).weights.dims(),[1,0]);
-    assert_eq!(result.unavailable,example.record.relations.len());
+    assert_eq!(result.unavailable_predicted_bank_gold,example.record.relations.len());
     assert_eq!(result.supervised,0,"dropping a gold endpoint must not generate a negative relation target");
 }
 
@@ -391,8 +391,15 @@ fn forward(model:&RelationExtractor,config:&RelationExtractorConfig,example:&Pro
 
 #[test]
 fn exp004_a5_pair_rollouts_keep_second_source_row_documents_and_gradients_cpu() {
-    let device=Device::ndarray().autodiff();let (first,config,model,mut physical)=full_fixture(&device);
-    let mut second=first.clone();second.record.id="learned-policy-second-row".into();
+    let device=Device::ndarray().autodiff();let (mut first,config,model,mut physical)=full_fixture(&device);
+    let mut second=first.clone();
+    for (index,example) in [&mut first,&mut second].into_iter().enumerate() {
+        for attempt in 0..100 {
+            example.record.id=format!("learned-policy-row-{index}-{attempt}");
+            if !gold_bank_episode(example,0,17) {break;}
+        }
+        assert!(!gold_bank_episode(example,0,17),"fixture exercises predicted source-row rollouts");
+    }
     physical.placement=vec![vec![0],vec![1],vec![],vec![]];
     let objective=phase2_objective(&model,&config,&[first,second],&physical,0,17,0,0,3,2,&device).unwrap();
     assert_eq!(objective.provided_documents,0);assert_eq!(objective.proposed_documents,2);
@@ -402,6 +409,104 @@ fn exp004_a5_pair_rollouts_keep_second_source_row_documents_and_gradients_cpu() 
     assert!(any_gradient(&model.encoder,&gradients));
     assert!(any_gradient(&model.denoiser,&gradients));
     assert!(any_gradient(&model.denoiser.refinement_actions,&gradients));
+}
+
+#[test]
+fn exp004_a5_gold_episode_trains_missing_predicted_pair_from_call_zero_cpu() {
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(),"::exp004_a5_gold_episode_trains_missing_predicted_pair_from_call_zero_cpu")) {return;}
+    let device=Device::ndarray().autodiff();let (example,mut config,mut model,physical)=full_fixture(&device);
+    // Both training's sampled policy and inference's argmax choose continue in this controlled
+    // mechanism fixture, so their available pair-call windows can be compared independently.
+    let action=&mut model.denoiser.refinement_actions.relation;
+    action.weight=Param::from_tensor(Tensor::zeros(action.weight.val().dims(),&device));
+    action.bias=Some(Param::from_tensor(Tensor::from_floats([100.0f32,0.0],&device)));
+    // A one-entity resource bank cannot contain any ordered pair, regardless of mention proposals.
+    config.mentions_first.max_predicted_entities=Some(1);
+    let gold_step=(0..2).find(|&step|gold_bank_episode(&example,step,17)).unwrap();
+    let predicted=forward(&model,&config,&example,&physical,gold_step^1,0,&device);
+    assert_eq!((predicted.provided_documents,predicted.proposed_documents),(0,1));
+    assert_eq!(predicted.refinement_return_documents,vec![(0,0,example.record.source.clone(),example.record.id.clone(),false)]);
+    assert_eq!(predicted.unavailable_predicted_bank_gold,example.record.relations.len());
+    let gold=forward(&model,&config,&example,&physical,gold_step,0,&device);
+    assert_eq!((gold.provided_documents,gold.proposed_documents),(1,0));
+    assert_eq!(gold.refinement_return_documents,vec![(0,0,example.record.source.clone(),example.record.id.clone(),true)],
+        "return provenance follows the selected episode even when its source identity is unchanged");
+    assert_eq!(gold.unavailable_provided_bank_gold,0);
+    assert!(gold.joint_known_queries>0&&host(gold.joint_nll.clone())[0]>0.0);
+    let rounds=host(gold.joint_round_metrics.clone());
+    assert!(rounds[0]>0.0,"provided gold relations train on call zero, not after a span-bank transition");
+    let gradients=GradientsParams::from_grads(gold.joint_nll.backward(),&model);
+    assert!(any_gradient(&model.denoiser.relation_head,&gradients),"a missing predicted-bank pair still trains the actual relation head");
+    assert!(any_gradient(&model.denoiser.joint_circuit,&gradients),"gold bank pairs train the joint relation circuit");
+    let (_,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let mut extractor=crate::extract::Extractor::new(config.clone(),model.valid(),tokenizer,device.clone()).unwrap();
+    extractor.record_round_readouts=true;extractor.output_schema=Some(example.output_schema.clone());
+    let entities=example.record.entities.iter().map(|entity|crate::extract::EntityMentions {
+        id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|mention|crate::extract::SpanInput {
+            start_byte:mention.start,end_byte:mention.end,
+        }).collect(),
+    }).collect::<Vec<_>>();
+    let facts=crate::guidance::record_facts(&example.record);
+    let inferred=extractor.extract_mode_with_facts(&example.record.id,example.record.text.as_bytes(),Some(&entities),
+        crate::extract::ExtractionMode::ProvidedEntities,Some(&facts)).unwrap();
+    assert_eq!(inferred.refinement.rounds.first().unwrap().round,1,"provided inference also starts at zero-based pair call zero");
+    assert_eq!(inferred.refinement.rounds.len(),config.denoiser.refinement_steps);
+    assert_eq!(inferred.round_readouts.len(),config.denoiser.refinement_steps);
+    for (round,summary) in inferred.refinement.rounds.iter().enumerate() {
+        assert_eq!(rounds[round*JOINT_METRIC_WIDTH+9] as u64,summary.executed_slots,
+            "provided gold training and actual provided inference execute the same pair-call window");
+    }
+}
+
+#[test]
+fn exp004_a5_document_mix_replays_identity_and_alternates_without_duplicate_episodes_cpu() {
+    let (mut example,_)=super::super::exp004_tests::example();
+    for index in 0..16 {
+        example.record.id=format!("stable-bank-mix-{index}");
+        let selected=gold_bank_episode(&example,73,17);
+        assert_eq!(selected,gold_bank_episode(&example.clone(),73,17));
+        assert_ne!(selected,gold_bank_episode(&example,74,17),"each logical input contributes one bank mode per step and alternates modes");
+    }
+}
+
+#[test]
+fn exp004_a5_gold_metadata_keeps_native_canonical_facts_and_plans_all_pairs_cpu() {
+    let (mut example,old)=super::super::exp004_tests::example();
+    example.record.entities[0].source_id=Some("native-canonical-subject".into());
+    let supplied=gold_entity_metadata(&example,2,3);
+    let facts=crate::guidance::record_facts(&example.record);
+    for (entity,expected) in supplied.iter().zip(&facts) {
+        let actual=entity.facts.as_ref().expect("gold supplied inference features require native facts");
+        assert_eq!(entity.id,expected.id);assert_eq!(actual.id,expected.id);
+        assert_eq!(actual.canonical_id,expected.canonical_id);
+        assert!(actual.types.is_empty()&&!actual.types_complete,"native coarse types stay unknown");
+    }
+    assert_eq!(supplied[0].facts.as_ref().unwrap().canonical_id.as_deref(),Some("native-canonical-subject"));
+    let mut config=old.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(2),0).unwrap();
+    config.denoiser.source_queries.minimum=2;config.denoiser.source_queries.density_numerator=1;
+    config.denoiser.source_queries.density_denominator=4096;
+    let entity=example.record.entities[0].clone();
+    example.record.entities=(0..20).map(|id|{let mut entity=entity.clone();entity.id=id;entity}).collect();
+    let gold_step=(0..2).find(|&step|gold_bank_episode(&example,step,17)).unwrap();
+    assert_eq!(phase2_slot_count(&example,&config,gold_step,17),380,"gold planning includes all supplied ordered pairs");
+    assert_eq!(phase2_slot_count(&example,&config,gold_step^1,17),2,"predicted source-query planning remains unchanged");
+    let limits=MicrobatchLimits {row_tokens:512,row_slots:128,max_padded_tokens:4096,max_padded_slots:128,
+        length_bucket:32,max_document_tokens:4096};
+    let plans=phase2_plans(&[example],&config,&limits,gold_step,17).unwrap();
+    assert_eq!(plans.len(),1);assert_eq!(plans[0].placement.iter().flatten().count(),1);
+    assert!(plans[0].slots_per_row>=380&&plans[0].oversized_document,
+        "an individually large gold bank is isolated, never silently capped or omitted");
+}
+
+#[test]
+fn exp004_a5_nonfinite_gold_alias_utility_uses_existing_objective_recovery_cpu() {
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(),"::exp004_a5_nonfinite_gold_alias_utility_uses_existing_objective_recovery_cpu")) {return;}
+    let device=Device::ndarray().autodiff();let (example,config,mut model,physical)=full_fixture(&device);
+    model.mention_selection.alias.bias=Some(Param::from_tensor(Tensor::full([1],f32::NAN,&device)));
+    let gold_step=(0..2).find(|&step|gold_bank_episode(&example,step,17)).unwrap();
+    let objective=phase2_objective(&model,&config,&[example],&physical,gold_step,17,0,0,3,1,&device)
+        .expect("nonfinite gold utility must reach the established nonfinite objective retry path");
+    assert!(host(objective.total)[0].is_nan());
 }
 
 #[test]
@@ -669,4 +774,91 @@ fn learned_trajectory_return_counts_missing_gold_and_ignores_unknown_predictions
     let returns=source_trajectory_returns(&config,std::slice::from_ref(&example),&refs,&empty,&empty_context,&[],
         &dre_relations::commitment::CommitState::empty(1,0,&device));
     assert_eq!(returns[&(0,0)],0.0,"forming an empty bank cannot avoid missing-positive cost");
+}
+
+#[test]
+fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory_cpu() {
+    use dre_relations::refinement_action::diagnostic_action_graph;
+    struct Ids(HashSet<String>);
+    impl ModuleVisitor for Ids {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {self.0.insert(param.id.val().to_string());}
+    }
+    struct Inventory<'a> {
+        gradients:&'a GradientsParams,allowed:&'a HashSet<String>,path:Vec<String>,seen:HashSet<String>,
+        encoder:usize,denoiser:usize,circuit:usize,action:usize,
+        nonzero_encoder:usize,nonzero_denoiser:usize,nonzero_circuit:usize,nonzero_action:usize,
+        production:bool,policy:bool,
+    }
+    impl ModuleVisitor for Inventory<'_> {
+        fn enter_module(&mut self,name:&str,_container:&str){self.path.push(name.into());}
+        fn exit_module(&mut self,_name:&str,_container:&str){self.path.pop();}
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            let name=self.path.join(".");let id=param.id.val().to_string();
+            assert!(self.seen.insert(format!("{name}/{id}")),"named parameter visited twice: {name}/{id}");
+            let action=self.allowed.contains(&id);
+            assert_eq!(action,name.starts_with("denoiser.refinement_actions."),
+                "the ID allowlist must match the actual nested module path: {name}/{id}");
+            let encoder=name.starts_with("encoder.");
+            let denoiser=name.starts_with("denoiser.")&&!action;
+            let circuit=name.starts_with("denoiser.joint_circuit.");
+            self.encoder+=usize::from(encoder);self.denoiser+=usize::from(denoiser);
+            self.circuit+=usize::from(circuit);self.action+=usize::from(action);
+            let nonzero=self.gradients.get::<D>(param.id).is_some_and(|gradient| {
+                let values=host(gradient);
+                assert!(values.iter().all(|value|value.is_finite()),"nonfinite gradient: {name}/{id}");
+                values.iter().any(|&value|value!=0.0)
+            });
+            self.nonzero_encoder+=usize::from(encoder&&nonzero);
+            self.nonzero_denoiser+=usize::from(denoiser&&nonzero);
+            self.nonzero_circuit+=usize::from(circuit&&nonzero);
+            self.nonzero_action+=usize::from(action&&nonzero);
+            if self.production {
+                assert!(!nonzero||action,"action loss trained an outside parameter: {name}/{id}");
+                if self.policy&&name.contains("_baseline.") {
+                    assert!(!nonzero,"policy advantage must detach the learned baseline: {name}/{id}");
+                }
+            }
+        }
+    }
+    let device=Device::ndarray().autodiff();let (example,config,mut model,physical)=full_fixture(&device);
+    // Nonconstant fixture heads read every extractor feature; zeroing the input
+    // columns would hide the exact upstream-gradient regression being tested.
+    let actions=&mut model.denoiser.refinement_actions;
+    actions.projection.weight=Param::from_tensor(Tensor::full(actions.projection.weight.dims(),0.01,&device));
+    actions.projection.bias=Some(Param::from_tensor(Tensor::full([32],10.0,&device)));
+    for head in [&mut actions.span,&mut actions.relation] {
+        head.weight=Param::from_tensor(Tensor::from_data(
+            burn::tensor::TensorData::new((0..64).map(|index|if index%2==0 {0.01f32}else{0.02}).collect::<Vec<_>>(),[32,2]),&device));
+        head.bias=Some(Param::from_tensor(Tensor::zeros([2],&device)));
+    }
+    for head in [&mut actions.span_baseline,&mut actions.relation_baseline] {
+        head.weight=Param::from_tensor(Tensor::full([32,1],0.03,&device));
+        head.bias=Some(Param::from_tensor(Tensor::full([1],0.2,&device)));
+    }
+    let mut allowed=Ids(HashSet::new());model.denoiser.refinement_actions.visit(&mut allowed);
+    assert!(!allowed.0.is_empty());
+    let mut expected_trajectory=None;let mut expected_returns=None;
+    for (production,policy) in [(true,true),(true,false),(false,false)] {
+        let (objective,trajectory)=diagnostic_action_graph(!production,||
+            forward(&model,&config,&example,&physical,0,0,&device));
+        assert!(!trajectory.is_empty(),"the real production objective must execute sampled actions");
+        assert!(objective.refinement_returns.iter().any(|value|value.eligible_decision_count>0));
+        if let Some(expected)=&expected_trajectory {assert_eq!(&trajectory,expected);}else{expected_trajectory=Some(trajectory);}
+        if let Some(expected)=&expected_returns {assert_eq!(&objective.refinement_returns,expected);}
+        else {expected_returns=Some(objective.refinement_returns.clone());}
+        let loss=if !production {objective.refinement_action+objective.refinement_baseline}
+            else if policy {objective.refinement_action}else{objective.refinement_baseline};
+        let gradients=GradientsParams::from_grads(loss.backward(),&model);
+        let mut inventory=Inventory {gradients:&gradients,allowed:&allowed.0,path:Vec::new(),seen:HashSet::new(),
+            encoder:0,denoiser:0,circuit:0,action:0,nonzero_encoder:0,nonzero_denoiser:0,
+            nonzero_circuit:0,nonzero_action:0,production,policy};
+        model.visit(&mut inventory);
+        assert!(inventory.encoder>0&&inventory.denoiser>0&&inventory.circuit>0);
+        assert_eq!(inventory.action,allowed.0.len(),"no action parameter may escape the inventory");
+        assert!(inventory.nonzero_action>0,"the loss must train actual refinement action parameters");
+        if !production {
+            assert!(inventory.nonzero_encoder>0&&inventory.nonzero_denoiser>0&&inventory.nonzero_circuit>0,
+                "the same-weight historical graph must expose the genuine encoder/denoiser/circuit contamination");
+        }
+    }
 }

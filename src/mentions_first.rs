@@ -103,6 +103,68 @@ impl PredictedEntityBank {
     }
 }
 
+/// Supplied identities keep every usable alias and input order. Only exact alias choice is learned:
+/// the same utility, tie break, single-alias pooling and endpoints as a predicted bank.
+pub(crate) struct ProvidedEntityBank {
+    pub documents:Vec<Vec<DocumentEntities>>,
+    pub entities:Vec<crate::learned_output::ProvidedEntity>,
+    pub selection:MentionSelectionOutput,
+}
+
+pub(crate) fn provided_bank(model:&RelationExtractor,layout:&BatchLayout,context:&SourcePointerContext,
+    documents:&[SourcePointerDocument<'_>],mut entities:Vec<crate::learned_output::ProvidedEntity>)
+    ->Result<ProvidedEntityBank,MentionBankError> {
+    let mut mentions=Vec::new();let mut components=Vec::with_capacity(entities.len());
+    for entity in &entities {
+        let mut indices=Vec::new();
+        for &(raw_start,raw_end) in &entity.mentions {
+            let Some([start,end])=context.span_endpoints(entity.row,entity.document,raw_start,raw_end).into_iter().next()
+                else {continue;};
+            indices.push(mentions.len());
+            mentions.push(UnionMention {row:entity.row,document:entity.document,raw_start,raw_end,
+                token_start:start.token,token_end:end.token+1,head_score:None,retained:Vec::new(),kept:true});
+        }
+        if indices.is_empty() {return Err("provided entity has no representable source aliases".to_string().into());}
+        let byte_spans=indices.iter().map(|&index|(mentions[index].raw_start,mentions[index].raw_end)).collect();
+        components.push(LinkedEntity {row:entity.row,document:entity.document,mentions:indices,byte_spans});
+    }
+    let selection=model.mention_selection.forward(context.h_final.clone(),&mentions,components);
+    let utilities=selection.alias_logits.to_data().try_to_vec::<f32>().map_err(|error|error.to_string())?;
+    if utilities.iter().any(|value|!value.is_finite()) {return Err(MentionBankError::NonfiniteUtilities);}
+    let mut bank_documents=layout.host.documents_per_row().iter()
+        .map(|documents|vec![DocumentEntities::default();documents.len()]).collect::<Vec<_>>();
+    for (entity,group) in entities.iter_mut().zip(&selection.components) {
+        let selected=select_alias(&group.mentions,&mentions,&utilities);
+        let chosen=&mentions[selected];entity.selected_alias=(chosen.raw_start,chosen.raw_end);
+        entity.mentions.clone_from(&group.byte_spans);
+        let first=documents.iter().find(|source|source.row==entity.row&&source.document==entity.document)
+            .ok_or_else(||"provided entity source document is missing".to_string())?.first_token;
+        let inventory=&mut bank_documents[entity.row][entity.document].entities;
+        assert_eq!(inventory.len(),entity.entity,"provided identities preserve input order");
+        inventory.push(Entity::provided(vec![TokenSpan::new(chosen.token_start-first,chosen.token_end-first)]));
+    }
+    Ok(ProvidedEntityBank {documents:bank_documents,entities,selection})
+}
+
+fn select_alias(indices:&[usize],mentions:&[UnionMention],utilities:&[f32])->usize {
+    *indices.iter().max_by(|&&left,&&right|utilities[left].total_cmp(&utilities[right])
+        .then_with(||(mentions[right].raw_start,mentions[right].raw_end).cmp(&(mentions[left].raw_start,mentions[left].raw_end))))
+        .expect("entity component has a mention")
+}
+
+pub(crate) fn bank_observations(plan:&SlotPlan,context:&SourcePointerContext,supplied:&[crate::learned_output::ProvidedEntity])
+    ->Result<Vec<[Option<PointerEndpoint>;4]>,String> {
+    let mut observed=vec![[None;4];plan.batch()*plan.slots_per_row()];
+    for (row,slots) in plan.rows().iter().enumerate() {for (query,slot) in slots.iter().enumerate() {
+        let endpoints=|entity|supplied.iter().find(|entry|entry.row==row&&entry.document==slot.document&&entry.entity==entity)
+            .and_then(|entry|context.span_endpoints(row,slot.document,entry.selected_alias.0,entry.selected_alias.1).into_iter().next())
+            .ok_or_else(||"fixed bank entity has no legal exact source mention".to_string());
+        let [ss,se]=endpoints(slot.subject)?;let [os,oe]=endpoints(slot.object)?;
+        observed[row*plan.slots_per_row()+query]=[Some(ss),Some(se),Some(os),Some(oe)];
+    }}
+    Ok(observed)
+}
+
 /// Deduplicate exact document-local byte intervals; only complete coherent commitments enter.
 pub fn mention_union(context:&SourcePointerContext,documents:&[SourcePointerDocument<'_>],head:&[ScoredMention],
     commit:&CommitState,horizon:usize,current_round:usize)->Result<Vec<UnionMention>,String> {
@@ -246,9 +308,7 @@ fn selected_bank(layout:&BatchLayout,documents:&[SourcePointerDocument<'_>],mut 
         let first=documents.iter().find(|document|document.row==group.row&&document.document==group.document)
             .ok_or_else(||"linked entity document is missing".to_string())?.first_token;
         let entity=bank_documents[group.row][group.document].entities.len();
-        let selected=*group.mentions.iter().max_by(|&&left,&&right|alias_utilities[left].total_cmp(&alias_utilities[right])
-            .then_with(||(mentions[right].raw_start,mentions[right].raw_end).cmp(&(mentions[left].raw_start,mentions[left].raw_end))))
-            .expect("linked component has a mention");
+        let selected=select_alias(&group.mentions,&mentions,&alias_utilities);
         let chosen=&mentions[selected];let selected_alias=(chosen.raw_start,chosen.raw_end);
         // Pair representations and supplied endpoints both use the selected alias, not a different inventory member.
         bank_documents[group.row][group.document].entities.push(Entity::provided(vec![TokenSpan::new(chosen.token_start-first,chosen.token_end-first)]));

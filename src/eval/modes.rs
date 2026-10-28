@@ -507,7 +507,7 @@ pub fn evaluate_with_provided_steps(options:&Options,provided_steps:Option<usize
             "zero_denominator":"zero; empty slices omitted"},
         "latency":{"threads":options.threads,"total_wall_seconds":started.elapsed().as_secs_f64(),
             "document_execution":if options.threads==1{"inline_caller_thread"}else{"parallel_document_streams"},
-            "scope":"per-document extraction includes tokenization, encoder, learned refinement, grounding and batched validation readouts over cached actual rounds; source tokens counted once; mode wall excludes bootstrap; concurrent latency includes contention; cold/JIT retained"},
+            "scope":"per-document extraction includes tokenization, encoder, learned refinement, grounding and postprocessing of cached actual-round readouts; source tokens counted once; mode wall excludes bootstrap; concurrent latency includes contention; cold/JIT retained"},
         "semantics":{"scoring":"source-rated entity-pair label-set triples; unknown pairs NEVER negatives; duplicate triples deduplicated",
             "precision_limit":"unscored_positive_slots counts outputs on unknown/unmapped endpoints, NOT false positives; annotation-complete precision is not established",
             "pair_coverage":"unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",

@@ -18,7 +18,8 @@ pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
 }
 fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
     serde_json::json!({
-        "version":12,
+        "version":13,
+        "bank_training_mix_policy":crate::config::BANK_TRAINING_MIX_POLICY,
         "config":config,
         "schema":"explicit_requested_domain_before_normalization_targets_sampling_and_output",
         "proposal_identity":"source_schema_exact_subject_object_spans_call_field_episode",

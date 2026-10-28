@@ -224,6 +224,75 @@ fn trained_longer_alias_supplies_pair_endpoints_without_alias_cartesian_rows_cpu
 }
 
 #[test]
+fn provided_training_and_inference_use_learned_alias_and_one_alias_pool_cpu() {
+    let device=Device::ndarray().autodiff();device.seed(20261028);
+    let mut config=crate::RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(),"a".repeat(64),16),
+        crate::OntologyConfig::synthetic());
+    config.encoder.backbone.lngram.routes=1;config.encoder.backbone.lngram.bits_per_route=2;
+    config.encoder.backbone.lngram.memory_dim=2;config.encoder.backbone.swiglu.d_ff=8;
+    let mut model=config.init(&device).unwrap();let hidden=config.denoiser.hidden;
+    let width=crate::mention_selection::MENTION_SELECTION_WIDTH;
+    let input=3*hidden+crate::mention_selection::MENTION_EVIDENCE;
+    let mut projection=vec![0.0f32;input*width];projection[0]=1.0;
+    model.mention_selection.projection.weight=Param::from_tensor(Tensor::from_data(TensorData::new(projection,[input,width]),&device));
+    model.mention_selection.projection.bias=Some(Param::from_tensor(Tensor::zeros([width],&device)));
+    let mut utility=vec![0.0f32;width];utility[0]=1.0;
+    model.mention_selection.alias.weight=Param::from_tensor(Tensor::from_data(TensorData::new(utility,[width,1]),&device));
+    model.mention_selection.alias.bias=Some(Param::from_tensor(Tensor::zeros([1],&device)));
+    let layout=BatchLayout::new(dre_core::DocumentLayout::one_document_per_row(&[3],3),&device);
+    let bootstrap=SlotPlan::queries(&layout.host,&[vec![0]]).unwrap();
+    let documents=[SourcePointerDocument {row:0,document:0,first_token:0,text:"Al Alice B",token_offsets:&[(0,2),(3,8),(9,10)]}];
+    let mut values=vec![0.0;3*hidden];values[hidden]=2.0;values[2*hidden]=-2.0;
+    let source=Tensor::from_data(TensorData::new(values,[1,3,hidden]),&device);
+    let context=SourcePointerContext::new(&bootstrap,source.clone(),&documents,model.denoiser.pointer_head.none.val()).unwrap();
+    let metadata=vec![
+        crate::learned_output::ProvidedEntity {row:0,document:0,entity:0,id:"native-subject".into(),
+            mentions:vec![(0,2),(3,8)],selected_alias:(0,0),facts:None},
+        crate::learned_output::ProvidedEntity {row:0,document:0,entity:1,id:"native-object".into(),
+            mentions:vec![(9,10)],selected_alias:(0,0),facts:None},
+    ];
+    let training=provided_bank(&model,&layout,&context,&documents,metadata.clone()).unwrap();
+    let inference=provided_bank(&model.valid(),&layout,&context,&documents,metadata.clone()).unwrap();
+    for bank in [&training,&inference] {
+        assert_eq!(bank.entities[0].id,"native-subject");
+        assert_eq!(bank.entities[0].mentions,vec![(0,2),(3,8)]);
+        assert_eq!(bank.entities[0].selected_alias,(3,8),"learned utility must beat the first legal alias");
+        assert_eq!(bank.documents[0][0].entities[0].mentions,vec![TokenSpan::new(1,2)],
+            "pair pooling excludes every unselected alias without deleting the supplied inventory");
+    }
+    let train_plan=SlotPlan::new(&layout.host,&training.documents,&Candidates::AllOrderedPairs).unwrap();
+    let infer_plan=SlotPlan::new(&layout.host,&inference.documents,&Candidates::AllOrderedPairs).unwrap();
+    assert_eq!(train_plan.slot_count(),2);assert_eq!(infer_plan.slot_count(),2);
+    let train_context=context.for_plan(&train_plan).unwrap();let infer_context=context.for_plan(&infer_plan).unwrap();
+    let train_observed=bank_observations(&train_plan,&train_context,&training.entities).unwrap();
+    let infer_observed=bank_observations(&infer_plan,&infer_context,&inference.entities).unwrap();
+    assert_eq!(train_observed,infer_observed);
+    assert_eq!(train_context.coherent_span(0,0,train_observed[0][0].unwrap(),train_observed[0][1].unwrap()),Some((3,8)));
+    let train_features=model.pairs.forward(source.clone(),&train_plan.tensors(&device));
+    let infer_features=model.valid().pairs.forward(source.clone(),&infer_plan.tensors(&device));
+    assert_eq!(train_features.entities.to_data(),infer_features.entities.to_data());
+    assert_eq!(train_features.pairs.to_data(),infer_features.pairs.to_data());
+    let mut all_aliases=training.documents.clone();
+    all_aliases[0][0].entities[0]=Entity::provided(vec![TokenSpan::new(0,1),TokenSpan::new(1,2)]);
+    let all_plan=SlotPlan::new(&layout.host,&all_aliases,&Candidates::AllOrderedPairs).unwrap();
+    let all_features=model.valid().pairs.forward(source,&all_plan.tensors(&device));
+    assert_ne!(train_features.entities.to_data(),all_features.entities.to_data(),
+        "the downstream pair encoder must actually consume the single-selected-alias pool");
+    let mut partial=metadata.clone();partial[0].mentions.insert(0,(100,101));
+    let usable=provided_bank(&model,&layout,&context,&documents,partial.clone()).unwrap();
+    assert_eq!(usable.entities[0].selected_alias,(3,8),
+        "unrepresentable aliases do not replace learned ranking of the remaining legal aliases");
+    assert_eq!(usable.entities[0].mentions,vec![(0,2),(3,8)],"every usable supplied alias survives in the internal bank");
+    assert_eq!(usable.selection.components[0].mentions.len(),2);
+    assert_eq!(usable.selection.alias_logits.dims(),[3]);
+    partial[0].mentions=vec![(100,101)];
+    assert!(provided_bank(&model,&layout,&context,&documents,partial).is_err(),"only an entity with no usable alias is unavailable");
+    model.mention_selection.alias.bias=Some(Param::from_tensor(Tensor::full([1],f32::NAN,&device)));
+    assert!(matches!(provided_bank(&model,&layout,&context,&documents,metadata),
+        Err(MentionBankError::NonfiniteUtilities)),"nonfinite utility is not converted into an alias fallback");
+}
+
+#[test]
 fn selection_scores_receive_source_gradients_and_dirty_unknown_scores_are_excluded_cpu() {
     let device=Device::ndarray().autodiff();let (_,context,mentions,links,source)=utility_fixture(&device);
     let groups=link_groups(&links,&[0.0,0.0,0.0]).entities;

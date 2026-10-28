@@ -10,13 +10,29 @@ pub const SELECTION_EMBEDDING:usize=32;
 pub const ADMISSION_FEATURES:usize=3*SELECTION_EMBEDDING+GROUP_FEATURES;
 pub const ADMISSION_OUTPUTS:usize=5;
 pub const REPRESENTATIVE_FEATURES:usize=24;
+/// The complete v6 prefix includes its historical max-posterior summary in the last
+/// scalar column. Retain it for exact imports; it does not identify the selected label.
+pub fn representative_v6_feature_width(hidden:usize,relations:usize)->usize {3*hidden+relations+REPRESENTATIVE_FEATURES}
+/// Append the selected native-label onehot [R], then the selected posterior [1].
+pub fn representative_feature_width(hidden:usize,relations:usize)->usize {representative_v6_feature_width(hidden,relations)+relations+1}
+/// Expand weight or optimizer-moment input axis 0 without changing the v6 prefix.
+pub fn expand_representative_v6_input(value:Tensor<2>,hidden:usize,relations:usize)->Tensor<2> {
+    let [inputs,outputs]=value.dims();assert_eq!(inputs,representative_v6_feature_width(hidden,relations));
+    let zeros=Tensor::zeros([relations+1,outputs],(&value.device(),value.dtype()));
+    Tensor::cat(vec![value,zeros],0)
+}
 #[derive(Module,Debug)]
 pub struct OutputSelection {pub projection:Linear,pub admission:Linear,pub representative:Linear}
 impl OutputSelection {
     pub fn new(hidden:usize,relations:usize,device:&Device)->Self {
+        let mut representative=LinearConfig::new(representative_v6_feature_width(hidden,relations),1).init(device);
+        representative.weight=representative.weight.map(|value|{
+            let trainable=value.is_require_grad();
+            expand_representative_v6_input(value,hidden,relations).detach().set_require_grad(trainable)
+        });
         Self {projection:LinearConfig::new(LEARNED_OUTPUT_WIDTH,SELECTION_EMBEDDING-1).init(device),
             admission:LinearConfig::new(ADMISSION_FEATURES,ADMISSION_OUTPUTS).init(device),
-            representative:LinearConfig::new(3*hidden+relations+REPRESENTATIVE_FEATURES,1).init(device)}
+            representative}
     }
     fn embeddings(&self,duplicate:&DuplicateFactDetector,base:Tensor<2>)->Tensor<2>{
         let source=duplicate.unary_representation(base);
@@ -128,9 +144,10 @@ fn indices(values:impl IntoIterator<Item=usize>,device:&Device)->Tensor<1,Int>{
 }
 fn utility_input(inputs:&SelectionInputs<'_>,indices:Tensor<1,Int>,probabilities:Vec<f32>)->Tensor<2> {
     let fact=inputs.fact.select(indices.clone());let rows=probabilities.len();let device=inputs.base.device();
-    let relation=fact.relation_probabilities.clone().max_dim(1);
+    let legacy_max_posterior=fact.relation_probabilities.clone().max_dim(1);
     let scalar=Tensor::cat(vec![tensor(probabilities,rows,1,&device),fact.span_probabilities,fact.none_probabilities,
-        fact.byte_probabilities,fact.entropies,fact.geometry,relation],1);
+        fact.byte_probabilities,fact.entropies,fact.geometry,legacy_max_posterior,
+        fact.selected_relation,fact.selected_relation_probability],1);
     let scalar=if device.is_autodiff(){scalar.inner().autodiff()}else{scalar};
     Tensor::cat(vec![inputs.base.clone().select(0,indices),scalar],1)
 }

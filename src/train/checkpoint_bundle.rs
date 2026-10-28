@@ -131,6 +131,7 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
         ("refinement_updates", "ten_call_budget_learned_document_layout_and_query_commitment"),
         ("learned_output_policy", config.learned_output_policy.as_str()),
+        ("bank_training_mix_policy",if config.is_a5(){crate::config::BANK_TRAINING_MIX_POLICY}else{"diagnostic_source_query_episodes"}),
     ]
     .into_iter()
     .map(|(key, value)| (key.to_string(), value.to_string()))

@@ -518,13 +518,18 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
     let role_indices=int(owner_indices.iter().flat_map(|&index|[gpu_index(2*index,2*plan.slot_count()),
         gpu_index(2*index+1,2*plan.slot_count())]).collect(),2*plan.slot_count(),&device);
     let select_roles=|value:Tensor<2>,width:usize|value.select(0,role_indices.clone()).reshape([n,width*2]);
+    let selected_labels=int(rows.iter().map(|row|gpu_index(row.positive_label,r)).collect(),r,&device).reshape([n,1]);
+    let selected_relation_probability=relation.clone().gather(1,selected_labels.clone());
+    let selected_relation=Tensor::<1,Int>::arange(0..r as i64,&device).reshape([1,r]).expand([n,r])
+        .equal(selected_labels.expand([n,r])).float();
     let fact=FactOutputFeatures{query_hidden,relation_probabilities:relation,
         span_probabilities:select_roles(boundary.selected_probability.clone().unsqueeze_dim(1),1),
         none_probabilities:select_roles(boundary.none_probability.clone().unsqueeze_dim(1),1),
         byte_probabilities:select_roles(boundary.selected_byte_probability.clone(),2),
         entropies:Tensor::cat(vec![relation_entropy,select_roles(boundary.entropies.clone().unsqueeze_dim(1),1),
             token_entropies,select_roles(boundary.selected_byte_entropies.clone(),2)],1),
-        local_energy:compact(local,r),energy_terms:compact(terms,5),geometry:matrix(geometry,n,3,&device)};
+        local_energy:compact(local,r),energy_terms:compact(terms,5),geometry:matrix(geometry,n,3,&device),
+        selected_relation,selected_relation_probability};
     let link_batch=if let Some(chain)=chain{chain.link_batch.clone()}
         else{Arc::new(prepare_link_batch(inventory,mention_selection)?)};
     let fact_locations:Vec<_>=rows.iter().map(|fact|{
@@ -558,12 +563,13 @@ pub const DEBUG_INVALID_FACT_INPUTS_ENV:&str="DRE_DEBUG_INVALID_FACT_INPUTS";
 
 fn fact_input_diagnostic(features:&FactOutputFeatures,failed_row:usize)->serde_json::Value{
     use serde_json::json;
-    let mut groups=Vec::with_capacity(9);
+    let mut groups=Vec::with_capacity(11);
     for (name,tensor) in [
         ("query_hidden",&features.query_hidden),("relation_probabilities",&features.relation_probabilities),
         ("span_probabilities",&features.span_probabilities),("none_probabilities",&features.none_probabilities),
         ("byte_probabilities",&features.byte_probabilities),("entropies",&features.entropies),
         ("local_energy",&features.local_energy),("energy_terms",&features.energy_terms),("geometry",&features.geometry),
+        ("selected_relation",&features.selected_relation),("selected_relation_probability",&features.selected_relation_probability),
     ]{
         let [rows,width]=tensor.dims();
         let values=match tensor.to_data().try_to_vec_as::<f32>(){
@@ -1297,9 +1303,11 @@ mod probability_error_tests{
             span_probabilities:matrix(vec![1.0;4],2,2,&device),none_probabilities:matrix(vec![0.0;4],2,2,&device),
             byte_probabilities:matrix(vec![1.0;8],2,4,&device),entropies:matrix(vec![0.0;22],2,11,&device),
             local_energy:matrix(vec![0.0,0.0,0.0,1.0,f32::NAN,2.0],2,3,&device),
-            energy_terms:matrix(vec![0.0;10],2,5,&device),geometry:matrix(vec![0.0;6],2,3,&device)};
+            energy_terms:matrix(vec![0.0;10],2,5,&device),geometry:matrix(vec![0.0;6],2,3,&device),
+            selected_relation:matrix(vec![0.0,1.0,0.0].repeat(2),2,3,&device),
+            selected_relation_probability:matrix(vec![0.0;2],2,1,&device)};
         let report=fact_input_diagnostic(&features,1);
-        assert_eq!(report["groups"].as_array().unwrap().len(),9);
+        assert_eq!(report["groups"].as_array().unwrap().len(),11);
         assert_eq!(report["first_invalid_input"]["group"],"local_energy");
         assert_eq!(report["first_invalid_input"]["dimensions"],serde_json::json!([2,3]));
         assert_eq!(report["first_invalid_input"]["location"]["row"],1);

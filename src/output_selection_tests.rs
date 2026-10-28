@@ -7,7 +7,9 @@ fn features(rows:usize,device:&Device)->FactOutputFeatures{
     let zeros=|width|Tensor::<2>::zeros([rows,width],device);
     FactOutputFeatures{query_hidden:zeros(2),relation_probabilities:tensor(vec![0.0,0.6,0.4].repeat(rows),rows,3,device),
         span_probabilities:Tensor::ones([rows,2],device),none_probabilities:zeros(2),byte_probabilities:Tensor::ones([rows,4],device),
-        entropies:zeros(11),local_energy:zeros(3),energy_terms:zeros(5),geometry:zeros(3)}
+        entropies:zeros(11),local_energy:zeros(3),energy_terms:zeros(5),geometry:zeros(3),
+        selected_relation:tensor(vec![0.0,1.0,0.0].repeat(rows),rows,3,device),
+        selected_relation_probability:Tensor::full([rows,1],0.6,device)}
 }
 fn fixed_policy(device:&Device,subject_agreement:bool)->(OutputSelection,DuplicateFactDetector){
     let mut policy=OutputSelection::new(2,3,device);let mut duplicate=DuplicateFactDetector::new(2,3,device);
@@ -15,7 +17,7 @@ fn fixed_policy(device:&Device,subject_agreement:bool)->(OutputSelection,Duplica
     if subject_agreement{weights[(3*SELECTION_EMBEDDING+1)*ADMISSION_OUTPUTS+3]=10.0;}
     policy.admission.weight=Param::from_tensor(tensor(weights,ADMISSION_FEATURES,ADMISSION_OUTPUTS,device));
     policy.admission.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,0.0,0.0,if subject_agreement{-5.0}else{1.0},0.0],device)));
-    policy.representative.weight=Param::from_tensor(Tensor::zeros([9+REPRESENTATIVE_FEATURES,1],device));
+    policy.representative.weight=Param::from_tensor(Tensor::zeros([representative_feature_width(2,3),1],device));
     policy.representative.bias=Some(Param::from_tensor(Tensor::zeros([1],device)));
     duplicate.output.weight=Param::from_tensor(Tensor::zeros([LEARNED_OUTPUT_WIDTH,1],device));
     duplicate.output.bias=Some(Param::from_tensor(Tensor::full([1],20.0,device)));
@@ -76,8 +78,9 @@ fn admission_uses_the_entire_group_not_a_positive_edge_to_its_last_member(){
 #[test]
 fn representative_utility_can_keep_better_grounding_over_fact_only_winner(){
     let device=Device::ndarray();let (mut policy,duplicate)=fixed_policy(&device,false);
-    let mut weights=vec![0.0;9+REPRESENTATIVE_FEATURES];weights[2]=4.0;weights[9]=1.0;
-    policy.representative.weight=Param::from_tensor(tensor(weights,9+REPRESENTATIVE_FEATURES,1,&device));
+    let width=representative_feature_width(2,3);
+    let mut weights=vec![0.0;width];weights[2]=4.0;weights[9]=1.0;
+    policy.representative.weight=Param::from_tensor(tensor(weights,width,1,&device));
     // Subject source representation is a utility feature; Fact still accepts both facts.
     let mut values=vec![0.0;18];values[2]=1.0;
     let base=tensor(values,2,9,&device);let fact=features(2,&device);
@@ -173,4 +176,54 @@ fn grouped_prefix_cache_preserves_forward_values_and_source_mean_gradients(){
     for (row,expected) in [0.5,1.0,0.5,0.0].into_iter().enumerate(){
         assert!(gradient[row*SELECTION_EMBEDDING..(row+1)*SELECTION_EMBEDDING].iter().all(|&actual|(actual-expected).abs()<1e-6));
     }
+}
+
+#[test]
+fn selected_native_label_and_its_posterior_drive_actual_representative_utility(){
+    let device=Device::ndarray().autodiff();let (mut policy,duplicate)=fixed_policy(&device,false);
+    let prefix=representative_v6_feature_width(2,3);let width=representative_feature_width(2,3);
+    let mut weights=vec![0.0;width];weights[prefix+1]=2.0;weights[prefix+2]=-3.0;weights[prefix+3]=5.0;
+    policy.representative.weight=Param::from_tensor(tensor(weights,width,1,&device));
+    let base=Tensor::zeros([2,9],&device).require_grad();let mut fact=features(2,&device);
+    // Both rows have the same global argmax (label 1), energy and geometry. Row 1
+    // nevertheless judges selected label 2 with its own posterior, not max=0.6.
+    fact.selected_relation=tensor(vec![0.0,1.0,0.0,0.0,0.0,1.0],2,3,&device).require_grad();
+    fact.selected_relation_probability=tensor(vec![0.6,0.4],2,1,&device).require_grad();
+    let locations=[fact_location((0,4),0),Some(FactLocation{relation:2,..fact_location((0,4),1).unwrap()})];
+    let source=[SourceTarget{subject:Some(0),object:Some(1),valid:Some(true)};2];
+    let result=select_outputs(&policy,&duplicate,SelectionInputs{base:&base,fact:&fact,locations:&locations,
+        entity_ids:&[[Some(0),Some(1)];2],probabilities:&[0.8;2],eligible:&[true;2],accepted:&[true;2]},Some(&source)).unwrap();
+    let logits=Tensor::cat(result.loss.logits,0);
+    assert_eq!(logits.to_data().try_to_vec_as::<f32>().unwrap(),vec![5.0,-1.0],
+        "the actual utility must use selected identity plus selected, not maximum, posterior");
+    let gradients=result.loss.targets.prepare(&device).bce(logits).backward();
+    let weight_gradient=policy.representative.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+    assert!(weight_gradient[prefix+1]!=0.0&&weight_gradient[prefix+2]!=0.0&&weight_gradient[prefix+3]!=0.0);
+    assert!(fact.selected_relation.grad(&gradients).is_none());assert!(fact.selected_relation_probability.grad(&gradients).is_none());
+}
+
+#[test]
+fn representative_v6_zero_expansion_preserves_forward_and_new_columns_can_learn(){
+    let device=Device::ndarray().autodiff();let policy=OutputSelection::new(2,3,&device);
+    let prefix=representative_v6_feature_width(2,3);let width=representative_feature_width(2,3);
+    let weight=policy.representative.weight.val();
+    assert!(weight.clone().slice([prefix..width]).to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
+    let mut legacy=policy.representative.clone();
+    legacy.weight=Param::from_tensor(weight.slice([0..prefix]));
+    let base=tensor((0..18).map(|index|index as f32/19.0-0.3).collect(),2,9,&device);
+    let fact=features(2,&device);let locations=[fact_location((0,4),0),fact_location((0,4),1)];
+    let inputs=SelectionInputs{base:&base,fact:&fact,locations:&locations,entity_ids:&[[Some(0),Some(1)];2],
+        probabilities:&[0.7;2],eligible:&[true;2],accepted:&[true;2]};
+    let packed=utility_input(&inputs,indices(0..2,&device),vec![0.7;2]);
+    let actual=policy.representative.forward(packed.clone());
+    let expected=legacy.forward(packed.slice([0..2,0..prefix]));
+    assert_eq!(actual.to_data().try_to_vec_as::<f32>().unwrap(),expected.to_data().try_to_vec_as::<f32>().unwrap());
+    let gradients=actual.sum().backward();
+    let gradient=policy.representative.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+    assert!(gradient[prefix+1]!=0.0&&gradient[prefix+3]!=0.0,"zero input columns remain trainable");
+    // The same expansion used for weights also preserves nonzero Adam history exactly.
+    let moment=tensor((0..prefix).map(|index|index as f32/17.0).collect(),prefix,1,&device);
+    let expanded=expand_representative_v6_input(moment.clone(),2,3).to_data().try_to_vec_as::<f32>().unwrap();
+    assert_eq!(&expanded[..prefix],moment.to_data().try_to_vec_as::<f32>().unwrap());
+    assert_eq!(&expanded[prefix..],&[0.0;4]);
 }
