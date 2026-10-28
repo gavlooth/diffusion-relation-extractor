@@ -12,14 +12,17 @@ pub const CALIBRATION_FORMAT_VERSION:u32=5;
 
 
 /// Fingerprint the complete posterior policy, not only the model bytes. The version also binds
-/// non-configurable inference conventions (full-source boundary queries and deterministic reranking).
+/// non-configurable inference conventions (source queries, exact joint sampling and hard-factor projection).
 pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
     sha256_hex(&sha256(&serde_json::to_vec(&posterior_policy(config)).expect("posterior policy serializes")))
 }
 fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
     serde_json::json!({
-        "version":14,
+        "version":15,
         "bank_training_mix_policy":crate::config::BANK_TRAINING_MIX_POLICY,
+        "circuit_policy":crate::config::CIRCUIT_POLICY,
+        "mixer_policy":crate::config::MIXER_POLICY,
+        "query_graph":"same_document_known_entity_sharing_or_self",
         "config":config,
         "schema":"explicit_requested_domain_before_normalization_targets_sampling_and_output",
         "proposal_identity":"source_schema_exact_subject_object_spans_call_field_episode",
@@ -49,7 +52,7 @@ fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
             "same_entity":"trained_alias_equivalence",
             "grounding":"selected_raw_spans_are_members_of_referenced_entity_groups"
         },
-        "guidance":"mandatory_hard_rules_then_trained_energy_without_foreign_schema_labels"
+        "guidance":"hard_factors_then_learned_fact_utility_with_optional_energy_features"
     })
 }
 

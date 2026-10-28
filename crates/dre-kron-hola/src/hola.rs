@@ -4,9 +4,11 @@
 //! kernels/hola.rs. Unlike its physical execution chunks, these logical chunks
 //! start at each document boundary. Source features are immutable; only original
 //! positions are cached. The recurrence's numerical tile is not a HOLA span.
+//! Mutable state initialized from folded literals or compile-time dimensions is
+//! explicitly promoted to runtime scalars for CubeCL's dynamic control flow.
 use std::ops::Range;
 use burn::prelude::*;
-use burn::tensor::{DType, TensorData};
+use burn::tensor::{DType, Tensor, TensorData};
 use burn::backend::{TensorMetadata, ops::FloatTensorOps, wgpu::{CubeBackend, CubeTensor}};
 use burn::cubecl::prelude::*;
 use cubecl::frontend::Tensor as View;
@@ -136,7 +138,7 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
         if lane < capacity { next[lane] = -1.0f32; }
         let mut i = lane;
         while i < capacity + span {
-            let mut p = -1.0f32;
+            let mut p: f32 = f32::new(-1.0);
             if i < capacity { p = cache[i]; }
             else {
                 let t = first + i - capacity;
@@ -169,7 +171,7 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
                             j += 1;
                         }
                     }
-                    let mut j = capacity;
+                    let mut j: usize = capacity.runtime();
                     while j < capacity + span {
                         if positions[j] >= 0.0f32 && earlier(priorities[j], positions[j], priorities[i], p) {
                             rank += 1;
@@ -202,7 +204,7 @@ fn source(schedule: &View<f32>, map: &View<f32>, b: usize, t: usize, h: usize,
     let first = metadata(map, b, t, 0) as usize;
     let end = metadata(map, b, t, 1) as usize;
     let snapshot = metadata(map, b, t, 2);
-    let mut p = -1.0f32;
+    let mut p: f32 = f32::new(-1.0);
     if slot < capacity {
         if snapshot >= 0.0f32 { p = schedule[(snapshot as usize * heads + h) * capacity + slot]; }
     } else {
@@ -241,7 +243,7 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     while i < capacity + span {
         let p = source(schedule, map, b, t, h, heads, i, capacity);
         positions[i] = p;
-        let mut score = -3.402823466e38f32;
+        let mut score: f32 = f32::new(-3.402823466e38);
         if valid && p >= 0.0f32 { score = logit(q, k, b, t, p as usize, h); }
         probabilities[i] = score;
         maximum = f32::max(maximum, score);
@@ -249,7 +251,7 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     }
     reduction[lane] = maximum;
     sync_cube();
-    let mut stride = V / 2;
+    let mut stride: usize = (V / 2).runtime();
     while stride > 0 {
         if lane < stride { reduction[lane] = f32::max(reduction[lane], reduction[lane + stride]); }
         sync_cube(); stride /= 2;
@@ -311,7 +313,7 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
     if valid { delta = upstream[ix(upstream, b, t, h, lane)] * output[token * V + lane]; }
     reduction[lane] = delta;
     sync_cube();
-    let mut stride = V / 2;
+    let mut stride: usize = (V / 2).runtime();
     while stride > 0 {
         if lane < stride { reduction[lane] += reduction[lane + stride]; }
         sync_cube(); stride /= 2;
@@ -410,7 +412,7 @@ fn sink_backward_kernel(auxiliary: &View<f32>, sink_gradient: &mut View<f32>) {
     let mut reduction = Shared::<[f32]>::new_slice(V);
     reduction[lane] = result;
     sync_cube();
-    let mut stride = V / 2;
+    let mut stride: usize = (V / 2).runtime();
     while stride > 0 {
         if lane < stride { reduction[lane] += reduction[lane + stride]; }
         sync_cube(); stride /= 2;
@@ -428,7 +430,7 @@ fn check_tensor(tensor: &CubeTensor, reference: &CubeTensor) {
     assert_eq!(tensor.device, reference.device, "HOLA inputs must share a device");
     checked_elements(tensor.meta.shape().as_slice());
     let mut span = 1usize;
-    for (&d, &s) in tensor.meta.shape().as_slice().iter().zip(tensor.meta.strides()) {
+    for (&d, &s) in tensor.meta.shape().as_slice().iter().zip(tensor.meta.strides().iter()) {
         assert!(s <= u32::MAX as usize, "HOLA stride exceeds 32-bit addressing");
         span = d.saturating_sub(1).checked_mul(s).and_then(|offset| span.checked_add(offset)).expect("HOLA address overflow");
     }

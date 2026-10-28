@@ -2493,7 +2493,7 @@ dependencies = [
  "dre-attention",
  "dre-core",
  "dre-encoder",
- "dre-gdn2",
+ "dre-kron-hola",
  "dre-relations",
  "dre-text",
  "dre-wavelet",
@@ -2620,7 +2620,7 @@ dependencies = [
  "burn",
  "dre-attention",
  "dre-core",
- "dre-gdn2",
+ "dre-kron-hola",
  "dre-lngram",
  "dre-ohc",
  "dre-wavelet",
@@ -2643,6 +2643,16 @@ version = "0.1.0"
 dependencies = [
  "burn",
  "burn-cubecl",
+ "dre-core",
+]
+
+[[package]]
+name = "dre-kron-hola"
+version = "0.1.0"
+dependencies = [
+ "burn",
+ "burn-cubecl",
+ "cubecl",
  "dre-core",
 ]
 

@@ -636,7 +636,7 @@ fn encode_observed(
     });
     device.sync().map_err(|error| format!("profile readout sync: {error:?}"))?;
     stages.push(json!({"stage":"final_readout","seconds":previous.elapsed().as_secs_f64()}));
-    Ok((encoded, Some(json!({"rows":layout.host.batch(),"tokens_per_row":layout.host.tokens(),"precision":config.encoder.precision,"gdn_scan":config.encoder.backbone.gdn2.scan,"stages":stages,"semantics":"synchronized_forward_only; excludes_backward; synchronization_changes_fusion"}))))
+    Ok((encoded, Some(json!({"rows":layout.host.batch(),"tokens_per_row":layout.host.tokens(),"precision":config.encoder.precision,"mixer_policy":config.mixer_policy,"stages":stages,"semantics":"synchronized_forward_only; excludes_backward; synchronization_changes_fusion"}))))
 }
 
 
@@ -803,7 +803,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let native=source_config["model"]==crate::config::A5_MODEL
             ||options.trial&&source_config["model"]==crate::config::DIAGNOSTIC_MODEL;
         if !native {
-            return Err("native resume requires the current A5 policy (or a trial diagnostic bundle); prepare v6 with explicit --import-v6 into a new output".into());
+            return Err("native resume requires the current Kron-HOLA v10 policy (or a trial diagnostic bundle); prepare native v9 with explicit --import-v9 into a new output".into());
         }
         let mut bundle=load_bundle(&latest,&device).map_err(|error|error.to_string())?;
         let mut state=read_resume(&latest).map_err(|error|error.to_string())?;
@@ -1463,7 +1463,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "optimizer_and_pending_backward_seconds":optimizer_seconds,"data_mix":loader.realized_mix()});
         step_metrics["refinement_action_loss"]=json!(action_losses[0]);
         step_metrics["refinement_baseline_loss"]=json!(action_losses[1]);
-        step_metrics["refinement_measured_seconds"]=json!(refinement_compute);
+        step_metrics["refinement_compute"]=json!(refinement_compute);
         step_metrics["refinement_reward_components"]=json!(action_return_observations);
         step_metrics["refinement_reward_statistics"]=gradient_diagnostics::return_statistics(&action_return_components);
         step_metrics["selection_has_gradient"]=json!({"mention":selection_gradients[0],"output":selection_gradients[1],"refinement":selection_gradients[2]});

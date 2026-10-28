@@ -444,10 +444,8 @@ fn production_component_gradient_replay() -> Result<(), String> {
     model.pairs = pair_parameters_for_phase(model.pairs,2);
     if reward_only {model=model.no_grad();}
     let config = bundle.config;
-    let mut optimizer: Option<ModuleOptimizer> = update.then(|| AdamWConfig::new()
-        .with_beta_1(config.train.optimizer.beta_1 as f32).with_beta_2(config.train.optimizer.beta_2 as f32)
-        .with_epsilon(config.train.optimizer.epsilon as f32).with_weight_decay(config.train.optimizer.weight_decay as f32)
-        .init().load(weights.join(OPTIMIZER_FILE)).unwrap());
+    let mut optimizer: Option<ModuleOptimizer> = update.then(|| production_optimizer(&config.train.optimizer)
+        .load(weights.join(OPTIMIZER_FILE)).unwrap());
     let mut matched = 0;
     for offset in 0..steps {
         let before=loader.as_ref().map(|loader|loader.snapshot());
@@ -550,9 +548,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
         let graph=if original {"original_attached_sum"}else{"detached_policy_sum_document_baseline_mean"};
         for component in components.split(',') {
             let mut profile_optimizer=if profile_optimizer {
-                Some(AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32)
-                    .with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32)
-                    .with_weight_decay(config.train.optimizer.weight_decay as f32).init()
+                Some(production_optimizer(&config.train.optimizer)
                     .load(weights.join(OPTIMIZER_FILE)).unwrap())
             } else {None};
             dre_core::profile::memory_phase("replay_repeat_begin",&device,||json!({
