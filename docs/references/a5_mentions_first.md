@@ -17,7 +17,15 @@ moments, and initializes new selection modules with zero new representative colu
 Old-policy calibration/selection values are not reused. Corrected actions detach
 their inputs and average losses per document; the declared1:1 gold/predicted mix
 uses the same learned single-alias pool as provided inference.
-[`PLAN.md` section0.6](../../PLAN.md#06-execution-plan-remove-the-conflicting-policies)
+
+Fixed-weight full-model CPU replay confirms that the detached action losses train
+only `denoiser.refinement_actions`, while all supervised component gradients remain
+unchanged. Source-rated document F1 minus the existing compute penalty remains the
+reward: measured predicted-bank quality has more variance than the penalty, but
+most sampled predicted-bank documents still have zero quality reward. This is a
+sparse training signal, not evidence of improved extraction F1. CUDA verification,
+launch approval, fresh training and native/held-out quality comparisons remain pending.
+See [`PLAN.md` section0.6](../../PLAN.md#06-execution-plan-remove-the-conflicting-policies)
 for implementation and quality gates and [README](../../README.md#extraction-and-grounded-outputs)
 for current execution/API details.
 
