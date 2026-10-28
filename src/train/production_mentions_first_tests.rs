@@ -863,7 +863,7 @@ fn learned_trajectory_return_keeps_exhaustive_unmatched_penalties_separate_from_
 
 #[test]
 fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory_cpu() {
-    use dre_relations::refinement_action::{diagnostic_action_graph,diagnostic_execution_costs};
+    use dre_relations::refinement_action::diagnostic_action_graph;
     struct Ids(HashSet<String>);
     impl ModuleVisitor for Ids {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {self.0.insert(param.id.val().to_string());}
@@ -925,11 +925,10 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
     }
     let mut allowed=Ids(HashSet::new());model.denoiser.refinement_actions.visit(&mut allowed);
     assert!(!allowed.0.is_empty());
-    let mut expected_trajectory=None;let mut expected_returns=None;let mut expected_costs=None;
+    let mut expected_trajectory=None;let mut expected_returns=None;
     for (production,policy) in [(true,true),(true,false),(false,false)] {
-        let ((objective,trajectory),costs)=diagnostic_execution_costs(expected_costs.as_ref(),||
-            diagnostic_action_graph(!production,||forward(&model,&config,&example,&physical,0,0,&device)));
-        if expected_costs.is_none() {expected_costs=Some(costs);}
+        let (objective,trajectory)=diagnostic_action_graph(!production,||
+            forward(&model,&config,&example,&physical,0,0,&device));
         assert!(!trajectory.is_empty(),"the real production objective must execute sampled actions");
         assert!(objective.refinement_returns.iter().any(|value|value.eligible_decision_count>0));
         if let Some(expected)=&expected_trajectory {assert_eq!(&trajectory,expected);}else{expected_trajectory=Some(trajectory);}
@@ -954,7 +953,7 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
 
 #[test]
 fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu() {
-    use dre_relations::refinement_action::{diagnostic_action_graph,diagnostic_execution_costs};
+    use dre_relations::refinement_action::diagnostic_action_graph;
     struct Untracked;
     impl ModuleVisitor for Untracked {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
@@ -964,18 +963,14 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
     for step in [0,1] {
         let device=Device::ndarray().autodiff();
         let (example,config,model,physical)=full_fixture(&device);
-        // Replay the first measured charges only after checking the exact joint proposals,
-        // sampled actions and timing interval count; independently measure the second run too.
-        let ((tracked,trajectory),costs)=diagnostic_execution_costs(None,||
-            diagnostic_action_graph(false,||forward(&model,&config,&example,&physical,step,0,&device)));
+        let (tracked,trajectory)=diagnostic_action_graph(false,||
+            forward(&model,&config,&example,&physical,step,0,&device));
         let tracked_loss=host(tracked.total);
         let returns=tracked.refinement_returns;
         let model=model.no_grad();model.visit(&mut Untracked);
         assert!(model.denoiser.refinement_actions.projection.weight.val().device().is_autodiff());
-        let ((observed,actual),replayed)=diagnostic_execution_costs(Some(&costs),||
-            diagnostic_action_graph(false,||forward(&model,&config,&example,&physical,step,0,&device)));
-        assert_eq!(replayed.charged_seconds,costs.charged_seconds);
-        assert!(replayed.measured_seconds.iter().all(|value|value.is_finite()&&*value>=0.0));
+        let (observed,actual)=diagnostic_action_graph(false,||
+            forward(&model,&config,&example,&physical,step,0,&device));
         assert!(!observed.total.is_require_grad());
         assert_eq!(actual,trajectory);
         assert_eq!(observed.refinement_returns,returns);

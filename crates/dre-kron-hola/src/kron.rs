@@ -4,6 +4,8 @@
 //! `erase` and `write` are sigmoid-activated affine gates, including their
 //! learned per-head biases. The shared mixer projections apply those biases;
 //! this recurrence consumes the gates directly and returns their VJPs.
+//! Input views retain their strides; newly allocated gradient outputs use dense
+//! `[B,T,H,C]` indexing without borrowing mutable tensors through `ix`.
 use burn::backend::{TensorMetadata, ops::FloatTensorOps};
 use burn::{prelude::Shape, tensor::DType};
 use burn_cubecl::{CubeBackend, tensor::CubeTensor};
@@ -44,6 +46,9 @@ fn forward_kernel(
     let heads = q.shape(2);
     let chunks = (time + chunk - 1) / chunk;
     let output_len = q.shape(0) * time * heads * V;
+    let packed_stride = packed.stride(0);
+    let checkpoint_stride = checkpoint.stride(0);
+    let auxiliary_stride = auxiliary.stride(0);
     let mut state = Array::<f32>::new(K);
     let mut reduction = Shared::<[f32]>::new_slice(V * 2);
     let mut i = 0usize;
@@ -56,7 +61,7 @@ fn forward_kernel(
         if t % chunk == 0 {
             i = 0;
             while i < K {
-                checkpoint[(((head * chunks + t / chunk) * K + i) * V + j) * checkpoint.stride(0)] = state[i];
+                checkpoint[(((head * chunks + t / chunk) * K + i) * V + j) * checkpoint_stride] = state[i];
                 i += 1;
             }
         }
@@ -111,13 +116,13 @@ fn forward_kernel(
             }
         }
         let token = (b * time + t) * heads + h;
-        packed[(token * V + j) * packed.stride(0)] = output / f32::sqrt(K as f32);
+        packed[(token * V + j) * packed_stride] = output / f32::sqrt(K as f32);
         if j == 0 {
-            auxiliary[(token * 4) * auxiliary.stride(0)] = correction;
-            auxiliary[(token * 4 + 1) * auxiliary.stride(0)] = p;
-            auxiliary[(token * 4 + 2) * auxiliary.stride(0)] = key_norm;
-            auxiliary[(token * 4 + 3) * auxiliary.stride(0)] = value_norm;
-            packed[(output_len + token) * packed.stride(0)] = f32::abs(correction) * key_norm * value_norm;
+            auxiliary[(token * 4) * auxiliary_stride] = correction;
+            auxiliary[(token * 4 + 1) * auxiliary_stride] = p;
+            auxiliary[(token * 4 + 2) * auxiliary_stride] = key_norm;
+            auxiliary[(token * 4 + 3) * auxiliary_stride] = value_norm;
+            packed[(output_len + token) * packed_stride] = f32::abs(correction) * key_norm * value_norm;
         }
         t += 1;
     }
@@ -155,6 +160,7 @@ fn backward_kernel(
     let heads = q.shape(2);
     let chunks = (time + chunk - 1) / chunk;
     let output_len = q.shape(0) * time * heads * V;
+    let replay_stride = replay.stride(0);
     let mut state = Array::<f32>::new(K);
     let mut adjoint = Array::<f32>::new(K);
     let mut scalar = Shared::<[f32]>::new_slice(V);
@@ -183,7 +189,7 @@ fn backward_kernel(
             i = 0;
             while i < K {
                 // This value column is read and written by this invocation only.
-                replay[(((head * chunk + r) * K + i) * V + j) * replay.stride(0)] = state[i];
+                replay[(((head * chunk + r) * K + i) * V + j) * replay_stride] = state[i];
                 if active {
                     let bar = if restarting {
                         0.0f32
@@ -257,7 +263,7 @@ fn backward_kernel(
                 if active {
                     let key = k[ix(k, b, t, h, i)];
                     let decay = alpha[ix(alpha, b, t, h, i)];
-                    let previous = replay[(((head * chunk + r) * K + i) * V + j) * replay.stride(0)];
+                    let previous = replay[(((head * chunk + r) * K + i) * V + j) * replay_stride];
                     let bar = if restarting { 0.0f32 } else { decay * previous };
                     query_grad = (bar + correction * key * value) * dy;
                     key_grad = correction * adjoint[i] * value - beta * dr * bar * value;
@@ -289,18 +295,20 @@ fn backward_kernel(
                 stride /= 2;
             }
             if j < K {
-                dq[ix(dq, b, t, h, j)] = channels[j * V];
+                let key_index = token * K + j;
+                dq[key_index] = channels[j * V];
                 let mut direct = 0.0f32;
                 if active {
                     direct = key_score_scale * k[ix(k, b, t, h, j)];
                 }
-                dk[ix(dk, b, t, h, j)] = channels[(K + j) * V] + direct;
-                da[ix(da, b, t, h, j)] = channels[(2 * K + j) * V];
+                dk[key_index] = channels[(K + j) * V] + direct;
+                da[key_index] = channels[(2 * K + j) * V];
             }
-            dv[ix(dv, b, t, h, j)] = value_grad + value_score_scale * value;
+            let value_index = token * V + j;
+            dv[value_index] = value_grad + value_score_scale * value;
             if j == 0 {
-                de[ix(de, b, t, h, 0)] = -dr * p;
-                dw[ix(dw, b, t, h, 0)] = dr;
+                de[token] = -dr * p;
+                dw[token] = dr;
             }
             // All lanes must finish reading scalar/channel reductions before reuse.
             sync_cube();

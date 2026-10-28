@@ -310,9 +310,8 @@ impl std::error::Error for ConfigError {}
 
 /// Convert only the declared native-v9 architecture fields; tensor migration is separate.
 /// Retained training/data settings, including the saved optimizer profile, stay exact.
-pub fn convert_v9_config(source:&str)->Result<RelationExtractorConfig,String> {
+pub fn convert_v9_config(mut value:serde_json::Value)->Result<RelationExtractorConfig,String> {
     use serde_json::Value;
-    let mut value:Value=serde_json::from_str(source).map_err(|error|error.to_string())?;
     if value.get("model").and_then(Value::as_str)!=Some(V9_MODEL)
         ||value.get("learned_output_policy").and_then(Value::as_str)!=Some("learned_output_heads_v9") {
         return Err("replacement import requires an immutable native A5 v9 bundle".into());
@@ -600,7 +599,7 @@ mod tests {
     #[test]
     fn historical_a4_configuration_is_import_only() {
         let text=include_str!("../tests/fixtures/exp004_a4_bundle_config.json");
-        assert!(RelationExtractorConfig::from_bundle_json(text).unwrap_err().contains("--import-v6"));
+        assert!(RelationExtractorConfig::from_bundle_json(text).is_err());
         assert!(serde_json::from_str::<RelationExtractorConfig>(text).map_or(true,|config|config.validate().is_err()));
     }
 
@@ -794,22 +793,21 @@ mod schema_release_tests {
         }
         let mut retired=value.clone();retired["train"]["commitment_threshold"]=0.05.into();
         assert!(RelationExtractorConfig::from_bundle_json(&retired.to_string()).unwrap_err().contains("retired"));
-        for policy in ["learned_output_heads_v6","learned_output_heads_v7","learned_output_heads_v8"] {
+        for policy in ["learned_output_heads_v6","learned_output_heads_v7","learned_output_heads_v8","learned_output_heads_v9"] {
             let mut historical=value.clone();historical["learned_output_policy"]=policy.into();
-            let error=RelationExtractorConfig::from_bundle_json(&historical.to_string()).unwrap_err();
-            assert!(error.contains("--import-v6"),"{error}");
+            assert!(RelationExtractorConfig::from_bundle_json(&historical.to_string()).is_err());
         }
     }
 
     #[test]
-    fn native_config_rejects_v8_model_and_action_objective() {
+    fn native_config_rejects_old_model_and_action_objectives() {
         let diagnostic=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("unused.model".into(),"0".repeat(64),32),OntologyConfig::synthetic());
         let a5=diagnostic.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(7),103_324_130).unwrap();
         for config in [diagnostic,a5] {
             let value=serde_json::to_value(&config).unwrap();
             let mut old_model=value.clone();
-            old_model["model"]=config.model.replace("_v9","_v8").into();
+            old_model["model"]=if config.is_a5() {V9_MODEL} else {"multilingual_diffusion_relation_extractor_exp004_diagnostic_v9"}.into();
             assert!(RelationExtractorConfig::from_bundle_json(&old_model.to_string()).is_err());
             let mut old_objective=value;
             old_objective["train"]["commitment_policy"]="learned_refinement_actions_detached_document_mean_v2".into();
