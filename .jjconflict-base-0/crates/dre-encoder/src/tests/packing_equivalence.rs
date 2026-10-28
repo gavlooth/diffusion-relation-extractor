@@ -182,3 +182,71 @@ fn exp004_encoder_empty_row_document_padding_helpers_cpu() {
             "source IDs present only in padding cannot train vocabulary row {id}");
     }
 }
+
+/// Actual A5 source encoder with nontrivial HOLA history in every K block.
+/// The shorter logical span keeps this gate small while crossing multiple cache
+/// boundaries at different packed offsets; logical256 visibility has separate layer coverage.
+fn kron_hola_encoder_gate(device: burn::prelude::Device) {
+    use super::parameter_gradients;
+    use crate::OperatorKind;
+    let config = EncoderConfig::new()
+        .with_max_tokens(10)
+        .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(23).with_embedding_dim(8))
+        .with_backbone(Backbone15Config::new()
+            .with_lngram(LngramConfig::new().with_routes(2).with_bits_per_route(2).with_memory_dim(2)
+                .with_table_initializer(Initializer::Normal { mean: 0.0, std: 0.2 }))
+            .with_kron_hola(dre_kron_hola::BidirKronHolaConfig::new().with_local_span(3).with_cache_capacity(2)))
+        .grow_a4().unwrap();
+    let encoder = config.init(&device).unwrap();
+    assert_eq!(encoder.backbone.schedule().iter().filter(|&&kind| kind==OperatorKind::KronHola).count(),5);
+    let packed_ids = ids_tensor(&[1,2,3,4,5,6,7,8,9,22], [1,10], &device);
+    let separate_ids = ids_tensor(&[1,2,3,4,5,22,22,22,22,22,6,7,8,9,22,22,22,22,22,22], [2,10], &device);
+    let before = host_ids(&packed_ids);
+    let packed_layout = layout(vec![vec![5,4]],10,&device);
+    let separate_layout = layout(vec![vec![5],vec![4]],10,&device);
+    let packed = encoder.forward(&packed_ids,&packed_layout);
+    let separate = encoder.forward(&separate_ids,&separate_layout);
+    assert_eq!(host_ids(&packed_ids),before,"Kron/HOLA cannot mutate known source IDs");
+    for (name,a,b) in [("early",packed.h_early.clone(),separate.h_early),
+        ("final",packed.h_final.clone(),separate.h_final)] {
+        let a=host(a); let b=host(b);
+        assert_close(&format!("Kron A5 {name} first document"),&a[..5*512],&b[..5*512],1.0);
+        assert_close(&format!("Kron A5 {name} offset document"),&a[5*512..9*512],&b[10*512..14*512],1.0);
+        assert!(a[9*512..].iter().all(|&x|x==0.0));
+        assert!(b[5*512..10*512].iter().chain(&b[14*512..]).all(|&x|x==0.0));
+    }
+    let changed_ids=ids_tensor(&[10,11,12,13,14,6,7,8,9,22],[1,10],&device);
+    let changed=encoder.forward(&changed_ids,&packed_layout);
+    let reference=host(packed.h_final.clone());
+    let changed=host(changed.h_final);
+    assert!(reference[..5*512].iter().zip(&changed[..5*512]).any(|(a,b)|(a-b).abs()>1e-6));
+    assert_close("source encoder cannot leak changed document into neighbor",
+        &changed[5*512..9*512],&reference[5*512..9*512],1.0);
+    let upstream: Vec<_>=(0..10*512).map(|i|((i*7+1) as f64*0.031).sin()).collect();
+    let loss=(packed.h_early*tensor(&upstream,[1,10,512],&device)).sum()
+        +(packed.h_final*tensor(&upstream,[1,10,512],&device)).sum();
+    let gradients=parameter_gradients(&encoder,&loss.backward());
+    for (index,kind) in encoder.backbone.schedule().iter().enumerate() {
+        if *kind!=OperatorKind::KronHola {continue;}
+        for direction in ["forward","reverse"] {
+            for leaf in ["cache.q_norm.gamma","cache.k_norm.gamma","cache.gate","cache.sink","q_conv","erase.bias","write.bias"] {
+                let path=format!("backbone.stages.{index}.operator.KronHolaBidir.{direction}.{leaf}");
+                let gradient=gradients.iter().find(|g|g.path==path).unwrap_or_else(||panic!("missing {path}"));
+                let (norm,zero)=gradient.norm.unwrap_or_else(||panic!("disconnected {path}"));
+                assert!(norm.is_finite() && !zero,"{path} must receive a live actual-encoder gradient");
+            }
+        }
+    }
+}
+
+#[test]
+fn kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_cpu() {
+    kron_hola_encoder_gate(burn::prelude::Device::ndarray().autodiff());
+}
+
+#[test]
+#[ignore = "requires DRE_TEST_GPU=1 and a supported GPU"]
+fn kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    kron_hola_encoder_gate(gpu_device().autodiff());
+}

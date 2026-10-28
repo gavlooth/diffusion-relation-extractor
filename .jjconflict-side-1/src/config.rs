@@ -16,15 +16,17 @@ use dre_text::{Ontology, OverlayError};
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
 /// One integrated schema, refinement, mention and output-selection release.
-pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v9";
-pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9";
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v10";
+pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_kron_hola_v10";
+pub const MIXER_POLICY: &str = "kron_hola_bidirectional_clean_source_v1";
+pub const V9_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9";
 pub const JOINT_WEIGHTING_POLICY: &str = "a5_uniform_round_joint_nll_v1";
-pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_fixed_scale_measured_cost_v3";
+pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3";
 pub const CIRCUIT_POLICY: &str = "shared_hmm_group_width2_unrestricted_leaf_odds_v2";
 pub const BANK_TRAINING_MIX_POLICY: &str = "gold_predicted_document_1_to_1_source_identity_v1";
 pub const PROPOSAL_RNG_POLICY: &str = "codpula_joint_sample_logical_pair_round_field_v2";
 pub const PROPOSAL_SEED_POLICY: &str = "document_schema_span_or_logical_pair_global_call_field_episode_v2";
-pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v9";
+pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_kron_hola_diagnostic_v10";
 
 /// Recorded mention capacity and training inventory for the learned selection policy.
 #[derive(Config, Debug)]
@@ -212,8 +214,11 @@ pub struct TrainConfig {
     /// Declared training cost weight, never an inference acceptance threshold.
     #[config(default = 0.01)]
     pub refinement_compute_weight: f64,
+    /// Fixed coefficient on the complete eligible policy trajectory score sum, divided by logical documents.
+    /// Never normalize policy scores by the realized decision count; stopping is learned.
     #[config(default = 1.0)]
     pub refinement_action_loss_weight: f64,
+    /// Baseline MSE alone averages eligible non-cap decisions per document before logical-document scaling.
     #[config(default = 0.5)]
     pub refinement_baseline_loss_weight: f64,
     #[config(default = "PROPOSAL_RNG_POLICY.to_string()")]
@@ -267,6 +272,8 @@ pub struct RelationExtractorConfig {
     pub model: String,
     #[config(default = "LEARNED_OUTPUT_POLICY.to_string()")]
     pub learned_output_policy: String,
+    #[config(default = "MIXER_POLICY.to_string()")]
+    pub mixer_policy: String,
     #[config(default = "None")]
     pub mention_head: Option<dre_relations::mention_head::MentionHeadConfig>,
     #[config(default = "MentionFirstConfig::new()")]
@@ -301,16 +308,95 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+/// Convert only the declared native-v9 architecture fields; tensor migration is separate.
+/// Retained training/data settings, including the saved optimizer profile, stay exact.
+pub fn convert_v9_config(source:&str)->Result<RelationExtractorConfig,String> {
+    use serde_json::Value;
+    let mut value:Value=serde_json::from_str(source).map_err(|error|error.to_string())?;
+    if value.get("model").and_then(Value::as_str)!=Some(V9_MODEL)
+        ||value.get("learned_output_policy").and_then(Value::as_str)!=Some("learned_output_heads_v9") {
+        return Err("replacement import requires an immutable native A5 v9 bundle".into());
+    }
+    if value.pointer("/train/commitment_policy").and_then(Value::as_str)!=Some(COMMITMENT_POLICY) {
+        return Err("replacement import requires the live full-policy-sum v9 objective, not measured-cost or horizon scaling".into());
+    }
+    if value.pointer("/train/optimizer/lngram_tables_reference_rule").and_then(Value::as_bool).is_none() {
+        return Err("v9 must record its retained optimizer profile explicitly".into());
+    }
+    if value.pointer("/denoiser/circuit_states").and_then(Value::as_u64)!=Some(64)
+        ||value.pointer("/denoiser/circuit_leaf_bound").and_then(Value::as_f64)!=Some(8.0) {
+        return Err("replacement import requires the declared K64/c8 v9 circuit source schema".into());
+    }
+    let depth=value.pointer("/encoder/backbone/schedule").and_then(Value::as_array)
+        .ok_or("v9 encoder schedule is missing")?.len();
+    if depth!=20 {return Err("replacement import requires the twenty-block A5 source".into());}
+    fn replacement(old:&Value,depth:usize)->Result<Value,String> {
+        for (key,expected) in [("d_model",512),("heads",4),("key_dim",32),("value_dim",64)] {
+            if old.get(key).and_then(Value::as_u64)!=Some(expected) {
+                return Err(format!("unsupported v9 mixer {key}"));
+            }
+        }
+        let mut config=dre_kron_hola::BidirKronHolaConfig::new().with_encoder_depth(depth);
+        config.precision=serde_json::from_value(old.get("precision").cloned().ok_or("v9 mixer precision is missing")?)
+            .map_err(|error|error.to_string())?;
+        serde_json::to_value(config).map_err(|error|error.to_string())
+    }
+    let backbone=value.pointer_mut("/encoder/backbone").and_then(Value::as_object_mut)
+        .ok_or("v9 backbone configuration is missing")?;
+    if backbone.contains_key("kron_hola") {return Err("v9 source already contains a foreign mixer schema".into());}
+    let old=backbone.remove("gdn2").ok_or("v9 shared mixer configuration is missing")?;
+    backbone.insert("kron_hola".into(),replacement(&old,depth)?);
+    let schedule=backbone.get_mut("schedule").and_then(Value::as_array_mut).ok_or("v9 schedule is missing")?;
+    let mut replaced=Vec::new();
+    for (index,kind) in schedule.iter_mut().enumerate() {
+        if kind.as_str()==Some("Gdn2") {*kind="KronHola".into();replaced.push(index);}
+    }
+    if replaced!=[3,8,10,15,17] {return Err("v9 mixer positions differ from its declared A5 schedule".into());}
+    let blocks=backbone.get_mut("block_configs").and_then(Value::as_array_mut)
+        .ok_or("v9 must record its explicit grown block configurations")?;
+    if blocks.len()!=depth {return Err("v9 block configurations do not match its schedule".into());}
+    for (index,block) in blocks.iter_mut().enumerate() {
+        let block=block.as_object_mut().ok_or("invalid v9 block configuration")?;
+        if replaced.contains(&index) {
+            if block.len()!=1 {return Err("v9 mixer block has undeclared configuration fields".into());}
+            let old=block.remove("Gdn2").ok_or("v9 mixer block does not match its schedule")?;
+            block.insert("KronHolaBidir".into(),replacement(&old,depth)?);
+        }else if block.contains_key("Gdn2") {
+            return Err("unscheduled v9 mixer block".into());
+        }
+    }
+    value["model"]=A5_MODEL.into();value["learned_output_policy"]=LEARNED_OUTPUT_POLICY.into();
+    value["mixer_policy"]=MIXER_POLICY.into();
+    value.get_mut("denoiser").and_then(Value::as_object_mut).ok_or("missing v9 denoiser")?.remove("circuit_leaf_bound");
+    value.get_mut("guidance").and_then(Value::as_object_mut).ok_or("missing v9 guidance")?.remove("energy_rerank_candidates");
+    let config=RelationExtractorConfig::from_bundle_json(&value.to_string())?;
+    if serde_json::to_value(&config).map_err(|error|error.to_string())?!=value {
+        return Err("v9 configuration contains undeclared or omitted fields; refusing implicit default conversion".into());
+    }
+    Ok(config)
+}
+
 impl RelationExtractorConfig {
     pub fn is_a5(&self)->bool {
         self.model==A5_MODEL
+    }
+
+    /// Source/target names for explicit migration; every target mixer is fresh.
+    pub fn mixer_replacement_prefixes(&self)->Vec<(String,String)> {
+        self.encoder.backbone.schedule.0.iter().enumerate().filter_map(|(index,kind)|
+            (*kind==dre_encoder::OperatorKind::KronHola).then(||(
+                format!("encoder.backbone.stages.{index}.operator.Gdn2."),
+                format!("encoder.backbone.stages.{index}.operator.KronHolaBidir.")))).collect()
     }
 
     /// Historical semantics are import-only, never silently initialized at native load.
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
         let value:serde_json::Value=serde_json::from_str(text).map_err(|error|error.to_string())?;
         if value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires learned_output_heads_v9; prepare v6 through explicit --import-v6 into a new directory, never silently resume v7 or v8".into());
+            return Err("native loading requires learned_output_heads_v10; use explicit --import-v9 from an immutable live-policy v9 bundle into a new directory".into());
+        }
+        if value.get("mixer_policy").and_then(serde_json::Value::as_str)!=Some(MIXER_POLICY) {
+            return Err("native configuration requires the bidirectional source Kron-HOLA mixer policy".into());
         }
         for field in ["schema_policy", "output_schemas", "default_output_schema"] {
             if value.get(field).is_none() { return Err(format!("native configuration requires {field}")); }
@@ -386,7 +472,10 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
         }
         if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
-            return Err(ConfigError::Train("native architecture requires learned_output_heads_v9; historical sources require explicit import".into()));
+            return Err(ConfigError::Train("native architecture requires learned_output_heads_v10; v9 requires explicit --import-v9".into()));
+        }
+        if self.mixer_policy != MIXER_POLICY {
+            return Err(ConfigError::Train("unsupported recurrent mixer policy".into()));
         }
         if a5!=self.mention_head.is_some() {
             return Err(ConfigError::Train("A5 requires a mention head; the nongrown diagnostic must not contain one".into()));
@@ -705,8 +794,27 @@ mod schema_release_tests {
         }
         let mut retired=value.clone();retired["train"]["commitment_threshold"]=0.05.into();
         assert!(RelationExtractorConfig::from_bundle_json(&retired.to_string()).unwrap_err().contains("retired"));
-        let mut historical=value;historical["learned_output_policy"]="learned_output_heads_v6".into();
-        assert!(RelationExtractorConfig::from_bundle_json(&historical.to_string()).unwrap_err().contains("--import-v6"));
+        for policy in ["learned_output_heads_v6","learned_output_heads_v7","learned_output_heads_v8"] {
+            let mut historical=value.clone();historical["learned_output_policy"]=policy.into();
+            let error=RelationExtractorConfig::from_bundle_json(&historical.to_string()).unwrap_err();
+            assert!(error.contains("--import-v6"),"{error}");
+        }
+    }
+
+    #[test]
+    fn native_config_rejects_v8_model_and_action_objective() {
+        let diagnostic=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("unused.model".into(),"0".repeat(64),32),OntologyConfig::synthetic());
+        let a5=diagnostic.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(7),103_324_130).unwrap();
+        for config in [diagnostic,a5] {
+            let value=serde_json::to_value(&config).unwrap();
+            let mut old_model=value.clone();
+            old_model["model"]=config.model.replace("_v9","_v8").into();
+            assert!(RelationExtractorConfig::from_bundle_json(&old_model.to_string()).is_err());
+            let mut old_objective=value;
+            old_objective["train"]["commitment_policy"]="learned_refinement_actions_detached_document_mean_v2".into();
+            assert!(RelationExtractorConfig::from_bundle_json(&old_objective.to_string()).unwrap_err().contains("commitment"));
+        }
     }
 
     #[test]

@@ -26,8 +26,8 @@ pub enum OperatorKind {
     Wavelet,
     /// `N`: Lngram latent n-gram memory (spec §3.3).
     Lngram,
-    /// `D`: bidirectional channel-wise GDN-2 (spec §3.4).
-    Gdn2,
+    /// `K`: bidirectional KronLSTM + HOLA over immutable source features.
+    KronHola,
     /// `F`: standalone SwiGLU (spec §3.5).
     SwiGlu,
     /// `H`: local attention plus 16 global relay positions (correction §2).
@@ -40,7 +40,7 @@ impl OperatorKind {
         OperatorKind::LocalAttention,
         OperatorKind::Wavelet,
         OperatorKind::Lngram,
-        OperatorKind::Gdn2,
+        OperatorKind::KronHola,
         OperatorKind::SwiGlu,
         OperatorKind::LocalGlobalRelaySparse,
     ];
@@ -51,7 +51,7 @@ impl OperatorKind {
             OperatorKind::LocalAttention => 'L',
             OperatorKind::Wavelet => 'W',
             OperatorKind::Lngram => 'N',
-            OperatorKind::Gdn2 => 'D',
+            OperatorKind::KronHola => 'K',
             OperatorKind::SwiGlu => 'F',
             OperatorKind::LocalGlobalRelaySparse => 'H',
         }
@@ -63,23 +63,23 @@ impl OperatorKind {
             OperatorKind::LocalAttention => "local",
             OperatorKind::Wavelet => "wavelet",
             OperatorKind::Lngram => "lngram",
-            OperatorKind::Gdn2 => "gdn2_bidir",
+            OperatorKind::KronHola => "kron_hola_bidir",
             OperatorKind::SwiGlu => "swiglu",
             OperatorKind::LocalGlobalRelaySparse => "local_global_relay_sparse",
         }
     }
 }
 
-/// The corrected schedule `[L,W,N,D,F,H,W,N,D,F,H,W,N,D,F]`.
+/// The native schedule `[L,W,N,K,F,H,W,N,K,F,H,W,N,K,F]`.
 pub fn spec_schedule() -> Vec<OperatorKind> {
-    use OperatorKind::{Gdn2 as D, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
-    vec![L, W, N, D, F, H, W, N, D, F, H, W, N, D, F]
+    use OperatorKind::{KronHola as K, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
+    vec![L, W, N, K, F, H, W, N, K, F, H, W, N, K, F]
 }
 
-/// A5: `L W N D F | H W N D F | D H | H W N D F | D H F_2048`.
+/// A5: `L W N K F | H W N K F | K H | H W N K F | K H F_2048`.
 pub fn a5_schedule() -> Vec<OperatorKind> {
-    use OperatorKind::{Gdn2 as D, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
-    vec![L, W, N, D, F, H, W, N, D, F, D, H, H, W, N, D, F, D, H, F]
+    use OperatorKind::{KronHola as K, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
+    vec![L, W, N, K, F, H, W, N, K, F, K, H, H, W, N, K, F, K, H, F]
 }
 
 /// Reason a schedule is refused.
@@ -115,7 +115,7 @@ impl fmt::Display for ScheduleError {
                 write!(f, "schedule has {count} blocks; A4 requires {STAGE_COUNT}, A5 requires {A5_BLOCK_COUNT}")
             }
             ScheduleError::Order(letters) => {
-                write!(f, "schedule {letters} differs from A4 LWNDFHWNDFHWNDF and A5 LWNDFHWNDFDHHWNDFDHF")
+                write!(f, "schedule {letters} differs from A4 LWNKFHWNKFHWNKF and A5 LWNKFHWNKFKHHWNKFKHF")
             }
         }
     }

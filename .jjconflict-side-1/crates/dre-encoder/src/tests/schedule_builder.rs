@@ -4,34 +4,34 @@ use burn::prelude::Device;
 
 use crate::{Backbone15Config, EncoderConfig, EncoderConfigError, OperatorKind, Schedule, ScheduleError, spec_schedule};
 
-use OperatorKind::{Gdn2 as D, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
+use OperatorKind::{KronHola as K, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
 
 #[test]
 fn schedule_builder_accepts_the_spec_schedule() {
     let schedule = Schedule::new(&spec_schedule()).expect("spec schedule");
-    assert_eq!(schedule.letters(), "LWNDFHWNDFHWNDF");
+    assert_eq!(schedule.letters(), "LWNKFHWNKFHWNKF");
     assert_eq!(schedule.kinds().len(), 15);
     assert_eq!(schedule.kinds()[0], L, "stage 1 has no relay input");
     assert_eq!(schedule.kinds()[5], H, "stage 6 is relay sparse attention");
     assert_eq!(schedule.kinds()[10], H, "stage 11 is relay sparse attention");
     assert_eq!(schedule.count(L), 1);
     assert_eq!(schedule.count(H), 2);
-    for kind in [W, N, D, F] {
+    for kind in [W, N, K, F] {
         assert_eq!(schedule.count(kind), 3, "{kind:?}");
     }
 }
 
 #[test]
 fn schedule_builder_refuses_missing_operator_kinds() {
-    let without_gdn2: Vec<OperatorKind> = spec_schedule().into_iter().filter(|&kind| kind != D).collect();
-    let error = Schedule::new(&without_gdn2).unwrap_err();
-    assert_eq!(error, ScheduleError::MissingKinds(vec![D]));
+    let without_kron: Vec<OperatorKind> = spec_schedule().into_iter().filter(|&kind| kind != K).collect();
+    let error = Schedule::new(&without_kron).unwrap_err();
+    assert_eq!(error, ScheduleError::MissingKinds(vec![K]));
     let message = error.to_string();
     println!("{message}");
-    assert!(message.contains("D (Gdn2)"), "the error names the missing kind: {message}");
+    assert!(message.contains("K (KronHola)"), "the error names the missing kind: {message}");
 
     let only_three_kinds: Vec<OperatorKind> = (0..5).flat_map(|_| [L, W, N]).collect();
-    assert_eq!(Schedule::new(&only_three_kinds).unwrap_err(), ScheduleError::MissingKinds(vec![D, F, H]));
+    assert_eq!(Schedule::new(&only_three_kinds).unwrap_err(), ScheduleError::MissingKinds(vec![K, F, H]));
     assert_eq!(Schedule::new(&[]).unwrap_err(), ScheduleError::MissingKinds(OperatorKind::ALL.to_vec()));
 }
 
@@ -54,7 +54,7 @@ fn schedule_builder_refuses_other_lngram_and_swiglu_counts() {
     without_local[0] = F;
     assert_eq!(Schedule::new(&without_local).unwrap_err(), ScheduleError::MissingKinds(vec![L]));
 
-    // Six SwiGLUs is refused even though every kind is still present: two wavelet and one GDN-2 operator become F.
+    // Six SwiGLUs is refused even though every kind remains: two wavelets and one Kron operator become F.
     let mut six_swiglu = spec_schedule();
     for index in [6, 8, 11] {
         six_swiglu[index] = F;
@@ -71,12 +71,12 @@ fn schedule_builder_refuses_other_lngram_and_swiglu_counts() {
 #[test]
 fn schedule_builder_refuses_other_stage_counts_and_orders() {
     let mut longer = spec_schedule();
-    longer.extend([L, W, D]);
+    longer.extend([L, W, K]);
     assert_eq!(Schedule::new(&longer).unwrap_err(), ScheduleError::StageCount(18));
 
     let mut swapped = spec_schedule();
     swapped.swap(0, 1);
-    assert_eq!(Schedule::new(&swapped).unwrap_err(), ScheduleError::Order("WLNDFHWNDFHWNDF".to_string()));
+    assert_eq!(Schedule::new(&swapped).unwrap_err(), ScheduleError::Order("WLNKFHWNKFHWNKF".to_string()));
 }
 
 #[test]
