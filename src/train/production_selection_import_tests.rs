@@ -4,6 +4,40 @@ use burn::prelude::*;
 use burn::nn::{Linear,LinearConfig,Initializer};
 use burn::optim::GradientsParams;
 
+#[test]
+fn immutable_v6_import_rejects_native_v8_source_identity() {
+    let diagnostic=RelationExtractorConfig::for_tokenizer(
+        crate::TextConfig::new("fixture.model".into(),"a".repeat(64),32),crate::OntologyConfig::synthetic());
+    let current=diagnostic.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(7).with_rho(0.4),103_324_130).unwrap();
+    let mut source=serde_json::to_value(&current).unwrap();
+    source["model"]=V6_MODEL.into();source["learned_output_policy"]=V6_POLICY.into();
+    for key in ["schema_policy","output_schemas","default_output_schema"] {source.as_object_mut().unwrap().remove(key);}
+    for key in ["prior_on","schedule_on","entity_bank_on"] {source["mentions_first"][key]=true.into();}
+    let mut switches=BTreeMap::from([("learned_output_policy".into(),V6_POLICY.into())]);
+    for (key,value) in [
+        ("commitment_policy","codpula_absolute_dependence_commit_v1"),
+        ("proposal_rng_policy","codpula_joint_sample_document_query_round_field_v1"),
+        ("proposal_seed_policy","document_query_global_round_field_resume_rng_update_occurrence_v1"),
+        ("inference_proposal_seed_policy","sampling_seed_source_document_query_global_round_field_v1")] {
+        source["train"][key]=value.into();switches.insert(key.into(),value.into());
+    }
+    source["train"]["commitment_threshold"]=0.05.into();
+    for key in ["refinement_compute_weight","refinement_action_loss_weight","refinement_baseline_loss_weight"] {
+        source["train"].as_object_mut().unwrap().remove(key);
+    }
+    let manifest=super::super::checkpoint_bundle::BundleManifest {
+        format:super::super::checkpoint_bundle::BUNDLE_FORMAT.into(),phase:2,optimizer_steps:9450,
+        relation_prior:"uniform".into(),ablation_switches:switches,files:Vec::new()};
+    let mut v8=source.clone();
+    v8["model"]="multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8".into();
+    v8["learned_output_policy"]="learned_output_heads_v8".into();
+    assert!(matches!(v6_import_config(v8,&manifest),Err(BundleError::Config(_))),
+        "v8 is neither a native resume nor an immutable-v6 import source");
+    let mut v8_manifest=manifest;
+    v8_manifest.ablation_switches.insert("learned_output_policy".into(),"learned_output_heads_v8".into());
+    assert!(matches!(v6_import_config(source,&v8_manifest),Err(BundleError::Config(_))));
+}
+
 #[derive(Module,Debug)]
 struct Original {retained:Linear}
 #[derive(Module,Debug)]

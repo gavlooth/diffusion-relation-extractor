@@ -1,22 +1,34 @@
-# A5 joint probability circuit: K64 and v7 learned extraction selection
+# A5 joint probability circuit: K64 and v9 learned extraction selection
 
 ## Scope, sources and status
 
 The normalized five-field circuit, exact conditional sampling, distinct evidence,
-observed-gradient and zero-mass contracts below remain applicable to v7. Neural
+observed-gradient and zero-mass contracts below remain applicable to v9. Neural
 relation logits additionally receive the explicitly requested legal-label domain
 before normalization. The current learned selection decoder is specified in
 [`PLAN.md` section0.6](../../PLAN.md#06-execution-plan-remove-the-conflicting-policies).
 
 The fixed three-span/seven-pair rollout, dependence cutoff/minimum selection,
 automatic singleton commitment, native v6 identities and A4 import below are
-historical. They are not runtime alternatives in v7. The nongrown diagnostic uses
+historical. They are not runtime alternatives in v9. The nongrown diagnostic uses
 the same learned actions, exact sampler and explicit domains, with its own declared
 resource limit.
 
 Primary source: Shao et al., *Learning to Couple: Context-Adaptive Joint Denoising for Diffusion Language Models*, [arXiv:2610.25723v1](https://arxiv.org/html/2610.25723): [§3 Eq. 7](https://arxiv.org/html/2610.25723#S3.E7), [§4 Eqs. 10–11](https://arxiv.org/html/2610.25723#S4.E10), [§5 Eq. 12](https://arxiv.org/html/2610.25723#S5.E12), [Appendix D.1 Eq. 16](https://arxiv.org/html/2610.25723#A4.SS1), [Appendix E](https://arxiv.org/html/2610.25723#A5), and [shared training settings](https://arxiv.org/html/2610.25723#A1.SS1). [A5 architecture and import](a5_mentions_first.md) records the extraction-specific continuation contract. The complete remaining-deviation register is below; none is a quality or theoretical-equivalence claim.
 
-**Status:** current service and historical v6 measurements are not changed by the v7 implementation. New-policy verification and trained quality must be recorded separately; implementation alone is not deployment approval. V7 adds task-schema conditioning, learned phase/commit actions trained on source-rated trajectories, and learned mention/group/representative selection. These are explicit extraction adaptations relative to the paper, not probability-equivalent replacements for its decoder.
+**Status:** experimental v8 is still running unchanged; corrected v9 is prepared,
+not launched. Historical v6 measurements remain historical. Focused verification
+and trained quality must be recorded separately; implementation is not deployment
+approval. V9 retains task-schema conditioning, learned phase/commit actions and
+learned mention/group/representative selection. Its expected-terminal-return
+correction keeps detached action inputs and sums the complete eligible trajectory
+policy scores with the existing fixed action-loss coefficient divided by logical
+documents. Only baseline MSE uses the per-document eligible-decision mean. Return,
+compute coefficient0.01, unknown masks, cap exclusion and learned stopping are
+unchanged; no fixed schedule or extra scale is introduced. These remain explicit
+extraction adaptations relative to the paper, not probability-equivalent decoder
+replacements. Current identities/import rules are in [the A5 reference](a5_mentions_first.md);
+native v8/v7 resume is rejected in favor of explicit immutable-v6 fresh import.
 
 ## Five-field normalized joint model
 
@@ -131,7 +143,7 @@ Preserve exact raw-span representations, query/role mixture, document normalizat
 ## Exact sampling and historical v6 commitment selection
 
 Exact sampling and the dependence formula remain. The cutoff/minimum and fixed
-layout selection paragraphs below describe v6 only. V7 instead trains categorical
+layout selection paragraphs below describe v6 only. V9 instead trains categorical
 continue/form-bank and continue/commit actions; singleton zero dependence does not
 force readiness. Resource-limit completion is reported separately.
 
@@ -219,7 +231,7 @@ Not remaining deviations: raw CE plus correction, zero loss for impossible gold,
 
 ## Historical v6 acceptance checklist
 
-The v7 focused verification and quality gates are in `PLAN.md` section0.6; do not
+The v9 focused verification and quality gates are in `PLAN.md` section0.6; do not
 rerun this historical broad integration list before every change.
 
 

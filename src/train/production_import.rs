@@ -1,4 +1,4 @@
-//! Explicit v6-to-v8 parameter/optimizer import; ordinary loading accepts only current policies.
+//! Explicit immutable v6-to-v9 parameter/optimizer import; native v8 resume is unsupported.
 use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Path,PathBuf};
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -521,6 +521,12 @@ fn selection_policy_import_cuda() {
     assert!(!report.calibration_reused&&!report.previous_validation_reused);
     let bundle=load_bundle(&output.join("latest"),&plain).unwrap();
     assert_eq!(bundle.config.learned_output_policy,crate::config::LEARNED_OUTPUT_POLICY);
+    assert_eq!(report.source_policy,V6_POLICY);assert_eq!(report.policy,"learned_output_heads_v9");
+    assert_eq!(bundle.config.model,"multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9");
+    assert_eq!(bundle.config.train.commitment_policy,
+        "learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3");
+    assert_eq!(report.posterior_policy_sha256,crate::eval::calibration::posterior_policy_sha256(&bundle.config));
+    assert_eq!(bundle.manifest.ablation_switches["posterior_policy_sha256"],report.posterior_policy_sha256);
     let imported=read_resume(&output.join("latest")).unwrap();
     assert_eq!(imported.loader,resume.loader);assert_eq!(imported.validation_identity,resume.validation_identity);
     assert!(imported.best_f1.is_none()&&imported.latest_f1.is_none());

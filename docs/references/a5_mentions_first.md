@@ -1,27 +1,43 @@
 # A5 Codpula: mentions first, encoder growth and ten calls
 
-## Prepared v8 policy and historical v6 evidence
+## Prepared v9 policy and historical v6 evidence
 
-The corrected target, not deployed, is
-`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8`,
-`learned_output_heads_v8`, posterior policy version13. It keeps the encoder/K64
+The corrected target, prepared but not launched, is
+`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9`,
+`learned_output_heads_v9`, posterior policy version14. It keeps the encoder/K64
 circuit and replaces fixed selection with explicit schema domains, learned
 component/alias utilities, learned document layout/query commitment actions,
 compatible group admission and learned representative utility. The exact circuit
 and sampler remain; the selection decoder is an explicit paper adaptation.
 
-The running v7 service and monitors are unchanged. The corrected retrain requires
-explicit user approval and measured quality gates. An immutable v6 step-9450 import
-preserves compatible tensor values/IDs/Adam state, zero-expands Fact inputs and
-moments, and initializes new selection modules with zero new representative columns.
-Old-policy calibration/selection values are not reused. Corrected actions detach
-their inputs and average losses per document; the declared1:1 gold/predicted mix
-uses the same learned single-alias pool as provided inference.
+The experimental v8 service and monitors are unchanged while v9 is prepared.
+Focused verification and measured quality gates are still pending; neither this
+correction nor historical v8 checks establish a quality gain or deployment readiness.
+An explicit immutable v6 step-9450 import is the only fresh entry; native v8/v7
+resume is rejected. Import preserves compatible tensor values/IDs/Adam state,
+zero-expands Fact inputs and moments, and initializes new selection modules with
+zero new representative columns. This objective correction adds no architecture
+or tensor-layout change. Old-policy calibration/selection values are not reused.
+
+Commitment policy is
+`learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`;
+the nongrown model is
+`multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v9`.
+Action inputs remain detached and stopping remains learned. Policy loss sums the
+complete eligible trajectory scores with existing fixed
+`refinement_action_loss_weight / logical_documents`, never a realized-action-count
+divisor. Baseline MSE alone averages eligible non-cap decisions per document with
+its existing document coefficient. Source-rated terminal F1, compute reward0.01,
+unknown masking and cap exclusions are unchanged; no scale or schedule is added.
+The corrected diagnostic label is `detached_policy_sum_document_baseline_mean`,
+while `original_attached_sum` remains a historical control. Keep the training
+eight-document limit separate from one-document diagnostics. The declared1:1
+gold/predicted mix uses the same learned single-alias pool as provided inference.
 [`PLAN.md` section0.6](../../PLAN.md#06-execution-plan-remove-the-conflicting-policies)
 for implementation and quality gates and [README](../../README.md#extraction-and-grounded-outputs)
 for current execution/API details.
 
-The measurements and A4-to-v6 cutover below are historical, not current v8
+The measurements and A4-to-v6 cutover below are historical, not current v9
 verification or instructions to restore three-plus-seven calls, dependence
 cutoffs, retained-first admission, first-legal aliases or the old import route.
 The complete native-54 diagnosis later explains why those rules were replaced.
@@ -114,7 +130,7 @@ Reuse the first-call detached matching assignment in **all three joint losses**.
 
 Union head top-K spans with every complete coherent non-NONE committed query-role span, without relation/fact filtering or an additional union cap. Deduplicate identical document/raw intervals, retaining head/query origins and independent endpoint writing metadata. SameEntityLinker operates once on the full union and preserves its existing known-only loss.
 
-Historical v6 rule: select at most32 predicted entities retained-first, then head score and byte order. This is NOT v8 behavior. Corrected v8 ranks components and usable aliases by learned utility, preserving alias metadata; the32-component cap applies only to predicted banks, never to supplied/gold inventories.
+Historical v6 rule: select at most32 predicted entities retained-first, then head score and byte order. This is NOT v9 behavior. Corrected v9 ranks components and usable aliases by learned utility, preserving alias metadata; the32-component cap applies only to predicted banks, never to supplied/gold inventories.
 
 ### Calls4–10: fixed endpoint conditioning, immediate R commitment
 
@@ -158,7 +174,7 @@ The import-only historical schema does not instantiate A3 or load old weights th
 
 Extend **only `denoiser.step_embedding.weight`** from8×512 to10×512: original rows0–7 and ID survive, rows8/9 are independent copies of row7, appended moment rows zero, original tensor counter unchanged. This adds **1,024 weights**. The removed decider has no embedding to widen. Initialize the approved five new encoder blocks and mention head as above, including copied mention-byte projections. Reports distinguish retained, removed decider/marker, reinitialized old circuit, one extended embedding and new A5 growth, with source manifest checksum/source-target K/objective/policies.
 
-Historical v6 import preserved loader/clock/LR state and declared a50:50→25:75 curriculum. Its A5 fast path did not execute the declared gold episodes; this was a defect, not measured training coverage. Corrected v8 explicitly samples1:1 gold/predicted episodes, records actual counts/unavailable causes and shares learned alias selection with provided inference.
+Historical v6 import preserved loader/clock/LR state and declared a50:50→25:75 curriculum. Its A5 fast path did not execute the declared gold episodes; this was a defect, not measured training coverage. Corrected v9 retains explicit1:1 gold/predicted episodes, records actual counts/unavailable causes and shares learned alias selection with provided inference.
 
 The historical endpoint arithmetic is97,268,124+20M=117,268,124 tokens, but source verification controls actual import values. Preserved historical metrics/selection records are history, not evidence that v6 is trained/calibrated/deployable. Rollback uses an untouched historical A4-compatible revision and its own policy; v6 does not silently reinterpret it.
 

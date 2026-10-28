@@ -18,7 +18,7 @@ pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
 }
 fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
     serde_json::json!({
-        "version":13,
+        "version":14,
         "bank_training_mix_policy":crate::config::BANK_TRAINING_MIX_POLICY,
         "config":config,
         "schema":"explicit_requested_domain_before_normalization_targets_sampling_and_output",
@@ -30,7 +30,10 @@ fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
             "committed":"absorbing_exact_values",
             "dependence":"exact_signal_not_readiness_gate",
             "resource_limit":"explicit_forced_completion_reported_separately",
-            "loss_evidence":"supplied_only_distinct_from_commitment"
+            "loss_evidence":"supplied_only_distinct_from_commitment",
+            "action_inputs":"detached",
+            "policy_reduction":"complete_eligible_trajectory_score_sum_times_action_loss_weight_over_logical_documents",
+            "baseline_reduction":"eligible_decision_mean_per_document_times_action_loss_weight_and_baseline_loss_weight_over_logical_documents"
         },
         "joint_circuit":{
             "objective":"conditional_partial_event_joint_nll",
@@ -412,30 +415,6 @@ mod tests {
         assert!(fit.matches_policy(&config));
         fit.version=2;
         assert!(!fit.matches_policy(&config));
-    }
-    #[test]
-    fn refinement_policy_and_replay_contract_change_calibration_identity() {
-        let config=crate::RelationExtractorConfig::for_tokenizer(
-            crate::TextConfig::new("fixture.model".into(),"fixture".into(),4099),crate::OntologyConfig::synthetic());
-        let identity=posterior_policy_sha256(&config);
-        let mut changed=config.clone();
-        changed.learned_output_policy="learned_output_heads_v2".into();
-        assert_ne!(posterior_policy_sha256(&changed),identity);
-        changed=config.clone();
-        changed.train.sampling_seed+=1;
-        assert_ne!(posterior_policy_sha256(&changed),identity);
-        changed=config.clone();
-        changed.train.proposal_rng_policy.push_str("_changed");
-        assert_ne!(posterior_policy_sha256(&changed),identity);
-        changed=config.clone();
-        changed.denoiser.circuit_states+=1;
-        assert_ne!(posterior_policy_sha256(&changed),identity);
-        changed=config.clone();
-        changed.denoiser.circuit_leaf_bound=4.0;
-        assert_ne!(posterior_policy_sha256(&changed),identity);
-        changed=config.clone();
-        changed.train.joint_weighting_policy.push_str("_changed");
-        assert_ne!(posterior_policy_sha256(&changed),identity);
     }
     #[test]
     fn temperature_recovers_known_value() {

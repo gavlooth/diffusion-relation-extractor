@@ -16,14 +16,14 @@ use dre_text::{Ontology, OverlayError};
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
 /// One integrated schema, refinement, mention and output-selection release.
-pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v8";
-pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8";
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v9";
+pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9";
 pub const JOINT_WEIGHTING_POLICY: &str = "a5_uniform_round_joint_nll_v1";
-pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_document_mean_v2";
+pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3";
 pub const BANK_TRAINING_MIX_POLICY: &str = "gold_predicted_document_1_to_1_source_identity_v1";
 pub const PROPOSAL_RNG_POLICY: &str = "codpula_joint_sample_logical_pair_round_field_v2";
 pub const PROPOSAL_SEED_POLICY: &str = "document_schema_span_or_logical_pair_global_call_field_episode_v2";
-pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v8";
+pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v9";
 
 /// Recorded mention capacity and training inventory for the learned selection policy.
 #[derive(Config, Debug)]
@@ -215,8 +215,11 @@ pub struct TrainConfig {
     /// Declared training cost weight, never an inference acceptance threshold.
     #[config(default = 0.01)]
     pub refinement_compute_weight: f64,
+    /// Fixed coefficient on the complete eligible policy trajectory score sum, divided by logical documents.
+    /// Never normalize policy scores by the realized decision count; stopping is learned.
     #[config(default = 1.0)]
     pub refinement_action_loss_weight: f64,
+    /// Baseline MSE alone averages eligible non-cap decisions per document before logical-document scaling.
     #[config(default = 0.5)]
     pub refinement_baseline_loss_weight: f64,
     #[config(default = "PROPOSAL_RNG_POLICY.to_string()")]
@@ -313,7 +316,7 @@ impl RelationExtractorConfig {
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
         let value:serde_json::Value=serde_json::from_str(text).map_err(|error|error.to_string())?;
         if value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires learned_output_heads_v8; prepare v6 through explicit --import-v6 into a new directory, never silently resume v7".into());
+            return Err("native loading requires learned_output_heads_v9; native v8/v7 resume is unsupported; prepare immutable v6 through explicit --import-v6 into a new directory".into());
         }
         for field in ["schema_policy", "output_schemas", "default_output_schema"] {
             if value.get(field).is_none() { return Err(format!("native configuration requires {field}")); }
@@ -384,7 +387,7 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
         }
         if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
-            return Err(ConfigError::Train("native architecture requires learned_output_heads_v8; historical sources require explicit import".into()));
+            return Err(ConfigError::Train("native architecture requires learned_output_heads_v9; native v8/v7 resume is unsupported; historical v6 requires explicit --import-v6".into()));
         }
         if a5!=self.mention_head.is_some() {
             return Err(ConfigError::Train("A5 requires a mention head; the nongrown diagnostic must not contain one".into()));
@@ -699,8 +702,27 @@ mod schema_release_tests {
         }
         let mut retired=value.clone();retired["train"]["commitment_threshold"]=0.05.into();
         assert!(RelationExtractorConfig::from_bundle_json(&retired.to_string()).unwrap_err().contains("retired"));
-        let mut historical=value;historical["learned_output_policy"]="learned_output_heads_v6".into();
-        assert!(RelationExtractorConfig::from_bundle_json(&historical.to_string()).unwrap_err().contains("--import-v6"));
+        for policy in ["learned_output_heads_v6","learned_output_heads_v7","learned_output_heads_v8"] {
+            let mut historical=value.clone();historical["learned_output_policy"]=policy.into();
+            let error=RelationExtractorConfig::from_bundle_json(&historical.to_string()).unwrap_err();
+            assert!(error.contains("--import-v6"),"{error}");
+        }
+    }
+
+    #[test]
+    fn native_config_rejects_v8_model_and_action_objective() {
+        let diagnostic=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("unused.model".into(),"0".repeat(64),32),OntologyConfig::synthetic());
+        let a5=diagnostic.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(7),103_324_130).unwrap();
+        for config in [diagnostic,a5] {
+            let value=serde_json::to_value(&config).unwrap();
+            let mut old_model=value.clone();
+            old_model["model"]=config.model.replace("_v9","_v8").into();
+            assert!(RelationExtractorConfig::from_bundle_json(&old_model.to_string()).is_err());
+            let mut old_objective=value;
+            old_objective["train"]["commitment_policy"]="learned_refinement_actions_detached_document_mean_v2".into();
+            assert!(RelationExtractorConfig::from_bundle_json(&old_objective.to_string()).unwrap_err().contains("commitment"));
+        }
     }
 
     #[test]

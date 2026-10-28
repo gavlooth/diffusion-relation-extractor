@@ -234,7 +234,7 @@ fn terminal_fact_inputs_stay_at_last_active_call_when_another_query_continues_cp
         host(&gradient).iter().any(|value|value.abs()>1e-7)),"preserving a completed query must retain its active-call graph");
 }
 
-fn normalized_action_snapshot(bank:usize,calls:usize,add_masked:bool,original:bool)->(Vec<f32>,Vec<Vec<f32>>) {
+fn action_weighting_snapshot(bank:usize,calls:usize,add_masked:bool,original:bool,policy:bool)->(f32,Vec<Vec<f32>>) {
     use crate::refinement_action::{ActionRecord,RefinementActions,diagnostic_action_graph,loss_with_returns};
     let device=Device::ndarray().autodiff();device.seed(20261028);
     let mut model=RefinementActions::new(2,&device);
@@ -264,25 +264,128 @@ fn normalized_action_snapshot(bank:usize,calls:usize,add_masked:bool,original:bo
         (loss,records)
     });
     drop(records);
-    let values=vec![host(&loss.policy)[0],host(&loss.baseline)[0]];
-    let gradients=(loss.policy+loss.baseline).backward();
+    let term=if policy {loss.policy}else{loss.baseline};
+    let value=host(&term)[0];let gradients=term.backward();
     let mut visitor=Gradients {gradients:&gradients,values:Vec::new()};model.visit(&mut visitor);
     assert!(visitor.values.iter().flatten().any(|value|value.abs()>1e-7));
-    (values,visitor.values)
+    (value,visitor.values)
 }
 
 #[test]
-fn action_policy_and_baseline_per_owner_means_are_bank_and_call_count_invariant_cpu() {
-    let expected=normalized_action_snapshot(2,2,false,false);
+fn action_baseline_per_owner_means_are_bank_and_call_count_invariant_cpu() {
+    let expected=action_weighting_snapshot(2,2,false,false,false);
     for (bank,calls,masked) in [(4,2,false),(2,4,false),(4,4,true)] {
-        let actual=normalized_action_snapshot(bank,calls,masked,false);
-        close(&actual.0,&expected.0,2e-6);
+        let actual=action_weighting_snapshot(bank,calls,masked,false,false);
+        close(&[actual.0],&[expected.0],2e-6);
         assert_eq!(actual.1.len(),expected.1.len());
         for (actual,expected) in actual.1.iter().zip(&expected.1) {close(actual,expected,3e-6);}
     }
-    let original=normalized_action_snapshot(2,2,false,true);
-    assert!(original.0.iter().zip(&expected.0).any(|(old,new)|(old-new).abs()>1e-4),
-        "the historical summed objective must be distinguishable from owner means");
+    let original=action_weighting_snapshot(2,2,false,true,false);
+    assert!((original.0-expected.0).abs()>1e-4,
+        "the historical summed baseline must be distinguishable from owner means");
+}
+
+#[test]
+fn action_policy_scores_sum_across_banks_and_calls_without_count_normalization_cpu() {
+    // Owner 1 contributes one fixed score; owner 0 contributes one per decision.
+    // Therefore P(n)=n*A+B, for both loss values and every parameter gradient.
+    let one=action_weighting_snapshot(1,1,false,false,true);
+    let two=action_weighting_snapshot(2,1,false,false,true);
+    let four=action_weighting_snapshot(2,2,false,false,true);
+    close(&[four.0],&[3.0*two.0-2.0*one.0],3e-6);
+    assert!((four.0-two.0).abs()>1e-4,"additional eligible scores must not be averaged away");
+    assert_eq!(one.1.len(),two.1.len());assert_eq!(two.1.len(),four.1.len());
+    for ((one,two),four) in one.1.iter().zip(&two.1).zip(&four.1) {
+        let expected=one.iter().zip(two).map(|(one,two)|3.0*two-2.0*one).collect::<Vec<_>>();
+        close(four,&expected,4e-6);
+    }
+    for (bank,calls,masked,original) in [(4,1,false,false),(1,4,true,false),(2,2,false,true)] {
+        let actual=action_weighting_snapshot(bank,calls,masked,original,true);
+        close(&[actual.0],&[four.0],3e-6);
+        assert_eq!(actual.1.len(),four.1.len());
+        for (actual,expected) in actual.1.iter().zip(&four.1) {close(actual,expected,4e-6);}
+    }
+}
+
+#[test]
+fn action_baseline_mean_uses_each_owners_noncap_decisions_across_calls_cpu() {
+    use crate::refinement_action::{ActionRecord,loss_with_returns};
+    let device=Device::ndarray().autodiff();
+    let first=Tensor::from_floats([0.2,0.1],&device).require_grad();
+    let second=Tensor::from_floats([0.6],&device).require_grad();
+    let record=|baseline:Tensor<1>,owners:Vec<(usize,usize)>| {
+        let n=owners.len();
+        ActionRecord {log_probability:Tensor::zeros([n],&device),baseline,owners,queries:vec![Some(0);n],
+            selected:vec![true;n],forced:vec![false;n],eligible:vec![true;n],
+            executed_rows:n,padded_rows:0,costs:vec![0.0;n],at_cap:false}
+    };
+    let records=[record(first.clone(),vec![(0,0),(0,1)]),record(second.clone(),vec![(0,0)])];
+    let loss=loss_with_returns(&records,&std::collections::BTreeMap::from([((0,0),0.8),((0,1),0.3)]),0.0,0.5,&device);
+    // .5 * (((.2-.8)^2+(.6-.8)^2)/2 + (.1-.3)^2) = .12.
+    close(&host(&loss.baseline),&[0.12],1e-7);
+    let gradients=loss.baseline.backward();
+    close(&host(&first.grad(&gradients).unwrap()),&[-0.3,-0.2],1e-7);
+    close(&host(&second.grad(&gradients).unwrap()),&[-0.1],1e-7);
+}
+
+fn exact_finite_trajectory_policy_gradient(returns:[f32;3],baselines:[f32;2],original:bool)->Vec<f32> {
+    use crate::refinement_action::{ActionRecord,choose,diagnostic_action_graph,loss_with_returns};
+    let device=Device::ndarray().autodiff();
+    // A Bernoulli root continues with p=sigmoid(theta)=1/2. Only continuing
+    // trajectories visit a second state, with q=sigmoid(eta)=1/4.
+    let parameters=Tensor::from_floats([0.0,(1.0f32/3.0).ln()],&device).require_grad();
+    let state_baselines=Tensor::from_floats(baselines,&device).require_grad();
+    let paths:[&[bool];3]=[&[false],&[true,false],&[true,true]];
+    let (objective,_)=diagnostic_action_graph(original,|| {
+        let mut objective=Tensor::zeros([1],&device);
+        for ((path,quality),probability) in paths.into_iter().zip(returns).zip([0.5,0.375,0.125]) {
+            let mut records=Vec::new();
+            for (state,&action) in path.iter().enumerate() {
+                let logits=Tensor::cat(vec![Tensor::zeros([1],&device),
+                    parameters.clone().slice([state..state+1])],0).reshape([1,2]);
+                let (log_probability,selected)=choose(logits,&[if action {0.99}else{0.0}],true);
+                assert_eq!(selected,vec![action]);
+                records.push(ActionRecord {log_probability,baseline:state_baselines.clone().slice([state..state+1]),
+                    owners:vec![(0,0)],queries:vec![Some(0)],selected,forced:vec![false],eligible:vec![true],
+                    executed_rows:1,padded_rows:0,costs:vec![0.0],at_cap:false});
+            }
+            let loss=loss_with_returns(&records,&std::collections::BTreeMap::from([((0,0),f64::from(quality))]),0.0,0.5,&device);
+            assert_eq!(loss.return_components[0].eligible_decision_count,path.len());
+            // Exact enumeration, not Monte Carlo: leaf probabilities are constant
+            // path weights. The existing action weight / logical documents
+            // is fixed at 1/4, independent of which length was sampled.
+            objective=objective+loss.policy*(probability/4.0);
+        }
+        objective
+    });
+    let gradients=objective.backward();
+    assert!(state_baselines.grad(&gradients).is_none_or(|gradient|host(&gradient).iter().all(|&value|value==0.0)),
+        "policy gradients must never train the baseline through the advantage");
+    host(&parameters.grad(&gradients).unwrap())
+}
+
+#[test]
+fn action_full_trajectory_score_matches_expected_terminal_return_derivative_cpu() {
+    // E[R]=(1-p)*.6+p*((1-q)*.8+q*1)=.725.
+    // dE/d(theta,eta)=(p(1-p)*(.85-.6),p*q(1-q)*(1-.8))
+    //                  =(.0625,.01875).
+    // Minimizing -E[R]/4 therefore requires (-.015625,-.0046875).
+    // Realized-length averaging would reverse the root reward gradient:
+    // d_actor E[R]/dtheta = -.15+.10625 = -.04375 before the outer scale.
+    let expected=[-0.015625,-0.0046875];
+    for baseline in [[0.0,0.0],[0.2,0.9]] {
+        close(&exact_finite_trajectory_policy_gradient([0.6,0.8,1.0],baseline,false),&expected,2e-7);
+    }
+    close(&exact_finite_trajectory_policy_gradient([0.6,0.8,1.0],[0.2,0.9],true),&expected,2e-7);
+}
+
+#[test]
+fn action_equal_terminal_returns_cancel_arbitrary_state_baselines_with_variable_lengths_cpu() {
+    // E[R]=.75 regardless of both logits. At the root, the short and long
+    // branches must cancel despite having one versus two executed decisions.
+    for baseline in [[0.0,0.0],[0.2,0.9],[-0.4,1.3]] {
+        close(&exact_finite_trajectory_policy_gradient([0.75;3],baseline,false),&[0.0,0.0],2e-7);
+    }
 }
 
 #[test]

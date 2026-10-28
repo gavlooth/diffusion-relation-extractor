@@ -24,6 +24,30 @@ This planning update does not change the running training service, token budget,
 checkpoint policy or physical eight-document limit. The replacement is one
 explicitly versioned model-policy continuation, not a silent change to this run.
 
+**28 October expected-return correction:** experimental v8 remains running unchanged.
+Prepared v9 is not launched and has no measured quality/deployment claim. It retains
+the current architecture, tensor layouts, learned stopping, detached action inputs,
+unknown-label masks, source-rated document-F1 return and compute coefficient 0.01.
+The only objective change is the complete eligible trajectory policy-score sum
+times existing `refinement_action_loss_weight / logical_documents`; only baseline
+MSE retains a per-document eligible-decision mean. Dividing policy scores by the
+realized number of decisions biases the expected terminal-return gradient, because
+that count depends on sampled stopping actions. No new weight, budget normalizer,
+fixed execution schedule, reward or threshold is introduced.
+
+Native identities are `learned_output_heads_v9`,
+`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9`,
+`multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v9`,
+commitment `learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`
+and posterior policy version14. Native v8/v7 loading is rejected, not reinterpreted.
+The only fresh entry is explicit `prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT`;
+the source remains immutable and the existing zero-expansion/import rules are unchanged.
+Production preparation retains training max-documents8, not diagnostic max-documents1.
+The corrected diagnostic label is `detached_policy_sum_document_baseline_mean`;
+`original_attached_sum` remains the historical attached, summed-baseline control.
+Parent integration owns focused verification, checkpoint-safe transition and launch;
+this preparation does not touch the live service.
+
 ### 0.1 Non-negotiable decision rules
 
 - Prefer trained decisions over manual operating points. Do not lower, sweep, or
@@ -345,6 +369,17 @@ decision-loss estimator for the discrete actions; ordinary extraction
 backpropagation through an argmax is not sufficient. The objective combines
 source-valid extraction quality with measured execution cost. Its compute-cost
 weight is a declared training choice, not a validation-tuned acceptance threshold.
+
+For the prepared v9 estimator, let `E_d` be document d's executed, eligible
+non-cap decisions and `R_d` its unchanged detached terminal return. Policy loss is
+`-(refinement_action_loss_weight / D) Σ_d Σ_{t∈E_d} log π(a_t|s_t) stopgrad(R_d-b(s_t))`.
+Baseline loss alone is
+`(refinement_baseline_loss_weight / D) Σ_d mean_{t∈E_d}(b(s_t)-stopgrad(R_d))²`,
+with zero contribution for an empty eligible set. Forced-at-cap actions are excluded.
+Inputs stay detached and no new gradient path reaches the encoder/circuit outside
+the action module. Require finite-trajectory expected-return and equal-return
+baseline-cancellation oracles with action-dependent trajectory lengths; realized
+decision-count policy averaging is not a valid invariance target.
 
 **Exit:** a weak initial relation can remain uncommitted and a later better
 proposal can be committed; no fixed round-4 or hidden dependence gate overrides
@@ -844,7 +879,7 @@ design_contract: "docs/references/a5_mentions_first.md"
 evidence: "A4h native validation,216 rows: step8250 proposed P/R/F1=0.716/0.114/0.1971,provided F1=0.4647,output-inventory span_recall=0.482. Step7650 FN1261=747 missing_span+301 wrong_boundary_or_no_answer+213 wrong_relation,pair coverage0.463. The entity inventory precedes Fact filtering but excludes retained-NO_RELATION/zero-mass rows and NONE roles; all-query coverage remains unmeasured."
 model: "Spread five new blocks: L W N D F | H W N D F | D H | H W N D F | D H F_2048 (20 blocks; new at positions 11,12,18,19,20; old blocks 11-15 remapped to 13-17). New Gdn2 at existing size (4 heads,k32/v64; existing kernels); one SwiGlu d_ff2048 needs per-block config. Declared body25,685,047→35,929,510 params(+39.88%). Existing blocks unchanged. Mention head: H2 with one attention layer, scorer width1024. Ten rounds: spans1-3, relations4-10."
 import: "Explicit prod_train --import-v4 SOURCE NEW_OUTPUT preserves the source bundle and writes NEW_OUTPUT/latest plus mentions_first_import.json. New oHC write_scale=0,mixer projection columns8..16=0,mix_bias=0; preserve nonzero mix_scale so new blocks can learn. Original blocks,16-relay sidecar,readouts,IDs/Adam/loader/token counters stay unchanged. Denoiser and decider embeddings8→10 copy row7 twice with zero new moments and preserved IDs/counters. W/rho come from checksummed saved training shards using the bundled tokenizer; config records the inventory and normal resume never rescans. Failed imports remove their output. Native A4 remains strict eight-round rollback."
-historical_v6_implemented_chain: "Historical only: cached encoder/H2; three span calls; retained-first linked bank; seven relation calls; declared50:50→25:75 curriculum. This is not v8 behavior. Corrected v8 uses learned per-document formation/commitment and explicit deterministic1:1 gold/predicted episodes, with shared learned-alias pooling in provided training/inference."
+historical_v6_implemented_chain: "Historical only: cached encoder/H2; three span calls; retained-first linked bank; seven relation calls; declared50:50→25:75 curriculum. This is not v9 behavior. Corrected v9 retains learned per-document formation/commitment and explicit deterministic1:1 gold/predicted episodes, with shared learned-alias pooling in provided training/inference."
 policies: "A5 model multilingual_diffusion_relation_extractor_exp004_a5; learned_output_heads_v5; posterior policy9; length_scaled_mentions_first_exp004_a5_20261023. A4 keeps its model,learned_output_heads_v4 and original policy8 hash. No stale calibration reuse."
 prechecks: "Final-A4 all-query endpoint coverage, simulated proposer recall/precision versus relation F1, and faithful Fact-threshold replay; no training. Threshold tuning cannot repair the missing-span/no-pair buckets."
 training: "Import final A4 explicitly,analogous to --import-v3. Measure representative memory/s-update first, then train the single combined configuration 20M source tokens, validating on native1000 at1M/5M/10M/20M; stop at10M if coverage and proposed F1 are not moving. No ablation pilots, capacity search or A4 control run (user decision). Time 2.3-3.8 days is an assumption."

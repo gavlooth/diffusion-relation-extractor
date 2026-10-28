@@ -32,10 +32,11 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
 
 ## Extraction and grounded outputs
 
-The prepared **v8 information-flow policy** keeps the existing encoder, K64
-circuit and exact conditional sampler. It is not deployed: the running v7 trainer
-is unchanged, and the new retrain requires explicit user approval. Mechanism
-checks alone do not establish that the quality gate has passed.
+The prepared **v9 expected-terminal-return policy** keeps the existing encoder,
+K64 circuit, exact conditional sampler and learned stopping. The experimental v8
+trainer is still running unchanged; v9 is prepared, not launched. Its focused
+verification and quality gates remain pending. Neither implementation nor the
+historical v8 mechanism checks establish a quality gain or deployment readiness.
 
 Encode once and run the query-independent mention head once. Each document learns
 whether to continue source-span refinement or form its entity bank. The bank
@@ -52,8 +53,14 @@ the proposal. Ten calls remain available, with pair evaluation reserved before
 exhausting that resource limit. Forced completion is reported separately. Compatible
 formation-call groups share cached source representations; no batch-wide readiness
 vote changes another document's decision.
-Action inputs are detached. Policy and baseline losses average eligible decisions
-within each document across calls, then use the existing logical-document weight.
+Action inputs remain detached. The policy loss uses the complete eligible trajectory
+score sum, multiplied by the existing fixed `refinement_action_loss_weight / D`,
+where `D` is the logical-document count. It never divides policy scores by the
+realized action count: that count depends on the sampled stopping decisions and
+would bias the expected terminal-return gradient. Only baseline MSE averages
+eligible non-cap decisions within each document across calls, then applies the
+existing `refinement_baseline_loss_weight / D`. No new scale or execution schedule
+is introduced; continue/form-bank/commit decisions remain learned.
 No action-loss gradient may reach encoder or denoiser/circuit parameters outside
 `denoiser.refinement_actions`; compute-limit completion supplies no policy gradient.
 
@@ -103,11 +110,14 @@ documents, unavailable-gold causes, quality/cost/penalty/net-return variances an
 action/baseline gradient components. Candidate-score losses precede discrete
 selection; gradients are not assumed to pass through top-K or argmax.
 
-Native corrected bundles require `learned_output_heads_v8`, model
-`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8` and
-posterior policy version 13. Ordinary loading rejects v7 rather than silently resuming it.
-To explicitly import a checksummed immutable v6 A5/K64/ten-call training bundle
-**without launching training**:
+Native corrected bundles require `learned_output_heads_v9`, model
+`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9`,
+commitment policy `learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`
+and posterior policy version 14. The nongrown diagnostic identity is
+`multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v9`.
+Ordinary loading explicitly rejects native v8/v7; neither can be silently resumed
+under the corrected objective. The only fresh entry is an explicit import of a
+checksummed immutable v6 A5/K64/ten-call training bundle **without launching training**:
 
 ```sh
 prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT_DIRECTORY
@@ -123,6 +133,13 @@ Representative initialization likewise preserves its old feature prefix with
 zero new columns. Calibration and previous-policy validation-best values are
 cleared. The report records retained, initialized and expanded tensors; historical
 import routes and runtime policy shims are removed. See [the implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies).
+The objective-only v8-to-v9 correction adds no architecture or tensor-layout change
+and does not alter that v6 import's zero-expansion rules. Production training retains
+the physical eight-document limit; one-document diagnostics are not training options.
+The corrected diagnostic action graph is
+`detached_policy_sum_document_baseline_mean`; `original_attached_sum` remains a
+historical attached-input, summed-policy/summed-baseline control, not a resume policy.
+
 
 The historical v7 import retained **101,079,201 parameters** and initialized **135,742**
 across the three new modules, for **101,214,943 total**. Existing Adam state,
@@ -296,7 +313,7 @@ Validation can read actual cached call outputs without another encoder/denoiser 
 Reports label the actual captured span/pair layout and global call index,
 commitment provenance, zero-mass exclusions, learned decisions and forced-at-cap
 completion. There is no inferred three-plus-seven split or automatic singleton
-commitment in v8. Throughput counts source tokens once and includes optional
+commitment in v9. Throughput counts source tokens once and includes optional
 downstream diagnostic readout work.
 
 Use `compare_modes --control A.json --treatment B.json --output PAIRED.json` for CPU-only paired
@@ -366,7 +383,7 @@ uses its own formation call, not the slowest neighbor's call.
 Fixed-bank head preparation is shared across executed pair calls. Training dropout
 retains its Bernoulli law; grouping can change device-global dropout assignment,
 so layout gradient oracles explicitly disable dropout and separately check seeded
-active-dropout replay. The v8 1:1 gold/predicted bank mix is declared in policy
+active-dropout replay. The v9 1:1 gold/predicted bank mix is declared in policy
 identity; no fixed seven-call chain or fixed form-bank round replaces learned actions.
 
 ```sh
