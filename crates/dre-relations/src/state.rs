@@ -50,11 +50,6 @@ impl DenoiseSchedule {
     pub fn visibility_step(&self) -> f64 {
         1.0 / self.steps as f64
     }
-
-    /// `rho` of masked fields at the input of step `s`.
-    pub fn visibility_at(&self, step: usize) -> f64 {
-        (step as f64 * self.visibility_step()).clamp(0.0, 1.0)
-    }
 }
 
 /// Field logits of one refinement step.

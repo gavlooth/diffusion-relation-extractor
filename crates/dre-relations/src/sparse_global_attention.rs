@@ -40,15 +40,6 @@ pub struct SparseGlobalAttentionConfig {
     pub precision: Precision,
 }
 
-/// Name, bank stage and widths of one layer instance (spec §15.2 assertions).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SparseGlobalAttentionInfo {
-    pub name: &'static str,
-    pub source_bank_stage: usize,
-    pub heads: usize,
-    pub head_dim: usize,
-}
-
 /// One layer's projected source bank, `K, V: [B, heads, T, head_dim]`; computed once per batch and reused at
 /// every refinement step.
 #[derive(Debug, Clone)]
@@ -106,16 +97,6 @@ macro_rules! sparse_global_attention {
 
             pub fn head_dim(&self) -> usize {
                 self.head_dim
-            }
-
-            /// Report the stage supplied by the configured encoder, not a fixed historical bank location.
-            pub fn info(&self, source_bank_stage: usize) -> SparseGlobalAttentionInfo {
-                SparseGlobalAttentionInfo {
-                    name: Self::NAME,
-                    source_bank_stage,
-                    heads: self.heads,
-                    head_dim: self.head_dim,
-                }
             }
 
             /// `K, V` of the source bank `h: [B, T, h]`. Padded positions are masked in every read; callers zero

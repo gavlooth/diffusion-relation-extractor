@@ -31,7 +31,7 @@ use crate::entities::PairFeatures;
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::plan::{SlotPlan, SlotTensors};
 use crate::sparse_global_attention::{
-    SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig, SparseGlobalAttentionInfo,
+    SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig,
 };
 use crate::state::{DenoiseSchedule, EVIDENCE, RELATION, SoftState, StepOutput};
 use crate::read::mixed_matmul;
@@ -240,11 +240,6 @@ pub struct DocumentCache {
 }
 
 impl DocumentCache {
-    /// Reuse attached source projections for one physical row without recomputing the encoder or banks.
-    pub fn row_view(&self,row:usize)->Self {
-        self.rows_view(&[row])
-    }
-
     /// Select physical source rows once for a pair execution group, preserving attached projections.
     pub fn rows_view(&self,rows:&[usize])->Self {
         let batch=self.evidence_values.dims()[0];
@@ -354,11 +349,6 @@ impl AnnotationDenoiser {
         let pairs = (self.source_query_position.forward(positions) + self.source_query.val().reshape([1, 1, h]))
             .mask_fill(valid.lower_elem(0.5), 0.0);
         PairFeatures {entities: Tensor::empty([0, h], &device), pairs}
-    }
-
-    /// Names, actual configured bank stages and widths of `S1`/`S2`, in execution order.
-    pub fn sparse_global_attention_layers(&self, early_bank_stage: usize, final_bank_stage: usize) -> [SparseGlobalAttentionInfo; 2] {
-        [self.sparse_global_attention_1.info(early_bank_stage), self.sparse_global_attention_2.info(final_bank_stage)]
     }
 
     /// Projects both source banks and the evidence token features once. `h_early, h_final: [B, T, h]` are the

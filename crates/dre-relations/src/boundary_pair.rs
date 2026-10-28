@@ -14,9 +14,7 @@ use crate::plan::{boolean, float, int, raw_covers_to_tokens,source_union_missing
 use crate::pointer::{debug_assert_index_bounds, PointerEndpoint, PointerHead, PointerState, PointerStepOutput, SourcePointerContext, SourceToken};
 use crate::commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTICS};
 
-pub const BOUNDARY_RANKS: usize = 8;
 pub const BOUNDARY_OPTIONS: usize = 65;
-pub const BOUNDARY_NONE: usize = 64;
 const TILE: usize = 128;
 const WIDTH_FEATURES: usize = 32;
 
@@ -31,12 +29,6 @@ struct FixedBoundary { span:Option<(usize,usize)>, tokens:[usize;2], byte_offset
 #[derive(Clone,Copy)]
 enum BoundaryObservations<'a> {
     Device,Unobserved,Supplied(&'a [[Option<PointerEndpoint>;4]]),
-}
-
-#[derive(Config, Debug)]
-pub struct BoundaryPairScorerConfig { pub hidden: usize }
-impl BoundaryPairScorerConfig {
-    pub fn init(&self, device: &Device) -> BoundaryPairScorer { BoundaryPairScorer::new(self.hidden, device) }
 }
 
 #[derive(Module, Debug)]

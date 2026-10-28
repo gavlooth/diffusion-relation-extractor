@@ -173,22 +173,15 @@ The matching `_cuda` regression is ignored and requires `DRE_TEST_GPU=1`.
 
 ## Discrepancies and open points
 
-- Spec §3.3 says "context-aware readout gates and final projection to `[B,T,512]`". Neither the paper nor the
-  code has a projection after the gated sum: `W_V` already maps to `d`. No extra projection was added; the spec
-  phrase is read as `W_V` (plus the oHC write). If a separate output projection is wanted, it is an architecture
-  addition, not a paper internal.
-- The official release is PyTorch; it was not run here (no working `torch` on this machine), so the GPU surrogate
-  is compared with the independent `f64` oracle only (PLAN §8.1 "if G5 finds a runnable release").
-- A plain straight-through estimator is not implemented (PLAN M6 allows it only as a labeled comparison).
+- The context-aware readout has no extra post-sum projection: `W_V` already maps
+  to width d before the oHC write. An additional output projection is an
+  architecture change, not a paper internal.
+- The official release is PyTorch; the retained independent `f64` oracle does not
+  invoke it. [PLAN](../../PLAN.md#focused-verification-contract) defines current
+  surrogate/reference comparison rules. A naive straight-through estimator is not
+  the counterfactual surrogate and is not substituted for it.
 - With zero-initialized tables the surrogate is exactly 0 at the first step (all counterfactual rows are equal);
-  the discretizer starts learning once the tables move. This is the reference behavior, shown in the toy task.
-
-## G5 toy task
-
-`d=32, R=8, m=4, d_m=4, N={2,3}`, reference initialization. Inputs are embeddings of 6 random token ids in packed
-rows `[[10,14],[24],[7,9,8],[24]]`; the target at positions with a full bigram is a random vector per
-(previous id, id) pair; loss is the masked mean squared error; AdamW (lr 1e-2, decay 0), 30 steps. Measured
-(2026-10-13, Arc iGPU): `|∂L/∂W_q|` = 0 at step 0, 1.2e-3 at step 1, rising to 0.19; loss 1.039 → 0.609.
+  the discretizer starts learning once tables move; this is reference behavior.
 
 ## Test coverage (`cargo test --release -p dre-lngram --test lngram`)
 

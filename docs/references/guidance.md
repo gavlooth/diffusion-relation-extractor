@@ -1,7 +1,7 @@
 # Graph energy features and exact ontology rules
 
-The prepared **v9** policy preserves the user-selected source-conditioned graph energy and
-gold-versus-corruption ranking objective (original SPEC §7.1 and §8.1). Native relation labels are
+The native v10 policy preserves source-conditioned graph energy and
+gold-versus-corruption ranking. Native relation labels are
 sampled by the exact joint conditional circuit and become immutable on commitment. Energy is an
 explicit learned input to `FactOutputDecider`, not a second sampler, relabeling pass or best-of-N
 decoder. Mandatory hard rules remain active with energy both off and on.
@@ -180,7 +180,7 @@ label alternatives; the generic solver's unretained-label search is not a native
 Core modules:
 
 - `EnergyGuidanceConfig`, `EnergyGuidance`, `EnergyTopology`, `SoftConstraintFactors`, `energy_rank_loss`, `corrupt_plausible_graph`.
-- `OntologyConstraints::{from_json,compile,compile_many,soft_factors}`, `ConstraintSolver::{allowed_labels,logit_mask,solve}`, `TrainingRuleDeriver`.
+- `OntologyConstraints::{from_json,compile,compile_many,soft_factors}`, `ConstraintSolver::{allowed_labels,solve}`, `TrainingRuleDeriver`.
 
 **Native runner.** Extraction, validation and calibration use `run_pointer_window_with_hooks`, exact conditional proposals and absorbing learned commitments, followed by `BoundaryPairScorer`, `prepare_head_batch` / `decide_outputs`, relation-compatible group admission, learned representative utility, and final hard projection. `guidance::run_pointer_episode` is a CUDA-test helper, not deployment. `run_guided_episode` / `GuidedInference` are annotation-only synthetic validation primitives; their `GuidanceDecision` contains hard-MAP labels and reports only. `energy_step_guidance` and `energy_lambda` apply only to that synthetic primitive. No learned-output or hard-projection decision overwrites model probability tensors. Native JSON reports raw `fact_probability`, not calibrated confidence; see [`calibration.md`](calibration.md).
 
@@ -246,7 +246,7 @@ Only mark a closure complete when it really is complete for the required ontolog
 
 ### Parameter and explicit-import schema
 
-Native v9 `energy.rule_weights` has shape `[3]` in antisymmetry/exclusion/cardinality order,
+Native v10 `energy.rule_weights` has shape `[3]` in antisymmetry/exclusion/cardinality order,
 not the earlier `[type, antisymmetry, exclusion, cardinality]` layout. Fact's first weight has
 shape `[H + 3R + 27, 512]`; its four incident channels are edge/antisymmetry/exclusion/cardinality.
 Explicit old-weight import deletes the old type-energy input row at `H + 2R + 20` and retains
@@ -263,7 +263,7 @@ energy parameters when off. Rank regressions check zero loss/gradients/RNG consu
 disabled and real support for all three retained coefficients. Hard-type tests retain unknown,
 predicted and incomplete uncertainty and reject only trusted complete incompatible facts.
 
-Suggested focused filters (not executed as part of the v9 repair):
+Suggested focused filters (not new verification results):
 `energy_off_removes_local_pair_and_rule_fact_influence_in_fresh_and_cached_heads_cpu`,
 `energy_disabled_rank_is_constant_zero_without_parameter_gradients_or_rng_draws`,
 `exp004_batched_energy_matches_independent_document_values_gradients_and_rng`,
@@ -273,152 +273,25 @@ Suggested focused filters (not executed as part of the v9 repair):
 
 `constraints.rs` independently enumerates all 729 assignments for a six-slot toy graph across 20 score fixtures; exact scores must match, and hard rules, uncertain types, declared exceptions and fallback statuses are checked. `tests/guidance.rs` checks source snapshot hashes/mandatory status/exception provenance and end-to-end JSON flags and A9 modes. GPU tests run only on the Spark, serially, with `--features cuda`, `timeout 600`, and a fresh `CUBECL_ENVIRONMENT`. Local compilation uses `cargo check --release -p dre-relations` and the root package only.
 
-Historical pre-v9 commands (not verification of the repaired policy):
-
-```sh
-./scripts/remote.sh timeout 600 env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=guidance-final-core-UNIQUE \
-  cargo test --release --features cuda -p dre-relations \
-  --test integration energy_guidance:: -- --ignored --nocapture --test-threads=1
-./scripts/remote.sh timeout 600 env CUBECL_ENVIRONMENT=guidance-constraints-UNIQUE \
-  cargo test --release --features cuda -p dre-relations \
-  --test integration constraints:: -- --nocapture --test-threads=1
-cargo test --test integration guidance:: -- --test-threads=1
-./scripts/remote.sh timeout 600 env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=guidance-final-extract-UNIQUE \
-  cargo test --release --features cuda -p diffusion-relation-extractor \
-  --test integration guidance:: -- --ignored --nocapture --test-threads=1
-```
+The root `guidance::` integration filter and relation `energy_guidance::` and
+`constraints::` filters retain current CPU/numerical checks. CUDA twins remain
+opt-in and require the operator-owned GPU window; this document authorizes none.
 
 Primary definitions: [Wikidata constraint portal](https://www.wikidata.org/wiki/Help:Property_constraints_portal), [single value](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Single_value), [type](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Type), [value type](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Value_type), [conflicts with](https://www.wikidata.org/wiki/Help:Property_constraints_portal/Conflicts_with). The spec's motivation is [energy-based diffusion](https://proceedings.iclr.cc/paper_files/paper/2025/hash/535baca36883a4e0450423b26b150a48-Abstract-Conference.html) and [FactorDLM](https://arxiv.org/abs/2609.32900); this implementation uses its own small explicit exhaustive solver, not a reproduction of FactorDLM's model or sampling algorithm.
 
-## Historical CUDA 700 investigation (pre-v9)
+## Indexed-view backend safety
 
-M13's 13 targeted acceptance tests passed, but the separate real-data pilot exposed a CUDA illegal-address failure. The backend fault has now been corrected and verified by the regression, memory-check and real-data replay below; the earlier feature acceptance tests alone did not establish that.
+Vendored `burn-cubecl-fusion` Select uses each index tensor's logical length,
+including leading-singleton rank padding, not the common fusion reference extent.
+Broadcasting an output never enlarges singleton index storage. Fusion, losses,
+precision and bounds checks remain enabled; no input special case, clamp or retry
+replaces this fix. Zero-reduction and singleton Gather/Select/Concat safety are
+also recorded in [the custom-op note](custom_op_pattern.md).
 
-Preserved Spark paths:
-
-- Original pilot options: `~/code/diffusion-relation-extractor/runs/refinement-pilot-options.json`.
-- Original latest checkpoint: `~/code/diffusion-relation-extractor/runs/refinement-pilot/latest/` (step 64 when isolated; the investigation did not modify this original).
-- Metadata-migrated step-64 evaluation copy: `~/code/diffusion-relation-extractor/runs/refinement-pilot-step64-eval/`.
-- Isolated diagnostic output/checkpoint: `~/code/diffusion-relation-extractor/runs/guidance-cuda-diagnostic/latest/`, now saved at next step **72**.
-- Diagnostic options: `~/code/diffusion-relation-extractor/runs/guidance-cuda-diagnostic-options.json`.
-
-The isolated copy preserved the model, optimizer, loader positions, RNG seed, batch layout and original 500M/100M/100M token settings. Only newly required resume metadata and the copied tokenizer path/checksum were migrated. Initial model SHA-256: `ec14304ebc31095ea3462fea663990967c678b75119e0f5d29d0734179ddc647`.
-
-The first diagnostic used `CUDA_LAUNCH_BLOCKING=1`, `RUST_BACKTRACE=1`, a fresh CubeCL environment, `timeout 600` and a systemd user scope with `MemoryHigh=65G`, `MemoryMax=70G`, `MemorySwapMax=0`. It progressed from step 64 through step 72 before reporting CUDA 700 at the energy-training helper's host weight read. Its background job was `bg_450`, 195.35 seconds, exit 101; the definitive second-run log artifact is recorded below.
-
-The second diagnostic added temporary per-encoder-stage/proposer/pair/baseline scalar materialization and a prelaunch `BEGIN`/resolved-completion `END` observer. It localized the failure to **step 72, physical microbatch 2, backward**, before physical microbatch 3 began its encoder:
-
-```
-burn_cubecl_fusion::optim::elemwise::optimization::elemwise_fuse::ElemwiseFuse
-```
-
-This is the first observed kernel with `BEGIN` and no matching `END`, immediately after the last completed launch at **stored artifact line 68869**. Another 321 launch notifications followed without completion after the device became poisoned. Physical microbatch 3 then reported `cuStreamSynchronize failed with status 700` at its initial encoder sync. Its shape was rows=1, T=160, M=2, real slots=2, graph edges=4, entities=11; that is the *detecting* microbatch, not the failing backward shape. At step 72 microbatch 0 the observed shape was rows=2, T=512, M=11, real slots=22, graph edges=84, entities=89.
-
-The decisive log is **`artifact://2479`**, background job `bg_451`, 132.50 seconds, exit 101. The tool retained a partial head/tail view of the full 16 MB log; use the artifact's saved line numbers rather than the original 93,600-line display numbering. `artifact://2479:-250` contains the final kernel notifications; `artifact://2479:66200-69199:raw` contains the last completed-to-uncompleted transition.
-
-Important ordering: production materializes scalar *forward losses before backward*, but accumulates backward work across physical microbatches before reading the final gradient norm. Therefore an earlier microbatch's backward failure can surface at the next microbatch's encoder or guidance host read. The initial host-read location did not identify an energy scorer kernel. At that point the generic `ElemwiseFuse` name did not identify its fused operations or bad address; the following CUDA server trace supplied that missing information.
-
-All temporary instrumentation added to `production_loop.rs` for localization was removed. CudaPort then added temporary CUDA-server argument logging and real stream synchronization, identified the specialization below, and removed that instrumentation and PTX dumping before the final replay build. No loss, fusion, or error check was disabled.
-
-### Backend root cause and correction
-
-The first actually failed launch had stable hash
-`328172108432243205080934261609643140759`. Its fused graph contained four `Select` operations:
-
-| Argument | Logical shape | Stride | Backing view |
-|---|---|---|---|
-| Two F32 document-gradient inputs | `[6]` each | `[1]` | 32 bytes each |
-| Singleton I32 index vector | `[1]` | `[1]` | 4 bytes |
-| Other I32 index vector | `[7]` | `[1]` | 32 bytes |
-| Four F32 outputs | `[1]`, `[1]`, `[7]`, `[7]` | `[1]` | reference extent 7 |
-
-These gathers are the adjoint of additive document-wise `select_assign` accumulation. Both
-document-gradient inputs are gathered with both term-to-document index vectors. Input indices are
-valid; the faulty access was to the **index vector itself**.
-
-`burn-cubecl-fusion::select_indices` used the common reference extent (7) to calculate the coordinate
-inside the singleton index vector (length 1). Fusing a broadcast singleton output is legal, but it
-does not enlarge its index storage. Reference coordinates 1–6 therefore read outside the one-index
-buffer, then used the resulting value as a data index. The real stream synchronization caught this
-kernel rather than the later poisoned-device symptom. The complete trace is
-`runs/cuda-fusion-fault/actual-launch.log` on the Spark.
-
-The workspace now vendors `burn-cubecl-fusion 0.22.0`. Both select-index branches use that select's
-**logical index-vector length**, not the reference extent. `global_len` is important: fusion pads
-lower-rank input shapes with leading singleton axes, so reading axis-zero shape would incorrectly
-give 1 for a seven-index vector in a rank-3 fusion. Fusion remains enabled; there is no model-input
-special case, index clamping, retry, exception suppression, or precision change.
-
-### Regression and memory safety
-
-`crates/dre-gpu-check/tests/fused_select.rs` checks the exact four-select pattern, its document
-accumulation backward path, and all axes of `[2,512,6]` tensors with selection counts 7, 11 and 89.
-This covers the pilot's B/T scale and CUDA pitched rows without assuming the detecting microbatch
-was the failing one. Exact-value comparisons passed **3/3**. CUDA 13 Compute Sanitizer memcheck
-also passed **3/3**, with **0 errors**. Xid remained **4 → 4**.
-
-Patch details and commands are in
-[`vendor/burn-cubecl-fusion/PATCHES.md`](../../vendor/burn-cubecl-fusion/PATCHES.md).
-
-### Real-data checkpoint replay
-
-The untouched step-72 checkpoint and its legacy v3 source were preserved under
-`runs/cuda-fusion-fault/checkpoint-step72/` and `source-step72/`. This matters because the separate
-application review moved the normal workspace's checkpoint format to v4. The replay used a copied
-legacy executable with only the backend fix; its source identity and binary SHA-256 are recorded
-in `legacy-source-identity.json` and `replay-control-amendment.json`.
-
-To continue beyond the original 100-step trial without changing its learning-rate mathematics,
-the sealed replay copy changed only the run-termination policy (`trial=false`,
-`token_budget_schedule=true`) and relocated the bundled tokenizer path. The original model,
-optimizer, loader positions/buffers/RNG, phase, data budgets and LR horizon (`total_steps=100`)
-were retained. Only the amended resume-file checksum was resealed; original checkpoints were not
-modified. The exact amendment is recorded alongside the replay.
-
-The real-data phase-2 replay completed **299 optimizer steps**, from **72 to 371**, without a CUDA
-fault:
-
-| Chunk | Saved next-step interval | Updates | Wall time | Xid |
-|---|---|---:|---:|---|
-| 0 | 72 → 81 | 9 | 471.97 s | 4 → 4 |
-| 1 | 81 → 166 | 85 | 454.52 s | 4 → 4 |
-| 2 | 166 → 371 | 205 | 453.51 s | 4 → 4 |
-
-Every chunk exited 0 after a cooperative checkpoint stop, with a 600-second hard timeout and
-10-second kill escalation, `MemoryHigh=65G`, `MemoryMax=70G`, `MemorySwapMax=0`, a 70 GB CUDA
-backing cap / 30 GB host reserve, and the 35 GB host-memory watchdog. Minimum observed
-`MemAvailable` was **116,314,554,368 bytes**; no memory stop fired. The last replay process reported
-a committed CubeCL CUDA backing peak of **3,666,871,808 bytes**, not total physical GPU memory.
-Final saved consumed-token count was 580,365; its reported phase-2 best validation F1 was
-0.2631578947 on the preserved pilot subset, not a production-quality evaluation.
-
-Reproduction and machine-readable evidence: `runs/cuda-fusion-fault/replay-driver.py`,
-`replay-results.json`, `regression-rank-fixed-result.json`, `regression-memcheck-result.json`,
-and `replay/latest/resume.json` on the Spark.
-
-### Final application review gates
-
-After the replay, the normal v4 workspace was rebuilt with the backend fix and the requested
-review groups were run serially on CUDA. Every process used a fresh CubeCL environment,
-`--test-threads=1`, the same memory guards and a 600-second timeout.
-
-| Group | Final result | Test time | Xid |
-|---|---|---:|---|
-| Root `train::production_loop::review_regressions` | 2/2 PASS | 72.46 s | 4 → 4 |
-| `dre-relations --test integration span_pointer::` | 10/10 PASS | 43.76 s | 4 → 4 |
-| Exact production optimizer/atomic resume | 1/1 PASS | 8.96 s | 4 → 4 |
-| `calibration_inference` | 1/1 PASS | 43.24 s | 4 → 4 |
-| `cli_end_to_end` | 1/1 PASS | 175.49 s | 4 → 4 |
-| `checkpoint_round_trip` | 1/1 PASS | 135.46 s | 4 → 4 |
-
-The first historical root-review attempt exposed an invalid fixture width (32 versus the production encoder's required512).
-FixReview5 retained the production-width encoder and all encoder operators, then the test exposed
-an entity-facts ID mismatch. FixReview5 corrected the production validation adapter and fixture to
-use the same `e{native_id}` convention; trusted-facts checks were not bypassed. Both root tests
-then passed. The other five groups passed without reruns. Checkpoint round-trip compared 425
-parameter tensors and both in-process/fresh-process relation logits exactly.
-
-Final result records are `review-results.json` (including the initial fixture failures) and
-`review-root-review-final-result.json`. The Spark GPU slot was released to ProdTrain to rebuild
-the current v4 training binary, re-tune with a fresh environment namespace and launch guarded
-production training. The legacy replay executable is an evidence artifact, not the launch binary.
+The retained `crates/dre-gpu-check/tests/fused_select.rs` regressions cover the
+four-select/document-accumulation backward pattern and packed axes. Exact patch
+details remain in [vendor patches](../../vendor/burn-cubecl-fusion/PATCHES.md).
+Historical replay evidence remains at Spark `runs/cuda-fusion-fault/`, including
+`checkpoint-step72/`, `source-step72/`, `legacy-source-identity.json`,
+`replay-control-amendment.json` and `replay-results.json`. Those immutable replay
+artifacts are not a current launch binary or native-v10 acceptance result.

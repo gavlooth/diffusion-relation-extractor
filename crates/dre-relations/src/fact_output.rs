@@ -62,10 +62,6 @@ impl FactOutputFeatures {
     }
 }
 
-#[derive(Config,Debug)]
-pub struct FactOutputDeciderConfig {pub hidden:usize,pub relations:usize}
-impl FactOutputDeciderConfig {pub fn init(&self,device:&Device)->FactOutputDecider {FactOutputDecider::new(self.hidden,self.relations,device)}}
-
 #[derive(Module,Debug)]
 pub struct FactOutputDecider {pub mlp:LearnedOutputMlp,pub output:Linear,hidden:usize,relations:usize}
 impl FactOutputDecider {

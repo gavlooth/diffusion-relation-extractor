@@ -1,16 +1,13 @@
 # Production multilingual data sources
 
-Research date: 14 October 2026. Scope: decisions **D2 (RE data), D3 (tokenizer corpus), and D4 (teacher)** in [PLAN.md §3](../PLAN.md), and [SPEC.md §1.1 and §8.2](SPEC.md). This is a sourcing and training recommendation, not a change to the specification or an implementation of a data pipeline.
-
-## Executive recommendation
-
-- **Train the project's own 131,072-piece SentencePiece Unigram tokenizer.** Reuse public multilingual *text* and multilingual *teachers*, rather than forcing another model's incompatible vocabulary into the architecture. umT5 is the closest published tokenizer, but it has 256,000 pieces and adds a dummy prefix. Gemma 1/2/3 are **BPE, not Unigram**, despite using SentencePiece.
-- Use **FineWeb-2 + English FineWeb + Wikipedia** for the tokenizer and a **2 billion student-token encoder-pretraining run**, balanced explicitly by script and language. HPLT 3.0 and MADLAD-400 are useful alternatives/tail-language supplements, not additional multi-terabyte downloads required to start.
-- Reuse **XLM-R base (MIT)** as the default frozen representation teacher, without importing its tokenizer into the student. Compare **mDeBERTa-v3 base (MIT)** as an RE teacher. Neither needs a student vocabulary-output head.
-- Train on **3 million real SREDFM training documents**, then a gold/validated mixture of REDFM, Re-DocRED, KLUE-RE, and WebRED; keep original ontologies distinguishable. MultiTACRED is an optional licensed branch, **not a prerequisite** for a substantial production run.
-- Commercial planning must distinguish **dataset licences, underlying text rights, model licences, and distillation rights**. SREDFM/REDFM data are CC BY-SA 4.0; the **mREBEL checkpoint is labelled CC BY-NC-SA 4.0**, not the same licence. Do not use that checkpoint in the default commercial plan.
-
-All corpus sizes below are publisher/release statistics, with their units stated. A token count from another tokenizer is **not** a token count for our future tokenizer. Proposed quantities, sampling rules, and time estimates are labelled as recommendations or **[INFERENCE]**. No model weights, full corpus, or resource over 100 MB was downloaded during this research; only documentation, small tokenizer files, and small metadata/example files were inspected. No build, training, or benchmark was run.
+This document retains tokenizer/corpus, annotation, licence and split rationale.
+The actual frozen artifacts and preparation commands are in
+[tokenizer corpus](tokenizer_corpus.md), [relation data](relations_data.md) and
+[data manifests](data_manifest.md). Publisher corpus sizes are not student-token
+counts or evidence that a proposed pretraining run occurred. Source-native labels,
+raw-byte grounding and licence-separated provenance remain required. Dataset
+licences, underlying text rights, model licences and distillation rights are
+separate; a public download does not establish commercial training permission.
 
 ## 1. Existing tokenizers versus the locked contract
 
@@ -19,40 +16,6 @@ All corpus sizes below are publisher/release statistics, with their units stated
 The project requires **Unigram, byte fallback, exactly 131,072 total IDs including specials and 256 byte pieces, external NFC with a raw-byte alignment map, identity internal normalization, no whitespace collapse, and no dummy prefix**. Its five special pieces are `<unk>`, `<bos>`, `<eos>`, `<pad>`, and `<doc>`. Entity markers and relation masks must not become source-text tokens.
 
 “SentencePiece” is a library/file format, **not an algorithm**. A filename such as `sentencepiece.bpe.model` also does not prove BPE: the XLM-R file with that name actually declares Unigram. The [SentencePiece protobuf schema](https://github.com/google/sentencepiece/blob/master/src/sentencepiece_model.proto) defines `model_type=1` as Unigram, `2` as BPE, and separately defines normalization and `byte_fallback`.
-
-### 1.2 Compatibility inventory
-
-`prefix` means SentencePiece's dummy whitespace prefix, not the model's BOS token. Learned script coverage refers to the source model's training coverage; byte fallback enables arbitrary valid UTF-8 input but **does not imply equal linguistic competence**.
-
-| Tokenizer / download | Algorithm; byte fallback | Internal normalization and whitespace policy | Actual vocabulary size | Licence / coverage | Fit to §1.1 |
-|---|---|---|---|---|---|
-| [mT5](https://huggingface.co/google/mt5-small), [spiece.model](https://huggingface.co/google/mt5-small/resolve/main/spiece.model) | **Unigram; yes**, 256 byte pieces | `nmt_nfkc`; prefix **yes**; whitespace collapse **yes** | Published as 250K; inspected file **250,100 pieces** (trainer declared 250,000; sentinels are additional). Model embedding padding is a separate count. | [Apache-2.0 model card](https://huggingface.co/google/mt5-small/blob/main/README.md). 101 languages: Latin, Cyrillic, Greek, Arabic, Hebrew, numerous Indic scripts, Thai/Lao/Khmer/Myanmar, Han/Japanese/Hangul, Ethiopic, Armenian, Georgian. | Right algorithm/fallback, but **wrong size and lossy NFKC/whitespace/prefix policy**. Not a drop-in. |
-| [umT5](https://huggingface.co/google/umt5-small), [spiece.model](https://huggingface.co/google/umt5-small/resolve/main/spiece.model) | **Unigram; yes**, 256 byte pieces | **identity**; prefix **yes**; whitespace collapse **no** | **256,000 pieces**, not simply “mT5's 250K” | [Apache-2.0](https://huggingface.co/google/umt5-small/blob/main/README.md). Updated mC4, 107 language/script categories; broad coverage comparable to mT5. | **Closest near-match.** Would require removing prefix behavior, replacing/reconciling specials, and an explicit **V=256,000 deviation**. Reducing to 131,072 is a new vocabulary-selection/training problem, not a config edit. |
-| [XLM-R](https://huggingface.co/FacebookAI/xlm-roberta-base), [sentencepiece.bpe.model](https://huggingface.co/FacebookAI/xlm-roberta-base/resolve/main/sentencepiece.bpe.model) | **Unigram; no**, zero byte pieces | `nmt_nfkc`; prefix **yes**; whitespace collapse **yes** | **250,000 SP pieces**; HF/fairseq runtime vocabulary **250,002** due to special-ID conventions | [MIT](https://huggingface.co/FacebookAI/xlm-roberta-base/blob/main/README.md). CC-100's 100 language categories; broad script coverage including Arabic, Indic, CJK, Ethiopic, Armenian/Georgian. | Fails size, universal-byte guarantee, and normalization. Useful **teacher**, not student tokenizer. |
-| [mBART / mBART-50](https://huggingface.co/facebook/mbart-large-50), [model](https://huggingface.co/facebook/mbart-large-50/resolve/main/sentencepiece.bpe.model) | **Unigram; no** | `nmt_nfkc`; prefix **yes**; whitespace collapse **yes** | **250,000 SP pieces**; original mBART runtime commonly **250,027**, mBART-50 **250,054**, including language/control IDs | [MIT](https://huggingface.co/facebook/mbart-large-50/blob/main/README.md). Original model 25 languages, extended 50; shared SP file inspected byte-identical to XLM-R's. Covers Latin/Cyrillic, Arabic/Hebrew, Indic, Georgian, CJK, Khmer/Myanmar/Thai. | Not byte-safe or source-preserving; wrong size. Do not mistake the `bpe.model` filename for its algorithm. |
-| [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M), [model](https://huggingface.co/facebook/nllb-200-distilled-600M/resolve/main/sentencepiece.bpe.model) | **BPE; no** | `nmt_nfkc`; prefix **yes**; whitespace collapse **yes** | **256,000 SP pieces**; runtime **256,206** including language/special IDs | [CC BY-NC 4.0](https://huggingface.co/facebook/nllb-200-distilled-600M/blob/main/README.md); 200 languages with unusually broad African/Indic coverage, including Ethiopic, Tibetan, Tifinagh and many other scripts. | Fails algorithm, bytes, size, normalization; also NC/research-oriented, not the default production choice. |
-| [Gemma 1](https://ai.google.dev/gemma/docs/core/model_card) and [Gemma 2](https://ai.google.dev/gemma/docs/core/model_card_2); [official tokenizer file](https://github.com/google/gemma_pytorch/blob/014acb7ac4563a5f77c76d7ff98f31b568c16508/tokenizer/tokenizer.model) | **BPE; yes** | **identity**; prefix **no**; whitespace collapse **no** | **256,000 pieces** | Checkpoint distributions: [Gemma Terms](https://ai.google.dev/gemma/terms), **not Apache model weights**. Official PyTorch code repository is Apache-2.0; record the specific tokenizer distribution's terms rather than substituting the code licence for the model licence. General Gemma 1/2 models are English-oriented; multilingual scripts are representable via bytes but balanced language accuracy is not promised. | Close **normalization** policy, but definitively **wrong algorithm and size**. |
-| [Gemma 3](https://ai.google.dev/gemma/docs/core/model_card_3); [official tokenizer file](https://github.com/google/gemma_pytorch/blob/014acb7ac4563a5f77c76d7ff98f31b568c16508/tokenizer/gemma3_cleaned_262144_v2.spiece.model) | **BPE; yes** | **identity**; prefix **no**; whitespace collapse **no** | **262,144 SP pieces** (“262K”); some checkpoint embedding tables are padded beyond tokenizer size | Same [Gemma Terms](https://ai.google.dev/gemma/terms) caveat. [Technical report](https://arxiv.org/html/2503.19786v1) and model card: over **140 languages**, more balanced non-English vocabulary; broad Latin, Arabic, Indic, CJK and other scripts. | Wrong algorithm/size. Gemma 3 is **not** an existing Unigram solution. |
-| [Llama 2](https://huggingface.co/meta-llama/Llama-2-7b-hf), tokenizer through [licensed downloads](https://github.com/meta-llama/llama#download) | **SentencePiece BPE; yes** | Identity/no Unicode normalization in the [HF implementation](https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/tokenization_llama.py); legacy dummy-prefix handling. Original gated proto was not accessible for independent flag inspection here. | **32,000** | [Llama 2 Community License + AUP](https://github.com/meta-llama/llama/blob/main/LICENSE), custom commercial conditions. [Model card](https://github.com/meta-llama/llama/blob/main/MODEL_CARD.md) intends English use; uncommon scripts fall back to bytes and can fragment heavily. | Wrong algorithm/size; prefix behavior also differs. Not a multilingual vocabulary recommendation. |
-| [mDeBERTa-v3 base](https://huggingface.co/microsoft/mdeberta-v3-base), [spm.model](https://huggingface.co/microsoft/mdeberta-v3-base/resolve/main/spm.model) | **Unigram; yes**, 256 byte pieces | `nmt_nfkc`; prefix **yes**; whitespace collapse **yes** | Inspected **250,101 pieces**; model card rounds to 250K | [MIT](https://huggingface.co/microsoft/mdeberta-v3-base/blob/main/README.md). CC-100 multilingual coverage, including major non-Latin scripts. | Another usable Unigram/byte source, but wrong size and normalization. Strong teacher candidate. |
-
-**Conclusion:** none of these inspected releases satisfies the contract exactly. Adopting umT5's vocabulary unchanged would add approximately **31.98M input-embedding parameters** relative to `131072 × 256`, before other changes; that is not a harmless tokenizer swap. Changing `model_type` on a BPE file does not create a trained Unigram model, and enabling byte fallback on a vocabulary with no byte pieces is not sufficient.
-
-#### Inspection evidence
-
-The following are small-file protobuf metadata inspections, not tokenization quality/round-trip tests. Values were read from the linked publisher files using the public protobuf field definitions:
-
-| Artifact | File bytes | SHA-256 |
-|---|---:|---|
-| mT5 `spiece.model` | 4,309,802 | `ef78f86560d809067d12bac6c09f19a462cb3af3f54d2b8acbba26e1433125d6` |
-| umT5 `spiece.model` | 4,548,313 | `e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458` |
-| XLM-R / mBART-50 shared SP file | 5,069,051 | `cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865` |
-| NLLB-200 SP file | 4,852,054 | `14bb8dfb35c0ffdea7bc01e56cea38b9e3d5efcdcb9c251d6b40538e1aab555a` |
-| Gemma 1/2, official PyTorch repo commit linked above | 4,241,003 | `61a7b147390c64585d6c3543dd6fc636906c9af3865a5548f27f31aee1d4c8e2` |
-| Gemma 3, same official commit | 4,689,074 | `1299c11d7cf632ef3b4e11937501358ada021bbdf7c47638d13c0ee982f2e79c` |
-| mDeBERTa-v3 `spm.model` | 4,305,025 | `13c8d666d62a7bc4ac8f040aab68e942c861f93303156cc28f5c7e885d86d6e3` |
-
-The original gated HF Gemma/Llama tokenizer requests returned HTTP 401. For Gemma, the official Google PyTorch repository independently supplied both tokenizer files; Llama 2's proto remains uninspected. This distinction matters when reproducing exact behavior.
 
 ### 1.3 Exact proposed tokenizer-training plan
 
@@ -152,78 +115,20 @@ Sizes for REDFM/SREDFM use the **current release card**, rather than treating ro
 6. Remove evaluation documents from **tokenizer, phase 0, silver RE, and teacher fine-tuning**. Deduplicate by document hash, normalized near-duplicate text, Wikipedia page/QID (including translations), and original example IDs. Reconcile DocRED/Re-DocRED partitions as one shared family. Multi-CrossRE translations/back-translations and MultiTACRED translations must inherit their source split; never randomly split each language independently.
 7. Version the raw record hash, source URL/snapshot, licence, language/script, offset convention, annotation quality (`human`, `human_filtered`, `translated`, `silver`), ontology, and converter version. Preserve licence-separated source archives even when minibatches mix examples.
 
-## 4. Multilingual pretrained teachers (D4)
+## 4. Inherited representation provenance
 
-A teacher's tokenizer need not satisfy the **student** contract. It must nevertheless be aligned back to the **same immutable source**; teachers with NFKC cannot be allowed to rewrite student text or gold offsets.
+The encoder was reported as distilled, but the repository does not identify the
+actual teacher, objective or consumed-token count. Those facts remain unverified;
+the former alternative-teacher and phase-0 proposals were not evidence of execution.
+Do not infer an XLM-R teacher or2B-token run from a sourcing recommendation.
 
-| Teacher / licence | Scale and coverage | Recommended role / caveat |
-|---|---|---|
-| [XLM-R base](https://huggingface.co/FacebookAI/xlm-roberta-base) / [large](https://huggingface.co/FacebookAI/xlm-roberta-large), **MIT** | Approximately **270M / 550M parameters**, **100 language categories**; base 12×768, large 24×1024; usual context about **512 tokens**. | **Default representation teacher: base** for throughput. Frozen encoder hidden states; optionally fine-tune a separate span-pair RE teacher using approved training splits. No pretrained RE head exists in the generic checkpoint: never call its untrained head a relation teacher. Large is an accuracy/cost comparison, not required for every pretraining token. |
-| [mDeBERTa-v3 base](https://huggingface.co/microsoft/mdeberta-v3-base), **MIT** | Card: **86M backbone + ~190M embedding parameters ≈ 276M total**, 12×768, CC-100 multilingual training; ordinary context about **512**. | Strong alternative, particularly as a **trained relation/entailment critic**. Its good XNLI scores do not prove RE quality or support for every language. Encoder-only teacher does not require student MLM logits. |
-| [multilingual E5 base](https://huggingface.co/intfloat/multilingual-e5-base) / large, **MIT** | XLM-R-derived, about **278M / 560M**, **100 languages**, 768/1024 vectors, **512-token** context. | Sentence/document-window similarity or contrastive alignment teacher, not a ready-made RE/evidence predictor. Required `query:`/`passage:` prefix is **teacher-side auxiliary input only**, never an edit to student source or entity offsets. |
-| [LaBSE](https://huggingface.co/sentence-transformers/LaBSE), **Apache-2.0** | Approximately **470M**, **109 languages**, 768-dimensional embeddings; released SentenceTransformers wrapper's max length **256**. | Cross-language sentence alignment/semantic similarity; cannot provide relation labels/evidence without task training. Useful if paired text is approved, not a necessary second full-token teacher. |
-| [mT5](https://huggingface.co/google/mt5-base) / [umT5](https://huggingface.co/google/umt5-base), **Apache-2.0** | Encoder-decoder families; mT5 base ~**580M** total, 101 languages; umT5 broad updated 107-category mC4 coverage. | **Encoder-only feature extraction** can be used externally for representation distillation. Do not add their decoder or text reconstruction loss to the RE architecture. Existing weights do not transplant directly into the custom 15-stage backbone/new vocabulary. |
-| [mREBEL large](https://huggingface.co/Babelscape/mrebel-large), **CC BY-NC-SA 4.0 metadata** | ~**610M**, **18 languages**, 400/32 relation variants. | Task-specialized **research** comparison/teacher; generated subjects/objects can hallucinate or have multiple occurrences. Need exact source-span resolution and a licence decision. Not in default commercial distillation. |
-| [Gemma 3](https://ai.google.dev/gemma/docs/core/model_card_3), **Gemma Terms** | **1B/4B/12B/27B**, over 140 languages; decoder-only. | Could judge candidates or produce offline weak annotations, but more expensive than a multilingual encoder. [Terms §1.1(e)](https://ai.google.dev/gemma/terms) explicitly include **distilled models and transfer via representations/output** in model derivatives. “Only using outputs” is not a blanket escape from obligations. Keep this out of the default MIT-teacher plan. |
-| [NLLB-200](https://huggingface.co/facebook/nllb-200-distilled-600M), **CC BY-NC 4.0** | **600M distilled**, **200 languages**. | Translation specialist, not an RE teacher; NC and stated research-only/out-of-scope production deployment make it unsuitable for the default commercial plan. |
+Any recovered teacher provenance must retain immutable source/weight identities,
+licences and source-token alignment. Teacher normalization cannot rewrite student
+raw bytes or gold offsets. Teacher-only context limits do not supply whole-document
+representations for a longer student. Preserve unknown/unmapped targets rather
+than fabricating local supervision or generated entity surfaces.
 
-**Distillation plan:** encode unchanged source windows with the teacher's own tokenizer; align its token offsets/normalization map with student NFC/raw-byte ranges, overlap-pool teacher features for each student span, and train a small **512→768 auxiliary projection** with feature/cosine loss, plus pooled-window matching. Teacher unknown/unmapped positions contribute no local feature target and their coverage is reported. Do not map teacher IDs directly to student IDs, average incompatible embedding tables, or supervise a student vocabulary distribution. The auxiliary projection is not an exported text decoder and can be omitted from inference.
-
-For phase 1/2, fine-tune the separate MIT-licensed encoder teacher on the same approved labelled training data and ontology, then distil **small relation logits and source candidate/span scores**, not generated text. Teacher-only context limits must be respected: obtain multiple 512-token teacher windows for a longer student document, explicitly acknowledging that this does **not** supply a whole-document teacher representation. Native document/evidence data remain necessary for long-range RE training.
-
-## 5. One concrete production training plan
-
-The following is the recommended initial **production-scale, non-toy** run. It does not promise equal quality across every script or language. All budgets count **non-padding student tokens actually consumed**, with repeats and overlaps counted, not bytes or teacher-token counts.
-
-### 5.1 Text sourcing, script balance, and tokenizer
-
-- Train the **10M-line, 131,072-piece tokenizer** using §1.3. Keep the tokenizer sample independent of held-out tests; use the much larger corpora as the reservoir, rather than training on a tiny synthetic fixture.
-- Materialize or stream a phase-0 reservoir exceeding **2B student tokens**, with source target **80% FineWeb-2 / 10% English FineWeb / 10% Wikipedia**. On language partitions with inadequate Wikipedia, allocate their Wikipedia budget to available entity-rich documents of other eligible languages without violating global script caps. If a required script remains insufficient, obtain a named HPLT 3.0 partition after its legal approval; explicitly record the mixture change, not a silent fallback.
-- Reapply the hierarchical **T≈3.33** sampling using *student-token* inventories (not sentence counts) and the same caps/minima. Track actual realized quotas because long documents otherwise distort a balanced sentence sampler. For phase 0, permit at most **three full passes** through a given unique language/script reservoir; redistribute excess budget rather than memorize a tiny tail corpus.
-- Hold out **1% of source documents**, stratified by language/script and grouped by page/near-duplicate family, before any sampling. This text-only development set measures alignment, feature-transfer losses and fragmentation; it is **not** RE gold. Evaluation RE sources are removed separately and globally.
-- Check 100 randomly chosen real documents per regression language with native-speaker review where available; quarantine misidentified/boilerplate partitions. Do not redefine “supports all languages” as “all partitions passed,” and do not apply English word-count filters to CJK/Thai/Lao/Khmer.
-
-### 5.2 Phase 0 on one DGX Spark GB10
-
-**Budget: 2,000,000,000 non-padding student tokens.** Use a frozen **XLM-R base** teacher throughout, microbatched 512-token windows and aligned feature targets. Sequence schedule: **1.5B tokens at student length up to 512**, **0.4B at up to 1024**, **0.1B at up to 2048**, retaining full document/window membership and separation masks. The final stage exposes longer student context, without pretending a 512-token teacher supplies native 2048-token attention.
-
-Use BF16 activations if the chosen production backend supports them, FP32 sensitive accumulations/master optimization, strict packing separation, and gradient accumulation to a suggested effective batch of **32,768 non-padding tokens**. That is approximately **61,036 optimizer updates** over 2B tokens. Microbatch size is chosen by measured memory, not by assuming 128 GB all belongs to the GPU. A memory-capable device does not make missing BF16/custom-kernel support disappear; production runtime readiness remains separate from D2–D4.
-
-**No MLM/text reconstruction head is proposed.** This feature-transfer pretraining respects the spec's prohibition on vocabulary-sized logits/decoders and obtains multilingual semantics from existing pretrained models. A choice to use conventional MLM instead would need an explicit spec revision, not a hidden “pretraining-only” exception.
-
-[NVIDIA's Spark hardware guide](https://docs.nvidia.com/dgx/dgx-spark/hardware.html) specifies **128 GB unified LPDDR5x**, **273 GB/s memory bandwidth**, and 1 TB/4 TB storage variants. Its **1 PFLOP FP4 sparse inference** headline is **not BF16 training throughput**. The current spec's full parameter total must be measured from the implemented architecture; do not carry an older parameter envelope forward after architecture changes.
-
-**[INFERENCE] Feasibility and calendar:** a tens-of-millions-parameter student plus a frozen ~270M teacher is plausible in Spark memory with microbatching/checkpointing; only a measured end-to-end production step can establish this for the actual custom operators. At sustained **student tokens/s including teacher cost**, 2B tokens take:
-
-| Sustained throughput assumption (not measured) | Phase-0 wall time, excluding data preparation/evaluation |
-|---:|---:|
-| 500 tokens/s | **46.3 days** |
-| 1,000 tokens/s | **23.1 days** |
-| 2,000 tokens/s | **11.6 days** |
-| 5,000 tokens/s | **4.6 days** |
-
-For a **30-day** phase-0 target, require about **772 tokens/s** end to end. Measure this before committing the run; if lower, the decision is longer wall time or additional compute, **not replacing the corpus with a toy set and still claiming completion**. Do not claim a guaranteed training duration from peak TOPS.
-
-**[INFERENCE] Storage:** 2B int32 token IDs alone are **8 GB**; text, maps, manifests and selected RE shards should fit in a **100–200 GB working allocation**, with measured variation from Unicode bytes/token and annotation density. Use bounded sharded caches. Do **not** cache every teacher token vector: 2B × 768 × 2-byte BF16 is **3.072 TB** even before offsets/metadata. Online teacher microbatches or a bounded rolling feature cache avoid consuming the whole Spark disk. Full FineWeb-2/CulturaX/HPLT snapshots exceed a normal Spark storage budget.
-
-### 5.3 Real RE training mixture and phases 1–3
-
-**Silver warm-start:** draw **3,000,000 unique training documents** from SREDFM's 18 languages, language weights `n_l^0.3`, per-language maximum **15%**. Use all available Hindi/Greek/Korean/tail training documents up to their quotas, redistribute unmet quotas without fabricating or repeatedly counting unique data, and cap high-frequency relation contribution. Stop this initial supervised warm-start at **500M consumed student tokens or one pass over the selected documents**, whichever is first, recording the realized counts. This is a sample of a 12M-document real corpus, not synthetic training.
-
-**Gold/validated consolidation:** approximately **100M consumed tokens** with effective token-budget mixture:
-
-- **35% SREDFM** approved train records, to retain broad 18-language coverage;
-- **20% REDFM** train (de/en/es/fr/it only; ar/zh remain its zero-shot held-outs);
-- **20% Re-DocRED** train for complete document relations, with evidence loss only on annotated evidence; **do not additionally ingest original DocRED dev** because of Re-DocRED split overlap;
-- **15% KLUE-RE** train for native Korean;
-- **10% WebRED 2+1**, using human vote distributions/negatives rather than pretending every candidate is positive.
-
-Within each component sample language/relation tails with recorded weighting; cap small validated/gold corpora at **20 passes** for this consolidation, and transfer unused mixture budget to SREDFM if exhausted. Keep native ontology labels namespaced; alias only reviewed identical semantics. Preserve hard negatives and evaluate natural prevalence. REDFM/SREDFM are not exhaustively labelled: unannotated pairs are unknown.
-
-This default leaves **SMiLER, DiS-ReX, CrossRE and T-REx as supplementary/comparison sources**, not a requirement to download every overlapping corpus. Add SMiLER specifically for Persian/Ukrainian and DiS-ReX for distant bag negatives only after its quality/ontology protocol is chosen. If MultiTACRED is licensed, use its **training splits** as a **separate recorded mix variant**, never silently replace the validated plan or leak translated test counterparts.
-
-Train the non-diffusion baseline first (phase 1). Fine-tune a separate approved encoder-based RE teacher on the same train mixture. Phases 2/3 use those **same source-anchored records**, annotation corruption, teacher/student partial states, small relation/pointer distributions and source spans; do not invent entity strings or replace source words. Choose checkpoints using the validation sets below. Record tokens and wall time for every phase separately; **2B** is a phase-0 budget, not a claim that all training costs are included.
-
+## 5. Evaluation coverage and limitations
 ### 5.4 Evaluation coverage by language
 
 Keep each dataset's native ontology and granularity in reporting; do not aggregate fundamentally different relation definitions into a single undocumented “multilingual F1.” Report gold-entity RC, predicted-entity end-to-end RE, document relation F1 and evidence scores separately. Use bootstrap intervals grouped by document/source family; threshold/calibration selection uses validation, never test.
@@ -242,16 +147,3 @@ Keep each dataset's native ontology and granularity in reporting; do not aggrega
 
 To support deployment claims for the full §1.1 regression list, commission **1,000 real native documents per uncovered language** (200 development / 800 untouched test), with span-anchored entities, ontology-labelled relations, true negatives and sentence-level evidence, double annotation plus adjudication. The same **1,000-document** target also applies to ca/vi and other priority languages currently covered only by silver/translated data. Keep newly annotated evaluation documents out of tokenizer/pretraining/teacher data. This is a **proposed production evaluation acquisition**, not an assertion that those annotations already exist. User language priorities and annotation funding determine which languages may receive measured production guarantees first.
 
-### 5.5 Decisions requiring the user
-
-| Decision | Recommended default | What must be approved / supplied |
-|---|---|---|
-| **D3 tokenizer** | Own Unigram, exact locked flags/V, FineWeb-2/FineWeb/Wikipedia 10M-line corpus | Approve corpus legal basis and snapshot/provenance retention. No vocabulary/algorithm deviation needed. umT5 reuse requires a separate explicit deviation and is not default. |
-| **D2 commercial licence policy** | Openly published dataset mixture above, kept licence-separated | Approve **CC BY-SA 4.0 / CC BY-SA 3.0 / GPL-3.0** participation and planned artifact/weight redistribution obligations with legal review. Do not assume ShareAlike certainly does or does not propagate to trained weights. GPL CrossRE and NC mLAMA/mREBEL stay outside default training. |
-| **D2 LDC** | **Do not block real production training on LDC** | Whether to procure **LDC2024T09 MultiTACRED** and, where needed, English TACRED rights; who signs agreements, licensed organization/users, intended training/commercial use, derived-data and model redistribution. Public HF loader access does not confer LDC rights. |
-| **D4 teacher** | **XLM-R base MIT**, compare mDeBERTa-v3 MIT task teacher | Accept checkpoint licences and inherited training-data risks. Decide whether the potential quality gain warrants XLM-R large cost. Any Gemma/mREBEL/NLLB research branch needs separate terms/NC/distillation approval. |
-| **Tail-source choices** | FineWeb-2 + Wikipedia first | **MADLAD licence discrepancy** must be clarified if used; CulturaX needs gated-form acceptance; HPLT requires lawful-use assessment and PII handling. These alternatives are not silently substituted into a pinned run. |
-| **Ontology and measured language support** | Preserve source-native labels, deploy only a reviewed target mapping | Confirm production relation ontology and languages needing native-gold guarantees; fund/adjudicate the missing real-document evaluation sets. An “all UTF-8” tokenizer guarantee is distinct from an “all-language RE accuracy” claim. |
-| **Compute/calendar** | **2B phase-0 + up to 500M silver + 100M consolidation tokens** on Spark, followed by logged denoiser refinement | Approve a multi-week run conditional on **measured** throughput, or longer time/more compute if necessary. Specify quality/cost gates under D6 before claiming production or architecture wins. |
-
-**Bottom line:** existing LLMs can supply genuinely useful multilingual semantics and pretrained task teachers, while their released web corpora and span-labelled RE datasets supply real production-scale data. They do **not** remove the project's exact tokenizer contract, licensing decisions, annotation gaps, raw-byte grounding, or the need to measure the actual Spark training path.

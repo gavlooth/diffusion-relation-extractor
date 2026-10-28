@@ -32,12 +32,12 @@ struct Boundaries {
 struct PreparedBatchLoss {
     evidence_start:Tensor<2,Int>,evidence_end:Tensor<2,Int>,evidence_weight:Tensor<1>,evidence_owners:Tensor<1,Int>,evidence_count:usize,
     query_indices:Tensor<1,Int>,source_indices:Tensor<1,Int>,byte_indices:Tensor<2,Int>,boundary_count:usize,
-    query_owners:Tensor<1,Int>,query_count:usize,
+    query_owners:Tensor<1,Int>,
     source_byte_scores:Option<Tensor<2>>,source_byte_outside:Option<Tensor<2,Bool>>,
     pointer_indices:Tensor<1,Int>,pointer_weight:Tensor<1>,pointer_count:usize,
     pointer_slot_owners:Tensor<1,Int>,mention_slot_owners:Tensor<1,Int>,
     mention_start:Tensor<1,Int>,mention_end:Tensor<1,Int>,mention_owner:Tensor<1,Int>,
-    mention_normalizer:Tensor<1>,mention_weight:Tensor<1>,mentions:usize,mention_scores:usize,
+    mention_normalizer:Tensor<1>,mention_weight:Tensor<1>,mentions:usize,
     mention_events:Option<JointGoldEvents>,mention_event_indices:Tensor<1,Int>,
 }
 
@@ -256,12 +256,12 @@ impl PreparedBatchLoss {
             evidence_owners:int(evidence_owners.into_iter().map(|owner|owner as i32).collect(),[evidence_count]),evidence_count,
             query_indices:int(boundaries.query,[boundary_count]),
             source_indices:int(boundaries.source,[boundary_count]),byte_indices:crate::plan::int(boundaries.byte,[boundary_count,1],&device),boundary_count,
-            query_owners:int(query_owners,[query_count]),query_count,source_byte_scores,source_byte_outside,
+            query_owners:int(query_owners,[query_count]),source_byte_scores,source_byte_outside,
             pointer_indices:int(pointer_indices,[pointer_count]),pointer_weight,pointer_count,
             pointer_slot_owners:int(pointer_slot_owners,[pointer_count]),mention_slot_owners:int(mention_slots,[mentions]),
             mention_start:int(mention_start,[mention_scores]),mention_end:int(mention_end,[mention_scores]),
             mention_owner:int(mention_owner,[mention_scores]),mention_normalizer:Tensor::from_data(TensorData::new(mention_normalizer,[mentions]),&device),
-            mention_weight:Tensor::from_data(TensorData::new(mention_weight,[mentions]),&device),mentions,mention_scores,
+            mention_weight:Tensor::from_data(TensorData::new(mention_weight,[mentions]),&device),mentions,
             mention_events:(!event_queries.is_empty()).then(|| {
                 let groups=event_queries.len();
                 JointGoldEvents::from_host(event_queries,event_values,event_groups,event_known,groups,&device)

@@ -5,8 +5,6 @@ use std::sync::{Arc, LazyLock};
 use parking_lot::Mutex;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use burn::prelude::*;
-use crate::plan::float;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -343,12 +341,6 @@ impl ConstraintSolver {
             allowed[i][self.no_relation] = true;
         }
         allowed
-    }
-    /// Add this [1,M,R] tensor to logits before softmax (0 allowed, -inf disallowed).
-    pub fn logit_mask(&self, slots: &[ConstraintSlot], entities: &[EntityFacts], device: &Device) -> Tensor<3> {
-        let values = self.allowed_labels(slots, entities).into_iter().flatten()
-            .map(|allowed| if allowed { 0.0 } else { f32::NEG_INFINITY }).collect();
-        float(values, [1, slots.len(), self.labels], device)
     }
     fn components(&self, slots: &[ConstraintSlot], entities: &[EntityFacts],
         pairs: &[CanonicalPair<'_>]) -> Vec<Vec<usize>> {

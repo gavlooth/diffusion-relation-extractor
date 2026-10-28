@@ -8,9 +8,6 @@ use crate::learned_output::{KnownBinaryTargets,LearnedOutputDropout,LearnedOutpu
 pub const DUPLICATE_GEOMETRY_FEATURES:usize=5;
 pub fn duplicate_fact_feature_width(hidden:usize,relations:usize)->usize {3*(3*hidden+relations)+DUPLICATE_GEOMETRY_FEATURES}
 
-#[derive(Config,Debug)]
-pub struct DuplicateFactDetectorConfig {pub hidden:usize,pub relations:usize}
-impl DuplicateFactDetectorConfig {pub fn init(&self,device:&Device)->DuplicateFactDetector {DuplicateFactDetector::new(self.hidden,self.relations,device)}}
 #[derive(Module,Debug)]
 pub struct DuplicateFactDetector {pub mlp:LearnedOutputMlp,pub output:Linear,hidden:usize,relations:usize}
 impl DuplicateFactDetector {
@@ -39,11 +36,6 @@ impl DuplicateFactDetector {
     /// Pair rows span the whole physical mode; execution tiles do not change the pair set.
     pub fn forward(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>)->Tensor<1> {
         self.forward_impl(base,left,right,geometry,None)
-    }
-    /// Retained-round pair rows with their original dropout masks, including old bucket padding draws.
-    pub fn forward_with_dropout(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>,
-        draw:&LearnedOutputDropout)->Tensor<1> {
-        self.forward_impl(base,left,right,geometry,Some(draw))
     }
     fn forward_impl(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>,
         draw:Option<&LearnedOutputDropout>)->Tensor<1> {

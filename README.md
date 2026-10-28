@@ -3,50 +3,46 @@
 Burn 0.22.1 implementation of the source-anchored multilingual diffusion relation extractor specified in
 [`docs/SPEC.md`](docs/SPEC.md). Vulkan remains the default for Intel GPUs; optional CUDA targets the DGX Spark.
 
-- [`PLAN.md`](PLAN.md): implementation plan, platform measurements, open decisions, milestones.
-- `cargo run --release --bin gpu_probe`: checks the Vulkan device, supported float types, and a forward +
-  backward attention pass on the GPU.
-- `cargo run --release --bin param_count`: parameter counts of the spec-dimension model (encoder breakdown and
-  relation modules) at `V = 131072` and at the fixture tokenizer's `V = 4099`.
-- `cargo run --release --bin train -- --phase 1 --steps N --batch B --max-tokens T --output DIR`: trains on the
-  synthetic multilingual task (phase 1: encoder + baseline head; phase 2 with `--init <phase-1 bundle>`: the
-  annotation denoiser and boundary pointer heads on the same objective as production training, with
-  provided-entity and full-source-query documents) and writes a checkpoint bundle (`config.json`, `model.bpk`, tokenizer model + config,
-  `manifest.json` with checksums) and `metrics.jsonl`. Documents are packed several per row (rows of
-  `--packed-row-tokens`, default 256; documents stay separate through the batch layout); `--no-packing` puts one
-  document per row.
+- [`PLAN.md`](PLAN.md): current source, acceptance, recovery and numerical contracts.
+- `cargo run --release --features cpu --bin param_count -- --bundle NATIVE_V10_BUNDLE [--json]`:
+  CPU-only native-v10 accounting from a saved bundle, including stored parameter
+  names/shapes/IDs after comparison with constructed model metadata. It neither
+  loads weight payloads nor verifies bundle checksums. Alternatively use
+  `--config NATIVE_CONFIG.json`; exactly one input is required. The tool rejects
+  diagnostic15-block/eight-round layouts and requires native20-block/ten-call
+  A5 head/model/output/mixer identities. JSON `param_id` values are decimal strings.
 - `cargo run --release --features cuda --bin extract -- --bundle DIR [--schema ID] [--entities MENTIONS.json] [--input FILE] [--report FILE] [--energy on|off]`:
-  raw UTF-8 → spec §9 JSON. With no entity file, `proposed_entities` finds its own source mentions;
-  supplied entities select the fixed-input `provided_entities` diagnostic. Source bytes and token IDs
-  are checked after every refinement round. A phase-2 bundle must contain the current learned output
-  policy and all of its heads; baseline-only or obsolete native bundles are rejected.
-- [`docs/benchmarks/train_smoke.md`](docs/benchmarks/train_smoke.md): recorded train + extract run.
-- `cargo run --release --bin prod_train -- --config runs/prod/options.json`: streaming real-data, two-phase
-  training, resuming `runs/prod/latest/` automatically. Spark builds select `--features cuda`; Vulkan remains
-  the default. `scripts/prod_tune.py` measures serial real-data trials before sizing the planned schedule;
-  `scripts/prod_service.py install|start|status|stop|watch` controls the persistent user service. See
-  [`docs/benchmarks/prod_training.md`](docs/benchmarks/prod_training.md) for the data policy, commands and
-  measured run settings.
-  The recorded service launches and benchmark results are historical. Prepared v10
-  launches nothing; the current native-v9 trainer remains unchanged.
+  raw UTF-8 to source-grounded JSON. No entity file selects `proposed_entities`;
+  supplied mentions select `provided_entities`. Native bundles must contain the
+  current learned output policy and all its heads.
+- `cargo run --release --bin prod_train -- --config runs/prod/options.json`:
+  streaming real-data training with exact checkpoint resume. CUDA builds select
+  `--features cuda`; Vulkan remains the default. The protected
+  [production record](docs/benchmarks/prod_training.md) owns operator commands,
+  import/rollback, monitoring and resource policy.
+
+These commands describe source interfaces, not permission to stop/start or deploy.
+Pinned remote v10 is `fbfa23d0103aab7f5e1bed8ff78f84c6bef1c2f2`; audit P3 child
+`9c316129d89ba20b7d8db0dd8b50d982bd62bb29` is not deployed. Pre-strip restore
+snapshot `d551da852cce45d1a71b1660be044bb64a39cd05` follows `fbfa → 9c → d551`;
+the older pre-GDN-deletion tree is `f706cf12a739704130a3786565143d55770d1350`.
+These are source recovery locators, not live operations.
 
 ## Extraction and grounded outputs
 
-The **PREPARED v10 KronLSTM + HOLA source encoder** retains WNet J4, compact
-Lngram, the extraction-specific oHC wrapper, K64/AdamW/no EM, exact conditional
-sampling and learned stopping. The running **native v9**, pinned to
-`ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, is untouched: no service restart,
-checkpoint mutation or live binary swap is part of this preparation. The
-focused mixer gate passed **16 CPU tests** (8 GPU tests ignored), and the
-actual A5 packed forward/reverse/cache-gradient gate passed **1 CPU test**.
-Local Vulkan gates passed for independent whole-layer f64 forward/gradients and
-the actual capacity64/span256 distant-cache gradient case (**2 tests**).
-The focused root cases passed **23 tests across two runs**; a standalone CPU
-Adam update and grounded extraction also passed. An immutable ba30 v9 bundle
-was explicitly imported and reloaded on CPU: 509 retained parameters, 208 fresh
-parameters, two exact row subsets and 17 declared non-mixer drops; source
-checksums, step/token/RNG state, retained LR and optimizer profile were preserved.
-These results do not certify CUDA, native quality, full trainer startup or deployment.
+The native-v10 KronLSTM + HOLA source encoder retains WNet J4, compact Lngram,
+the extraction-specific oHC wrapper, K64/AdamW/no EM, exact conditional sampling
+and learned stopping. Immutable native-v9 donor/rollback source is
+`ba30ca3e337f28f8a5f2ad5eefebafffa434d240`; its clean stop was step9520 and
+103,890,599 consumed tokens. Preserve its checkpoints and evidence.
+
+Source cleanup, component checks and import checks do not establish workload
+admission or native-v10 quality; recall remains **unmeasured**. Offline records
+show three inherited exclusions and **zero new v10 exclusions**. Recoverable
+allocation refusals are not automatically fatal. See the
+[current source/recovery contract](PLAN.md#source-and-runtime-state) and protected
+[operator record](docs/benchmarks/prod_training.md). Live operation belongs to the training operator;
+any restoration keeps the authorized checkpoint, options and LR, with no automatic fallback.
 
 The mixer code comes from the exact `delta-block-lm` source revision
 `6231ba0ae9be3320fbe84b7888eed3b6fed6bc44`, not a tensor donor or a claim of
@@ -76,8 +72,8 @@ the proposal. Ten calls remain available, with pair evaluation reserved before
 exhausting that resource limit. Forced completion is reported separately. Compatible
 formation-call groups share cached source representations; no batch-wide readiness
 vote changes another document's decision.
-Action features and advantages remain detached. The live-v9 policy contract is
-retained in full: use the complete eligible trajectory score sum times the existing
+Action features and advantages remain detached. The retained action contract is
+the complete eligible trajectory score sum times the existing
 `refinement_action_loss_weight / D`, where `D` is the logical-document count.
 Neither the realized action count nor an extra `horizon * 993` reference divides
 that sum. Only baseline MSE averages eligible non-cap decisions within each owner
@@ -130,7 +126,7 @@ relation learning for a gold pair.
 Action quality remains a source-known candidate-quality surrogate before
 Fact/output projection, not emitted-graph F1. Provided/gold episodes preserve
 supplied entity IDs, and TP/FP share the same semantic-triple deduplication.
-The live-v9 dimension-weighted compute estimate and coefficient `0.01` remain;
+The retained dimension-weighted compute estimate and coefficient `0.01` remain;
 this estimate is **not wall time**. Timing observations are diagnostic, not a
 measured-common-time replacement objective. Unknown owners do not become
 compute-only negative supervision. Candidate-score losses precede discrete
@@ -182,30 +178,15 @@ be classified exactly once; missing or unexpected tensors are errors. Architectu
 invalid calibration and prior selection/quality scores are cleared. The migration
 is deliberately **not function-preserving**, and does not promise unchanged F1.
 See the [circuit reference](docs/references/joint_circuit.md) and
-[implementation plan](PLAN.md#00-prepared-v10-kronlstm--hola-replacement--28-october-2026).
+[current implementation contract](PLAN.md#native-identity-import-and-strip-boundary).
 
-The **historical v7** import retained **101,079,201 parameters** and initialized **135,742**
-across the three new modules, for **101,214,943 total**. In that historical migration,
-existing Adam state, step 9,450 and 103,324,130 consumed tokens survived. Two real CUDA
-production-path optimizer updates produced finite losses and gradients, including
-nonzero gradients in each new module; both extraction modes passed grounding
-checks. These are migration/runtime checks, not evidence of improved F1: the new
-decision outputs still require joint training and native validation before use.
-The original 54-document cohort completed in both modes with the migrated,
-untrained v7 decision outputs. End-to-end counts were TP7/FP3/FN280 (F1 4.71%);
-provided-entity counts were TP99/FP27/FN188 (F1 47.94%). These are pre-training
-baselines, not evidence that the new decision outputs are ready to deploy.
-
-**Historical v7 service record:** the old run was stopped at step 10,100 with its
-checkpoint preserved. `dre-newv7-candidate-172c12ac.service` started from imported
-best step 9,450, then converted its trained step 9,469 checkpoint to indefinite
-training in the same output while preserving optimizer, loader and selection state.
-That record used an 80 GB allocation limit, 27 GB reserve and 2 GB additional
-margin. It is not a statement of the current v9 service identity or a v10 launch.
-
-For subsequent training cutovers, use focused CUDA updates/extraction and a
-representative high-memory document for startup proof. Full-cohort validation
-measures model quality and should not become a redundant pre-training gate.
+The historical native cohort has54 row occurrences,53 unique hashes and287 gold
+relations, with validation identity prefix `f1c5`. The baseline is
+**TP28/FP14/FN259**. The16 historical lost recoveries partition exactly into
+**7 wrong-R +3 Duplicate +3 component-cap +3 alias-choice** losses. All four
+structural repairs remain; these counts are not measured v10 recall. Historical
+v6 at step9600 is not a new v9 result. Immutable diagnosis evidence remains at
+`~/.cache/dre-recall-trace/{full54,followup866,proposals027}/`.
 
 ## Indefinite training
 
@@ -235,10 +216,6 @@ manual stop remain effective. Metrics identify the indefinite policy and report
 no planned endpoint; source pass counts are exposures, not a synchronized corpus
 epoch.
 
-The historical v7 candidate used this policy with captured imported-parameter
-learning rate `8.22695164589204e-6` and a 10× initialized-group ratio. Its recorded
-`TimeoutStopSec=infinity` allowed an operator stop to wait for the current update
-and checkpoint. These values are history, not a v10 launch configuration.
 
 ## GPU allocation recovery
 
@@ -267,7 +244,7 @@ Run from the repository on the training host, with `RUN` pointing to the directo
 containing `metrics.jsonl` and `latest/`:
 
 ```sh
-bun scripts/training_heartbeat.ts --install --unit dre-newv7-candidate-172c12ac.service --run "$RUN" --output "$RUN/heartbeat"
+bun scripts/training_heartbeat.ts --install --unit "$TRAINING_UNIT" --run "$RUN" --output "$RUN/heartbeat"
 systemctl --user daemon-reload
 systemctl --user enable --now dre-training-heartbeat.timer
 ```
@@ -279,27 +256,26 @@ alerts. Alerts also appear in the heartbeat service journal. The observer reads
 only new complete metrics records after its first sample, and never loads model,
 optimizer or large resume contents.
 
-### Active delivery to the assistant
+### Active alert delivery
 
-The timer alone only records health; it does **not** notify an assistant. From the
-assistant's machine, run `scripts/wait_training_alert.ts` as a session-owned
-`bash` job with `async: true` and `timeout: 0`, using these command arguments
-(`REPORT` is the remote observer's `latest.json`):
+The timer records health but does not deliver a session notice. On the observing
+machine, `scripts/wait_training_alert.ts` can wait on the current observer report;
+`REPORT` is its remote `latest.json`, and `TRAINING_UNIT` is the actual owner-selected
+service. This is observation, not trainer lifecycle control.
 
 ```sh
-bun scripts/wait_training_alert.ts --host dgx-christos --report "$REPORT" --training-unit dre-newv7-candidate-172c12ac.service --refresh-unit dre-training-heartbeat.service --interval-seconds 900
+bun scripts/wait_training_alert.ts --host dgx-christos --report "$REPORT" --training-unit "$TRAINING_UNIT" --refresh-unit dre-training-heartbeat.service --interval-seconds 900
 ```
 
 Each check starts only the serialized observer oneshot and reads its fresh atomic
 report. Healthy checks stay silent. Death, stalled progress, a broken observer,
-SSH failure or stale/malformed report ends the job with a structured alert. The
-native job manager delivers completion into the owning conversation, so the
-assistant can investigate and act without another user message. Arm a new waiter
-after handling each notice.
+SSH failure or stale/malformed report ends the job with a structured alert.
+The waiting session receives one terminal notice and can inspect the evidence.
+Arm a new waiter after handling each notice.
 
 An inactive service produces a neutral stopped notice: inspect the user's intent
 and journal before resuming it. Neither observer starts or stops the trainer.
-Delivery requires the owning omp session to remain open; the independent remote
+Delivery requires the observing session to remain open; the independent remote
 timer keeps logging if it closes, but cannot wake a closed session.
 
 
@@ -355,13 +331,14 @@ Validation can read actual cached call outputs without another encoder/denoiser 
 Reports label the actual captured span/pair layout and global call index,
 commitment provenance, zero-mass exclusions, learned decisions and forced-at-cap
 completion. There is no inferred three-plus-seven split or automatic singleton
-commitment in prepared v10. Throughput counts source tokens once and includes optional
+commitment in native v10. Throughput counts source tokens once and includes optional
 downstream diagnostic readout work.
 
 Use `compare_modes --control A.json --treatment B.json --output PAIRED.json` for CPU-only paired
-document comparisons with matching evaluator, cohort and query-count rule. See the benchmark
-documents for immutable historical measurements; results from an older output policy do not
-describe the current heads.
+document comparisons with matching evaluator, cohort and query-count rule.
+Historical results remain in source history and immutable evidence; older output
+policies do not describe the current heads. Frozen test is never fitting data;
+checked diagnostic overlap with historical views must remain explicit.
 
 ## CPU checks and diagnostic tools
 
@@ -377,10 +354,6 @@ Root and `dre-relations` integration suites each use one `integration` binary. F
 target names are module filters, and exact test names include that module prefix:
 
 ```sh
-cargo test --workspace --no-run
-cargo test --lib a5_ -- --test-threads=1
-cargo test -p diffusion-relation-extractor --test integration -- --test-threads=1
-cargo test -p dre-relations --test integration -- --test-threads=1
 cargo test --test integration production_data::
 cargo test --test integration production_checkpoint::production_optimizer_and_atomic_bundles_resume_exactly -- --exact --test-threads=1
 ```
@@ -404,7 +377,7 @@ tests separately from the ordinary CPU twins.
 Native optimizer restore tests use isolated ndarray child processes: Burn 0.22 restores Adam
 tensors on `Device::default()` and has no explicit restore-device argument. The helper sets
 `BURN_DEVICE=ndarray` only for the child, leaving shell/other-test/device selection unchanged.
-Suggested CPU import checks for Main, after all slices land:
+Focused CPU import filters for the integration owner:
 
 ```sh
 CUBECL_ENVIRONMENT=local-import-cpu cargo test --lib production_import::
@@ -461,7 +434,7 @@ gradients, preserving the original lazy initialization/draw position without fre
 the training parameters. An initially unsupervised call must not remove parameter
 or source/query gradients from a later supervised call.
 
-Focused integration-owner checks (suggested, not results):
+Focused integration checks (suggested, not results):
 
 ```sh
 cargo test -p dre-relations --lib a5_grouped_binary_ -- --nocapture --test-threads=1
@@ -491,8 +464,3 @@ unknown pieces are rejected during source validation.
 Malformed relation-verdict entries are recorded in `verdict_audit.json` and prevent
 checked-shard publication.
 
-`pointer_cost` is a synthetic microbenchmark, not a full production training timer.
-Its `training_round_seconds` uses an unpadded extraction-style pointer context;
-production training uses `SourcePointerContext::new_padded` with byte classes.
-Its optional `--source-model` parameter comparison reads the retired entity-pointer
-and span-proposer architecture only; it does not describe current model totals.

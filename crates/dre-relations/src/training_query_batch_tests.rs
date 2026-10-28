@@ -167,10 +167,10 @@ fn exp004_batch_loss_deduplicates_boundaries_and_prepares_rng_once() {
     let prepared=PreparedBatchLoss::new(&refinement,&context,&targets,&documents,&mut actual);
     for (document,rng) in documents.iter().zip(&mut expected) {let _=targets.slot_view(document.row,document.queries.clone()).sampled_tensors(&device,rng);}
     assert_eq!(actual.iter_mut().map(|rng|rng.random::<u64>()).collect::<Vec<_>>(),expected.iter_mut().map(|rng|rng.random::<u64>()).collect::<Vec<_>>());
-    assert!(prepared.boundary_count<prepared.pointer_count+2*prepared.mention_scores,"shared endpoints should be evaluated once");
+    assert!(prepared.boundary_count<prepared.pointer_count+2*prepared.mention_start.dims()[0],"shared endpoints should be evaluated once");
     assert_eq!(prepared.mentions,4);
     assert_eq!(prepared.evidence_count,2);
-    assert_eq!(prepared.query_count,16,"one byte query projection per referenced field/query");
+    assert_eq!(prepared.query_owners.dims()[0],16,"one byte query projection per referenced field/query");
     assert_eq!(prepared.source_byte_scores.as_ref().unwrap().dims()[0],6,"only referenced source tokens and NONE are projected");
     let owners=prepared.query_owners.to_data().try_to_vec_as::<i32>().unwrap();
     assert!(owners.iter().all(|&owner|[0,1,8,9].contains(&(owner as usize%16))));

@@ -496,15 +496,6 @@ impl SlotPlan {
         self.document_ranges[row].len()
     }
 
-    /// Number of entities (span candidates in pointer mode) belonging to one document.
-    pub fn document_entity_count(&self, row: usize, document: usize) -> usize {
-        let start = self.entity_offsets[row][document];
-        let end = self.entity_offsets[row].get(document + 1).copied()
-            .or_else(|| self.entity_offsets.get(row + 1).and_then(|offsets| offsets.first()).copied())
-            .unwrap_or(self.entities.len());
-        end - start
-    }
-
     /// Number of mentions in the batch.
     pub fn mention_count(&self) -> usize {
         self.mentions.len()
