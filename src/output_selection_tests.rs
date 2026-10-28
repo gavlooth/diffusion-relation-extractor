@@ -209,7 +209,7 @@ fn representative_v6_zero_expansion_preserves_forward_and_new_columns_can_learn(
     let weight=policy.representative.weight.val();
     assert!(weight.clone().slice([prefix..width]).to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
     let mut legacy=policy.representative.clone();
-    legacy.weight=Param::from_tensor(weight.slice([0..prefix]));
+    legacy.weight=Param::from_tensor(weight.slice([0..prefix]).inner().autodiff());
     let base=tensor((0..18).map(|index|index as f32/19.0-0.3).collect(),2,9,&device);
     let fact=features(2,&device);let locations=[fact_location((0,4),0),fact_location((0,4),1)];
     let inputs=SelectionInputs{base:&base,fact:&fact,locations:&locations,entity_ids:&[[Some(0),Some(1)];2],

@@ -387,7 +387,7 @@ impl Extractor {
         let mut cached_query_endpoints=Vec::new();
         if let Some(mut plan)=plan{
             let mut slots=plan.tensors(&self.device);
-            let mut pairs=self.model.denoiser.source_pairs(&plan);
+            let mut pairs;
             let cache=self.model.denoiser.prepare(encoded.h_early.clone(),encoded.h_final.clone(),&layout);
             let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
             let source_docs=[dre_relations::pointer::SourcePointerDocument{
@@ -410,7 +410,7 @@ impl Extractor {
                 let observed=crate::mentions_first::bank_observations(&plan,&context,&bank.entities).map_err(ExtractError::Entity)?;
                 selected_provided=bank.entities;
                 Some(dre_relations::PointerState::initial(&context,&observed).map_err(ExtractError::Entity)?)
-            }else{None};
+            }else{pairs=self.model.denoiser.source_pairs(&plan);None};
             let mut relation_domains=crate::schema_domain::relation_domains(&self.config,&plan,&[(0,0,schema.id())],&self.device)
                 .map_err(ExtractError::Output)?;
             let mut predicted_entities=Vec::new();

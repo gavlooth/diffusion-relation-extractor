@@ -138,7 +138,7 @@ mod tests {
         let weight=model.mlp.first.weight.val();
         assert!(weight.clone().slice([prefix..width]).to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
         let mut legacy=model.mlp.clone();
-        legacy.first.weight=Param::from_tensor(weight.clone().slice([0..prefix]));
+        legacy.first.weight=Param::from_tensor(weight.clone().slice([0..prefix]).inner().autodiff());
         let packed=model.prepare_features(&features);
         let baseline=binary_output_logits(&legacy,&model.output,packed.slice([0..2,0..prefix]));
         let initial=model.forward(&features);

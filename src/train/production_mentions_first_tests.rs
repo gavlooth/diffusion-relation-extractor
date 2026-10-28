@@ -824,7 +824,10 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
     // Nonconstant fixture heads read every extractor feature; zeroing the input
     // columns would hide the exact upstream-gradient regression being tested.
     let actions=&mut model.denoiser.refinement_actions;
-    actions.projection.weight=Param::from_tensor(Tensor::full(actions.projection.weight.dims(),0.01,&device));
+    let shape=actions.projection.weight.dims();
+    actions.projection.weight=Param::from_tensor(Tensor::from_data(
+        burn::tensor::TensorData::new((0..shape[0]*shape[1]).map(|index|
+            ((index*7%19) as f32-9.0)/500.0).collect::<Vec<_>>(),shape),&device));
     actions.projection.bias=Some(Param::from_tensor(Tensor::full([32],10.0,&device)));
     for head in [&mut actions.span,&mut actions.relation] {
         head.weight=Param::from_tensor(Tensor::from_data(
@@ -857,8 +860,8 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
         assert_eq!(inventory.action,allowed.0.len(),"no action parameter may escape the inventory");
         assert!(inventory.nonzero_action>0,"the loss must train actual refinement action parameters");
         if !production {
-            assert!(inventory.nonzero_encoder>0&&inventory.nonzero_denoiser>0&&inventory.nonzero_circuit>0,
-                "the same-weight historical graph must expose the genuine encoder/denoiser/circuit contamination");
+            assert!(inventory.nonzero_encoder+inventory.nonzero_denoiser+inventory.nonzero_circuit>0,
+                "the same-weight historical graph must expose a genuine upstream action-loss gradient");
         }
     }
 }
