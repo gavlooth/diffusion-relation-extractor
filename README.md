@@ -32,10 +32,10 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
 
 ## Extraction and grounded outputs
 
-The prepared **v8 information-flow policy** keeps the existing encoder, K64
-circuit and exact conditional sampler. It is not deployed: the running v7 trainer
-is unchanged, and the new retrain requires explicit user approval. Mechanism
-checks alone do not establish that the quality gate has passed.
+The prepared **v9 paper-fidelity and information-flow policy** preserves the
+user-specified encoder composition, K64, learned decisions and exact conditional
+sampler. It is not deployed: the running v7 trainer is unchanged, and a corrected
+run requires explicit user approval. Mechanism checks do not establish quality.
 
 Encode once and run the query-independent mention head once. Each document learns
 whether to continue source-span refinement or form its entity bank. The bank
@@ -52,10 +52,12 @@ the proposal. Ten calls remain available, with pair evaluation reserved before
 exhausting that resource limit. Forced completion is reported separately. Compatible
 formation-call groups share cached source representations; no batch-wide readiness
 vote changes another document's decision.
-Action inputs are detached. Policy and baseline losses average eligible decisions
-within each document across calls, then use the existing logical-document weight.
-No action-loss gradient may reach encoder or denoiser/circuit parameters outside
-`denoiser.refinement_actions`; compute-limit completion supplies no policy gradient.
+Action inputs are detached. Policy score sums use the fixed, policy-independent
+reference `horizon * (1 + 32 * 31)`, then the logical-document weight; 32 is a
+scale reference, not a supplied-bank limit. Only baseline regression averages
+realized decisions. No action-loss gradient reaches encoder or denoiser/circuit
+parameters outside `denoiser.refinement_actions`. Unknown-owner and forced-cap-only
+records create no action-parameter gradient or optimizer entry.
 
 Supply an explicit `--schema ID` for a merged-schema bundle. Only a bundle declaring
 one default schema can omit it; calibration `--namespace` is a separate setting.
@@ -96,16 +98,31 @@ inference share learned alias choice, one selected-alias pool and pair calls fro
 call zero. Missing predicted-bank entities therefore cannot remove all supervised
 relation learning for a gold pair.
 
-Learned actions retain source-rated document-F1 minus the existing dimension-weighted
-compute estimate until per-document and per-bank-mode reward measurements justify
-an explicit change. The estimate is not wall time. Logs separate gold/predicted
-documents, unavailable-gold causes, quality/cost/penalty/net-return variances and
-action/baseline gradient components. Candidate-score losses precede discrete
-selection; gradients are not assumed to pass through top-K or argmax.
+Action quality is the source-known candidate-quality surrogate before Fact/output
+projection, not emitted-graph F1. Provided/gold episodes retain supplied entity
+IDs; TP and FP use the same semantic triple set. Compute is synchronized measured
+forward/preparation wall time, including padded work and layout transitions.
+Every supervised actor receives the common physical-trajectory cost; unknown
+actors remain detached environment, never compute-only negative supervision.
+Logs distinguish allocated cost from common policy cost, in seconds. Paired
+diagnostics replay one actually measured cost trace and reject changed proposals
+or decisions while separately measuring the replay's real elapsed time.
+Candidate-score losses precede discrete selection; gradients do not pass through
+top-K or argmax.
 
-Native corrected bundles require `learned_output_heads_v8`, model
-`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8` and
-posterior policy version 13. Ordinary loading rejects v7 rather than silently resuming it.
+The mathematical repairs also restore GDN-2 query scaling/log-decay arithmetic,
+the linked oHC controller normalization, and production Lngram table-specific
+learning rates/decay. The circuit uses a shared base transition and shared two-axis
+gate with unrestricted learned leaf odds and stable log-space computation. Query
+graph edges require a known shared entity or self; an unknown sentinel is not an
+entity. Terminal relay K/V remain active, but unused terminal Q/O are removed.
+`--energy off` bypasses learned energy features; native output no longer generates
+ineffective final-energy reranking candidates. Complete trusted types remain hard
+constraints; there is no untrained soft-type energy channel.
+
+Native corrected bundles require `learned_output_heads_v9`, model
+`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9` and
+posterior policy version 14. Ordinary loading rejects both v7 and v8.
 To explicitly import a checksummed immutable v6 A5/K64/ten-call training bundle
 **without launching training**:
 
@@ -113,16 +130,16 @@ To explicitly import a checksummed immutable v6 A5/K64/ten-call training bundle
 prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT_DIRECTORY
 ```
 
-The destination must be new and outside the source. Import preserves compatible
-parameter values/IDs, Adam moments/counters, loader and training clocks. Only
-`mention_selection.*`, `output_selection.*` and
-`denoiser.refinement_actions.*` initialize fresh, with lazy optimizer state.
-The Fact input weight and its Adam moments append exact-zero rows for the new
-selected-label inputs, preserving their old prefix and step-zero function.
-Representative initialization likewise preserves its old feature prefix with
-zero new columns. Calibration and previous-policy validation-best values are
-cleared. The report records retained, initialized and expanded tensors; historical
-import routes and runtime policy shims are removed. See [the implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies).
+The destination must be new and outside the immutable source. Import preserves
+compatible parameter values/IDs, Adam moments/counters, loader and training clocks.
+It initializes the shared circuit transition/gate and learned selection heads;
+obsolete circuit and terminal-relay parameters and their moments are discarded.
+Fact weights/moments remove the soft-type input row and append zero selected-label
+rows; energy weights/moments retain the supported structural terms. The import is
+deliberately **not function-preserving**. The report declares every retained,
+remapped, discarded and initialized tensor; calibration and previous validation
+scores are cleared. See the [circuit reference](docs/references/joint_circuit.md)
+and [implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies).
 
 The historical v7 import retained **101,079,201 parameters** and initialized **135,742**
 across the three new modules, for **101,214,943 total**. Existing Adam state,

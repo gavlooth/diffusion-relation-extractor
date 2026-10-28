@@ -145,7 +145,7 @@ fn main() -> ExitCode {
         return match diffusion_relation_extractor::train::production_import::import_v6_bundle(
             Path::new(&args[1]),Path::new(&args[2]),&burn::prelude::Device::default().autodiff()) {
             Ok(report)=>{println!("{}",serde_json::to_string_pretty(&report).expect("import report serializes"));ExitCode::SUCCESS}
-            Err(error)=>{eprintln!("v6 to learned-selection v7 import failed: {error}");ExitCode::FAILURE}
+            Err(error)=>{eprintln!("v6 to learned-selection v9 import failed: {error}");ExitCode::FAILURE}
         };
     }
     if args.len() != 2 || (args[0] != "--config" && args[0] != "--prepare-data") {

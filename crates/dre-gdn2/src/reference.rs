@@ -9,7 +9,8 @@ pub struct Token {
     pub q: Vec<f64>,
     pub k: Vec<f64>,
     pub v: Vec<f64>,
-    pub alpha: Vec<f64>,
+    /// FP64 log-decay g; the fourth backward field is dL/dg.
+    pub log_decay: Vec<f64>,
     pub erase: Vec<f64>,
     pub write: Vec<f64>,
 }
@@ -19,17 +20,17 @@ impl Token {
         q: Vec<f64>,
         k: Vec<f64>,
         v: Vec<f64>,
-        alpha: Vec<f64>,
+        log_decay: Vec<f64>,
         erase: Vec<f64>,
         write: Vec<f64>,
     ) -> Self {
         assert_eq!(q.len(), KEY_DIM);
         assert_eq!(k.len(), KEY_DIM);
-        assert_eq!(alpha.len(), KEY_DIM);
+        assert_eq!(log_decay.len(), KEY_DIM);
         assert_eq!(erase.len(), KEY_DIM);
         assert_eq!(v.len(), VALUE_DIM);
         assert_eq!(write.len(), VALUE_DIM);
-        Self { q, k, v, alpha, erase, write }
+        Self { q, k, v, log_decay, erase, write }
     }
 }
 
@@ -48,7 +49,7 @@ pub fn step(state: &mut [f64], token: &Token) -> Vec<f64> {
     for i in 0..KEY_DIM {
         for j in 0..VALUE_DIM {
             let idx = i * VALUE_DIM + j;
-            s_bar[idx] = token.alpha[i] * state[idx];
+            s_bar[idx] = token.log_decay[i].exp() * state[idx];
         }
     }
     let mut read = vec![0.0; VALUE_DIM];
@@ -117,16 +118,18 @@ pub fn backward(tokens: &[Token], doc_start: &[i32], doc_end: &[i32], output_gra
             adjoint.fill(0.0);
         }
         let token = &tokens[t];
-        let s_prev = if doc_start[t] == t as i32 {
-            vec![0.0; KEY_DIM * VALUE_DIM]
-        } else {
-            forward.states[t - 1].clone()
-        };
+        let mut s_prev = vec![0.0; KEY_DIM * VALUE_DIM];
+        if doc_start[t] != t as i32 {
+            // Padding is an identity transition, including internal padding.
+            if let Some(previous) = (0..t).rev().find(|&u| doc_end[u] >= doc_start[u]) {
+                s_prev.copy_from_slice(&forward.states[previous]);
+            }
+        }
         let mut s_bar = vec![0.0; KEY_DIM * VALUE_DIM];
         for i in 0..KEY_DIM {
             for j in 0..VALUE_DIM {
                 let idx = i * VALUE_DIM + j;
-                s_bar[idx] = token.alpha[i] * s_prev[idx];
+                s_bar[idx] = token.log_decay[i].exp() * s_prev[idx];
             }
         }
         let mut read = vec![0.0; VALUE_DIM];
@@ -176,8 +179,8 @@ pub fn backward(tokens: &[Token], doc_start: &[i32], doc_end: &[i32], output_gra
             result[t].erase[i] = d_e[i] * token.k[i];
             d_k[i] += d_e[i] * token.erase[i];
             for j in 0..VALUE_DIM {
-                adjoint[i * VALUE_DIM + j] = token.alpha[i] * d_s_bar[i * VALUE_DIM + j];
-                result[t].alpha[i] += d_s_bar[i * VALUE_DIM + j] * s_prev[i * VALUE_DIM + j];
+                adjoint[i * VALUE_DIM + j] = token.log_decay[i].exp() * d_s_bar[i * VALUE_DIM + j];
+                result[t].log_decay[i] += d_s_bar[i * VALUE_DIM + j] * s_bar[i * VALUE_DIM + j];
             }
         }
         for j in 0..VALUE_DIM {

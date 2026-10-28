@@ -25,12 +25,17 @@ pub(super) struct FactTarget {
 
 pub(super) fn fact_target(record:&Record,config:&RelationExtractorConfig,output_schema:&str,label:usize,
     subject:Option<RawSpan>,object:Option<RawSpan>,omitted:Option<&BTreeSet<GoldTriple>>)->FactTarget {
+    fact_target_for_identities(record,config,output_schema,label,
+        entity_identity(record,subject.into_iter()),entity_identity(record,object.into_iter()),omitted)
+}
+
+/// Supplied identity is training-side metadata; predicted identities still require exact unambiguous aliases.
+pub(super) fn fact_target_for_identities(record:&Record,config:&RelationExtractorConfig,output_schema:&str,label:usize,
+    subject:EntityIdentity,object:EntityIdentity,omitted:Option<&BTreeSet<GoldTriple>>)->FactTarget {
     if !crate::schema_domain::relation_target(config,output_schema,label)
         .expect("Fact supervision requires the example's declared output schema") {
         return FactTarget {value:None,gold:None};
     }
-    let subject=entity_identity(record,subject.into_iter());
-    let object=entity_identity(record,object.into_iter());
     let mut result=FactTarget {value:None,gold:None};
     if subject==EntityIdentity::Ambiguous||object==EntityIdentity::Ambiguous {return result;}
     if let (EntityIdentity::Known(subject),EntityIdentity::Known(object))=(subject,object) {

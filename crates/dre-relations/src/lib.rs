@@ -8,17 +8,20 @@
 //! 2. [`PairEncoder::forward`]: `H_final` → entity vectors `e_i` and pair features `p_ij` (§5).
 //! 3. Phase 1: [`BaselineRelationHead::forward`] → relation logits `[B, M, R]`, loss [`relation_loss`].
 //! 4. Phase 2+: [`AnnotationDenoiser::prepare`] projects the banks of [`SparseGlobalAttention1`] (stage 5) and
-//!    [`SparseGlobalAttention2`] (stage 15) once; training runs the joint refinement chain
+//!    [`SparseGlobalAttention2`] (last block: 15 for A4, 20 for A5) once; training runs the joint refinement chain
 //!    `AnnotationDenoiser::joint_query_forward` from the inference prior; inference
 //!    calls [`AnnotationDenoiser::run`] and [`decode`].
 //! Source-query extraction uses [`SlotPlan::queries`] and [`AnnotationDenoiser::source_pairs`], then the same
-//! source reads and refinement rounds with [`SourcePointerContext`] and [`PointerHead`].
+//! source reads and refinement rounds with [`SourcePointerContext`] and [`PointerHead`]. Their unknown
+//! endpoints have self-only graph neighborhoods; known pair slots retain exact entity-sharing edges.
 //!
 //! No module has a vocabulary-sized axis: heads predict relations, evidence source positions, four
 //! token-plus-NONE endpoints, and local UTF-8 byte positions. Source token IDs never change.
 
 pub mod baseline;
 pub mod boundary_pair;
+mod circuit_leaf;
+mod circuit_log;
 mod circuit_message;
 pub mod decode;
 pub mod denoiser;

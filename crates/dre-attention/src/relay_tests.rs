@@ -319,6 +319,7 @@ fn relay_attention_packed_documents_match_separate_on(device: Device) {
     let relays = Tensor::<3>::from_data(TensorData::new(relay_values, [2, 16, 512]), &device).require_grad();
     let packed_layout = BatchLayout::new(DocumentLayout::packed(vec![vec![2, 3]], 6), &device);
     let (packed_source, packed_relays) = layer.forward(source.clone(), relays.clone(), &packed_layout);
+    let packed_relays = packed_relays.expect("nonterminal relay update");
     let gradients = (packed_source.clone().sum() + packed_relays.clone().sum()).backward();
     assert!(source.grad(&gradients).is_some());
     assert!(relays.grad(&gradients).is_some());
@@ -330,6 +331,7 @@ fn relay_attention_packed_documents_match_separate_on(device: Device) {
         let relay = relays.clone().slice([document..document + 1, 0..16, 0..512]);
         let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[length], length), &device);
         let (separate_source, separate_relays) = layer.forward(input, relay, &layout);
+        let separate_relays = separate_relays.expect("nonterminal relay update");
         let separate_source = separate_source.into_data().try_to_vec::<f32>().unwrap();
         let separate_relays = separate_relays.into_data().try_to_vec::<f32>().unwrap();
         for (actual, expected) in separate_source.iter().zip((start * 512..(start + length) * 512).map(|i| packed_source[i])) { assert!((actual - expected).abs() < 2e-4); }
@@ -353,7 +355,7 @@ fn relay_stage_pair_carries_far_token_information_on(device: Device) {
     let tokens = 258usize;
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens], tokens), &device);
     let stage_six = LocalGlobalRelayAttentionConfig::new().init(&device);
-    let stage_eleven = LocalGlobalRelayAttentionConfig::new().init(&device);
+    let stage_eleven = LocalGlobalRelayAttentionConfig::new().init_source_only(&device);
     let source_a: Vec<f32> = (0..tokens * 512).map(|i| ((i * 19 + 1) as f32 * 0.0013).sin()).collect();
     let mut source_b = source_a.clone();
     for value in &mut source_b[257 * 512..258 * 512] { *value += 4.0; }
@@ -364,7 +366,8 @@ fn relay_stage_pair_carries_far_token_information_on(device: Device) {
         let (source, relay) = stage_six.forward(source, relay, &layout);
         let first = source.clone().slice([0..1, 0..1, 0..512]).into_data().try_to_vec::<f32>().unwrap();
         // The intervening source operators are identity here; the relay sidecar is passed intact.
-        let (source, _) = stage_eleven.forward(source, relay, &layout);
+        let (source, relay_update) = stage_eleven.forward(source, relay.expect("first stage updates relays"), &layout);
+        assert!(relay_update.is_none(), "terminal stage has no task-unused relay output");
         let second = source.slice([0..1, 0..1, 0..512]).into_data().try_to_vec::<f32>().unwrap();
         (first, second)
     };

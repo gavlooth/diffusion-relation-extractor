@@ -1,4 +1,4 @@
-//! Relation temperatures are diagnostic; learned fact confidence stays raw. Spark GPU only.
+//! Relation temperatures are diagnostic; learned fact confidence stays raw on CPU and CUDA.
 use super::{common, output};
 use diffusion_relation_extractor::{EntityMentions, Extractor, OntologyConfig, RelationExtractorConfig, SpanInput, TextConfig, fixture_tokenizer_config};
 use diffusion_relation_extractor::eval::calibration::{Calibration, CalibrationConfig, CalibrationExample, CalibrationField, model_sha256, write_bundle};
@@ -70,6 +70,12 @@ fn relation_temperatures_case(device:burn::prelude::Device,
     assert!(extraction.output.source_text_unchanged);
     assert!(extraction.step_checks.iter().all(|s|s.source_unchanged&&s.input_ids_unchanged));
     assert_eq!(extraction.output.calibration_status,"uncalibrated_fact_head");
+    for temperature in &mut extractor.calibration.as_mut().unwrap().temperatures{temperature.temperature=1.25;}
+    let temperature_only=extractor.extract("calibrated",text,&entities).unwrap();
+    assert_eq!(serde_json::to_value(&temperature_only.output.relations).unwrap(),serde_json::to_value(&extraction.output.relations).unwrap(),
+        "diagnostic relation temperatures cannot change learned output selection or raw scores");
+    assert_eq!(temperature_only.slots.iter().map(|slot|slot.fact_probability).collect::<Vec<_>>(),
+        extraction.slots.iter().map(|slot|slot.fact_probability).collect::<Vec<_>>());
     extractor.config.guidance.energy_enabled=true;
     let changed=extractor.extract("step-policy",text,&entities).unwrap();
     assert_eq!(changed.output.calibration_status,"uncalibrated_fact_head");

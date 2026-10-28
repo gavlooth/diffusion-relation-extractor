@@ -44,9 +44,9 @@ fn relation_rows(model: &RelationExtractor) {
             + denoiser.evidence_end_field.num_params(),
     );
     row("denoiser: step embedding + query norm", denoiser.step_embedding.num_params() + denoiser.query_norm.num_params());
-    row("denoiser: SparseGlobalAttention1 (stage-5 bank, Q/K/V/O)", denoiser.sparse_global_attention_1.num_params());
+    row("denoiser: SparseGlobalAttention1 (early bank, Q/K/V/O)", denoiser.sparse_global_attention_1.num_params());
     row("denoiser: graph mixer", denoiser.graph.num_params());
-    row("denoiser: SparseGlobalAttention2 (stage-15 bank, Q/K/V/O)", denoiser.sparse_global_attention_2.num_params());
+    row("denoiser: SparseGlobalAttention2 (final bank, Q/K/V/O)", denoiser.sparse_global_attention_2.num_params());
     row(
         "denoiser: relation and evidence heads",
         denoiser.head_norm.num_params()
@@ -64,19 +64,23 @@ fn relation_rows(model: &RelationExtractor) {
     row("learned fact output decider",fact);
     row("learned duplicate fact detector",duplicate);
     row("learned same-entity linker",linker);
-    row("learned output modules total",boundary+fact+duplicate+linker);
+    row("learned mention selection",model.mention_selection.num_params());
+    row("learned output-group selection",model.output_selection.num_params());
+    row("learned output modules total",model.parameter_inventory().learned_output_total);
     if let Some(head)=&model.mention_head {row("query-independent mention head",head.num_params());}
 }
 
 fn main() {
     let device = Device::default();
-    println!("K64 circuit at H=512/R=942: {} parameters (K*(R+9H+4K+10)).",64*(942+9*512+4*64+10));
+    println!("K64 circuit at H=512/R=942: {} parameters.",
+        dre_relations::joint_circuit::JointCircuitConfig::new(512,942).with_states(64).init(&device).num_params());
     for (title, vocab) in [("spec vocabulary V = 131072", 131_072usize), ("fixture tokenizer V = 4099", 4099)] {
         let text = TextConfig::new("(none)".to_string(), String::new(), vocab);
         let config = RelationExtractorConfig::for_tokenizer(text, OntologyConfig::synthetic());
         let model = config.init(&device).expect("spec configuration is valid");
         let encoder = model.encoder.parameter_counts();
         println!("## {title} (R = {} labels)\n", config.ontology.labels.len());
+        println!("Source bank positions: early {}, final {}.",dre_encoder::EARLY_BANK_STAGE,model.encoder.backbone.stages.len());
         println!("Encoder breakdown:\n\n```text\n{encoder}```\n");
         println!("| component | parameters |\n|---|---:|");
         row("encoder total", encoder.total());

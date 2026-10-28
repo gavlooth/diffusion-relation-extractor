@@ -22,6 +22,15 @@ pub struct LocalGlobalRelayAttentionConfig {
 
 impl LocalGlobalRelayAttentionConfig {
     pub fn init(&self, device: &Device) -> LocalGlobalRelayAttention {
+        self.init_with_relay_update(true, device)
+    }
+
+    /// Terminal hybrid stage: retain relay K/V for source queries, without unused relay Q/O parameters.
+    pub fn init_source_only(&self, device: &Device) -> LocalGlobalRelayAttention {
+        self.init_with_relay_update(false, device)
+    }
+
+    fn init_with_relay_update(&self, update_relays: bool, device: &Device) -> LocalGlobalRelayAttention {
         assert_eq!(self.d, self.heads * self.head_dim);
         LocalGlobalRelayAttention {
             mixed: self.precision == dre_core::Precision::Bf16Mixed,
@@ -29,10 +38,10 @@ impl LocalGlobalRelayAttentionConfig {
             source_key: LinearConfig::new(self.d, self.d).init(device),
             source_value: LinearConfig::new(self.d, self.d).init(device),
             source_output: LinearConfig::new(self.d, self.d).init(device),
-            relay_query: LinearConfig::new(self.d, self.d).init(device),
+            relay_query: update_relays.then(|| LinearConfig::new(self.d, self.d).init(device)),
             relay_key: LinearConfig::new(self.d, self.d).init(device),
             relay_value: LinearConfig::new(self.d, self.d).init(device),
-            relay_output: LinearConfig::new(self.d, self.d).init(device),
+            relay_output: update_relays.then(|| LinearConfig::new(self.d, self.d).init(device)),
             rotary: RotaryEncodingConfig::new(crate::layer::ROTARY_MAX_TOKENS, self.head_dim).init(device),
             heads: self.heads,
             head_dim: self.head_dim,
@@ -51,10 +60,10 @@ pub struct LocalGlobalRelayAttention {
     source_key: Linear,
     source_value: Linear,
     source_output: Linear,
-    relay_query: Linear,
+    relay_query: Option<Linear>,
     relay_key: Linear,
     relay_value: Linear,
-    relay_output: Linear,
+    relay_output: Option<Linear>,
     rotary: RotaryEncoding,
     heads: usize,
     head_dim: usize,
@@ -63,9 +72,32 @@ pub struct LocalGlobalRelayAttention {
 }
 
 impl LocalGlobalRelayAttention {
+    /// Architecture cutover for a cloned terminal stage; no relay-update parameters remain.
+    pub fn into_source_only(mut self) -> Self {
+        self.relay_query = None;
+        self.relay_output = None;
+        self
+    }
+
+    /// Explicit A4→A5 growth: a former terminal stage gains independently trainable relay Q/O.
+    /// Values come from an earlier task-connected hybrid; new parameter IDs carry no donor Adam state.
+    pub fn copy_relay_update_from(&mut self, donor: &Self) {
+        use burn::module::{ModuleMapper, Param};
+        struct FreshParameters;
+        impl ModuleMapper for FreshParameters {
+            fn map_float<const D: usize>(&mut self, parameter: Param<Tensor<D>>) -> Param<Tensor<D>> {
+                Param::from_tensor(parameter.val().detach())
+            }
+        }
+        assert!(self.relay_query.is_none() && self.relay_output.is_none(), "only a former terminal stage gains relay updates");
+        self.relay_query = Some(donor.relay_query.as_ref().expect("donor updates relays").clone().map(&mut FreshParameters));
+        self.relay_output = Some(donor.relay_output.as_ref().expect("donor updates relays").clone().map(&mut FreshParameters));
+    }
+
     /// Inputs are source readouts `[B,T,d]` and document-indexed relay readouts `[D,16,d]`.
-    /// Outputs have the same respective shapes. The host document ordering indexes relay rows.
-    pub fn forward(&self, source: Tensor<3>, relays: Tensor<3>, layout: &BatchLayout) -> (Tensor<3>, Tensor<3>) {
+    /// The optional relay update is absent at the terminal hybrid stage; source math is unchanged.
+    /// The host document ordering indexes relay rows. All outputs use the same pre-stage inputs.
+    pub fn forward(&self, source: Tensor<3>, relays: Tensor<3>, layout: &BatchLayout) -> (Tensor<3>, Option<Tensor<3>>) {
         let [batch, tokens, width] = source.dims();
         let [documents, relay_count, relay_width] = relays.dims();
         assert_eq!([batch, tokens, width], [layout.host.batch(), layout.host.tokens(), self.d]);
@@ -85,11 +117,9 @@ impl LocalGlobalRelayAttention {
             .mask_fill(source_invalid.clone(),0.0).reshape(shape).swap_dims(1, 2);
         let relay_shape = [documents, relay_count, self.heads, self.head_dim];
         let (source_q,source_k) = crate::layer::rotate_document_sources(&self.rotary,source_q,source_k,layout);
-        let relay_q = dre_core::project(&self.relay_query, relays.clone(), self.mixed)
-            .mask_fill(relay_invalid.clone(),0.0).reshape(relay_shape).swap_dims(1, 2);
         let relay_k = dre_core::project(&self.relay_key, relays.clone(), self.mixed)
             .mask_fill(relay_invalid.clone(),0.0).reshape(relay_shape).swap_dims(1, 2);
-        let relay_v = dre_core::project(&self.relay_value, relays, self.mixed)
+        let relay_v = dre_core::project(&self.relay_value, relays.clone(), self.mixed)
             .mask_fill(relay_invalid.clone(),0.0).reshape(relay_shape).swap_dims(1, 2);
 
         assert_eq!(self.radius, 128);
@@ -98,14 +128,23 @@ impl LocalGlobalRelayAttention {
             source_q.cast(dtype),source_k.clone().cast(dtype),source_v.clone().cast(dtype),
             relay_k.clone().cast(dtype),relay_v.clone().cast(dtype),layout,
         );
-        let relay_outputs = relay_read(relay_q,source_k,source_v,relay_k,relay_v,layout);
         let source_merged = source_outputs.cast(burn::tensor::DType::F32).swap_dims(1, 2)
             .reshape([batch, tokens, self.d]).mask_fill(source_invalid.clone(),0.0);
         let source_output = dre_core::project(&self.source_output, source_merged, self.mixed)
             .mask_fill(source_invalid,0.0);
-        let relay_merged = relay_outputs.swap_dims(1, 2).reshape([documents, relay_count, self.d])
-            .mask_fill(relay_invalid.clone(),0.0);
-        (source_output, dre_core::project(&self.relay_output, relay_merged, self.mixed).mask_fill(relay_invalid,0.0))
+        let relay_output = match (&self.relay_query, &self.relay_output) {
+            (Some(query), Some(output)) => {
+                let relay_q = dre_core::project(query, relays, self.mixed)
+                    .mask_fill(relay_invalid.clone(), 0.0).reshape(relay_shape).swap_dims(1, 2);
+                let relay_outputs = relay_read(relay_q, source_k, source_v, relay_k, relay_v, layout);
+                let relay_merged = relay_outputs.swap_dims(1, 2).reshape([documents, relay_count, self.d])
+                    .mask_fill(relay_invalid.clone(), 0.0);
+                Some(dre_core::project(output, relay_merged, self.mixed).mask_fill(relay_invalid, 0.0))
+            }
+            (None, None) => None,
+            _ => unreachable!("relay query and output are initialized together"),
+        };
+        (source_output, relay_output)
     }
 
 }
@@ -182,6 +221,7 @@ mod padding_tests {
                 if index>=2*16*4 {if dirty {f32::NAN}else{0.0}}else{(index as f32*0.07).cos()}
             }).collect::<Vec<_>>(),[4,16,4]),&device).require_grad();
             let (source_output,relay_output)=model.forward(source.clone(),relays.clone(),&layout);
+            let relay_output=relay_output.expect("nonterminal relay update");
             let source_values=host(&source_output);let relay_values=host(&relay_output);
             assert!(source_values.iter().chain(&relay_values).all(|value|value.is_finite()));
             assert!(source_values[12..].iter().all(|&value|value==0.0));

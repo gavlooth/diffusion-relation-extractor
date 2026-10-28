@@ -39,10 +39,10 @@ fn exp004_a5_partial_pairs_and_proposal_failures_remain_unknown_cpu() {
     let observed=bank_observations(&bank.plan,&context,&shifted).unwrap();
     let targets=pair_targets(&config,std::slice::from_ref(&example),&documents,&bank.plan,&shifted,
         &mut JointObjective::zero(&device,0));
-    assert_eq!(targets.labels(0),&[1],"a linked bank entity still contains a legitimate gold alias");
+    assert_eq!(targets.labels(0),&[1],"adding unselected metadata does not change the selected gold alias");
     let mut gold=JointGoldHost::default();
     joint_gold(&context,&targets,&JointSpans::new(),&documents[0],&observed,&mut gold);
-    assert_eq!(gold.weight.len(),1,"legal selected bank endpoints condition every known relation, including unannotated aliases");
+    assert_eq!(gold.weight.len(),1,"the unchanged selected gold aliases condition the known relation");
     assert_eq!(gold.known,vec![true,false,false,false,false]);
     let mut missed=supplied;missed[1].selected_alias=(0,5);
     let mut result=JointObjective::zero(&device,0);
@@ -180,7 +180,6 @@ fn pair_rows_case(replay:bool) {
     let device=Device::ndarray().autodiff();device.seed(20261024);
     let (mut example,mut config)=super::super::exp004_tests::example();
     config.guidance.energy_enabled=true;config.train.energy_rank_weight=0.1;
-    config.guidance.energy_rerank_candidates=4;
     let config=config.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(2),0).unwrap();
     // Two evidence alternatives exercise the same document-local draws after rows are grouped.
     let mut alternative=example.gold.iter().find(|gold|gold.label==1).unwrap().clone();
@@ -579,7 +578,7 @@ fn uniform_training_fixture(device:&Device)->(dre_relations::AnnotationDenoiser,
     model.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,1],device));
     for endpoint in &mut model.joint_circuit.endpoints {
         endpoint.weight=Param::from_tensor(Tensor::zeros([4,1],device));
-        endpoint.bias=Some(Param::from_tensor(Tensor::zeros([1],device)));
+        endpoint.bias=None;
     }
     let layout=DocumentLayout::packed(vec![vec![2,2,1]],5);
     let plan=SlotPlan::queries(&layout,&[vec![2,1,0]]).unwrap().with_slot_padding(4);
@@ -776,9 +775,95 @@ fn learned_trajectory_return_counts_missing_gold_and_ignores_unknown_predictions
     assert_eq!(returns[&(0,0)],0.0,"forming an empty bank cannot avoid missing-positive cost");
 }
 
+fn candidate_quality(example:&ProductionExample,config:&RelationExtractorConfig,spans:&[(usize,usize)],
+    pairs:Vec<(usize,usize)>,labels:&[usize],provided:bool)->Option<f64> {
+    let device=Device::ndarray();let tokens=example.tokenized.len();
+    let layout=DocumentLayout::one_document_per_row(&[tokens],tokens);
+    let source=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
+    let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+    let context=SourcePointerContext::new_padded(&source,Tensor::zeros([1,tokens,4],&device),
+        &[SourcePointerDocument {row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets}],
+        Tensor::zeros([4],&device),32).unwrap();
+    let entities=spans.iter().map(|&(start,end)| {
+        let [start,end]=context.span_endpoints(0,0,start,end)[0];
+        Entity::provided(vec![dre_relations::TokenSpan::new(start.token,end.token+1)])
+    }).collect();
+    let plan=SlotPlan::new(&layout,&[vec![DocumentEntities {entities}]],&Candidates::Supplied(vec![vec![pairs]])).unwrap();
+    let context=context.for_plan(&plan).unwrap();let count=plan.slots_per_row();assert_eq!(labels.len(),count);
+    let supplied=spans.iter().enumerate().map(|(entity,&span)|ProvidedEntity {row:0,document:0,entity,
+        id:format!("e{entity}"),mentions:vec![span],selected_alias:span,facts:None}).collect::<Vec<_>>();
+    let observed=bank_observations(&plan,&context,&supplied).unwrap();
+    let mut commit=dre_relations::commitment::CommitState::empty(1,count,&device);
+    let proposed=labels.iter().flat_map(|&label|[label as i32,0,0,0,0]).collect::<Vec<_>>();
+    let selected=(0..count).flat_map(|_|[true,false,false,false,false]).collect::<Vec<_>>();
+    commit.write(&Tensor::<3,Int>::from_data(TensorData::new(proposed,[1,count,5]),&device),
+        &Tensor::zeros([1,count,4],&device),&Tensor::zeros([1,count,28],&device),
+        &Tensor::<3,Bool>::from_data(TensorData::new(selected,[1,count,5]),&device),1);
+    let document=PackedDocument {example:0,row:0,document:0,first_token:0,queries:0..count,provided};
+    source_trajectory_returns(config,std::slice::from_ref(example),&[&document],&plan,&context,&observed,&commit).get(&(0,0)).copied()
+}
+
+
+#[test]
+fn learned_trajectory_return_preserves_supplied_ids_that_share_exact_aliases_cpu() {
+    let (mut example,config)=super::super::exp004_tests::example();
+    example.record.entities[2].mentions=example.record.entities[0].mentions.clone();
+    example.record.validate().unwrap();
+    let spans=[(1,4),(14,18),(1,4)];let pairs=vec![(0,1),(2,1)];
+    assert_eq!(candidate_quality(&example,&config,&spans,pairs.clone(),&[1,0],true),Some(1.0),
+        "provided e0 remains known even though e2 has the same raw alias");
+    assert_eq!(candidate_quality(&example,&config,&spans,pairs.clone(),&[1,0],false),Some(0.0),
+        "predicted shared aliases remain ambiguous rather than inheriting bank ordinals");
+    let quality=candidate_quality(&example,&config,&spans,pairs.clone(),&[1,1],true).unwrap();
+    assert!((quality-2.0/3.0).abs()<1e-12,"distinct supplied IDs do not collapse an incorrect triple into the correct one");
+    example.record.source="redfm".into();
+    assert_eq!(candidate_quality(&example,&config,&spans,pairs.clone(),&[1,1],true),Some(1.0),
+        "an unrated supplied pair in a partial source is still unknown");
+    let mut rated=example.record.relations[0].clone();rated.subject=2;rated.label="NO_RELATION".into();
+    example.record.relations.push(rated);
+    let quality=candidate_quality(&example,&config,&spans,pairs,&[1,1],true).unwrap();
+    assert!((quality-2.0/3.0).abs()<1e-12,"an explicitly rated supplied pair establishes the wrong triple");
+}
+
+#[test]
+fn learned_trajectory_return_deduplicates_known_wrong_triples_across_aliases_and_respects_schema_cpu() {
+    let (mut example,mut config)=super::super::exp004_tests::example();
+    let mut alias=example.record.entities[0].mentions[0].clone();alias.start=0;alias.end=5;alias.text="Alice".into();
+    example.record.entities[0].mentions.push(alias);
+    let spans=[(1,4),(0,5),(14,18)];let pairs=vec![(0,2),(1,2),(2,0),(2,1)];
+    let quality=candidate_quality(&example,&config,&spans,pairs.clone(),&[1,1,1,1],false).unwrap();
+    assert!((quality-2.0/3.0).abs()<1e-12,"both TP and FP are sets of semantic triples, not raw aliases");
+    example.record.source="redfm".into();
+    assert_eq!(candidate_quality(&example,&config,&spans,pairs.clone(),&[1,1,1,1],false),Some(1.0),
+        "unrated reverse assertions stay unknown");
+    let mut rated=example.record.relations[0].clone();rated.subject=1;rated.object=0;rated.label="NO_RELATION".into();
+    example.record.relations.push(rated);
+    let quality=candidate_quality(&example,&config,&spans,pairs.clone(),&[1,1,1,1],false).unwrap();
+    assert!((quality-2.0/3.0).abs()<1e-12,"rated wrong triples deduplicate in partial sources too");
+    config.ontology.labels.push("sredfm:foreign".into());
+    config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+    assert_eq!(candidate_quality(&example,&config,&spans,pairs,&[1,1,2,2],false),Some(1.0),
+        "foreign-schema labels cannot become known negatives even on rated pairs");
+}
+
+#[test]
+fn learned_trajectory_return_keeps_exhaustive_unmatched_penalties_separate_from_unknown_aliases_cpu() {
+    let (mut example,config)=super::super::exp004_tests::example();
+    let spans=[(1,4),(0,5),(14,18)];let pairs=vec![(0,2),(1,2)];
+    let quality=candidate_quality(&example,&config,&spans,pairs.clone(),&[1,1],false).unwrap();
+    assert!((quality-2.0/3.0).abs()<1e-12,"exhaustive unmatched source spans retain their additional quality penalty");
+    example.record.source="redfm".into();
+    assert_eq!(candidate_quality(&example,&config,&spans,pairs.clone(),&[1,1],false),Some(1.0));
+    example.record.relations.clear();
+    assert_eq!(candidate_quality(&example,&config,&spans,pairs.clone(),&[1,1],false),None,
+        "a wholly unrated partial document has no invented quality target");
+    example.record.source="redocred".into();
+    assert_eq!(candidate_quality(&example,&config,&spans,pairs,&[1,1],false),Some(0.0));
+}
+
 #[test]
 fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory_cpu() {
-    use dre_relations::refinement_action::diagnostic_action_graph;
+    use dre_relations::refinement_action::{diagnostic_action_graph,diagnostic_execution_costs};
     struct Ids(HashSet<String>);
     impl ModuleVisitor for Ids {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {self.0.insert(param.id.val().to_string());}
@@ -840,10 +925,11 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
     }
     let mut allowed=Ids(HashSet::new());model.denoiser.refinement_actions.visit(&mut allowed);
     assert!(!allowed.0.is_empty());
-    let mut expected_trajectory=None;let mut expected_returns=None;
+    let mut expected_trajectory=None;let mut expected_returns=None;let mut expected_costs=None;
     for (production,policy) in [(true,true),(true,false),(false,false)] {
-        let (objective,trajectory)=diagnostic_action_graph(!production,||
-            forward(&model,&config,&example,&physical,0,0,&device));
+        let ((objective,trajectory),costs)=diagnostic_execution_costs(expected_costs.as_ref(),||
+            diagnostic_action_graph(!production,||forward(&model,&config,&example,&physical,0,0,&device)));
+        if expected_costs.is_none() {expected_costs=Some(costs);}
         assert!(!trajectory.is_empty(),"the real production objective must execute sampled actions");
         assert!(objective.refinement_returns.iter().any(|value|value.eligible_decision_count>0));
         if let Some(expected)=&expected_trajectory {assert_eq!(&trajectory,expected);}else{expected_trajectory=Some(trajectory);}
@@ -868,7 +954,7 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
 
 #[test]
 fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu() {
-    use dre_relations::refinement_action::diagnostic_action_graph;
+    use dre_relations::refinement_action::{diagnostic_action_graph,diagnostic_execution_costs};
     struct Untracked;
     impl ModuleVisitor for Untracked {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
@@ -878,14 +964,18 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
     for step in [0,1] {
         let device=Device::ndarray().autodiff();
         let (example,config,model,physical)=full_fixture(&device);
-        let (tracked,trajectory)=diagnostic_action_graph(false,||
-            forward(&model,&config,&example,&physical,step,0,&device));
+        // Replay the first measured charges only after checking the exact joint proposals,
+        // sampled actions and timing interval count; independently measure the second run too.
+        let ((tracked,trajectory),costs)=diagnostic_execution_costs(None,||
+            diagnostic_action_graph(false,||forward(&model,&config,&example,&physical,step,0,&device)));
         let tracked_loss=host(tracked.total);
         let returns=tracked.refinement_returns;
         let model=model.no_grad();model.visit(&mut Untracked);
         assert!(model.denoiser.refinement_actions.projection.weight.val().device().is_autodiff());
-        let (observed,actual)=diagnostic_action_graph(false,||
-            forward(&model,&config,&example,&physical,step,0,&device));
+        let ((observed,actual),replayed)=diagnostic_execution_costs(Some(&costs),||
+            diagnostic_action_graph(false,||forward(&model,&config,&example,&physical,step,0,&device)));
+        assert_eq!(replayed.charged_seconds,costs.charged_seconds);
+        assert!(replayed.measured_seconds.iter().all(|value|value.is_finite()&&*value>=0.0));
         assert!(!observed.total.is_require_grad());
         assert_eq!(actual,trajectory);
         assert_eq!(observed.refinement_returns,returns);

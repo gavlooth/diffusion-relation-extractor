@@ -213,9 +213,10 @@ impl OntologyConstraints {
             rules: rules.into(), labels: labels.len(), no_relation })
     }
 
-    /// Sparse expected-violation features for nonmandatory rules only. Each term has a learned
-    /// coefficient in the graph energy; these features never remove a label. `flat_slots`
-    /// addresses the complete batch's slot axis, preserving packed-document separation.
+    /// Sparse expected-violation features for nonmandatory structural rules only. Each term has
+    /// a learned coefficient; these features never remove a label. Type declarations are used
+    /// only as hard constraints when mandatory and backed by complete trusted endpoint facts.
+    /// `flat_slots` preserves the complete batch's packed-document separation.
     pub fn soft_factors(&self, slots: &[ConstraintSlot], entities: &[EntityFacts], labels: &[String],
         no_relation: usize, flat_slots: &[usize], document: usize) -> Result<Vec<crate::energy_guidance::SoftFactor>,String> {
         use crate::energy_guidance::SoftFactor;
@@ -243,75 +244,6 @@ impl OntologyConstraints {
             right: f.right.map(variable), feature: f.feature }).collect())
     }
 
-    /// Exact integer sufficient statistics of the same soft-factor polynomial on a categorical
-    /// graph. Duplicate resolved pointer pairs remain distinct slots; grouping counts every i<j
-    /// term without materializing their potentially quadratic list.
-    pub fn discrete_features(&self, slots: &[ConstraintSlot], entities: &[EntityFacts], labels: &[String],
-        no_relation: usize, selected: &[usize]) -> Result<[u64;4],String> {
-        if slots.len() != selected.len() || selected.iter().any(|&r| r >= labels.len()) {
-            return Err("discrete soft factor shape".into());
-        }
-        let compiled = self.compile_mode(labels,no_relation,false)?;
-        if compiled.rules.is_empty() { return Ok([0;4]); }
-        let pairs: Vec<_> = slots.iter().map(|&s| canonical_pair(s,entities)).collect();
-        let mut counts = [0u128;4];
-        let certain = entities.iter().any(|e| e.types_complete && matches!(e.provenance,TypeProvenance::Gold|TypeProvenance::Provided));
-        for rule in compiled.rules.iter() {
-            if matches!(rule.declaration.rule,Rule::TypeDomainRange { .. }) {
-                if certain {
-                    counts[0] += slots.iter().enumerate().filter(|&(i,&s)|
-                        selected[i] == rule.labels[0] && ConstraintSolver::type_incompatible(rule,s,entities)).count() as u128;
-                }
-                continue;
-            }
-            let eligible = |i: usize| !ConstraintSolver::excepted(rule,slots[i],entities);
-            if matches!(rule.declaration.rule,Rule::Cardinality { maximum, .. } if maximum != 1)
-                && (0..slots.len()).filter(|&i|eligible(i)).take(2).count() == 2 {
-                return Err("soft cardinality features require maximum=1".into());
-            }
-            let kind = interaction_kind(&rule.declaration.rule).expect("non-unary discrete rule");
-            let cardinality = matches!(rule.declaration.rule,Rule::Cardinality { .. });
-            let mut groups: HashMap<(&str,&str),HashMap<usize,u128>> = HashMap::new();
-            let mut directed: HashMap<(&str,&str),u128> = HashMap::new();
-            for i in 0..slots.len() {
-                if !eligible(i) || !rule.labels.contains(&selected[i]) { continue; }
-                let pair = pairs[i];
-                if kind == 0 || cardinality {
-                    let key = if cardinality && kind == 4 { (pair.object,pair.subject) } else { (pair.subject,pair.object) };
-                    *directed.entry(key).or_default() += 1;
-                } else {
-                    let key = group_key(pair,kind,false);
-                    let multiplicity = rule.labels.iter().filter(|&&r| r == selected[i]).count() as u128;
-                    *groups.entry(key).or_default().entry(selected[i]).or_default() += multiplicity;
-                }
-            }
-            if kind == 0 {
-                for (&(s,o),&n) in &directed {
-                    if s == o { counts[1] += n*(n-1)/2; }
-                    else if s < o { counts[1] += n*directed.get(&(o,s)).copied().unwrap_or(0); }
-                }
-            } else if cardinality {
-                // Mention aliases of the same canonical target are one bucket, but all slot
-                // combinations with a different target contribute to the soft polynomial.
-                let mut anchors: HashMap<&str,(u128,u128)> = HashMap::new();
-                for ((anchor,_),n) in directed {
-                    let entry = anchors.entry(anchor).or_default(); entry.0 += n; entry.1 += n*n;
-                }
-                counts[3] += anchors.values().map(|&(total,squares)|(total*total-squares)/2).sum::<u128>();
-            } else {
-                for group in groups.values() {
-                    let total: u128 = group.values().sum();
-                    let squares: u128 = group.values().map(|n|n*n).sum();
-                    counts[2] += (total*total-squares)/2;
-                }
-            }
-        }
-        let mut result = [0;4];
-        for (out,count) in result.iter_mut().zip(counts) {
-            *out = u64::try_from(count).map_err(|_|"discrete soft factor count overflow")?;
-        }
-        Ok(result)
-    }
     fn build_soft_factors(&self, slots: &[ConstraintSlot], entities: &[EntityFacts], labels: &[String],
         no_relation: usize, flat_slots: &[usize], document: usize) -> Result<Vec<crate::energy_guidance::SoftFactor>,String> {
         use crate::energy_guidance::SoftFactor;
@@ -323,14 +255,7 @@ impl OntologyConstraints {
         for rule in compiled.rules.iter() {
             let eligible = |i| !ConstraintSolver::excepted(rule,slots[i],entities);
             let variable = |i: usize,r| flat_slots[i]*labels.len()+r;
-            if matches!(rule.declaration.rule,Rule::TypeDomainRange { .. }) {
-                for (i,&slot) in slots.iter().enumerate() {
-                    if ConstraintSolver::type_incompatible(rule,slot,entities) {
-                        terms.push(SoftFactor { document, left: variable(i,rule.labels[0]), right: None, feature: 0 });
-                    }
-                }
-                continue;
-            }
+            if matches!(rule.declaration.rule,Rule::TypeDomainRange { .. }) { continue; }
             let kind = interaction_kind(&rule.declaration.rule).expect("non-unary soft rule");
             let mut groups: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
             let eligible_slots: Vec<_> = (0..slots.len()).filter(|&i| eligible(i)).collect();
@@ -343,7 +268,7 @@ impl OntologyConstraints {
                 for &j in neighbors.iter().filter(|&&j| j > i) {
                     let (s,t) = (pairs[i],pairs[j]);
                     let feature = match rule.declaration.rule {
-                        Rule::Antisymmetric { .. } if s.subject == t.object && s.object == t.subject => Some(1),
+                        Rule::Antisymmetric { .. } if s.subject == t.object && s.object == t.subject => Some(0),
                         Rule::MutualExclusion { scope, .. } => {
                             let same = match scope {
                                 Scope::DirectedPair => s.subject == t.subject && s.object == t.object,
@@ -351,18 +276,18 @@ impl OntologyConstraints {
                                 Scope::Subject => s.subject == t.subject,
                                 Scope::Object => s.object == t.object,
                             };
-                            same.then_some(2)
+                            same.then_some(1)
                         },
                         Rule::Cardinality { anchor, maximum: 1, .. } => {
                             let same = if anchor == Anchor::Subject { s.subject == t.subject && s.object != t.object } else { s.object == t.object && s.subject != t.subject };
-                            same.then_some(3)
+                            same.then_some(2)
                         },
                         Rule::Cardinality { maximum, .. } if maximum != 1 => return Err("soft cardinality features require maximum=1".into()),
                         _ => None,
                     };
                     if let Some(feature) = feature {
                         for &r in &rule.labels { for &q in &rule.labels {
-                            if feature != 2 || r != q { terms.push(SoftFactor { document, left: variable(i,r), right: Some(variable(j,q)), feature }); }
+                            if feature != 1 || r != q { terms.push(SoftFactor { document, left: variable(i,r), right: Some(variable(j,q)), feature }); }
                         }}
                     }
                 }

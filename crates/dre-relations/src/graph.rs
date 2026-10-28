@@ -6,9 +6,12 @@
 //! â  = a' + W_2 · SiLU(W_1 · RMSNorm(a'))                             W_1: [h, d_graph], W_2: [d_graph, h]
 //! ```
 //!
-//! `N(i)` is the exact symmetric entity-sharing graph of the slot plan, with self edges. Fused CSR attention
-//! costs `O(edges · h)` without expanding keys/values to `[slots,degree,h]`. Backward recomputes probabilities
-//! from FP32 LSE and retains only projected Q/K/V, output and LSE. There is no neighbor cap or dropped edge.
+//! `N(i)` is the exact symmetric known-entity-sharing graph of the slot plan, with self edges.
+//! Unknown-endpoint source queries have only self edges, never sharing an entity by sentinel equality.
+//! Fused CSR attention costs `O(edges · h)` without expanding keys/values to `[slots,degree,h]`.
+//! Backward retains projected Q/K/V, output and separate FP32 maximum/shifted-total statistics
+//! (`O(slots · heads)`), reconstructing `exp(score - maximum) / total` without score clipping.
+//! There is no neighbor cap or dropped known-entity-sharing edge.
 
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
@@ -69,7 +72,7 @@ pub struct GraphMixer {
 }
 
 impl GraphMixer {
-    /// `x: [B, M, h]`; the slot plan provides the exact symmetric entity-sharing CSR graph.
+    /// `x: [B, M, h]`; the plan supplies known-entity-sharing/self CSR edges.
     pub fn forward(&self, x: Tensor<3>, slots: &SlotTensors) -> Tensor<3> {
         let _profile = dre_core::profile::component("graph_attention_update", || x.device());
         let [b, m, h] = x.dims();

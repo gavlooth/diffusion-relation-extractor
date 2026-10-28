@@ -1,10 +1,10 @@
-//! Test-only tensor transcription of `reference::step`, including document resets and padding.
+//! Differentiable CPU log-decay scan with bounded local intervals.
 
 use burn::prelude::*;
 use dre_core::BatchLayout;
 
 pub(crate) fn scan(
-    q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, alpha: Tensor<4>, erase: Tensor<4>, write: Tensor<4>,
+    q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, log_decay: Tensor<4>, erase: Tensor<4>, write: Tensor<4>,
     layout: &BatchLayout,
 ) -> Tensor<4> {
     let [batch, tokens, heads, keys] = q.dims();
@@ -15,17 +15,34 @@ pub(crate) fn scan(
         let mut first = 0;
         for &length in documents {
             let mut state = Tensor::<4>::zeros([1, heads, keys, values], &device);
+            let mut anchor = state.clone();
+            let mut updates: Vec<Tensor<4>> = Vec::with_capacity(crate::chunked::C);
             for token in first..first + length {
+                if updates.len() == crate::chunked::C {
+                    anchor = state.clone();
+                    updates.clear();
+                }
                 let key = |tensor: &Tensor<4>| tensor.clone()
                     .slice([row..row + 1, token..token + 1, 0..heads, 0..keys])
                     .reshape([1, heads, keys, 1]);
                 let value = |tensor: &Tensor<4>| tensor.clone()
                     .slice([row..row + 1, token..token + 1, 0..heads, 0..values])
                     .reshape([1, heads, 1, values]);
-                let decayed = key(&alpha) * state;
+                let mut sum = key(&log_decay);
+                let mut decayed = Tensor::<4>::zeros([1, heads, keys, values], &device);
+                for (offset, update) in updates.iter().enumerate().rev() {
+                    decayed = decayed + update.clone() * sum.clone().exp();
+                    let previous = token - updates.len() + offset;
+                    sum = sum + log_decay.clone()
+                        .slice([row..row + 1, previous..previous + 1, 0..heads, 0..keys])
+                        .reshape([1, heads, keys, 1]);
+                }
+                let decayed = decayed + anchor.clone() * sum.exp();
                 let read = (decayed.clone() * key(&erase) * key(&k)).sum_dim(2);
                 let delta = value(&write) * value(&v) - read;
-                state = decayed + key(&k) * delta;
+                let update = key(&k) * delta;
+                state = decayed + update.clone();
+                updates.push(update);
                 let result = (state.clone() * key(&q)).sum_dim(2).swap_dims(1, 2);
                 output = output.slice_assign([row..row + 1, token..token + 1, 0..heads, 0..values], result);
             }
@@ -42,6 +59,39 @@ mod tests {
     use dre_core::DocumentLayout;
 
     #[test]
+    fn cpu_log_decay_preserves_tiny_forgetting_and_its_gradient() {
+        let device = Device::ndarray().autodiff();
+        let tokens = 1025;
+        let g = -1e-8f32;
+        assert_eq!(g.exp(), 1.0, "fixture must distinguish log sums from rounded alpha");
+        let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]], tokens), &device);
+        let mut impulse = vec![0.0f32; tokens];
+        impulse[0] = 1.0;
+        let q = Tensor::<4>::ones([1,tokens,1,1], &device).require_grad();
+        let k = Tensor::from_data(TensorData::new(impulse.clone(),[1,tokens,1,1]), &device).require_grad();
+        let v = Tensor::from_data(TensorData::new(impulse,[1,tokens,1,1]), &device).require_grad();
+        let log_decay = Tensor::<4>::full([1,tokens,1,1], g, &device).require_grad();
+        let erase = Tensor::<4>::zeros([1,tokens,1,1], &device).require_grad();
+        let write = Tensor::<4>::ones([1,tokens,1,1], &device).require_grad();
+        let output = scan(q.clone(), k.clone(), v.clone(), log_decay.clone(), erase.clone(), write.clone(), &layout);
+        let last = output.slice([0..1,tokens-1..tokens,0..1,0..1]);
+        let actual = f64::from(last.clone().into_data().try_to_vec::<f32>().unwrap()[0]);
+        let expected = (f64::from(g)*(tokens-1) as f64).exp();
+        assert!(actual < 1.0 - 0.7*(1.0-expected));
+        assert!((actual-expected).abs() < 0.25*(1.0-expected));
+        let grads = last.sum().backward();
+        let dg = log_decay.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap();
+        assert_eq!(dg[0], 0.0, "reset state has no decay derivative");
+        for &value in &dg[1..] {
+            assert!((f64::from(value)-expected).abs() < 2e-5);
+        }
+        for input in [q,k,v,log_decay,erase,write] {
+            assert!(input.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap().iter().all(|g| g.is_finite()));
+        }
+    }
+
+
+    #[test]
     fn cpu_oracle_matches_f64_forward_and_backward_packed_resets_and_padding() {
         let device = Device::ndarray().autodiff();
         let (batch, tokens) = (2, 4);
@@ -50,7 +100,7 @@ mod tests {
         let data: Vec<Vec<f32>> = widths.iter().enumerate().map(|(group, &width)| {
             (0..batch * tokens * HEADS * width).map(|index| {
                 let signal = ((index * 13 + group * 19 + 1) as f32 * 0.037).sin();
-                if group == 3 { 0.83 + signal * 0.05 }
+                if group == 3 { (0.83 + signal * 0.05).ln() }
                 else if group >= 4 { 0.45 + signal * 0.1 }
                 else { signal * 0.13 }
             }).collect()
@@ -87,7 +137,7 @@ mod tests {
                     let first = ((row * tokens + token) * HEADS + head) * VALUE_DIM;
                     expected_output[first..first + VALUE_DIM].copy_from_slice(&reference_output.output[token]);
                     let gradient = &reference_gradients[token];
-                    for (group, values) in [&gradient.q, &gradient.k, &gradient.v, &gradient.alpha, &gradient.erase, &gradient.write].into_iter().enumerate() {
+                    for (group, values) in [&gradient.q, &gradient.k, &gradient.v, &gradient.log_decay, &gradient.erase, &gradient.write].into_iter().enumerate() {
                         let first = ((row * tokens + token) * HEADS + head) * widths[group];
                         expected_gradients[group][first..first + widths[group]].copy_from_slice(values);
                     }

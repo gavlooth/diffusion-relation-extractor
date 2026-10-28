@@ -304,7 +304,7 @@ fn compare(modes:Modes) {
     for ((name,actual),(expected_name,expected)) in actual.gradients.iter().zip(&expected.gradients) {
         assert_eq!(name,expected_name);close(actual,expected,name);
         let active=match *name {"source query"|"query position"|"pointer start"|"pointer byte"=>modes.source,
-            "pair projection"|"mention projection"=>modes.provided,_=>true};
+            "pair projection"|"mention projection"|"graph query"=>modes.provided,_=>true};
         if active {assert!(actual.iter().any(|value|value.abs()>1e-8),"{name} must receive a gradient");}
         // Conditioning on supplied endpoints cancels algebraically; f32 autodiff can leave ~1e-15 residue.
         // 1e-12 stays four orders below the active-gradient check above.
@@ -422,7 +422,12 @@ fn exp004_source_chain_slot_chunks_match_values_and_gradients() {
         for ((name,actual),(expected_name,expected)) in actual.gradients.iter().zip(&reference.gradients) {
             assert_eq!(name,expected_name);
             close(actual,expected,name);
-            assert!(actual.iter().any(|&value|value!=0.0),"{name} must have an actual source-chain adjoint");
+            if matches!(*name, "graph query" | "graph key") {
+                assert!(actual.iter().all(|&value| value.abs() < 1e-12),
+                    "{name}: self-only unknown-query softmax has no Q/K adjoint");
+            } else {
+                assert!(actual.iter().any(|&value|value!=0.0),"{name} must have an actual source-chain adjoint");
+            }
         }
         for (_,gradient) in &actual.gradients[..2] {
             assert!(gradient[3*HIDDEN..].iter().all(|value|value.abs()<1e-8),

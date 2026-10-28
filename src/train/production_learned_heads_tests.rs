@@ -296,7 +296,7 @@ fn committed_relation_keeps_label_but_uses_current_circuit_confidence_and_allows
     assert_eq!(host(prepared.fact.selected_relation_probability.clone()),vec![expected[1],expected[3]]);
     fixture.model.fact_output_decider.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
     fixture.model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_data([-1000.0f32],&device)));
-    let decided=crate::learned_output::decide_outputs(&fixture.model,&fixture.config,&fixture.plan,&fixture.context,
+    let decided=crate::learned_output::decide_outputs(&fixture.model,&fixture.config,&fixture.context,
         &candidates,&prepared,false).unwrap();
     assert!(decided.emitted.iter().all(|&emitted|!emitted));assert_eq!(decided.labels,vec![1;2]);
     let mut absent=CommitState::empty(1,2,&device);

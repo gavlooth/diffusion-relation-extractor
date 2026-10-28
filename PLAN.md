@@ -24,6 +24,34 @@ This planning update does not change the running training service, token budget,
 checkpoint policy or physical eight-document limit. The replacement is one
 explicitly versioned model-policy continuation, not a silent change to this run.
 
+### 0.0 Prepared v9 mathematical repair — 28 October 2026
+
+The current source incorporates the requested paper-fidelity repairs without
+changing the running v7 service, its checkpoints, monitors or launch permissions.
+The original user-supplied specification remains evidence for its deliberate
+wavelet, compact-Lngram, oHC-wrapper and annotation-feedback adaptations; they are
+not replaced merely to match a language-model implementation.
+
+Native identity is `learned_output_heads_v9`, posterior policy14, with K64,
+AdamW and learned decisions retained. The action objective uses a fixed reference
+instead of realized-decision normalization and measured forward/preparation
+seconds instead of a dimensional proxy. It is a conditional source-known-owner
+policy update; missing labels do not become compute-only stopping supervision.
+Supplied entity IDs are preserved in its quality events.
+
+The corrected component contracts are recorded in the existing reference notes:
+stable graph-attention probabilities/adjoints; known-identity graph edges;
+GDN-2 query scale, initialization and log-decay; oHC controller normalization;
+real production Lngram table optimizer groups; shared two-axis circuit transitions
+without clipped leaf odds; and energy features whose disable switch is effective.
+Committed labels are not replaced by a final reranking pass.
+
+The explicit immutable-v6 import declares changed/removed tensors and optimizer
+states and never promises function preservation or reuses old quality scores.
+Runtime checks establish mathematical/serialization behavior only. Retraining,
+native quality assessment and deployment still require their existing approvals.
+
+
 ### 0.1 Non-negotiable decision rules
 
 - Prefer trained decisions over manual operating points. Do not lower, sweep, or

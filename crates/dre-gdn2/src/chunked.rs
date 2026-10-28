@@ -1,6 +1,6 @@
 //! Original CubeCL implementation of paper §3.3 (18–25), §3.4 and Appendix B.
-//! Causal products are formed directly (never inverse cumulative decay), including
-//! reset factors of zero and padding identity factors. Only chunk boundaries recur.
+//! Decay transfers use exp(local FP32 log sums), never products of rounded
+//! exp(g), division, or inverse cumulative decay. Only chunk boundaries recur.
 use burn::backend::{TensorMetadata, cubecl::dtype_to_storage_type, ops::FloatTensorOps, wgpu::{CubeBackend, CubeTensor}};
 use burn::cubecl::prelude::*;
 use burn::prelude::Shape;
@@ -20,29 +20,32 @@ fn di(group: usize, r: usize, s: usize, i: usize) -> usize {
 }
 
 #[cube(launch)]
-fn decay_kernel<I: Int>(a: &View<f32>, start: &View<I>, end: &View<I>, d: &mut View<f32>, #[define(I)] _dtype: ElemType) {
+fn decay_kernel<I: Int>(g: &View<f32>, start: &View<I>, end: &View<I>, d: &mut View<f32>, #[define(I)] _dtype: ElemType) {
     let task = CUBE_POS*64+UNIT_POS as usize;
     let i = task%K;
     let group = task/K;
-    let chunks = (a.shape(1)+C-1)/C;
+    let chunks = (g.shape(1)+C-1)/C;
     let c = group%chunks;
-    let h = group/chunks%a.shape(2);
-    let b = group/chunks/a.shape(2);
-    if b >= a.shape(0) { terminate!(); }
+    let h = group/chunks%g.shape(2);
+    let b = group/chunks/g.shape(2);
+    if b >= g.shape(0) { terminate!(); }
     let mut s = 0usize;
     while s <= C {
-        let mut product = 1.0f32;
+        let mut log_sum = 0.0f32;
+        let mut connected = true;
         let mut r = s;
         while r <= C {
-            d[di(group,r,s,i)] = product;
+            d[di(group,r,s,i)] = if connected { crate::cube::decay_exp(log_sum) } else { 0.0f32 };
             if r < C {
                 let t = c*C+r;
-                if t < a.shape(1) {
+                if t < g.shape(1) {
                     let st = start[b*start.stride(0)+t*start.stride(1)];
                     let en = end[b*end.stride(0)+t*end.stride(1)];
                     if en >= st {
-                        if st == I::cast_from(t) { product = 0.0f32; }
-                        product *= a[ix(a,b,t,h,i)];
+                        // A valid document start is an exact zero-transfer
+                        // barrier. Padding contributes log(1)=0, not its g.
+                        if st == I::cast_from(t) { connected = false; }
+                        log_sum += g[ix(g,b,t,h,i)];
                     }
                 }
             }
@@ -264,7 +267,7 @@ fn backward_boundary_kernel<F: Float,I: Int>(q: &View<F>, k: &View<F>, e: &View<
 // Independent token/key-channel VJPs. Reconstruct just this state coordinate
 // and adjoint; reduce value columns here rather than allocate four T*K*V buffers.
 #[cube(launch)]
-fn gradient_kernel<F: Float,I: Int>(q: &View<F>, k: &View<F>, a: &View<f32>, e: &View<f32>, go: &View<F>, start: &View<I>, end: &View<I>, d: &View<f32>, saved: &View<f32>, adj: &View<f32>, dz: &View<f32>, dq: &mut View<F>, dk: &mut View<F>, da: &mut View<f32>, de: &mut View<f32>, #[define(F,I)] _dtype: [ElemType;2]) {
+fn gradient_kernel<F: Float,I: Int>(q: &View<F>, k: &View<F>, e: &View<f32>, go: &View<F>, start: &View<I>, end: &View<I>, d: &View<f32>, saved: &View<f32>, adj: &View<f32>, dz: &View<f32>, dq: &mut View<F>, dk: &mut View<F>, da: &mut View<f32>, de: &mut View<f32>, #[define(F,I)] _dtype: [ElemType;2]) {
     let task = CUBE_POS*64+UNIT_POS as usize;
     if task >= dq.len() { terminate!(); }
     let i = task%K;
@@ -286,17 +289,17 @@ fn gradient_kernel<F: Float,I: Int>(q: &View<F>, k: &View<F>, a: &View<f32>, e: 
         let ei = e[ix(e,b,t,h,i)]*ki;
         let mut j = 0usize;
         while j < V {
-            let mut prev = d[di(group,r,0,i)]*saved[(group*(K+C)+i)*V+j];
+            // Reconstruct the decayed state directly. Multiplying a rounded
+            // exp(g_t) into Sprev would lose tiny g before this VJP too.
+            let mut bar = d[di(group,r+1,0,i)]*saved[(group*(K+C)+i)*V+j];
             let mut s = 0usize;
             while s < r {
                 let u = c*C+s;
                 if end[b*end.stride(0)+u*end.stride(1)] >= start[b*start.stride(0)+u*start.stride(1)] {
-                    prev += d[di(group,r,s+1,i)]*f32::cast_from(k[ix(k,b,u,h,i)])*saved[(group*(K+C)+K+s)*V+j];
+                    bar += d[di(group,r+1,s+1,i)]*f32::cast_from(k[ix(k,b,u,h,i)])*saved[(group*(K+C)+K+s)*V+j];
                 }
                 s += 1;
             }
-            if st == I::cast_from(t) { prev = 0.0f32; }
-            let bar = a[ix(a,b,t,h,i)]*prev;
             let delta = saved[(group*(K+C)+K+r)*V+j];
             let og = f32::cast_from(go[ix(go,b,t,h,j)]);
             let mut g = d[di(group,C,r+1,i)]*adj[(group*K+i)*V+j]+f32::cast_from(q[ix(q,b,t,h,i)])*og;
@@ -314,7 +317,7 @@ fn gradient_kernel<F: Float,I: Int>(q: &View<F>, k: &View<F>, a: &View<f32>, e: 
             gq += (bar+ki*delta)*og;
             gk += g*delta-e[ix(e,b,t,h,i)]*bar*z;
             ge -= ki*bar*z;
-            ga += prev*(g-ei*z);
+            ga += bar*(g-ei*z);
             j += 1;
         }
     }
@@ -348,7 +351,7 @@ fn count(client: &Client, tasks: usize) -> CubeCount {
 fn zeros(q: &CubeTensor, dims: impl Into<Shape>) -> CubeTensor {
     CubeBackend::float_zeros(dims.into(), &q.device, burn::tensor::DType::F32.into())
 }
-fn prepare(q: &CubeTensor, k: &CubeTensor, a: &CubeTensor, e: &CubeTensor, start: &CubeTensor, end: &CubeTensor) -> (CubeTensor,CubeTensor,CubeTensor) {
+fn prepare(q: &CubeTensor, k: &CubeTensor, g: &CubeTensor, e: &CubeTensor, start: &CubeTensor, end: &CubeTensor) -> (CubeTensor,CubeTensor,CubeTensor) {
     let [b,t,h,_] = q.shape().dims::<4>();
     let groups = b*h*t.div_ceil(C);
     let d = zeros(q, [groups,C+1,C+1,K]);
@@ -359,17 +362,17 @@ fn prepare(q: &CubeTensor, k: &CubeTensor, a: &CubeTensor, e: &CubeTensor, start
     // Explicit width: CubeDim::new is allowed to return fewer working units.
     let dim = CubeDim::new_1d(64);
     let ty = [dtype_to_storage_type(q.dtype),dtype_to_storage_type(start.dtype)];
-    decay_kernel::launch(cl,count(cl,groups*K),dim,a.clone().into_tensor_arg(),start.clone().into_tensor_arg(),end.clone().into_tensor_arg(),d.clone().into_tensor_arg(),ty[1]);
+    decay_kernel::launch(cl,count(cl,groups*K),dim,g.clone().into_tensor_arg(),start.clone().into_tensor_arg(),end.clone().into_tensor_arg(),d.clone().into_tensor_arg(),ty[1]);
     score_kernel::launch(cl,count(cl,groups*C*C),dim,q.clone().into_tensor_arg(),k.clone().into_tensor_arg(),e.clone().into_tensor_arg(),start.clone().into_tensor_arg(),end.clone().into_tensor_arg(),d.clone().into_tensor_arg(),lower.clone().into_tensor_arg(),m.clone().into_tensor_arg(),ty);
     inverse_kernel::launch(cl,count(cl,groups*C),dim,lower.into_tensor_arg(),inverse.clone().into_tensor_arg());
     (d,m,inverse)
 }
 
-pub(crate) fn run_scan(q: CubeTensor,k: CubeTensor,v: CubeTensor,a: CubeTensor,e: CubeTensor,w: CubeTensor,start: CubeTensor,end: CubeTensor) -> (CubeTensor,CubeTensor) {
+pub(crate) fn run_scan(q: CubeTensor,k: CubeTensor,v: CubeTensor,g: CubeTensor,e: CubeTensor,w: CubeTensor,start: CubeTensor,end: CubeTensor) -> (CubeTensor,CubeTensor) {
     let [b,t,h,width] = v.shape().dims::<4>();
     assert_eq!(width,V);
     assert_eq!(q.shape().dims::<4>()[3],K);
-    let (d,m,inverse) = prepare(&q,&k,&a,&e,&start,&end);
+    let (d,m,inverse) = prepare(&q,&k,&g,&e,&start,&end);
     let saved = zeros(&q,[b,h,t.div_ceil(C),K+C,V]);
     let out = CubeBackend::float_zeros(v.shape(),&q.device,q.dtype.into());
     let cl = &q.client;
@@ -381,22 +384,22 @@ pub(crate) fn run_scan(q: CubeTensor,k: CubeTensor,v: CubeTensor,a: CubeTensor,e
 }
 
 
-pub(crate) fn run_backward(q: CubeTensor,k: CubeTensor,v: CubeTensor,a: CubeTensor,e: CubeTensor,w: CubeTensor,go: CubeTensor,saved: CubeTensor,start: CubeTensor,end: CubeTensor) -> (CubeTensor,CubeTensor,CubeTensor,CubeTensor,CubeTensor,CubeTensor) {
+pub(crate) fn run_backward(q: CubeTensor,k: CubeTensor,v: CubeTensor,g: CubeTensor,e: CubeTensor,w: CubeTensor,go: CubeTensor,saved: CubeTensor,start: CubeTensor,end: CubeTensor) -> (CubeTensor,CubeTensor,CubeTensor,CubeTensor,CubeTensor,CubeTensor) {
     let [b,t,h,_] = v.shape().dims::<4>();
-    let (d,m,inverse) = prepare(&q,&k,&a,&e,&start,&end);
+    let (d,m,inverse) = prepare(&q,&k,&g,&e,&start,&end);
     let adj = zeros(&q,[b*h*t.div_ceil(C),K,V]);
     let dz = zeros(&q,[b*h*t.div_ceil(C),C,V]);
     let dq = CubeBackend::float_zeros(q.shape(),&q.device,q.dtype.into());
     let dk = CubeBackend::float_zeros(k.shape(),&q.device,k.dtype.into());
     let dv = CubeBackend::float_zeros(v.shape(),&q.device,v.dtype.into());
-    let da = zeros(&q,a.shape());
+    let da = zeros(&q,g.shape());
     let de = zeros(&q,e.shape());
     let dw = zeros(&q,w.shape());
     let cl = &q.client;
     let dim = CubeDim::new_1d(64);
     let ty = [dtype_to_storage_type(q.dtype),dtype_to_storage_type(start.dtype)];
     backward_boundary_kernel::launch(cl,count(cl,b*h*V),dim,q.clone().into_tensor_arg(),k.clone().into_tensor_arg(),e.clone().into_tensor_arg(),go.clone().into_tensor_arg(),start.clone().into_tensor_arg(),end.clone().into_tensor_arg(),d.clone().into_tensor_arg(),m.into_tensor_arg(),inverse.into_tensor_arg(),adj.clone().into_tensor_arg(),dz.clone().into_tensor_arg(),ty);
-    gradient_kernel::launch(cl,count(cl,b*t*h*K),dim,q.clone().into_tensor_arg(),k.into_tensor_arg(),a.into_tensor_arg(),e.into_tensor_arg(),go.into_tensor_arg(),start.clone().into_tensor_arg(),end.clone().into_tensor_arg(),d.into_tensor_arg(),saved.into_tensor_arg(),adj.into_tensor_arg(),dz.clone().into_tensor_arg(),dq.clone().into_tensor_arg(),dk.clone().into_tensor_arg(),da.clone().into_tensor_arg(),de.clone().into_tensor_arg(),ty);
+    gradient_kernel::launch(cl,count(cl,b*t*h*K),dim,q.clone().into_tensor_arg(),k.into_tensor_arg(),e.into_tensor_arg(),go.into_tensor_arg(),start.clone().into_tensor_arg(),end.clone().into_tensor_arg(),d.into_tensor_arg(),saved.into_tensor_arg(),adj.into_tensor_arg(),dz.clone().into_tensor_arg(),dq.clone().into_tensor_arg(),dk.clone().into_tensor_arg(),da.clone().into_tensor_arg(),de.clone().into_tensor_arg(),ty);
     value_gradient_kernel::launch(cl,count(cl,b*t*h*V),dim,v.into_tensor_arg(),w.into_tensor_arg(),start.into_tensor_arg(),end.into_tensor_arg(),dz.into_tensor_arg(),dv.clone().into_tensor_arg(),dw.clone().into_tensor_arg(),ty);
     (dq,dk,dv,da,de,dw)
 }

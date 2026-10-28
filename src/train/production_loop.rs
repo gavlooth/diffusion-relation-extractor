@@ -7,7 +7,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use burn::module::{Module, ModuleVisitor, Param};
-use burn::optim::{AdamWConfig, GradientsAccumulator, GradientsParams, ModuleOptimizer};
+use burn::optim::{GradientsAccumulator, GradientsParams};
+#[cfg(test)]
+use burn::optim::{AdamWConfig, ModuleOptimizer};
 use burn::prelude::*;
 use dre_core::{BatchLayout, DocumentLayout, Precision, gpu_device};
 use dre_relations::{Candidates, DocumentEntities, Entity, GoldRelation, RelationTargets, SlotPlan, relation_loss};
@@ -18,7 +20,7 @@ use serde_json::{Value, json};
 use crate::{OntologyConfig, RelationExtractor, RelationExtractorConfig, TextConfig};
 use super::batch::BatchInputs;
 use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE, TokenizerFiles, load_bundle};
-use super::production_checkpoint::{OPTIMIZER_FILE, NonfiniteQuantity, ResumeState, cleanup_incomplete_bundles, read_resume, save_production_bundle};
+use super::production_checkpoint::{OPTIMIZER_FILE, NonfiniteQuantity, ResumeState, cleanup_incomplete_bundles, production_optimizer, read_resume, save_production_bundle};
 use super::production_data::{Loader, LoaderConfig, LoaderState, ProductionExample, fixed_validation};
 use super::training_loop::clip_and_split;
 use super::production_memory::{MINIMUM_RESERVE_BYTES, CHECKPOINT_MARGIN_BYTES, MemoryGuard, memory_available, memory_snapshot};
@@ -395,12 +397,6 @@ fn select_resume_checkpoint(options:&ProductionOptions)->Result<PathBuf,String> 
     Ok(restart.checkpoint.clone())
 }
 
-fn validate_production_optimizer(optimizer:&crate::config::OptimizerConfig)->Result<(),String> {
-    if optimizer.lngram_tables_reference_rule {
-        return Err("production does not support optimizer.lngram_tables_reference_rule: it has only one optimizer group".into());
-    }
-    Ok(())
-}
 
 /// The bundle has already verified its tokenizer; stored paths are relocatable metadata.
 fn rebind_loader_tokenizer(state:&mut ResumeState,tokenizer:&Path)->Result<(),String> {
@@ -936,7 +932,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     }
     state.validate_a5_learning_rate(&config)?;
     state.validate_indefinite_learning_rate(&config)?;
-    validate_production_optimizer(&config.train.optimizer)?;
     if !state.schedule_changes.is_empty() {
         let saved_loader: LoaderState = serde_json::from_value(state.loader.clone()).map_err(|e|e.to_string())?;
         loader_config.phase2_consolidation_tokens = saved_loader.config.phase2_consolidation_tokens;
@@ -961,7 +956,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let pad = tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad> token")?;
     profile::finish_host(loader_profile);
     let restore_profile=profile::begin("startup_optimizer_restore",profile::Context::default());
-    let mut optimizer: ModuleOptimizer = AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32).with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32).with_weight_decay(config.train.optimizer.weight_decay as f32).init();
+    let mut optimizer = production_optimizer(&config.train.optimizer);
     if latest.exists() {
         optimizer=optimizer.load(latest.join(OPTIMIZER_FILE)).map_err(|error|format!("optimizer load: {error:?}"))?;
     }
@@ -1458,7 +1453,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "boundary_pair_loss":learned_losses[0],"fact_output_loss":learned_losses[1],
             "duplicate_fact_loss":learned_losses[2],"same_entity_loss":learned_losses[3],
             "learned_head_supervision":learned_head_supervision,
-            "learned_head_reduction":"known weighted means; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents; fact_output_soft_f1_loss uses the same weighted sum; fact_output positive_rate pools known target counts",
+            "learned_head_reduction":if config.is_a5() {"sum of source-valid document means divided by logical documents; actual learned phase windows; Fact BCE plus per-document soft-F1; unknown targets zero"} else {"known weighted means; Fact BCE plus physical-mode soft-F1; unit head weights times real_mode_documents/logical_documents"},
             "learning_rate":lr,"encoder_learning_rate":if config.is_a5(){lr}else if phase==2 {lr*options.encoder_learning_rate/config.train.optimizer.learning_rate} else {lr},
             "tokens":tokens,"tokens_per_second":tokens as f64/seconds,"consumed_tokens":state.consumed_tokens,
             "seconds":seconds,"elapsed_seconds":state.elapsed_seconds,"f1":state.latest_f1,"gpu":telemetry,
@@ -1468,7 +1463,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "optimizer_and_pending_backward_seconds":optimizer_seconds,"data_mix":loader.realized_mix()});
         step_metrics["refinement_action_loss"]=json!(action_losses[0]);
         step_metrics["refinement_baseline_loss"]=json!(action_losses[1]);
-        step_metrics["refinement_compute_proxy"]=json!(refinement_compute);
+        step_metrics["refinement_measured_seconds"]=json!(refinement_compute);
         step_metrics["refinement_reward_components"]=json!(action_return_observations);
         step_metrics["refinement_reward_statistics"]=gradient_diagnostics::return_statistics(&action_return_components);
         step_metrics["selection_has_gradient"]=json!({"mention":selection_gradients[0],"output":selection_gradients[1],"refinement":selection_gradients[2]});
@@ -1488,7 +1483,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             step_metrics["bank_training_mix"]=json!({"policy":crate::config::BANK_TRAINING_MIX_POLICY,
                 "declared_gold_to_predicted":[1,1],"gold_documents":query_counts[4],"predicted_documents":query_counts[3],
                 "continuation_tokens":state.consumed_tokens.saturating_sub(tokens as u64).saturating_sub(config.mentions_first.continuation_start_tokens)});
-            step_metrics["learned_head_reduction"]=json!("sum of source-valid document means divided by logical documents; actual learned phase windows; Fact BCE plus per-document soft-F1; unknown targets zero");
         }
         step_metrics["joint_reduction"]=json!({"span_assignment_call":1,"weighting_policy":config.train.joint_weighting_policy,
             "known_queries":"eligible full/partial events; supplied endpoints condition the loss; unknown fields marginalized",
