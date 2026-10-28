@@ -10,7 +10,6 @@ members = [
     "crates/dre-attention",
     "crates/dre-wavelet",
     "crates/dre-lngram",
-    "crates/dre-gdn2",
     "crates/dre-kron-hola",
     "crates/dre-relations",
     "crates/dre-encoder",
@@ -36,7 +35,6 @@ dre-ohc = { path = "crates/dre-ohc" }
 dre-attention = { path = "crates/dre-attention" }
 dre-wavelet = { path = "crates/dre-wavelet" }
 dre-lngram = { path = "crates/dre-lngram" }
-dre-gdn2 = { path = "crates/dre-gdn2" }
 dre-kron-hola = { path = "crates/dre-kron-hola" }
 dre-relations = { path = "crates/dre-relations" }
 dre-encoder = { path = "crates/dre-encoder" }

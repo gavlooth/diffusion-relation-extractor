@@ -67,6 +67,7 @@ pub struct KronImportReport {
     pub initializer_seed:u64,pub initializer_seed_policy:&'static str,
     pub parameters:ArchitectureImport,pub optimizer:OptimizerImportEvent,pub optimizer_profile:OptimizerConfig,
     pub row_subset_state_policy:&'static str,
+    pub run_paths:ImportedRunPaths,pub startup_options:PathBuf,
     pub next_step:usize,pub consumed_tokens:u64,pub rng_seed:u64,
     pub calibration_reused:bool,pub previous_validation_reused:bool,
     pub posterior_policy_sha256:String,pub parameter_inventory:crate::model::ParameterInventory,
@@ -152,6 +153,51 @@ fn v9_parameter_changes(config:&RelationExtractorConfig,source:&[PackedTensor],d
         ],
     })
 }
+#[derive(Debug,Serialize)]
+pub struct ImportedRunPaths {
+    pub previous_output:PathBuf,pub output:PathBuf,
+    pub previous_tokenizer:PathBuf,pub tokenizer:PathBuf,
+    pub previous_loader_tokenizer:PathBuf,pub previous_recovery:Option<PathBuf>,
+    pub recovery:PathBuf,pub removed_energy_rerank_candidates:bool,
+}
+
+/// Move only active run paths and the deleted reranking option; schedule and stream history stay exact.
+pub(crate) fn relocate_v10_resume(resume:&mut super::production_checkpoint::ResumeState,
+    config:&RelationExtractorConfig,output:&Path)->Result<ImportedRunPaths,String> {
+    use super::production_data::LoaderState;
+    use super::production_loop::ProductionOptions;
+    let mut options=resume.recorded_options.clone();
+    let object=options.as_object_mut().ok_or("v9 import requires recorded production options")?;
+    let path=|value:&Value,name:&str|serde_json::from_value::<PathBuf>(value.clone())
+        .map_err(|error|format!("invalid recorded {name}: {error}"));
+    let previous_output=path(object.get("output").ok_or("recorded output is missing")?,"output")?;
+    let previous_tokenizer=path(object.get("tokenizer").ok_or("recorded tokenizer is missing")?,"tokenizer")?;
+    let guidance=object.get_mut("guidance").and_then(Value::as_object_mut).ok_or("recorded guidance is missing")?;
+    let removed_energy_rerank_candidates=guidance.remove("energy_rerank_candidates").is_some();
+    if serde_json::to_value(&*guidance).map_err(|error|error.to_string())?
+        !=serde_json::to_value(&config.guidance).map_err(|error|error.to_string())? {
+        return Err("retained recorded guidance differs from the converted v10 configuration".into());
+    }
+    let tokenizer=output.join("latest").join(super::checkpoint_bundle::TOKENIZER_CONFIG_FILE);
+    let recovery=output.join(super::production_recovery::JOURNAL_FILE);
+    object.insert("output".into(),serde_json::to_value(output).map_err(|error|error.to_string())?);
+    object.insert("tokenizer".into(),serde_json::to_value(&tokenizer).map_err(|error|error.to_string())?);
+    let current:ProductionOptions=serde_json::from_value(options.clone()).map_err(|error|error.to_string())?;
+    if serde_json::to_value(current).map_err(|error|error.to_string())?!=options {
+        return Err("recorded production options need an undeclared schema conversion".into());
+    }
+    let saved:LoaderState=serde_json::from_value(resume.loader.clone()).map_err(|error|error.to_string())?;
+    let mut loader=resume.loader.clone();
+    let loader_config=loader.get_mut("config").and_then(Value::as_object_mut).ok_or("saved loader config is missing")?;
+    loader_config.insert("tokenizer_config".into(),serde_json::to_value(&tokenizer).map_err(|error|error.to_string())?);
+    loader_config.insert("allocation_recovery".into(),serde_json::to_value(&recovery).map_err(|error|error.to_string())?);
+    resume.recorded_options=options;
+    resume.loader=loader;
+    Ok(ImportedRunPaths {previous_output,output:output.to_owned(),previous_tokenizer,tokenizer,
+        previous_loader_tokenizer:saved.config.tokenizer_config,previous_recovery:saved.config.allocation_recovery,
+        recovery,removed_energy_rerank_candidates})
+}
+
 
 /// Import only an immutable, checksummed native-v9 live-objective bundle into a NEW v10
 /// candidate directory. No source file is written and no live trainer is touched. Retained
@@ -198,6 +244,7 @@ pub fn import_v9_bundle(source:&Path,output:&Path,device:&Device)->Result<KronIm
     config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
     resume.validate_a5_learning_rate(&config).map_err(BundleError::Config)?;
     resume.validate_indefinite_learning_rate(&config).map_err(BundleError::Config)?;
+    let run_paths=relocate_v10_resume(&mut resume,&config,&output).map_err(BundleError::Config)?;
     let (tokenizer_files,_)=load_bundle_tokenizer(&source,&config,&manifest)?;
     let initializer_seed=super::production_loop::seed(resume.rng_seed,resume.next_step,usize::MAX-1);
     device.seed(initializer_seed);
@@ -218,6 +265,10 @@ pub fn import_v9_bundle(source:&Path,output:&Path,device:&Device)->Result<KronIm
         let (optimizer,event)=load_architecture_optimizer(&source.join(OPTIMIZER_FILE),&model,&config.train.optimizer,&output,&parameters)
             .map_err(BundleError::Weights)?;
         save_production_bundle(&output,"latest",&model,&config,&tokenizer_files,&optimizer,&resume,None)?;
+        let startup_options=output.join("start_options.json");
+        std::fs::write(&startup_options,serde_json::to_vec_pretty(&resume.recorded_options)
+            .map_err(|error|BundleError::Json(startup_options.clone(),error.to_string()))?)
+            .map_err(|error|BundleError::Io(startup_options.clone(),error.to_string()))?;
         let report=KronImportReport {source,output:output.clone(),source_manifest_sha256,source_model:V9_MODEL,source_policy:V9_POLICY,
             model:crate::config::A5_MODEL,policy:crate::config::LEARNED_OUTPUT_POLICY,mixer_policy:crate::config::MIXER_POLICY,
             action_policy:LIVE_ACTION_POLICY,source_contract_revision:SOURCE_CONTRACT_REVISION,paper_source_revision:PAPER_SOURCE_REVISION,
@@ -225,6 +276,7 @@ pub fn import_v9_bundle(source:&Path,output:&Path,device:&Device)->Result<KronIm
             initializer_seed,initializer_seed_policy:"production_step_seed_rng_seed_next_step_usize_max_minus_one_v1",
             parameters,optimizer:event,optimizer_profile:config.train.optimizer.clone(),
             row_subset_state_policy:"identical_axis0_rows_for_weights_and_both_Adam_moments_preserve_ParamId_rank_time",
+            run_paths,startup_options,
             next_step:resume.next_step,consumed_tokens:resume.consumed_tokens,rng_seed:resume.rng_seed,
             calibration_reused:false,previous_validation_reused:false,
             posterior_policy_sha256:crate::eval::calibration::posterior_policy_sha256(&config),parameter_inventory:model.parameter_inventory()};
@@ -756,7 +808,14 @@ fn kron_policy_import_cuda() {
     let imported=read_resume(&output.join("latest")).unwrap();
     let mut expected=serde_json::to_value(&resume).unwrap();
     for key in ["best_f1","latest_f1","baseline_best_f1","selection_phase"] {expected[key]=Value::Null;}
-    assert_eq!(serde_json::to_value(&imported).unwrap(),expected,"all non-quality resume state must remain exact");
+    expected["recorded_options"]["output"]=serde_json::to_value(&report.output).unwrap();
+    expected["recorded_options"]["tokenizer"]=serde_json::to_value(report.output.join("latest/tokenizer.json")).unwrap();
+    expected["recorded_options"]["guidance"].as_object_mut().unwrap().remove("energy_rerank_candidates");
+    expected["loader"]["config"]["tokenizer_config"]=expected["recorded_options"]["tokenizer"].clone();
+    expected["loader"]["config"]["allocation_recovery"]=serde_json::to_value(report.output.join(super::production_recovery::JOURNAL_FILE)).unwrap();
+    assert_eq!(serde_json::to_value(&imported).unwrap(),expected,"only declared quality fields and active run metadata may change");
+    let startup:super::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(&report.startup_options).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(startup).unwrap(),imported.recorded_options);
     for member in &before.files {assert_eq!(checksum(&source.join(&member.file)).unwrap(),member.sha256);}
     assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),report.source_manifest_sha256);
     eprintln!("{}",serde_json::to_string(&report).unwrap());

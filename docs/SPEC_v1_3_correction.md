@@ -2,86 +2,33 @@
 
 **Applies to:** `multilingual_diffusion_relation_extractor_spec.md` (v1.2, 14 October 2026)  
 **Component:** small, non-generative, multilingual, source-anchored diffusion relation extractor  
-**Status:** normative architecture amendment for implementation agents  
-**Change:** make encoder stages **6 and 11** hybrid **local-window + global-relay sparse attention**. Do **not** add a 16th stage.  
+**Status:** historical relay-attention amendment; its mathematical attention contract remains applicable, not an alternative native runtime architecture.
+**Native precedence:** [SPEC.md](SPEC.md) and [the A5 contract](references/a5_mentions_first.md) define native v10; [Kron/HOLA](references/kron_hola.md) defines the source mixer and explicit v9 donor contract.
 **Reference foundations:** Longformer [22], ETC [23], Longformer implementation [24], BigBird [25].  
 **Design provenance:** the particular learned-relay, two-stage, oHC-wrapped arrangement below is **our proposed adaptation**, not a faithful reproduction of any single cited architecture.
 
-> ## Mandatory precedence rule
-> This correction **supersedes conflicting text, diagrams, CI assertions, and YAML** in v1.2, especially any claim that *all* three encoder attention stages are local-only or that *no encoder global attention* exists. All other v1.2 requirements remain binding. Agents MUST update the complete specification and tests, not implement an undocumented variant. If an operation cannot be implemented as described, report the obstruction rather than substituting a different sparse-attention algorithm.
+> ## Precedence
+> The original correction introduced global relay attention without adding encoder stages. Its dated stage6→11 examples below retain that attention provenance only. Native A5 uses the approved twenty-stage schedule and terminal source-only relay consumer; do not reconstruct a historical source mixer, schedule or configuration from this note.
 
 ---
 
-## 1. Frozen architecture after correction
+## 1. Retained relay-attention contract
 
-**Exactly 15 computational encoder stages: 12 sequence/memory stages + 3 standalone SwiGLU stages.** The attention stages are **1, 6 and 11**, of which **6 and 11** are hybrid sparse-global. Exactly **3 Lngrams**, **3 dynamic-wavelet layers**, **3 bidirectional channel-wise GDN-2 layers**, and **3 SwiGLUs**. Maintain **four-stream oHC** as the default; eight-stream xHC with four active writes remains an optional, separately tested experiment.
+The original correction established sixteen persistent learned relays, four oHC
+streams, radius128 local attention and a single source softmax over the local
+window plus all document relays. Nonterminal H updates source and relay
+synchronously; source-bank pointers never address relays. The denoiser's two
+independent exact all-source reads remain separate, not redundant with relays.
 
-| Encoder stage | Required operator | Global-relay interaction? |
-|---:|---|---|
-| 1 | Bidirectional **local window** attention | No |
-| 2 | Dynamic undecimated wavelet mixer | No |
-| 3 | Lngram #1 | No |
-| 4 | Bidirectional channel-wise Gated DeltaNet-2 | No |
-| 5 | SwiGLU #1; save `H_early` | No |
-| **6** | **Hybrid local + global-relay sparse attention #1** | **Yes, two-way** |
-| 7 | Dynamic undecimated wavelet mixer | No |
-| 8 | Lngram #2 | No |
-| 9 | Bidirectional channel-wise Gated DeltaNet-2 | No |
-| 10 | SwiGLU #2 | No |
-| **11** | **Hybrid local + global-relay sparse attention #2** | **Yes, two-way** |
-| 12 | Dynamic undecimated wavelet mixer | No |
-| 13 | Lngram #3 | No |
-| 14 | Bidirectional channel-wise Gated DeltaNet-2 | No |
-| 15 | SwiGLU #3; save `H_final` | No |
+The obsolete mixer-specific schedule and complete pipeline are removed rather
+than relabeled as new evidence. The active native A5 sequence is
+`LWNKFHWNKFKHHWNKFKHF`, with source banks after5/20 and H at6,12,13,19.
+Terminal H reads relay K/V for source output, without unused relay Q/O/update.
+All five K stages implement ordinary independent directional Kron/HOLA over clean
+source documents. See [the active specification](SPEC.md#2-backbone-tensor-contract-and-layer-accounting)
+for shapes and [the mixer reference](references/kron_hola.md) for paper/adaptation
+boundaries and reported16+1 CPU mechanism evidence. These are not CUDA/F1 results.
 
-The two **additional, separate** relation-conditioned sparse cross-attention modules remain in the **diffusion denoiser**, execute at **every** refinement iteration, and read **all original source-token positions**, not the relay bank:
-
-1. `SparseGlobalAttention1`: relation queries → all `H_early` source tokens from **stage 5**.
-2. `SparseGlobalAttention2`: updated relation queries → all `H_final` source tokens from **stage 15**.
-
-These **are not** encoder stages 6 and 11 and **must not** be deleted as “redundant.” Encoder relays are compact document-wide communication; denoiser cross-attention is **exact per-source-position evidence retrieval**.
-
-### Corrected complete pipeline
-
-```text
-EXISTING, IMMUTABLE UTF-8 TEXT
-    |
-SentencePiece Unigram + byte fallback; keep raw-byte offset map
-    |
-Factorized embedding: [B,T] -> [B,T,256] -> [B,T,512]
-    |
-Four oHC document streams: H ∈ [B,T,4,512]
-Four oHC GLOBAL RELAY streams: G ∈ [B,16,4,512]
-    |
-  (1) local window
-  (2) dynamic wavelet
-  (3) Lngram #1
-  (4) bidirectional channel-wise GDN-2
-  (5) SwiGLU #1 ------------------------> H_early [B,T,512]
-  (6) LOCAL + GLOBAL RELAY attention <-- H and G update here
-  (7) dynamic wavelet
-  (8) Lngram #2
-  (9) bidirectional channel-wise GDN-2
- (10) SwiGLU #2
- (11) LOCAL + GLOBAL RELAY attention <-- H and G update here
- (12) dynamic wavelet
- (13) Lngram #3
- (14) bidirectional channel-wise GDN-2
- (15) SwiGLU #3 ------------------------> H_final [B,T,512]
-    |
-Source-span/entity bank + candidate relation annotation slots
-    |
-MASK only annotation fields on EXISTING source
-    |
-Repeat soft relation diffusion (initially 4; test 6 and 8):
-    (A) SparseGlobalAttention1: relation queries -> ALL H_early source positions
-    (B) graph / relation interaction; nonlinear relation update
-    (C) SparseGlobalAttention2: relation queries -> ALL H_final source positions
-    (D) relation/pointer/evidence logits -> soft refinement -> optional graph guidance
-    |
-Source-anchored entity pointers, ontology labels, evidence offsets
-NO generated text, NO modification to source bytes or token IDs
-```
 
 ---
 
@@ -149,7 +96,7 @@ Use each computed `Y` as the output of **one sequence-mixer operation** in the e
 - `H ∈ R[B,T,4,512]` is the normal document residual-stream bank.
 - `G ∈ R[B,16,4,512]` is the persistent sidecar relay residual-stream bank. Initialize from **16 learned relay vectors** with trainable stream initialization; broadcast to each document in the minibatch. It is **not** a tokenizer entry, source text, or a hidden appended character.
 - At stages **6 and 11**, oHC reads and writes both `H` and `G`, preserving the selected four-stream `SO(4)` mixing contract.
-- At every other stage, pass `G` through **unchanged**. In particular, do **not** run wavelet filters, Lngram lookups, source position encodings, or GDN-2 recurrent scans over the global relays. They are not members of the one-dimensional source sequence.
+- Non-H stages pass relays through unchanged; wavelet, Lngram, source positions and source recurrence/cache never treat them as source tokens.
 - Stage 1 remains **pure local attention**; global relays are not used or updated there.
 - Relay positions may have learned type embeddings or biases distinct from source positions. They do not receive source text offset IDs.
 - For the xHC research branch only, relay state must use the same documented stream-count/write-selection contract as source state; do not silently revert relays to single-stream residuals.
@@ -233,72 +180,14 @@ Agents MUST apply **all** of the following edits before implementation:
 14. **§13 configuration snapshot:** replace the encoder schedule/YAML with the snapshot below; keep denoiser YAML unchanged.
 15. **§14 bibliography:** retain existing [22–24] Longformer/ETC references and add [25] BigBird as contextual comparison. Label our learned-relay, oHC-integrated arrangement as a **proposed variant**.
 
-### Replacement YAML fragment
+### Native configuration reference
 
-```yaml
-backbone:
-  computational_stages: 15
-  schedule:
-    - local
-    - wavelet
-    - lngram
-    - gdn2_bidir
-    - swiglu
-    - local_global_relay_sparse  # stage 6
-    - wavelet
-    - lngram
-    - gdn2_bidir
-    - swiglu
-    - local_global_relay_sparse  # stage 11
-    - wavelet
-    - lngram
-    - gdn2_bidir
-    - swiglu
-  hyperconnections: oHC_SO4
-  residual_streams: 4
-  local_attention:
-    heads: 8
-    head_dim: 64
-    radius_each_side: 128
-    pure_local_stages: [1]
-    hybrid_local_global_stages: [6, 11]
-  global_relay_attention:
-    enabled: true
-    learned_relay_slots: 16
-    state_shape: [B, 16, 4, 512]
-    initialization: learned_per_slot_four_stream
-    persist_relay_state_between_hybrid_stages: true
-    relay_update_stages: [6, 11]
-    relay_other_stages: identity_passthrough
-    bidirectional_source_relay_edges: true
-    source_to_source_outside_window: false
-    global_reads_all_valid_source_tokens: true
-    source_queries_read_all_relays: true
-    include_relay_to_relay_attention: true
-    combined_local_global_softmax: true
-    separate_source_and_relay_qkvo_projections: true
-    noncausal: true
-    permit_global_relays_as_source_pointers: false
-    permit_full_TxT_attention_matrix: false
-  lngram:
-    modules: 3
-  swiglu:
-    count: 3
+Use [SPEC.md §13](SPEC.md#13-configuration-snapshot) and saved native per-block
+descriptors. The obsolete duplicate mixer/schedule YAML fragment is removed.
+Preserve unchanged tokenizer, WNet J4, compact Lngram, oHC, K64/AdamW/no EM,
+source offsets and hard constraints; this historical correction introduces no
+extra runtime compatibility branch.
 
-denoiser:
-  # KEEP THE OTHER v1.2 ANNOTATION-DIFFUSION SETTINGS UNCHANGED
-  sparse_global_attention:
-    mandatory: true
-    layers: 2
-    placement: relation_denoiser_every_diffusion_iteration
-    architecture: exact_relation_query_to_all_source_cross_attention
-    layer_1: {name: SparseGlobalAttention1, source_bank: stage_5_early}
-    layer_2: {name: SparseGlobalAttention2, source_bank: stage_15_final}
-    source_key_top_k: null
-    update_document_tokens: false
-```
-
-The YAML above is **a fragment to merge**, not a complete standalone replacement for §13. In particular, do **not** remove the existing tokenizer, wavelet, Lngram, GDN-2, training, energy/constraint, or source-offset configuration.
 
 ---
 
@@ -372,12 +261,12 @@ assert not model.has_text_generation_head
 
 ## 8. Final non-deviation checklist
 
-- [ ] Exactly **15** encoder stages, no hidden additional FFNs.
-- [ ] Stage **1** local-only; stages **6 and 11** local + two-way global relay sparse attention.
+- [ ] Native A5 has exactly20 stages, no hidden extra FFNs; use the active A5 schedule.
+- [ ] First L is local-only; nonterminal H updates source/relays synchronously, terminal H is source-only with relay K/V.
 - [ ] Exactly **16 persistent, learned global relays**, separate from original UTF-8 text.
 - [ ] Local radius **128 each side**, not total window 128.
-- [ ] Relays use oHC residual streams and are untouched by wavelets, Lngram, and GDN-2.
-- [ ] Exactly **3 Lngrams** and **3 SwiGLUs**.
+- [ ] Relays use oHC streams and pass unchanged through wavelet, Lngram and Kron/HOLA source stages.
+- [ ] Exactly3 Lngrams and4 SwiGLUs (original three1024, final2048).
 - [ ] **Two dedicated relation-to-all-source sparse reads** remain inside every diffusion iteration.
 - [ ] No T×T encoder self-attention, approximate nearest-neighbor index, or substituted sparse algorithm.
 - [ ] All predicted relation labels, entities and evidence refer to the **unchanged existing source text**.

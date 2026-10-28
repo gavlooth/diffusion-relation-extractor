@@ -296,8 +296,8 @@ impl ResumeState {
         let groups=schedule.a5_parameter_groups.as_ref().expect("validated A5 parameter groups");
         static INITIALIZED:LazyLock<ParamGroup>=LazyLock::new(|| {
             let blocks=dre_encoder::A5_NEW_BLOCKS.map(|index|index.to_string()).join("|");
-            ParamGroup::from_regex(format!(r"^(mention_head\.|mention_selection\.|output_selection\.|denoiser\.refinement_actions\.|encoder\.backbone\.stages\.({blocks})\.)"))
-                .expect("A5 parameter paths")
+            ParamGroup::from_regex(format!(r"^(mention_head\.|mention_selection\.|output_selection\.|denoiser\.refinement_actions\.|denoiser\.joint_circuit\.(transition_logits$|gates\.1\.)|encoder\.backbone\.stages\.({blocks})\.|encoder\.backbone\.stages\.[0-9]+\.operator\.KronHolaBidir\.)"))
+                .expect("A5 and replacement parameter paths")
         });
         let ratio=self.indefinite_continuation.as_ref().and_then(|policy|policy.a5_initialized_rate_ratio)
             .unwrap_or(groups.initialized_peak_learning_rate/schedule.peak_learning_rate);

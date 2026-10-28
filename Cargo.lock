@@ -2628,16 +2628,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dre-gdn2"
-version = "0.1.0"
-dependencies = [
- "burn",
- "burn-cubecl",
- "cubecl",
- "dre-core",
-]
-
-[[package]]
 name = "dre-gpu-check"
 version = "0.1.0"
 dependencies = [

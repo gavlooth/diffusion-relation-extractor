@@ -298,3 +298,53 @@ fn production_lngram_table_profile_lr_decay_momentum_and_restart_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     production_lngram_table_profile_restart(dre_core::gpu_device());
 }
+
+#[derive(Module,Debug)]
+struct ReplacementRateCircuit {transition_logits:Param<Tensor<2>>,gates:Vec<Linear>,relation_table:Linear}
+#[derive(Module,Debug)]
+struct ReplacementRateDenoiser {joint_circuit:ReplacementRateCircuit}
+#[derive(Module,Debug)]
+struct ReplacementRateModel {encoder:TableEncoder,denoiser:ReplacementRateDenoiser}
+
+#[test]
+fn v10_fresh_mixers_and_shared_circuit_use_recorded_initialized_rate_cpu() {
+    use burn::module::ModuleVisitor;
+    let (mut state,config)=fixture();
+    state.start_a5_learning_rate(&config,Path::new("final-A4/latest")).unwrap();
+    state.consumed_tokens+=500_000;
+    let device=Device::ndarray().autodiff();
+    let mut encoder=table_model(&config,&device).encoder;
+    encoder.backbone.stages[3].operator=dre_encoder::StageOperator::KronHolaBidir(
+        dre_kron_hola::BidirKronHolaConfig::new().with_d_model(2).with_heads(1).init(&device));
+    let model=ReplacementRateModel {encoder,denoiser:ReplacementRateDenoiser {joint_circuit:ReplacementRateCircuit {
+        transition_logits:Param::from_tensor(Tensor::zeros([2,2],&device)),
+        gates:vec![weight(&device),weight(&device)],relation_table:weight(&device)}}};
+    struct Sum {loss:Tensor<1>}
+    impl ModuleVisitor for Sum {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            self.loss=self.loss.clone()+param.val().sum();
+        }
+    }
+    let mut objective=Sum {loss:Tensor::zeros([1],&device)};
+    model.visit(&mut objective);
+    let gradients=GradientsParams::from_grads(objective.loss.backward(),&model);
+    let imported=state.learning_rate(&config.train.optimizer,state.next_step);
+    let old=model.collect(None,None,false);
+    let mut optimizer:ModuleOptimizer=AdamWConfig::new().with_beta_1(0.0).with_beta_2(0.0).with_weight_decay(0.0).init();
+    let model=optimizer.step(state.a5_module_learning_rate(imported),model,gradients);
+    let new=model.collect(None,None,false);
+    for (old,new) in old.iter().zip(&new) {
+        assert_eq!(old.name,new.name);
+        let original_new_block=dre_encoder::A5_NEW_BLOCKS.iter()
+            .any(|index|old.name.starts_with(&format!("encoder.backbone.stages.{index}.")));
+        let fresh=old.name.contains(".operator.KronHolaBidir.")
+            ||old.name=="denoiser.joint_circuit.transition_logits"
+            ||old.name.starts_with("denoiser.joint_circuit.gates.1.");
+        let expected=imported*if fresh||original_new_block {10.0}else{1.0};
+        let before=old.data.as_slice::<f32>().unwrap();
+        let after=new.data.as_slice::<f32>().unwrap();
+        for (&before,&after) in before.iter().zip(after) {
+            assert!(((before-after) as f64-expected).abs()<1e-6,"{}: update {} != {expected}",old.name,before-after);
+        }
+    }
+}

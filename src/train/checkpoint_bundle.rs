@@ -289,7 +289,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint requires learned output heads policy learned_output_heads_v9; native v8/v7 resume is unsupported; use prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT for a fresh explicit import".into()));
+        return Err(BundleError::Format("native checkpoint requires learned_output_heads_v10; older native architectures cannot resume directly; use prod_train --import-v9 IMMUTABLE_V9_BUNDLE NEW_OUTPUT for an explicit v9-to-v10 import".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;

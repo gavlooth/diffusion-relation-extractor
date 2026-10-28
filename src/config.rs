@@ -382,7 +382,7 @@ impl RelationExtractorConfig {
 
     /// Source/target names for explicit migration; every target mixer is fresh.
     pub fn mixer_replacement_prefixes(&self)->Vec<(String,String)> {
-        self.encoder.backbone.schedule.0.iter().enumerate().filter_map(|(index,kind)|
+        self.encoder.backbone.schedule.iter().enumerate().filter_map(|(index,kind)|
             (*kind==dre_encoder::OperatorKind::KronHola).then(||(
                 format!("encoder.backbone.stages.{index}.operator.Gdn2."),
                 format!("encoder.backbone.stages.{index}.operator.KronHolaBidir.")))).collect()
@@ -596,12 +596,6 @@ mod tests {
         assert!(matches!(config.validate(), Err(ConfigError::Encoder(_))));
     }
 
-    #[test]
-    fn historical_a4_configuration_is_import_only() {
-        let text=include_str!("../tests/fixtures/exp004_a4_bundle_config.json");
-        assert!(RelationExtractorConfig::from_bundle_json(text).is_err());
-        assert!(serde_json::from_str::<RelationExtractorConfig>(text).map_or(true,|config|config.validate().is_err()));
-    }
 
     #[test]
     fn production_feature_config_round_trip_and_invariants() {

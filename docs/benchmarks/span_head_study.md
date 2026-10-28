@@ -58,7 +58,7 @@ systemd-run --user --scope -p MemoryHigh=74G -p MemoryMax=80G -p MemorySwapMax=0
 
 CPU regressions cover binary/metadata cache round trips, truncated binary reads, Re-DocRED-only negative masking for all five sources, exact mention alternatives, direct pair coverage, near-miss semantics, additive micro counts, cohort identity, and the shared disjoint selection-cohort ordering.
 
-Executed CPU check: `cargo test --lib span_head_study -- --nocapture` passed all seven tests (zero failed). The reported dependency warnings concern existing attention spike/oracle helpers and the GDN2 reversal helper, not the study module.
+Executed historical CPU check: `cargo test --lib span_head_study -- --nocapture` passed all seven tests (zero failed). Dependency-helper warnings were outside the study module; this result does not certify the native mixer replacement.
 
 Caching packs up to 8,192 source tokens per encoder call with the existing first-fit document placement and document-separated `BatchLayout`. It does not construct relation slots. Progress reports include the initial block's observed throughput and remaining-time estimate; the estimate excludes bundle/cohort setup but includes cold encoder/JIT work. A separate canonical-endpoint CPU regression also passed, distinguishing valid whitespace trimming from unavailable inside-token endpoints.
 

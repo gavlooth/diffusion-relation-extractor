@@ -1,6 +1,6 @@
 # CUDA and explicit mixed precision
 
-> **Historical regression evidence.** Dated controller-specific fixtures and results below describe the modules present when those checks ran; they are not evidence for the v6 cutover or a current parameter inventory. The current circuit/commitment contract is [`joint_circuit.md`](joint_circuit.md). Shared backend arithmetic fixes remain applicable.
+> **Historical regression evidence.** Dated fixtures and measurements below describe the modules present when those checks ran, not native v10 CUDA/mixed-precision certification or a current parameter inventory. The current mixer is [`kron_hola.md`](kron_hola.md); the circuit/commitment contract is [`joint_circuit.md`](joint_circuit.md). Shared backend arithmetic fixes remain applicable.
 
 The default build selects Vulkan and does not enable Burn's CUDA dependency. On the Spark use
 `--features cuda`; `dre_core::gpu_device()` then selects `Device::cuda(0)`. The feature is forwarded by
@@ -18,8 +18,7 @@ The default build and the CUDA build use the same modules and model parameter sh
   CUDA driver. The GB10 CUDA warp has 32 units. Attention launches exactly 32 units per workgroup;
   the local backward kernel uses at most 24 KiB shared memory, checked against device capacity.
   Local and relay kernels flatten X/Y dispatch coordinates and discard excess logical workgroups.
-  GDN-2 also splits the grid at 65,535 in X and only unit 0 writes each scan task. None of these
-  kernels requires the Vulkan-specific subgroup-width workaround.
+  These attention kernels do not require the Vulkan-specific subgroup-width workaround.
 - Burn's `burn-cubecl/src/kernel/matmul/base.rs` uses `MatmulElems::from_globals`; in
   `cubek-matmul 0.3.0/src/definition/elems.rs` FP16/BF16 output selects FP32 accumulation. Thus the
   mixed dense projections use BF16 operands and output storage with FP32 accumulation.
@@ -49,17 +48,17 @@ this choice to its operators. Root training selects it through `train.precision`
 | Source-relay attention Q/K/V and output kernel storage | FP32 | BF16 |
 | Attention dot products, online softmax, saved LSE, backward sums | FP32 | FP32 |
 | Relay-query Burn attention | FP32 | FP32 |
-| GDN-2 projections, Q/K/V and scan output storage | FP32 | FP32 (component fallback) |
-| GDN-2 decay, erase/write gates, state, checkpoints, replay/adjoint and partial gradient sums | FP32 | FP32 |
+| Kron/HOLA recurrent Q/K/V, state, surprise, exact cache reads, gates and adjoints | FP32 | FP32 |
+| Kron/HOLA dense projections | FP32 | Explicit mixed projections; not CUDA/BF16-certified by the CPU mechanism gates |
 | Wavelet projections, filter/band summation | FP32 | FP32 (component fallback) |
 | Lngram addressing/discretizer, probability and gate reductions | FP32 | FP32 |
 | Losses | FP32 | FP32 |
 
 There is no autocast. `dre_core::project` explicitly casts operands inside the autodiff graph;
 master parameters are never downcast in place. Its result is promoted before bias, nonlinearities,
-norms and reductions. The attention and GDN-2 kernels cast each BF16 load to FP32 and only cast the
-final output/gradient on storage. Saved attention LSE and GDN-2 recurrence/adjoint buffers are
-allocated as FP32 in both modes, with matching fusion metadata.
+norms and reductions. Attention kernels cast each BF16 load to FP32 and only cast
+final output/gradient on storage. Saved attention LSE remains FP32. Native Kron/HOLA
+recurrence/cache arithmetic is FP32; it has no inherited mixed-precision pass.
 
 ## Numeric gate and reproduction
 
@@ -73,9 +72,9 @@ BF16 has seven fraction bits and unit roundoff 2^-8 (about 0.0039). A projection
 rounding and output rounding; backward crosses those boundaries again. A 1% relative term plus a
 1% RMS-scaled absolute term accounts for this rounding and cancellation near zero without allowing
 an all-zero implementation to pass a nondegenerate fixture. Padding and reset checks remain exact.
-GDN-2 directional checks use the corresponding gradient norm for the absolute scale. Tests print
-maximum absolute/relative errors and error/tolerance percentiles; the independent relay test checks
-both forward and all five input gradients against an f64 analytic adjoint.
+Tests print maximum absolute/relative errors and error/tolerance percentiles; the
+independent relay test checks forward and all five input gradients against an f64
+analytic adjoint.
 
 `./scripts/cuda_gates.sh` runs the CUDA acceptance groups and mixed gates serially on the Spark,
 checking repository GPU processes and NVIDIA Xid counts before/after each group. Each group has a
@@ -84,6 +83,19 @@ passed to run only those groups. Logs are `runs/cuda-gates/LABEL.log`, with stat
 `runs/cuda-gates/results.tsv`. For production-shape timing use labels `timing_fp32 timing_bf16`:
 B=4, T=2048, default full encoder, forward plus backward, synchronized GPU wall time, first iteration
 compilation/autotuning and second iteration warm. Optimizer and data loading are not included.
+
+Native replacement selectors in `scripts/cuda_gates.sh` are:
+
+| Label | Focused target | Evidence boundary |
+| --- | --- | --- |
+| `kron_hola_cpu` | `dre-kron-hola --lib`, ordinary ndarray suite | parent-reported16 CPU passes |
+| `kron_hola_encoder_cpu` | `dre-encoder --lib kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_cpu` | parent-reported1 CPU pass |
+| `kron_hola` | ignored `kron_scan_gpu_`, `hola_gpu_`, `kron_hola_whole_layer_f64_forward_and_gradients_gpu` in `dre-kron-hola --lib --features cuda` |8 GPU cases ignored in the reported CPU suite; no CUDA certification |
+| `kron_hola_encoder` | ignored `kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_gpu` in `dre-encoder --lib --features cuda` | opt-in GPU gate, not a reported pass |
+
+There is no BF16 mixer label: replacement fixtures use f32 and do not implement
+`DRE_BF16_GATE`. Never present these focused FP32 selectors or historical mixed
+measurements as executed native CUDA/BF16, quality or launch certification.
 
 ## Spark measurements (15 Oct 2026)
 
@@ -106,8 +118,6 @@ The lld CUDA test build completed in 7m48s. No extra system packages were instal
 | BF16 SwiGLU f64 forward/backward | PASS | 1 | 21 → 21 | 9.37 s |
 | BF16 wavelet f64 | FAIL numeric tolerance | 1 fail | 21 → 21 | 18.52 s |
 | BF16 Lngram f64 (both surrogates) | PASS | 2 | 21 → 21 | 24.78 s |
-| BF16 GDN-2, non-timing | FAIL numeric tolerance | 4 pass, 5 fail | 21 → 21 | 64.00 s |
-| GDN-2 non-timing, strict FP32 | PASS | 9 | 21 → 21 | 49.44 s |
 | Default encoder gradients, strict FP32 | PASS | 1 | 21 → 21 | 76.22 s |
 | Full encoder packing equivalence, strict FP32 | PASS | 1 | 21 → 21 | 32.17 s |
 | BF16 oHC, after strict-FP32 matmul correction | FAIL numeric tolerance | 1 fail | 21 → 21 | 10.78 s |
@@ -160,26 +170,15 @@ asserted FP32. Source-relay kernel storage stays BF16 because its gates passed.
   controller's full write fails even with true FP32 rotation arithmetic: maximum absolute error
   `1.962e-2`, maximum relative error `8.332e-2`, error/tolerance p99 `0.7563`, worst ratio `1.2109`.
   The encoder keeps oHC controllers, writes and readouts FP32. BF16 initialization remains enabled.
-- **GDN-2:** the mixed full-layer output at T=5 failed (maximum absolute error `1.793e-7`,
-  reference RMS `6.549e-6`). Mixed scan gradients also fail independently: at B=3,T=45 the erase
-  gradient had maximum absolute error `6.963e-3`, p99 ratio `0.7304`, worst ratio `2.22`, with
-  42 entries outside tolerance. Scan output maximum absolute error there was `7.038e-3`.
-  The encoder therefore keeps the complete GDN-2 component FP32, not the entire model.
 
 ### True FP32 rather than implicit TF32
 
-The first CUDA FP32 full-layer GDN-2 comparison exposed upstream `cubek-matmul` lowering F32
-operands to TF32 in `multi_level::definition::adjust_dtypes`. Raw scan tests passed, but the complete
-layer had maximum absolute error `2.249e-8` at reference RMS `6.549e-6`, beyond its original
-FP32 tolerance. `vendor/cubek-matmul` is the pinned 0.3.0 source with only that F32-to-TF32 promotion
-removed. Incompatible reduced-mantissa accelerator choices are declined; full-F32 kernels remain
-eligible. BF16 accelerator selection and FP32 accumulation are unchanged. CUDA tuning uses a new
-`-dre-cuda-ieee-f32-v1` namespace so cached TF32 choices cannot survive this change.
-
-With the corrected true-FP32 selection, all nine GDN-2 non-timing tests pass. The complete layer's
-f64 forward maximum absolute error is `1.214e-11` at T=5 and `1.047e-10` at T=33, with input
-directional derivatives and all checked parameter groups passing their original FP32 tolerances.
-This establishes why the TF32 promotion could not serve as the fallback for failed BF16 components.
+The vendored matmul arithmetic retains true F32 rather than silently promoting
+F32 operands to TF32. Incompatible reduced-mantissa accelerator choices are
+declined; full-F32 kernels remain eligible. BF16 accelerator selection and FP32
+accumulation are unchanged. CUDA tuning uses a `-dre-cuda-ieee-f32-v1` namespace
+so cached TF32 choices cannot survive the change. This is a backend arithmetic
+contract, not a native v10 numerical certification.
 
 ### FP32 flash attention selection
 

@@ -197,7 +197,7 @@ class CudaShellGuardTest(unittest.TestCase):
                 self.assertIn("--ignored", arguments.split())
 
     def test_ndarray_suites_run_without_selecting_ignored_cuda_tests(self):
-        for label in ("attention_cpu", "encoder_cpu", "gdn2_cpu", "lngram_cpu", "ohc_cpu", "wavelet_cpu"):
+        for label in ("attention_cpu", "encoder_cpu", "kron_hola_cpu", "kron_hola_encoder_cpu", "lngram_cpu", "ohc_cpu", "wavelet_cpu"):
             with self.subTest(gate=label):
                 result = self.invoke(state="inactive", remote_execute=True, gate=label)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
