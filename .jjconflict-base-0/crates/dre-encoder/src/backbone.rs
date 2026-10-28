@@ -16,7 +16,7 @@
 use burn::prelude::*;
 use dre_attention::{LocalAttention, LocalAttentionConfig, LocalGlobalRelayAttention, LocalGlobalRelayAttentionConfig};
 use dre_core::BatchLayout;
-use dre_gdn2::{Gdn2Bidirectional, Gdn2BidirectionalConfig};
+use dre_kron_hola::{BidirKronHola, BidirKronHolaConfig};
 use dre_lngram::{Lngram, LngramConfig};
 use dre_ohc::{OhcReadout, OhcReadoutConfig, OhcStage, OhcStageConfig, RelayStreamInit, RelayStreamInitConfig};
 use dre_wavelet::{WaveletDyn, WaveletDynConfig};
@@ -56,7 +56,7 @@ pub enum BlockOperatorConfig {
     LocalGlobalRelaySparse(LocalGlobalRelayAttentionConfig),
     Wavelet(WaveletDynConfig),
     Lngram(LngramConfig),
-    Gdn2(Gdn2BidirectionalConfig),
+    KronHolaBidir(BidirKronHolaConfig),
     SwiGlu(SwiGluStageConfig),
 }
 
@@ -67,7 +67,7 @@ impl BlockOperatorConfig {
             Self::LocalGlobalRelaySparse(_) => OperatorKind::LocalGlobalRelaySparse,
             Self::Wavelet(_) => OperatorKind::Wavelet,
             Self::Lngram(_) => OperatorKind::Lngram,
-            Self::Gdn2(_) => OperatorKind::Gdn2,
+            Self::KronHolaBidir(_) => OperatorKind::KronHola,
             Self::SwiGlu(_) => OperatorKind::SwiGlu,
         }
     }
@@ -90,7 +90,7 @@ impl BlockOperatorConfig {
             }
             Self::Wavelet(config) => dimension("d_model", config.d_model, 512),
             Self::Lngram(config) => dimension("d_model", config.d_model, 512),
-            Self::Gdn2(config) => {
+            Self::KronHolaBidir(config) => {
                 dimension("d_model", config.d_model, 512)?;
                 dimension("heads", config.heads, 4)?;
                 dimension("key_dim", config.key_dim, 32)?;
@@ -104,13 +104,14 @@ impl BlockOperatorConfig {
         }
     }
 
-    pub(crate) fn init(&self, precision: dre_core::Precision, device: &Device) -> StageOperator {
+    pub(crate) fn init(&self, precision: dre_core::Precision, encoder_depth: usize, device: &Device) -> StageOperator {
         match self {
             Self::LocalAttention(config) => StageOperator::LocalAttention(config.clone().with_precision(precision).init(device)),
             Self::LocalGlobalRelaySparse(config) => StageOperator::LocalGlobalRelaySparse(config.clone().with_precision(precision).init(device)),
             Self::Wavelet(config) => StageOperator::Wavelet(config.clone().with_precision(dre_core::Precision::Fp32).init(device)),
             Self::Lngram(config) => StageOperator::Lngram(config.clone().with_precision(precision).init(device)),
-            Self::Gdn2(config) => StageOperator::Gdn2(config.clone().with_precision(dre_core::Precision::Fp32).init(device)),
+            Self::KronHolaBidir(config) => StageOperator::KronHolaBidir(config.clone()
+                .with_encoder_depth(encoder_depth).with_precision(dre_core::Precision::Fp32).init(device)),
             Self::SwiGlu(config) => StageOperator::SwiGlu(config.clone().with_precision(precision).init(device)),
         }
     }
@@ -144,8 +145,8 @@ pub struct Backbone15Config {
     pub wavelet: WaveletDynConfig,
     #[config(default = "LngramConfig::new()")]
     pub lngram: LngramConfig,
-    #[config(default = "Gdn2BidirectionalConfig::new()")]
-    pub gdn2: Gdn2BidirectionalConfig,
+    #[config(default = "BidirKronHolaConfig::new()")]
+    pub kron_hola: BidirKronHolaConfig,
     #[config(default = "SwiGluStageConfig::new()")]
     pub swiglu: SwiGluStageConfig,
     /// Missing only in legacy A4 configs. A5 must describe all 20 operators explicitly.
@@ -187,7 +188,7 @@ impl Backbone15Config {
             ("backbone.relay_attention heads × head_dim", self.relay_attention.heads * self.relay_attention.head_dim),
             ("backbone.wavelet", self.wavelet.d_model),
             ("backbone.lngram", self.lngram.d_model),
-            ("backbone.gdn2", self.gdn2.d_model),
+            ("backbone.kron_hola", self.kron_hola.d_model),
             ("backbone.swiglu", self.swiglu.d_model),
         ];
         check_widths(&widths, self.d_model)?;
@@ -206,10 +207,10 @@ impl Backbone15Config {
             let operator = match &config {
                 BlockOperatorConfig::LocalGlobalRelaySparse(relay) if Some(index) == terminal_hybrid =>
                     StageOperator::LocalGlobalRelaySparse(relay.clone().with_precision(self.precision).init_source_only(device)),
-                _ => config.init(self.precision, device),
+                _ => config.init(self.precision, self.schedule.len(), device),
             };
             BackboneStage {
-                // oHC, wavelet and GDN-2 retain their production FP32 arithmetic.
+                // oHC, wavelet and KronLSTM + HOLA retain FP32 arithmetic.
                 ohc,
                 operator,
             }
@@ -231,7 +232,8 @@ impl Backbone15Config {
             OperatorKind::LocalGlobalRelaySparse => BlockOperatorConfig::LocalGlobalRelaySparse(self.relay_attention.clone()),
             OperatorKind::Wavelet => BlockOperatorConfig::Wavelet(self.wavelet.clone()),
             OperatorKind::Lngram => BlockOperatorConfig::Lngram(self.lngram.clone()),
-            OperatorKind::Gdn2 => BlockOperatorConfig::Gdn2(self.gdn2.clone()),
+            OperatorKind::KronHola => BlockOperatorConfig::KronHolaBidir(self.kron_hola.clone()
+                .with_encoder_depth(self.schedule.len())),
             OperatorKind::SwiGlu => BlockOperatorConfig::SwiGlu(self.swiglu.clone()),
         }).collect())
     }
@@ -255,7 +257,14 @@ impl Backbone15Config {
                 blocks.push(original[donor].clone());
             }
         }
-        let grown = self.clone().with_schedule(a5_schedule()).with_block_configs(Some(blocks));
+        for block in &mut blocks {
+            if let BlockOperatorConfig::KronHolaBidir(config) = block {
+                config.encoder_depth = A5_BLOCK_COUNT;
+            }
+        }
+        let grown = self.clone().with_schedule(a5_schedule())
+            .with_kron_hola(self.kron_hola.clone().with_encoder_depth(A5_BLOCK_COUNT))
+            .with_block_configs(Some(blocks));
         grown.validate()?;
         Ok(grown)
     }
@@ -280,7 +289,7 @@ pub enum StageOperator {
     LocalGlobalRelaySparse(LocalGlobalRelayAttention),
     Wavelet(WaveletDyn),
     Lngram(Lngram),
-    Gdn2(Gdn2Bidirectional),
+    KronHolaBidir(BidirKronHola),
     SwiGlu(SwiGluStage),
 }
 
@@ -291,7 +300,7 @@ impl StageOperator {
             StageOperator::LocalGlobalRelaySparse(_) => OperatorKind::LocalGlobalRelaySparse,
             StageOperator::Wavelet(_) => OperatorKind::Wavelet,
             StageOperator::Lngram(_) => OperatorKind::Lngram,
-            StageOperator::Gdn2(_) => OperatorKind::Gdn2,
+            StageOperator::KronHolaBidir(_) => OperatorKind::KronHola,
             StageOperator::SwiGlu(_) => OperatorKind::SwiGlu,
         }
     }
@@ -302,7 +311,7 @@ impl StageOperator {
             StageOperator::LocalGlobalRelaySparse(_) => panic!("hybrid attention requires the relay sidecar"),
             StageOperator::Wavelet(operator) => operator.forward(u, layout),
             StageOperator::Lngram(operator) => operator.forward(u, layout),
-            StageOperator::Gdn2(operator) => operator.forward(u, layout),
+            StageOperator::KronHolaBidir(operator) => operator.forward(u, layout),
             StageOperator::SwiGlu(operator) => operator.forward(u, layout),
         }
     }

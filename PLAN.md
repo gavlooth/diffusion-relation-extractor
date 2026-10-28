@@ -7,9 +7,11 @@ hybrid local + 16 global relay sparse attention). The code was first built again
 [`docs/spec_v1_2_changes.md`](docs/spec_v1_2_changes.md), and the work they need is listed in §6 (M9, M12).
 Section numbers below refer to v1.3; v1.2 added §4.1 (`SparseGlobalAttention1/2`) and v1.3 split §3.1 into
 §3.1.1 (stage 1), §3.1.2 (stages 6 and 11) and §3.1.3 (tests).
-This plan says **how** to build that spec in Burn 0.22 on this machine. It does not change the architecture;
-anything that would is listed in §3 as a decision or a proposed deviation (spec §15.3 format). Algorithm
-internals of oHC, wavelet, Lngram and GDN-2 come from the reference gates in §4, not from this plan.
+The original implementation plan built that specification in Burn 0.22. The
+required 28 October v10 mixer replacement below supersedes its GDN-2 architecture,
+not the user-approved WNet J4, compact-Lngram or extraction-specific oHC wrapper.
+Sections 1–9 retain the original implementation history, decisions and measurements;
+their GDN-2 recipes and recorded passes do not describe or certify native v10.
 
 Burn source references below are relative to `~/.cargo/registry/src/index.crates.io-*/`.
 
@@ -24,29 +26,99 @@ This planning update does not change the running training service, token budget,
 checkpoint policy or physical eight-document limit. The replacement is one
 explicitly versioned model-policy continuation, not a silent change to this run.
 
-**28 October expected-return correction:** experimental v8 remains running unchanged.
-Prepared v9 is not launched and has no measured quality/deployment claim. It retains
-the current architecture, tensor layouts, learned stopping, detached action inputs,
-unknown-label masks, source-rated document-F1 return and compute coefficient 0.01.
-The only objective change is the complete eligible trajectory policy-score sum
-times existing `refinement_action_loss_weight / logical_documents`; only baseline
-MSE retains a per-document eligible-decision mean. Dividing policy scores by the
-realized number of decisions biases the expected terminal-return gradient, because
-that count depends on sampled stopping actions. No new weight, budget normalizer,
-fixed execution schedule, reward or threshold is introduced.
+### 0.0 Prepared v10 KronLSTM + HOLA replacement — 28 October 2026
 
-Native identities are `learned_output_heads_v9`,
-`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9`,
-`multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v9`,
-commitment `learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`
-and posterior policy version14. Native v8/v7 loading is rejected, not reinterpreted.
-The only fresh entry is explicit `prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT`;
-the source remains immutable and the existing zero-expansion/import rules are unchanged.
-Production preparation retains training max-documents8, not diagnostic max-documents1.
-The corrected diagnostic label is `detached_policy_sum_document_baseline_mean`;
-`original_attached_sum` remains the historical attached, summed-baseline control.
-Parent integration owns focused verification, checkpoint-safe transition and launch;
-this preparation does not touch the live service.
+**Status: PREPARED, not launched.** Current native-v9 training is pinned to
+`ba30ca3e337f28f8a5f2ad5eefebafffa434d240` and remains untouched: no service,
+checkpoint, executable, monitoring or resource-policy change is authorized here.
+Parent integration owns one completed-change-set build and focused changed-path
+gates; implementation alone is neither numerical certification nor a quality or
+deployment claim. The additional user-reported 55:2 regression still requires
+identification/evidence and remains a launch blocker; empty-assertion support is
+preserved, not assumed to identify that separate report.
+
+**Architecture and provenance.** Replace active `Gdn2`/`D` stages with
+`KronHolaBidir`/`K` in native A4 `LWNKFHWNKFHWNKF` and A5
+`LWNKFHWNKFKHHWNKFKHF`. Reuse mixer/kernel mathematics from the exact
+`delta-block-lm` revision `6231ba0ae9be3320fbe84b7888eed3b6fed6bc44`, including
+floor-normalized recurrent Q/K/V, one recurrent query scale, learned affine
+erase/write/output biases, sigmoid-before-RMS output gating, separate HOLA Q/K
+norms and active-update surprise. That revision received static review, **not
+completed numerical certification**; delta is a code source, not a tensor donor.
+
+At d512 each direction has four K32/V64 heads. Use ordinary known-source document
+recurrence, not the donor LM's noisy-token/frozen-prefix adaptation. Reverse each
+packed document independently before convolution/scan/HOLA and realign its
+finished features; directions own independent parameters, state and caches, reset
+at document boundaries, and never read padding/other documents. HOLA sees only
+clean source, not labels or refinement guesses. Cache capacity **64**, logical
+document-relative local span **256**, and numerical tile **16** are independent.
+Exact reads combine earlier completed-chunk top-surprise memory with the current
+directional chunk's causal source prefix. Actual schedule length controls residual
+output initialization (`.02/sqrt(2*depth)`), including depth20 for grown A5.
+The [mixer reference](docs/references/gdn2.md) preserves the old GDN note as frozen
+history, not an active runtime option.
+
+Retain WNet J4, compact Lngram, the oHC wrapper, K64/AdamW/**no EM**, learned
+continue/form-bank/commit decisions and the exact circuit sampler. Preserve stable
+attention/graph numerics, known-identity edges, oHC normalization and Lngram
+optimizer profiles. Keep the da01 shared unrestricted/stable circuit and full
+two-axis gate, not the historical c8/destination-only recipe. Terminal hybrid
+source output still reads relay K/V, but unused terminal relay Q/O are absent.
+Energy-off is effective, the untrained soft-type channel/final reranking is gone,
+and selected-label conditioning, committed-group training and ba30 empty-feature
+guards remain. A zero-assertion trace stays zero-row, never a placeholder fact.
+
+**Entire live action/timing contract retained.** Inputs/features and advantages
+are detached; the complete eligible trajectory policy-score sum uses the existing
+`refinement_action_loss_weight / logical_documents`. Only baseline MSE uses each
+owner document's eligible non-cap decision mean. Neither realized decision count
+nor `horizon * 993` divides the policy sum. Retain live-v9 compute-estimate
+arithmetic/timing and coefficient0.01, not synchronized common wall time as a new
+objective. Timing observations remain diagnostics. Preserve source-known reward
+identity/semantic deduplication, including supplied IDs in gold/provided episodes;
+unknown owners are not compute-only negative supervision. Stopping stays learned.
+
+**One native identity and explicit migration.** Target model is
+`multilingual_diffusion_relation_extractor_exp004_a5_kron_hola_v10`, output policy
+`learned_output_heads_v10`, mixer policy
+`kron_hola_bidirectional_clean_source_v1`; commitment remains
+`learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`.
+Reject incompatible native resumes. The sole extended preparation entry is
+`prod_train --import-v9 IMMUTABLE_V9_BUNDLE NEW_OUTPUT`; it launches nothing and
+never passes through an intermediate v6 import or runtime compatibility mode.
+
+Classify every source/target tensor exactly once:
+
+1. **Exact copy** all otherwise unchanged names/shapes/dtypes/bytes/parameter IDs,
+   both Adam moments and per-parameter clocks. Preserve loader/data/RNG/history,
+   steps/tokens, effective retained LR and the saved Lngram optimizer-profile flag.
+2. **Drop** every old `Gdn2` mixer subtree/state, old circuit `gates.2..4.*`,
+   inert `endpoints.0..3.bias`, and terminal stage18 relay-query/output weights,
+   biases and their state. No shape-based mixer transfer is allowed.
+3. **Row subset** `energy.rule_weights` old rows `[1,2,3]` and
+   `fact_output_decider.mlp.first.weight` except old row `H+2R+20` (2416 at
+   H512/R942). Apply the identical subsets to both moments, retaining IDs/clocks.
+   The live-v9 donor already has selected-label features: append no new rows.
+4. **Fresh** all five `KronHolaBidir` mixers and shared circuit
+   `transition_logits:[64,64]`, `gates.1.weight:[512,1024]` and
+   `gates.1.bias:[1024]`. Fresh IDs must be disjoint from all source IDs; Adam
+   starts lazy zero/time0, then time1 on its first real update.
+
+The destination must be new/outside the immutable checksummed donor. Missing or
+unexpected tensors fail; clear architecture-invalid calibration and prior
+selection/quality scores. This is deliberately **not function-preserving** and
+does not promise equivalent outputs/F1. Historical migration counts/results below
+are not the new inventory or numerical acceptance.
+
+**Focused parent gates, not results:** independent scalar-f64 Kron/HOLA
+forward/full-layer gradient references; ordinary packed/separate forward/reverse
+and reset/isolation checks; real A5 cache-use/gradient gates; retained terminal
+source-only and formula-based parameter/trainability boundaries; live-ba30 action
+sum/timing/reward and empty-assertion traces; and exact extended v9 import plus
+real extraction/update checks. Compile the integrated set once and run only the
+focused changed paths. No live transition follows automatically from a passing
+mechanism gate; trained native quality and resource admission remain separate.
 
 ### 0.1 Non-negotiable decision rules
 
@@ -99,12 +171,12 @@ The current pair-layout marker and refinement windows assume a batch-wide phase.
 Implement document-level actions with compatible phase buckets or explicit
 per-document masks; do not make ready documents wait for a batch-wide vote or
 silently serialize every document. Preserve logical query identity across these
-layout changes and measure padding, fragmentation and transition overhead in the
-compute objective.
+layout changes and observe padding, fragmentation and transition overhead as
+diagnostics. Those observations do not replace the live-v9 compute return.
 
-Train the actions jointly with the source-rated extraction objectives and an
-explicit measured-compute objective. Supervise correctness and value of further
-refinement only where labels are known. Cached later-call losses can help construct
+Train the actions jointly with source-rated extraction objectives and the retained
+live-v9 dimension-weighted compute estimate. Supervise correctness and value of
+further refinement only where labels are known. Cached later-call losses can help construct
 training targets, but are not exact counterfactual returns when an earlier action
 would have changed recurrent context; validate/train the controller on the trajectory
 it actually induces. Verify nonzero controller gradients and absence of collapse to
@@ -275,10 +347,11 @@ No broad suite, unrelated architecture change or additional temporary workspaces
 
 ### 0.6 Execution plan: remove the conflicting policies
 
-**Decision:** retain the encoder, existing mention and relation networks, exact
-circuit/sampler, raw-byte grounding and resource limits. Replace the competing
-selection rules together. No external validator, additional large network,
-threshold sweep, larger entity bank or extra encoder depth is part of this repair.
+**Decision:** retain the existing mention/relation networks, exact circuit/sampler,
+raw-byte grounding and resource limits while replacing the competing selection
+rules together. Section0.0 additionally requires the KronLSTM + HOLA source-mixer
+replacement at unchanged depth. No external validator, threshold sweep or larger
+entity bank is part of the correction.
 
 #### Alternatives considered
 
@@ -367,11 +440,12 @@ Warm-start action learning from source-rated intermediate outcomes, then train o
 the trajectories the new actions actually induce. Use a documented structured
 decision-loss estimator for the discrete actions; ordinary extraction
 backpropagation through an argmax is not sufficient. The objective combines
-source-valid extraction quality with measured execution cost. Its compute-cost
-weight is a declared training choice, not a validation-tuned acceptance threshold.
+source-valid extraction quality with the unchanged live-v9 dimension-weighted
+compute estimate/coefficient, not measured common physical-trajectory seconds.
+Timing measures are diagnostic, not a validation-tuned objective substitution.
 
-For the prepared v9 estimator, let `E_d` be document d's executed, eligible
-non-cap decisions and `R_d` its unchanged detached terminal return. Policy loss is
+For the prepared v10 estimator, let `E_d` be document d's executed, eligible
+non-cap decisions and `R_d` its detached terminal return under the retained live contract. Policy loss is
 `-(refinement_action_loss_weight / D) Σ_d Σ_{t∈E_d} log π(a_t|s_t) stopgrad(R_d-b(s_t))`.
 Baseline loss alone is
 `(refinement_baseline_loss_weight / D) Σ_d mean_{t∈E_d}(b(s_t)-stopgrad(R_d))²`,
@@ -414,20 +488,20 @@ as an extraction-specific adaptation.
 
 #### Step 5 — Train and release one replacement policy
 
-Steps 1–4 may use separate implementation changes, but ship as one policy version.
-Start from a pinned existing checkpoint; reuse compatible parameters and initialize
-only the changed outputs. Specify optimizer-state reuse/reset by parameter identity
-and rebuild calibration for the new policy. Finish the current run unchanged;
-any continuation uses a separate service/output directory and explicit import.
+Selection and source-mixer changes ship as one v10 identity. Start from the pinned
+live-v9 donor; apply exactly the copy/drop/row-subset/fresh tensor-and-Adam contract
+in section0.0, including fresh mixer/shared-circuit state. Rebuild calibration for
+the new architecture. Leave the current run unchanged; any authorized continuation
+uses a separate service/output directory and explicit import.
 
 Delete superseded execution branches, config selectors and incidental tests.
 Preserve historical source/checkpoints for reproducibility, not runtime aliases or
 silent compatibility paths. Update all training, validation and extraction callers.
 
-Train candidate utility and action outputs with the backbone initially reused;
-then jointly fine-tune on actual replacement-policy trajectories so frozen-bank or
-old-policy teacher outcomes do not become the permanent target. No automatic
-assumption that another fixed number of epochs will solve the problem.
+Train candidate utility and action outputs on actual replacement-policy
+trajectories, reusing compatible non-mixer weights and initializing the new mixers
+and changed shared circuit explicitly. Frozen-bank or old-policy teacher outcomes
+must not become the permanent target; no fixed epoch count promises quality.
 
 #### Verification, quality and cost
 

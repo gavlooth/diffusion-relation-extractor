@@ -1,30 +1,52 @@
-# A5 joint probability circuit: prepared v9 K64 homogeneous coupling
+# A5 joint probability circuit: prepared v10 K64 homogeneous coupling
 
 ## Scope, sources and status
 
-Prepared **v9** restores the published internal circuit mathematics: one shared
-base/contextual transition across the four RE edges, full two-axis Eq. (11) group
-gates, and unrestricted learned leaf log-odds. K64, AdamW/no EM, learned
-continue/commit/form-bank decisions, exact categorical joint proposals, supplied
-evidence, observed-neural-gradient masking, partial/union likelihoods, and dynamic
-legal source-plus-NONE support remain. There is no fixed dependence threshold or
-minimum-commit policy in the current decoder.
+**PREPARED v10** retains the da01 circuit repair: one shared base/contextual
+transition across the four RE edges, full two-axis Eq. (11) group gates,
+unrestricted learned leaf log-odds, and the stable high/residual arithmetic
+described below. It does **not** restore the old c8 or destination-only gate
+recipe. **K64 and AdamW/no EM are explicit user overrides**, not a claim to
+reproduce the paper's 1,024-state/EM training recipe.
 
-The latest previously recorded running trainer is v7; v8 was prepared but
-unlaunched, and these v9 changes do **not** deploy, restart, import or retrain it.
-No new running-service or trained-quality claim is made here. The fixed 3+7
-rollout, threshold/minimum selection, singleton auto-commit, native v6 identities
-and A4 import sections below remain explicitly historical, not runtime modes.
+Learned continue/commit/form-bank decisions, exact categorical joint proposals,
+supplied evidence, observed-neural-gradient masking, partial/union likelihoods,
+and dynamic legal source-plus-NONE support remain. A requested schema constrains
+relation logits before normalization. There is no fixed dependence threshold,
+minimum-commit rule or automatic singleton readiness in the current decoder.
+Selected-label Fact/representative inputs, committed-group training and ba30
+zero-row empty-assertion guards remain part of the consumer contract.
+
+Current **native v9** training is pinned to
+`ba30ca3e337f28f8a5f2ad5eefebafffa434d240` and remains untouched. V10 prepares
+the [ordinary bidirectional KronLSTM + HOLA source replacement](gdn2.md) under a
+new identity; it does not deploy, restart or retrain the live service. Numerical,
+import/update and trained-quality gates are pending. Historical v6/v7 measurements
+are not new certification or a deployment claim.
+
+The entire live-v9 action/timing contract is retained: detached features and
+advantages, the complete eligible trajectory policy-score sum times
+`refinement_action_loss_weight / logical_documents`, and baseline-only
+per-owner eligible-decision means. No additional `horizon * 993` division or
+measured-common-time reward replaces the live compute-estimate/coefficient.
+Source-known quality identity and semantic deduplication remain; unknown owners
+do not become compute-only negative supervision. These selection objectives are
+explicit extraction adaptations, not probability-equivalent paper decoding.
+
+The fixed 3+7 rollout, threshold/minimum selection, singleton auto-commit,
+native v6 identities and A4 import sections below are explicitly **historical**,
+not runtime modes. Current identity/migration is specified below and in
+[`PLAN.md` section0.0](../../PLAN.md#00-prepared-v10-kronlstm--hola-replacement--28-october-2026);
+the retained learned-selection design is in section0.6.
 
 Primary source: Shao et al., *Learning to Couple: Context-Adaptive Joint Denoising
 for Diffusion Language Models*, [arXiv:2610.25723v1](https://arxiv.org/html/2610.25723v1):
 [Eq. (10)](https://arxiv.org/html/2610.25723v1#S4.E10),
 [Eq. (11)](https://arxiv.org/html/2610.25723v1#S4.E11), and the
 [homogeneous HMM/shared-transition configuration and Table 5](https://arxiv.org/html/2610.25723v1#A1.SS1).
-[A5 architecture and import](a5_mentions_first.md) records the extraction-specific
-continuation contract. The paper audit remains historical evidence; this note
-describes the corrected, unlaunched source rather than reclassifying inherited
-restrictions as user-approved.
+[A5 architecture history](a5_mentions_first.md) records the earlier extraction
+adaptation. The historical paper audit does not turn inherited restrictions into
+user-approved current deviations.
 
 ## Five-field normalized joint model
 
@@ -239,8 +261,8 @@ Unknown, padded and zero-weight queries are omitted **before** tensor normalizat
 
 ### Historical v6 rollout and available-call likelihood reduction
 
-V7 uses variable executed calls and per-document formation windows, not the fixed
-sequence described in the historical paragraphs below. Each executed joint term
+Prepared v10 retains variable executed calls and per-document formation windows,
+not the fixed sequence described in the historical paragraphs below. Each executed joint term
 retains equal available-call `/10D` weighting; learned-action and utility losses
 are separate objectives. Missing calls do not receive invented likelihood terms.
 
@@ -278,7 +300,7 @@ Preserve exact raw-span representations, query/role mixture, document normalizat
 ## Exact sampling and historical v6 commitment selection
 
 Exact sampling and the dependence formula remain. The cutoff/minimum and fixed
-layout selection paragraphs below describe v6 only. V7 instead trains categorical
+layout selection paragraphs below describe v6 only. V10 instead trains categorical
 continue/form-bank and continue/commit actions; singleton zero dependence does not
 force readiness. Resource-limit completion is reported separately.
 
@@ -309,38 +331,66 @@ Ignore R commitment as conditioning evidence. The sampled committed label remain
 
 Hard output projection receives committed labels as explicit per-fact domains, not as negative-infinity score sentinels. Both exact search and limited-search fallback may keep that positive label or reject the fact, never replace it with another positive label. Unfixed diagnostic projection retains its separate all-hard-allowed-label behavior, including underflowed scores. Replay comparisons must also preserve source identity: it is part of the deterministic proposal stream, alongside source bytes, seed, query, round and field.
 
-## Explicit v6-to-v9 circuit import contract
+## Extended explicit v9-to-v10 import contract
 
-Native v9 records
-`circuit_policy="shared_hmm_group_width2_unrestricted_leaf_odds_v2"` and rejects
-old circuit shapes/policy identities. Only the explicit import path may initialize
-a separate v9 target; there is no legacy-math switch.
-Under `denoiser.joint_circuit` the exact target tensor contract is:
+Native v10 model
+`multilingual_diffusion_relation_extractor_exp004_a5_kron_hola_v10` requires
+`learned_output_heads_v10`,
+`mixer_policy="kron_hola_bidirectional_clean_source_v1"` and
+`circuit_policy="shared_hmm_group_width2_unrestricted_leaf_odds_v2"`.
+Commitment stays
+`learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`.
+Ordinary resume rejects v9/older identities. There is no legacy-math switch.
 
-| Parameter | v9 shape | Explicit import disposition |
+Use one extended `prod_train --import-v9 IMMUTABLE_V9_BUNDLE NEW_OUTPUT` preparation,
+not an intermediate old import plus silent conversion. The donor must validate the
+exact live-ba30 native-v9 source-policy contract, not the measured-cost/H*993 branch.
+It is immutable/checksummed; the destination must be new and outside it. This route
+writes a separate target and report without launching training.
+
+Under `denoiser.joint_circuit`, the target tensor contract is:
+
+| Parameter | v10 shape | Explicit live-v9 import disposition |
 |---|---|---|
-| `relation_table` | `[R,K]` | Preserve compatible raw bytes/IDs/moments deliberately |
-| `endpoints.0..3.weight` | `[H,K]` | Preserve compatible raw bytes/IDs/moments deliberately |
-| old `endpoints.0..3.bias` | absent | Drop inert per-state biases and optimizer state; they cancel identically from the unrestricted normalized leaf |
-| `initial_logits` | `[K]` | Preserve when otherwise compatible |
-| `gates.0.weight`, `.bias` | `[H,K]`, `[K]` | Preserve compatible root head |
-| `transition_logits` | `[K,K]` | Fresh zero-initialized parameter/ID and lazy-zero moments; never reshape/average the old `[4,K,K]` or retain its optimizer state |
-| `gates.1.weight`, `.bias` | `[H,ceil(K/2)²]`, `[ceil(K/2)²]` | Fresh zero-initialized shared group head/IDs and lazy-zero moments; never retain the old destination gate tensors |
+| `relation_table` | `[R,K]` | Exact copy of compatible bytes/ID/moments/clock |
+| `endpoints.0..3.weight` | `[H,K]` | Exact copy of compatible bytes/IDs/moments/clocks |
+| old `endpoints.0..3.bias` | absent | Drop inert biases and optimizer state; they cancel in unrestricted normalized leaves |
+| `initial_logits` | `[K]` | Exact copy |
+| `gates.0.weight`, `.bias` | `[H,K]`, `[K]` | Exact copy of compatible root head/state |
+| `transition_logits` | `[K,K]` | Fresh zero parameter/ID and lazy-zero Adam; never reshape/average old `[4,K,K]` or retain its moments |
+| `gates.1.weight`, `.bias` | `[H,ceil(K/2)²]`, `[ceil(K/2)²]` | Fresh zero shared group head/IDs and lazy-zero Adam; no old destination-gate transfer |
 | old `gates.2..4.*` | absent | Drop parameters and optimizer state |
 
-`JointCircuitConfig.leaf_bound` and
-`AnnotationDenoiserConfig.circuit_leaf_bound` are removed. The importer may read
-historical c8 metadata only as source validation; the native target must not
-retain a c8 option or native ablation key. Tiny tensor fixtures must migrate to
-the same current schema, not a runtime compatibility branch.
+This **same import** drops all five old `Gdn2` subtrees/state and initializes all
+five `KronHolaBidir` mixers fresh. No GDN projection, gate, memory or Adam state is
+converted merely because a shape matches. It drops unused terminal stage18 relay
+Q/O weights/biases/state, retains source/relay K/V, and makes these exact row subsets:
 
-Keeping compatible raw emission parameters is an initialization decision, **not
-function preservation**: removing tanh changes their categorical probabilities
-and gradients. No linear endpoint weight/bias transformation generally preserves
-the old nonlinear content map. Tying base/contextual transitions and replacing
-destination gates likewise precludes exact old-joint preservation. Import
-reports must separate retained leaves/root, reset shared transition/group head,
-removed edge heads/inert endpoint biases, and changed model semantics.
+- `energy.rule_weights:[4]→[3]`: keep old rows `[1,2,3]`.
+- `fact_output_decider.mlp.first.weight`: remove old row `H+2R+20` (2416 for
+  H512/R942), `[3366,512]→[3365,512]`. The v9 donor already includes selected-label
+  inputs; **append no rows**.
+
+Apply identical row subsets to both Adam moments, retaining IDs and per-parameter
+clocks. Every other unchanged tensor retains exact names/shapes/dtypes/bytes/IDs
+and optimizer state. Fresh shared-circuit/mixer IDs are disjoint from **all** source
+IDs; Adam is lazy zero/time0 before the first real gradient and time1 at first
+update. Preserve loader/data/RNG/history, steps/tokens, effective retained LR and
+the saved Lngram optimizer-profile flag. Classify every source/target tensor
+exactly once; missing/unexpected subtrees are errors. Clear architecture-invalid
+calibration and previous selection/quality scores.
+
+`JointCircuitConfig.leaf_bound` and
+`AnnotationDenoiserConfig.circuit_leaf_bound` are removed. Historical c8 metadata
+is source-validation information only, never a target option or native ablation.
+Fixtures use this same schema, not a compatibility branch.
+
+Exact retained raw emission tensors are an initialization decision, **not function
+preservation**: removing tanh changes probabilities/gradients, and no endpoint
+weight/bias transform generally preserves the nonlinear old map. Shared transitions,
+two-axis gates and new source mixers likewise preclude equivalent outputs/F1.
+The report separates exact copy, row subset, drop and fresh state; focused integrated
+import/update/extraction gates remain pending.
 
 ## Historical v6 identities and A4 import
 
@@ -375,8 +425,8 @@ The report separates removed decider/marker, reinitialized old circuit, retained
 
 This was the v6 intended list relative to the paper's recipe. Its transition
 untying, destination-only gate and c8 rows describe the old implementation, not
-approved current deviations; v9 removes all three as specified above. V7 replaced
-the historical fixed selection policy with learned decisions. This historical
+approved current deviations; prepared v10 removes all three as specified above.
+Learned decisions replaced the historical fixed selection policy. This historical
 table is not the current exhaustive adaptation register.
 
 | Deviation | Why retained / exact limitation |
@@ -403,8 +453,8 @@ Not remaining deviations: raw CE plus correction, zero loss for impossible gold,
 
 ## Historical v6 acceptance checklist
 
-The v7 focused verification and quality gates are in `PLAN.md` section0.6; do not
-rerun this historical broad integration list before every change.
+The v10 focused verification and separate quality gates are in `PLAN.md`
+sections0.0/0.6; do not rerun this historical broad list before every change.
 
 
 Run once after all implementation slices land, serially: independent FP64 enumeration over tuples/hidden paths and all evidence masks; direct union-event NLL and finite differences; observed-logit stop-gradient oracle; empty-support/impossible-evidence/gold/dirty-padding tests; deterministic CDF and candidate-subset absolute dependence selection; caps/singleton/fieldwise provenance/packing replay; all ten production likelihood calls and `/10D` reduction; retained auxiliary gradients and current-conditional confidence; fixed-endpoint optimized/general equivalence; strict step-8700 import/source-byte/Adam/identity safety and parameter inventory. Then, only with authorization, CUDA/sanitizer regressions and real-K64 import/training/performance smoke. No test result is claimed here.
