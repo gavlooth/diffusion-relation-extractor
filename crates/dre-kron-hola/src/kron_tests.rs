@@ -162,12 +162,17 @@ fn compare(name: &str, actual: &[f32], expected: &[f64], relative: f64, absolute
     assert_eq!(actual.len(), expected.len(), "{name} length");
     let rms = (expected.iter().map(|value| value * value).sum::<f64>() / expected.len() as f64).sqrt();
     let absolute = absolute_floor.max(rms * 2e-5);
+    let mut max_error = 0.0f64;
+    let mut max_fraction = 0.0f64;
     for (index, (&value, &want)) in actual.iter().zip(expected).enumerate() {
         let error = (f64::from(value) - want).abs();
+        max_error = max_error.max(error);
+        max_fraction = max_fraction.max(error / (absolute + relative * want.abs()));
         assert!(value.is_finite() && error <= absolute + relative * want.abs(),
             "{name}[{index}] = {value:.12e}, reference {want:.12e}, error {error:.3e}, tolerance {:.3e}",
             absolute + relative * want.abs());
     }
+    eprintln!("{name}: max_abs_error={max_error:.6e}, max_error/tolerance={max_fraction:.6e}");
 }
 
 fn check_backend(
@@ -295,6 +300,8 @@ fn kron_reference_all_six_vjps_match_independent_finite_differences() {
             + result.surprise.iter().zip(&ds).map(|(a, b)| a * b).sum::<f64>()
     };
     let analytic = reference::backward(&tokens, &valid, &reset, &dy, &ds);
+    let mut max_error = 0.0f64;
+    let mut max_fraction = 0.0f64;
     for t in 0..tokens.len() {
         for g in 0..6 {
             for i in 0..tokens[t].fields()[g].len() {
@@ -305,11 +312,14 @@ fn kron_reference_all_six_vjps_match_independent_finite_differences() {
                 minus[t].field_mut(g)[i] -= epsilon;
                 let numerical = (objective(&plus) - objective(&minus)) / (2.0 * epsilon);
                 let want = analytic[t].fields()[g][i];
+                max_error = max_error.max((numerical - want).abs());
+                max_fraction = max_fraction.max((numerical - want).abs() / (2e-9 + 2e-6 * want.abs()));
                 assert!((numerical - want).abs() <= 2e-9 + 2e-6 * want.abs(),
                     "reference t{t} {}[{i}]: analytic {want}, finite difference {numerical}", GROUPS[g]);
             }
         }
     }
+    eprintln!("reference FD: max_abs_error={max_error:.6e}, max_error/tolerance={max_fraction:.6e}");
 }
 
 #[test]
@@ -346,4 +356,70 @@ fn kron_reference_packing_offset_invalid_resets_and_directional_order() {
     let frozen = reference::scan(&tokens[0..3], &[true, false, true], &[true, true, false]);
     let skipped = reference::scan(&[tokens[0].clone(), tokens[2].clone()], &[true; 2], &[true, false]);
     assert_eq!(frozen.hidden[2], skipped.hidden[1]);
+}
+
+/// Isolated Kron kernel timing, excluding projections/HOLA and host input creation.
+/// One warm-up followed by one measured bidirectional forward/backward pair.
+#[test]
+#[ignore = "GPU timing; requires DRE_TEST_GPU=1 and exclusive GPU access"]
+fn kron_gpu_live_shape_forward_backward_timing() {
+    use burn::backend::Dispatch;
+    use crate::kron_ops::KronOps;
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device();
+    let (batch, time, heads) = (8, 1024, 4);
+    let cells = batch * time * heads;
+    let inputs: [[Tensor<4>; 6]; 2] = std::array::from_fn(|direction| {
+        std::array::from_fn(|group| {
+            let width = WIDTHS[group];
+            let data = (0..cells * width).map(|i| {
+                let wave = ((i * 13 + group * 29 + direction * 41 + 1) as f32 * 0.037).sin();
+                match group {
+                    3 => 0.9 + 0.04 * wave,
+                    4 => 0.5 + 0.1 * wave,
+                    5 => 0.6 + 0.1 * wave,
+                    _ => wave * 0.15,
+                }
+            }).collect::<Vec<_>>();
+            Tensor::from_data(TensorData::new(data, [batch, time, heads, width]), &device)
+        })
+    });
+    let valid = Tensor::<2>::ones([batch, time], &device);
+    let mut resets = vec![0.0f32; batch * time];
+    for b in 0..batch { resets[b * time] = 1.0; }
+    let reset = Tensor::<2>::from_data(TensorData::new(resets, [batch, time]), &device);
+    let upstream = Tensor::<1>::ones([cells * 65], &device);
+    device.sync().unwrap();
+    for iteration in 0..2 {
+        let mut outputs = Vec::with_capacity(2);
+        let started = std::time::Instant::now();
+        for input in &inputs {
+            let (packed, checkpoint, auxiliary) = <Dispatch as KronOps>::kron_scan(
+                input[0].clone().into_dispatch(), input[1].clone().into_dispatch(),
+                input[2].clone().into_dispatch(), input[3].clone().into_dispatch(),
+                input[4].clone().into_dispatch(), input[5].clone().into_dispatch(),
+                valid.clone().into_dispatch(), reset.clone().into_dispatch(), 16,
+            );
+            let gradients = <Dispatch as KronOps>::kron_backward(
+                input[0].clone().into_dispatch(), input[1].clone().into_dispatch(),
+                input[2].clone().into_dispatch(), input[3].clone().into_dispatch(),
+                input[4].clone().into_dispatch(), upstream.clone().into_dispatch(),
+                checkpoint, auxiliary, valid.clone().into_dispatch(), reset.clone().into_dispatch(), 16,
+            );
+            outputs.push((packed, gradients));
+        }
+        device.sync().unwrap();
+        eprintln!("Kron B8 T1024 H4 K32 V64 directions=2 tile=16 iteration={iteration} seconds={:.6}",
+            started.elapsed().as_secs_f64());
+        if iteration == 1 {
+            if let Ok(path) = std::env::var("DRE_KRON_TIMING_SCORES") {
+                let scores: Vec<Vec<f32>> = outputs.iter().map(|(packed, _)| {
+                    Tensor::<1>::from_dispatch(packed.clone()).slice([cells * 64..cells * 65])
+                        .into_data().try_to_vec::<f32>().unwrap()
+                }).collect();
+                std::fs::write(path, format!("{scores:?}")).unwrap();
+            }
+        }
+        std::hint::black_box(outputs);
+    }
 }

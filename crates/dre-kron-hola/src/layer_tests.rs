@@ -37,10 +37,15 @@ fn fixture(device: &Device) -> (BidirKronHolaConfig, BidirKronHola) {
 }
 fn close(name: &str, actual: &[f64], expected: &[f64], absolute: f64, relative: f64) {
     assert_eq!(actual.len(), expected.len(), "{name}");
+    let mut max_error = 0.0f64;
+    let mut max_fraction = 0.0f64;
     for (i, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+        max_error = max_error.max((a-e).abs());
+        max_fraction = max_fraction.max((a-e).abs() / (absolute + relative*e.abs()));
         assert!(a.is_finite() && e.is_finite() && (a-e).abs() <= absolute + relative*e.abs(),
             "{name}[{i}]: {a} != {e}");
     }
+    eprintln!("{name}: max_abs_error={max_error:.6e}, max_error/tolerance={max_fraction:.6e}");
 }
 fn values(count: usize) -> Vec<f64> {
     (0..count).map(|i| (0.3 + ((i*7 + 3) as f64*0.031).sin()*0.4) as f32 as f64).collect()

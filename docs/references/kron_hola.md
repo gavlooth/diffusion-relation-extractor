@@ -77,6 +77,29 @@ projections without two redundant width-512 intermediate outputs. Invalid
 positions are selected to zero before projections/convolutions and after output;
 `NaN * 0` is not a masking contract. Recurrent/cache arithmetic stays FP32.
 
+The FP32 Kron forward and bounded-replay backward kernels use 256 cooperative
+lanes per batch/head, partitioning each value column's 32 keys across four lanes
+(eight keys each). Time remains sequential and each direction starts at zero;
+there is no initial/final-state packing in the extractor ABI. Hidden values are
+followed immediately by surprise values in the shared packed output/adjoint.
+Checkpoints retain the same full state every numerical tile (16 by default),
+and backward replays from those checkpoints without dividing by decay.
+Valid resets clear state, invalid resets are ignored, and invalid tokens freeze
+state without reading their payloads. Input views retain arbitrary strides.
+
+Cooperative reductions reassociate FP32 sums, so this is equation-preserving,
+not bitwise training-trajectory equivalence. In particular, near-tied surprise
+scores can swap HOLA's discrete retained identities; tie-breaking itself is
+unchanged. The ignored `kron_gpu_live_shape_forward_backward_timing` crate test
+times an isolated B8/T1024/H4, two-direction Kron forward/backward pair after one
+warm-up, excluding projections and HOLA. Paired before/after timing belongs on
+the DGX CUDA target (`--features cuda`, `DRE_TEST_GPU=1`), not the local
+display-driving Intel GPU. Local small-fixture Vulkan checks must be serialized
+under `flock /tmp/delta-block-lm-gpu.lock`. All 24 focused crate correctness
+tests, including the eight GPU gates, passed after this port at unchanged
+tolerances. No paired timing, CUDA throughput or bitwise-rank certification is
+claimed by those gates; near-tied live-shape cache membership remains unmeasured.
+
 ## Ordinary bidirectional document visibility
 
 Reverse **each packed document independently before convolution, scan and

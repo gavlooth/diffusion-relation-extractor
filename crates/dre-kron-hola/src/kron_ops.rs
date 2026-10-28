@@ -1,6 +1,6 @@
 //! Ordinary directional KronLSTM document scans, arXiv:2610.26834 Eq. (10).
 //!
-//! The fused 64-lane recurrence and bounded replay VJP are adapted from
+//! The fused 256-lane recurrence and bounded replay VJP are adapted from
 //! delta-block-lm 6231ba0ae9be3320fbe84b7888eed3b6fed6bc44. That provenance is
 //! not a numerical certification. The separate f64 equations and regressions
 //! exercise this port's packed-document and padding contract.
