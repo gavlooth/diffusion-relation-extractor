@@ -85,7 +85,7 @@ fn actual_sampled_action_objective_has_gradients_and_unknown_documents_are_maske
     supervision[1]=crate::training::query::QuerySupervision {labels:vec![label],relation_weight:1.0,..Default::default()};
     let targets=crate::training::RelationTargets::from_queries(&f.plan,&supervision,3,0);
     let records=episode.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
-    let loss=crate::refinement_action::trajectory_loss(&records,&f.plan,&targets,&episode.commit,f.schedule.steps,0.01,0.5);
+    let loss=crate::refinement_action::trajectory_loss(&records,&f.plan,&targets,&episode.commit,0.01,0.5);
     assert_eq!(loss.known_documents,1);assert!(loss.compute>0.0);
     let gradients=(loss.policy+loss.baseline).backward();
     let gradient=f.model.refinement_actions.relation.weight.val().grad(&gradients).unwrap();
@@ -95,7 +95,7 @@ fn actual_sampled_action_objective_has_gradients_and_unknown_documents_are_maske
     let (f,episode,_)=deferred_relation_episode(&device);
     let targets=crate::training::RelationTargets::from_queries(&f.plan,&vec![Default::default();4],3,0);
     let records=episode.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
-    let loss=crate::refinement_action::trajectory_loss(&records,&f.plan,&targets,&episode.commit,f.schedule.steps,0.01,0.5);
+    let loss=crate::refinement_action::trajectory_loss(&records,&f.plan,&targets,&episode.commit,0.01,0.5);
     assert_eq!(loss.known_documents,0);assert_eq!(host(&(loss.policy.clone()+loss.baseline.clone())),vec![0.0]);
     assert!(!loss.policy.is_require_grad()&&!loss.baseline.is_require_grad());
     let supervised_anchor=Tensor::<1>::ones([1],&device).require_grad();
@@ -151,14 +151,13 @@ fn ten_call_resource_limit_reserves_pair_evaluation_and_reports_forced_actions_c
 }
 
 #[test]
-fn measured_compute_conserves_shared_padded_execution_seconds_and_replays_only_matching_trajectories_cpu() {
-    use crate::refinement_action::diagnostic_execution_costs;
-    let device=Device::ndarray().autodiff();let f=fixture(&device);
+fn dimension_weighted_compute_counts_padded_source_tokens_on_actual_decisions_cpu() {
+    let device=Device::ndarray();let f=fixture(&device);
     let window=RefinementWindow {first_round:0,end_round:1,spans_only:true};
     let draws=uniforms(&device,1);let actions=action_uniforms(&device,1);
     let domains=RelationDomains::all(&f.plan,3,0,&device);
-    let (original,original_costs)=diagnostic_execution_costs(None,||f.model.run_pointer_window_with_hooks(
-        &f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,window,&draws,&actions,None,|_|{}));
+    let original=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,
+        &f.schedule,0,window,&draws,&actions,None,|_|{});
     let layout=DocumentLayout::packed(vec![vec![2,2],vec![1]],8);
     let plan=SlotPlan::queries(&layout,&[vec![1,1],vec![0]]).unwrap();let slots=plan.tensors(&device);
     assert_eq!((f.plan.batch(),f.plan.slots_per_row()),(plan.batch(),plan.slots_per_row()));
@@ -170,33 +169,14 @@ fn measured_compute_conserves_shared_padded_execution_seconds_and_replays_only_m
     ],f.model.pointer_head.none.val()).unwrap();
     let cache=f.model.prepare(source.clone(),source,&BatchLayout::new(layout,&device));
     let pairs=f.model.source_pairs(&plan);let domains=RelationDomains::all(&plan,3,0,&device);
-    let forward=||f.model.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,&domains,None,
+    let padded=f.model.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,&domains,None,
         &f.schedule,0,window,&draws,&actions,None,|_|{});
-    let (padded,padded_costs)=diagnostic_execution_costs(None,forward);
-    for (episode,trace) in [(&original,&original_costs),(&padded,&padded_costs)] {
-        assert_eq!(trace.measured_seconds.len(),2,"one preparation plus one whole padded forward/transition");
-        assert!(trace.measured_seconds.iter().all(|seconds|seconds.is_finite()&&*seconds>0.0));
-        let measured=trace.measured_seconds.iter().sum::<f64>();
-        let record=&episode.rounds[0].actions;
-        assert!((record.costs.iter().sum::<f64>()-measured).abs()<1e-10*(1.0+measured));
-        assert_eq!(record.costs[0],record.costs[1],"shared padded work is split by live logical document");
-        assert_eq!(record.padded_rows,2);
-    }
-    let (replayed,replay_costs)=diagnostic_execution_costs(Some(&padded_costs),forward);
-    assert_eq!(replayed.rounds[0].actions.costs,padded.rounds[0].actions.costs);
-    assert_eq!(replay_costs.charged_seconds,padded_costs.measured_seconds);
-    assert_eq!(replay_costs.proposals,padded_costs.proposals);
-    let mut mismatched=padded_costs.clone();mismatched.proposals[0][0]+=1;
-    let rejected=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-        diagnostic_execution_costs(Some(&mismatched),forward)));
-    assert!(rejected.is_err(),"measured costs cannot be replayed against different joint proposals");
-    let (_,fresh)=diagnostic_execution_costs(None,forward);
-    assert_eq!(fresh.charged_seconds,fresh.measured_seconds,"unwinding must restore real measurement");
     let original=&original.rounds[0].actions;let padded=&padded.rounds[0].actions;
     assert_eq!(original.owners,padded.owners);assert_eq!(original.eligible,padded.eligible);
     assert_eq!(original.selected,padded.selected);assert_eq!(original.forced,padded.forced);
-    // No assertion that a particular noisy wall-clock sample grows with padding:
-    // the measured physical execution, not a fabricated size formula, is charged.
+    assert_eq!(original.executed_rows,padded.executed_rows);assert_eq!(original.padded_rows,padded.padded_rows);
+    assert!(padded.costs.iter().sum::<f32>()>original.costs.iter().sum::<f32>(),
+        "larger physical token axes cost more even with identical document and query counts");
 }
 
 #[test]
@@ -261,144 +241,157 @@ fn terminal_fact_inputs_stay_at_last_active_call_when_another_query_continues_cp
         host(&gradient).iter().any(|value|value.abs()>1e-7)),"preserving a completed query must retain its active-call graph");
 }
 
-fn scalar_action_record(logit:&Tensor<1>,baseline:&Tensor<1>,uniform:f32,owner:(usize,usize),
-    seconds:f64,at_cap:bool)->crate::refinement_action::ActionRecord {
-    let device=logit.device();
-    let logits=Tensor::cat(vec![Tensor::zeros([1,1],&device),logit.clone().reshape([1,1])],1);
-    let (log_probability,selected)=crate::refinement_action::choose(logits,&[uniform],true);
-    let forced=vec![at_cap&&!selected[0]];
-    crate::refinement_action::ActionRecord {log_probability,baseline:baseline.clone(),owners:vec![owner],queries:vec![Some(0)],
-        selected,forced,eligible:vec![true],executed_rows:1,padded_rows:0,costs:vec![seconds],at_cap}
-}
-
-/// Enumerate all paths through the actual categorical/log-softmax/loss graph.
-/// Stop has one decision; continuation has two and may reach a forced third call.
-fn expected_terminal_gradients(stop:f64,continued:f64,b0:f32,b1:f32,compute_weight:f64)->[f32;2] {
-    use crate::refinement_action::loss_with_returns;
-    let device=Device::ndarray().autodiff();
-    let root=Tensor::zeros([1],&device).require_grad();let tail=Tensor::zeros([1],&device).require_grad();
-    let baseline0=Tensor::from_floats([b0],&device).require_grad();
-    let baseline1=Tensor::from_floats([b1],&device).require_grad();
-    let mut expected=Tensor::zeros([1],&device);
-    for (stopped,tail_stopped,probability) in [(true,true,0.5),(false,true,0.25),(false,false,0.25)] {
-        let mut records=vec![scalar_action_record(&root,&baseline0,if stopped {0.75}else{0.25},(0,0),0.1,false)];
-        if !stopped {
-            records.push(scalar_action_record(&tail,&baseline1,if tail_stopped {0.75}else{0.25},(0,0),0.2,false));
-            if !tail_stopped {records.push(scalar_action_record(&tail,&baseline1,0.25,(0,0),0.3,true));}
+fn action_weighting_snapshot(bank:usize,calls:usize,add_masked:bool,original:bool,policy:bool)->(f32,Vec<Vec<f32>>) {
+    use crate::refinement_action::{ActionRecord,RefinementActions,diagnostic_action_graph,loss_with_returns};
+    let device=Device::ndarray().autodiff();device.seed(20261028);
+    let mut model=RefinementActions::new(2,&device);
+    model.projection.bias=Some(Param::from_tensor(Tensor::ones([32],&device)));
+    struct Initialize;
+    impl ModuleVisitor for Initialize {fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){let _=param.val();}}
+    model.visit(&mut Initialize);
+    let ((loss,records),_)=diagnostic_action_graph(original,|| {
+        let mut records=Vec::new();
+        for call in 0..calls {
+            // Owner 0 has the variable bank/call multiplicity. Owner 1 has one
+            // decision total, so a single global row mean would fail this test.
+            let mut owners=vec![(0,0);bank];
+            if call==0 {owners.push((0,1));}
+            if add_masked {owners.extend([(0,2),(0,0)]);}
+            let n=owners.len();let (logits,baseline)=model.forward(Tensor::full([n,2+crate::refinement_action::SUMMARY_WIDTH],0.3,&device),false);
+            let (log_probability,selected)=crate::refinement_action::choose(logits,&vec![0.6;n],true);
+            let mut eligible=vec![true;n];if add_masked {eligible[n-1]=false;}
+            records.push(ActionRecord {log_probability,baseline,owners,queries:vec![Some(0);n],
+                selected,forced:vec![false;n],eligible,executed_rows:n,padded_rows:0,costs:vec![0.125;n],at_cap:false});
         }
-        let quality=if stopped {stop}else{continued};
-        let loss=loss_with_returns(&records,&std::collections::BTreeMap::from([((0,0),quality)]),
-            &std::collections::BTreeMap::new(),3,compute_weight,0.5,&device);
-        assert_eq!(loss.return_components[0].eligible_decision_count,if stopped {1}else{2});
-        expected=expected+loss.policy*probability;
-    }
-    let gradients=expected.backward();
-    for baseline in [&baseline0,&baseline1] {
-        assert!(baseline.grad(&gradients).is_none_or(|gradient|host(&gradient).iter().all(|value|*value==0.0)),
-            "score baseline is detached even when its regression graph is trainable");
-    }
-    [host(&root.grad(&gradients).unwrap())[0],host(&tail.grad(&gradients).unwrap())[0]]
+        let returns=std::collections::BTreeMap::from([((0,0),0.75),((0,1),0.3)]);
+        // Isolate weighting from the deliberately unchanged compute-return formula.
+        let loss=loss_with_returns(&records,&returns,0.0,0.5,&device);
+        assert_eq!(loss.return_components[0].eligible_decision_count,bank*calls);
+        assert_eq!(loss.return_components[1].eligible_decision_count,1);
+        (loss,records)
+    });
+    drop(records);
+    let term=if policy {loss.policy}else{loss.baseline};
+    let value=host(&term)[0];let gradients=term.backward();
+    let mut visitor=Gradients {gradients:&gradients,values:Vec::new()};model.visit(&mut visitor);
+    assert!(visitor.values.iter().flatten().any(|value|value.abs()>1e-7));
+    (value,visitor.values)
 }
 
 #[test]
-fn terminal_return_policy_exact_expected_gradient_and_baseline_cancellation_cpu() {
-    // Analytic derivative of -[.5 R_stop + .5(.5 R_tail_stop + .5 R_cap)]/(3*993).
-    // A random realized-decision mean would give a nonzero constant-return root
-    // gradient and reverse the .6/.8 reward ordering with a zero baseline.
-    for (stop,continued,compute_weight) in [(1.0,1.0,0.0),(0.6,0.8,0.0),(0.6,0.8,0.4)] {
-        let stop_net=stop-compute_weight*0.1;
-        let continue_net=continued-compute_weight*0.45;
-        let reference=3.0*crate::refinement_action::REFERENCE_DECISIONS_PER_CALL as f64;
-        let expected=[(-0.25*(stop_net-continue_net)/reference) as f32,
-            (-0.5*0.25*compute_weight*0.3/reference) as f32];
-        for (b0,b1) in [(0.0,0.0),(0.7,0.8),(-1.0,2.0)] {
-            close(&expected_terminal_gradients(stop,continued,b0,b1,compute_weight),&expected,2e-8);
+fn action_baseline_per_owner_means_are_bank_and_call_count_invariant_cpu() {
+    let expected=action_weighting_snapshot(2,2,false,false,false);
+    for (bank,calls,masked) in [(4,2,false),(2,4,false),(4,4,true)] {
+        let actual=action_weighting_snapshot(bank,calls,masked,false,false);
+        close(&[actual.0],&[expected.0],2e-6);
+        assert_eq!(actual.1.len(),expected.1.len());
+        for (actual,expected) in actual.1.iter().zip(&expected.1) {close(actual,expected,3e-6);}
+    }
+    let original=action_weighting_snapshot(2,2,false,true,false);
+    assert!((original.0-expected.0).abs()>1e-4,
+        "the historical summed baseline must be distinguishable from owner means");
+}
+
+#[test]
+fn action_policy_scores_sum_across_banks_and_calls_without_count_normalization_cpu() {
+    // Owner 1 contributes one fixed score; owner 0 contributes one per decision.
+    // Therefore P(n)=n*A+B, for both loss values and every parameter gradient.
+    let one=action_weighting_snapshot(1,1,false,false,true);
+    let two=action_weighting_snapshot(2,1,false,false,true);
+    let four=action_weighting_snapshot(2,2,false,false,true);
+    close(&[four.0],&[3.0*two.0-2.0*one.0],3e-6);
+    assert!((four.0-two.0).abs()>1e-4,"additional eligible scores must not be averaged away");
+    assert_eq!(one.1.len(),two.1.len());assert_eq!(two.1.len(),four.1.len());
+    for ((one,two),four) in one.1.iter().zip(&two.1).zip(&four.1) {
+        let expected=one.iter().zip(two).map(|(one,two)|3.0*two-2.0*one).collect::<Vec<_>>();
+        close(four,&expected,4e-6);
+    }
+    for (bank,calls,masked,original) in [(4,1,false,false),(1,4,true,false),(2,2,false,true)] {
+        let actual=action_weighting_snapshot(bank,calls,masked,original,true);
+        close(&[actual.0],&[four.0],3e-6);
+        assert_eq!(actual.1.len(),four.1.len());
+        for (actual,expected) in actual.1.iter().zip(&four.1) {close(actual,expected,4e-6);}
+    }
+}
+
+#[test]
+fn action_baseline_mean_uses_each_owners_noncap_decisions_across_calls_cpu() {
+    use crate::refinement_action::{ActionRecord,loss_with_returns};
+    let device=Device::ndarray().autodiff();
+    let first=Tensor::from_floats([0.2,0.1],&device).require_grad();
+    let second=Tensor::from_floats([0.6],&device).require_grad();
+    let record=|baseline:Tensor<1>,owners:Vec<(usize,usize)>| {
+        let n=owners.len();
+        ActionRecord {log_probability:Tensor::zeros([n],&device),baseline,owners,queries:vec![Some(0);n],
+            selected:vec![true;n],forced:vec![false;n],eligible:vec![true;n],
+            executed_rows:n,padded_rows:0,costs:vec![0.0;n],at_cap:false}
+    };
+    let records=[record(first.clone(),vec![(0,0),(0,1)]),record(second.clone(),vec![(0,0)])];
+    let loss=loss_with_returns(&records,&std::collections::BTreeMap::from([((0,0),0.8),((0,1),0.3)]),0.0,0.5,&device);
+    // .5 * (((.2-.8)^2+(.6-.8)^2)/2 + (.1-.3)^2) = .12.
+    close(&host(&loss.baseline),&[0.12],1e-7);
+    let gradients=loss.baseline.backward();
+    close(&host(&first.grad(&gradients).unwrap()),&[-0.3,-0.2],1e-7);
+    close(&host(&second.grad(&gradients).unwrap()),&[-0.1],1e-7);
+}
+
+fn exact_finite_trajectory_policy_gradient(returns:[f32;3],baselines:[f32;2],original:bool)->Vec<f32> {
+    use crate::refinement_action::{ActionRecord,choose,diagnostic_action_graph,loss_with_returns};
+    let device=Device::ndarray().autodiff();
+    // A Bernoulli root continues with p=sigmoid(theta)=1/2. Only continuing
+    // trajectories visit a second state, with q=sigmoid(eta)=1/4.
+    let parameters=Tensor::<1>::from_floats([0.0,(1.0f32/3.0).ln()],&device).require_grad();
+    let state_baselines=Tensor::from_floats(baselines,&device).require_grad();
+    let paths:[&[bool];3]=[&[false],&[true,false],&[true,true]];
+    let (objective,_)=diagnostic_action_graph(original,|| {
+        let mut objective=Tensor::zeros([1],&device);
+        for ((path,quality),probability) in paths.into_iter().zip(returns).zip([0.5,0.375,0.125]) {
+            let mut records=Vec::new();
+            for (state,&action) in path.iter().enumerate() {
+                let logits=Tensor::cat(vec![Tensor::zeros([1],&device),
+                    parameters.clone().slice([state..state+1])],0).reshape([1,2]);
+                let (log_probability,selected)=choose(logits,&[if action {0.99}else{0.0}],true);
+                assert_eq!(selected,vec![action]);
+                records.push(ActionRecord {log_probability,baseline:state_baselines.clone().slice([state..state+1]),
+                    owners:vec![(0,0)],queries:vec![Some(0)],selected,forced:vec![false],eligible:vec![true],
+                    executed_rows:1,padded_rows:0,costs:vec![0.0],at_cap:false});
+            }
+            let loss=loss_with_returns(&records,&std::collections::BTreeMap::from([((0,0),f64::from(quality))]),0.0,0.5,&device);
+            assert_eq!(loss.return_components[0].eligible_decision_count,path.len());
+            // Exact enumeration, not Monte Carlo: leaf probabilities are constant
+            // path weights. The existing action weight / logical documents
+            // is fixed at 1/4, independent of which length was sampled.
+            objective=objective+loss.policy*(probability/4.0);
         }
-        if compute_weight==0.0&&stop<continued {assert!(expected[0]>0.0,"descent must reduce the inferior stop logit");}
+        objective
+    });
+    let gradients=objective.backward();
+    assert!(state_baselines.grad(&gradients).is_none_or(|gradient|host(&gradient).iter().all(|&value|value==0.0)),
+        "policy gradients must never train the baseline through the advantage");
+    host(&parameters.grad(&gradients).unwrap())
+}
+
+#[test]
+fn action_full_trajectory_score_matches_expected_terminal_return_derivative_cpu() {
+    // E[R]=(1-p)*.6+p*((1-q)*.8+q*1)=.725.
+    // dE/d(theta,eta)=(p(1-p)*(.85-.6),p*q(1-q)*(1-.8))
+    //                  =(.0625,.01875).
+    // Minimizing -E[R]/4 therefore requires (-.015625,-.0046875).
+    // Realized-length averaging would reverse the root reward gradient:
+    // d_actor E[R]/dtheta = -.15+.10625 = -.04375 before the outer scale.
+    let expected=[-0.015625,-0.0046875];
+    for baseline in [[0.0,0.0],[0.2,0.9]] {
+        close(&exact_finite_trajectory_policy_gradient([0.6,0.8,1.0],baseline,false),&expected,2e-7);
     }
+    close(&exact_finite_trajectory_policy_gradient([0.6,0.8,1.0],[0.2,0.9],true),&expected,2e-7);
 }
 
 #[test]
-fn fixed_preaction_reference_and_logical_document_weight_ignore_unknown_and_masked_rows_cpu() {
-    use crate::refinement_action::loss_with_returns;
-    let device=Device::ndarray().autodiff();
-    let logits=Tensor::zeros([3],&device).require_grad();
-    let baselines=Tensor::zeros([3],&device).require_grad();
-    let mut records=Vec::new();
-    for owner in 0..3 {
-        records.push(scalar_action_record(&logits.clone().slice([owner..owner+1]),
-            &baselines.clone().slice([owner..owner+1]),0.75,(0,owner),0.125,false));
-    }
-    let mut masked=scalar_action_record(&logits.clone().slice([0..1]),&baselines.clone().slice([0..1]),0.75,(0,0),0.0,false);
-    masked.eligible[0]=false;records.push(masked);
-    let returns=std::collections::BTreeMap::from([((0,0),0.8),((0,1),0.4)]);
-    let loss=loss_with_returns(&records,&returns,&std::collections::BTreeMap::from([((0,2),0.125)]),2,0.4,0.5,&device);
-    assert_eq!(loss.known_documents,2);assert_eq!(loss.compute,0.5);
-    // The unknown owner's execution affects known-owner common cost but must not
-    // create compute-only policy supervision on the unknown owner's action.
-    let gradients=(loss.policy/3.0).backward(); // D includes the unknown third document.
-    let reference=2.0*crate::refinement_action::REFERENCE_DECISIONS_PER_CALL as f32;
-    close(&host(&logits.grad(&gradients).unwrap()),&[-0.6/(6.0*reference),-0.2/(6.0*reference),0.0],2e-8);
-    let baseline_gradients=(loss.baseline/3.0).backward();
-    close(&host(&baselines.grad(&baseline_gradients).unwrap()),&[-0.6/3.0,-0.2/3.0,0.0],2e-6);
-}
-
-#[test]
-fn fixed_reference_does_not_cap_or_renormalize_larger_supplied_banks_cpu() {
-    use crate::refinement_action::{ActionRecord,REFERENCE_DECISIONS_PER_CALL,loss_with_returns};
-    let device=Device::ndarray().autodiff();let count=40*39; // More than the reference32 ordered pairs.
-    let logit=Tensor::<1>::zeros([1],&device).require_grad();
-    let logits=Tensor::cat(vec![Tensor::zeros([count,1],&device),logit.clone().reshape([1,1]).expand([count,1])],1);
-    let (log_probability,selected)=crate::refinement_action::choose(logits,&vec![0.75;count],true);
-    let record=ActionRecord {log_probability,baseline:Tensor::zeros([count],&device),owners:vec![(0,0);count],
-        queries:(0..count).map(Some).collect(),selected,forced:vec![false;count],eligible:vec![true;count],
-        executed_rows:count,padded_rows:0,costs:vec![0.0;count],at_cap:false};
-    let loss=loss_with_returns(&[record],&std::collections::BTreeMap::from([((0,0),0.8)]),
-        &std::collections::BTreeMap::new(),1,0.0,0.5,&device);
-    assert_eq!(loss.return_components[0].eligible_decision_count,count);
-    let gradients=loss.policy.backward();
-    close(&host(&logit.grad(&gradients).unwrap()),&[-0.8*0.5*count as f32/REFERENCE_DECISIONS_PER_CALL as f32],2e-6);
-}
-
-#[test]
-fn common_trajectory_cost_trains_actions_for_other_documents_shared_work_cpu() {
-    use crate::refinement_action::loss_with_returns;
-    let device=Device::ndarray().autodiff();
-    let root=Tensor::zeros([1],&device).require_grad();let baseline=Tensor::zeros([1],&device);
-    let mut expected=Tensor::zeros([1],&device);
-    for stopped in [false,true] {
-        let records=vec![
-            scalar_action_record(&root,&baseline,if stopped {0.75}else{0.25},(0,0),0.1,false),
-            // The first owner's action changes shared padding paid by a second
-            // owner whose own cap choice is forced and has no policy gradient.
-            scalar_action_record(&root,&baseline,0.25,(0,1),if stopped {1.0}else{0.3},true),
-        ];
-        let returns=std::collections::BTreeMap::from([((0,0),1.0),((0,1),0.4)]);
-        let loss=loss_with_returns(&records,&returns,&std::collections::BTreeMap::new(),2,0.4,0.5,&device);
-        assert_eq!(loss.return_components[0].cost,0.1);
-        assert_eq!(loss.return_components[0].policy_cost,loss.return_components[1].policy_cost);
-        assert_eq!(loss.return_components[0].penalty,0.4*loss.compute);
-        expected=expected+loss.policy*0.5;
-    }
-    let gradients=expected.backward();
-    let analytic=0.25*0.4*0.7/(2.0*crate::refinement_action::REFERENCE_DECISIONS_PER_CALL as f32);
-    close(&host(&root.grad(&gradients).unwrap()),&[analytic],2e-8);
-}
-
-#[test]
-fn baseline_regression_keeps_document_mean_and_overhead_only_documents_keep_measured_cost_cpu() {
-    use crate::refinement_action::loss_with_returns;
-    let device=Device::ndarray().autodiff();
-    let logit=Tensor::zeros([1],&device).require_grad();
-    let baseline=Tensor::from_floats([0.2],&device).require_grad();
-    let returns=std::collections::BTreeMap::from([((0,0),0.8),((0,1),0.4)]);
-    for decisions in [1,4,8] {
-        let records=(0..decisions).map(|_|scalar_action_record(&logit,&baseline,0.75,(0,0),0.0,false)).collect::<Vec<_>>();
-        let loss=loss_with_returns(&records,&returns,&std::collections::BTreeMap::from([((0,1),0.25)]),8,0.4,0.5,&device);
-        assert_eq!(loss.return_components[1].cost,0.25);assert_eq!(loss.compute,0.25);
-        assert_eq!(loss.return_components[1].eligible_decision_count,0);
-        let gradients=loss.baseline.backward();
-        close(&host(&baseline.grad(&gradients).unwrap()),&[-0.5],2e-6);
+fn action_equal_terminal_returns_cancel_arbitrary_state_baselines_with_variable_lengths_cpu() {
+    // E[R]=.75 regardless of both logits. At the root, the short and long
+    // branches must cancel despite having one versus two executed decisions.
+    for baseline in [[0.0,0.0],[0.2,0.9],[-0.4,1.3]] {
+        close(&exact_finite_trajectory_policy_gradient([0.75;3],baseline,false),&[0.0,0.0],2e-7);
     }
 }
 
@@ -413,8 +406,7 @@ fn action_terminal_cap_outcomes_have_no_policy_or_baseline_gradient_cpu() {
         let record=ActionRecord {log_probability,baseline,owners:vec![(0,0)],queries:vec![Some(0)],
             selected:vec![selected],forced:vec![!selected],eligible:vec![true],
             executed_rows:1,padded_rows:0,costs:vec![0.25],at_cap:true};
-        let loss=loss_with_returns(&[record],&std::collections::BTreeMap::from([((0,0),0.8)]),
-            &std::collections::BTreeMap::new(),1,0.01,0.5,&device);
+        let loss=loss_with_returns(&[record],&std::collections::BTreeMap::from([((0,0),0.8)]),0.01,0.5,&device);
         assert_eq!(host(&loss.policy),vec![0.0]);assert_eq!(host(&loss.baseline),vec![0.0]);
         let component=&loss.return_components[0];
         assert_eq!(component.eligible_decision_count,0);assert_eq!(component.cost,0.25);
@@ -440,8 +432,7 @@ fn action_all_scorer_inputs_detach_and_diagnostic_scope_restores_on_unwind_cpu()
         let (_,record)=decide(&model,&hidden,&relation,&tokens,&previous,&dependence,
             &Tensor::from_data([[[true;5];2];2],&device),&Tensor::from_data([[[true];2];2],&device),
             &f.context,&Tensor::full([2,2,2],0.5,&device),0,10,false,false);
-        loss_with_returns(&[record],&std::collections::BTreeMap::from([((0,0),0.8),((0,1),0.4)]),
-            &std::collections::BTreeMap::new(),10,0.01,0.5,&device)
+        loss_with_returns(&[record],&std::collections::BTreeMap::from([((0,0),0.8),((0,1),0.4)]),0.01,0.5,&device)
     };
     // Unwind from the historical reference may not leak its attached graph into
     // the next production forward on this thread.

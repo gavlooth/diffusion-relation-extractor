@@ -206,8 +206,9 @@ pub struct ActionLoss {
 
 /// REINFORCE with a learned state baseline. The terminal return is detached and is
 /// computed on the exact sampled trajectory, never a later-call counterfactual.
-/// Both losses average over each owner's eligible decisions across all executed
-/// non-cap calls, then sum owners. Callers apply their logical-document weight.
+/// Policy scores sum over the owner's complete eligible non-cap trajectory;
+/// only baseline regression averages over those decisions. Callers apply the
+/// existing action-independent logical-document weight to both owner sums.
 /// At the terminal cap both sampled outcomes complete, so neither trains actions.
 pub fn trajectory_loss(records:&[ActionRecord],plan:&SlotPlan,targets:&RelationTargets,
     committed:&crate::commitment::CommitState,compute_weight:f64,baseline_weight:f64)->ActionLoss {
@@ -217,7 +218,7 @@ pub fn trajectory_loss(records:&[ActionRecord],plan:&SlotPlan,targets:&RelationT
 }
 
 /// Approximate candidate-only weighted accuracy for synthetic query experiments.
-/// Production uses full source-gold native F1 through `loss_with_returns` instead.
+/// Production uses a source-known candidate-quality surrogate through `loss_with_returns`.
 pub fn terminal_returns(plan:&SlotPlan,targets:&RelationTargets,committed:&crate::commitment::CommitState)
     ->std::collections::BTreeMap<(usize,usize),f64> {
     let q=plan.slots_per_row();
@@ -258,20 +259,29 @@ pub fn loss_with_returns(records:&[ActionRecord],returns:&std::collections::BTre
             eligible_decision_count:counts.get(&owner).copied().unwrap_or(0)}
     }).collect();
     for record in records {
-        let n=record.owners.len();if n==0 {continue;}
-        let mut target=Vec::with_capacity(n);let mut weight=Vec::with_capacity(n);
+        let n=record.owners.len();
+        // Keep wholly unknown and forced-cap records outside the action graph:
+        // zero gradients could still create AdamW decay/momentum entries.
+        if !(0..n).any(|index|eligible(record,index)) {continue;}
+        let mut target=Vec::with_capacity(n);let mut policy_mask=Vec::with_capacity(n);
+        let mut baseline_weighting=Vec::with_capacity(n);
         for (index,owner) in record.owners.iter().enumerate() {
             let cost=costs.get(owner).copied().unwrap_or(0.0);
             target.push((returns.get(owner).copied().unwrap_or(0.0)-compute_weight*cost) as f32);
-            weight.push(if eligible(record,index) {
+            let active=eligible(record,index);
+            policy_mask.push(if active {1.0}else{0.0});
+            baseline_weighting.push(if active {
                 if original {1.0}else{1.0/counts[owner] as f32}
             }else{0.0});
         }
         let target=Tensor::<1>::from_data(TensorData::new(target,[n]),device);
-        let weight=Tensor::<1>::from_data(TensorData::new(weight,[n]),device);
+        let policy_mask=Tensor::<1>::from_data(TensorData::new(policy_mask,[n]),device);
+        let baseline_weighting=Tensor::<1>::from_data(TensorData::new(baseline_weighting,[n]),device);
         let detached=if device.is_autodiff(){record.baseline.clone().inner().autodiff()}else{record.baseline.clone()};
-        policy=policy-(record.log_probability.clone()*(target.clone()-detached)*weight.clone()).sum();
-        baseline=baseline+((record.baseline.clone()-target).powf_scalar(2.0)*weight).sum()*baseline_weight;
+        // Dividing policy scores by the realized decision count biases the
+        // terminal-return gradient when actions change trajectory length.
+        policy=policy-(record.log_probability.clone()*(target.clone()-detached)*policy_mask).sum();
+        baseline=baseline+((record.baseline.clone()-target).powf_scalar(2.0)*baseline_weighting).sum()*baseline_weight;
     }
     ActionLoss {policy,baseline,known_documents:returns.len(),compute,return_components}
 }

@@ -332,13 +332,14 @@ fn explicit_real_record_plans_reject_omitted_duplicate_and_absent_documents_cpu(
     assert!(complete_real_record_plans(&[plan(vec![vec![0,2]])],2).unwrap_err().contains("absent"));
 }
 
-/// Fixed-weight real-batch A1/A2 comparison:
+/// Fixed-weight real-batch detached-input/baseline-mean comparison:
 /// DRE_DIAG_ACTION_PAIR=1, DRE_DIAG_WEIGHTS=<bundle>, DRE_DIAG_STATE=<resume>,
 /// DRE_DIAG_REPORT=runs/prod/diagnosis/<new-report>.jsonl. Optionally set
 /// DRE_DIAG_CPU=1; GPU execution requires the caller's resource admission.
 /// Do not set DRE_DIAG_UPDATE or DRE_DIAG_PROFILE_OPTIMIZER. The completed
 /// paired_action_gradient_summary is the only matched before/after comparison;
-/// it ablates A1/A2 on the current policy, not older bank/Fact implementations.
+/// both graphs sum policy scores; only the corrected graph detaches inputs and
+/// averages baseline regression per owner. Older bank/Fact graphs are not replayed.
 /// DRE_DIAG_REAL_RECORDS=<native train Record JSONL> explicitly replaces loader
 /// restoration with one new all-record logical batch; state supplies seed/counters/
 /// packing only. DRE_DIAG_ACTION_REWARD_ONLY=1 instead runs one sampled-training
@@ -347,7 +348,7 @@ fn explicit_real_record_plans_reject_omitted_duplicate_and_absent_documents_cpu(
 /// measures just that component shard in a fresh process. Its named shard report
 /// is PARTIAL, never a full norm/share gate; merge only identical verified inputs
 /// after every required component and combined norm has its own actual job.
-/// Optional DRE_DIAG_ACTION_VARIANT=original_attached_sum|detached_fixed_reference
+/// Optional DRE_DIAG_ACTION_VARIANT=original_attached_sum|detached_policy_sum_document_baseline_mean
 /// is allowed ONLY for shards. A single-variant shard is unmatched until external
 /// reconciliation; run each (variant, component) in its own fresh process.
 #[test]
@@ -371,7 +372,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
     let action_variant=std::env::var("DRE_DIAG_ACTION_VARIANT").ok();
     assert!(action_variant.is_none()||component_shard,
         "an explicit action variant is allowed only in partial component-shard mode");
-    assert!(action_variant.as_deref().is_none_or(|variant|["original_attached_sum","detached_fixed_reference"].contains(&variant)),
+    assert!(action_variant.as_deref().is_none_or(|variant|["original_attached_sum","detached_policy_sum_document_baseline_mean"].contains(&variant)),
         "unknown diagnostic action variant");
     let reward_only=std::env::var_os("DRE_DIAG_ACTION_REWARD_ONLY").is_some();
     let real_records=std::env::var_os("DRE_DIAG_REAL_RECORDS").map(PathBuf::from);
@@ -529,23 +530,22 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 "return_statistics":gradient_diagnostics::return_statistics(&returns),
                 "return_statistics_by_mode":gradient_diagnostics::return_statistics_by_mode(modes.iter().copied().zip(returns.iter())),
                 "gradient_measurement":false,"backward_passes":0,"optimizer_updates":0,
-                "action_graph":"detached_fixed_reference","sampling":"training categorical draws, not inference argmax",
+                "action_graph":"detached_policy_sum_document_baseline_mean","sampling":"training categorical draws, not inference argmax",
                 "quality_gate":"return component measurement only; no gradient or quality gate claim"}))?;
             continue;
         }
         let mut head_reference = BTreeMap::<String,Vec<f32>>::new();
         let mut trajectory_reference=BTreeMap::<usize,Value>::new();
-        let mut execution_reference=BTreeMap::<usize,dre_relations::refinement_action::DiagnosticExecutionCosts>::new();
         let mut batch_returns=Vec::new();
         let mut batch_return_modes=Vec::new();
         let variants:&[bool]=match action_variant.as_deref() {
-            Some("original_attached_sum")=>&[true],Some("detached_fixed_reference")=>&[false],
+            Some("original_attached_sum")=>&[true],Some("detached_policy_sum_document_baseline_mean")=>&[false],
             None if action_pair=>&[true,false],None=>&[false],Some(_)=>unreachable!("validated action variant"),
         };
         for repeat in 0..repeats {
         let mut paired_norms=BTreeMap::<String,BTreeMap<String,f64>>::new();
         for &original in variants {
-        let graph=if original {"original_attached_sum"}else{"detached_fixed_reference"};
+        let graph=if original {"original_attached_sum"}else{"detached_policy_sum_document_baseline_mean"};
         for component in components.split(',') {
             let mut profile_optimizer=if profile_optimizer {
                 Some(production_optimizer(&config.train.optimizer)
@@ -575,16 +575,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                     "placement":physical.placement,"tokens_per_row":physical.tokens}).to_string());
                 let forward=||phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device);
                 let objective=if action_pair {
-                    let replayed=execution_reference.contains_key(&micro);
-                    let ((result,trajectory),execution)=dre_relations::refinement_action::diagnostic_execution_costs(
-                        execution_reference.get(&micro),||
-                            dre_relations::refinement_action::diagnostic_action_graph(original,forward));
-                    let measured_seconds=execution.measured_seconds.iter().sum::<f64>();
-                    let charged_seconds=execution.charged_seconds.iter().sum::<f64>();
-                    if !replayed {execution_reference.insert(micro,execution);}
-                    log(&mut out,json!({"kind":"paired_execution_cost","batch_hash":hash,"microbatch":micro,
-                        "repeat":repeat,"component":component,"action_graph":graph,"replayed":replayed,
-                        "measured_seconds":measured_seconds,"charged_seconds":charged_seconds}))?;
+                    let (result,trajectory)=dre_relations::refinement_action::diagnostic_action_graph(original,forward);
                     let objective=result?;
                     let observations=gradient_diagnostics::return_observations(&objective);
                     let signature=json!({"trajectory":trajectory,"returns":observations});
@@ -729,7 +720,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                     "trajectory_and_return_hashes":trajectory_hashes,
                     "comparison":if action_variant.is_some() {"UNMATCHED_SINGLE_VARIANT_PENDING_EXTERNAL_PAIR"}else{"matched_before_after_component_shard"},
                     "variant_complete":true,"shard_pair_complete":action_variant.is_none(),"full_component_measurement":false,
-                    "requested_action_variant":action_variant,"required_action_variants":["original_attached_sum","detached_fixed_reference"],
+                    "requested_action_variant":action_variant,"required_action_variants":["original_attached_sum","detached_policy_sum_document_baseline_mean"],
                     "measured_action_variants":paired_norms.keys().collect::<Vec<_>>(),
                     "required_component_variant_measurements":2*required_components.split(',').count(),
                     "measured_components":component_names,"required_components":required_components.split(',').collect::<Vec<_>>(),
@@ -748,7 +739,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                     "trajectory_and_return_hashes":trajectory_hashes,
                     "comparison":"paired_same_weights_data_physical_plans_seed_and_exact_sampled_action_decisions","pair_complete":true,
                     "batch_origin":batch_origin,
-                    "scope":"A1/A2 graph ablation on the current objective; not a reconstruction of earlier bank or Fact policy versions",
+                    "scope":"attached-input/summed-baseline versus detached-input/document-mean-baseline ablation; both use full policy score sums; not earlier bank or Fact policy versions",
                     "component_gradient_norms":norm_values,"gradient_shares":shares,
                     "return_statistics":gradient_diagnostics::return_statistics(&batch_returns),
                     "return_statistics_by_mode":gradient_diagnostics::return_statistics_by_mode(
