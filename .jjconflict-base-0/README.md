@@ -27,15 +27,31 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
   `scripts/prod_service.py install|start|status|stop|watch` controls the persistent user service. See
   [`docs/benchmarks/prod_training.md`](docs/benchmarks/prod_training.md) for the data policy, commands and
   measured run settings.
-  The recorded 15 October service launch is historical, not a v6 deployment. The Codpula
-  cutover launches nothing; its verification, fresh import smoke and deployment await Main.
+  The recorded service launches and benchmark results are historical. Prepared v10
+  launches nothing; the current native-v9 trainer remains unchanged.
 
 ## Extraction and grounded outputs
 
-The prepared **v8 information-flow policy** keeps the existing encoder, K64
-circuit and exact conditional sampler. It is not deployed: the running v7 trainer
-is unchanged, and the new retrain requires explicit user approval. Mechanism
-checks alone do not establish that the quality gate has passed.
+The **PREPARED v10 KronLSTM + HOLA replacement** replaces the source encoder's
+GDN-2 stages while retaining WNet J4, compact Lngram, the extraction-specific oHC
+wrapper, K64/AdamW/no EM, exact conditional sampling and learned stopping. The
+running **native v9**, pinned to
+`ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, is untouched: no service restart,
+checkpoint mutation or live binary swap is part of this preparation. Numerical,
+update/import and quality gates remain pending; historical results do not certify
+v10 or establish deployment readiness.
+
+The mixer code comes from the exact `delta-block-lm` source revision
+`6231ba0ae9be3320fbe84b7888eed3b6fed6bc44`, not a tensor donor or a claim of
+numerical certification. Each direction uses four heads with K32/V64 and ordinary
+whole-document recurrence. Each packed document is independently reversed before
+reverse convolution, scan and HOLA, then realigned; both directions have independent
+parameters/state and reset at document boundaries. HOLA reads only clean source,
+never annotations or refinement guesses. Its **64-position retained cache** and
+**256-token document-relative logical span** are independent of the **16-token
+numerical tile**. Native A5 is `LWNKFHWNKFKHHWNKFKHF`; Kron residual initialization
+uses the actual schedule depth, 20 for A5. See the
+[mixer reference and frozen GDN-2 history](docs/references/gdn2.md).
 
 Encode once and run the query-independent mention head once. Each document learns
 whether to continue source-span refinement or form its entity bank. The bank
@@ -52,10 +68,15 @@ the proposal. Ten calls remain available, with pair evaluation reserved before
 exhausting that resource limit. Forced completion is reported separately. Compatible
 formation-call groups share cached source representations; no batch-wide readiness
 vote changes another document's decision.
-Action inputs are detached. Policy and baseline losses average eligible decisions
-within each document across calls, then use the existing logical-document weight.
-No action-loss gradient may reach encoder or denoiser/circuit parameters outside
-`denoiser.refinement_actions`; compute-limit completion supplies no policy gradient.
+Action features and advantages remain detached. The live-v9 policy contract is
+retained in full: use the complete eligible trajectory score sum times the existing
+`refinement_action_loss_weight / D`, where `D` is the logical-document count.
+Neither the realized action count nor an extra `horizon * 993` reference divides
+that sum. Only baseline MSE averages eligible non-cap decisions within each owner
+document, then applies `refinement_baseline_loss_weight / D`. No action-loss
+gradient reaches encoder or denoiser/circuit parameters outside
+`denoiser.refinement_actions`; unknown-owner and forced-cap-only records supply no
+policy supervision. Continue/form-bank/commit decisions stay learned.
 
 Supply an explicit `--schema ID` for a merged-schema bundle. Only a bundle declaring
 one default schema can omit it; calibration `--namespace` is a separate setting.
@@ -78,6 +99,8 @@ sequential group decisions do not perform a GPU forward/readback per candidate.
 Unknown annotation targets remain masked; no gold entity IDs enter inference.
 Fact and representative utility receive the exact selected relation identity and
 its posterior, independently of whichever relation has the maximum probability.
+When all assertions are excluded or committed to NO_RELATION, selected-label
+features retain zero rows; no placeholder fact or zero-sized broadcast is created.
 Training Duplicate grouping includes retained committed assertions during the
 document's executed window, not only its still-active rows.
 
@@ -96,37 +119,66 @@ inference share learned alias choice, one selected-alias pool and pair calls fro
 call zero. Missing predicted-bank entities therefore cannot remove all supervised
 relation learning for a gold pair.
 
-Learned actions retain source-rated document-F1 minus the existing dimension-weighted
-compute estimate until per-document and per-bank-mode reward measurements justify
-an explicit change. The estimate is not wall time. Logs separate gold/predicted
-documents, unavailable-gold causes, quality/cost/penalty/net-return variances and
-action/baseline gradient components. Candidate-score losses precede discrete
-selection; gradients are not assumed to pass through top-K or argmax.
+Action quality remains a source-known candidate-quality surrogate before
+Fact/output projection, not emitted-graph F1. Provided/gold episodes preserve
+supplied entity IDs, and TP/FP share the same semantic-triple deduplication.
+The live-v9 dimension-weighted compute estimate and coefficient `0.01` remain;
+this estimate is **not wall time**. Timing observations are diagnostic, not a
+measured-common-time replacement objective. Unknown owners do not become
+compute-only negative supervision. Candidate-score losses precede discrete
+selection; gradients do not pass through top-K or argmax.
 
-Native corrected bundles require `learned_output_heads_v8`, model
-`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8` and
-posterior policy version 13. Ordinary loading rejects v7 rather than silently resuming it.
-To explicitly import a checksummed immutable v6 A5/K64/ten-call training bundle
-**without launching training**:
+The preserved non-mixer repairs include stable graph-attention numerics,
+known-identity graph edges, linked oHC controller normalization, production Lngram
+optimizer groups, and the shared two-axis circuit with unrestricted leaves and
+stable log-space computation. Terminal hybrid attention keeps source and relay K/V
+but omits unused terminal relay Q/O. `--energy off` bypasses learned energy
+features; no ineffective final-energy reranking or untrained soft-type channel
+remains. Complete trusted types stay hard constraints. Selected-label conditioning,
+committed-group training and empty-assertion zero-row handling remain intact.
+
+Native replacement bundles require
+`model="multilingual_diffusion_relation_extractor_exp004_a5_kron_hola_v10"`,
+`learned_output_policy="learned_output_heads_v10"` and
+`mixer_policy="kron_hola_bidirectional_clean_source_v1"`. Commitment stays
+`learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`.
+Ordinary resume rejects v9 and older identities; it never converts architecture.
+The single explicit preparation route imports an immutable checksummed **live-ba30
+v9** A5/K64/ten-call bundle into a new output, without launching training:
 
 ```sh
-prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT_DIRECTORY
+prod_train --import-v9 IMMUTABLE_V9_BUNDLE NEW_OUTPUT_DIRECTORY
 ```
 
-The destination must be new and outside the source. Import preserves compatible
-parameter values/IDs, Adam moments/counters, loader and training clocks. Only
-`mention_selection.*`, `output_selection.*` and
-`denoiser.refinement_actions.*` initialize fresh, with lazy optimizer state.
-The Fact input weight and its Adam moments append exact-zero rows for the new
-selected-label inputs, preserving their old prefix and step-zero function.
-Representative initialization likewise preserves its old feature prefix with
-zero new columns. Calibration and previous-policy validation-best values are
-cleared. The report records retained, initialized and expanded tensors; historical
-import routes and runtime policy shims are removed. See [the implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies).
+This is one extended migration, not a v6 import followed by a hidden conversion:
 
-The historical v7 import retained **101,079,201 parameters** and initialized **135,742**
-across the three new modules, for **101,214,943 total**. Existing Adam state,
-step 9,450 and 103,324,130 consumed tokens survive migration. Two real CUDA
+- **Exact copy:** every unchanged non-mixer tensor retains its name, shape, dtype,
+  value bytes and parameter ID, plus its Adam moments and per-parameter clock.
+  Loader/data/RNG/history, update/token clocks, effective retained learning rate
+  and the saved Lngram optimizer-profile flag remain unchanged.
+- **Drop:** all five `Gdn2` subtrees and their optimizer state; obsolete circuit
+  edge-gate heads `gates.2..4.*` and inert `endpoints.0..3.bias`; terminal A5 stage
+  18 relay-query/output weights and biases.
+- **Exact row subset:** `energy.rule_weights` retains old rows `[1,2,3]`;
+  `fact_output_decider.mlp.first.weight` removes old row `H+2R+20` (2416 at
+  H512/R942). Both Adam moments take the identical row subsets, retaining IDs and
+  clocks. The v9 donor already has selected-label inputs, so no rows are appended.
+- **Fresh:** all five `KronHolaBidir` mixers, the shared circuit
+  `transition_logits:[64,64]`, and shared group gate
+  `gates.1.weight:[512,1024]` / `.bias:[1024]`. Fresh IDs are disjoint from all
+  source IDs; Adam state is lazy zero/time0 until the first real gradient.
+  No old GDN projection, memory, gate or moment is converted by shape alone.
+
+The destination must be new and outside the immutable source. Every tensor must
+be classified exactly once; missing or unexpected tensors are errors. Architecture-
+invalid calibration and prior selection/quality scores are cleared. The migration
+is deliberately **not function-preserving**, and does not promise unchanged F1.
+See the [circuit reference](docs/references/joint_circuit.md) and
+[implementation plan](PLAN.md#00-prepared-v10-kronlstm--hola-replacement--28-october-2026).
+
+The **historical v7** import retained **101,079,201 parameters** and initialized **135,742**
+across the three new modules, for **101,214,943 total**. In that historical migration,
+existing Adam state, step 9,450 and 103,324,130 consumed tokens survived. Two real CUDA
 production-path optimizer updates produced finite losses and gradients, including
 nonzero gradients in each new module; both extraction modes passed grounding
 checks. These are migration/runtime checks, not evidence of improved F1: the new
@@ -136,13 +188,12 @@ untrained v7 decision outputs. End-to-end counts were TP7/FP3/FN280 (F1 4.71%);
 provided-entity counts were TP99/FP27/FN188 (F1 47.94%). These are pre-training
 baselines, not evidence that the new decision outputs are ready to deploy.
 
-The old run was explicitly stopped at step 10,100 with its checkpoint preserved.
-The separate `dre-newv7-candidate-172c12ac.service` has started from imported best
-step 9,450; the natural-completion watcher is stopped. It has since converted
-from its trained step 9,469 checkpoint to indefinite training in the same output,
-preserving optimizer, loader and selection state. It uses the production 80 GB
-allocation limit, 27 GB reserve and 2 GB additional margin. No automatic
-deployment is configured.
+**Historical v7 service record:** the old run was stopped at step 10,100 with its
+checkpoint preserved. `dre-newv7-candidate-172c12ac.service` started from imported
+best step 9,450, then converted its trained step 9,469 checkpoint to indefinite
+training in the same output while preserving optimizer, loader and selection state.
+That record used an 80 GB allocation limit, 27 GB reserve and 2 GB additional
+margin. It is not a statement of the current v9 service identity or a v10 launch.
 
 For subsequent training cutovers, use focused CUDA updates/extraction and a
 representative high-memory document for startup proof. Full-cohort validation
@@ -176,10 +227,10 @@ manual stop remain effective. Metrics identify the indefinite policy and report
 no planned endpoint; source pass counts are exposures, not a synchronized corpus
 epoch.
 
-The running candidate uses this policy. Its captured imported-parameter learning
-rate is `8.22695164589204e-6`; initialized parameter groups retain the 10× ratio.
-The service has `TimeoutStopSec=infinity` so an operator stop can wait for the
-current update and checkpoint instead of killing the worker after 90 seconds.
+The historical v7 candidate used this policy with captured imported-parameter
+learning rate `8.22695164589204e-6` and a 10× initialized-group ratio. Its recorded
+`TimeoutStopSec=infinity` allowed an operator stop to wait for the current update
+and checkpoint. These values are history, not a v10 launch configuration.
 
 ## GPU allocation recovery
 
@@ -296,7 +347,7 @@ Validation can read actual cached call outputs without another encoder/denoiser 
 Reports label the actual captured span/pair layout and global call index,
 commitment provenance, zero-mass exclusions, learned decisions and forced-at-cap
 completion. There is no inferred three-plus-seven split or automatic singleton
-commitment in v8. Throughput counts source tokens once and includes optional
+commitment in prepared v10. Throughput counts source tokens once and includes optional
 downstream diagnostic readout work.
 
 Use `compare_modes --control A.json --treatment B.json --output PAIRED.json` for CPU-only paired
@@ -336,8 +387,8 @@ Encoder configurations reject `max_tokens` above the shared attention rotary-tab
 length (4096). Training, calibration, and gradient replay require the tokenizer's
 `<pad>` token; a missing token is an error rather than vocabulary ID zero.
 
-Normal CPU tests use ndarray for backend-independent attention, encoder, GDN-2,
-Lngram, oHC, wavelet and relation behavior. CUDA custom-op tests and CUDA oracle
+Normal CPU tests use ndarray for backend-independent attention, encoder, KronLSTM + HOLA,
+Lngram, oHC, wavelet and relation behavior; GDN-2 tests are historical. CUDA custom-op tests and CUDA oracle
 twins are ignored with `Spark CUDA; requires DRE_TEST_GPU=1`; running them requires
 both `--ignored` and `DRE_TEST_GPU=1`. `scripts/cuda_gates.sh` selects the ignored CUDA
 tests separately from the ordinary CPU twins.
@@ -353,8 +404,8 @@ CUBECL_ENVIRONMENT=local-pair-freeze-cpu cargo test --lib pair_freeze_tests::
 ```
 
 These commands use the default features, not CUDA, and are suggestions rather than results.
-The supported corrected-model preparation is an explicit immutable v6 step-9450
-import into a new output; it launches nothing. Ordinary resume never migrates architecture.
+The supported replacement preparation is one extended explicit immutable live-ba30
+v9→v10 import into a new output; it launches nothing. Ordinary resume never migrates architecture.
 
 Training groups compatible formation-call windows and size-sorted pair rows within
 each physical microbatch. Each group and the physical microbatch retain the limits
@@ -366,15 +417,15 @@ uses its own formation call, not the slowest neighbor's call.
 Fixed-bank head preparation is shared across executed pair calls. Training dropout
 retains its Bernoulli law; grouping can change device-global dropout assignment,
 so layout gradient oracles explicitly disable dropout and separately check seeded
-active-dropout replay. The v8 1:1 gold/predicted bank mix is declared in policy
-identity; no fixed seven-call chain or fixed form-bank round replaces learned actions.
+active-dropout replay. The retained 1:1 gold/predicted bank mix is declared in v10
+policy identity; no fixed seven-call chain or fixed form-bank round replaces learned actions.
 
 ```sh
 CARGO_BUILD_JOBS=8 cargo test --lib exp004_a5_grouped_pair_rows_ -- --nocapture --test-threads=1
 ```
 
 After each dependent refinement window has finished, auxiliary-head training packs
-the three span rounds or seven fixed-bank pair rounds into one compact row list
+the actually executed span or fixed-bank pair calls into one compact row list
 per head. It does **not** batch denoiser feedback calls. Boundary source projections
 and fixed pair-chain preparation remain shared. Boundary union-event CE and binary
 BCE/soft-F1 use document/round segment metadata, without separate neural loss graphs
