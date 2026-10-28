@@ -110,7 +110,7 @@ impl Encoder {
                 self.backbone.stages[old].operator.clone().map(&mut FreshParameters)
             } else {
                 // The final 2048-wide SwiGLU has no compatible A4 donor.
-                configs[index].init(source.precision, device)
+                configs[index].init(source.precision, A5_BLOCK_COUNT, device)
             };
             let block = BackboneStage {
                 ohc: source.backbone.ohc.clone().with_precision(dre_core::Precision::Fp32)

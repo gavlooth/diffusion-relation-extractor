@@ -23,7 +23,7 @@ fn backbone_contract_default_encoder() {
     // Stage count and schedule.
     assert_eq!(backbone.stages.len(), 15);
     let letters: String = backbone.schedule().iter().map(|kind| kind.letter()).collect();
-    assert_eq!(letters, "LWNDFHWNDFHWNDF");
+    assert_eq!(letters, "LWNKFHWNKFHWNKF");
 
     // Module counts on the built module tree (independent of the schedule list).
     for (type_name, count) in [
@@ -33,7 +33,7 @@ fn backbone_contract_default_encoder() {
         ("LocalAttention", 1),
         ("LocalGlobalRelayAttention", 2),
         ("WaveletDyn", 3),
-        ("Gdn2Bidirectional", 3),
+        ("BidirKronHola", 3),
         ("OhcStage", 15),
         ("OhcReadout", 2),
         ("StreamInit", 1),
@@ -57,15 +57,15 @@ fn backbone_contract_default_encoder() {
         }
     }
 
-    // GDN-2: two directions, each with channel decay and separate erase and write gates (spec §15.2).
+    // Kron channel decay and affine scalar erase/write gates are independent per direction.
     for (index, stage) in backbone.stages.iter().enumerate() {
-        if let StageOperator::Gdn2(_) = stage.operator {
+        if let StageOperator::KronHolaBidir(_) = stage.operator {
             for direction in ["forward", "reverse"] {
                 for gate in ["decay", "erase", "write"] {
-                    let path = format!("backbone.stages.{index}.operator.Gdn2.{direction}.{gate}.weight");
+                    let path = format!("backbone.stages.{index}.operator.KronHolaBidir.{direction}.{gate}.weight");
                     let shape = &shapes.iter().find(|p| p.path == path).unwrap_or_else(|| panic!("{path} missing")).shape;
-                    let width = if gate == "write" { 4 * 64 } else { 4 * 32 };
-                    assert_eq!(shape.last(), Some(&width), "{path}: one gate per channel");
+                    let width = if gate == "decay" { 4 * 32 } else { 4 };
+                    assert_eq!(shape.last(), Some(&width), "{path}: Kron gate width");
                 }
             }
         }
@@ -223,9 +223,9 @@ fn backbone_contract_spec_parameter_subtotals() {
     print!("{counts}");
     println!("spec §12.1 known subtotal inside the encoder: {known}");
     println!(
-        "not in the spec subtotals: Lngram readouts/norms {}, GDN-2 {}, oHC {}, attention projection biases {}",
+        "not in the spec subtotals: Lngram readouts/norms {}, KronLSTM + HOLA {}, oHC {}, attention projection biases {}",
         counts.operator_total(OperatorKind::Lngram) - tables - discretizers,
-        counts.operator_total(OperatorKind::Gdn2),
+        counts.operator_total(OperatorKind::KronHola),
         counts.ohc_total(),
         counts.operator_total(OperatorKind::LocalAttention) - attention
             + counts.operator_total(OperatorKind::LocalGlobalRelaySparse) - relay_attention,

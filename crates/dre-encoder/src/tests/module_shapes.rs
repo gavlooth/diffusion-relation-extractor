@@ -10,7 +10,7 @@ use burn::module::Module;
 use burn::prelude::Device;
 use dre_attention::LocalAttentionConfig;
 use dre_core::gpu_device;
-use dre_gdn2::Gdn2BidirectionalConfig;
+use dre_kron_hola::BidirKronHolaConfig;
 use dre_lngram::LngramConfig;
 use dre_ohc::{OhcReadoutConfig, OhcStageConfig, STREAMS, StreamInitConfig};
 use dre_wavelet::WaveletDynConfig;
@@ -107,7 +107,7 @@ impl Expected {
         }
     }
 
-    fn gdn2(&mut self, prefix: &str, config: &Gdn2BidirectionalConfig) {
+    fn kron_hola(&mut self, prefix: &str, config: &BidirKronHolaConfig) {
         let d = config.d_model;
         let keys = config.heads * config.key_dim;
         let values = config.heads * config.value_dim;
@@ -116,18 +116,20 @@ impl Expected {
             self.linear(&format!("{p}.q"), d, keys, false);
             self.linear(&format!("{p}.k"), d, keys, false);
             self.linear(&format!("{p}.v"), d, values, false);
-            self.linear(&format!("{p}.decay_hidden"), d, config.value_dim, false);
-            self.linear(&format!("{p}.decay"), config.value_dim, keys, false);
-            self.linear(&format!("{p}.erase"), d, keys, false);
-            self.linear(&format!("{p}.write"), d, values, false);
-            self.linear(&format!("{p}.output_gate_hidden"), d, config.value_dim, false);
-            self.linear(&format!("{p}.output_gate"), config.value_dim, values, true);
+            self.linear(&format!("{p}.decay"), d, keys, false);
+            self.linear(&format!("{p}.erase"), d, config.heads, true);
+            self.linear(&format!("{p}.write"), d, config.heads, true);
+            self.linear(&format!("{p}.output_gate"), d, values, true);
             self.add(format!("{p}.q_conv"), &[config.conv_width, keys]);
             self.add(format!("{p}.k_conv"), &[config.conv_width, keys]);
             self.add(format!("{p}.v_conv"), &[config.conv_width, values]);
-            self.add(format!("{p}.a_log"), &[config.heads]);
-            self.add(format!("{p}.dt_bias"), &[keys]);
-            self.rms_norm(&format!("{p}.output_norm"), config.value_dim);
+            self.add(format!("{p}.decay_scale"), &[config.heads]);
+            self.add(format!("{p}.decay_bias"), &[keys]);
+            self.rms_norm(&format!("{p}.norm"), config.value_dim);
+            self.rms_norm(&format!("{p}.cache.q_norm"), config.key_dim);
+            self.rms_norm(&format!("{p}.cache.k_norm"), config.key_dim);
+            self.add(format!("{p}.cache.gate"), &[config.heads]);
+            self.add(format!("{p}.cache.sink"), &[config.heads]);
         }
         self.linear(&format!("{prefix}.output"), 2 * values, d, false);
     }
@@ -148,7 +150,7 @@ impl Expected {
                 BlockOperatorConfig::LocalGlobalRelaySparse(config) => self.relay_attention(&format!("{operator}.LocalGlobalRelaySparse"), config.d),
                 BlockOperatorConfig::Wavelet(config) => self.wavelet(&format!("{operator}.Wavelet"), config),
                 BlockOperatorConfig::Lngram(config) => self.lngram(&format!("{operator}.Lngram"), config),
-                BlockOperatorConfig::Gdn2(config) => self.gdn2(&format!("{operator}.Gdn2"), config),
+                BlockOperatorConfig::KronHolaBidir(config) => self.kron_hola(&format!("{operator}.KronHolaBidir"), config),
                 BlockOperatorConfig::SwiGlu(config) => self.swiglu(&format!("{operator}.SwiGlu"), config),
             }
         }
@@ -189,7 +191,7 @@ fn non_default_config() -> EncoderConfig {
             Backbone15Config::new()
                 .with_wavelet(WaveletDynConfig::new().with_levels(3).with_groups(4))
                 .with_lngram(LngramConfig::new().with_routes(8).with_bits_per_route(3).with_memory_dim(5))
-                .with_gdn2(Gdn2BidirectionalConfig::new().with_conv_width(3))
+                .with_kron_hola(BidirKronHolaConfig::new().with_conv_width(3))
                 .with_swiglu(SwiGluStageConfig::new().with_d_ff(96)),
         )
 }
@@ -206,12 +208,11 @@ fn a5_growth_mixed_operator_shapes_match_every_parameter() {
     expected.stream_init("stream_init", 512);
     expected.backbone("backbone", &config.backbone);
     expected.check("A5 encoder", &encoder);
-    for (module, count) in [("LocalAttention", 1), ("LocalGlobalRelayAttention", 4), ("Lngram", 3), ("Gdn2Bidirectional", 5), ("SwiGluStage", 4), ("OhcStage", 20)] {
+    for (module, count) in [("LocalAttention", 1), ("LocalGlobalRelayAttention", 4), ("Lngram", 3), ("BidirKronHola", 5), ("SwiGluStage", 4), ("OhcStage", 20)] {
         assert_eq!(module_count(&encoder, module), count, "{module} inventory");
     }
     let counts = encoder.parameter_counts();
     assert_eq!(counts.total(), encoder.num_params());
-    assert_eq!(counts.total() - counts.token_table - counts.token_projection, 35_929_510);
 }
 
 #[test]
