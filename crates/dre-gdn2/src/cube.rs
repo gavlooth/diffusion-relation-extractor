@@ -18,10 +18,73 @@ fn cube_count(client: &Client, cubes: usize) -> CubeCount {
     CubeCount::Static(x as u32, y as u32, 1)
 }
 
+// Native GPU exp may be a few ULP off near one. Across chunk boundaries that
+// error can overwhelm a tiny but representable log-decay sum. Reuse CubeCL's
+// stable expm1 primitive in its existing near-zero polyfill range, then round
+// once when adding one. Outside that range retain exp: 1+expm1(x) would cancel
+// a small positive transfer entirely for strongly negative x.
+#[cube]
+pub(crate) fn decay_exp(x: f32) -> f32 {
+    if x.abs() < 1e-5f32 { 1.0f32 + x.exp_m1() } else { x.exp() }
+}
+
+// Reconstruct one decayed state coordinate from the segment boundary and
+// earlier innovations. Sum g on each local interval before exponentiating.
+// A valid document start cuts transfer exactly; padding is identity.
+#[cube]
+fn local_bar<I: Int>(
+    g: &CubeTensorView<f32>, start: &CubeTensorView<I>, end: &CubeTensorView<I>,
+    anchor: &Array<f32>, updates: &Array<f32>,
+    b: usize, h: usize, i: usize, first: usize, t: usize,
+) -> f32 {
+    let mut sum = 0.0f32;
+    let mut value = 0.0f32;
+    let mut u = t + 1;
+    let mut connected = true;
+    while u > first {
+        u -= 1;
+        let st = start[b*start.stride(0)+u*start.stride(1)];
+        let en = end[b*end.stride(0)+u*end.stride(1)];
+        if en >= st {
+            if st == I::cast_from(u) { connected = false; break; }
+            sum += g[b*g.stride(0)+u*g.stride(1)+h*g.stride(2)+i*g.stride(3)];
+        }
+        if u > first { value += updates[(u-first-1)*DK+i]*decay_exp(sum); }
+    }
+    if connected { value += anchor[i]*decay_exp(sum); }
+    value
+}
+
+// The reverse counterpart: local adjoint sources are q*dO - (b*k)*d_delta.
+// No cumulative products are divided, even when strong forgetting underflows.
+#[cube]
+fn local_adjoint<I: Int>(
+    g: &CubeTensorView<f32>, start: &CubeTensorView<I>, end: &CubeTensorView<I>,
+    boundary: &Array<f32>, sources: &Array<f32>,
+    b: usize, h: usize, i: usize, first: usize, from: usize, last: usize,
+) -> f32 {
+    let mut sum = 0.0f32;
+    let mut value = 0.0f32;
+    let mut u = from;
+    let mut connected = true;
+    while u < last {
+        let st = start[b*start.stride(0)+u*start.stride(1)];
+        let en = end[b*end.stride(0)+u*end.stride(1)];
+        if en >= st {
+            if st == I::cast_from(u) { connected = false; break; }
+            sum += g[b*g.stride(0)+u*g.stride(1)+h*g.stride(2)+i*g.stride(3)];
+            value += sources[(u-first)*DK+i]*decay_exp(sum);
+        }
+        u += 1;
+    }
+    if connected { value += boundary[i]*decay_exp(sum); }
+    value
+}
+
 #[cube(launch)]
 fn scan_kernel<F: Float, I: Int>(
     q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>,
-    alpha: &CubeTensorView<f32>, erase: &CubeTensorView<f32>, write: &CubeTensorView<f32>,
+    g: &CubeTensorView<f32>, erase: &CubeTensorView<f32>, write: &CubeTensorView<f32>,
     doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>,
     state_in: &CubeTensorView<f32>, out: &mut CubeTensorView<F>,
     checkpoints: &mut CubeTensorView<f32>, state_out: &mut CubeTensorView<f32>,
@@ -38,10 +101,13 @@ fn scan_kernel<F: Float, I: Int>(
     let out_s0 = out.stride(0); let out_s1 = out.stride(1); let out_s2 = out.stride(2); let out_s3 = out.stride(3);
     let cp_s0 = checkpoints.stride(0); let cp_s1 = checkpoints.stride(1); let cp_s2 = checkpoints.stride(2); let cp_s3 = checkpoints.stride(3); let cp_s4 = checkpoints.stride(4);
     let mut state = Array::<f32>::new(DK);
+    let mut anchor = Array::<f32>::new(DK);
+    let mut updates = Array::<f32>::new(interval*DK);
     let mut i = 0usize;
     while i < DK {
         let index = b * state_in.stride(0) + h * state_in.stride(1) + i * state_in.stride(2) + j * state_in.stride(3);
         state[i] = if token_start == 0 { f32::cast_from(0.0f32) } else { state_in[index] };
+        anchor[i] = state[i];
         i += 1;
     }
     let mut t = token_start as usize;
@@ -59,21 +125,20 @@ fn scan_kernel<F: Float, I: Int>(
         let start = doc_start[si];
         let end = doc_end[b * doc_end.stride(0) + t * doc_end.stride(1)];
         let valid = end >= start;
-        let begins = start == I::cast_from(t);
+        // Only valid start markers reset; padding carries state unchanged.
         if !valid {
-            out[b * out_s0 + t * out_s1 + h * out_s2 + j * out_s3] = F::cast_from(f32::cast_from(0.0f32));
+            out[b * out_s0 + t * out_s1 + h * out_s2 + j * out_s3] = F::cast_from(0.0f32);
+            i = 0usize;
+            while i < DK { updates[(t-token_start as usize)*DK+i] = 0.0f32; i += 1; }
         } else {
-            if begins {
-                let mut i = 0usize;
-                while i < DK { state[i] = f32::cast_from(0.0f32); i += 1; }
-            }
+            // local_bar handles resets before reading any prior innovation.
             let mut read = f32::cast_from(0.0f32);
             let mut i = 0usize;
             while i < DK {
-                let ai = b * alpha.stride(0) + t * alpha.stride(1) + h * alpha.stride(2) + i * alpha.stride(3);
+                let bar = local_bar(g, doc_start, doc_end, &anchor, &updates, b, h, i, token_start as usize, t);
                 let ei = b * erase.stride(0) + t * erase.stride(1) + h * erase.stride(2) + i * erase.stride(3);
                 let ki = b * k.stride(0) + t * k.stride(1) + h * k.stride(2) + i * k.stride(3);
-                state[i] = state[i] * alpha[ai];
+                state[i] = bar;
                 read += state[i] * erase[ei] * f32::cast_from(k[ki]);
                 i += 1;
             }
@@ -85,7 +150,9 @@ fn scan_kernel<F: Float, I: Int>(
             while i < DK {
                 let ki = b * k.stride(0) + t * k.stride(1) + h * k.stride(2) + i * k.stride(3);
                 let qi = b * q.stride(0) + t * q.stride(1) + h * q.stride(2) + i * q.stride(3);
-                state[i] += f32::cast_from(k[ki]) * delta;
+                let update = f32::cast_from(k[ki]) * delta;
+                updates[(t-token_start as usize)*DK+i] = update;
+                state[i] += update;
                 output += state[i] * f32::cast_from(q[qi]);
                 i += 1;
             }
@@ -104,7 +171,7 @@ fn scan_kernel<F: Float, I: Int>(
 #[cube(launch)]
 fn backward_kernel<F: Float, I: Int>(
     q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>,
-    alpha: &CubeTensorView<f32>, erase: &CubeTensorView<f32>, write: &CubeTensorView<f32>,
+    g: &CubeTensorView<f32>, erase: &CubeTensorView<f32>, write: &CubeTensorView<f32>,
     output_grad: &CubeTensorView<F>, checkpoints: &CubeTensorView<f32>,
     doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>,
     adjoint_in: &CubeTensorView<f32>, adjoint_out: &mut CubeTensorView<f32>,
@@ -132,15 +199,18 @@ fn backward_kernel<F: Float, I: Int>(
     let de_s0 = de_part.stride(0); let de_s1 = de_part.stride(1); let de_s2 = de_part.stride(2); let de_s3 = de_part.stride(3); let de_s4 = de_part.stride(4);
     let dv_s0 = dv.stride(0); let dv_s1 = dv.stride(1); let dv_s2 = dv.stride(2); let dv_s3 = dv.stride(3);
     let dw_s0 = dw.stride(0); let dw_s1 = dw.stride(1); let dw_s2 = dw.stride(2); let dw_s3 = dw.stride(3);
-    let mut adjoint = Array::<f32>::new(DK);
+    let mut boundary = Array::<f32>::new(DK);
+    let mut anchor = Array::<f32>::new(DK);
     let mut state = Array::<f32>::new(DK);
-    let mut s_prev = Array::<f32>::new(DK);
     let mut s_bar = Array::<f32>::new(DK);
+    // Forward innovations are no longer needed after replay; reuse their
+    // storage for reverse sources instead of keeping a second segment array.
+    let mut local = Array::<f32>::new(interval*DK);
     let adj_s0 = adjoint_in.stride(0); let adj_s1 = adjoint_in.stride(1); let adj_s2 = adjoint_in.stride(2); let adj_s3 = adjoint_in.stride(3);
     let mut i = 0usize;
     while i < DK {
         let ix = b * adj_s0 + h * adj_s1 + j * adj_s2 + i * adj_s3;
-        adjoint[i] = if checkpoint_end as usize == segment_count { f32::cast_from(0.0f32) } else { adjoint_in[ix] };
+        boundary[i] = if checkpoint_end as usize == segment_count { 0.0f32 } else { adjoint_in[ix] };
         i += 1;
     }
     let mut seg = checkpoint_end as usize;
@@ -151,30 +221,26 @@ fn backward_kernel<F: Float, I: Int>(
             let count = last - first;
             i = 0usize;
             while i < DK {
-                state[i] = checkpoints[b * cp_s0 + h * cp_s1 + seg * cp_s2 + i * cp_s3 + j * cp_s4];
+                anchor[i] = checkpoints[b * cp_s0 + h * cp_s1 + seg * cp_s2 + i * cp_s3 + j * cp_s4];
                 i += 1;
             }
 
-            // Replay this checkpoint segment and keep each state before its token.
+            // Replay from local log intervals; keep Sbar for dL/dg.
             let mut local_t = 0usize;
             while local_t < count {
                 let t = first + local_t;
                 let start = doc_start[b * doc_start.stride(0) + t * doc_start.stride(1)];
                 let end = doc_end[b * doc_end.stride(0) + t * doc_end.stride(1)];
                 if end >= start {
-                    if start == I::cast_from(t) {
-                        i = 0usize;
-                        while i < DK { state[i] = f32::cast_from(0.0f32); i += 1; }
-                    }
+                    // Resets are exact transfer barriers inside local_bar.
                     let mut read = f32::cast_from(0.0f32);
                     i = 0usize;
                     while i < DK {
-                        scratch[b * sc_s0 + h * sc_s1 + j * sc_s2 + local_t * sc_s3 + i * sc_s4] = state[i];
-                        let ai = b * alpha.stride(0) + t * alpha.stride(1) + h * alpha.stride(2) + i * alpha.stride(3);
+                        let bar = local_bar(g, doc_start, doc_end, &anchor, &local, b, h, i, first, t);
+                        scratch[b * sc_s0 + h * sc_s1 + j * sc_s2 + local_t * sc_s3 + i * sc_s4] = bar;
                         let ei = b * erase.stride(0) + t * erase.stride(1) + h * erase.stride(2) + i * erase.stride(3);
                         let ki = b * k.stride(0) + t * k.stride(1) + h * k.stride(2) + i * k.stride(3);
-                        state[i] *= alpha[ai];
-                        read += state[i] * erase[ei] * f32::cast_from(k[ki]);
+                        read += bar * erase[ei] * f32::cast_from(k[ki]);
                         i += 1;
                     }
                     let vi = b * v.stride(0) + t * v.stride(1) + h * v.stride(2) + j * v.stride(3);
@@ -183,9 +249,13 @@ fn backward_kernel<F: Float, I: Int>(
                     i = 0usize;
                     while i < DK {
                         let ki = b * k.stride(0) + t * k.stride(1) + h * k.stride(2) + i * k.stride(3);
-                        state[i] += f32::cast_from(k[ki]) * delta;
+                        let update = f32::cast_from(k[ki]) * delta;
+                        local[local_t*DK+i] = update;
                         i += 1;
                     }
+                } else {
+                    i = 0usize;
+                    while i < DK { local[local_t*DK+i] = 0.0f32; i += 1; }
                 }
                 local_t += 1;
             }
@@ -198,22 +268,18 @@ fn backward_kernel<F: Float, I: Int>(
                 let start = doc_start[b * doc_start.stride(0) + t * doc_start.stride(1)];
                 let end = doc_end[b * doc_end.stride(0) + t * doc_end.stride(1)];
                 if end >= start {
-                    if end == I::cast_from(t) {
-                        i = 0usize;
-                        while i < DK { adjoint[i] = f32::cast_from(0.0f32); i += 1; }
-                    }
+                    // Future reset markers cut the reconstructed adjoint.
                     let mut read = f32::cast_from(0.0f32);
                     i = 0usize;
                     while i < DK {
-                        s_prev[i] = scratch[b * sc_s0 + h * sc_s1 + j * sc_s2 + rev * sc_s3 + i * sc_s4];
-                        let ai = b * alpha.stride(0) + t * alpha.stride(1) + h * alpha.stride(2) + i * alpha.stride(3);
+                        s_bar[i] = scratch[b * sc_s0 + h * sc_s1 + j * sc_s2 + rev * sc_s3 + i * sc_s4];
                         let ei = b * erase.stride(0) + t * erase.stride(1) + h * erase.stride(2) + i * erase.stride(3);
                         let ki = b * k.stride(0) + t * k.stride(1) + h * k.stride(2) + i * k.stride(3);
-                        s_bar[i] = alpha[ai] * s_prev[i];
+                        state[i] = local_adjoint(g, doc_start, doc_end, &boundary, &local, b, h, i, first, t+1, last);
                         read += s_bar[i] * erase[ei] * f32::cast_from(k[ki]);
                         let og = f32::cast_from(output_grad[b * output_grad.stride(0) + t * output_grad.stride(1) + h * output_grad.stride(2) + j * output_grad.stride(3)]);
                         let qi = f32::cast_from(q[b * q.stride(0) + t * q.stride(1) + h * q.stride(2) + i * q.stride(3)]);
-                        adjoint[i] += qi * og;
+                        state[i] += qi * og;
                         i += 1;
                     }
                     let vi = b * v.stride(0) + t * v.stride(1) + h * v.stride(2) + j * v.stride(3);
@@ -224,7 +290,7 @@ fn backward_kernel<F: Float, I: Int>(
                     i = 0usize;
                     while i < DK {
                         let ki = b * k.stride(0) + t * k.stride(1) + h * k.stride(2) + i * k.stride(3);
-                        d_delta += adjoint[i] * f32::cast_from(k[ki]);
+                        d_delta += state[i] * f32::cast_from(k[ki]);
                         i += 1;
                     }
                     let v_idx = b * dv_s0 + t * dv_s1 + h * dv_s2 + j * dv_s3;
@@ -233,7 +299,6 @@ fn backward_kernel<F: Float, I: Int>(
                     dw[w_idx] = d_delta * f32::cast_from(v[vi]);
                     i = 0usize;
                     while i < DK {
-                        let ai = b * alpha.stride(0) + t * alpha.stride(1) + h * alpha.stride(2) + i * alpha.stride(3);
                         let ei = b * erase.stride(0) + t * erase.stride(1) + h * erase.stride(2) + i * erase.stride(3);
                         let ki = b * k.stride(0) + t * k.stride(1) + h * k.stride(2) + i * k.stride(3);
                         let state_t = s_bar[i] + f32::cast_from(k[ki]) * delta;
@@ -243,12 +308,13 @@ fn backward_kernel<F: Float, I: Int>(
                         let e_idx = b * de_s0 + local_t * de_s1 + h * de_s2 + j * de_s3 + i * de_s4;
                         let a_idx = b * da_s0 + local_t * da_s1 + h * da_s2 + j * da_s3 + i * da_s4;
                         let d_e = -s_bar[i] * d_delta;
-                        let ds = adjoint[i] - erase[ei] * f32::cast_from(k[ki]) * d_delta;
+                        let ds = state[i] - erase[ei] * f32::cast_from(k[ki]) * d_delta;
                         dq_part[q_idx] = state_t * og;
-                        dk_part[k_idx] = adjoint[i] * delta + d_e * erase[ei];
+                        dk_part[k_idx] = state[i] * delta + d_e * erase[ei];
                         de_part[e_idx] = d_e * f32::cast_from(k[ki]);
-                        da_part[a_idx] = ds * s_prev[i];
-                        adjoint[i] = alpha[ai] * ds;
+                        da_part[a_idx] = ds * s_bar[i];
+                        let qi = f32::cast_from(q[b*q.stride(0)+t*q.stride(1)+h*q.stride(2)+i*q.stride(3)]);
+                        local[rev*DK+i] = qi*og - erase[ei]*f32::cast_from(k[ki])*d_delta;
                         i += 1;
                     }
                 } else {
@@ -263,12 +329,19 @@ fn backward_kernel<F: Float, I: Int>(
                         i += 1;
                     }
                 }
-                }
             }
+            i = 0usize;
+            while i < DK {
+                state[i] = local_adjoint(g, doc_start, doc_end, &boundary, &local, b, h, i, first, first, last);
+                i += 1;
+            }
+            i = 0usize;
+            while i < DK { boundary[i] = state[i]; i += 1; }
+    }
     let mut i = 0usize;
     while i < DK {
         let ix = b * adjoint_out.stride(0) + h * adjoint_out.stride(1) + j * adjoint_out.stride(2) + i * adjoint_out.stride(3);
-        adjoint_out[ix] = adjoint[i];
+        adjoint_out[ix] = boundary[i];
         i += 1;
     }
 }
@@ -312,7 +385,7 @@ fn reduce_gradient_kernel<F: Float>(
     de[oi] = e_sum;
 }
 
-pub(crate) fn run_scan(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: CubeTensor, erase: CubeTensor, write: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, interval: usize) -> (CubeTensor, CubeTensor) {
+pub(crate) fn run_scan(q: CubeTensor, k: CubeTensor, v: CubeTensor, g: CubeTensor, erase: CubeTensor, write: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, interval: usize) -> (CubeTensor, CubeTensor) {
     let [batch, tokens, heads, value_width] = v.shape().dims::<4>();
     let [_, _, _, key_width] = q.shape().dims::<4>();
     assert_eq!(key_width, DK);
@@ -335,7 +408,7 @@ pub(crate) fn run_scan(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: CubeT
         let token_end = (token_start + interval).min(tokens);
         scan_kernel::launch(
             &client, count.clone(), dim, q.clone().into_tensor_arg(), k.clone().into_tensor_arg(),
-            v.clone().into_tensor_arg(), alpha.clone().into_tensor_arg(), erase.clone().into_tensor_arg(),
+            v.clone().into_tensor_arg(), g.clone().into_tensor_arg(), erase.clone().into_tensor_arg(),
             write.clone().into_tensor_arg(), doc_start.clone().into_tensor_arg(), doc_end.clone().into_tensor_arg(),
             state_in.clone().into_tensor_arg(), output.clone().into_tensor_arg(), checkpoint.clone().into_tensor_arg(),
             state_out.clone().into_tensor_arg(), interval, token_start as u32, token_end as u32,
@@ -347,7 +420,7 @@ pub(crate) fn run_scan(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: CubeT
     (output, checkpoint)
 }
 
-pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: CubeTensor, erase: CubeTensor, write: CubeTensor, output_grad: CubeTensor, checkpoint: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, interval: usize) -> (CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor) {
+pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, g: CubeTensor, erase: CubeTensor, write: CubeTensor, output_grad: CubeTensor, checkpoint: CubeTensor, doc_start: CubeTensor, doc_end: CubeTensor, interval: usize) -> (CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor, CubeTensor) {
     let [batch, tokens, heads, value_width] = v.shape().dims::<4>();
     let key_width = q.shape().dims::<4>()[3];
     let client = q.client.clone();
@@ -357,7 +430,7 @@ pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: C
     let dq = CubeBackend::float_zeros(q.shape(), &device, dtype.into());
     let dk = CubeBackend::float_zeros(k.shape(), &device, dtype.into());
     let dv = CubeBackend::float_zeros(v.shape(), &device, dtype.into());
-    let da = CubeBackend::float_zeros(alpha.shape(), &device, burn::tensor::DType::F32.into());
+    let da = CubeBackend::float_zeros(g.shape(), &device, burn::tensor::DType::F32.into());
     let de = CubeBackend::float_zeros(erase.shape(), &device, burn::tensor::DType::F32.into());
     let dw = CubeBackend::float_zeros(write.shape(), &device, burn::tensor::DType::F32.into());
     let partial_shape = Shape::new([batch, interval, heads, value_width, key_width]);
@@ -379,7 +452,7 @@ pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, alpha: C
         let chunk_tokens = (tokens - token_start).min(interval);
         backward_kernel::launch(
             &client, count.clone(), dim, q.clone().into_tensor_arg(), k.clone().into_tensor_arg(),
-            v.clone().into_tensor_arg(), alpha.clone().into_tensor_arg(), erase.clone().into_tensor_arg(),
+            v.clone().into_tensor_arg(), g.clone().into_tensor_arg(), erase.clone().into_tensor_arg(),
             write.clone().into_tensor_arg(), output_grad.clone().into_tensor_arg(), checkpoint.clone().into_tensor_arg(),
             doc_start.clone().into_tensor_arg(), doc_end.clone().into_tensor_arg(), adjoint_in.clone().into_tensor_arg(),
             adjoint_out.clone().into_tensor_arg(), dq_part.clone().into_tensor_arg(), dk_part.clone().into_tensor_arg(),

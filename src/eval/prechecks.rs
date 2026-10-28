@@ -318,7 +318,7 @@ fn thresholds(examples:&[ProductionExample],extractor:&Extractor,pool:&rayon::Th
             let (counts,max_probability_deviation)=apply_replay_and_score(example,&mut extraction,replay,&extractor.config)?;
             Ok((document(example,counts,replay.seconds),
                 json!({"threshold":replay.threshold,"seconds":replay.seconds,"duplicate_pairs_scored":replay.duplicate_pairs_scored,
-                    "energy_candidates":replay.energy_candidates,"max_fact_probability_deviation":max_probability_deviation})))
+                    "max_fact_probability_deviation":max_probability_deviation})))
         }).collect::<Result<Vec<_>,String>>()?;
         Ok((baseline,trials))
     })?;

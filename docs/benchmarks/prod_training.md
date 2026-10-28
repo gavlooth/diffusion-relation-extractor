@@ -1,4 +1,10 @@
-> **Current architecture cutover (24 October 2026): A5 Codpula v6/K64.**
+> **Prepared source policy (28 October 2026): v9 paper-fidelity repairs.**
+> The existing trainer and monitors are unchanged. Current native loading rejects
+> v7/v8; an explicit immutable-v6 import is required for a new corrected candidate.
+> No historical timing, quality or service result below certifies v9. Retraining
+> and launch remain separate user-approved operations.
+>
+> **Historical architecture cutover (24 October 2026): A5 Codpula v6/K64.**
 > The current implementation requires a fresh `prod_train --import-v4 SOURCE_STEP8700 NEW_OUTPUT`
 > from the checksummed immutable A4 checkpoint with both persisted update counters equal to 8700.
 > Do not resume the superseded A5 v5 run or reuse its calibration, weights, counters or Adam state.

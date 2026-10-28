@@ -197,14 +197,23 @@ impl Backbone15Config {
 
     pub fn init(&self, device: &Device) -> Result<Backbone15, EncoderConfigError> {
         self.validate()?;
-        let stages = self.operator_configs()?
-            .into_iter()
-            .map(|config| BackboneStage {
+        let blocks = self.operator_configs()?;
+        let terminal_hybrid = blocks.iter().rposition(|config|
+            matches!(config, BlockOperatorConfig::LocalGlobalRelaySparse(_)));
+        let stages = blocks.into_iter().enumerate().map(|(index, config)| {
+            // Preserve wrapper-before-operator initialization order.
+            let ohc = self.ohc.clone().with_precision(dre_core::Precision::Fp32).init(device);
+            let operator = match &config {
+                BlockOperatorConfig::LocalGlobalRelaySparse(relay) if Some(index) == terminal_hybrid =>
+                    StageOperator::LocalGlobalRelaySparse(relay.clone().with_precision(self.precision).init_source_only(device)),
+                _ => config.init(self.precision, device),
+            };
+            BackboneStage {
                 // oHC, wavelet and GDN-2 retain their production FP32 arithmetic.
-                ohc: self.ohc.clone().with_precision(dre_core::Precision::Fp32).init(device),
-                operator: config.init(self.precision, device),
-            })
-            .collect();
+                ohc,
+                operator,
+            }
+        }).collect();
         Ok(Backbone15 {
             stages,
             relay_init: self.relay_init.clone().with_precision(self.precision).init(device),
@@ -324,18 +333,22 @@ impl BackboneStage {
         match &self.operator {
             StageOperator::LocalGlobalRelaySparse(operator) => {
                 let source_read = self.ohc.read(mask_source_streams(streams, layout));
-                let relay_read = self.ohc.read(relays);
+                let relay_read = self.ohc.read(relays.clone());
                 let (source_result, relay_result) =
                     operator.forward(source_read.work.clone(), relay_read.work.clone(), layout);
                 let source_result = mask_source_work(source_result, layout);
-                let relay_shape = relay_result.dims();
-                let relay_result = relay_result.mask_fill(
-                    layout.document_valid.clone().equal_elem(0.0).expand(relay_shape), 0.0,
-                );
-                (
-                    mask_source_streams(self.ohc.write(source_read, source_result), layout),
-                    mask_relay_streams(self.ohc.write(relay_read, relay_result), layout),
-                )
+                let relays = match relay_result {
+                    Some(relay_result) => {
+                        let relay_shape = relay_result.dims();
+                        let relay_result = relay_result.mask_fill(
+                            layout.document_valid.clone().equal_elem(0.0).expand(relay_shape), 0.0,
+                        );
+                        mask_relay_streams(self.ohc.write(relay_read, relay_result), layout)
+                    }
+                    // No later hybrid consumes another relay update: keep its input sidecar.
+                    None => relays,
+                };
+                (mask_source_streams(self.ohc.write(source_read, source_result), layout), relays)
             }
             _ => (self.forward(streams, layout), relays),
         }
@@ -349,7 +362,7 @@ pub struct BackboneOutput {
     pub h_early: Tensor<3>,
     /// Readout after the last block (15 for A4, 20 for A5).
     pub h_final: Tensor<3>,
-    /// Persistent relay streams after the last block `[documents,16,4,d]`.
+    /// Last task-consumed relay state `[documents,16,4,d]`; terminal hybrid attention leaves it unchanged.
     pub relays_final: Tensor<4>,
 }
 

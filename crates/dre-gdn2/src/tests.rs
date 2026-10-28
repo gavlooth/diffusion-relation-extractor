@@ -1,6 +1,6 @@
 use crate::reference::{HEADS, KEY_DIM, Token, VALUE_DIM, backward, scan};
 
-const GROUPS: [&str; 6] = ["q", "k", "v", "alpha", "erase", "write"];
+const GROUPS: [&str; 6] = ["q", "k", "v", "log_decay", "erase", "write"];
 const WIDTHS: [usize; 6] = [KEY_DIM, KEY_DIM, VALUE_DIM, KEY_DIM, KEY_DIM, VALUE_DIM];
 
 /// SplitMix64: deterministic fixtures and directions without an external generator.
@@ -44,10 +44,10 @@ fn fixture_token(rng: &mut SplitMix) -> Token {
     let q = draw(rng, KEY_DIM, 0.0, 0.5);
     let k = draw(rng, KEY_DIM, 0.0, 0.45);
     let v = draw(rng, VALUE_DIM, 0.0, 1.0);
-    let alpha = draw(rng, KEY_DIM, 0.875, 0.075);
+    let log_decay = draw(rng, KEY_DIM, 0.875, 0.075).into_iter().map(f64::ln).collect();
     let erase = draw(rng, KEY_DIM, 0.5, 0.2);
     let write = draw(rng, VALUE_DIM, 0.75, 0.25);
-    Token::new(q, k, v, alpha, erase, write)
+    Token::new(q, k, v, log_decay, erase, write)
 }
 
 fn group(token: &Token, index: usize) -> &[f64] {
@@ -55,7 +55,7 @@ fn group(token: &Token, index: usize) -> &[f64] {
         0 => &token.q,
         1 => &token.k,
         2 => &token.v,
-        3 => &token.alpha,
+        3 => &token.log_decay,
         4 => &token.erase,
         5 => &token.write,
         _ => unreachable!("GDN-2 has six input groups"),
@@ -67,7 +67,7 @@ fn group_mut(token: &mut Token, index: usize) -> &mut [f64] {
         0 => &mut token.q,
         1 => &mut token.k,
         2 => &mut token.v,
-        3 => &mut token.alpha,
+        3 => &mut token.log_decay,
         4 => &mut token.erase,
         5 => &mut token.write,
         _ => unreachable!("GDN-2 has six input groups"),
@@ -387,6 +387,34 @@ fn gdn2_reference_reset_padding_and_gradients() {
 }
 
 #[test]
+fn gdn2_reference_internal_padding_preserves_state_and_all_six_adjoints() {
+    let mut rng = SplitMix(0x6764_6e32_3001);
+    let tokens: Vec<_> = (0..7).map(|_| fixture_token(&mut rng)).collect();
+    let mut starts = vec![0;7];
+    let mut ends = vec![6;7];
+    starts[3] = 3;
+    ends[3] = 2;
+    let upstream: Vec<Vec<f64>> = (0..7).map(|_| (0..VALUE_DIM).map(|_| rng.signed()).collect()).collect();
+    let gradients = check_oracle_directions(&tokens,&starts,&ends,&upstream,&mut rng);
+    let output = scan(&tokens,&starts,&ends).output;
+    let compact: Vec<_> = tokens.iter().enumerate().filter(|(t,_)| *t != 3).map(|(_,token)| token.clone()).collect();
+    let compact_upstream: Vec<_> = upstream.iter().enumerate().filter(|(t,_)| *t != 3).map(|(_,g)| g.clone()).collect();
+    let (compact_starts,compact_ends) = row_limits(&[(true,6)]);
+    let compact_output = scan(&compact,&compact_starts,&compact_ends).output;
+    let compact_gradients = backward(&compact,&compact_starts,&compact_ends,&compact_upstream);
+    for t in 0..7 {
+        if t == 3 {
+            assert!(output[t].iter().all(|&value| value == 0.0));
+            for index in 0..6 { assert!(group(&gradients[t],index).iter().all(|&value| value == 0.0)); }
+        } else {
+            let u = if t < 3 {t} else {t-1};
+            assert_eq!(output[t],compact_output[u]);
+            for index in 0..6 { assert_eq!(group(&gradients[t],index),group(&compact_gradients[u],index)); }
+        }
+    }
+}
+
+#[test]
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn gdn2_scan_gpu_matches_f64_and_gradients() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
@@ -426,7 +454,7 @@ fn gdn2_m0b_warm_forward_backward_timing() {
         let q = Tensor::<4>::zeros([batch, tokens, 4, KEY_DIM], &device).require_grad();
         let k = Tensor::<4>::zeros([batch, tokens, 4, KEY_DIM], &device).require_grad();
         let v = Tensor::<4>::ones([batch, tokens, 4, VALUE_DIM], &device).require_grad();
-        let alpha = Tensor::<4>::full([batch, tokens, 4, KEY_DIM], 0.99, &device).require_grad();
+        let log_decay = Tensor::<4>::full([batch, tokens, 4, KEY_DIM], 0.99f64.ln(), &device).require_grad();
         let erase = Tensor::<4>::full([batch, tokens, 4, KEY_DIM], 0.5, &device).require_grad();
         let write = Tensor::<4>::full([batch, tokens, 4, VALUE_DIM], 0.5, &device).require_grad();
         let layout = BatchLayout::new(
@@ -435,7 +463,7 @@ fn gdn2_m0b_warm_forward_backward_timing() {
         );
         let measure = || {
             let output = crate::ops::gdn2_scan(
-                q.clone(), k.clone(), v.clone(), alpha.clone(), erase.clone(), write.clone(),
+                q.clone(), k.clone(), v.clone(), log_decay.clone(), erase.clone(), write.clone(),
                 layout.doc_start.clone(), layout.doc_end.clone(), 32, false,
             );
             let grads = output.sum().backward();
@@ -466,13 +494,13 @@ fn gdn2_kernel_scaling_timing() {
         let q = Tensor::<4>::zeros([1, tokens, 4, KEY_DIM], &device).require_grad();
         let k = Tensor::<4>::zeros([1, tokens, 4, KEY_DIM], &device).require_grad();
         let v = Tensor::<4>::ones([1, tokens, 4, VALUE_DIM], &device).require_grad();
-        let alpha = Tensor::<4>::full([1, tokens, 4, KEY_DIM], 0.99, &device).require_grad();
+        let log_decay = Tensor::<4>::full([1, tokens, 4, KEY_DIM], 0.99f64.ln(), &device).require_grad();
         let erase = Tensor::<4>::full([1, tokens, 4, KEY_DIM], 0.5, &device).require_grad();
         let write = Tensor::<4>::full([1, tokens, 4, VALUE_DIM], 0.5, &device).require_grad();
         let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]], tokens), &device);
         let measure = || {
             let output = crate::ops::gdn2_scan(
-                q.clone(), k.clone(), v.clone(), alpha.clone(), erase.clone(), write.clone(),
+                q.clone(), k.clone(), v.clone(), log_decay.clone(), erase.clone(), write.clone(),
                 layout.doc_start.clone(), layout.doc_end.clone(), 32, false,
             );
             let grads = output.sum().backward();
@@ -545,6 +573,85 @@ fn gdn2_chunked_packed_both_directions_f64_gate() {
             check_gpu_scan_mode(&format!("chunked direction={direction} T={tokens}"), 1, tokens, &starts, &ends, 32,
                 0x6764_6e32_1000 + tokens as u64, true, direction == 1);
         }
+    }
+}
+
+#[test]
+#[ignore = "GPU; requires DRE_TEST_GPU=1"]
+fn gdn2_log_decay_tiny_and_underflowed_intervals_gpu() {
+    use burn::prelude::*;
+    use dre_core::{BatchLayout, DocumentLayout, gpu_device};
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = gpu_device().autodiff();
+    let tokens = 2049;
+    // A single write followed by pure decay has a closed-form f64 output/VJP.
+    // -1e-8 rounds exp(g) to one; -1000 underflows, without a global inverse.
+    for g in [-1e-8f32, -1000.0] {
+        for chunked in [false,true] {
+            let mut queries = vec![0.0f32; tokens*HEADS*KEY_DIM];
+            let mut keys = vec![0.0f32; tokens*HEADS*KEY_DIM];
+            let mut values = vec![0.0f32; tokens*HEADS*VALUE_DIM];
+            for t in 0..tokens {
+                for h in 0..HEADS { queries[(t*HEADS+h)*KEY_DIM] = 1.0; }
+            }
+            for h in 0..HEADS {
+                keys[h*KEY_DIM] = 1.0;
+                values[h*VALUE_DIM..(h+1)*VALUE_DIM].fill(1.0);
+            }
+            let q = Tensor::<4>::from_data(TensorData::new(queries,[1,tokens,HEADS,KEY_DIM]), &device).require_grad();
+            let k = Tensor::<4>::from_data(TensorData::new(keys,[1,tokens,HEADS,KEY_DIM]), &device).require_grad();
+            let v = Tensor::<4>::from_data(TensorData::new(values,[1,tokens,HEADS,VALUE_DIM]), &device).require_grad();
+            let log_decay = Tensor::<4>::full([1,tokens,HEADS,KEY_DIM],g,&device).require_grad();
+            let erase = Tensor::<4>::zeros([1,tokens,HEADS,KEY_DIM],&device).require_grad();
+            let write = Tensor::<4>::ones([1,tokens,HEADS,VALUE_DIM],&device).require_grad();
+            let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
+            let output = crate::ops::gdn2_scan(q.clone(),k.clone(),v.clone(),log_decay.clone(),erase.clone(),write.clone(),
+                layout.doc_start,layout.doc_end,32,chunked);
+            let last = output.slice([0..1,tokens-1..tokens,0..HEADS,0..1]);
+            let expected = (f64::from(g)*(tokens-1) as f64).exp();
+            for actual in last.clone().into_data().try_to_vec::<f32>().unwrap() {
+                let actual = f64::from(actual);
+                if g > -1.0 {
+                    assert_eq!(g.exp(),1.0);
+                    assert!(actual < 1.0-0.7*(1.0-expected),
+                        "g={g:e} chunked={chunked} lost tiny decay: actual={actual:.12e} expected={expected:.12e}");
+                    assert!((actual-expected).abs() < 0.25*(1.0-expected),
+                        "g={g:e} chunked={chunked} actual={actual:.12e} expected={expected:.12e} forgetting_error={:.6e}",
+                        (actual-expected).abs()/(1.0-expected));
+                } else { assert_eq!(actual,0.0); }
+            }
+            let grads = last.sum().backward();
+            let dg = log_decay.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap();
+            for t in 0..tokens {
+                for h in 0..HEADS {
+                    for i in 0..KEY_DIM {
+                        let expected = if t == 0 || i != 0 {0.0} else {expected};
+                        let actual = dg[(t*HEADS+h)*KEY_DIM+i];
+                        assert!((f64::from(actual)-expected).abs() < 2e-5,
+                            "g={g:e} chunked={chunked} dg[{t},{h},{i}]={actual:.12e} expected={expected:.12e}");
+                    }
+                }
+            }
+            for input in [q,k,v,log_decay,erase,write] {
+                assert!(input.grad(&grads).unwrap().into_data().try_to_vec::<f32>().unwrap().iter().all(|g| g.is_finite()));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "GPU; requires DRE_TEST_GPU=1"]
+fn gdn2_log_decay_internal_padding_is_identity_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let tokens = 35;
+    let mut starts = vec![0;tokens];
+    let mut ends = vec![tokens as i32-1;tokens];
+    // Padding in the middle of one document must not erase its carried state
+    // or sever its adjoint. It is not a new document and has no gate gradient.
+    for t in [7,16,31] { starts[t] = t as i32; ends[t] = t as i32-1; }
+    for chunked in [false,true] {
+        check_gpu_scan_mode(&format!("log padding chunked={chunked}"),1,tokens,&starts,&ends,32,
+            0x6764_6e32_3000,chunked,false);
     }
 }
 

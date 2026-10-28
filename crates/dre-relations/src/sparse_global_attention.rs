@@ -1,6 +1,6 @@
 //! The two mandatory sparse global-attention layers of the relation denoiser (spec §4.1, §6.4 A and C):
 //! [`SparseGlobalAttention1`] (`S1`) reads the stage-5 bank `H_early`, [`SparseGlobalAttention2`] (`S2`) reads the
-//! stage-15 bank `H_final`. Each layer owns its `W_Q, W_K, W_V, W_O`:
+//! last-block bank `H_final` (15 blocks for A4, 20 for grown A5). Each layer owns its `W_Q, W_K, W_V, W_O`:
 //!
 //! ```text
 //! K, V = split_heads(H_c W_{K,V})                                  [B, heads, T, head_dim], once per batch
@@ -64,7 +64,7 @@ impl SourceBank {
 }
 
 macro_rules! sparse_global_attention {
-    ($(#[$meta:meta])* $name:ident, source_bank_stage = $stage:expr) => {
+    ($(#[$meta:meta])* $name:ident) => {
         $(#[$meta])*
         #[derive(Module, Debug)]
         pub struct $name {
@@ -84,8 +84,6 @@ macro_rules! sparse_global_attention {
         impl $name {
             /// Layer name of spec §4.1 and §15.2.
             pub const NAME: &'static str = stringify!($name);
-            /// Encoder stage whose readout is this layer's source bank (spec §4, §13).
-            pub const SOURCE_BANK_STAGE: usize = $stage;
 
             pub fn new(config: &SparseGlobalAttentionConfig, device: &Device) -> Self {
                 let width = config.heads * config.head_dim;
@@ -101,9 +99,6 @@ macro_rules! sparse_global_attention {
                 }
             }
 
-            pub fn source_bank_stage(&self) -> usize {
-                Self::SOURCE_BANK_STAGE
-            }
 
             pub fn heads(&self) -> usize {
                 self.heads
@@ -113,10 +108,11 @@ macro_rules! sparse_global_attention {
                 self.head_dim
             }
 
-            pub fn info(&self) -> SparseGlobalAttentionInfo {
+            /// Report the stage supplied by the configured encoder, not a fixed historical bank location.
+            pub fn info(&self, source_bank_stage: usize) -> SparseGlobalAttentionInfo {
                 SparseGlobalAttentionInfo {
                     name: Self::NAME,
-                    source_bank_stage: Self::SOURCE_BANK_STAGE,
+                    source_bank_stage,
                     heads: self.heads,
                     head_dim: self.head_dim,
                 }
@@ -171,12 +167,10 @@ macro_rules! sparse_global_attention {
 
 sparse_global_attention!(
     /// `S1`: relation slots read the stage-5 bank `H_early` (less transformed lexical/evidence features).
-    SparseGlobalAttention1,
-    source_bank_stage = 5
+    SparseGlobalAttention1
 );
 
 sparse_global_attention!(
-    /// `S2`: graph-updated relation slots read the stage-15 bank `H_final` (deeper contextual evidence).
-    SparseGlobalAttention2,
-    source_bank_stage = 15
+    /// `S2`: graph-updated relation slots read the last-block bank `H_final` (deeper contextual evidence).
+    SparseGlobalAttention2
 );

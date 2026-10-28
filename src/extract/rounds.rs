@@ -208,7 +208,7 @@ pub(super) fn episode_readouts(model:&RelationExtractor,config:&crate::RelationE
                 .collect::<Result<Vec<_>,_>>()?;
             readouts.push(RoundReadout {round,facts:Vec::new(),mentions});
         }else{
-            let decisions=crate::learned_output::decide_outputs(model,config,plan,context,&candidates,&prepared,false)?;
+            let decisions=crate::learned_output::decide_outputs(model,config,context,&candidates,&prepared,false)?;
             let facts=prepared.fact_rows.iter().enumerate().map(|(index,fact)| {
                 Ok(RoundFact {query:fact.query,
                     subject_span:fact.subject_span.map(|(start,end)|ByteSpan::new(start,end)).transpose().map_err(|error|error.to_string())?,

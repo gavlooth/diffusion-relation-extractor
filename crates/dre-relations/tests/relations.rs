@@ -1033,7 +1033,10 @@ fn joint_chain(
     let device=context.values.device();
     let uniforms=(0..schedule.steps).map(|round|Tensor::full([f.plan.batch(),m,5],
         (round as f32+0.5)/schedule.steps as f32,&device)).collect::<Vec<_>>();
-    let inputs = QueryForwardInputs { plan: &f.plan, slots: &f.slots, pairs, cache, context: &context, observed: &observed, proposal_uniforms: &uniforms };
+    let action_uniforms=(0..schedule.steps).map(|_|Tensor::zeros([f.plan.batch(),m,2],&device)).collect::<Vec<_>>();
+    let relation_domains=dre_relations::joint_circuit::RelationDomains::all(&f.plan,small_denoiser_config().labels,0,&device);
+    let inputs = QueryForwardInputs { plan: &f.plan, slots: &f.slots, pairs, cache, context: &context,
+        relation_domains:&relation_domains,observed: &observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms };
     let refinement = denoiser.joint_query_forward(inputs, schedule, training, 0).expect("joint refinement");
     (refinement, loss_documents, context)
 }

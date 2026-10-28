@@ -74,7 +74,6 @@ fn hard_projection_case(device:Device) {
         assert!(output.slots.iter().all(|slot|slot.predicate_id=="toy:a"),"hard rules may reject but never relabel a committed sample");
         assert_eq!(output.slots.iter().filter(|slot|slot.emitted).count(),1);
         assert!(output.slots.iter().any(|slot|slot.hard_constraint_repair&&!slot.emitted));
-        assert_eq!(output.energy_candidates,if energy{4}else{1});
         assert!(output.output.source_text_unchanged);assert!(output.step_checks.iter().all(|s|s.source_unchanged&&s.input_ids_unchanged));
         assert_eq!(output.average_refinement_steps,8.0);
     }

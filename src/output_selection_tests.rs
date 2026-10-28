@@ -7,7 +7,7 @@ fn features(rows:usize,device:&Device)->FactOutputFeatures{
     let zeros=|width|Tensor::<2>::zeros([rows,width],device);
     FactOutputFeatures{query_hidden:zeros(2),relation_probabilities:tensor(vec![0.0,0.6,0.4].repeat(rows),rows,3,device),
         span_probabilities:Tensor::ones([rows,2],device),none_probabilities:zeros(2),byte_probabilities:Tensor::ones([rows,4],device),
-        entropies:zeros(11),local_energy:zeros(3),energy_terms:zeros(5),geometry:zeros(3),
+        entropies:zeros(11),local_energy:zeros(3),energy_terms:zeros(dre_relations::fact_output::FACT_ENERGY_TERMS),geometry:zeros(3),
         selected_relation:tensor(vec![0.0,1.0,0.0].repeat(rows),rows,3,device),
         selected_relation_probability:Tensor::full([rows,1],0.6,device)}
 }

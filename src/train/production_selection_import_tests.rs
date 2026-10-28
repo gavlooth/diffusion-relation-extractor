@@ -45,6 +45,8 @@ struct Replacement {retained:Linear,added:Linear}
 
 #[test]
 fn selection_import_preserves_retained_adam_and_initializes_new_output_on_first_gradient_cpu() {
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(),"::",
+        stringify!(selection_import_preserves_retained_adam_and_initializes_new_output_on_first_gradient_cpu))) {return;}
     let device=Device::ndarray().autodiff();
     let linear=||LinearConfig::new(1,1).with_bias(false).with_initializer(Initializer::Constant {value:0.4}).init(&device);
     let mut original=Original {retained:linear()};
@@ -64,6 +66,15 @@ fn selection_import_preserves_retained_adam_and_initializes_new_output_on_first_
     assert!(applied.errors.is_empty()&&applied.unused.is_empty());
     assert_eq!(replacement.retained.weight.id,id);
     let added_id=replacement.added.weight.id;
+    let missing_path=root.join("missing-path.bpk");
+    let original_record=Reader::from_file_exact(&source).unwrap();
+    let metadata=original_record.metadata().clone();let scalars=original_record.scalars().clone();
+    let mut writer=Writer::new(original_record.into_tensors().unwrap());
+    for key in metadata.keys(){writer=writer.with_metadata(key,"");}
+    for (key,&value) in &scalars{writer=writer.with_scalar(key,value);}
+    writer.write_to_file(&missing_path).unwrap();
+    assert!(load_optimizer_in(&missing_path,&replacement,&config,&root,None).is_err(),
+        "missing paths must not bypass parameter-specific optimizer rules");
     let (mut optimizer,event)=load_optimizer_in(&source,&replacement,&config,&root,None).unwrap();
     assert_eq!(event.retained_param_ids,vec![id.val()]);assert!(event.removed_param_ids.is_empty());
     let imported=root.join("imported.bpk");optimizer.to_record().save(&imported).unwrap();

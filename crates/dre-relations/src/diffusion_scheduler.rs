@@ -65,9 +65,9 @@ pub struct RefinementRound {
 impl RefinementRound {
     pub fn conditional_relation(&self)->&Tensor<3> {self.conditional_relation.as_ref().expect("conditional readouts requested")}
     pub fn conditional_tokens(&self)->&[Tensor<3>;4] {self.conditional_tokens.as_ref().expect("conditional readouts requested")}
-    /// Shared attached supplied-evidence normalizer for supervised and mention-coverage events.
+    /// Shared attached `[B,Q,2]` high/residual supplied-evidence denominator for event losses.
     pub fn loss_log_evidence(&self)->&Tensor<3> {
-        self.loss_denominator.get_or_init(||self.circuit.log_evidence(&self.supplied))
+        self.loss_denominator.get_or_init(||self.circuit.loss_log_evidence(&self.supplied))
     }
     pub fn joint_event_nll(&self,gold:&PreparedJointGoldEvents)->Tensor<1> {
         self.circuit.joint_event_nll_prepared(gold,self.loss_log_evidence())
@@ -165,6 +165,7 @@ fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,
     let sample=if pointers.all_endpoints_observed()&&!window.spans_only {
         prepared.sample_observed_endpoints(uniforms)
     }else{prepared.sample(&candidates,uniforms)};
+    crate::refinement_action::diagnostic_proposals(&sample.values);
     let dependence=if pointers.all_endpoints_observed()&&!window.spans_only {
         Tensor::zeros([b,q,CIRCUIT_FIELDS],&output.hidden.device())
     }else{prepared.absolute_dependence(&sample.values,&candidates)};
@@ -287,6 +288,9 @@ impl AnnotationDenoiser {
         let (b,q)=(slots.batch,slots.slots_per_row);let device=pairs.pairs.device();
         for uniform in uniforms {assert_eq!(uniform.dims(),[b,q,CIRCUIT_FIELDS]);}
         for uniform in action_uniforms {assert_eq!(uniform.dims(),[b,q,2]);}
+        // Measure only actual training trajectories, not an arithmetic proxy.
+        // Draining here excludes cached source encoding and previous objectives.
+        let preparation_timer=device.is_autodiff().then(||crate::refinement_action::ExecutionTimer::start(&device));
         let mut annotations=SoftState::initial(plan,slots,self.labels(),relation_prior,&device);
         annotations.step=annotations.step.add_scalar(window.first_round as i64);
         annotations.relation=softmax(domains.mask_logits(annotations.relation.clamp_min(1e-30).log()),2);
@@ -299,10 +303,12 @@ impl AnnotationDenoiser {
         let mut rounds=Vec::with_capacity(window.len());let mut last:Option<PointerStepOutput>=None;let indices:Vec<_>=(0..b*q).collect();
         let mut active=slots.slot_valid.clone();
         let mut executed=vec![0usize;b*q];
+        let preparation_seconds=preparation_timer.map_or(0.0,|timer|timer.finish(&device));
         if q>0 {for round in window.first_round..window.end_round {
             let active_host=active.clone().to_data().try_to_vec_as::<f32>().expect("active refinement queries");
             if !active_host.iter().any(|&value|value>0.5) {break;}
             for (index,&value) in active_host.iter().enumerate() {executed[index]+=usize::from(value>0.5);}
+            let execution_timer=device.is_autodiff().then(||crate::refinement_action::ExecutionTimer::start(&device));
             let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,&prepared);
             if let Some(prior)=prior {for field in 0..4 {
                 let value=prior[field%2].clone().unsqueeze_dim::<3>(1).expand([b,q,slots.tokens+1]);
@@ -330,7 +336,7 @@ impl AnnotationDenoiser {
                     output.pointers.byte_queries[field]=preserve(output.pointers.byte_queries[field].clone(),&previous.pointers.byte_queries[field]);
                 }
             }
-            let readout=refinement_transition_features(&annotations,&pointers,output,&mut commit,context,domains,self,tables,&supplied,
+            let mut readout=refinement_transition_features(&annotations,&pointers,output,&mut commit,context,domains,self,tables,&supplied,
                 schedule,no_relation,&slots.slot_valid,&active,&previous_relation,round,&uniforms[round-window.first_round],
                 &action_uniforms[round-window.first_round],detach_between_steps,window,readouts);
             annotations=readout.annotations.clone();pointers=readout.pointers.clone();last=Some(readout.output.clone());
@@ -345,6 +351,10 @@ impl AnnotationDenoiser {
             }else{
                 let remaining=commit.known.clone().slice([0..b,0..q,0..1]).bool_not();
                 active=active*remaining.squeeze_dim(2).float();
+            }
+            if let Some(timer)=execution_timer {
+                let seconds=timer.finish(&device)+if rounds.is_empty(){preparation_seconds}else{0.0};
+                readout.actions.add_shared_seconds(seconds);
             }
             rounds.push(readout);observe(round+1);
         }}

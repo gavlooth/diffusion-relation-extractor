@@ -113,7 +113,7 @@ class Exp004ProfilingTest(unittest.TestCase):
         args = self.arguments()
         directory = artifact_directory(args.run, args.label)
         active = {
-            "energy_enabled": True, "energy_rerank_candidates": 4,
+            "energy_enabled": True,
             "energy_step_guidance": True, "energy_lambda": 0.25,
             "constraint_specs": [], "max_component_slots": 22,
             "max_assignments": 128, "max_total_assignments": 512,

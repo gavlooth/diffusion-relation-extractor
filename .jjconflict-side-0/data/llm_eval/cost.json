@@ -1,0 +1,12 @@
+{
+  "model": "gpt-6-luna-task",
+  "cost_usd": null,
+  "temperature": null,
+  "status": "not exposed by the agent task interface",
+  "judge_agents": 25,
+  "batch_judges": 22,
+  "continuations": 3,
+  "judging_window": "2026-10-14",
+  "rejudgment": "batch_000 rows 61-100 were re-judged after a position mismatch; rejected tail preserved as batch_000.rejected_rows061_100.jsonl",
+  "discarded_calibrations": "Two typesafe judge_batch decisions and two smol completion decisions were used only to investigate model routing, never included in evaluation."
+}

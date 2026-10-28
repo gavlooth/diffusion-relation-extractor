@@ -1,0 +1,41 @@
+{
+  "model_file": "tokenizer.model",
+  "vocab_size": 131072,
+  "model_sha256": "84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907",
+  "vocab_sha256": "379c7b50ecd492177e6b3a65ecc29924f3f002cc2c4131d8782e5ee24bf6360c",
+  "special_tokens": [
+    "<unk>",
+    "<bos>",
+    "<eos>",
+    "<pad>",
+    "<doc>"
+  ],
+  "spm_train_flags": [
+    "--input=/home/christos/data/dre/tokenizer/tokenizer-nfc-10m.txt",
+    "--model_type=unigram",
+    "--byte_fallback=true",
+    "--normalization_rule_name=identity",
+    "--remove_extra_whitespaces=false",
+    "--add_dummy_prefix=false",
+    "--vocab_size=131072",
+    "--character_coverage=0.9995",
+    "--unk_id=0",
+    "--bos_id=1",
+    "--eos_id=2",
+    "--pad_id=3",
+    "--unk_piece=<unk>",
+    "--bos_piece=<bos>",
+    "--eos_piece=<eos>",
+    "--pad_piece=<pad>",
+    "--control_symbols=<doc>",
+    "--hard_vocab_limit=true",
+    "--allow_whitespace_only_pieces=true",
+    "--split_by_unicode_script=true",
+    "--split_by_whitespace=true",
+    "--input_sentence_size=0",
+    "--shuffle_input_sentence=false",
+    "--seed_sentencepiece_size=4000000",
+    "--max_sentence_length=16384",
+    "--num_threads=12"
+  ]
+}

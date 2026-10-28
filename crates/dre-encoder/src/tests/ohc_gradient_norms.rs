@@ -24,14 +24,13 @@ fn single_stream(
     for (stage, norm) in encoder.backbone.stages.iter().zip(norms) {
         let work = norm.forward(x.clone());
         if let crate::StageOperator::LocalGlobalRelaySparse(operator) = &stage.operator {
-            let (source_update, relay_update) = operator.forward(work, relays, layout);
+            let (source_update, relay_update) = operator.forward(work, relays.clone(), layout);
             x = x + source_update;
-            relays = relay_update;
+            if let Some(update) = relay_update { relays = update; }
         } else {
             x = x.clone() + stage.operator.forward(work, layout);
         }
     }
-    x = x + relays.sum().reshape([1, 1, 1]);
     final_norm.forward(x)
 }
 

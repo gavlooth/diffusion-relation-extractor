@@ -41,7 +41,7 @@ fn fixture() -> (RelationExtractorConfig,SlotPlan,RelationTargets,Vec<f32>,Vec<f
     let promoted=|values:Vec<f32>|values.into_iter().map(f64::from).collect();
     let parameters=Parameters {
         local:promoted(vec![0.1,-0.2,0.3,-0.4,0.2,0.1]),bias:promoted(vec![0.02,-0.03,0.04]),
-        pair:promoted(vec![0.1,-0.2,0.3,0.4,0.1,-0.3,-0.2,0.5,0.2]),rules:promoted(vec![0.05,-0.07,0.09,0.11]),
+        pair:promoted(vec![0.1,-0.2,0.3,0.4,0.1,-0.3,-0.2,0.5,0.2]),rules:promoted(vec![-0.07,0.09,0.11]),
     };
     (config,plan,targets,context,proposal,parameters)
 }
@@ -52,7 +52,7 @@ fn model(device:&Device,p:&Parameters)->EnergyGuidance {
     model.local.weight=Param::from_tensor(Tensor::from_data(TensorData::new(values(&p.local),[2,3]),device));
     model.local.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(values(&p.bias),[3]),device)));
     model.interaction.weight=Param::from_tensor(Tensor::from_data(TensorData::new(values(&p.pair),[3,3]),device));
-    model.rule_weights=Param::from_tensor(Tensor::from_data(TensorData::new(values(&p.rules),[4]),device));
+    model.rule_weights=Param::from_tensor(Tensor::from_data(TensorData::new(values(&p.rules),[3]),device));
     model
 }
 fn host<const D:usize>(tensor:Tensor<D>)->Vec<f64> {
@@ -117,7 +117,7 @@ fn reference_graphs(plan:&SlotPlan,targets:&RelationTargets,proposal:&[f32],rngs
 fn reference_energies(plan:&SlotPlan,x:&[f64],z:&[f64],p:&Parameters)->Vec<f64> {
     let labels=3;let width=2;let m=plan.slots_per_row();
     document_flats(plan).iter().map(|flats| {
-        let mut energy=0.0;let mut features=[0.0;4];
+        let mut energy=0.0;let mut features=[0.0;3];
         for (offset,&i) in flats.iter().enumerate() {
             for r in 0..labels {
                 let local=p.bias[r]+(0..width).map(|h|x[i*width+h]*p.local[h*labels+r]).sum::<f64>();
@@ -131,10 +131,10 @@ fn reference_energies(plan:&SlotPlan,x:&[f64],z:&[f64],p:&Parameters)->Vec<f64> 
                         energy+=z[i*labels+r]*0.5*(p.pair[r*labels+q]+p.pair[q*labels+r])*z[j*labels+q];
                     }}
                 }
-                if left.subject==right.object&&left.object==right.subject {features[1]+=z[i*labels+1]*z[j*labels+1];}
+                if left.subject==right.object&&left.object==right.subject {features[0]+=z[i*labels+1]*z[j*labels+1];}
                 if left.subject==right.subject {
-                    features[2]+=z[i*labels+1]*z[j*labels+2]+z[i*labels+2]*z[j*labels+1];
-                    if left.object!=right.object {features[3]+=z[i*labels+1]*z[j*labels+1];}
+                    features[1]+=z[i*labels+1]*z[j*labels+2]+z[i*labels+2]*z[j*labels+1];
+                    if left.object!=right.object {features[2]+=z[i*labels+1]*z[j*labels+1];}
                 }
             }
         }
@@ -186,6 +186,8 @@ fn exp004_batched_energy_matches_independent_document_values_gradients_and_rng()
     close(&host(model.rule_weights.val().grad(&gradients).unwrap()),&finite_difference(&p.rules,|values| {
         let mut changed=p.clone();changed.rules=values.to_vec();objective(&changed,&promoted)
     }));
+    assert!(host(model.rule_weights.val().grad(&gradients).unwrap()).iter().all(|value|value.abs()>1e-8),
+        "every retained structural coefficient must have real ranking supervision");
     assert!(proposal_tensor.grad(&gradients).is_none(),"proposal context must stay detached");
     let context_gradient=host(context.grad(&gradients).unwrap());
     for flat in &document_flats(&plan)[1] {assert_eq!(&context_gradient[flat*2..(flat+1)*2],&[0.0,0.0]);}
@@ -213,18 +215,23 @@ fn exp004_batched_energy_unknown_only_is_constant_zero_without_parameter_gradien
 }
 
 #[test]
-fn exp004_projected_categorical_energy_reuses_local_scores_with_changed_final_topology() {
-    let (_,plan,_,x,_,p)=fixture();let device=Device::ndarray();let model=model(&device,&p);
+fn energy_disabled_rank_is_constant_zero_without_parameter_gradients_or_rng_draws(){
+    let (mut config,plan,targets,x,proposal,p)=fixture();config.guidance.energy_enabled=false;
+    let device=Device::ndarray().autodiff();let model=model(&device,&p);
     let [b,m]=[plan.batch(),plan.slots_per_row()];
-    let context=Tensor::from_data(TensorData::new(x,[b,m,2]),&device);
-    let local=model.local.forward(context.clone());
-    let mut resolved=vec![None;b*m];
-    for (row,slots) in plan.rows().iter().enumerate() {for (query,slot) in slots.iter().enumerate() {
-        resolved[row*m+query]=Some((slot.subject%2,slot.object%2));
-    }}
-    let topology=EnergyTopology::from_resolved_pairs(&plan,&resolved,&device);
-    let first=(0..b*m).map(|i|i%3).collect::<Vec<_>>();let second=(0..b*m).map(|i|(i+1)%3).collect::<Vec<_>>();
-    let candidates=[first.as_slice(),second.as_slice()];let counts=vec![vec![[0;4];topology.documents.len()];2];
-    assert_eq!(model.discrete_energies_projected(&local,&candidates,&topology,&counts),
-        model.discrete_energies(context,&candidates,&topology,&counts));
+    let context=Tensor::<3>::from_data(TensorData::new(x,[b,m,2]),&device).require_grad();
+    let proposal=Tensor::<3>::from_data(TensorData::new(proposal,[b,m,3]),&device).require_grad();
+    let mut actual_rngs=rngs();let mut expected_rngs=actual_rngs.clone();
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
+    let loss=energy_training_losses(&model,&config,model.local.forward(context.clone()),&plan,&domains,&targets,proposal.clone(),&mut actual_rngs).unwrap();
+    assert_eq!(host(loss.clone()),vec![0.0;3]);assert!(!loss.is_tracked());
+    for (actual,expected) in actual_rngs.iter_mut().zip(&mut expected_rngs){assert_eq!(actual.random::<u64>(),expected.random::<u64>());}
+    let anchor=Tensor::<1>::ones([1],&device).require_grad();
+    let gradients=(loss.sum()+anchor.sum()).backward();
+    assert!(model.local.weight.val().grad(&gradients).is_none());
+    assert!(model.local.bias.as_ref().unwrap().val().grad(&gradients).is_none());
+    assert!(model.interaction.weight.val().grad(&gradients).is_none());
+    assert!(model.rule_weights.val().grad(&gradients).is_none());
+    assert!(context.grad(&gradients).is_none());assert!(proposal.grad(&gradients).is_none());
 }
+

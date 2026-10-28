@@ -10,7 +10,7 @@
 //! offsets of the input. Without `--entities`, learned relation queries resolve boundaries in the source.
 //! The spec §9 JSON goes to stdout; `--report FILE` writes the verification report (per-step source and token-id
 //! checks, every candidate slot's distribution).
-//! `--energy on|off` enables or disables energy-guided refinement.
+//! `--energy on|off` enables or disables learned energy features used by Fact selection.
 //! `--entity-facts` supplies optional trusted canonical IDs and complete known-type closures.
 //! `--schema` selects the exact native output task. It may be omitted only when the bundle records a default;
 //! `--namespace` selects calibration independently and never supplies an output schema.
