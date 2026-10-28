@@ -1,3 +1,200 @@
+# Source mixer replacement: prepared v10 bidirectional KronLSTM + HOLA
+
+**PREPARED, not launched.** Native v10 schedules use `K`
+(`OperatorKind::KronHola`, `StageOperator::KronHolaBidir`), not `D`; there is no
+native GDN runtime alias. The old `dre-gdn2` sources are not the active mixer.
+Current native-v9 training at `ba30ca3e337f28f8a5f2ad5eefebafffa434d240` remains
+untouched: no restart, live binary swap or checkpoint mutation is authorized.
+This existing reference URL retains the replacement contract and the frozen old
+GDN-2 note below, not two interchangeable runtime architectures.
+
+## Sources and verification status
+
+- KronLSTM: <https://arxiv.org/abs/2610.26834>, especially Eq. (10).
+- HOLA: <https://arxiv.org/abs/2607.02303>.
+- Reusable Burn/CubeCL code: exact `delta-block-lm` commit
+  `6231ba0ae9be3320fbe84b7888eed3b6fed6bc44`, including learned affine gate
+  offsets from ancestor `880d61832bebeee502dc4b67cbce6d91942122ba`.
+  Relevant source is `crates/mixers/src/{lib,normalization,reference,hola,cache_reference}.rs`
+  plus the pinned kernels, not the mutable default workspace or LM composition.
+
+The preferred source received static review, **not completed numerical
+certification**. Earlier gate-bias checks predate its normalization/readout/init
+corrections and cannot certify this revision. The focused gates below remain
+parent-owned integration work; no new numerical, F1 or deployment result is
+claimed. Delta is a code source, not a learned-tensor donor.
+
+## Native shape and exact layer ordering
+
+Native width is 512, with **four heads in each direction**, key width 32,
+value width 64 and convolution width four. Forward and reverse own independent
+projections, convolution taps, recurrent states, cache norms, sinks and blends.
+For a directional document, `raw_q/raw_k/raw_v` are projected, causally
+convolved and SiLU-activated features. Recurrent inputs and update are:
+
+```text
+q = raw_q / max(||raw_q||₂, 1e-12)
+k = raw_k / max(||raw_k||₂, 1e-12)
+v = raw_v / max(||raw_v||₂, 1e-12)
+alpha = exp(-exp(decay_scale) * softplus(W_decay x + decay_bias))
+beta = sigmoid(W_erase x + b_erase)        # scalar per head
+c = sigmoid(W_write x + b_write)           # scalar per head
+S_bar = diag(alpha) S_prev
+z = c - beta * kᵀ S_bar v
+S = S_bar + z k vᵀ
+hidden = Sᵀ q / sqrt(32)
+surprise = ||z k vᵀ||_F
+```
+
+The scan owns the recurrent query scale **exactly once**. Squared L2 norm is
+floored at `1e-24` before sqrt, not offset by additive epsilon; this avoids a
+zero-vector sqrt adjoint singularity. State is zero at each document start.
+Padding emits zero and never advances state.
+
+HOLA uses **separate learned RMSNorms of pre-floor `raw_q/raw_k`** and stores
+**original pre-floor `raw_v`**, not recurrent-normalized values. Its exact read
+is softmax over eligible `q_cache·k_cache/sqrt(32)` logits and one learned
+per-head sink logit with exactly zero value. The active Kron update Frobenius
+surprise selects top-capacity memory; ties choose earlier directional source
+positions. Selection is discrete; selected original K/V, read norms, sink and
+blend retain their appropriate gradients.
+
+```text
+mixed = hidden + sigmoid(cache.gate) * exact_read
+finished = RMSNorm_64(mixed * sigmoid(W_output_gate x + b_output_gate))
+output = [finished_forward ; realign(finished_reverse)] W_output
+```
+
+The sigmoid affine output gate precedes value-head RMSNorm. Concatenating
+256+256 then applying one 512→512 projection equals summing two directional
+projections, without two redundant width-512 intermediate outputs. Invalid
+positions are selected to zero before projections/convolutions and after output;
+arithmetic `NaN * 0` is not a masking contract. Recurrent/cache arithmetic stays FP32.
+
+## Ordinary bidirectional document visibility
+
+Reverse **each packed document independently before convolution, scan and
+HOLA**, then realign its finished features. Reversing an entire packed row would
+change membership and is not implemented. Both directions reset within the same
+document ranges; neither reads another document or padding.
+
+| Setting | Native default | Meaning |
+| --- | ---: | --- |
+| `numerical_tile` | 16 | Kernel/replay execution tile only |
+| `cache_capacity` | 64 | Retained original source KV positions per head/direction |
+| `local_span` | 256 | Logical HOLA chunk length |
+
+These settings are independent. Logical chunks begin at document-relative
+directional position zero, not a packed-row offset. A query sees top-surprise
+memory from earlier completed logical chunks plus causal positions (including
+itself) in the current logical chunk. A numerical tile boundary cannot truncate
+that prefix to 16. The immutable plan contains document/chunk topology only;
+directions select independently from their own surprise and source features.
+
+This is ordinary whole-known-source encoding, **not** the donor LM separate
+SBD noisy-token/frozen-prefix recurrence. No annotation, predicted label or
+refinement guess enters HOLA. Earlier bidirectional source layers can already
+incorporate the whole document: the network as a whole is not causal.
+
+## Initialization, names and explicit import
+
+Input projection weights and convolution taps use `Normal(0,.02)`. Learned
+erase/write biases start at zero. Output-gate weights start at zero and learned
+biases at 3. HOLA RMS gains start at one, blend logits at -4 and sinks at zero.
+`decay_scale=log(U(0,16))`; dt is log-uniform on [.001,.1] and mapped through
+inverse softplus into `decay_bias`. Shared residual output initialization is
+`Normal(0,.02/sqrt(2*encoder_depth))`. The encoder passes its **actual schedule
+length**, including 15 for A4 and 20 for grown A5, not a fixed donor LM depth.
+
+Native schedules are `LWNKFHWNKFHWNKF` and `LWNKFHWNKFKHHWNKFKHF`. Native names
+are `OperatorKind::KronHola`, block descriptor `KronHolaBidir` and shared config
+`kron_hola`. Old `Gdn2`, `gdn2`, `scan` and `checkpoint_interval` are not runtime
+compatibility switches. Non-mixer names and initialization order remain stable.
+The terminal hybrid stage retains source projections/relay K/V, while its unused
+relay Q/O parameters stay removed.
+
+V10 model identity is
+`multilingual_diffusion_relation_extractor_exp004_a5_kron_hola_v10`, output
+`learned_output_heads_v10`, mixer `kron_hola_bidirectional_clean_source_v1`.
+The live full-policy-sum commitment identity remains
+`learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`.
+No measured-common-time/H*993 objective is introduced. WNet J4, compact Lngram,
+the extraction-specific oHC wrapper and user-overridden K64/AdamW/no EM remain.
+
+A5 old prefixes are `encoder.backbone.stages.{i}.operator.Gdn2.` and new prefixes
+`encoder.backbone.stages.{i}.operator.KronHolaBidir.` at indices `[3,8,10,15,17]`.
+**Every mixer leaf and optimizer state is fresh; transfer is NONE.**
+Shape-compatible old projections alone do not justify transfer. Directional leaves:
+
+| Relative parameter, under each of `forward` and `reverse` | Native shape |
+| --- | --- |
+| `q.weight`, `k.weight`, `decay.weight` | [512,128] each |
+| `v.weight`, `output_gate.weight` | [512,256] each |
+| `erase.weight`, `write.weight` | [512,4] each |
+| `erase.bias`, `write.bias` | [4] each |
+| `output_gate.bias` | [256] |
+| `q_conv`, `k_conv` | [4,128] each |
+| `v_conv` | [4,256] |
+| `decay_scale` | [4] |
+| `decay_bias` | [128] |
+| `norm.gamma` | [64] |
+| `cache.q_norm.gamma`, `cache.k_norm.gamma` | [32] each |
+| `cache.gate`, `cache.sink` | [4] each |
+
+One shared `output.weight:[512,512]` has no bias. No old low-rank decay/output
+hidden projection or GDN-specific per-key/per-value erase/write gate remains.
+
+One extended explicit immutable live-ba30 **v9→v10** import classifies exact
+copy, drop, row subset and fresh state. It retains every otherwise unchanged
+non-mixer tensor/ID/moment/clock exactly, except the declared circuit/terminal
+drops, Fact/energy row subsets and fresh shared-circuit transition/group gate.
+The v9 donor already has selected-label inputs; append no rows. New IDs are
+disjoint from every source ID and Adam starts lazy zero/time0. Preserve loader,
+data/RNG/history, step/token clocks, effective retained LR and saved Lngram
+optimizer profile; clear invalid calibration/selection/quality state. See the
+[complete circuit/import contract](joint_circuit.md#extended-explicit-v9-to-v10-import-contract).
+There is no intermediate v6 import, shape-based GDN conversion, function-
+preservation promise or equivalent-F1 claim. Ordinary v9 native resume is rejected.
+
+## Focused parent acceptance gates — pending, not results
+
+`dre-kron-hola/src/layer_reference.rs` contains independent plain-f64 projection,
+convolution, floor normalization, scalar Kron recurrence, document-relative
+surprise selection, exact attention, affine gates, RMS and bidirectional
+realignment. It does not call production scan/cache helpers. Whole-layer gates
+compare outputs and directional input/parameter finite differences, including
+both directions cache norms, blend/sink, affine biases, convolution and output.
+Additional cases cover tiny/zero floor VJPs, dirty padding, packed/separate
+caches and logical256 visibility across numerical16 boundaries.
+
+Focused filters for the parent after the single integrated build:
+
+```text
+cargo test -p dre-kron-hola --features cpu-oracle kron_hola_
+cargo test -p dre-kron-hola --features cpu-oracle kron_floor_
+cargo test -p dre-encoder kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_cpu
+DRE_TEST_GPU=1 cargo test -p dre-kron-hola kron_hola_whole_layer_f64_forward_and_gradients_gpu -- --ignored
+DRE_TEST_GPU=1 cargo test -p dre-encoder kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_gpu -- --ignored
+```
+
+The actual A5 gate retains oHC/wavelet/Lngram/banks/relay paths, compares packed
+and separate banks, checks neighboring-document isolation/source-ID immutability
+and live forward/reverse cache gradients. Formula-based parameter inventories
+retain terminal source-only and trainability boundaries, without incidental
+hardcoded total-count pins. Independent references/gate source are not evidence
+of execution; numerical, real update/import and regression acceptance belong to
+parent integration, and trained quality/resource admission remain separate.
+
+## Frozen historical GDN-2 note
+
+The following note is preserved verbatim from the pre-replacement repair snapshot.
+All “current”, “native”, v9 cutover, defaults, gates and measurements inside it
+refer only to that historical GDN-2 source. They are **not** v10 runtime policy,
+a certification of Kron/HOLA or a statement about the live ba30 trainer.
+
+<details>
+<summary>Historical GDN-2 equations, repairs and recorded backend results</summary>
+
 # Gated DeltaNet-2 reference
 
 ## Sources
@@ -151,3 +348,5 @@ Observed Spark Xid counts and outcomes:
 - The production `SwiGluStage` experiment with `Device::flush()` timed out after stage 4 and was followed by count 14. Replacing it with `Device::sync()` also timed out; the subsequent count was 15. A later all-sync manual variant timed out after stage 4, with count 15→16. The earlier all-sync probe had passed once, so that outcome was not repeatable. The monotone sync-removal search was stopped because even the all-sync manual variant no longer reproduced a pass.
 
 These observations do not isolate a faulty GDN-2 write or a single slow GDN-2 dispatch. The no-GDN-2 control passes, full Fusion logging changes the result, and repeated all-sync behavior is inconsistent. Together with Xid 109 and concurrent llama services on the Spark, the current diagnosis is a GB10 Vulkan driver/firmware scheduling issue, not a demonstrated GDN-2 correctness defect. No synchronization workaround is retained in the encoder.
+
+</details>
