@@ -1,6 +1,13 @@
 //! Consumer tests on the real recurrent denoiser, exact posterior and sampled actions.
 use super::*;
 
+struct NoParameterGradients<'a>(&'a burn::tensor::Gradients);
+impl ModuleVisitor for NoParameterGradients<'_> {
+    fn visit_float<const D:usize>(&mut self,parameter:&Param<Tensor<D>>) {
+        assert!(parameter.val().grad(self.0).is_none(),"no optimizer entry for an unsupervised action parameter");
+    }
+}
+
 fn linear_action_feature(model:&mut AnnotationDenoiser,spans:bool,feature:usize,scale:f32,offset:f32,decision_bias:f32,device:&Device) {
     let input=model.refinement_actions.projection.weight.dims()[0];
     let mut weights=vec![0.0;input*32];weights[feature*32]=scale;
@@ -90,10 +97,10 @@ fn actual_sampled_action_objective_has_gradients_and_unknown_documents_are_maske
     let records=episode.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
     let loss=crate::refinement_action::trajectory_loss(&records,&f.plan,&targets,&episode.commit,0.01,0.5);
     assert_eq!(loss.known_documents,0);assert_eq!(host(&(loss.policy.clone()+loss.baseline.clone())),vec![0.0]);
-    let gradients=(loss.policy+loss.baseline).backward();
-    for parameter in [&f.model.refinement_actions.relation.weight,&f.model.refinement_actions.relation_baseline.weight] {
-        assert!(parameter.val().grad(&gradients).is_none_or(|gradient|host(&gradient).iter().all(|&value|value==0.0)));
-    }
+    assert!(!loss.policy.is_require_grad()&&!loss.baseline.is_require_grad());
+    let supervised_anchor=Tensor::<1>::ones([1],&device).require_grad();
+    let gradients=(loss.policy+loss.baseline+supervised_anchor).backward();
+    f.model.refinement_actions.visit(&mut NoParameterGradients(&gradients));
 }
 
 #[test]
@@ -404,10 +411,10 @@ fn action_terminal_cap_outcomes_have_no_policy_or_baseline_gradient_cpu() {
         let component=&loss.return_components[0];
         assert_eq!(component.eligible_decision_count,0);assert_eq!(component.cost,0.25);
         assert_eq!(component.penalty,0.0025);assert_eq!(component.net,0.8-0.0025);
-        let gradients=(loss.policy+loss.baseline).backward();
-        let mut visitor=Gradients {gradients:&gradients,values:Vec::new()};model.visit(&mut visitor);
-        assert!(visitor.values.iter().flatten().all(|&value|value==0.0),
-            "both cap outcomes have the same forced finish and must carry zero action gradient");
+        assert!(!loss.policy.is_require_grad()&&!loss.baseline.is_require_grad());
+        let supervised_anchor=Tensor::<1>::ones([1],&device).require_grad();
+        let gradients=(loss.policy+loss.baseline+supervised_anchor).backward();
+        model.visit(&mut NoParameterGradients(&gradients));
     }
 }
 

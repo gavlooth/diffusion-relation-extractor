@@ -6,41 +6,12 @@ use crate::{SlotPlan,training::RelationTargets};
 
 pub const SUMMARY_WIDTH:usize=12;
 const ACTION_HIDDEN:usize=32;
-/// Fixed document-scale reference, not a hard limit on supplied entity banks.
-pub const REFERENCE_DECISIONS_PER_CALL:usize=1+32*31;
-
-/// Synchronized wall-clock execution measurement in seconds. Burn's device sync
-/// drains the calling fusion stream before waiting, so this includes deferred
-/// device work as well as host work between the two boundaries. No RNG is read.
-/// The initial drain is outside the interval; backward/optimizer work is excluded.
-pub struct ExecutionTimer(std::time::Instant);
-impl ExecutionTimer {
-    pub fn start(device:&Device)->Self {
-        device.sync().expect("trajectory cost start synchronization");
-        Self(std::time::Instant::now())
-    }
-    pub fn finish(self,device:&Device)->f64 {
-        device.sync().expect("trajectory cost finish synchronization");
-        let actual=self.0.elapsed().as_secs_f64();
-        DIAGNOSTIC_EXECUTION.with(|trace| {
-            let mut trace=trace.borrow_mut();
-            let Some(trace)=trace.as_mut() else{return actual;};
-            let index=trace.captured.measured_seconds.len();
-            let charged=trace.replay.as_ref().map_or(actual,|replay|
-                *replay.charged_seconds.get(index).expect("diagnostic execution interval count"));
-            trace.captured.measured_seconds.push(actual);
-            trace.captured.charged_seconds.push(charged);
-            charged
-        })
-    }
-}
 
 std::thread_local! {
     // Only the explicit, fixed-weight diagnostic closure may select the historical
     // graph. Production never reads this from configuration, checkpoints or env.
     static DIAGNOSTIC_ORIGINAL:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
     static DIAGNOSTIC_TRAJECTORY:std::cell::RefCell<Option<Vec<DiagnosticActionDecision>>>=const {std::cell::RefCell::new(None)};
-    static DIAGNOSTIC_EXECUTION:std::cell::RefCell<Option<DiagnosticExecutionState>>=const {std::cell::RefCell::new(None)};
 }
 
 /// Exact host decisions in execution order, used to reject unmatched diagnostic pairs.
@@ -49,46 +20,6 @@ std::thread_local! {
 pub struct DiagnosticActionDecision {
     pub owners:Vec<(usize,usize)>,pub queries:Vec<Option<usize>>,
     pub selected:Vec<bool>,pub forced:Vec<bool>,pub eligible:Vec<bool>,pub at_cap:bool,
-}
-
-/// Explicit fixed-weight diagnostic capture/replay, never a production cost source.
-/// A replay still times the real execution but charges the first run's measured
-/// intervals. It is accepted only for identical proposals, actions and boundaries.
-#[doc(hidden)]
-#[derive(Debug,Clone,Default,PartialEq,serde::Serialize)]
-pub struct DiagnosticExecutionCosts {
-    pub measured_seconds:Vec<f64>,pub charged_seconds:Vec<f64>,
-    pub actions:Vec<DiagnosticActionDecision>,pub proposals:Vec<Vec<i32>>,
-}
-struct DiagnosticExecutionState {
-    replay:Option<DiagnosticExecutionCosts>,captured:DiagnosticExecutionCosts,
-}
-
-#[doc(hidden)]
-pub fn diagnostic_execution_costs<T>(replay:Option<&DiagnosticExecutionCosts>,forward:impl FnOnce()->T)->(T,DiagnosticExecutionCosts) {
-    struct Restore(Option<DiagnosticExecutionState>);
-    impl Drop for Restore {
-        fn drop(&mut self) {DIAGNOSTIC_EXECUTION.with(|trace|{trace.replace(self.0.take());});}
-    }
-    let _restore=Restore(DIAGNOSTIC_EXECUTION.with(|trace|trace.replace(Some(DiagnosticExecutionState {
-        replay:replay.cloned(),captured:DiagnosticExecutionCosts::default(),
-    }))));
-    let result=forward();
-    let captured=DIAGNOSTIC_EXECUTION.with(|trace|trace.take().expect("diagnostic cost trace").captured);
-    if let Some(replay)=replay {
-        assert_eq!(captured.charged_seconds.len(),replay.charged_seconds.len(),"diagnostic execution interval count");
-        assert_eq!(captured.actions,replay.actions,"diagnostic action trajectory changed");
-        assert_eq!(captured.proposals,replay.proposals,"diagnostic joint proposals changed");
-    }
-    (result,captured)
-}
-
-pub(crate) fn diagnostic_proposals(values:&Tensor<3,Int>) {
-    DIAGNOSTIC_EXECUTION.with(|trace| {
-        if let Some(trace)=trace.borrow_mut().as_mut() {
-            trace.captured.proposals.push(values.clone().to_data().try_to_vec_as::<i32>().expect("diagnostic joint proposals"));
-        }
-    });
 }
 
 /// Capture a fixed-weight diagnostic forward, optionally using the original
@@ -144,29 +75,10 @@ pub struct ActionRecord {
     pub owners:Vec<(usize,usize)>,pub queries:Vec<Option<usize>>,
     pub selected:Vec<bool>,pub forced:Vec<bool>,pub eligible:Vec<bool>,
     pub executed_rows:usize,pub padded_rows:usize,
-    /// Measured execution seconds allocated to these logical owners, never a FLOP proxy.
-    pub costs:Vec<f64>,
+    pub costs:Vec<f32>,
     pub at_cap:bool,
 }
 impl ActionRecord {
-    /// Attribute the entire padded physical execution to its live logical documents.
-    /// Equal document shares include inactive query/token padding and launch overhead;
-    /// distributing a share among its action rows does not change its total cost.
-    pub fn add_shared_seconds(&mut self,seconds:f64) {
-        assert!(seconds.is_finite()&&seconds>=0.0);
-        let mut rows=std::collections::BTreeMap::<(usize,usize),Vec<usize>>::new();
-        for (index,&owner) in self.owners.iter().enumerate() {
-            if self.eligible[index] {rows.entry(owner).or_default().push(index);}
-        }
-        if rows.is_empty() {
-            for (index,&owner) in self.owners.iter().enumerate() {rows.entry(owner).or_default().push(index);}
-        }
-        let documents=rows.len();
-        for indices in rows.values() {
-            let share=seconds/(documents*indices.len()) as f64;
-            for &index in indices {self.costs[index]+=share;}
-        }
-    }
     pub fn slot_view(&self,row:usize,queries:std::ops::Range<usize>)->Self {
         let indices=self.owners.iter().zip(&self.queries).enumerate().filter(|(_,((owner,_),query))|
             *owner==row&&query.is_none_or(|query|queries.contains(&query))).map(|(index,_)|index).collect::<Vec<_>>();
@@ -262,27 +174,28 @@ pub fn decide(actions:&RefinementActions,hidden:&Tensor<3>,relation:&Tensor<3>,t
                 forced:forced.clone(),eligible:eligible.clone(),at_cap});
         }
     });
-    DIAGNOSTIC_EXECUTION.with(|trace| {
-        if let Some(trace)=trace.borrow_mut().as_mut() {
-            trace.captured.actions.push(DiagnosticActionDecision {owners:owners.clone(),queries:queries.clone(),selected:selected.clone(),
-                forced:forced.clone(),eligible:eligible.clone(),at_cap});
-        }
-    });
     let mask=action_for_query.iter().map(|index|index.is_some_and(|index|eligible[index]&&(selected[index]||at_cap))).collect::<Vec<_>>();
     let executed_rows=eligible_host.iter().filter(|&&active|active).count();
-    // The scheduler measures the actual padded forward/transition around this
-    // decision. A bare decision has not executed that interval and costs zero.
-    let costs=vec![0.0;owners.len()];
+    let action_count=eligible.iter().filter(|&&active|active).count().max(1);
+    // Dimension-weighted execution estimate, not measured wall time: account for
+    // four source reads, query projections, relation output and this small scorer.
+    // One launch counts as one extra query. Units use the production reference
+    // T=512, H=512, R=942 over the declared 992-query, `horizon`-call budget.
+    let query_work=4.0*context.none as f64*h as f64+8.0*(h*h) as f64
+        +(h*r) as f64+((h+SUMMARY_WIDTH)*ACTION_HIDDEN) as f64;
+    let reference_work=4.0*512.0*512.0+8.0*512.0*512.0+512.0*942.0+(512.0+SUMMARY_WIDTH as f64)*ACTION_HIDDEN as f64;
+    let unit=((b*q+1) as f64*query_work/(action_count*992*horizon) as f64/reference_work) as f32;
+    let costs=eligible.iter().map(|&active|if active {unit}else{0.0}).collect();
     (Tensor::from_data(TensorData::new(mask,[b,q]),&device),ActionRecord {log_probability,baseline,owners,queries,selected,forced,eligible,
         executed_rows,padded_rows:b*q-executed_rows,costs,at_cap})
 }
 
 /// Host return decomposition, one entry per annotation-known logical owner.
-/// `cost` is allocated measured seconds for diagnostics; `policy_cost` is common
-/// physical-trajectory seconds, including other owners' padded-work externalities.
+/// Cost includes every eligible executed action, including forced cap completion;
+/// eligible_decision_count includes only eligible non-cap decisions used by the losses.
 #[derive(Debug,Clone,PartialEq)]
 pub struct ReturnComponents {
-    pub owner:(usize,usize),pub quality:f64,pub cost:f64,pub policy_cost:f64,pub penalty:f64,pub net:f64,
+    pub owner:(usize,usize),pub quality:f64,pub cost:f64,pub penalty:f64,pub net:f64,
     pub eligible_decision_count:usize,
 }
 
@@ -291,16 +204,17 @@ pub struct ActionLoss {
     pub return_components:Vec<ReturnComponents>,
 }
 
-/// REINFORCE for expected detached terminal quality minus measured seconds.
-/// Every owner's trajectory score sum has the same policy-independent reference
-/// divisor. Baseline regression alone uses the realized document mean. Callers
-/// apply the original logical-document denominator across physical splits.
+/// REINFORCE with a learned state baseline. The terminal return is detached and is
+/// computed on the exact sampled trajectory, never a later-call counterfactual.
+/// Policy scores sum over the owner's complete eligible non-cap trajectory;
+/// only baseline regression averages over those decisions. Callers apply the
+/// existing action-independent logical-document weight to both owner sums.
 /// At the terminal cap both sampled outcomes complete, so neither trains actions.
 pub fn trajectory_loss(records:&[ActionRecord],plan:&SlotPlan,targets:&RelationTargets,
-    committed:&crate::commitment::CommitState,horizon:usize,compute_weight:f64,baseline_weight:f64)->ActionLoss {
+    committed:&crate::commitment::CommitState,compute_weight:f64,baseline_weight:f64)->ActionLoss {
     let device=committed.values.device();
     let returns=terminal_returns(plan,targets,committed);
-    loss_with_returns(records,&returns,&std::collections::BTreeMap::new(),horizon,compute_weight,baseline_weight,&device)
+    loss_with_returns(records,&returns,compute_weight,baseline_weight,&device)
 }
 
 /// Approximate candidate-only weighted accuracy for synthetic query experiments.
@@ -320,59 +234,53 @@ pub fn terminal_returns(plan:&SlotPlan,targets:&RelationTargets,committed:&crate
     quality.into_iter().map(|(owner,(sum,count))|(owner,sum/count)).collect()
 }
 
-/// Known-owner score-function update for (sum known-owner quality - weight * total
-/// measured physical-trajectory seconds), scaled by horizon * (1 + 32*31).
-/// Unknown-owner trajectories are detached environment, not compute-only action
-/// supervision: this is not the full cost gradient through their shared parameters.
-/// Quality is source-isolated; every eligible known-owner score receives the
-/// COMMON total cost to retain mutual shared-work externalities.
-/// The fixed reference32 controls gradient scale, never actual bank capacity.
-/// Overhead contains measured bank/layout seconds not counted by the scheduler,
-/// including owners with no calls. Its allocation affects diagnostics only.
 pub fn loss_with_returns(records:&[ActionRecord],returns:&std::collections::BTreeMap<(usize,usize),f64>,
-    overhead_seconds:&std::collections::BTreeMap<(usize,usize),f64>,horizon:usize,
     compute_weight:f64,baseline_weight:f64,device:&Device)->ActionLoss {
-    assert!(horizon>0);
-    let reference=horizon as f64*REFERENCE_DECISIONS_PER_CALL as f64;
     let mut policy=Tensor::zeros([1],device);let mut baseline=Tensor::zeros([1],device);
+    let mut compute=0.0;
     let original=DIAGNOSTIC_ORIGINAL.get();
     let eligible=|record:&ActionRecord,index:usize|record.eligible[index]
         &&!record.at_cap
         &&returns.contains_key(&record.owners[index]);
-    let mut costs=overhead_seconds.clone();
+    let mut costs=std::collections::BTreeMap::<(usize,usize),f64>::new();
     let mut counts=std::collections::BTreeMap::<(usize,usize),usize>::new();
     for record in records {
-        assert_eq!(record.costs.len(),record.owners.len());
         for (index,&owner) in record.owners.iter().enumerate() {
-            *costs.entry(owner).or_default()+=record.costs[index];
+            if record.eligible[index] {
+                *costs.entry(owner).or_default()+=f64::from(record.costs[index]);
+                compute+=f64::from(record.costs[index]);
+            }
             if eligible(record,index) {*counts.entry(owner).or_default()+=1;}
         }
     }
-    assert!(costs.values().all(|seconds|seconds.is_finite()&&*seconds>=0.0));
-    let compute=costs.values().sum();
     let return_components=returns.iter().map(|(&owner,&quality)| {
-        let cost=costs.get(&owner).copied().unwrap_or(0.0);let penalty=compute_weight*compute;
-        ReturnComponents {owner,quality,cost,policy_cost:compute,penalty,net:quality-penalty,
+        let cost=costs.get(&owner).copied().unwrap_or(0.0);let penalty=compute_weight*cost;
+        ReturnComponents {owner,quality,cost,penalty,net:quality-penalty,
             eligible_decision_count:counts.get(&owner).copied().unwrap_or(0)}
     }).collect();
     for record in records {
         let n=record.owners.len();
-        // Zero-multiplying a tracked record would still create optimizer entries
-        // and allow AdamW decay/momentum on wholly unknown or forced-cap heads.
+        // Keep wholly unknown and forced-cap records outside the action graph:
+        // zero gradients could still create AdamW decay/momentum entries.
         if !(0..n).any(|index|eligible(record,index)) {continue;}
-        let mut target=Vec::with_capacity(n);let mut policy_weight=Vec::with_capacity(n);
+        let mut target=Vec::with_capacity(n);let mut policy_mask=Vec::with_capacity(n);
         let mut baseline_weighting=Vec::with_capacity(n);
         for (index,owner) in record.owners.iter().enumerate() {
-            target.push((returns.get(owner).copied().unwrap_or(0.0)-compute_weight*compute) as f32);
-            let live=eligible(record,index);
-            policy_weight.push(if live {if original {1.0}else{(1.0/reference) as f32}}else{0.0});
-            baseline_weighting.push(if live {if original {1.0}else{1.0/counts[owner] as f32}}else{0.0});
+            let cost=costs.get(owner).copied().unwrap_or(0.0);
+            target.push((returns.get(owner).copied().unwrap_or(0.0)-compute_weight*cost) as f32);
+            let active=eligible(record,index);
+            policy_mask.push(if active {1.0}else{0.0});
+            baseline_weighting.push(if active {
+                if original {1.0}else{1.0/counts[owner] as f32}
+            }else{0.0});
         }
         let target=Tensor::<1>::from_data(TensorData::new(target,[n]),device);
-        let policy_weight=Tensor::<1>::from_data(TensorData::new(policy_weight,[n]),device);
+        let policy_mask=Tensor::<1>::from_data(TensorData::new(policy_mask,[n]),device);
         let baseline_weighting=Tensor::<1>::from_data(TensorData::new(baseline_weighting,[n]),device);
         let detached=if device.is_autodiff(){record.baseline.clone().inner().autodiff()}else{record.baseline.clone()};
-        policy=policy-(record.log_probability.clone()*(target.clone()-detached)*policy_weight).sum();
+        // Dividing policy scores by the realized decision count biases the
+        // terminal-return gradient when actions change trajectory length.
+        policy=policy-(record.log_probability.clone()*(target.clone()-detached)*policy_mask).sum();
         baseline=baseline+((record.baseline.clone()-target).powf_scalar(2.0)*baseline_weighting).sum()*baseline_weight;
     }
     ActionLoss {policy,baseline,known_documents:returns.len(),compute,return_components}

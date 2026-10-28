@@ -401,7 +401,6 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         buffers.push(cache.evidence_end_keys.clone());
     });
     let mut shared_context:Option<SourcePointerContext>=None;
-    let mut action_records=Vec::new();let mut trajectory_returns=BTreeMap::new();
     for provided in [false,true] {
         let plan=if provided {&provided_plan} else {&source_plan};
         if plan.slot_count()==0 {continue;}
@@ -580,8 +579,8 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         for index in 0..4 {result.head_known[index]+=heads.known[index];result.head_positive[index]+=heads.positive[index];}
         result.supervised+=heads.known.iter().sum::<usize>();
         let action_documents=documents.iter().filter(|document|document.provided==provided).collect::<Vec<_>>();
-        trajectory_returns.extend(source_trajectory_returns(config,examples,&action_documents,plan,&context,&observed,&refinement.commit));
-        action_records.extend(refinement.rounds.iter().map(|round|round.actions.clone()));
+        let returns=source_trajectory_returns(config,examples,&action_documents,plan,&context,&observed,&refinement.commit);
+        add_action_loss(&mut result,&refinement,&returns,config,logical_documents);
         let loss_profile=profile::begin("joint_query_losses",mode_context);
         let objective=model.denoiser.joint_query_batch_loss(refinement,&context,&targets,&loss_documents,
             &config.schedule(),&mut rngs,SOURCE_BOUNDARY_LOSS_CHUNK);
@@ -601,16 +600,16 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
             profile::finish(energy_profile,|buffers|buffers.push(result.energy.clone()));
         }
     }
-    add_action_loss(&mut result,&action_records,&trajectory_returns,config,logical_documents);
     result.total=result.joint_nll.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
         +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
         +result.refinement_action.clone()+result.refinement_baseline.clone();
     Ok(result)
 }
 
-fn add_action_loss(result:&mut JointObjective,records:&[dre_relations::refinement_action::ActionRecord],
+fn add_action_loss(result:&mut JointObjective,refinement:&dre_relations::training::query_chain::QueryRefinement,
     returns:&BTreeMap<(usize,usize),f64>,config:&RelationExtractorConfig,logical_documents:usize) {
-    let loss=dre_relations::refinement_action::loss_with_returns(records,returns,&BTreeMap::new(),config.denoiser.refinement_steps,
+    let records=refinement.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
+    let loss=dre_relations::refinement_action::loss_with_returns(&records,returns,
         config.train.refinement_compute_weight,config.train.refinement_baseline_loss_weight,&result.total.device());
     let weight=config.train.refinement_action_loss_weight/logical_documents.max(1) as f64;
     result.refinement_action=result.refinement_action.clone()+loss.policy*weight;

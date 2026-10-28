@@ -99,7 +99,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     }).collect::<BTreeMap<_,_>>();
     let horizon=config.denoiser.refinement_steps;
     if horizon<2 {return Err("learned entity-bank extraction needs at least two available calls".into());}
-    let mut overhead_seconds=BTreeMap::new();
     let predicted_documents=documents.iter().filter(|document|!document.provided).cloned().collect::<Vec<_>>();
     let predicted_sources=source_documents.iter().filter(|source|predicted_documents.iter()
         .any(|document|source.row==document.row&&source.document==document.document)).copied().collect::<Vec<_>>();
@@ -136,7 +135,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         boundary_gold:&boundary,omitted_gold:&omitted,provided:false,profile_context:profile::Context::default()},None)?;
     add_heads(&mut result,heads,document_weight);
     phase("a5_span_learned_heads",device,||serde_json::json!({}));
-    let bank_timer=dre_relations::refinement_action::ExecutionTimer::start(device);
     let bank=match crate::mentions_first::predicted_bank(model,&layout,&context,source_documents,&predicted_decoded,&refinement.commit,
         horizon,&form_calls,config.mentions_first.max_predicted_entities) {
         Ok(bank)=>bank,
@@ -145,7 +143,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         },
         Err(error)=>return Err(error.to_string()),
     };
-    add_document_overhead(&mut overhead_seconds,&documents,false,bank_timer.finish(device));
     phase("a5_linking_predicted_bank",device,||serde_json::json!({"union_mentions_before_cap":bank.counts.union,
         "head_only_before_cap":bank.counts.head_only,"retained_only_before_cap":bank.counts.retained_only,
         "overlap_before_cap":bank.counts.overlap,"linked_entities_before_cap":bank.counts.linked_entities,
@@ -199,7 +196,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     };
     let gold_entities=documents.iter().filter(|document|document.provided).flat_map(|document|
         gold_entity_metadata(&examples[document.example],document.row,document.document)).collect();
-    let gold_timer=dre_relations::refinement_action::ExecutionTimer::start(device);
     let gold=match crate::mentions_first::provided_bank(model,&layout,&context,&source_documents,gold_entities) {
         Ok(gold)=>gold,
         Err(crate::mentions_first::MentionBankError::NonfiniteUtilities)=>{
@@ -207,7 +203,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         },
         Err(error)=>return Err(error.to_string()),
     };
-    add_document_overhead(&mut overhead_seconds,&documents,true,gold_timer.finish(device));
     let gold_identities=gold.selection.components.iter().zip(&gold.entities)
         .flat_map(|(group,entity)|std::iter::repeat_n(Some(entity.entity),group.mentions.len())).collect::<Vec<_>>();
     let gold_labels=gold.selection.components.iter().flat_map(|group| {
@@ -241,7 +236,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     let phase_banks=bank_documents.iter().enumerate().map(|(row,bank)|bank.iter().enumerate().map(|(document,entities)|
         if form_calls.get(&(row,document))==Some(&first_round) {entities.clone()}else{DocumentEntities::default()}).collect::<Vec<_>>()).collect::<Vec<_>>();
     for rows in pair_row_groups(&phase_banks) {
-        let transition_timer=dre_relations::refinement_action::ExecutionTimer::start(device);
         let form_calls=&form_calls;let phase_banks=&phase_banks;
         let source=rows.iter().enumerate().flat_map(|(row,&original)|documents.iter().filter(move |document|
             document.row==original&&form_calls.get(&(document.row,document.document))==Some(&first_round)
@@ -264,6 +258,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
             .cloned().map(move |mut entity| {entity.row=row;entity})).collect::<Vec<_>>();
         let context=context.for_rows_plan(&rows,&plan)?;
         let observed=bank_observations(&plan,&context,&supplied)?;
+        let targets=pair_targets(config,examples,&documents,&plan,&supplied,&mut result);
         if plan.slot_count()==0 {continue;}
         let slots=plan.tensors(device);let pairs=model.pairs.forward(context.h_final.clone(),&slots);
         let cache=cache.rows_view(&rows);
@@ -274,9 +269,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         let action_uniforms=refinement_rng::action_uniforms(examples,&documents,&plan,None,rng_seed,step,occurrence_offset,first_round,horizon,Some((&context,&observed)),device);
         let schemas=documents.iter().map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
         let domains=crate::schema_domain::relation_domains(config,&plan,&schemas,device)?;
-        let document_seconds=transition_timer.finish(device)/documents.len() as f64;
-        for document in &documents {*overhead_seconds.entry((rows[document.row],document.document)).or_default()+=document_seconds;}
-        let targets=pair_targets(config,examples,&documents,&plan,&supplied,&mut result);
         let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,
             context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
             config.no_relation_label(),RefinementWindow {first_round,end_round:horizon,spans_only:false},None)?;
@@ -316,7 +308,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         phase("a5_pair_batch_loss",device,||serde_json::json!({"source_rows":rows}));
     }
     }
-    let actions=dre_relations::refinement_action::loss_with_returns(&action_records,&trajectory_returns,&overhead_seconds,horizon,
+    let actions=dre_relations::refinement_action::loss_with_returns(&action_records,&trajectory_returns,
         config.train.refinement_compute_weight,config.train.refinement_baseline_loss_weight,device);
     result.refinement_action=actions.policy*(document_weight*config.train.refinement_action_loss_weight);
     result.refinement_baseline=actions.baseline*(document_weight*config.train.refinement_action_loss_weight);
@@ -327,20 +319,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         +result.refinement_action.clone()+result.refinement_baseline.clone();
     phase("a5_objective_total",device,||serde_json::json!({"slots":result.slots}));
     Ok(result)
-}
-
-
-/// Allocation is diagnostic only: every policy return is charged the common physical-trajectory total.
-fn add_document_overhead(costs:&mut BTreeMap<(usize,usize),f64>,documents:&[PackedDocument],provided_only:bool,seconds:f64) {
-    let provided_count=if provided_only {documents.iter().filter(|document|document.provided).count()}else{0};
-    let provided=provided_count>0;
-    let count=if provided {provided_count}else{documents.len()};
-    if count==0 {return;}
-    let share=seconds/count as f64;
-    // Empty supplied-bank work still ran; allocate it across physical owners rather than losing it.
-    for document in documents.iter().filter(|document|!provided||document.provided) {
-        *costs.entry((document.row,document.document)).or_default()+=share;
-    }
 }
 
 fn gold_entity_metadata(example:&ProductionExample,row:usize,document:usize)->Vec<ProvidedEntity> {

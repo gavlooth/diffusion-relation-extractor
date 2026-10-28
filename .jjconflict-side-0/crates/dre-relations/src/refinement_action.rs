@@ -218,7 +218,7 @@ pub fn trajectory_loss(records:&[ActionRecord],plan:&SlotPlan,targets:&RelationT
 }
 
 /// Approximate candidate-only weighted accuracy for synthetic query experiments.
-/// Production uses full source-gold native F1 through `loss_with_returns` instead.
+/// Production uses a source-known candidate-quality surrogate through `loss_with_returns`.
 pub fn terminal_returns(plan:&SlotPlan,targets:&RelationTargets,committed:&crate::commitment::CommitState)
     ->std::collections::BTreeMap<(usize,usize),f64> {
     let q=plan.slots_per_row();
@@ -259,7 +259,10 @@ pub fn loss_with_returns(records:&[ActionRecord],returns:&std::collections::BTre
             eligible_decision_count:counts.get(&owner).copied().unwrap_or(0)}
     }).collect();
     for record in records {
-        let n=record.owners.len();if n==0 {continue;}
+        let n=record.owners.len();
+        // Keep wholly unknown and forced-cap records outside the action graph:
+        // zero gradients could still create AdamW decay/momentum entries.
+        if !(0..n).any(|index|eligible(record,index)) {continue;}
         let mut target=Vec::with_capacity(n);let mut policy_mask=Vec::with_capacity(n);
         let mut baseline_weighting=Vec::with_capacity(n);
         for (index,owner) in record.owners.iter().enumerate() {
