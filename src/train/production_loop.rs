@@ -1274,7 +1274,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let (mut accumulator,nonfinite_objective)=match attempted {
             super::production_recovery::AllocationAttempt::Complete(value)=>value,
             super::production_recovery::AllocationAttempt::Replan(mut event)=>{
-                allocation_recovery.release_failed_attempt(&model,&device)?;
+                allocation_recovery.release_failed_attempt(&device)?;
                 event["cuda_memory_before_attempt"]=json!(allocation_memory_before);
                 event["cuda_memory_after_cleanup"]=json!(super::production_recovery::allocation_memory_usage());
                 let journal=allocation_recovery.journal();

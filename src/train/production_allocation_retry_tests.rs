@@ -31,14 +31,14 @@ fn allocation_retry_child() {
     let root=PathBuf::from(root);
     let kind=std::env::var("DRE_ALLOCATION_RETRY_TEST_KIND").unwrap();
     let path=root.join(JOURNAL_FILE);
-    let recovery=AllocationRecovery::install(path.clone(),RecoveryJournal::default());
+    let device=Device::ndarray().autodiff();
+    let recovery=AllocationRecovery::install_for_device(path.clone(),RecoveryJournal::default(),&device);
     let examples=examples();
     let hash=batch_identity(&examples);
     let planned=vec![PlannedMicrobatch {placement:vec![(0..8).collect()],tokens:128,slots_per_row:64,oversized_document:false}];
     let mut plans=planned.clone();
     let limits=MicrobatchLimits {row_tokens:128,row_slots:64,max_padded_tokens:1024,max_padded_slots:1024,
         length_bucket:32,max_document_tokens:4096};
-    let device=Device::ndarray().autodiff();
     let model=LinearConfig::new(1,1).with_bias(false).with_initializer(Initializer::Constant {value:0.25}).init(&device);
     let mut optimizer=AdamWConfig::new().with_weight_decay(0.05).init();
     let before=weight(&model);
@@ -91,7 +91,7 @@ fn allocation_retry_child() {
                 assert_eq!(event["step"],7);
                 assert_eq!(weight(&model),before,"failed attempts cannot change parameters");
                 assert_eq!(optimizer.into_bytes().unwrap(),optimizer_before,"failed attempts cannot change AdamW");
-                recovery.release_failed_attempt(&model,&device).unwrap();
+                recovery.release_failed_attempt(&device).unwrap();
                 cleanups+=1;
                 let limit=recovery.batch_limit(&hash).unwrap();
                 assert_eq!(RecoveryJournal::read(Some(&path)).unwrap().batches[&hash],limit);
@@ -217,4 +217,102 @@ fn allocation_retry_loader_snapshots_keep_new_limits_across_prefetched_batches_c
     let restored=Loader::restore(config,&ontology,snapshot).unwrap();
     assert_eq!(restored.snapshot().allocation_recovery,journal,"a relocated checkpoint needs no external journal for known limits");
     drop(restored);fs::remove_dir_all(root).unwrap();
+}
+
+/// Exercises the production (fresh-process) policy with real CPU gradients, without
+/// creating a CUDA context. Every child has a new accumulator and reads the durable plan.
+#[test]
+fn fresh_process_allocation_child() {
+    let Some(root)=std::env::var_os("DRE_FRESH_ALLOCATION_TEST_ROOT") else {return;};
+    let root=PathBuf::from(root);
+    let kind=std::env::var("DRE_FRESH_ALLOCATION_TEST_KIND").unwrap();
+    let path=root.join(JOURNAL_FILE);
+    let recovery=AllocationRecovery::install(path.clone(),RecoveryJournal::read(Some(&path)).unwrap());
+    assert_eq!(recovery.context.retry_policy,AllocationRetryPolicy::FreshProcess);
+    let examples=examples();
+    let hash=batch_identity(&examples);
+    let original=vec![PlannedMicrobatch {placement:vec![(0..8).collect()],tokens:128,
+        slots_per_row:64,oversized_document:false}];
+    let limits=MicrobatchLimits {row_tokens:128,row_slots:64,max_padded_tokens:1024,max_padded_slots:1024,
+        length_bucket:32,max_document_tokens:4096};
+    let plans=constrain_plans(original,&examples,&limits,recovery.batch_limit(&hash).as_ref(),None,
+        |_|1,super::super::production_packing::plan_query_microbatches).unwrap();
+    let counts=plans.iter().map(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()).collect::<Vec<_>>();
+    fs::write(root.join(format!("attempt-{}.json",std::process::id())),serde_json::to_vec(&counts).unwrap()).unwrap();
+    let device=Device::ndarray().autodiff();
+    assert_eq!(AllocationRetryPolicy::for_device(&device),AllocationRetryPolicy::InProcessCpu,
+        "CPU retry permission comes from the actual device, not the CUDA build feature");
+    let model=LinearConfig::new(1,1).with_bias(false).with_initializer(Initializer::Constant {value:0.25}).init(&device);
+    struct AttemptDrop(PathBuf);
+    impl Drop for AttemptDrop {
+        fn drop(&mut self) {fs::write(&self.0,b"attempt dropped").unwrap();}
+    }
+    let _:AllocationAttempt<()>=recovery.attempt(|| {
+        let _drop=AttemptDrop(root.join("attempt-unwound"));
+        let mut accumulator=GradientsAccumulator::new();
+        for (micro,physical) in plans.iter().enumerate() {
+            recovery.enter(&hash,7,physical,&examples);
+            let gradients=GradientsParams::from_grads(loss(&model,counts[micro],&device).backward(),&model);
+            accumulator.accumulate(&model,gradients);
+            if micro+1==plans.len() {
+                if kind=="returned" {return Err("out of device memory allocating 65536 bytes".into());}
+                if kind=="uninitialized" {panic!("Uninitialized GPU resource handles: the bytes were never written");}
+                if kind=="illegal" {panic!("out of device memory; CUDA_ERROR_ILLEGAL_ADDRESS");}
+                panic!("backward/accumulated gradient buffers: out of device memory allocating 65536 bytes");
+            }
+            recovery.leave();
+        }
+        Ok(())
+    }).unwrap();
+    fs::write(root.join("optimizer-or-save-after-fault"),b"must never run").unwrap();
+    panic!("fresh-process recovery returned to its caller");
+}
+
+#[test]
+fn fresh_process_policy_persists_progressive_plans_without_reusing_accumulators_cpu() {
+    let root=std::env::temp_dir().join(format!("dre-fresh-allocation-{}",std::process::id()));
+    fs::create_dir(&root).unwrap();
+    for kind in ["panic","returned","uninitialized","illegal"] {
+        let output=root.join(kind);fs::create_dir(&output).unwrap();
+        let checkpoint=b"latest trained weights and optimizer are unchanged";
+        fs::write(output.join("latest-marker"),checkpoint).unwrap();
+        let mut previous=RecoveryJournal::default();
+        let mut processes=std::collections::BTreeSet::new();
+        for expected_documents in [8,4,2,1] {
+            let child=std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact","train::production_recovery::allocation_retry_tests::fresh_process_allocation_child","--nocapture"])
+                .env("DRE_FRESH_ALLOCATION_TEST_ROOT",&output).env("DRE_FRESH_ALLOCATION_TEST_KIND",kind)
+                .output().unwrap();
+            let fatal=matches!(kind,"uninitialized"|"illegal");
+            let expected_exit=if kind=="uninitialized" {101}else if fatal {UNRECORDED_EXIT}else {RECOVERABLE_EXIT};
+            assert_eq!(child.status.code(),Some(expected_exit),"{kind}: {}",String::from_utf8_lossy(&child.stderr));
+            assert!(!output.join("optimizer-or-save-after-fault").exists());
+            assert_eq!(fs::read(output.join("latest-marker")).unwrap(),checkpoint);
+            assert_eq!(output.join("attempt-unwound").exists(),matches!(kind,"returned"|"uninitialized"),
+                "CUDA-policy OOM panics must exit before unwinding device tensors");
+            let attempts=fs::read_dir(&output).unwrap().filter_map(Result::ok).filter(|entry|
+                entry.file_name().to_string_lossy().starts_with("attempt-")&&entry.path().extension().is_some_and(|ext|ext=="json"))
+                .collect::<Vec<_>>();
+            let new=attempts.iter().filter(|entry|!processes.contains(&entry.file_name())).collect::<Vec<_>>();
+            assert_eq!(new.len(),1,"a refusal must not retry the accumulator in its own process");
+            let counts:Vec<usize>=serde_json::from_reader(File::open(new[0].path()).unwrap()).unwrap();
+            assert_eq!(counts,vec![expected_documents;8/expected_documents],
+                "each fresh process must load and apply the smaller persisted physical plan");
+            processes.insert(new[0].file_name());
+            let saved=RecoveryJournal::read(Some(&output.join(JOURNAL_FILE))).unwrap();
+            if fatal {
+                assert_eq!(saved,previous,"execution faults must not change allocation recovery");
+                break;
+            }
+            assert!(saved.has_progressed_from(&previous),"exit70 must always carry durable replay progress");
+            if expected_documents>1 {
+                assert_eq!(saved.batches.values().next().unwrap().max_documents,expected_documents/2);
+                assert!(saved.skipped_documents.is_empty(),"splitting must never exclude a document");
+            } else {
+                assert_eq!(saved.skipped_documents.len(),1,"only the clean fresh-process singleton refusal can exclude");
+            }
+            previous=saved;
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
 }

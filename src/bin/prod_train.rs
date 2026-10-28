@@ -233,11 +233,13 @@ mod tests {
         let exit = std::env::var("DRE_SUPERVISOR_TEST_EXIT").unwrap().parse::<i32>().unwrap();
         let role=std::env::var("DRE_SUPERVISOR_TEST_ROLE").unwrap();
         match role.as_str() {
-            "supervisor"|"fatal-supervisor"|"probability-supervisor"|"cuda-supervisor"|"panic-supervisor"|"signal-supervisor" => {
+            "supervisor"|"fatal-supervisor"|"probability-supervisor"|"cuda-supervisor"|"panic-supervisor"|"signal-supervisor"
+                |"replay-supervisor"|"stalled-supervisor" => {
                 let child_role=match role.as_str() {
                     "fatal-supervisor"=>"exhausted","probability-supervisor"=>"invalid-probability",
                     "cuda-supervisor"=>"cuda-fault","panic-supervisor"=>"opaque-panic",
-                    "signal-supervisor"=>"abnormal-signal",_=>"child",
+                    "signal-supervisor"=>"abnormal-signal",
+                    "replay-supervisor"=>"replay-child","stalled-supervisor"=>"stalled-child",_=>"child",
                 };
                 let status = supervise_command(&mut fixture_command(&root, child_role, exit), &root.join(JOURNAL_FILE));
                 std::process::exit(i32::from(status));
@@ -260,6 +262,27 @@ mod tests {
                     format!("{INVALID_PROBABILITY_OUTPUT} confidence outside [0,1]")
                 } else {format!("{NONFINITE_GRADIENT_RETRY_EXHAUSTED} batch failed twice")};
                 std::process::exit(i32::from(training_failure_exit(&error)));
+            }
+            "replay-child"|"stalled-child" => {
+                let path=root.join(JOURNAL_FILE);
+                let before=RecoveryJournal::read(Some(&path)).unwrap();
+                let mut spawns=OpenOptions::new().create(true).append(true).open(root.join("spawns")).unwrap();
+                writeln!(spawns,"{}",std::process::id()).unwrap();
+                let mut inputs=OpenOptions::new().create(true).append(true).open(root.join("replay-inputs")).unwrap();
+                writeln!(inputs,"{}",serde_json::to_string(&before).unwrap()).unwrap();
+                if before.skipped_documents.contains_key("document") {std::process::exit(0);}
+                let old=before.batches.get("batch").map_or(8,|entry|entry.max_documents);
+                let mut after=before;
+                if role=="stalled-child"||old>1 {
+                    after.batches.insert("batch".into(),
+                        diffusion_relation_extractor::train::production_recovery::BatchRecovery {
+                            step:7,max_documents:if role=="stalled-child" {4}else{old/2},reason:"fixture allocation refusal".into(),
+                        });
+                } else {
+                    after.skipped_documents.insert("document".into(),"confirmed fresh-process singleton refusal".into());
+                }
+                fs::write(path,serde_json::to_vec(&after).unwrap()).unwrap();
+                std::process::exit(RECOVERABLE_EXIT);
             }
             "child" => {
                 install_shutdown_handlers().unwrap();
@@ -387,5 +410,41 @@ mod tests {
     #[test]
     fn supervisor_never_replays_cuda_poison_or_abnormal_children_cpu() {
         for role in ["cuda-supervisor","panic-supervisor","signal-supervisor"] {assert_fatal_without_replay(role);}
+    }
+
+    #[test]
+    fn supervisor_replays_every_progressing_70_until_training_continues_cpu() {
+        let root=std::env::temp_dir().join(format!("dre-supervisor-replay-{}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("latest")).unwrap();
+        let checkpoint=b"latest committed checkpoint, not failed GPU state";
+        fs::write(root.join("latest/checkpoint-marker"),checkpoint).unwrap();
+        let output=fixture_command(&root,"replay-supervisor",RECOVERABLE_EXIT).output().unwrap();
+        assert_eq!(output.status.code(),Some(0),"{}",String::from_utf8_lossy(&output.stderr));
+        let spawns=fs::read_to_string(root.join("spawns")).unwrap();
+        assert_eq!(spawns.lines().count(),5,"8 -> 4 -> 2 -> 1 -> confirmed exclusion -> successful fresh child");
+        assert_eq!(spawns.lines().collect::<std::collections::BTreeSet<_>>().len(),5);
+        let inputs=fs::read_to_string(root.join("replay-inputs")).unwrap().lines()
+            .map(|line|serde_json::from_str::<RecoveryJournal>(line).unwrap()).collect::<Vec<_>>();
+        assert!(inputs[0].batches.is_empty());
+        for (input,limit) in inputs[1..4].iter().zip([4,2,1]) {
+            assert_eq!(input.batches["batch"].max_documents,limit);
+            assert!(input.skipped_documents.is_empty());
+        }
+        assert!(inputs[4].skipped_documents.contains_key("document"));
+        assert_eq!(fs::read(root.join("latest/checkpoint-marker")).unwrap(),checkpoint);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn supervisor_stops_repeated_70_without_durable_plan_progress_cpu() {
+        let root=std::env::temp_dir().join(format!("dre-supervisor-stalled-{}",std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let output=fixture_command(&root,"stalled-supervisor",RECOVERABLE_EXIT).output().unwrap();
+        assert_eq!(output.status.code(),Some(UNRECORDED_EXIT),"{}",String::from_utf8_lossy(&output.stderr));
+        assert_eq!(fs::read_to_string(root.join("spawns")).unwrap().lines().count(),2,
+            "an identical persisted plan cannot produce another replay");
+        assert_eq!(RecoveryJournal::read(Some(&root.join(JOURNAL_FILE))).unwrap().batches["batch"].max_documents,4);
+        fs::remove_dir_all(root).unwrap();
     }
 }

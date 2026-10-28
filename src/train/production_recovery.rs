@@ -1,5 +1,5 @@
-//! Splittable allocation refusals retry before the optimizer; poisoned CUDA contexts stop immediately.
-//! Failed attempts drop all gradients and forward graphs before pool cleanup and device checks.
+//! GPU allocation refusals persist a smaller physical plan and replay from the latest checkpoint.
+//! Only explicit ndarray CPU attempts may discard gradients and replan in the same process.
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
@@ -321,21 +321,24 @@ struct RecoveryContext {
     current_batch:PathBuf,
     current_batch_temp:PathBuf,
     journal: Mutex<RecoveryJournal>,
+    retry_policy: AllocationRetryPolicy,
     active: Mutex<Option<ActiveBatch>>,
     attempt_thread: Mutex<Option<std::thread::ThreadId>>,
-    split_batch: Mutex<Option<(usize,String)>>,
 }
 
-impl RecoveryContext {
-    fn needs_fresh_process(&self,active:&ActiveBatch)->bool {
-        active.single_document.is_some()&&self.split_batch.lock().as_ref()
-            .is_some_and(|(step,hash)|*step==active.step&&*hash==active.hash)
-    }
+#[derive(Clone,Copy,Debug,PartialEq,Eq)]
+enum AllocationRetryPolicy {
+    FreshProcess,
+    InProcessCpu,
+}
 
-    fn exit_before_exclusion(&self,active:&ActiveBatch,reason:&str)->! {
-        eprintln!("{}",serde_json::json!({"kind":"oom_recovery","action":"retry_single_document_in_fresh_process",
-            "step":active.step,"batch_hash":active.hash,"document_hash":active.single_document,"reason":reason}));
-        std::process::exit(RECOVERABLE_EXIT);
+#[cfg(test)]
+impl AllocationRetryPolicy {
+    fn for_device(device:&burn::prelude::Device)->Self {
+        match device.clone().without_autodiff().as_dispatch() {
+            burn::backend::DispatchDevice::NdArray(_)=>Self::InProcessCpu,
+            _=>Self::FreshProcess,
+        }
     }
 }
 
@@ -364,12 +367,12 @@ static RECOVERY_HOOK: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
             eprintln!("Allocation refusal outside a training microbatch; stopping without automatic retry");
             std::process::exit(UNRECORDED_EXIT);
         };
-        // Allocation errors belong to failed buffers, not the device. Only a complete
-        // pre-optimizer attempt may unwind and discard them; other callers still replay.
-        if *context.attempt_thread.lock()==Some(std::thread::current().id()) && active.documents>1 {
+        // Never unwind CUDA work into another attempt: failed fusion/autodiff buffers
+        // can survive cleanup. The CPU path alone owns a safe in-process retry.
+        if context.retry_policy==AllocationRetryPolicy::InProcessCpu
+            && *context.attempt_thread.lock()==Some(std::thread::current().id()) && active.documents>1 {
             return;
         }
-        if context.needs_fresh_process(active) {context.exit_before_exclusion(active,&message);}
         let mut journal = context.journal.lock();
         let event = journal.record(active, &message);
         if let Err(error) = journal.write(&context.path) {
@@ -377,7 +380,7 @@ static RECOVERY_HOOK: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
             std::process::exit(UNRECORDED_EXIT);
         }
         eprintln!("{event}");
-        // Single-document failures and work outside the attempt still replay in a fresh process.
+        // Only host journal I/O has run since the fault; abandon all device state.
         std::process::exit(RECOVERABLE_EXIT);
     }));
 });
@@ -403,11 +406,20 @@ fn panic_message(payload:&(dyn std::any::Any+Send))->Option<&str> {
 
 impl AllocationRecovery {
     pub fn install(path: PathBuf, journal: RecoveryJournal) -> Self {
+        Self::install_with_policy(path,journal,AllocationRetryPolicy::FreshProcess)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn install_for_device(path:PathBuf,journal:RecoveryJournal,device:&burn::prelude::Device)->Self {
+        Self::install_with_policy(path,journal,AllocationRetryPolicy::for_device(device))
+    }
+
+    fn install_with_policy(path:PathBuf,journal:RecoveryJournal,retry_policy:AllocationRetryPolicy)->Self {
         install_cuda_failure_hook(path.parent().unwrap_or_else(||Path::new(".")));
         let current_batch=path.with_file_name(CURRENT_BATCH_FILE);
         let current_batch_temp=current_batch.with_extension("json.tmp");
         let context = Arc::new(RecoveryContext {path,current_batch,current_batch_temp,journal:Mutex::new(journal),
-            active:Mutex::new(None),attempt_thread:Mutex::new(None),split_batch:Mutex::new(None)});
+            retry_policy,active:Mutex::new(None),attempt_thread:Mutex::new(None)});
         *CURRENT_RECOVERY.lock() = Some(Arc::clone(&context));
         std::sync::LazyLock::force(&RECOVERY_HOOK);
         Self { context }
@@ -419,8 +431,9 @@ impl AllocationRecovery {
 
     pub(crate) fn journal(&self)->RecoveryJournal {self.context.journal.lock().clone()}
 
-    /// The closure owns every temporary tensor and accumulated gradient. Its unwind must
-    /// finish before cleanup, and no optimizer operation may be inside this closure.
+    /// The closure owns every temporary tensor and accumulated gradient; the optimizer is
+    /// outside it. GPU refusals exit after host-only journal persistence, without cleanup,
+    /// tensor reads, an optimizer update, or checkpoint serialization. CPU retries unwind.
     pub(crate) fn attempt<T>(&self,run:impl FnOnce()->Result<T,String>)->Result<AllocationAttempt<T>,String> {
         let previous=self.context.attempt_thread.lock().replace(std::thread::current().id());
         assert!(previous.is_none(),"nested allocation attempt");
@@ -444,40 +457,33 @@ impl AllocationRecovery {
         let active=self.context.active.lock();
         let active=active.as_ref().ok_or_else(||format!(
             "{FATAL_CUDA_PREFIX} allocation refusal outside an attributed microbatch: {reason}"))?;
-        if self.context.needs_fresh_process(active) {self.context.exit_before_exclusion(active,&reason);}
         let mut journal=self.context.journal.lock();
         let mut event=journal.record(active,&reason);
-        journal.write(&self.context.path).map_err(|error|format!(
-            "{FATAL_CUDA_PREFIX} cannot persist allocation recovery: {error}"))?;
-        if active.single_document.is_some() {
+        if let Err(error)=journal.write(&self.context.path) {
+            eprintln!("Cannot persist allocation recovery: {error}");
+            std::process::exit(UNRECORDED_EXIT);
+        }
+        // A CPU split reaching one document must also replay before trying that document:
+        // a refusal after any abandoned attempt cannot justify excluding it.
+        if self.context.retry_policy==AllocationRetryPolicy::FreshProcess
+            || active.single_document.is_some()
+            || journal.batches.get(&active.hash).is_some_and(|entry|entry.max_documents==1) {
             eprintln!("{event}");
             std::process::exit(RECOVERABLE_EXIT);
         }
-        *self.context.split_batch.lock()=Some((active.step,active.hash.clone()));
         event["action"]=serde_json::json!("split_logical_batch_in_process");
         eprintln!("{event}");
         Ok(AllocationAttempt::Replan(event))
     }
 
-    /// Called only after the attempt closure and all its tensors have been dropped.
-    /// Drain fusion after freeing abandoned autodiff branches, release all CubeCL stream
-    /// pools, then check retained parameters as well as the device's execution status.
-    pub(crate) fn release_failed_attempt(&self,model:&impl Module,device:&burn::prelude::Device)->Result<(),String> {
+    /// CPU-only cleanup after the closure and all its tensors have been dropped.
+    pub(crate) fn release_failed_attempt(&self,device:&burn::prelude::Device)->Result<(),String> {
+        assert_eq!(self.context.retry_policy,AllocationRetryPolicy::InProcessCpu,
+            "GPU allocation refusals must replay in a fresh process");
         self.leave();
         device.memory_cleanup();
         let plain=device.clone().without_autodiff();
-        plain.sync().map_err(|error|format!("{FATAL_CUDA_PREFIX} fusion/device check after allocation refusal: {error}"))?;
-        if let burn::backend::DispatchDevice::Cube(raw)=plain.as_dispatch() {
-            raw.client().memory_cleanup().map_err(|error|format!(
-                "{FATAL_CUDA_PREFIX} pool cleanup after allocation refusal: {error}"))?;
-            let mut buffers=ParameterBuffers(Vec::new());
-            model.visit(&mut buffers);
-            if let Some(first)=buffers.0.first() {
-                burn::cubecl::future::block_on(first.client.sync_buffers(buffers.0.iter().map(|tensor|&tensor.handle)))
-                    .map_err(|error|format!("{FATAL_CUDA_PREFIX} retained parameters after allocation refusal: {error}"))?;
-            }
-        }
-        plain.sync().map_err(|error|format!("{FATAL_CUDA_PREFIX} device check after pool cleanup: {error}"))
+        plain.sync().map_err(|error|format!("CPU device check after allocation refusal: {error}"))
     }
 
     pub fn enter(&self, hash: &str, step: usize, plan: &PlannedMicrobatch, examples: &[ProductionExample]) {
