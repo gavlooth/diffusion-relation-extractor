@@ -343,6 +343,13 @@ fn explicit_real_record_plans_reject_omitted_duplicate_and_absent_documents_cpu(
 /// restoration with one new all-record logical batch; state supplies seed/counters/
 /// packing only. DRE_DIAG_ACTION_REWARD_ONLY=1 instead runs one sampled-training
 /// forward per physical microbatch, reporting return variances but no gradients.
+/// DRE_DIAG_COMPONENT_SHARD=1 with ACTION_PAIR and an explicit COMPONENTS list
+/// measures just that component shard in a fresh process. Its named shard report
+/// is PARTIAL, never a full norm/share gate; merge only identical verified inputs
+/// after every required component and combined norm has its own actual job.
+/// Optional DRE_DIAG_ACTION_VARIANT=original_attached_sum|detached_document_mean
+/// is allowed ONLY for shards. A single-variant shard is unmatched until external
+/// reconciliation; run each (variant, component) in its own fresh process.
 #[test]
 #[ignore = "requires an explicit production bundle/data and CPU or resource-admitted GPU invocation"]
 fn production_component_gradient_replay() -> Result<(), String> {
@@ -358,6 +365,14 @@ fn production_component_gradient_replay() -> Result<(), String> {
     // This route is opt-in and test-only. It never supplies diagnostic gradients
     // to an optimizer and never changes the loaded production policy identity.
     let action_pair=std::env::var_os("DRE_DIAG_ACTION_PAIR").is_some();
+    let component_shard=std::env::var_os("DRE_DIAG_COMPONENT_SHARD").is_some();
+    assert!(!component_shard||(action_pair&&steps==1&&repeats==1&&std::env::var_os("DRE_DIAG_COMPONENTS").is_some()),
+        "component shards require paired mode, one batch/repeat, and an explicit component list");
+    let action_variant=std::env::var("DRE_DIAG_ACTION_VARIANT").ok();
+    assert!(action_variant.is_none()||component_shard,
+        "an explicit action variant is allowed only in partial component-shard mode");
+    assert!(action_variant.as_deref().is_none_or(|variant|["original_attached_sum","detached_document_mean"].contains(&variant)),
+        "unknown diagnostic action variant");
     let reward_only=std::env::var_os("DRE_DIAG_ACTION_REWARD_ONLY").is_some();
     let real_records=std::env::var_os("DRE_DIAG_REAL_RECORDS").map(PathBuf::from);
     assert!(!reward_only||(!action_pair&&repeats==1),
@@ -371,8 +386,12 @@ fn production_component_gradient_replay() -> Result<(), String> {
             gradient_diagnostics::COMPONENTS.iter().copied().chain(["total"]).collect::<Vec<_>>().join(",")});
     assert!(components.split(',').all(|c|["total","supervised","refinement_total"].contains(&c)
         || gradient_diagnostics::COMPONENTS.contains(&c)));
-    assert!(!action_pair||components==required_components,
-        "paired action diagnosis requires every optimized component and combined supervised/action/total norms");
+    assert!(!action_pair||component_shard||components==required_components,
+        "full paired diagnosis requires all components; subsets require explicit DRE_DIAG_COMPONENT_SHARD=1");
+    let component_names=components.split(',').collect::<Vec<_>>();
+    assert_eq!(component_names.iter().copied().collect::<HashSet<_>>().len(),component_names.len(),
+        "diagnostic component list must not repeat components");
+    let first_component=component_names[0];
     let update = std::env::var_os("DRE_DIAG_UPDATE").is_some();
     let profile_optimizer=std::env::var_os("DRE_DIAG_PROFILE_OPTIMIZER").is_some();
     assert!(!action_pair||(!update&&!profile_optimizer),
@@ -390,6 +409,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
         .expect("DRE_DIAG_POOL_POISON_MIB must be an integer MiB count");
     let device = if std::env::var_os("DRE_DIAG_CPU").is_some() { Device::ndarray().autodiff() } else { gpu_device().autodiff() };
     let bundle = load_bundle(&weights, &device).unwrap();
+    let bundle_identity=serde_json::to_value(&bundle.manifest).map_err(|error|error.to_string())?;
     let mut state: ResumeState = if resume.is_dir() { read_resume(&resume).unwrap() } else {
         serde_json::from_slice(&std::fs::read(&resume).unwrap()).unwrap()
     };
@@ -420,6 +440,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
     // still receive gradients); reported norms and capture-trial updates then match production.
     let mut model = bundle.model;
     model.pairs = pair_parameters_for_phase(model.pairs,2);
+    if reward_only {model=model.no_grad();}
     let config = bundle.config;
     let mut optimizer: Option<ModuleOptimizer> = update.then(|| AdamWConfig::new()
         .with_beta_1(config.train.optimizer.beta_1 as f32).with_beta_2(config.train.optimizer.beta_2 as f32)
@@ -517,7 +538,10 @@ fn production_component_gradient_replay() -> Result<(), String> {
         let mut trajectory_reference=BTreeMap::<usize,Value>::new();
         let mut batch_returns=Vec::new();
         let mut batch_return_modes=Vec::new();
-        let variants:&[bool]=if action_pair {&[true,false]}else{&[false]};
+        let variants:&[bool]=match action_variant.as_deref() {
+            Some("original_attached_sum")=>&[true],Some("detached_document_mean")=>&[false],
+            None if action_pair=>&[true,false],None=>&[false],Some(_)=>unreachable!("validated action variant"),
+        };
         for repeat in 0..repeats {
         let mut paired_norms=BTreeMap::<String,BTreeMap<String,f64>>::new();
         for &original in variants {
@@ -572,7 +596,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                                 .find(|(row,document,_,_,_)|(*row,*document)==value.owner)
                                 .map(|(_,_,_,_,provided)|*provided)));
                     }
-                    if component==gradient_diagnostics::COMPONENTS[0] {
+                    if component==first_component {
                         let bytes=serde_json::to_vec(&signature).map_err(|error|error.to_string())?;
                         log(&mut out,json!({"kind":"action_return_components","batch_hash":hash,"loader_step":step,
                             "microbatch":micro,"repeat":repeat,"action_graph":graph,"observations":observations,
@@ -606,7 +630,8 @@ fn production_component_gradient_replay() -> Result<(), String> {
             let norms = gradient_groups(&model,&gradients);
             let nonfinite=gradient_diagnostics::nonfinite_parameters(&model,&gradients).unwrap();
             log(&mut out,json!({"kind":"component_gradient","loader_step":step,"batch_hash":hash,"component":component,"repeat":repeat,
-                "action_graph":graph,"comparison":if action_pair {"pair_member_pending_completed_summary"}else{"unmatched_single_graph"},
+                "action_graph":graph,"comparison":if action_variant.is_some() {"unmatched_single_variant_pending_external_pair"}
+                    else if action_pair {"pair_member_pending_completed_summary"}else{"unmatched_single_graph"},
                 "loss":gradient_diagnostics::diagnostic_number(value),"production_gradient_norm":gradient_diagnostics::diagnostic_number(production_norm),
                 "norms":norms,"nonfinite_gradients":nonfinite})).unwrap();
             if action_pair {paired_norms.entry(graph.into()).or_default().insert(component.into(),production_norm);}
@@ -680,18 +705,48 @@ fn production_component_gradient_replay() -> Result<(), String> {
         }
         }
         if action_pair {
-            let shares=paired_norms.iter().map(|(graph,norms)|(graph.clone(),
-                gradient_diagnostics::supervised_gradient_share(norms))).collect::<BTreeMap<_,_>>();
-            log(&mut out,json!({"kind":"paired_action_gradient_summary","loader_step":step,"batch_hash":hash,
-                "plan_identity":plan_identity,"weights":weights,"state":resume,"repeat":repeat,
-                "comparison":"paired_same_weights_data_physical_plans_seed_and_exact_sampled_action_decisions","pair_complete":true,
-                "batch_origin":batch_origin,
-                "scope":"A1/A2 graph ablation on the current objective; not a reconstruction of earlier bank or Fact policy versions",
-                "component_gradient_norms":paired_norms,"gradient_shares":shares,
-                "return_statistics":gradient_diagnostics::return_statistics(&batch_returns),
-                "return_statistics_by_mode":gradient_diagnostics::return_statistics_by_mode(
-                    batch_return_modes.iter().copied().zip(batch_returns.iter())),
-                "microbatches":trajectory_reference.len(),"quality_gate":"measurement only; quality/retrain/heldout gates remain unpassed"}))?;
+            let trajectory_hashes=trajectory_reference.iter().map(|(&micro,signature)| {
+                let bytes=serde_json::to_vec(signature).map_err(|error|error.to_string())?;
+                Ok((micro,dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes))))
+            }).collect::<Result<BTreeMap<_,_>,String>>()?;
+            let norm_values=paired_norms.iter().map(|(graph,norms)|(graph.clone(),norms.iter()
+                .map(|(component,&norm)|(component.clone(),gradient_diagnostics::diagnostic_number(norm)))
+                .collect::<BTreeMap<_,_>>())).collect::<BTreeMap<_,_>>();
+            if component_shard {
+                let missing=required_components.split(',').filter(|component|!component_names.contains(component)).collect::<Vec<_>>();
+                log(&mut out,json!({"kind":"paired_action_gradient_component_shard","loader_step":step,"batch_hash":hash,
+                    "weights":weights,"verified_bundle_manifest":bundle_identity,"state":resume,"batch_origin":batch_origin,
+                    "rng_seed":state.rng_seed,"consumed_tokens":state.consumed_tokens,"logical_documents":examples.len(),
+                    "physical_plans":physical_plans,"plan_identity":plan_identity,
+                    "trajectory_and_return_hashes":trajectory_hashes,
+                    "comparison":if action_variant.is_some() {"UNMATCHED_SINGLE_VARIANT_PENDING_EXTERNAL_PAIR"}else{"matched_before_after_component_shard"},
+                    "variant_complete":true,"shard_pair_complete":action_variant.is_none(),"full_component_measurement":false,
+                    "requested_action_variant":action_variant,"required_action_variants":["original_attached_sum","detached_document_mean"],
+                    "measured_action_variants":paired_norms.keys().collect::<Vec<_>>(),
+                    "required_component_variant_measurements":2*required_components.split(',').count(),
+                    "measured_components":component_names,"required_components":required_components.split(',').collect::<Vec<_>>(),
+                    "missing_components":missing,"component_gradient_norms":norm_values,
+                    "return_statistics":gradient_diagnostics::return_statistics(&batch_returns),
+                    "return_statistics_by_mode":gradient_diagnostics::return_statistics_by_mode(
+                        batch_return_modes.iter().copied().zip(batch_returns.iter())),
+                    "merge_requirement":"identical verified bundle, raw record file/batch, counters/seeds, physical plans and every trajectory/return hash; 15 actual component norms PER variant, 30 (variant, component) measurements",
+                    "quality_gate":"PARTIAL shard only; a single variant is UNMATCHED until external merge; no full gradient/share or quality gate claim; combined norms require their own actual jobs"}))?;
+            }else{
+                let shares=paired_norms.iter().map(|(graph,norms)|(graph.clone(),
+                    gradient_diagnostics::supervised_gradient_share(norms))).collect::<BTreeMap<_,_>>();
+                log(&mut out,json!({"kind":"paired_action_gradient_summary","loader_step":step,"batch_hash":hash,
+                    "plan_identity":plan_identity,"physical_plans":physical_plans,"weights":weights,"verified_bundle_manifest":bundle_identity,
+                    "state":resume,"rng_seed":state.rng_seed,"consumed_tokens":state.consumed_tokens,"repeat":repeat,
+                    "trajectory_and_return_hashes":trajectory_hashes,
+                    "comparison":"paired_same_weights_data_physical_plans_seed_and_exact_sampled_action_decisions","pair_complete":true,
+                    "batch_origin":batch_origin,
+                    "scope":"A1/A2 graph ablation on the current objective; not a reconstruction of earlier bank or Fact policy versions",
+                    "component_gradient_norms":norm_values,"gradient_shares":shares,
+                    "return_statistics":gradient_diagnostics::return_statistics(&batch_returns),
+                    "return_statistics_by_mode":gradient_diagnostics::return_statistics_by_mode(
+                        batch_return_modes.iter().copied().zip(batch_returns.iter())),
+                    "microbatches":trajectory_reference.len(),"quality_gate":"measurement only; quality/retrain/heldout gates remain unpassed"}))?;
+            }
         }
         }
     }

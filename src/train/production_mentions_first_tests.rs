@@ -865,3 +865,30 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
         }
     }
 }
+
+#[test]
+fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu() {
+    use dre_relations::refinement_action::diagnostic_action_graph;
+    struct Untracked;
+    impl ModuleVisitor for Untracked {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            assert!(!param.val().is_require_grad());
+        }
+    }
+    for step in [0,1] {
+        let device=Device::ndarray().autodiff();
+        let (example,config,model,physical)=full_fixture(&device);
+        let (tracked,trajectory)=diagnostic_action_graph(false,||
+            forward(&model,&config,&example,&physical,step,0,&device));
+        let tracked_loss=host(tracked.total);
+        let returns=tracked.refinement_returns;
+        let model=model.no_grad();model.visit(&mut Untracked);
+        assert!(model.denoiser.refinement_actions.projection.weight.val().device().is_autodiff());
+        let (observed,actual)=diagnostic_action_graph(false,||
+            forward(&model,&config,&example,&physical,step,0,&device));
+        assert!(!observed.total.is_require_grad());
+        assert_eq!(actual,trajectory);
+        assert_eq!(observed.refinement_returns,returns);
+        assert_eq!(host(observed.total),tracked_loss);
+    }
+}
