@@ -218,7 +218,7 @@ pub struct SlotPlan {
     entity_offsets: Vec<Vec<usize>>,
     entities: Vec<PlannedEntity>,
     mentions: Vec<PlannedMention>,
-    /// Per flat slot `row * M + m`: flat indices of the slots sharing an entity with it, itself included.
+    /// Per flat slot `row * M + m`: known-entity-sharing neighbors and self; unknown queries are self-only.
     neighbors: Vec<Vec<usize>>,
     source_queries: bool,
 }
@@ -359,6 +359,8 @@ impl SlotPlan {
     }
 
     /// Entity-independent annotation queries. Counts are per document, with no source-length truncation.
+    /// Without known endpoints or ontology factors these queries have self-only graph neighborhoods.
+    /// They still perform both exact whole-document source reads on every denoiser call.
     pub fn queries(layout: &DocumentLayout, counts: &[Vec<usize>]) -> Result<Self, PlanError> {
         let lengths = layout.documents_per_row();
         if counts.len() != lengths.len() {
@@ -411,25 +413,28 @@ impl SlotPlan {
         self
     }
 
-    /// Slots sharing a subject or object entity with slot `i` (same document), `i` itself included. No cap.
+    /// Same-document known-entity sharing plus self, without a cap. Unknown endpoints are not identities.
     fn neighbor_lists(rows: &[Vec<Slot>], slots_per_row: usize) -> Vec<Vec<usize>> {
         let mut neighbors: Vec<Vec<usize>> = (0..rows.len() * slots_per_row).map(|flat| vec![flat]).collect();
         for (row, slots) in rows.iter().enumerate() {
-            // Slots of each (document, entity), in slot order.
+            // Slots of each known (document, entity), in slot order.
             let mut by_entity: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
             for (m, slot) in slots.iter().enumerate() {
-                by_entity.entry((slot.document, slot.subject)).or_default().push(m);
-                by_entity.entry((slot.document, slot.object)).or_default().push(m);
+                for entity in [slot.subject, slot.object] {
+                    if entity != usize::MAX {
+                        by_entity.entry((slot.document, entity)).or_default().push(m);
+                    }
+                }
             }
             for (m, slot) in slots.iter().enumerate() {
-                let mut list: Vec<usize> = by_entity[&(slot.document, slot.subject)]
-                    .iter()
-                    .chain(&by_entity[&(slot.document, slot.object)])
-                    .map(|&other| row * slots_per_row + other)
-                    .collect();
+                let list = &mut neighbors[row * slots_per_row + m];
+                for entity in [slot.subject, slot.object] {
+                    if let Some(sharing) = by_entity.get(&(slot.document, entity)) {
+                        list.extend(sharing.iter().map(|&other| row * slots_per_row + other));
+                    }
+                }
                 list.sort_unstable();
                 list.dedup();
-                neighbors[row * slots_per_row + m] = list;
             }
         }
         neighbors

@@ -1,4 +1,4 @@
-//! Explicit function-preserving A4-to-A5 encoder growth. Native loading remains unchanged.
+//! Explicit source-function-preserving A4-to-A5 growth; terminal relay outputs are not task invariants.
 
 use burn::module::{Module, ModuleMapper, ModuleVisitor, Param, ParamId};
 use burn::prelude::*;
@@ -96,10 +96,30 @@ impl Encoder {
         let retained: Vec<ParameterRemap> = ids.parameters.into_iter().map(|(old_path, id)| ParameterRemap {
             new_path: a4_to_a5_parameter_path(&old_path).expect("A4 module block index"), old_path, id,
         }).collect();
+        // A4's last hybrid had no task-used relay update. It becomes an intermediate A5
+        // hybrid, so initialize only its newly required Q/O from the earlier full hybrid.
+        let (earlier, former_terminal) = self.backbone.stages.split_at_mut(10);
+        if let (crate::StageOperator::LocalGlobalRelaySparse(terminal),
+            crate::StageOperator::LocalGlobalRelaySparse(donor)) =
+            (&mut former_terminal[0].operator, &earlier[5].operator) {
+            terminal.copy_relay_update_from(donor);
+        }
         let configs = destination.backbone.operator_configs()?;
-        // Build only the five new blocks. Original modules are moved, not reconstructed or reloaded.
+        // Move original blocks and build the five additions; only former-terminal Q/O were added above.
         let mut additions = std::collections::BTreeMap::new();
         let mut initialized = Vec::new();
+        let relay_update_path = |path: &str| path.starts_with("operator.LocalGlobalRelaySparse.relay_query.")
+            || path.starts_with("operator.LocalGlobalRelaySparse.relay_output.");
+        let mut new_terminal_parameters = IdCollector::default();
+        self.backbone.stages[10].visit(&mut new_terminal_parameters);
+        for (path, id) in new_terminal_parameters.parameters {
+            if relay_update_path(&path) {
+                initialized.push(NewEncoderParameter {
+                    path: format!("backbone.stages.{}.{path}", A4_TO_A5_BLOCKS[10]),
+                    id, copied_from: Some(format!("backbone.stages.5.{path}")),
+                });
+            }
+        }
         for (index, kind) in a5_schedule().into_iter().enumerate() {
             if A4_TO_A5_BLOCKS.contains(&index) { continue; }
             let donor = A4_TO_A5_BLOCKS.iter().enumerate()
@@ -107,7 +127,15 @@ impl Encoder {
                 .min_by_key(|(_, position)| position.abs_diff(index))
                 .map(|(old, _)| old);
             let operator = if let Some(old) = donor {
-                self.backbone.stages[old].operator.clone().map(&mut FreshParameters)
+                let operator = self.backbone.stages[old].operator.clone();
+                let operator = if index == 18 {
+                    match operator {
+                        crate::StageOperator::LocalGlobalRelaySparse(relay) =>
+                            crate::StageOperator::LocalGlobalRelaySparse(relay.into_source_only()),
+                        other => other,
+                    }
+                } else { operator };
+                operator.map(&mut FreshParameters)
             } else {
                 // The final 2048-wide SwiGLU has no compatible A4 donor.
                 configs[index].init(source.precision, device)
@@ -121,7 +149,8 @@ impl Encoder {
             block.visit(&mut ids);
             for (path, id) in ids.parameters {
                 let copied_from = if path.starts_with("operator.") {
-                    donor.map(|old| format!("backbone.stages.{old}.{path}"))
+                    donor.map(|old| format!("backbone.stages.{}.{path}",
+                        if old == 10 && relay_update_path(&path) { 5 } else { old }))
                 } else { None };
                 initialized.push(NewEncoderParameter {
                     path: format!("backbone.stages.{index}.{path}"), id, copied_from,

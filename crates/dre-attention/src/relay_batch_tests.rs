@@ -32,7 +32,7 @@ fn legacy(model:&LocalGlobalRelayAttention,source:Tensor<3>,relays:Tensor<3>,lay
     let source_v=dre_core::project(&model.source_value,source,model.mixed).reshape(shape).swap_dims(1,2);
     let relays=relays.slice([0..real]);let relay_shape=[real,16,model.heads,model.head_dim];
     // The checkpoint path rotates source Q/K only, never relay Q/K.
-    let relay_q=dre_core::project(&model.relay_query,relays.clone(),model.mixed).reshape(relay_shape).swap_dims(1,2);
+    let relay_q=dre_core::project(model.relay_query.as_ref().unwrap(),relays.clone(),model.mixed).reshape(relay_shape).swap_dims(1,2);
     let relay_k=dre_core::project(&model.relay_key,relays.clone(),model.mixed).reshape(relay_shape).swap_dims(1,2);
     let relay_v=dre_core::project(&model.relay_value,relays,model.mixed).reshape(relay_shape).swap_dims(1,2);
     let source_output=crate::oracle::burn_source_oracle(source_q,source_k.clone(),source_v.clone(),relay_k.clone(),relay_v.clone(),layout)
@@ -51,7 +51,7 @@ fn legacy(model:&LocalGlobalRelayAttention,source:Tensor<3>,relays:Tensor<3>,lay
         }
     }
     let relay_output=Tensor::cat(reads,0).swap_dims(1,2).reshape([real,16,model.d]);
-    let relay_output=dre_core::project(&model.relay_output,relay_output,model.mixed);
+    let relay_output=dre_core::project(model.relay_output.as_ref().unwrap(),relay_output,model.mixed);
     let relay_output=if real==capacity {relay_output}else{
         let zeros=Tensor::zeros([capacity-real,16,model.d],&relay_output.device());Tensor::cat(vec![relay_output,zeros],0)
     };
@@ -64,7 +64,9 @@ fn snapshot(model:&LocalGlobalRelayAttention,padded:bool,reference:bool,device:&
     let layout=BatchLayout::new(host_layout,device);let batch=layout.host.batch();let documents=layout.host.document_capacity();
     let source=Tensor::<3>::from_data(TensorData::new((0..batch*6*64).map(|index|((index*13+7) as f32/91.0).sin()/3.0).collect::<Vec<_>>(),[batch,6,64]),device).require_grad();
     let relays=Tensor::<3>::from_data(TensorData::new((0..documents*16*64).map(|index|((index*17+3) as f32/113.0).cos()/4.0).collect::<Vec<_>>(),[documents,16,64]),device).require_grad();
-    let (source_output,relay_output)=if reference {legacy(model,source.clone(),relays.clone(),&layout)}else{model.forward(source.clone(),relays.clone(),&layout)};
+    let (source_output,relay_output)=if reference {legacy(model,source.clone(),relays.clone(),&layout)}else{
+        let (source,relays)=model.forward(source.clone(),relays.clone(),&layout);(source,relays.unwrap())
+    };
     let source_values=host(&source_output);let relay_values=host(&relay_output);
     let source_weight=Tensor::<3>::from_data(TensorData::new((0..batch*6*64).map(|index|((index%29) as f32-11.0)/37.0).collect::<Vec<_>>(),[batch,6,64]),device);
     let relay_weight=Tensor::<3>::from_data(TensorData::new((0..documents*16*64).map(|index|((index%23) as f32-7.0)/31.0).collect::<Vec<_>>(),[documents,16,64]),device);
@@ -72,12 +74,12 @@ fn snapshot(model:&LocalGlobalRelayAttention,padded:bool,reference:bool,device:&
     macro_rules! gradient {($name:literal,$tensor:expr)=>{($name,host(&$tensor.grad(&gradients).unwrap()))};}
     let parameters=vec![gradient!("source query",model.source_query.weight.val()),gradient!("source key",model.source_key.weight.val()),
         gradient!("source value",model.source_value.weight.val()),gradient!("source output",model.source_output.weight.val()),
-        gradient!("relay query",model.relay_query.weight.val()),gradient!("relay key",model.relay_key.weight.val()),
-        gradient!("relay value",model.relay_value.weight.val()),gradient!("relay output",model.relay_output.weight.val()),
+        gradient!("relay query",model.relay_query.as_ref().unwrap().weight.val()),gradient!("relay key",model.relay_key.weight.val()),
+        gradient!("relay value",model.relay_value.weight.val()),gradient!("relay output",model.relay_output.as_ref().unwrap().weight.val()),
         gradient!("source query bias",model.source_query.bias.as_ref().unwrap().val()),gradient!("source key bias",model.source_key.bias.as_ref().unwrap().val()),
         gradient!("source value bias",model.source_value.bias.as_ref().unwrap().val()),gradient!("source output bias",model.source_output.bias.as_ref().unwrap().val()),
-        gradient!("relay query bias",model.relay_query.bias.as_ref().unwrap().val()),gradient!("relay key bias",model.relay_key.bias.as_ref().unwrap().val()),
-        gradient!("relay value bias",model.relay_value.bias.as_ref().unwrap().val()),gradient!("relay output bias",model.relay_output.bias.as_ref().unwrap().val())];
+        gradient!("relay query bias",model.relay_query.as_ref().unwrap().bias.as_ref().unwrap().val()),gradient!("relay key bias",model.relay_key.bias.as_ref().unwrap().val()),
+        gradient!("relay value bias",model.relay_value.bias.as_ref().unwrap().val()),gradient!("relay output bias",model.relay_output.as_ref().unwrap().bias.as_ref().unwrap().val())];
     Snapshot {source:source_values,relays:relay_values,source_gradient:host(&source.grad(&gradients).unwrap()),relay_gradient:host(&relays.grad(&gradients).unwrap()),parameters}
 }
 fn model(device:&Device)->LocalGlobalRelayAttention {LocalGlobalRelayAttentionConfig::new().with_heads(1).with_head_dim(64).with_d(64).init(device)}
@@ -106,6 +108,67 @@ fn exp004_relay_batch_padding_preserves_values_leaf_and_parameter_gradients_cpu(
     }
     for ((name,actual),(_,expected)) in padded.parameters.iter().zip(&exact.parameters) {close(actual,expected,name,true);}
 }
+
+fn terminal_source_only_preserves_source_adjoint(device: &Device) {
+    let full = model(device);
+    let terminal = full.clone().into_source_only();
+    let layout = BatchLayout::new(
+        DocumentLayout::packed(vec![vec![2, 3], vec![1], vec![]], 6).with_document_padding(8), device);
+    let source_values = (0..3 * 6 * 64).map(|index| ((index * 13 + 7) as f32 / 91.0).sin() / 3.0).collect::<Vec<_>>();
+    let relay_values = (0..8 * 16 * 64).map(|index| ((index * 17 + 3) as f32 / 113.0).cos() / 4.0).collect::<Vec<_>>();
+    let run = |model: &LocalGlobalRelayAttention, has_update: bool| {
+        let source = Tensor::<3>::from_data(TensorData::new(source_values.clone(), [3, 6, 64]), device).require_grad();
+        let relays = Tensor::<3>::from_data(TensorData::new(relay_values.clone(), [8, 16, 64]), device).require_grad();
+        let (output, relay_update) = model.forward(source.clone(), relays.clone(), &layout);
+        assert_eq!(relay_update.is_some(), has_update);
+        let values = host(&output);
+        let upstream = Tensor::<3>::from_data(TensorData::new(
+            (0..3 * 6 * 64).map(|index| ((index % 29) as f32 - 11.0) / 37.0).collect::<Vec<_>>(),
+            [3, 6, 64]), device);
+        // Only the source result is task-consumed. A final-relay synthetic loss would hide
+        // whether the removed Q/O genuinely had no task gradient.
+        let gradients = (output * upstream).sum().backward();
+        for parameter in [&model.relay_query, &model.relay_output].into_iter().flatten() {
+            assert!(parameter.weight.val().grad(&gradients).is_none());
+            assert!(parameter.bias.as_ref().unwrap().val().grad(&gradients).is_none());
+        }
+        let mut adjoints = vec![host(&source.grad(&gradients).unwrap()), host(&relays.grad(&gradients).unwrap())];
+        for parameter in [&model.source_query, &model.source_key, &model.source_value,
+            &model.source_output, &model.relay_key, &model.relay_value] {
+            adjoints.push(host(&parameter.weight.val().grad(&gradients).unwrap()));
+            adjoints.push(host(&parameter.bias.as_ref().unwrap().val().grad(&gradients).unwrap()));
+        }
+        assert!(values.iter().chain(adjoints.iter().flatten()).all(|value| value.is_finite()));
+        assert!(adjoints[1][..3 * 16 * 64].iter().any(|value| value.abs() > 1e-8),
+            "terminal source loss still trains relay inputs through K/V");
+        for index in [10, 12] {
+            assert!(adjoints[index].iter().any(|value| value.abs() > 1e-8), "terminal relay K/V weights train");
+        }
+        assert!(adjoints[0][(6 + 1) * 64..].iter().all(|&value| value == 0.0), "unused source rows stay isolated");
+        assert!(adjoints[1][3 * 16 * 64..].iter().all(|&value| value == 0.0), "padded relay documents stay isolated");
+        (values, adjoints)
+    };
+    let expected = run(&full, true);
+    let actual = run(&terminal, false);
+    close(&actual.0, &expected.0, "terminal source output", false);
+    for (actual, expected) in actual.1.iter().zip(&expected.1) {
+        close(actual, expected, "terminal source-only adjoint", true);
+    }
+    assert_eq!(full.num_params() - terminal.num_params(), 2 * (64 * 64 + 64));
+}
+
+#[test]
+fn terminal_relay_source_only_preserves_source_values_and_gradients_cpu() {
+    terminal_source_only_preserves_source_adjoint(&Device::ndarray().autodiff());
+}
+
+#[test]
+#[ignore = "GPU opt-in; requires DRE_TEST_GPU=1"]
+fn terminal_relay_source_only_preserves_source_values_and_gradients_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    terminal_source_only_preserves_source_adjoint(&dre_core::gpu_device().autodiff());
+}
+
 #[test]
 fn exp004_document_position_gather_matches_legacy_rotary_and_f64_cpu() {
     let device=Device::ndarray().autodiff();let rotary=RotaryEncodingConfig::new(4096,4).init(&device);

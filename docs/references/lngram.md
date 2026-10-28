@@ -16,6 +16,11 @@
 Notation per position `t` of one document, input `u_t ∈ R^d` (the oHC read), `R` routes, `m` bits per route,
 `K = 2^m`, table row width `d_m`, orders `N`. Spec values: `d=512, R=64, m=4, K=16, d_m=8, N={2,3}`.
 
+There are exactly **three injections**, each using both `{2,3}` orders: A4 blocks **3,8,13** and
+A5 blocks **3,8,15**. A5 adds no fourth table order or fourth injection. Compact dimensions and
+optional bidirectional three-tap smoothing are explicit original-user choices, not missing paper work.
+
+
 Discretization (§2.2):
 
 ```text
@@ -127,9 +132,44 @@ Kept from the code: tables start at zero (`table_init_mode="zeros"`), `W_q`, `W_
 (`initializer_range`), biases zero, RMSNorm `eps = 1e-6`, one sigmoid gate per order (the softmax fusion is the
 multi-table version, not used).
 
-Training notes for the optimizer owner (official `build_lngram_optimizer_param_groups`): tables use learning rate
-× 5 (`table_lr_multiplier = 5.0`) and weight decay 0 (`table_weight_decay = 0.0`). With the spec AdamW default
-decay 0.05 the unused rows would decay toward 0 every step; this module does not set optimizer groups.
+## Production optimizer profile and restart contract
+
+Paper §3.1 trains tables with a higher learning rate and no decay; official
+`build_lngram_optimizer_param_groups` supplies the concrete **×5 / decay 0** defaults. Current native
+v9 defaults `optimizer.lngram_tables_reference_rule=true`; setting it false explicitly selects the
+general common-decay profile. Other parameters retain the configured general AdamW policy.
+
+`src/train/production_checkpoint.rs::production_optimizer` constructs one real Burn `ModuleOptimizer`.
+Its table-only group matches the actual `encoder.backbone.stages.<i>.operator.Lngram.tables.<n>.weight`
+parameters, not the discretizer, key/value projections, smoothing kernel or unrelated embedding tables.
+The group's AdamW-compatible optimizer multiplies the **incoming effective module rate** by five and
+uses zero decay. It does not replace the imported/new A5 module-rate policy or the encoder/head ratio,
+restart a scheduler, or independently clip a table group. Production accumulates and globally clips
+the complete gradient set once before the same optimizer step. Thus imported A5 tables get
+`5 × imported_rate`; newly initialized modules keep their recorded rates, and readouts do not receive
+the table multiplier.
+
+All groups save/load/step through the same checksummed **`optimizer.bpk`** in production bundles.
+Model parameter names, IDs, shapes and table dimensions are unchanged. Per-parameter state remains
+`<id>.momentum.moment_1`, `<id>.momentum.moment_2` (both FP32, same shape as the parameter),
+`<id>.momentum.time`, `<id>.__rank`, and the canonical path metadata. There is no second optimizer
+file, table-specific clock, or runtime legacy-math switch.
+
+Burn's `with_group` resets matching states if applied **after** loading. The production constructor
+therefore installs the groups **before** `.load`/`.load_record`; explicit v6→v9 import can reconstruct
+the same retained moments under the selected new profile without resetting them. The import must
+record the changed config/profile explicitly. An ordinary native resume reconstructs the **saved**
+flag and module-rate/scheduler state; it never changes a saved false flag to true just because the
+current constructor defaults changed. Historical pre-v9 math requires the explicit policy import.
+
+Dense AdamW moments still update previously hit rows when their current gradient is zero. Zero decay
+means a never-hit nonzero row with zero moments stays unchanged; it does **not** mean previously hit
+rows freeze when a different suffix is selected. The CPU regression
+`production_lngram_table_profile_lr_decay_momentum_and_restart_cpu` checks three actual Lngram
+injections, touched and untouched rows, retained momentum, scheduled input LR changes, unchanged A5
+imported/new module ratios, and exact optimizer restart. It also checks explicit common→table-group
+conversion without changing any ID, moment or clock, and unchanged common-profile native resumes.
+The matching `_cuda` regression is ignored and requires `DRE_TEST_GPU=1`.
 
 ## Discrepancies and open points
 

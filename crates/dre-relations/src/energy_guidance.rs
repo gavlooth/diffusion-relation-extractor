@@ -200,7 +200,7 @@ impl EnergyGuidanceConfig {
         EnergyGuidance {
             local: LinearConfig::new(self.hidden, self.labels).init(device),
             interaction: LinearConfig::new(self.labels, self.labels).with_bias(false).init(device),
-            rule_weights: Param::from_tensor(Tensor::zeros([4], device)),
+            rule_weights: Param::from_tensor(Tensor::zeros([3], device)),
         }
     }
 }
@@ -210,19 +210,10 @@ impl EnergyGuidanceConfig {
 pub struct EnergyGuidance {
     pub local: Linear,
     pub interaction: Linear,
-    /// Learned coefficients for nonmandatory type, antisymmetry, exclusion, cardinality features.
+    /// Learned coefficients for nonmandatory antisymmetry, exclusion and cardinality features.
     pub rule_weights: Param<Tensor<1>>,
 }
 
-/// Optional host features from the exact tensors/terms used by categorical ranking.
-#[derive(Debug,Clone,serde::Serialize)]
-pub struct DiscreteEnergyDiagnostics {
-    /// Flat [B*M*R] conditional local energies before selecting a label.
-    pub local_logits: Vec<f32>,
-    /// Candidate-major [B*M]; every incident edge contributes its full FP32 term to each end.
-    pub incident_edge_sums: Vec<Vec<f64>>,
-    pub rule_weights: Vec<f32>,
-}
 
 /// Upload once per plan, reuse for ranking and all guidance steps. Edges are unique, undirected,
 /// non-self entity-sharing edges; packed documents and padding never interact.
@@ -369,121 +360,6 @@ fn sum_documents(terms: Tensor<1>, ranges: &[std::ops::Range<usize>]) -> Tensor<
     }).collect(), 0)
 }
 
-/// Final categorical ranking deliberately has a different reduction boundary from training:
-/// retain FP32 model terms, but accumulate them in document/term order on the host in FP64.
-/// Expanded categorical factors first count their active terms by feature, just like the
-/// grouped shortcut, so neither GPU atomic ordering nor FP32 weighted-count rounding decides MAP.
-fn final_document_energies(local: &[f32], local_ranges: &[std::ops::Range<usize>],
-    edges: &[f32], edge_ranges: &[std::ops::Range<usize>],
-    counts: &[[u64;4]], weights: &[f32]) -> Vec<f64> {
-    assert_eq!(local_ranges.len(), edge_ranges.len());
-    assert_eq!(counts.len(), local_ranges.len());
-    assert_eq!(weights.len(), 4);
-    local_ranges.iter().zip(edge_ranges).zip(counts).map(|((local_range, edge_range), counts)| {
-        let mut energy = 0.0f64;
-        for &term in &local[local_range.clone()] { energy += f64::from(term); }
-        for &term in &edges[edge_range.clone()] { energy += f64::from(term); }
-        for feature in 0..4 { energy += counts[feature] as f64 * f64::from(weights[feature]); }
-        energy
-    }).collect()
-}
-
-/// Candidate-major host energies; equal energies always retain the lowest candidate index.
-pub fn select_energy_candidates(scores: &[Vec<f64>]) -> Vec<usize> {
-    assert!((2..=8).contains(&scores.len()), "reranking requires 2–8 graphs");
-    let documents = scores[0].len();
-    assert!(scores.iter().all(|candidate| candidate.len() == documents));
-    (0..documents).map(|document| (0..scores.len()).min_by(|&a, &b|
-        scores[a][document].total_cmp(&scores[b][document]).then(a.cmp(&b))).unwrap()).collect()
-}
-
-#[cfg(test)]
-mod final_ranking_tests {
-    use super::*;
-    use rayon::prelude::*;
-
-    fn energy(local: &[f32], counts: [u64;4], weights: [f32;4]) -> Vec<f64> {
-        final_document_energies(local,&[0..local.len()],&[],&[0..0],&[counts],&weights)
-    }
-
-    #[test]
-    fn final_ranking_cancellation_uses_ordered_f64_terms() {
-        let big = 16_777_216.0f32;
-        assert_eq!((big+1.0)-big,0.0);
-        assert_eq!((big-big)+1.0,1.0);
-        let scores = vec![energy(&[big,1.0,-big],[0;4],[0.0;4]),energy(&[0.5],[0;4],[0.0;4])];
-        assert_eq!(scores,vec![vec![1.0],vec![0.5]]);
-        assert_eq!(select_energy_candidates(&scores),vec![1]);
-    }
-
-    #[test]
-    fn final_ranking_seven_factors_do_not_create_fp32_count_ties() {
-        let weight = 0.1f32;
-        let expanded_fp32 = (0..7).fold(0.0f32,|sum,_|sum+weight);
-        assert_ne!(expanded_fp32,7.0*weight);
-        let mut expanded_counts = [0;4];
-        for _ in 0..7 { expanded_counts[0] += 1; }
-        let grouped = energy(&[],[7,0,0,0],[weight,0.0,0.0,0.0]);
-        let expanded = energy(&[],expanded_counts,[weight,0.0,0.0,0.0]);
-        assert_eq!(grouped,expanded);
-        assert_eq!(grouped,vec![7.0*f64::from(weight)]);
-        assert_eq!(select_energy_candidates(&[grouped,energy(&[0.7],[0;4],[0.0;4])]),vec![1]);
-    }
-
-    #[test]
-    fn final_ranking_preserves_empty_documents_and_index_ties() {
-        let scores = final_document_energies(&[2.0],&[0..0,0..1,1..1],
-            &[-1.0],&[0..0,0..1,1..1],&[[0;4];3],&[0.0;4]);
-        assert_eq!(scores,vec![0.0,1.0,0.0]);
-        for candidates in 2..=8 {
-            assert_eq!(select_energy_candidates(&vec![scores.clone();candidates]),vec![0;3]);
-        }
-    }
-
-    #[test]
-    fn final_ranking_selection_is_identical_across_thread_counts() {
-        let run = |threads| rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap().install(|| {
-            (0..128).into_par_iter().map(|document| {
-                let scores = vec![
-                    energy(&[16_777_216.0,1.0,-16_777_216.0],[0;4],[0.0;4]),
-                    energy(&[0.5],[0;4],[0.0;4]),
-                    energy(&[],[7,0,0,0],[0.1,0.0,0.0,0.0]),
-                ];
-                (document,select_energy_candidates(&scores))
-            }).collect::<Vec<_>>()
-        });
-        let serial = run(1);
-        let parallel = run(4);
-        assert_eq!(serial,parallel);
-        assert!(serial.iter().all(|(_,selected)| selected == &[1]));
-    }
-
-    #[test]
-    fn observed_energy_capture_preserves_ordinary_ranking_bits_cpu() {
-        use crate::{Candidates,DocumentEntities,Entity,TokenSpan};
-        let device=Device::ndarray();
-        let document=DocumentEntities {entities:(0..3).map(|i|Entity::provided(vec![TokenSpan::new(i,i+1)])).collect()};
-        let plan=SlotPlan::new(&dre_core::DocumentLayout::one_document_per_row(&[3],3),
-            &[vec![document]],&Candidates::AllOrderedPairs).unwrap();
-        let topology=EnergyTopology::from_plan(&plan,&device);
-        let model=EnergyGuidanceConfig::new(2,3).init(&device);
-        let context=Tensor::from_data(TensorData::new((0..12).map(|i|i as f32/10.0).collect::<Vec<_>>(),[1,6,2]),&device);
-        let first=vec![0,1,2,0,1,2];let second=vec![2,1,0,2,1,0];let candidates=[first.as_slice(),second.as_slice()];
-        let counts=vec![vec![[0;4]],vec![[0;4]]];
-        let ordinary=model.discrete_energies(context.clone(),&candidates,&topology,&counts);
-        let (off,absent)=model.discrete_energies_observed(context.clone(),&candidates,&topology,&counts,false);
-        let (on,present)=model.discrete_energies_observed(context,&candidates,&topology,&counts,true);
-        let bits=|values:&Vec<Vec<f64>>|values.iter().flatten().map(|v|v.to_bits()).collect::<Vec<_>>();
-        assert_eq!(bits(&ordinary),bits(&off));assert_eq!(bits(&ordinary),bits(&on));assert!(absent.is_none());
-        assert_eq!(select_energy_candidates(&ordinary),select_energy_candidates(&on));
-        let features=present.unwrap();assert_eq!(features.local_logits.len(),18);
-        for (k,labels) in candidates.iter().enumerate() {
-            let local:f64=labels.iter().enumerate().map(|(slot,&label)|f64::from(features.local_logits[slot*3+label])).sum();
-            let edges:f64=features.incident_edge_sums[k].iter().sum::<f64>()*0.5;
-            assert!((local+edges-on[k][0]).abs()<1e-8);
-        }
-    }
-}
 
 #[cfg(test)]
 mod dirty_padding_tests {
@@ -624,7 +500,7 @@ mod dense_rank_tests {
                 SoftFactor{document,left:first*r+1,right:None,feature:0},
                 SoftFactor{document,left:first*r+2,right:Some(last*r+3),feature:1},
                 SoftFactor{document,left:first*r+1,right:Some(first*r+1),feature:2},
-                SoftFactor{document,left:first*r+2,right:Some(last*r+4),feature:3},
+                SoftFactor{document,left:first*r+2,right:Some(last*r+4),feature:2},
             ]);
         }
         let factors=SoftConstraintFactors::new(&terms,topology.documents.len(),b*m*r,&device);
@@ -635,7 +511,7 @@ mod dense_rank_tests {
             (0..r).map(|i|(i as f32-2.0)/23.0).collect::<Vec<_>>(),[r]),&device)));
         model.interaction.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
             (0..r*r).map(|i|((i*7%19) as f32-9.0)/29.0).collect::<Vec<_>>(),[r,r]),&device));
-        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.17,-0.23,0.31,0.11],&device));
+        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.17,-0.23,0.31],&device));
         let run=|old:bool|{
             let context=Tensor::<3>::from_data(TensorData::new(context.clone(),[b,m,2]),&device).require_grad();
             let gold=Tensor::<3>::from_data(TensorData::new(gold.clone(),[b,m,r]),&device).require_grad();
@@ -790,33 +666,6 @@ impl EnergyGuidance {
         softmax(logits.cast(DType::F32) - self.gradient(context, z, topology).mul_scalar(lambda), 2)
     }
 
-    /// Lowest-energy finished candidate independently for each packed document. Soft labels
-    /// retain their local/bilinear polynomial; they are never replaced by argmax labels.
-    /// Optional expanded factors require categorical inputs and count active terms before
-    /// weighting, using the same ordered host FP64 final reduction as selected gathers.
-    pub fn rerank(&self, context: Tensor<3>, candidates: &[Tensor<3>], topology: &EnergyTopology,
-        factors: Option<&SoftConstraintFactors>) -> Vec<usize> {
-        assert!((2..=8).contains(&candidates.len()), "reranking requires 2–8 graphs");
-        let [b,m,_] = context.dims();
-        let r = self.interaction.weight.val().dims()[0];
-        let local = self.local.forward(topology.zero_padding(context.cast(DType::F32))).reshape([b*m,r]);
-        let compatibility = self.compatibility();
-        let weights = self.rule_weights.val().to_data().try_to_vec_as::<f32>().expect("FP32 rule weights");
-        let scores: Vec<_> = candidates.iter().map(|z| {
-            let counts = factors.map_or_else(||vec![[0;4];topology.documents.len()], |f| f.categorical_counts(z.clone()));
-            let z = z.clone().cast(DType::F32).reshape([b*m,r]);
-            let terms = (local.clone()*z.clone()).sum_dim(1).reshape([b*m]).select(0,topology.real.clone())
-                .to_data().try_to_vec_as::<f32>().expect("FP32 local energy terms");
-            let edges = match (&topology.left,&topology.right) {
-                (Some(left),Some(right)) => (z.clone().select(0,left.clone()).matmul(compatibility.clone())
-                    * z.select(0,right.clone())).sum_dim(1).reshape([left.dims()[0]])
-                    .to_data().try_to_vec_as::<f32>().expect("FP32 pair energy terms"),
-                _ => Vec::new(),
-            };
-            final_document_energies(&terms,&topology.local_ranges,&edges,&topology.edge_ranges,&counts,&weights)
-        }).collect();
-        select_energy_candidates(&scores)
-    }
 
     pub fn forward_with_factors(&self, context: Tensor<3>, z: Tensor<3>, topology: &EnergyTopology, factors: &SoftConstraintFactors) -> Tensor<1> {
         self.forward(context, z.clone(), topology) + factors.energy(z, self.rule_weights.val())
@@ -844,77 +693,6 @@ impl EnergyGuidance {
         result+factors.energy_categorical(labels,r,self.rule_weights.val())
     }
 
-    /// Finished categorical graphs gather their selected FP32 local/pair terms. Only final
-    /// ranking reads these terms back for fixed-order FP64 accumulation; differentiable
-    /// training and step guidance retain their parallel GPU reductions.
-    pub fn discrete_energies(&self, context: Tensor<3>, candidates: &[&[usize]],
-        topology: &EnergyTopology, feature_counts: &[Vec<[u64;4]>]) -> Vec<Vec<f64>> {
-        self.discrete_energies_observed(context,candidates,topology,feature_counts,false).0
-    }
-
-    /// Diagnostics never alter ranking inputs, term order, or the ordinary FP64 reduction.
-    pub fn discrete_energies_observed(&self, context:Tensor<3>, candidates:&[&[usize]],
-        topology:&EnergyTopology, feature_counts:&[Vec<[u64;4]>], capture:bool)
-        ->(Vec<Vec<f64>>,Option<DiscreteEnergyDiagnostics>) {
-        let local = self.local.forward(topology.zero_padding(context.cast(DType::F32)));
-        self.discrete_energies_projected_observed(local,candidates,topology,feature_counts,capture)
-    }
-
-    /// Rank final grouped graphs using the same cached local projection as FactOutputDecider.
-    /// Only topology/factor counts change after grouping; no identical local neural forward repeats.
-    pub fn discrete_energies_projected(&self, local: &Tensor<3>, candidates: &[&[usize]],
-        topology: &EnergyTopology, feature_counts: &[Vec<[u64;4]>]) -> Vec<Vec<f64>> {
-        self.discrete_energies_projected_observed(local.clone(),candidates,topology,feature_counts,false).0
-    }
-
-    fn discrete_energies_projected_observed(&self, local: Tensor<3>, candidates: &[&[usize]],
-        topology: &EnergyTopology, feature_counts: &[Vec<[u64;4]>], capture: bool)
-        -> (Vec<Vec<f64>>, Option<DiscreteEnergyDiagnostics>) {
-        let [b,m,r] = local.dims();
-        assert_eq!([b,m], [topology.batch,topology.slots]);
-        assert_eq!(r, self.interaction.weight.val().dims()[0]);
-        let device = local.device();
-        let local = local.cast(DType::F32).reshape([b*m*r]);
-        let compatibility = self.compatibility().reshape([r*r]);
-        let weights = self.rule_weights.val().to_data().try_to_vec_as::<f32>().expect("FP32 rule weights");
-        assert_eq!(candidates.len(),feature_counts.len());
-        let mut diagnostics=capture.then(||DiscreteEnergyDiagnostics {
-            local_logits:local.clone().to_data().try_to_vec_as::<f32>().expect("FP32 local energy features"),
-            incident_edge_sums:Vec::with_capacity(candidates.len()),rule_weights:weights.clone(),
-        });
-        let endpoints=capture.then(||match (&topology.left,&topology.right) {
-            (Some(left),Some(right))=>left.to_data().try_to_vec_as::<i32>().expect("edge left indices")
-                .into_iter().zip(right.to_data().try_to_vec_as::<i32>().expect("edge right indices")).collect::<Vec<_>>(),
-            _=>Vec::new(),
-        });
-        let energies=candidates.iter().zip(feature_counts).map(|(labels,counts)| {
-            assert_eq!(labels.len(), b*m);
-            assert!(labels.iter().all(|&label| label < r));
-            debug_assert!(b.checked_mul(m).and_then(|slots|slots.checked_mul(r)).is_some_and(|labels|labels<=i32::MAX as usize),
-                "flat label indices of [{b}, {m}, {r}] must fit i32");
-            let selected = int(labels.iter().map(|&label| label as i32).collect(), [b*m], &device);
-            let indices = int(labels.iter().enumerate().map(|(i,&label)| (i*r+label) as i32).collect(), [b*m], &device);
-            let terms = local.clone().select(0, indices).select(0, topology.real.clone())
-                .to_data().try_to_vec_as::<f32>().expect("FP32 local energy terms");
-            let edges = match (&topology.left, &topology.right) {
-                (Some(left), Some(right)) => {
-                    let indices = selected.clone().select(0,left.clone()).mul_scalar(r as i32)
-                        + selected.select(0,right.clone());
-                    compatibility.clone().select(0,indices).to_data().try_to_vec_as::<f32>().expect("FP32 pair energy terms")
-                },
-                _ => Vec::new(),
-            };
-            if let Some(features)=&mut diagnostics {
-                let mut incident=vec![0.0f64;b*m];
-                for (&(left,right),&term) in endpoints.as_ref().expect("diagnostic edge endpoints").iter().zip(&edges) {
-                    incident[left as usize]+=f64::from(term);incident[right as usize]+=f64::from(term);
-                }
-                features.incident_edge_sums.push(incident);
-            }
-            final_document_energies(&terms,&topology.local_ranges,&edges,&topology.edge_ranges,counts,&weights)
-        }).collect();
-        (energies,diagnostics)
-    }
 
     pub fn gradient_with_factors(&self, context: Tensor<3>, z: Tensor<3>, topology: &EnergyTopology, factors: &SoftConstraintFactors) -> Tensor<3> {
         self.gradient(context, z.clone(), topology) + factors.gradient(z, self.rule_weights.val())
@@ -968,11 +746,11 @@ impl SoftConstraintFactors {
     pub fn new(terms: &[SoftFactor], documents: usize, variables: usize, device: &Device) -> Self {
         debug_assert!(variables<=i32::MAX as usize&&documents<=i32::MAX as usize,
             "factor variable and document indices must fit i32");
-        assert!(terms.iter().all(|t| t.document < documents && t.left < variables && t.right.is_none_or(|i| i < variables) && t.feature < 4));
+        assert!(terms.iter().all(|t| t.document < documents && t.left < variables && t.right.is_none_or(|i| i < variables) && t.feature < 3));
         let mut groups = Vec::new();
         let mut incident_endpoints=Vec::with_capacity(terms.len());
         let mut incident_occurrences=0usize;
-        for (quadratic, feature) in [false, true].into_iter().flat_map(|quadratic| (0..4).map(move |feature| (quadratic, feature))) {
+        for (quadratic, feature) in [false, true].into_iter().flat_map(|quadratic| (0..3).map(move |feature| (quadratic, feature))) {
             let mut terms: Vec<_> = terms.iter().filter(|t| t.right.is_some() == quadratic && t.feature == feature).collect();
             if terms.is_empty() { continue; }
             terms.sort_by_key(|term| term.document);
@@ -993,7 +771,7 @@ impl SoftConstraintFactors {
             });
         }
         let incident_index_bytes_bound=if incident_endpoints.is_empty(){0}else{
-            IncidentReduction::index_bytes_bound(variables.saturating_mul(4),incident_endpoints.len(),incident_occurrences)
+            IncidentReduction::index_bytes_bound(variables.saturating_mul(3),incident_endpoints.len(),incident_occurrences)
         };
         Self { groups, documents, variables, incident_endpoints:std::sync::Arc::new(incident_endpoints),
             incident_cache:std::sync::Arc::new(parking_lot::Mutex::new(None)),incident_index_bytes_bound }
@@ -1016,8 +794,8 @@ impl SoftConstraintFactors {
 
     /// Conservative maximum logical index payload, including future lazy CSR on shared clones.
     /// For V variables, T terms and Q terms with distinct right/left variables, classes=1
-    /// maximizes offsets (4V+1) and occurrences (T+Q); destinations always contain 2T indices.
-    /// Reserve 4*(4V+1+3T+Q) lazy bytes, or zero for no terms, without allocating GPU indices.
+    /// maximizes offsets (3V+1) and occurrences (T+Q); destinations always contain 2T indices.
+    /// Reserve 4*(3V+1+3T+Q) lazy bytes, or zero for no terms, without allocating GPU indices.
     /// All later positive class counts are covered, including replacing a warm incident cache.
     /// The classes=1 proxy may exceed the CSR's i32 row limit, but is never constructed.
     /// Saturating arithmetic remains an upper bound and makes oversized cache admission fail.
@@ -1027,15 +805,15 @@ impl SoftConstraintFactors {
 
     fn sum_incident(&self,values:Vec<Tensor<1>>,classes:usize,device:&Device)->Tensor<1>{
         assert!(classes>0&&self.variables%classes==0);
-        let rows=self.variables/classes*4;
+        let rows=self.variables/classes*3;
         if values.is_empty(){return Tensor::zeros([rows],device);}
         let reduction={
             let mut cache=self.incident_cache.lock();
             if cache.as_ref().is_none_or(|(cached,_)|*cached!=classes){
                 let destinations=self.incident_endpoints.iter().map(|&[left,right,feature]|{
                     let query=left as usize/classes;
-                    (query*4+feature as usize,(right>=0).then(||right as usize/classes)
-                        .filter(|&right|right!=query).map(|right|right*4+feature as usize))
+                    (query*3+feature as usize,(right>=0).then(||right as usize/classes)
+                        .filter(|&right|right!=query).map(|right|right*3+feature as usize))
                 }).collect::<Vec<_>>();
                 *cache=Some((classes,IncidentReduction::new(rows,&destinations,device)));
             }
@@ -1044,29 +822,6 @@ impl SoftConstraintFactors {
         reduction.sum(Tensor::cat(values,0))
     }
 
-    /// Expanded categorical reference: count active factors before applying learned weights.
-    /// Training's soft polynomial below intentionally remains on its differentiable GPU path.
-    fn categorical_counts(&self, z: Tensor<3>) -> Vec<[u64;4]> {
-        let values = z.to_data().try_to_vec_as::<f32>().expect("categorical label state");
-        assert_eq!(values.len(),self.variables);
-        assert!(values.iter().all(|&value| value == 0.0 || value == 1.0));
-        let mut counts = vec![[0u64;4];self.documents];
-        for group in &self.groups {
-            let left = group.left.to_data().try_to_vec_as::<i32>().expect("factor left indices");
-            let right = group.right.as_ref().map(|indices|
-                indices.to_data().try_to_vec_as::<i32>().expect("factor right indices"));
-            for (document,range) in group.ranges.iter().enumerate() {
-                for i in range.clone() {
-                    if values[left[i] as usize] == 1.0
-                        && right.as_ref().is_none_or(|right| values[right[i] as usize] == 1.0) {
-                        counts[document][group.feature] = counts[document][group.feature].checked_add(1)
-                            .expect("categorical factor count overflow");
-                    }
-                }
-            }
-        }
-        counts
-    }
 
     pub fn energy(&self, z: Tensor<3>, weights: Tensor<1>) -> Tensor<1> {
         let device = z.device();
@@ -1081,8 +836,8 @@ impl SoftConstraintFactors {
         result
     }
 
-    /// Weighted rule contribution incident on each query, in type/antisymmetry/exclusion/
-    /// cardinality order. A quadratic factor touching one query twice is counted once there.
+    /// Weighted rule contribution incident on each query, in antisymmetry/exclusion/cardinality
+    /// order. A quadratic factor touching one query twice is counted once there.
     pub fn incident_terms(&self,z:Tensor<3>,weights:Tensor<1>)->Tensor<3>{
         let [b,m,r]=z.dims();let device=z.device();let z=z.reshape([self.variables]);
         let mut values=Vec::with_capacity(self.groups.len());
@@ -1092,7 +847,7 @@ impl SoftConstraintFactors {
             if let Some(right)=&group.right{value=value*z.clone().select(0,right.clone());}
             values.push(value);
         }
-        self.sum_incident(values,r,&device).reshape([b,m,4])
+        self.sum_incident(values,r,&device).reshape([b,m,3])
     }
 
     fn energy_categorical(&self,labels:Tensor<2,Int>,classes:usize,weights:Tensor<1>)->Tensor<1>{
@@ -1115,7 +870,7 @@ impl SoftConstraintFactors {
         for group in &self.groups{
             values.push(group.categorical_term(labels.clone(),classes,weights.clone()));
         }
-        self.sum_incident(values,classes,&device).reshape([b,m,4])
+        self.sum_incident(values,classes,&device).reshape([b,m,3])
     }
 
     pub fn gradient(&self, z: Tensor<3>, weights: Tensor<1>) -> Tensor<3> {
@@ -1243,8 +998,8 @@ mod exp004_output_feature_tests{
                 SoftFactor{document,left,right:Some(right),feature:1},
                 SoftFactor{document,left,right:Some(right),feature:1},
                 SoftFactor{document,left,right:Some(left),feature:2},
-                SoftFactor{document,left,right:Some(last*r+(choices[last]+1)%r),feature:3},
-                SoftFactor{document,left,right:Some(right),feature:3},
+                SoftFactor{document,left,right:Some(last*r+(choices[last]+1)%r),feature:2},
+                SoftFactor{document,left,right:Some(right),feature:2},
             ]);
         }
         let factors=SoftConstraintFactors::new(&factors,topology.documents.len(),b*m*r,&device);
@@ -1255,7 +1010,7 @@ mod exp004_output_feature_tests{
         model.local.bias=Some(Param::from_tensor(Tensor::from_floats([0.25,-0.5,0.75,0.125],&device)));
         model.interaction.weight=Param::from_tensor(Tensor::from_data(
             TensorData::new((0..r*r).map(|i|(i as f32-5.0)/16.0).collect::<Vec<_>>(),[r,r]),&device));
-        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.25,-0.5,0.75,0.125],&device));
+        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.25,-0.5,0.75],&device));
         let host=|tensor:Tensor<1>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
         for projected in [false,true]{
             let run=|categorical:bool,cached:bool|{
@@ -1312,17 +1067,16 @@ mod exp004_output_feature_tests{
         model.local.bias=Some(Param::from_tensor(Tensor::from_data(TensorData::new(vec![0.5,1.0,2.0],[3]),&device)));
         model.interaction.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
             vec![0.0,0.0,0.0,0.0,0.0,3.0,0.0,3.0,0.0],[3,3]),&device));
-        model.rule_weights=Param::from_tensor(Tensor::from_data(TensorData::new(vec![1.0,2.0,3.0,4.0],[4]),&device));
+        model.rule_weights=Param::from_tensor(Tensor::from_data(TensorData::new(vec![2.0,3.0,4.0],[3]),&device));
         let z=Tensor::from_data(TensorData::new(vec![0.0,1.0,0.0,0.0,0.0,1.0],[1,2,3]),&device);
         let factors=SoftConstraintFactors::new(&[
-            SoftFactor{document:0,left:1,right:None,feature:0},
-            SoftFactor{document:0,left:1,right:Some(5),feature:1},
-            SoftFactor{document:0,left:1,right:Some(1),feature:2},
-            SoftFactor{document:0,left:1,right:Some(5),feature:3},
+            SoftFactor{document:0,left:1,right:Some(5),feature:0},
+            SoftFactor{document:0,left:1,right:Some(1),feature:1},
+            SoftFactor{document:0,left:1,right:Some(5),feature:2},
         ],1,6,&device);
         let (local,terms)=model.output_features(Tensor::zeros([1,2,4],&device),z.clone(),&topology,&factors);
         assert_eq!(local.to_data().try_to_vec_as::<f32>().unwrap(),vec![0.5,1.0,2.0,0.5,1.0,2.0]);
-        assert_eq!(terms.to_data().try_to_vec_as::<f32>().unwrap(),vec![3.0,1.0,2.0,3.0,4.0,3.0,0.0,2.0,0.0,4.0]);
+        assert_eq!(terms.to_data().try_to_vec_as::<f32>().unwrap(),vec![3.0,2.0,3.0,4.0,3.0,2.0,0.0,4.0]);
         let categorical=int(vec![1,2],[1,2],&device);
         let (gathered_local,gathered_terms)=model.output_features_categorical(
             Tensor::zeros([1,2,4],&device),categorical.clone(),&topology,&factors);
@@ -1376,7 +1130,7 @@ mod incident_reduction_tests{
     /// Independent copy of the previous indexed-add path, including same-query right masking.
     fn old_rules(factors:&SoftConstraintFactors,z:Tensor<3>,labels:Option<Tensor<2,Int>>,weights:Tensor<1>)->Tensor<3>{
         let [b,m,r]=z.dims();let device=z.device();let z=z.reshape([factors.variables]);
-        let mut result=Tensor::zeros([b*m*4],&device);
+        let mut result=Tensor::zeros([b*m*3],&device);
         for group in &factors.groups{
             let left=group.left.clone().div_scalar(r as i32);
             let value=if let Some(labels)=&labels{
@@ -1386,14 +1140,14 @@ mod incident_reduction_tests{
                     *weights.clone().slice([group.feature..group.feature+1]);
                 match &group.right{Some(right)=>value*z.clone().select(0,right.clone()),None=>value}
             };
-            result=result.select_assign(0,left.clone().mul_scalar(4).add_scalar(group.feature as i32),value.clone(),IndexingUpdateOp::Add);
+            result=result.select_assign(0,left.clone().mul_scalar(3).add_scalar(group.feature as i32),value.clone(),IndexingUpdateOp::Add);
             if let Some(right)=&group.right{
                 let right=right.clone().div_scalar(r as i32);
                 let value=value.mask_fill(left.equal(right.clone()),0.0);
-                result=result.select_assign(0,right.mul_scalar(4).add_scalar(group.feature as i32),value,IndexingUpdateOp::Add);
+                result=result.select_assign(0,right.mul_scalar(3).add_scalar(group.feature as i32),value,IndexingUpdateOp::Add);
             }
         }
-        result.reshape([b,m,4])
+        result.reshape([b,m,3])
     }
 
     fn old_features(model:&EnergyGuidance,context:Tensor<3>,z:Tensor<3>,labels:Option<Tensor<2,Int>>,
@@ -1454,8 +1208,8 @@ mod incident_reduction_tests{
                     SoftFactor{document,left,right:Some(left),feature:2},
                     // Two different label variables of one query still count only once there.
                     SoftFactor{document,left,right:Some(query*r+(choices[query]+1)%r),feature:2},
-                    SoftFactor{document,left,right:Some(first*r+choices[first]),feature:3},
-                    SoftFactor{document,left:query*r+(choices[query]+1)%r,right:None,feature:3},
+                    SoftFactor{document,left,right:Some(first*r+choices[first]),feature:2},
+                    SoftFactor{document,left:query*r+(choices[query]+1)%r,right:None,feature:2},
                 ]);
             }
         }
@@ -1469,7 +1223,7 @@ mod incident_reduction_tests{
             (0..r).map(|i|(i as f32-2.0)/23.0).collect::<Vec<_>>(),[r]),device)));
         model.interaction.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
             (0..r*r).map(|i|((i*7%19) as f32-9.0)/29.0).collect::<Vec<_>>(),[r,r]),device));
-        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.17,-0.23,0.31,0.11],device));
+        model.rule_weights=Param::from_tensor(Tensor::from_floats([0.17,-0.23,0.31],device));
         for categorical in [false,true]{
             let run=|old:bool|{
                 let context=Tensor::<3>::from_data(TensorData::new(context.clone(),[b,m,3]),device).require_grad();
@@ -1557,7 +1311,7 @@ mod incident_reduction_tests{
         ],1,12,&device);
         for classes in [3,2,3]{
             let z=Tensor::from_data(TensorData::new((0..12).map(|i|i as f32/16.0).collect::<Vec<_>>(),[1,12/classes,classes]),&device);
-            let weights=Tensor::from_floats([0.25,-0.5,0.75,0.125],&device);
+            let weights=Tensor::from_floats([0.25,-0.5,0.75],&device);
             assert_eq!(host(factors.incident_terms(z.clone(),weights.clone())),host(old_rules(&factors,z,None,weights)));
             assert_eq!(factors.incident_cache.lock().as_ref().unwrap().0,classes);
         }

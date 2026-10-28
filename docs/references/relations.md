@@ -27,11 +27,13 @@ Implemented (spec §6.3, normative): `u_f = (1 − rho_f) E_MASK,f + rho_f Σ_v 
 `rho_{s+1} = clip(rho_s + δ, 0, 1)`, `η = 0.5`, `δ = 1/K_diff`, `K_diff = 4` (≤ 8).
 
 **Sparse global attention (`S1`, `S2`, spec §4.1).** Two modules, `SparseGlobalAttention1` (stage-5 bank) and
-`SparseGlobalAttention2` (stage-15 bank) in `src/sparse_global_attention.rs`, each with its own `W_Q,W_K,W_V,W_O`:
+`SparseGlobalAttention2` (last-block bank: stage15 for A4, stage20 for grown A5) in
+`src/sparse_global_attention.rs`, each with its own `W_Q,W_K,W_V,W_O`:
 `a = q + W_O softmax(W_Q RMSNorm(q) K_earlyᵀ / √64 + mask) V_early` (`S1`); graph update;
 `b = â + (same with S2's K_final, V_final)` (`S2`). Each module projects its bank once per batch
 (`project_bank`, called by `AnnotationDenoiser::prepare`). Exact softmax over every valid position of the slot's
-document; Burn `attention` with a `[B,heads,C,T]` mask (`C` = slot chunk). `M = 0` runs neither layer.
+document; exact FP32 masked softmax with a `[B,heads,C,T]` mask (`C` = slot chunk). `M = 0` runs neither layer.
+Layer metadata takes the actual configured early/final block positions; no fixed stage15 constant describes S2.
 
 ## Adaptations of the papers made by the spec (not by this crate)
 
@@ -56,9 +58,19 @@ document; Burn `attention` with a `[B,heads,C,T]` mask (`C` = slot chunk). `M = 
   `d_φ = 64`; confidence 1 in provided-entity mode.
 - **Graph step (B)**: "graph-neighbor attention/update … nonlinear relation update" (§0, §6.4) is one pre-norm
   residual attention over the explicit neighbor list (8×64 heads, self included) followed by one pre-norm residual
-  `W_2 SiLU(W_1 ·)` with width `d_graph = 512`. Neighbors = slots of the same document sharing the subject or the
-  object entity. No neighbor cap (PLAN M9: the configured cap 16 waits for a coverage measurement; `SlotPlan`
-  reports `max_degree` and `edge_count`).
+  `W_2 SiLU(W_1 ·)` with width `d_graph = 512`. Neighbors are same-document slots sharing a **known**
+  subject or object entity, plus self. `usize::MAX` means unknown, not a shared entity identity.
+  Source proposal queries have neither known entities nor known ontology-factor edges, so their graph
+  neighborhoods are explicitly self-only; both exact all-source reads still execute. This follows the
+  original supplied §6.4B entity/factor support, not a top-k or speed-based pruning policy. Once a plan
+  contains real entity identities, every sharing edge is retained, without a neighbor cap (`SlotPlan`
+  reports `max_degree` and `edge_count`); packed documents and execution padding remain isolated.
+  CSR forward/backward keep separate FP32 row maxima and shifted totals `[slots,heads,2]`, reconstructing
+  `exp(score-maximum)/total` in both Q and K/V adjoints. The state is `O(slots·heads)` with no score clipping.
+  CPU and opt-in CUDA regressions exercise actual tensors at equal finite logits ±1e8, nonzero Q/K/V
+  gradients, and transposed/sliced Q/K/V, upstream, output and normalization views. Unknown-query tensor
+  regressions perturb other proposals and require unchanged values/adjoints of the retained query.
+  These new regressions are authored; integrated verification is separate.
 - **Evidence field**: values are source positions; `E_evidence,t = U_v H_final[t]`; start and end are two fields
   sharing one visibility column. Heads `ℓ_start = (W_s RMSNorm(b))·(U_s H_final)ᵀ/√h`, same for end; `-inf` outside
   the slot's document. Evidence loss only on slots with gold evidence.

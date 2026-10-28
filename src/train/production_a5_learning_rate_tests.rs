@@ -132,3 +132,169 @@ fn indefinite_a5_rate_is_captured_once_and_survives_old_endpoint_and_resume_cpu(
     }
     assert!(state.capture_indefinite_learning_rate(&config,"other".into(),"recapture".into(),json!({})).is_err());
 }
+
+#[derive(Module,Debug)]
+struct TableStage {operator:dre_encoder::StageOperator}
+#[derive(Module,Debug)]
+struct TableBackbone {stages:Vec<TableStage>}
+#[derive(Module,Debug)]
+struct TableEncoder {backbone:TableBackbone}
+#[derive(Module,Debug)]
+struct TableModel {encoder:TableEncoder,mention_head:Linear,denoiser:Linear}
+
+fn table_model(config:&RelationExtractorConfig,device:&Device)->TableModel {
+    let stages=(0..20).map(|index| {
+        let operator=if [2,7,14].contains(&index) {
+            let mut module=config.encoder.backbone.lngram.clone().with_d_model(2).with_routes(1)
+                .with_bits_per_route(1).with_memory_dim(1).with_smoothing(false).init(device);
+            for table in &mut module.tables {
+                table.weight=table.weight.clone().map(|value|Tensor::ones(value.dims(),&value.device())).set_require_grad(true);
+            }
+            module.key.weight=module.key.weight.map(|value|Tensor::ones(value.dims(),&value.device())).set_require_grad(true);
+            dre_encoder::StageOperator::Lngram(module)
+        } else {
+            dre_encoder::StageOperator::SwiGlu(config.encoder.backbone.swiglu.clone().with_d_model(2).with_d_ff(4).init(device))
+        };
+        TableStage {operator}
+    }).collect();
+    let ones=|| {
+        let mut linear=weight(device);
+        linear.weight=linear.weight.map(|value|Tensor::ones(value.dims(),&value.device())).set_require_grad(true);linear
+    };
+    TableModel {encoder:TableEncoder {backbone:TableBackbone {stages}},mention_head:ones(),denoiser:ones()}
+}
+
+/// Real Lngram tables and readout weights under the same module paths used by production.
+fn table_parameters(model:&TableModel)->Vec<(String,Param<Tensor<2>>,bool)> {
+    let mut parameters=Vec::new();
+    for (index,stage) in model.encoder.backbone.stages.iter().enumerate() {
+        if let dre_encoder::StageOperator::Lngram(module)=&stage.operator {
+            let prefix=format!("encoder.backbone.stages.{index}.operator.Lngram");
+            for (order,table) in module.tables.iter().enumerate() {
+                parameters.push((format!("{prefix}.tables.{order}.weight"),table.weight.clone(),true));
+            }
+            parameters.push((format!("{prefix}.key.weight"),module.key.weight.clone(),false));
+        }
+    }
+    parameters.push(("mention_head.weight".into(),model.mention_head.weight.clone(),false));
+    parameters.push(("denoiser.weight".into(),model.denoiser.weight.clone(),false));
+    parameters
+}
+
+fn table_gradients(model:&TableModel,row:usize,gain:f64,device:&Device)->GradientsParams {
+    let loss=table_parameters(model).into_iter().fold(Tensor::zeros([1],device),|loss,(_,parameter,is_table)| {
+        let selected=if is_table {parameter.val().narrow(0,row,1)}else{parameter.val()};
+        loss+selected.sum()*gain
+    });
+    GradientsParams::from_grads(loss.backward(),model)
+}
+
+fn assert_same_adam_state(left:&ModuleOptimizer,right:&ModuleOptimizer) {
+    use burn::store::burn_pack::Reader;
+    let left=Reader::from_bytes(left.into_bytes().unwrap()).unwrap();
+    let right=Reader::from_bytes(right.into_bytes().unwrap()).unwrap();
+    assert_eq!(left.metadata(),right.metadata(),"parameter IDs and canonical paths survive restart/conversion");
+    assert_eq!(left.scalars(),right.scalars(),"rank and per-parameter time survive restart/conversion");
+    let mut left_names=left.tensor_names();left_names.sort();
+    let mut right_names=right.tensor_names();right_names.sort();assert_eq!(left_names,right_names);
+    for name in left_names {
+        assert_eq!(left.tensor_data(name).unwrap(),right.tensor_data(name).unwrap(),"Adam moment {name}");
+    }
+}
+
+fn production_lngram_table_profile_restart(device:Device) {
+    let device=device.autodiff();
+    // The third case is an explicit legacy-common -> reference-group import, not an ordinary resume.
+    for (before_rule,after_rule) in [(false,false),(true,true),(false,true)] {
+        let (mut state,mut config)=fixture();state.start_a5_learning_rate(&config,Path::new("final-A4/latest")).unwrap();
+        config.train.optimizer.beta_1=0.5;config.train.optimizer.beta_2=0.75;
+        config.train.optimizer.epsilon=1e-8;config.train.optimizer.weight_decay=0.2;
+        config.train.optimizer.lngram_tables_reference_rule=before_rule;
+        let mut model=table_model(&config,&device);
+        let mut optimizer=production_optimizer(&config.train.optimizer);
+        let parameters=table_parameters(&model);
+        let ids=parameters.iter().map(|(path,p,_)|(path.clone(),p.id)).collect::<Vec<_>>();
+        let mut expected=parameters.iter().map(|(_,p,_)| {
+            let elements=p.val().dims().iter().product();
+            (vec![1.0f64;elements],vec![0.0f64;elements],vec![0.0f64;elements])
+        }).collect::<Vec<_>>();
+        let root=std::env::temp_dir().join(format!("dre-lngram-group-{}-{before_rule}-{after_rule}",std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let path=root.join(OPTIMIZER_FILE);
+        for (step,(row,gain,lr)) in [(0,1.0,0.01),(1,2.0,0.006),(1,-0.5,0.002)].into_iter().enumerate() {
+            let rates=state.a5_module_learning_rate(lr);
+            let parameters=table_parameters(&model);
+            let previous_first=parameters.iter().map(|(_,p,_)|p.val().to_data().try_to_vec::<f32>().unwrap()[0]).collect::<Vec<_>>();
+            for (index,(name,parameter,is_table)) in parameters.iter().enumerate() {
+                let module_lr=lr*if name.starts_with("mention_head.") {10.0}else{1.0};
+                assert_eq!(rates.lr_from_param(parameter.id,Some(name)),module_lr);
+                let reference_table=*is_table&&config.train.optimizer.lngram_tables_reference_rule;
+                let effective_lr=module_lr*if reference_table {crate::config::LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER}else{1.0};
+                let decay=if reference_table {0.0}else{config.train.optimizer.weight_decay as f32 as f64};
+                let columns=parameter.val().dims()[1];
+                let (values,moment_1,moment_2)=&mut expected[index];
+                for element in 0..values.len() {
+                    let gradient=if !*is_table||element/columns==row {gain}else{0.0};
+                    moment_1[element]=0.5*moment_1[element]+0.5*gradient;
+                    moment_2[element]=0.75*moment_2[element]+0.25*gradient*gradient;
+                    let first=moment_1[element]/(1.0-0.5f64.powi((step+1) as i32));
+                    let second=moment_2[element]/(1.0-0.75f64.powi((step+1) as i32));
+                    values[element]=values[element]*(1.0-effective_lr*decay)
+                        -effective_lr*first/(second.sqrt()+config.train.optimizer.epsilon as f32 as f64);
+                }
+            }
+            let gradients=table_gradients(&model,row,gain,&device);
+            let mut restarted=production_optimizer(&config.train.optimizer);
+            if step>0 {
+                restarted=restarted.load(&path).unwrap();
+                assert_same_adam_state(&optimizer,&restarted);
+            }
+            let replay=if step>0 {
+                let replay=model.clone();let gradients=table_gradients(&replay,row,gain,&device);
+                Some(restarted.step(rates.clone(),replay,gradients))
+            } else {None};
+            model=optimizer.step(rates,model,gradients);
+            for (index,(name,parameter,is_table)) in table_parameters(&model).iter().enumerate() {
+                assert_eq!(parameter.id,ids[index].1,"{name}: parameter ID must not change");
+                let values=parameter.val().to_data().try_to_vec::<f32>().unwrap();
+                for (got,reference) in values.iter().zip(&expected[index].0) {
+                    assert!((*got as f64-reference).abs()<2e-6,"{name} step {step}: {got} != {reference}");
+                }
+                if *is_table {
+                    if before_rule&&config.train.optimizer.lngram_tables_reference_rule {
+                        assert_eq!(values[2],1.0,"never-hit nonzero table rows do not decay");
+                    }
+                    if step>0 {assert!(values[0]<previous_first[index],"previously hit row still receives its retained momentum update");}
+                }
+                if let Some(replay)=&replay {
+                    let replay_parameters=table_parameters(replay);
+                    assert_eq!(parameter.val().to_data(),replay_parameters[index].1.val().to_data(),"restart replays {name} exactly");
+                }
+            }
+            if step>0 {assert_same_adam_state(&optimizer,&restarted);}
+            optimizer.save(&path).unwrap();
+            if step==0 {
+                config.train.optimizer.lngram_tables_reference_rule=after_rule;
+                let converted=production_optimizer(&config.train.optimizer).load(&path).unwrap();
+                assert_same_adam_state(&optimizer,&converted);
+                optimizer=converted;
+                let saved=serde_json::to_vec(&state).unwrap();state=serde_json::from_slice(&saved).unwrap();
+            }
+        }
+        drop(optimizer);std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn production_lngram_table_profile_lr_decay_momentum_and_restart_cpu() {
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(),"::",
+        stringify!(production_lngram_table_profile_lr_decay_momentum_and_restart_cpu))) {return;}
+    production_lngram_table_profile_restart(Device::ndarray());
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn production_lngram_table_profile_lr_decay_momentum_and_restart_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    production_lngram_table_profile_restart(dre_core::gpu_device());
+}

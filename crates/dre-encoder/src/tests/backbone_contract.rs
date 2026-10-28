@@ -201,8 +201,8 @@ fn backbone_contract_spec_parameter_subtotals() {
     assert_eq!(attention, 4 * 512 * 512, "stage-1 local projections");
     assert_eq!(counts.operator_total(OperatorKind::LocalAttention), attention + 4 * 512, "plus projection biases");
     let relay_attention = sum(&|path| path.contains(".operator.LocalGlobalRelaySparse.") && path.ends_with(".weight"));
-    assert_eq!(relay_attention, 2 * 8 * 512 * 512, "two stages with separate source and relay Q/K/V/O projections");
-    assert_eq!(counts.operator_total(OperatorKind::LocalGlobalRelaySparse), relay_attention + 2 * 8 * 512, "plus projection biases");
+    assert_eq!(relay_attention, (8 + 6) * 512 * 512, "intermediate full hybrid plus terminal source-only hybrid");
+    assert_eq!(counts.operator_total(OperatorKind::LocalGlobalRelaySparse), relay_attention + (8 + 6) * 512, "plus projection biases");
 
     let wavelet = sum(&|path| path.contains(".operator.Wavelet.") && path.ends_with(".weight"));
     assert_eq!(wavelet, 3 * (3 * 512 * 512 + 5 * 8 * 512), "three WNet-Dyn projections/gates (2.42M)");
@@ -217,8 +217,8 @@ fn backbone_contract_spec_parameter_subtotals() {
     // The denoiser's two global cross-attentions remain separate from encoder relay attention.
     let known = embedding + swiglu + attention + relay_attention + counts.relay_init + wavelet + tables + discretizers;
     let global_reads = 2 * 4 * 512 * 512;
-    assert_eq!(known + global_reads, 55_255_040);
-    assert_eq!(((known + global_reads) as f64 / 1e4).round() / 100.0, 55.26);
+    assert_eq!(known + global_reads, 54_730_752);
+    assert_eq!(((known + global_reads) as f64 / 1e4).round() / 100.0, 54.73);
 
     print!("{counts}");
     println!("spec §12.1 known subtotal inside the encoder: {known}");

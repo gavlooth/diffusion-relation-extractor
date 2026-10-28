@@ -327,15 +327,6 @@ fn resume_source_selection_without_request_uses_output_latest() {
 }
 
 #[test]
-fn production_rejects_unimplemented_lngram_reference_optimizer_group() {
-    let mut optimizer=crate::config::OptimizerConfig::new();
-    optimizer.gradient_clip_norm=0.25;
-    validate_production_optimizer(&optimizer).unwrap();
-    optimizer.lngram_tables_reference_rule=true;
-    assert!(validate_production_optimizer(&optimizer).unwrap_err().contains("lngram_tables_reference_rule"));
-}
-
-#[test]
 fn resume_loader_tokenizer_rebind_uses_selected_bundle_without_changing_loader_progress() {
     let root=std::env::temp_dir().join(format!("dre-loader-tokenizer-rebind-{}",std::process::id()));
     let data=root.join("prepared/klue/en");

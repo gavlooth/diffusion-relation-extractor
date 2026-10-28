@@ -332,7 +332,6 @@ mod exp004_tests {
         let mut circuit=crate::joint_circuit::JointCircuitConfig::new(hidden,2).with_states(1).init(device);
         for endpoint in &mut circuit.endpoints {
             endpoint.weight=burn::module::Param::from_tensor(Tensor::zeros([hidden,1],device));
-            endpoint.bias=Some(burn::module::Param::from_tensor(Tensor::zeros([1],device)));
         }
         let supplied=crate::joint_circuit::CircuitEvidence::empty(batch,queries,device);
         let valid=Tensor::<2>::ones([batch,queries],device);

@@ -147,7 +147,7 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
         ("default_output_schema".to_string(),serde_json::to_string(&config.default_output_schema).expect("schema configuration serializes")),
         ("proposal_seed".to_string(),config.train.sampling_seed.to_string()),
         ("circuit_states".to_string(),config.denoiser.circuit_states.to_string()),
-        ("circuit_leaf_bound".to_string(),config.denoiser.circuit_leaf_bound.to_string()),
+        ("circuit_policy".to_string(),crate::config::CIRCUIT_POLICY.to_string()),
         ("posterior_policy_sha256".to_string(),crate::eval::calibration::posterior_policy_sha256(config)),
     ])
     .collect()
@@ -412,7 +412,7 @@ mod learned_output_tests {
         let files=[CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE].into_iter()
             .map(|file|FileChecksum {file:file.into(),sha256:checksum(&root.join(file)).unwrap()}).collect::<Vec<_>>();
         for key in ["joint_weighting_policy","commitment_policy","proposal_rng_policy",
-            "proposal_seed_policy","inference_proposal_seed_policy","proposal_seed","circuit_states","circuit_leaf_bound",
+            "proposal_seed_policy","inference_proposal_seed_policy","proposal_seed","circuit_states","circuit_policy",
             "schema_policy","output_schemas","default_output_schema","posterior_policy_sha256"] {
             for missing in [false,true] {
                 let mut switches=ablation_switches(&config);

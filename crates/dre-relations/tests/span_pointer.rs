@@ -72,7 +72,8 @@ fn exp004_query_formula_and_entity_independent_plan_cpu() {
     let (plan, _, _, _) = fixture(&device);
     assert!(plan.is_source_query_plan());
     assert_eq!((plan.entity_count(), plan.mention_count(), plan.slot_count()), (0, 0, 4));
-    assert_eq!(plan.neighbors(0), &[0, 1]);
+    assert_eq!(plan.neighbors(0), &[0]);
+    assert_eq!(plan.neighbors(1), &[1], "unknown endpoints do not denote a shared entity");
     assert_eq!(plan.neighbors(2), &[2]);
     assert_eq!(plan.neighbors(3), &[3]);
     assert!(plan.rows().iter().flatten().all(|slot| slot.subject == usize::MAX && slot.object == usize::MAX));
@@ -119,8 +120,10 @@ fn exp004_unicode_inpiece_decode_and_none_cpu() {
         relation:Tensor::zeros([2,3,3],&device),evidence_start:Tensor::zeros([2,3,10],&device),
         evidence_end:Tensor::zeros([2,3,10],&device)},pointers:logits.clone(),hidden:Tensor::zeros([2,3,4],&device)};
     let tables=model.joint_circuit.endpoint_tables(&context);
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
     let next=dre_relations::diffusion_scheduler::refinement_transition_window(&annotations,&state,step,&mut commit,
-        &context,&model,&tables,&supplied,&schedule,0,&slots.slot_valid,0,&Tensor::zeros([2,3,5],&device),
+        &context,&domains,&model,&tables,&supplied,&schedule,0,&slots.slot_valid,0,&Tensor::zeros([2,3,5],&device),
+        &Tensor::zeros([2,3,2],&device),
         false,dre_relations::diffusion_scheduler::RefinementWindow::full(8)).pointers;
     for field in 0..POINTER_FIELDS {assert_eq!(&host(&state.token[field])[..44], &host(&next.token[field])[..44]);}
     assert_eq!(state.observed_offsets.to_data(), next.observed_offsets.to_data());
@@ -286,13 +289,15 @@ fn exp004_partial_progress_and_context_detach_cpu() {
     let supplied=state.circuit_evidence(&slots.slot_valid);
     let tables=model.joint_circuit.endpoint_tables(&context);
     let mut commit=dre_relations::CommitState::empty(2,3,&device);
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
     for round in 0..3 {
         let logits = head.logits(Tensor::ones([2, 3, 4], &device), &context, 0..3);
         let step=dre_relations::PointerStepOutput {annotations:dre_relations::StepOutput {
             relation:Tensor::zeros([2,3,3],&device),evidence_start:Tensor::zeros([2,3,10],&device),
             evidence_end:Tensor::zeros([2,3,10],&device)},pointers:logits,hidden:Tensor::ones([2,3,4],&device)};
         let next=dre_relations::diffusion_scheduler::refinement_transition_window(&annotations,&state,step,&mut commit,
-            &context,&model,&tables,&supplied,&schedule,0,&slots.slot_valid,round,&Tensor::full([2,3,5],0.5,&device),
+            &context,&domains,&model,&tables,&supplied,&schedule,0,&slots.slot_valid,round,&Tensor::full([2,3,5],0.5,&device),
+            &Tensor::zeros([2,3,2],&device),
             true,dre_relations::diffusion_scheduler::RefinementWindow {first_round:0,end_round:3,spans_only:true});
         state=next.pointers;annotations=next.annotations;
         for field in 0..POINTER_FIELDS {for row in host(&state.token[field]).chunks(11) {assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-5);}}
@@ -421,7 +426,8 @@ fn exp004_execution_buckets_context_reuse_and_slot_views_cpu() {
     assert_eq!(padded_plan.rows(), plan.rows());
     assert_eq!(padded_plan.slot_count(), plan.slot_count());
     assert_eq!(padded_plan.slots_per_row(), 64);
-    assert_eq!(padded_plan.neighbors(0), &[0, 1]);
+    assert_eq!(padded_plan.neighbors(0), &[0]);
+    assert_eq!(padded_plan.neighbors(1), &[1]);
     assert_eq!(padded_plan.neighbors(2), &[2]);
     assert_eq!(padded_plan.neighbors(64), &[64]);
     assert_eq!(padded_plan.neighbors(65), &[65]);

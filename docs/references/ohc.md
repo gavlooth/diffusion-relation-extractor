@@ -17,12 +17,20 @@ Per position `t`, streams `X_t ∈ R[4, d]` (row `s` = stream `s`), `x_t = vec(X
 **Gates** (mHC Eq. 4 with the oHC replacement of `H_res`, oHC §5; Megatron `compute_mappings`/`_compute_h`):
 
 ```text
-x'_t  = x_t / sqrt(mean(x_t²) + 1e-6)                    (RMSNorm without gain)
+x'_t  = x_t / (sqrt(mean(x_t²)) + 1e-6)                  (linked-mHC controller, no gain)
 p_t   = x'_t W,   W ∈ R[4d, 16]                          (no bias in the projection)
 a_t   = σ(α_read  · p_t[0..4]  + β_read) + 1e-6          (h_pre)
 b_t   = 2 σ(α_write · p_t[4..8]  + β_write)              (h_post)
 ℓ_t   = α_mix · p_t[8..16] + β_mix                       (8 logits of oHC Eq. 12)
 ```
+
+The epsilon stays **outside** the controller root, as in pinned Megatron `native_proj_rms`.
+At zero the composite `g(x) = x/(RMS(x)+ε)` is differentiable with `Dg(0) = I/ε`, even though the
+standalone RMS is not differentiable there. The implementation replaces only exact-zero mean-square
+inputs by 1 before `sqrt`, then selects their RMS back to 0. Both the forward and backward avoid an
+undefined square-root intermediate; every nonzero controller input retains the linked formula.
+This tensor-only selection runs on CPU and GPU and is used directly by `OhcStage::read`.
+
 
 **Quaternion pair → `Q ∈ SO(4)`** (oHC Eq. 12, 8, 15):
 
@@ -59,6 +67,21 @@ c_t = σ(s · (x_t W_c) / sqrt(mean(x_t²) + ε) + β_c) + ε,   W_c ∈ R[4d, 4
 H_t = RMSNorm(Σ_s c_ts X_ts)
 ```
 
+Both banks contain **source positions only**, not relays. A4 reads them after blocks **5 and 15**;
+the grown A5 schedule reads them after blocks **5 and 20**, retaining separate early/final readout
+parameters. H blocks are **6,11** in A4 and **6,12,13,19** in A5. Within an H block the source and
+relay reads share that block's `OhcStage` controller, stream norm, mixer, biases and write scale;
+relay initialization and attention projections are separate. The shared reads use pre-stage streams,
+not source results that have already been written during the same stage.
+
+The per-stream read norm, flattened controller norm and bank readout norms have different roles.
+There is **no blanket second wrapper norm** on the summed operator input. Lngram keeps its required
+internal discretizer/query/key/smoothing norms; GDN-2 keeps its output norm; attention and wavelet do
+not acquire an extra wrapper pre-norm. The readout controller retains `sqrt(mean(x²)+ε)` and the
+output RMSNorm retains its existing epsilon convention: the controller correction above does not
+move any readout or per-stream-read epsilon.
+
+
 ## Initialization
 
 | Parameter | Value | Source |
@@ -75,23 +98,22 @@ H_t = RMSNorm(Σ_s c_ts X_ts)
 
 At init `a ≈ 0.5`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 · p ≠ 0`); measured `max |Q − I|` ≈ 0.05–0.07.
 
-## Adaptations of the paper (spec wins on these) and their rationale
+## User-selected wrapper differences and other implementation choices
 
 1. **Read normalizes each stream before the weighted sum** (spec §2.1 `Σ_s a_s RMSNorm(X_s)`). The reference
    computes `Σ_s a_s X_s` and leaves normalization to the layer's own input norm (`norm(Σ a_s X_s)`). For
    identical streams the two differ only by the factor `Σ_s a_s ≈ 2` at init; with distinct streams the spec form
    weighs each stream by its direction, not its length. The operators therefore see `rms(u) ≈ 2·gain` at init.
 2. **Write scale `γ_l`** (spec §2.1). The paper has none (its effective scale is 1, carried by `h_post ≈ 1`). The
-   spec asks for a conservative initialization; 0.1 is the LayerScale value for networks up to depth 18
-   (Touvron et al., CaiT, arXiv:2103.17239 §2), and our backbone has 15 stages. Configurable as
-   `OhcStageConfig::write_scale_init`.
+   user asks for a conservative initialization; 0.1 is the local configurable initialization, originally
+   motivated by the LayerScale value for depth ≤18 (Touvron et al., CaiT, arXiv:2103.17239 §2).
+   A4 has 15 blocks and A5 has 20; this is not a paper-prescribed depth-dependent tuning rule.
 3. **16 gate channels instead of 24.** oHC reads its 8 logits from the 16 `H_res` channels of mHC Eq. (4); the
    other 8 are unused. The module keeps only the 16 used outputs (4 read, 4 write, 8 rotation). Same function,
    no dead parameters; the init limit still uses the reference fan-out of 24.
-4. **Gate RMS epsilon under the square root.** Megatron computes `x / (‖x‖/sqrt(K) + 1e-6)`; this crate uses
-   `x / sqrt(mean(x²) + 1e-6)` (the paper writes `RMSNorm(x)`). They agree except near `x = 0`, where the
-   Megatron form has an undefined (NaN in Burn) gradient; padded positions are exactly 0, so the stable form
-   is required.
+4. **Controller zero-input derivative.** The linked mHC `x / (‖x‖/sqrt(K) + 1e-6)` convention is restored.
+   Only its exact-zero autodiff decomposition is repaired, as described above. Moving epsilon under
+   the root would change active small-input gates and is not required for a finite composite derivative.
 5. **`Q X` orientation.** The paper writes `X_{l+1} = H_res X_l`; Megatron applies `H_resᵀ X_l`. Both are in
    `SO(4)` and the logit map covers the group either way; this crate follows the paper and the spec (`Q X`).
 6. **Stream initialization** with trainable perturbed scales/offsets (spec §1.2) instead of the reference's plain
@@ -109,3 +131,14 @@ At init `a ≈ 0.5`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 �
   shares. Spec §15 A14 (reference quaternion routine vs. an equivalent implementation) cannot be run against an
   official routine; the tests compare against an independent `f64` Hamilton-product construction instead.
 - The Megatron hybrid-stack readout and transformer-block readout differ; the choice above is ours (item 7).
+
+## Behavior regressions
+
+- `ohc_controller_linked_mhc_zero_and_nonzero_vjp_cpu` checks actual stage read/write gates and input
+  and projection-weight VJPs against the independent linked-mHC formula. Its mixed batch contains an
+  exact-zero controller position with nonzero upstream gradient plus nonzero scales from `1e-7` to 1.
+- `ohc_controller_linked_mhc_zero_and_nonzero_vjp_cuda` runs the same regression on the GPU (ignored,
+  opt in with `DRE_TEST_GPU=1` and `--ignored`).
+- Existing stage/readout forward and full-stage gradient oracles retain the user-selected stream
+  normalization, gamma and affine initialization, and leave all readout norms unchanged.
+

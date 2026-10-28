@@ -107,18 +107,15 @@ impl Direction {
             Distribution::Uniform(-0.05, 0.05),
             device,
         ));
-        let a_log_data: Vec<f32> = (0..config.heads)
-            .map(|i| (1.0 + 15.0 * (i as f32 + 0.5) / config.heads as f32).ln())
-            .collect();
-        let dt: Vec<f32> = (0..key_width)
-            .map(|i| {
-                let unit = (i as f32 + 0.5) / key_width as f32;
-                let dt = (0.001f32.ln() + unit * (0.1f32.ln() - 0.001f32.ln()))
-                    .exp()
-                    .max(1e-4);
-                dt + (-(-dt).exp_m1()).ln()
-            })
-            .collect();
+        // Use the run's seeded device RNG, with independent draws per head and
+        // key channel (and independent forward/reverse directions).
+        let a_log = Tensor::<1>::random([config.heads], Distribution::Uniform(1.0, 16.0), device).log();
+        let dt = Tensor::<1>::random(
+            [key_width], Distribution::Uniform(0.001f64.ln(), 0.1f64.ln()), device,
+        ).exp();
+        let dt_bias = dt.clone() + (dt.neg().exp().neg() + 1.0).log();
+        let mut output_gate = linear(config.value_dim, value_width, false).init(device);
+        output_gate.bias = Some(Param::from_tensor(Tensor::zeros([value_width], device)));
         Self {
             mixed: config.precision == dre_core::Precision::Bf16Mixed,
             q: linear(config.d_model, key_width, false).init(device),
@@ -129,12 +126,12 @@ impl Direction {
             erase: linear(config.d_model, key_width, false).init(device),
             write: linear(config.d_model, value_width, false).init(device),
             output_gate_hidden: linear(config.d_model, config.value_dim, false).init(device),
-            output_gate: linear(config.value_dim, value_width, true).init(device),
+            output_gate,
             q_conv: conv_init(key_width),
             k_conv: conv_init(key_width),
             v_conv: conv_init(value_width),
-            a_log: Param::from_tensor(Tensor::from_data(TensorData::new(a_log_data, [config.heads]), device)),
-            dt_bias: Param::from_tensor(Tensor::from_data(TensorData::new(dt, [key_width]), device)),
+            a_log: Param::from_tensor(a_log),
+            dt_bias: Param::from_tensor(dt_bias),
             output_norm: RmsNormConfig::new(config.value_dim)
                 .with_epsilon(config.norm_epsilon)
                 .init(device),
@@ -167,7 +164,7 @@ impl Direction {
             layout,
             self.conv_width,
         ));
-        let q = normalize_heads(q.reshape([batch, tokens, HEADS, KEY_DIM]));
+        let q = normalize_heads(q.reshape([batch, tokens, HEADS, KEY_DIM])) / (KEY_DIM as f64).sqrt();
         let k = normalize_heads(k.reshape([batch, tokens, HEADS, KEY_DIM]));
         let v = v.reshape([batch, tokens, HEADS, VALUE_DIM]);
         let decay = dre_core::project(
@@ -175,14 +172,12 @@ impl Direction {
         ).reshape([batch, tokens, HEADS, KEY_DIM]);
         let a_log = self.a_log.val().exp().reshape([1, 1, HEADS, 1]);
         let dt = self.dt_bias.val().reshape([1, 1, HEADS, KEY_DIM]);
-        let alpha = (a_log * burn::tensor::activation::softplus(decay + dt, 1.0))
-            .neg()
-            .exp();
+        let log_decay = (a_log * burn::tensor::activation::softplus(decay + dt, 1.0)).neg();
         let erase = burn::tensor::activation::sigmoid(dre_core::project(&self.erase, input.clone(), self.mixed))
             .reshape([batch, tokens, HEADS, KEY_DIM]);
         let write = burn::tensor::activation::sigmoid(dre_core::project(&self.write, input, self.mixed))
             .reshape([batch, tokens, HEADS, VALUE_DIM]);
-        (q, k, v, alpha, erase, write)
+        (q, k, v, log_decay, erase, write)
     }
 
     fn finish(&self, recurrent: Tensor<4>, input: Tensor<3>) -> Tensor<3> {
@@ -198,18 +193,18 @@ impl Direction {
     }
 
     fn forward(&self, input: Tensor<3>, layout: &BatchLayout, interval: usize, chunked: bool) -> Tensor<4> {
-        let (q, k, v, alpha, erase, write) = self.gates(input, layout);
+        let (q, k, v, log_decay, erase, write) = self.gates(input, layout);
         let dtype = if self.mixed { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
         let (q, k, v) = (q.cast(dtype), k.cast(dtype), v.cast(dtype));
         #[cfg(any(test, feature = "cpu-oracle"))]
         if q.clone().inner().device() == Device::ndarray() {
-            return crate::cpu_oracle::scan(q, k, v, alpha, erase, write, layout);
+            return crate::cpu_oracle::scan(q, k, v, log_decay, erase, write, layout);
         }
         crate::ops::gdn2_scan(
             q,
             k,
             v,
-            alpha,
+            log_decay,
             erase,
             write,
             layout.doc_start.clone(),
@@ -327,6 +322,87 @@ fn causal_depthwise_reference(x: Tensor<3>, weights: Tensor<2>, layout: &BatchLa
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gdn2_fresh_initialization_preserves_seeded_official_invariants_cpu() {
+        let device = Device::ndarray();
+        let snapshot = |seed| {
+            device.seed(seed);
+            let layer = Gdn2BidirectionalConfig::new().init(&device);
+            let mut draws = Vec::new();
+            for direction in [&layer.forward, &layer.reverse] {
+                let rates = values(direction.a_log.val());
+                assert!(rates.iter().all(|a| (1.0-1e-6..=16.0+1e-6).contains(&a.exp())));
+                let dt = values(direction.dt_bias.val());
+                assert!(dt.iter().all(|d| (0.001-1e-7..=0.1+1e-7).contains(&f64_softplus(*d))));
+                assert!(values(direction.output_gate.bias.as_ref().unwrap().val()).iter().all(|&b| b == 0.0));
+                let weight = values(direction.output_gate.weight.val());
+                let bound = 2.0f64.powf(-2.5) * (6.0 / (VALUE_DIM + HEADS*VALUE_DIM) as f64).sqrt();
+                assert!(weight.iter().any(|&w| w != 0.0));
+                assert!(weight.iter().all(|w| w.abs() <= bound + 1e-7));
+                draws.push((rates, dt));
+            }
+            assert_ne!(draws[0].0, draws[1].0, "directions must draw independent rates");
+            assert_ne!(draws[0].1, draws[1].1, "directions must draw independent step sizes");
+            draws
+        };
+        let first = snapshot(20261028);
+        assert_eq!(first, snapshot(20261028), "the device seed must reproduce initialization");
+        assert_ne!(first, snapshot(20261029), "initialization must consume the seeded RNG");
+
+        // Fresh-only bias initialization must not modify learned records.
+        let mut learned = Gdn2BidirectionalConfig::new().init(&device);
+        learned.forward.output_gate.bias = Some(Param::from_tensor(
+            Tensor::full([HEADS*VALUE_DIM], 0.125, &device),
+        ));
+        let expected_rates = values(learned.forward.a_log.val());
+        let expected_dt = values(learned.forward.dt_bias.val());
+        let restored = Gdn2BidirectionalConfig::new().init(&device).load_record(learned.into_record());
+        assert!(values(restored.forward.output_gate.bias.as_ref().unwrap().val()).iter().all(|&b| b == 0.125));
+        assert_eq!(values(restored.forward.a_log.val()), expected_rates);
+        assert_eq!(values(restored.forward.dt_bias.val()), expected_dt);
+    }
+
+    #[test]
+    fn gdn2_query_scale_survives_near_zero_output_rms_epsilon_cpu() {
+        let device = Device::ndarray();
+        let mut layer = Gdn2BidirectionalConfig::new().init(&device);
+        let direction = &mut layer.forward;
+        let projection = |width| {
+            let mut data = vec![0.0f32; WIDTH*width];
+            data[..width].fill(1e-4);
+            Param::from_tensor(Tensor::from_data(TensorData::new(data, [WIDTH,width]), &device))
+        };
+        direction.q.weight = projection(HEADS*KEY_DIM);
+        direction.k.weight = projection(HEADS*KEY_DIM);
+        direction.v.weight = projection(HEADS*VALUE_DIM);
+        for conv in [&mut direction.q_conv, &mut direction.k_conv, &mut direction.v_conv] {
+            let [width, channels] = conv.dims();
+            let mut data = vec![0.0f32; width*channels];
+            data[..channels].fill(1.0);
+            *conv = Param::from_tensor(Tensor::from_data(TensorData::new(data, [width,channels]), &device));
+        }
+        direction.write.weight = Param::from_tensor(Tensor::zeros([WIDTH,HEADS*VALUE_DIM], &device));
+        direction.output_gate_hidden.weight = Param::from_tensor(Tensor::zeros([WIDTH,VALUE_DIM], &device));
+        direction.output_gate.bias = Some(Param::from_tensor(Tensor::ones([HEADS*VALUE_DIM], &device)));
+        let mut input = vec![0.0f32; WIDTH];
+        input[0] = 1.0;
+        let input = Tensor::from_data(TensorData::new(input,[1,1,WIDTH]), &device);
+        let layout = BatchLayout::new(dre_core::DocumentLayout::packed(vec![vec![1]],1), &device);
+        let recurrent = direction.forward(input.clone(), &layout, 32, true);
+        let actual = values(direction.finish(recurrent, input));
+        let activated = f64_silu(f64::from(1e-4f32));
+        let normalized = activated / (KEY_DIM as f64*activated.powi(2)+1e-6).sqrt();
+        let unscaled = KEY_DIM as f64*normalized.powi(2)*0.5*activated;
+        let scaled = unscaled/(KEY_DIM as f64).sqrt();
+        let expected = scaled/(scaled.powi(2)+1e-5).sqrt()*f64_silu(1.0);
+        let omitted = unscaled/(unscaled.powi(2)+1e-5).sqrt()*f64_silu(1.0);
+        assert!(omitted > 5.0*expected, "epsilon must expose the missing query scale");
+        for value in actual {
+            assert!((value-expected).abs() <= 2e-6*expected, "{value} != {expected}");
+        }
+    }
+
 
     #[test]
     fn gdn2_causal_depthwise_nan_padding_preserves_values_and_actual_gradients_cpu() {
@@ -539,9 +615,9 @@ mod tests {
             assert!((normalized_packed[channel] - normalized_separate[channel]).abs() < 2e-5,
                 "normalized q differs channel={channel}: {} vs {}", normalized_packed[channel], normalized_separate[channel]);
         }
-        let (packed_q, packed_k, packed_v, packed_alpha, packed_erase, packed_write) =
+        let (packed_q, packed_k, packed_v, packed_log_decay, packed_erase, packed_write) =
             layer.forward.gates(packed.clone(), &packed_layout);
-        let (separate_q, separate_k, separate_v, separate_alpha, separate_erase, separate_write) =
+        let (separate_q, separate_k, separate_v, separate_log_decay, separate_erase, separate_write) =
             layer.forward.gates(separate.clone(), &separate_layout);
         let compare = |packed: Tensor<4>, separate: Tensor<4>, name: &str| {
             let [_, _, heads, width] = packed.dims();
@@ -563,7 +639,7 @@ mod tests {
         compare(packed_q, separate_q, "q");
         compare(packed_k, separate_k, "k");
         compare(packed_v, separate_v, "v");
-        compare(packed_alpha, separate_alpha, "alpha");
+        compare(packed_log_decay, separate_log_decay, "log_decay");
         compare(packed_erase, separate_erase, "erase");
         compare(packed_write, separate_write, "write");
         let packed = layer.forward(packed, &packed_layout).into_data().try_to_vec::<f32>().unwrap();
@@ -859,17 +935,16 @@ mod tests {
                         let norm = (values.iter().map(|x| x * x).sum::<f64>() + 1e-6).sqrt();
                         values.into_iter().map(|x| x / norm).collect::<Vec<_>>()
                     };
-                    let alpha: Vec<f64> = (0..KEY_DIM).map(|i| {
+                    let log_decay: Vec<f64> = (0..KEY_DIM).map(|i| {
                         let index = head * KEY_DIM + i;
-                        let log_decay = -self.a_log[head].exp()
-                            * f64_softplus(decay[t * HEADS * KEY_DIM + index] + self.dt_bias[index]);
-                        log_decay.exp()
+                        -self.a_log[head].exp()
+                            * f64_softplus(decay[t * HEADS * KEY_DIM + index] + self.dt_bias[index])
                     }).collect();
                     host_tokens.push(crate::reference::Token::new(
-                        normalize(&q),
+                        normalize(&q).into_iter().map(|x| x / (KEY_DIM as f64).sqrt()).collect(),
                         normalize(&k),
                         v[value_base..value_base + VALUE_DIM].to_vec(),
-                        alpha,
+                        log_decay,
                         erase[key_base..key_base + KEY_DIM].to_vec(),
                         write[value_base..value_base + VALUE_DIM].to_vec(),
                     ));
@@ -908,18 +983,22 @@ mod tests {
     #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gdn2_layer_matches_f64() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-        check_layer_matches_f64("serial");
+        check_layer_matches_f64("serial", dre_core::gpu_device().autodiff());
     }
 
     #[test]
     #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
     fn gdn2_chunked_layer_matches_f64() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-        check_layer_matches_f64("chunked");
+        check_layer_matches_f64("chunked", dre_core::gpu_device().autodiff());
     }
 
-    fn check_layer_matches_f64(scan: &str) {
-        let device = dre_core::gpu_device().autodiff();
+    #[test]
+    fn gdn2_bidirectional_full_layer_matches_f64_cpu() {
+        check_layer_matches_f64("chunked", Device::ndarray().autodiff());
+    }
+
+    fn check_layer_matches_f64(scan: &str, device: Device) {
         let bf16 = scan == "serial" && std::env::var_os("DRE_BF16_GATE").is_some();
         let precision = if bf16 { dre_core::Precision::Bf16Mixed } else { dre_core::Precision::Fp32 };
         for tokens in [5usize, 33] {

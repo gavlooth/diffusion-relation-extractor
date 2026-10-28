@@ -245,7 +245,7 @@ impl MentionHead {
             if !exhaustive_mention_source(document.source)||document.weight==0.0 {continue;}
             let gold=document.gold_spans.iter().copied().collect::<BTreeSet<_>>();
             let (first,last)=context.document_ranges[document.row][document.document];
-            let budget=32.max((self.rho*(last-first) as f64).ceil() as usize);
+            let budget=mention_budget(last+1-first,self.rho);
             let mut seen=BTreeSet::new();
             for alternative in alternatives.iter().filter(|candidate|candidate.span.row==document.row&&candidate.span.document==document.document) {
                 let raw=(alternative.raw_start,alternative.raw_end);
@@ -403,6 +403,11 @@ fn compare_mentions(left: &ScoredMention, right: &ScoredMention) -> std::cmp::Or
         .cmp(&(right.raw_start, right.raw_end, right.span, right.start_byte, right.end_byte)))
 }
 
+/// Both decoded proposals and ranking rivals use the true document token count, not inclusive-end distance.
+fn mention_budget(tokens:usize,rho:f64)->usize {
+    32.max((rho*tokens as f64).ceil() as usize)
+}
+
 /// Exact-offset deduplication chooses the highest score; ties use raw offsets and token representation.
 /// Threshold precedes top-K and an empty above-threshold inventory stays empty.
 pub fn select_top_mentions(mut candidates: Vec<ScoredMention>, layout: &DocumentLayout, rho: f64, threshold: f64) -> Vec<ScoredMention> {
@@ -419,7 +424,7 @@ pub fn select_top_mentions(mut candidates: Vec<ScoredMention>, layout: &Document
     let mut selected = Vec::new();
     for ((row, document), mut values) in documents {
         let tokens = layout.documents_per_row()[row][document];
-        let k = values.len().min(32.max((rho * tokens as f64).ceil() as usize));
+        let k = values.len().min(mention_budget(tokens,rho));
         values.retain(|value| value.score as f64 >= threshold);
         values.truncate(k);
         selected.extend(values);

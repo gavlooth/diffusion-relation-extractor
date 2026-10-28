@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One Luna-checked relation document verdict",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["evaluation_id", "verdicts"],
+  "properties": {
+    "evaluation_id": {"type": "string", "minLength": 1},
+    "verdicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["relation_id", "verdict"],
+        "properties": {
+          "relation_id": {"type": "string", "minLength": 1},
+          "verdict": {"type": "string", "enum": ["supported", "unsupported"]}
+        }
+      }
+    }
+  }
+}

@@ -145,8 +145,7 @@ fn constraints_soft_cache_remaps_offsets_and_invalidates_facts_and_declarations(
         facts("c","person",TypeProvenance::Gold)];
     let slots = [ConstraintSlot { subject: 0, object: 1 }, ConstraintSlot { subject: 0, object: 2 }];
     let factors = spec.soft_factors(&slots,&entities,&labels(),0,&[0,1],0).unwrap();
-    assert_eq!(factors.len(), 3);
-    assert_eq!(spec.discrete_features(&slots,&entities,&labels(),0,&[1,1]).unwrap(),[2,0,0,1]);
+    assert_eq!(factors.len(), 1,"type declarations have no learned soft coefficient");
     let remapped = spec.soft_factors(&slots,&entities,&labels(),0,&[7,2],9).unwrap();
     for (old, new) in factors.iter().zip(&remapped) {
         let map = |v: usize| [7,2][v/3]*3+v%3;
@@ -154,12 +153,15 @@ fn constraints_soft_cache_remaps_offsets_and_invalidates_facts_and_declarations(
         assert_eq!(new.left,map(old.left)); assert_eq!(new.right,old.right.map(map));
     }
     entities[2].canonical_id = Some("b".into());
-    assert_eq!(spec.soft_factors(&slots,&entities,&labels(),0,&[0,1],0).unwrap().len(),2);
+    assert_eq!(spec.soft_factors(&slots,&entities,&labels(),0,&[0,1],0).unwrap().len(),0);
     entities[0].types_complete = false;
     assert!(spec.soft_factors(&slots,&entities,&labels(),0,&[0,1],0).unwrap().is_empty());
     entities[2].canonical_id = None;
     spec.rules.retain(|r| matches!(r.rule, Rule::TypeDomainRange { .. }));
     assert!(spec.soft_factors(&slots,&entities,&labels(),0,&[0,1],0).unwrap().is_empty());
+    entities[0].types_complete=true;
+    assert!(spec.soft_factors(&slots,&entities,&labels(),0,&[0,1],0).unwrap().is_empty(),
+        "even complete trusted incompatible types have no unsupported learned soft feature");
 }
 
 #[test]
@@ -190,52 +192,29 @@ fn indexed_soft_factors_match_independent_quadratic_oracle_for_every_scope() {
                     identity(slots[j].subject),identity(slots[j].object));
                 if exceptions.iter().any(|e| [s,o,t,u].contains(&e.as_str())) { continue; }
                 let feature = match rule {
-                    Rule::Antisymmetric { .. } => (s == u && o == t).then_some(1),
+                    Rule::Antisymmetric { .. } => (s == u && o == t).then_some(0),
                     Rule::Cardinality { anchor, .. } => {
-                        (if anchor == Anchor::Subject { s == t && o != u } else { o == u && s != t }).then_some(3)
+                        (if anchor == Anchor::Subject { s == t && o != u } else { o == u && s != t }).then_some(2)
                     },
                     Rule::MutualExclusion { scope, .. } => (match scope {
                         Scope::DirectedPair => s == t && o == u,
                         Scope::UnorderedPair => (s == t && o == u) || (s == u && o == t),
                         Scope::Subject => s == t, Scope::Object => o == u,
-                    }).then_some(2),
+                    }).then_some(1),
                     _ => unreachable!(),
                 };
                 if let Some(feature) = feature {
-                    if feature == 2 {
-                        expected.push((7,flats[i]*3+1,Some(flats[j]*3+2),2));
-                        expected.push((7,flats[i]*3+2,Some(flats[j]*3+1),2));
+                    if feature == 1 {
+                        expected.push((7,flats[i]*3+1,Some(flats[j]*3+2),1));
+                        expected.push((7,flats[i]*3+2,Some(flats[j]*3+1),1));
                     } else { expected.push((7,flats[i]*3+1,Some(flats[j]*3+1),feature)); }
                 }
             }}
             assert_eq!(factors.iter().map(|f| (f.document,f.left,f.right,f.feature)).collect::<Vec<_>>(), expected);
-            for seed in 0..30 {
-                let selected: Vec<_> = (0..slots.len()).map(|i| (i*7+seed)%3).collect();
-                let mut counts = [0u64;4];
-                let active = |v: usize| selected[(v/3-1)/2] == v%3;
-                for f in &factors {
-                    if active(f.left) && f.right.is_none_or(active) { counts[f.feature] += 1; }
-                }
-                assert_eq!(spec.discrete_features(&slots,&entities,&labels(),0,&selected).unwrap(),counts);
-            }
         }
     }
 }
 
-#[test]
-fn discrete_features_count_collapsed_pointer_pairs_without_quadratic_expansion() {
-    let mut spec = spec();
-    spec.rules.retain(|r| matches!(r.rule,Rule::MutualExclusion { .. }));
-    spec.rules[0].hard = false;
-    let entities = vec![facts("a","person",TypeProvenance::Unknown),facts("b","person",TypeProvenance::Unknown)];
-    let slots = vec![ConstraintSlot { subject:0,object:1 };4096];
-    let selected: Vec<_> = (0..slots.len()).map(|i|1+i%2).collect();
-    assert_eq!(spec.discrete_features(&slots,&entities,&labels(),0,&selected).unwrap(),[0,0,2048*2048,0]);
-    if let Rule::MutualExclusion { labels, .. } = &mut spec.rules[0].rule {
-        *labels = vec!["toy:a".into(),"toy:a".into(),"toy:b".into()];
-    }
-    assert_eq!(spec.discrete_features(&slots,&entities,&labels(),0,&selected).unwrap(),[0,0,2*2048*2048,0]);
-}
 
 fn functional_spec() -> OntologyConstraints {
     let mut definition = spec();
@@ -325,10 +304,13 @@ fn exp004_project_facts_hard_types_do_not_use_predicted_types() {
     let hard = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(hard.solution.labels,vec![0]);assert_eq!(hard.repaired,vec![0]);
     assert!(!solver.validate_assignments(&slots,&entities,&[3,4],&[1]).unwrap());
-    entities[0].provenance=TypeProvenance::Predicted;
-    let uncertain = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
-    assert_eq!(uncertain.solution.labels,vec![1]);
-    entities[0].provenance=TypeProvenance::Gold;
+    for (provenance,complete) in [(TypeProvenance::Predicted,true),(TypeProvenance::Unknown,true),
+        (TypeProvenance::Gold,false),(TypeProvenance::Provided,false)]{
+        entities[0].provenance=provenance;entities[0].types_complete=complete;
+        let uncertain=solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
+        assert_eq!(uncertain.solution.labels,vec![1],"uncertain or incomplete types cannot reject a fact");
+    }
+    entities[0].provenance=TypeProvenance::Gold;entities[0].types_complete=true;
     entities[0].canonical_id=Some("exception".into());
     let excepted = solver.project_facts(&slots,&entities,&[3,4],&scores,&[0.99],None,&vec![&[0,1][..];slots.len()],SolverLimits::default()).unwrap();
     assert_eq!(excepted.solution.labels,vec![1]);

@@ -1,0 +1,7 @@
+# Reuse compiled kernels across throughput trials and exact-state service restarts.
+[compilation]
+cache = true
+
+# Reuse exact-sized recurrent weight/gradient buffers without adaptive-pool coalescing.
+[memory]
+persistent_memory = "size-match"

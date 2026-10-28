@@ -645,7 +645,7 @@ mod tests {
                 entities:vec![entity("span_0",14,18),entity("span_1",9,12)],relations:vec![],constraints:vec![]},
             step_checks:vec![],slots:vec![slot("span_0","span_1","redfm:R"),slot("span_0","span_1","redfm:R"),
                 slot("span_1","span_0","redfm:R")],input_ids:vec![],mode:ExtractionMode::ProposedEntities,
-            average_refinement_steps:0.0,slot_steps:vec![],energy_candidates:0,output_diagnostics:OutputDiagnostics{queries:4,..Default::default()},
+            average_refinement_steps:0.0,slot_steps:vec![],output_diagnostics:OutputDiagnostics{queries:4,..Default::default()},
             diagnostics:None,refinement:Default::default(),round_readouts:Vec::new(),terminal_fact_probabilities:vec![0.1,0.5,0.9,0.8],
             mention_bank:None,mention_union:Vec::new(),
         };

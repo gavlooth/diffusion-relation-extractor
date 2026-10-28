@@ -5,21 +5,12 @@ use burn::tensor::{DType,activation::sigmoid};
 use crate::learned_output::{BinaryLoss,KnownBinaryTargets,LearnedOutputDropout,LearnedOutputMlp,LEARNED_OUTPUT_WIDTH,binary_output_logits,output_row_logits_with_dropout};
 
 pub const FACT_ENTROPY_FEATURES:usize=11;
-pub const FACT_ENERGY_TERMS:usize=5;
+pub const FACT_ENERGY_TERMS:usize=4;
 pub const FACT_GEOMETRY_FEATURES:usize=3;
-pub const FACT_SCALAR_FEATURES:usize=27;
-/// v6 prefix: hidden, relation posterior, selected spans, NONE, bytes, entropies,
-/// local energies, energy terms, geometry. Never reorder this checkpoint prefix.
-pub fn fact_output_v6_feature_width(hidden:usize,relations:usize)->usize {hidden+2*relations+FACT_SCALAR_FEATURES}
-/// Append native-label onehot [R], then its selected posterior [1], to the v6 prefix.
-pub fn fact_output_feature_width(hidden:usize,relations:usize)->usize {fact_output_v6_feature_width(hidden,relations)+relations+1}
-/// Expand the input axis (Burn weight axis 0), for either weights or optimizer moments.
-/// Existing entries are unchanged; every added entry is exactly zero.
-pub fn expand_fact_output_v6_input(value:Tensor<2>,hidden:usize,relations:usize)->Tensor<2> {
-    let [inputs,outputs]=value.dims();assert_eq!(inputs,fact_output_v6_feature_width(hidden,relations));
-    let zeros=Tensor::zeros([relations+1,outputs],(&value.device(),value.dtype()));
-    Tensor::cat(vec![value,zeros],0)
-}
+pub const FACT_SCALAR_FEATURES:usize=26;
+/// Hidden, relation posterior, selected spans, NONE, bytes, entropies, local energies,
+/// incident edge/structural-rule energies, geometry, selected-label onehot and its posterior.
+pub fn fact_output_feature_width(hidden:usize,relations:usize)->usize {hidden+3*relations+FACT_SCALAR_FEATURES+1}
 
 /// Rows belong to one flattened physical mode. Distribution features use probabilities, not duplicate logits.
 #[derive(Debug,Clone)]
@@ -33,9 +24,9 @@ pub struct FactOutputFeatures {
     pub byte_probabilities:Tensor<2>,
     /// Relation, subject/object option, four token and four local-byte posterior entropies, in that order.
     pub entropies:Tensor<2>,
-    /// Actual native-label local energy values, with the same sign used by energy ranking.
+    /// Actual native-label local energies; constant zeros when the energy policy is disabled.
     pub local_energy:Tensor<2>,
-    /// Actual incident pair term, followed by weighted type, antisymmetry, exclusion and cardinality terms.
+    /// Incident edge, antisymmetry, exclusion and cardinality; all zero when energy is disabled.
     pub energy_terms:Tensor<2>,
     /// ln(1+subject byte width), ln(1+object byte width), and signed ln(1+absolute byte gap).
     pub geometry:Tensor<2>,
@@ -80,11 +71,7 @@ pub struct FactOutputDecider {pub mlp:LearnedOutputMlp,pub output:Linear,hidden:
 impl FactOutputDecider {
     pub fn new(hidden:usize,relations:usize,device:&Device)->Self {
         assert!(hidden>0&&relations>1);
-        let mut mlp=LearnedOutputMlp::new(fact_output_v6_feature_width(hidden,relations),device);
-        mlp.first.weight=mlp.first.weight.map(|value|{
-            let trainable=value.is_require_grad();
-            expand_fact_output_v6_input(value,hidden,relations).detach().set_require_grad(trainable)
-        });
+        let mlp=LearnedOutputMlp::new(fact_output_feature_width(hidden,relations),device);
         Self {mlp,output:LinearConfig::new(LEARNED_OUTPUT_WIDTH,1).init(device),hidden,relations}
     }
     pub fn forward(&self,features:&FactOutputFeatures)->Tensor<1> {
@@ -125,25 +112,23 @@ mod tests {
     use super::*;
     fn host(tensor:&Tensor<1>)->Vec<f32> {tensor.to_data().try_to_vec_as::<f32>().unwrap()}
     #[test]
-    fn fact_selected_label_learns_with_identical_posteriors_and_v6_zero_expansion_is_exact() {
+    fn fact_selected_label_learns_with_identical_posteriors() {
         use burn::module::Param;
         let device=Device::ndarray().autodiff();device.seed(1922);
         let mut model=FactOutputDecider::new(4,3,&device);
         model.mlp.first_dropout.prob=0.0;model.mlp.second_dropout.prob=0.0;
-        let prefix=fact_output_v6_feature_width(4,3);let width=fact_output_feature_width(4,3);
+        let width=fact_output_feature_width(4,3);let prefix=width-4;
+        model.mlp.first.weight=model.mlp.first.weight.map(|weight|{
+            let [_,outputs]=weight.dims();let trainable=weight.is_require_grad();
+            Tensor::cat(vec![weight.slice([0..prefix]),Tensor::zeros([4,outputs],&device)],0).detach().set_require_grad(trainable)
+        });
         let mut features=provided_edge_features(2,&device);
         features.relation_probabilities=Tensor::from_data([[0.0f32,0.5,0.5];2],&device).require_grad();
         features.selected_relation=Tensor::from_data([[0.0f32,1.0,0.0],[0.0,0.0,1.0]],&device).require_grad();
         features.selected_relation_probability=Tensor::full([2,1],0.5,&device).require_grad();
         let weight=model.mlp.first.weight.val();
-        assert!(weight.clone().slice([prefix..width]).to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
-        let mut legacy=model.mlp.clone();
-        legacy.first.weight=Param::from_tensor(weight.clone().slice([0..prefix]).inner().autodiff());
-        let packed=model.prepare_features(&features);
-        let baseline=binary_output_logits(&legacy,&model.output,packed.slice([0..2,0..prefix]));
         let initial=model.forward(&features);
-        assert_eq!(host(&initial),host(&baseline),"zero expansion must preserve the full v6 forward exactly");
-        assert_eq!(host(&initial)[0],host(&initial)[1],"all legacy fields and both selected posteriors are identical");
+        assert_eq!(host(&initial)[0],host(&initial)[1],"all other fields and both selected posteriors are identical");
         let loss=model.loss(&features,&KnownBinaryTargets{labels:vec![1.0,0.0],weights:vec![1.0;2]});
         let gradients=loss.total.backward();let gradient=weight.grad(&gradients).unwrap();
         let values=gradient.clone().to_data().try_to_vec_as::<f32>().unwrap();
@@ -156,17 +141,13 @@ mod tests {
         model.mlp.first.weight=Param::from_tensor((weight-gradient*0.1).inner().autodiff());
         let trained=host(&model.forward(&features));
         assert!(trained[0]>trained[1],"a real loss update must distinguish only the selected native label");
-        let moment=Tensor::from_data(TensorData::new((0..prefix*2).map(|index|index as f32/17.0).collect::<Vec<_>>(),[prefix,2]),&device);
-        let expanded=expand_fact_output_v6_input(moment.clone(),4,3).to_data().try_to_vec_as::<f32>().unwrap();
-        assert_eq!(&expanded[..prefix*2],moment.to_data().try_to_vec_as::<f32>().unwrap());
-        assert_eq!(&expanded[prefix*2..],&[0.0;8],"Adam moment tails must start at zero too");
     }
 
     fn features(device:&Device)->FactOutputFeatures {
         let tensor=|width:usize|Tensor::<2>::from_data(TensorData::new((0..2*width).map(|index|
             if index<width {0.2f32+index as f32/100.0}else{f32::NAN}).collect::<Vec<_>>(),[2,width]),device).require_grad();
         FactOutputFeatures {query_hidden:tensor(4),relation_probabilities:tensor(3),span_probabilities:tensor(2),none_probabilities:tensor(2),
-            byte_probabilities:tensor(4),entropies:tensor(11),local_energy:tensor(3),energy_terms:tensor(5),geometry:tensor(3),
+            byte_probabilities:tensor(4),entropies:tensor(11),local_energy:tensor(3),energy_terms:tensor(FACT_ENERGY_TERMS),geometry:tensor(3),
             selected_relation:tensor(3),selected_relation_probability:tensor(1)}
     }
 
