@@ -206,6 +206,29 @@ alerts. Alerts also appear in the heartbeat service journal. The observer reads
 only new complete metrics records after its first sample, and never loads model,
 optimizer or large resume contents.
 
+### Active delivery to the assistant
+
+The timer alone only records health; it does **not** notify an assistant. From the
+assistant's machine, run `scripts/wait_training_alert.ts` as a session-owned
+`bash` job with `async: true` and `timeout: 0`, using these command arguments
+(`REPORT` is the remote observer's `latest.json`):
+
+```sh
+bun scripts/wait_training_alert.ts --host dgx-christos --report "$REPORT" --training-unit dre-newv7-candidate-172c12ac.service --refresh-unit dre-training-heartbeat.service --interval-seconds 900
+```
+
+Each check starts only the serialized observer oneshot and reads its fresh atomic
+report. Healthy checks stay silent. Death, stalled progress, a broken observer,
+SSH failure or stale/malformed report ends the job with a structured alert. The
+native job manager delivers completion into the owning conversation, so the
+assistant can investigate and act without another user message. Arm a new waiter
+after handling each notice.
+
+An inactive service produces a neutral stopped notice: inspect the user's intent
+and journal before resuming it. Neither observer starts or stops the trainer.
+Delivery requires the owning omp session to remain open; the independent remote
+timer keeps logging if it closes, but cannot wake a closed session.
+
 
 ## Native validation
 
@@ -222,6 +245,12 @@ F1-bearing training, evaluation, best-checkpoint and completion records include
 `native_validation_documents`, `validation_per_shard` and `validation_identity`; checked
 diagnostic records separately include `checked_diagnostic_documents`. Compare F1 only
 within the same cohort identity and native document count.
+
+Documents can finish refinement after different numbers of calls. Cohort
+per-round curves extend to the longest executed horizon and carry each finished
+document's last TP/FP/FN snapshot forward; documents without readouts contribute
+their final native counts. This preserves missed-gold FN without forcing extra
+calls, zero-filling shorter curves or requiring equal lengths.
 
 On the Spark, after reserving its sole GPU with the training owner:
 
