@@ -13,7 +13,7 @@
 //! ```
 //!
 //! Operators: `L` local attention, `H` local + global relay sparse attention, `W` dynamic wavelet,
-//! `N` Lngram, `D` bidirectional GDN-2 and `F` standalone SwiGLU. Attention
+//! `N` Lngram, `K` bidirectional KronLSTM + HOLA and `F` standalone SwiGLU. Attention
 //! and relay keys remain isolated by document, including documents packed into the same row.
 
 mod backbone;

@@ -11,6 +11,7 @@ members = [
     "crates/dre-wavelet",
     "crates/dre-lngram",
     "crates/dre-gdn2",
+    "crates/dre-kron-hola",
     "crates/dre-relations",
     "crates/dre-encoder",
     "crates/dre-gpu-check",
@@ -36,6 +37,7 @@ dre-attention = { path = "crates/dre-attention" }
 dre-wavelet = { path = "crates/dre-wavelet" }
 dre-lngram = { path = "crates/dre-lngram" }
 dre-gdn2 = { path = "crates/dre-gdn2" }
+dre-kron-hola = { path = "crates/dre-kron-hola" }
 dre-relations = { path = "crates/dre-relations" }
 dre-encoder = { path = "crates/dre-encoder" }
 dre-gpu-check = { path = "crates/dre-gpu-check" }
@@ -71,6 +73,7 @@ burn.workspace = true
 dre-core.workspace = true
 dre-text.workspace = true
 dre-attention.workspace = true
+dre-kron-hola.workspace = true
 dre-encoder.workspace = true
 dre-relations.workspace = true
 # Same pinned versions as dre-relations / dre-text: `StdRng` is the generator type of `dre_relations::corrupt`.
@@ -86,7 +89,7 @@ sha2 = "=0.10.9"
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray"] }
 dre-attention = { workspace = true, features = ["cpu-oracle"] }
-dre-gdn2 = { workspace = true, features = ["cpu-oracle"] }
+dre-kron-hola = { workspace = true, features = ["cpu-oracle"] }
 dre-wavelet = { workspace = true, features = ["cpu-oracle"] }
 dre-relations = { workspace = true, features = ["cpu-oracle"] }
 

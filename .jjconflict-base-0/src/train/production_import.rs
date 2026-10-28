@@ -1,11 +1,11 @@
-//! Explicit v6-to-v8 parameter/optimizer import; ordinary loading accepts only current policies.
+//! Explicit immutable v9-to-v10 import with declared tensor and Adam coordinate changes.
 use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Path,PathBuf};
 use std::sync::atomic::{AtomicU64,Ordering};
 use std::sync::LazyLock;
 use burn::lr_scheduler::module_lr_scheduler::{ModuleLearningRate,ModuleLrScheduler};
 use burn::module::{Module,ParamGroup};
-use burn::optim::{AdamWConfig,ModuleOptimizer};
+use burn::optim::ModuleOptimizer;
 use burn::prelude::Device;
 use burn::tensor::{Bytes,DType,Shape};
 use burn::store::burn_pack::{Reader,Tensor as PackedTensor,Writer};
@@ -30,16 +30,17 @@ pub struct OptimizerImportEvent {
     pub retained_state_tensors:usize,pub retained_state_scalars:usize,pub newly_initialized_states:usize,
 }
 #[derive(Debug,Clone,Serialize)]
-pub struct ExpandedInput {
+pub struct RemappedParameter {
     pub name:String,pub param_id:u64,pub old_shape:Vec<usize>,pub new_shape:Vec<usize>,
-    pub zero_initialized_elements:usize,
+    pub source_rows:Vec<Option<usize>>,pub zero_initialized_elements:usize,
 }
 #[derive(Debug,Serialize)]
 pub struct SelectionImportReport {
     pub source:PathBuf,pub output:PathBuf,pub source_manifest_sha256:String,
     pub source_policy:&'static str,pub policy:&'static str,
     pub retained_parameters:Vec<ImportedTensor>,pub initialized_parameters:Vec<ImportedTensor>,
-    pub expanded_inputs:Vec<ExpandedInput>,
+    pub remapped_parameters:Vec<RemappedParameter>,
+    pub discarded_source_parameters:Vec<ImportedTensor>,
     pub optimizer:OptimizerImportEvent,pub next_step:usize,pub consumed_tokens:u64,
     pub calibration_reused:bool,pub previous_validation_reused:bool,
     pub posterior_policy_sha256:String,pub parameter_inventory:crate::model::ParameterInventory,
@@ -53,16 +54,70 @@ fn new_selection_parameter(name:&str)->bool {
     ["mention_selection.","output_selection.","denoiser.refinement_actions."].iter().any(|prefix|name.starts_with(prefix))
 }
 
-fn expand_input_tensor(tensor:PackedTensor,new_shape:&Shape)->Result<PackedTensor,String> {
-    if tensor.shape.len()!=2||new_shape.len()!=2||tensor.shape[1]!=new_shape[1]
-        ||tensor.shape[0]>=new_shape[0]||tensor.dtype!=DType::F32 {
-        return Err(format!("invalid input-column expansion for {}",tensor.name));
+#[derive(Debug,Clone)]
+struct ParameterRemap {
+    shape:Shape,
+    source_rows:Vec<Option<usize>>,
+}
+
+fn remap_input_tensor(tensor:PackedTensor,remap:&ParameterRemap)->Result<PackedTensor,String> {
+    if tensor.shape.is_empty()||tensor.shape[0]==0||tensor.shape.len()!=remap.shape.len()
+        ||tensor.shape[1..]!=remap.shape[1..]||remap.source_rows.len()!=remap.shape[0]
+        ||remap.source_rows.iter().flatten().any(|&row|row>=tensor.shape[0])||tensor.dtype!=DType::F32 {
+        return Err(format!("invalid parameter row migration for {}",tensor.name));
     }
+    let row_bytes=(tensor.shape.num_elements()/tensor.shape[0]).checked_mul(tensor.dtype.size())
+        .ok_or("parameter row byte size overflows")?;
     let bytes=tensor.to_bytes().map_err(|error|error.to_string())?;
-    let length=new_shape.num_elements().checked_mul(tensor.dtype.size()).ok_or("expanded tensor byte size overflows")?;
-    if bytes.len()!=tensor.shape.num_elements()*tensor.dtype.size(){return Err(format!("invalid source payload for {}",tensor.name));}
-    let mut expanded=Vec::with_capacity(length);expanded.extend_from_slice(&bytes);expanded.resize(length,0);
-    Ok(PackedTensor::new(tensor.name,tensor.dtype,new_shape.clone(),tensor.param_id,Bytes::from_bytes_vec(expanded)))
+    if bytes.len()!=tensor.shape.num_elements()*tensor.dtype.size() {
+        return Err(format!("invalid source payload for {}",tensor.name));
+    }
+    let length=remap.shape.num_elements().checked_mul(tensor.dtype.size()).ok_or("parameter byte size overflows")?;
+    let mut mapped=vec![0u8;length];
+    for (destination,source) in remap.source_rows.iter().enumerate() {
+        if let Some(source)=source {
+            mapped[destination*row_bytes..(destination+1)*row_bytes]
+                .copy_from_slice(&bytes[source*row_bytes..(source+1)*row_bytes]);
+        }
+    }
+    Ok(PackedTensor::new(tensor.name,tensor.dtype,remap.shape.clone(),tensor.param_id,Bytes::from_bytes_vec(mapped)))
+}
+
+fn replacement_circuit_parameter(name:&str)->bool {
+    name=="denoiser.joint_circuit.transition_logits"||name.starts_with("denoiser.joint_circuit.gates.1.")
+}
+
+fn initialized_v9_parameter(name:&str)->bool {
+    new_selection_parameter(name)||replacement_circuit_parameter(name)
+}
+
+fn obsolete_v6_parameter(name:&str)->bool {
+    ["denoiser.joint_circuit.gates.2.","denoiser.joint_circuit.gates.3.","denoiser.joint_circuit.gates.4.",
+        "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_query.",
+        "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_output."]
+        .iter().any(|prefix|name.starts_with(prefix))
+        ||(name.starts_with("denoiser.joint_circuit.endpoints.")&&name.ends_with(".bias"))
+}
+
+fn v6_parameter_remap(tensor:&PackedTensor,shape:&[usize],hidden:usize,relations:usize)
+    ->Result<Option<ParameterRemap>,String> {
+    let source_rows=if tensor.name=="fact_output_decider.mlp.first.weight" {
+        let old_inputs=hidden+2*relations+27;
+        if tensor.shape.to_vec()!=[old_inputs,dre_relations::learned_output::LEARNED_OUTPUT_WIDTH]
+            ||shape!=[dre_relations::fact_output::fact_output_feature_width(hidden,relations),
+                dre_relations::learned_output::LEARNED_OUTPUT_WIDTH] {
+            return Err("v6 Fact input layout differs from its declared schema".into());
+        }
+        let removed_type=hidden+2*relations+20;
+        (0..old_inputs).filter(|&row|row!=removed_type).map(Some)
+            .chain(std::iter::repeat_n(None,relations+1)).collect()
+    }else if tensor.name=="energy.rule_weights" {
+        if tensor.shape.to_vec()!=[4]||shape!=[3] {
+            return Err("v6 energy rule layout differs from its declared schema".into());
+        }
+        vec![Some(1),Some(2),Some(3)]
+    }else{return Ok(None);};
+    Ok(Some(ParameterRemap {shape:Shape::from(shape.to_vec()),source_rows}))
 }
 fn v6_import_config(mut value:Value,manifest:&super::checkpoint_bundle::BundleManifest)
     ->Result<RelationExtractorConfig,BundleError> {
@@ -106,6 +161,10 @@ fn v6_import_config(mut value:Value,manifest:&super::checkpoint_bundle::BundleMa
         "refinement_compute_weight","refinement_action_loss_weight","refinement_baseline_loss_weight"] {
         train.insert(key.into(),defaults[key].clone());
     }
+    value["train"]["optimizer"]["lngram_tables_reference_rule"]=true.into();
+    value["denoiser"].as_object_mut().expect("validated v6 denoiser").remove("circuit_leaf_bound");
+    value["guidance"].as_object_mut().ok_or_else(||BundleError::Config("v6 guidance is not an object".into()))?
+        .remove("energy_rerank_candidates");
     let config:RelationExtractorConfig=serde_json::from_value(value).map_err(|error|BundleError::Config(error.to_string()))?;
     config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
     Ok(config)
@@ -150,35 +209,44 @@ pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<Select
     let tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).and_then(Reader::into_tensors)
         .map_err(|error|BundleError::Weights(error.to_string()))?;
     let mut source_parameters=BTreeMap::new();let mut source_headers=BTreeMap::new();
-    let mut ids=BTreeSet::new();let mut retained_parameters=Vec::new();let mut expanded_inputs=Vec::new();
-    let mut expanded_shapes=BTreeMap::new();
+    let mut ids=BTreeSet::new();let mut retained_parameters=Vec::new();let mut remapped_parameters=Vec::new();
+    let mut discarded_source_parameters=Vec::new();let mut discarded_ids=BTreeSet::new();let mut remaps=BTreeMap::new();
     for tensor in &tensors {
         let id=tensor.param_id.ok_or_else(||BundleError::Weights(format!("source parameter lacks ID: {}",tensor.name)))?;
-        let header=destination.get(&tensor.name);
-        let expanded=tensor.name=="fact_output_decider.mlp.first.weight"
-            &&tensor.shape.iter().copied().eq([dre_relations::fact_output::fact_output_v6_feature_width(config.denoiser.hidden,config.ontology.labels.len()),512])
-            &&header.is_some_and(|(shape,dtype)|shape.as_slice()==[dre_relations::fact_output::fact_output_feature_width(config.denoiser.hidden,config.ontology.labels.len()),512]&&*dtype==tensor.dtype);
-        if new_selection_parameter(&tensor.name)||!ids.insert(id)||source_parameters.insert(tensor.name.clone(),id).is_some()
-            ||(header!=Some(&(tensor.shape.to_vec(),tensor.dtype))&&!expanded) {
-            return Err(BundleError::Weights(format!("unexpected v6 parameter name, ID, shape or dtype: {}",tensor.name)));
+        if new_selection_parameter(&tensor.name)||!ids.insert(id)
+            ||source_headers.insert(id,(tensor.name.clone(),tensor.shape.clone())).is_some() {
+            return Err(BundleError::Weights(format!("unexpected v6 parameter name or ID: {}",tensor.name)));
         }
-        source_headers.insert(id,(tensor.name.clone(),tensor.shape.clone()));
+        if replacement_circuit_parameter(&tensor.name)||obsolete_v6_parameter(&tensor.name) {
+            discarded_ids.insert(id);discarded_source_parameters.push(tensor_info(tensor)?);
+            continue;
+        }
+        let (shape,dtype)=destination.get(&tensor.name)
+            .ok_or_else(||BundleError::Weights(format!("unexpected v6 parameter: {}",tensor.name)))?;
+        let remap=v6_parameter_remap(tensor,shape,config.denoiser.hidden,config.ontology.labels.len())
+            .map_err(BundleError::Weights)?;
+        if *dtype!=tensor.dtype||(remap.is_none()&&*shape!=tensor.shape.to_vec())
+            ||source_parameters.insert(tensor.name.clone(),id).is_some() {
+            return Err(BundleError::Weights(format!("unexpected v6 parameter shape or dtype: {}",tensor.name)));
+        }
         retained_parameters.push(tensor_info(tensor)?);
-        if expanded {
-            let shape=Shape::from(header.expect("validated destination").0.clone());
-            expanded_inputs.push(ExpandedInput {name:tensor.name.clone(),param_id:id,old_shape:tensor.shape.to_vec(),
-                new_shape:shape.to_vec(),zero_initialized_elements:shape.num_elements()-tensor.shape.num_elements()});
-            expanded_shapes.insert(id,shape);
+        if let Some(remap)=remap {
+            let row_elements=remap.shape.num_elements()/remap.shape[0];
+            remapped_parameters.push(RemappedParameter {name:tensor.name.clone(),param_id:id,old_shape:tensor.shape.to_vec(),
+                new_shape:remap.shape.to_vec(),source_rows:remap.source_rows.clone(),
+                zero_initialized_elements:remap.source_rows.iter().filter(|row|row.is_none()).count()*row_elements});
+            remaps.insert(id,remap);
         }
     }
-    let missing:Vec<_>=destination.keys().filter(|name|!new_selection_parameter(name)&&!source_parameters.contains_key(*name)).collect();
+    let missing:Vec<_>=destination.keys().filter(|name|!initialized_v9_parameter(name)&&!source_parameters.contains_key(*name)).collect();
     if !missing.is_empty() {return Err(BundleError::Weights(format!("v6 source parameters are missing: {missing:?}")));}
-    let tensors=tensors.into_iter().map(|tensor|match tensor.param_id.and_then(|id|expanded_shapes.get(&id)) {
-        Some(shape)=>expand_input_tensor(tensor,shape).map_err(BundleError::Weights),None=>Ok(tensor),
-    }).collect::<Result<Vec<_>,_>>()?;
+    let tensors=tensors.into_iter().filter(|tensor|!tensor.param_id.is_some_and(|id|discarded_ids.contains(&id)))
+        .map(|tensor|match tensor.param_id.and_then(|id|remaps.get(&id)) {
+            Some(remap)=>remap_input_tensor(tensor,remap).map_err(BundleError::Weights),None=>Ok(tensor),
+        }).collect::<Result<Vec<_>,_>>()?;
     let applied=model.apply(tensors,None,None,false);
     if !applied.errors.is_empty()||!applied.skipped.is_empty()||!applied.unused.is_empty()
-        ||applied.missing.iter().any(|(name,_)|!new_selection_parameter(name)) {
+        ||applied.missing.iter().any(|(name,_)|!initialized_v9_parameter(name)) {
         return Err(BundleError::Weights(format!("compatible v6 parameter import failed: {applied}")));
     }
     let parameters=model.collect(None,None,false);
@@ -188,7 +256,7 @@ pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<Select
         if !destination_ids.insert(id) {return Err(BundleError::Weights("import produced duplicate parameter IDs".into()));}
         if let Some(&expected)=source_parameters.get(&tensor.name) {
             if id!=expected {return Err(BundleError::Weights(format!("import changed retained ID: {}",tensor.name)));}
-        } else if new_selection_parameter(&tensor.name)&&!ids.contains(&id) {
+        } else if initialized_v9_parameter(&tensor.name)&&!ids.contains(&id) {
             initialized_parameters.push(tensor_info(tensor)?);
         } else {return Err(BundleError::Weights(format!("undeclared new parameter: {}",tensor.name)));}
     }
@@ -200,12 +268,15 @@ pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<Select
     let source_manifest_sha256=super::checkpoint_bundle::checksum(&source.join(MANIFEST_FILE))?;
     std::fs::create_dir(&output).map_err(|error|BundleError::Io(output.clone(),error.to_string()))?;
     let result=(|| {
-        let (optimizer,event)=load_optimizer_in(&source.join(OPTIMIZER_FILE),&model,&config.train.optimizer,&output,Some(&expanded_shapes))
+        let (optimizer,event)=load_optimizer_in(&source.join(OPTIMIZER_FILE),&model,&config.train.optimizer,&output,Some(&remaps))
             .map_err(BundleError::Weights)?;
-        if !event.removed_param_ids.is_empty() {return Err(BundleError::Weights("v6 import unexpectedly removed Adam state".into()));}
+        if event.removed_param_ids.iter().any(|id|!discarded_ids.contains(id)) {
+            return Err(BundleError::Weights("v6 import removed undeclared Adam state".into()));
+        }
         save_production_bundle(&output,"latest",&model,&config,&tokenizer_files,&optimizer,&resume,None)?;
         let report=SelectionImportReport {source,output:output.clone(),source_manifest_sha256,source_policy:V6_POLICY,
-            policy:crate::config::LEARNED_OUTPUT_POLICY,retained_parameters,initialized_parameters,expanded_inputs,optimizer:event,
+            policy:crate::config::LEARNED_OUTPUT_POLICY,retained_parameters,initialized_parameters,remapped_parameters,
+            discarded_source_parameters,optimizer:event,
             next_step:resume.next_step,consumed_tokens:resume.consumed_tokens,calibration_reused:false,previous_validation_reused:false,
             posterior_policy_sha256:crate::eval::calibration::posterior_policy_sha256(&config),parameter_inventory:model.parameter_inventory()};
         let path=output.join("selection_import.json");
@@ -226,9 +297,8 @@ pub fn module_learning_rate(head_lr: f64, encoder_peak: f64, head_peak: f64) -> 
         .with_group((*ENCODER_GROUP).clone(),head_lr * (encoder_peak / head_peak)).step()
 }
 
-fn adamw(config: &OptimizerConfig) -> ModuleOptimizer {
-    AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
-        .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32).init()
+fn adamw(config:&OptimizerConfig)->ModuleOptimizer {
+    super::production_checkpoint::production_optimizer(config)
 }
 
 fn record_id(name: &str) -> Result<u64,String> {
@@ -249,7 +319,7 @@ fn verify_adam_headers(metadata: &BTreeMap<String,String>, scalars: &BTreeMap<St
     for id in metadata.keys() {
         let numeric: u64 = id.parse().map_err(|_|format!("invalid optimizer parameter ID {id}"))?;
         let (parameter_name,shape) = model.get(&numeric).ok_or_else(||format!("orphan optimizer parameter {id}"))?;
-        if metadata[id]!=""&&metadata[id]!=*parameter_name {return Err(format!("optimizer parameter name differs for {id}"));}
+        if metadata[id]!=*parameter_name {return Err(format!("optimizer parameter name differs for {id}"));}
         let rank = scalars.get(&format!("{id}.__rank")).copied().and_then(|value|usize::try_from(value).ok())
             .ok_or_else(||format!("missing optimizer rank for {id}"))?;
         let time = scalars.get(&format!("{id}.momentum.time")).copied().and_then(|value|usize::try_from(value).ok())
@@ -287,7 +357,7 @@ fn verify_loaded_state(expected: Reader, actual: Reader) -> Result<(),String> {
 }
 
 fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scratch_root:&Path,
-    expanded_shapes:Option<&BTreeMap<u64,Shape>>)->Result<(ModuleOptimizer,OptimizerImportEvent),String> {
+    remaps:Option<&BTreeMap<u64,ParameterRemap>>)->Result<(ModuleOptimizer,OptimizerImportEvent),String> {
     let mut current=BTreeMap::new();
     for tensor in model.collect(None,None,false) {
         if let Some(id)=tensor.param_id
@@ -303,8 +373,8 @@ fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scra
     for (key,value) in source.metadata() {
         let id = record_id(key)?;
         if let Some((name,_))=model.get(&id) {
-            if !value.is_empty() && value!=name {return Err(format!("optimizer parameter {id} belongs to {value}, not {name}"));}
-            retained.insert(id);metadata.insert(key.clone(),if value.is_empty() {value.clone()} else {name.clone()});
+            if value!=name {return Err(format!("optimizer parameter {id} belongs to {value}, not {name}"));}
+            retained.insert(id);metadata.insert(key.clone(),name.clone());
         }
         else { removed.insert(id); }
     }
@@ -323,8 +393,8 @@ fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scra
             if !retained.contains(&id) || tensor.param_id != Some(id) {
                 return Err(format!("optimizer tensor has inconsistent parameter identity: {}",tensor.name));
             }
-            let tensor=match expanded_shapes.and_then(|shapes|shapes.get(&id)) {
-                Some(shape)=>expand_input_tensor(tensor,shape)?,None=>tensor,
+            let tensor=match remaps.and_then(|remaps|remaps.get(&id)) {
+                Some(remap)=>remap_input_tensor(tensor,remap)?,None=>tensor,
             };
             tensors.push(tensor);
         } else { removed.insert(id); }
@@ -385,46 +455,51 @@ mod tests {
     }
 
     #[test]
-    fn selected_label_input_import_preserves_weights_adam_and_next_update_cpu() {
+    fn input_row_import_preserves_retained_adam_and_next_update_cpu() {
         if crate::test_support::run_with_cpu_default(concat!(module_path!(),"::",
-            stringify!(selected_label_input_import_preserves_weights_adam_and_next_update_cpu))) {return;}
+            stringify!(input_row_import_preserves_retained_adam_and_next_update_cpu))) {return;}
         let device=Device::ndarray().autodiff();
-        let mut model=LinearConfig::new(2,2).with_bias(false)
+        let mut model=LinearConfig::new(3,2).with_bias(false)
             .with_initializer(Initializer::Constant {value:0.25}).init(&device);
         let config=OptimizerConfig::new();let mut optimizer=adamw(&config);
-        let gradients=GradientsParams::from_grads(model.forward(Tensor::<2>::ones([1,2],&device)).sum().backward(),&model);
+        let gradients=GradientsParams::from_grads(model.forward(Tensor::<2>::ones([1,3],&device)).sum().backward(),&model);
         model=optimizer.step(0.01,model,gradients);
         let id=model.weight.id;
         let root=std::env::temp_dir().join(format!("dre-input-import-{}-{}",std::process::id(),id.val()));
         std::fs::create_dir(&root).unwrap();let _cleanup=ImportScratch(root.clone());
         let source=root.join("source.bpk");optimizer.to_record().save(&source).unwrap();
-        let mut expanded=model.clone();
-        expanded.weight=expanded.weight.map(|tensor|
-            Tensor::cat(vec![tensor,Tensor::zeros([2,2],&device)],0).inner().autodiff());
-        let shape=Shape::from([4,2]);
+        let mut mapped=model.clone();
+        mapped.weight=mapped.weight.map(|tensor|Tensor::cat(vec![
+            tensor.clone().slice([0..1,0..2]),tensor.slice([2..3,0..2]),Tensor::zeros([2,2],&device)],0)
+            .inner().autodiff());
+        let remap=ParameterRemap {shape:Shape::from([4,2]),source_rows:vec![Some(0),Some(2),None,None]};
         let packed=model.collect(None,None,false).pop().unwrap();
-        let padded=expand_input_tensor(packed,&shape).unwrap();
-        let loaded=expanded.apply(vec![padded],None,None,false);assert!(loaded.is_success());
-        assert_eq!(expanded.weight.id,id);
-        assert_eq!(values(expanded.forward(Tensor::<2>::ones([1,4],&device))),values(model.forward(Tensor::<2>::ones([1,2],&device))));
-        let shapes=BTreeMap::from([(id.val(),shape)]);
-        let (mut imported,event)=load_optimizer_in(&source,&expanded,&config,&root,Some(&shapes)).unwrap();
+        let loaded=mapped.apply(vec![remap_input_tensor(packed,&remap).unwrap()],None,None,false);
+        assert!(loaded.is_success());
+        assert_eq!(mapped.weight.id,id);
+        let old_input=Tensor::<2>::from_data([[1.0,0.0,2.0]],&device);
+        let new_input=Tensor::<2>::from_data([[1.0,2.0,0.0,0.0]],&device);
+        assert_eq!(values(mapped.forward(new_input.clone())),values(model.forward(old_input.clone())));
+        let remaps=BTreeMap::from([(id.val(),remap)]);
+        let (mut imported,event)=load_optimizer_in(&source,&mapped,&config,&root,Some(&remaps)).unwrap();
         assert!(event.removed_param_ids.is_empty());
-        let target=root.join("expanded.bpk");imported.to_record().save(&target).unwrap();
+        let target=root.join("mapped.bpk");imported.to_record().save(&target).unwrap();
         let before=Reader::from_file_exact(&source).unwrap();let after=Reader::from_file_exact(&target).unwrap();
         assert_eq!(before.metadata(),after.metadata());assert_eq!(before.scalars(),after.scalars());
         for (old,new) in before.into_tensors().unwrap().iter().zip(after.into_tensors().unwrap()) {
             let old_bytes=old.to_bytes().unwrap();let new_bytes=new.to_bytes().unwrap();
-            assert_eq!(&new_bytes[..old_bytes.len()],&old_bytes[..]);
-            assert!(new_bytes[old_bytes.len()..].iter().all(|&value|value==0));
+            assert_eq!(&new_bytes[..8],&old_bytes[..8]);
+            assert_eq!(&new_bytes[8..16],&old_bytes[16..24]);
+            assert!(new_bytes[16..].iter().all(|&value|value==0));
         }
-        let old_grad=GradientsParams::from_grads(model.forward(Tensor::<2>::ones([1,2],&device)).sum().backward(),&model);
+        let old_grad=GradientsParams::from_grads(model.forward(old_input.clone()).sum().backward(),&model);
         model=optimizer.step(0.01,model,old_grad);
-        let new_grad=GradientsParams::from_grads(expanded.forward(Tensor::<2>::ones([1,4],&device)).sum().backward(),&expanded);
-        expanded=imported.step(0.01,expanded,new_grad);
-        let weights=values(expanded.weight.val());
-        assert_eq!(&weights[..4],values(model.weight.val()).as_slice());
-        assert!(weights[4..].iter().any(|&value|value!=0.0));
+        let new_grad=GradientsParams::from_grads(mapped.forward(new_input.clone()).sum().backward(),&mapped);
+        mapped=imported.step(0.01,mapped,new_grad);
+        assert_eq!(values(mapped.forward(new_input)),values(model.forward(old_input)));
+        let old=values(model.weight.val());let current=values(mapped.weight.val());
+        assert_eq!(&current[..2],&old[..2]);assert_eq!(&current[2..4],&old[4..6]);
+        assert!(current[4..].iter().all(|&value|value==0.0));
     }
 
     #[test]
@@ -521,6 +596,12 @@ fn selection_policy_import_cuda() {
     assert!(!report.calibration_reused&&!report.previous_validation_reused);
     let bundle=load_bundle(&output.join("latest"),&plain).unwrap();
     assert_eq!(bundle.config.learned_output_policy,crate::config::LEARNED_OUTPUT_POLICY);
+    assert_eq!(report.source_policy,V6_POLICY);assert_eq!(report.policy,"learned_output_heads_v9");
+    assert_eq!(bundle.config.model,"multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9");
+    assert_eq!(bundle.config.train.commitment_policy,
+        "learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3");
+    assert_eq!(report.posterior_policy_sha256,crate::eval::calibration::posterior_policy_sha256(&bundle.config));
+    assert_eq!(bundle.manifest.ablation_switches["posterior_policy_sha256"],report.posterior_policy_sha256);
     let imported=read_resume(&output.join("latest")).unwrap();
     assert_eq!(imported.loader,resume.loader);assert_eq!(imported.validation_identity,resume.validation_identity);
     assert!(imported.best_f1.is_none()&&imported.latest_f1.is_none());

@@ -353,7 +353,7 @@ mod learned_output_tests {
         }
         for policy in [None,Some("learned_output_heads_v1"),Some("learned_output_heads_v2"),Some("learned_output_heads_v3"),
             Some("learned_output_heads_v4"),Some("learned_output_heads_v5"),Some("learned_output_heads_v6"),
-            Some("learned_output_heads_v7"),Some("learned_output_heads_v8")] {
+            Some("learned_output_heads_v7"),Some("learned_output_heads_v8"),Some("learned_output_heads_v9")] {
             let mut switches=serde_json::json!({});
             if let Some(policy)=policy {switches["learned_output_policy"]=serde_json::Value::String(policy.into());}
             let manifest=serde_json::json!({"format":BUNDLE_FORMAT,"phase":2,"optimizer_steps":5251,

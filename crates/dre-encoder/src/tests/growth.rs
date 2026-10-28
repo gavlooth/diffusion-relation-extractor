@@ -67,8 +67,8 @@ fn a5_growth_configs_load_a4_strictly_and_round_trip_mixed_dimensions() {
     }
     for &index in &[3, 8, 10, 15, 17] {
         match &blocks[index] {
-            BlockOperatorConfig::Gdn2(config) => assert_eq!((config.d_model, config.heads, config.key_dim, config.value_dim), (512, 4, 32, 64)),
-            _ => panic!("missing GDN-2 at {index}"),
+            BlockOperatorConfig::KronHolaBidir(config) => assert_eq!((config.d_model, config.heads, config.key_dim, config.value_dim), (512, 4, 32, 64)),
+            _ => panic!("missing KronLSTM + HOLA at {index}"),
         }
     }
     let mut invalid = grown.clone();
@@ -86,7 +86,7 @@ fn a5_growth_configs_load_a4_strictly_and_round_trip_mixed_dimensions() {
         assert!(matches!(invalid.validate(), Err(EncoderConfigError::BlockDimension { field: "d_ff", .. })));
     }
     let mut invalid = grown.clone();
-    invalid.backbone.block_configs.as_mut().unwrap()[10] = BlockOperatorConfig::Gdn2(dre_gdn2::Gdn2BidirectionalConfig::new().with_heads(8));
+    invalid.backbone.block_configs.as_mut().unwrap()[10] = BlockOperatorConfig::KronHolaBidir(dre_kron_hola::BidirKronHolaConfig::new().with_heads(8));
     assert!(matches!(invalid.validate(), Err(EncoderConfigError::BlockDimension { field: "heads", .. })));
     let mut invalid = grown.clone();
     invalid.backbone.schedule.swap(10, 11);
