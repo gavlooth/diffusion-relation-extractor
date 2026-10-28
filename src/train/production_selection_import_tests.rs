@@ -30,7 +30,7 @@ fn selection_import_preserves_retained_adam_and_initializes_new_output_on_first_
     assert!(applied.errors.is_empty()&&applied.unused.is_empty());
     assert_eq!(replacement.retained.weight.id,id);
     let added_id=replacement.added.weight.id;
-    let (mut optimizer,event)=load_optimizer_in(&source,&replacement,&config,&root).unwrap();
+    let (mut optimizer,event)=load_optimizer_in(&source,&replacement,&config,&root,None).unwrap();
     assert_eq!(event.retained_param_ids,vec![id.val()]);assert!(event.removed_param_ids.is_empty());
     let imported=root.join("imported.bpk");optimizer.to_record().save(&imported).unwrap();
     let imported=Reader::from_file_exact(&imported).unwrap();

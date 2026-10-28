@@ -52,10 +52,10 @@ events, proposal sampling, commitments, Fact targets, energy corruption and fina
 selection. Do not create a dense `[batch,query,label]` mask when a reusable domain
 view suffices. Preserve unknown-pair and source annotation-coverage semantics.
 
-Keep native labels and exact evaluation. Metadata-proven equivalents may share
-representations, but REDFM `P17` must not become SREDFM `P495`, and a foreign prefix
-must not silently count as a native true positive. An unspecified schema must have
-an explicit API/bundle contract; do not guess it from whichever label wins.
+Keep native labels and exact requested-schema evaluation. No metadata-equivalence
+sharing API is active: REDFM `P17` must not become SREDFM `P495`, and a foreign prefix
+must not silently count as native. An unspecified schema needs an explicit
+API/bundle contract rather than whichever label wins.
 
 **B. Train when to commit and when to change layouts.** The present round-4 behavior
 is structural: three span calls end at a fixed boundary, then fixed pair endpoints
@@ -271,7 +271,7 @@ threshold sweep, larger entity bank or extra encoder depth is part of this repai
 | Unrestricted competition across native output schemas | Required output-schema domain, shared by every label-dependent operation | An out-of-schema label cannot be sampled, committed or emitted; native scoring stays exact. |
 | Bank rank/query ordinal as pair random identity | Document/schema/exact logical pair identity with call, field and occurrence | Reordering unrelated bank entries cannot change an unchanged pair's random variate. |
 | Retained-presence-first component ordering | One learned component-utility score over both proposal streams | A head-only component is not excluded merely because it lacks retained provenance. |
-| First legal alias as the fixed endpoint | Learned alias utility within each selected component | Byte order is only a deterministic tie-break, never the primary grounding decision. |
+| First legal alias as the fixed endpoint | Shared learned alias utility for predicted, gold-bank training and provided inference | Usable aliases compete by learned score; metadata alone does not select an endpoint. |
 | Fixed three-call layout transition | Learned per-document continue/form-bank action | Documents change layout because of a trained action, except explicitly reported compute-limit completion. |
 | Singleton zero dependence as automatic readiness | Learned per-query continue/commit action | A zero-dependence singleton can remain uncommitted while later calls refine its posterior. |
 | Unrestricted transitive Duplicate union and max-Fact representative | Relation-compatible learned group admission and learned representative utility | An accepted pairwise link alone cannot bridge incompatible assertions into one output group. |
@@ -286,7 +286,7 @@ Implement schema-domain propagation through data preparation, training examples,
 inference requests, normalization, targets, sampling, commitment, Fact, energy and
 output. Require an explicit schema in new inference requests; a bundle may declare
 one default, but absence of both is an error rather than a guessed namespace.
-Use metadata-proven relation equivalence only where its annotation semantics allow.
+Use the exact declared schema only; metadata-equivalence sharing is not implemented.
 
 Define stable span/pair identities before changing bank construction. Pair identity
 uses the selected raw source spans and their subject/object roles, not group rank;
@@ -310,7 +310,7 @@ utility; delete retained-presence precedence. Within each chosen component, sele
 one alias by learned grounding utility rather than earliest byte order. Choose
 this single-alias design over alias Cartesian expansion: it addresses the observed
 shorter-alias failures without multiplying relation rows. Preserve other aliases
-in the entity representation/output for equivalence and supervision.
+in entity metadata. Use the same single selected-alias pool in gold-bank training and provided inference.
 
 Train component, alias and same-entity decisions with source-valid labels on
 model-produced candidates. Use losses on candidate scores before discrete
@@ -844,7 +844,7 @@ design_contract: "docs/references/a5_mentions_first.md"
 evidence: "A4h native validation,216 rows: step8250 proposed P/R/F1=0.716/0.114/0.1971,provided F1=0.4647,output-inventory span_recall=0.482. Step7650 FN1261=747 missing_span+301 wrong_boundary_or_no_answer+213 wrong_relation,pair coverage0.463. The entity inventory precedes Fact filtering but excludes retained-NO_RELATION/zero-mass rows and NONE roles; all-query coverage remains unmeasured."
 model: "Spread five new blocks: L W N D F | H W N D F | D H | H W N D F | D H F_2048 (20 blocks; new at positions 11,12,18,19,20; old blocks 11-15 remapped to 13-17). New Gdn2 at existing size (4 heads,k32/v64; existing kernels); one SwiGlu d_ff2048 needs per-block config. Declared body25,685,047→35,929,510 params(+39.88%). Existing blocks unchanged. Mention head: H2 with one attention layer, scorer width1024. Ten rounds: spans1-3, relations4-10."
 import: "Explicit prod_train --import-v4 SOURCE NEW_OUTPUT preserves the source bundle and writes NEW_OUTPUT/latest plus mentions_first_import.json. New oHC write_scale=0,mixer projection columns8..16=0,mix_bias=0; preserve nonzero mix_scale so new blocks can learn. Original blocks,16-relay sidecar,readouts,IDs/Adam/loader/token counters stay unchanged. Denoiser and decider embeddings8→10 copy row7 twice with zero new moments and preserved IDs/counters. W/rho come from checksummed saved training shards using the bundled tokenizer; config records the inventory and normal resume never rescans. Failed imports remove their output. Native A4 remains strict eight-round rollback."
-implemented_chain: "One cached encoder/H2 pass; all-span learned token prior during three span calls; exact-offset uncapped union(head topK,all retained complete spans) with per-query writing provenance; one SameEntityLinker pass; immutable distinct-ordered-pair bank for seven relation calls at global indices3-9. Shared runtime windows serve extraction and training. Gold/predicted-bank training50:50→25:75 at1M continuation tokens; partial-source unknowns remain unknown and no outcome crosses3→4."
+historical_v6_implemented_chain: "Historical only: cached encoder/H2; three span calls; retained-first linked bank; seven relation calls; declared50:50→25:75 curriculum. This is not v8 behavior. Corrected v8 uses learned per-document formation/commitment and explicit deterministic1:1 gold/predicted episodes, with shared learned-alias pooling in provided training/inference."
 policies: "A5 model multilingual_diffusion_relation_extractor_exp004_a5; learned_output_heads_v5; posterior policy9; length_scaled_mentions_first_exp004_a5_20261023. A4 keeps its model,learned_output_heads_v4 and original policy8 hash. No stale calibration reuse."
 prechecks: "Final-A4 all-query endpoint coverage, simulated proposer recall/precision versus relation F1, and faithful Fact-threshold replay; no training. Threshold tuning cannot repair the missing-span/no-pair buckets."
 training: "Import final A4 explicitly,analogous to --import-v3. Measure representative memory/s-update first, then train the single combined configuration 20M source tokens, validating on native1000 at1M/5M/10M/20M; stop at10M if coverage and proposed F1 are not moving. No ablation pilots, capacity search or A4 control run (user decision). Time 2.3-3.8 days is an assumption."

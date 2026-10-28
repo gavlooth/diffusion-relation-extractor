@@ -392,7 +392,7 @@ mod tests {
         let mut model=LinearConfig::new(2,2).with_bias(false)
             .with_initializer(Initializer::Constant {value:0.25}).init(&device);
         let config=OptimizerConfig::new();let mut optimizer=adamw(&config);
-        let gradients=GradientsParams::from_grads(model.forward(Tensor::ones([1,2],&device)).sum().backward(),&model);
+        let gradients=GradientsParams::from_grads(model.forward(Tensor::<2>::ones([1,2],&device)).sum().backward(),&model);
         model=optimizer.step(0.01,model,gradients);
         let id=model.weight.id;
         let root=std::env::temp_dir().join(format!("dre-input-import-{}-{}",std::process::id(),id.val()));
@@ -406,7 +406,7 @@ mod tests {
         let padded=expand_input_tensor(packed,&shape).unwrap();
         let loaded=expanded.apply(vec![padded],None,None,false);assert!(loaded.is_success());
         assert_eq!(expanded.weight.id,id);
-        assert_eq!(values(expanded.forward(Tensor::ones([1,4],&device))),values(model.forward(Tensor::ones([1,2],&device))));
+        assert_eq!(values(expanded.forward(Tensor::<2>::ones([1,4],&device))),values(model.forward(Tensor::<2>::ones([1,2],&device))));
         let shapes=BTreeMap::from([(id.val(),shape)]);
         let (mut imported,event)=load_optimizer_in(&source,&expanded,&config,&root,Some(&shapes)).unwrap();
         assert!(event.removed_param_ids.is_empty());
@@ -418,9 +418,9 @@ mod tests {
             assert_eq!(&new_bytes[..old_bytes.len()],&old_bytes[..]);
             assert!(new_bytes[old_bytes.len()..].iter().all(|&value|value==0));
         }
-        let old_grad=GradientsParams::from_grads(model.forward(Tensor::ones([1,2],&device)).sum().backward(),&model);
+        let old_grad=GradientsParams::from_grads(model.forward(Tensor::<2>::ones([1,2],&device)).sum().backward(),&model);
         model=optimizer.step(0.01,model,old_grad);
-        let new_grad=GradientsParams::from_grads(expanded.forward(Tensor::ones([1,4],&device)).sum().backward(),&expanded);
+        let new_grad=GradientsParams::from_grads(expanded.forward(Tensor::<2>::ones([1,4],&device)).sum().backward(),&expanded);
         expanded=imported.step(0.01,expanded,new_grad);
         let weights=values(expanded.weight.val());
         assert_eq!(&weights[..4],values(model.weight.val()).as_slice());

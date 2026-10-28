@@ -32,10 +32,10 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
 
 ## Extraction and grounded outputs
 
-The implemented **v7 learned-selection policy** keeps the existing encoder, K64
-circuit and exact conditional sampler. Existing v6 bundles are not automatically
-upgraded; a migrated model needs trained decision outputs and
-quality/runtime verification before deployment.
+The prepared **v8 information-flow policy** keeps the existing encoder, K64
+circuit and exact conditional sampler. It is not deployed: the running v7 trainer
+is unchanged, and the new retrain requires explicit user approval. Mechanism
+checks alone do not establish that the quality gate has passed.
 
 Encode once and run the query-independent mention head once. Each document learns
 whether to continue source-span refinement or form its entity bank. The bank
@@ -52,6 +52,10 @@ the proposal. Ten calls remain available, with pair evaluation reserved before
 exhausting that resource limit. Forced completion is reported separately. Compatible
 formation-call groups share cached source representations; no batch-wide readiness
 vote changes another document's decision.
+Action inputs are detached. Policy and baseline losses average eligible decisions
+within each document across calls, then use the existing logical-document weight.
+No action-loss gradient may reach encoder or denoiser/circuit parameters outside
+`denoiser.refinement_actions`; compute-limit completion supplies no policy gradient.
 
 Supply an explicit `--schema ID` for a merged-schema bundle. Only a bundle declaring
 one default schema can omit it; calibration `--namespace` is a separate setting.
@@ -72,6 +76,10 @@ longer applies unrestricted pairwise transitive closure or max-Fact-only selecti
 Unary Duplicate representations and small admission weights are captured in batches;
 sequential group decisions do not perform a GPU forward/readback per candidate.
 Unknown annotation targets remain masked; no gold entity IDs enter inference.
+Fact and representative utility receive the exact selected relation identity and
+its posterior, independently of whichever relation has the maximum probability.
+Training Duplicate grouping includes retained committed assertions during the
+document's executed window, not only its still-active rows.
 
 Source bytes/token IDs stay immutable. Every output fact retains exact selected raw
 spans and their membership in its entity groups. Mandatory frozen ontology rules
@@ -82,18 +90,22 @@ replaced. Calibration from the old policy is not reused.
 
 Executed calls retain direct conditional full/partial-event joint NLL with
 supplied-only likelihood evidence and equal available-call weighting `/10D`.
-Learned actions use source-rated candidate F1 on their actual recurrent trajectory,
-including gold absent from the bank, plus a learned baseline and dimension-weighted
-execution-cost estimate. That estimate includes padded token/query dimensions but
-is not measured wall time. Candidate-score losses precede discrete selection;
-gradients are not assumed to pass through top-K or argmax. Joint mention ranking,
-component/alias utility, group/representative utility and source-valid masks are
-trained explicitly. This selection policy is an extraction-specific adaptation,
-not a claim of unchanged paper decoding.
+The declared A5 training mix is one gold-bank or predicted-bank episode per input
+document, with a deterministic 1:1 policy. Gold-bank training and provided-entity
+inference share learned alias choice, one selected-alias pool and pair calls from
+call zero. Missing predicted-bank entities therefore cannot remove all supervised
+relation learning for a gold pair.
 
-Native bundles require `learned_output_heads_v7`, model
-`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v7` and
-posterior policy version 12. Ordinary loading rejects obsolete policies.
+Learned actions retain source-rated document-F1 minus the existing dimension-weighted
+compute estimate until per-document and per-bank-mode reward measurements justify
+an explicit change. The estimate is not wall time. Logs separate gold/predicted
+documents, unavailable-gold causes, quality/cost/penalty/net-return variances and
+action/baseline gradient components. Candidate-score losses precede discrete
+selection; gradients are not assumed to pass through top-K or argmax.
+
+Native corrected bundles require `learned_output_heads_v8`, model
+`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8` and
+posterior policy version 13. Ordinary loading rejects v7 rather than silently resuming it.
 To explicitly import a checksummed immutable v6 A5/K64/ten-call training bundle
 **without launching training**:
 
@@ -105,12 +117,14 @@ The destination must be new and outside the source. Import preserves compatible
 parameter values/IDs, Adam moments/counters, loader and training clocks. Only
 `mention_selection.*`, `output_selection.*` and
 `denoiser.refinement_actions.*` initialize fresh, with lazy optimizer state.
-Calibration and previous-policy validation-best values are cleared. The new
-bundle records explicit schema domains and the import report; old import routes
-and runtime policy shims are removed. See [the implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies)
-and [the measured recall diagnosis](docs/references/a5_mentions_first.md).
+The Fact input weight and its Adam moments append exact-zero rows for the new
+selected-label inputs, preserving their old prefix and step-zero function.
+Representative initialization likewise preserves its old feature prefix with
+zero new columns. Calibration and previous-policy validation-best values are
+cleared. The report records retained, initialized and expanded tensors; historical
+import routes and runtime policy shims are removed. See [the implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies).
 
-The measured v6 import retains **101,079,201 parameters** and initializes **135,742**
+The historical v7 import retained **101,079,201 parameters** and initialized **135,742**
 across the three new modules, for **101,214,943 total**. Existing Adam state,
 step 9,450 and 103,324,130 consumed tokens survive migration. Two real CUDA
 production-path optimizer updates produced finite losses and gradients, including
@@ -268,8 +282,10 @@ a correction to model scores or evidence that a backend concurrency fault is fix
 Validation is the default; `--documents 1000` selects the larger fixed native-validation cohort.
 Both modes report strict source-rated TP/FP/FN, precision, recall, F1, canonical-document bootstrap
 95% intervals, decoded mention recall, relation-pair coverage, error partitions, source/language
-slices and timing. Each fact is matched to gold using its own selected byte spans, never the union of
-its learned group's mentions. Unknown/unmapped pairs are unscored rather than invented negatives.
+slices and timing. Proposed-entity facts match gold through their selected raw
+spans, not a learned group's alias union. Provided-entity facts instead use the
+supplied native entity IDs. Both modes require valid selected-span/group grounding;
+unknown/unmapped pairs are unscored rather than invented negatives.
 The explicit frozen `--split test` action is not used for fitting or model selection.
 Existing production checked sets use a separate, explicitly non-selection diagnostic route.
 It uses the same worker control but never produces per-round gold curves or contributes to
@@ -280,7 +296,7 @@ Validation can read actual cached call outputs without another encoder/denoiser 
 Reports label the actual captured span/pair layout and global call index,
 commitment provenance, zero-mass exclusions, learned decisions and forced-at-cap
 completion. There is no inferred three-plus-seven split or automatic singleton
-commitment in v7. Throughput counts source tokens once and includes optional
+commitment in v8. Throughput counts source tokens once and includes optional
 downstream diagnostic readout work.
 
 Use `compare_modes --control A.json --treatment B.json --output PAIRED.json` for CPU-only paired
@@ -337,8 +353,8 @@ CUBECL_ENVIRONMENT=local-pair-freeze-cpu cargo test --lib pair_freeze_tests::
 ```
 
 These commands use the default features, not CUDA, and are suggestions rather than results.
-The only supported historical production cutover is explicit A4 step-8700 to v6/K64 import.
-Ordinary resume never migrates architecture or fills missing legacy fields.
+The supported corrected-model preparation is an explicit immutable v6 step-9450
+import into a new output; it launches nothing. Ordinary resume never migrates architecture.
 
 Training groups compatible formation-call windows and size-sorted pair rows within
 each physical microbatch. Each group and the physical microbatch retain the limits
@@ -350,8 +366,8 @@ uses its own formation call, not the slowest neighbor's call.
 Fixed-bank head preparation is shared across executed pair calls. Training dropout
 retains its Bernoulli law; grouping can change device-global dropout assignment,
 so layout gradient oracles explicitly disable dropout and separately check seeded
-active-dropout replay. Neither a fixed seven-call chain nor gold-bank substitution
-is part of the new policy.
+active-dropout replay. The v8 1:1 gold/predicted bank mix is declared in policy
+identity; no fixed seven-call chain or fixed form-bank round replaces learned actions.
 
 ```sh
 CARGO_BUILD_JOBS=8 cargo test --lib exp004_a5_grouped_pair_rows_ -- --nocapture --test-threads=1

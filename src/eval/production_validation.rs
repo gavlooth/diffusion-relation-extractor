@@ -121,7 +121,7 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
             "document_workers":workers,
             "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
             "tokens_per_wall_second":(seconds>0.0).then(||total.tokens as f64/seconds),
-            "scope":"source tokens once; includes batched validation readouts over cached executed rounds; no extra encoder or denoiser passes"}})
+            "scope":"source tokens once; includes per-document postprocessing of cached executed-round readouts; no extra encoder or denoiser passes"}})
 }
 fn assemble_report(modes:Map<String,Value>,selection_mode:ExtractionMode,documents:usize,policy:String,seconds:f64,workers:usize,native_validation:bool)->Value {
     let selected=match selection_mode {ExtractionMode::ProvidedEntities=>"provided_entities",ExtractionMode::ProposedEntities=>"proposed_entities"};
