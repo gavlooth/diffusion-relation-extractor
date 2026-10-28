@@ -2751,3 +2751,53 @@ Structured source/evidence checksums and the exact handoff state are in
 `diagnosis/handoff.json`. The candidate has not been activated; the service remains paused pending
 the full native per-mode candidate check and recorded restart/observation.
 
+## v10 import and native-54 recall observation
+
+Prepare the Kron-HOLA architecture with
+`prod_train --import-v9 IMMUTABLE_V9_BUNDLE NEW_OUTPUT`. Direct older-architecture
+resume and direct v6 import are unsupported. The importer accepts the pinned
+detached, full-policy-score-sum v9 objective; it rejects measured-cost or
+horizon-scaled alternatives.
+
+`NEW_OUTPUT/kron_import.json` records exact copies, removed tensors, pure row
+subsets and fresh parameters. Retained Adam moments, per-parameter clocks,
+training counters, stream positions and RNG remain intact. Row subsets apply
+the same selection to weights and both moments. Fresh mixer/shared-circuit
+parameters have no imported Adam state and use the recorded initialized-rate
+ratio. Previous quality/calibration selection does not transfer.
+
+`NEW_OUTPUT/start_options.json` contains the native launch options. Only active
+output/tokenizer/recovery paths and the removed reranking option change;
+captured indefinite learning rates, historical restart requests and schedule
+history do not restart. Import prepares a candidate; it does not authorize a
+training transition or deployment.
+
+The existing heartbeat accepts an optional `--quality-reference APPROVED_JSON`.
+The reviewed reference must bind the exact run, metric file, v10 model/output
+policy, posterior-policy digest and production validation identity. The saved
+9450 identity is
+`f1c5eab7678be85f9b423a24c03ce74c0cbd46f458d20d0333862c0f5dc2a8d7`:
+the production digest of ordered native and checked records, not the diagnostic
+row/tokenizer/shard fingerprint. Native scoring must contain all 54 row
+occurrences, including the duplicate record, and 287 gold relations.
+
+The baseline is TP28/FP14/FN259, recall 28/287. A natural native-54 result below
+that recall alerts. A result below both the source baseline and the best prior
+compatible v10 recall produces a latched **stop recommendation**; an improving
+fresh model below baseline is not stopped solely for its initial score.
+Missing or contradictory identity/count evidence alerts as unverified.
+Restart, log rotation or a later improved result cannot clear a stop.
+The observer never stops/restarts the trainer, installs itself, chooses an
+unverified rollback checkpoint or returns to GDN automatically. Enable the
+reference only with the explicitly approved new training transition.
+
+Saved native-54 tokenizer offsets give document-token p50/p90/p95/p99/max
+153/575/798/887/887; 29/54 documents exceed 128 tokens. Of 287 gold relations,
+23 (8.01%) have a closest-exact-alias token gap above 128. The saved 9450
+checkpoint recovers one of these, and 9786 recovers none; this category can
+contain at most one of the 16 newly lost recoveries. It does not explain most
+of that regression. Training-document length percentiles and maximum remain
+unmeasured: no representative training sample or full tokenizer scan was run.
+These historical CPU counts are not v9 or v10 quality measurements. v10 recall
+recovery remains unmeasured until a compatible natural evaluation completes.
+

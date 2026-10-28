@@ -4,6 +4,7 @@ use burn::prelude::*;
 use burn::module::{Module,Param};
 use burn::nn::{Linear,LinearConfig};
 use burn::optim::{AdamWConfig,GradientsParams};
+use burn::store::ModuleSnapshot;
 use serde_json::{Value,json};
 
 fn fixture()->(ResumeState,RelationExtractorConfig) {
@@ -341,9 +342,11 @@ fn v10_fresh_mixers_and_shared_circuit_use_recorded_initialized_rate_cpu() {
             ||old.name=="denoiser.joint_circuit.transition_logits"
             ||old.name.starts_with("denoiser.joint_circuit.gates.1.");
         let expected=imported*if fresh||original_new_block {10.0}else{1.0};
-        let before=old.data.as_slice::<f32>().unwrap();
-        let after=new.data.as_slice::<f32>().unwrap();
-        for (&before,&after) in before.iter().zip(after) {
+        let before=old.to_bytes().unwrap();
+        let after=new.to_bytes().unwrap();
+        for (before,after) in before.chunks_exact(4).zip(after.chunks_exact(4)) {
+            let before=f32::from_le_bytes(before.try_into().unwrap());
+            let after=f32::from_le_bytes(after.try_into().unwrap());
             assert!(((before-after) as f64-expected).abs()<1e-6,"{}: update {} != {expected}",old.name,before-after);
         }
     }
