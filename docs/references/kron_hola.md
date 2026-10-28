@@ -102,6 +102,44 @@ noisy-token/frozen-prefix LM adaptation. No annotation, predicted label or
 refinement guess enters HOLA. Earlier bidirectional source layers can already
 incorporate the whole document: the network as a whole is not causal.
 
+### Exact sparse HOLA source backward
+
+HOLA query backward writes its existing FP32 probability and scaled logit
+adjoint for each cache/local candidate slot. Source K/V backward consumes these
+same scalars instead of recomputing the serial 32-term QK and 64-term upstream-V
+dots. It accumulates in increasing query-position order, without atomics or
+per-query workgroup barriers. Forward attention, ranking, sink reduction and
+query-gradient arithmetic are unchanged.
+
+Inversion uses `HolaPlan.map`: the source's own logical chunk slot is
+`capacity + source_position - logical_chunk_start`; subsequent chunks find the
+source in their compact snapshots. Selection's continuous source lifetime ends
+at eviction or the document end, so inversion never reads a neighboring packed
+document. The first chunk's empty cache stays implicit and directions retain
+independent selections. Scratch is two FP32 scalars per candidate slot, not
+dense token-by-token attention: at B8/T1024/H4/cap64/span256 this is 80 MiB
+per direction during backward.
+
+
+Local Vulkan acceptance retained all existing tolerances. The five HOLA GPU
+gates, independent oracle finite differences, whole-layer CPU/GPU gates and
+both CPU packing/visibility contracts passed. A new GPU case additionally
+checks all source VJPs against f64 across nonaligned adjacent documents, two
+compact snapshots, changing ranks/expiry, both directional orders and NaN
+padding/adjoints. Maximum error divided by its unchanged elementwise tolerance
+was 0.0990 for the existing HOLA f64 gate and 0.0458 for this new case.
+Whole-layer GPU forward used at most 0.0693 of tolerance; its directional VJPs
+used at most 0.0142.
+
+One warmed, device-timestamped paired K/V-backward comparison at
+B8/T1024/H4/cap64/span256, summing the two independent directions, measured
+3264.036118 ms before and 67.099790 ms after on local Intel Vulkan. Both
+directions' complete dK/dV arrays were bitwise equal in this fixture. This
+diagnostic completed before local live-shape GPU timing was prohibited to
+protect display responsiveness; it is **not a CUDA or whole-step speed claim**.
+CUDA timing remains the transition owner's acceptance step. The temporary
+legacy-kernel timer and error-print instrumentation are not retained.
+
 ## Initialization, schedules and retained contracts
 
 Input projection weights and convolution taps use `Normal(0,.02)`. Learned

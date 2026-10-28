@@ -284,3 +284,64 @@ fn hola_gpu_empty_rows_and_implicit_empty_cache() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     empty_document_case(dre_core::gpu_device().autodiff());
 }
+
+// Exercise sparse-pair inversion across two compact snapshots, cache expiry,
+// adjacent nonaligned documents and NaN padding in either directional order.
+#[test]
+#[ignore = "requires DRE_TEST_GPU=1 on a configured GPU"]
+fn hola_gpu_document_relative_sparse_vjps_dirty_padding_and_ordering() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    let time = 549;
+    let ranges = vec![vec![3..19, 19..539, 539..546]];
+    let plan = HolaPlan::new(&ranges, time, 256, 64, &device);
+    assert_eq!(plan.snapshot_count(), 2);
+    for reverse in [false, true] {
+        let directional = |width, phase| {
+            let original = signal(time * width, phase);
+            let mut result = vec![f32::NAN; original.len()];
+            for doc in &ranges[0] {
+                for p in doc.clone() {
+                    let s = if reverse { doc.end - 1 - (p - doc.start) } else { p };
+                    result[p * width..(p + 1) * width].copy_from_slice(&original[s * width..(s + 1) * width]);
+                }
+            }
+            result
+        };
+        let q = directional(32, 3);
+        let k = directional(32, 7);
+        let v = directional(64, 11);
+        let upstream = directional(64, 17);
+        // Changing ranks force some sources to expire while others persist;
+        // ties still use the earliest directional source position.
+        let mut scores = vec![f32::NAN; time];
+        for doc in &ranges[0] { for p in doc.clone() {
+            let s = if reverse { doc.end - 1 - (p - doc.start) } else { p };
+            scores[p] = (s % 97) as f32;
+        }}
+        let f64s = |x: &[f32]| x.iter().copied().map(f64::from).collect::<Vec<_>>();
+        let reference = hola_reference::evaluate(&f64s(&q), &f64s(&k), &f64s(&v),
+            &f64s(&scores), &[0.2], &ranges, [1, time, 1, 32, 64], 64, 256, &f64s(&upstream));
+        let q = upload(&q, 1, time, 1, 32, &device);
+        let k = upload(&k, 1, time, 1, 32, &device);
+        let v = upload(&v, 1, time, 1, 64, &device);
+        let sink = Tensor::<1>::from_data([0.2f32], &device).require_grad();
+        let output = read(q.clone(), k.clone(), v.clone(),
+            upload(&scores, 1, time, 1, 1, &device), &plan, sink.clone());
+        // Even a dirty padding adjoint must be rejected before source reads.
+        let gradients = (output.clone() * upload(&upstream, 1, time, 1, 64, &device)).sum().backward();
+        for (name, actual, expected) in [
+            ("sparse output", values(output), &reference.output),
+            ("sparse dq", values(q.grad(&gradients).unwrap()), &reference.dq),
+            ("sparse dk", values(k.grad(&gradients).unwrap()), &reference.dk),
+            ("sparse dv", values(v.grad(&gradients).unwrap()), &reference.dv),
+        ] {
+            assert_close(name, &actual, expected);
+            let width = actual.len() / time;
+            for p in (0..3).chain(546..time) {
+                assert!(actual[p * width..(p + 1) * width].iter().all(|&x| x == 0.0));
+            }
+        }
+        assert_close("sparse sink", &values(sink.grad(&gradients).unwrap()), &reference.dsink);
+    }
+}

@@ -295,7 +295,7 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
 #[cube(launch)]
 fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     sink: &View<f32>, schedule: &View<f32>, output: &View<f32>, stats: &View<f32>,
-    upstream: &View<f32>, dq: &mut View<f32>, auxiliary: &mut View<f32>,
+    upstream: &View<f32>, dq: &mut View<f32>, auxiliary: &mut View<f32>, pairs: &mut View<f32>,
     #[comptime] capacity: usize, #[comptime] span: usize) {
     let lane = UNIT_POS as usize;
     let token = CUBE_POS as usize;
@@ -332,15 +332,19 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
         let p = source(schedule, map, b, t, h, heads, i, capacity);
         positions[i] = p;
         let mut derivative = 0.0f32;
+        let mut probability = 0.0f32;
         if valid && p >= 0.0f32 {
             let s = p as usize;
-            let probability = f32::exp(logit(q, k, b, t, s, h) - maximum) * inverse;
+            probability = f32::exp(logit(q, k, b, t, s, h) - maximum) * inverse;
             let mut dot = 0.0f32;
             let mut j = 0usize;
             while j < V { dot += upstream[ix(upstream, b, t, h, j)] * v[ix(v, b, s, h, j)]; j += 1; }
             derivative = probability * (dot - delta) * SCALE;
         }
         derivatives[i] = derivative;
+        let edge = (token * (capacity + span) + i) * 2;
+        pairs[edge] = probability;
+        pairs[edge + 1] = derivative;
         i += V;
     }
     sync_cube();
@@ -357,13 +361,14 @@ fn query_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View
     }
 }
 
-// A selected source has one continuous cache lifetime: top-capacity selection
-// never reintroduces an evicted source. Inverting that lifetime gives the exact
-// source-K/V VJP without atomics, dense edges, or per-token cache copies.
+// A selected source has one continuous cache lifetime: selection never
+// reintroduces an evicted source. Reuse the query VJP's exact FP32 edge scalars,
+// in increasing query order, with two barriers per logical chunk, not per query.
 #[cube(launch)]
-fn key_value_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
-    expiry: &View<f32>, stats: &View<f32>, auxiliary: &View<f32>, upstream: &View<f32>,
-    dk: &mut View<f32>, dv: &mut View<f32>) {
+fn key_value_backward_kernel(q: &View<f32>, map: &View<f32>, schedule: &View<f32>,
+    expiry: &View<f32>, pairs: &View<f32>, upstream: &View<f32>,
+    dk: &mut View<f32>, dv: &mut View<f32>,
+    #[comptime] capacity: usize, #[comptime] span: usize) {
     let lane = UNIT_POS as usize;
     let token = CUBE_POS as usize;
     let heads = q.shape(2);
@@ -374,25 +379,42 @@ fn key_value_backward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &
     if b >= q.shape(0) { terminate!(); }
     let mut key_gradient = 0.0f32;
     let mut value_gradient = 0.0f32;
-    let mut pair = Shared::<[f32]>::new_slice(2usize);
+    let mut slot_shared = Shared::<[usize]>::new_slice(1usize);
     if active(map, b, s) {
+        // Expiry is capped at this document's end by selection. Reading map at
+        // each successor boundary therefore never reaches the next document.
         let end = expiry[token] as usize;
-        let mut t = s;
-        while t < end {
-            let query_token = (b * time + t) * heads + h;
+        let mut first = metadata(map, b, s, 0) as usize;
+        while first < end {
             if lane == 0 {
-                let probability = f32::exp(logit(q, k, b, t, s, h) - stats[query_token * 2]) * stats[query_token * 2 + 1];
-                let mut dot = 0.0f32;
-                let mut j = 0usize;
-                while j < V { dot += upstream[ix(upstream, b, t, h, j)] * v[ix(v, b, s, h, j)]; j += 1; }
-                pair[0] = probability;
-                pair[1] = probability * (dot - auxiliary[query_token * 2]) * SCALE;
+                let mut slot: usize = capacity.runtime();
+                if first > s {
+                    // Compact snapshots are document-relative, not physical
+                    // row chunks; the first chunk's empty cache is implicit.
+                    let snapshot = metadata(map, b, first, 2) as usize;
+                    slot = 0usize;
+                    while slot < capacity {
+                        if schedule[(snapshot * heads + h) * capacity + slot] == s as f32 { break; }
+                        slot += 1;
+                    }
+                } else {
+                    slot = capacity + s - first;
+                }
+                slot_shared[0] = slot;
             }
             sync_cube();
-            if lane < K { key_gradient += pair[1] * q[ix(q, b, t, h, lane)]; }
-            value_gradient += pair[0] * upstream[ix(upstream, b, t, h, lane)];
+            let slot = slot_shared[0];
+            let last = usize::min(metadata(map, b, first, 1) as usize, end);
+            let mut t = usize::max(first, s);
+            while t < last {
+                let query_token = (b * time + t) * heads + h;
+                let edge = (query_token * (capacity + span) + slot) * 2;
+                if lane < K { key_gradient += pairs[edge + 1] * q[ix(q, b, t, h, lane)]; }
+                value_gradient += pairs[edge] * upstream[ix(upstream, b, t, h, lane)];
+                t += 1;
+            }
             sync_cube();
-            t += 1;
+            first = last;
         }
     }
     if lane < K { dk[token * K + lane] = key_gradient; }
@@ -492,13 +514,17 @@ pub(crate) fn run_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, map: Cub
     let dv = empty(&q, v.shape());
     let ds = empty(&q, [heads]);
     let auxiliary = empty(&q, [batch, time, heads, 2]);
+    // Sparse candidate slots (cache + logical prefix), never a dense T-by-T
+    // matrix. Both scalars are produced by the unchanged query-VJP arithmetic.
+    let pairs = empty(&q, [batch, time, heads, (capacity + span) * 2]);
     query_backward_kernel::launch(&q.client, count(&q, batch * time * heads), CubeDim::new_1d(V as u32),
         q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), map.clone().into_tensor_arg(),
-        sink.into_tensor_arg(), schedule.into_tensor_arg(), output.into_tensor_arg(), stats.clone().into_tensor_arg(),
-        upstream.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), auxiliary.clone().into_tensor_arg(), capacity, span);
+        sink.into_tensor_arg(), schedule.clone().into_tensor_arg(), output.into_tensor_arg(), stats.into_tensor_arg(),
+        upstream.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), auxiliary.clone().into_tensor_arg(),
+        pairs.clone().into_tensor_arg(), capacity, span);
     key_value_backward_kernel::launch(&q.client, count(&q, batch * time * heads), CubeDim::new_1d(V as u32),
-        q.clone().into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), map.into_tensor_arg(), expiry.into_tensor_arg(),
-        stats.into_tensor_arg(), auxiliary.clone().into_tensor_arg(), upstream.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg());
+        q.clone().into_tensor_arg(), map.into_tensor_arg(), schedule.into_tensor_arg(), expiry.into_tensor_arg(),
+        pairs.into_tensor_arg(), upstream.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), capacity, span);
     sink_backward_kernel::launch(&q.client, count(&q, heads), CubeDim::new_1d(V as u32),
         auxiliary.into_tensor_arg(), ds.clone().into_tensor_arg());
     (dq, dk, dv, ds)
