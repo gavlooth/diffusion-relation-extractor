@@ -8,6 +8,8 @@ mod output;
 mod resume;
 #[path = "../../src/test_support.rs"]
 mod test_support;
+mod document_fixtures;
+mod native_bundle;
 
 #[path = "../calibration_inference.rs"]
 mod calibration_inference;

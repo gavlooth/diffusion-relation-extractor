@@ -29,7 +29,9 @@ fn learned_policy_production_updates_and_grounded_extraction_cuda() {
     base.encoder.backbone.swiglu.d_ff=1024;
     base.denoiser.source_queries.minimum=2;base.denoiser.source_queries.density_numerator=1;base.denoiser.source_queries.density_denominator=4096;
     base.guidance.constraint_specs.clear();base.guidance.energy_enabled=false;base.train.energy_rank_weight=0.0;
-    let config=base.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(8),0).unwrap();
+    base.encoder.backbone=base.encoder.backbone.clone().with_shared_operator_settings();
+    base.mention_head=Some(dre_relations::mention_head::MentionHeadConfig::new(8));
+    let config=base;
     let entity=|id,start,text:&str,kind:&str|crate::data::Entity {id,
         mentions:vec![crate::data::Span {start,end:start+text.len(),text:text.into(),annotation_surfaceform:None}],
         entity_type:kind.into(),source_id:None};

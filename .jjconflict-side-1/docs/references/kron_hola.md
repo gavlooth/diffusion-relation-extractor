@@ -1,16 +1,9 @@
 # Native v10 source mixer: bidirectional KronLSTM + HOLA
 
 Native schedules use `K` (`OperatorKind::KronHola`, `StageOperator::KronHolaBidir`).
-Pinned remote v10 is `fbfa23d0103aab7f5e1bed8ff78f84c6bef1c2f2`; audit child9c
-is not deployed. Immutable v9 donor/rollback source is
-`ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, cleanly stopped at9520/103,890,599 tokens.
-Pre-strip restore snapshot is `d551da852cce45d1a71b1660be044bb64a39cd05`
-(`fbfa → 9c → d551`); old pre-GDN deletion source is
-`f706cf12a739704130a3786565143d55770d1350`. These are source locators,
-not authorization for a live operation. Native-v10 recall is unmeasured.
-Component/source checks do not establish workload admission; see the
-[source/recovery contract](../../PLAN.md#source-and-runtime-state).
-The training operator handles any authorized restoration without automatic fallback.
+Native-v10 recall is unmeasured. [PLAN](../../PLAN.md#source-and-runtime-state)
+retains the pinned source, immutable donor and recovery locators. Component
+checks establish neither quality nor workload admission.
 
 ## Sources and evidence boundary
 
@@ -21,13 +14,6 @@ The training operator handles any authorized restoration without automatic fallb
   offsets from ancestor `880d61832bebeee502dc4b67cbce6d91942122ba`.
   Delta is a code source, **not a learned-tensor donor**.
 
-The mixer suite passed **16 CPU tests** (8 GPU cases ignored in that invocation).
-The actual A5 packed forward/reverse/cache-gradient gate passed **1 CPU test**.
-Two selected local Vulkan gates passed: independent whole-layer f64 forward/VJPs
-and the capacity64/span256 distant-cache/source-gradient case. All **23 focused
-root cases** passed across22+1 runs. Standalone CPU Adam/extraction and a real
-immutable ba30 v9 import/reload/startup-metadata smoke passed. These are not CUDA,
-native-quality, full-trainer-startup, throughput or deployment certification.
 
 The papers supply the component mathematics. Independent bidirectional ordinary
 source scans, clean-source cache visibility, the twenty-stage extraction encoder,
@@ -113,13 +99,10 @@ erase/write biases start at zero. Output-gate weights start at zero and learned
 biases at 3. HOLA RMS gains start at one, blend logits at -4 and sinks at zero.
 `decay_scale=log(U(0,16))`; dt is log-uniform on [.001,.1] and mapped through
 inverse softplus into `decay_bias`. Shared residual output initialization is
-`Normal(0,.02/sqrt(2*encoder_depth))`. The encoder passes its **actual schedule
-length**, 15 for A4 and 20 for A5, not a fixed donor LM depth.
-
-Native schedules are `LWNKFHWNKFHWNKF` and `LWNKFHWNKFKHHWNKFKHF`; shared
-configuration is `kron_hola`. Non-mixer names and initialization order remain
-stable. The terminal hybrid stage retains source projections/relay K/V while its
-unused relay Q/O parameters remain removed.
+`Normal(0,.02/sqrt(2*encoder_depth))`, using native depth20, not a donor LM depth.
+The sole native schedule is `LWNKFHWNKFKHHWNKFKHF`; shared configuration is
+`kron_hola`. Non-mixer names and initialization order remain stable. Terminal H
+retains source projections/relay K/V without unused relay Q/O parameters.
 
 V10 model identity is
 `multilingual_diffusion_relation_extractor_exp004_a5_kron_hola_v10`, output
@@ -195,9 +178,7 @@ exercises that convolution; it is a mixer contract, not a vendored WGPU patch.
 
 The actual A5 gate retains oHC/wavelet/Lngram/banks/relay paths, compares packed
 and separate banks, checks neighboring-document isolation/source-ID immutability
-and live forward/reverse cache gradients. Formula-based parameter inventories
-retain terminal source-only and trainability boundaries without incidental
-hardcoded total-count pins. CPU import preserved509 parameters, initialized208,
-applied2 exact row subsets and17 declared non-mixer drops, with lazy fresh Adam
-state. Source checksums and retained counters/RNG/LR/profile passed exact checks.
-Native quality, CUDA, full trainer startup and resource admission remain separate.
+and live forward/reverse cache gradients. Native inventory retains509 copied,
+208 fresh and2 row-subset parameter records. Preserve immutable source checksums,
+retained counters/RNG/LR/profile and lazy fresh Adam checks. These requirements
+are separate from native quality, CUDA, full startup and resource admission.

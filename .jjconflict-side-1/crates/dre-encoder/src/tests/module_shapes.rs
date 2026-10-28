@@ -17,7 +17,7 @@ use dre_wavelet::WaveletDynConfig;
 
 use super::{Rng, host, layout, random_ids};
 use crate::{
-    Backbone15Config, BlockOperatorConfig, EncoderConfig, FactorizedEmbeddingConfig, OperatorKind, SwiGluStageConfig, module_count, parameter_shapes,
+    BackboneConfig, BlockOperatorConfig, EncoderConfig, FactorizedEmbeddingConfig, OperatorKind, SwiGluStageConfig, module_count, parameter_shapes,
 };
 
 #[derive(Default)]
@@ -141,7 +141,7 @@ impl Expected {
         self.linear(&format!("{prefix}.output"), config.d_ff, config.d_model, false);
     }
 
-    fn backbone(&mut self, prefix: &str, config: &Backbone15Config) {
+    fn backbone(&mut self, prefix: &str, config: &BackboneConfig) {
         let terminal_hybrid = config.schedule.iter().rposition(|kind| *kind == OperatorKind::LocalGlobalRelaySparse);
         for (index, block) in config.operator_configs().unwrap().iter().enumerate() {
             let stage = format!("{prefix}.stages.{index}");
@@ -190,20 +190,19 @@ fn non_default_config() -> EncoderConfig {
         .with_max_tokens(100)
         .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(4099).with_embedding_dim(40))
         .with_backbone(
-            Backbone15Config::new()
+            BackboneConfig::new()
                 .with_wavelet(WaveletDynConfig::new().with_levels(3).with_groups(4))
                 .with_lngram(LngramConfig::new().with_routes(8).with_bits_per_route(3).with_memory_dim(5))
                 .with_kron_hola(BidirKronHolaConfig::new().with_conv_width(3))
-                .with_swiglu(SwiGluStageConfig::new().with_d_ff(96)),
+                .with_shared_operator_settings(),
         )
 }
 
 #[test]
-fn a5_growth_mixed_operator_shapes_match_every_parameter() {
+fn native_mixed_operator_shapes_match_every_parameter() {
     let device = Device::ndarray();
     let config = EncoderConfig::new()
-        .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(7))
-        .grow_a4().unwrap();
+        .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(7));
     let encoder = config.init(&device).unwrap();
     let mut expected = Expected::default();
     expected.embedding("embedding", &config.embedding);
@@ -233,7 +232,7 @@ fn module_shapes_full_encoder_non_default_config() {
     let counts = encoder.parameter_counts();
     assert_eq!(counts.total(), encoder.num_params());
     assert_eq!(counts.token_table, 4099 * 40);
-    assert_eq!(counts.operator_total(OperatorKind::SwiGlu), 3 * 3 * 512 * 96);
+    assert_eq!(counts.operator_total(OperatorKind::SwiGlu), 3 * 512 * (3 * 1024 + 2048));
     print!("{counts}");
 
     // Only the token table has a vocabulary-sized axis (no output head over the vocabulary, spec §15.2).

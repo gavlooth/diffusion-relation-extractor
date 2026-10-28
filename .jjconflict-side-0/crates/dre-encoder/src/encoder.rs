@@ -1,4 +1,4 @@
-//! Full document encoder: embedding → stream init → [`Backbone15`] → `H_early`, `H_final` (spec §1.2, §2, §4).
+//! Full document encoder: embedding → stream init → [`Backbone`] → `H_early`, `H_final`.
 
 use std::fmt;
 
@@ -6,7 +6,7 @@ use burn::prelude::*;
 use dre_core::BatchLayout;
 use dre_ohc::{StreamInit, StreamInitConfig};
 
-use crate::backbone::{Backbone15, Backbone15Config, check_widths};
+use crate::backbone::{Backbone, BackboneConfig, check_widths};
 use crate::embedding::{FactorizedEmbedding, FactorizedEmbeddingConfig};
 use crate::schedule::{OperatorKind, Schedule, ScheduleError};
 
@@ -23,8 +23,8 @@ pub struct EncoderConfig {
     pub embedding: FactorizedEmbeddingConfig,
     #[config(default = "StreamInitConfig::new()")]
     pub stream_init: StreamInitConfig,
-    #[config(default = "Backbone15Config::new()")]
-    pub backbone: Backbone15Config,
+    #[config(default = "BackboneConfig::new()")]
+    pub backbone: BackboneConfig,
 }
 
 /// Reason an [`EncoderConfig`] is refused.
@@ -37,14 +37,11 @@ pub enum EncoderConfigError {
     RelaySlots(usize),
     /// Relay attention has a different local radius than the corrected architecture.
     RelayRadius(usize),
-    /// A5 records cannot use the legacy shared A4 operator settings.
+    /// Native records require explicit operator settings.
     MissingBlockConfigs,
     BlockConfigCount { actual: usize, expected: usize },
     BlockKind { block: usize, actual: OperatorKind, expected: OperatorKind },
     BlockDimension { block: usize, field: &'static str, actual: usize, expected: usize },
-    /// Explicit growth accepts only a matching 15-block A4 source.
-    GrowthSource,
-    GrowthParameter { path: String },
 }
 
 impl fmt::Display for EncoderConfigError {
@@ -60,8 +57,6 @@ impl fmt::Display for EncoderConfigError {
             Self::BlockConfigCount { actual, expected } => write!(f, "{actual} operator configs; expected {expected}"),
             Self::BlockKind { block, actual, expected } => write!(f, "block {} is {actual:?}; expected {expected:?}", block + 1),
             Self::BlockDimension { block, field, actual, expected } => write!(f, "block {} {field} is {actual}; expected {expected}", block + 1),
-            Self::GrowthSource => write!(f, "encoder growth requires a matching 15-block A4 source"),
-            Self::GrowthParameter { path } => write!(f, "A4 encoder parameter does not match its config: {path}"),
         }
     }
 }
@@ -89,11 +84,6 @@ impl EncoderConfig {
         })
     }
 
-    /// Creates the explicit A5 configuration; ordinary A4 config loading never calls this.
-    pub fn grow_a4(&self) -> Result<Self, EncoderConfigError> {
-        self.validate()?;
-        Ok(self.clone().with_backbone(self.backbone.grow_a4()?))
-    }
 }
 
 /// Source banks plus the persistent global relay stream sidecar.
@@ -111,7 +101,7 @@ pub struct EncoderOutput {
 pub struct Encoder {
     pub embedding: FactorizedEmbedding,
     pub stream_init: StreamInit,
-    pub backbone: Backbone15,
+    pub backbone: Backbone,
     pub max_tokens: usize,
 }
 

@@ -1,6 +1,6 @@
-# Wavelet mixer (WNet-Dyn) — reference gate G4
+# Wavelet mixer: WNet-Dyn
 
-Component: `crates/dre-wavelet` (`WaveletDynConfig`, `WaveletDyn`), spec §3.2, §11.6, §15.2; PLAN M4, test `wavelet`.
+Component: `crates/dre-wavelet` (`WaveletDynConfig`, `WaveletDyn`), native J4.
 
 ## Sources read
 
@@ -87,7 +87,3 @@ transform"), §8 ("WNet-Dyn keeps the wavelet transform fixed and linear-time") 
   gate and value projections read the mixer input and the bands read `X W_i`. The spec's `U` is the mixer input;
   bands read `V = U W_i`, gates and values read `U`, as in Eq. (7).
 
-## Open question for the user
-
-None blocking. Filter trainability is settled as fixed by the paper; a trainable-filter variant would be the
-paper's own ablation and needs a separately named experiment (spec §15.3).

@@ -31,6 +31,8 @@ pub use rounds::{RefinementDiagnostics,RoundReadout,RoundFact,RoundCommitmentSta
 mod probability_integrity;
 #[cfg(test)]
 mod a5_chain_tests;
+#[cfg(test)]
+mod diagnostics_tests;
 /// Entity availability and annotation task are explicit and never inferred from pointer predictions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -306,10 +308,11 @@ impl Extractor {
         supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,capture:bool)
         ->Result<Extraction,ExtractError>{
         let schema=crate::schema_domain::schema_domain(&self.config,self.output_schema.as_deref()).map_err(ExtractError::Output)?;
-        self.extract_mode_with_prechecks(source_id,text_raw,provided,mode,supplied_facts,capture,&[],schema.id())
+        self.extract_mode_with_rounds(source_id,text_raw,provided,mode,supplied_facts,capture,&[],None,Some(schema.id()))
     }
-    /// Validation-only endpoint capture and downstream replay over one cached refinement episode.
-    pub(crate) fn extract_mode_with_prechecks(&self,source_id:&str,text_raw:&[u8],
+    /// Replay downstream thresholds over the same cached native refinement episode.
+    #[cfg(test)]
+    fn extract_mode_with_threshold_replay(&self,source_id:&str,text_raw:&[u8],
         provided:Option<&[EntityMentions]>,mode:ExtractionMode,
         supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,capture:bool,thresholds:&[f32],output_schema:&str)
         ->Result<Extraction,ExtractError>{
@@ -319,7 +322,7 @@ impl Extractor {
     /// Equal-call supplied-entity validation only; the loaded A5 policy and calibration remain untouched.
     pub(crate) fn extract_provided_diagnostic(&self,source_id:&str,text_raw:&[u8],entities:&[EntityMentions],
         supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,steps:usize,output_schema:&str)->Result<Extraction,ExtractError> {
-        if !self.config.is_a5()||steps!=8 {
+        if steps!=8 {
             return Err(ExtractError::Output("the equal-call diagnostic requires A5 and exactly eight provided calls".into()));
         }
         self.extract_mode_with_rounds(source_id,text_raw,Some(entities),ExtractionMode::ProvidedEntities,supplied_facts,
@@ -415,7 +418,7 @@ impl Extractor {
             let mut predicted_aliases=Vec::new();
             let mut span_statistics=None;
             let mut first_round=0;
-            if self.config.is_a5()&&mode==ExtractionMode::ProposedEntities {
+            if mode==ExtractionMode::ProposedEntities {
                 use dre_relations::diffusion_scheduler::RefinementWindow;
                 let head=self.model.mention_head.as_ref().ok_or_else(||ExtractError::Output("A5 mention head is missing".into()))?;
                 let scored=head.forward(encoded.h_final.clone(),&layout,&context);
@@ -495,16 +498,11 @@ impl Extractor {
             }
             refinement=rounds::statistics_window(&episode,&plan,first_round).map_err(ExtractError::Output)?;
             if let Some(statistics)=span_statistics {refinement.merge_layout(&statistics);}
-            let batched=if self.record_round_readouts&&mode==ExtractionMode::ProposedEntities&&!self.config.is_a5(){
-                Some(rounds::batch(&self.model,&plan,&context,&pairs,&source_docs,&episode).map_err(ExtractError::Output)?)
-            }else{None};
             let last=episode.output.last.as_ref().ok_or_else(||ExtractError::Output("joint pointer episode has no terminal output".into()))?;
             let terminal=episode.rounds.last().ok_or_else(||ExtractError::Output("joint pointer episode has no terminal circuit".into()))?;
-            let (head_plan,head_context,head_pairs,head_last,head_pointers,head_docs,head_retained,head_circuit,head_supplied,head_tokens,final_row)=if let Some(batch)=&batched{
-                (&batch.plan,&batch.context,&batch.pairs,&batch.output,&batch.pointers,batch.documents.as_slice(),&batch.commit,
-                    &batch.circuit,&batch.supplied,&batch.conditional_tokens,batch.final_row)
-            }else{(&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),&episode.commit,
-                &terminal.circuit,&terminal.supplied,terminal.conditional_tokens(),0)};
+            let (head_plan,head_context,head_pairs,head_last,head_pointers,head_docs,head_retained,head_circuit,head_supplied,head_tokens,final_row)=
+                (&plan,&context,&pairs,last,&episode.output.pointers,source_docs.as_slice(),&episode.commit,
+                    &terminal.circuit,&terminal.supplied,terminal.conditional_tokens(),0);
             let candidates=self.model.boundary_pair_scorer.candidates(&self.model.denoiser.pointer_head,head_context,head_pointers,head_last,
                 head_tokens,Some(head_retained));
             let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}
@@ -518,11 +516,11 @@ impl Extractor {
                 }).collect::<Vec<_>>())
             };
             let mut query_endpoints=cached_query_endpoints;
-            if self.record_round_readouts&&self.config.is_a5() {
+            if self.record_round_readouts {
                 let (readouts,endpoints)=rounds::episode_readouts(&self.model,&self.config,&plan,&relation_domains,&pairs,&context,&source_docs,&episode,
                     provided_bank.as_deref(),first_round,false).map_err(ExtractError::Output)?;
                 round_readouts.extend(readouts);
-                query_endpoints.extend(endpoints.into_iter().filter(|endpoint|endpoint.round<schedule.steps));
+                query_endpoints.extend(endpoints.into_iter().filter(|endpoint|endpoint.round<first_round+episode.rounds.len()));
             }
             let terminal_endpoints_start=query_endpoints.len();
             let head_schemas=(0..head_plan.batch()).map(|row|(row,0,schema.id())).collect::<Vec<_>>();
@@ -530,7 +528,7 @@ impl Extractor {
             let prepared=prepare_head_batch_observed(&self.model,&self.config,head_plan,&head_domains,head_pairs,head_context,head_last,head_circuit,head_supplied,
                 &candidates,&boundary,head_docs,provided_bank.as_deref(),None,Some(head_retained),
                 capture.then_some(&mut query_endpoints)).map_err(ExtractError::Output)?;
-            for endpoint in &mut query_endpoints[terminal_endpoints_start..]{endpoint.round=if batched.is_some(){endpoint.row+1}else{first_round+episode.rounds.len()};}
+            for endpoint in &mut query_endpoints[terminal_endpoints_start..]{endpoint.round=first_round+episode.rounds.len();}
             if profile {eprintln!("{}",serde_json::json!({"kind":"validation_output_heads","id":source_id,
                 "mode":mode,"tokens":t,"queries":plan.slot_count(),"head_queries":head_plan.slot_count(),
                 "head_rows":head_context.h_final.dims()[0],"final_row":final_row,
@@ -538,7 +536,6 @@ impl Extractor {
                 "link_pairs":prepared.link_batch.pairs().len(),
                 "provenance":"host graph boundary without device readback; pending kernels may predate this label"}));}
             let decided=decide_outputs(&self.model,&self.config,head_context,&candidates,&prepared,capture).map_err(ExtractError::Output)?;
-            if batched.is_some(){round_readouts=rounds::readouts(&prepared,&decided,&self.config.ontology.labels,final_row+1).map_err(ExtractError::Output)?;}
             let mut threshold_replays=Vec::with_capacity(thresholds.len());
             for &threshold in thresholds{
                 let started=std::time::Instant::now();
@@ -705,10 +702,10 @@ pub fn verify_grounding(output: &ExtractionOutput, source: &SourceText) -> Resul
 }
 
 #[cfg(test)]
-mod exp004_tests{
+mod output_safety_tests{
     use super::*;
     #[test]
-    fn exp004_invalid_relation_probability_is_fatal_without_clamping_or_reclassifying_other_output_errors_cpu(){
+    fn native_invalid_relation_probability_is_fatal_without_clamping_or_reclassifying_other_output_errors_cpu(){
         let source=SourceText::new("Alice Bob");
         let ontology=Ontology::new(vec!["NO_RELATION".into(),"knows".into()],Some("NO_RELATION")).unwrap();
         let predicate=ontology.find("knows").unwrap();let mut overlay=AnnotationOverlay::new(source,ontology);
@@ -729,7 +726,7 @@ mod exp004_tests{
             .contains(crate::train::production_checkpoint::INVALID_PROBABILITY_OUTPUT));
     }
     #[test]
-    fn exp004_fact_grounding_requires_selected_mentions_in_referenced_groups(){
+    fn native_fact_grounding_requires_selected_mentions_in_referenced_groups(){
         let source=SourceText::new("Alice Bob Carol");
         let ontology=Ontology::new(vec!["NO_RELATION".into(),"knows".into()],Some("NO_RELATION")).unwrap();
         let predicate=ontology.find("knows").unwrap();

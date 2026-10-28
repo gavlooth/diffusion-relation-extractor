@@ -208,23 +208,6 @@ pub(super) fn return_observations(objective:&JointObjective)->Value {
         "statistics_by_mode":return_statistics_by_mode(modes)})
 }
 
-/// A norm-budget share, not a decomposition of the total squared gradient norm:
-/// component gradients can align or cancel. Also report the actual summed norms.
-pub(super) fn supervised_gradient_share(norms:&BTreeMap<String,f64>)->Value {
-    let supervised=COMPONENTS[..10].iter().map(|name|norms[*name]).sum::<f64>();
-    let action=norms["refinement_action"]+norms["refinement_baseline"];
-    let sum=supervised+action;
-    let supervised_combined=norms["supervised"];let action_combined=norms["refinement_total"];
-    let combined=supervised_combined+action_combined;
-    json!({"supervised_component_norm_sum":diagnostic_number(supervised),
-        "action_component_norm_sum":diagnostic_number(action),
-        "supervised_norm_budget_share":if sum>0.0&&sum.is_finite(){Some(supervised/sum)}else{None},
-        "supervised_combined_gradient_norm":diagnostic_number(supervised_combined),
-        "action_combined_gradient_norm":diagnostic_number(action_combined),
-        "supervised_combined_norm_share":if combined>0.0&&combined.is_finite(){Some(supervised_combined/combined)}else{None},
-        "total_gradient_norm":diagnostic_number(norms["total"]),
-        "semantics":"norm shares, not squared-gradient attribution; cross-component cancellation is possible"})
-}
 
 pub(super) fn loss_values(total:f64,components:[f64;COMPONENTS.len()])->Value {
     let mut values=serde_json::Map::new();values.insert("total".into(),diagnostic_number(total));
@@ -334,7 +317,7 @@ pub(super) fn component_norms(
             json!({"weighted_loss":diagnostic_number(value),"gradient_norm":0.0,"parameter_groups":{}})
         } else {
             let gradients=accumulated.grads();
-            let norm=super::super::training_loop::global_gradient_norm(model,&gradients);
+            let norm=super::super::gradient_ops::global_gradient_norm(model,&gradients);
             let nonfinite=if norm.is_finite() {None}else{Some(nonfinite_parameters(model,&gradients)?)};
             let mut groups=GroupNorms {gradients:&gradients,path:Vec::new(),squares:BTreeMap::new()};
             model.visit(&mut groups);
@@ -549,19 +532,4 @@ mod tests {
         assert_eq!(empty["documents"],0);assert!(empty["quality"]["variance"].is_null());
     }
 
-    #[test]
-    fn action_gradient_share_reports_norm_budget_and_combined_norms_separately_cpu() {
-        let mut norms=COMPONENTS.into_iter().map(|name|(name.to_string(),1.0)).collect::<BTreeMap<_,_>>();
-        norms.insert("refinement_action".into(),2.0);norms.insert("refinement_baseline".into(),3.0);
-        norms.insert("supervised".into(),4.0);norms.insert("refinement_total".into(),5.0);
-        norms.insert("total".into(),6.0);
-        let report=supervised_gradient_share(&norms);
-        assert_eq!(report["supervised_component_norm_sum"],10.0);
-        assert_eq!(report["action_component_norm_sum"],5.0);
-        assert_eq!(report["supervised_norm_budget_share"],10.0/15.0);
-        assert_eq!(report["supervised_combined_gradient_norm"],4.0);
-        assert_eq!(report["action_combined_gradient_norm"],5.0);
-        assert_eq!(report["supervised_combined_norm_share"],4.0/9.0);
-        assert_eq!(report["total_gradient_norm"],6.0);
-    }
 }

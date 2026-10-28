@@ -377,7 +377,9 @@ mod learned_output_tests {
         // Actual training-inventory values: ordinary JSON parsing previously moved each by one ULP.
         let rho=0.44999999999999996_f64;
         let density=0.11764705882352941_f64;
-        let mut config=base.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(28).with_rho(rho),97_268_124).unwrap();
+        let mut config=base;
+        config.mention_head=Some(dre_relations::mention_head::MentionHeadConfig::new(28).with_rho(rho));
+        config.mentions_first.continuation_start_tokens=97_268_124;
         config.mentions_first.inventory=Some(serde_json::json!({"measurement":{
             "recommended_rho":rho,"strata":[{"distribution":{"density_p999":density}}]}}));
         config.validate().unwrap();

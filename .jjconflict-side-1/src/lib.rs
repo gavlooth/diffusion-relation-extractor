@@ -16,7 +16,6 @@ pub mod eval;
 pub mod extract;
 pub mod guidance;
 pub mod learned_output;
-pub mod memory;
 pub mod mentions_first;
 pub mod mention_selection;
 pub mod output_selection;
@@ -33,5 +32,5 @@ pub use config::{GuidanceConfig, OntologyConfig, OptimizerConfig, RelationExtrac
 pub use extract::{EntityMentions, EntityMentionsFile, ExtractError, Extraction, ExtractionMode, Extractor, SpanInput, StepCheck};
 pub use model::RelationExtractor;
 pub use train::checkpoint_bundle::{Bundle, BundleManifest, TokenizerFiles, load_bundle, save_bundle};
-pub use train::training_loop::{Phase, TrainOptions, TrainReport, fixture_tokenizer_config, train};
+pub use train::fixture_tokenizer::fixture_tokenizer_config;
 pub use train::production_import::{KronImportReport, import_v9_bundle};

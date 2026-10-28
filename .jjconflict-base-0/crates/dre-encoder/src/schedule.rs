@@ -1,21 +1,15 @@
-//! Strict A4 and A5 backbone schedules. Architecture changes require an explicit import.
+//! The native twenty-block A5 backbone schedule.
 
 use std::fmt;
 
 use burn::prelude::*;
 
-/// Number of backbone blocks in A4.
-pub const STAGE_COUNT: usize = 15;
-/// Number of blocks after the explicit A4-to-A5 growth.
+/// Number of backbone blocks in the native model.
 pub const A5_BLOCK_COUNT: usize = 20;
-/// Zero-based A5 positions of the five inserted blocks.
+/// Zero-based blocks using the continuation learning-rate group.
 pub const A5_NEW_BLOCKS: [usize; 5] = [10, 11, 17, 18, 19];
-/// Zero-based destination of each original A4 block.
-pub const A4_TO_A5_BLOCKS: [usize; STAGE_COUNT] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15, 16];
-/// Number of Lngram stages (spec §0 `L_N`).
 const LNGRAM_COUNT: usize = 3;
-/// Number of SwiGLU stages (spec §0 `L_F`).
-const SWIGLU_COUNT: usize = 3;
+const SWIGLU_COUNT: usize = 4;
 
 /// Operator of one backbone stage.
 #[derive(Config, Debug, Copy, PartialEq, Eq)]
@@ -70,12 +64,6 @@ impl OperatorKind {
     }
 }
 
-/// The native schedule `[L,W,N,K,F,H,W,N,K,F,H,W,N,K,F]`.
-pub fn spec_schedule() -> Vec<OperatorKind> {
-    use OperatorKind::{KronHola as K, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
-    vec![L, W, N, K, F, H, W, N, K, F, H, W, N, K, F]
-}
-
 /// A5: `L W N K F | H W N K F | K H | H W N K F | K H F_2048`.
 pub fn a5_schedule() -> Vec<OperatorKind> {
     use OperatorKind::{KronHola as K, LocalAttention as L, LocalGlobalRelaySparse as H, Lngram as N, SwiGlu as F, Wavelet as W};
@@ -91,9 +79,9 @@ pub enum ScheduleError {
     LngramCount(usize),
     /// The schedule has the wrong number of SwiGLU blocks for its architecture.
     SwiGluCount(usize),
-    /// The schedule has neither 15 nor 20 blocks.
+    /// The schedule does not have twenty blocks.
     StageCount(usize),
-    /// Every count is right but the order differs from A4 and A5; holds its letters.
+    /// Every count is right but the native order differs; holds its letters.
     Order(String),
 }
 
@@ -109,13 +97,13 @@ impl fmt::Display for ScheduleError {
                 write!(f, "schedule has {count} Lngram stages; exactly {LNGRAM_COUNT} are required")
             }
             ScheduleError::SwiGluCount(count) => {
-                write!(f, "schedule has {count} SwiGLU blocks; A4 requires {SWIGLU_COUNT}, A5 requires 4")
+                write!(f, "schedule has {count} SwiGLU blocks; exactly {SWIGLU_COUNT} are required")
             }
             ScheduleError::StageCount(count) => {
-                write!(f, "schedule has {count} blocks; A4 requires {STAGE_COUNT}, A5 requires {A5_BLOCK_COUNT}")
+                write!(f, "schedule has {count} blocks; exactly {A5_BLOCK_COUNT} are required")
             }
             ScheduleError::Order(letters) => {
-                write!(f, "schedule {letters} differs from A4 LWNKFHWNKFHWNKF and A5 LWNKFHWNKFKHHWNKFKHF")
+                write!(f, "schedule {letters} differs from native LWNKFHWNKFKHHWNKFKHF")
             }
         }
     }
@@ -137,14 +125,13 @@ impl Schedule {
         if count(OperatorKind::Lngram) != LNGRAM_COUNT {
             return Err(ScheduleError::LngramCount(count(OperatorKind::Lngram)));
         }
-        let expected_swiglu = if kinds.len() == A5_BLOCK_COUNT { 4 } else { SWIGLU_COUNT };
-        if count(OperatorKind::SwiGlu) != expected_swiglu {
+        if count(OperatorKind::SwiGlu) != SWIGLU_COUNT {
             return Err(ScheduleError::SwiGluCount(count(OperatorKind::SwiGlu)));
         }
-        if !matches!(kinds.len(), STAGE_COUNT | A5_BLOCK_COUNT) {
+        if kinds.len() != A5_BLOCK_COUNT {
             return Err(ScheduleError::StageCount(kinds.len()));
         }
-        if kinds != spec_schedule().as_slice() && kinds != a5_schedule().as_slice() {
+        if kinds != a5_schedule().as_slice() {
             return Err(ScheduleError::Order(letters(kinds)));
         }
         Ok(Self(kinds.to_vec()))

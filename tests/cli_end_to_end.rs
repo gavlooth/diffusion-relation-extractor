@@ -1,15 +1,8 @@
-//! `cli_end_to_end` (PLAN §7, M12; spec §9): the `train` binary writes a bundle, then the `extract` binary turns a
-//! mixed-script raw UTF-8 document plus provided entity mentions (raw byte offsets) into spec §9 JSON. The JSON is
-//! grounded: entity spans are the provided ones, every relation points at provided entity ids with an ontology
-//! label other than `NO_RELATION`, every evidence span slices the original bytes on character boundaries, and
-//! `source_text_unchanged` is true. The verification report shows the source and token ids unchanged after each
-//! of the eight diagnostic circuit calls. File and stdin input give the same JSON;
-//! explicit provided-entity mode requires mentions.
-//!
-//! Full-source boundary-query extraction has its own `pointer_modes` acceptance test. Long-document
-//! reconciliation (PLAN D5 / M11) is outside this regression.
+//! A native bundle and the actual `extract` CLI consume mixed-script raw UTF-8 and provided
+//! byte-offset mentions. File/stdin parity, phase-1 refusal, selected source spans, evidence,
+//! every executed round's source checks and missing-mention rejection are consumer assertions.
 
-use super::{common, output};
+use super::{common, native_bundle, output};
 use std::collections::HashSet;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -69,38 +62,24 @@ fn cli_end_to_end() {
     let (entities, expected) = entities_json();
     std::fs::write(&input, DOCUMENT).unwrap();
     std::fs::write(&entities_path, &entities).unwrap();
-    let status = Command::new(env!("CARGO_BIN_EXE_train"))
-        .args(["--phase", "1", "--steps", "3", "--batch", "2", "--max-tokens", "64", "--warmup", "1"])
-        .args(["--train-documents", "32", "--heldout-documents", "4", "--eval-interval", "0", "--quiet"])
-        .args(["--output", bundle.to_str().unwrap()])
-        .status()
-        .expect("train runs");
-    assert!(status.success(), "train failed");
+    use diffusion_relation_extractor::train::checkpoint_bundle::{BundleState, save_bundle};
+    let (config,files,_) = native_bundle::fixture();
+    let maximum_rounds = config.schedule().steps;
+    let device = dre_core::gpu_device();device.seed(2810);
+    let mut model = config.init(&device).expect("native model");
+    save_bundle(&bundle,&model,&config,&files,BundleState {phase:1,optimizer_steps:0}).unwrap();
     let refused = Command::new(env!("CARGO_BIN_EXE_extract"))
         .args(["--bundle", bundle.to_str().unwrap(), "--input", input.to_str().unwrap()])
         .args(["--entities", entities_path.to_str().unwrap(), "--mode", "provided_entities"])
         .output().expect("extract runs");
     assert!(!refused.status.success(),"phase-1 bundles are not deployable");
-    let phase2 = root.join("phase2");
-    let status = Command::new(env!("CARGO_BIN_EXE_train"))
-        .args(["--phase","2","--steps","1","--batch","1","--max-tokens","64","--warmup","1"])
-        .args(["--train-documents","32","--heldout-documents","4","--eval-interval","0","--quiet"])
-        .args(["--init",bundle.to_str().unwrap(),"--output",phase2.to_str().unwrap()])
-        .status().expect("phase-2 train runs");
-    assert!(status.success());
-    // Keep the trained bundle, but make the CLI grounding fixture emit positive facts.
-    let device = dre_core::gpu_device();
-    let mut trained = diffusion_relation_extractor::load_bundle(&phase2, &device).unwrap();
-    trained.config.guidance.energy_enabled = false;
-    let mut bias = vec![-4.0; trained.config.ontology.labels.len()];
-    bias[trained.config.no_relation_label()] = 0.0;
-    bias[1] = 8.0;
-    output::set_output_biases(&mut trained.model, &bias, &device);
+    // A controlled native head fixture must emit facts to exercise real CLI span grounding.
+    let mut bias = vec![-4.0;config.ontology.labels.len()];
+    bias[config.no_relation_label()] = 0.0;bias[1] = 8.0;
+    output::set_output_biases(&mut model,&bias,&device);
     let bundle = root.join("emitting");
-    use diffusion_relation_extractor::train::checkpoint_bundle::{BundleState, save_bundle};
-    save_bundle(&bundle, &trained.model, &trained.config, &trained.tokenizer_files,
-        BundleState { phase: 2, optimizer_steps: trained.manifest.optimizer_steps }).unwrap();
-    drop(trained);
+    save_bundle(&bundle,&model,&config,&files,BundleState {phase:2,optimizer_steps:0}).unwrap();
+    drop(model);
 
 
     let output = Command::new(env!("CARGO_BIN_EXE_extract"))
@@ -121,7 +100,7 @@ fn cli_end_to_end() {
     let mut ids = HashSet::new();
     for (entity, (id, mentions)) in output_entities.iter().zip(&expected) {
         assert_eq!(entity["id"], id.as_str());
-        assert_eq!(span(&entity["span"]), mentions[0], "{id}: first mention as provided");
+        assert!(mentions.contains(&span(&entity["span"])), "{id}: selected alias is a supplied source mention");
         let actual:Vec<_>=entity["mentions"].as_array().expect("every group exposes member spans").iter().map(span).collect();
         assert_eq!(&actual,mentions,"provided entity groups and aliases remain fixed");
         ids.insert(id.clone());
@@ -154,8 +133,9 @@ fn cli_end_to_end() {
 
     let report: Value = serde_json::from_str(&std::fs::read_to_string(&report_path).unwrap()).unwrap();
     let checks = report["step_checks"].as_array().expect("step checks");
-    assert_eq!(checks.len(),8,"absorbing commitments never skip a real denoiser call");
-    for check in checks {
+    assert!(!checks.is_empty() && checks.len() <= maximum_rounds,"one source check per actual native call");
+    for (index,check) in checks.iter().enumerate() {
+        assert_eq!(check["step"],index+1,"source checks follow executed calls");
         assert_eq!(check["source_unchanged"], Value::Bool(true));
         assert_eq!(check["input_ids_unchanged"], Value::Bool(true));
     }
@@ -163,9 +143,13 @@ fn cli_end_to_end() {
     assert_eq!(report["slots"].as_array().unwrap().len() as u64+report["output_diagnostics"]["retained_no_relation"].as_u64().unwrap(),(n*(n-1)) as u64);
     let refinement=&report["refinement"];
     assert_eq!(refinement["slots"],n*(n-1));
-    assert_eq!(refinement["mean_executed_rounds"],8.0);
-    assert_eq!(refinement["rounds"].as_array().unwrap().len(),8);
-    for round in refinement["rounds"].as_array().unwrap(){
+    let rounds=refinement["rounds"].as_array().unwrap();
+    assert_eq!(rounds.len(),checks.len(),"checks and diagnostics describe the same calls");
+    let executed:u64=rounds.iter().map(|round|round["executed_slots"].as_u64().unwrap()).sum();
+    let mean=executed as f64/(n*(n-1)) as f64;
+    assert!(mean>0.0&&mean<=maximum_rounds as f64);
+    assert!((refinement["mean_executed_rounds"].as_f64().unwrap()-mean).abs()<1e-12);
+    for round in rounds {
         for field in 1..5{
             assert_eq!(round["eligible"][field],0,"supplied boundaries are never commitment candidates");
             assert!(round["commitment_rate"][field].is_null());
@@ -185,7 +169,7 @@ fn cli_end_to_end() {
     assert!(piped.status.success());
     let piped_json: Value = serde_json::from_slice(&piped.stdout).unwrap();
     assert_eq!(piped_json["entities"], json["entities"]);
-    assert_eq!(piped_json["relations"].as_array().unwrap().len(), json["relations"].as_array().unwrap().len());
+    assert_eq!(piped_json["relations"],json["relations"],"file/stdin preserve labels and exact grounded spans");
 
     // Explicit provided-entity mode still requires mentions, while proposed mode may omit them.
     let refused = Command::new(env!("CARGO_BIN_EXE_extract"))

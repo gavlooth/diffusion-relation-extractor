@@ -5,9 +5,8 @@
 Native v10 retains the shared circuit repair: one shared base/contextual
 transition across the four RE edges, full two-axis Eq. (11) group gates,
 unrestricted learned leaf log-odds, and the stable high/residual arithmetic
-described below. It does **not** restore the old c8 or destination-only gate
-recipe. **K64 and AdamW/no EM are explicit user overrides**, not a claim to
-reproduce the paper's 1,024-state/EM training recipe.
+described below. **K64 and AdamW/no EM are explicit user overrides**, not a
+reproduction of the paper's1,024-state/EM training recipe.
 
 Learned continue/commit/form-bank decisions, exact categorical joint proposals,
 supplied evidence, observed-neural-gradient masking, partial/union likelihoods,
@@ -17,15 +16,10 @@ minimum-commit rule or automatic singleton readiness in the current decoder.
 Selected-label Fact/representative inputs, committed-group training and ba30
 zero-row empty-assertion guards remain part of the consumer contract.
 
-Pinned remote native v10 is `fbfa23d0103aab7f5e1bed8ff78f84c6bef1c2f2`; audit
-child9c is not deployed. The immutable v9 donor is
-`ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, cleanly stopped at9520/103,890,599 tokens.
-The [bidirectional source mixer](kron_hola.md) and circuit share one explicit
-import into a new output. Component checks do not establish workload admission;
-native-v10 recall is unmeasured. Current recovery evidence and runtime decisions
-are separate in the [source contract](../../PLAN.md#source-and-runtime-state).
+Native-v10 recall is unmeasured. Source/donor/recovery locators remain in
+[PLAN](../../PLAN.md#source-and-runtime-state), separate from component equations.
 
-The entire live-v9 action/timing contract is retained: detached features and
+The native action contract retains detached features and
 advantages, the complete eligible trajectory policy-score sum times
 `refinement_action_loss_weight / logical_documents`, and baseline-only
 per-owner eligible-decision means. No additional `horizon * 993` division or
@@ -45,7 +39,6 @@ for Diffusion Language Models*, [arXiv:2610.25723v1](https://arxiv.org/html/2610
 [Eq. (11)](https://arxiv.org/html/2610.25723v1#S4.E11), and the
 [homogeneous HMM/shared-transition configuration and Table 5](https://arxiv.org/html/2610.25723v1#A1.SS1).
 [A5 selection](a5_mentions_first.md) specifies the extraction adaptation.
-Inherited historical restrictions do not define current mathematical deviations.
 
 ## Five-field normalized joint model
 
@@ -100,10 +93,7 @@ At H=512, R=942, K=64 the circuit has **753,664 parameters**:
 `RK + 4HK + K + K² + (HK+K) + (H+1)ceil(K/2)²`.
 
 These are relation leaves, four bias-free endpoint projections, initial mixture,
-one shared transition, root gate, and shared transition group gate. A per-state
-endpoint bias cancels identically in Eq. (10), so the now-inert bias parameters
-and additions are removed. The old four-transition/destination-gate circuit had
-372,224; this is a model/schema change, not native-resume compatible. Leaves
+one shared transition, root gate and shared transition group gate. Leaves
 initialize small-random; initial/base-transition/group-gate logits initialize zero.
 
 ### Stable unrestricted leaves
@@ -143,9 +133,8 @@ perturbation changes all four edge cross-odds to9. Opposing learned/neural score
 at ±80 and ±1e8 retain 1/2 leaves and unsaturated gradients. Packed foreign
 content cannot erase legal0/1 scores; raw common1e8 neural scores still retain
 learned0/1 odds. Regressions also cover zero-mass alternatives, impossible
-conditioning and invalid sampling. Existing exhaustive raw-parameter FP64,
-finite-difference, observed-mask, source/padding, sampler and K64 consumer
-oracles are migrated. Execution results belong to the parent's integrated pass.
+conditioning and invalid sampling. Retain exhaustive raw-parameter FP64,
+finite-difference, observed-mask, source/padding, sampler and K64 consumer oracles.
 
 ### Stable evidence and conditional-event normalization
 
@@ -226,9 +215,13 @@ Evidence stop-gradient masks remain upstream. Device-generic CPU/GPU regression
 source covers the large-common-score VJP in both directions and actual rare-path
 conditional consumers.
 
-A whole-chain kernel would remove another three dependent launches, but would need multi-output/checkpoint differentiation and cannot incorporate the sample-dependent emissions before each categorical draw. The common transition step covers those consumers without a second chain framework. These are launch/storage consequences of the implementation, **not measured speed or memory results**; integration timing remains required. Reordering FP32 reductions may move a sample lying extremely close to a CDF threshold without changing the intended distribution, so mathematical distribution/gradient checks must not be replaced by an exact discrete-identity claim.
-
-The existing relations library test binary contains independent scalar-FP64 forward/full-VJP checks at K1/K3/K32/K64, four-edge K64 chain gradients, strided/broadcast inputs and upstream gradients, all-impossible support, selective tracked parents, aliased additive inputs, detached decisions, and zero queries. Its K64 consumer checks cover both message directions, direct/prepared evidence, alternative-event loss, exact observed-neural-gradient masking, current relation confidence, general/fixed-endpoint sampling, singleton dependence, padding and empty layouts. These checks are added but unexecuted here; existing exhaustive small-state raw-parameter/finite-difference oracles remain independent.
+Reduction reordering can move a sample extremely close to a CDF threshold without
+changing the intended distribution. Preserve independent scalar-FP64 forward/full
+VJP checks at K1/K3/K32/K64, four-edge chain gradients, strided/broadcast inputs,
+selective parents, aliased additive inputs, detached decisions and empty layouts.
+K64 consumer assertions cover both message directions, direct/prepared evidence,
+union loss, observed-neural masks, selected-label confidence, sampling, singleton
+dependence and padding. Numerical requirements are not timing/quality results.
 
 ## Distinct evidence sets
 
@@ -280,11 +273,13 @@ diffusion ELBO. Learned changing layouts define neither independent corruption
 alpha-dot nor timestep density; realized mask fractions are not substitutes.
 No inverse-mask fraction, epsilon clamp, `10/r` or arbitrary pair factor is used.
 
-### Removed and retained tasks
+### Retained auxiliary tasks
 
-Remove the factorized likelihood-ratio correction, independent production relation CE, independent token-endpoint CE, and every A3 acceptance/replacement/keep/remask/exploration objective and parameter. Neural relation/pointer heads remain trainable through joint likelihood.
-
-Retain conditional byte NLL (without multiplying a raw token posterior), evidence CE and uncoupled soft evidence updates with terminal last-call evidence, query-independent mention BCE/byte loss/prior/top-K (`mention_head_loss_weight=0.2`), BoundaryPairScorer, fact, duplicate, linker, energy and baseline/phase-1 tasks. Preserve their existing coefficients, eligible-document/query reductions, phase intervals and detach behavior.
+Relation/pointer heads train through joint likelihood, not a second independent
+relation/token-endpoint CE. Keep conditional byte NLL, evidence CE/soft updates
+with last-executed evidence, mention BCE/byte loss/prior/top-K
+(`mention_head_loss_weight=0.2`), boundary, Fact, Duplicate, linker, energy and
+baseline/phase-1 tasks with their saved coefficients, masks, reductions and detach rules.
 
 Re-DocRED mention coverage replaces the raw token product with the same circuit's exact partial-role probability:
 
@@ -375,10 +370,6 @@ the saved Lngram optimizer-profile flag. Classify every source/target tensor
 exactly once; missing/unexpected subtrees are errors. Clear architecture-invalid
 calibration and previous selection/quality scores.
 
-`JointCircuitConfig.leaf_bound` and
-`AnnotationDenoiserConfig.circuit_leaf_bound` are removed. Historical c8 metadata
-is source-validation information only, never a target option or native ablation.
-Fixtures use this same schema, not a compatibility branch.
 
 Exact retained raw emission tensors are an initialization decision, **not function
 preservation**: removing tanh changes probabilities/gradients, and no endpoint

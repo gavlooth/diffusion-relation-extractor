@@ -22,7 +22,9 @@ fn fixture()->(ResumeState,RelationExtractorConfig) {
         old_options:Value::Null,new_options:state.recorded_options.clone(),remaining_tokens:1_000_000,phase2_steps:123,
         initial_learning_rate:2e-5,continue_learning_rate:false,token_learning_rate:Some(TokenLearningRateSchedule {
             start_consumed_tokens:111_200_000,peak_learning_rate:2e-4,warmup_tokens:50_000,a5_parameter_groups:None})});
-    let config=config.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(2),state.consumed_tokens).unwrap();
+    let mut config=config;
+    config.mention_head=Some(dre_relations::mention_head::MentionHeadConfig::new(2));
+    config.mentions_first.continuation_start_tokens=state.consumed_tokens;
     (state,config)
 }
 

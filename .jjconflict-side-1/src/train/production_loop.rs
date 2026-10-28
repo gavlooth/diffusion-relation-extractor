@@ -22,7 +22,7 @@ use super::batch::BatchInputs;
 use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE, TokenizerFiles, load_bundle};
 use super::production_checkpoint::{OPTIMIZER_FILE, NonfiniteQuantity, ResumeState, cleanup_incomplete_bundles, production_optimizer, read_resume, save_production_bundle};
 use super::production_data::{Loader, LoaderConfig, LoaderState, ProductionExample, fixed_validation};
-use super::training_loop::clip_and_split;
+use super::gradient_ops::clip_and_split;
 use super::production_memory::{MINIMUM_RESERVE_BYTES, CHECKPOINT_MARGIN_BYTES, MemoryGuard, memory_available, memory_snapshot};
 use super::production_packing::{PACKING_POLICY,MicrobatchLimits,PlannedMicrobatch,plan_microbatches,plan_query_microbatches};
 use crate::extract::ExtractionMode;
@@ -823,10 +823,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let (config, mut model, tokenizer_files, tokenizer, mut state) = if latest.exists() {
         let source_config:Value=serde_json::from_slice(&std::fs::read(latest.join(super::checkpoint_bundle::CONFIG_FILE))
             .map_err(|error|error.to_string())?).map_err(|error|error.to_string())?;
-        let native=source_config["model"]==crate::config::A5_MODEL
-            ||options.trial&&source_config["model"]==crate::config::DIAGNOSTIC_MODEL;
+        let native=source_config["model"]==crate::config::A5_MODEL;
         if !native {
-            return Err("native resume requires the current Kron-HOLA v10 policy (or a trial diagnostic bundle); prepare native v9 with explicit --import-v9 into a new output".into());
+            return Err("native resume requires the current Kron-HOLA v10 policy; prepare native v9 with explicit --import-v9 into a new output".into());
         }
         let mut bundle=load_bundle(&latest,&device).map_err(|error|error.to_string())?;
         let mut state=read_resume(&latest).map_err(|error|error.to_string())?;

@@ -111,7 +111,9 @@ fn exp004_relay_batch_padding_preserves_values_leaf_and_parameter_gradients_cpu(
 
 fn terminal_source_only_preserves_source_adjoint(device: &Device) {
     let full = model(device);
-    let terminal = full.clone().into_source_only();
+    let mut terminal = full.clone();
+    terminal.relay_query = None;
+    terminal.relay_output = None;
     let layout = BatchLayout::new(
         DocumentLayout::packed(vec![vec![2, 3], vec![1], vec![]], 6).with_document_padding(8), device);
     let source_values = (0..3 * 6 * 64).map(|index| ((index * 13 + 7) as f32 / 91.0).sin() / 3.0).collect::<Vec<_>>();

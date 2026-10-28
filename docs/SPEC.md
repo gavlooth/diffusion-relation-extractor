@@ -1,8 +1,8 @@
 # Multilingual diffusion relation extractor — native v10
 
 This is the current source architecture and task contract, not a launch decision.
-[PLAN](../PLAN.md#source-and-runtime-state) records pinned remote `fbfa`, undeployed
-audit child `9c`, restore snapshot `d551`, immutable ba30 donor and recovery evidence.
+[PLAN](../PLAN.md#source-and-runtime-state) records pinned source, recovery
+locators and the immutable ba30 donor.
 Native-v10 recall is unmeasured. Published components and source checks do not
 establish the quality or memory requirements of their integrated extraction adaptation.
 
@@ -114,9 +114,8 @@ Both outputs consume the same pre-stage state, so there is no extra same-stage
 source-to-relay-to-source pass. Relays have no source offsets or source RoPE
 positions and can never be pointer/evidence targets. Production uses windowed
 storage, not dense source T-by-T scores. Dense masked short-sequence references
-remain independent oracles. See [local attention](references/local_attention.md),
-[relay attention](references/relay_attention.md) and the
-[relay equations](SPEC_v1_3_correction.md).
+remain independent oracles. See [local attention](references/local_attention.md)
+and the [relay equations](references/relay_attention.md).
 
 ### 3.2 Dynamic wavelet
 
@@ -311,11 +310,6 @@ coverage, language/source slices, grounding, calibration and exact constraint
 violations separately. Frozen test is not fitting/selection data; checked sets are
 non-selection diagnostics, with historical overlap disclosed.
 
-The retained54-row/287-gold baseline is TP28/FP14/FN259, validation identity prefix
-`f1c5`. Historical16 lost =7 wrong-R +3 Duplicate +3 component-cap +3 alias choice.
-All four structural repairs stay; v10 recall is unmeasured. Historical v6@9600 is
-not new v9 quality evidence. [PLAN](../PLAN.md#recall-evidence-and-validation-discipline)
-retains immutable evidence locators and source recovery facts.
 
 ## 11. Numerical and safety tests
 
@@ -326,17 +320,16 @@ isolation, both-bank gradients, circuit event/zero-mass/observed-gradient checks
 indexed sampling, bytes/grounding/schema, detached actions, empty groups, optimizer
 and immutable checkpoint/import/reload safety. [PLAN numerical rules](../PLAN.md#focused-verification-contract)
 and [precision](references/precision.md) define tolerances and component-gated
-BF16; masked outputs/gradients remain exact zero. Existing checks are not native
-quality, full-startup or resource acceptance. Integration alone runs the requested
-targeted CPU batch; this documentation change runs no checks or GPU work.
+BF16; masked outputs/gradients remain exact zero. These requirements are not native
+quality, full-startup or resource acceptance.
 
 ## 12. Parameter and execution invariants
 
-Preserve all719 native parameter names/shapes/IDs, model identity, constructor and
-serialization containers, including the five floating-consumed biases. The import
-ledger is509 exact +2 row-subset +208 fresh records. Mathematical redundancy and
-three nonzero diagnostic groups do not establish per-leaf deletion safety.
-CPU implementations/features, meaningful safety tests and independent oracles stay.
+Preserve all719 native parameter names/shapes/dtypes/IDs, model identity,
+initialization/math/order and serialization containers. Keep the five
+floating-consumed key/evidence biases,12 phase-1-only baseline tensors and10
+frozen pair tensors. The import ledger is509 exact +2 row-subset +208 fresh.
+Independent oracles and meaningful safety/consumer assertions remain.
 Allocation failure recovery never serializes model/Adam state from a failed GPU
 context; exact recovery/admission and heartbeat/operator behavior belong to the
 protected [production record](benchmarks/prod_training.md).

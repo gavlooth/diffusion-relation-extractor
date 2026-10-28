@@ -1,4 +1,4 @@
-//! Cached-source training on learned per-document layout and per-query proposal trajectories.
+//! Native A5 cached-source training on document banks and query proposal trajectories.
 use super::*;
 use dre_relations::diffusion_scheduler::RefinementWindow;
 use dre_relations::mention_head::{MentionGoldDocument,mention_loss};
@@ -8,7 +8,7 @@ use crate::learned_output::ProvidedEntity;
 use crate::mentions_first::bank_observations;
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
+pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,step:usize,rng_seed:u64,consumed_tokens:u64,occurrence_offset:usize,pad:u32,
     logical_documents:usize,device:&Device)->Result<JointObjective,String> {
     for &index in physical.placement.iter().flatten() {crate::schema_domain::example_domain(config,&examples[index])?;}
@@ -420,6 +420,10 @@ fn span_targets(model:&RelationExtractor,config:&RelationExtractorConfig,example
     let scores=QueryScoreCache::batch(&model.denoiser.pointer_head.valid(),None,
         &refinement.rounds[0].output.pointers.without_autodiff(),&context.without_autodiff(),&score_documents,config.train.slot_chunk);
     for ((document,gold),scores) in documents.iter().zip(&gold).zip(&scores) {
+        debug_assert!(document.row<plan.batch()&&document.queries.start<=document.queries.end
+            &&document.queries.end<=plan.slots_per_row(),"loss document queries are outside the physical query bank");
+        debug_assert!(document.queries.clone().all(|query|plan.slot(document.row,query)
+            .is_some_and(|slot|slot.document==document.document)),"loss query range crosses a packed document");
         let example=&examples[document.example];
         let matching=match_queries(gold,&(0..document.queries.len()).collect::<Vec<_>>(),|_,_|0.0,
             |query,field,endpoint|scores.endpoint_nll(query,field,endpoint))?;
@@ -427,7 +431,17 @@ fn span_targets(model:&RelationExtractor,config:&RelationExtractorConfig,example
         result.unavailable_span_gold+=matching.unavailable_gold;
         let mut alternatives=vec![std::array::from_fn(|_|Vec::new());document.queries.len()];let mut weights=vec![[0.0;4];document.queries.len()];
         for matched in matching.matches {
+            debug_assert!(matched.gold<gold.len()&&matched.query<document.queries.len(),
+                "Hungarian result must use document-local query and gold indices");
             let query=document.queries.start+matched.query;let target=&gold[matched.gold];
+            debug_assert!(target.label<config.ontology.labels.len(),"matched relation label is outside the ontology");
+            debug_assert!(target.subject.contains(&matched.subject)&&target.object.contains(&matched.object),
+                "matched endpoints must come from the annotated mention alternatives");
+            debug_assert!([matched.subject.start,matched.subject.end,matched.object.start,matched.object.end].iter().all(|endpoint|
+                endpoint.token<context.none&&endpoint.byte_offset<context.byte_classes
+                    &&context.token_offsets[document.row][endpoint.token].as_ref()
+                        .is_some_and(|token|token.document==document.document)),
+                "matched endpoints are outside their packed source document");
             supervision[document.row*plan.slots_per_row()+query]=QuerySupervision {labels:vec![target.label],evidence:Vec::new(),relation_weight:1.0};
             alternatives[matched.query]=[vec![matched.subject.start],vec![matched.subject.end],vec![matched.object.start],vec![matched.object.end]];
             weights[matched.query]=[1.0;4];
@@ -503,3 +517,51 @@ fn add_heads(result:&mut JointObjective,heads:learned_heads::LearnedHeadObjectiv
 #[cfg(test)]
 #[path="production_mentions_first_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod partial_source_tests {
+    use super::*;
+    use dre_relations::mention_head::{MentionOutput,build_mention_targets,enumerate_mention_spans};
+
+    #[test]
+    fn native_partial_source_keeps_known_mentions_without_inventing_relation_or_negative_targets_cpu() {
+        let (mut example,config)=super::super::exp004_tests::example();
+        example.record.source="klue".into();
+        example.record.relations.clear();example.gold.clear();example.candidate_pairs.clear();
+        example.record.validate().unwrap();
+        let device=Device::ndarray().autodiff();
+        let tokens=example.tokenized.len();
+        let layout=DocumentLayout::one_document_per_row(&[tokens],tokens);
+        let plan=SlotPlan::queries(&layout,&[vec![2]]).unwrap();
+        let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+        let context=SourcePointerContext::new_padded(&plan,Tensor::zeros([1,tokens,4],&device),
+            &[SourcePointerDocument {row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets}],
+            Tensor::zeros([4],&device),32).unwrap();
+        let spans=enumerate_mention_spans(&layout,tokens);
+        let output=MentionOutput {
+            logits:Tensor::zeros([spans.len()],&device).require_grad(),
+            start_byte_log_probs:Tensor::zeros([spans.len(),context.byte_classes],&device).require_grad(),
+            end_byte_log_probs:Tensor::zeros([spans.len(),context.byte_classes],&device).require_grad(),spans,
+        };
+        let scores=vec![0.0;output.spans.len()];
+        let empty=build_mention_targets(&output.spans,&context,
+            &[MentionGoldDocument {row:0,document:0,source:&example.record.source,gold_spans:&[],weight:1.0}],&scores,17);
+        assert_eq!((empty.positive_intervals,empty.negative_intervals),(0,0));
+        let loss=mention_loss(&output,&empty);
+        assert!(!loss.total.is_tracked(),"unrated partial mentions contribute no backward work");
+        assert_eq!(host(loss.total),vec![0.0]);
+        let gold=example.record.entities.iter().flat_map(|entity|entity.mentions.iter()
+            .map(|mention|(mention.start,mention.end))).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+        let known=build_mention_targets(&output.spans,&context,
+            &[MentionGoldDocument {row:0,document:0,source:&example.record.source,gold_spans:&gold,weight:1.0}],&scores,17);
+        assert_eq!(known.documents[0].byte_mentions.len(),gold.len());
+        assert!(known.positive_intervals>0);
+        assert_eq!(known.negative_intervals,0,"partial mention inventories do not establish absent mentions");
+        assert!(mention_loss(&output,&known).total.is_tracked(),"known entities still train the native mention head");
+        assert!(gold.iter().all(|&span|mention_endpoint_target(&example,span).is_none()),
+            "known mention existence alone does not rate its relation endpoint usefulness");
+        let entities=entity_spans(&example,&context,0,0);
+        assert!(released_gold(&example,&entities,&config,0).1.is_empty(),
+            "known entities without relation assertions never become relation negatives");
+    }
+}

@@ -8,13 +8,10 @@ pub const SUMMARY_WIDTH:usize=12;
 const ACTION_HIDDEN:usize=32;
 
 std::thread_local! {
-    // Only the explicit, fixed-weight diagnostic closure may select the historical
-    // graph. Production never reads this from configuration, checkpoints or env.
-    static DIAGNOSTIC_ORIGINAL:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
     static DIAGNOSTIC_TRAJECTORY:std::cell::RefCell<Option<Vec<DiagnosticActionDecision>>>=const {std::cell::RefCell::new(None)};
 }
 
-/// Exact host decisions in execution order, used to reject unmatched diagnostic pairs.
+/// Exact host decisions in execution order from the current sampled or inference trajectory.
 #[doc(hidden)]
 #[derive(Debug,Clone,PartialEq,serde::Serialize)]
 pub struct DiagnosticActionDecision {
@@ -22,28 +19,23 @@ pub struct DiagnosticActionDecision {
     pub selected:Vec<bool>,pub forced:Vec<bool>,pub eligible:Vec<bool>,pub at_cap:bool,
 }
 
-/// Capture a fixed-weight diagnostic forward, optionally using the original
-/// attached-feature/summed-loss graph. Never pass its gradients to an optimizer.
-/// Both graph variants must use identical weights, data, physical plans and seeds.
-/// Restores the production graph and previous trace on return or panic.
-#[doc(hidden)]
-pub fn diagnostic_action_graph<T>(original:bool,forward:impl FnOnce()->T)->(T,Vec<DiagnosticActionDecision>) {
-    struct Restore {original:bool,trajectory:Option<Vec<DiagnosticActionDecision>>}
+/// Observe current action decisions without changing features, gradients or sampling.
+/// Restores the previous capture on return or panic, including nested captures.
+pub fn capture_action_decisions<T>(forward:impl FnOnce()->T)->(T,Vec<DiagnosticActionDecision>) {
+    struct Restore {trajectory:Option<Vec<DiagnosticActionDecision>>}
     impl Drop for Restore {
         fn drop(&mut self) {
-            DIAGNOSTIC_ORIGINAL.set(self.original);
             DIAGNOSTIC_TRAJECTORY.with(|trace|{trace.replace(self.trajectory.take());});
         }
     }
-    let _restore=Restore {original:DIAGNOSTIC_ORIGINAL.replace(original),
-        trajectory:DIAGNOSTIC_TRAJECTORY.with(|trace|trace.replace(Some(Vec::new())))};
+    let _restore=Restore {trajectory:DIAGNOSTIC_TRAJECTORY.with(|trace|trace.replace(Some(Vec::new())))};
     let result=forward();
     let trajectory=DIAGNOSTIC_TRAJECTORY.with(|trace|trace.take().expect("diagnostic action trace"));
     (result,trajectory)
 }
 
 fn scorer_input<const D:usize>(value:&Tensor<D>)->Tensor<D> {
-    if value.device().is_autodiff()&&!DIAGNOSTIC_ORIGINAL.get() {value.clone().inner().autodiff()}
+    if value.device().is_autodiff() {value.clone().inner().autodiff()}
     else {value.clone()}
 }
 
@@ -238,7 +230,6 @@ pub fn loss_with_returns(records:&[ActionRecord],returns:&std::collections::BTre
     compute_weight:f64,baseline_weight:f64,device:&Device)->ActionLoss {
     let mut policy=Tensor::zeros([1],device);let mut baseline=Tensor::zeros([1],device);
     let mut compute=0.0;
-    let original=DIAGNOSTIC_ORIGINAL.get();
     let eligible=|record:&ActionRecord,index:usize|record.eligible[index]
         &&!record.at_cap
         &&returns.contains_key(&record.owners[index]);
@@ -270,9 +261,7 @@ pub fn loss_with_returns(records:&[ActionRecord],returns:&std::collections::BTre
             target.push((returns.get(owner).copied().unwrap_or(0.0)-compute_weight*cost) as f32);
             let active=eligible(record,index);
             policy_mask.push(if active {1.0}else{0.0});
-            baseline_weighting.push(if active {
-                if original {1.0}else{1.0/counts[owner] as f32}
-            }else{0.0});
+            baseline_weighting.push(if active {1.0/counts[owner] as f32}else{0.0});
         }
         let target=Tensor::<1>::from_data(TensorData::new(target,[n]),device);
         let policy_mask=Tensor::<1>::from_data(TensorData::new(policy_mask,[n]),device);

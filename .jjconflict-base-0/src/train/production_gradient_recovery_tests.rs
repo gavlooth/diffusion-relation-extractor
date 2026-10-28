@@ -12,7 +12,7 @@ use crate::train::production_checkpoint::{
     ExcludedNonfiniteBatch, NONFINITE_GRADIENT_RETRY_EXHAUSTED, NonfiniteGradientRecoveryChange, NonfiniteQuantity, ResumeState,
 };
 use crate::train::production_packing::{MicrobatchLimits, PACKING_POLICY, PlannedMicrobatch};
-use crate::train::training_loop::global_gradient_norm;
+use crate::train::gradient_ops::global_gradient_norm;
 
 const LEARNING_RATE: f64 = 1e-2;
 const BATCH: &str = "batch-0123";
@@ -591,6 +591,7 @@ fn phase2_objective_recovery_case(retry_enabled:bool) {
     config.encoder.embedding.embedding_dim=16;
     config.encoder.backbone.lngram.routes=4;config.encoder.backbone.lngram.bits_per_route=4;
     config.encoder.backbone.lngram.memory_dim=8;config.encoder.backbone.swiglu.d_ff=64;
+    config.encoder.backbone=config.encoder.backbone.clone().with_shared_operator_settings();
     config.pairs.distance_features=8;
     config.guidance=options.guidance.clone();
     config.train.optimizer.learning_rate=options.learning_rate;config.train.optimizer.warmup_steps=options.warmup_steps;

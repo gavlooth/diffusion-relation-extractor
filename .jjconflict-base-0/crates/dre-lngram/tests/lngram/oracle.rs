@@ -1,7 +1,7 @@
 //! Independent `f64` reference of one Lngram module, written per position from the equations in
 //! `docs/references/lngram.md`: a scalar reverse-mode tape gives the chain-rule gradients of the readout path,
-//! and the counterfactual surrogate of the discretizer is computed directly from the App. A formulas using the
-//! per-position upstream gradients `g = ∂L/∂e`.
+//! and the one-bit counterfactual surrogate of the discretizer is computed directly from the App. A.3 formula using
+//! the per-position upstream gradients `g = ∂L/∂e`.
 
 use std::collections::HashMap;
 
@@ -142,12 +142,6 @@ pub fn sigmoid(x: f64) -> f64 {
     1.0 / (1.0 + (-x).exp())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Surrogate {
-    OneBit,
-    LocalExpectation,
-}
-
 /// Parameters, row-major as stored by Burn (`Linear` weights are `[d_input, d_output]`).
 #[derive(Clone, Debug)]
 pub struct Model {
@@ -173,7 +167,6 @@ pub struct Model {
     pub epsilon: f64,
     pub temperature: f64,
     pub scale: f64,
-    pub surrogate: Surrogate,
 }
 
 impl Model {
@@ -399,7 +392,7 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
     let loss = tape.sum(&loss_terms);
     let chain_grads = tape.backward(&[(loss, 1.0)]);
 
-    // Counterfactual surrogate for the discretizer logits (App. A), from g = ∂L/∂e at full positions.
+    // One-bit counterfactual surrogate for the discretizer logits (App. A.3), from g = ∂L/∂e at full positions.
     let mut dz = vec![0.0; positions * width];
     let tau = model.temperature;
     for (o, &order) in model.orders.iter().enumerate() {
@@ -422,34 +415,14 @@ pub fn evaluate(model: &Model, batch: &Batch, fixed_symbols: Option<&[i64]>) -> 
                 for i in 0..order {
                     let s = p + i + 1 - order;
                     let probability = |j: usize| sigmoid(tau * logits[(s * routes + r) * bits + j]);
-                    match model.surrogate {
-                        Surrogate::OneBit => {
-                            for j in 0..bits {
-                                let mut one = slots.clone();
-                                one[i] |= 1 << j;
-                                let mut zero = slots.clone();
-                                zero[i] &= !(1 << j);
-                                let score = project(&one) - project(&zero);
-                                let pj = probability(j);
-                                dz[(s * routes + r) * bits + j] += model.scale * tau * pj * (1.0 - pj) * score;
-                            }
-                        }
-                        Surrogate::LocalExpectation => {
-                            let p_bits: Vec<f64> = (0..bits).map(probability).collect();
-                            for code in 0..alphabet {
-                                let mut replaced = slots.clone();
-                                replaced[i] = code;
-                                let inner = project(&replaced);
-                                let prob: f64 = (0..bits)
-                                    .map(|j| if (code >> j) & 1 == 1 { p_bits[j] } else { 1.0 - p_bits[j] })
-                                    .product();
-                                for j in 0..bits {
-                                    let beta = ((code >> j) & 1) as f64;
-                                    dz[(s * routes + r) * bits + j] +=
-                                        model.scale * tau * prob * (beta - p_bits[j]) * inner;
-                                }
-                            }
-                        }
+                    for j in 0..bits {
+                        let mut one = slots.clone();
+                        one[i] |= 1 << j;
+                        let mut zero = slots.clone();
+                        zero[i] &= !(1 << j);
+                        let score = project(&one) - project(&zero);
+                        let pj = probability(j);
+                        dz[(s * routes + r) * bits + j] += model.scale * tau * pj * (1.0 - pj) * score;
                     }
                 }
             }

@@ -171,7 +171,7 @@ pub fn extraction_counts(example:&ProductionExample,extraction:&Extraction,confi
 fn missed_bucket(covered:bool,endpoints_decoded:bool)->usize {
     if !covered {0} else if !endpoints_decoded {1} else {2}
 }
-pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig,provided:bool)->Counts {
+pub(crate) fn score(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig,provided:bool)->Counts {
     let decisions=extraction.output_diagnostics;
     let mut c=Counts{tokens:example.tokenized.len() as u64,query_slots:decisions.queries,
         boundary_no_answer:decisions.boundary_no_answer,fact_rejected:decisions.fact_rejected,
@@ -244,7 +244,7 @@ impl EndpointCoverage {
     }
 }
 /// Count real endpoints, including a chosen role whose counterpart is NONE. No SlotReport input.
-pub(super) fn endpoint_coverage(example:&ProductionExample,endpoints:&[&crate::learned_output::QueryEndpoint],
+pub(crate) fn endpoint_coverage(example:&ProductionExample,endpoints:&[&crate::learned_output::QueryEndpoint],
     inventory:&BTreeSet<(usize,usize)>,no_relation:usize,mention_width:Option<Option<usize>>)->EndpointCoverage{
     let eligible=|span:(usize,usize)|mention_width.is_none_or(|width|{
         let actual=crate::text::raw_to_tokens(example.tokenized.tokens(),dre_text::ByteSpan::new(span.0,span.1).expect("gold span"))

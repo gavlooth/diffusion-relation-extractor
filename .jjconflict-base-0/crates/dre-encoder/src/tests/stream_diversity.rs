@@ -11,7 +11,7 @@ use dre_ohc::STREAMS;
 use super::{Rng, host, layout, random_ids, tensor};
 use crate::{Encoder, EncoderConfig, FactorizedEmbeddingConfig};
 
-/// `(smallest relative difference, largest cosine)` over stream pairs, per observation `0..=15`.
+/// `(smallest relative difference, largest cosine)` over stream pairs, per observation `0..=20`.
 fn stream_metrics(encoder: &Encoder, ids: &Tensor<2, Int>, layout: &BatchLayout, d: usize) -> Vec<(f64, f64)> {
     let valid = host(layout.valid.clone());
     let mut metrics = Vec::new();
@@ -88,5 +88,5 @@ fn stream_diversity_after_training_steps() {
         assert!(after_difference.is_finite() && *after_difference > 1e-3, "{name}: streams nearly collapsed");
         assert!(*after_cosine < 1.0 - 1e-6, "{name}: two streams are parallel");
     }
-    assert_eq!(after.len(), 16);
+    assert_eq!(after.len(), 21);
 }

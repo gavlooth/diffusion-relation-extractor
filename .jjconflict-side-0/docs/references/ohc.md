@@ -1,6 +1,6 @@
-# Gate G3 — oHC (orthogonal hyper-connections on SO(4))
+# oHC: orthogonal hyper-connections on SO(4)
 
-Implemented in `crates/dre-ohc` (spec §1.2 stream init, §2.1 read/write wrapper, §4 bank readout).
+Implemented in `crates/dre-ohc`; native source/relay streams and early/final banks.
 
 ## Sources read
 
@@ -53,7 +53,7 @@ f_t   = F_l(u)_t
 X'_t  = Q_t X_t + γ_l b_t f_tᵀ
 ```
 
-**Stream init** (spec §1.2): `X_ts = scale_s ⊙ e_t + offset_s`, `scale, offset ∈ R[4, d]` trainable,
+**Stream init**: `X_ts = scale_s ⊙ e_t + offset_s`, `scale, offset ∈ R[4, d]` trainable,
 initialized `N(1, 0.02²)` and `N(0, 0.02²)`. Padded input features are selected to zero before the
 trainable multiplication; initialized padded streams are then selected to zero again, removing the offsets.
 This keeps inactive NaN/Inf values out of scale gradients rather than relying on multiplication by zero.
@@ -67,12 +67,10 @@ c_t = σ(s · (x_t W_c) / sqrt(mean(x_t²) + ε) + β_c) + ε,   W_c ∈ R[4d, 4
 H_t = RMSNorm(Σ_s c_ts X_ts)
 ```
 
-Both banks contain **source positions only**, not relays. A4 reads them after blocks **5 and 15**;
-the grown A5 schedule reads them after blocks **5 and 20**, retaining separate early/final readout
-parameters. H blocks are **6,11** in A4 and **6,12,13,19** in A5. Within an H block the source and
-relay reads share that block's `OhcStage` controller, stream norm, mixer, biases and write scale;
-relay initialization and attention projections are separate. The shared reads use pre-stage streams,
-not source results that have already been written during the same stage.
+Both banks contain source positions only, after native blocks5/20, with separate
+readout parameters. H6/12/13/19 share their stage's source/relay controller, stream
+norm, mixer, biases and write scale; relay initialization/attention projections
+are separate. Reads consume pre-stage streams, not freshly written source results.
 
 The per-stream read norm, flattened controller norm and bank readout norms have different roles.
 There is **no blanket second wrapper norm** on the summed operator input. Lngram keeps its required
@@ -107,8 +105,8 @@ At init `a ≈ 0.5`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 �
    weighs each stream by its direction, not its length. The operators therefore see `rms(u) ≈ 2·gain` at init.
 2. **Write scale `γ_l`** (spec §2.1). The paper has none (its effective scale is 1, carried by `h_post ≈ 1`). The
    user asks for a conservative initialization; 0.1 is the local configurable initialization, originally
-   motivated by the LayerScale value for depth ≤18 (Touvron et al., CaiT, arXiv:2103.17239 §2).
-   A4 has 15 blocks and A5 has 20; this is not a paper-prescribed depth-dependent tuning rule.
+   motivated by LayerScale (Touvron et al., CaiT, arXiv:2103.17239 §2). Native A5
+   has20 blocks; this is not a paper-prescribed depth-dependent tuning rule.
 3. **16 gate channels instead of 24.** oHC reads its 8 logits from the 16 `H_res` channels of mHC Eq. (4); the
    other 8 are unused. The module keeps only the 16 used outputs (4 read, 4 write, 8 rotation). Same function,
    no dead parameters; the init limit still uses the reference fan-out of 24.
@@ -128,10 +126,10 @@ At init `a ≈ 0.5`, `b ≈ 1`, and `Q` is near, not exactly, `I` (`ℓ = 0.01 �
 
 ## Discrepancies / open points
 
-- No official oHC code exists; anything beyond §5/Appendix 8 comes from the Megatron mHC code the paper says it
-  shares. Spec §15 A14 (reference quaternion routine vs. an equivalent implementation) cannot be run against an
-  official routine; the tests compare against an independent `f64` Hamilton-product construction instead.
-- The Megatron hybrid-stack readout and transformer-block readout differ; the choice above is ours (item 7).
+- No official oHC code exists; details beyond the paper come from its linked
+  Megatron mHC precedent. Independent f64 Hamilton products supply the quaternion
+  oracle, not an unavailable official routine.
+- The hybrid-stack readout choice is an explicit adaptation (item7).
 
 ## Behavior regressions
 

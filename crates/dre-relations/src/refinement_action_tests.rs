@@ -241,15 +241,15 @@ fn terminal_fact_inputs_stay_at_last_active_call_when_another_query_continues_cp
         host(&gradient).iter().any(|value|value.abs()>1e-7)),"preserving a completed query must retain its active-call graph");
 }
 
-fn action_weighting_snapshot(bank:usize,calls:usize,add_masked:bool,original:bool,policy:bool)->(f32,Vec<Vec<f32>>) {
-    use crate::refinement_action::{ActionRecord,RefinementActions,diagnostic_action_graph,loss_with_returns};
+fn action_weighting_snapshot(bank:usize,calls:usize,add_masked:bool,policy:bool)->(f32,Vec<Vec<f32>>) {
+    use crate::refinement_action::{ActionRecord,RefinementActions,loss_with_returns};
     let device=Device::ndarray().autodiff();device.seed(20261028);
     let mut model=RefinementActions::new(2,&device);
     model.projection.bias=Some(Param::from_tensor(Tensor::ones([32],&device)));
     struct Initialize;
     impl ModuleVisitor for Initialize {fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){let _=param.val();}}
     model.visit(&mut Initialize);
-    let ((loss,records),_)=diagnostic_action_graph(original,|| {
+    let (loss,records)={
         let mut records=Vec::new();
         for call in 0..calls {
             // Owner 0 has the variable bank/call multiplicity. Owner 1 has one
@@ -269,7 +269,7 @@ fn action_weighting_snapshot(bank:usize,calls:usize,add_masked:bool,original:boo
         assert_eq!(loss.return_components[0].eligible_decision_count,bank*calls);
         assert_eq!(loss.return_components[1].eligible_decision_count,1);
         (loss,records)
-    });
+    };
     drop(records);
     let term=if policy {loss.policy}else{loss.baseline};
     let value=host(&term)[0];let gradients=term.backward();
@@ -280,25 +280,22 @@ fn action_weighting_snapshot(bank:usize,calls:usize,add_masked:bool,original:boo
 
 #[test]
 fn action_baseline_per_owner_means_are_bank_and_call_count_invariant_cpu() {
-    let expected=action_weighting_snapshot(2,2,false,false,false);
+    let expected=action_weighting_snapshot(2,2,false,false);
     for (bank,calls,masked) in [(4,2,false),(2,4,false),(4,4,true)] {
-        let actual=action_weighting_snapshot(bank,calls,masked,false,false);
+        let actual=action_weighting_snapshot(bank,calls,masked,false);
         close(&[actual.0],&[expected.0],2e-6);
         assert_eq!(actual.1.len(),expected.1.len());
         for (actual,expected) in actual.1.iter().zip(&expected.1) {close(actual,expected,3e-6);}
     }
-    let original=action_weighting_snapshot(2,2,false,true,false);
-    assert!((original.0-expected.0).abs()>1e-4,
-        "the historical summed baseline must be distinguishable from owner means");
 }
 
 #[test]
 fn action_policy_scores_sum_across_banks_and_calls_without_count_normalization_cpu() {
     // Owner 1 contributes one fixed score; owner 0 contributes one per decision.
     // Therefore P(n)=n*A+B, for both loss values and every parameter gradient.
-    let one=action_weighting_snapshot(1,1,false,false,true);
-    let two=action_weighting_snapshot(2,1,false,false,true);
-    let four=action_weighting_snapshot(2,2,false,false,true);
+    let one=action_weighting_snapshot(1,1,false,true);
+    let two=action_weighting_snapshot(2,1,false,true);
+    let four=action_weighting_snapshot(2,2,false,true);
     close(&[four.0],&[3.0*two.0-2.0*one.0],3e-6);
     assert!((four.0-two.0).abs()>1e-4,"additional eligible scores must not be averaged away");
     assert_eq!(one.1.len(),two.1.len());assert_eq!(two.1.len(),four.1.len());
@@ -306,8 +303,8 @@ fn action_policy_scores_sum_across_banks_and_calls_without_count_normalization_c
         let expected=one.iter().zip(two).map(|(one,two)|3.0*two-2.0*one).collect::<Vec<_>>();
         close(four,&expected,4e-6);
     }
-    for (bank,calls,masked,original) in [(4,1,false,false),(1,4,true,false),(2,2,false,true)] {
-        let actual=action_weighting_snapshot(bank,calls,masked,original,true);
+    for (bank,calls,masked) in [(4,1,false),(1,4,true),(2,2,false)] {
+        let actual=action_weighting_snapshot(bank,calls,masked,true);
         close(&[actual.0],&[four.0],3e-6);
         assert_eq!(actual.1.len(),four.1.len());
         for (actual,expected) in actual.1.iter().zip(&four.1) {close(actual,expected,4e-6);}
@@ -335,15 +332,15 @@ fn action_baseline_mean_uses_each_owners_noncap_decisions_across_calls_cpu() {
     close(&host(&second.grad(&gradients).unwrap()),&[-0.1],1e-7);
 }
 
-fn exact_finite_trajectory_policy_gradient(returns:[f32;3],baselines:[f32;2],original:bool)->Vec<f32> {
-    use crate::refinement_action::{ActionRecord,choose,diagnostic_action_graph,loss_with_returns};
+fn exact_finite_trajectory_policy_gradient(returns:[f32;3],baselines:[f32;2])->Vec<f32> {
+    use crate::refinement_action::{ActionRecord,choose,loss_with_returns};
     let device=Device::ndarray().autodiff();
     // A Bernoulli root continues with p=sigmoid(theta)=1/2. Only continuing
     // trajectories visit a second state, with q=sigmoid(eta)=1/4.
     let parameters=Tensor::<1>::from_floats([0.0,(1.0f32/3.0).ln()],&device).require_grad();
     let state_baselines=Tensor::from_floats(baselines,&device).require_grad();
     let paths:[&[bool];3]=[&[false],&[true,false],&[true,true]];
-    let (objective,_)=diagnostic_action_graph(original,|| {
+    let objective={
         let mut objective=Tensor::zeros([1],&device);
         for ((path,quality),probability) in paths.into_iter().zip(returns).zip([0.5,0.375,0.125]) {
             let mut records=Vec::new();
@@ -364,7 +361,7 @@ fn exact_finite_trajectory_policy_gradient(returns:[f32;3],baselines:[f32;2],ori
             objective=objective+loss.policy*(probability/4.0);
         }
         objective
-    });
+    };
     let gradients=objective.backward();
     assert!(state_baselines.grad(&gradients).is_none_or(|gradient|host(&gradient).iter().all(|&value|value==0.0)),
         "policy gradients must never train the baseline through the advantage");
@@ -381,9 +378,8 @@ fn action_full_trajectory_score_matches_expected_terminal_return_derivative_cpu(
     // d_actor E[R]/dtheta = -.15+.10625 = -.04375 before the outer scale.
     let expected=[-0.015625,-0.0046875];
     for baseline in [[0.0,0.0],[0.2,0.9]] {
-        close(&exact_finite_trajectory_policy_gradient([0.6,0.8,1.0],baseline,false),&expected,2e-7);
+        close(&exact_finite_trajectory_policy_gradient([0.6,0.8,1.0],baseline),&expected,2e-7);
     }
-    close(&exact_finite_trajectory_policy_gradient([0.6,0.8,1.0],[0.2,0.9],true),&expected,2e-7);
 }
 
 #[test]
@@ -391,7 +387,7 @@ fn action_equal_terminal_returns_cancel_arbitrary_state_baselines_with_variable_
     // E[R]=.75 regardless of both logits. At the root, the short and long
     // branches must cancel despite having one versus two executed decisions.
     for baseline in [[0.0,0.0],[0.2,0.9],[-0.4,1.3]] {
-        close(&exact_finite_trajectory_policy_gradient([0.75;3],baseline,false),&[0.0,0.0],2e-7);
+        close(&exact_finite_trajectory_policy_gradient([0.75;3],baseline),&[0.0,0.0],2e-7);
     }
 }
 
@@ -419,8 +415,8 @@ fn action_terminal_cap_outcomes_have_no_policy_or_baseline_gradient_cpu() {
 }
 
 #[test]
-fn action_all_scorer_inputs_detach_and_diagnostic_scope_restores_on_unwind_cpu() {
-    use crate::refinement_action::{RefinementActions,decide,diagnostic_action_graph,loss_with_returns};
+fn action_all_scorer_inputs_detach_and_capture_restores_on_unwind_cpu() {
+    use crate::refinement_action::{RefinementActions,decide,capture_action_decisions,loss_with_returns};
     let device=Device::ndarray().autodiff();let f=fixture(&device);
     let model=RefinementActions::new(2,&device);
     let hidden=Tensor::full([2,2,2],0.3,&device).require_grad();
@@ -434,12 +430,22 @@ fn action_all_scorer_inputs_detach_and_diagnostic_scope_restores_on_unwind_cpu()
             &f.context,&Tensor::full([2,2,2],0.5,&device),0,10,false,false);
         loss_with_returns(&[record],&std::collections::BTreeMap::from([((0,0),0.8),((0,1),0.4)]),0.01,0.5,&device)
     };
-    // Unwind from the historical reference may not leak its attached graph into
-    // the next production forward on this thread.
-    let unwind=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        diagnostic_action_graph(true,||panic!("intentional diagnostic unwind"));
-    }));
-    assert!(unwind.is_err());
+    let (captured,trace)=capture_action_decisions(|| {
+        let unwind=std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            capture_action_decisions(||panic!("intentional capture unwind"));
+        }));
+        assert!(unwind.is_err());
+        forward()
+    });
+    assert_eq!(trace.len(),1,"an inner unwind must restore the outer action capture");
+    let owners=f.plan.rows().iter().enumerate().flat_map(|(row,slots)|
+        slots.iter().map(move |slot|(row,slot.document))).collect::<Vec<_>>();
+    let queries=f.plan.rows().iter().flat_map(|slots|(0..slots.len()).map(Some)).collect::<Vec<_>>();
+    assert_eq!(trace[0].owners,owners,"capture keeps logical owners and excludes padded rows");
+    assert_eq!(trace[0].queries,queries);
+    let ordinary=forward();
+    assert_eq!(host(&captured.policy),host(&ordinary.policy));
+    assert_eq!(host(&captured.baseline),host(&ordinary.baseline));
     for policy in [true,false] {
         let loss=forward();let gradients=if policy {loss.policy}else{loss.baseline}.backward();
         for value in [&hidden,&relation,&previous,&dependence] {
@@ -449,9 +455,8 @@ fn action_all_scorer_inputs_detach_and_diagnostic_scope_restores_on_unwind_cpu()
             assert!(value.grad(&gradients).is_none_or(|gradient|host(&gradient).iter().all(|&value|value==0.0)));
         }
     }
-    let (reference,trace)=diagnostic_action_graph(true,forward);assert!(!trace.is_empty());
-    let gradients=(reference.policy+reference.baseline).backward();
+    let gradients=(captured.policy+captured.baseline).backward();
     assert!([&hidden,&relation,&previous,&dependence].into_iter().chain(tokens.iter())
-        .any(|value|value.grad(&gradients).is_some_and(|gradient|host(&gradient).iter().any(|value|value.abs()>1e-7))),
-        "the diagnostic reference must exercise the original attached-feature mechanism");
+        .all(|value|value.grad(&gradients).is_none_or(|gradient|host(&gradient).iter().all(|&value|value==0.0))),
+        "observing decisions must preserve the current detached-feature graph");
 }

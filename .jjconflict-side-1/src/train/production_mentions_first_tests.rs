@@ -180,7 +180,7 @@ fn pair_rows_case(replay:bool) {
     let device=Device::ndarray().autodiff();device.seed(20261024);
     let (mut example,mut config)=super::super::exp004_tests::example();
     config.guidance.energy_enabled=true;config.train.energy_rank_weight=0.1;
-    let config=config.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(2),0).unwrap();
+    config.mention_head=Some(dre_relations::mention_head::MentionHeadConfig::new(2));
     // Two evidence alternatives exercise the same document-local draws after rows are grouped.
     let mut alternative=example.gold.iter().find(|gold|gold.label==1).unwrap().clone();
     for gold in &mut example.gold {if gold.label==1 {gold.evidence=Some(dre_relations::TokenSpan::new(0,1));}}
@@ -373,9 +373,10 @@ fn full_fixture(device:&Device)->(ProductionExample,RelationExtractorConfig,Rela
     old.guidance.energy_enabled=false;old.train.energy_rank_weight=0.0;
     example.record.id="learned-policy-cpu-updates".into();
     let mention=dre_relations::mention_head::MentionHeadConfig::new(2);
-    let config=old.grow_a4(mention,0).unwrap();
-    let encoder=old.encoder.init(device).unwrap();let (encoder,_)=encoder.grow_a4(&old.encoder,device).unwrap();
-    let mut model=config.init(device).unwrap();model.encoder=encoder;
+    old.encoder.backbone=old.encoder.backbone.clone().with_shared_operator_settings();
+    old.mention_head=Some(mention);
+    let config=old;
+    let mut model=config.init(device).unwrap();
     model.pairs=pair_parameters_for_phase(model.pairs,2);
     model.visit(&mut InitializeParameters);
     let physical=PlannedMicrobatch {placement:vec![vec![0]],tokens:example.tokenized.len(),slots_per_row:2,oversized_document:false};
@@ -481,7 +482,8 @@ fn exp004_a5_gold_metadata_keeps_native_canonical_facts_and_plans_all_pairs_cpu(
         assert!(actual.types.is_empty()&&!actual.types_complete,"native coarse types stay unknown");
     }
     assert_eq!(supplied[0].facts.as_ref().unwrap().canonical_id.as_deref(),Some("native-canonical-subject"));
-    let mut config=old.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(2),0).unwrap();
+    let mut config=old;
+    config.mention_head=Some(dre_relations::mention_head::MentionHeadConfig::new(2));
     config.denoiser.source_queries.minimum=2;config.denoiser.source_queries.density_numerator=1;
     config.denoiser.source_queries.density_denominator=4096;
     let entity=example.record.entities[0].clone();
@@ -863,7 +865,7 @@ fn learned_trajectory_return_keeps_exhaustive_unmatched_penalties_separate_from_
 
 #[test]
 fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory_cpu() {
-    use dre_relations::refinement_action::diagnostic_action_graph;
+    use dre_relations::refinement_action::capture_action_decisions;
     struct Ids(HashSet<String>);
     impl ModuleVisitor for Ids {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {self.0.insert(param.id.val().to_string());}
@@ -871,8 +873,7 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
     struct Inventory<'a> {
         gradients:&'a GradientsParams,allowed:&'a HashSet<String>,path:Vec<String>,seen:HashSet<String>,
         encoder:usize,denoiser:usize,circuit:usize,action:usize,
-        nonzero_encoder:usize,nonzero_denoiser:usize,nonzero_circuit:usize,nonzero_action:usize,
-        production:bool,policy:bool,
+        nonzero_action:usize,policy:bool,
     }
     impl ModuleVisitor for Inventory<'_> {
         fn enter_module(&mut self,name:&str,_container:&str){self.path.push(name.into());}
@@ -893,15 +894,10 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
                 assert!(values.iter().all(|value|value.is_finite()),"nonfinite gradient: {name}/{id}");
                 values.iter().any(|&value|value!=0.0)
             });
-            self.nonzero_encoder+=usize::from(encoder&&nonzero);
-            self.nonzero_denoiser+=usize::from(denoiser&&nonzero);
-            self.nonzero_circuit+=usize::from(circuit&&nonzero);
             self.nonzero_action+=usize::from(action&&nonzero);
-            if self.production {
-                assert!(!nonzero||action,"action loss trained an outside parameter: {name}/{id}");
-                if self.policy&&name.contains("_baseline.") {
-                    assert!(!nonzero,"policy advantage must detach the learned baseline: {name}/{id}");
-                }
+            assert!(!nonzero||action,"action loss trained an outside parameter: {name}/{id}");
+            if self.policy&&name.contains("_baseline.") {
+                assert!(!nonzero,"policy advantage must detach the learned baseline: {name}/{id}");
             }
         }
     }
@@ -926,34 +922,28 @@ fn action_losses_isolate_actual_encoder_denoiser_and_circuit_parameter_inventory
     let mut allowed=Ids(HashSet::new());model.denoiser.refinement_actions.visit(&mut allowed);
     assert!(!allowed.0.is_empty());
     let mut expected_trajectory=None;let mut expected_returns=None;
-    for (production,policy) in [(true,true),(true,false),(false,false)] {
-        let (objective,trajectory)=diagnostic_action_graph(!production,||
+    for policy in [true,false] {
+        let (objective,trajectory)=capture_action_decisions(||
             forward(&model,&config,&example,&physical,0,0,&device));
         assert!(!trajectory.is_empty(),"the real production objective must execute sampled actions");
         assert!(objective.refinement_returns.iter().any(|value|value.eligible_decision_count>0));
         if let Some(expected)=&expected_trajectory {assert_eq!(&trajectory,expected);}else{expected_trajectory=Some(trajectory);}
         if let Some(expected)=&expected_returns {assert_eq!(&objective.refinement_returns,expected);}
         else {expected_returns=Some(objective.refinement_returns.clone());}
-        let loss=if !production {objective.refinement_action+objective.refinement_baseline}
-            else if policy {objective.refinement_action}else{objective.refinement_baseline};
+        let loss=if policy {objective.refinement_action}else{objective.refinement_baseline};
         let gradients=GradientsParams::from_grads(loss.backward(),&model);
         let mut inventory=Inventory {gradients:&gradients,allowed:&allowed.0,path:Vec::new(),seen:HashSet::new(),
-            encoder:0,denoiser:0,circuit:0,action:0,nonzero_encoder:0,nonzero_denoiser:0,
-            nonzero_circuit:0,nonzero_action:0,production,policy};
+            encoder:0,denoiser:0,circuit:0,action:0,nonzero_action:0,policy};
         model.visit(&mut inventory);
         assert!(inventory.encoder>0&&inventory.denoiser>0&&inventory.circuit>0);
         assert_eq!(inventory.action,allowed.0.len(),"no action parameter may escape the inventory");
         assert!(inventory.nonzero_action>0,"the loss must train actual refinement action parameters");
-        if !production {
-            assert!(inventory.nonzero_encoder+inventory.nonzero_denoiser+inventory.nonzero_circuit>0,
-                "the same-weight historical graph must expose a genuine upstream action-loss gradient");
-        }
     }
 }
 
 #[test]
 fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu() {
-    use dre_relations::refinement_action::diagnostic_action_graph;
+    use dre_relations::refinement_action::capture_action_decisions;
     struct Untracked;
     impl ModuleVisitor for Untracked {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
@@ -963,13 +953,13 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
     for step in [0,1] {
         let device=Device::ndarray().autodiff();
         let (example,config,model,physical)=full_fixture(&device);
-        let (tracked,trajectory)=diagnostic_action_graph(false,||
+        let (tracked,trajectory)=capture_action_decisions(||
             forward(&model,&config,&example,&physical,step,0,&device));
         let tracked_loss=host(tracked.total);
         let returns=tracked.refinement_returns;
         let model=model.no_grad();model.visit(&mut Untracked);
         assert!(model.denoiser.refinement_actions.projection.weight.val().device().is_autodiff());
-        let (observed,actual)=diagnostic_action_graph(false,||
+        let (observed,actual)=capture_action_decisions(||
             forward(&model,&config,&example,&physical,step,0,&device));
         assert!(!observed.total.is_require_grad());
         assert_eq!(actual,trajectory);

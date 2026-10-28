@@ -7,7 +7,7 @@ use dre_core::gpu_device;
 use dre_lngram::LngramConfig;
 
 use super::{Rng, host_ids, layout, parameter_gradients, random_ids, tensor};
-use crate::{Backbone15Config, Encoder, EncoderConfig, FactorizedEmbeddingConfig, OperatorKind};
+use crate::{BackboneConfig, Encoder, EncoderConfig, FactorizedEmbeddingConfig, OperatorKind};
 
 /// Runs forward and backward of the loss `Σ H_early ⊙ w₁ + Σ H_final ⊙ w₂`, checks that every parameter has a
 /// finite gradient and returns the paths of the all-zero ones.
@@ -93,9 +93,9 @@ fn encoder_gradients_nonzero_with_filled_lngram_tables() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let config = EncoderConfig::new()
         .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(4099))
-        .with_backbone(Backbone15Config::new().with_lngram(
+        .with_backbone(BackboneConfig::new().with_lngram(
             LngramConfig::new().with_table_initializer(Initializer::Normal { mean: 0.0, std: 1.0 }),
-        ));
+        ).with_shared_operator_settings());
     let (encoder, zero) = zero_gradient_paths(&config, 52);
     let stages = lngram_stage_prefixes(&encoder);
     for path in &zero {

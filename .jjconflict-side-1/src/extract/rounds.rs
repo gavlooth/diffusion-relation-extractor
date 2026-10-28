@@ -1,15 +1,12 @@
 //! Read-only validation diagnostics over cached joint-refinement outputs.
 use burn::prelude::*;
-use dre_relations::{PairFeatures,SlotPlan,SourcePointerContext,StepOutput};
-use dre_relations::pointer::{PointerLogits,PointerState,PointerStepOutput,SourcePointerDocument};
+use dre_relations::{PairFeatures,SlotPlan,SourcePointerContext};
+use dre_relations::pointer::SourcePointerDocument;
 use dre_relations::diffusion_scheduler::ScheduledPointerOutput;
-use dre_relations::commitment::CommitState;
-use dre_relations::joint_circuit::{CircuitCall,CircuitEvidence};
 use dre_text::ByteSpan;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use crate::RelationExtractor;
-use crate::learned_output::{PreparedOutputHeads,OutputDecisions};
 
 pub const CIRCUIT_FIELD_NAMES:[&str;5]=["relation","subject_start","subject_end","object_start","object_end"];
 #[derive(Clone,Debug,Serialize,PartialEq,Eq)]
@@ -100,90 +97,6 @@ pub(super) fn statistics_window(episode:&ScheduledPointerOutput,plan:&SlotPlan,f
     Ok(output)
 }
 
-pub(super) struct BatchedRounds<'a> {
-    pub plan:SlotPlan,pub context:SourcePointerContext,pub pairs:PairFeatures,
-    pub output:PointerStepOutput,pub pointers:PointerState,pub documents:Vec<SourcePointerDocument<'a>>,
-    pub final_row:usize,
-    pub commit:CommitState,
-    pub circuit:CircuitCall,pub supplied:CircuitEvidence,pub conditional_tokens:[Tensor<3>;4],
-}
-/// Every actual live call shares one diagnostic head batch, including the terminal call.
-/// Each row's confidence is recomputed from that row's current circuit.
-pub(super) fn batch<'a>(model:&RelationExtractor,plan:&SlotPlan,context:&SourcePointerContext,pairs:&PairFeatures,
-    documents:&[SourcePointerDocument<'a>],episode:&ScheduledPointerOutput)->Result<BatchedRounds<'a>,String>{
-    if plan.batch()!=1||plan.documents_in_row(0)!=1||!plan.is_source_query_plan()||documents.len()!=1{
-        return Err("round readouts require a single proposed-mode source document".into());
-    }
-    let executed=episode.rounds.len();
-    if executed==0{return Err("round readouts require actual circuit calls".into());}
-    let frames=&episode.rounds;let t=plan.tokens();let h=context.h_final.dims()[2];
-    let (first,last)=plan.document_range(0,0);
-    debug_assert_eq!(episode.slot_steps.len(),plan.slots_per_row());
-    debug_assert_eq!(episode.output.steps,executed);
-    debug_assert_eq!(context.h_final.dims(),[1,t,h]);
-    debug_assert_eq!(context.none,t);debug_assert_eq!(pairs.pairs.dims(),[1,plan.slots_per_row(),h]);
-    let m=plan.slots_per_row();let relation_shape=frames[0].output.annotations.relation.dims();
-    for frame in frames{
-        debug_assert_eq!(frame.output.hidden.dims(),[1,m,h]);
-        debug_assert_eq!(frame.output.annotations.relation.dims(),relation_shape);
-        debug_assert_eq!(&relation_shape[..2],&[1,m]);
-        debug_assert_eq!(&frame.output.annotations.evidence_start.dims()[..2],&[1,m]);
-        debug_assert_eq!(&frame.output.annotations.evidence_end.dims()[..2],&[1,m]);
-        debug_assert_eq!(frame.pointers.visibility.dims(),[1,m,4]);
-        debug_assert_eq!(frame.pointers.observed.dims(),[1,m,4]);
-        debug_assert_eq!(frame.pointers.observed_offsets.dims(),[1,m,4]);
-        for field in 0..4{
-            debug_assert_eq!(frame.output.pointers.token[field].dims(),[1,m,t+1]);
-            debug_assert_eq!(&frame.output.pointers.byte[field].dims()[..2],&[1,m]);
-            debug_assert_eq!(frame.output.pointers.byte_queries[field].dims(),[1,m,h]);
-            debug_assert_eq!(frame.pointers.token[field].dims(),[1,m,t+1]);
-        }
-    }
-    let layout=dre_core::DocumentLayout::one_document_per_row(&vec![last-first+1;executed],t);
-    let batched_plan=SlotPlan::queries(&layout,&vec![vec![plan.slot_count()];executed]).map_err(|error|error.to_string())?
-        .with_slot_padding(plan.slots_per_row());
-    let source=documents[0];
-    debug_assert_eq!(source.row,0);debug_assert_eq!(source.document,0);debug_assert_eq!(source.first_token,first);
-    debug_assert_eq!(source.token_offsets.len(),last-first+1);
-    debug_assert_eq!(batched_plan.batch(),executed);debug_assert_eq!(batched_plan.slots_per_row(),m);
-    debug_assert_eq!(batched_plan.tokens(),t);
-    let documents:Vec<_>=(0..executed).map(|row|SourcePointerDocument{row,document:0,first_token:0,
-        text:source.text,token_offsets:source.token_offsets}).collect();
-    let batched_context=SourcePointerContext::new(&batched_plan,context.h_final.clone().expand([executed,t,h]),&documents,
-        model.denoiser.pointer_head.none.val())?;
-    let output=PointerStepOutput{annotations:StepOutput{
-        relation:cat3(frames.iter().map(|frame|frame.output.annotations.relation.clone()).collect()),
-        evidence_start:cat3(frames.iter().map(|frame|frame.output.annotations.evidence_start.clone()).collect()),
-        evidence_end:cat3(frames.iter().map(|frame|frame.output.annotations.evidence_end.clone()).collect()),
-    },pointers:PointerLogits{
-        token:std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.output.pointers.token[field].clone()).collect())),
-        byte:std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.output.pointers.byte[field].clone()).collect())),
-        byte_queries:std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.output.pointers.byte_queries[field].clone()).collect())),
-    },hidden:cat3(frames.iter().map(|frame|frame.output.hidden.clone()).collect())};
-    let pointers=PointerState::cat_rows(&frames.iter().map(|frame|frame.pointers.clone()).collect::<Vec<_>>());
-    let pairs=PairFeatures{entities:pairs.entities.clone(),pairs:pairs.pairs.clone().expand([executed,plan.slots_per_row(),h])};
-    let commit=CommitState::cat_rows(&frames.iter().map(|frame|frame.commit.clone()).collect::<Vec<_>>());
-    let circuit=CircuitCall::cat_rows(&frames.iter().map(|frame|frame.circuit.clone()).collect::<Vec<_>>());
-    let supplied=CircuitEvidence::cat_rows(&frames.iter().map(|frame|frame.supplied.clone()).collect::<Vec<_>>());
-    let conditional_tokens=std::array::from_fn(|field|cat3(frames.iter().map(|frame|frame.conditional_tokens()[field].clone()).collect()));
-    Ok(BatchedRounds{plan:batched_plan,context:batched_context,pairs,output,pointers,documents,commit,circuit,supplied,conditional_tokens,final_row:executed-1})
-}
-
-pub(super) fn readouts(prepared:&PreparedOutputHeads,decisions:&OutputDecisions,labels:&[String],executed:usize)->Result<Vec<RoundReadout>,String>{
-    if executed==0{return Err("readouts require actual circuit calls".into());}
-    let mut output=Vec::with_capacity(executed);
-    for row in 0..executed{
-        let facts=prepared.fact_rows.iter().enumerate().filter(|(_,fact)|fact.row==row).map(|(index,fact)|{
-            Ok(RoundFact{query:fact.query,subject_span:fact.subject_span.map(|span|ByteSpan::new(span.0,span.1)).transpose().map_err(|error|error.to_string())?,
-                object_span:fact.object_span.map(|span|ByteSpan::new(span.0,span.1)).transpose().map_err(|error|error.to_string())?,
-                predicate_id:labels[decisions.labels[index]].clone(),emitted:decisions.emitted[index]})
-        }).collect::<Result<Vec<_>,String>>()?;
-        let mentions=prepared.link_batch.mentions().iter().filter(|mention|mention.row==row)
-            .map(|mention|ByteSpan::new(mention.byte_start,mention.byte_end).map_err(|error|error.to_string())).collect::<Result<Vec<_>,_>>()?;
-        output.push(RoundReadout{round:row+1,facts,mentions});
-    }
-    Ok(output)
-}
 
 /// Optional validation readouts reuse each actual call and the cached source; they never denoise again.
 #[allow(clippy::too_many_arguments)]

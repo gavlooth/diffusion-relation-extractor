@@ -13,17 +13,9 @@ The sampler remains exact; the selection decoder remains an explicit paper
 adaptation. The user's WNet J4, compact Lngram, oHC-wrapper, K64 and no-EM
 choices are unchanged.
 
-This source description does not authorize a live restart or binary swap.
-Pinned remote v10 is `fbfa23d0103aab7f5e1bed8ff78f84c6bef1c2f2`; audit child9c
-is not deployed. Immutable v9 donor/rollback source is
-`ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, cleanly stopped at9520 and
-103,890,599 tokens. Only
-`prod_train --import-v9 IMMUTABLE_V9_BUNDLE NEW_OUTPUT_DIRECTORY` prepares a new
-v10 output; it launches nothing. Compatible values/IDs/Adam/clocks survive exactly;
-replacement mixers are fresh and invalid calibration/selection clears.
-Component checks do not establish workload admission or native-v10 recall.
-The [source/recovery contract](../../PLAN.md#source-and-runtime-state) distinguishes
-inherited exclusions, expected recovery and the operator's runtime decision.
+This source description authorizes no runtime change and makes no native-v10
+quality claim. [PLAN](../../PLAN.md#source-and-runtime-state) retains immutable
+donor, recovery and operator boundaries.
 
 Commitment policy remains
 `learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`.
@@ -35,11 +27,8 @@ non-cap decisions per document with its existing document coefficient. The
 source-known candidate-quality surrogate below retains the semantic-ID/dedup
 correction. The existing dimension-weighted compute proxy, compute reward0.01,
 unknown masking and cap exclusions are retained; no measured-second objective or
-new scale/schedule is introduced. The production diagnostic label remains
-`detached_policy_sum_document_baseline_mean`, while `original_attached_sum` is a
-retained diagnostic control. Keep configured document limits separate from
-one-document diagnostics. The declared1:1 gold/predicted mix uses the same learned
-single-alias pool as provided inference.
+new scale/schedule is introduced. The deterministic1:1 gold/predicted mix uses
+the same learned single-alias pool as provided inference.
 
 See [PLAN](../../PLAN.md#extraction-and-learning-invariants) for current source,
 recovery and acceptance boundaries and [README](../../README.md#extraction-and-grounded-outputs)
@@ -77,9 +66,8 @@ The papers provide component mathematics; ordinary bidirectional clean-source
 encoding inside annotation-only diffusion is the user's extraction adaptation,
 not a published integrated architecture. All five mixers initialize fresh in the
 explicit v9 import, while compatible oHC/non-mixer state is retained. Replacement
-does not preserve the old source function. Parameter inventories are derived from
-the implemented per-block shapes and trainability boundaries; obsolete growth
-envelopes are not current model totals or throughput forecasts.
+does not preserve the old source function. Parameter inventories derive from
+native per-block shapes and trainability/serialization boundaries.
 
 
 ## Once-per-document mention head and prior
@@ -164,11 +152,9 @@ Within each document/phase normalize eligible query weights once (ordinary1, exp
 
 Every step reports `joint_rounds.rounds` in global call order. Each `joint_nll` is that call's already document/class/round-weighted contribution; their sum equals step `joint_nll`. `candidates`, `committed` and `deferred` are raw field counts over real queries, including those without gold supervision; padding never contributes, and `candidates = committed + deferred`. `forced_by_cap` counts actual forced layout-cap writes, and `cap_queries` counts queries receiving them. These metric reductions share the packed objective readback; the action compute penalty below is an arithmetic proxy, not elapsed-time telemetry.
 
-For isolated cost attribution, `DRE_MEMORY_PHASES=1` emits `mention_coverage_joint_begin`/`mention_coverage_joint_end` around each local round's coverage-event circuit evaluation, including the event count and per-phase backing-memory high-water mark. The existing `a5_rounds_1_3_forward` and `a5_rounds_1_3_batch_loss` markers locate span execution. This opt-in diagnostic synchronizes device work and changes fusion, so measure ordinary update throughput separately without it.
-
 Policy **`a5_uniform_round_joint_nll_v1`** explicitly means equal available-call weights. Appendix-E `α̇/(αρ)` assumes an independent continuous masking distribution absent here. Hard-mask fractions instead depend on the learned commitments, and changing layouts change populations. Those fractions determine neither α̇ norρ and cannot be inverted/clamped into a claimed ELBO weight. No extra corruption, teacher forcing or denoiser calls are added.
 
-Retain conditional byte/evidence/mention-head/BoundaryPairScorer/fact/duplicate/linker tasks and their existing coefficients, reductions, intervals and detach rules. Current energy-ranking remains off, and removed energy/type-derived Fact features stay removed. Re-DocRED all-mention coverage uses the circuit's exact role-marginal probability times conditional byte probabilities in its existing query/role mixture, not a raw independent token product. Total training is deliberately multi-task rather than the paper's standalone objective. The full register of paper deviations is in [joint_circuit.md](joint_circuit.md#complete-remaining-deviation-register).
+Retain conditional byte/evidence/mention-head/boundary/Fact/Duplicate/linker tasks and their saved coefficients, reductions and detach rules. Energy ranking follows the saved native energy policy, with no soft-type input. Re-DocRED all-mention coverage uses the circuit's exact role-marginal probability times conditional bytes in the query/role mixture, not a raw independent token product.
 
 Observed neural field-logit gradients are masked before neural softmax/local normalization using the likelihood's actual evidence mask. Circuit tables/gates and unobserved fields stay trainable; no complete evidence-denominator detach. Empty support has zero mass. Impossible evidence is invalid/no commitment/no fact; known impossible gold is infinite NLL, not zero. Unknown/padding/zero-weight supervision is excluded before gathers, and illegal known coordinates are explicit construction errors.
 
@@ -218,10 +204,8 @@ no separate timing charge. Existing `refinement_compute_weight=0.01` is unchange
 not newly calibrated or threshold-tuned.
 
 Actions/proposals retain their indexed RNG streams. No elapsed measurement,
-timing barrier, timing capture/replay override or timing-derived action input is
-part of this action objective. Fixed-weight diagnostics use the existing action
-trace and detached return comparison to reject unmatched graph pairs, while
-ordinary runtime/throughput measurements remain separate diagnostics.
+timing capture/replay override or timing-derived action input enters the objective;
+runtime/throughput attribution remains separate from the compute proxy.
 
 ## Current terminal confidence and replay policy
 
@@ -231,9 +215,8 @@ Proposal policy remains **`codpula_joint_sample_document_query_round_field_v1`**
 
 ## Immutable v9 donor contract
 
-Only `--import-v9` prepares native v10; there is no historical growth/import
-runtime route. The donor is the checksummed live-ba30 A5/K64/ten-call bundle,
-not an A4 checkpoint or the LM code source. The destination must be new and
+Only `--import-v9` prepares native v10. The donor is the checksummed live-ba30
+A5/K64/ten-call bundle, not the LM code source. The destination must be new and
 outside the immutable source. Every source/target tensor is classified exactly
 once as retained, dropped, row-subset or fresh; undeclared tensors fail.
 Preserve compatible values/IDs/moments/clocks and loader/RNG/token/LR state.
@@ -258,13 +241,8 @@ full-trajectory policy sum/baseline-only document means, detached actions,
 unknown/cap exclusions, stable event denominators, empty groups and immutable
 retained tensor/Adam/clock behavior. See [PLAN](../../PLAN.md#focused-verification-contract).
 
-The historical native cohort has54 row occurrences,53 unique hashes and287 gold
-relations, validation identity prefix `f1c5`. Baseline9450 is TP28/FP14/FN259.
-The16 historical lost recoveries are exactly7 wrong-R,3 Duplicate,3 component-cap
-and3 alias-choice losses. The four corresponding structural repairs remain;
-these are not v10 recall measurements. Historical v6@9600 is not new v9 quality.
-Immutable evidence remains at `~/.cache/dre-recall-trace/full54/`,
-`followup866/` and `proposals027/`. Keep exact native/schema labels and selected
-raw-span grounding, source unknowns and repeated-row weighting. Frozen test is
-not fitting data; checked diagnostics and overlapping historical views are not
-independent selection cohorts.
+Historical recall counts, the four loss causes and their limits are centralized in
+[PLAN](../../PLAN.md#recall-evidence-and-validation-discipline). Keep exact native
+labels, selected-span grounding, source unknowns and repeated-row weighting.
+Frozen test is not fitting data; checked diagnostics and overlapping historical
+views are not independent selection cohorts.

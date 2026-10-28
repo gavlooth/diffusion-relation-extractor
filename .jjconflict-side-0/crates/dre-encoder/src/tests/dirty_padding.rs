@@ -7,7 +7,7 @@ use dre_core::{BatchLayout, DocumentLayout};
 use dre_ohc::{OhcReadoutConfig, OhcStageConfig, RelayStreamInitConfig};
 
 use super::{assert_close, host, host_ids, ids_tensor, tensor};
-use crate::backbone::{Backbone15, BackboneStage, StageOperator};
+use crate::backbone::{Backbone, BackboneStage, StageOperator};
 use crate::{FactorizedEmbeddingConfig, SwiGluStageConfig};
 
 struct GradientValues<'a> {
@@ -119,10 +119,10 @@ fn exp004_swiglu_dirty_padding_preserves_input_and_all_projection_gradients_cpu(
 fn exp004_backbone_dirty_streams_preserve_banks_and_actual_gradients_cpu() {
     let device = Device::ndarray().autodiff();
     device.seed(2633);
-    // Exercise the actual fifteen-stage wrapper and both bank readouts with the CPU-safe operator.
+    // Exercise twenty wrapper stages and both bank readouts with a CPU-safe component fixture.
     // Hybrid attention's source/relay operator adjoints have separate dre-attention coverage.
-    let model = Backbone15 {
-        stages: (0..15).map(|_| BackboneStage {
+    let model = Backbone {
+        stages: (0..20).map(|_| BackboneStage {
             ohc: OhcStageConfig::new().with_d_model(4).init(&device),
             operator: StageOperator::SwiGlu(SwiGluStageConfig::new().with_d_model(4).with_d_ff(8).init(&device)),
         }).collect(),

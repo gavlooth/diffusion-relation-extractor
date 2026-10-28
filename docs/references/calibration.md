@@ -18,7 +18,7 @@ Source semantics remain those in `docs/relations_data.md`: SREDFM/REDFM only sup
 
 Calibration has two diagnostic fields, `Relation` (provided entities) and `ProposedRelation` (source-boundary queries, EXP-004). A field without fitting data is reported as uncalibrated, never given a stand-in confidence. There is no pointer, span or mention-confidence calibration, and no temperature for `FactOutputDecider`, `DuplicateFactDetector`, `SameEntityLinker` or `BoundaryPairScorer`.
 
-Relation calibration episodes call the same `Extractor::extract_mode` implementation as native validation/inference: `run_pointer_window_with_hooks`, shared learned heads, one mandatory hard projection and grounding. `guidance::run_pointer_episode` is a CUDA-test helper, not the calibration runner. Provided banks retain trusted native canonical IDs without inventing complete types; proposed banks have unknown facts. Diagnostic rows match their own raw `subject_span`/`object_span` with the exact native alias matcher, not a learned group identity. The circuit readout conditions on selected endpoint tokens but excludes the relation's own commitment. Hard rejection cannot replace a committed sampled predicate.
+Calibration episodes use the same native extraction/learned-head/mandatory-projection path as validation. Provided banks retain trusted canonical IDs without inventing complete types; proposed banks have unknown facts. Score exact selected raw spans, not alias unions. Relation readout excludes its own R commitment; hard rejection cannot replace the sampled predicate.
 
 ## Temperature and language rule
 
@@ -28,11 +28,9 @@ For a final categorical probability vector `p`, calibration is
 
 Exact zero probabilities stay zero. Fit one scalar per native ontology namespace and output field by minimizing mean categorical negative log likelihood. For a pair with a gold label set `G`, its target has mass `1 / |G|` at each label in `G`, so its loss is `-sum(log(q_g), g in G) / |G|`. Repeated evidence spans do not duplicate labels or weight a pair more heavily. The fitter searches `log(T)` between `log(0.01)` and `log(100)` using 96 golden-section iterations; identity is retained for flat objectives or if fitting fails to improve the objective. NLL reporting caps a zero-probability target's log loss at `-log(1e-300)`. The optimizer uses cached log probabilities and allocates no probability vector per objective evaluation.
 
-The public `dre_relations::decode` confidence calculation also uses max-subtracted log probabilities: a uniform `[0.5, 0.5]` distribution remains finite at `T=1e-4`, and exact zero probabilities retain zero mass.
-
 Optional per-language fitting is enabled by default. Within a namespace and field, a language needs **at least 200 scored candidates, at least 20 top-label set hits and at least 20 top-label misses**. Otherwise it uses the namespace temperature. Eligibility uses native validation only. These counts are deliberately fixed before fitting; no test result chooses them. Missing or unknown inference language always uses the namespace temperature. The counts and temperatures are saved in `calibration.json`.
 
-The earlier mention-adjusted `NO_RELATION` rule (pair confidence multiplied into positive labels) was removed with the span proposer in EXP-004, together with its calibration API. A `CalibrationExample` holds only split, native-validation flag, namespace, language, script, source, field, probabilities and gold labels; `Calibration::apply(namespace, language, field, probabilities)` takes no mention confidence. Proposed-mode relation probabilities are decoded and calibrated as produced. Provided entities are unchanged. Raw scores never mutate model activations or refinement state.
+`CalibrationExample` holds split/native-validation metadata, namespace, language, script, source, field, probabilities and gold labels. `Calibration::apply` takes no mention confidence. Diagnostic temperatures never mutate model activations, refinement state or raw Fact decisions.
 
 A namespace is input context, not guessed from whichever label won. `extract --namespace redocred --language en ...` selects it explicitly for a mixed-namespace bundle; a bundle with only one fitted namespace for the requested field can select it automatically. A field without validation calibration does not emit a calibrated confidence. Per-language calibration is optional at inference through `--language`; omitting language selects the namespace fit.
 
@@ -61,17 +59,9 @@ In §9 relation JSON every EXP-004 fact carries `fact_probability` (the raw `Fac
 
 ## Tests
 
-CPU numerical tests in `src/eval/calibration.rs` cover analytic `T=2` recovery, equal-mass ECE/Brier, multi-label uniform-target versus set-hit diagnostics, strict split rejection, bundle/checksum/model identity, language fallback and policy identity. `tests/production_data.rs` supplies malformed native-test/checked paths to prove diagnostic fitting uses only native validation. These are regression descriptions, not new v9 test-run claims.
+Independent CPU checks cover analytic T=2 recovery, equal-mass ECE/Brier, multi-label diagnostic targets, strict split rejection, checksums/model identity, language fallback and policy binding. Malformed test/checked paths must never enter native-validation fitting.
 
-`tests/calibration_inference.rs` supplies both the CPU `current_relation_calibration_and_committed_label_rejection_cpu` and ignored CUDA `exp004_relation_temperatures_are_diagnostic_and_fact_confidence_remains_raw_gpu` cases. They check raw Fact/selected-label scores, absent JSON `confidence`, diagnostic-only relation temperatures, energy-policy fit invalidation, and mandatory rejection without relabeling a committed sample. Temperature-only replay leaves emitted raw facts unchanged.
+Native inference assertions retain raw Fact/selected-label scores, absent JSON `confidence`, diagnostic-only temperatures, energy-policy invalidation and mandatory rejection without relabeling a committed sample. Temperature-only replay leaves emitted facts unchanged.
 
 Energy off/on Fact sensitivity, disabled-rank gradients/RNG behavior and hard unknown/incomplete type regressions are described in [`guidance.md`](guidance.md). No fixed output threshold is fitted or tuned by calibration.
-
-Targeted acceptance commands (CUDA-linked CPU tests also run on the Spark):
-
-```sh
-./scripts/remote.sh env CUBECL_ENVIRONMENT=calibration-numerics-UNIQUE timeout 600 cargo test --release -p diffusion-relation-extractor --features cuda --lib eval::calibration::tests -- --test-threads=1 --nocapture
-./scripts/remote.sh env CUBECL_ENVIRONMENT=calibration-splits-UNIQUE timeout 600 cargo test --release -p diffusion-relation-extractor --features cuda --test integration production_data::calibration_native_validation_never_opens_test_or_checked_and_asserts_split_metadata -- --exact --test-threads=1 --nocapture
-./scripts/remote.sh env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=calibration-inference-UNIQUE timeout 600 cargo test --release -p diffusion-relation-extractor --features cuda --test integration calibration_inference:: -- --ignored --test-threads=1 --nocapture
-```
 

@@ -2,6 +2,7 @@
 use super::*;
 use dre_relations::boundary_pair::{BoundaryCandidates,BoundaryGold,BoundaryOwner,BoundaryRole,BoundarySourceProjection,BoundaryTargets};
 use dre_relations::learned_output::{DocumentRoundReduction,KnownBinaryTargets,LearnedOutputDropout,output_row_dropout};
+use dre_relations::training::query::QueryMatching;
 use crate::output_selection::{SelectionInputs,SelectionLossRows,SourceTarget,select_outputs};
 use dre_relations::same_entity::{LinkTarget,link_targets};
 use super::head_targets::{GoldTriple,RawSpan,entity_identity,fact_target};

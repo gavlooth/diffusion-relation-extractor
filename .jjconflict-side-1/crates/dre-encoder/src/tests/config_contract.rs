@@ -5,7 +5,7 @@ use burn::config::Config;
 use dre_lngram::SurrogateGradient;
 use dre_ohc::{ROTATION_LOGITS, STREAMS};
 
-use crate::{EARLY_BANK_STAGE, EncoderConfig, FINAL_BANK_STAGE, OperatorKind, STAGE_COUNT};
+use crate::{A5_BLOCK_COUNT, BlockOperatorConfig, EARLY_BANK_STAGE, EncoderConfig, FINAL_BANK_STAGE, OperatorKind};
 
 #[test]
 fn config_contract_defaults_are_spec_values() {
@@ -19,19 +19,21 @@ fn config_contract_defaults_are_spec_values() {
     assert_eq!(config.embedding.d_model, 512);
     assert_eq!(config.stream_init.d_model, 512);
 
-    // backbone (§13): 15 stages, schedule, 4 oHC streams, quaternion-pair SO(4) mixer, RMSNorm read.
+    // Native backbone: twenty blocks, four oHC streams and quaternion-pair SO(4) mixing.
     let backbone = &config.backbone;
     assert_eq!(backbone.d_model, 512);
-    assert_eq!(STAGE_COUNT, 15);
-    assert_eq!(backbone.schedule.len(), 15);
+    assert_eq!(A5_BLOCK_COUNT, 20);
+    assert_eq!(backbone.schedule.len(), 20);
     let names: Vec<&str> = backbone.schedule.iter().map(|kind| kind.name()).collect();
     let spec_names = [
         "local", "wavelet", "lngram", "kron_hola_bidir", "swiglu",
         "local_global_relay_sparse", "wavelet", "lngram", "kron_hola_bidir", "swiglu",
+        "kron_hola_bidir", "local_global_relay_sparse",
         "local_global_relay_sparse", "wavelet", "lngram", "kron_hola_bidir", "swiglu",
+        "kron_hola_bidir", "local_global_relay_sparse", "swiglu",
     ];
     assert_eq!(names, spec_names);
-    assert_eq!(schedule.letters(), "LWNKFHWNKFHWNKF");
+    assert_eq!(schedule.letters(), "LWNKFHWNKFKHHWNKFKHF");
     assert_eq!(STREAMS, 4, "residual_streams");
     assert_eq!(ROTATION_LOGITS, 8, "hyperconnections: oHC_SO4 (two unit quaternions from 8 logits)");
     assert_eq!(backbone.ohc.d_model, 512);
@@ -83,14 +85,17 @@ fn config_contract_defaults_are_spec_values() {
     assert_eq!(backbone.kron_hola.value_dim, 64);
     assert_eq!(backbone.kron_hola.d_model, 512);
 
-    // swiglu: {count: 3, intermediate_dim: 1024}
-    assert_eq!(schedule.count(OperatorKind::SwiGlu), 3);
+    // Three original-width SwiGLUs and one terminal F=2048.
+    assert_eq!(schedule.count(OperatorKind::SwiGlu), 4);
     assert_eq!(backbone.swiglu.d_ff, 1024);
     assert_eq!(backbone.swiglu.d_model, 512);
 
-    // denoiser.cache_early_bank_at_stage: 5, cache_final_bank_at_stage: 15
+    let widths: Vec<_> = backbone.operator_configs().unwrap().iter().filter_map(|block| match block {
+        BlockOperatorConfig::SwiGlu(config) => Some(config.d_ff), _ => None,
+    }).collect();
+    assert_eq!(widths, [1024, 1024, 1024, 2048]);
     assert_eq!(EARLY_BANK_STAGE, 5);
-    assert_eq!(FINAL_BANK_STAGE, 15);
+    assert_eq!(FINAL_BANK_STAGE, 20);
 }
 
 #[test]

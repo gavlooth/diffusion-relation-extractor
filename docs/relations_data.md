@@ -46,39 +46,30 @@ Unannotated SREDFM pairs remain unknown. REDFM's publisher describes human-filte
 
 The preparation driver selects the 200 smallest SHA-256 ranks for each language from accepted SREDFM test records. The rank input is `dre-llm-eval-2026-10-14:LANGUAGE:DOCID`; ranking is deterministic and independent of source file order. Candidate files are `/llm_eval/LANGUAGE.candidates.jsonl`.
 
-The selected languages are **ca, el, hi, ja, ko, nl, pl, pt, ru, sv, vi**. Korean has gold KLUE public dev but no public independent gold test. Section 5.4's other uncovered languages **fi, hu, tr, fa, uk, eu, he, ur, bn, ta, th, lo, km, am, hy, ka** have no SREDFM language partitions: this source cannot supply test documents for them. No generated translations or synthetic templates are substituted.
+The selected diagnostic languages are **ca, el, hi, ja, ko, nl, pl, pt, ru, sv, vi**.
+Korean has KLUE public dev but no independent public labelled test. SREDFM cannot
+supply languages absent from its release; no generated translations/templates
+substitute for real source records.
 
-LLM checking is a **filtered silver diagnostic, not human gold**, and is not exhaustive annotation of every relation or true-negative pair in a document. Each original silver assertion must receive a supported/unsupported verdict based only on the supplied text. Only supported assertions enter the filtered relation list; source text and spans remain immutable. Documents with no supported assertions remain traceable and must not be reinterpreted as exhaustive negatives. Support rate measures agreement with silver assertions, not extraction F1 or human inter-annotator agreement. A model-routed calibration run with `openrouter/typesafe/jev-1.13-20260917` was discarded because it was not the user-approved Luna model.
+LLM checking is filtered silver, not human gold or exhaustive annotation. Verdicts
+judge released assertions against the supplied immutable source only. Unsupported
+assertions are removed; empty supported lists remain traceable unknown-coverage
+documents, not exhaustive negatives. Agreement is not extraction F1.
 
 Aggregation verifies current candidates against the checksum-frozen judged batches **before opening any checked output shard**. The document set, language, exact text, entities/mentions and ordered directed candidate labels must match; changed, missing or extra assertions/documents are errors. Candidate records are retained in memory after this comparison, so publication cannot reread a regenerated candidate file and accidentally attach an old positional verdict to a different assertion.
 
-### Checked evaluation results
+### Checked diagnostic binding
 
-The checked set has2,200 unique documents,200 per language. Its fixed prompt is
-[`data/llm_eval/PROMPT.md`](../data/llm_eval/PROMPT.md), SHA-256
+The2200-document set has200 per language. Its fixed
+[prompt](../data/llm_eval/PROMPT.md) has SHA256
 `e06deda31767470cce2ca7ddfecf03f132aa31cb6f5844e92f111f455343e92c`;
-verdicts follow [`verdict.schema.json`](../data/llm_eval/verdict.schema.json).
-Strict publication binds every document and complete candidate-ID set to its
-input position; missing/duplicate/malformed decisions block publication.
-[`cost.json`](../data/llm_eval/cost.json) records unavailable cost/temperature as
-null, never measured zero. Checked data are diagnostics, not native selection gold.
-
-| Language | Unique documents | Candidate relations | Supported retained | Unsupported removed | Silver agreement |
-|---|---:|---:|---:|---:|---:|
-| ca | 200 | 1,224 | 934 | 290 | 76.31% |
-| el | 200 | 1,111 | 790 | 321 | 71.11% |
-| hi | 200 | 1,738 | 1,107 | 631 | 63.69% |
-| ja | 200 | 1,639 | 1,117 | 522 | 68.15% |
-| ko | 200 | 1,044 | 812 | 232 | 77.78% |
-| nl | 200 | 1,347 | 1,016 | 331 | 75.43% |
-| pl | 200 | 1,270 | 1,017 | 253 | 80.08% |
-| pt | 200 | 1,315 | 993 | 322 | 75.51% |
-| ru | 200 | 1,049 | 837 | 212 | 79.79% |
-| sv | 200 | 1,213 | 962 | 251 | 79.31% |
-| vi | 200 | 1,129 | 774 | 355 | 68.56% |
-| **Total** | **2,200** | **14,079** | **10,359** | **3,720** | **73.58%** |
-
-Full small statistics/provenance report: [`data/llm_eval/report.json`](../data/llm_eval/report.json). Filtered common-format shards and raw judgment evidence live at `/home/christos/data/dre/relations/llm_eval/checked/LANGUAGE.jsonl` and `/llm_eval/verdicts/` on the Spark. The files retain all 200 documents per language, including documents with no supported relation, and preserve the immutable source, offsets, native labels and CC BY-SA licence. Unjudged pairs stay unknown; these diagnostics do not establish exhaustive end-to-end extraction F1.
+the [verdict schema](../data/llm_eval/verdict.schema.json) and complete candidate-ID
+binding reject missing/duplicate/malformed decisions before publication.
+[The report](../data/llm_eval/report.json) retains counts/provenance, and
+[cost metadata](../data/llm_eval/cost.json) uses null for unavailable measurements.
+Checked shards preserve raw text, exact offsets, native labels and CC BY-SA
+attribution, including documents without supported relations. They are diagnostics,
+not native selection gold or exhaustive end-to-end F1.
 
 ## Production training loader
 
@@ -108,14 +99,12 @@ Ontology and counts are cached under `$XDG_CACHE_HOME/dre/production-data/` (oth
 
 The returned collection contains two reporting strata, not a combined checkpoint-selection score: the training loop uses only native `split: validation` records to select checkpoints. The TEST-derived LLM-checked records are diagnostic-only and are evaluated when a new native-validation best checkpoint is saved. They do not influence stopping, thresholds, hyperparameters or model selection and are not described as an untouched independent test.
 
-The separate final-report evaluator explicitly opens native test through
-`eval_modes --split test`; this never changes native validation, ontology discovery
-or training selection. No fitting, threshold or checkpoint selection uses test.
-Some native test documents supplied checked side diagnostics, so the population
-is not wholly unseen in every diagnostic sense. The immutable historical once-only
-report is `runs/exp/final-test/report.json`; its old cap96 policy is not current
-v10. Do not rerun it or transfer its metrics to v10. CPU fixtures retain test-path
-isolation, hash-order invariance, split rejection and exclusions without replacement.
+The final-report evaluator explicitly opens native test through
+`eval_modes --split test`; fitting, thresholds and checkpoint selection never do.
+Some test documents supplied checked side diagnostics, so disclose that overlap.
+Historical once-only reports remain source/evidence locators, not native-v10
+metrics or instructions to repeat test evaluation. Retain test-path isolation,
+hash-order invariance, split rejection and exclusions without replacement.
 
 ### Physical token/candidate microbatches
 
@@ -129,50 +118,13 @@ The initial runtime targets are `row_slots = 512`, `max_padded_tokens = 8192`, a
 
 `tests/fixtures/relation_native.json` contains small real publisher examples from the pinned SREDFM/REDFM, Re-DocRED, KLUE and WebRED files and the pinned SREDFM predicate inventory, including released Re-DocRED punctuation-spacing differences and repeated WebRED entity markers. `tests/fixtures/webred_frames.tfrecord` contains the first three frames from the pinned WebRED 5 release. Combined fixtures are under 1 MB. Their dataset licences and attribution are the same as their source inventory. `tests/relation_conversion.rs` exercises JSON round-trips, exact multilingual source slices, inclusive Korean endpoints, repeated-offset rejection, WebRED marker removal and corrupted TFRecord rejection, and NFC/identity/near-duplicate training exclusion. Tests are CPU-only.
 
-## Verified full production counts
+## Prepared inventory
 
-Final preparation uses the frozen family checksum above, an immutable local snapshot, and all **80** native source/language/split shards. The small complete ledger is [`data/relations_manifest.json`](../data/relations_manifest.json); per-shard rejection reasons/counts are also in [`data/relations_conversion.json`](../data/relations_conversion.json). Source archives total **57,147,543,732 bytes**, 91 pinned assets, all SHA-256 recorded and all 57 publisher LFS hashes matched.
-
-| Source | Input records | Retained records | Retained relations | Rejected records | Rejection rate | Train exclusions | Publisher-filtered empty silver |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| klue | 40,235 | 40,063 | 40,063 | 0 | 0.00000% | 172 | 0 |
-| redfm | 15,446 | 15,410 | 42,267 | 17 | 0.11006% | 19 | 0 |
-| redocred | 4,053 | 3,995 | 118,870 | 35 | 0.86356% | 23 | 0 |
-| sredfm | 12,285,583 | 11,881,413 | 49,254,539 | 10,460 | 0.08514% | 92,440 | 301,270 |
-| webred | 111,717 | 110,652 | 110,652 | 0 | 0.00000% | 1,065 | 0 |
-
-Accepted document counts by source/language/split (a dash means the publisher has no corresponding public labelled split, not a fabricated empty shard):
-
-| Source | Language | Train | Validation | Test | Rejected / input |
-|---|---|---:|---:|---:|---:|
-| klue | ko | 32,298 | 7,765 | — | 0 / 40,235 |
-| redfm | ar | — | 385 | 345 | 0 / 730 |
-| redfm | de | 2,067 | 252 | 285 | 1 / 2,608 |
-| redfm | en | 2,874 | 448 | 446 | 1 / 3,773 |
-| redfm | es | 1,862 | 228 | 281 | 0 / 2,375 |
-| redfm | fr | 1,849 | 415 | 413 | 15 / 2,696 |
-| redfm | it | 1,653 | 521 | 509 | 0 / 2,687 |
-| redfm | zh | — | 307 | 270 | 0 / 577 |
-| redocred | en | 3,001 | 497 | 497 | 35 / 4,053 |
-| sredfm | ar | 494,507 | 3,778 | 4,385 | 164 / 513,922 |
-| sredfm | ca | 287,181 | 1,531 | 2,539 | 3,144 / 303,779 |
-| sredfm | de | 1,040,675 | 4,993 | 5,644 | 268 / 1,078,571 |
-| sredfm | el | 62,430 | 668 | 860 | 76 / 67,541 |
-| sredfm | en | 2,699,898 | 13,230 | 6,685 | 687 / 2,797,219 |
-| sredfm | es | 694,922 | 2,177 | 8,552 | 517 / 726,740 |
-| sredfm | fr | 858,692 | 2,061 | 3,832 | 3,469 / 882,137 |
-| sredfm | hi | 51,225 | 404 | 374 | 33 / 55,518 |
-| sredfm | it | 426,753 | 1,276 | 2,174 | 32 / 440,234 |
-| sredfm | ja | 473,922 | 3,104 | 3,391 | 269 / 504,654 |
-| sredfm | ko | 207,919 | 912 | 795 | 1,127 / 230,231 |
-| sredfm | nl | 642,774 | 2,188 | 2,715 | 32 / 675,570 |
-| sredfm | pl | 668,204 | 3,475 | 6,376 | 105 / 698,744 |
-| sredfm | pt | 462,853 | 2,969 | 4,313 | 103 / 499,333 |
-| sredfm | ru | 334,870 | 2,107 | 2,295 | 273 / 362,369 |
-| sredfm | sv | 1,734,970 | 2,987 | 7,530 | 25 / 1,766,239 |
-| sredfm | vi | 257,447 | 1,459 | 1,823 | 72 / 290,838 |
-| sredfm | zh | 364,091 | 1,815 | 2,663 | 64 / 391,944 |
-| webred | en | 106,754 | — | 3,898 | 0 / 111,717 |
+The frozen family snapshot and all80 native source/language/split shards are
+indexed in [relations_manifest.json](../data/relations_manifest.json).
+[relations_conversion.json](../data/relations_conversion.json) retains per-shard
+counts/rejections/exclusions and checksums. A missing publisher split is not a
+fabricated empty shard; publisher-filtered empty silver is not negative data.
 
 ## Production supervision and multi-label pairs
 
@@ -181,10 +133,11 @@ released relation/evidence annotations. Unannotated SREDFM/REDFM and LLM-checked
 not `NO_RELATION`; WebRED negatives are only the released human-rated candidates. Re-DocRED supplies
 exhaustive directed entity-pair negatives. Provided entities are used; no entity strings are generated.
 
-Several native relations can label the same directed pair. The categorical baseline/denoiser keeps one slot
-per pair and uses the uniform distribution over all distinct annotated labels as its cross-entropy target.
-Annotation corruption can select any label in that set. Disjoint evidence annotations remain separate and
-training samples annotated evidence rather than inventing one interval spanning unannotated text.
+Several native relations can label the same directed pair. The phase-1 baseline's
+categorical diagnostic target is uniform over distinct labels; native phase2
+instead optimizes the exact union event `-log(sum p_gold_label)`, not their mean
+NLL. Disjoint evidence annotations stay separate; never invent an interval spanning
+unannotated text. See [joint likelihood](references/joint_circuit.md).
 Distinct raw evidence annotations can map to the same token interval after normalization widens their
 boundaries. The loader coalesces identical mapped `(subject, object, label, token evidence span)` targets
 before constructing losses; different mapped evidence intervals and co-labels remain distinct, and the
@@ -193,7 +146,8 @@ Checkpoint pending entries store source positions rather than mapped gold annota
 the immutable records through the same preparation path, including this coalescing step.
 At validation a single predicted gold label is one true positive; other gold positive labels for that pair
 remain false negatives. A wrong positive contributes one false positive and all gold labels remain false
-negatives. This does not turn the model into the spec's optional Bernoulli multi-label architecture.
+negatives. This is a categorical sampled relation with a union-event target, not
+an alternate Bernoulli output architecture.
 
 Production metrics expose, for each phase/stage/source/language, `candidate_pairs`, `multilabel_pairs`,
 `documents` and `multilabel_documents` in `data_mix.strata`; the measured multi-label pair fraction is
@@ -202,19 +156,3 @@ The fixed validation subset retains native source/language/split slices and LLM-
 splits are never loaded for training or checkpoint selection. See
 [`benchmarks/prod_training.md`](benchmarks/prod_training.md) for restart and long-document policy.
 
-Measured final-v4 throughput trial (`20261015T112047Z`, row512/docs64/accumulation2; four optimizer steps per
-phase, eight logical batches per phase): delivered multi-label directed-pair fractions were:
-
-| Phase/source | Multi-label pairs / candidate pairs | Fraction |
-|---|---:|---:|
-| 1/SREDFM | 0 / 2,399 | 0% |
-| 2/SREDFM | 0 / 658 | 0% |
-| 2/REDFM | 2 / 323 | 0.6192% |
-| 2/Re-DocRED | 618 / 39,180 | 1.5773% |
-| 2/KLUE-RE | 0 / 82 | 0% |
-| 2/WebRED | 0 / 53 | 0% |
-
-These are **consumed trial-sample fractions**, not full-corpus prevalence or evidence that an unobserved
-multi-label relation cannot occur. The denominator includes each source's valid negative candidates:
-Re-DocRED is exhaustive, WebRED is rated-only, and unknown silver pairs are absent. Counts aggregate the
-last cumulative loader snapshot once, rather than summing repeated metrics snapshots.

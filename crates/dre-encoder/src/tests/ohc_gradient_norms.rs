@@ -1,6 +1,6 @@
 //! `ohc_gradient_norms` (PLAN §7, spec §11.4 "compare gradient norms with and without oHC"): the same embedding
-//! and the same 15 operators run once inside the 4-stream oHC backbone and once on a single pre-norm residual
-//! stream `x ← x + F_l(RMSNorm_l(x))` with a final RMSNorm (the spec §10 A6 comparison). The per-stage operator
+//! and the same twenty native operators run once inside the four-stream oHC backbone and once on a single
+//! pre-norm residual stream `x ← x + F_l(RMSNorm_l(x))` with a final RMSNorm. The per-stage operator
 //! gradient norms of both are reported for the same loss; both must be finite and nonzero everywhere.
 
 use burn::nn::{RmsNorm, RmsNormConfig};

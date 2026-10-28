@@ -59,8 +59,9 @@ fn fixture_config(files:&TokenizerFiles,tokenizer:&dre_text::SentencePieceTokeni
     c.encoder.embedding.embedding_dim=16;
     c.encoder.backbone.lngram.routes=4;c.encoder.backbone.lngram.bits_per_route=4;c.encoder.backbone.lngram.memory_dim=8;
     c.encoder.backbone.swiglu.d_ff=64;
+    c.encoder.backbone=c.encoder.backbone.clone().with_shared_operator_settings();
     c.pairs.distance_features=8;
-    c.denoiser.refinement_steps=8;c.denoiser.max_refinement_steps=8;
+    c.denoiser.refinement_steps=10;c.denoiser.max_refinement_steps=10;
     c.denoiser.source_queries=dre_relations::SourceQueryConfig::new().with_minimum(2).with_density_numerator(1).with_density_denominator(32);
     c.guidance.constraint_specs.clear();
     c.train.energy_rank_margin=100.0;

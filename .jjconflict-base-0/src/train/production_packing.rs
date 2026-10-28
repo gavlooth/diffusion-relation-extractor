@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::train::multilingual_sampling::padded_length;
+use crate::train::sequence_length::padded_length;
 
 /// Checkpoint identity: bump whenever physical ordering or RNG partition policy changes.
 pub const PACKING_POLICY: &str = "token_candidate_rows_v5";

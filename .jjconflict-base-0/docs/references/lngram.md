@@ -1,205 +1,97 @@
-# Lngram reference (gate G5)
+# Compact Lngram reference
 
 ## Sources
 
-- Paper: Zheng, Xia, Wang & Ren, *Lngram: N-gram Conditional Memory in Latent Space*, arXiv:2605.24869v1
-  (24 May 2026), §2.2–2.5 and Appendix A: <https://arxiv.org/html/2605.24869v1>.
-- Official implementation: <https://github.com/zyaaa-ux/Lngram>, commit `50a5d57b2d048ba8b1727563972aaf9ab525181c`
-  (HEAD read 2026-10-13). Files read: `Single_table_Lngram.py` (module, readout, convolution, local exact
-  surrogate), `Approximate_gradient_backpropagation.py` (one-bit surrogate), `README.md` ("start the reproduction
-  with a single-table lngram combined with approximate gradient backpropagation").
-- Implementation: `crates/dre-lngram/src/lib.rs` (module), `src/statistics.rs` (code statistics),
-  `tests/lngram/oracle.rs` (independent `f64` oracle), `tests/lngram/main.rs` (acceptance test `lngram`).
+- Zheng et al., [Lngram: N-gram Conditional Memory in Latent Space](https://arxiv.org/html/2605.24869v1), §2.2–2.5 and AppendixA.3.
+- [Official implementation](https://github.com/zyaaa-ux/Lngram/tree/50a5d57b2d048ba8b1727563972aaf9ab525181c),
+  single-table readout and one-bit approximate gradient.
+- `crates/dre-lngram`: native module and independent f64 forward/surrogate oracle.
 
-## Equations implemented
+## Native equations
 
-Notation per position `t` of one document, input `u_t ∈ R^d` (the oHC read), `R` routes, `m` bits per route,
-`K = 2^m`, table row width `d_m`, orders `N`. Spec values: `d=512, R=64, m=4, K=16, d_m=8, N={2,3}`.
-
-There are exactly **three injections**, each using both `{2,3}` orders: A4 blocks **3,8,13** and
-A5 blocks **3,8,15**. A5 adds no fourth table order or fourth injection. Compact dimensions and
-optional bidirectional three-tap smoothing are explicit original-user choices, not missing paper work.
-
-
-Discretization (§2.2):
+A5 has exactly three independent injections at blocks3/8/15. Each oHC read has
+width512;64 routes use4 bits,16 symbols and width8 table rows. Orders are2/3,
+with tables `[16384,8]` and `[262144,8]` per injection.
 
 ```text
-z_t = RMSNorm_q(u_t) W_q                     W_q: [d, R·m], no bias
-b_{t,r,j} = 1[z_{t, r·m+j} > 0]
-a_{t,r}  = Σ_j 2^j b_{t,r,j}                 ∈ {0..K-1}
-```
-
-Exact suffix address and lookup (§2.3), one table per order `E^(n): [R·K^n, d_m]`:
-
-```text
-g^(n)_{t,r} = r·K^n + Σ_{i=0}^{n-1} a_{t-n+1+i, r} K^i      (oldest symbol has weight K^0, as in the code)
-e^(n)_t     = Concat_r E^(n)[g^(n)_{t,r}]                    [R·d_m]
-e^(n)_t     = 0 when the n-gram ending at t is not complete (see "Prefix positions")
-```
-
-Context-aware readout (§2.4, single-table version, `inject` in `Single_table_Lngram.py`):
-
-```text
-k^(n)_t = W_K e^(n)_t + b_K,   v^(n)_t = W_V e^(n)_t + b_V      W_K, W_V: [R·d_m, d], shared across orders
-α^(n)_t = σ( RMSNorm_query(u_t) · RMSNorm_key(k^(n)_t) / √d )
-V_t     = Σ_n α^(n)_t v^(n)_t
-```
-
-Smoothing (adaptation of the §2.4 short convolution, see below), optional (`smoothing`, default on):
-
-```text
+z_t = RMSNorm_q(u_t) W_q                    W_q:[512,256], no bias
+b[t,r,j] = 1[z[t,r*4+j] > 0]
+a[t,r] = sum_j 2^j b[t,r,j]
+g_n[t,r] = r*16^n + sum_(i=0..n-1) a[t-n+1+i,r]*16^i
+e_n[t] = concat_r E_n[g_n[t,r]]
+k_n = W_K e_n + b_K; v_n = W_V e_n + b_V
+alpha_n = sigmoid(RMSNorm_query(u) · RMSNorm_key(k_n) / sqrt(512))
+V = sum_n alpha_n v_n
 x = RMSNorm_conv(V)
-Y_t = V_t + SiLU( w_- ⊙ x_{t-δ} + w_0 ⊙ x_t + w_+ ⊙ x_{t+δ} )     taps outside the document read 0
+Y_t = V_t + SiLU(w_minus*x[t-delta] + w_zero*x[t] + w_plus*x[t+delta])
 ```
 
-Output `Y_t` at valid positions, exactly `0` at padding. The module returns `Y`; the residual add `H ← H + Y` of
-the paper is done by the oHC write-back of the stage.
+Key/value projections are shared across orders, not across injections. Default
+smoothing is bidirectional three-tap, dilation `delta=max(order)=3`; external
+document taps read zero. Output Y enters the oHC write, with no extra post-sum
+projection or in-module residual add. This is hidden-state addressing, not
+hashing tokenizer IDs. Code addresses are collision-free for declared symbols;
+learned representation collisions remain possible.
 
-Counterfactual surrogate gradient (§2.5, App. A). Only the discretizer logits get a replaced gradient; tables,
-projections, norms and smoothing get the ordinary chain rule. With `g = ∂L/∂e^(n)_{t,r}` (the `d_m` slice of the
-lookup at an output position with a full n-gram), the slot `i` of that n-gram at position `s = t-n+1+i`,
-`p_j = σ(τ z_{s,r·m+j})`:
+## One-bit counterfactual gradient
 
-```text
-one-bit (App. A.3, default):     ∂L/∂z_{s,r,j} += λ τ p_j (1-p_j) ⟨g, E_j^(1) − E_j^(0)⟩
-local expectation (App. A.2):    ∂L/∂z_{s,r,j} += λ τ Σ_c P(c|z_s) (β_j(c) − p_j) ⟨g, E_c⟩,
-                                 P(c|z) = Π_j p_j^{β_j(c)} (1-p_j)^{1-β_j(c)}
-```
+Only discretizer-logit gradients are replaced. For a complete suffix ending at t,
+slot position s and upstream row slice g, let `p_j=sigmoid(tau*z[s,r,j])`.
 
-summed over orders, output positions and slots. `E_j^(1/0)` is the row reached when bit `j` of the slot symbol is
-forced to 1/0 (other slots and routes unchanged); `E_c` is the row reached with the slot symbol replaced by `c`.
-Rows are read from the detached table (`table_weight.detach()` in the code). Defaults `τ = λ = 1` as in the
-official configuration (`q_surrogate_temp`, `q_surrogate_scale`).
+`dL/dz[s,r,j] += lambda*tau*p_j*(1-p_j)*dot(g,E_j(1)-E_j(0))`.
 
-### How the surrogate is built in Burn
+Force that one slot bit to1/0 while keeping other slots/routes fixed. Alternative
+table rows are detached. Tables/projections/norms/smoothing use ordinary chain
+rule. Burn constructs `memory=active_rows+lambda*(X-detach(X))`, with
+`X=sum_slot,j p_j*detach(E_j(1)-E_j(0))`; forward correction is exactly zero.
+Reuse the current row plus one flipped-row gather per slot/bit. Build this term
+only for tracked logits; inference does no surrogate work. Native defaults are
+`tau=lambda=1`. `LngramConfig.surrogate` retains the sole
+`SurrogateGradient::OneBit` variant. Temperature/scale remain serialized and
+actively affect this law; immutable v9 conversion preserves the exact config schema.
 
-No custom backward op is needed. For each order, the forward adds a term whose value is exactly zero and whose
-derivative w.r.t. the logits is the surrogate:
+Every current/alternative row is selected out at incomplete suffixes **before**
+subtraction/multiplication, avoiding `0*NaN` gradients. Route-wise gather sums
+repeated indices. Forward output support and table gradients depend only on
+actual hard-addressed rows, not the counterfactual reads.
 
-```text
-active_rows = select(full_ngram, gather(E, g), 0)
-memory = active_rows + λ (X − detach(X))
-one-bit:            X = Σ_slot Σ_j p_{slot,j} · detach(E_j^(1) − E_j^(0))
-local expectation:  X = Σ_slot Σ_c P(c | z_slot) · detach(E_c)
-```
+## Prefixes, masks and initialization
 
-Every gathered row used inside `X` is also selected to zero at incomplete n-grams before subtraction or
-probability multiplication. Selecting only the final result would leave `0·NaN` in surrogate gradients.
+The first n−1 tokens of every document have `e_n=0`, not a table lookup across
+a boundary; readout can still produce projection bias contributions there.
+Padding is selected out before normalization/projection, smoothing taps respect
+document limits and padded outputs/input gradients are exactly zero. Independent
+encoder windows have independent prefix resets.
 
-`∂⟨g, X⟩/∂z_j` is `τ p_j(1-p_j)⟨g, E_j^(1)−E_j^(0)⟩` resp. `τ Σ_c P(c|z)(β_j(c)−p_j)⟨g,E_c⟩`, identical to the
-formulas above; `X − detach(X)` is exactly `0` in the forward, and the detached rows give the tables no extra
-gradient. The one-bit term reuses the current row, so it needs one extra gather per (slot, bit): `E^(1)−E^(0) =
-sign·(E_current − E_flipped)`, `sign = +1` if the bit is set. The terms are built only when the logits are tracked
-by autodiff (training); inference does no extra work. Cost per order and slot, retained for backward:
-`[B,T,R,m,d_m]` (one-bit) or `[B,T,R,K,d_m]` (local expectation) floats.
+Tables initialize to zero, W_q/W_K/W_V to Normal(0,.02), biases/smoothing kernels
+to zero and RMS gains to one (`eps=1e-6`). With equal zero table rows, the initial
+surrogate is exactly zero; discretizer learning begins after tables move. Compact
+widths, per-document packing and bidirectional smoothing are extraction adaptations,
+not missing paper internals.
 
-The tables are gathered per route (`[R, K^n, d_m]`, gather along axis 1) instead of `embedding`/`select`: Burn's
-`select_assign` backward runs one GPU thread per row column (8 threads walking all `B·T·R` indices), the gather
-backward scatters with `R·d_m` threads. Both sum repeated indices.
+## Optimizer and restart
 
-## Prefix positions, document limits and padding
+The saved `optimizer.lngram_tables_reference_rule` selects table-only ×5 incoming
+effective LR/zero decay versus the common profile. Readouts/discretizer/smoothing
+keep general AdamW. Preserve the saved flag and encoder/head initialized/imported
+LR ratios; ordinary resume does not reinterpret an old flag using new defaults.
+Install groups before loading state, because applying Burn `with_group` after
+load resets matched state. One optimizer bundle retains canonical names/IDs,
+FP32 moment tensors and per-parameter clocks; clipping covers all groups once.
+Dense moments can continue moving previously hit rows with zero current gradient;
+zero decay does not freeze retained momentum. V9→v10 import preserves this profile.
 
-The paper sets `e^(n)_t = 0` when `t < n` (1-based), the code masks the first `n−1` positions of the sequence
-(`_build_global_indices`, `valid[:, n-1:] = True`). The reference has no packing or padding handling (it runs on
-whole sequences, `attention_mask` is not used by the Lngram branch). Our rule applies the same prefix rule per
-**document**: `e^(n)_t = 0` unless `t − doc_start(t) ≥ n−1` and `t` is not padding. So:
+## Independent numerical requirements
 
-- an n-gram never spans two documents or padding; the first `n−1` tokens of each document read no row;
-- as in the reference, those positions still produce `Σ_n α^(n) b_V` through the projection biases;
-- input padding is selected to zero before discretizer/query normalization and projections;
-- the surrogate only uses positions with a full n-gram; current and alternative gathered rows are selected
-  before arithmetic, so inactive row values cannot affect discretizer or table gradients;
-- smoothing first selects input padding before RMSNorm, then selects taps outside `[doc_start, doc_end]`
-  before multiplying by the trainable kernel (the reference's causal convolution zero-pads the sequence start);
-- padded outputs are selected to exactly `0`, and padded inputs have exactly zero gradient.
+Retain `lngram_matches_f64_oracle_one_bit_surrogate` and its opt-in CUDA twin,
+address-space round trips, packed/separate documents, repeated-row accumulation,
+indexed-row AdamW, discretizer-gradient and code-statistics assertions. Smooth
+f64 gradients use directional differences with hard addresses fixed; the native
+surrogate uses its independent analytic oracle, not finite differences through bits.
 
-D5 window boundaries therefore behave like document starts/ends.
-
-## Adaptations of the paper (spec §3.3 wins on dimensions)
-
-| Item | Paper / official code | Here | Why |
-|---|---|---|---|
-| Discretizer | `W_q: d×d` (`R = d/m`) | `W_q: 512×256`, `R=64` | spec compact code |
-| Row width | `memory_dim = 16` (code default) | `d_m = 8` | spec |
-| Discretizer norm | `U = RMSNorm(H)`, code reuses the base layer's `input_layernorm` | own `RMSNorm_q` on the oHC read `u` | no base layer around the stage |
-| Gate query | `query_norm(H)` of the residual stream | `RMSNorm_query(u)` | the stage only receives `u` |
-| Short convolution | causal depthwise, kernel 4, dilation `max N`, RMSNorm → conv → SiLU, zero-init, no bias | bidirectional 3 taps `t−δ, t, t+δ`, `δ = max N = 3` by default, same RMSNorm/SiLU/zero-init/no bias | spec: "optional depthwise 3-tap bidirectional smoothing" for an encoder; dilation follows the paper |
-| Residual | `H ← H + Y` inside the layer | module returns `Y`; oHC writes it back | spec §2.1 |
-| Lookup dropout | `dropout` option, default 0 | not present | default 0 |
-| Prefix | sequence start | each packed document start | packing (spec §8.3, D5) |
-
-Kept from the code: tables start at zero (`table_init_mode="zeros"`), `W_q`, `W_K`, `W_V` from `N(0, 0.02)`
-(`initializer_range`), biases zero, RMSNorm `eps = 1e-6`, one sigmoid gate per order (the softmax fusion is the
-multi-table version, not used).
-
-## Production optimizer profile and restart contract
-
-Paper §3.1 trains tables with a higher learning rate and no decay; official
-`build_lngram_optimizer_param_groups` supplies the concrete **×5 / decay 0** defaults. Current native
-v9 defaults `optimizer.lngram_tables_reference_rule=true`; setting it false explicitly selects the
-general common-decay profile. Other parameters retain the configured general AdamW policy.
-
-`src/train/production_checkpoint.rs::production_optimizer` constructs one real Burn `ModuleOptimizer`.
-Its table-only group matches the actual `encoder.backbone.stages.<i>.operator.Lngram.tables.<n>.weight`
-parameters, not the discretizer, key/value projections, smoothing kernel or unrelated embedding tables.
-The group's AdamW-compatible optimizer multiplies the **incoming effective module rate** by five and
-uses zero decay. It does not replace the imported/new A5 module-rate policy or the encoder/head ratio,
-restart a scheduler, or independently clip a table group. Production accumulates and globally clips
-the complete gradient set once before the same optimizer step. Thus imported A5 tables get
-`5 × imported_rate`; newly initialized modules keep their recorded rates, and readouts do not receive
-the table multiplier.
-
-All groups save/load/step through the same checksummed **`optimizer.bpk`** in production bundles.
-Model parameter names, IDs, shapes and table dimensions are unchanged. Per-parameter state remains
-`<id>.momentum.moment_1`, `<id>.momentum.moment_2` (both FP32, same shape as the parameter),
-`<id>.momentum.time`, `<id>.__rank`, and the canonical path metadata. There is no second optimizer
-file, table-specific clock, or runtime legacy-math switch.
-
-Burn's `with_group` resets matching states if applied **after** loading. The production constructor
-therefore installs the groups **before** `.load`/`.load_record`; explicit v6→v9 import can reconstruct
-the same retained moments under the selected new profile without resetting them. The import must
-record the changed config/profile explicitly. An ordinary native resume reconstructs the **saved**
-flag and module-rate/scheduler state; it never changes a saved false flag to true just because the
-current constructor defaults changed. Historical pre-v9 math requires the explicit policy import.
-
-Dense AdamW moments still update previously hit rows when their current gradient is zero. Zero decay
-means a never-hit nonzero row with zero moments stays unchanged; it does **not** mean previously hit
-rows freeze when a different suffix is selected. The CPU regression
-`production_lngram_table_profile_lr_decay_momentum_and_restart_cpu` checks three actual Lngram
-injections, touched and untouched rows, retained momentum, scheduled input LR changes, unchanged A5
-imported/new module ratios, and exact optimizer restart. It also checks explicit common→table-group
-conversion without changing any ID, moment or clock, and unchanged common-profile native resumes.
-The matching `_cuda` regression is ignored and requires `DRE_TEST_GPU=1`.
-
-## Discrepancies and open points
-
-- The context-aware readout has no extra post-sum projection: `W_V` already maps
-  to width d before the oHC write. An additional output projection is an
-  architecture change, not a paper internal.
-- The official release is PyTorch; the retained independent `f64` oracle does not
-  invoke it. [PLAN](../../PLAN.md#focused-verification-contract) defines current
-  surrogate/reference comparison rules. A naive straight-through estimator is not
-  the counterfactual surrogate and is not substituted for it.
-- With zero-initialized tables the surrogate is exactly 0 at the first step (all counterfactual rows are equal);
-  the discretizer starts learning once tables move; this is reference behavior.
-
-## Test coverage (`cargo test --release -p dre-lngram --test lngram`)
-
-- `lngram_address_space_round_trip`: spec sizes; every suffix of the declared space for `n=2` (16,384) and `n=3`
-  (262,144) once, decoded back to route and symbols; rows cover `[0, R·K^n)` exactly; prefix and padding give `-1`.
-- `lngram_matches_f64_oracle_one_bit_surrogate`, `..._local_expectation_surrogate`: non-default sizes
-  (`d=24, R=4, d_m=3, T=11`, packed `[[4,1,6],[7]]`, repeated `ABABAB` document). Oracle gradients checked by central
-  differences (8 directions per parameter group, addresses fixed); GPU output and every gradient (input, `W_q` and
-  its RMSNorm through the surrogate, tables, projections, norms, smoothing) against the oracle under §8.1; table
-  gradients exactly 0 on rows not indexed and summed on repeated rows; padded outputs and input gradients exactly 0.
-- `lngram_packed_rows_equal_separate_documents`: spec sizes, both surrogates; packed = one document per row, and
-  padding filled with values of size 1e3 changes nothing beyond rounding.
-- `lngram_adamw_step_changes_only_indexed_rows`, `lngram_toy_task_discretizer_gradient`, `lngram_code_statistics`
-  (route entropy, symbol and key utilization, hit entropy, code entropy; per script group).
-- CPU dirty-padding regressions compare actual input and parameter gradients with a clean run, using NaN,
-  positive/negative infinity and large finite sentinels, including empty rows and all-inactive inputs:
-  `exp004_lngram_dirty_padding_preserves_all_parameter_gradients_cpu` and
-  `exp004_lngram_smoothing_dirty_padding_preserves_input_and_parameter_gradients_cpu`.
-- `exp004_lngram_incomplete_ngrams_select_poisoned_lookup_rows_before_surrogate_arithmetic_cpu` puts NaN in
-  unused table rows for documents shorter than the n-gram order. Both surrogate modes must retain finite,
-  unchanged input/parameter gradients and the real prefix-position projection biases, with zero table gradients.
+Dirty-padding, smoothing and poisoned-unused-lookup checks compare actual input/
+parameter gradients and prefix projection biases against clean inputs. NaN/Inf
+in inactive rows must not leak; nonfinite real selected rows remain errors.
+Optimizer checks retain all three native injections, touched/untouched rows,
+momentum, incoming LR changes, group ratios and exact restart. These are
+requirements, not new execution results or native-v10 quality measurements.

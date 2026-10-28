@@ -3,8 +3,6 @@
 use super::*;
 use crate::learned_output::{ProvidedEntity,prepare_head_batch,decide_outputs};
 use crate::train::production_data::{LoaderConfig,fixed_native_validation};
-use crate::text::raw_to_tokens;
-use dre_relations::DocumentEntities;
 use serde_json::{Value,json};
 
 fn host<const D:usize>(tensor:&Tensor<D>)->Vec<f32>{
@@ -59,7 +57,7 @@ fn healthy(summary:&Value)->bool{
 
 #[test]
 #[ignore="Spark only: set DRE_TEST_GPU=1, DRE_PROBABILITY_BUNDLE and DRE_PREPARED_ROOT"]
-fn exp004_native_relation_probability_integrity_gpu(){
+fn native_relation_probability_integrity_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"),"explicit Spark GPU execution required");
     let bundle=std::path::PathBuf::from(std::env::var_os("DRE_PROBABILITY_BUNDLE").expect("DRE_PROBABILITY_BUNDLE"));
     let prepared_root=std::path::PathBuf::from(std::env::var_os("DRE_PREPARED_ROOT").expect("DRE_PREPARED_ROOT"));
@@ -83,24 +81,25 @@ fn exp004_native_relation_probability_integrity_gpu(){
     let input=Tensor::<2,Int>::from_data(TensorData::new(frozen_ids.iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),device);
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),device);
     let encoded=extractor.model.encode(&input,&layout);
-    let entities=example.record.entities.iter().map(|entity|{
-        let mentions=entity.mentions.iter().map(|span|raw_to_tokens(example.tokenized.tokens(),ByteSpan::new(span.start,span.end).unwrap())
-            .expect("supplied raw mention covers source tokens")).collect();
-        dre_relations::Entity::provided(mentions)
+    let offsets:Vec<_>=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
+    let documents=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text,token_offsets:&offsets}];
+    let source_plan=SlotPlan::queries(&layout.host,&[vec![0]]).unwrap();
+    let source_context=SourcePointerContext::new(&source_plan,encoded.h_final.clone(),&documents,
+        extractor.model.denoiser.pointer_head.none.val()).unwrap();
+    let facts=crate::guidance::record_facts(&example.record);
+    let provided=example.record.entities.iter().enumerate().map(|(entity,metadata)|ProvidedEntity{
+        row:0,document:0,entity,id:format!("e{}",metadata.id),
+        mentions:metadata.mentions.iter().map(|span|(span.start,span.end)).collect(),
+        selected_alias:(0,0),facts:Some(facts[entity].clone()),
     }).collect();
-    let plan=SlotPlan::new(&layout.host,&[vec![DocumentEntities{entities}]],&Candidates::AllOrderedPairs).unwrap();
+    let bank=crate::mentions_first::provided_bank(&extractor.model,&layout,&source_context,&documents,provided).unwrap();
+    let plan=SlotPlan::new(&layout.host,&bank.documents,&Candidates::AllOrderedPairs).unwrap();
     assert!(plan.slot_count()>0,"provided regression needs actual relation queries");
     let slots=plan.tensors(device);let pairs=extractor.model.pair_features(&encoded,&slots);
     let cache=extractor.model.denoiser.prepare(encoded.h_early.clone(),encoded.h_final.clone(),&layout);
-    let offsets:Vec<_>=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
-    let documents=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text,token_offsets:&offsets}];
-    let context=SourcePointerContext::new(&plan,encoded.h_final.clone(),&documents,extractor.model.denoiser.pointer_head.none.val()).unwrap();
-    let observed=plan.rows()[0].iter().map(|slot|{
-        let endpoints=|entity:usize|example.record.entities[entity].mentions.iter().find_map(|mention|
-            context.span_endpoints(0,0,mention.start,mention.end).into_iter().next()).expect("representable supplied mention");
-        let subject=endpoints(slot.subject);let object=endpoints(slot.object);
-        [Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])]
-    }).collect::<Vec<_>>();
+    let context=source_context.for_plan(&plan).unwrap();
+    let observed=crate::mentions_first::bank_observations(&plan,&context,&bank.entities).unwrap();
+    let provided=bank.entities;
     let pointers=dre_relations::PointerState::initial(&context,&observed).unwrap();
     let domains=crate::schema_domain::relation_domains(&extractor.config,&plan,&[(0,0,example.output_schema.as_str())],device).unwrap();
     let uniforms=crate::proposal_identity::inference_proposal_uniforms(&plan,extractor.config.train.sampling_seed,
@@ -112,13 +111,6 @@ fn exp004_native_relation_probability_integrity_gpu(){
     });
     let last=episode.output.last.as_ref().expect("terminal raw step");
     let terminal=episode.rounds.last().expect("terminal circuit call");
-    let facts=crate::guidance::record_facts(&example.record);
-    let provided:Vec<_>=example.record.entities.iter().enumerate().map(|(entity,metadata)|ProvidedEntity{
-        row:0,document:0,entity,id:format!("e{}",metadata.id),mentions:metadata.mentions.iter().map(|span|(span.start,span.end)).collect(),
-        selected_alias:metadata.mentions.iter().find(|span|!context.span_endpoints(0,0,span.start,span.end).is_empty())
-            .map(|span|(span.start,span.end)).expect("representable supplied alias"),
-        facts:Some(facts[entity].clone()),
-    }).collect();
     eprintln!("{}",json!({"kind":"native_relation_probability_integrity","bundle":bundle,
         "checkpoint_step":extractor.manifest.as_ref().map(|manifest|manifest.optimizer_steps),
         "source":example.record.source,"language":example.record.language,"id":example.record.id,
@@ -144,7 +136,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
     let raw=terminal_raw.clone();
     if let Some(path)=std::env::var_os("DRE_PROBABILITY_REPLAY"){
         let path=std::path::PathBuf::from(path);
-        assert!(path.starts_with("runs/exp/ptx-repair-5700"));
+        assert!(path.starts_with("runs/exp/probability-integrity"));
         let capture=json!({"shape":last.annotations.relation.dims().to_vec(),"logits":raw,
             "document":example.record.id,"source":example.record.source,"language":example.record.language,
             "record_sha256":dre_text::source::sha256_hex(&sha256(&serde_json::to_vec(&example.record).unwrap())),
@@ -214,10 +206,10 @@ fn exp004_native_relation_probability_integrity_gpu(){
 
 #[test]
 #[ignore="Spark only: exact captured logits, set DRE_TEST_GPU=1 and DRE_PROBABILITY_REPLAY"]
-fn exp004_captured_relation_softmax_gpu(){
+fn captured_relation_softmax_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let path=std::path::PathBuf::from(std::env::var_os("DRE_PROBABILITY_REPLAY").expect("captured logits"));
-    assert!(path.starts_with("runs/exp/ptx-repair-5700"));
+    assert!(path.starts_with("runs/exp/probability-integrity"));
     let capture:Value=serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let shape:[usize;3]=std::array::from_fn(|axis|capture["shape"][axis].as_u64().unwrap() as usize);
     let raw:Vec<f32>=serde_json::from_value(capture["logits"].clone()).unwrap();
@@ -229,7 +221,7 @@ fn exp004_captured_relation_softmax_gpu(){
     eprintln!("{}",json!({"kind":"captured_relation_softmax","input":path,"shape":shape,"summary":summary}));
     if let Some(trace_path)=std::env::var_os("DRE_PROBABILITY_OPERATOR_TRACE"){
         let trace_path=std::path::PathBuf::from(trace_path);
-        assert!(trace_path.starts_with("runs/exp/ptx-repair-5700"));
+        assert!(trace_path.starts_with("runs/exp/probability-integrity"));
         let logits=Tensor::<3>::from_data(TensorData::new(raw.clone(),shape),&device);
         let maximum=logits.clone().max_dim(2);let maximum_values=host(&maximum);
         let shifted=logits-maximum;let shifted_values=host(&shifted);

@@ -1,6 +1,6 @@
 # Production tokenizer corpus and artifact
 
-The target is the approved [data plan §1.3](data_sources.md#13-exact-proposed-tokenizer-training-plan): **10,000,000 unique NFC lines**, with 8,000,000 FineWeb-2 / 1,000,000 English FineWeb / 1,000,000 Wikipedia. Large files live on the Spark under `~/data/dre/tokenizer/`, not in this repository. The trainer and data preparation are CPU-only; run at `nice -n 10`, restricted to at most 12 cores.
+The completed sample has **10,000,000 unique NFC lines**:8,000,000 FineWeb-2 /1,000,000 English FineWeb /1,000,000 Wikipedia. Large files stay on the Spark under `~/data/dre/tokenizer/`, not in this repository. Preparation/training are CPU-only, at nice10 with at most12 cores.
 
 **Current artifact status: complete.** The Spark produced the exact ten-million-line sample and trained the real 131,072-piece Unigram model. [`models/tokenizer/tokenizer.model`](../models/tokenizer/tokenizer.model) is **2,682,509 bytes**; its runtime checksum config is [`tokenizer.json`](../models/tokenizer/tokenizer.json). [`data/tokenizer_manifest.json`](../data/tokenizer_manifest.json) records all 2,238 downloaded shard checksums, source pins/licences, selected strata, frozen exclusions, training outputs and checks. Large training/provenance files remain on the Spark.
 
@@ -14,7 +14,7 @@ The target is the approved [data plan §1.3](data_sources.md#13-exact-proposed-t
 
 Database licences do not replace underlying websites' text rights. Wikipedia attribution is retained through page URLs and IDs. Sources/licences remain separate in the manifest; the aggregate is not exclusively ODC-BY. No MultiTACRED/LDC data or mREBEL checkpoint is used.
 
-## Bounded audit and sampling
+## Measured pool and sampling
 
 `scripts/build_tokenizer_corpus.py collect` enumerates every published filtered-train partition. It excludes FineWeb-2 `_removed` and test shards, chooses one shard per FineWeb-2/Wikipedia partition and two English FineWeb shards by seed-hash order, downloads only those shards through Hugging Face, and hashes the downloaded bytes.
 

@@ -5,7 +5,7 @@ use dre_relations::training::query_chain::QueryRefinement;
 use dre_relations::{SoftState,StepOutput};
 use dre_relations::diffusion_scheduler::{refinement_transition_window,RefinementWindow};
 use dre_relations::commitment::CommitState;
-const DIAGNOSTIC_STEPS:usize=8;
+const DIAGNOSTIC_STEPS:usize=10;
 
 #[cfg(feature = "cuda")]
 #[test]
@@ -64,7 +64,7 @@ fn head_fixture(provided:bool)->Fixture {
     let (mut example,mut config)=super::super::exp004_tests::example();
     let mut second=example.record.relations[0].clone();second.object=2;example.record.relations.push(second);
     for target in &mut example.gold {if target.subject==0&&target.object==2 {target.label=1;}}
-    config.denoiser.refinement_steps=8;config.denoiser.max_refinement_steps=8;
+    config.denoiser.refinement_steps=DIAGNOSTIC_STEPS;config.denoiser.max_refinement_steps=DIAGNOSTIC_STEPS;
     config.guidance.energy_enabled=true;config.train.energy_rank_weight=0.1;
     let mut model=config.init(&device).unwrap();model.pairs=pair_parameters_for_phase(model.pairs,2);
     if !provided {

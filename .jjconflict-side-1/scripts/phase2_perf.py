@@ -327,7 +327,7 @@ def validation_cases():
         ("production-replay-gpu", ["--lib", "production_loop::review_regressions"]),
         ("energy-f64-adjoints", ["-p", "dre-relations", "--test", "energy_guidance"]),
         ("source-pointer-exp004", ["-p", "dre-relations", "--test", "span_pointer", "exp004"]),
-        ("gradient-norm-f64", ["--lib", "training_loop::gradient_norm_tests"]),
+        ("gradient-norm-f64", ["--lib", "gradient_ops::gradient_norm_tests"]),
         ("production-data", ["--test", "production_data"]),
         ("allocation-recovery", ["--lib", "production_recovery"]),
         ("launcher-shutdown", ["--bin", "prod_train", "supervisor_"]),

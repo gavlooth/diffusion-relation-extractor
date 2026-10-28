@@ -1,118 +1,128 @@
-//! `sampling_bucketing` (PLAN §7, spec §8.3): the synthetic corpus is deterministic and grounded; emitted language
-//! frequencies match the temperature target; batches are grouped by token length and candidate count; packing
-//! places every document of a batch exactly once in rows within the capacity.
+//! Deterministic multilingual source fixtures exercise the current physical packing planner.
+//! No sampler or synthetic training driver participates in these assertions.
 
-use std::collections::BTreeMap;
-
-use diffusion_relation_extractor::config::{OntologyConfig, SamplingConfig};
-use diffusion_relation_extractor::fixture_tokenizer_config;
+use std::collections::{BTreeMap, BTreeSet};
+use super::document_fixtures::{SYNTHETIC_SOURCE, generate_corpus};
+use diffusion_relation_extractor::{OntologyConfig, fixture_tokenizer_config};
 use diffusion_relation_extractor::text::tokens_to_raw;
-use diffusion_relation_extractor::train::batch::place_documents;
-use diffusion_relation_extractor::train::multilingual_sampling::{BucketBatcher, BucketKey, DocumentStats, padded_length};
-use diffusion_relation_extractor::train::synthetic::{Language, generate_corpus};
+use diffusion_relation_extractor::train::batch::{BatchInputs, DocumentInput};
+use diffusion_relation_extractor::train::production_packing::{MicrobatchLimits, plan_microbatches, plan_query_microbatches};
+use diffusion_relation_extractor::train::sequence_length::padded_length;
 use dre_text::SentencePieceTokenizer;
-use rand::SeedableRng;
-use rand::rngs::StdRng;
-
-const MAX_TOKENS: usize = 128;
 
 #[test]
-fn sampling_bucketing() {
-    let (tokenizer, _) = SentencePieceTokenizer::load(&fixture_tokenizer_config()).expect("fixture tokenizer");
+fn multilingual_source_grounding_and_explicit_ratings_cpu() {
+    let (tokenizer, _) = SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
     let ontology = OntologyConfig::synthetic();
-    let corpus = generate_corpus("train", 5, 1500, MAX_TOKENS, &tokenizer, &ontology).expect("corpus");
-    let again = generate_corpus("train", 5, 1500, MAX_TOKENS, &tokenizer, &ontology).expect("corpus");
-    assert!(corpus.iter().zip(&again).all(|(a, b)| a.document.text == b.document.text), "generation is deterministic");
-
-    // Every document is grounded: spans slice the text, map to tokens and back onto the same characters.
+    let corpus = generate_corpus("grounding", 5, 96, 128, &tokenizer, &ontology).unwrap();
+    let again = generate_corpus("grounding", 5, 96, 128, &tokenizer, &ontology).unwrap();
     let mut labels = BTreeMap::new();
-    for example in &corpus {
-        let text = &example.document.text;
-        assert!(example.tokens() <= MAX_TOKENS && example.entities.len() >= 2, "{}", example.document.id);
+    let mut languages = BTreeSet::new();
+    for (example, repeated) in corpus.iter().zip(&again) {
+        assert_eq!(example.document.text, repeated.document.text, "seeded source generation");
+        assert_eq!(example.tokenized.ids(), repeated.tokenized.ids(), "seeded tokenization");
+        languages.insert(example.language());
+        assert!(example.tokens() <= 128 && example.entities.len() >= 2);
         for (entity, spans) in example.document.entities.iter().zip(&example.entities) {
             for (raw, tokens) in entity.mentions.iter().zip(spans) {
                 let back = tokens_to_raw(example.tokenized.tokens(), *tokens);
-                assert!(back.start() <= raw.start() && back.end() >= raw.end(), "{}: {raw} → {back}", example.document.id);
-                assert!(text.is_char_boundary(back.start()) && text.is_char_boundary(back.end()));
+                assert!(back.start() <= raw.start() && back.end() >= raw.end());
+                assert!(example.document.text.get(back.start()..back.end()).is_some(), "UTF-8 source span");
             }
         }
-        for relation in &example.document.relations {
-            assert!(text.get(relation.evidence.start()..relation.evidence.end()).is_some());
-            *labels.entry(relation.label.clone()).or_insert(0usize) += 1;
+        let production = example.production_example("grounding", &ontology);
+        assert_eq!(production.record.source, SYNTHETIC_SOURCE, "fixtures never borrow released-corpus annotation rules");
+        assert_eq!(production.record.text, example.document.text);
+        assert_eq!(production.entities, example.entities);
+        assert_eq!(production.tokenized.ids(), example.tokenized.ids());
+        let pairs: BTreeSet<_> = production.candidate_pairs.iter().copied().collect();
+        assert_eq!(pairs.len(), example.candidate_count());
+        assert_eq!(pairs.len(), production.candidate_pairs.len(), "no duplicate ordered pairs");
+        assert_eq!(production.record.relations.len(), pairs.len(), "every candidate explicitly rated");
+        assert_eq!(production.gold.len(), pairs.len());
+        for ((record, &(subject, object)), gold) in production.record.relations.iter()
+            .zip(&production.candidate_pairs).zip(&production.gold) {
+            assert!(subject != object && subject < example.entities.len() && object < example.entities.len());
+            assert_eq!((record.subject, record.object), (subject, object));
+            assert_eq!((gold.row, gold.document, gold.subject, gold.object), (0, 0, subject, object));
+            assert_eq!(ontology.labels[gold.label], record.label);
+            match example.document.relations.iter().find(|relation| (relation.subject, relation.object) == (subject, object)) {
+                Some(relation) => {
+                    *labels.entry(relation.label.clone()).or_insert(0usize) += 1;
+                    assert_eq!(record.label, relation.label);
+                    assert_eq!(record.evidence.len(), 1);
+                    let evidence = &record.evidence[0];
+                    assert_eq!((evidence.start, evidence.end), (relation.evidence.start(), relation.evidence.end()));
+                    assert_eq!(production.record.text.get(evidence.start..evidence.end), Some(evidence.text.as_str()));
+                    assert!(gold.evidence.is_some());
+                }
+                None => {
+                    assert_eq!(gold.label, ontology.no_relation_index().unwrap());
+                    assert!(gold.evidence.is_none() && record.evidence.is_empty());
+                    assert!(record.evidence_granularity.is_none());
+                }
+            }
+        }
+        for entity in &production.record.entities {
+            for mention in &entity.mentions {
+                assert_eq!(production.record.text.get(mention.start..mention.end), Some(mention.text.as_str()));
+            }
         }
     }
-    println!("gold relation counts: {labels:?}");
-    assert_eq!(labels.len(), 4, "every relation label occurs");
+    assert_eq!(labels.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"]));
+    assert_eq!(languages.len(), 6, "all source scripts exercise grounding");
+}
 
-    let stats: Vec<DocumentStats> = corpus
-        .iter()
-        .map(|e| DocumentStats { language: e.language(), tokens: e.tokens(), candidates: e.candidate_count() })
-        .collect();
-    let config = SamplingConfig::new();
-    let batch = 4;
-    let mut batcher = BucketBatcher::new(&stats, &config, batch);
-    let target: BTreeMap<Language, f64> = batcher.sampler().target().into_iter().collect();
-
-    // The target follows q_l ∝ p_l^(1/T) from the corpus shares.
-    let total = stats.len() as f64;
-    let raw: BTreeMap<Language, f64> = Language::ALL
-        .iter()
-        .map(|&l| (l, (stats.iter().filter(|s| s.language == l).count() as f64 / total).powf(1.0 / config.language_temperature)))
-        .collect();
-    let sum: f64 = raw.values().sum();
-    for (language, q) in &target {
-        assert!((q - raw[language] / sum).abs() < 1e-12, "{language}: target {q}");
-    }
-
-    let mut rng = StdRng::seed_from_u64(9);
-    let mut counts: BTreeMap<Language, usize> = BTreeMap::new();
-    let (mut pure, mut batches, mut emitted) = (0usize, 0usize, 0usize);
-    let mut padding = 0usize;
-    let (mut packed_rows, mut packed_padding) = (0usize, 0usize);
-    const PACKED_ROW: usize = 256;
-    for _ in 0..4000 {
-        let rows = batcher.next_batch(&mut rng);
-        assert_eq!(rows.len(), batch);
-        let keys: Vec<BucketKey> = rows.iter().map(|&row| batcher.key(row)).collect();
-        if keys.iter().all(|key| *key == keys[0]) {
-            pure += 1;
+#[test]
+fn current_packing_preserves_sources_pairs_and_document_boundaries_cpu() {
+    let (tokenizer, _) = SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
+    let ontology = OntologyConfig::synthetic();
+    let examples = generate_corpus("packing", 11, 32, 128, &tokenizer, &ontology).unwrap();
+    let lengths: Vec<_> = examples.iter().map(|example| example.tokens()).collect();
+    let candidates: Vec<_> = examples.iter().map(|example| example.candidate_count()).collect();
+    let limits = MicrobatchLimits {row_tokens:256,row_slots:512,max_padded_tokens:2048,
+        max_padded_slots:4096,length_bucket:32,max_document_tokens:256};
+    let device = burn::prelude::Device::ndarray();
+    for plans in [plan_microbatches(&lengths, &candidates, &limits).unwrap(),
+        plan_query_microbatches(&lengths, &candidates, &limits).unwrap()] {
+        let mut seen = Vec::new();
+        let mut shared_row = false;
+        for plan in plans {
+            let rows: Vec<Vec<DocumentInput<'_>>> = plan.placement.iter().map(|row| row.iter().map(|&index| {
+                seen.push(index);
+                DocumentInput {ids:examples[index].tokenized.ids(),entities:&examples[index].entities}
+            }).collect()).collect();
+            let batch = BatchInputs::new(&rows, plan.tokens, 0, &device).unwrap();
+            let mut slots = 0;
+            for (row, documents) in plan.placement.iter().enumerate() {
+                shared_row |= documents.len() > 1;
+                let used: usize = documents.iter().map(|&index| lengths[index]).sum();
+                assert!(used <= limits.row_tokens && used <= plan.tokens);
+                let mut first = 0;
+                for (document, &index) in documents.iter().enumerate() {
+                    let ids = &batch.host_ids[row*plan.tokens+first..row*plan.tokens+first+lengths[index]];
+                    assert!(ids.iter().zip(examples[index].tokenized.ids()).all(|(&actual,&expected)| actual == expected as i32));
+                    assert_eq!(batch.plan.rows()[row].iter().filter(|slot|slot.document == document).count(), candidates[index]);
+                    slots += candidates[index];
+                    first += lengths[index];
+                }
+                assert!(batch.host_ids[row*plan.tokens+used..(row+1)*plan.tokens].iter().all(|&id|id == 0));
+            }
+            assert_eq!(batch.plan.slot_count(), slots, "packing preserves every candidate, not only positive labels");
+            assert!(plan.placement.len()*plan.tokens <= limits.max_padded_tokens);
+            assert!(plan.placement.len()*plan.slots_per_row <= limits.max_padded_slots);
         }
-        let longest = rows.iter().map(|&row| stats[row].tokens).max().unwrap();
-        let length = padded_length(longest, config.length_bucket, MAX_TOKENS);
-        assert!(length >= longest && length <= MAX_TOKENS && (length % config.length_bucket == 0 || length == MAX_TOKENS));
-        padding += rows.iter().map(|&row| length - stats[row].tokens).sum::<usize>();
-        let lengths: Vec<usize> = rows.iter().map(|&row| stats[row].tokens).collect();
-        let placement = place_documents(&lengths, PACKED_ROW, true);
-        let mut placed: Vec<usize> = placement.iter().flatten().copied().collect();
-        placed.sort_unstable();
-        assert_eq!(placed, (0..batch).collect::<Vec<_>>(), "every document placed exactly once");
-        let used: Vec<usize> = placement.iter().map(|row| row.iter().map(|&i| lengths[i]).sum()).collect();
-        assert!(used.iter().all(|&u| u <= PACKED_ROW));
-        let packed_length = padded_length(*used.iter().max().unwrap(), config.length_bucket, PACKED_ROW);
-        packed_rows += placement.len();
-        packed_padding += used.iter().map(|&u| packed_length - u).sum::<usize>();
-        assert_eq!(place_documents(&lengths, PACKED_ROW, false).len(), batch, "no packing: one row each");
-        for &row in &rows {
-            *counts.entry(stats[row].language).or_default() += 1;
-        }
-        batches += 1;
-        emitted += rows.len();
+        seen.sort_unstable();
+        assert_eq!(seen, (0..examples.len()).collect::<Vec<_>>(), "every source exactly once");
+        assert!(shared_row, "fixture must exercise packed document boundaries");
     }
-    println!("language   target   emitted");
-    for (language, q) in &target {
-        let share = counts.get(language).copied().unwrap_or(0) as f64 / emitted as f64;
-        println!("{language:<9}  {q:.4}   {share:.4}");
-        assert!((share - q).abs() < 0.015, "{language}: emitted share {share:.4} vs target {q:.4}");
+}
+
+#[test]
+fn padding_rounding_never_truncates_source_cpu() {
+    for (longest, bucket, maximum, expected) in [(33,32,128,64),(127,32,127,127),(129,32,128,129),
+        (17,0,128,17),(usize::MAX,32,usize::MAX,usize::MAX)] {
+        assert_eq!(padded_length(longest,bucket,maximum), expected);
     }
-    let purity = pure as f64 / batches as f64;
-    println!("bucket-pure batches: {purity:.3}; mean padding per row: {:.1} tokens", padding as f64 / emitted as f64);
-    println!(
-        "packed into rows of {PACKED_ROW}: {:.2} rows per batch of {batch}, padding {:.1} tokens per document \
-         (one per row: {:.1})",
-        packed_rows as f64 / batches as f64,
-        packed_padding as f64 / emitted as f64,
-        padding as f64 / emitted as f64
-    );
-    assert!(packed_rows < batches * batch, "packing never shared a row");
-    assert!(purity > 0.8, "only {purity:.3} of batches share one (length, candidate) bucket");
 }

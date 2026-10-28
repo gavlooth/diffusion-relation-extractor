@@ -1,6 +1,6 @@
-# Tokenizer and source offsets — reference note (gate G2; milestones M1, M2)
+# Tokenizer and source offsets
 
-Crate: `crates/dre-text` (no Burn dependency). Spec: §0.1, §1.1, §6.1, §6.6, §9, §15.1 items 1–2, §15.2.
+Crate: `crates/dre-text` (no Burn dependency); native source-byte alignment.
 
 ## Sources read
 
@@ -15,7 +15,7 @@ Crate: `crates/dre-text` (no Burn dependency). Spec: §0.1, §1.1, §6.1, §6.6,
 Files checked in the vendored 0.2.1 sources: `src/sentencepiece_processor.cc` (`PopulateSentencePieceText`,
 `Decode`), `src/sentencepiece_model.proto` (field numbers used by the contract check).
 
-## Gate G2 answers
+## Runtime and trainer
 
 1. **Binding.** `sentencepiece` 0.14.0 with feature `static` builds the vendored SentencePiece 0.2.1 C++ library
    with cmake (no system `libsentencepiece` is installed here). `encode` returns `PieceWithId { piece, id, span }`
@@ -73,7 +73,7 @@ LD_LIBRARY_PATH=$OUT/lib ../../target/release/train_tokenizer --spm-train $OUT/b
 UTF-8 bytes, one type byte (proto `Type` value). `model_sha256` is the sha256 of the exact `.model` file. Loading
 through a config refuses a mismatch of either, of the vocab size, or of the special-token ids.
 
-## Load-time contract (spec §1.1, §15.2)
+## Load-time contract
 
 `SentencePieceTokenizer::from_model_bytes` reads `ModelProto` and refuses the model, listing every violation, unless:
 `trainer_spec.model_type == UNIGRAM`, `trainer_spec.byte_fallback == true`, `normalizer_spec.name == "identity"`
@@ -83,13 +83,13 @@ denormalizer character map, and exactly 256 `BYTE` pieces. Proto2 defaults are a
 `tokenizer_contract_refusals` patches each property into the fixture model (protobuf merge of an appended message)
 and checks each is refused with exactly one violation.
 
-## Offsets: raw ↔ NFC ↔ tokens (M1 map)
+## Offsets: raw ↔ NFC ↔ tokens
 
-Pipeline (spec §9): `SourceText` (owned bytes + sha256) → `normalize_nfc` → `SentencePieceTokenizer::encode`.
+Pipeline: `SourceText` (owned bytes + sha256) → `normalize_nfc` → `SentencePieceTokenizer::encode`.
 SentencePiece runs with the identity rule on the NFC text, so its piece spans are NFC byte offsets; each is mapped
 to raw bytes through the alignment map (`TokenOffsets { normalized, raw, raw_widened }`).
 
-Alignment map (`normalization_offsets.rs`), as PLAN M1 specifies:
+Alignment map (`normalization_offsets.rs`):
 
 - The raw text is cut before every character with canonical combining class 0 and `NFC_Quick_Check=Yes`; each
   segment is normalized on its own. `nfc_alignment` checks on 3000 random strings (combining marks, ZWJ, emoji
@@ -131,8 +131,9 @@ share, Han 0.618, the rare-script line 0.811. These numbers describe the tiny fi
 
 ## Adaptations and discrepancies
 
-- **Fixture vs production vocabulary.** Spec vocab 131072 waits for the D3 corpus; the fixture uses V=4099 with
-  the same flags (PLAN D3).
+- **Fixture versus production vocabulary.** The fixture uses4099 IDs with the
+  same flags; the completed production model has131072 IDs and pinned hashes in
+  [the corpus record](../tokenizer_corpus.md#produced-artifact-and-exercised-checks).
 - **Special tokens** are implemented as unknown (`<unk>`) and control symbols (`<bos> <eos> <pad> <doc>`), never
   user-defined symbols (see above). The spec lists names only.
 - **Decode of literal U+2581** is lossy (SentencePiece whitespace escaping); handled by never using decode for

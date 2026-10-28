@@ -1,5 +1,8 @@
-//! EXP-004 diagnostic timings. Actual output handles are checked without host tensor readback.
-//! Synchronization changes fusion, so these records attribute cost, not production throughput.
+//! Current native training and failure-replay attribution over actual output handles.
+//! `production_loop`, `production_query` and `production_learned_heads` use these callbacks.
+//! Synchronization changes fusion, so records attribute cost, not production throughput.
+//! Existing `exp004_profile*` wire names are consumed by `scripts/exp004_profile.py`;
+//! they do not select a model generation or a second objective.
 use burn::{module::{Module, ModuleVisitor, Param}, optim::GradientsParams, prelude::*};
 use serde::Serialize;
 use serde_json::json;
@@ -57,7 +60,7 @@ pub(super) struct Buffers(Vec<CubeTensor>);
 impl Buffers {
     pub fn push<const D: usize>(&mut self, tensor: Tensor<D>) {
         let tensor = tensor.inner().try_into_primitive::<FusedBackend>()
-            .expect("EXP-004 profiling requires the fused Cube backend");
+            .expect("native training profiling requires the fused Cube backend");
         self.0.push(tensor.client.clone().resolve_tensor_float::<CubeBackend>(tensor));
     }
     pub fn gradients(&mut self, model: &impl Module, gradients: &GradientsParams) {
@@ -69,7 +72,7 @@ impl Buffers {
     fn synchronize(&self) {
         if let Some(first) = self.0.first() {
             burn::cubecl::future::block_on(first.client.sync_buffers(self.0.iter().map(|tensor| &tensor.handle)))
-                .unwrap_or_else(|error|panic!("EXP-004 profile output buffers: {error}"));
+                .unwrap_or_else(|error|panic!("native training profile output buffers: {error}"));
         }
     }
 }
@@ -125,7 +128,7 @@ mod tests {
     use super::Context;
 
     #[test]
-    fn exp004_profile_context_preserves_learned_head_counts() {
+    fn native_profile_context_preserves_learned_head_counts() {
         for (pairs, supervised) in [(123, 45), (0, 0)] {
             let value = serde_json::to_value(Context {
                 pairs: Some(pairs), supervised: Some(supervised), ..Default::default()

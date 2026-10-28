@@ -1,4 +1,4 @@
-//! `backbone_contract`: corrected 15-stage schedule, 16 persistent relay slots, 3 Lngram, 3 SwiGLU, no extra FFN,
+//! `backbone_contract`: native twenty-block schedule, 16 relay slots, 3 Lngram, 4 SwiGLU, no extra FFN,
 //! four-stream oHC, source-only banks and parameter subtotals.
 
 use burn::prelude::*;
@@ -21,24 +21,24 @@ fn backbone_contract_default_encoder() {
     let d = 512;
 
     // Stage count and schedule.
-    assert_eq!(backbone.stages.len(), 15);
+    assert_eq!(backbone.stages.len(), 20);
     let letters: String = backbone.schedule().iter().map(|kind| kind.letter()).collect();
-    assert_eq!(letters, "LWNKFHWNKFHWNKF");
+    assert_eq!(letters, "LWNKFHWNKFKHHWNKFKHF");
 
     // Module counts on the built module tree (independent of the schedule list).
     for (type_name, count) in [
         ("Lngram", 3),
-        ("SwiGlu", 3),
-        ("SwiGluStage", 3),
+        ("SwiGlu", 4),
+        ("SwiGluStage", 4),
         ("LocalAttention", 1),
-        ("LocalGlobalRelayAttention", 2),
+        ("LocalGlobalRelayAttention", 4),
         ("WaveletDyn", 3),
-        ("BidirKronHola", 3),
-        ("OhcStage", 15),
+        ("BidirKronHola", 5),
+        ("OhcStage", 20),
         ("OhcReadout", 2),
         ("StreamInit", 1),
         ("RelayStreamInit", 1),
-        ("BackboneStage", 15),
+        ("BackboneStage", 20),
     ] {
         assert_eq!(module_count(&encoder, type_name), count, "count_modules({type_name})");
     }
@@ -48,7 +48,7 @@ fn backbone_contract_default_encoder() {
         assert_eq!(stage.ohc.d_model, d);
     }
 
-    // No hidden FFN: outside the three SwiGLU stages no parameter has the d_ff = 1024 axis.
+    // No hidden FFN outside the four SwiGLU stages.
     let d_ff = config.backbone.swiglu.d_ff;
     let shapes = parameter_shapes(&encoder);
     for parameter in &shapes {
@@ -71,7 +71,7 @@ fn backbone_contract_default_encoder() {
         }
     }
 
-    // Forward at small T: 4 streams of width 512 after every stage, banks after stages 5 and 15.
+    // Forward at small T: four streams of width512 and banks after blocks5 and20.
     let mut rng = Rng(31);
     let (batch, tokens) = (2, 24);
     let layout = layout(vec![vec![10, 9], vec![16]], tokens, &device);
@@ -84,7 +84,7 @@ fn backbone_contract_default_encoder() {
             kept.push(streams.clone());
         }
     });
-    let expected: Vec<(usize, [usize; 4])> = (0..=15).map(|index| (index, [batch, tokens, STREAMS, d])).collect();
+    let expected: Vec<(usize, [usize; 4])> = (0..=20).map(|index| (index, [batch, tokens, STREAMS, d])).collect();
     assert_eq!(observed, expected);
     assert_eq!(output.h_early.dims(), [batch, tokens, d]);
     assert_eq!(output.h_final.dims(), [batch, tokens, d]);
@@ -95,7 +95,7 @@ fn backbone_contract_default_encoder() {
     let readout_early = |streams: &Tensor<4>| host(backbone.early_readout.readout(streams.clone()));
     assert_close("H_early = readout after stage 5", &h_early, &readout_early(&kept[1]), 1.0);
     assert_close(
-        "H_final = readout after stage 15",
+        "H_final = readout after stage 20",
         &h_final,
         &host(backbone.final_readout.readout(kept[3].clone())),
         1.0,
@@ -139,13 +139,13 @@ fn actual_backbone_hybrid_stages_preserve_relays_and_propagate_two_hop_gradients
     let mut streams = stage_six_streams.clone().detach();
     let captured_relay = relay_after_six.clone().detach().require_grad();
     let mut relays = captured_relay.clone();
-    for stage in &backbone.stages[6..10] {
+    for stage in &backbone.stages[6..11] {
         let previous = relays.clone().into_data().try_to_vec::<f32>().unwrap();
         (streams, relays) = stage.forward_with_relays(streams, relays, &layout);
         let current = relays.clone().into_data().try_to_vec::<f32>().unwrap();
-        assert_eq!(current, previous, "stages 7–10 must preserve relay state exactly");
+        assert_eq!(current, previous, "stages 7–11 must preserve relay state exactly");
     }
-    let (streams, _) = backbone.stages[10].forward_with_relays(streams, relays, &layout);
+    let (streams, _) = backbone.stages[11].forward_with_relays(streams, relays, &layout);
     let stream_weights = Tensor::<4>::from_data(
         TensorData::new(
             (0..tokens * STREAMS * 512).map(|i| ((i * 7 + 11) as f32 * 0.0031).cos()).collect(),
@@ -154,27 +154,27 @@ fn actual_backbone_hybrid_stages_preserve_relays_and_propagate_two_hop_gradients
         &device,
     );
     // A relay-output loss could reach the captured state through the sidecar's residual
-    // path even if stage 11 stopped reading relays into source outputs.
+    // path even if stage12 stopped reading relays into source outputs.
     let state_gradients = (streams * stream_weights.clone()).sum().backward();
     device.sync().unwrap();
     let state_gradient = captured_relay.grad(&state_gradients)
-        .expect("stage-11 source-only loss reaches the detached stage-6 relay state");
+        .expect("stage-12 source-only loss reaches the detached stage-6 relay state");
     let state_gradient = state_gradient.into_data().try_to_vec::<f32>().unwrap();
     assert!(state_gradient.iter().all(|value| value.is_finite()), "stage-6 relay gradient is finite");
-    assert!(state_gradient.iter().any(|value| value.abs() > 1e-10), "stage-11 source outputs depend on stage-6 relays");
+    assert!(state_gradient.iter().any(|value| value.abs() > 1e-10), "stage-12 source outputs depend on stage-6 relays");
 
     // Cut the stage-6 source path in this branch too: initialization gradients must
     // travel through the preserved relay graph, not stage-6 source outputs.
     let mut init_streams = stage_six_streams.detach();
     let mut init_relays = relay_after_six;
-    for stage in &backbone.stages[6..10] {
+    for stage in &backbone.stages[6..11] {
         (init_streams, init_relays) = stage.forward_with_relays(init_streams, init_relays, &layout);
     }
-    let (init_streams, _) = backbone.stages[10].forward_with_relays(init_streams, init_relays, &layout);
+    let (init_streams, _) = backbone.stages[11].forward_with_relays(init_streams, init_relays, &layout);
     let init_gradients = (init_streams * stream_weights).sum().backward();
     device.sync().unwrap();
     let initialization_gradient = backbone.relay_init.relay_vectors.val().grad(&init_gradients)
-        .expect("stage-11 source-only loss reaches learned relay initialization through the relay sidecar");
+        .expect("stage-12 source-only loss reaches learned relay initialization through the relay sidecar");
     let initialization_gradient = initialization_gradient.into_data().try_to_vec::<f32>().unwrap();
     assert!(initialization_gradient.iter().all(|value| value.is_finite()), "relay initialization gradient is finite");
     assert!(initialization_gradient.iter().any(|value| value.abs() > 1e-10), "source-only loss trains relay initialization");
@@ -195,14 +195,14 @@ fn backbone_contract_spec_parameter_subtotals() {
     assert_eq!(embedding, 131072 * 256 + 256 * 512, "factorized vocabulary table + projection (33.69M)");
 
     let swiglu = counts.operator_total(OperatorKind::SwiGlu);
-    assert_eq!(swiglu, 3 * 3 * 512 * 1024, "three SwiGLUs (4.72M)");
+    assert_eq!(swiglu, 3 * 512 * (3 * 1024 + 2048), "three F1024 and terminal F2048");
 
     let attention = sum(&|path| path.contains(".operator.LocalAttention.") && path.ends_with(".weight"));
     assert_eq!(attention, 4 * 512 * 512, "stage-1 local projections");
     assert_eq!(counts.operator_total(OperatorKind::LocalAttention), attention + 4 * 512, "plus projection biases");
     let relay_attention = sum(&|path| path.contains(".operator.LocalGlobalRelaySparse.") && path.ends_with(".weight"));
-    assert_eq!(relay_attention, (8 + 6) * 512 * 512, "intermediate full hybrid plus terminal source-only hybrid");
-    assert_eq!(counts.operator_total(OperatorKind::LocalGlobalRelaySparse), relay_attention + (8 + 6) * 512, "plus projection biases");
+    assert_eq!(relay_attention, (3 * 8 + 6) * 512 * 512, "three full hybrids plus terminal source-only hybrid");
+    assert_eq!(counts.operator_total(OperatorKind::LocalGlobalRelaySparse), relay_attention + (3 * 8 + 6) * 512, "plus projection biases");
 
     let wavelet = sum(&|path| path.contains(".operator.Wavelet.") && path.ends_with(".weight"));
     assert_eq!(wavelet, 3 * (3 * 512 * 512 + 5 * 8 * 512), "three WNet-Dyn projections/gates (2.42M)");
@@ -214,11 +214,8 @@ fn backbone_contract_spec_parameter_subtotals() {
     let discretizers = sum(&|path| path.contains(".operator.Lngram.discretizer.weight"));
     assert_eq!(discretizers, 3 * 512 * 256, "three Lngram discretizers (0.39M)");
 
-    // The denoiser's two global cross-attentions remain separate from encoder relay attention.
+    // Independent component formulas above cover the native serialized modules.
     let known = embedding + swiglu + attention + relay_attention + counts.relay_init + wavelet + tables + discretizers;
-    let global_reads = 2 * 4 * 512 * 512;
-    assert_eq!(known + global_reads, 54_730_752);
-    assert_eq!(((known + global_reads) as f64 / 1e4).round() / 100.0, 54.73);
 
     print!("{counts}");
     println!("spec §12.1 known subtotal inside the encoder: {known}");

@@ -303,17 +303,6 @@ pub(crate) struct PointerStepFeatures {
 }
 
 impl AnnotationDenoiser {
-    /// Extend only the learned horizon, preserving the original embedding ID and rows.
-    pub fn grow_a4_rounds(mut self)->Self {
-        assert_eq!(self.max_refinement_steps,8,"round growth requires an A4 denoiser");
-        let value=self.step_embedding.weight.val();
-        let last=value.clone().slice([7..8]);
-        self.step_embedding.weight=Param::initialized(self.step_embedding.weight.id,
-            Tensor::cat(vec![value,last.clone(),last],0).detach()).set_require_grad(true);
-        self.max_refinement_steps=10;
-        self
-    }
-
     pub fn labels(&self) -> usize {
         self.labels
     }

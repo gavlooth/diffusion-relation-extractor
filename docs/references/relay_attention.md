@@ -1,55 +1,75 @@
-# Relay attention reference note
+# Native relay attention
 
-## Published foundations
+## Sources and adaptation
 
-- Iz Beltagy, Matthew E. Peters, and Arman Cohan, [*Longformer: The Long-Document Transformer*](https://arxiv.org/abs/2004.05150) (2020). The relevant precedent is sliding-window attention combined with global connectivity while keeping attention work linear in source length for a fixed window/global set.
-- Joshua Ainslie et al., [*ETC: Encoding Long and Structured Inputs in Transformers*](https://aclanthology.org/2020.emnlp-main.19/) (EMNLP 2020). The relevant precedent is an added global-token bank, with global-local interactions distinct from source tokens.
-- Hugging Face Transformers Longformer implementation, [`modeling_longformer.py`](https://github.com/huggingface/transformers/blob/59eed1a6ba3566d5d4e8bec23bc1a21bfbda3e84/src/transformers/models/longformer/modeling_longformer.py), commit `59eed1a6ba3566d5d4e8bec23bc1a21bfbda3e84` (2026-09-17). This is an immutable implementation reference for sliding-window/global attention behavior and separate projections. It designates source positions as global; this project does not adopt that API.
-- Manzil Zaheer et al., [*Big Bird: Transformers for Longer Sequences*](https://arxiv.org/abs/2007.14062) (2020), is contextual comparison only. Random attention blocks and token-selection approximations are not part of this design.
+- [Longformer](https://arxiv.org/abs/2004.05150): local windows plus global connectivity.
+- [ETC](https://aclanthology.org/2020.emnlp-main.19/): global-token roles distinct from source positions.
+- [Pinned Longformer implementation](https://github.com/huggingface/transformers/blob/59eed1a6ba3566d5d4e8bec23bc1a21bfbda3e84/src/transformers/models/longformer/modeling_longformer.py): separate projection/masking reference.
 
-## Project-specific adaptation
+The16-slot persistent four-stream sidecar, stage allocation, oHC writes and
+terminal source-only consumer are extraction adaptations, not a faithful
+reproduction or promise of exact arbitrary distant-token retrieval.
 
-The [relay equations](../SPEC_v1_3_correction.md) are a project-specific adaptation,
-not a faithful reproduction of one reference. Native A5 uses H6/H12/H13/H19.
-Each uses separate source Q/K/V/O and relay K/V, eight heads x64 and16 document-local
-relays; intermediate H also has relay Q/O. Source queries normalize once over
-their inclusive radius128 window plus relays. Intermediate relay queries normalize
-once over all valid own-document source positions plus relays. Both branches read
-the same pre-stage state, never that stage's newly updated relay output.
+## State and equation
 
-Relays are an oHC sidecar `[number_of_documents,16,4,512]`; the flattened document index follows row order, then document order within packed rows. Packed examples never share relay state or source keys. Padding is excluded from source-key sets. Source positions and relays have separate learned projections; relays do not receive source RoPE positions or source offsets (relay Q/K are unrotated, as in earlier checkpoints). Their vectors cannot be span, evidence, or pointer candidates.
+Native A5 is `LWNKFHWNKFKHHWNKFKHF`. Source streams are `[B,T,4,512]`; relays
+are `[N_doc,16,4,512]`, indexed independently per packed document. L1 is local-only;
+H6/12/13 update source and relays synchronously. H19 reads source/relay K/V for
+source output but has no relay Q/O/update. Non-H stages pass relay state through.
+Relays have neither raw source offsets nor source RoPE positions and cannot be
+pointer, evidence or span targets.
 
-The terminal native A5 hybrid (block19) is source-only: its relay Q/O linears, relay-query read,
-relay-output projection and oHC relay write do not exist/run. Relay K/V remain fully task-connected through
-the source output. The sidecar returned after this stage is its unchanged input, the last state consumed by
-source attention, not a new supervised output. This removes `2·(512²+512)=525312` task-unused parameters
-without an auxiliary loss or an extra synchronous pass. `LocalGlobalRelayAttention::forward` returns
-`(source_output, Option<relay_update>)`; `None` means the architecture has no later relay-update consumer.
-Native configuration selects this from the actual last hybrid position, not a legacy-math runtime switch.
+For source query i, `W(i)` is its own-document inclusive±128 window; G is its16
+own-document relays. Source i reads `W(i) union G`. Intermediate relay queries
+read all valid own-document source positions and G. Both branches consume the
+same pre-stage state: no same-stage source→relay→source shortcut.
 
-Native record loading is not migration. The explicit v9 importer intentionally
-drops obsolete terminal `relay_query`/`relay_output` weights, biases and optimizer
-state; the six retained projections and source-bank contracts remain.
+Independent source Q/K/V/O and relay K/V (plus nonterminal relay Q/O) use8 heads
+of width64. For each allowed row:
 
-Intermediate relay queries run as one read batched over documents, with scores of shape `[D_exec,H,16,T_physical+16]`. `D_exec` is the execution document axis, including padded documents. Each document's source rows are gathered with `layout.document_rows` and masked by `layout.document_outside`, and each document sees only its own16 relay keys. Padded documents are masked by `document_valid`, so their relay projection outputs and gradients are zero. The source-window kernels are unchanged; the wrapper reuses prebuilt `document_id`, rows, start and end metadata. Terminal hybrids omit this entire relay-query branch.
+`Y_i = concat_heads(sum_j softmax_j(q_i^T k_j/sqrt(64)+mask_ij) v_j) W_O`.
 
-Mask layout fix (EXP-004): the private `relay_outside_mask` (called by `relay_read`) builds the document and relay base mask and then passes it to the new shared helper `materialized_attention_mask(mask, full_shape)` (`pub(crate)` in `relay.rs`), which expands it to the logical `[D, H, 16, T + 16]` boolean shape, flattens it to one dimension and restores the shape, so the full mask is materialized once in memory; the CubeCL reshape takes the recompute path for the `[K, 0, 0, 1]` broadcast strides. The test and timing callers that pass a generic mask (`relay_tests.rs`, two dense oracles; `tests.rs`, `dense_run`) now use the same helper; masks that were already dense only needed view changes. Before the fix the mask kept its broadcast (stride-0) layout: in a small GPU fixture with `D = 8`, `H = 8`, 16 relays and `T = 48` the old mask had 512 bytes of physical storage for 65,536 logical boolean elements. The main agent's CUDA memory-sanitizer run on the old code reported 2,241 errors, reading up to 231 bytes past a 512-byte allocation (reported by the main agent, not re-run here). No vendored code, kernel, weight or attention math changed. The new CUDA test checks the production helper's physical strides and storage bytes before attention, without running an unsafe broadcast baseline on the GPU. After the fix the two CPU tests passed (`runs/exp/exp004-heads-20261019/cpu-index-debug.json`) and the CUDA test passed under `compute-sanitizer --tool memcheck` with 0 errors (`runs/exp/exp004-heads-20261019/materialized-mask-probe.json`). Tests: `exp004_relay_mask_materializes_broadcast_layout_and_preserves_all_logical_values_cpu`, `exp004_eight_head_relay_read_matches_independent_dense_mask_values_and_gradients_cpu` and the CUDA test `exp004_cuda_production_relay_dense_mask_storage_and_attention_match_independent_oracle`, all in `relay_batch_tests.rs`.
+Window and relay keys share **one softmax**, never two normalized outputs added
+together. Padding/foreign documents are excluded before normalization. Each
+nonterminal branch enters its own oHC write `X_next=QX+gamma*b*f^T`, sharing the
+stage controller parameters. Orthogonality applies to Q alone, not the additive
+write. Terminal returned relay state is its unchanged input.
 
-The execution document axis is global: it flattens the real documents of all physical rows (`DocumentLayout::document_count`) and is padded to the next power of two (`document_capacity`, `with_document_padding`). Appended empty batch rows are not documents, and padded documents have the empty token range `T..T-1`. The cached `BatchLayout` holds per-token document-local positions (`position_ids = t - doc_start`), document IDs and per-document rows, start, end, validity and outside masks. The encoder's relay bank is initialized at `D_exec` with padded documents filled with zero; no parameters or stages are added. The denoiser's `SparseGlobalAttention1/2` banks stay source-only over `T` and have no relay axis.
+## Layout and complexity
 
-The local-plus-relay source softmax is one normalization, not an addition of separately normalized outputs. Production score storage stays proportional to `T(257+16)+16(T+16)` per document/head at intermediate hybrids; terminal hybrids omit the second term. No stage materializes `[B,8,T,T]`. Non-hybrid blocks pass relay state through unchanged; intermediate hybrids update it synchronously and the terminal hybrid only reads it. The relay bank is complementary to, and does not replace, the denoiser's two exact source-position retrieval modules.
+Intermediate score work is `T*(257+16)+16*(T+16)` per document/head, linear in T
+for fixed radius/relay count. Terminal H omits the relay-query term. Production
+does not allocate source `[B,8,T,T]`; dense masked short-sequence implementations
+are independent oracles only. Neither relays nor HOLA replace the denoiser's two
+exact all-source reads over banks after5/20.
 
-Custom backward kernels read upstream gradients through their tensor strides and write relay-key/value gradients through the allocated output strides. Relay-key backward workgroups are spread across both X and Y dispatch dimensions. Numerical coverage includes eight-head transposed source/relay tensors with nonuniform transposed upstream gradients; the encoder contract test runs actual stages 6–11 and checks relay identity through stages 7–10 plus stage-11 gradients to stage-6 relay state and learned initialization.
-The encoder gradient regression uses source-only stage-11 objectives, with stage-6 source streams detached in both branches. One branch captures a detached stage-6 relay leaf; the other retains the relay graph back to learned initialization. Both require finite, nonzero gradients, so a direct final-relay residual loss cannot satisfy the test when relay-to-source gradients are disconnected. Distant forward communication is covered separately by the relay-stage-pair two-hop test.
-Relay dispatches use the same device-aware X/Y grid split as local attention. All source and relay kernels flatten the grid and uniformly terminate excess groups before metadata access; the 512-document backward oracle checks every relay-gradient element, including the final element. An injected-X regression verifies the observed split geometry and compares hybrid source forward and backward results with the oracle.
+Relay queries batch over execution documents with logical scores
+`[D_exec,8,16,T_physical+16]`. Document row/start/end/valid/outside metadata masks
+foreign source and padded documents. The execution axis flattens real documents,
+then pads capacity; appended empty physical rows are not documents. Document-local
+source positions restart RoPE; relay Q/K are unrotated. Padded relay outputs and
+parameter/input gradients are zero.
 
-CPU tests in `crates/dre-attention/src/relay_batch_tests.rs` compare the batched relay read with the earlier per-document computation: `exp004_batched_relay_read_matches_legacy_values_and_gradients_cpu` (values and gradients), `exp004_relay_batch_padding_preserves_values_leaf_and_parameter_gradients_cpu` (a `B4/D8` padded layout against `B2/D3`: values, source and relay leaf gradients, and gradients of all eight projection weights and biases) and `exp004_document_position_gather_matches_legacy_rotary_and_f64_cpu` (the shared rotary gather, see `local_attention.md`). The per-document CPU references exist only in tests; the production CubeCL kernels are unchanged.
+Materialize the full boolean attention mask before backend reads; broadcast
+stride-zero masks are not equivalent physical storage. Custom backward accesses
+actual upstream/output strides. Source/relay launch grids split work over X/Y,
+flatten coordinates and terminate excess groups before metadata/barriers.
 
-The source-only terminal regression `terminal_relay_source_only_preserves_source_values_and_gradients_cpu`
-(with an opt-in `_cuda` variant) compares actual full and terminal modules with identical six retained
-projections on packed documents/padding. Its loss uses source outputs only: values, source/relay leaf
-adjoints and every retained weight/bias adjoint agree; full-module terminal Q/O have no gradient, while
-terminal K/V and relay inputs train. It also checks the removed parameter count. Whole-encoder gradient
-coverage likewise uses only early/final source banks; it no longer adds a final-relay synthetic loss.
-These new regressions are authored, not yet integrated-verification results.
+## Numerical and consumer requirements
 
+- Compare local/hybrid forward and full VJPs with independent dense masked f64
+  references, including nonuniform transposed upstreams and packed/padded inputs.
+- Check the single window-plus-relay normalization and synchronous branches.
+- Require source-only losses to reach earlier relay state/learned initialization;
+  a final-relay auxiliary loss must not hide a disconnected relay-to-source path.
+- Compare terminal source values, source/relay adjoints and all six retained
+  projections against the independent full-module source-output reference.
+  Terminal K/V must train; absent Q/O are not parameters to restore.
+- Retain document-padding/rotary equivalence, dense mask layout, actual split-grid
+  geometry,512-document last-element backward coverage and remote two-hop checks.
+- Preserve exact stage descriptors, source-only banks and byte/token immutability.
+
+The explicit immutable v9 import drops obsolete terminal Q/O/state, retaining the
+native projections. These component requirements are not test-run, quality,
+throughput or workload-admission claims. [PLAN](../../PLAN.md#focused-verification-contract)
+defines tolerances; [precision](precision.md) defines backend arithmetic.

@@ -142,16 +142,17 @@ mod a5_identity_tests {
     use dre_relations::joint_circuit::JointGoldEvents;
 
     #[test]
-    fn a5_encoder_only_growth_preserves_diagnostic_relation_outputs_and_joint_nll_cpu() {
+    fn native_model_record_reload_preserves_relation_outputs_and_joint_nll_cpu() {
         let device=Device::ndarray();device.seed(20261028);
         let mut config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("fixture.model".into(),"a".repeat(64),32),
             crate::OntologyConfig::synthetic());
         config.encoder.backbone.lngram.routes=1;config.encoder.backbone.lngram.bits_per_route=2;config.encoder.backbone.lngram.memory_dim=2;
-        let original=config.init(&device).unwrap().valid();let mut grown=original.clone();
-        grown.encoder=original.encoder.clone().grow_a4(&config.encoder,&device).unwrap().0;
+        config.encoder.backbone=config.encoder.backbone.clone().with_shared_operator_settings();
+        let original=config.init(&device).unwrap().valid();
+        let restored=config.init(&device).unwrap().valid().load_record(original.clone().into_record());
         let layout=BatchLayout::new(dre_core::DocumentLayout::one_document_per_row(&[2],2),&device);
         let input=Tensor::<2,Int>::from_data([[1i32,2]],&device);
-        let before=original.encode(&input,&layout);let after=grown.encode(&input,&layout);
+        let before=original.encode(&input,&layout);let after=restored.encode(&input,&layout);
         let close=|left:Vec<f32>,right:Vec<f32>| {
             assert_eq!(left.len(),right.len());
             for (index,(reference,actual)) in left.into_iter().zip(right).enumerate() {
@@ -174,13 +175,13 @@ mod a5_identity_tests {
                 [Some(s[0]),Some(s[1]),Some(o[0]),Some(o[1])]
             }).collect::<Vec<_>>();
             let initial=PointerState::initial(&context,&observed).unwrap();
-            let uniforms:Vec<_>=(0..8).map(|_|Tensor::full([slots.batch,slots.slots_per_row,5],0.5,&device)).collect();
-            let actions:Vec<_>=(0..8).map(|_|Tensor::full([slots.batch,slots.slots_per_row,2],0.5,&device)).collect();
+            let uniforms:Vec<_>=(0..10).map(|_|Tensor::full([slots.batch,slots.slots_per_row,5],0.5,&device)).collect();
+            let actions:Vec<_>=(0..10).map(|_|Tensor::full([slots.batch,slots.slots_per_row,2],0.5,&device)).collect();
             let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,config.ontology.labels.len(),config.no_relation_label(),&device);
             model.denoiser.run_pointer_window_with_hooks(&plan,&pairs,&cache,&slots,&context,&domains,Some(&initial),&config.schedule(),
-                config.no_relation_label(),RefinementWindow::full(8),&uniforms,&actions,None,|_|{})
+                config.no_relation_label(),RefinementWindow::full(10),&uniforms,&actions,None,|_|{})
         };
-        let old=run(&original,before);let new=run(&grown,after);
+        let old=run(&original,before);let new=run(&restored,after);
         for (old,new) in old.rounds.iter().zip(&new.rounds) {
             close(old.output.annotations.relation.to_data().try_to_vec_as::<f32>().unwrap(),new.output.annotations.relation.to_data().try_to_vec_as::<f32>().unwrap());
             close(old.output.annotations.evidence_start.to_data().try_to_vec_as::<f32>().unwrap(),new.output.annotations.evidence_start.to_data().try_to_vec_as::<f32>().unwrap());

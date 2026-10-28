@@ -24,7 +24,7 @@ pub struct MentionBankCoverage {
     pub linked_bank:StreamCoverage,
 }
 impl MentionBankCoverage {
-    pub(super) fn from_extraction(example:&ProductionExample,extraction:&Extraction,no_relation:usize)->Option<Self>{
+    pub(crate) fn from_extraction(example:&ProductionExample,extraction:&Extraction,no_relation:usize)->Option<Self>{
         let counts=extraction.mention_bank.as_ref()?;
         let gold=example.record.entities.iter().flat_map(|entity|entity.mentions.iter().map(|mention|(mention.start,mention.end))).collect();
         let pairs=example.gold.iter().filter(|gold|gold.label!=no_relation).map(|gold|(gold.subject,gold.object)).collect();
@@ -64,7 +64,7 @@ impl MentionBankCoverage {
             head_only,retained_only,overlap,union,kept_head_only,kept_retained_only,kept_overlap,kept_union,
             linked_bank:coverage(linked)}
     }
-    pub(super) fn add(&mut self,other:&Self){
+    pub(crate) fn add(&mut self,other:&Self){
         self.documents+=other.documents;self.gold_mentions+=other.gold_mentions;self.linked_entities+=other.linked_entities;
         self.kept_linked_entities+=other.kept_linked_entities;self.capped_documents+=other.capped_documents;
         self.dropped_entities+=other.dropped_entities;self.dropped_mentions+=other.dropped_mentions;
@@ -75,7 +75,7 @@ impl MentionBankCoverage {
         self.kept_head_only.add(&other.kept_head_only);self.kept_retained_only.add(&other.kept_retained_only);
         self.kept_overlap.add(&other.kept_overlap);self.kept_union.add(&other.kept_union);
     }
-    pub(super) fn report(&self)->Value{
+    pub(crate) fn report(&self)->Value{
         json!({"counts":self,"head_only":self.head_only.report(self.gold_mentions),"retained_only":self.retained_only.report(self.gold_mentions),
             "overlap":self.overlap.report(self.gold_mentions),"union":self.union.report(self.gold_mentions),"linked_bank":self.linked_bank.report(self.gold_mentions),
             "kept_head_only":self.kept_head_only.report(self.gold_mentions),"kept_retained_only":self.kept_retained_only.report(self.gold_mentions),

@@ -26,7 +26,6 @@ pub const CIRCUIT_POLICY: &str = "shared_hmm_group_width2_unrestricted_leaf_odds
 pub const BANK_TRAINING_MIX_POLICY: &str = "gold_predicted_document_1_to_1_source_identity_v1";
 pub const PROPOSAL_RNG_POLICY: &str = "codpula_joint_sample_logical_pair_round_field_v2";
 pub const PROPOSAL_SEED_POLICY: &str = "document_schema_span_or_logical_pair_global_call_field_episode_v2";
-pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_kron_hola_diagnostic_v10";
 
 /// Recorded mention capacity and training inventory for the learned selection policy.
 #[derive(Config, Debug)]
@@ -268,7 +267,7 @@ pub struct RelationExtractorConfig {
     pub energy: EnergyGuidanceConfig,
     #[config(default = "GuidanceConfig::new()")]
     pub guidance: GuidanceConfig,
-    #[config(default = "DIAGNOSTIC_MODEL.to_string()")]
+    #[config(default = "A5_MODEL.to_string()")]
     pub model: String,
     #[config(default = "LEARNED_OUTPUT_POLICY.to_string()")]
     pub learned_output_policy: String,
@@ -397,6 +396,9 @@ impl RelationExtractorConfig {
         if value.get("mixer_policy").and_then(serde_json::Value::as_str)!=Some(MIXER_POLICY) {
             return Err("native configuration requires the bidirectional source Kron-HOLA mixer policy".into());
         }
+        if !value.pointer("/encoder/backbone/block_configs").is_some_and(serde_json::Value::is_array) {
+            return Err("native configuration requires explicit per-block operator descriptors".into());
+        }
         for field in ["schema_policy", "output_schemas", "default_output_schema"] {
             if value.get(field).is_none() { return Err(format!("native configuration requires {field}")); }
         }
@@ -424,24 +426,9 @@ impl RelationExtractorConfig {
         Ok(config)
     }
 
-    /// Explicit configuration growth; the caller supplies measured training-only mention capacity.
-    pub fn grow_a4(&self,mention:dre_relations::mention_head::MentionHeadConfig,continuation_start_tokens:u64)->Result<Self,ConfigError> {
-        self.validate()?;
-        if self.is_a5() {return Err(ConfigError::Train("A5 growth requires an A4 configuration".into()));}
-        let mut next=self.clone();
-        next.encoder=self.encoder.grow_a4().map_err(|error|ConfigError::Encoder(error.to_string()))?;
-        next.denoiser.refinement_steps=10;
-        next.denoiser.max_refinement_steps=10;
-        next.model=A5_MODEL.into();
-        next.learned_output_policy=LEARNED_OUTPUT_POLICY.into();
-        next.mention_head=Some(mention);
-        next.mentions_first=MentionFirstConfig::new().with_max_predicted_entities(Some(32))
-            .with_continuation_start_tokens(continuation_start_tokens);
-        next.validate()?;
-        Ok(next)
-    }
 
-    /// Spec §13 dimensions with the vocabulary size of the given tokenizer and the given ontology.
+    /// Constructs the native topology with tokenizer vocabulary and ontology dimensions.
+    /// Callers creating a training configuration record their measured mention settings explicitly.
     pub fn for_tokenizer(text: TextConfig, ontology: OntologyConfig) -> Self {
         let labels = ontology.labels.len();
         let no_relation = ontology.no_relation_index().unwrap_or(0);
@@ -458,17 +445,18 @@ impl RelationExtractorConfig {
             encoder,
             PairEncoderConfig::new(),
             BaselineHeadConfig::new().with_labels(labels),
-            AnnotationDenoiserConfig::new().with_labels(labels).with_refinement_steps(8),
+            AnnotationDenoiserConfig::new().with_labels(labels).with_refinement_steps(10).with_max_refinement_steps(10),
             train,
         ).with_energy(EnergyGuidanceConfig::new(512, labels))
+            .with_mention_head(Some(dre_relations::mention_head::MentionHeadConfig::new(1)))
+            .with_mentions_first(MentionFirstConfig::new().with_max_predicted_entities(Some(32)))
             .with_output_schemas(output_schemas).with_default_output_schema(default_output_schema)
     }
 
     /// Checks that every section agrees on widths, vocabulary and label count.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let a5=self.is_a5();
-        if !a5&&self.model != DIAGNOSTIC_MODEL {
-            return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
+        if self.model != A5_MODEL {
+            return Err(ConfigError::Train("native architecture requires the current A5 model identity; v9 requires explicit --import-v9".into()));
         }
         if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
             return Err(ConfigError::Train("native architecture requires learned_output_heads_v10; v9 requires explicit --import-v9".into()));
@@ -476,15 +464,11 @@ impl RelationExtractorConfig {
         if self.mixer_policy != MIXER_POLICY {
             return Err(ConfigError::Train("unsupported recurrent mixer policy".into()));
         }
-        if a5!=self.mention_head.is_some() {
-            return Err(ConfigError::Train("A5 requires a mention head; the nongrown diagnostic must not contain one".into()));
+        if self.mention_head.is_none() {
+            return Err(ConfigError::Train("native A5 requires a mention head".into()));
         }
-        if self.mentions_first.max_predicted_entities != if a5 {Some(32)} else {None} {
-            return Err(ConfigError::Train("A5 requires max_predicted_entities = 32; the nongrown diagnostic requires None".into()));
-        }
-        let grown=self.encoder.backbone.block_configs.as_ref().is_some_and(|blocks|blocks.len()==20);
-        if a5!=grown {
-            return Err(ConfigError::Encoder("the diagnostic/A5 identifier must match the recorded fifteen/twenty-block layout".into()));
+        if self.mentions_first.max_predicted_entities != Some(32) {
+            return Err(ConfigError::Train("native A5 requires max_predicted_entities = 32".into()));
         }
         if self.train.joint_weighting_policy != JOINT_WEIGHTING_POLICY
             || self.train.commitment_policy != COMMITMENT_POLICY
@@ -510,9 +494,8 @@ impl RelationExtractorConfig {
             if expected == found { Ok(()) } else { Err(ConfigError::Mismatch { what, expected, found }) }
         };
         check("encoder vocabulary vs tokenizer", self.text.vocab_size, self.encoder.embedding.vocab_size)?;
-        let rounds=if a5 {10}else{8};
-        check("refinement rounds",rounds,self.denoiser.refinement_steps)?;
-        check("maximum refinement rounds",rounds,self.denoiser.max_refinement_steps)?;
+        check("refinement rounds",10,self.denoiser.refinement_steps)?;
+        check("maximum refinement rounds",10,self.denoiser.max_refinement_steps)?;
         let d = self.encoder.backbone.d_model;
         check("pair encoder width", d, self.pairs.hidden)?;
         check("baseline head width", d, self.baseline.hidden)?;
@@ -601,13 +584,13 @@ mod tests {
     fn production_feature_config_round_trip_and_invariants() {
         let mut config = RelationExtractorConfig::for_tokenizer(
             TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
-        assert_eq!(config.denoiser.refinement_steps,8);
-        assert_eq!(config.denoiser.max_refinement_steps,8);
+        assert_eq!(config.denoiser.refinement_steps,10);
+        assert_eq!(config.denoiser.max_refinement_steps,10);
         let json = serde_json::to_string(&config).unwrap();
         let restored: RelationExtractorConfig = serde_json::from_str(&json).unwrap();
         restored.validate().unwrap();
-        assert_eq!(restored.schedule().steps,8);
-        for (rounds,maximum,what) in [(4,8,"refinement rounds"),(8,4,"maximum refinement rounds")] {
+        assert_eq!(restored.schedule().steps,10);
+        for (rounds,maximum,what) in [(4,10,"refinement rounds"),(10,4,"maximum refinement rounds")] {
             let mut invalid=config.clone();
             invalid.denoiser.refinement_steps=rounds;
             invalid.denoiser.max_refinement_steps=maximum;
@@ -637,7 +620,7 @@ mod tests {
             TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
         config.validate().unwrap();
         config.model="legacy".into();
-        assert!(matches!(config.validate(),Err(ConfigError::Train(message)) if message.contains("explicit EXP-004 import")));
+        assert!(matches!(config.validate(),Err(ConfigError::Train(message)) if message.contains("explicit --import-v9")));
     }
 
     #[test]
@@ -676,38 +659,6 @@ mod tests {
         assert!(config.validate().is_err());
     }
 
-    #[test]
-    fn exp004_guidance_has_no_optional_hard_constraint_switch() {
-        let expected=serde_json::to_value(GuidanceConfig::new()).unwrap();
-        assert!(expected.get("constraints_enabled").is_none());
-        for obsolete_value in [false,true] {
-            let mut legacy=expected.clone();
-            legacy["constraints_enabled"]=serde_json::Value::Bool(obsolete_value);
-            let config:GuidanceConfig=serde_json::from_value(legacy).unwrap();
-            assert_eq!(serde_json::to_value(config).unwrap(),expected);
-        }
-    }
-
-    #[test]
-    fn exp004_training_config_contains_only_active_refinement_controls() {
-        let config=RelationExtractorConfig::for_tokenizer(
-            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),
-            OntologyConfig::synthetic(),
-        );
-        config.validate().unwrap();
-        let serialized=serde_json::to_value(&config).unwrap();
-        for field in ["corruption","self_condition_temperature","self_condition_from_prior",
-            "unroll_refinement","randomize_chain_length","refinement_chain_steps"] {
-            assert!(serialized["train"]["denoiser"].get(field).is_none(),"retired field {field}");
-        }
-        assert!(serialized["train"].get("self_conditioning").is_none());
-        assert!(serialized["train"].get("adaptive_refinement").is_none());
-        let restored:RelationExtractorConfig=serde_json::from_value(serialized).unwrap();
-        restored.validate().unwrap();
-        assert_eq!(restored.schedule().steps,8);
-        assert_eq!(restored.train.denoiser.detach_between_steps,config.train.denoiser.detach_between_steps);
-        assert_eq!(restored.train.denoiser.no_relation_label,config.train.denoiser.no_relation_label);
-    }
 
     #[test]
     fn circuit_configuration_rejects_other_state_counts() {
@@ -739,10 +690,10 @@ mod tests {
 mod mentions_first_tests {
     use super::*;
     #[test]
-    fn a5_config_round_trip_keeps_ten_round_metadata_and_a4_rollback_strict() {
-        let a4=RelationExtractorConfig::for_tokenizer(TextConfig::new("fixture.model".into(),"a".repeat(64),32),OntologyConfig::synthetic());
-        a4.validate().unwrap();assert_eq!(a4.schedule().steps,8);assert!(a4.mention_head.is_none());
-        let mut a5=a4.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(7).with_rho(0.4),112_200_000).unwrap();
+    fn native_config_round_trip_keeps_ten_round_metadata() {
+        let mut a5=RelationExtractorConfig::for_tokenizer(TextConfig::new("fixture.model".into(),"a".repeat(64),32),OntologyConfig::synthetic());
+        a5.mention_head=Some(dre_relations::mention_head::MentionHeadConfig::new(7).with_rho(0.4));
+        a5.mentions_first.continuation_start_tokens=112_200_000;
         a5.mentions_first.inventory=Some(serde_json::json!({"split":"train","tokenizer_sha256":"fixture","records":3}));
         let restored:RelationExtractorConfig=serde_json::from_str(&serde_json::to_string(&a5).unwrap()).unwrap();
         restored.validate().unwrap();assert_eq!(restored.schedule().steps,10);assert_eq!(restored.denoiser.max_refinement_steps,10);
@@ -750,13 +701,10 @@ mod mentions_first_tests {
         assert_eq!(restored.mentions_first.continuation_start_tokens,112_200_000);
         assert_eq!(restored.mentions_first.inventory,a5.mentions_first.inventory);
         assert_eq!(restored.mention_head.as_ref().unwrap().max_width,7);
+        let mut missing=serde_json::to_value(&restored).unwrap();
+        missing["encoder"]["backbone"].as_object_mut().unwrap().remove("block_configs");
+        assert!(RelationExtractorConfig::from_bundle_json(&missing.to_string()).unwrap_err().contains("per-block"));
         a5.learned_output_policy="learned_output_heads_v5".into();assert!(a5.validate().is_err());
-        let mut incompatible=a4.clone();incompatible.encoder=a4.encoder.grow_a4().unwrap();
-        assert!(incompatible.validate().is_err(),"a depth-grown encoder cannot silently load as native A4");
-        assert_eq!(a4.learned_output_policy,LEARNED_OUTPUT_POLICY);assert_eq!(a4.schedule().steps,8);
-        assert!(a4.encoder.backbone.block_configs.is_none());
-        let mut invalid=a4.clone();invalid.mentions_first.max_predicted_entities=Some(32);
-        assert!(invalid.validate().is_err());
         let mut invalid=restored;invalid.mentions_first.max_predicted_entities=Some(31);
         assert!(invalid.validate().is_err());
     }
@@ -795,18 +743,17 @@ mod schema_release_tests {
 
     #[test]
     fn native_config_rejects_old_model_and_action_objectives() {
-        let diagnostic=RelationExtractorConfig::for_tokenizer(
+        let config=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("unused.model".into(),"0".repeat(64),32),OntologyConfig::synthetic());
-        let a5=diagnostic.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(7),103_324_130).unwrap();
-        for config in [diagnostic,a5] {
-            let value=serde_json::to_value(&config).unwrap();
+        let value=serde_json::to_value(&config).unwrap();
+        for identity in [V9_MODEL,"multilingual_diffusion_relation_extractor_kron_hola_diagnostic_v10"] {
             let mut old_model=value.clone();
-            old_model["model"]=if config.is_a5() {V9_MODEL} else {"multilingual_diffusion_relation_extractor_exp004_diagnostic_v9"}.into();
+            old_model["model"]=identity.into();
             assert!(RelationExtractorConfig::from_bundle_json(&old_model.to_string()).is_err());
-            let mut old_objective=value;
-            old_objective["train"]["commitment_policy"]="learned_refinement_actions_detached_document_mean_v2".into();
-            assert!(RelationExtractorConfig::from_bundle_json(&old_objective.to_string()).unwrap_err().contains("commitment"));
         }
+        let mut old_objective=value;
+        old_objective["train"]["commitment_policy"]="learned_refinement_actions_detached_document_mean_v2".into();
+        assert!(RelationExtractorConfig::from_bundle_json(&old_objective.to_string()).unwrap_err().contains("commitment"));
     }
 
     #[test]

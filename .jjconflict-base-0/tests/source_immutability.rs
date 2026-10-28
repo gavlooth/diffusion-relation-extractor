@@ -58,17 +58,19 @@ fn source_immutability() {
     let before = sha256(&text_raw);
     let extraction = extractor.extract("mixed-001", &text_raw, &entities).expect("extraction succeeds");
 
-    // Absorbing commitment never ends the configured diagnostic calls or source checks.
+    // Source checks follow actual learned calls, including early commitment.
     let executed = extraction.step_checks.len();
-    assert_eq!(executed,config.schedule().steps);
+    assert!(executed > 0 && executed <= config.schedule().steps);
     assert_eq!(extraction.slot_steps.iter().copied().max(), Some(executed), "one check per executed round");
     for (index, check) in extraction.step_checks.iter().enumerate() {
         assert_eq!(check.step, index + 1);
         assert!(check.source_unchanged && check.input_ids_unchanged, "step {}: {check:?}", check.step);
     }
     let refinement = &extraction.refinement;
-    assert_eq!(refinement.executed_round_sum,refinement.slots*config.schedule().steps as u64);
-    assert!(extraction.slot_steps.iter().all(|&steps|steps==config.schedule().steps));
+    assert_eq!(refinement.rounds.len(),executed);
+    assert_eq!(refinement.executed_round_sum,refinement.rounds.iter().map(|round|round.executed_slots).sum::<u64>());
+    assert_eq!(refinement.executed_round_sum,extraction.slot_steps.iter().map(|&steps|steps as u64).sum::<u64>());
+    assert!(extraction.slot_steps.iter().all(|&steps|steps<=config.schedule().steps));
     assert_eq!(sha256(&text_raw), before, "caller bytes unchanged");
     assert_eq!(extraction.input_ids, reference.ids(), "ids are the tokenizer's ids of the original text");
     assert!(extraction.output.source_text_unchanged);

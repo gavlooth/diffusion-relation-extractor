@@ -1,5 +1,5 @@
-//! `lngram` acceptance tests (PLAN §7, spec §3.3 / §11.5), run on the ndarray CPU backend. The two oracle comparisons
-//! have `_cuda` twins that repeat them on the Spark GPU, including the BF16 gate.
+//! `lngram` acceptance tests (PLAN §7, spec §3.3 / §11.5), run on the ndarray CPU backend. The OneBit oracle
+//! comparison has a `_cuda` twin that repeats it on the Spark GPU, including the BF16 gate.
 
 mod oracle;
 
@@ -10,8 +10,8 @@ use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
 use burn::tensor::Gradients;
 use dre_core::{BatchLayout, DocumentLayout};
-use dre_lngram::{HostRouteCodes, Lngram, LngramConfig, SurrogateGradient};
-use oracle::{Batch, Evaluation, Group, Model, Surrogate};
+use dre_lngram::{HostRouteCodes, Lngram, LngramConfig};
+use oracle::{Batch, Evaluation, Group, Model};
 
 // ---------------------------------------------------------------- helpers
 
@@ -120,10 +120,6 @@ fn config_of(model: &Model, precision: dre_core::Precision) -> LngramConfig {
         .with_orders(model.orders.clone())
         .with_smoothing(model.smoothing_gamma.is_some())
         .with_smoothing_dilation(Some(model.dilation))
-        .with_surrogate(match model.surrogate {
-            Surrogate::OneBit => SurrogateGradient::OneBit,
-            Surrogate::LocalExpectation => SurrogateGradient::LocalExpectation,
-        })
         .with_surrogate_temperature(model.temperature)
         .with_surrogate_scale(model.scale)
         .with_norm_epsilon(model.epsilon)
@@ -153,7 +149,7 @@ fn load(model: &Model, device: &Device, precision: dre_core::Precision) -> Lngra
     lngram
 }
 
-fn random_model(rng: &mut Rng, d: usize, routes: usize, bits: usize, memory_dim: usize, surrogate: Surrogate) -> Model {
+fn random_model(rng: &mut Rng, d: usize, routes: usize, bits: usize, memory_dim: usize) -> Model {
     let orders = vec![2, 3];
     let alphabet = 1usize << bits;
     let kv = routes * memory_dim;
@@ -178,21 +174,20 @@ fn random_model(rng: &mut Rng, d: usize, routes: usize, bits: usize, memory_dim:
         epsilon: 1e-6,
         temperature: 1.0,
         scale: 1.0,
-        surrogate,
     }
 }
 
 /// Small non-default fixture: `d=24, R=4, m=4, d_m=3`, rows `[[4,1,6],[7]]` in `T=11`. The six-token document
 /// repeats `A B A B A B`, so several table rows are hit more than once. Seeds are skipped until every valid
 /// discretizer logit is at least `1e-3` away from 0, so `f32` and `f64` agree on every bit.
-fn small_fixture(surrogate: Surrogate) -> (Model, Batch, DocumentLayout, Evaluation) {
+fn small_fixture() -> (Model, Batch, DocumentLayout, Evaluation) {
     let rows = vec![vec![4, 1, 6], vec![7]];
     let tokens = 11;
     let layout = DocumentLayout::packed(rows, tokens);
     let (starts, ends) = limits(&layout);
     for seed in 1.. {
         let mut rng = Rng(seed);
-        let model = random_model(&mut rng, 24, 4, 4, 3, surrogate);
+        let model = random_model(&mut rng, 24, 4, 4, 3);
         let d = model.d_model;
         let mut u = rng.normals(2 * tokens * d, 0.0, 1.0);
         for (target, source) in [(7, 5), (8, 6), (9, 5), (10, 6)] {
@@ -265,8 +260,8 @@ fn check_oracle_gradients(model: &Model, batch: &Batch, evaluation: &Evaluation)
     }
 }
 
-fn run_oracle_comparison(surrogate: Surrogate, device: Device, precision: dre_core::Precision) {
-    let (model, batch, layout, evaluation) = small_fixture(surrogate);
+fn run_oracle_comparison(device: Device, precision: dre_core::Precision) {
+    let (model, batch, layout, evaluation) = small_fixture();
     check_oracle_gradients(&model, &batch, &evaluation);
 
     let lngram = load(&model, &device, precision);
@@ -431,26 +426,14 @@ fn lngram_address_space_round_trip() {
 
 #[test]
 fn lngram_matches_f64_oracle_one_bit_surrogate() {
-    run_oracle_comparison(Surrogate::OneBit, cpu(), dre_core::Precision::Fp32);
+    run_oracle_comparison(cpu(), dre_core::Precision::Fp32);
 }
 
 #[test]
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
 fn lngram_matches_f64_oracle_one_bit_surrogate_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    run_oracle_comparison(Surrogate::OneBit, dre_core::gpu_device().autodiff(), gpu_precision());
-}
-
-#[test]
-fn lngram_matches_f64_oracle_local_expectation_surrogate() {
-    run_oracle_comparison(Surrogate::LocalExpectation, cpu(), dre_core::Precision::Fp32);
-}
-
-#[test]
-#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
-fn lngram_matches_f64_oracle_local_expectation_surrogate_cuda() {
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    run_oracle_comparison(Surrogate::LocalExpectation, dre_core::gpu_device().autodiff(), gpu_precision());
+    run_oracle_comparison(dre_core::gpu_device().autodiff(), gpu_precision());
 }
 
 fn gpu_precision() -> dre_core::Precision {
@@ -464,78 +447,75 @@ fn lngram_packed_rows_equal_separate_documents() {
     let device = cpu();
     let lengths = [5usize, 1, 9, 3];
     let d = 512;
-    for surrogate in [SurrogateGradient::OneBit, SurrogateGradient::LocalExpectation] {
-        let mut rng = Rng(11);
-        let mut lngram = LngramConfig::new()
-            .with_surrogate(surrogate)
-            .with_table_initializer(Initializer::Normal { mean: 0.0, std: 1.0 })
-            .init(&device);
-        let smoothing = lngram.smoothing.as_mut().expect("smoothing is on by default");
-        smoothing.weight = Param::from_tensor(tensor(&rng.normals(3 * d, 0.0, 0.5), [3, d], &device));
-        lngram.key.bias = Some(Param::from_tensor(tensor(&rng.normals(d, 0.0, 0.5), [d], &device)));
+    let mut rng = Rng(11);
+    let mut lngram = LngramConfig::new()
+        .with_table_initializer(Initializer::Normal { mean: 0.0, std: 1.0 })
+        .init(&device);
+    let smoothing = lngram.smoothing.as_mut().expect("smoothing is on by default");
+    smoothing.weight = Param::from_tensor(tensor(&rng.normals(3 * d, 0.0, 0.5), [3, d], &device));
+    lngram.key.bias = Some(Param::from_tensor(tensor(&rng.normals(d, 0.0, 0.5), [d], &device)));
 
-        let documents: Vec<Vec<f64>> = lengths.iter().map(|&n| rng.normals(n * d, 0.0, 1.0)).collect();
-        let weights: Vec<Vec<f64>> = lengths.iter().map(|&n| rng.normals(n * d, 0.0, 1.0)).collect();
+    let documents: Vec<Vec<f64>> = lengths.iter().map(|&n| rng.normals(n * d, 0.0, 1.0)).collect();
+    let weights: Vec<Vec<f64>> = lengths.iter().map(|&n| rng.normals(n * d, 0.0, 1.0)).collect();
 
-        // Packed: [[5, 1, 9], [3]] in T = 17; separate: one document per row in T = 9.
-        let run = |rows: Vec<Vec<usize>>, tokens: usize, padding: f64| {
-            let layout = DocumentLayout::packed(rows.clone(), tokens);
-            let mut u = vec![0.0; rows.len() * tokens * d];
-            let mut w = vec![0.0; rows.len() * tokens * d];
-            let mut rng = Rng(99);
-            for value in u.iter_mut() {
-                *value = padding * rng.normal();
+    // Packed: [[5, 1, 9], [3]] in T = 17; separate: one document per row in T = 9.
+    let run = |rows: Vec<Vec<usize>>, tokens: usize, padding: f64| {
+        let layout = DocumentLayout::packed(rows.clone(), tokens);
+        let mut u = vec![0.0; rows.len() * tokens * d];
+        let mut w = vec![0.0; rows.len() * tokens * d];
+        let mut rng = Rng(99);
+        for value in u.iter_mut() {
+            *value = padding * rng.normal();
+        }
+        let mut index = 0;
+        let mut placement = Vec::new();
+        for (row, docs) in rows.iter().enumerate() {
+            let mut start = row * tokens;
+            for &n in docs {
+                u[start * d..(start + n) * d].copy_from_slice(&documents[index]);
+                w[start * d..(start + n) * d].copy_from_slice(&weights[index]);
+                placement.push(start);
+                start += n;
+                index += 1;
             }
-            let mut index = 0;
-            let mut placement = Vec::new();
-            for (row, docs) in rows.iter().enumerate() {
-                let mut start = row * tokens;
-                for &n in docs {
-                    u[start * d..(start + n) * d].copy_from_slice(&documents[index]);
-                    w[start * d..(start + n) * d].copy_from_slice(&weights[index]);
-                    placement.push(start);
-                    start += n;
-                    index += 1;
-                }
-            }
-            let batch_layout = BatchLayout::new(layout.clone(), &device);
-            let u_tensor = tensor(&u, [rows.len(), tokens, d], &device).require_grad();
-            let output = lngram.forward(u_tensor.clone(), &batch_layout);
-            let grads = (output.clone() * tensor(&w, [rows.len(), tokens, d], &device)).sum().backward();
-            let out = host(&output);
-            let grad = host(&u_tensor.grad(&grads).expect("input gradient"));
-            let (starts, ends) = limits(&layout);
-            for p in (0..rows.len() * tokens).filter(|&p| ends[p] < starts[p]) {
-                assert!(out[p * d..(p + 1) * d].iter().all(|&v| v == 0.0), "padded output not 0");
-                assert!(grad[p * d..(p + 1) * d].iter().all(|&v| v == 0.0), "padded input gradient not 0");
-            }
-            let wq = param_grad(&lngram.discretizer.weight, &grads);
-            assert!(wq.iter().all(|v| v.is_finite()) && wq.iter().any(|&v| v != 0.0), "discretizer gradient");
-            let gather = |values: &[f64]| -> Vec<f64> {
-                placement
-                    .iter()
-                    .zip(&lengths)
-                    .flat_map(|(&start, &n)| values[start * d..(start + n) * d].to_vec())
-                    .collect()
-            };
-            (gather(&out), gather(&grad))
+        }
+        let batch_layout = BatchLayout::new(layout.clone(), &device);
+        let u_tensor = tensor(&u, [rows.len(), tokens, d], &device).require_grad();
+        let output = lngram.forward(u_tensor.clone(), &batch_layout);
+        let grads = (output.clone() * tensor(&w, [rows.len(), tokens, d], &device)).sum().backward();
+        let out = host(&output);
+        let grad = host(&u_tensor.grad(&grads).expect("input gradient"));
+        let (starts, ends) = limits(&layout);
+        for p in (0..rows.len() * tokens).filter(|&p| ends[p] < starts[p]) {
+            assert!(out[p * d..(p + 1) * d].iter().all(|&v| v == 0.0), "padded output not 0");
+            assert!(grad[p * d..(p + 1) * d].iter().all(|&v| v == 0.0), "padded input gradient not 0");
+        }
+        let wq = param_grad(&lngram.discretizer.weight, &grads);
+        assert!(wq.iter().all(|v| v.is_finite()) && wq.iter().any(|&v| v != 0.0), "discretizer gradient");
+        let gather = |values: &[f64]| -> Vec<f64> {
+            placement
+                .iter()
+                .zip(&lengths)
+                .flat_map(|(&start, &n)| values[start * d..(start + n) * d].to_vec())
+                .collect()
         };
-        let (packed_out, packed_grad) = run(vec![vec![5, 1, 9], vec![3]], 17, 0.0);
-        let (separate_out, separate_grad) = run(lengths.iter().map(|&n| vec![n]).collect(), 9, 0.0);
-        let (noisy_out, noisy_grad) = run(vec![vec![5, 1, 9], vec![3]], 17, 1e3);
-        compare(&format!("{surrogate:?} packed vs separate output"), &packed_out, &separate_out, None);
-        compare(&format!("{surrogate:?} packed vs separate input gradient"), &packed_grad, &separate_grad, None);
-        // Padding filled with values of size 1e3 instead of 0: any leak would show at that scale. Kernel choice
-        // (autotune, scatter order) may differ between runs, so the check uses the §8.1 rule, not bit equality.
-        compare(&format!("{surrogate:?} zero vs 1e3 padding output"), &noisy_out, &packed_out, None);
-        compare(&format!("{surrogate:?} zero vs 1e3 padding input gradient"), &noisy_grad, &packed_grad, None);
-    }
+        (gather(&out), gather(&grad))
+    };
+    let (packed_out, packed_grad) = run(vec![vec![5, 1, 9], vec![3]], 17, 0.0);
+    let (separate_out, separate_grad) = run(lengths.iter().map(|&n| vec![n]).collect(), 9, 0.0);
+    let (noisy_out, noisy_grad) = run(vec![vec![5, 1, 9], vec![3]], 17, 1e3);
+    compare("OneBit packed vs separate output", &packed_out, &separate_out, None);
+    compare("OneBit packed vs separate input gradient", &packed_grad, &separate_grad, None);
+    // Padding filled with values of size 1e3 instead of 0: any leak would show at that scale. Kernel choice
+    // (autotune, scatter order) may differ between runs, so the check uses the §8.1 rule, not bit equality.
+    compare("OneBit zero vs 1e3 padding output", &noisy_out, &packed_out, None);
+    compare("OneBit zero vs 1e3 padding input gradient", &noisy_grad, &packed_grad, None);
 }
 
 /// AdamW with weight decay 0 and fresh state: after one step only the indexed table rows change.
 #[test]
 fn lngram_adamw_step_changes_only_indexed_rows() {
-    let (model, batch, layout, _) = small_fixture(Surrogate::OneBit);
+    let (model, batch, layout, _) = small_fixture();
     let device = cpu();
     let lngram = load(&model, &device, dre_core::Precision::Fp32);
     let (b, t, d) = (batch.batch, batch.tokens, model.d_model);
@@ -692,9 +672,9 @@ fn lngram_code_statistics() {
     assert!(by_script[&1].route_entropy_mean < by_script[&0].route_entropy_mean, "concentrated script has lower entropy");
 }
 
-fn cpu_padding_lngram(device:&Device,surrogate:SurrogateGradient,orders:Vec<usize>)->Lngram {
+fn cpu_padding_lngram(device:&Device,orders:Vec<usize>)->Lngram {
     let mut module=LngramConfig::new().with_d_model(4).with_routes(2).with_bits_per_route(1).with_memory_dim(2)
-        .with_orders(orders).with_surrogate(surrogate).with_smoothing_dilation(Some(1)).with_init_std(0.2)
+        .with_orders(orders).with_smoothing_dilation(Some(1)).with_init_std(0.2)
         .with_table_initializer(Initializer::Normal {mean:0.0,std:0.3}).init(device);
     module.key.bias=Some(Param::from_tensor(tensor(&[0.1;4],[4],device)));
     module.value.bias=Some(Param::from_tensor(tensor(&[0.2;4],[4],device)));
@@ -722,34 +702,32 @@ fn cpu_lngram_pass(module:&Lngram,layout:&BatchLayout,values:&[f64],device:&Devi
 #[test]
 fn exp004_lngram_dirty_padding_preserves_all_parameter_gradients_cpu() {
     let device=Device::ndarray().autodiff();device.seed(2731);
-    for surrogate in [SurrogateGradient::OneBit,SurrogateGradient::LocalExpectation] {
-        let module=cpu_padding_lngram(&device,surrogate,vec![2,3]);
-        for documents in [vec![vec![3,2],vec![2],vec![],vec![]],vec![vec![];4]] {
-            let host_layout=DocumentLayout::packed(documents,6).with_document_padding(4);
-            let valid=host_layout.document_metadata_host().source_valid;
-            let layout=BatchLayout::new(host_layout,&device);
-            let clean=(0..4*6*4).map(|index|if valid[index/4]==0.0 {0.0}
-                else {(index%17) as f64*0.1-0.6}).collect::<Vec<_>>();
-            let sentinels=[f64::NAN,f64::INFINITY,f64::NEG_INFINITY,1e30,-1e30];
-            let dirty=clean.iter().enumerate().map(|(index,&value)|if valid[index/4]==0.0 {
-                sentinels[index%sentinels.len()]
-            } else {value}).collect::<Vec<_>>();
-            let expected=cpu_lngram_pass(&module,&layout,&clean,&device);
-            let actual=cpu_lngram_pass(&module,&layout,&dirty,&device);
-            assert_eq!(actual,expected,"dirty inactive inputs changed the {surrogate:?} graph");
-            assert!(actual.0.iter().chain(&actual.1).all(|value|value.is_finite()));
-            for (_,gradient) in &actual.2 {assert!(gradient.iter().all(|value|value.is_finite()));}
-            for (position,&active) in valid.iter().enumerate() {
-                if active==0.0 {
-                    assert!(actual.0[position*4..(position+1)*4].iter().all(|&value|value==0.0));
-                    assert!(actual.1[position*4..(position+1)*4].iter().all(|&value|value==0.0));
-                }
+    let module=cpu_padding_lngram(&device,vec![2,3]);
+    for documents in [vec![vec![3,2],vec![2],vec![],vec![]],vec![vec![];4]] {
+        let host_layout=DocumentLayout::packed(documents,6).with_document_padding(4);
+        let valid=host_layout.document_metadata_host().source_valid;
+        let layout=BatchLayout::new(host_layout,&device);
+        let clean=(0..4*6*4).map(|index|if valid[index/4]==0.0 {0.0}
+            else {(index%17) as f64*0.1-0.6}).collect::<Vec<_>>();
+        let sentinels=[f64::NAN,f64::INFINITY,f64::NEG_INFINITY,1e30,-1e30];
+        let dirty=clean.iter().enumerate().map(|(index,&value)|if valid[index/4]==0.0 {
+            sentinels[index%sentinels.len()]
+        } else {value}).collect::<Vec<_>>();
+        let expected=cpu_lngram_pass(&module,&layout,&clean,&device);
+        let actual=cpu_lngram_pass(&module,&layout,&dirty,&device);
+        assert_eq!(actual,expected,"dirty inactive inputs changed the OneBit graph");
+        assert!(actual.0.iter().chain(&actual.1).all(|value|value.is_finite()));
+        for (_,gradient) in &actual.2 {assert!(gradient.iter().all(|value|value.is_finite()));}
+        for (position,&active) in valid.iter().enumerate() {
+            if active==0.0 {
+                assert!(actual.0[position*4..(position+1)*4].iter().all(|&value|value==0.0));
+                assert!(actual.1[position*4..(position+1)*4].iter().all(|&value|value==0.0));
             }
-            if valid.iter().all(|&active|active==0.0) {
-                assert!(actual.2.iter().all(|(_,gradient)|gradient.iter().all(|&value|value==0.0)));
-            } else {
-                assert!(actual.2.iter().any(|(_,gradient)|gradient.iter().any(|&value|value!=0.0)));
-            }
+        }
+        if valid.iter().all(|&active|active==0.0) {
+            assert!(actual.2.iter().all(|(_,gradient)|gradient.iter().all(|&value|value==0.0)));
+        } else {
+            assert!(actual.2.iter().any(|(_,gradient)|gradient.iter().any(|&value|value!=0.0)));
         }
     }
 }
@@ -764,32 +742,30 @@ fn exp004_lngram_incomplete_ngrams_select_poisoned_lookup_rows_before_surrogate_
         else {(index%13) as f64*0.1+0.1}).collect::<Vec<_>>();
     let dirty=clean.iter().enumerate().map(|(index,&value)|
         if valid[index/4]==0.0 {f64::NAN} else {value}).collect::<Vec<_>>();
-    for surrogate in [SurrogateGradient::OneBit,SurrogateGradient::LocalExpectation] {
-        let clean_module=cpu_padding_lngram(&device,surrogate,vec![3]);
-        let mut dirty_module=clean_module.clone();
-        for table in &mut dirty_module.tables {
-            table.weight=Param::from_tensor(Tensor::<2>::full(table.weight.dims(),f32::NAN,&device));
-        }
-        let expected=cpu_lngram_pass(&clean_module,&layout,&clean,&device);
-        let actual=cpu_lngram_pass(&dirty_module,&layout,&dirty,&device);
-        assert_eq!(actual.0,expected.0,"projection biases at real short-document positions must be preserved");
-        assert_eq!(actual.1,expected.1);
-        assert!(actual.0.iter().any(|&value|value!=0.0));
-        for ((_,actual),(_,expected)) in actual.2.iter().zip(&expected.2) {
-            assert!(actual.iter().all(|value|value.is_finite()));
-            assert_eq!(actual,expected,"inactive lookup values changed a real parameter gradient");
-        }
-        for table in &dirty_module.tables {
-            let gradient=&actual.2.iter().find(|(id,_)|*id==table.weight.id.val()).unwrap().1;
-            assert!(gradient.iter().all(|&value|value==0.0),"an incomplete n-gram must not train any table row");
-        }
+    let clean_module=cpu_padding_lngram(&device,vec![3]);
+    let mut dirty_module=clean_module.clone();
+    for table in &mut dirty_module.tables {
+        table.weight=Param::from_tensor(Tensor::<2>::full(table.weight.dims(),f32::NAN,&device));
+    }
+    let expected=cpu_lngram_pass(&clean_module,&layout,&clean,&device);
+    let actual=cpu_lngram_pass(&dirty_module,&layout,&dirty,&device);
+    assert_eq!(actual.0,expected.0,"projection biases at real short-document positions must be preserved");
+    assert_eq!(actual.1,expected.1);
+    assert!(actual.0.iter().any(|&value|value!=0.0));
+    for ((_,actual),(_,expected)) in actual.2.iter().zip(&expected.2) {
+        assert!(actual.iter().all(|value|value.is_finite()));
+        assert_eq!(actual,expected,"inactive lookup values changed a real parameter gradient");
+    }
+    for table in &dirty_module.tables {
+        let gradient=&actual.2.iter().find(|(id,_)|*id==table.weight.id.val()).unwrap().1;
+        assert!(gradient.iter().all(|&value|value==0.0),"an incomplete n-gram must not train any table row");
     }
 }
 
 #[test]
 fn exp004_lngram_smoothing_dirty_padding_preserves_input_and_parameter_gradients_cpu() {
     let device=Device::ndarray().autodiff();device.seed(2733);
-    let module=cpu_padding_lngram(&device,SurrogateGradient::OneBit,vec![2]);
+    let module=cpu_padding_lngram(&device,vec![2]);
     let smoothing=module.smoothing.as_ref().unwrap();
     for documents in [vec![vec![2,1],vec![1],vec![],vec![]],vec![vec![];4]] {
         let host_layout=DocumentLayout::packed(documents,6).with_document_padding(4);

@@ -46,6 +46,7 @@ fn a5_predicted_bank_links_once_and_never_receives_gold_ids_or_types_cpu() {
     let mut config=crate::RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(),"a".repeat(64),16),crate::OntologyConfig::synthetic());
     config.encoder.backbone.lngram.routes=1;config.encoder.backbone.lngram.bits_per_route=2;config.encoder.backbone.lngram.memory_dim=2;
     config.encoder.backbone.swiglu.d_ff=8;
+    config.encoder.backbone=config.encoder.backbone.clone().with_shared_operator_settings();
     let mut model=config.init(&device).unwrap().valid();
     model.same_entity_linker.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
     model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],-1000.0,&device)));
@@ -230,6 +231,7 @@ fn provided_training_and_inference_use_learned_alias_and_one_alias_pool_cpu() {
         crate::OntologyConfig::synthetic());
     config.encoder.backbone.lngram.routes=1;config.encoder.backbone.lngram.bits_per_route=2;
     config.encoder.backbone.lngram.memory_dim=2;config.encoder.backbone.swiglu.d_ff=8;
+    config.encoder.backbone=config.encoder.backbone.clone().with_shared_operator_settings();
     let mut model=config.init(&device).unwrap();let hidden=config.denoiser.hidden;
     let width=crate::mention_selection::MENTION_SELECTION_WIDTH;
     let input=3*hidden+crate::mention_selection::MENTION_EVIDENCE;

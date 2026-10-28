@@ -1,23 +1,22 @@
-//! `checkpoint_round_trip` (PLAN §7, M5): train the synthetic diagnostic model and save/load its bundle.
-//! (1) every spec §8.3 artifact is present: config (dimensions, ontology version and label order,
-//!     commitment/proposal policies, optimizer, seeds), the exact tokenizer model with matching
-//!     checksums, Burnpack weights, manifest checksums;
-//! (2) the loaded tokenizer gives identical ids and every loaded parameter equals the trained one bit for bit;
-//! (3) outputs match under PLAN §8.1: in-process from the reloaded bundle, and in a fresh process (the `extract`
-//!     binary on the bundle), against the in-memory trained model.
+//! Native A5 checkpoint round trip after an actual source/mention optimizer update.
+//! Tokenizer bytes/IDs, config, every parameter and extraction posteriors must survive
+//! in-process reload and a fresh `extract` process.
 
-use super::common;
+use super::{common, native_bundle, output};
 use std::path::Path;
 use std::process::Command;
 
 use burn::config::config_to_json;
 use burn::module::{Module, ModuleVisitor, Param};
 use burn::prelude::*;
-use diffusion_relation_extractor::train::checkpoint_bundle::{CONFIG_FILE, MANIFEST_FILE, TOKENIZER_CONFIG_FILE, WEIGHTS_FILE};
-use diffusion_relation_extractor::train::synthetic::generate_corpus;
+use diffusion_relation_extractor::train::checkpoint_bundle::{
+    CONFIG_FILE, MANIFEST_FILE, TOKENIZER_CONFIG_FILE, WEIGHTS_FILE, BundleState, save_bundle,
+};
+use diffusion_relation_extractor::train::gradient_ops::clip_and_split;
+use diffusion_relation_extractor::train::production_checkpoint::production_optimizer;
+use super::document_fixtures::generate_corpus;
 use diffusion_relation_extractor::{
-    EntityMentions, EntityMentionsFile, Extractor, OntologyConfig, Phase, SpanInput, TrainOptions,
-    fixture_tokenizer_config, load_bundle, train,
+    EntityMentions, EntityMentionsFile, Extractor, OntologyConfig, SpanInput, fixture_tokenizer_config, load_bundle,
 };
 use dre_core::gpu_device;
 use dre_text::source::{sha256, sha256_hex};
@@ -55,6 +54,7 @@ fn parameters<M: Module>(module: &M) -> Vec<(String, Vec<usize>, Vec<f32>)> {
 /// PLAN §8.1 elementwise rule with the default scale (`s₀ = rms(ref)`); prints the required error report.
 fn assert_close(name: &str, got: &[f32], reference: &[f32]) {
     assert_eq!(got.len(), reference.len(), "{name}: length");
+    assert!(!reference.is_empty(), "{name}: controlled native extraction must exercise actual posterior rows");
     let rms = (reference.iter().map(|&r| f64::from(r).powi(2)).sum::<f64>() / reference.len().max(1) as f64).sqrt();
     let (rtol, atol) = (1e-4, 1e-5 * rms);
     let mut ratios = Vec::with_capacity(got.len());
@@ -100,29 +100,20 @@ fn checkpoint_round_trip() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let root = common::TempRoot::new("dre-checkpoint-round-trip");
     let bundle_dir = root.join("bundle");
-    let options = TrainOptions {
-        phase: Phase::Baseline,
-        steps: 4,
-        batch: 2,
-        max_tokens: 64,
-        pack_documents: None,
-        packed_row_tokens: None,
-        output: root.join("phase1"),
-        init: None,
-        tokenizer: fixture_tokenizer_config(),
-        warmup_steps: 1,
-        eval_interval: 0,
-        train_documents: Some(32),
-        heldout_documents: Some(4),
-        learning_rate: None,
-        lngram_tables_reference_rule: false,
-        verbose: false,
-        export_heldout: 0,
-    };
-    train(&options).expect("baseline training writes a bundle");
-    let report=train(&TrainOptions {phase:Phase::Denoiser,steps:1,init:Some(options.output.clone()),
-        output:bundle_dir.clone(),..options}).expect("denoiser training writes a deployable bundle");
-    let trained = report.model.valid();
+    let (config,files,training_tokenizer) = native_bundle::fixture();
+    let device = gpu_device().autodiff();device.seed(3131);
+    let mut model = config.init(&device).expect("native model");
+    let (inputs,sources) = native_bundle::source_batch(&training_tokenizer,&device);
+    let objective = native_bundle::mention_objective(&model,&inputs,&sources);
+    assert!(objective.total.clone().into_scalar::<f32>().is_finite());
+    let gradients = burn::optim::GradientsParams::from_grads(objective.total.backward(),&model);
+    let (gradients,_,norm) = clip_and_split(&model,gradients,&std::collections::HashSet::new(),1.0);
+    assert!(norm.is_finite()&&norm>0.0,"round-trip fixture took a real native optimizer update");
+    model = production_optimizer(&config.train.optimizer).step(2e-5,model,gradients);
+    let mut bias=vec![-1000.0;config.ontology.labels.len()];bias[1]=1000.0;
+    output::set_output_biases(&mut model,&bias,&device);
+    let trained = model.valid();
+    save_bundle(&bundle_dir,&trained,&config,&files,BundleState {phase:2,optimizer_steps:1}).unwrap();
 
     // (1) Artifacts.
     let fixture = fixture_tokenizer_config();
@@ -137,10 +128,10 @@ fn checkpoint_round_trip() {
     assert_eq!(sha256_hex(&sha256(&copied_model)), tokenizer_config.model_sha256);
 
     let bundle = load_bundle(&bundle_dir, &gpu_device()).expect("bundle loads");
-    assert_eq!(config_to_json(&bundle.config), config_to_json(&report.config), "config round trip");
+    assert_eq!(config_to_json(&bundle.config), config_to_json(&config), "config round trip");
     assert_eq!(bundle.config.ontology.labels, OntologyConfig::synthetic().labels, "label order");
     assert_eq!(bundle.config.text.tokenizer_model_sha256, tokenizer_config.model_sha256);
-    assert_eq!(bundle.config.train.model_seed, report.config.train.model_seed);
+    assert_eq!(bundle.config.train.model_seed, config.train.model_seed);
     assert_eq!(bundle.manifest.phase, 2);
     assert_eq!(bundle.manifest.optimizer_steps, 1);
     assert_eq!(bundle.manifest.files.len(), 4, "every bundle file has a checksum");
@@ -174,7 +165,7 @@ fn checkpoint_round_trip() {
         })
         .collect();
     let text_raw = example.document.text.as_bytes();
-    let original = Extractor::new(report.config.clone(), trained, tokenizer, gpu_device()).expect("extractor");
+    let original = Extractor::new(config.clone(), trained, tokenizer, gpu_device()).expect("extractor");
     let expected = original.extract("roundtrip", text_raw, &entities).expect("extraction");
     let reloaded = Extractor::from_bundle(&bundle_dir).expect("extractor from bundle");
     let in_process = reloaded.extract("roundtrip", text_raw, &entities).expect("extraction");

@@ -12,7 +12,7 @@ use dre_core::gpu_device;
 use dre_lngram::LngramConfig;
 
 use super::{Rng, assert_close, host, host_ids, ids_tensor, layout, rms, tensor};
-use crate::{Backbone15Config, EncoderConfig, FactorizedEmbeddingConfig};
+use crate::{BackboneConfig, EncoderConfig, FactorizedEmbeddingConfig};
 
 #[test]
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
@@ -22,9 +22,9 @@ fn packing_equivalence_full_encoder() {
     let vocab = 4099;
     let config = EncoderConfig::new()
         .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(vocab))
-        .with_backbone(Backbone15Config::new().with_lngram(
+        .with_backbone(BackboneConfig::new().with_lngram(
             LngramConfig::new().with_routes(8).with_table_initializer(Initializer::Normal { mean: 0.0, std: 1.0 }),
-        ));
+        ).with_shared_operator_settings());
     let encoder = config.init(&device).expect("valid configuration");
     let d = 512;
     let tokens = 32;
@@ -192,11 +192,11 @@ fn kron_hola_encoder_gate(device: burn::prelude::Device) {
     let config = EncoderConfig::new()
         .with_max_tokens(10)
         .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(23).with_embedding_dim(8))
-        .with_backbone(Backbone15Config::new()
+        .with_backbone(BackboneConfig::new()
             .with_lngram(LngramConfig::new().with_routes(2).with_bits_per_route(2).with_memory_dim(2)
                 .with_table_initializer(Initializer::Normal { mean: 0.0, std: 0.2 }))
-            .with_kron_hola(dre_kron_hola::BidirKronHolaConfig::new().with_local_span(3).with_cache_capacity(2)))
-        .grow_a4().unwrap();
+            .with_kron_hola(dre_kron_hola::BidirKronHolaConfig::new().with_local_span(3).with_cache_capacity(2))
+            .with_shared_operator_settings());
     let encoder = config.init(&device).unwrap();
     assert_eq!(encoder.backbone.schedule().iter().filter(|&&kind| kind==OperatorKind::KronHola).count(),5);
     let packed_ids = ids_tensor(&[1,2,3,4,5,6,7,8,9,22], [1,10], &device);
