@@ -68,9 +68,8 @@ impl MentionReadouts {
         })
     }
     fn score(&self, interval: usize, start_byte: usize, end_byte: usize) -> Result<f32,String> {
-        // Decoder order matters: two f32 byte scores are added before the f32 interval logit.
-        let byte_score = self.starts[interval*self.classes+start_byte] + self.ends[interval*self.classes+end_byte];
-        let score = byte_score + self.logits[interval];
+        let score = self.logits[interval] + self.starts[interval*self.classes+start_byte]
+            + self.ends[interval*self.classes+end_byte];
         if !score.is_finite() { return Err("nonfinite legal gold-alternative score in proposal probe".into()); }
         Ok(score)
     }
@@ -338,7 +337,7 @@ fn proposal_checkpoint(role: &str, weights: &Path, expected_sha256: Option<&str>
         "saved_mention_head":saved,"native_documents":examples.len(),"unique_native_record_hashes":hashes.iter().collect::<HashSet<_>>().len(),
         "execution":"additional plain-device valid-mode encoder and H2 forward once per full source document; public head.decode; no denoiser/refinement/linker/fact passes",
         "gold_conditioning":false,"diagnostic_readouts":"three additional host reads selecting only gold-relevant interval rows from existing H2 logits/start/end byte log probabilities, after unconditioned forward/decode",
-        "joint_score_arithmetic":"f32(start_lp + end_lp), then f32(byte_score + interval_logit), exactly decoder order",
+        "joint_score_arithmetic":"f32(interval_logit + start_lp), then f32(partial_score + end_lp), exactly decoder order",
         "byte_rank":"one-based within the same enumerated interval over every legal raw_start < raw_end UTF-8 byte pair; descending joint f32 score, then exact decoder raw/span/offset ties",
         "reference_validation_requested":references.is_some(),"device_seed":crate::eval::modes::COHORT_SEED,
         "device_execution":if std::env::var_os("DRE_DIAG_CPU").is_some(){"ndarray_cpu"}else{"cuda"},
@@ -524,6 +523,29 @@ mod tests {
         let left = ScoredMention {span,raw_start:0,raw_end:2,start_byte:0,end_byte:2,score:0.0};
         let right = ScoredMention {span:MentionSpan {token_end:2,..span},..left.clone()};
         assert!(compare_probe_mentions(&left,&right).is_lt(),"same raw offsets tie by physical token representation");
+    }
+    #[test]
+    fn proposal_probe_matches_decoder_at_joint_score_cutoff_cpu() {
+        let (context,spans,mut scores)=fixture(&[(0,1)],"x",1);
+        scores.logits[0]=2.0;
+        scores.starts[0]=-1.5;
+        scores.ends[1]=-0.50000006;
+        let device=context.h_final.device();
+        let output=MentionOutput {
+            spans:spans.clone(),
+            logits:Tensor::from_data(TensorData::new(scores.logits.clone(),[1]),&device),
+            start_byte_log_probs:Tensor::from_data(TensorData::new(scores.starts.clone(),[1,scores.classes]),&device),
+            end_byte_log_probs:Tensor::from_data(TensorData::new(scores.ends.clone(),[1,scores.classes]),&device),
+        };
+        let head=dre_relations::mention_head::MentionHeadConfig::new(1)
+            .with_source_hidden(1).with_scorer_width(1).with_width_embedding(1)
+            .with_heads(1).with_head_dim(1).with_feedforward_hidden(1)
+            .with_byte_alternatives(1).with_score_threshold(0.0).init(&device);
+        let layout=dre_core::BatchLayout::new(DocumentLayout::one_document_per_row(&[1],1),&device);
+        assert!(head.decode(&output,&context,&layout).unwrap().is_empty());
+        let observed=probe_gold_alias(&context,&spans,&scores,&BTreeSet::new(),1,0.0,0,1).unwrap();
+        assert!(observed.best_joint_score.unwrap()<0.0);
+        assert_eq!(observed.cause,"score_cutoff");
     }
     #[test]
     fn proposal_probe_separates_byte_pruning_score_cutoff_and_topk_cpu() {
