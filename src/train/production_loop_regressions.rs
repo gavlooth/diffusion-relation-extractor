@@ -781,6 +781,131 @@ fn indefinite_conversion_preserves_trained_counters_stream_and_selection_cpu() {
 }
 
 #[test]
+fn indefinite_physical_document_cap_change_preserves_native_state_cpu() {
+    let root=std::env::temp_dir().join(format!("dre-indefinite-physical-cap-{}",std::process::id()));
+    let data=root.join("prepared/klue/en");
+    std::fs::create_dir_all(&data).unwrap();
+    let records:String=(0..64).map(|id| {
+        let mut record=fixture_record("train",id);
+        record.text.push_str(&" background".repeat(64));
+        serde_json::to_string(&record).unwrap()+"\n"
+    }).collect();
+    std::fs::write(data.join("train.jsonl"),records).unwrap();
+    let original=ProductionOptions {output:root.join("donor"),prepared_root:root.join("prepared"),
+        checked_root:root.join("checked"),tokenizer:crate::fixture_tokenizer_config(),
+        workers:1,batch_documents:2,batch_tokens:8192,max_documents_per_microbatch:Some(8),
+        seed:0xf123_4567_89ab_cdef,learning_rate:0.0123,warm_start_tokens:0,
+        phase1_consolidation_tokens:1000,phase2_consolidation_tokens:1_000_000,..Default::default()};
+    let history=Phase2Restart {checkpoint:root.join("historical-source"),reason:"finite phase-2 history".into(),
+        remaining_tokens:1_000_000,trial_steps:None};
+    write_source_selection_resume(&original,Some(&history));
+    let mut state=read_resume(&original.output.join("latest")).unwrap();
+    let (files,tokenizer)=TokenizerFiles::read(&original.tokenizer).unwrap();
+    let mut config=fixture_config(&files,&tokenizer);
+    config.train.optimizer.learning_rate=original.learning_rate;
+    state.packing=original.packing_limits(&config);
+    let mut loader=Loader::new(original.loader_config(),&config.ontology).unwrap();
+    assert!(!loader.next_batch(2).unwrap().is_empty());
+    let snapshot=loader.snapshot();
+    assert!(!snapshot.pending.is_empty(),"exercise committed pending records, not an empty loader");
+    assert!(snapshot.rng_state>(1u64<<53),"retain raw integer RNG precision");
+    state.loader=serde_json::to_value(snapshot).unwrap();
+    let native_output=root.join("native");
+    std::fs::create_dir_all(native_output.join("latest")).unwrap();
+    let options=ProductionOptions {output:native_output.clone(),train_indefinitely:true,
+        indefinite_continuation:Some(IndefiniteContinuationRequest {checkpoint:native_output.join("latest"),
+            reason:"continue the imported trained stream".into()}),..original.clone()};
+    let mut finite=state.clone();
+    let finite_before=serde_json::to_vec(&finite).unwrap();
+    let finite_change=ProductionOptions {max_documents_per_microbatch:Some(4),..original.clone()};
+    let finite_current=serde_json::to_value(&finite_change).unwrap();
+    assert_eq!(physical_document_cap_change(&finite.recorded_options,&finite_current),Some((8,4)));
+    assert_eq!(apply_indefinite_physical_document_cap_change(&mut finite,&finite_current),None);
+    assert_eq!(serde_json::to_vec(&finite).unwrap(),finite_before,"finite resumes must not acquire the native indefinite exception");
+    apply_indefinite_continuation(&mut state,&config,&options).unwrap();
+    let latest=native_output.join("latest");
+    std::fs::write(latest.join(super::super::production_checkpoint::RESUME_FILE),serde_json::to_vec(&state).unwrap()).unwrap();
+    drop(loader);
+    std::fs::remove_dir_all(&original.output).unwrap();
+    assert!(!original.output.exists());
+    let before=serde_json::to_vec(&state).unwrap();
+    let learning_rate=state.learning_rate(&config.train.optimizer,state.next_step);
+    assert_ne!(learning_rate.to_bits(),options.learning_rate.to_bits(),"the effective captured rate is not the nominal option");
+    let mut changed=options.clone();
+    changed.max_documents_per_microbatch=Some(4);
+    let current=serde_json::to_value(&changed).unwrap();
+    assert_eq!(physical_document_cap_change(&state.recorded_options,&current),Some((8,4)));
+    assert_eq!(select_resume_checkpoint(&changed).unwrap(),latest,
+        "the same native continuation request must not reopen the retired donor");
+    assert_eq!(std::fs::read(latest.join(super::super::production_checkpoint::RESUME_FILE)).unwrap(),before);
+    let mut resumed=state.clone();
+    assert_eq!(apply_indefinite_physical_document_cap_change(&mut resumed,&current),Some((8,4)));
+    assert_eq!(resumed.recorded_options["max_documents_per_microbatch"],4);
+    changed.validate_document_cap_resume(&resumed.recorded_options).unwrap();
+    assert_eq!(serde_json::to_vec(&resumed.packing).unwrap(),serde_json::to_vec(&state.packing).unwrap());
+    assert_eq!(resumed.batch_tokens,8192);
+    assert_eq!(resumed.learning_rate(&config.train.optimizer,resumed.next_step).to_bits(),learning_rate.to_bits());
+    assert_eq!(resumed.learning_rate(&config.train.optimizer,resumed.next_step+1000).to_bits(),learning_rate.to_bits());
+    let mut restored_fields=resumed.clone();
+    restored_fields.recorded_options["max_documents_per_microbatch"]=state.recorded_options["max_documents_per_microbatch"].clone();
+    assert_eq!(serde_json::to_vec(&restored_fields).unwrap(),before,
+        "only the active cap may change; packing, clocks, raw RNG, loader, selection, captured LR and all historical options/schedules stay byte-exact");
+    let saved_loader:LoaderState=serde_json::from_value(state.loader.clone()).unwrap();
+    let resumed_loader:LoaderState=serde_json::from_value(resumed.loader.clone()).unwrap();
+    let mut expected_loader=Loader::restore(saved_loader.config.clone(),&config.ontology,saved_loader).unwrap();
+    let mut actual_loader=Loader::restore(changed.loader_config(),&config.ontology,resumed_loader).unwrap();
+    let expected_batch=expected_loader.next_batch(2).unwrap();
+    let actual_batch=actual_loader.next_batch(2).unwrap();
+    assert!(!expected_batch.is_empty());
+    assert_eq!(actual_batch.len(),expected_batch.len());
+    for (actual,expected) in actual_batch.iter().zip(&expected_batch) {
+        assert_eq!(actual.record,expected.record);
+        assert_eq!(actual.tokenized.ids(),expected.tokenized.ids());
+        assert_eq!(actual.candidate_pairs,expected.candidate_pairs);
+    }
+    assert_eq!(serde_json::to_vec(&actual_loader.snapshot()).unwrap(),serde_json::to_vec(&expected_loader.snapshot()).unwrap());
+    drop(actual_loader);
+    drop(expected_loader);
+    for name in ["logical_batch","nominal_lr","seed","validation","missing_cap","zero_cap"] {
+        let mut rejected=changed.clone();
+        match name {
+            "logical_batch"=>rejected.batch_tokens+=1,
+            "nominal_lr"=>rejected.learning_rate*=2.0,
+            "seed"=>rejected.seed^=1,
+            "validation"=>rejected.validation_per_shard+=1,
+            "missing_cap"=>rejected.max_documents_per_microbatch=None,
+            "zero_cap"=>rejected.max_documents_per_microbatch=Some(0),
+            _=>unreachable!(),
+        }
+        let rejected_options=serde_json::to_value(&rejected).unwrap();
+        assert_eq!(physical_document_cap_change(&state.recorded_options,&rejected_options),None,"{name}");
+        let mut untouched=state.clone();
+        assert_eq!(apply_indefinite_physical_document_cap_change(&mut untouched,&rejected_options),None,"{name}");
+        assert!(rejected.validate_document_cap_resume(&untouched.recorded_options).is_err(),"{name} must not accompany a physical cap change");
+        assert_eq!(serde_json::to_vec(&untouched).unwrap(),before,"{name} must not mutate native state");
+        assert_eq!(std::fs::read(latest.join(super::super::production_checkpoint::RESUME_FILE)).unwrap(),before,"{name} must not mutate saved state");
+    }
+    for invalid_old in [None,Some(0)] {
+        let mut recorded=state.recorded_options.clone();
+        match invalid_old {
+            Some(cap)=>recorded["max_documents_per_microbatch"]=json!(cap),
+            None=>{recorded.as_object_mut().unwrap().remove("max_documents_per_microbatch");}
+        }
+        assert_eq!(physical_document_cap_change(&recorded,&current),None,"the saved cap must also be positive");
+    }
+    std::fs::write(latest.join(super::super::production_checkpoint::RESUME_FILE),serde_json::to_vec(&resumed).unwrap()).unwrap();
+    assert_eq!(select_resume_checkpoint(&changed).unwrap(),latest,
+        "the persisted active cap must resume without rewriting the original continuation request");
+    let persisted=read_resume(&latest).unwrap();
+    assert_eq!(persisted.recorded_options["max_documents_per_microbatch"],4);
+    changed.validate_document_cap_resume(&persisted.recorded_options).unwrap();
+    assert_eq!(serde_json::to_vec(&persisted.packing).unwrap(),serde_json::to_vec(&state.packing).unwrap());
+    assert_eq!(serde_json::to_vec(&persisted).unwrap(),serde_json::to_vec(&resumed).unwrap());
+    assert_eq!(persisted.learning_rate(&config.train.optimizer,persisted.next_step).to_bits(),learning_rate.to_bits());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn indefinite_loop_budget_ignores_old_step_endpoint_cpu() {
     let options=ProductionOptions::default();
     let legacy=serde_json::to_value(&options).unwrap();

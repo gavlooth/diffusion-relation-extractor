@@ -2772,6 +2772,12 @@ captured indefinite learning rates, historical restart requests and schedule
 history do not restart. Import prepares a candidate; it does not authorize a
 training transition or deployment.
 
+Native indefinite resume accepts a positive change of
+`max_documents_per_microbatch` when it is the sole serialized option difference.
+The startup checkpoint records the new active cap; logical batch tokens,
+loader/RNG state, captured learning rate and historical continuation options
+remain unchanged. A cap change combined with another option change is rejected.
+
 The existing heartbeat accepts an optional `--quality-reference APPROVED_JSON`.
 The reviewed reference must bind the exact run, metric file, v10 model/output
 policy, posterior-policy digest and production validation identity. The saved
