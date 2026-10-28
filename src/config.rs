@@ -601,6 +601,38 @@ mod tests {
     }
 
     #[test]
+    fn guidance_config_ignores_retired_hard_constraint_switch() {
+        let expected=serde_json::to_value(GuidanceConfig::new()).unwrap();
+        assert!(expected.get("constraints_enabled").is_none());
+        for value in [false,true] {
+            let mut legacy=expected.clone();
+            legacy["constraints_enabled"]=serde_json::Value::Bool(value);
+            let loaded:GuidanceConfig=serde_json::from_value(legacy).unwrap();
+            assert_eq!(serde_json::to_value(loaded).unwrap(),expected);
+        }
+    }
+
+    #[test]
+    fn training_config_contains_only_current_refinement_controls() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),
+            OntologyConfig::synthetic());
+        config.validate().unwrap();
+        let serialized=serde_json::to_value(&config).unwrap();
+        for field in ["corruption","self_condition_temperature","self_condition_from_prior",
+            "unroll_refinement","randomize_chain_length","refinement_chain_steps"] {
+            assert!(serialized["train"]["denoiser"].get(field).is_none(),"retired field {field}");
+        }
+        assert!(serialized["train"].get("self_conditioning").is_none());
+        assert!(serialized["train"].get("adaptive_refinement").is_none());
+        let restored:RelationExtractorConfig=serde_json::from_value(serialized).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.schedule().steps,10);
+        assert_eq!(restored.train.denoiser.detach_between_steps,config.train.denoiser.detach_between_steps);
+        assert_eq!(restored.train.denoiser.no_relation_label,config.train.denoiser.no_relation_label);
+    }
+
+    #[test]
     fn exp004_source_query_configuration_round_trip_and_positive_inputs() {
         let mut config=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
