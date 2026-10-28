@@ -39,7 +39,6 @@ impl<const D: usize> LogValue<D> {
     pub fn is_finite(&self) -> Tensor<D, Bool> {
         self.high.clone().is_finite().bool_and(self.low.clone().is_finite())
     }
-    pub fn is_tracked(&self) -> bool { self.high.is_tracked() || self.low.is_tracked() }
     pub fn computation(&self, detached: bool) -> Self {
         if !detached { return self.clone(); }
         let result = Self::new(self.high.clone().inner(), self.low.clone().inner());

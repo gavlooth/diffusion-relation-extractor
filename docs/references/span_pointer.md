@@ -1,16 +1,12 @@
-# Source-boundary pointers (M10, EXP-004)
+# Source-boundary coordinates and shared pointer heads
 
-> **Historical implementation record through A4.** Controller names, raw token losses and eight-call regression descriptions below record the earlier implementation. For current endpoint-wise absorbing commitment, conditional-byte-only pointer loss, joint token likelihood and A5 call layouts, use [`joint_circuit.md`](joint_circuit.md) and [`a5_mentions_first.md`](a5_mentions_first.md). Source/UTF-8 coordinate conventions remain unchanged.
-
-Normative source: `docs/SPEC.md` v1.3 with the recorded deviation EXP-004 (§0.1 mode 2, §1.3, §5, §6.2, §6.2.1,
-§6.4 D, §8.1); deviation record and acceptance tests: `PLAN.md` §3 EXP-004, M10 and §7 (`exp004_*`). This is the
-spec's discriminative source-pointer adaptation, not a text-generation implementation. No backbone layer, text
-decoder or second sparse-attention algorithm is introduced; the encoder and `SparseGlobalAttention1/2` are
-unchanged.
-
-EXP-004 (approved by the user, 18 October 2026) replaced the span proposer, its trainable joint scorer (EXP-002),
-the 64/96 candidate cap and the old masked-pointer mode over a span bank. Those paths, options and tests no longer
-exist; see "History" below. The provided-entities mode is unchanged.
+The raw-source coordinate and shared head contracts remain here. Native v10
+[joint likelihood](joint_circuit.md) and [learned selection](a5_mentions_first.md)
+take precedence over old diagnostic fixtures' controller/soft-progress mechanics.
+[SPEC](../SPEC.md#5-source-boundaries-queries-and-schema) defines the current
+task. Full legal source support is not a text-generation decoder or a shortlist.
+Shared head/diagnostic descriptions below do not establish a native fixed-call
+policy; retained numerical fixtures can use layouts other than native20/10.
 
 ## Documents and boundaries
 
@@ -53,59 +49,40 @@ There is no separate entity-bank pointer branch.
 
 ## Queries
 
-In the end-to-end mode slots are relation queries, not entity pairs. `SourceQueryConfig { minimum: 64,
-density_numerator: 10, density_denominator: 29 }` (`denoiser.source_queries`, checked by `validate()`) gives
-`count(T) = max(64, ceil(10·T/29))` per document with an exact integer ceiling and no upper cap: 177, 707 and
-1413 queries at `T` = 512, 2048 and 4096. `10/29` is the measured 99.9th percentile of gold triples per token on
-the training data (`PLAN.md` EXP-004 `query_count_rule`). `SlotPlan::queries(layout, counts)` builds the plan
-(`is_source_query_plan()`); query slots have no entities (subject/object sentinels `usize::MAX`) and form a
-same-document query graph. `source_pairs(plan)` gives each query a learned common vector plus a learned projection
-of sin/cos query-index features, so no fixed-size query table limits the count.
+In the source-refinement layout slots are source queries, not entity pairs.
+`SourceQueryConfig { minimum:64, density_numerator:10, density_denominator:29 }`
+gives `count(T)=max(64,ceil(10*T/29))` with exact integer ceiling and no upper cap:
+177/707/1413 at T512/2048/4096. The10/29 density is the nearest-rank training-only
+99.9th percentile, measured with production NFC/SentencePiece lengths over
+11,915,691 rows:125 overlength,0 empty,11,915,566 eligible. Coverage was
+11,914,889/11,915,566 (99.9943%); validation/test were not read. Source query
+features use a learned common vector plus projected sin/cos logical-slot features,
+not a fixed-size table. [Query-distribution reproduction](../relations_data.md)
+and `scripts/query_distribution.ts` retain exact training-report consistency.
 
-## Training
+## Training and output
 
-`PointerTargets::new(context, alternatives, weights, device)` takes, per slot and field, the target endpoints
-(`PointerEndpoint { token, byte_offset }`) and a weight; indices are uploaded once as sparse device tensors.
-`PointerHead::loss_fields(logits, state, context, targets)` returns one `PointerFieldLoss` per field: token
-cross-entropy plus byte cross-entropy conditioned on the gold token. Unknown or observed fields have weight 0.
+Current token/relation training is exact full/partial-event joint likelihood,
+not independent raw-token CE. Conditional gold-token byte NLL, evidence and
+known-only mention/boundary auxiliaries retain their masks and reductions.
+[The circuit contract](joint_circuit.md#direct-partial-event-conditional-likelihood)
+defines coherent alternative events and `/10D` available-call weighting;
+[the selection contract](a5_mentions_first.md) defines detached matching,
+gold/predicted banks and post-rollout auxiliary batching. Unknown, observed and
+padded fields never become invented negatives.
 
-Production training does not build targets per document. `joint_query_batch_loss`
-(`crates/dre-relations/src/training_query_batch_loss.rs`, module `training::query_chain::batch_loss`) takes one
-physical mode's outputs, a `QueryLossDocument` descriptor per document (assigned endpoints, mention alternatives,
-row and query range) and one mutable, independently seeded RNG per document. It returns the sum of the exact
-per-document-normalized relation, evidence, four-field pointer and mention terms; the root divides once by the
-logical document count. Metadata and index buffers are prepared and uploaded once. Relation and evidence
-cross-entropy select only the rows with positive weight before the log-softmax, so zero-mass, padded and fully
-masked rows are skipped; evidence RNG sampling still runs over all slots as before. The pointer token log-softmax
-runs once per unique referenced (field, query) pair over the full `T+1` axis; the referenced source tokens are
-projected to offset features once per batch and the referenced query owners once per round. Mention records still
-include every real query (no sampling). Token and gold-byte boundary NLL records are deduplicated and shared
-between the pointer and mention terms, and the byte log-softmax runs in chunks of 65,536 records without a
-`[records, h]` tensor. The mention term uses a stable segmented log-sum-exp (detached maximum) that keeps the alias
-sum, the uniform `1/(2Q)` mixing and the per-document mean over available mentions. Per round the loss uses at
-most one relation log-softmax, two evidence log-softmaxes, one combined pointer token log-softmax, one
-query-to-offset matmul, one byte log-softmax per record chunk and one segmented mention log-sum-exp (absent terms
-are skipped), with no per-document or per-mention autodiff subgraphs. The earlier per-document loss is kept only
-as a test reference.
+Every selected role retains exact token/byte provenance. Invalid/reversed spans
+are rejected as candidates, never clamped/repaired; NONE is explicit. Fact uses
+the exact selected relation identity and posterior. Duplicate handling uses
+compatible learned assertion-group admission and representative utility, not
+unrestricted transitive closure or max-Fact-only selection. Every selected span
+belongs to its reported entity group; native evaluation matches its exact raw
+alias, not the group's alias union. [Guidance](guidance.md) retains mandatory
+ontology projection, which may reject a committed predicate but not replace it.
 
-The matching (Hungarian on relation + token + gold-token-conditioned byte NLL, mention-coherent minimum over exact
-alternatives, per document on detached final-round scores), the gold inventory, the Re-DocRED-only unmatched
-`NO_RELATION` rule and the Re-DocRED mention-boundary loss are specified in spec §6.2.1/§8.1 and `PLAN.md`
-EXP-004. No text-token reconstruction loss exists.
-
-## Outputs
-
-Final spans come from `BoundaryPairScorer` (below): the chosen option's start and end tokens and their byte argmax
-give raw UTF-8 byte offsets, reversed and invalid spans are masked as candidates rather than repaired afterwards,
-and `NONE` is an explicit answer. There is no clamping and no fallback span. The earlier independent start/end
-argmax decoder and the unused `PointerHead::conditioned_byte_logits` helper have been removed.
-Under EXP-004-A1 (spec §6.2.2) the final output decisions are learned: `BoundaryPairScorer` picks each span among
-64 top-8 start × top-8 end candidates plus `NONE` (replacing independent start/end argmax and the dropping of
-reversed spans), `FactOutputDecider` decides which facts are output, `DuplicateFactDetector` links duplicate
-facts and keeps the one with the highest `FactOutputDecider` probability per linked group, and `SameEntityLinker`
-groups output mentions into entity IDs while every mention keeps its own byte offsets. Identical surface text is
-only an input feature of the linker, never a merge rule. Scoring maps mentions to gold entities with the exact
-alias matcher; energy and ontology rules apply per output triple (`docs/references/guidance.md`).
+The following shared-head details and numerical fixtures are retained where
+their native/reference crosswalk is unresolved; they do not override those
+current probability, grouping or learned-action contracts.
 
 ### `BoundaryPairScorer` (`boundary_pair.rs`)
 
@@ -251,21 +228,6 @@ alias matcher; energy and ontology rules apply per output triple (`docs/referenc
   logits ±1000 and 0 for both labels against an independent `f64` reference; the loss uses Burn 0.22's existing
   `softplus`, which masks the exponential above a threshold of 20 before it can overflow and uses `log1p`).
 
-### `RefinementDecider` (`remask.rs`, EXP-004-A3)
-
-`RefinementDecider::new(hidden, 8, device)` has an `8 × 512` round embedding, input width `H + 624`
-(query hidden, embedding and 112 features), a shared two-layer width-512 MLP, and separate eight-output
-acceptance/replacement and twelve-output keep/remask outcome projections. Parameter count:
-`512H + 599060` (861,204 at H=512), with four retained-context markers adding `4H` in the denoiser.
-Every real slot receives eight calls; acceptance runs after each, outcomes after calls one through seven.
-There is no settled head or slot freezing. Full state, targets, exploration and import contracts:
-[`refinement.md`](refinement.md).
-
-Retained roles remain scored, not supplied: only their exact span and NONE are valid candidates.
-Writing-call probabilities/entropies stay genuine, a missing gold candidate gives zero loss rather than
-a NONE label, and source-token-gap spans are invalid. Retained relation/evidence may be rejected but
-not silently replaced by terminal decisions or hard rules. All four output heads remain trainable.
-
 ### `FactOutputDecider` (`fact_output.rs`)
 
 - **Inputs** (width `H + 2R + 27`, all detached), exactly the approved list: final query hidden state (`H`); full
@@ -374,12 +336,11 @@ reduction-order rounding.
 - Both bucket functions use checked `usize` arithmetic and have no upper cap.
 - `for_plan` reuses the encoded banks and byte metadata across the provided and source-query plans of the same
   physical layout; `slot_view` helpers keep every physical token position, `NONE` and the document coordinates.
-- The root trainer runs the encoder once per physical microbatch, pads the token axis to a multiple of
-  256, and runs at most two batched refinement chains (source queries, provided entities) over the whole
-  microbatch. Per-document views of those chains keep the full token + `NONE` axis and the original document IDs
-  for the per-document Hungarian matching; the losses of each mode are then one batched call (see Training).
-  Padded tokens are masked keys, so every real source token and `NONE` stay scorable; real query counts follow
-  the raw document token count.
+- The encoder runs once per physical microbatch, with padded tokens masked.
+  Compatible per-document formation windows reuse source banks and execute pair
+  groups without changing logical query identity or the `/10D` reduction.
+  Real queries retain the complete token-plus-NONE axis; source counts use actual
+  document length, not physical padding. There is no fixed two-chain schedule.
 
 In the provided-entities mode the pointer chain now builds its queries from the pooled subject/object entity
 vectors, exactly like the ordinary provided queries; only source-query plans use the learned query features with
@@ -435,23 +396,11 @@ two packed parity tests compare the batched losses with independent per-document
 RNG continues exactly as before. The per-document `joint_query_loss`, `mention_boundary_loss` and
 `QueryRefinement::slot_view` remain only as test references for those parity checks.
 
-CPU acceptance tests carry `exp004` in their names (`PLAN.md` §7): valid raw byte offsets from start/end/byte
-decoding across multi-byte scripts, byte-fallback pieces and in-piece boundaries; zero loss and no negatives for
-unknown fields, non-exhaustive sources and gold beyond the query count; the query-count rule; Hungarian matching
-and its loss gradients; the learned output heads of EXP-004-A1 (`BoundaryPairScorer`, `FactOutputDecider`,
-`DuplicateFactDetector`, `SameEntityLinker`), which replace the earlier fixed rules such as exact byte-span plus
-relation de-duplication (that rule and its test were removed); and the step-5250 source import with the
-differential learning rates. They create no GPU device; the few GPU tests are marked `#[ignore]` and run only on
-the Spark through `scripts/remote.sh`, one at a time, with a fresh `CUBECL_ENVIRONMENT` and an explicit timeout
-chosen for that run; each benchmark record gives the exact invocation and its deadline.
+Current focused coverage retains valid raw UTF-8 byte endpoints, in-piece and
+fallback boundaries, exact masks, known-only supervision, query-count arithmetic,
+matching/union-event likelihood, full-source access and independent value/gradient
+references. Older diagnostic fixtures are not native-v10 acceptance results.
+[PLAN](../../PLAN.md#focused-verification-contract) and
+[README](../../README.md#cpu-checks-and-diagnostic-tools) locate the current
+integration workflow. CUDA twins remain opt-in; no GPU execution is authorized here.
 
-## History
-
-Before EXP-004 the end-to-end mode enumerated contiguous token spans up to 32 pieces from independent start/end
-heads, kept at most 64 (inference 96) by confidence and a length prior, and pointed into that bank
-(`[B,M,E+1]`). On the 216-document native-validation subset the step-2401 proposer kept 447/3,299 gold mentions at
-cap 64 after the whitespace-grounding fix; 2,717 of the misses were ranking/cap misses, and 132 gold endpoints lay
-inside indivisible pieces (e.g. Korean suffixes, Arabic prefixes), which the in-piece byte head now addresses. The
-EXP-002 and EXP-003 records in `PLAN.md` §3 and `docs/benchmarks/veto_head.md` keep the measured history; this
-note's earlier text and the diagnosis artifacts (`runs/prod/diagnosis/proposer-*.json` on the Spark) remain in
-version control.

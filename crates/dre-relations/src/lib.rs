@@ -52,12 +52,12 @@ mod graph_attention_tests;
 pub use baseline::{BaselineHeadConfig, BaselineRelationHead};
 pub use boundary_pair::BoundaryPairScorer;
 pub use decode::{SlotPrediction, decode};
-pub use duplicate_fact::{DuplicateFactDetector,DuplicateFactDetectorConfig,FactLocation,GoldTriple,
+pub use duplicate_fact::{DuplicateFactDetector,FactLocation,GoldTriple,
     DUPLICATE_GEOMETRY_FEATURES,duplicate_fact_feature_width,duplicate_geometry,duplicate_targets,within_document_fact_pairs};
 pub use denoiser::{AnnotationDenoiser, AnnotationDenoiserConfig, DenoiseOutput, DocumentCache, SourceQueryConfig};
 pub use diffusion_scheduler::{RefinementRound,ScheduledOutput,ScheduledPointerOutput};
 pub use entities::{PairEncoder, PairEncoderConfig, PairFeatures};
-pub use fact_output::{FactOutputDecider,FactOutputDeciderConfig,FactOutputFeatures,FACT_ENTROPY_FEATURES,
+pub use fact_output::{FactOutputDecider,FactOutputFeatures,FACT_ENTROPY_FEATURES,
     FACT_ENERGY_TERMS,FACT_GEOMETRY_FEATURES,FACT_SCALAR_FEATURES,fact_output_feature_width};
 pub use graph::{GraphMixer, GraphMixerConfig};
 pub use joint_circuit::{JointCircuit, JointCircuitConfig, EndpointTables, CircuitCall, CircuitEvidence,
@@ -71,7 +71,7 @@ pub use commitment::{CommitState,ENDPOINT_STATISTICS,COMMIT_STATISTICS};
 pub use same_entity::{SameEntityLinker,SameEntityLinkerConfig,LinkMention,LinkBatch,LinkError,LinkTarget,LinkLoss,
     LinkedEntity,LinkedEntities,LINK_HOST_FEATURES,LINK_PROBABILITY,link_targets,link_groups};
 pub use sparse_global_attention::{
-    SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig, SparseGlobalAttentionInfo,
+    SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig,
 };
 pub use state::{DenoiseSchedule, SoftState, StepOutput};
 pub use training::{

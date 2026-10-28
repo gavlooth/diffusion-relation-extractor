@@ -1,6 +1,11 @@
 # CUDA and explicit mixed precision
 
-> **Historical regression evidence.** Dated fixtures and measurements below describe the modules present when those checks ran, not native v10 CUDA/mixed-precision certification or a current parameter inventory. The current mixer is [`kron_hola.md`](kron_hola.md); the circuit/commitment contract is [`joint_circuit.md`](joint_circuit.md). Shared backend arithmetic fixes remain applicable.
+Current precision and backend safety contracts are below. Earlier component
+fixtures are not native-v10 CUDA/BF16, throughput or resource certification.
+The current [mixer](kron_hola.md) and [circuit](joint_circuit.md) retain independent
+numerical references. Source checks do not establish workload admission or measured
+v10 recall. The [source/recovery contract](../../PLAN.md#source-and-runtime-state)
+distinguishes expected recovery from new exclusions and fatal failures.
 
 The default build selects Vulkan and does not enable Burn's CUDA dependency. On the Spark use
 `--features cuda`; `dre_core::gpu_device()` then selects `Device::cuda(0)`. The feature is forwarded by
@@ -88,52 +93,14 @@ Native replacement selectors in `scripts/cuda_gates.sh` are:
 
 | Label | Focused target | Evidence boundary |
 | --- | --- | --- |
-| `kron_hola_cpu` | `dre-kron-hola --lib`, ordinary ndarray suite | parent-reported16 CPU passes |
-| `kron_hola_encoder_cpu` | `dre-encoder --lib kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_cpu` | parent-reported1 CPU pass |
+| `kron_hola_cpu` | `dre-kron-hola --lib`, ordinary ndarray suite | 16 CPU passes in the stripped child |
+| `kron_hola_encoder_cpu` | `dre-encoder --lib kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_cpu` | 1 CPU pass in the stripped child |
 | `kron_hola` | ignored `kron_scan_gpu_`, `hola_gpu_`, `kron_hola_whole_layer_f64_forward_and_gradients_gpu` in `dre-kron-hola --lib --features cuda` |8 GPU cases ignored in the reported CPU suite; no CUDA certification |
 | `kron_hola_encoder` | ignored `kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_gpu` in `dre-encoder --lib --features cuda` | opt-in GPU gate, not a reported pass |
 
 There is no BF16 mixer label: replacement fixtures use f32 and do not implement
 `DRE_BF16_GATE`. Never present these focused FP32 selectors or historical mixed
 measurements as executed native CUDA/BF16, quality or launch certification.
-
-## Spark measurements (15 Oct 2026)
-
-The CUDA capability test reports `supports_dtype(BF16)=true`, plane width 32, 48 streaming
-multiprocessors, 101,376 bytes maximum shared memory per block, 1,024 threads per block and maximum
-grid `(2147483647, 65535, 65535)`. CUDA is 13.0.88 on aarch64; the existing NVIDIA Xid count is 21.
-The lld CUDA test build completed in 7m48s. No extra system packages were installed.
-
-| CUDA group | Result | Tests | Xid before → after | Test wall time |
-|---|---|---:|---|---:|
-| `gpu_matmul_correctness` | PASS | 1 | 21 → 21 | 44.76 s |
-| `gpu_reduce_broadcast_correctness` | PASS | 1 | 21 → 21 | 7.18 s |
-| `gpu_bf16_supported` | PASS | 1 | 21 → 21 | 0.27 s |
-| `attention_kernel` (unfiltered FP32) | PASS | 2 | 21 → 21 | 4.83 s |
-| `relay_` | PASS | 7 | 21 → 21 | 280.65 s |
-| `forced_split` | PASS | 2 | 21 → 21 | 7.90 s |
-| BF16 `attention_kernel` | FAIL numeric tolerance | 1 pass, 1 fail | 21 → 21 | 1.06 s |
-| Independent BF16 local + relay f64 forward/backward | PASS | 2 | 21 → 21 | 0.75 s |
-| BF16 embedding f64 | PASS | 1 | 21 → 21 | 5.17 s |
-| BF16 SwiGLU f64 forward/backward | PASS | 1 | 21 → 21 | 9.37 s |
-| BF16 wavelet f64 | FAIL numeric tolerance | 1 fail | 21 → 21 | 18.52 s |
-| BF16 Lngram f64 (both surrogates) | PASS | 2 | 21 → 21 | 24.78 s |
-| Default encoder gradients, strict FP32 | PASS | 1 | 21 → 21 | 76.22 s |
-| Full encoder packing equivalence, strict FP32 | PASS | 1 | 21 → 21 | 32.17 s |
-| BF16 oHC, after strict-FP32 matmul correction | FAIL numeric tolerance | 1 fail | 21 → 21 | 10.78 s |
-| Default encoder gradients, validated mixed policy | PASS | 1 | 21 → 21 | 34.59 s |
-| BF16 relation projection f64 forward/backward | PASS | 1 | 21 → 21 | 25.25 s |
-| BF16 mention-pool f64 | PASS | 1 | 21 → 21 | 16.98 s |
-| BF16 sparse-global f64 | FAIL numeric tolerance | 1 fail | 21 → 21 | 38.96 s |
-| BF16 complete denoiser f64 forward | PASS | 1 | 21 → 21 | 78.06 s |
-| Atomic checkpoint + exact Adam resume | PASS | 1 | 21 → 21 | 4.28 s |
-| Root `train_smoke`, final precision paths | PASS | 1 | 21 → 21 | 263.11 s |
-| B=4 T=2048 encoder FP32 forward + backward | PASS | 1 | 21 → 21 | warm step 13.029763 s |
-| B=4 T=2048 encoder validated BF16-mixed forward + backward | PASS | 1 | 21 → 21 | warm step 23.706729 s |
-
-Commands were run by `scripts/cuda_gates.sh` using the labels corresponding to each group. The table
-contains test execution time, not compilation or rsync time. Earlier GNU-ld link attempts failed
-before GPU execution; those failures are not numerical gate failures.
 
 ### Local-attention storage fallback
 
@@ -204,39 +171,10 @@ maximum relative error `0.3916`, p99 ratio `0.863`, with at least one entry abov
 global reads in both the denoiser and baseline therefore stay FP32; passing relation projections
 elsewhere remain mixed.
 
-## Final encoder step comparison
+## Allocation safety
 
-Both modes use the same final default 15-stage encoder, B=4, T=2048, seed 7301, FP32 master
-parameters, sensitive arithmetic and component fallbacks described above. The timed loss involves
-early/final source outputs and final relays; the measurement includes forward and backward,
-with device synchronization, but excludes optimizer/data-loader work. Each process first performs
-one compilation/autotuning iteration, then records one warm iteration.
-
-| Mode | First iteration | Warm forward + backward | Xid before → after |
-|---|---:|---:|---|
-| `fp32` | 43.390339 s | **13.029763 s** | 21 → 21 |
-| `bf16_mixed` (validated component policy) | 112.652376 s | **23.706729 s** | 21 → 21 |
-
-The validated mixed policy is **1.82× slower** in this single-step comparison, not faster.
-This measurement does not separate conversion cost from kernel cost. It does not justify relaxing
-the f64 gates or silently replacing the user's selected policy. An earlier FP32 timing used a
-temporary explicit relay-query implementation and is excluded; the table uses the final FP32
-FlashUnit implementation in both modes.
-
-Final root smoke training passed both phases: baseline first/last-eight-step mean loss
-`1.6808 → 0.9110` over 40 steps; denoiser `8.6369 → 4.6743` over 30 steps. Every gradient norm and
-loss stayed finite; phase 1 packed four documents into fewer than four rows in all 40 batches.
-All executed CUDA groups, including the deliberate failed BF16 candidates, left Xid at **21**:
-**zero new NVIDIA Xids**. Shared inference services were not stopped or modified.
-
-Final local compile checks passed with and without `--features cuda`:
-`cargo check --release -p dre-encoder --tests [--features cuda]`.
-
-## Allocation safety after the production memory incident
-
-Subsequent production tuning reported `NV_ERR_NO_MEMORY` and a safeguard reboot. The earlier
-correctness/timing measurements above describe the pre-reboot test period; they are not a guarantee
-that an arbitrary production batch fits memory.
+Correctness checks and allocator accounting do not guarantee that a production
+batch fits. Exact live limits and any admission decision belong to the operator.
 
 `vendor/cubecl-cuda` now enforces limits before any CUDA backing-page allocation:
 
@@ -252,13 +190,9 @@ each nonempty request additionally requires `MemAvailable - requested >= reserve
 handling of unavailable host-memory information. Core selects synchronous CUDA allocation to avoid
 an additional untracked asynchronous driver pool. Default Vulkan builds remain unchanged.
 
-The over-cap regression calls the actual allocator with a null stream and confirms a clean
-out-of-memory error without creating a CUDA context or making a driver allocation. Six CPU-only
-regressions passed locally, including cross-stream budget accounting; the earlier four-test proof
-passed on the Spark. The Spark proof used a `MemoryMax=70G` / `MemoryHigh=65G`
-scope, timeout 600, and an independent one-second watcher stopping below 35 GB available memory.
-Minimum observed host availability was **113,207,205,888 bytes**; Xid stayed **0 → 0** after the reboot.
-These checks complement, not replace, production's cgroup and host-memory watcher.
+CPU allocator regressions call the actual over-cap path without creating a CUDA
+context or driver allocation and retain cross-stream budget accounting. These
+guards complement, not replace, production cgroup/host-memory protection.
 
 Public CPU-only memory accounting is available through
 `burn::cubecl::cuda::cuda_memory_usage()`: current/peak committed backing bytes and current/peak
@@ -270,179 +204,47 @@ using NVML, cgroup RSS or host `MemAvailable` as a substitute for GPU backing by
 See [`vendor/cubecl-cuda/PATCHES.md`](../../vendor/cubecl-cuda/PATCHES.md) for the exact checks,
 limits, platform scope and CPU-only regression command.
 
-## Later production fusion correction
+## Indexed views and entropy arithmetic
 
-A subsequent real-data pilot exposed a CUDA 700/Xid 31 in a fused backward select, unrelated to
-BF16 eligibility or memory-budget enforcement. A broadcast singleton index vector was addressed
-using the larger common reference extent. The workspace now vendors `burn-cubecl-fusion 0.22.0`
-with select coordinates reduced by each index tensor's logical length. Fusion and model losses
-remain enabled.
+Vendored fusion Select reduces coordinates by each index tensor's logical length,
+not the larger common reference extent. Broadcasting never enlarges singleton
+index storage. [Guidance backend safety](guidance.md#indexed-view-backend-safety)
+and [vendor patches](../../vendor/burn-cubecl-fusion/PATCHES.md) retain the exact
+regressions and immutable replay locator `runs/cuda-fusion-fault/`.
 
-The fixed backend passed three exact gather/backward/packed-axis regressions, CUDA memcheck with
-zero errors, and **299 real-data optimizer steps from checkpoint 72 to 371**. Post-fix Xid stayed
-**4 → 4** throughout replay and all final application review groups. See
-[`guidance.md`](guidance.md#cuda-700-investigation) and
-[`vendor/burn-cubecl-fusion/PATCHES.md`](../../vendor/burn-cubecl-fusion/PATCHES.md) for the actual
-specialization, argument sizes, preserved legacy source and replay-control amendment.
+`learned_output::probability_entropy` removes exact-zero entries before log and
+uses exact `-p*log(p)` for positive entries, without clamping. Observed boundary
+features are constants. A separate retained `burn-autodiff` repair computes log's
+adjoint as `upstream/input`, not `reciprocal(input)*upstream`: positive subnormal
+probabilities can overflow the reciprocal despite finite entropy and derivatives.
+Direct nonzero/zero-upstream, entropy and masked-head regressions preserve exact
+positive-subnormal inputs. They establish arithmetic correctness, not the cause
+of a particular unexplained production failure.
 
-## Non-finite entropy from a finite one-hot input (EXP-004, 19 October 2026)
+`DRE_DIAG_ENTROPY_INPUTS=1` is opt-in read-only capture of mass counts/ranges with
+call/shape context. It synchronizes device reads and is not ordinary throughput.
 
-After the relay-mask materialization fix (`relay_attention.md`), the dense-mask CUDA probe ran under
-`compute-sanitizer --tool memcheck` with **0 errors**
-(`runs/exp/exp004-heads-20261019/materialized-mask-probe.json`). The following ordinary, sanitizer-free
-full serial validation over the native-216 cohort (one document worker, step-5298 bundle) then failed
-after **450.721 s** (`runs/exp/exp004-heads-20261019/native216-worker1-materialized-mask-run.json`;
-stderr capture on the Spark at `runs/exp/exp004-heads-20261019/native216-worker1-materialized-mask.stderr`).
-The failing case was provided mode, source `sredfm`, language `nl`, document `4570897`, `FactOutputDecider`
-row 239. The opt-in failed-row capture showed the object-end entropy input as **−Inf**, while the actual
-token-probability row for that boundary was a finite one-hot vector whose CPU `f64` entropy is **0**;
-every other `FactOutputDecider` input was finite.
+## Module-load failure capture
 
-This is a different symptom from the earlier relay-mask out-of-bounds read: the GPU result for that
-entropy differs from the value its own inputs give on the CPU. It is consistent with a problem in the
-fused GPU evaluation of the entropy expression, but no specific kernel or fusion pattern has been
-identified. The user approved computing the entropy with explicit selection and using constant values
-for observed boundaries.
+The vendored CUDA loader uses `cuModuleLoadDataEx` driver error-log options without
+changing architecture selection or optimization. A16-KiB stack buffer avoids a
+success-path heap allocation; successful modules are not logged or written.
+Failure reports retain kernel/entry/backend/device/PTX directives, cache origin,
+build ID, PTX bytes/hash, driver result/version and JIT error log.
 
-**Workaround and result.** The shared `learned_output::probability_entropy` now removes zero entries before the
-log (exact `−p·log p` for every positive entry, no clamp), the boundary, root and `RemaskDecider` entropies use it,
-and observed fields enter as exact constants. Its CPU tests passed
-(`runs/exp/exp004-heads-20261019/cpu-selected-entropy.json`) and both CUDA tests passed
-(`runs/exp/exp004-heads-20261019/selected-entropy-probe.json`). The ordinary full serial native-216 validation
-(216 documents, one inline worker, the immutable step-5298 bundle, evaluator `8705baf4…`) then passed in
-**1465.371 s** (`runs/exp/exp004-heads-20261019/native216-worker1-selected-entropy-verified.json`, output sha256
-`37fce44b43aeef083720ebd3683ba6b556a70d8d4fd94eb85be3b20dc09f1ded`). The change avoids the failing evaluation; it
-does not show which kernel or fusion pattern produced the −Inf, which remains unproven. The first production validation at step 5300 also completed without an invalid probability and its `best/`
-bundle was verified (`runs/exp/exp004-heads-20261019/first-validation.json`).
+With `CUBECL_PTX_FAILURE_DIR` set to an absolute diagnostic output, only failed
+loads write exact rejected PTX (including trailing NUL) and metadata; fresh
+compilation also retains `.ll`/`.cpp` source. Never overwrite existing evidence.
+Capture errors do not replace the original failure. There is no module retry or
+backend substitution. Existing evidence is at `runs/exp/ptx-repair-5700/`; source,
+driver and frozen executable identities must accompany any reproduction.
 
-## Logarithm adjoints for positive subnormal probabilities (EXP-004, 20 October 2026)
-
-The numerical-source audit found a separate finite-forward, invalid-gradient case in the existing
-vendored `burn-autodiff`: logarithm backward formed `reciprocal(input) * upstream`. For a positive
-FP32 mass near `exp(-90)` (about `8.2e-40`), the reciprocal overflows although both the entropy
-`-p log(p)` and its derivative `-(log(p) + 1)` are finite. A zero upstream also becomes `0 * Inf`.
-Selecting exact zero before the logarithm does not remove these positive masses.
-
-The logarithm adjoint now computes `upstream / input` directly. This preserves the operation and
-its derivative without clipping probabilities, changing masks, detaching features, or changing
-loss weights. Added regressions cover direct nonzero/zero upstream quotients, exact entropy
-derivatives at `1e-40`, and real `RemaskDecider` forward/loss/backward with masked token/byte
-softmaxes, supplied endpoints and physical padding. The remask fixture requires an actual positive
-subnormal softmax output rather than accepting a rounded zero as evidence.
-
-For a saved-batch diagnostic, `DRE_DIAG_ENTROPY_INPUTS=1` enables read-only entropy-input summaries
-with call location, shape, exact-zero count, reciprocal-overflow mass count and first index,
-minimum positive mass, maximum mass and negative/NaN/Inf counts. This opt-in reads device values
-and changes synchronization timing; ordinary training does not perform those readbacks.
-
-Controlled old-versus-corrected regressions passed the corrected CPU and actual CUDA cases.
-Restoring only the old logarithm backward made both direct-log regressions fail with
-`finite log quotient became inf`; the corrected tests retain exact stored subnormal-input checks.
-
-This establishes the independent arithmetic defect, not the cause of update 5527. A faithful
-clean-process replay with the original adjoint had finite gradients and 285 entropy-input samples
-with no reciprocal-overflow mass (minimum positive mass approximately `5.995453e-28`).
-The original production failure remains unexplained by that replay. Neither result establishes
-a backend race or replaces the earlier measured mask-memory correction.
-
-## Open: CUDA_ERROR_INVALID_PTX in the checked side report (EXP-004, 19 October 2026)
-
-**Observed.** After the step-5300 native-216 validation passed and `best/` was verified, the LLM-checked side
-report failed on the Spark. `runs/prod/exp004-heads-20261019/service.log` (lines 4–37) records process 1070654
-panicking at `src/learned_output.rs:391` during the `FactOutputDecider` probability readback
-(`learned_output::probabilities` → `decide_outputs` → `Extractor::extract_mode_with_facts_observed` →
-`production_validation::extraction_evaluation` → `production_loop::validation`) with
-`Unable to load the PTX: DriverError(CUDA_ERROR_INVALID_PTX, "a PTX JIT compilation failed")`. The log also shows
-a skipped `ElemwiseFuse` that needed memory `ManagedMemoryId 9322175`, carrying failure #5957711; that fusion is a
-downstream consumer, not an identified failed compilation. The log does not name the checked document or the
-failing kernel. The user then switched the checked side report off for this run (`PLAN.md` EXP-004-A1,
-`checked_diagnostics_option`); native-216 validation passed twice and is unchanged.
-
-**What the existing cache can and cannot show.** The cache database
-`target/environment/dre-exp004-heads-selected-entropy-0d8eec8d163c4d67bd3ae883988337e6-dre-cuda-ieee-f32-v1.db`
-(namespace `cuda/0.11.0/ptx_sm121-llvm-ptx90`; failed session 1792420571066709956, restart session
-1792422662172323242) was inspected read-only. Its last successful compilation in the failed session is sequence
-6357, `ReduceKernel<TensorArgs>` (key `b86e5f508e36cfa25b41c1696b6a48b7`); this is **not** identified as the
-failed kernel. In CubeCL 0.11 a failed compilation trip records nothing (`cubecl-server` `compiler.rs:83–85,
-125–129`), and the LLVM route loads PTX before inserting it into the cache (`cubecl-cuda` `context.rs:287–313`),
-so rejected PTX is in neither the cache nor the compilation records. The failing kernel and shape cannot be
-recovered from these files. A byte-for-byte copy of the database with its `-wal` and `-tshm` companions (copied
-after its producer had stopped, without opening, checkpointing or migrating SQLite) is kept on the Spark at
-`runs/exp/exp004-heads-20261019/c4-invalid-ptx-cache/` with a `manifest.json`; the audit
-`runs/exp/exp004-heads-20261019/c4-invalid-ptx-cache-preserved.json` (on the Spark and locally) records matching
-SHA-256, sizes and nanosecond modification times for all three files (303,465,536 bytes in total). Keep both copies
-read-only and do not reuse the namespace for a probe.
-
-**Controls in the installed CubeCL 0.11 for one future guarded probe** (deferred by the main agent until after the
-active production run; not to be started now).
-
-- `CUBECL_CUDA_DUMP_PTX=/absolute/dir` writes `<KernelId>.ptx` immediately before the driver load, including PTX
-  the driver then rejects (best effort; write errors are ignored, file names come from the kernel ID display).
-- A `cubecl.toml` in the probe's own working directory with `[compilation.logger] level = "full"` and an absolute
-  log file, `[environment.records] level = "full"`, a separate `[environment] path`, and the production
-  `cache = true`, `check_mode = "auto"` and `persistent_memory = "size-match"`. Use this instead of
-  `CUBECL_DEBUG_LOG` or `CUBECL_DEBUG_OPTION=debug*`, which also turn on profiling and autotune logging.
-- `CUBECL_ENVIRONMENT=<new unique name>`, `CUBECL_ENVIRONMENT_RECORDS=full`, `CUBECL_CUDA_BACKEND=llvm` (the
-  default; switching to `cpp` would be a different experiment), `RUST_BACKTRACE=full`. `CUBECL_CUDA_DEBUGINFO=1`
-  is optional and may be ignored by the LLVM route.
-
-**Prerequisites before that probe can run.** There is no command that runs the checked side report on its own:
-`eval_modes` covers native validation and test only, and native-216 or resumed training do not reproduce it. A
-standalone checked entry point must load the immutable verified step-5300 bundle with the same loader options,
-select the non-validation records of `production_data::fixed_validation(…, per_shard = 8)`, sort them exactly as
-`production_loop.rs` does, and call `production_validation::extraction_diagnostics`. To capture the shape, it must
-log on the host, before the failing readback, the document ID, source, language and mode, the token and query
-counts, and the `.dims()` of every `FactOutputDecider` input group and of its output, without any tensor data
-readback (`debug_fact_inputs_after_failure` and `DRE_EXP004_PROFILE=1` do not serve this purpose). The probe runs
-once, with no other GPU process present, in one transient scope with `timeout 600`, the existing memory limits, a
-fresh output directory and no automatic retry, and does not touch the production service. A timeout is not
-evidence that the failure is absent. The cause of the invalid PTX is not identified.
-
-## Module-load failure capture (EXP-004 native validation, 20 October 2026)
-
-Native validation at update 5700 also stopped with `CUDA_ERROR_INVALID_PTX`; unlike the older
-checked side report, native validation remains required. The last saved checkpoint is update
-5697. The training-batch identity in the existing CUDA failure JSON is not evidence of which
-validation document or refinement round failed.
-
-The vendored `cubecl-cuda 0.11.0` loader now calls `cuModuleLoadDataEx` with only the driver
-error-log options. Target selection and optimization settings are unchanged. Its 16 KiB stack
-buffer avoids a heap allocation for successful loads; successful PTX is not logged or written.
-On failure, the compilation error includes the kernel ID, entry point, selected backend,
-device architecture, configured PTX version, actual `.version`/`.target` directives, cache
-origin, build ID, PTX byte count/hash, driver version/result, and driver JIT error log.
-
-Set `CUBECL_PTX_FAILURE_DIR` to an absolute directory beneath
-`runs/exp/ptx-repair-5700/` for a diagnosis run. Only failed loads write
-`rejected-ptx-PID-SEQUENCE.ptx` and `.metadata.txt`; freshly generated modules also retain
-their `.ll` or `.cpp` source. The `.ptx` file preserves the exact supplied bytes, including
-the trailing NUL. Existing evidence is never overwritten. Capture I/O errors are reported
-without replacing the original CUDA error, and there is no module-load retry or backend
-substitution. A cached load records `persistent-cache` or `second-line-cache`; new code
-records `fresh-llvm` or `fresh-nvrtc`.
-
-The focused CPU-only regression group is
-`cargo test -p cubecl-cuda --lib compute::ptx_failure::tests` on a CUDA-capable build host,
-with `RUST_TEST_THREADS=1`. It checks empty/terminated/full JIT logs, exact non-UTF-8 PTX byte
-preservation, source and metadata retention, header extraction, and refusal to overwrite an
-artifact. These tests do not load a CUDA module or require a GPU. For an actual rejection,
-retain the driver log and assemble the original PTX with the installed `ptxas -v` into a new
-diagnosis output file, recording its version and stderr. Matching syntax/type errors support
-a code-generation defect; acceptance by `ptxas` alone does not prove driver compatibility.
-No specific root cause follows from `CUDA_ERROR_INVALID_PTX` without those artifacts.
-
-The vendored `cubecl-llvm 0.11.0` starts from crate checksum
-`697df4fd08a5a03d8b5b8c544175bbee9f3e68041c67624ae46dd53208baba6d`.
-Its retained `.cargo_vcs_info.json` identifies CubeCL revision
-`52c5086d3c5e73e56b3ee4cb711bdda495a360f0`, path `crates/cubecl-llvm`.
-The dependency lock also identifies `llvm-sys 231.0.1`,
-`tracel-llvm-bundler 23.1.0-3`, `pliron`/`pliron-llvm 0.19.0`, and `cudarc 0.19.10`.
-An upstream reproduction should include the rejected PTX and pre-optimization LLVM IR,
-driver/JIT and standalone assembler output, selected architecture/PTX version, and the
-exact frozen executable/source hashes from the diagnosis preservation manifest.
-
-Driver API references: [module loading and JIT options](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__MODULE.html)
-and [JIT error-buffer option types and sizes](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__TYPES.html).
+CPU-only `compute::ptx_failure::tests` in `cubecl-cuda` covers JIT log handling,
+exact byte preservation, metadata/source retention, headers and no-overwrite.
+It does not load a GPU module. Standalone `ptxas` acceptance alone cannot prove
+driver compatibility; a specific invalid-PTX cause needs the rejected module and
+driver log. Reference: [driver module loading/JIT options](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__MODULE.html)
+and [option types](https://docs.nvidia.com/cuda/cuda-driver-api/group__CUDA__TYPES.html).
 
 ## Packed FP32 reduction carry repair (20 October 2026)
 

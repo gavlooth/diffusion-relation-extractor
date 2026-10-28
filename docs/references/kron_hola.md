@@ -1,12 +1,16 @@
 # Native v10 source mixer: bidirectional KronLSTM + HOLA
 
-**Prepared, not launched.** Native schedules use `K`
-(`OperatorKind::KronHola`, `StageOperator::KronHolaBidir`). The running native-v9
-trainer pinned to `ba30ca3e337f28f8a5f2ad5eefebafffa434d240` remains untouched:
-no service restart, live binary swap or checkpoint mutation is authorized here.
-The previous tree remains recoverable with `jj restore` from
-`f706cf12a739704130a3786565143d55770d1350`; obsolete mixer documentation is not
-retained as a second runtime reference.
+Native schedules use `K` (`OperatorKind::KronHola`, `StageOperator::KronHolaBidir`).
+Pinned remote v10 is `fbfa23d0103aab7f5e1bed8ff78f84c6bef1c2f2`; audit child9c
+is not deployed. Immutable v9 donor/rollback source is
+`ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, cleanly stopped at9520/103,890,599 tokens.
+Pre-strip restore snapshot is `d551da852cce45d1a71b1660be044bb64a39cd05`
+(`fbfa → 9c → d551`); old pre-GDN deletion source is
+`f706cf12a739704130a3786565143d55770d1350`. These are source locators,
+not authorization for a live operation. Native-v10 recall is unmeasured.
+Component/source checks do not establish workload admission; see the
+[source/recovery contract](../../PLAN.md#source-and-runtime-state).
+The training operator handles any authorized restoration without automatic fallback.
 
 ## Sources and evidence boundary
 

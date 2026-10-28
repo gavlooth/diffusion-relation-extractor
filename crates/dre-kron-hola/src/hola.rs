@@ -13,8 +13,6 @@ use burn::backend::{TensorMetadata, ops::FloatTensorOps, wgpu::{CubeBackend, Cub
 use burn::cubecl::prelude::*;
 use cubecl::frontend::Tensor as View;
 
-pub const DEFAULT_CAPACITY: usize = 64;
-pub const DEFAULT_LOGICAL_SPAN: usize = 256;
 const K: usize = 32;
 const V: usize = 64;
 const SCALE: f32 = 0.1767766952966369;

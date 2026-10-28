@@ -2145,7 +2145,8 @@ mod tests {
             let values = [0, 0, 1, 1, 2];
             let supplied = evidence(values, known, device);
             let prepared = call.prepared_decisions(&supplied);
-            assert!(prepared.forward.iter().chain(&prepared.backward).all(|message| !message.is_tracked()));
+            assert!(prepared.forward.iter().chain(&prepared.backward)
+                .all(|message| !message.high.is_tracked() && !message.low.is_tracked()));
             for active in [[true; 5], [false, true, true, true, true], [false, true, false, true, false], [false; 5]] {
                 let candidate = boolean(active.to_vec(), [1, 1, 5], device);
                 for uniforms in [[0.0, 0.15, 0.33, 0.67, 0.99], [0.95, 0.8, 0.5, 0.2, 0.0]] {

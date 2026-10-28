@@ -666,11 +666,6 @@ impl EnergyGuidance {
         softmax(logits.cast(DType::F32) - self.gradient(context, z, topology).mul_scalar(lambda), 2)
     }
 
-
-    pub fn forward_with_factors(&self, context: Tensor<3>, z: Tensor<3>, topology: &EnergyTopology, factors: &SoftConstraintFactors) -> Tensor<1> {
-        self.forward(context, z.clone(), topology) + factors.energy(z, self.rule_weights.val())
-    }
-
     pub fn forward_projected_with_factors(&self, local: Tensor<3>, z: Tensor<3>,
         topology: &EnergyTopology, factors: &SoftConstraintFactors) -> Tensor<1> {
         self.forward_projected(local, z.clone(), topology) + factors.energy(z, self.rule_weights.val())

@@ -9,11 +9,17 @@
 
 ## Project-specific adaptation
 
-The design in `SPEC_v1_3_correction.md` is a project-specific adaptation, not a faithful reproduction of any one reference. The A4 schedule has hybrid stages6/11; grown A5 has hybrid blocks6/12/13/19. Each uses separate source Q/K/V/O and relay K/V, eight heads of width64, and16 learned relay slots. Intermediate hybrids also have relay Q/O. Source query `i` normalizes jointly over the inclusive radius128 source window and all16 own-document relay keys. Intermediate relay query `a` normalizes jointly over every valid source key of its document and all16 relay keys. Both branches read the same pre-stage state; the source output never rereads that stage's newly updated relays.
+The [relay equations](../SPEC_v1_3_correction.md) are a project-specific adaptation,
+not a faithful reproduction of one reference. Native A5 uses H6/H12/H13/H19.
+Each uses separate source Q/K/V/O and relay K/V, eight heads x64 and16 document-local
+relays; intermediate H also has relay Q/O. Source queries normalize once over
+their inclusive radius128 window plus relays. Intermediate relay queries normalize
+once over all valid own-document source positions plus relays. Both branches read
+the same pre-stage state, never that stage's newly updated relay output.
 
 Relays are an oHC sidecar `[number_of_documents,16,4,512]`; the flattened document index follows row order, then document order within packed rows. Packed examples never share relay state or source keys. Padding is excluded from source-key sets. Source positions and relays have separate learned projections; relays do not receive source RoPE positions or source offsets (relay Q/K are unrotated, as in earlier checkpoints). Their vectors cannot be span, evidence, or pointer candidates.
 
-The terminal hybrid (A4 block11, grown A5 block19) is source-only: its relay Q/O linears, relay-query read,
+The terminal native A5 hybrid (block19) is source-only: its relay Q/O linears, relay-query read,
 relay-output projection and oHC relay write do not exist/run. Relay K/V remain fully task-connected through
 the source output. The sidecar returned after this stage is its unchanged input, the last state consumed by
 source attention, not a new supervised output. This removes `2·(512²+512)=525312` task-unused parameters
@@ -21,12 +27,9 @@ without an auxiliary loss or an extra synchronous pass. `LocalGlobalRelayAttenti
 `(source_output, Option<relay_update>)`; `None` means the architecture has no later relay-update consumer.
 Native configuration selects this from the actual last hybrid position, not a legacy-math runtime switch.
 
-Explicit A4→A5 growth preserves all existing source-parameter values/IDs and source-bank behavior at
-zero inserted write scales. The former terminal block11 becomes intermediate block13 and gains fresh-ID
-relay Q/O copied from original block6; inserted block12 uses those same donor values with its own fresh IDs.
-Terminal block19 keeps only the six task-used projections. The final task-unused relay tensor is not an
-identity invariant of growth. Native record loading is not a migration; the v9 importer intentionally drops
-obsolete terminal `relay_query`/`relay_output` weights, biases and their optimizer states.
+Native record loading is not migration. The explicit v9 importer intentionally
+drops obsolete terminal `relay_query`/`relay_output` weights, biases and optimizer
+state; the six retained projections and source-bank contracts remain.
 
 Intermediate relay queries run as one read batched over documents, with scores of shape `[D_exec,H,16,T_physical+16]`. `D_exec` is the execution document axis, including padded documents. Each document's source rows are gathered with `layout.document_rows` and masked by `layout.document_outside`, and each document sees only its own16 relay keys. Padded documents are masked by `document_valid`, so their relay projection outputs and gradients are zero. The source-window kernels are unchanged; the wrapper reuses prebuilt `document_id`, rows, start and end metadata. Terminal hybrids omit this entire relay-query branch.
 

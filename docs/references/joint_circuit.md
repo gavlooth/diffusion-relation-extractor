@@ -1,8 +1,8 @@
-# A5 joint probability circuit: prepared v10 K64 homogeneous coupling
+# A5 joint probability circuit: native v10 K64 homogeneous coupling
 
 ## Scope, sources and status
 
-**PREPARED v10** retains the da01 circuit repair: one shared base/contextual
+Native v10 retains the shared circuit repair: one shared base/contextual
 transition across the four RE edges, full two-axis Eq. (11) group gates,
 unrestricted learned leaf log-odds, and the stable high/residual arithmetic
 described below. It does **not** restore the old c8 or destination-only gate
@@ -17,12 +17,13 @@ minimum-commit rule or automatic singleton readiness in the current decoder.
 Selected-label Fact/representative inputs, committed-group training and ba30
 zero-row empty-assertion guards remain part of the consumer contract.
 
-Current **native v9** training is pinned to
-`ba30ca3e337f28f8a5f2ad5eefebafffa434d240` and remains untouched. V10 prepares
-the [ordinary bidirectional KronLSTM + HOLA source replacement](kron_hola.md) under
-a new identity; it does not deploy, restart or retrain the live service. Reported
-mechanism evidence is16+1 CPU passes,8 GPU cases ignored. Import/update, quality,
-CUDA and launch acceptance remain separate; historical v6/v7 metrics are not v10 results.
+Pinned remote native v10 is `fbfa23d0103aab7f5e1bed8ff78f84c6bef1c2f2`; audit
+child9c is not deployed. The immutable v9 donor is
+`ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, cleanly stopped at9520/103,890,599 tokens.
+The [bidirectional source mixer](kron_hola.md) and circuit share one explicit
+import into a new output. Component checks do not establish workload admission;
+native-v10 recall is unmeasured. Current recovery evidence and runtime decisions
+are separate in the [source contract](../../PLAN.md#source-and-runtime-state).
 
 The entire live-v9 action/timing contract is retained: detached features and
 advantages, the complete eligible trajectory policy-score sum times
@@ -33,20 +34,18 @@ Source-known quality identity and semantic deduplication remain; unknown owners
 do not become compute-only negative supervision. These selection objectives are
 explicit extraction adaptations, not probability-equivalent paper decoding.
 
-The fixed 3+7 rollout, threshold/minimum selection, singleton auto-commit,
-native v6 identities and A4 import sections below are explicitly **historical**,
-not runtime modes. Current identity/migration is specified below and in
-[`PLAN.md` section0.0](../../PLAN.md#00-prepared-v10-kronlstm--hola-replacement--28-october-2026);
-the retained learned-selection design is in section0.6.
+Current identity/import and source recovery are specified in
+[PLAN](../../PLAN.md#native-identity-import-and-strip-boundary);
+the [learned-selection contract](a5_mentions_first.md) is an extraction adaptation,
+not an alternate probability model.
 
 Primary source: Shao et al., *Learning to Couple: Context-Adaptive Joint Denoising
 for Diffusion Language Models*, [arXiv:2610.25723v1](https://arxiv.org/html/2610.25723v1):
 [Eq. (10)](https://arxiv.org/html/2610.25723v1#S4.E10),
 [Eq. (11)](https://arxiv.org/html/2610.25723v1#S4.E11), and the
 [homogeneous HMM/shared-transition configuration and Table 5](https://arxiv.org/html/2610.25723v1#A1.SS1).
-[A5 architecture history](a5_mentions_first.md) records the earlier extraction
-adaptation. The historical paper audit does not turn inherited restrictions into
-user-approved current deviations.
+[A5 selection](a5_mentions_first.md) specifies the extraction adaptation.
+Inherited historical restrictions do not define current mathematical deviations.
 
 ## Five-field normalized joint model
 
@@ -259,31 +258,27 @@ Unknown fields are summed out exactly. Deduplicate alternatives on known coordin
 
 Unknown, padded and zero-weight queries are omitted **before** tensor normalization/gather. No groups returns graph-free scalar zero/count zero. A valid positive-weight event of zero probability has `+∞` NLL; an impossible conditioning event is explicitly invalid/nonfinite and follows existing nonfinite handling. Neither is silently dropped or clipped. Illegal known coordinates/ownership are target errors with query/group context; unknown coordinate placeholders are sanitized before any gather.
 
-### Historical v6 rollout and available-call likelihood reduction
+### Available-call likelihood reduction
 
-Prepared v10 retains variable executed calls and per-document formation windows,
-not the fixed sequence described in the historical paragraphs below. Each executed joint term
-retains equal available-call `/10D` weighting; learned-action and utility losses
-are separate objectives. Missing calls do not receive invented likelihood terms.
+V10 uses variable executed calls and per-document formation windows. Each
+executed joint term retains equal available-call `/10D` weighting, where D is
+the original logical document count. Within each document/window, ordinary and
+positive group weight is1; explicit all-NO_RELATION groups use the existing
+`no_relation_weight`. Zero-weight groups are absent; normalize the remaining
+weights once as `v_g=a_g/sum_h a_h`.
 
+`L_joint=(1/(10D)) sum_d sum_(executed r) sum_g v_g * ell_(r,g)`.
 
-Calls 1–3 reuse the **same first-call detached matching assignment**. Matched released triples preserve relation labels and coherent span alternatives. Relation remains latent during span inference but receives likelihood gradients when labelled. Unknown relation and one-role-only targets genuinely use partial-event marginalization; unmatched queries without any supervised coordinate have no joint term. Known-only all-mention supervision does not invent an unlabelled relation pair.
+Missing calls receive no invented term. Empty documents remain in D. There is no
+independent phase average, alternative-count average, physical-row average or
+optional joint coefficient. Metrics are `joint_nll` and `joint_known_queries`;
+baseline relation diagnostics remain separate.
 
-Calls 4–10 optimize the sum of known-label conditional probabilities `P(R∈L_q | supplied fixed bank endpoints)`. Endpoints are evidence in both passes, not additional endpoint targets. Entity identity eligibility remains the old known-relation eligibility; legal predicted-bank endpoints need not be an exact annotated mention. Labelled `NO_RELATION` is supervised; unresolved/unknown relation is absent.
-
-Let D be the original logical batch document count. Within each document and phase, ordinary/positive group weight is 1 and explicit all-NO_RELATION pair groups use the existing `no_relation_weight`; zero means omitted. Normalize once to `v_g=a_g/Σ_h a_h`. The optimized joint term is
-
-`L_joint=(1/(10D)) Σ_d [Σ_{r=1}³ Σ_{g∈span(d)}v_g ℓ_{r,g} + Σ_{r=4}¹⁰ Σ_{g∈pair(d)}v_g ℓ_{r,g}]`.
-
-Empty documents contribute zero but remain in D. There is no independent `/3 + /7` phase average, alternative-count average, physical-row average, or optional joint coefficient. Metrics are `joint_nll` and `joint_known_queries`; any baseline relation diagnostic remains separate.
-
-### Why equal-round weights are an adaptation
-
-Appendix E assumes an independent absorbing corruption with differentiable increasing `α(t)` and timestep density `ρ(t)`, giving `w(t)=α̇(t)/(α(t)ρ(t))`. For independent linear `α(t)=t` and uniform sampling this is `1/t`; its result is an ELBO lower bound, not equality to marginal denoising losses.
-
-A5 has no such corruption distribution. Before span call 1 its hard-mask fraction is 1; before calls 2/3 it is `(5-c_r)/5` for query-dependent committed endpoint count c. Before pair call 4 it is 1/5. Positive-mass pair queries commit singleton R immediately, so before calls 5–10 it is zero. Source/pair rows are different populations and the round-3/4 transition is not a single five-field sample path. Realized fractions define neither α̇ nor ρ.
-
-Therefore use `w₁=…=w₁₀=1`, policy **`a5_uniform_round_joint_nll_v1`**, with the `/10D` reduction above. This is equal-round conditional likelihood, not Appendix-E weighting or a diffusion ELBO. Do not use inverse realized mask fractions, epsilon clamping, `10/r`, or an arbitrary pair factor five.
+Equal weights are an explicit extraction adaptation, policy
+`a5_uniform_round_joint_nll_v1`, not Appendix-E independent-mask weighting or a
+diffusion ELBO. Learned changing layouts define neither independent corruption
+alpha-dot nor timestep density; realized mask fractions are not substitutes.
+No inverse-mask fraction, epsilon clamp, `10/r` or arbitrary pair factor is used.
 
 ### Removed and retained tasks
 
@@ -297,12 +292,11 @@ Re-DocRED mention coverage replaces the raw token product with the same circuit'
 
 Preserve exact raw-span representations, query/role mixture, document normalization and coefficient; deduplicate token/byte representations. R and the other role are marginalized. This retained extraction auxiliary supplies real unknown-relation supervision and is not a second raw token CE.
 
-## Exact sampling and historical v6 commitment selection
+## Exact sampling and learned commitment
 
-Exact sampling and the dependence formula remain. The cutoff/minimum and fixed
-layout selection paragraphs below describe v6 only. V10 instead trains categorical
-continue/form-bank and continue/commit actions; singleton zero dependence does not
-force readiness. Resource-limit completion is reported separately.
+V10 trains categorical continue/form-bank and continue/commit actions. Singleton
+zero dependence does not force readiness; resource-limit completion is reported
+separately. Exact sampling and the dependence identity below remain unchanged.
 
 
 Every real positive-mass query samples all still-uncommitted active fields from the current call's exact conditional. Sequential inverse-CDF categorical sampling in fixed field order is an exact joint sampler; sequential argmax is not. Span proposals integrate R out. Pair proposals sample R given supplied endpoints.
@@ -313,13 +307,14 @@ For candidate subset C and proposals held fixed, use
 
 `δ_i=|log Z(E_commit∪C)-log Z(E_commit∪(C\{i}))-log Z(E_commit∪{i})+log Z(E_commit)|`.
 
-Commit **simultaneously** every finite `δ_i<0.05` nats. Equality defers unless selected by the minimum or cap rule. If none qualifies, commit exactly one minimum, breaking ties by `R,SS,SE,OS,OE`. Do not update evidence/recompute dependence partway through a selection. A singleton commits immediately with δ=0 and no leave-one-out work; no candidates is a no-op. A final layout call commits all remaining active fields. Undefined zero-mass conditionals produce no commitment/fact and enter invalid-query handling, not the minimum rule.
-
-The threshold is an operating point borrowed from the paper's deferral example, not a universal optimum. Candidate width is all remaining active fields: at most four for spans and one for pairs. The state is `commit.known:[B,Q,5]` / `commit.values:[B,Q,5]`. Supplied/committed fields are hard-visible with exact ordinary field embeddings; deferred fields use mask embeddings and visibility zero. No soft proposal leaks into a deferred field; no retained-marker parameter remains.
-
-Calls 1–3 activate only SS/SE/OS/OE; relation/evidence inputs stay hidden. Each endpoint stores legal byte argmax at its sampled token when committed (NONE offset zero). Endpoints can commit on different rounds; a complete role's writing round is their maximum. Only coherent complete non-NONE raw roles enter the bank. Incoherent roles are not swapped, repaired, resampled or invented into a fallback mention. At round 3 the cap completes remaining endpoints, not R.
-
-After round 3 merge the head and complete committed mention streams, link once, select the existing 32-entity predicted bank and freeze it. New pair rows get new empty R commitment. All endpoints are supplied; singleton **R commits in round 4 and never changes in 5–10**. Those later calls remain for approved recurrent deep supervision, evidence/output heads and terminal confidence, not seven dependence decisions. Genuine provided-entity inference uses its ten-call single layout and commits R on its first call. The explicitly labelled equal-eight-call diagnostic uses the same commitment rule.
+Dependence is a detached action feature, not a fixed commitment cutoff or
+minimum-commit rule. Supplied/committed fields stay hard-visible and absorbing;
+deferred fields remain masked. Span proposals marginalize R and use full legal
+source support. Each committed endpoint retains its exact token/byte provenance.
+Only coherent complete non-NONE raw roles enter the bank: no swapping, repair,
+resampling or invented fallback mention. Learned document formation freezes the
+selected bank; new pair rows supply endpoints and begin with uncommitted R.
+Provided banks use learned alias choice and pair calls from call zero.
 
 ## Current relation confidence, never a retained raw posterior
 
@@ -389,72 +384,8 @@ Exact retained raw emission tensors are an initialization decision, **not functi
 preservation**: removing tanh changes probabilities/gradients, and no endpoint
 weight/bias transform generally preserves the nonlinear old map. Shared transitions,
 two-axis gates and new source mixers likewise preclude equivalent outputs/F1.
-The report separates exact copy, row subset, drop and fresh state; focused integrated
-import/update/extraction gates remain pending.
-
-## Historical v6 identities and A4 import
-
-- `learned_output_policy="learned_output_heads_v6"`
-- `model="multilingual_diffusion_relation_extractor_exp004_a5_codpula"`
-- posterior policy `version=11`
-- `candidate_policy="length_scaled_mentions_first_codpula_a5_20261024"`
-- `joint_weighting_policy="a5_uniform_round_joint_nll_v1"`
-- `commitment_policy="codpula_absolute_dependence_commit_v1"`
-- `proposal_rng_policy="codpula_joint_sample_document_query_round_field_v1"`
-- threshold 0.05 nats; neural-potential decode temperature 1.0; K64; leaf c=8.
-
-The fingerprint binds model shape, identities, threshold, replay seed/indexing policies, both caps, current-conditional confidence and observed-gradient semantics. Native v4/v5↔v6 mismatches are errors; missing defaults or unmatched tensors cannot turn an old bundle into v6. No existing calibration attaches to the target.
-
-Policy metadata separates proposed and provided modes explicitly: production `proposed_window_caps=[3,10]`, versus `provided_window_caps=[10]` with four supplied endpoints, only R active, and relation commitment on call1. Nongrown diagnostics record `[8]` for each mode. Assertions cover these payloads; they are added acceptance checks, not reported execution results.
-
-Use `prod_train --import-v4 SOURCE_STEP8700 NEW_OUTPUT`. The destination must not exist and must be outside the immutable source. Verify checksums of **all** source members, including calibration that will be discarded, and verify `manifest.optimizer_steps == resume.next_step == 8700`. A directory name/latest symlink is not the persisted position. Pending nonfinite records fail. Earlier retained import entries precisely reject unsupported sources.
-
-The immutable source manifest's `pointer_candidates` wire value is exactly `"any_source_byte_boundary"`, without a descriptive suffix. The import regression reads the captured step-8700 manifest fixture directly and checks every required historical policy value; an invented self-consistent test manifest is not evidence of compatibility with the real source.
-
-The import-only A4 schema verifies policy, exact historical names/shapes/dtypes and unique parameter IDs without constructing a legacy controller or running legacy inference. Initialize a separate v6 target and apply only this exhaustive mapping:
-
-1. Preserve compatible source encoder operators, pair/baseline/energy and relation/pointer/byte/evidence/boundary/fact/duplicate/linker parameters, IDs, bytes, moments and per-parameter Adam counters, subject only to the existing encoder name remap.
-2. Remove every `refinement_decider.*` tensor/state and `denoiser.retained_markers` tensor/state.
-3. Discard/reinitialize the **entire** old `denoiser.joint_circuit.*` namespace with fresh K64 IDs and lazy-zero Adam states. No padding, state duplication, moment carryover or prediction-preservation claim.
-4. Extend **only** `denoiser.step_embedding.weight` from 8×512 to 10×512. Preserve ID/rows 0–7/counter/moments; append independent copies of row 7 and zero appended moment rows. This adds **1,024** learned weights, not 2,048.
-5. Preserve the approved five-block A5 growth, identity wrapper initialization, training-only mention-capacity inventory and mention-byte initialization.
-
-The report separates removed decider/marker, reinitialized old circuit, retained, extended embedding and new A5 growth. It records source/target K, objective/policies, source manifest checksum and counters. Preserve loader, source-token/RNG/update history, actual phase-1 finish and source fingerprints. `continuation_start_tokens` is the source persisted token count. Keep the existing A5 bank curriculum and continuation LR policy. The first resumed update follows the persisted production step convention; no zero reset or guessed off-by-one label. Import nothing from the superseded A5 run.
-
-## Historical v6 remaining-deviation register
-
-This was the v6 intended list relative to the paper's recipe. Its transition
-untying, destination-only gate and c8 rows describe the old implementation, not
-approved current deviations; prepared v10 removes all three as specified above.
-Learned decisions replaced the historical fixed selection policy. This historical
-table is not the current exhaustive adaptation register.
-
-| Deviation | Why retained / exact limitation |
-|---|---|
-| Five heterogeneous annotation fields rather than 16/32 text positions; bytes/evidence outside the PC | Required source-anchored extraction representation. Exact five-field conditional likelihood is not a text-generation reproduction. |
-| 64 latent states rather than 1,024 | User-approved capacity; no equivalent-capacity/quality claim. |
-| Four edge-specific transitions rather than homogeneous position-shared transitions | Existing heterogeneous roles; changing tying is outside the cutover. Smoothness/decomposability remain intact. |
-| Destination-only context gates rather than a general grouped 2-D gate grid | Existing compact router is valid but less expressive; it does not reproduce the full gate class. |
-| Source-content endpoint leaves, c=8 log reweighting and small-random leaf initialization | Variable source domains and FP32 normalizer stability, not full-vocabulary categorical base leaves. Shifted exponentials range `[exp(-16),1]` on support and do not repair empty support. |
-| Full legal relation/source support, no top-k neural-potential truncation | Manageable domains and existing recall contract. Exact support, not a top-k approximation; legality/padding masks stay. |
-| AdamW over softmax parameters rather than dual-flow/Anemone EM | Explicit user decision. Maintains normalized nonnegative weights without Eq. 9 update equivalence, first-order result or optimization guarantees. |
-| Existing full-module/backbone training and A4→A5 growth rather than the paper's LoRA/two-stage backbone recipe | Approved continuing architecture; optimizer/LR/data machinery stays except declared new/removed parameters. |
-| Recurrent generated context, supplied-only likelihood evidence and repeated supervision after commitments complete | Necessary fixed A5 deep supervision without impossible wrong-commitment gold or extinguished late losses. Not literal iid corruption. |
-| Equal-round `w_r=1` rather than Eq. 21 independent-mask weights | Adaptive changing-layout schedule defines neither α̇ nor ρ. Explicit `a5_uniform_round_joint_nll_v1`; no diffusion-ELBO claim. |
-| Partial/alternative annotation events, known-only eligibility and document/class weighting | Real ambiguity/missing labels and existing balance. Unknowns exactly marginalized; multi-label union is not uniform-target CE. |
-| Fixed 3+7 budget, immutable bank change; span inference integrates R even when R is supervised | Required A5 architecture; caps 3/10. Pair singleton commits immediately; later calls are not hidden remasking. |
-| τ=0.05 and candidate width 4/1 | Borrowed example operating point and tiny application block; not universal optimum/tuning. Joint sampling/absolute dependence/deferral/minimum/cap otherwise follow the paper. |
-| Deterministically seeded circuit sampling, byte argmax and separate coherence/output rejection | Reproducible extraction/byte grounding; these checks are outside the PC. No exact joint MAP or coherent-span-only normalization claim. |
-| Detached Hungarian matching/mention mixture; byte/evidence/mention/boundary/fact/duplicate/linker/energy auxiliaries and hard constraints | Explicitly retained extraction tasks outside the pure five-field objective. Total training is multi-task, not standalone paper denoising. |
-| Cached source encoder, batched messages, fixed-endpoint specialization and decision-only autodiff elision | Mathematically equivalent efficiency paths, not likelihood/gradient approximations. |
-| Fresh K64 circuit and discarded A3 state at source step 8700 | Explicit cutover. Compatible backbone/head training resumes, not shape-incompatible circuit learning. |
-
-Not remaining deviations: raw CE plus correction, zero loss for impossible gold, unit mass for an empty unknown leaf, unmasked observed potential gradients, greedy proposals, learned A3 acceptance/remasking, or retained raw relation confidence.
-
-## Historical v6 acceptance checklist
-
-The v10 focused verification and separate quality gates are in `PLAN.md`
-sections0.0/0.6; do not rerun this historical broad list before every change.
-
-
-Run once after all implementation slices land, serially: independent FP64 enumeration over tuples/hidden paths and all evidence masks; direct union-event NLL and finite differences; observed-logit stop-gradient oracle; empty-support/impossible-evidence/gold/dirty-padding tests; deterministic CDF and candidate-subset absolute dependence selection; caps/singleton/fieldwise provenance/packing replay; all ten production likelihood calls and `/10D` reduction; retained auxiliary gradients and current-conditional confidence; fixed-endpoint optimized/general equivalence; strict step-8700 import/source-byte/Adam/identity safety and parameter inventory. Then, only with authorization, CUDA/sanitizer regressions and real-K64 import/training/performance smoke. No test result is claimed here.
+The report separates exact copy, row subset, drop and fresh state. Preserve the
+explicit import and independent numerical/optimizer/reload checks. Current
+verification requirements and separate unmeasured quality/resource boundaries
+are in [PLAN](../../PLAN.md#focused-verification-contract); old imports and
+historical fixed-layout selection are not supported runtime routes.

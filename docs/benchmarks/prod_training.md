@@ -742,7 +742,7 @@ proposed TP50/FP22/FN1359, F1**0.067521944632**; provided TP552/FP468/FN857,
 F1**0.454508027995**. This is reconstruction-checkpoint validation, not the
 original5700 quality result.
 PTX/JIT evidence, source fixes and guarded commands are in
-`docs/benchmarks/exp004.md` and Spark `runs/exp/ptx-repair-5700`.
+the historical benchmark records in restore change `d551da852cce45d1a71b1660be044bb64a39cd05` and Spark `runs/exp/ptx-repair-5700`.
 
 Updates5701 and5702 then completed with finite saved model/Adam and finite
 gradients, including a separate-process restore before5702. Raw pre-clip norms
@@ -861,7 +861,7 @@ native216 qualification is recorded separately from production validation.
 Actual execution is recorded; one-worker mode runs inline on the caller thread.
 Invalid-probability outputs preserve the exact current native state and exit78
 without clamping or automatic replay. Details and evidence are in
-[`exp004.md`](exp004.md).
+the historical benchmark records in restore change `d551da852cce45d1a71b1660be044bb64a39cd05`.
 
 After a captured non-finite combined backward and a finite exact-loss replay,
 the same run resumed from its strict native5254 checkpoint at**09:30:23UTC**.
@@ -876,7 +876,7 @@ continued options:
 `fb4d29cffea0a6258c7ff997254d80604b807e79d4d4562b947776244b9d2bd5`.
 The recovery's ten targeted CPU case executions and guarded three-binary CUDA
 build passed; its complete evidence and retained initial records are in
-[`exp004.md`](exp004.md).
+the historical benchmark records in restore change `d551da852cce45d1a71b1660be044bb64a39cd05`.
 
 At the first-hour observation(09:50:50UTC), the continued service was active at
 5275 with no restart since continuation. It had recovered one actual GPU
@@ -1032,7 +1032,7 @@ The service launched active/running with supervisor PID764856, zero restarts,
 smoke5270 checkpoint.
 
 Full design, source/binary hashes and observed execution results belong in
-[`exp004.md`](exp004.md).
+the historical benchmark records in restore change `d551da852cce45d1a71b1660be044bb64a39cd05`.
 
 ## Original EXP-004 production policy, approved18 October 2026 — historical
 
@@ -1040,7 +1040,7 @@ The18 October approved cutover was **joint source-boundary diffusion** in
 `runs/prod/exp004-20261018`, starting through `experiment_start` from the verified,
 read-only copy of **step5250** at `runs/exp/exp004-20261018/source`.
 The full design and observed execution evidence are recorded in
-[`exp004.md`](exp004.md). Historical production directories remain unchanged.
+the historical benchmark records in restore change `d551da852cce45d1a71b1660be044bb64a39cd05`. Historical production directories remain unchanged.
 
 The new policy removes the span shortlist/scorer, mention caps and old masked-pointer
 mode. Length-scaled relation queries refine four full-document token/byte boundaries,
@@ -1093,7 +1093,7 @@ Final trainer SHA-256 is
 `5675a42dbb5a3fbb7bd2fccfb88b047c3e1f5d0032574180ce27c54740e82394`;
 the final model hash is
 `2b3a29fdd8ebe4ce780da81844f90c223ab68933f48f24337ddef0ad8fe63ea0`.
-Full provenance and the stopped-run outcome are in [`exp004.md`](exp004.md).
+Full provenance and the stopped-run outcome are in the historical benchmark records in restore change `d551da852cce45d1a71b1660be044bb64a39cd05`.
 
 Current profiling uses explicit experiment paths; it never selects or launches production:
 
@@ -1226,8 +1226,8 @@ checkpoint JSON or source optimizer state is edited.
 
 The first continuation kept the fixed mention veto and skipped EXP-003/phase3.
 The subsequent learned veto and selected-predicate studies are documented in
-`docs/benchmarks/veto_head.md`; neither is adopted. EXP-003 finished with the mandatory
-`INFEASIBLE_IN_THIS_FORM` / NO_GO stop in `e2e_training.md`. Cap96 was confirmed on
+the historical benchmark records in restore change `d551da852cce45d1a71b1660be044bb64a39cd05`; neither is adopted. EXP-003 finished with the mandatory
+`INFEASIBLE_IN_THIS_FORM` / NO_GO stop in those records. Cap96 was confirmed on
 the separate784-record cohort. These measured results do not change the resumed
 production configuration: fixed veto remains default and both learned heads stay off.
 
@@ -1430,7 +1430,7 @@ the training-only99.9th-percentile coverage measurement. Every head reads all va
 tokens of its document plus `NONE`; physical query tiling never limits source keys.
 Start-conditioned end scoring avoids a token-by-token matrix. The in-piece byte
 heads choose valid UTF-8 boundaries into immutable source bytes, which are never
-rewritten. See `exp004.md` for the measured formula, exceptions and execution cost.
+rewritten. See the historical benchmark records in restore change `d551da852cce45d1a71b1660be044bb64a39cd05` for the measured formula, exceptions and execution cost.
 
 The pinned Wikidata hard rules and learned energy operate on decoded output triples.
 Uncertain predicted types do not become hard exclusions. Provided-entity examples

@@ -538,8 +538,8 @@ mod tests {
             end_byte_log_probs:Tensor::from_data(TensorData::new(scores.ends.clone(),[1,scores.classes]),&device),
         };
         let head=dre_relations::mention_head::MentionHeadConfig::new(1)
-            .with_source_hidden(1).with_scorer_width(1).with_width_embedding(1)
-            .with_heads(1).with_head_dim(1).with_feedforward_hidden(1)
+            .with_source_hidden(2).with_scorer_width(1).with_width_embedding(1)
+            .with_heads(1).with_head_dim(2).with_feedforward_hidden(1)
             .with_byte_alternatives(1).with_score_threshold(0.0).init(&device);
         let layout=dre_core::BatchLayout::new(DocumentLayout::one_document_per_row(&[1],1),&device);
         assert!(head.decode(&output,&context,&layout).unwrap().is_empty());

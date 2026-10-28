@@ -256,18 +256,6 @@ impl DocumentLayout {
             Tensor::from_data(TensorData::new(ends, shape), device),
         )
     }
-
-    /// `true` at valid (non-padding) positions, `[B, T]`.
-    pub fn valid_mask(&self, device: &Device) -> Tensor<2, Bool> {
-        let (starts, ends) = self.limits_host();
-        let valid: Vec<bool> = starts.iter().zip(&ends).map(|(start, end)| end >= start).collect();
-        Tensor::from_data(TensorData::new(valid, [self.batch, self.tokens]), device)
-    }
-
-    /// Valid positions as `1.0`, padding as `0.0`, shaped `[B, T, 1]` for multiplying features.
-    pub fn valid_weights(&self, device: &Device) -> Tensor<3> {
-        self.valid_mask(device).float().unsqueeze_dim(2)
-    }
 }
 
 /// Host metadata uses exactly the same real-document prefix as the persistent relay bank.

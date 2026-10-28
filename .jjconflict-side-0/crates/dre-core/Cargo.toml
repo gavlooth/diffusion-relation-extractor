@@ -1,0 +1,19 @@
+[package]
+name = "dre-core"
+description = "Shared sequence layout and device helpers for the relation extractor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+cuda = ["burn/cuda", "dep:cubecl-runtime"]
+
+[dependencies]
+burn.workspace = true
+cubecl-runtime = { version = "=0.11.1", default-features = false, optional = true }
+serde = { version = "=1.0.229", features = ["derive"] }
+
+[dev-dependencies]
+burn = { workspace = true, features = ["ndarray"] }

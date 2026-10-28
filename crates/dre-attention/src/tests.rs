@@ -1,51 +1,5 @@
 use burn::prelude::*;
-use burn::tensor::Int;
 use dre_core::gpu_device;
-use crate::spike::spike;
-
-#[test]
-#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
-fn custom_op_spike() {
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    let device = gpu_device().autodiff();
-    let a = (Tensor::<2>::from_data(TensorData::new(vec![0.3f32, -0.7, 1.2, 0.5, -0.2, 0.9], [2, 3]), &device) + 0.0f32).require_grad();
-    let b = (Tensor::<2>::from_data(TensorData::new(vec![0.2f32, 0.4, -0.1, 0.8, -0.3, 0.6], [2, 3]), &device) + 0.0f32).require_grad();
-    let scale = Tensor::<1, Int>::from_data(TensorData::new(vec![2i32, -3], [2]), &device);
-    let (out, row_sum) = spike(a.clone(), b.clone(), scale);
-    let loss = (out.clone() * 1.7f32 + 0.25f32).sum() + row_sum.clone().sum() * 0.4f32;
-    let gradients = loss.backward();
-    device.sync().unwrap();
-    let out_values = out.into_data().try_to_vec::<f32>().unwrap();
-    let sums = row_sum.into_data().try_to_vec::<f32>().unwrap();
-    let a_grad = a.grad(&gradients).unwrap().into_data().try_to_vec::<f32>().unwrap();
-    let b_grad = b.grad(&gradients).unwrap().into_data().try_to_vec::<f32>().unwrap();
-    let a_ref = [0.3f64, -0.7, 1.2, 0.5, -0.2, 0.9];
-    let b_ref = [0.2f64, 0.4, -0.1, 0.8, -0.3, 0.6];
-    let scales = [2.0f64, -3.0];
-    let expected: Vec<f64> = (0..6).map(|i| a_ref[i] + b_ref[i] * scales[i / 3]).collect();
-    for (got, reference) in out_values.iter().zip(&expected) { assert!((*got as f64 - reference).abs() < 1e-5); }
-    let expected_sums = [expected[0..3].iter().sum::<f64>(), expected[3..6].iter().sum::<f64>()];
-    for (got, reference) in sums.iter().zip(expected_sums) { assert!((*got as f64 - reference).abs() < 1e-5); }
-    for (got, expected) in a_grad.iter().zip([2.1f32; 6]) { assert!((got - expected).abs() < 1e-6); }
-    for (got, expected) in b_grad.iter().zip([4.2f32, 4.2, 4.2, -6.3, -6.3, -6.3]) { assert!((got - expected).abs() < 1e-6); }
-    for direction in 0..8 {
-        let da: Vec<f64> = (0..6).map(|i| ((direction * 17 + i * 13 + 3) as f64).sin()).collect();
-        let db: Vec<f64> = (0..6).map(|i| ((direction * 11 + i * 19 + 5) as f64).cos()).collect();
-        let norm = da.iter().chain(&db).map(|x| x * x).sum::<f64>().sqrt();
-        let da: Vec<f64> = da.into_iter().map(|x| x / norm).collect();
-        let db: Vec<f64> = db.into_iter().map(|x| x / norm).collect();
-        let objective = |step: f64| -> f64 {
-            (0..6).map(|i| {
-                let z = a_ref[i] + step * da[i] + (b_ref[i] + step * db[i]) * scales[i / 3];
-                1.7 * z + 0.4 * z
-            }).sum()
-        };
-        let step = 1e-6;
-        let finite_difference = (objective(step) - objective(-step)) / (2.0 * step);
-        let analytical: f64 = (0..6).map(|i| 2.1 * (da[i] + db[i] * scales[i / 3])).sum();
-        assert!((finite_difference - analytical).abs() < 1e-7);
-    }
-}
 
 #[test]
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
@@ -384,76 +338,6 @@ fn local_attention_packed_matches_separate_on(device: Device) {
             let s = &separate[token * 512..(token + 1) * 512];
             for (a, b) in p.iter().zip(s) { assert!((a - b).abs() < 2e-3); }
         }
-    }
-}
-
-#[test]
-#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
-fn m0b_attention_timing() {
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    use burn::tensor::module::attention;
-    use burn::tensor::ops::AttentionModuleOptions;
-    use dre_core::{BatchLayout, DocumentLayout};
-    use std::time::Instant;
-
-    fn values(rows: usize) -> Vec<f32> {
-        (0..rows * 64).map(|i| ((i * 7 + 3) as f32 * 0.013).sin()).collect()
-    }
-    fn kernel_run(batch: usize, tokens: usize, device: &burn::tensor::Device) -> std::time::Duration {
-        let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&vec![tokens; batch], tokens), device);
-        let data = values(batch * 8 * tokens);
-        let q = Tensor::<4>::from_data(TensorData::new(data.clone(), [batch, 8, tokens, 64]), device).require_grad();
-        let k = Tensor::<4>::from_data(TensorData::new(data.clone(), [batch, 8, tokens, 64]), device).require_grad();
-        let v = Tensor::<4>::from_data(TensorData::new(data, [batch, 8, tokens, 64]), device).require_grad();
-        let start = Instant::now();
-        let output = crate::kernel::windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
-        let grads = output.sum().backward();
-        device.sync().unwrap();
-        std::hint::black_box((q.grad(&grads), k.grad(&grads), v.grad(&grads)));
-        start.elapsed()
-    }
-    let device = gpu_device().autodiff();
-    let selected_batch = std::env::var("DRE_M0B_BATCH").ok();
-    let batches = match selected_batch.as_deref() {
-        Some("1") => vec![1usize],
-        Some("4") => vec![4usize],
-        Some(_) => panic!("DRE_M0B_BATCH must be 1 or 4"),
-        None => vec![1usize, 4],
-    };
-    for batch in batches {
-        let tokens = 2048;
-        for _ in 0..3 { let _ = kernel_run(batch, tokens, &device); }
-        let mut elapsed = Vec::with_capacity(5);
-        for _ in 0..5 { elapsed.push(kernel_run(batch, tokens, &device).as_secs_f64() * 1000.0); }
-        println!("attention kernel B={batch} T={tokens}: {elapsed:?} ms");
-    }
-
-    fn dense_run(batch: usize, tokens: usize, device: &burn::tensor::Device) -> std::time::Duration {
-        let shape = [batch, 8, tokens, 64];
-        let data = values(batch * 8 * tokens);
-        let outside: Vec<bool> = (0..tokens).flat_map(|query| (0..tokens).map(move |key| query.abs_diff(key) > 128)).collect();
-        let mask = crate::relay::materialized_attention_mask(
-            Tensor::<4, Bool>::from_data(TensorData::new(outside, [1, 1, tokens, tokens]), device),
-            [batch,8,tokens,tokens]);
-        let q = Tensor::<4>::from_data(TensorData::new(data.clone(), shape), device).require_grad();
-        let k = Tensor::<4>::from_data(TensorData::new(data.clone(), shape), device).require_grad();
-        let v = Tensor::<4>::from_data(TensorData::new(data, shape), device).require_grad();
-        let start = Instant::now();
-        let output = attention(q.clone(), k.clone(), v.clone(), Some(mask), None, AttentionModuleOptions::default());
-        let grads = output.sum().backward();
-        device.sync().unwrap();
-        std::hint::black_box((q.grad(&grads), k.grad(&grads), v.grad(&grads)));
-        start.elapsed()
-    }
-    if selected_batch.is_none() {
-        for _ in 0..3 { let _ = dense_run(1, 1024, &device); }
-        let mut elapsed = Vec::with_capacity(5);
-        for _ in 0..5 { elapsed.push(dense_run(1, 1024, &device).as_secs_f64() * 1000.0); }
-        println!("Burn dense masked attention B=1 T=1024: {elapsed:?} ms");
-        let _ = dense_run(1, 2048, &device);
-        println!("Burn dense masked attention B=1 T=2048: {:.3} ms", dense_run(1, 2048, &device).as_secs_f64() * 1000.0);
-        let _ = dense_run(4, 2048, &device);
-        println!("Burn dense masked attention B=4 T=2048: {:.3} ms", dense_run(4, 2048, &device).as_secs_f64() * 1000.0);
     }
 }
 

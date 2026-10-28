@@ -1,0 +1,17 @@
+[package]
+name = "dre-text"
+description = "Source bytes, NFC offset map and SentencePiece tokenizer (no Burn dependency)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+# `static` builds the vendored SentencePiece 0.2.1 C++ library (no system libsentencepiece on this machine).
+sentencepiece = { version = "=0.14.0", features = ["static"] }
+# Only to read `ModelProto` fields the binding does not expose (trainer/normalizer spec).
+prost = "=0.14.4"
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+unicode-normalization = "=0.1.25"

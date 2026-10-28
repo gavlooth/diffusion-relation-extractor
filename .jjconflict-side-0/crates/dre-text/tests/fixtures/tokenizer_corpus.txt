@@ -1,0 +1,436 @@
+Alice founded Acme in 1998 after she left the university in Boston.
+The company Acme opened its first office in Chicago and later moved to Seattle.
+Marie Curie was born in Warsaw and later worked in Paris at the Sorbonne.
+The river Thames flows through London before it reaches the North Sea.
+John Smith is the chief executive officer of Northwind Traders since 2015.
+The novel was written by George Orwell and published in London in 1949.
+Microsoft was founded by Bill Gates and Paul Allen in Albuquerque in 1975.
+The headquarters of the World Health Organization are located in Geneva.
+Her brother studied medicine at the University of Edinburgh for six years.
+The bridge connects the old town with the new district on the eastern bank.
+After the merger, the new firm employed more than twelve thousand people.
+The museum acquired the painting from a private collector in New York.
+Dr. Ahmed Hassan leads the research group on renewable energy at the institute.
+The treaty was signed in Vienna by the foreign ministers of both countries.
+Our team released version 2.3 of the software on the 14th of March.
+She is married to the composer who wrote the music for the film.
+Η Αθήνα είναι η πρωτεύουσα της Ελλάδας και η μεγαλύτερη πόλη της χώρας.
+Ο Γιώργος Παπαδόπουλος ίδρυσε την εταιρεία στη Θεσσαλονίκη το 2004.
+Το πανεπιστήμιο της Κρήτης βρίσκεται στο Ηράκλειο και στο Ρέθυμνο.
+Η Μαρία γεννήθηκε στην Πάτρα και σπούδασε ιατρική στην Αθήνα.
+Ο ποταμός Αλιάκμονας είναι ο μεγαλύτερος ποταμός της Ελλάδας.
+Η εταιρεία άνοιξε νέο γραφείο στη Λάρισα τον περασμένο Μάρτιο.
+Ο συγγραφέας έγραψε το μυθιστόρημα όταν ζούσε στην Κέρκυρα.
+Η κυβέρνηση υπέγραψε τη συμφωνία με την Ευρωπαϊκή Ένωση στις Βρυξέλλες.
+Ο αδελφός της εργάζεται ως μηχανικός σε μια μεγάλη ναυτιλιακή εταιρεία.
+Το μουσείο της Ακρόπολης φιλοξενεί σημαντικά αρχαία γλυπτά.
+Ο διευθυντής της τράπεζας παραιτήθηκε μετά από τρία χρόνια.
+Η ομάδα κέρδισε το πρωτάθλημα για πρώτη φορά μετά από είκοσι χρόνια.
+Bilbo Euskal Herriko hiri handienetako bat da eta Nerbioi ibaiaren ondoan dago.
+Mikel Etxeberriak enpresa sortu zuen Donostian 2010ean.
+Euskal Herriko Unibertsitatea Leioan, Gasteizen eta Donostian dago.
+Ane Bilbon jaio zen eta Iruñean ikasi zuen medikuntza.
+Gure taldeak sari garrantzitsua irabazi zuen joan den urtean.
+Guggenheim museoa Bilbon dago eta Frank Gehryk diseinatu zuen.
+Liburua euskaraz idatzi zuen eta gero gaztelaniara itzuli zuten.
+Enpresak bulego berria ireki zuen Gasteizen martxoan.
+Haren anaia ingeniaria da eta ontziola batean egiten du lan.
+Herriko jaiak abuztuan ospatzen dira urtero plazan.
+Itsasoa oso lasai zegoen goizean eta arrantzaleak portutik irten ziren.
+Zuzendari berriak bost urteko plana aurkeztu zuen atzo.
+تأسست شركة النور في القاهرة عام ألفين وخمسة على يد أحمد حسن.
+ولدت فاطمة في دمشق ودرست الطب في جامعة بيروت الأمريكية.
+يقع مقر جامعة الدول العربية في مدينة القاهرة.
+نهر النيل هو أطول نهر في أفريقيا ويمر عبر مصر والسودان.
+افتتحت الشركة مكتبا جديدا في دبي في شهر مارس الماضي.
+كتب الروائي نجيب محفوظ الثلاثية التي نشرت في القاهرة.
+وقع الوزيران الاتفاقية في الرياض بحضور عدد من السفراء.
+يعمل أخوها مهندسا في شركة كبيرة للنفط في الكويت.
+فاز الفريق بالبطولة للمرة الأولى منذ عشرين عاما.
+يدير الدكتور خالد مركز الأبحاث في جامعة الملك سعود.
+المتحف الوطني في عمان يعرض مجموعة من المخطوطات القديمة.
+استقال رئيس مجلس الإدارة بعد ثلاث سنوات في منصبه.
+تتزوج ليلى من الطبيب الذي يعمل في مستشفى الإسكندرية.
+דוד כהן ייסד את החברה בתל אביב בשנת אלפיים ושמונה.
+שרה נולדה בירושלים ולמדה משפטים באוניברסיטה העברית.
+מטה החברה נמצא בחיפה ליד הנמל הגדול.
+נהר הירדן זורם מצפון לדרום ונשפך לים המלח.
+החברה פתחה משרד חדש בבאר שבע בחודש מרץ האחרון.
+הסופר כתב את הרומן כאשר גר בקיבוץ בגליל.
+השרים חתמו על ההסכם בירושלים בנוכחות שגרירים רבים.
+אחיה עובד כמהנדס בחברת תוכנה גדולה בהרצליה.
+הקבוצה זכתה באליפות בפעם הראשונה מזה עשרים שנה.
+המוזיאון הציג תערוכה חדשה של אמנות ישראלית מודרנית.
+מנהל הבנק התפטר לאחר שלוש שנים בתפקיד.
+המורה סיפרה לתלמידים על ההיסטוריה של העיר העתיקה.
+شرکت پارس در سال دو هزار و ده توسط علی رضایی در تهران تأسیس شد.
+مریم در شیراز به دنیا آمد و در دانشگاه تهران پزشکی خواند.
+دفتر مرکزی این شرکت در اصفهان قرار دارد.
+رود کارون بزرگترین رود ایران است و از خوزستان می‌گذرد.
+شرکت ماه گذشته یک دفتر جدید در مشهد افتتاح کرد.
+حافظ شاعر بزرگ ایرانی در شیراز زندگی می‌کرد.
+وزیران خارجه دو کشور قرارداد را در تبریز امضا کردند.
+برادرش مهندس است و در یک شرکت نفتی بزرگ کار می‌کند.
+تیم ملی برای نخستین بار پس از بیست سال قهرمان شد.
+موزه ملی ایران مجموعه‌ای از آثار باستانی را نگهداری می‌کند.
+مدیر بانک پس از سه سال از سمت خود استعفا داد.
+دانشجویان کتابخانه را تا دیروقت شب ترک نکردند.
+احمد خان نے کراچی میں دو ہزار بارہ میں کمپنی قائم کی۔
+عائشہ لاہور میں پیدا ہوئیں اور انہوں نے اسلام آباد میں طب کی تعلیم حاصل کی۔
+کمپنی کا صدر دفتر کراچی میں سمندر کے قریب واقع ہے۔
+دریائے سندھ پاکستان کا سب سے بڑا دریا ہے۔
+کمپنی نے پچھلے مہینے پشاور میں ایک نیا دفتر کھولا۔
+علامہ اقبال نے بہت سی مشہور نظمیں اردو اور فارسی میں لکھیں۔
+دونوں ممالک کے وزرائے خارجہ نے معاہدے پر دستخط کیے۔
+اس کا بھائی ایک بڑی تعمیراتی کمپنی میں انجینئر ہے۔
+ٹیم نے بیس سال بعد پہلی بار چیمپئن شپ جیتی۔
+بینک کے ڈائریکٹر نے تین سال بعد استعفیٰ دے دیا۔
+لاہور کا عجائب گھر پرانی کتابوں کا بڑا ذخیرہ رکھتا ہے۔
+طلبہ نے امتحان کی تیاری کے لیے کتب خانے میں وقت گزارا۔
+रवि शर्मा ने दो हज़ार ग्यारह में दिल्ली में कंपनी की स्थापना की।
+सीता का जन्म जयपुर में हुआ और उसने मुंबई में चिकित्सा की पढ़ाई की।
+कंपनी का मुख्यालय बेंगलुरु में स्थित है।
+गंगा नदी हिमालय से निकलती है और बंगाल की खाड़ी में गिरती है।
+कंपनी ने पिछले महीने पुणे में एक नया कार्यालय खोला।
+प्रेमचंद ने गोदान नामक उपन्यास लिखा जो बहुत प्रसिद्ध है।
+दोनों देशों के विदेश मंत्रियों ने समझौते पर हस्ताक्षर किए।
+उसका भाई एक बड़ी सॉफ्टवेयर कंपनी में इंजीनियर है।
+टीम ने बीस साल बाद पहली बार खिताब जीता।
+राष्ट्रीय संग्रहालय में प्राचीन मूर्तियों का बड़ा संग्रह है।
+बैंक के निदेशक ने तीन साल बाद इस्तीफ़ा दे दिया।
+विद्यार्थियों ने परीक्षा से पहले पुस्तकालय में पढ़ाई की।
+রহিম আহমেদ দুই হাজার নয় সালে ঢাকায় কোম্পানিটি প্রতিষ্ঠা করেন।
+নুসরাত চট্টগ্রামে জন্মগ্রহণ করেন এবং কলকাতায় চিকিৎসাবিদ্যা পড়েন।
+কোম্পানির প্রধান কার্যালয় ঢাকার গুলশানে অবস্থিত।
+পদ্মা নদী বাংলাদেশের অন্যতম প্রধান নদী।
+কোম্পানিটি গত মাসে সিলেটে একটি নতুন অফিস খুলেছে।
+রবীন্দ্রনাথ ঠাকুর গীতাঞ্জলি রচনা করেন এবং নোবেল পুরস্কার পান।
+দুই দেশের পররাষ্ট্রমন্ত্রীরা চুক্তিতে স্বাক্ষর করেছেন।
+তার ভাই একটি বড় প্রকৌশল প্রতিষ্ঠানে কাজ করেন।
+দলটি বিশ বছর পর প্রথমবারের মতো শিরোপা জিতেছে।
+জাতীয় জাদুঘরে প্রাচীন মুদ্রার একটি বড় সংগ্রহ আছে।
+ব্যাংকের পরিচালক তিন বছর পর পদত্যাগ করেছেন।
+ছাত্রছাত্রীরা পরীক্ষার আগে গ্রন্থাগারে পড়াশোনা করেছে।
+முருகன் இரண்டாயிரத்து பதின்மூன்றில் சென்னையில் நிறுவனத்தைத் தொடங்கினார்.
+லட்சுமி மதுரையில் பிறந்தார் மற்றும் கோயம்புத்தூரில் மருத்துவம் படித்தார்.
+நிறுவனத்தின் தலைமை அலுவலகம் சென்னையில் உள்ளது.
+காவிரி ஆறு கர்நாடகாவில் தொடங்கி தமிழ்நாட்டின் வழியாகப் பாய்கிறது.
+நிறுவனம் கடந்த மாதம் திருச்சியில் புதிய அலுவலகத்தைத் திறந்தது.
+திருவள்ளுவர் திருக்குறளை எழுதினார் என்று நம்பப்படுகிறது.
+இரு நாடுகளின் வெளியுறவு அமைச்சர்கள் ஒப்பந்தத்தில் கையெழுத்திட்டனர்.
+அவருடைய சகோதரர் ஒரு பெரிய மென்பொருள் நிறுவனத்தில் பொறியாளராக உள்ளார்.
+அணி இருபது ஆண்டுகளுக்குப் பிறகு முதல் முறையாக கோப்பையை வென்றது.
+அருங்காட்சியகத்தில் பழங்கால சிலைகளின் பெரிய தொகுப்பு உள்ளது.
+வங்கியின் இயக்குநர் மூன்று ஆண்டுகளுக்குப் பிறகு பதவி விலகினார்.
+மாணவர்கள் தேர்வுக்கு முன் நூலகத்தில் படித்தனர்.
+สมชาย ก่อตั้งบริษัทที่กรุงเทพมหานครในปีสองพันสิบสี่
+สุดา เกิดที่เชียงใหม่และเรียนแพทย์ที่มหาวิทยาลัยมหิดล
+สำนักงานใหญ่ของบริษัทตั้งอยู่ที่ถนนสุขุมวิท
+แม่น้ำเจ้าพระยาไหลผ่านกรุงเทพมหานครลงสู่อ่าวไทย
+บริษัทเปิดสำนักงานแห่งใหม่ที่ภูเก็ตเมื่อเดือนที่แล้ว
+สุนทรภู่เป็นกวีที่มีชื่อเสียงและแต่งเรื่องพระอภัยมณี
+รัฐมนตรีต่างประเทศของทั้งสองประเทศลงนามในข้อตกลง
+พี่ชายของเธอทำงานเป็นวิศวกรในบริษัทซอฟต์แวร์ขนาดใหญ่
+ทีมชนะการแข่งขันเป็นครั้งแรกในรอบยี่สิบปี
+พิพิธภัณฑ์แห่งชาติมีคอลเลกชันพระพุทธรูปโบราณจำนวนมาก
+ผู้อำนวยการธนาคารลาออกหลังจากทำงานมาสามปี
+นักเรียนอ่านหนังสือในห้องสมุดก่อนการสอบ
+ສົມພອນ ໄດ້ສ້າງຕັ້ງບໍລິສັດຢູ່ນະຄອນຫຼວງວຽງຈັນໃນປີສອງພັນສິບຫ້າ
+ນາງ ຄຳ ເກີດຢູ່ຫຼວງພະບາງ ແລະ ຮຽນແພດຢູ່ວຽງຈັນ
+ສຳນັກງານໃຫຍ່ຂອງບໍລິສັດຕັ້ງຢູ່ໃກ້ແມ່ນ້ຳຂອງ
+ແມ່ນ້ຳຂອງໄຫຼຜ່ານປະເທດລາວຈາກທິດເໜືອຫາທິດໃຕ້
+ບໍລິສັດໄດ້ເປີດຫ້ອງການໃໝ່ຢູ່ປາກເຊໃນເດືອນແລ້ວນີ້
+ລັດຖະມົນຕີການຕ່າງປະເທດຂອງສອງປະເທດໄດ້ລົງນາມໃນສັນຍາ
+ອ້າຍຂອງນາງເຮັດວຽກເປັນວິສະວະກອນຢູ່ບໍລິສັດໃຫຍ່
+ທີມໄດ້ຊະນະການແຂ່ງຂັນເປັນຄັ້ງທຳອິດໃນຮອບຊາວປີ
+ຫໍພິພິທະພັນແຫ່ງຊາດມີພະພຸດທະຮູບບູຮານຫຼາຍອົງ
+ຜູ້ອຳນວຍການທະນາຄານໄດ້ລາອອກຫຼັງຈາກສາມປີ
+ນັກຮຽນອ່ານປຶ້ມຢູ່ຫໍສະໝຸດກ່ອນການສອບເສັງ
+ພາສາລາວຂຽນດ້ວຍຕົວອັກສອນລາວ
+សុខា បានបង្កើតក្រុមហ៊ុននៅភ្នំពេញក្នុងឆ្នាំពីរពាន់ដប់ប្រាំមួយ
+ស្រីពៅ កើតនៅសៀមរាប ហើយបានរៀនវេជ្ជសាស្ត្រនៅភ្នំពេញ
+ការិយាល័យកណ្តាលរបស់ក្រុមហ៊ុនស្ថិតនៅជិតទន្លេមេគង្គ
+ទន្លេមេគង្គហូរកាត់ប្រទេសកម្ពុជាពីជើងទៅត្បូង
+ក្រុមហ៊ុនបានបើកការិយាល័យថ្មីនៅបាត់ដំបងកាលពីខែមុន
+រដ្ឋមន្ត្រីការបរទេសនៃប្រទេសទាំងពីរបានចុះហត្ថលេខាលើកិច្ចព្រមព្រៀង
+បងប្រុសរបស់នាងធ្វើការជាវិស្វករនៅក្រុមហ៊ុនធំមួយ
+ក្រុមបានឈ្នះការប្រកួតជាលើកដំបូងក្នុងរយៈពេលម្ភៃឆ្នាំ
+សារមន្ទីរជាតិមានរូបចម្លាក់បុរាណជាច្រើន
+នាយកធនាគារបានលាលែងពីតំណែងបន្ទាប់ពីបីឆ្នាំ
+សិស្សបានអានសៀវភៅនៅបណ្ណាល័យមុនការប្រឡង
+ប្រាសាទអង្គរវត្តស្ថិតនៅខេត្តសៀមរាប
+张伟于二零一二年在北京创立了这家公司。
+李娜出生于上海，后来在复旦大学学习医学。
+公司总部位于深圳市南山区。
+长江是中国最长的河流，流经许多省份。
+公司上个月在广州开设了新的办事处。
+鲁迅写了小说《狂人日记》，发表于一九一八年。
+两国外交部长在北京签署了合作协议。
+她的哥哥在一家大型软件公司担任工程师。
+球队二十年来第一次赢得了冠军。
+国家博物馆收藏了大量古代青铜器。
+银行行长在任职三年后辞职了。
+学生们在考试前去图书馆学习。
+清华大学和北京大学都位于北京市海淀区。
+田中太郎は二〇〇八年に東京で会社を設立した。
+佐藤花子は大阪で生まれ、京都大学で医学を学んだ。
+会社の本社は名古屋市にある。
+信濃川は日本で最も長い川である。
+会社は先月、福岡に新しい事務所を開設した。
+夏目漱石は小説『こころ』を書いた。
+両国の外務大臣が協定に署名した。
+彼女の兄は大きなソフトウェア会社でエンジニアとして働いている。
+チームは二十年ぶりに初めて優勝した。
+国立博物館には古い仏像がたくさん所蔵されている。
+銀行の頭取は三年後に辞任した。
+学生たちは試験の前に図書館で勉強した。
+カタカナとひらがなと漢字を使って日本語を書く。
+김민수는 이천십년에 서울에서 회사를 설립했다.
+이지은은 부산에서 태어났고 서울대학교에서 의학을 공부했다.
+회사의 본사는 판교에 위치해 있다.
+한강은 서울을 가로질러 서해로 흐른다.
+회사는 지난달 대구에 새로운 사무실을 열었다.
+박경리는 소설 토지를 썼다.
+두 나라의 외교부 장관이 협정에 서명했다.
+그녀의 오빠는 큰 소프트웨어 회사에서 엔지니어로 일한다.
+팀은 이십 년 만에 처음으로 우승했다.
+국립중앙박물관은 많은 고대 유물을 소장하고 있다.
+은행장은 삼 년 후에 사임했다.
+학생들은 시험 전에 도서관에서 공부했다.
+한글은 세종대왕이 만든 문자이다.
+Nguyễn Văn An thành lập công ty tại Hà Nội vào năm hai nghìn mười ba.
+Trần Thị Mai sinh ra ở Huế và học y khoa tại Thành phố Hồ Chí Minh.
+Trụ sở chính của công ty nằm ở quận Ba Đình.
+Sông Mê Kông chảy qua miền Nam Việt Nam trước khi đổ ra biển.
+Công ty đã mở văn phòng mới tại Đà Nẵng vào tháng trước.
+Nguyễn Du là tác giả của Truyện Kiều.
+Bộ trưởng ngoại giao hai nước đã ký hiệp định tại Hà Nội.
+Anh trai của cô làm kỹ sư cho một công ty phần mềm lớn.
+Đội bóng lần đầu tiên vô địch sau hai mươi năm.
+Bảo tàng lịch sử quốc gia lưu giữ nhiều hiện vật cổ.
+Giám đốc ngân hàng đã từ chức sau ba năm.
+Học sinh học bài ở thư viện trước kỳ thi.
+Tiếng Việt sử dụng chữ Quốc ngữ với nhiều dấu thanh.
+Mehmet Yılmaz şirketi iki bin on bir yılında İstanbul'da kurdu.
+Ayşe İzmir'de doğdu ve Ankara'da tıp okudu.
+Şirketin genel merkezi Ankara'da bulunuyor.
+Fırat Nehri Türkiye'den doğar ve Irak'a akar.
+Şirket geçen ay Bursa'da yeni bir ofis açtı.
+Orhan Pamuk Kar adlı romanı yazdı.
+İki ülkenin dışişleri bakanları anlaşmayı imzaladı.
+Ağabeyi büyük bir yazılım şirketinde mühendis olarak çalışıyor.
+Takım yirmi yıl sonra ilk kez şampiyon oldu.
+Arkeoloji müzesi çok sayıda antik eser barındırıyor.
+Bankanın müdürü üç yıl sonra istifa etti.
+Öğrenciler sınavdan önce kütüphanede çalıştılar.
+Boğaziçi Köprüsü Avrupa ile Asya'yı birbirine bağlar.
+Matti Virtanen perusti yrityksen Helsingissä vuonna kaksituhattakymmenen.
+Liisa syntyi Tampereella ja opiskeli lääketiedettä Turussa.
+Yrityksen pääkonttori sijaitsee Espoossa.
+Kemijoki on Suomen pisin joki ja se laskee Perämereen.
+Yritys avasi viime kuussa uuden toimiston Ouluun.
+Aleksis Kivi kirjoitti romaanin Seitsemän veljestä.
+Maiden ulkoministerit allekirjoittivat sopimuksen Helsingissä.
+Hänen veljensä työskentelee insinöörinä suuressa ohjelmistoyrityksessä.
+Joukkue voitti mestaruuden ensimmäistä kertaa kahteenkymmeneen vuoteen.
+Kansallismuseossa on paljon vanhoja esineitä.
+Pankin johtaja erosi kolmen vuoden jälkeen.
+Opiskelijat lukivat kirjastossa ennen tenttiä.
+Saunassa istuminen on tärkeä osa suomalaista kulttuuria.
+Kovács Péter kétezer-tizenkettőben alapította a céget Budapesten.
+Nagy Anna Debrecenben született, és Szegeden tanult orvostudományt.
+A cég központja Budapesten, a Duna partján található.
+A Tisza Magyarország egyik leghosszabb folyója.
+A cég a múlt hónapban új irodát nyitott Pécsen.
+Jókai Mór írta Az arany ember című regényt.
+A két ország külügyminiszterei aláírták a megállapodást.
+A bátyja mérnökként dolgozik egy nagy szoftvercégnél.
+A csapat húsz év után először nyerte meg a bajnokságot.
+A Nemzeti Múzeum sok régi tárgyat őriz.
+A bank igazgatója három év után lemondott.
+A diákok a vizsga előtt a könyvtárban tanultak.
+Az Országház a Duna bal partján áll Budapesten.
+Juma Mwangi alianzisha kampuni hiyo jijini Nairobi mwaka elfu mbili na kumi.
+Amina alizaliwa Mombasa na alisomea udaktari katika Chuo Kikuu cha Dar es Salaam.
+Makao makuu ya kampuni yako Arusha.
+Mto Nile unapita katika nchi nyingi za Afrika Mashariki.
+Kampuni ilifungua ofisi mpya Kisumu mwezi uliopita.
+Shaaban Robert aliandika vitabu vingi kwa Kiswahili.
+Mawaziri wa mambo ya nje wa nchi hizo mbili walitia saini mkataba.
+Kaka yake anafanya kazi kama mhandisi katika kampuni kubwa ya programu.
+Timu ilishinda ubingwa kwa mara ya kwanza baada ya miaka ishirini.
+Makumbusho ya Taifa yana vitu vingi vya kale.
+Mkurugenzi wa benki alijiuzulu baada ya miaka mitatu.
+Wanafunzi walisoma maktabani kabla ya mtihani.
+Mlima Kilimanjaro ndio mlima mrefu zaidi barani Afrika.
+አበበ በቀለ ኩባንያውን በአዲስ አበባ በሁለት ሺህ አስር ዓ.ም. አቋቋመ።
+ሄለን በባሕር ዳር ተወለደች እና በአዲስ አበባ ዩኒቨርሲቲ ሕክምና ተማረች።
+የኩባንያው ዋና መሥሪያ ቤት በአዲስ አበባ ይገኛል።
+የዓባይ ወንዝ ከጣና ሐይቅ ይነሳል።
+ኩባንያው ባለፈው ወር በሐዋሳ አዲስ ቢሮ ከፈተ።
+ሀዲስ ዓለማየሁ ፍቅር እስከ መቃብር የተባለውን ልብ ወለድ ጻፈ።
+የሁለቱ አገሮች የውጭ ጉዳይ ሚኒስትሮች ስምምነቱን ፈረሙ።
+ወንድሟ በአንድ ትልቅ የሶፍትዌር ኩባንያ ውስጥ መሐንዲስ ሆኖ ይሠራል።
+ቡድኑ ከሃያ ዓመታት በኋላ ለመጀመሪያ ጊዜ ዋንጫ አሸነፈ።
+ብሔራዊ ሙዚየም ብዙ ጥንታዊ ቅርሶችን ይዟል።
+የባንኩ ዳይሬክተር ከሦስት ዓመት በኋላ ሥራውን ለቀቀ።
+ተማሪዎቹ ከፈተናው በፊት በቤተ መጻሕፍት አጠኑ።
+ላሊበላ በዓለት የተፈለፈሉ አብያተ ክርስቲያናት ይገኙበታል።
+Արամ Պետրոսյանը ընկերությունը հիմնադրել է Երևանում երկու հազար տասնչորս թվականին։
+Անին ծնվել է Գյումրիում և բժշկություն է սովորել Երևանում։
+Ընկերության գլխավոր գրասենյակը գտնվում է Երևանի կենտրոնում։
+Հրազդան գետը հոսում է Սևանա լճից դեպի Արաքս։
+Ընկերությունը անցյալ ամիս նոր գրասենյակ բացեց Վանաձորում։
+Հովհաննես Թումանյանը գրել է բազմաթիվ հեքիաթներ։
+Երկու երկրների արտաքին գործերի նախարարները ստորագրեցին համաձայնագիրը։
+Նրա եղբայրը աշխատում է որպես ինժեներ ծրագրային ապահովման մեծ ընկերությունում։
+Թիմը քսան տարի անց առաջին անգամ հաղթեց առաջնությունում։
+Պատմության թանգարանում պահվում են բազմաթիվ հնագույն իրեր։
+Բանկի տնօրենը հրաժարական տվեց երեք տարի անց։
+Ուսանողները քննությունից առաջ սովորեցին գրադարանում։
+Մեսրոպ Մաշտոցը ստեղծել է հայոց այբուբենը։
+გიორგი ბერიძემ კომპანია თბილისში ორი ათას თორმეტ წელს დააარსა.
+ნინო ქუთაისში დაიბადა და მედიცინა თბილისში შეისწავლა.
+კომპანიის მთავარი ოფისი თბილისის ცენტრში მდებარეობს.
+მტკვარი საქართველოს ყველაზე გრძელი მდინარეა.
+კომპანიამ გასულ თვეს ბათუმში ახალი ოფისი გახსნა.
+შოთა რუსთაველმა დაწერა პოემა ვეფხისტყაოსანი.
+ორი ქვეყნის საგარეო საქმეთა მინისტრებმა ხელშეკრულებას ხელი მოაწერეს.
+მისი ძმა მუშაობს ინჟინრად დიდ პროგრამულ კომპანიაში.
+გუნდმა ოცი წლის შემდეგ პირველად მოიგო ჩემპიონატი.
+ეროვნულ მუზეუმში ინახება მრავალი ძველი ნივთი.
+ბანკის დირექტორი სამი წლის შემდეგ გადადგა.
+სტუდენტები გამოცდამდე ბიბლიოთეკაში მეცადინეობდნენ.
+ქართული დამწერლობა მხედრული ანბანით იწერება.
+Иван Петров основал компанию в Москве в две тысячи девятом году.
+Анна родилась в Казани и изучала медицину в Санкт-Петербурге.
+Главный офис компании находится в Новосибирске.
+Волга является самой длинной рекой в Европе.
+Компания открыла новый офис в Екатеринбурге в прошлом месяце.
+Лев Толстой написал роман «Война и мир».
+Министры иностранных дел двух стран подписали соглашение.
+Её брат работает инженером в крупной компании.
+Команда впервые за двадцать лет выиграла чемпионат.
+В музее хранится большая коллекция древних икон.
+Директор банка ушёл в отставку через три года.
+Студенты занимались в библиотеке перед экзаменом.
+María García fundó la empresa en Madrid en el año dos mil siete.
+El río Ebro desemboca en el mar Mediterráneo cerca de Tortosa.
+Jürgen Müller gründete die Firma im Jahr 2003 in München.
+Die Straße führt über die Brücke zum Bahnhof in Köln.
+François Dupont a fondé la société à Lyon en deux mille un.
+L'université de Montréal se trouve au Québec, au Canada.
+Alice founded Acme. Η Acme έχει γραφείο στην Αθήνα.
+The meeting in 東京 was attended by 김민수 and Nguyễn Văn An.
+Ayşe said "merhaba" and then switched to English for the presentation.
+Der Vertrag wurde in Genève signiert, and the press release was in English.
+رئيس الشركة John Smith زار مكتب دبي الأسبوع الماضي.
+הכנס התקיים ב-Berlin בהשתתפות חוקרים מ-Tel Aviv.
+The price is 42 € or about 45 $ according to the report.
+We are happy 😀 that the release finally shipped 🎉 on time.
+The family emoji 👨‍👩‍👧 uses zero width joiners between the people.
+Café, naïve, résumé and coöperate keep their accents.
+The orchestra performed a symphony by Gustav Mahler at the festival in Salzburg.
+Volcanic eruptions in Iceland disrupted flights across northern Europe for weeks.
+The startup raised forty million dollars from investors based in Singapore.
+Researchers at Stanford published a paper about protein folding and enzymes.
+The ambassador presented her credentials to the president of Kenya in Nairobi.
+A severe drought reduced the wheat harvest in Australia and Argentina.
+The archaeologists discovered pottery fragments near the ancient harbour of Carthage.
+The pharmaceutical company acquired a laboratory that develops vaccines against malaria.
+Η βιβλιοθήκη της Αλεξάνδρειας ήταν ένα από τα σημαντικότερα κέντρα γνώσης.
+Οι επιστήμονες ανακάλυψαν νέο είδος χελώνας στις ακτές της Ζακύνθου.
+Ο σκηνοθέτης γύρισε την ταινία του στα νησιά των Κυκλάδων.
+Errioxako mahastiek ardo ezagunak ekoizten dituzte urte askotan zehar.
+Ikertzaileek proteina berri bat aurkitu dute itsasoko algetan.
+اكتشف علماء الآثار مدينة قديمة تحت رمال الصحراء الغربية.
+أعلنت وزارة الصحة عن حملة تطعيم جديدة ضد شلل الأطفال.
+يحتفل المغاربة بعيد الاستقلال في الثامن عشر من نوفمبر.
+החוקרים גילו מערה עתיקה עם ציורי קיר במדבר יהודה.
+התזמורת הפילהרמונית ניגנה יצירה של מאהלר בפסטיבל.
+باستان‌شناسان سفالینه‌هایی از دوره هخامنشی در تخت جمشید یافتند.
+فیلم‌ساز ایرانی جایزه بهترین کارگردانی را در جشنواره کن برد.
+ماہرین آثار قدیمہ نے موہنجو داڑو کے قریب نئے برتن دریافت کیے۔
+भारतीय अंतरिक्ष अनुसंधान संगठन ने चंद्रमा पर एक यान भेजा।
+वैज्ञानिकों ने राजस्थान के रेगिस्तान में डायनासोर के जीवाश्म खोजे।
+সুন্দরবনে রয়েল বেঙ্গল বাঘের সংখ্যা গত বছর বেড়েছে।
+இஸ்ரோ விஞ்ஞானிகள் நிலவுக்கு விண்கலத்தை அனுப்பினர்.
+นักวิทยาศาสตร์ค้นพบกล้วยไม้สายพันธุ์ใหม่ในป่าดอยอินทนนท์
+ນັກວິທະຍາສາດໄດ້ຄົ້ນພົບພືດຊະນິດໃໝ່ຢູ່ແຂວງຜົ້ງສາລີ
+អ្នកវិទ្យាសាស្ត្របានរកឃើញប្រភេទត្រីថ្មីនៅបឹងទន្លេសាប
+故宫博物院位于北京市中心，是明清两代的皇家宫殿。
+科学家在四川发现了一种新的熊猫栖息地，那里竹林茂密。
+敦煌莫高窟保存着大量精美的壁画和佛教雕塑。
+杭州西湖风景优美，每年吸引数百万游客前来参观。
+黄河被称为中华民族的母亲河，流域面积广阔。
+屠呦呦因发现青蒿素获得了诺贝尔生理学或医学奖。
+中国科学院的研究人员研制出一种新型超导材料。
+苏州园林以精巧的布局和优雅的亭台楼阁闻名。
+台北故宫收藏了许多珍贵的书法和瓷器作品。
+香港是一个国际金融中心，维多利亚港夜景迷人。
+诸葛亮是三国时期蜀汉的丞相，以智慧著称。
+孔子是春秋时期的思想家和教育家，创立了儒家学派。
+秦始皇统一六国，修筑了万里长城的主要部分。
+京都の金閣寺は室町時代に足利義満によって建てられた。
+富士山は静岡県と山梨県にまたがる日本最高峰の山である。
+研究者たちは北海道で新種の蝶を発見した。
+宮崎駿監督のアニメ映画は世界中で人気がある。
+新幹線は東京と大阪を約二時間半で結んでいる。
+奈良の東大寺には巨大な大仏が安置されている。
+沖縄の伝統音楽では三線という楽器が使われる。
+広島平和記念公園には毎年多くの人々が訪れる。
+경주는 신라의 수도였으며 불국사와 석굴암이 유명하다.
+연구진은 제주도에서 새로운 종류의 나비를 발견했다.
+봉준호 감독의 영화는 칸 영화제에서 황금종려상을 받았다.
+설악산은 가을 단풍으로 유명한 국립공원이다.
+삼성전자는 수원에 본사를 둔 전자 기업이다.
+전주 비빔밥은 한국의 대표적인 전통 음식이다.
+Vịnh Hạ Long được công nhận là di sản thiên nhiên thế giới.
+Các nhà khoa học phát hiện một loài rùa mới ở Phong Nha Kẻ Bàng.
+Kapadokya'daki peri bacaları milyonlarca yıl önce volkanik küllerden oluştu.
+Arkeologlar Göbeklitepe'de on bir bin yıllık tapınaklar buldu.
+Tutkijat löysivät uuden kovakuoriaislajin Lapin metsistä.
+A kutatók új denevérfajt fedeztek fel a Bükk hegység barlangjaiban.
+Wanasayansi waligundua aina mpya ya chura katika milima ya Usambara.
+ተመራማሪዎች በሰሜን ተራሮች አዲስ የወፍ ዝርያ አገኙ።
+Հնագետները Արենիի քարանձավում գտել են հնագույն կոշիկ։
+არქეოლოგებმა დმანისში უძველესი ადამიანის ნაშთები აღმოაჩინეს.
+Учёные обнаружили новый вид бабочки на Камчатке.
+桂林山水甲天下，漓江两岸奇峰林立，倒影清澈。
+李白和杜甫是唐朝最著名的诗人，留下了无数佳作。
+华为公司总部设在深圳龙岗区坂田基地。
+云南省昆明市四季如春，被誉为春城。
+西安碑林博物馆珍藏着历代书法石碑。
+屈原投江的故事与端午节赛龙舟习俗有关。
+鉴真和尚东渡日本，传播了佛教戒律与医药知识。
+長崎の出島はかつてオランダとの貿易拠点だった。
+紫式部は平安時代に源氏物語を執筆した。
+将棋の名人戦は毎年春に開催される。
+姫路城は白鷺城とも呼ばれる美しい城郭である。
+훈민정음 해례본은 유네스코 세계기록유산으로 지정되었다.
+이순신 장군은 거북선을 이끌고 한산도 대첩에서 승리했다.
+판소리는 소리꾼과 고수가 함께 공연하는 전통 예술이다.
+The glacier retreated several kilometres during the last century in Patagonia.
+Quantum computers manipulate qubits through superposition and entanglement.
+Ο Αριστοτέλης δίδαξε τον Μέγα Αλέξανδρο στη Μίεζα.
+Το φεγγάρι φώτιζε τα βράχια της Σαντορίνης όλη τη νύχτα.
+Sagardoa Gipuzkoako sagardotegietan edaten da neguan.
+الخوارزمي عالم رياضيات وضع أسس علم الجبر في بغداد.
+ابن بطوطة رحالة مغربي زار الهند والصين وجزر المالديف.
+פרופסור לפיזיקה זכה בפרס נובל על מחקר בתחום הלייזרים.
+فردوسی شاهنامه را در طول سی سال سرود.
+कबीर के दोहे आज भी लोगों को जीवन की सच्चाई सिखाते हैं।
+লালন ফকির বাউল গানের জন্য বিখ্যাত ছিলেন।
+கம்பர் இராமாயணத்தைத் தமிழில் இயற்றினார்.
+ตลาดน้ำดำเนินสะดวกเป็นแหล่งท่องเที่ยวยอดนิยมของจังหวัดราชบุรี
+ທາດຫຼວງເປັນສັນຍາລັກທີ່ສຳຄັນຂອງນະຄອນຫຼວງວຽງຈັນ
+របាំអប្សរាគឺជាសិល្បៈប្រពៃណីដ៏ល្បីល្បាញរបស់កម្ពុជា
+Phở bò là món ăn truyền thống nổi tiếng của người Hà Nội.
+Mimar Sinan Süleymaniye Camii'ni on altıncı yüzyılda inşa etti.
+Jean Sibelius sävelsi sinfonisen runon Finlandia.
+Puskás Ferenc a Real Madrid csapatában is játszott.
+Taarab ni muziki maarufu katika visiwa vya Zanzibar.
+የአክሱም ሐውልቶች በጥንታዊ ሥልጣኔ የተሠሩ ናቸው።
+Արարատ լեռը տեսանելի է Երևանից պարզ եղանակին։
+ვაზის ჯვარი წმინდა ნინომ ჩამოიტანა საქართველოში.
+Менделеев составил периодическую таблицу химических элементов.

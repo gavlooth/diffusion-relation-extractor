@@ -1,6 +1,10 @@
 # Validation-only confidence calibration
 
-This implements validation-only relation diagnostics without changing training precision or the relation ontology. Prepared native **v9** production trains conditional union-event joint likelihood, not the diagnostic fitter's uniform-label-set target. Model computation remains FP32; the small post-hoc optimizer and metric reductions run in CPU f64. The current model and confidence contract is [`joint_circuit.md`](joint_circuit.md).
+This implements validation-only relation diagnostics without changing training
+precision or the ontology. Native v10 trains conditional union-event likelihood,
+not the diagnostic fitter's uniform-label-set target. The small post-hoc
+optimizer and metric reductions use CPU f64; model precision remains the saved
+component policy. [Joint circuit](joint_circuit.md) defines current confidence.
 
 **Current output contract.** `FactOutputDecider` supplies trained validity and its raw sigmoid is `fact_probability`; relation-compatible group admission and learned representative utility select grounded assertions before mandatory hard projection. No temperature is fitted for these learned decisions, and production saves new best checkpoints without calibration, selected by strict proposed-mode F1. `calibrate` remains an explicit diagnostic for `Relation` and `ProposedRelation` distributions. There is no pointer/span temperature or native final energy reranking.
 
@@ -44,7 +48,14 @@ The fit report is labelled `native_validation_fit_in_sample`: it is a fitting di
 
 `calibration.json` records format version **5** (earlier formats are rejected), fitting split/configuration, namespace/language/field temperatures, sample counts, NLL before/after and exact model-weight SHA-256. The writer seals calibration files in manifest checksums; the reader rejects malformed, altered or stale calibration rather than ignoring it. Saving new weights removes old calibration artifacts.
 
-The posterior-policy fingerprint binds the current native v9 model/policy identity and the serialized config, including `guidance.energy_enabled`, exact K64 conditional sampler/commitments, actual mode layouts, source/schema identities, learned decisions, grounding and hard constraints. Energy-on contributes local, bilinear and the three supported structural-rule features to Fact; energy-off bypasses them in both training and inference. There is no learned soft-type coefficient or native reranking candidate count. Toggling energy invalidates an existing diagnostic fit; it does not make inference-only zeroing equivalent to retraining the energy-free policy. Older-policy fits/checkpoints are not silently resumed or reused. [`guidance.md`](guidance.md) specifies the feature and hard-unknown-type contract.
+The posterior-policy fingerprint binds current native-v10 model/policy identity
+and serialized config, including `guidance.energy_enabled`, exact K64 sampling,
+actual layouts, source/schema identity, learned decisions, grounding and hard
+constraints. Energy-on supplies local, bilinear and three supported structural
+features to Fact; energy-off bypasses them. No soft-type coefficient or final
+reranking remains. Energy toggles invalidate a fit; inference-only zeroing is not
+retraining. Older-policy fits/checkpoints are never silently resumed/reused.
+[Guidance](guidance.md) defines features and hard unknown-type handling.
 
 In §9 relation JSON every EXP-004 fact carries `fact_probability` (the raw `FactOutputDecider` sigmoid), `raw_score` (the selected relation label's probability) and `calibration_status: uncalibrated_fact_head`; `confidence` is absent. Each fact also carries `subject_span` and `object_span`. Each entity group lists its member mentions under `mentions`, always present even for a single member, with the primary span first. The optional extraction report gives each slot `emitted`, `fact_probability`, `subject_span`, `object_span`, `boundary_selected_options` (subject and object: null for an observed role, the 65-option index for a learned role), `duplicate_representative`, `hard_constraint_repair`, the raw relation distribution and, when a diagnostic relation calibration exists, the calibrated one. Its optional `learned_heads` section lists the fact probabilities, the positive predicted duplicate and entity links, the mention groups, the duplicate representatives, and the hard repairs and limited-search queries. Source bytes and evidence offsets remain unchanged.
 
@@ -64,6 +75,3 @@ Targeted acceptance commands (CUDA-linked CPU tests also run on the Spark):
 ./scripts/remote.sh env DRE_TEST_GPU=1 CUBECL_ENVIRONMENT=calibration-inference-UNIQUE timeout 600 cargo test --release -p diffusion-relation-extractor --features cuda --test integration calibration_inference:: -- --ignored --test-threads=1 --nocapture
 ```
 
-**Historical pre-v9 evidence, not verification of this repair:** On 2026-10-15 the numerical target passed all nine tests and the native split isolation target passed its one test. Running `calibrate --bundle runs/refinement-pilot/latest` against the phase-1 pilot checkpoint returned the expected exit code 1 and `calibration requires a phase-2 bundle: the phase-1 denoiser is untrained` before GPU initialization. No remote command or GPU workload was run for the v9 guidance repair.
-
-The CUDA calibrated bundle/inference regression passed its one test on the Spark in 43.91 seconds (65.83 seconds including compilation/remote execution), using `CUBECL_ENVIRONMENT=calibration-inference-20261015-b`. An earlier invocation stopped at compilation because an in-progress production schedule edit referenced a missing resume field; the owning agent fixed that field before the successful run. No GPU was used locally. The separate real-data production pilot encountered a CUDA device failure before its phase-2 calibration hooks, so that pilot is not evidence that native-data end-to-end calibration completed.

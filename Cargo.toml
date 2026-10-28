@@ -62,9 +62,15 @@ autotests = false
 name = "integration"
 path = "tests/integration/main.rs"
 
+[[bin]]
+name = "param_count"
+path = "src/bin/param_count.rs"
+required-features = ["cpu"]
+
 [features]
 default = []
 cuda = ["burn/cuda", "dre-core/cuda", "dre-encoder/cuda", "dre-relations/cuda"]
+cpu = ["burn/flex"]
 
 [dependencies]
 burn.workspace = true

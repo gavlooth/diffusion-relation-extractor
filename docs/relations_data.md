@@ -54,9 +54,14 @@ Aggregation verifies current candidates against the checksum-frozen judged batch
 
 ### Checked evaluation results
 
-Judging date: **2026-10-14**. All **2,200 documents are unique**, 200 per language. The fixed prompt is [`data/llm_eval/PROMPT.md`](../data/llm_eval/PROMPT.md), SHA-256 `e06deda31767470cce2ca7ddfecf03f132aa31cb6f5844e92f111f455343e92c`; output follows [`verdict.schema.json`](../data/llm_eval/verdict.schema.json). The actual approved route is the **`gpt-6-luna-task` agent type**, using 22 batch judges and 3 continuations. `judge_batch` routed to a different model and cannot select Luna, so the user authorized the Luna task pool instead. Neither cost nor temperature is exposed by that interface: both are recorded as **null, not zero**, with the explicit status in [`cost.json`](../data/llm_eval/cost.json).
-
-Batch 000 rows 61–100 were re-judged after a positional ID mismatch. The rejected tail and replacement are retained on the Spark. Final strict audit matched every document ID and complete candidate-relation ID set to its input position in all 22 batches, with no missing decisions or duplicate inputs/verdicts. The sampler audit found 200 unique on-disk IDs per language and no changed batch hashes; no sampler repair was needed.
+The checked set has2,200 unique documents,200 per language. Its fixed prompt is
+[`data/llm_eval/PROMPT.md`](../data/llm_eval/PROMPT.md), SHA-256
+`e06deda31767470cce2ca7ddfecf03f132aa31cb6f5844e92f111f455343e92c`;
+verdicts follow [`verdict.schema.json`](../data/llm_eval/verdict.schema.json).
+Strict publication binds every document and complete candidate-ID set to its
+input position; missing/duplicate/malformed decisions block publication.
+[`cost.json`](../data/llm_eval/cost.json) records unavailable cost/temperature as
+null, never measured zero. Checked data are diagnostics, not native selection gold.
 
 | Language | Unique documents | Candidate relations | Supported retained | Unsupported removed | Silver agreement |
 |---|---:|---:|---:|---:|---:|
@@ -103,7 +108,14 @@ Ontology and counts are cached under `$XDG_CACHE_HOME/dre/production-data/` (oth
 
 The returned collection contains two reporting strata, not a combined checkpoint-selection score: the training loop uses only native `split: validation` records to select checkpoints. The TEST-derived LLM-checked records are diagnostic-only and are evaluated when a new native-validation best checkpoint is saved. They do not influence stopping, thresholds, hyperparameters or model selection and are not described as an untouched independent test.
 
-The separate final-report evaluator can explicitly open native test shards through `eval_modes --split test`; this never changes `fixed_validation`, `fixed_native_validation`, ontology discovery, or training selection. Its canonical-hash sample, timing-only size rule, diagnostic overlap disclosure, once-only execution and the cap96 proposed-mode policy of that pre-EXP-004 run are recorded in [`benchmarks/final_test.md`](benchmarks/final_test.md); after EXP-004 the proposed mode uses the source-boundary pointers and has no candidate cap. CPU fixtures cover test-only path isolation, hash-order invariance, split metadata rejection, and overlength exclusions without replacements.
+The separate final-report evaluator explicitly opens native test through
+`eval_modes --split test`; this never changes native validation, ontology discovery
+or training selection. No fitting, threshold or checkpoint selection uses test.
+Some native test documents supplied checked side diagnostics, so the population
+is not wholly unseen in every diagnostic sense. The immutable historical once-only
+report is `runs/exp/final-test/report.json`; its old cap96 policy is not current
+v10. Do not rerun it or transfer its metrics to v10. CPU fixtures retain test-path
+isolation, hash-order invariance, split rejection and exclusions without replacement.
 
 ### Physical token/candidate microbatches
 

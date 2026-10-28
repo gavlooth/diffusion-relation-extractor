@@ -696,8 +696,6 @@ impl PointerState {
     pub fn host_observations(&self)->Option<&[[Option<PointerEndpoint>; POINTER_FIELDS]]> {
         self.host_observations.as_ref().map(HostPointerObservations::as_slice)
     }
-    /// Call before replacing public supplied-endpoint tensors independently of their construction.
-    pub fn forget_host_observations(&mut self) {self.host_observations=None;self.fixed_fields=None;}
 
     pub(crate) fn host_circuit_evidence(&self, context:&SourcePointerContext)->Option<CircuitEvidence> {
         let observed=self.host_observations()?;

@@ -1,8 +1,6 @@
 //! Local sliding-window attention and hybrid document-local global-relay sparse attention.
 
 mod layer;
-#[cfg(test)]
-mod spike;
 pub mod kernel;
 mod attention_kernel;
 mod oracle;

@@ -180,10 +180,6 @@ pub struct PreparedBinaryTargets {
 #[derive(Debug,Clone)]
 pub struct BinaryLoss {pub bce:Tensor<1>,pub soft_f1:Tensor<1>,pub total:Tensor<1>}
 impl PreparedBinaryTargets {
-    pub fn select_rows(&self,input:Tensor<2>)->Tensor<2> {
-        assert_eq!(input.dims()[0],self.original_rows);
-        match &self.indices {Some(indices)=>input.select(0,indices.clone()),None=>input}
-    }
     pub fn select_logits(&self,input:Tensor<1>)->Tensor<1> {
         assert_eq!(input.dims()[0],self.original_rows);
         match &self.indices {Some(indices)=>input.select(0,indices.clone()),None=>input}
