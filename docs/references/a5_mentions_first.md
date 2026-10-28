@@ -1,10 +1,10 @@
 # A5 Codpula: mentions first, encoder growth and ten calls
 
-## Prepared v8 policy and historical v6 evidence
+## Prepared v9 policy and historical v6 evidence
 
 The corrected target, not deployed, is
-`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8`,
-`learned_output_heads_v8`, posterior policy version13. It keeps the encoder/K64
+`multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9`,
+`learned_output_heads_v9`. It keeps the encoder/K64
 circuit and replaces fixed selection with explicit schema domains, learned
 component/alias utilities, learned document layout/query commitment actions,
 compatible group admission and learned representative utility. The exact circuit
@@ -14,22 +14,23 @@ The running v7 service and monitors are unchanged. The corrected retrain require
 explicit user approval and measured quality gates. An immutable v6 step-9450 import
 preserves compatible tensor values/IDs/Adam state, zero-expands Fact inputs and
 moments, and initializes new selection modules with zero new representative columns.
-Old-policy calibration/selection values are not reused. Corrected actions detach
-their inputs and average losses per document; the declared1:1 gold/predicted mix
-uses the same learned single-alias pool as provided inference.
+Old-policy calibration/selection values are not reused. Production action inputs
+stay detached. The v9 policy score sums use one fixed **pre-action** reference scale,
+not the random realized decision count; only baseline regression keeps a document
+mean. The declared1:1 gold/predicted mix uses the same learned single-alias pool as
+provided inference.
 
-Fixed-weight full-model CPU replay confirms that the detached action losses train
-only `denoiser.refinement_actions`, while all supervised component gradients remain
-unchanged. Source-rated document F1 minus the existing compute penalty remains the
-reward: measured predicted-bank quality has more variance than the penalty, but
-most sampled predicted-bank documents still have zero quality reward. This is a
-sparse training signal, not evidence of improved extraction F1. CUDA verification,
-launch approval, fresh training and native/held-out quality comparisons remain pending.
+Historical fixed-weight CPU replay established input-gradient isolation for the
+earlier detached controller, not verification of the v9 objective. The corrected
+return is the source-known candidate-quality surrogate defined below minus measured
+execution seconds. No v9 test, CUDA, training, quality or latency result is claimed
+here. Integrated verification, launch approval, fresh training and native/held-out
+quality comparisons remain pending.
 See [`PLAN.md` section0.6](../../PLAN.md#06-execution-plan-remove-the-conflicting-policies)
 for implementation and quality gates and [README](../../README.md#extraction-and-grounded-outputs)
 for current execution/API details.
 
-The measurements and A4-to-v6 cutover below are historical, not current v8
+The measurements and A4-to-v6 cutover below are historical, not current v9
 verification or instructions to restore three-plus-seven calls, dependence
 cutoffs, retained-first admission, first-legal aliases or the old import route.
 The complete native-54 diagnosis later explains why those rules were replaced.
@@ -86,11 +87,11 @@ The fifteen-block source sequence is `L W N D F | H W N D F | H W N D F`. Insert
 
 New one-based positions are **11,12,18,19,20**. Original positions 1–10 stay; original 11–15 remap to 13–17. H_early remains after block 5 and the original final readout moves to the block-20 streams. Keep the original first LocalAttention, the original three 1024-wide SwiGLUs and all source/relay initialization/readout values. There are no new relay slots: all H blocks use the same sixteen document-local relays.
 
-Each new H uses width 512, eight 64-wide heads and local radius 128. Each new GDN-2 keeps 4 heads/key32/value64 and existing kernels; the new F alone uses inner width2048. Native A5 serializes exact per-block dimensions. New H/D operators copy values from the nearest compatible **original** A4 operator in the grown schedule, with earlier-original tie breaking, fresh IDs and no old moments. New F is normally initialized.
+Each new H uses width512, eight64-wide heads and local radius128. Each new GDN-2 keeps4 heads/key32/value64 and the new F alone uses inner width2048. Native A5 serializes exact per-block dimensions. New H/D operators copy values from the nearest compatible **original** A4 operator in the grown schedule, with earlier-original tie breaking, fresh IDs and no old moments. New F is normally initialized. In v9 the terminal H (block19) omits task-unused relay Q/O; original A4 terminal block11 becomes intermediate block13 and gains fresh-ID Q/O copied from original block6. Inserted block12 also copies Q/O from that task-connected block6 donor.
 
-For each new oHC wrapper only, set FP32 write scale to zero, mixer-output columns8..16 and mix bias to zero, and keep mix scale0.01. Read/write branches, stream norms and original stream initialization stay normally initialized/imported. This is function-preserving source/relay insertion for finite FP32 inputs, not bit-exact preservation under arbitrary BF16 casts. Operators still compute at zero write scale so first-update write-scale/mixer gradients exist; operator residual gradients start after the write scale changes. Existing encoder identity/gradient tests remain required.
+For each new oHC wrapper only, set FP32 write scale to zero, mixer-output columns8..16 and mix bias to zero, and keep mix scale0.01. Read/write branches, stream norms and original stream initialization stay normally initialized/imported. Growth preserves the **source banks and task outputs** for finite FP32 inputs, not arbitrary BF16 bit patterns or the final task-unused relay sidecar. Operators still compute at zero write scale so first-update write-scale/mixer gradients exist; operator residual gradients start after the write scale changes. The terminal H only reads relay K/V and returns its unchanged input sidecar; intermediate H updates remain synchronous. Existing source identity/gradient tests remain required.
 
-Declared default encoder-body arithmetic (excluding token embedding/projection) is 25,685,047 original + 10,244,463 new = 35,929,510. It is not a live checkpoint inventory or throughput prediction. The K64 circuit independently contains `K(R+9H+4K+10)` parameters: **372,224 at H512/R942**, not182,016. Inventory reports no decider or retained-marker count.
+The historical encoder-body envelope (excluding token embedding/projection) was25,685,047 original +10,244,463 new =35,929,510. That is not a v9 parameter inventory: terminal relay Q/O alone remove525,312 parameters, and the corrected component profiles determine the current inventory. It is not a live checkpoint count or throughput prediction. The K64 circuit is separately described in [the circuit reference](joint_circuit.md); no decider or retained-marker count is implied here.
 
 ## Once-per-document mention head and prior
 
@@ -104,55 +105,167 @@ Checkpoint JSON parsing preserves finite floating-point values exactly (`serde_j
 
 Threshold then choose length-scaled top-K `min(valid candidates,max(32,ceil(rho*T)))`. Conditional-byte alternatives and score thresholds retain their existing recorded settings. Build start/end soft token priors from **all** enumerated scores, not just top-K; add them to pointer neural logits before circuit normalization using the existing learned strengths. NONE and source-legality masks stay separate. The prior does not truncate full legal pointer support or make W a circuit endpoint limit.
 
+Joint interval-plus-byte ranking uses that same budget and true token count T.
+The source pointer stores inclusive `(first,last)` ranges, so T is `last+1-first`,
+not `last-first`; e.g. T=74 and rho=0.45 give34 proposals/rivals, not33.
+Ranking keeps all representable gold positives regardless of decode threshold/top-K
+and draws only source-known rivals; the minimum32, density, width, byte alternatives
+and score cutoff are unchanged.
+
 Mention BCE/conditional-byte supervision stays at coefficient0.2. Re-DocRED supplies known negatives within its annotation inventory; released partial-source mentions are positives and unannotated spans remain unknown. Preserve deterministic negative sampling, alternative-byte weighting and once-per-document reduction. No new annotation completeness assumption or curriculum is introduced.
 
-## One three-plus-seven chain
+## Current detached selection-quality event
 
-### Calls1–3: endpointwise commitment and joint span supervision
+Controller quality is a **source-known candidate-quality surrogate**, evaluated
+before Fact/group/representative/output projection, not emitted-output or native
+evaluation F1. Gold/provided episodes preserve the supplied logical entity indices
+used by pair supervision and provided evaluation, even when distinct entities
+share an exact raw alias. These indices are training/evaluation metadata only;
+they are not added to policy features. Predicted episodes still require an exact,
+unambiguous source-alias match; ambiguous aliases and partial-source unrated pairs
+remain unknown.
 
-Create the existing length-scaled source-query layout with the full legal source token domain. Relation and evidence inputs stay hidden. Active candidates are SS/SE/OS/OE; R is integrated out for proposals and dependence even when its training label is known. Each call freezes its own circuit and samples all still-unknown active endpoints jointly through exact chain-rule conditionals using supplied replayable uniforms.
+All known assertions use the same `(subject_entity,object_entity,relation)` set:
+aliases of the same correct **or incorrect** semantic assertion count once.
+Every released positive remains in the gold denominator, including a missing
+bank endpoint. For exhaustive Re-DocRED only, unmatched or incoherent source
+assertions retain a separately deduplicated raw-span penalty. With gold set G, known predicted
+set P and unmatched exhaustive set U, quality is
+`2*|P∩G|/(|G|+|P|+|U|)` (one when the denominator is zero).
+U is an additional training-side penalty, not a native semantic-triple FP;
+unmapped native outputs are unscored by the primary evaluator. Foreign-schema
+relations contribute no known assertion or negative target.
 
-Use absolute candidate-subset dependence and strict `δ_i<0.05`nats. Commit all qualifying fields simultaneously; if none qualifies commit one minimum with field-order ties. Final span cap is **call3**, forcing all remaining endpoints, not R. A committed field never changes. Deferred values stay masked with no soft-proposal leakage. There is no acceptance loss, replacement, keep/remask action, exploration flip or later repair.
+## Learned two-layout chain
 
-At commitment, save each endpoint's legal byte argmax at its sampled token (NONE offset0), actual commit round and provenance. Start/end can commit on different calls. A role completes at their maximum writing round and is a mention only if its exact raw interval is coherent. Do not swap endpoints, select an alternative token, remask or invent a fallback for an incoherent role. Boundary scoring may reject via NONE, not rewrite committed coordinates.
+Predicted-bank episodes begin with the length-scaled source-query layout over the
+full legal token domain. Only SS/SE/OS/OE are candidates; R is marginalized for
+proposals, even when its source label is known. Every call samples the still-masked
+fields jointly through exact chain-rule conditionals and indexed uniforms. Absolute
+dependence is a detached action feature, not a commitment threshold.
 
-Reuse the first-call detached matching assignment in **all three joint losses**. Matched released triples retain their label alternatives and coherent subject/object mentions. Known labels receive relation+endpoint likelihood gradients although relation is inference-latent. Unknown relation/one-role targets use genuine partial events with the rest marginalized; unmatched queries with no known field have no joint term. Matching remains a detached extraction heuristic, not a denoising loss.
+The document-level learned action chooses continued span refinement or bank
+formation. Formation writes the sampled endpoint tuple and its legal conditional
+byte argmax, writing round and provenance. Incoherent/NONE roles do not invent a
+replacement span. The span resource cap leaves at least one pair-evaluation call;
+forced completion is reported separately, and its sampled cap choice trains
+neither policy nor baseline. Detached first-call matching supplies the same
+coherent partial-gold events to every actually executed supervised span call.
 
-### After call3: union, link once, freeze bank
+Union the mention-head candidates with coherent committed query-role spans,
+deduplicate exact document/raw intervals, link once, and rank components/aliases
+with the learned utilities. The predicted32-component cap does not truncate
+supplied/gold inventories. Gold-bank episodes skip the span rollout and use the
+same learned single-alias pooling as provided inference.
 
-Union head top-K spans with every complete coherent non-NONE committed query-role span, without relation/fact filtering or an additional union cap. Deduplicate identical document/raw intervals, retaining head/query origins and independent endpoint writing metadata. SameEntityLinker operates once on the full union and preserves its existing known-only loss.
-
-Historical v6 rule: select at most32 predicted entities retained-first, then head score and byte order. This is NOT v8 behavior. Corrected v8 ranks components and usable aliases by learned utility, preserving alias metadata; the32-component cap applies only to predicted banks, never to supplied/gold inventories.
-
-### Calls4–10: fixed endpoint conditioning, immediate R commitment
-
-New pair rows receive supplied exact bank endpoints and **empty new R commitment**. No source query's relation decision transfers. Pair embeddings use global rows3..9, not a restarted local round index.
-
-Only R is active, so every positive-mass pair query commits it immediately in **call4**, with exact singleton δ=0. The sampled label is immutable through call10. Calls5–10 still run for approved recurrent deep supervision, evidence/output heads and current terminal confidence; they are not seven dependence decisions or hidden remasking. The call10 cap is normally vacuous. Genuine provided-entity inference uses ten calls in one layout and commits singleton R on its first call. An explicitly labelled equal-eight-call provided diagnostic uses the same rule, without native-ten-call calibration reuse.
-
-Each pair call optimizes `-log P(R∈known label alternatives | fixed supplied endpoints)`. Unknown relation pairs are omitted; labelled NO_RELATION stays supervised with the existing weight. Keep all formerly eligible known-identity relation targets, including legal predicted-bank endpoints that are not exact annotated mention choices. Endpoints are conditioning evidence, never additional endpoint targets. Evidence uses the existing uncoupled soft update and terminal last-call readout, not a retained/keep decision.
+Documents form banks independently. Compatible pair buckets begin at each
+document's actual global formation round, not a restarted local index or a fixed
+round4. New pair rows receive exact supplied endpoints and an empty R commitment.
+Singleton dependence remains zero, but does **not** force immediate R commitment:
+the trained query action decides continue/commit. A committed sampled label never
+changes; stopped queries retain their last actually executed features while their
+neighbors may continue. The global horizon remains a hard resource cap, not a
+learned schedule. No cached later-call counterfactual supplies the action return.
 
 ## Objective, evidence and time weighting
 
-Likelihood evidence is supplied-only `E_loss=E_sup`; proposals use `E_commit=E_sup + prior commitments`. Generated values can affect recurrent hidden context but never become gold observations. The exact partial-event NLL is `log Z(E_sup)-log Σ_alternatives Z(E_sup ∧ supervised coordinates)`. Alternatives share one known mask and deduplicate on those coordinates. Unknown fields sum out; no raw relation CE, token-endpoint CE, likelihood-ratio correction or A3 action objective remains.
+Likelihood evidence is supplied-only `E_loss=E_sup`; proposals use `E_commit=E_sup + prior commitments`. Generated values can affect recurrent hidden context but never become gold observations. The exact partial-event NLL is `log Z(E_sup)-log Σ_alternatives Z(E_sup ∧ supervised coordinates)`. Alternatives share one known mask and deduplicate on those coordinates. Unknown fields sum out; the joint likelihood adds no raw relation CE or independent token-endpoint CE. The separate discrete-action objective is defined below.
 
-Within each document/phase normalize eligible query weights once (ordinary1, explicit all-NO_RELATION pair groups use the configured class weight, zero omitted). With logical batch D, the joint term is **the sum over all ten calls divided by10D**. Empty documents remain in D; do not add a separately `/3`-averaged span phase to a `/7`-averaged pair phase. The coefficient is fixed1. Metrics are `joint_nll`/`joint_known_queries`.
+Within each document/phase normalize eligible query weights once (ordinary1, explicit all-NO_RELATION pair groups use the configured class weight, zero omitted). With logical batch D and configured horizon H (native10), the joint term is **the sum over actually executed calls divided by HD**. Empty documents remain in D; never separately average span and pair phases. The coefficient is fixed1. Metrics are `joint_nll`/`joint_known_queries`.
 
-Every step also reports `joint_rounds.rounds` in global call order1–10. Each `joint_nll` is that call's already document/class/round-weighted contribution; their sum equals step `joint_nll`. `candidates`, `committed` and `deferred` are raw field counts over all real queries, including queries without gold supervision; padding never contributes, and `candidates = committed + deferred`. `forced_by_cap` counts final-layout-call writes (calls3/10), where dependence is deliberately not evaluated; `cap_queries` counts queries receiving such writes, not queries merely executing the final call. These statistics are detached device reductions appended to the existing packed objective readback, without per-round synchronization or a second forward.
+Every step reports `joint_rounds.rounds` in global call order. Each `joint_nll` is that call's already document/class/round-weighted contribution; their sum equals step `joint_nll`. `candidates`, `committed` and `deferred` are raw field counts over real queries, including those without gold supervision; padding never contributes, and `candidates = committed + deferred`. `forced_by_cap` counts actual forced layout-cap writes, and `cap_queries` counts queries receiving them. These metric reductions share the packed objective readback; measured trajectory timing below separately synchronizes actual execution.
 
 For isolated cost attribution, `DRE_MEMORY_PHASES=1` emits `mention_coverage_joint_begin`/`mention_coverage_joint_end` around each local round's coverage-event circuit evaluation, including the event count and per-phase backing-memory high-water mark. The existing `a5_rounds_1_3_forward` and `a5_rounds_1_3_batch_loss` markers locate span execution. This opt-in diagnostic synchronizes device work and changes fusion, so measure ordinary update throughput separately without it.
 
-Policy **`a5_uniform_round_joint_nll_v1`** explicitly means equal-round weights. Appendix-E `α̇/(αρ)` assumes an independent continuous masking distribution absent here. Actual hard-mask fractions are1 before span call1; query-dependent `(5-c_r)/5` before2/3;1/5 before pair call4;0 before5–10 after singleton commitment. Layouts change populations. Those fractions determine neither α̇ norρ and cannot be inverted/clamped into a claimed ELBO weight. No extra corruption, teacher forcing or denoiser calls are added.
+Policy **`a5_uniform_round_joint_nll_v1`** explicitly means equal available-call weights. Appendix-E `α̇/(αρ)` assumes an independent continuous masking distribution absent here. Hard-mask fractions instead depend on the learned commitments, and changing layouts change populations. Those fractions determine neither α̇ norρ and cannot be inverted/clamped into a claimed ELBO weight. No extra corruption, teacher forcing or denoiser calls are added.
 
 Retain conditional byte/evidence/mention-head/BoundaryPairScorer/fact/duplicate/linker/energy tasks and all their existing coefficients, reductions, intervals and detach rules. Re-DocRED all-mention coverage uses the circuit's exact role-marginal probability times conditional byte probabilities in its existing query/role mixture, not a raw independent token product. Total training is deliberately multi-task rather than the paper's standalone objective. The full register of paper deviations is in [joint_circuit.md](joint_circuit.md#complete-remaining-deviation-register).
 
 Observed neural field-logit gradients are masked before neural softmax/local normalization using the likelihood's actual evidence mask. Circuit tables/gates and unobserved fields stay trainable; no complete evidence-denominator detach. Empty support has zero mass. Impossible evidence is invalid/no commitment/no fact; known impossible gold is infinite NLL, not zero. Unknown/padding/zero-weight supervision is excluded before gathers, and illegal known coordinates are explicit construction errors.
 
+### Terminal-return policy estimator and measured compute
+
+For a source-known owner d, let `Q_d` be the detached candidate-quality surrogate
+above, and let `T_phys` be the **total** measured seconds of the actual physical
+trajectory, summed once across its source/pair calls and formation/layout overhead.
+Every eligible owner's return is `R_d=Q_d−compute_weight*T_phys`. Per-owner cost
+allocation is diagnostic only: using it as the policy penalty would miss effects
+of one document's choices on another document's shared padded work.
+
+All owners use the same fixed pre-action reference `C_ref=H(1+32*31)`, where H is
+the configured horizon (native10). Reference32 is the approved predicted-bank
+size used **only to scale the loss**, never a hard limit on supplied/gold banks.
+The divisor never reads bank size, stop time, visited action count or padding.
+The production policy term is
+`−action_weight/(D*C_ref) Σ_d Σ_{t∈eligible noncap(d)}
+log π(a_dt|s_dt) [Q_d−compute_weight*T_phys−stop_gradient(b_dt)]`.
+For source-isolated quality, other documents' quality terms cancel in expectation
+against a known owner's score. The common compute term retains shared-work
+externalities among known owners. This is a **source-known-owner policy update**:
+unknown-owner trajectories are treated as detached environment, not assigned
+compute-only action supervision. Conditional on those trajectories, the known-owner
+score estimator targets expected summed terminal quality minus total measured
+physical-trajectory cost with one fixed scale and original logical-document
+denominator D. It is not the full global-cost gradient through unknown owners
+that share policy parameters. Other physical batches' independent costs are
+baselines with respect to these actions; splitting/accumulation never replaces D.
+This partial-label quality/forward-cost tradeoff is not an all-document
+global-latency optimum.
+
+All action features and host-built returns remain detached from extractor/circuit/
+encoder parameters. The baseline fits this same common-cost-adjusted return; its
+MSE alone uses the realized eligible-decision mean within d. Unknown owners train
+neither action head. Wholly unknown/cap-only records are omitted from the action
+loss graph rather than multiplied by zero, so they do not create action-parameter
+optimizer entries that could trigger AdamW decay/momentum. Cap work still contributes
+to the common cost although its forced choice trains neither head.
+
+The alternatives are deliberately different: an unscaled full score sum estimates
+the same terminal objective but recreates bank/horizon-sized gradient magnitudes;
+dividing by random realized decision count instead differentiates a
+normalized-return surrogate and breaks ordinary state-baseline cancellation when
+the same random denominator divides the baseline. One fixed reference preserves
+the requested document-scale control without random-denominator bias or unequal
+actor-dependent scaling. Banks larger than the reference remain valid and are
+never silently truncated. No empirical quality improvement is claimed.
+The score-sum identity and action-independent state-baseline cancellation follow
+the episodic discussion after Theorem1/Eq.2 and §3 of
+[Sutton et al., Policy Gradient Methods for Reinforcement Learning with Function Approximation](https://www.cis.upenn.edu/~mkearns/finread/Sutton.pdf);
+they do not assert that Codpula supplies this custom controller objective.
+
+`ActionRecord.costs` and return `cost` are allocated diagnostic **wall seconds**;
+return `policy_cost` is the common total, `penalty` is its weighted penalty, and
+`net` is the actual quality-minus-common-cost target. `refinement_compute` sums
+measured intervals once, not `policy_cost` once per owner.
+`refinement_compute_weight` is quality penalty per second (existing0.01 is kept,
+not calibrated or threshold-tuned). Training drains the calling Burn fusion
+stream/device before and after rollout preparation and every executed whole
+padded forward/commit/feedback transition. Full physical token/query padding,
+inactive padded neighbors and launch work therefore remain inside the measured
+interval. For diagnostics, a whole call's seconds are shared equally among live
+logical documents, then among that document's eligible action rows; allocation
+never removes shared work or changes the common policy penalty.
+Formation/link/selection and pair-layout/context/feature
+construction have separate synchronized measured overhead intervals, including
+zero-pair documents. No dimension-weighted FLOP constant or missing calibration
+table is used. Cached once-per-source encoding/head work, supervised auxiliary
+loss construction, backward and optimizer work are outside this action-dependent
+forward-cost reference; this is not full update time or exclusive GPU kernel time.
+
+Actions/proposals retain their existing indexed RNG streams. Measured times never
+supply a seed, threshold, action input or proposal-selection rule.
+Wall-time noise, first-use compilation and external contention remain measured
+noise, not deterministic hardware-independent compute units. Inference does not
+enable these training timing barriers. Explicit fixed-weight diagnostics can
+capture actual measured intervals and replay **those** detached charges while
+separately recording fresh elapsed times; replay rejects different joint proposals,
+action decisions or timing-boundary counts and is never a production override.
+
 ## Current terminal confidence and replay policy
 
 For the exact chosen endpoint token representation, confidence always uses the last-call circuit `P_last(R | endpoints)`, excluding R's own commitment. Preserve the committed sampled label; its probability, entropy/margin features, detached duplicate features, slots, calibration and diagnostics all use this current conditional. A committed NO_RELATION stays no fact. No raw writing-call posterior override or fallback remains.
 
-Proposal policy is **`codpula_joint_sample_document_query_round_field_v1`** and commitment policy **`codpula_absolute_dependence_commit_v1`**. Explicit indexed uniforms use resume seed/update/occurrence/document/query/global-round/field during training and sampling seed/stable source-document/query/global-round/field at inference. Packed rows, chunk order, skipped branches and retries are not identities. Inverse CDF follows ascending legal values; no backend-global randomness, best-of-N or argmax fallback. Threshold0.05 and neural-logit decode temperature1 are persisted/hashed with both caps, K64, objective weighting, confidence and observed-gradient semantics.
+Proposal policy remains **`codpula_joint_sample_document_query_round_field_v1`**; native commitment identity changes with v9's fixed-capacity terminal estimator and measured-second cost. Indexed uniforms use resume seed/update/occurrence/document/query/global-round/field during training and sampling seed/stable source-document/query/global-round/field at inference. Packed rows, chunk order, skipped branches, retries and wall time are not RNG identities. Inverse CDF follows ascending legal values; no backend-global randomness, best-of-N or argmax fallback. K64, horizon, objective weighting, confidence, cost units and observed-gradient semantics are persisted/hashed; no historical dependence cutoff controls learned decisions.
 
 ## Fresh import, not resume of the superseded A5 run
 

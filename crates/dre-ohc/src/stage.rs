@@ -4,7 +4,7 @@
 //! streams (mHC Eq. 4 as used by oHC §5), three input-dependent maps:
 //!
 //! ```text
-//! x'_t   = vec(X_t) / sqrt(mean(vec(X_t)²) + 1e-6)                      [4d]
+//! x'_t   = vec(X_t) / (sqrt(mean(vec(X_t)²)) + 1e-6)                    [4d]
 //! p_t    = x'_t W                                                       [16]  (W: [4d, 16])
 //! a_t    = σ(α_read · p_t[0..4] + β_read) + 1e-6                         read weights
 //! b_t    = 2 σ(α_write · p_t[4..8] + β_write)                            write weights
@@ -31,8 +31,8 @@ use burn::tensor::activation::sigmoid;
 use crate::STREAMS;
 use crate::rotation::{QuaternionPair, ROTATION_LOGITS};
 
-/// `ε` inside the RMS of the flattened streams that feed the gate projection (value of the reference's
-/// `norm_eps`; placed under the square root so the gradient stays finite at zero (padded) positions).
+/// `ε` added after the flattened-stream RMS, matching the linked mHC controller.
+/// The composite normalized projection has derivative `W / ε` at zero.
 pub const GATE_NORM_EPSILON: f64 = 1e-6;
 
 /// Lower limit added to the read weights, as in the reference's `h_pre = σ(·) + 1e-6`.
@@ -169,9 +169,13 @@ impl OhcStage {
         );
 
         let flat = streams.clone().cast(burn::tensor::DType::F32).reshape([batch, tokens, STREAMS * width]);
-        let inverse_rms = (flat.clone().square().mean_dim(2) + GATE_NORM_EPSILON)
-            .sqrt()
-            .recip();
+        let mean_square = flat.clone().square().mean_dim(2);
+        let zero = mean_square.clone().equal_elem(0.0);
+        // Never differentiate sqrt at zero. This selects only its undefined intermediate:
+        // active nonzero inputs still use exactly RMS(x) + eps, while at zero the
+        // denominator branch has derivative zero and the complete projection has W / eps.
+        let rms = mean_square.mask_fill(zero.clone(), 1.0).sqrt().mask_fill(zero, 0.0);
+        let inverse_rms = (rms + GATE_NORM_EPSILON).recip();
         let projected = dre_core::project(&self.gate_projection, flat, self.mixed) * inverse_rms;
 
         let read_weights = sigmoid(

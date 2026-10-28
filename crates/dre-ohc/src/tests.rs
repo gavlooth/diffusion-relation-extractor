@@ -214,7 +214,7 @@ impl StageOracle {
     fn gates_and_read(&self, x: &[f64]) -> (Vec<f64>, Matrix4, Vec<f64>, Vec<f64>) {
         let d = self.d;
         let flat_rms =
-            (x.iter().map(|v| v * v).sum::<f64>() / (4 * d) as f64 + GATE_NORM_EPSILON).sqrt();
+            (x.iter().map(|v| v * v).sum::<f64>() / (4 * d) as f64).sqrt() + GATE_NORM_EPSILON;
         let projected: Vec<f64> = (0..16)
             .map(|o| {
                 (0..4 * d)
@@ -732,6 +732,85 @@ fn ohc_gradients_match_f64_oracle() {
         &bias_reference,
         1.0,
     );
+}
+
+/// Exercise the real stage controller, including exact-zero positions with nonzero upstream VJPs.
+fn controller_linked_mhc_vjp(device: Device) {
+    let device = device.autodiff();
+    let d = 2;
+    let width = STREAMS * d;
+    let mut stage = OhcStageConfig::new().with_d_model(d).init(&device);
+    let weights = (0..width * 16).map(|i| ((i % 13) as f64 - 6.0) / 16.0).collect::<Vec<_>>();
+    stage.gate_projection.weight = Param::from_tensor(tensor(&weights, [width, 16], &device));
+    stage.read_scale = Param::from_tensor(tensor(&[0.3], [1], &device));
+    stage.write_gate_scale = Param::from_tensor(tensor(&[-0.2], [1], &device));
+    stage.read_bias = Param::from_tensor(tensor(&[0.1, -0.2, 0.3, -0.4], [4], &device));
+    stage.write_bias = Param::from_tensor(tensor(&[-0.3, 0.2, -0.1, 0.4], [4], &device));
+    let oracle = StageOracle::from_stage(&stage);
+    let scales = [0.0, 1e-7, 1e-6, 1e-3, 1.0];
+    let inputs = scales.iter().flat_map(|scale| (0..width).map(move |i| {
+        // Round fixtures to the actual FP32 inputs before evaluating the independent oracle.
+        (scale * (i as f64 - 3.25)) as f32 as f64
+    })).collect::<Vec<_>>();
+    let read_upstream = [0.4, -0.7, 1.1, -0.2];
+    let write_upstream = [-0.6, 0.3, 0.8, -1.2];
+    let read_weights = tensor(&read_upstream, [1, 1, 4], &device);
+    let write_weights = tensor(&write_upstream, [1, 1, 4], &device);
+    let input = tensor(&inputs, [1, scales.len(), STREAMS, d], &device).require_grad();
+    let read = stage.read(input.clone());
+    let actual_read = host(read.read_weights.clone());
+    let actual_write = host(read.write_weights.clone());
+    let gradients = ((read.read_weights * read_weights) + (read.write_weights * write_weights)).sum().backward();
+    let mut expected_read = Vec::new();
+    let mut expected_write = Vec::new();
+    let mut expected_input = Vec::new();
+    let mut expected_weight = vec![0.0; width * 16];
+    for x in inputs.chunks(width) {
+        let r = rms(x);
+        let denominator = r + GATE_NORM_EPSILON;
+        let projection = (0..16).map(|o| (0..width).map(|i| x[i] * oracle.weight[i * 16 + o]).sum::<f64>())
+            .collect::<Vec<_>>();
+        let (_, _, a, b) = oracle.gates_and_read(x);
+        let mut upstream = [0.0; 16];
+        for s in 0..4 {
+            let sigmoid_read = a[s] - READ_WEIGHT_FLOOR;
+            upstream[s] = read_upstream[s] * oracle.read_scale * sigmoid_read * (1.0 - sigmoid_read);
+            let sigmoid_write = b[s] / 2.0;
+            upstream[4 + s] = write_upstream[s] * oracle.write_gate_scale * 2.0 * sigmoid_write * (1.0 - sigmoid_write);
+        }
+        let radial = projection.iter().zip(upstream).map(|(p, g)| p * g).sum::<f64>();
+        for i in 0..width {
+            let direct = (0..16).map(|o| oracle.weight[i * 16 + o] * upstream[o]).sum::<f64>() / denominator;
+            expected_input.push(direct - if r == 0.0 { 0.0 } else {
+                x[i] * radial / (width as f64 * r * denominator * denominator)
+            });
+            for o in 0..16 { expected_weight[i * 16 + o] += x[i] * upstream[o] / denominator; }
+        }
+        expected_read.extend(a);
+        expected_write.extend(b);
+    }
+    assert_close("linked-mHC read gates", &actual_read, &expected_read, 1.0);
+    assert_close("linked-mHC write gates", &actual_write, &expected_write, 1.0);
+    let input_gradient = host(input.grad(&gradients).expect("controller input VJP"));
+    // Separate scales so the large I/eps derivative at zero cannot relax the nonzero checks.
+    for (position, (got, expected)) in input_gradient.chunks(width).zip(expected_input.chunks(width)).enumerate() {
+        assert_close(&format!("linked-mHC controller input VJP {position}"), got, expected, 1.0);
+    }
+    assert!(input_gradient[..width].iter().any(|value| *value != 0.0), "zero input keeps its finite composite derivative");
+    assert_close("linked-mHC controller weight VJP", &host(stage.gate_projection.weight.val().grad(&gradients).unwrap()),
+        &expected_weight, 1.0);
+}
+
+#[test]
+fn ohc_controller_linked_mhc_zero_and_nonzero_vjp_cpu() {
+    controller_linked_mhc_vjp(Device::ndarray());
+}
+
+#[test]
+#[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
+fn ohc_controller_linked_mhc_zero_and_nonzero_vjp_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    controller_linked_mhc_vjp(gpu_device());
 }
 
 #[test]

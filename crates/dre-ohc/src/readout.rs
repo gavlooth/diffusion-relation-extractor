@@ -1,4 +1,4 @@
-//! Four streams to one `[B, T, d]` bank (spec §4: `H_early` after stage 5, `H_final` after stage 15).
+//! Source-only `[B, T, d]` banks: `H_early` after block 5; `H_final` after A4 block 15 / A5 block 20.
 //!
 //! Follows the readout of the reference implementation the oHC paper builds on (Megatron-LM hybrid stack,
 //! `learned_output_contract` followed by the final norm):

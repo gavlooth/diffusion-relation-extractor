@@ -7,7 +7,7 @@
 
 ## Equations implemented
 
-For one head, with key width `d_k=32` and value width `d_v=64`, inputs are `q,k,alpha,b ∈ R^d_k` and `v,w ∈ R^d_v`; state `S ∈ R^(d_k×d_v)`. Eqs. (8)–(10) define
+For one head, with key width `d_k=32` and value width `d_v=64`, scan inputs are prepared `q,k,g,b ∈ R^d_k` and `v,w ∈ R^d_v`; state `S ∈ R^(d_k×d_v)`. `g` is FP32 log-decay, not a pre-exponentiated alpha tensor. Eqs. (8)–(10) define
 
 ```text
 e = b ⊙ k                         [d_k]
@@ -32,24 +32,24 @@ g = -exp(a) ⊙ softplus(W_f x + delta)
 alpha = exp(g)
 ```
 
-The official mixer additionally projects q/k/v, applies short causal depthwise convolutions and SiLU, L2-normalizes q and k, and finishes with value-head RMSNorm, a SiLU output gate, then output projection. The gate code uses per-key-channel `dt_bias`, per-head `A_log` repeated over 32 key channels, sigmoid erase/write projections, and `f_proj` through an intermediate value-head width. The official q/k normalization uses `sqrt(sum(x²) + 1e-6)`.
+The official mixer additionally projects q/k/v, applies short causal depthwise convolutions and SiLU, L2-normalizes q and k, scales normalized q by `1/sqrt(d_k)` exactly once, and finishes with value-head RMSNorm **before** multiplication by the separate SiLU output gate, then output projection. The gate code uses per-key-channel `dt_bias`, per-head `A_log` repeated over 32 key channels, sigmoid erase/write projections, and `f_proj` through an intermediate value-head width. The q/k normalization uses `sqrt(sum(x²) + 1e-6)`; output RMSNorm retains `eps=1e-5`, so the query scale is not generally canceled by that norm.
 
 ## Spec adaptations and implementation decisions
 
 - The normative spec fixes four heads per direction, `d_k=32`, `d_v=64`, and two directions. Each direction is a separate scan; the reverse direction reverses each document independently, applies its per-token output normalization and gate in reversed order, then realigns the finished outputs. Bidirectionality is this project's RE adaptation, not an experiment in the causal paper.
 - The compact specification recurrence is exactly the tokenwise recurrence above. State resets at each document start; padding neither changes state nor emits nonzero output.
-- The official code's training algorithm is a chunkwise WY/Triton schedule; value columns evolve independently. `backbone.gdn2.scan` selects `serial` (the retained checkpointed oracle) or `chunked` (the CubeCL chunkwise WY implementation). The default is `chunked`, promoted only after the Vulkan and Spark CUDA correctness gates passed. This switch adds no learned parameters and does not change checkpoint parameter shapes.
+- The official code's training algorithm is a chunkwise WY/Triton schedule; value columns evolve independently. `backbone.gdn2.scan` selects `serial` (the independently checkpointed scalar implementation) or `chunked` (the CubeCL chunkwise WY implementation). The default is `chunked`. Both now consume log-decay and reconstruct local transfers before exponentiating; the historical backend gates below predate this numerical cutover. No learned parameter names or shapes change.
 - The official implementation contains an optional beta-contrast guard which modifies `b`. Eqs. (8)–(12) and the locked spec do not include this behavior, so the baseline does not apply it.
 - Paper discussion allows negative-eigenvalue erase gates up to `[0,2]`; the spec requires `[0,1]`, so the optional scaling is disabled.
 - The paper's short convolutions are causal. To retain those exact inputs per direction, the bidirectional adaptation reverses each document before using the same causal convolution in the reverse direction.
 - The causal depthwise convolution masks lag `l` at position `t` only when `t - doc_start[t] >= l` and `t` is valid. The position check is explicit: comparing a document-start marker against a zero-padded shifted marker incorrectly marks lagged values active at `t=0` when the true document start is also zero.
 - The paper's output normalization and gating are applied per value head; the output projection returns the concatenated bidirectional width to 512.
 - D1 specifies FP32 for this machine; all recurrence inputs/state and decay are FP32.
-- All linear layers use the official Xavier-uniform gain `2^-2.5`. The official layer configures short convolutions with kernel width 4, no bias, and SiLU; this module initializes their taps with `U[-0.05,0.05]` rather than relying on the external `ShortConvolution` initializer. `A_log` and `dt_bias` use deterministic stratified samples across the official initialization intervals rather than independent pseudorandom draws; they retain the paper's parameterization and ranges.
+- All linear weights use the official Xavier-uniform gain `2^-2.5`; the existing output-gate bias is initialized to zero **only on fresh construction**. The official layer configures short convolutions with kernel width 4, no bias, and SiLU; this module initializes their taps with `U[-0.05,0.05]` rather than relying on the external `ShortConvolution` initializer. Independent seeded device-RNG draws initialize `A_log=log(U[1,16])` per head and `dt=exp(U[log(.001),log(.1)])` per key channel, with `dt_bias=inverse_softplus(dt)`. Directions draw independently; rates and step sizes are neither sorted nor tied to head order.
 
 ## Checkpointed backward
 
-The scan saves the state at each 32-token segment start and replays at most 32 tokens in each backward dispatch. Interval 32 reduces checkpoint storage by 32× versus retaining every token state: for one direction at `B=1,T=2048`, checkpoints occupy about 2 MiB (four heads, FP32), and both directions use about 4 MiB. One work item processes each value column; backward writes per-column partials for q, k, alpha, and erase, followed by a reduction across columns. These temporary partials occupy about 4 MiB at `B=1` for one 32-token segment, and the replay scratch occupies about 1 MiB (`B=1`, four heads, 64 value columns, 32 token segment, 32 key channels). The interval is configurable but defaults to 32, as used for the M7 reference gate. The final dispatch can contain fewer tokens than the configured interval, so gradient reduction decodes rows with the active chunk length, not the configured interval, and guards global token positions against the sequence length.
+The serial scan saves the state at each 32-token segment start and reconstructs at most 32 tokens per backward dispatch. Both forward state and reverse adjoint reconstruction use exponentials of **local interval log sums**, plus additive innovations/sources; they never multiply prematurely rounded per-token alpha values. Forward innovations share segment-local storage with the reverse sources after replay, and replay scratch stores the decayed state `Sbar` needed by `dg`. Interval 32 reduces checkpoint storage by 32× versus retaining every token state: for one direction at `B=1,T=2048`, checkpoints occupy about 2 MiB (four heads, FP32), and both directions use about 4 MiB. One work item processes each value column; backward writes per-column partials for q, k, g, and erase, followed by a reduction across columns. These temporary partials occupy about 4 MiB at `B=1` for one segment, and replay scratch occupies about 1 MiB. The final dispatch may contain fewer tokens than the configured interval, so gradient reduction decodes rows with the active chunk length and guards global token positions.
 
 ## Chunkwise WY forward and backward
 
@@ -58,7 +58,7 @@ The scan saves the state at each 32-token segment start and replays at most 32 t
 For a chunk of `C=16` tokens (the official Triton implementation uses 64), the paper's Eqs. (18)–(22) give:
 
 ```text
-gamma_r = product_{l=1..r} alpha_l
+gamma_r = exp(sum_{l=1..r} g_l)
 Ebar_r = gamma_r * (b_r * k_r)
 Kbar_r = k_r / gamma_r
 Z_r = w_r * v_r
@@ -78,7 +78,9 @@ S1 = Diag(gamma_C) S0 + Ktail^T R
 O = Qgamma S0 + M R
 ```
 
-The kernels form each causal decay ratio as a direct product of FP32 alpha values, never by division or inverse cumulative products. At a valid document start the effective transfer factor is zero (state reset); padding has identity transfer and zero query/key/write contribution. This implements documents crossing chunk boundaries, multiple documents in a chunk, internal padding and partial final chunks without overflow from inverse decay or a full-length token-pair buffer.
+Every causal transfer is computed as `exp(sum_{l=s+1..r} g_l)` over its local interval, not by dividing cumulative products or exponentiating a positive inverse. A valid document start inside that interval forces exact zero transfer separately from the log sum; invalid/padded tokens contribute log(1)=0 and have zero query/key/write contribution and zero gradients. Thus padding carries state and adjoints unchanged, including a gap inside one document. This handles documents crossing chunk boundaries, multiple documents in a chunk and partial final chunks without inverse overflow or full-length token-pair buffers. `Sbar` is reconstructed from these same interval transfers in backward, rather than multiplying `Sprev` by a rounded `exp(g_r)`.
+
+For local sums with `abs(sum_g)<1e-5`, both GPU paths use `1+expm1(sum_g)` via CubeCL's existing stable near-zero primitive; outside that primitive's range they use native `exp(sum_g)`. This prevents native exponential ULP error near one from overwhelming tiny cumulative forgetting across chunk boundaries, without the cancellation that unconditional `1+expm1` would introduce for strongly negative sums. This is numerical evaluation of the same exponential, not a changed decay schedule or model threshold.
 
 The backward uses the implicit transposed solve equivalent to the inverse VJP in Eq. (28), keeping the two independent gates inside their respective products:
 
@@ -88,7 +90,7 @@ dZ = A^T dR
 dS0 = Diag(gamma_C) dS1 + Qgamma^T dO - Ebar^T dZ
 ```
 
-Within every chunk, token states and adjoints are reconstructed independently by the causal decay products and saved `R`, not by serial token replay. For token `r`, let `G_r` be the adjoint of its updated state, `Sprev_r` its reset-aware previous state, and `Sbar_r = alpha_r * Sprev_r`. The gate-aware VJP is:
+Within every chunk, token states and adjoints are reconstructed independently by local log-decay transfers and saved `R`, not by serial token replay. For token `r`, let `G_r` be the adjoint of its updated state and `Sbar_r` its reset-aware decayed state. The gate-aware VJP is:
 
 ```text
 G_r = Diag(gamma_C/gamma_r) dS1 + q_r dO_r^T
@@ -96,15 +98,24 @@ G_r = Diag(gamma_C/gamma_r) dS1 + q_r dO_r^T
 dq_r = S_r dO_r
 dk_r = G_r R_r - b_r * (Sbar_r dZ_r)
 db_r = -k_r * (Sbar_r dZ_r)
-dalpha_r = rowsum((G_r - e_r dZ_r^T) * Sprev_r)
+dg_r = rowsum((G_r - e_r dZ_r^T) * Sbar_r)
 dv_r = w_r * dZ_r; dw_r = v_r * dZ_r
 ```
 
 These expressions include the write and erase contributions to `dA` from Eqs. (26)–(27); no scalar-beta post-scaling is used. Value-column reductions are done by token/key-channel owners, avoiding full-sequence per-value partial-gradient buffers. Only the boundary states/adjoints recur across chunks; score, inverse, output and input-gradient work is parallel across chunks or tokens. Saved forward data is one FP32 boundary state plus `R` per chunk. Decay tables have two **fixed chunk-size** token axes, never two full-sequence axes; all allocations use the backend allocator.
 
-### Gate and rollout
+### Regression contract and historical rollout
 
 `gdn2_chunked_packed_both_directions_f64_gate` compares forward and all six input gradients to the unquantized serial f64 reference under PLAN §8.1 at `T={5,33,64,257,2048}`. It reverses each document independently for the reverse traversal and includes packed documents, internal and trailing padding, nonuniform upstream gradients and resets inside/across chunks. Padded outputs and all padded gradients must be exactly zero. `gdn2_chunked_vs_serial_m0b_timing` measures one direction at B=4,T=2048 with nonzero deterministic inputs, three warm-ups and five synchronized forward-plus-backward runs.
+
+Current regressions additionally cover `g=-1e-8` (where FP32 `exp(g)` is exactly one) over 1,025 CPU / 2,049 GPU tokens, closed-form output and `dg`, strongly forgetting `g=-1000` without inverse overflow, padding inside a single document, the near-zero-output RMS-epsilon query-scale witness, seeded independent initialization, fresh-only zero bias and learned-record preservation. `gdn2_bidirectional_full_layer_matches_f64_cpu` exercises the complete layer and directional/parameter gradients on CPU; the serial and chunked GPU full-layer gates remain available. These repaired paths have not been re-run by this implementation slice; integrated verification is separate.
+
+The public f64 `Gdn2Token` / `reference::Token` fourth field and constructor argument are now `log_decay`, and the fourth backward field is `dL/dg`. All six autodiff input joins remain independent. Low-level scans accept already prepared q, so query scaling is solely the full layer's responsibility.
+
+This is a semantic v9 cutover despite unchanged learned tensor names/shapes. Native loading must not silently resume pre-v9 math. Explicit historical import preserves learned output-gate biases, `A_log`, and `dt_bias`; no runtime legacy-math mode or fresh reinitialization is used to disguise an import.
+
+The measurements below are **historical pre-v9 alpha-path/query-scale results**, not verification of the repaired log-decay implementation.
+
 
 Local Intel Arc Vulkan FP32 result (15 Oct 2026): **PASS**, all 70 forward/gradient comparisons over the five lengths and two traversals; masked outputs and gradients exactly zero. The largest absolute errors across those cases were:
 

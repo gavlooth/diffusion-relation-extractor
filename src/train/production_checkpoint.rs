@@ -10,7 +10,8 @@ use std::sync::LazyLock;
 
 use burn::lr_scheduler::module_lr_scheduler::{ModuleLearningRate,ModuleLrScheduler};
 use burn::module::ParamGroup;
-use burn::optim::ModuleOptimizer;
+use burn::optim::{AdamW, AdamWConfig, ModuleOptimizer, Optimizer};
+use burn::tensor::{Device, Tensor};
 use serde::{Deserialize, Serialize};
 
 use crate::{RelationExtractor, RelationExtractorConfig};
@@ -20,6 +21,41 @@ pub const RESUME_FILE: &str = "resume.json";
 pub const OPTIMIZER_FILE: &str = "optimizer.bpk";
 pub const NONFINITE_GRADIENT_RETRY_EXHAUSTED:&str="nonfinite gradient retry exhausted:";
 pub const INVALID_PROBABILITY_OUTPUT:&str="invalid probability output:";
+
+/// The table rule scales the already-selected module rate, rather than replacing its scheduler.
+/// Its state is ordinary AdamW state, so IDs, moments and per-parameter times survive import/resume.
+#[derive(Clone)]
+struct LngramTableAdamW(AdamW);
+
+impl Optimizer for LngramTableAdamW {
+    type State<const D: usize> = <AdamW as Optimizer>::State<D>;
+
+    fn step<const D: usize>(&self, lr: f64, tensor: Tensor<D>, grad: Tensor<D>,
+        state: Option<Self::State<D>>) -> (Tensor<D>, Option<Self::State<D>>) {
+        self.0.step(lr * crate::config::LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER, tensor, grad, state)
+    }
+
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> {
+        AdamW::to_device(state, device)
+    }
+}
+
+/// Construct the saved optimizer profile before loading its state.
+///
+/// Burn's `with_group` discards matching state when called after load. Installing this group first
+/// preserves the existing AdamW record, including explicit imports from the common-decay profile.
+/// Ordinary resumes use the saved flag, including false, rather than constructor defaults.
+pub fn production_optimizer(config: &crate::config::OptimizerConfig) -> ModuleOptimizer {
+    let adam = AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
+        .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
+    let optimizer = adam.init();
+    if !config.lngram_tables_reference_rule { return optimizer; }
+    static TABLES: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
+        r"^encoder\.backbone\.stages\.[0-9]+\.operator\.Lngram\.tables\.[0-9]+\.weight$"
+    ).expect("Lngram table parameter paths"));
+    optimizer.with_group((*TABLES).clone(),
+        LngramTableAdamW(adam.with_weight_decay(crate::config::LNGRAM_TABLE_WEIGHT_DECAY as f32).build()), None)
+}
 
 /// The RNG stream is indexed by (seed, logical step, microbatch), not by process lifetime.
 /// Exclusions consume a logical step without an optimizer update, preserving every later per-batch seed.

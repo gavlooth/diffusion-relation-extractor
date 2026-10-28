@@ -241,3 +241,130 @@ fn graph_csr_warp_document_padding_and_empty_row_isolation_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     isolation(&gpu_device().autodiff());
 }
+
+/// Materialize `[width, heads, slots + 1]` then transpose/slice it: every logical axis is strided.
+fn strided_tensor(values: &[f32], [slots, heads, width]: [usize; 3], device: &Device) -> Tensor<3> {
+    let mut storage = vec![0.0; width * heads * (slots + 1)];
+    for slot in 0..slots { for head in 0..heads { for channel in 0..width {
+        storage[(channel * heads + head) * (slots + 1) + slot] =
+            values[(slot * heads + head) * width + channel];
+    }}}
+    Tensor::<3>::from_data(TensorData::new(storage, [width, heads, slots + 1]), device)
+        .swap_dims(0, 2).slice([0..slots])
+}
+
+fn large_equal_scores(device: &Device, direct_backward: bool) {
+    let layout = DocumentLayout::one_document_per_row(&[2], 2);
+    let documents = vec![vec![DocumentEntities { entities: (0..2)
+        .map(|i| Entity::provided(vec![TokenSpan::new(i, i + 1)])).collect() }]];
+    let plan = SlotPlan::new(&layout, &documents, &Candidates::AllOrderedPairs).unwrap();
+    assert_eq!(plan.neighbors(0), &[0, 1]);
+    assert_eq!(plan.neighbors(1), &[0, 1]);
+    let shape = [2, 3, 64];
+    for sign in [-1.0_f32, 1.0] {
+        let mut values: [Vec<f32>; 4] = std::array::from_fn(|_| vec![0.0; 2 * 3 * 64]);
+        for slot in 0..2 { for head in 0..3 {
+            let base = (slot * 3 + head) * 64;
+            // Both scores are exactly sign * 1e8, but a different key channel and V make
+            // dQ/dK nonzero. FP32 LSE storage used to turn each probability 1/2 into 1.
+            values[0][base] = sign * 800_000_000.0;
+            values[1][base] = 1.0;
+            values[1][base + 1] = if slot == 0 { -1.0 } else { 1.0 };
+            values[2][base + 2] = if slot == 0 { -1.0 } else { 1.0 };
+            if slot == 0 { values[3][base + 2] = (head + 1) as f32 * 0.5; }
+        }}
+        let reference = oracle(&plan, shape, &values);
+        for field in 1..4 {
+            assert!(reference[field].iter().any(|&value| value != 0.0), "nontrivial Q/K/V adjoint");
+        }
+        let slots = plan.tensors(device);
+        let inputs: [Tensor<3>; 3] = std::array::from_fn(|field| {
+            let tensor = strided_tensor(&values[field], shape, device).require_grad();
+            assert_eq!(tensor.to_data().try_to_vec_as::<f32>().unwrap(), values[field]);
+            tensor
+        });
+        let output = entity_graph_attention(inputs[0].clone(), inputs[1].clone(), inputs[2].clone(), &slots);
+        let output_values = output.to_data().try_to_vec_as::<f32>().unwrap();
+        let upstream = strided_tensor(&values[3], shape, device);
+        let gradients = (output * upstream).sum().backward();
+        let actual = Snapshot { output: output_values, gradients: std::array::from_fn(|field|
+            inputs[field].grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()) };
+        assert!(actual.output.iter().chain(actual.gradients.iter().flatten()).all(|value| value.is_finite()));
+        compare_snapshot(&actual, &reference);
+
+        if direct_backward {
+            // Exercise backward's own upstream/output/statistics strides, rather than relying
+            // on the layout chosen by autodiff's multiplication-gradient implementation.
+            use crate::graph_attention::EntityGraphOps;
+            let raw: [Tensor<3>; 3] = std::array::from_fn(|field| strided_tensor(&values[field], shape, device));
+            let (output, normalization) = <burn::backend::Dispatch as EntityGraphOps>::entity_graph_forward(
+                raw[0].clone().into_dispatch(), raw[1].clone().into_dispatch(), raw[2].clone().into_dispatch(),
+                slots.graph_offsets.clone().into_dispatch(), slots.graph_edges.clone().into_dispatch());
+            let output = Tensor::<3>::from_dispatch(output);
+            let normalization = Tensor::<3>::from_dispatch(normalization);
+            assert_eq!(normalization.dims(), [2, 3, 2], "separate row maximum and shifted total");
+            let statistics = normalization.to_data().try_to_vec_as::<f32>().unwrap();
+            for row in statistics.chunks_exact(2) {
+                assert_eq!(row, &[sign * 100_000_000.0, 2.0]);
+            }
+            let output = strided_tensor(&output.to_data().try_to_vec_as::<f32>().unwrap(), shape, device);
+            let normalization = strided_tensor(&statistics, [2, 3, 2], device);
+            let (dq, dk, dv) = <burn::backend::Dispatch as EntityGraphOps>::entity_graph_backward(
+                raw[0].clone().into_dispatch(), raw[1].clone().into_dispatch(), raw[2].clone().into_dispatch(),
+                slots.graph_offsets.clone().into_dispatch(), slots.graph_edges.clone().into_dispatch(),
+                output.into_dispatch(), normalization.into_dispatch(), strided_tensor(&values[3], shape, device).into_dispatch());
+            for (field, gradient) in [dq, dk, dv].into_iter().enumerate() {
+                close("strided graph VJP", &Tensor::<3>::from_dispatch(gradient).to_data()
+                    .try_to_vec_as::<f32>().unwrap(), &reference[field + 1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn graph_csr_equal_large_finite_scores_strided_values_and_gradients_cpu() {
+    large_equal_scores(&Device::ndarray().autodiff(), false);
+}
+
+#[test]
+#[ignore = "GPU opt-in; requires DRE_TEST_GPU=1"]
+fn graph_csr_equal_large_finite_scores_strided_values_and_gradients_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    large_equal_scores(&dre_core::gpu_device().autodiff(), true);
+}
+
+fn unknown_query_isolation(device: &Device) {
+    let layout = DocumentLayout::packed(vec![vec![3, 2], vec![2], vec![]], 6);
+    let plan = SlotPlan::queries(&layout, &[vec![2, 1], vec![2], vec![]]).unwrap().with_slot_padding(4);
+    check_membership(&plan, device);
+    for slot in 0..plan.batch() * plan.slots_per_row() {
+        assert_eq!(plan.neighbors(slot), &[slot], "unknown identities cannot create shared-entity edges");
+    }
+    let shape = [plan.batch() * plan.slots_per_row(), 2, 7];
+    let values = inputs(shape);
+    let baseline = snapshot(device, &plan, shape, &values);
+    let mut changed = values.clone();
+    for (field, values) in changed.iter_mut().enumerate() {
+        for value in &mut values[14..] { *value += (field + 1) as f32; }
+    }
+    let perturbed = snapshot(device, &plan, shape, &changed);
+    assert_eq!(&baseline.output[..14], &values[2][..14], "self-only read returns its own V");
+    assert_eq!(&baseline.output[..14], &perturbed.output[..14], "other proposals cannot impersonate a known entity");
+    for field in 0..3 {
+        assert_eq!(&baseline.gradients[field][..14], &perturbed.gradients[field][..14]);
+    }
+    assert!(baseline.gradients[..2].iter().flatten().all(|&value| value == 0.0),
+        "a one-key softmax has zero Q/K adjoints");
+}
+
+#[test]
+fn graph_unknown_query_self_neighborhood_values_and_gradients_cpu() {
+    unknown_query_isolation(&Device::ndarray().autodiff());
+}
+
+#[test]
+#[ignore = "GPU opt-in; requires DRE_TEST_GPU=1"]
+fn graph_unknown_query_self_neighborhood_values_and_gradients_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    unknown_query_isolation(&dre_core::gpu_device().autodiff());
+}

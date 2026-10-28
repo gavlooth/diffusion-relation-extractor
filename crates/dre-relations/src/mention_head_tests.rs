@@ -499,6 +499,36 @@ fn mention_joint_ranking_recovers_a_gold_byte_proposal_excluded_by_actual_docume
 }
 
 #[test]
+fn mention_joint_rival_budget_matches_true_document_length_above_minimum_cpu() {
+    let device=Device::ndarray();let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![7,74]],81),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1,1]]).unwrap();
+    let first_offsets=(0..7).map(|token|(token,token+1)).collect::<Vec<_>>();
+    let second_offsets=(0..74).map(|token|(token,token+1)).collect::<Vec<_>>();
+    let first="b".repeat(7);let second="a".repeat(74);
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,81,4],&device),&[
+        SourcePointerDocument {row:0,document:0,first_token:0,text:&first,token_offsets:&first_offsets},
+        SourcePointerDocument {row:0,document:1,first_token:7,text:&second,token_offsets:&second_offsets},
+    ],Tensor::zeros([4],&device)).unwrap();
+    let mut head=small_head(&device,1);head.rho=0.45;
+    let output=MentionOutput {spans:enumerate_mention_spans(&layout.host,1),logits:Tensor::full([81],3.0,&device),
+        start_byte_log_probs:Tensor::full([81,2],-(2.0f64).ln(),&device),
+        end_byte_log_probs:Tensor::full([81,2],-(2.0f64).ln(),&device)};
+    let decoded=head.decode(&output,&context,&layout).unwrap();
+    assert_eq!(decoded.iter().filter(|candidate|candidate.span.document==0).count(),7);
+    assert_eq!(decoded.iter().filter(|candidate|candidate.span.document==1).count(),34);
+    let targets=head.build_targets_seeded(&output,&context,&[
+        MentionGoldDocument {row:0,document:0,source:"redocred",gold_spans:&[],weight:1.0},
+        MentionGoldDocument {row:0,document:1,source:"redocred",gold_spans:&[(73,74)],weight:1.0},
+    ],&[3,7]).unwrap();
+    assert_eq!(targets.documents[0].ranking_rivals.len(),7,"available alternatives still bound the minimum32 budget");
+    let rivals=&targets.documents[1].ranking_rivals;
+    assert_eq!(rivals.len(),34,"ceil(0.45*74)=34, not ceil(0.45*73)=33");
+    assert_eq!(rivals.iter().map(|target|output.spans[target.interval].token_start).collect::<Vec<_>>(),
+        (7..41).collect::<Vec<_>>(),"existing joint-score ordering and document isolation are unchanged");
+    assert_eq!(mention_loss(&output,&targets).ranking_rivals,34);
+}
+
+#[test]
 fn mention_same_interval_wrong_byte_rival_trains_grounding_not_interval_classification_cpu() {
     let device=Device::ndarray().autodiff();let (layout,context)=context(&device,"abcd",&[(0,4)]);
     let head=small_head(&device,1);

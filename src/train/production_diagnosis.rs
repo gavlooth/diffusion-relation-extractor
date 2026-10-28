@@ -347,7 +347,7 @@ fn explicit_real_record_plans_reject_omitted_duplicate_and_absent_documents_cpu(
 /// measures just that component shard in a fresh process. Its named shard report
 /// is PARTIAL, never a full norm/share gate; merge only identical verified inputs
 /// after every required component and combined norm has its own actual job.
-/// Optional DRE_DIAG_ACTION_VARIANT=original_attached_sum|detached_document_mean
+/// Optional DRE_DIAG_ACTION_VARIANT=original_attached_sum|detached_fixed_reference
 /// is allowed ONLY for shards. A single-variant shard is unmatched until external
 /// reconciliation; run each (variant, component) in its own fresh process.
 #[test]
@@ -371,7 +371,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
     let action_variant=std::env::var("DRE_DIAG_ACTION_VARIANT").ok();
     assert!(action_variant.is_none()||component_shard,
         "an explicit action variant is allowed only in partial component-shard mode");
-    assert!(action_variant.as_deref().is_none_or(|variant|["original_attached_sum","detached_document_mean"].contains(&variant)),
+    assert!(action_variant.as_deref().is_none_or(|variant|["original_attached_sum","detached_fixed_reference"].contains(&variant)),
         "unknown diagnostic action variant");
     let reward_only=std::env::var_os("DRE_DIAG_ACTION_REWARD_ONLY").is_some();
     let real_records=std::env::var_os("DRE_DIAG_REAL_RECORDS").map(PathBuf::from);
@@ -443,10 +443,8 @@ fn production_component_gradient_replay() -> Result<(), String> {
     model.pairs = pair_parameters_for_phase(model.pairs,2);
     if reward_only {model=model.no_grad();}
     let config = bundle.config;
-    let mut optimizer: Option<ModuleOptimizer> = update.then(|| AdamWConfig::new()
-        .with_beta_1(config.train.optimizer.beta_1 as f32).with_beta_2(config.train.optimizer.beta_2 as f32)
-        .with_epsilon(config.train.optimizer.epsilon as f32).with_weight_decay(config.train.optimizer.weight_decay as f32)
-        .init().load(weights.join(OPTIMIZER_FILE)).unwrap());
+    let mut optimizer: Option<ModuleOptimizer> = update.then(|| production_optimizer(&config.train.optimizer)
+        .load(weights.join(OPTIMIZER_FILE)).unwrap());
     let mut matched = 0;
     for offset in 0..steps {
         let before=loader.as_ref().map(|loader|loader.snapshot());
@@ -531,27 +529,26 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 "return_statistics":gradient_diagnostics::return_statistics(&returns),
                 "return_statistics_by_mode":gradient_diagnostics::return_statistics_by_mode(modes.iter().copied().zip(returns.iter())),
                 "gradient_measurement":false,"backward_passes":0,"optimizer_updates":0,
-                "action_graph":"detached_document_mean","sampling":"training categorical draws, not inference argmax",
+                "action_graph":"detached_fixed_reference","sampling":"training categorical draws, not inference argmax",
                 "quality_gate":"return component measurement only; no gradient or quality gate claim"}))?;
             continue;
         }
         let mut head_reference = BTreeMap::<String,Vec<f32>>::new();
         let mut trajectory_reference=BTreeMap::<usize,Value>::new();
+        let mut execution_reference=BTreeMap::<usize,dre_relations::refinement_action::DiagnosticExecutionCosts>::new();
         let mut batch_returns=Vec::new();
         let mut batch_return_modes=Vec::new();
         let variants:&[bool]=match action_variant.as_deref() {
-            Some("original_attached_sum")=>&[true],Some("detached_document_mean")=>&[false],
+            Some("original_attached_sum")=>&[true],Some("detached_fixed_reference")=>&[false],
             None if action_pair=>&[true,false],None=>&[false],Some(_)=>unreachable!("validated action variant"),
         };
         for repeat in 0..repeats {
         let mut paired_norms=BTreeMap::<String,BTreeMap<String,f64>>::new();
         for &original in variants {
-        let graph=if original {"original_attached_sum"}else{"detached_document_mean"};
+        let graph=if original {"original_attached_sum"}else{"detached_fixed_reference"};
         for component in components.split(',') {
             let mut profile_optimizer=if profile_optimizer {
-                Some(AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32)
-                    .with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32)
-                    .with_weight_decay(config.train.optimizer.weight_decay as f32).init()
+                Some(production_optimizer(&config.train.optimizer)
                     .load(weights.join(OPTIMIZER_FILE)).unwrap())
             } else {None};
             dre_core::profile::memory_phase("replay_repeat_begin",&device,||json!({
@@ -578,7 +575,16 @@ fn production_component_gradient_replay() -> Result<(), String> {
                     "placement":physical.placement,"tokens_per_row":physical.tokens}).to_string());
                 let forward=||phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device);
                 let objective=if action_pair {
-                    let (result,trajectory)=dre_relations::refinement_action::diagnostic_action_graph(original,forward);
+                    let replayed=execution_reference.contains_key(&micro);
+                    let ((result,trajectory),execution)=dre_relations::refinement_action::diagnostic_execution_costs(
+                        execution_reference.get(&micro),||
+                            dre_relations::refinement_action::diagnostic_action_graph(original,forward));
+                    let measured_seconds=execution.measured_seconds.iter().sum::<f64>();
+                    let charged_seconds=execution.charged_seconds.iter().sum::<f64>();
+                    if !replayed {execution_reference.insert(micro,execution);}
+                    log(&mut out,json!({"kind":"paired_execution_cost","batch_hash":hash,"microbatch":micro,
+                        "repeat":repeat,"component":component,"action_graph":graph,"replayed":replayed,
+                        "measured_seconds":measured_seconds,"charged_seconds":charged_seconds}))?;
                     let objective=result?;
                     let observations=gradient_diagnostics::return_observations(&objective);
                     let signature=json!({"trajectory":trajectory,"returns":observations});
@@ -723,7 +729,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                     "trajectory_and_return_hashes":trajectory_hashes,
                     "comparison":if action_variant.is_some() {"UNMATCHED_SINGLE_VARIANT_PENDING_EXTERNAL_PAIR"}else{"matched_before_after_component_shard"},
                     "variant_complete":true,"shard_pair_complete":action_variant.is_none(),"full_component_measurement":false,
-                    "requested_action_variant":action_variant,"required_action_variants":["original_attached_sum","detached_document_mean"],
+                    "requested_action_variant":action_variant,"required_action_variants":["original_attached_sum","detached_fixed_reference"],
                     "measured_action_variants":paired_norms.keys().collect::<Vec<_>>(),
                     "required_component_variant_measurements":2*required_components.split(',').count(),
                     "measured_components":component_names,"required_components":required_components.split(',').collect::<Vec<_>>(),

@@ -1,6 +1,7 @@
-//! Production FP32 attention over the symmetric entity-sharing CSR graph. Each hardware plane
+//! Production FP32 attention over the symmetric known-entity-sharing/self CSR graph. Each hardware plane
 //! handles one slot/head, with lanes sharing channel reductions and retaining only their own channels.
 //! Backward recomputes probabilities without gathered keys/values or edge-by-channel activations.
+//! Normalization state is `[slots,heads,2]`: separate FP32 maximum and shifted total, never rounded LSE.
 //! CPU unit tests use the existing dense masked-attention oracle with the same complete CSR edge set.
 use burn::backend::{Backend, AutodiffBackend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -12,10 +13,10 @@ use cubecl::frontend::{Array, Tensor as View};
 use cubecl::features::Plane as PlaneFeature;
 
 fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _offsets: &TensorSpec, _edges: &TensorSpec) -> (TensorSpec, TensorSpec) {
-    (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1]]), burn::tensor::DType::F32))
+    (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], 2]), burn::tensor::DType::F32))
 }
 fn backward_meta(q: &TensorSpec, k: &TensorSpec, v: &TensorSpec, _offsets: &TensorSpec, _edges: &TensorSpec,
-    _output: &TensorSpec, _lse: &TensorSpec, _grad: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec) {
+    _output: &TensorSpec, _normalization: &TensorSpec, _grad: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec) {
     (q.clone(), k.clone(), v.clone())
 }
 #[backend_extension(Cube, Autodiff, Fusion)]
@@ -23,12 +24,12 @@ pub(crate) trait EntityGraphOps: Backend {
     #[fusion(meta = forward_meta)]
     fn entity_graph_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
     #[fusion(meta = backward_meta)]
-    fn entity_graph_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>, output: FloatTensor<Self>, lse: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
+    fn entity_graph_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>, output: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
 }
 
 #[cube(launch)]
 fn graph_forward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, offsets: &View<I>, edges: &View<I>,
-    output: &mut View<f32>, lse: &mut View<f32>, #[comptime] width: usize, #[comptime] lane_width: usize,
+    output: &mut View<f32>, normalization: &mut View<f32>, #[comptime] width: usize, #[comptime] lane_width: usize,
     #[define(I)] _types: ElemType) {
     let row = CUBE_POS as usize * CUBE_DIM_Y as usize + UNIT_POS_Y as usize;
     let lane = UNIT_POS_X as usize;
@@ -91,14 +92,17 @@ fn graph_forward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, off
         if d < width { output[ob + d * output_stride] = accum[channel] / total; }
     }
     if lane == 0 {
-        let lse_destination = slot * lse.stride(0) + head * lse.stride(1);
-        lse[lse_destination] = maximum + total.ln();
+        let destination = slot * normalization.stride(0) + head * normalization.stride(1);
+        let total_index = destination + normalization.stride(2);
+        // Keep the shifted total separate: a large FP32 maximum can absorb ln(total).
+        normalization[destination] = maximum;
+        normalization[total_index] = total;
     }
 }
 
 #[cube(launch)]
 fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, offsets: &View<I>, edges: &View<I>,
-    output: &View<f32>, lse: &View<f32>, grad: &View<f32>, dq: &mut View<f32>, delta: &mut View<f32>,
+    output: &View<f32>, normalization: &View<f32>, grad: &View<f32>, dq: &mut View<f32>, delta: &mut View<f32>,
     #[comptime] width: usize, #[comptime] lane_width: usize, #[define(I)] _types: ElemType) {
     let row = CUBE_POS as usize * CUBE_DIM_Y as usize + UNIT_POS_Y as usize;
     let lane = UNIT_POS_X as usize;
@@ -134,7 +138,9 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
         let delta_destination = slot * delta.stride(0) + head * delta.stride(1);
         delta[delta_destination] = correction;
     }
-    let normalization = lse[slot * lse.stride(0) + head * lse.stride(1)];
+    let normalization_offset = slot * normalization.stride(0) + head * normalization.stride(1);
+    let maximum = normalization[normalization_offset];
+    let total = normalization[normalization_offset + normalization.stride(2)];
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
     let mut edge = u32::cast_from(offsets[slot]) as usize;
     let end = u32::cast_from(offsets[slot + 1usize]) as usize;
@@ -158,7 +164,7 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
             dot = plane_sum(dot);
             gv = plane_sum(gv);
         }
-        let probability = (dot * scale - normalization).exp();
+        let probability = (dot * scale - maximum).exp() / total;
         let ds = probability * (gv - correction) * scale;
         #[unroll]
         for channel in 0..channels {
@@ -178,7 +184,7 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
 
 #[cube(launch)]
 fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, offsets: &View<I>, edges: &View<I>,
-    delta: &View<f32>, lse: &View<f32>, grad: &View<f32>, dk: &mut View<f32>, dv: &mut View<f32>,
+    delta: &View<f32>, normalization: &View<f32>, grad: &View<f32>, dk: &mut View<f32>, dv: &mut View<f32>,
     #[comptime] width: usize, #[comptime] lane_width: usize, #[define(I)] _types: ElemType) {
     let row = CUBE_POS as usize * CUBE_DIM_Y as usize + UNIT_POS_Y as usize;
     let lane = UNIT_POS_X as usize;
@@ -233,7 +239,9 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
             dot = plane_sum(dot);
             gv = plane_sum(gv);
         }
-        let probability = (dot * scale - lse[other * lse.stride(0) + head * lse.stride(1)]).exp();
+        let normalization_offset = other * normalization.stride(0) + head * normalization.stride(1);
+        let probability = (dot * scale - normalization[normalization_offset]).exp()
+            / normalization[normalization_offset + normalization.stride(2)];
         let ds = probability * (gv - correction) * scale;
         #[unroll]
         for channel in 0..channels {
@@ -282,7 +290,7 @@ impl EntityGraphOps for CubeBackend {
         let [slots, heads, width] = q.shape().dims::<3>();
         let device = q.device.clone();
         let output = CubeBackend::float_empty(q.shape(), &device, burn::tensor::DType::F32.into());
-        let lse = CubeBackend::float_empty(Shape::new([slots, heads]), &device, burn::tensor::DType::F32.into());
+        let normalization = CubeBackend::float_empty(Shape::new([slots, heads, 2]), &device, burn::tensor::DType::F32.into());
         if slots > 0 {
             let client = q.client.clone();
             let types = dtype_to_storage_type(offsets.dtype);
@@ -291,11 +299,11 @@ impl EntityGraphOps for CubeBackend {
                 properties.hardware.plane_size_min, properties.hardware.plane_size_max);
             graph_forward_kernel::launch(&client, dispatch(&client, slots * heads, cube_dim.y), cube_dim,
                 q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), offsets.into_tensor_arg(), edges.into_tensor_arg(),
-                output.clone().into_tensor_arg(), lse.clone().into_tensor_arg(), width, lane_width, types);
+                output.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), width, lane_width, types);
         }
-        (output, lse)
+        (output, normalization)
     }
-    fn entity_graph_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, offsets: CubeTensor, edges: CubeTensor, output: CubeTensor, lse: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) {
+    fn entity_graph_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, offsets: CubeTensor, edges: CubeTensor, output: CubeTensor, normalization: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) {
         let [slots, heads, width] = q.shape().dims::<3>();
         let device = q.device.clone();
         let dq = CubeBackend::float_empty(q.shape(), &device, burn::tensor::DType::F32.into());
@@ -311,10 +319,10 @@ impl EntityGraphOps for CubeBackend {
             let types = dtype_to_storage_type(offsets.dtype);
             graph_query_backward_kernel::launch(&client, count.clone(), cube_dim,
                 q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), offsets.clone().into_tensor_arg(), edges.clone().into_tensor_arg(),
-                output.into_tensor_arg(), lse.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), width, lane_width, types);
+                output.into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), width, lane_width, types);
             graph_key_value_backward_kernel::launch(&client, count, cube_dim,
                 q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), offsets.into_tensor_arg(), edges.into_tensor_arg(),
-                delta.into_tensor_arg(), lse.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), width, lane_width, types);
+                delta.into_tensor_arg(), normalization.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), width, lane_width, types);
         }
         (dq, dk, dv)
     }
@@ -323,7 +331,7 @@ impl EntityGraphOps for CubeBackend {
 struct BackwardState<B: Backend> {
     q: B::FloatTensorPrimitive, k: B::FloatTensorPrimitive, v: B::FloatTensorPrimitive,
     offsets: B::IntTensorPrimitive, edges: B::IntTensorPrimitive,
-    output: B::FloatTensorPrimitive, lse: B::FloatTensorPrimitive,
+    output: B::FloatTensorPrimitive, normalization: B::FloatTensorPrimitive,
 }
 impl<B: Backend + EntityGraphOps, C: CheckpointStrategy> EntityGraphOps for Autodiff<B, C> {
     fn entity_graph_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>) {
@@ -333,8 +341,8 @@ impl<B: Backend + EntityGraphOps, C: CheckpointStrategy> EntityGraphOps for Auto
             fn backward(self, ops: Ops<Self::State, 3>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
                 let [nq, nk, nv] = ops.parents;
                 let grad = grads.consume::<B>(&ops.node);
-                let BackwardState { q, k, v, offsets, edges, output, lse } = ops.state;
-                let (dq, dk, dv) = B::entity_graph_backward(q, k, v, offsets, edges, output, lse, grad);
+                let BackwardState { q, k, v, offsets, edges, output, normalization } = ops.state;
+                let (dq, dk, dv) = B::entity_graph_backward(q, k, v, offsets, edges, output, normalization, grad);
                 if let Some(n) = nq { grads.register::<B>(n.id, dq); }
                 if let Some(n) = nk { grads.register::<B>(n.id, dk); }
                 if let Some(n) = nv { grads.register::<B>(n.id, dv); }
@@ -342,15 +350,15 @@ impl<B: Backend + EntityGraphOps, C: CheckpointStrategy> EntityGraphOps for Auto
         }
         let nodes = [q.node(), k.node(), v.node()];
         let (q, k, v) = (q.into_primitive(), k.into_primitive(), v.into_primitive());
-        let (output, lse) = B::entity_graph_forward(q.clone(), k.clone(), v.clone(), offsets.clone(), edges.clone());
-        let state = BackwardState { q, k, v, offsets, edges, output: output.clone(), lse: lse.clone() };
+        let (output, normalization) = B::entity_graph_forward(q.clone(), k.clone(), v.clone(), offsets.clone(), edges.clone());
+        let state = BackwardState { q, k, v, offsets, edges, output: output.clone(), normalization: normalization.clone() };
         match GraphBackward.prepare::<C>(nodes).compute_bound().stateful() {
-            OpsKind::Tracked(prep) => (prep.finish(state, output), <Self as AutodiffBackend>::from_inner(lse)),
-            OpsKind::UnTracked(prep) => (prep.finish(output), <Self as AutodiffBackend>::from_inner(lse)),
+            OpsKind::Tracked(prep) => (prep.finish(state, output), <Self as AutodiffBackend>::from_inner(normalization)),
+            OpsKind::UnTracked(prep) => (prep.finish(output), <Self as AutodiffBackend>::from_inner(normalization)),
         }
     }
-    fn entity_graph_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>, output: FloatTensor<Self>, lse: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
-        let (dq, dk, dv) = B::entity_graph_backward(Self::inner(q), Self::inner(k), Self::inner(v), offsets, edges, Self::inner(output), Self::inner(lse), Self::inner(grad));
+    fn entity_graph_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>, output: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
+        let (dq, dk, dv) = B::entity_graph_backward(Self::inner(q), Self::inner(k), Self::inner(v), offsets, edges, Self::inner(output), Self::inner(normalization), Self::inner(grad));
         (Self::from_inner(dq), Self::from_inner(dk), Self::from_inner(dv))
     }
 }

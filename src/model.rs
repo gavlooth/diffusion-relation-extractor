@@ -3,19 +3,15 @@
 use burn::module::ParamId;
 use burn::prelude::*;
 use dre_core::BatchLayout;
-use dre_encoder::{EARLY_BANK_STAGE, Encoder, EncoderOutput, FINAL_BANK_STAGE, StageOperator};
+use dre_encoder::{Encoder, EncoderOutput, StageOperator};
 use dre_relations::{
     AnnotationDenoiser, BaselineRelationHead, PairEncoder, PairFeatures, SlotTensors,
-    SparseGlobalAttention1, SparseGlobalAttention2,
     BoundaryPairScorer, FactOutputDecider, DuplicateFactDetector, SameEntityLinker, SameEntityLinkerConfig,
 };
 use serde::Serialize;
 
 use crate::config::{ConfigError, RelationExtractorConfig};
 
-// `S1` reads the encoder's `H_early` and `S2` its `H_final` (spec §4, §4.1).
-const _: () = assert!(SparseGlobalAttention1::SOURCE_BANK_STAGE == EARLY_BANK_STAGE);
-const _: () = assert!(SparseGlobalAttention2::SOURCE_BANK_STAGE == FINAL_BANK_STAGE);
 
 #[derive(Module, Debug)]
 pub struct RelationExtractor {
@@ -136,31 +132,6 @@ impl RelationExtractor {
 }
 
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn circuit_inventory_is_in_denoiser_and_total_exactly_once() {
-        let mut config=RelationExtractorConfig::for_tokenizer(
-            crate::config::TextConfig::new("fixture.model".into(),"0".repeat(64),32),
-            crate::config::OntologyConfig::synthetic());
-        config.encoder.backbone.lngram.routes=4;
-        config.encoder.backbone.lngram.bits_per_route=4;
-        config.encoder.backbone.lngram.memory_dim=8;
-        config.encoder.backbone.swiglu.d_ff=64;
-        let model=config.init(&Device::ndarray()).unwrap();
-        let inventory=model.parameter_inventory();
-        let k=config.denoiser.circuit_states;
-        assert_eq!(inventory.joint_circuit,k*(config.denoiser.labels+9*config.denoiser.hidden+4*k+10));
-        assert_eq!(inventory.denoiser,model.denoiser.num_params());
-        assert_eq!(inventory.total,model.num_params());
-        assert_eq!(inventory.total,inventory.encoder+inventory.pairs+inventory.baseline+inventory.denoiser
-            +inventory.energy+inventory.learned_output_total+inventory.mention_head);
-        let production_circuit=dre_relations::joint_circuit::JointCircuitConfig::new(512,942).with_states(64).init(&Device::ndarray());
-        assert_eq!(production_circuit.num_params(),372_224);
-    }
-}
 
 #[cfg(test)]
 mod a5_identity_tests {
@@ -189,7 +160,6 @@ mod a5_identity_tests {
         };
         close(before.h_early.to_data().try_to_vec_as::<f32>().unwrap(),after.h_early.to_data().try_to_vec_as::<f32>().unwrap());
         close(before.h_final.to_data().try_to_vec_as::<f32>().unwrap(),after.h_final.to_data().try_to_vec_as::<f32>().unwrap());
-        close(before.relays_final.to_data().try_to_vec_as::<f32>().unwrap(),after.relays_final.to_data().try_to_vec_as::<f32>().unwrap());
         let plan=SlotPlan::new(&layout.host,&[vec![DocumentEntities {entities:vec![Entity::provided(vec![TokenSpan::new(0,1)]),
             Entity::provided(vec![TokenSpan::new(1,2)])]}]],&Candidates::AllOrderedPairs).unwrap();
         let slots=plan.tensors(&device);

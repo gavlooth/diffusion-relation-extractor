@@ -24,6 +24,34 @@ This planning update does not change the running training service, token budget,
 checkpoint policy or physical eight-document limit. The replacement is one
 explicitly versioned model-policy continuation, not a silent change to this run.
 
+### 0.0 Prepared v9 mathematical repair — 28 October 2026
+
+The current source incorporates the requested paper-fidelity repairs without
+changing the running v7 service, its checkpoints, monitors or launch permissions.
+The original user-supplied specification remains evidence for its deliberate
+wavelet, compact-Lngram, oHC-wrapper and annotation-feedback adaptations; they are
+not replaced merely to match a language-model implementation.
+
+Native identity is `learned_output_heads_v9`, posterior policy14, with K64,
+AdamW and learned decisions retained. The action objective uses a fixed reference
+instead of realized-decision normalization and measured forward/preparation
+seconds instead of a dimensional proxy. It is a conditional source-known-owner
+policy update; missing labels do not become compute-only stopping supervision.
+Supplied entity IDs are preserved in its quality events.
+
+The corrected component contracts are recorded in the existing reference notes:
+stable graph-attention probabilities/adjoints; known-identity graph edges;
+GDN-2 query scale, initialization and log-decay; oHC controller normalization;
+real production Lngram table optimizer groups; shared two-axis circuit transitions
+without clipped leaf odds; and energy features whose disable switch is effective.
+Committed labels are not replaced by a final reranking pass.
+
+The explicit immutable-v6 import declares changed/removed tensors and optimizer
+states and never promises function preservation or reuses old quality scores.
+Runtime checks establish mathematical/serialization behavior only. Retraining,
+native quality assessment and deployment still require their existing approvals.
+
+
 ### 0.1 Non-negotiable decision rules
 
 - Prefer trained decisions over manual operating points. Do not lower, sweep, or
@@ -422,6 +450,103 @@ behavior/gradient/runtime checks pass, and the trained replacement improves nati
 validation quality without hiding precision, source or execution-cost regressions.
 If it does not, retain the existing deployed model and report the failed quality
 gate; do not rescue the result with hand-tuned thresholds or relaxed scoring.
+
+### 0.7 Proposed: circuit-based progressive soft masking (state circuit) — 29 October 2026
+
+**Status:** research proposal, not implemented. Nothing here changes v7/v9, launches
+training or replaces a deployed bundle without explicit user approval.
+
+#### Problem
+
+The denoising state is per-field: soft `Z` distributions with visibility `rho`
+(`state.rs`) plus, in production joint queries, the coupling circuit's
+self-excluded conditional marginals fed back as relation/token input. That has
+three limits:
+
+1. The soft state is factorized; joint uncertainty (subject ⇔ relation ⇔ object)
+   reaches the denoiser only through the coupling circuit's own posterior.
+2. Feeding that posterior back makes the coupling circuit double as state and
+   proposal model: denoiser losses and its NLL share parameters, and its belief
+   re-enters its own leaves through ψ on the next call (confidence amplification
+   is avoided only by self-exclusion and unrolled training).
+3. Commitments are absorbing (`commitment.rs`); there is no partial reveal and no
+   remasking.
+
+#### Design: two circuits, separate jobs
+
+| | State circuit (new) | Coupling circuit (existing, unchanged) |
+|---|---|---|
+| Inputs | encoder/source features + evidence `S`; never the current call's denoiser logits or circuit posterior | denoiser logits ψ + evidence `S` |
+| Output | marginals `P_s(x_f | S)`: the soft state the denoiser reads | exact joint proposals, joint NLL, confidence, dependence |
+| Training | denoiser losses end-to-end (+ optional own NLL auxiliary) | its existing joint NLL only |
+
+Evidence `S` per field `f ∈ {R, SS, SE, OS, OE}` is an allowed set, stored as
+`[B,Q,F,m]` indices plus counts (`m ≤ 16`), not a `[B,Q,V]` mask (~0.5 GB at
+Q=992, V=1024). `|S|=V` is fully masked, `|S|=1` is today's hard commitment,
+widening `S` is remasking. The state circuit's emission for field f is
+`log Σ_{v∈S_f} g_{f,z}(v)`, computed with the existing compensated high/residual
+arithmetic. Its output is soft: the denoiser reads
+`Σ_v P_s(x_f=v | S) · emb(v)`, replacing `Z`/`rho` and the coupling-circuit
+feedback path. Evidence-span fields stay on the current soft update initially.
+
+Why two circuits rather than one double-tasked circuit: the coupling circuit's
+training is unchanged, and the state circuit never sees its own or the coupling
+circuit's posterior, only sampled detached `S`, so there is no feedback loop to
+amplify confidence. Structurally this is masked diffusion (revealed evidence in,
+denoiser joint out) with joint-aware soft masking.
+
+#### Alternatives
+
+| Option | Expected gain | Cost (estimated, not measured) | Risk |
+|---|---|---|---|
+| **A. State circuit + set evidence (recommended)** | joint soft state, partial reveal, remasking; no interference | ~0.75 M params at K64 (<1 % of 101 M); one extra message pass + marginal read per call, `O(BQVK + BQK²)` | new module, v10 contract |
+| B. Coupling circuit double-tasked as state | no extra params | ~one marginal read per call | interference between roles; feedback loop needs self-exclusion + unrolled training |
+| C. Keep soft `Z` + absorbing commits | none | 0 | no joint state, no remasking |
+| D. A with continuous weights `L ∈ [0,1]` instead of sets | finer evidence | `O(BQVK)` per field, `[B,Q,V]` tensors | ablation only; double counting no longer structural since state output never feeds its own evidence |
+
+#### Steps
+
+1. **Set evidence in the circuit math.** Generalize `CircuitEvidence` with
+   `candidates`/`count`; `known` evidence becomes `m=1`. Oracles: exhaustive FP64
+   and finite-difference parity; `m=1` equals current gather, full `S` equals
+   unknown; zero-mass and impossible-evidence `-∞` semantics retained.
+2. **State circuit module.** Same five-field chain and stable kernels as
+   `joint_circuit.rs`, own parameters, leaves from encoder/source features only.
+   Separate endpoint tables initially. K is an ablation (16/32/64).
+3. **Forward corruption for training.** Sample step t; per field build `S` as the
+   gold value plus ≈`(1−α_t)(m−1)` legal distractors drawn from the neural prior.
+   Separate replayable RNG stream keyed like `production_refinement_rng.rs`.
+   Unknown gold stays fully masked with zero loss.
+4. **Denoiser input.** Replace `Z`/`rho` and coupling-marginal feedback with state
+   circuit expectations plus per-field `|S|` and an endpoint-token
+   "still allowed" bit. Keep the expectation path differentiable; `S` detached.
+5. **Inference loop (≤10 calls, pair-evaluation reserve unchanged).** Each call:
+   coupling circuit draws an exact joint sample given `S`; the controller shrinks,
+   holds or widens each field's `S` around that sample using the training kernel.
+6. **Controller.** Replace absorbing commit with learned shrink/hold/remask per
+   field, reusing `refinement_action` policy loss, baseline and compute cost.
+   Output readout uses the final coupling conditional as now.
+7. **Contract and import.** New policy version (v10); explicit `--import-v9`
+   initializing the state circuit and controller heads; no implicit loading.
+   Update README, `joint_circuit.md` and `a5_mentions_first.md` absorbing-commit text.
+
+#### Ablations (after A passes its gate)
+
+- Share source-cached endpoint tables between circuits (memory vs interference).
+- Option D: continuous evidence weights.
+- Progressive latent masking: state evidence over the 32 group-gate groups
+  (coarse) before states (fine), targets from `P(z | gold)`; state circuit only.
+
+#### Verification, quality and cost
+
+- CPU oracles for step 1–2; short real CUDA run: finite updates, nonzero gradients
+  in both new modules, coupling-circuit NLL trajectory unaffected.
+- Measure per-call forward/preparation time and peak memory against v9 at
+  production sizes (Q=992, real V, K64). The cost table is an estimate.
+- Native validation precision/recall/F1 for A vs v9 at equal call budget; report
+  remask frequency and how often a reversed commitment became correct.
+- **Completion:** A beats v9 on held-out native validation without precision or
+  cost regressions; otherwise keep v9 and report the failed gate.
 
 
 ## 1. Target platform (measured on this machine, 2026-10-13)

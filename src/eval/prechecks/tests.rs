@@ -38,7 +38,7 @@ fn extraction(spans:&[(usize,usize)],slots:Vec<SlotReport>)->Extraction{
         entities:spans.iter().enumerate().map(|(index,&(start,end))|EntityOutput{id:format!("true_{index}"),span:ByteSpan::new(start,end).unwrap(),
             mentions:None,confidence:None,raw_score:None}).collect(),relations:Vec::new(),constraints:Vec::new()},
         step_checks:Vec::new(),slots,terminal_fact_probabilities:Vec::new(),input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
-        average_refinement_steps:8.0,slot_steps:Vec::new(),energy_candidates:0,output_diagnostics:OutputDiagnostics{queries:5,..Default::default()},
+        average_refinement_steps:8.0,slot_steps:Vec::new(),output_diagnostics:OutputDiagnostics{queries:5,..Default::default()},
         diagnostics:None,refinement:Default::default(),round_readouts:Vec::new(),mention_bank:None,mention_union:Vec::new()}
 }
 #[test]
@@ -183,7 +183,7 @@ fn threshold_score_requires_real_fact_probability_and_keeps_fn_partition_cpu(){
     output.diagnostics=Some(ExtractionDiagnostics{fact_probabilities:vec![0.25],duplicate_links:Vec::new(),same_entity_links:Vec::new(),mention_groups:Vec::new(),
         duplicate_representatives:vec![None],hard_repaired_queries:Vec::new(),limited_search_conflicts:Vec::new(),report_slot_indices:vec![3],
         query_endpoints:vec![endpoint(0,Some((15,16)),None)],threshold_replays:Vec::new()});
-    let mut replay=ThresholdReplay{threshold:0.2,seconds:0.0,duplicate_pairs_scored:0,energy_candidates:1,facts:vec![ThresholdReplayFact{query:3,
+    let mut replay=ThresholdReplay{threshold:0.2,seconds:0.0,duplicate_pairs_scored:0,facts:vec![ThresholdReplayFact{query:3,
         subject_span:Some((0,1)),object_span:Some((6,7)),predicate_id:"redfm:R".into(),emitted:true,fact_probability:0.25,
         duplicate_representative:Some(3),hard_constraint_repair:false}]};
     let (counts,deviation)=apply_replay_and_score(&example,&mut output,&replay,&config).unwrap();
@@ -214,7 +214,7 @@ fn half_threshold_replay_rejects_decision_drift_even_within_probability_toleranc
         duplicate_links:Vec::new(),same_entity_links:Vec::new(),mention_groups:Vec::new(),duplicate_representatives:vec![None],
         hard_repaired_queries:Vec::new(),limited_search_conflicts:Vec::new(),report_slot_indices:vec![3],
         query_endpoints:Vec::new(),threshold_replays:Vec::new()});
-    let mut replay=ThresholdReplay{threshold:0.5,seconds:0.0,duplicate_pairs_scored:0,energy_candidates:0,
+    let mut replay=ThresholdReplay{threshold:0.5,seconds:0.0,duplicate_pairs_scored:0,
         facts:vec![ThresholdReplayFact{query:3,subject_span:Some((0,1)),object_span:Some((6,7)),predicate_id:"redfm:R".into(),
             emitted:false,fact_probability:0.5-0.25e-6,duplicate_representative:None,hard_constraint_repair:false}]};
     check_baseline_replay(&output,&replay).unwrap();
@@ -343,15 +343,15 @@ fn actual_endpoint_capture_precedes_exclusions_and_threshold_replays_duplicate_a
     assert_eq!(ordinary.query_indices,prepared.query_indices);
     assert_eq!(ordinary.fact.relation_probabilities.to_data().try_to_vec_as::<f32>().unwrap(),
         prepared.fact.relation_probabilities.to_data().try_to_vec_as::<f32>().unwrap(),"capture must not change ordinary head inputs");
-    let high=decide_outputs_at_threshold(&model,&config,&plan,&context,&candidates,&prepared,false,0.6).unwrap();
-    let low=decide_outputs_at_threshold(&model,&config,&plan,&context,&candidates,&prepared,false,0.0).unwrap();
+    let high=decide_outputs_at_threshold(&model,&config,&context,&candidates,&prepared,false,0.6).unwrap();
+    let low=decide_outputs_at_threshold(&model,&config,&context,&candidates,&prepared,false,0.0).unwrap();
     assert_eq!(high.fact_probabilities,vec![0.5;3]);assert_eq!(high.fact_probabilities,low.fact_probabilities);
     assert_eq!(high.duplicate_pairs_scored,0);assert_eq!(low.duplicate_pairs_scored,1,"newly active duplicate edges must really be scored");
     assert_eq!(high.emitted,vec![false;3]);assert_eq!(low.emitted.iter().filter(|&&emitted|emitted).count(),1);
     assert_eq!(low.duplicate_representative_for,vec![None,Some(1),Some(1)]);
     config.guidance.constraint_specs.push(serde_json::from_value(json!({"version":1,"namespace":"redfm","rules":[
         {"id":"none-allowed","hard":true,"source":"fixture","kind":"cardinality","label":"redfm:R","anchor":"subject","maximum":0}]})).unwrap());
-    let repaired=decide_outputs_at_threshold(&model,&config,&plan,&context,&candidates,&prepared,false,0.0).unwrap();
+    let repaired=decide_outputs_at_threshold(&model,&config,&context,&candidates,&prepared,false,0.0).unwrap();
     assert!(!repaired.emitted.iter().any(|&emitted|emitted));assert!(repaired.hard_repaired.iter().any(|&repaired|repaired));
     assert_eq!(repaired.fact_probabilities,vec![0.5;3],"retained NR and zero-mass rows never receive synthetic Fact probabilities");
 }

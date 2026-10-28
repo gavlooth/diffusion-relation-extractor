@@ -108,7 +108,6 @@ pub struct Extraction {
     pub mode: ExtractionMode,
     pub average_refinement_steps: f64,
     pub slot_steps: Vec<usize>,
-    pub energy_candidates: usize,
     pub output_diagnostics:OutputDiagnostics,
     pub diagnostics: Option<ExtractionDiagnostics>,
     pub refinement:RefinementDiagnostics,
@@ -139,7 +138,7 @@ pub struct ThresholdReplayFact {
 #[derive(Debug,Clone,Serialize)]
 pub struct ThresholdReplay {
     pub threshold:f32,pub seconds:f64,pub facts:Vec<ThresholdReplayFact>,
-    pub duplicate_pairs_scored:usize,pub energy_candidates:usize,
+    pub duplicate_pairs_scored:usize,
 }
 #[derive(Debug,Clone,Serialize)]
 pub struct ExtractionDiagnostics {
@@ -167,7 +166,6 @@ pub struct ExtractionReport<'a> {
     pub mode: ExtractionMode,
     pub average_refinement_steps: f64,
     pub slot_steps: &'a [usize],
-    pub energy_candidates: usize,
     pub calibration_status: &'a str,
     pub output_diagnostics:OutputDiagnostics,
     pub refinement:serde_json::Value,
@@ -380,7 +378,7 @@ impl Extractor {
         let mut overlay=AnnotationOverlay::new(source.clone(),self.ontology.clone());
         let mut reports=Vec::new();let mut step_checks=Vec::new();let mut slot_steps=Vec::new();
         let mut terminal_fact_probabilities=Vec::new();
-        let mut constraint_reports=Vec::new();let mut average_refinement_steps=0.0;let mut energy_candidates=0;
+        let mut constraint_reports=Vec::new();let mut average_refinement_steps=0.0;
         let mut output_diagnostics=OutputDiagnostics::default();let mut diagnostics=None;
         let mut refinement=RefinementDiagnostics::default();let mut round_readouts=Vec::new();
         let mut mention_bank=None;let mut mention_union=Vec::new();
@@ -539,12 +537,12 @@ impl Extractor {
                 "fact_rows":prepared.fact_rows.len(),
                 "link_pairs":prepared.link_batch.pairs().len(),
                 "provenance":"host graph boundary without device readback; pending kernels may predate this label"}));}
-            let decided=decide_outputs(&self.model,&self.config,head_plan,head_context,&candidates,&prepared,capture).map_err(ExtractError::Output)?;
+            let decided=decide_outputs(&self.model,&self.config,head_context,&candidates,&prepared,capture).map_err(ExtractError::Output)?;
             if batched.is_some(){round_readouts=rounds::readouts(&prepared,&decided,&self.config.ontology.labels,final_row+1).map_err(ExtractError::Output)?;}
             let mut threshold_replays=Vec::with_capacity(thresholds.len());
             for &threshold in thresholds{
                 let started=std::time::Instant::now();
-                let replay=decide_outputs_at_threshold(&self.model,&self.config,head_plan,head_context,&candidates,&prepared,false,threshold)
+                let replay=decide_outputs_at_threshold(&self.model,&self.config,head_context,&candidates,&prepared,false,threshold)
                     .map_err(ExtractError::Output)?;
                 let facts=prepared.fact_rows.iter().enumerate().filter(|(_,row)|row.row==final_row).map(|(index,row)|ThresholdReplayFact{
                     query:prepared.query_indices[index],subject_span:row.subject_span,object_span:row.object_span,
@@ -553,7 +551,7 @@ impl Extractor {
                         .map(|representative|prepared.query_indices[representative]),hard_constraint_repair:replay.hard_repaired[index],
                 }).collect();
                 threshold_replays.push(ThresholdReplay{threshold,seconds:started.elapsed().as_secs_f64(),facts,
-                    duplicate_pairs_scored:replay.duplicate_pairs_scored,energy_candidates:replay.energy_candidates});
+                    duplicate_pairs_scored:replay.duplicate_pairs_scored});
             }
             let mut references=vec![None;decided.entity_groups.len()];let mut ids=vec![String::new();decided.entity_groups.len()];let mut local_group=0;
             for (group,metadata) in decided.entity_groups.iter().enumerate().filter(|(_,metadata)|metadata.row==final_row){
@@ -633,7 +631,6 @@ impl Extractor {
                 limited_search_conflicts:decided.limited_search_conflicts.iter().enumerate().filter_map(|(index,&repair)|repair.then_some(prepared.query_indices[index])).collect(),
                 report_slot_indices,query_endpoints,threshold_replays});}
             constraint_reports=decided.constraints.into_iter().filter(|report|report.row==final_row).map(|mut report|{report.row=0;report}).collect();
-            energy_candidates=decided.energy_candidates;
             slot_steps=episode.slot_steps;
             average_refinement_steps=if refinement.slots>0 {refinement.executed_round_sum as f64/refinement.slots as f64}else{0.0};
             }
@@ -658,7 +655,7 @@ impl Extractor {
         if let Some(&check)=step_checks.iter().find(|check|!check.source_unchanged||!check.input_ids_unchanged){
             return Err(ExtractError::SourceChanged{step:check.step,check});
         }
-        Ok(Extraction{output,step_checks,slots:reports,terminal_fact_probabilities,input_ids:frozen_ids,mode,average_refinement_steps,slot_steps,energy_candidates,output_diagnostics,diagnostics,refinement,round_readouts,mention_bank,mention_union})
+        Ok(Extraction{output,step_checks,slots:reports,terminal_fact_probabilities,input_ids:frozen_ids,mode,average_refinement_steps,slot_steps,output_diagnostics,diagnostics,refinement,round_readouts,mention_bank,mention_union})
     }
 
     /// Verification report of an extraction.
@@ -669,7 +666,6 @@ impl Extractor {
             refinement_steps: extraction.step_checks.len(),
             average_refinement_steps: extraction.average_refinement_steps,
             slot_steps: &extraction.slot_steps,
-            energy_candidates: extraction.energy_candidates,
             step_checks: &extraction.step_checks,
             slots: &extraction.slots,
             mode: extraction.mode,

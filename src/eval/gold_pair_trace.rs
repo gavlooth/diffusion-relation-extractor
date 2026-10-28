@@ -1033,7 +1033,7 @@ mod tests {
                     EntityOutput {id:format!("entity_{index}"),span:span(raw),mentions:None,confidence:None,raw_score:None}).collect(),
                 relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots:reports,terminal_fact_probabilities:Vec::new(),input_ids:Vec::new(),
-            mode:ExtractionMode::ProposedEntities,average_refinement_steps:2.0,slot_steps:Vec::new(),energy_candidates:0,
+            mode:ExtractionMode::ProposedEntities,average_refinement_steps:2.0,slot_steps:Vec::new(),
             output_diagnostics:OutputDiagnostics {queries:queries as u64,..Default::default()},
             diagnostics:Some(ExtractionDiagnostics {fact_probabilities:Vec::new(),duplicate_links:Vec::new(),same_entity_links:Vec::new(),
                 mention_groups:Vec::new(),duplicate_representatives:Vec::new(),hard_repaired_queries:Vec::new(),

@@ -101,8 +101,6 @@ pub struct AnnotationDenoiserConfig {
     pub source_queries: SourceQueryConfig,
     #[config(default = 64)]
     pub circuit_states: usize,
-    #[config(default = 8.0)]
-    pub circuit_leaf_bound: f64,
 }
 
 impl AnnotationDenoiserConfig {
@@ -163,7 +161,7 @@ impl AnnotationDenoiserConfig {
             evidence_end_query: square(),
             pointer_head: PointerHead::new(h, device),
             joint_circuit: JointCircuitConfig::new(h, self.labels)
-                .with_states(self.circuit_states).with_leaf_bound(self.circuit_leaf_bound).init(device),
+                .with_states(self.circuit_states).init(device),
             refinement_actions: crate::refinement_action::RefinementActions::new(h,device),
             source_query: embedding.init([h], device),
             source_query_position: LinearConfig::new(h, h).with_bias(false).init(device),
@@ -358,13 +356,13 @@ impl AnnotationDenoiser {
         PairFeatures {entities: Tensor::empty([0, h], &device), pairs}
     }
 
-    /// Names, bank stages and widths of `S1` and `S2`, in execution order (spec §15.2).
-    pub fn sparse_global_attention_layers(&self) -> [SparseGlobalAttentionInfo; 2] {
-        [self.sparse_global_attention_1.info(), self.sparse_global_attention_2.info()]
+    /// Names, actual configured bank stages and widths of `S1`/`S2`, in execution order.
+    pub fn sparse_global_attention_layers(&self, early_bank_stage: usize, final_bank_stage: usize) -> [SparseGlobalAttentionInfo; 2] {
+        [self.sparse_global_attention_1.info(early_bank_stage), self.sparse_global_attention_2.info(final_bank_stage)]
     }
 
     /// Projects both source banks and the evidence token features once. `h_early, h_final: [B, T, h]` are the
-    /// stage-5 and stage-15 readouts; padding is removed before projection and zeroed afterwards.
+    /// stage-5 and last-block readouts; padding is removed before projection and zeroed afterwards.
     pub fn prepare(&self, h_early: Tensor<3>, h_final: Tensor<3>, layout: &BatchLayout) -> DocumentCache {
         let [batch,tokens,_]=h_early.dims();
         let invalid = layout.valid.clone().lower_elem(0.5);

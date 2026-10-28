@@ -16,14 +16,15 @@ use dre_text::{Ontology, OverlayError};
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
 /// One integrated schema, refinement, mention and output-selection release.
-pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v8";
-pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8";
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v9";
+pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9";
 pub const JOINT_WEIGHTING_POLICY: &str = "a5_uniform_round_joint_nll_v1";
-pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_document_mean_v2";
+pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_fixed_scale_measured_cost_v3";
+pub const CIRCUIT_POLICY: &str = "shared_hmm_group_width2_unrestricted_leaf_odds_v2";
 pub const BANK_TRAINING_MIX_POLICY: &str = "gold_predicted_document_1_to_1_source_identity_v1";
 pub const PROPOSAL_RNG_POLICY: &str = "codpula_joint_sample_logical_pair_round_field_v2";
 pub const PROPOSAL_SEED_POLICY: &str = "document_schema_span_or_logical_pair_global_call_field_episode_v2";
-pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v8";
+pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v9";
 
 /// Recorded mention capacity and training inventory for the learned selection policy.
 #[derive(Config, Debug)]
@@ -106,11 +107,9 @@ pub struct OptimizerConfig {
     /// Every gradient is scaled by `min(1, clip / ‖g‖₂)` with `‖g‖₂` over all trained parameters together.
     #[config(default = 1.0)]
     pub gradient_clip_norm: f64,
-    /// Official Lngram code rule (`build_lngram_optimizer_param_groups` in zyaaa-ux/Lngram @ `50a5d57`): the n-gram
-    /// tables train at [`LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER`] × the learning rate with weight decay
-    /// [`LNGRAM_TABLE_WEIGHT_DECAY`] in a second parameter group. Off by default: the spec §8.3 single group
-    /// (decay 0.05 on every parameter) applies.
-    #[config(default = false)]
+    /// Lngram memory tables use the authors' separate learning-rate/decay rule.
+    /// Other parameters retain the task-specific optimizer settings above.
+    #[config(default = true)]
     pub lngram_tables_reference_rule: bool,
 }
 
@@ -156,8 +155,6 @@ pub struct SamplingConfig {
 pub struct GuidanceConfig {
     #[config(default = true)]
     pub energy_enabled: bool,
-    #[config(default = 4)]
-    pub energy_rerank_candidates: usize,
     #[config(default = false)]
     pub energy_step_guidance: bool,
     #[config(default = 0.1)]
@@ -313,10 +310,15 @@ impl RelationExtractorConfig {
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
         let value:serde_json::Value=serde_json::from_str(text).map_err(|error|error.to_string())?;
         if value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires learned_output_heads_v8; prepare v6 through explicit --import-v6 into a new directory, never silently resume v7".into());
+            return Err("native loading requires learned_output_heads_v9; prepare v6 through explicit --import-v6 into a new directory, never silently resume v7 or v8".into());
         }
         for field in ["schema_policy", "output_schemas", "default_output_schema"] {
             if value.get(field).is_none() { return Err(format!("native configuration requires {field}")); }
+        }
+        for (section,retired) in [("denoiser","circuit_leaf_bound"),("guidance","energy_rerank_candidates")] {
+            if value.get(section).and_then(|value|value.get(retired)).is_some() {
+                return Err(format!("retired native {section} field {retired}"));
+            }
         }
         if let Some(mentions)=value.get("mentions_first") {
             for retired in ["prior_on","schedule_on","entity_bank_on"] {
@@ -384,7 +386,7 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
         }
         if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
-            return Err(ConfigError::Train("native architecture requires learned_output_heads_v8; historical sources require explicit import".into()));
+            return Err(ConfigError::Train("native architecture requires learned_output_heads_v9; historical sources require explicit import".into()));
         }
         if a5!=self.mention_head.is_some() {
             return Err(ConfigError::Train("A5 requires a mention head; the nongrown diagnostic must not contain one".into()));
@@ -403,8 +405,8 @@ impl RelationExtractorConfig {
             || self.train.inference_proposal_seed_policy != INFERENCE_PROPOSAL_SEED_POLICY {
             return Err(ConfigError::Train("unsupported joint weighting, commitment or proposal RNG policy".into()));
         }
-        if self.denoiser.circuit_states != 64 || self.denoiser.circuit_leaf_bound != 8.0 {
-            return Err(ConfigError::Train("native circuit requires 64 states and leaf bound 8".into()));
+        if self.denoiser.circuit_states != 64 {
+            return Err(ConfigError::Train("native circuit requires 64 states".into()));
         }
         if self.denoiser.temperature!=1.0 {
             return Err(ConfigError::Train("native neural-potential decode temperature must be 1".into()));
@@ -456,11 +458,10 @@ impl RelationExtractorConfig {
                 )));
             }
         }
-        if !(2..=8).contains(&self.guidance.energy_rerank_candidates)
-            || self.guidance.max_component_slots == 0 || self.guidance.max_assignments == 0
+        if self.guidance.max_component_slots == 0 || self.guidance.max_assignments == 0
             || self.guidance.max_total_assignments == Some(0)
             || !self.guidance.energy_lambda.is_finite() || self.guidance.energy_lambda < 0.0 {
-            return Err(ConfigError::Train("invalid guidance candidates, solver limits or energy scale".into()));
+            return Err(ConfigError::Train("invalid guidance solver limits or energy scale".into()));
         }
         for (name, weight) in [("pointer", self.train.pointer_loss_weight), ("mention boundary", self.train.mention_boundary_loss_weight),
             ("mention head",self.train.mention_head_loss_weight),
@@ -627,20 +628,25 @@ mod tests {
     }
 
     #[test]
-    fn circuit_configuration_defaults_round_trip_and_rejects_invalid_values() {
+    fn circuit_configuration_rejects_other_state_counts() {
         let config=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
-        assert_eq!(config.denoiser.circuit_states,64);
-        assert_eq!(config.denoiser.circuit_leaf_bound,8.0);
-        let restored:RelationExtractorConfig=serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
-        restored.validate().unwrap();
         for states in [0,2,32,128] {
             let mut invalid=config.clone();invalid.denoiser.circuit_states=states;
             assert!(invalid.validate().is_err());
         }
-        for value in [0.0,-1.0,4.0,f64::NAN,f64::INFINITY] {
-            let mut invalid=config.clone();invalid.denoiser.circuit_leaf_bound=value;
-            assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn native_bundle_rejects_retired_circuit_and_reranking_settings() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
+        for (section,field,value) in [("denoiser","circuit_leaf_bound",serde_json::json!(8.0)),
+            ("guidance","energy_rerank_candidates",serde_json::json!(4))] {
+            let mut historical=serde_json::to_value(&config).unwrap();
+            historical[section][field]=value;
+            let error=RelationExtractorConfig::from_bundle_json(&historical.to_string()).unwrap_err();
+            assert!(error.contains(field),"{error}");
         }
     }
 

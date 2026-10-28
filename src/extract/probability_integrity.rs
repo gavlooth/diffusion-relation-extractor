@@ -3,6 +3,8 @@
 use super::*;
 use crate::learned_output::{ProvidedEntity,prepare_head_batch,decide_outputs};
 use crate::train::production_data::{LoaderConfig,fixed_native_validation};
+use crate::text::raw_to_tokens;
+use dre_relations::DocumentEntities;
 use serde_json::{Value,json};
 
 fn host<const D:usize>(tensor:&Tensor<D>)->Vec<f32>{

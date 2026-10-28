@@ -1,6 +1,6 @@
-//! FP32 log-space transition messages and their exact transpose, without `[B,Q,S,S]`
-//! score/probability temporaries. One thread owns an output state (or a reduced-input
-//! state in the VJP); every matrix element has one writer, so no atomics are needed.
+//! Compensated FP32 log-space transition messages and their first-order VJP.
+//! Per-state high/residual coordinates survive rare internal paths until later
+//! evidence brings them back to comparable mass. No dense score tensor is stored.
 use burn::backend::{AutodiffBackend, Backend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -10,43 +10,81 @@ use burn::cubecl::prelude::*;
 use burn::prelude::{Shape, Tensor};
 use burn::tensor::DType;
 use cubecl::frontend::Tensor as View;
+use crate::circuit_log::LogValue;
+use crate::circuit_log::scalar::{LogPair,add_pair};
 
-fn forward_meta(message: &TensorSpec, _emission: &TensorSpec, _transition: &TensorSpec, _reverse: &bool) -> TensorSpec {
-    message.clone()
-}
-fn backward_meta(message: &TensorSpec, _emission: &TensorSpec, transition: &TensorSpec,
-    _output: &TensorSpec, _grad: &TensorSpec, _reverse: &bool, input_grad: &bool, transition_grad: &bool) -> (TensorSpec, TensorSpec) {
+fn forward_meta(message: &TensorSpec, _emission: &TensorSpec, _transition: &TensorSpec, _transition_low: &TensorSpec,
+    _normalizer_high: &TensorSpec, _normalizer_low: &TensorSpec, _reverse: &bool) -> TensorSpec { message.clone() }
+fn backward_meta(message: &TensorSpec, _emission: &TensorSpec, transition: &TensorSpec, _transition_low: &TensorSpec,
+    normalizer_high: &TensorSpec, _normalizer_low: &TensorSpec, _grad: &TensorSpec, _reverse: &bool,
+    input_grad: &bool, transition_grad: &bool, normalizer_grad: &bool) -> (TensorSpec, TensorSpec, TensorSpec) {
     let empty = || TensorSpec::new(Shape::new([0]), DType::F32);
-    (if *input_grad { message.clone() } else { empty() },
-        if *transition_grad { transition.clone() } else { empty() })
+    (if *input_grad {message.clone()} else {empty()},
+        if *transition_grad {transition.clone()} else {empty()},
+        if *normalizer_grad {normalizer_high.clone()} else {empty()})
 }
 
 #[backend_extension(Cube, Autodiff, Fusion)]
 pub(crate) trait CircuitMessageOps: Backend {
     #[fusion(meta = forward_meta)]
-    fn circuit_message(message: FloatTensor<Self>, emission: FloatTensor<Self>, transition: FloatTensor<Self>, reverse: bool) -> FloatTensor<Self>;
+    fn circuit_message(message: FloatTensor<Self>, emission: FloatTensor<Self>, transition: FloatTensor<Self>, transition_low: FloatTensor<Self>,
+        normalizer_high: FloatTensor<Self>, normalizer_low: FloatTensor<Self>, reverse: bool) -> FloatTensor<Self>;
     #[fusion(meta = backward_meta)]
-    fn circuit_message_backward(message: FloatTensor<Self>, emission: FloatTensor<Self>, transition: FloatTensor<Self>,
-        output: FloatTensor<Self>, grad: FloatTensor<Self>, reverse: bool, input_grad: bool, transition_grad: bool) -> (FloatTensor<Self>, FloatTensor<Self>);
+    fn circuit_message_backward(message: FloatTensor<Self>, emission: FloatTensor<Self>, transition: FloatTensor<Self>, transition_low: FloatTensor<Self>,
+        normalizer_high: FloatTensor<Self>, normalizer_low: FloatTensor<Self>, grad: FloatTensor<Self>,
+        reverse: bool, input_grad: bool, transition_grad: bool, normalizer_grad: bool)
+        -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
 }
+
+#[derive(CubeType)]
+struct Statistics { high: f32, low: f32, sum: f32 }
 
 #[cube]
-fn score(message: &View<f32>, emission: &View<f32>, transition: &View<f32>,
-    b: usize, q: usize, input: usize, output: usize, #[comptime] reverse: bool) -> f32 {
-    let m = message[b * message.stride(0) + q * message.stride(1) + input * message.stride(2)];
-    let e = emission[b * emission.stride(0) + q * emission.stride(1) + input * emission.stride(2)];
-    let base = b * transition.stride(0) + q * transition.stride(1);
-    if comptime!(reverse) {
-        // Preserve the reference association T + (emission + backward).
-        transition[base + output * transition.stride(2) + input * transition.stride(3)] + (e + m)
-    } else {
-        (m + e) + transition[base + input * transition.stride(2) + output * transition.stride(3)]
-    }
+fn read_pair(values: &View<f32>, b: usize, q: usize, state: usize) -> LogPair {
+    let index = b * values.stride(0) + q * values.stride(1) + state * values.stride(2);
+    LogPair { high: values[index], low: values[index + values.stride(3)] }
 }
-
+#[cube]
+fn score(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>,
+    b: usize, q: usize, input: usize, output: usize, #[comptime] reverse: bool) -> LogPair {
+    let pair = add_pair(read_pair(message, b, q, input), read_pair(emission, b, q, input));
+    let row = if comptime!(reverse) { output } else { input };
+    let column = if comptime!(reverse) { input } else { output };
+    let t = transition[b * transition.stride(0) + q * transition.stride(1)
+        + row * transition.stride(2) + column * transition.stride(3)];
+    let t_low = transition_low[b * transition_low.stride(0) + q * transition_low.stride(1)
+        + row * transition_low.stride(2) + column * transition_low.stride(3)];
+    let high = normalizer_high[b * normalizer_high.stride(0) + q * normalizer_high.stride(1) + row * normalizer_high.stride(2)];
+    let low = normalizer_low[b * normalizer_low.stride(0) + q * normalizer_low.stride(1) + row * normalizer_low.stride(2)];
+    add_pair(add_pair(pair, LogPair { high: t, low: t_low }), LogPair { high: -high, low: -low })
+}
+#[cube]
+fn statistics(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>,
+    b: usize, q: usize, state: usize, #[comptime] reverse: bool) -> Statistics {
+    let mut high = f32::cast_from(f32::NEG_INFINITY);
+    let mut low = 0.0f32;
+    for input in 0..message.shape(2) {
+        let value = score(message, emission, transition, transition_low, normalizer_high, normalizer_low, b, q, input, state, reverse);
+        if value.high.is_nan() || value.low.is_nan() || value.high > high || (value.high == high && value.low > low) {
+            high = value.high;
+            low = value.low;
+            if value.low.is_nan() { high = value.low; }
+        }
+    }
+    let mut sum = 0.0f32;
+    if high != f32::NEG_INFINITY {
+        for input in 0..message.shape(2) {
+            let value = score(message, emission, transition, transition_low, normalizer_high, normalizer_low, b, q, input, state, reverse);
+            sum += ((value.high - high) + (value.low - low)).exp();
+        }
+    }
+    Statistics { high, low, sum }
+}
 #[cube(launch)]
-fn forward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, output: &mut View<f32>,
-    #[comptime] reverse: bool) {
+fn forward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>, output: &mut View<f32>, #[comptime] reverse: bool) {
     let index = ABSOLUTE_POS as usize;
     let states = message.shape(2);
     let queries = message.shape(1);
@@ -54,28 +92,61 @@ fn forward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f
     let state = index % states;
     let q = (index / states) % queries;
     let b = index / (states * queries);
-    let mut maximum = f32::cast_from(f32::NEG_INFINITY);
-    for input in 0..states {
-        let value = score(message, emission, transition, b, q, input, state, reverse);
-        // A NaN must stay nonfinite, even if every other score is -infinity.
-        if value.is_nan() || value > maximum { maximum = value; }
-    }
-    let mut result = f32::cast_from(f32::NEG_INFINITY);
-    // An impossible row has no softmax or VJP support; never evaluate -inf - -inf.
-    if maximum != f32::NEG_INFINITY {
-        let mut total = 0.0f32;
-        for input in 0..states {
-            total += (score(message, emission, transition, b, q, input, state, reverse) - maximum).exp();
-        }
-        result = maximum + total.ln();
+    let stats = statistics(message, emission, transition, transition_low, normalizer_high, normalizer_low, b, q, state, reverse);
+    let mut high = f32::cast_from(f32::NEG_INFINITY);
+    let mut low = 0.0f32;
+    if stats.high != f32::NEG_INFINITY {
+        let result = add_pair(LogPair { high: stats.high, low: stats.low }, LogPair { high: stats.sum.ln(), low: 0.0f32 });
+        high = result.high;
+        low = result.low;
     }
     let destination = b * output.stride(0) + q * output.stride(1) + state * output.stride(2);
-    output[destination] = result;
+    let residual = destination + output.stride(3);
+    output[destination] = high;
+    output[residual] = low;
 }
-
 #[cube(launch)]
-fn backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, output: &View<f32>,
-    grad: &View<f32>, input_gradient: &mut View<f32>, transition_gradient: &mut View<f32>,
+fn normalization_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>, output: &mut View<f32>, #[comptime] reverse: bool) {
+    let index = ABSOLUTE_POS as usize;
+    let states = message.shape(2);
+    let queries = message.shape(1);
+    if index >= message.shape(0) * queries * states { terminate!(); }
+    let state = index % states;
+    let q = (index / states) % queries;
+    let b = index / (states * queries);
+    let stats = statistics(message, emission, transition, transition_low, normalizer_high, normalizer_low, b, q, state, reverse);
+    let mut inverse = 0.0f32;
+    if stats.high != f32::NEG_INFINITY { inverse = 1.0f32 / stats.sum; }
+    let destination = b * output.stride(0) + q * output.stride(1) + state * output.stride(2);
+    let residual = destination + output.stride(3);
+    let inverse_index = destination + 2 * output.stride(3);
+    output[destination] = stats.high;
+    output[residual] = stats.low;
+    output[inverse_index] = inverse;
+}
+#[cube]
+fn adjoint(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>, stats: &View<f32>, grad: &View<f32>,
+    b: usize, q: usize, input: usize, state: usize, #[comptime] reverse: bool) -> f32 {
+    let index = b * stats.stride(0) + q * stats.stride(1) + state * stats.stride(2);
+    let high = stats[index];
+    let mut result = 0.0f32;
+    if high != f32::NEG_INFINITY {
+        let low = stats[index + stats.stride(3)];
+        let inverse = stats[index + 2 * stats.stride(3)];
+        let value = score(message, emission, transition, transition_low, normalizer_high, normalizer_low, b, q, input, state, reverse);
+        // High is a coordinate offset; the low output carries the full scalar
+        // adjoint. All supported consumers use both coordinates together.
+        let upstream = grad[b * grad.stride(0) + q * grad.stride(1) + state * grad.stride(2) + grad.stride(3)];
+        result = ((value.high - high) + (value.low - low)).exp() * inverse * upstream;
+    }
+    result
+}
+#[cube(launch)]
+fn backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>, stats: &View<f32>, grad: &View<f32>,
+    input_gradient: &mut View<f32>, transition_gradient: &mut View<f32>,
     #[comptime] reverse: bool, #[comptime] input_grad: bool, #[comptime] transition_grad: bool) {
     let index = ABSOLUTE_POS as usize;
     let states = message.shape(2);
@@ -84,37 +155,44 @@ fn backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<
     let input = index % states;
     let q = (index / states) % queries;
     let b = index / (states * queries);
-    let m = message[b * message.stride(0) + q * message.stride(1) + input * message.stride(2)];
-    let e = emission[b * emission.stride(0) + q * emission.stride(1) + input * emission.stride(2)];
-    let combined = if comptime!(reverse) { e + m } else { m + e };
-    let transition_base = b * transition.stride(0) + q * transition.stride(1);
     let mut total = 0.0f32;
     for state in 0..states {
-        let normalizer = output[b * output.stride(0) + q * output.stride(1) + state * output.stride(2)];
-        let mut value = 0.0f32;
-        if normalizer != f32::NEG_INFINITY {
-            let term = if comptime!(reverse) {
-                transition[transition_base + state * transition.stride(2) + input * transition.stride(3)] + combined
-            } else {
-                combined + transition[transition_base + input * transition.stride(2) + state * transition.stride(3)]
-            };
-            value = (term - normalizer).exp() * grad[b * grad.stride(0) + q * grad.stride(1) + state * grad.stride(2)];
-        }
+        let value = adjoint(message, emission, transition, transition_low, normalizer_high, normalizer_low, stats, grad, b, q, input, state, reverse);
         if comptime!(input_grad) { total += value; }
         if comptime!(transition_grad) {
-            let base = b * transition_gradient.stride(0) + q * transition_gradient.stride(1);
-            let destination = if comptime!(reverse) {
-                base + state * transition_gradient.stride(2) + input * transition_gradient.stride(3)
-            } else {
-                base + input * transition_gradient.stride(2) + state * transition_gradient.stride(3)
-            };
+            let row = if comptime!(reverse) {state} else {input};
+            let column = if comptime!(reverse) {input} else {state};
+            let destination = b * transition_gradient.stride(0) + q * transition_gradient.stride(1)
+                + row * transition_gradient.stride(2) + column * transition_gradient.stride(3);
             transition_gradient[destination] = value;
         }
     }
     if comptime!(input_grad) {
         let destination = b * input_gradient.stride(0) + q * input_gradient.stride(1) + input * input_gradient.stride(2);
+        let residual = destination + input_gradient.stride(3);
         input_gradient[destination] = total;
+        input_gradient[residual] = total;
     }
+}
+#[cube(launch)]
+fn normalizer_backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>, stats: &View<f32>, grad: &View<f32>,
+    output: &mut View<f32>, #[comptime] reverse: bool) {
+    let index = ABSOLUTE_POS as usize;
+    let states = message.shape(2);
+    let queries = message.shape(1);
+    if index >= message.shape(0) * queries * states { terminate!(); }
+    let row = index % states;
+    let q = (index / states) % queries;
+    let b = index / (states * queries);
+    let mut total = 0.0f32;
+    for column in 0..states {
+        let input = if comptime!(reverse) {column} else {row};
+        let state = if comptime!(reverse) {row} else {column};
+        total -= adjoint(message, emission, transition, transition_low, normalizer_high, normalizer_low, stats, grad, b, q, input, state, reverse);
+    }
+    let destination = b * output.stride(0) + q * output.stride(1) + row * output.stride(2);
+    output[destination] = total;
 }
 
 fn dispatch(client: &Client, elements: usize) -> CubeCount {
@@ -125,100 +203,123 @@ fn dispatch(client: &Client, elements: usize) -> CubeCount {
     assert!(y <= max_y as usize, "circuit message dispatch exceeds device workgroup limits");
     CubeCount::Static(x as u32, y as u32, 1)
 }
-
 impl CircuitMessageOps for CubeBackend {
-    fn circuit_message(message: CubeTensor, emission: CubeTensor, transition: CubeTensor, reverse: bool) -> CubeTensor {
+    fn circuit_message(message: CubeTensor, emission: CubeTensor, transition: CubeTensor, transition_low: CubeTensor,
+        normalizer_high: CubeTensor, normalizer_low: CubeTensor, reverse: bool) -> CubeTensor {
         let output = Self::float_empty(message.shape(), &message.device, DType::F32.into());
-        let elements = message.shape().num_elements();
+        let elements = message.shape().num_elements() / 2;
         if elements > 0 {
             let client = message.client.clone();
             forward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
-                message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(), output.clone().into_tensor_arg(), reverse);
+                message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(), transition_low.into_tensor_arg(),
+                normalizer_high.into_tensor_arg(), normalizer_low.into_tensor_arg(), output.clone().into_tensor_arg(), reverse);
         }
         output
     }
-    fn circuit_message_backward(message: CubeTensor, emission: CubeTensor, transition: CubeTensor,
-        output: CubeTensor, grad: CubeTensor, reverse: bool, input_grad: bool, transition_grad: bool) -> (CubeTensor, CubeTensor) {
-        let dx = Self::float_empty(if input_grad { message.shape() } else { Shape::new([0]) }, &message.device, DType::F32.into());
-        let dt = Self::float_empty(if transition_grad { transition.shape() } else { Shape::new([0]) }, &message.device, DType::F32.into());
-        let elements = message.shape().num_elements();
-        if elements > 0 && (input_grad || transition_grad) {
+    fn circuit_message_backward(message: CubeTensor, emission: CubeTensor, transition: CubeTensor, transition_low: CubeTensor,
+        normalizer_high: CubeTensor, normalizer_low: CubeTensor, grad: CubeTensor,
+        reverse: bool, input_grad: bool, transition_grad: bool, normalizer_grad: bool) -> (CubeTensor, CubeTensor, CubeTensor) {
+        let dx = Self::float_empty(if input_grad {message.shape()} else {Shape::new([0])}, &message.device, DType::F32.into());
+        let dt = Self::float_empty(if transition_grad {transition.shape()} else {Shape::new([0])}, &message.device, DType::F32.into());
+        let dn = Self::float_empty(if normalizer_grad {normalizer_high.shape()} else {Shape::new([0])}, &message.device, DType::F32.into());
+        let elements = message.shape().num_elements() / 2;
+        if elements > 0 && (input_grad || transition_grad || normalizer_grad) {
             let client = message.client.clone();
-            backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
-                message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(),
-                output.into_tensor_arg(), grad.into_tensor_arg(), dx.clone().into_tensor_arg(), dt.clone().into_tensor_arg(),
-                reverse, input_grad, transition_grad);
+            let shape = message.shape();
+            let stats = Self::float_empty(Shape::new([shape[0],shape[1],shape[2],3]), &message.device, DType::F32.into());
+            normalization_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
+                normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(), reverse);
+            if input_grad || transition_grad {
+                backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                    message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
+                    normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(),
+                    grad.clone().into_tensor_arg(), dx.clone().into_tensor_arg(), dt.clone().into_tensor_arg(), reverse, input_grad, transition_grad);
+            }
+            if normalizer_grad {
+                normalizer_backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                    message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(), transition_low.into_tensor_arg(),
+                    normalizer_high.into_tensor_arg(), normalizer_low.into_tensor_arg(), stats.into_tensor_arg(),
+                    grad.into_tensor_arg(), dn.clone().into_tensor_arg(), reverse);
+            }
         }
-        (dx, dt)
+        (dx, dt, dn)
     }
 }
 
 #[derive(Clone, Debug)]
 struct BackwardState<B: Backend> {
-    message: B::FloatTensorPrimitive,
-    emission: B::FloatTensorPrimitive,
-    transition: B::FloatTensorPrimitive,
-    output: B::FloatTensorPrimitive,
-    reverse: bool,
+    message:B::FloatTensorPrimitive, emission:B::FloatTensorPrimitive, transition:B::FloatTensorPrimitive, transition_low:B::FloatTensorPrimitive,
+    normalizer_high:B::FloatTensorPrimitive, normalizer_low:B::FloatTensorPrimitive, reverse:bool,
 }
 impl<B: Backend + CircuitMessageOps, C: CheckpointStrategy> CircuitMessageOps for Autodiff<B, C> {
-    fn circuit_message(message: FloatTensor<Self>, emission: FloatTensor<Self>, transition: FloatTensor<Self>, reverse: bool) -> FloatTensor<Self> {
+    fn circuit_message(message:FloatTensor<Self>, emission:FloatTensor<Self>, transition:FloatTensor<Self>, transition_low:FloatTensor<Self>,
+        normalizer_high:FloatTensor<Self>, normalizer_low:FloatTensor<Self>, reverse:bool) -> FloatTensor<Self> {
         #[derive(Debug)] struct MessageBackward;
-        impl<B: Backend + CircuitMessageOps> Backward<B, 3> for MessageBackward {
-            type State = BackwardState<B>;
-            fn backward(self, ops: Ops<Self::State, 3>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
-                let [nm, ne, nt] = ops.parents;
-                let grad = grads.consume::<B>(&ops.node);
-                let BackwardState { message, emission, transition, output, reverse } = ops.state;
-                let (dx, dt) = B::circuit_message_backward(message, emission, transition, output, grad,
-                    reverse, nm.is_some() || ne.is_some(), nt.is_some());
-                match (nm, ne) {
-                    (Some(m), Some(e)) => { grads.register::<B>(m.id, dx.clone()); grads.register::<B>(e.id, dx); }
-                    (Some(n), None) | (None, Some(n)) => grads.register::<B>(n.id, dx),
-                    (None, None) => {},
-                }
-                if let Some(n) = nt { grads.register::<B>(n.id, dt); }
+        impl<B:Backend + CircuitMessageOps> Backward<B,6> for MessageBackward {
+            type State=BackwardState<B>;
+            fn backward(self,ops:Ops<Self::State,6>,grads:&mut Gradients,_checkpointer:&mut Checkpointer) {
+                let [nm,ne,nt,nt_low,nh,nl]=ops.parents;
+                let grad=grads.consume::<B>(&ops.node);
+                let BackwardState{message,emission,transition,transition_low,normalizer_high,normalizer_low,reverse}=ops.state;
+                let (dx,dt,dn)=B::circuit_message_backward(message,emission,transition,transition_low,normalizer_high,normalizer_low,grad,
+                    reverse,nm.is_some()||ne.is_some(),nt.is_some()||nt_low.is_some(),nh.is_some()||nl.is_some());
+                for node in [nm,ne].into_iter().flatten() {grads.register::<B>(node.id,dx.clone());}
+                for node in [nt,nt_low].into_iter().flatten() {grads.register::<B>(node.id,dt.clone());}
+                for node in [nh,nl].into_iter().flatten() {grads.register::<B>(node.id,dn.clone());}
             }
         }
-        let nodes = [message.node(), emission.node(), transition.node()];
-        let (message, emission, transition) = (message.into_primitive(), emission.into_primitive(), transition.into_primitive());
-        let output = B::circuit_message(message.clone(), emission.clone(), transition.clone(), reverse);
+        let nodes=[message.node(),emission.node(),transition.node(),transition_low.node(),normalizer_high.node(),normalizer_low.node()];
+        let (message,emission,transition,transition_low,normalizer_high,normalizer_low)=
+            (message.into_primitive(),emission.into_primitive(),transition.into_primitive(),transition_low.into_primitive(),normalizer_high.into_primitive(),normalizer_low.into_primitive());
+        let output=B::circuit_message(message.clone(),emission.clone(),transition.clone(),transition_low.clone(),normalizer_high.clone(),normalizer_low.clone(),reverse);
         match MessageBackward.prepare::<C>(nodes).compute_bound().stateful() {
-            OpsKind::Tracked(prep) => prep.finish(BackwardState { message, emission, transition, output: output.clone(), reverse }, output),
-            OpsKind::UnTracked(prep) => prep.finish(output),
+            OpsKind::Tracked(prep)=>prep.finish(BackwardState{message,emission,transition,transition_low,normalizer_high,normalizer_low,reverse},output),
+            OpsKind::UnTracked(prep)=>prep.finish(output),
         }
     }
-    fn circuit_message_backward(message: FloatTensor<Self>, emission: FloatTensor<Self>, transition: FloatTensor<Self>,
-        output: FloatTensor<Self>, grad: FloatTensor<Self>, reverse: bool, input_grad: bool, transition_grad: bool) -> (FloatTensor<Self>, FloatTensor<Self>) {
-        let (dx, dt) = B::circuit_message_backward(Self::inner(message), Self::inner(emission), Self::inner(transition),
-            Self::inner(output), Self::inner(grad), reverse, input_grad, transition_grad);
-        (Self::from_inner(dx), Self::from_inner(dt))
+    fn circuit_message_backward(message:FloatTensor<Self>,emission:FloatTensor<Self>,transition:FloatTensor<Self>,transition_low:FloatTensor<Self>,
+        normalizer_high:FloatTensor<Self>,normalizer_low:FloatTensor<Self>,grad:FloatTensor<Self>,reverse:bool,
+        input_grad:bool,transition_grad:bool,normalizer_grad:bool)->(FloatTensor<Self>,FloatTensor<Self>,FloatTensor<Self>) {
+        let (dx,dt,dn)=B::circuit_message_backward(Self::inner(message),Self::inner(emission),Self::inner(transition),Self::inner(transition_low),
+            Self::inner(normalizer_high),Self::inner(normalizer_low),Self::inner(grad),reverse,input_grad,transition_grad,normalizer_grad);
+        (Self::from_inner(dx),Self::from_inner(dt),Self::from_inner(dn))
     }
 }
 
-/// Forward: `out[j] = logsumexp_i((message[i] + emission[i]) + T[i,j])`.
-/// Reverse: `out[i] = logsumexp_j(T[i,j] + (emission[j] + message[j]))`.
-/// Inputs retain their own strides, including broadcast, sliced and transposed views.
-pub(crate) fn message_step(message: Tensor<3>, emission: Tensor<3>, transition: Tensor<4>, reverse: bool) -> Tensor<3> {
-    let [batch, queries, states] = message.dims();
-    assert!(states > 0);
-    assert_eq!(emission.dims(), [batch, queries, states]);
-    assert_eq!(transition.dims(), [batch, queries, states, states]);
-    for value in [&message, &emission] { assert_eq!(value.dtype(), DType::F32, "circuit messages require FP32"); }
-    assert_eq!(transition.dtype(), DType::F32, "circuit transitions require FP32");
-    // Keep the existing independent tensor-math path only for the non-GPU oracle backend.
-    #[cfg(any(test, feature = "cpu-oracle"))]
-    if message.clone().inner().device() == burn::tensor::Device::ndarray() {
-        if batch * queries == 0 { return message; }
-        let (scores, axis) = if reverse {
-            (transition + (emission + message).unsqueeze_dim::<4>(2).expand([batch, queries, states, states]), 3)
-        } else {
-            ((message + emission).unsqueeze_dim::<4>(3).expand([batch, queries, states, states]) + transition, 2)
-        };
-        return crate::joint_circuit::logsumexp(scores, axis).reshape([batch, queries, states]);
+pub(crate) fn message_step_split(message:LogValue<3>,emission:LogValue<3>,transition:LogValue<4>,
+    normalizer:LogValue<4>,reverse:bool)->LogValue<3> {
+    let [batch,queries,states]=message.dims();
+    assert!(states>0);
+    assert_eq!(emission.dims(),[batch,queries,states]);
+    assert_eq!(transition.dims(),[batch,queries,states,states]);
+    assert_eq!(normalizer.dims(),[batch,queries,states,1]);
+    for value in [&message.high,&message.low,&emission.high,&emission.low] {assert_eq!(value.dtype(),DType::F32);}
+    for value in [&transition.high,&transition.low,&normalizer.high,&normalizer.low] {assert_eq!(value.dtype(),DType::F32);}
+    if batch*queries==0 {return message;}
+    #[cfg(any(test,feature="cpu-oracle"))]
+    if message.high.clone().inner().device()==burn::tensor::Device::ndarray() {
+        let combined=message+emission;
+        let axis=if reverse {3}else{2};
+        let (high,low)=if reverse {
+            (combined.high.unsqueeze_dim::<4>(2),combined.low.unsqueeze_dim::<4>(2))
+        }else{(combined.high.unsqueeze_dim::<4>(3),combined.low.unsqueeze_dim::<4>(3))};
+        let combined=LogValue::new(high.expand([batch,queries,states,states]),low.expand([batch,queries,states,states]));
+        return (combined+transition-normalizer).logsumexp(axis).reshape([batch,queries,states]);
     }
-    Tensor::from_dispatch(<burn::backend::Dispatch as CircuitMessageOps>::circuit_message(
-        message.into_dispatch(), emission.into_dispatch(), transition.into_dispatch(), reverse))
+    let output=<burn::backend::Dispatch as CircuitMessageOps>::circuit_message(
+        message.packed().into_dispatch(),emission.packed().into_dispatch(),transition.high.into_dispatch(),transition.low.into_dispatch(),
+        normalizer.high.into_dispatch(),normalizer.low.into_dispatch(),reverse);
+    LogValue::from_packed(Tensor::from_dispatch(output))
+}
+
+/// Scalar interface for direct operator consumers/oracles. Internal circuit
+/// chains retain both coordinates with `message_step_split` instead.
+#[cfg(test)]
+pub(crate) fn message_step(message:Tensor<3>,emission:Tensor<3>,transition:Tensor<4>,reverse:bool)->Tensor<3> {
+    let [batch,queries,states]=message.dims();
+    let normalizer=LogValue::from_tensor(Tensor::zeros([batch,queries,states,1],&message.device()));
+    message_step_split(LogValue::from_tensor(message),LogValue::from_tensor(emission),LogValue::from_tensor(transition),normalizer,reverse).value()
 }
 
 #[cfg(test)]
@@ -329,15 +430,24 @@ mod tests {
         // Direct VJP additionally exercises a strided upstream gradient, not a materialized
         // multiplication gradient. Unrequested outputs must have zero elements.
         if message.clone().inner().device() != Device::ndarray() {
+            let [batch,queries,states]=message.dims();
+            let zero=Tensor::<4>::zeros([1,1,1,1],device);
+            let norm=zero.clone().expand([batch,queries,states,1]);
+            let grad=cotangent.clone().inner().unsqueeze_dim::<4>(3).expand([batch,queries,states,2]);
             for (input_grad, transition_grad) in [(true, true), (true, false), (false, true)] {
-                let (actual_dx, actual_dt) = <burn::backend::Dispatch as CircuitMessageOps>::circuit_message_backward(
-                    message.clone().inner().into_dispatch(), emission.clone().inner().into_dispatch(),
-                    transition.clone().inner().into_dispatch(), output.clone().inner().into_dispatch(),
-                    cotangent.clone().inner().into_dispatch(), reverse, input_grad, transition_grad);
-                if input_grad { close(&host(&Tensor::<3>::from_dispatch(actual_dx)), &dx); }
-                else { assert_eq!(actual_dx.shape().num_elements(), 0); }
-                if transition_grad { close(&host(&Tensor::<4>::from_dispatch(actual_dt)), &dt); }
-                else { assert_eq!(actual_dt.shape().num_elements(), 0); }
+                let (actual_dx, actual_dt, actual_dn) = <burn::backend::Dispatch as CircuitMessageOps>::circuit_message_backward(
+                    LogValue::from_tensor(message.clone().inner()).packed().into_dispatch(),
+                    LogValue::from_tensor(emission.clone().inner()).packed().into_dispatch(),
+                    transition.clone().inner().into_dispatch(),zero.clone().expand(transition.dims()).into_dispatch(),
+                    norm.clone().into_dispatch(),norm.clone().into_dispatch(),grad.clone().into_dispatch(),
+                    reverse,input_grad,transition_grad,false);
+                if input_grad {
+                    let actual=LogValue::from_packed(Tensor::<4>::from_dispatch(actual_dx));
+                    close(&host(&actual.high),&dx);close(&host(&actual.low),&dx);
+                } else {assert_eq!(actual_dx.shape().num_elements(),0);}
+                if transition_grad {close(&host(&Tensor::<4>::from_dispatch(actual_dt)),&dt);}
+                else {assert_eq!(actual_dt.shape().num_elements(),0);}
+                assert_eq!(actual_dn.shape().num_elements(),0);
             }
         }
         let detached = message_step(message.inner(), emission.inner(), transition.inner(), reverse);
@@ -419,6 +529,31 @@ mod tests {
             assert!(host(&e.grad(&gradients).unwrap()).iter().all(|v| v.is_nan()));
             assert!(host(&t.grad(&gradients).unwrap()).iter().all(|v| v.is_nan()));
         }}}
+    }
+    fn large_common_score_case(device: &Device) {
+        for reverse in [false, true] {
+            let message = view3(vec![1.0e8, 1.0e8], [1, 1, 2], 1, device).require_grad();
+            let emission = view3(vec![0.0; 2], [1, 1, 2], 1, device).require_grad();
+            let transition = view4(vec![0.0; 4], [1, 1, 2, 2], 1, device).require_grad();
+            let output = message_step(message.clone(), emission.clone(), transition.clone(), reverse);
+            let upstream = view3(vec![1.0, 0.0], [1, 1, 2], 1, device);
+            let gradients = (output * upstream).sum().backward();
+            close(&host(&message.grad(&gradients).unwrap()), &[0.5, 0.5]);
+            close(&host(&emission.grad(&gradients).unwrap()), &[0.5, 0.5]);
+            close(&host(&transition.grad(&gradients).unwrap()),
+                if reverse { &[0.5, 0.5, 0.0, 0.0] } else { &[0.5, 0.0, 0.5, 0.0] });
+        }
+    }
+
+    #[test]
+    fn circuit_message_large_common_score_vjp_cpu() {
+        large_common_score_case(&Device::ndarray().autodiff());
+    }
+    #[test]
+    #[ignore = "GPU backend; requires DRE_TEST_GPU=1"]
+    fn circuit_message_large_common_score_vjp_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        large_common_score_case(&dre_core::gpu_device().autodiff());
     }
     #[test]
     fn circuit_message_fp64_forward_full_vjp_strides_support_and_empty_cpu() {

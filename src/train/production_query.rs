@@ -401,6 +401,7 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         buffers.push(cache.evidence_end_keys.clone());
     });
     let mut shared_context:Option<SourcePointerContext>=None;
+    let mut action_records=Vec::new();let mut trajectory_returns=BTreeMap::new();
     for provided in [false,true] {
         let plan=if provided {&provided_plan} else {&source_plan};
         if plan.slot_count()==0 {continue;}
@@ -579,8 +580,8 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
         for index in 0..4 {result.head_known[index]+=heads.known[index];result.head_positive[index]+=heads.positive[index];}
         result.supervised+=heads.known.iter().sum::<usize>();
         let action_documents=documents.iter().filter(|document|document.provided==provided).collect::<Vec<_>>();
-        let returns=source_trajectory_returns(config,examples,&action_documents,plan,&context,&observed,&refinement.commit);
-        add_action_loss(&mut result,&refinement,&returns,config,logical_documents);
+        trajectory_returns.extend(source_trajectory_returns(config,examples,&action_documents,plan,&context,&observed,&refinement.commit));
+        action_records.extend(refinement.rounds.iter().map(|round|round.actions.clone()));
         let loss_profile=profile::begin("joint_query_losses",mode_context);
         let objective=model.denoiser.joint_query_batch_loss(refinement,&context,&targets,&loss_documents,
             &config.schedule(),&mut rngs,SOURCE_BOUNDARY_LOSS_CHUNK);
@@ -600,16 +601,16 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
             profile::finish(energy_profile,|buffers|buffers.push(result.energy.clone()));
         }
     }
+    add_action_loss(&mut result,&action_records,&trajectory_returns,config,logical_documents);
     result.total=result.joint_nll.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
         +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
         +result.refinement_action.clone()+result.refinement_baseline.clone();
     Ok(result)
 }
 
-fn add_action_loss(result:&mut JointObjective,refinement:&dre_relations::training::query_chain::QueryRefinement,
+fn add_action_loss(result:&mut JointObjective,records:&[dre_relations::refinement_action::ActionRecord],
     returns:&BTreeMap<(usize,usize),f64>,config:&RelationExtractorConfig,logical_documents:usize) {
-    let records=refinement.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
-    let loss=dre_relations::refinement_action::loss_with_returns(&records,returns,
+    let loss=dre_relations::refinement_action::loss_with_returns(records,returns,&BTreeMap::new(),config.denoiser.refinement_steps,
         config.train.refinement_compute_weight,config.train.refinement_baseline_loss_weight,&result.total.device());
     let weight=config.train.refinement_action_loss_weight/logical_documents.max(1) as f64;
     result.refinement_action=result.refinement_action.clone()+loss.policy*weight;
@@ -618,9 +619,11 @@ fn add_action_loss(result:&mut JointObjective,refinement:&dre_relations::trainin
     result.refinement_returns.extend(loss.return_components);
 }
 
-/// Detached native candidate F1 on the induced trajectory. The denominator includes
-/// every released positive, even when its mention never entered the selected bank.
-/// Unrated pairs and ambiguous aliases contribute neither negative reward nor FP.
+
+/// Detached source-known candidate-quality surrogate on the induced trajectory, before output heads.
+/// Known assertions share one semantic triple set; exhaustive unmatched spans add separate penalties.
+/// Every released positive remains in the denominator, including gold absent from the selected bank.
+/// Partial-source unrated pairs and ambiguous predicted aliases are unknown, never negatives.
 fn source_trajectory_returns(config:&RelationExtractorConfig,examples:&[ProductionExample],documents:&[&PackedDocument],
     plan:&SlotPlan,context:&SourcePointerContext,observed:&[[Option<PointerEndpoint>;4]],
     commit:&dre_relations::commitment::CommitState)->BTreeMap<(usize,usize),f64> {
@@ -635,7 +638,7 @@ fn source_trajectory_returns(config:&RelationExtractorConfig,examples:&[Producti
             let label=config.ontology.labels.iter().position(|label|label==&relation.label)?;
             (label!=config.no_relation_label()).then_some(head_targets::GoldTriple {subject:relation.subject,object:relation.object,label})
         }).collect::<BTreeSet<_>>();
-        let mut true_positive=BTreeSet::new();let mut false_positive=BTreeSet::new();
+        let mut predicted=BTreeSet::new();let mut unmatched_exhaustive=BTreeSet::new();
         let mut rated=example.record.source=="redocred"||!example.record.relations.is_empty();
         for query in document.queries.clone() {
             let flat=document.row*q+query;if !known[flat*5] {continue;}
@@ -645,17 +648,31 @@ fn source_trajectory_returns(config:&RelationExtractorConfig,examples:&[Producti
                     token:values[flat*5+field+1] as usize,byte_offset:bytes[flat*4+field] as usize}));
                 context.coherent_span(document.row,query,endpoint(2*role)?,endpoint(2*role+1)?)
             };
-            let subject=span(0);let object=span(1);
-            let target=head_targets::fact_target(&example.record,config,&example.output_schema,label,subject,object,None);
-            match target.value {
-                Some(true)=>{rated=true;if let Some(gold)=target.gold {true_positive.insert(gold);}},
-                Some(false)=>{rated=true;false_positive.insert((subject,object,label));},
-                None=>{},
+            let (subject,object)=if document.provided {(None,None)}else{(span(0),span(1))};
+            let identities=if document.provided {
+                let slot=&plan.rows()[document.row][query];
+                (head_targets::EntityIdentity::Known(slot.subject),head_targets::EntityIdentity::Known(slot.object))
+            }else{
+                (head_targets::entity_identity(&example.record,subject.into_iter()),
+                    head_targets::entity_identity(&example.record,object.into_iter()))
+            };
+            let target=head_targets::fact_target_for_identities(&example.record,config,&example.output_schema,label,
+                identities.0,identities.1,None);
+            if target.value.is_some() {
+                rated=true;
+                if let (Some(subject),Some(object))=(identities.0.known(),identities.1.known()) {
+                    predicted.insert(head_targets::GoldTriple {subject,object,label});
+                }else{
+                    // Only exhaustive, non-ambiguous missing identities reach this branch. This
+                    // additional source-span penalty is deliberately not a native triple-set FP.
+                    unmatched_exhaustive.insert((subject,object,label));
+                }
             }
         }
         if rated {
-            let denominator=gold.len()+true_positive.len()+false_positive.len();
-            let value=if denominator==0 {1.0}else{2.0*true_positive.len() as f64/denominator as f64};
+            let true_positive=predicted.intersection(&gold).count();
+            let denominator=gold.len()+predicted.len()+unmatched_exhaustive.len();
+            let value=if denominator==0 {1.0}else{2.0*true_positive as f64/denominator as f64};
             returns.insert((document.row,document.document),value);
         }
     }
