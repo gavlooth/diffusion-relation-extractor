@@ -137,7 +137,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
     // could hide a fusion, reduction, or input-ownership error.
     let prepared=prepare_head_batch(&extractor.model,&extractor.config,&plan,&domains,&pairs,&context,last,&terminal.circuit,&terminal.supplied,
         &candidates,&boundary,&documents,Some(&provided),None,Some(&episode.commit)).unwrap();
-    let uninterrupted=decide_outputs(&extractor.model,&extractor.config,&plan,&context,&candidates,&prepared,false);
+    let uninterrupted=decide_outputs(&extractor.model,&extractor.config,&context,&candidates,&prepared,false);
     let after_terminal=host(&prepared.fact.relation_probabilities);
     let terminal_raw=host(&terminal.circuit.relation_given_spans(&terminal.supplied));let relations=extractor.config.ontology.labels.len();
     let cached_relation_logits=host(&last.annotations.relation);
@@ -197,7 +197,7 @@ fn exp004_native_relation_probability_integrity_gpu(){
     eprintln!("{}",tensor_summary("staged_independent_fact_forward","fact.logits",&fact_logits));
     let fact_probabilities=burn::tensor::activation::sigmoid(fact_logits);
     eprintln!("{}",tensor_summary("staged_independent_fact_forward","fact.sigmoid",&fact_probabilities));
-    let staged_result=decide_outputs(&extractor.model,&extractor.config,&plan,&context,&candidates,&staged,false);
+    let staged_result=decide_outputs(&extractor.model,&extractor.config,&context,&candidates,&staged,false);
     if let Ok(output)=&staged_result{
         summaries.push(summarize("staged_after_fact_host_capture",&output.relation_probabilities,&raw,&staged.query_indices,relations));
     }
