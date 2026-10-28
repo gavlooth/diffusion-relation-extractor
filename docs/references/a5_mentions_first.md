@@ -1,8 +1,8 @@
 # A5 Codpula: mentions first, encoder growth and ten calls
 
-## Prepared v9 policy and historical v6 evidence
+## Experimental v9 training and historical v6 evidence
 
-The corrected target, prepared but not launched, is
+The current experimental training policy, not deployed, is
 `multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9`,
 `learned_output_heads_v9`, posterior policy version14. It keeps the encoder/K64
 circuit and replaces fixed selection with explicit schema domains, learned
@@ -10,9 +10,10 @@ component/alias utilities, learned document layout/query commitment actions,
 compatible group admission and learned representative utility. The exact circuit
 and sampler remain; the selection decoder is an explicit paper adaptation.
 
-The experimental v8 service and monitors are unchanged while v9 is prepared.
-Focused verification and measured quality gates are still pending; neither this
-correction nor historical v8 checks establish a quality gain or deployment readiness.
+Experimental v9 retraining has launched after focused CPU and CUDA mechanisms passed.
+The preceding v8 experiment stopped after an empty-assertion broadcast failure;
+v9 preserves empty selected-label features instead. Native-54 and held-out quality
+remain unproven; neither code changes nor mechanism checks establish deployment readiness.
 An explicit immutable v6 step-9450 import is the only fresh entry; native v8/v7
 resume is rejected. Import preserves compatible tensor values/IDs/Adam state,
 zero-expands Fact inputs and moments, and initializes new selection modules with

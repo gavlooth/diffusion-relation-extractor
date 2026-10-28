@@ -24,8 +24,9 @@ This planning update does not change the running training service, token budget,
 checkpoint policy or physical eight-document limit. The replacement is one
 explicitly versioned model-policy continuation, not a silent change to this run.
 
-**28 October expected-return correction:** experimental v8 remains running unchanged.
-Prepared v9 is not launched and has no measured quality/deployment claim. It retains
+**28 October expected-return correction:** experimental v9 retraining has launched
+from the immutable v6 step-9450 import after focused CPU and CUDA checks passed.
+Native-54 and held-out quality remain unproven; there is no deployment approval. It retains
 the current architecture, tensor layouts, learned stopping, detached action inputs,
 unknown-label masks, source-rated document-F1 return and compute coefficient 0.01.
 The only objective change is the complete eligible trajectory policy-score sum
@@ -45,8 +46,8 @@ the source remains immutable and the existing zero-expansion/import rules are un
 Production preparation retains training max-documents8, not diagnostic max-documents1.
 The corrected diagnostic label is `detached_policy_sum_document_baseline_mean`;
 `original_attached_sum` remains the historical attached, summed-baseline control.
-Parent integration owns focused verification, checkpoint-safe transition and launch;
-this preparation does not touch the live service.
+Focused mechanism verification preceded the approved experimental training launch.
+Native-54 and held-out quality gates remain pending; this is not a production deployment.
 
 ### 0.1 Non-negotiable decision rules
 
@@ -370,11 +371,11 @@ backpropagation through an argmax is not sufficient. The objective combines
 source-valid extraction quality with measured execution cost. Its compute-cost
 weight is a declared training choice, not a validation-tuned acceptance threshold.
 
-For the prepared v9 estimator, let `E_d` be document d's executed, eligible
+For the v9 estimator, let `E_d` be document d's executed, eligible
 non-cap decisions and `R_d` its unchanged detached terminal return. Policy loss is
 `-(refinement_action_loss_weight / D) Σ_d Σ_{t∈E_d} log π(a_t|s_t) stopgrad(R_d-b(s_t))`.
 Baseline loss alone is
-`(refinement_baseline_loss_weight / D) Σ_d mean_{t∈E_d}(b(s_t)-stopgrad(R_d))²`,
+`(refinement_action_loss_weight * refinement_baseline_loss_weight / D) Σ_d mean_{t∈E_d}(b(s_t)-stopgrad(R_d))²`,
 with zero contribution for an empty eligible set. Forced-at-cap actions are excluded.
 Inputs stay detached and no new gradient path reaches the encoder/circuit outside
 the action module. Require finite-trajectory expected-return and equal-return

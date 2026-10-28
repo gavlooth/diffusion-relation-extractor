@@ -16,10 +16,10 @@ resource limit.
 
 Primary source: Shao et al., *Learning to Couple: Context-Adaptive Joint Denoising for Diffusion Language Models*, [arXiv:2610.25723v1](https://arxiv.org/html/2610.25723): [§3 Eq. 7](https://arxiv.org/html/2610.25723#S3.E7), [§4 Eqs. 10–11](https://arxiv.org/html/2610.25723#S4.E10), [§5 Eq. 12](https://arxiv.org/html/2610.25723#S5.E12), [Appendix D.1 Eq. 16](https://arxiv.org/html/2610.25723#A4.SS1), [Appendix E](https://arxiv.org/html/2610.25723#A5), and [shared training settings](https://arxiv.org/html/2610.25723#A1.SS1). [A5 architecture and import](a5_mentions_first.md) records the extraction-specific continuation contract. The complete remaining-deviation register is below; none is a quality or theoretical-equivalence claim.
 
-**Status:** experimental v8 is still running unchanged; corrected v9 is prepared,
-not launched. Historical v6 measurements remain historical. Focused verification
-and trained quality must be recorded separately; implementation is not deployment
-approval. V9 retains task-schema conditioning, learned phase/commit actions and
+**Status:** experimental v9 retraining has launched after focused CPU and CUDA
+mechanisms passed. Historical v6 measurements remain historical; native-54 and
+held-out quality are still unproven. This is not deployment approval.
+V9 retains task-schema conditioning, learned phase/commit actions and
 learned mention/group/representative selection. Its expected-terminal-return
 correction keeps detached action inputs and sums the complete eligible trajectory
 policy scores with the existing fixed action-loss coefficient divided by logical

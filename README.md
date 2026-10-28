@@ -32,11 +32,11 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
 
 ## Extraction and grounded outputs
 
-The prepared **v9 expected-terminal-return policy** keeps the existing encoder,
-K64 circuit, exact conditional sampler and learned stopping. The experimental v8
-trainer is still running unchanged; v9 is prepared, not launched. Its focused
-verification and quality gates remain pending. Neither implementation nor the
-historical v8 mechanism checks establish a quality gain or deployment readiness.
+The **v9 expected-terminal-return policy** keeps the existing encoder, K64 circuit,
+exact conditional sampler and learned stopping. Experimental retraining has launched
+from the immutable v6 step-9450 import after focused CPU and CUDA mechanisms passed.
+Native-54 and held-out quality gates remain pending; implementation and mechanism
+checks establish neither an extraction-quality gain nor deployment readiness.
 
 Encode once and run the query-independent mention head once. Each document learns
 whether to continue source-span refinement or form its entity bank. The bank
