@@ -79,7 +79,7 @@ fn binary_counts(targets:&KnownBinaryTargets)->(usize,usize) {
 }
 
 
-fn selection_rows(inputs:LearnedHeadInputs<'_>,prepared:&crate::learned_output::PreparedOutputHeads,active:&[f32])->Result<SelectionLossRows,String>{
+fn selection_rows(inputs:LearnedHeadInputs<'_>,prepared:&crate::learned_output::PreparedOutputHeads,active:Option<&[f32]>)->Result<SelectionLossRows,String>{
     let documents=inputs.documents.iter().map(|document|((document.row,document.document),document.example)).collect::<BTreeMap<_,_>>();
     let source=prepared.fact_rows.iter().map(|row|{
         let record=&inputs.examples[documents[&(row.row,row.document)]].record;
@@ -91,7 +91,13 @@ fn selection_rows(inputs:LearnedHeadInputs<'_>,prepared:&crate::learned_output::
     let (entities,_,_,_)=crate::learned_output::output_entity_groups(inputs.model,inputs.context,prepared,false)?;
     let entity_ids=crate::learned_output::assertion_entity_ids(prepared,&entities);
     let probabilities=inputs.model.fact_output_decider.valid().probabilities(&prepared.fact).to_data().try_to_vec_as::<f32>().map_err(|error|error.to_string())?;
-    let eligible=prepared.fact_rows.iter().map(|row|active[row.row*inputs.plan.slots_per_row()+row.query]>0.0
+    // A document contributes only on calls it actually executes. Within such a call every
+    // retained assertion competes, including a committed query beside a still-active neighbor.
+    let executed=active.map(|active|inputs.documents.iter().filter(|document|document.queries.clone()
+        .any(|query|active[document.row*inputs.plan.slots_per_row()+query]>0.0))
+        .map(|document|(document.row,document.document)).collect::<BTreeSet<_>>());
+    let eligible=prepared.fact_rows.iter().map(|row|
+        executed.as_ref().is_none_or(|documents|documents.contains(&(row.row,row.document)))
         &&prepared.relation_domains.contains(row.row,row.query,row.positive_label)).collect::<Vec<_>>();
     let accepted=probabilities.iter().map(|&probability|probability>=0.5).collect::<Vec<_>>();
     let mut result=select_outputs(&inputs.model.output_selection,&inputs.model.duplicate_fact_detector,
@@ -190,7 +196,7 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
             }
             fact_draws.push(output_row_dropout(&inputs.model.fact_output_decider.mlp,&inputs.model.fact_output_decider.output,known,&device));
         }
-        let rows=selection_rows(inputs,&prepared,&active)?;
+        let rows=selection_rows(inputs,&prepared,Some(&active))?;
         let (known,positive)=binary_counts(&rows.targets);total.known[2]+=known;total.positive[2]+=positive;
         selection_logits.extend(rows.logits);selection_targets.labels.extend(rows.targets.labels);selection_targets.weights.extend(rows.targets.weights);
         selection_owners.extend(rows.owners.into_iter().map(|(row,document)|(round,row,document)));
@@ -293,8 +299,7 @@ pub(super) fn objective(inputs:LearnedHeadInputs<'_>)->Result<LearnedHeadObjecti
     profile::finish(fact_profile,|buffers|buffers.push(fact_loss.clone()));
     head_phase("heads_fact_output",&device,a5_round,||serde_json::json!({"fact_known":fact_known}));
 
-    let active=vec![1.0;plan.batch()*plan.slots_per_row()];
-    let (duplicate_loss,duplicate_known,duplicate_positive)=selection_loss(selection_rows(inputs,&prepared,&active)?,&device);
+    let (duplicate_loss,duplicate_known,duplicate_positive)=selection_loss(selection_rows(inputs,&prepared,None)?,&device);
 
     let identities=prepared.link_batch.mentions().iter().map(|mention| {
         let example=document_examples[&(mention.row,mention.document)];

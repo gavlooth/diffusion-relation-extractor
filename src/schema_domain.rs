@@ -67,18 +67,12 @@ pub fn schemas_for_ontology(ontology: &OntologyConfig) -> Result<(Vec<OutputSche
 pub struct SchemaDomain {
     id: Arc<str>,
     labels: Arc<[usize]>,
-    properties: Arc<BTreeMap<usize, String>>,
 }
 
 impl SchemaDomain {
     pub fn id(&self) -> &str { &self.id }
     pub fn labels(&self) -> &[usize] { &self.labels }
     pub fn contains(&self, label: usize) -> bool { self.labels.binary_search(&label).is_ok() }
-    /// Compatibility never enlarges the legal output domain or changes native label spelling.
-    pub fn compatible(&self, left: usize, right: usize) -> bool {
-        self.contains(left) && self.contains(right) && (left == right ||
-            self.properties.get(&left).is_some_and(|property| self.properties.get(&right) == Some(property)))
-    }
     pub fn validate_gold(&self, labels: impl IntoIterator<Item = usize>) -> Result<(), String> {
         for label in labels {
             if !self.contains(label) { return Err(format!("gold label {label} is outside output schema {}", self.id)); }
@@ -95,18 +89,16 @@ pub fn schema_domain(config: &RelationExtractorConfig, requested: Option<&str>) 
     let indices = config.ontology.labels.iter().enumerate().map(|(index, label)| (label.as_str(), index))
         .collect::<BTreeMap<_, _>>();
     let mut labels = Vec::with_capacity(schema.labels.len());
-    let mut properties = BTreeMap::new();
     for label in &schema.labels {
         let index = *indices.get(label.as_str()).ok_or_else(|| format!("schema {id} has unknown label {label}"))?;
         labels.push(index);
-        if let Some(property) = schema.relation_properties.get(label) { properties.insert(index, property.clone()); }
     }
     labels.sort_unstable();
     if labels.is_empty() || labels.windows(2).any(|pair| pair[0] == pair[1])
         || labels.binary_search(&config.no_relation_label()).is_err() {
         return Err(format!("schema {id} requires unique labels including NO_RELATION"));
     }
-    Ok(SchemaDomain { id: Arc::from(id), labels: Arc::from(labels), properties: Arc::new(properties) })
+    Ok(SchemaDomain { id: Arc::from(id), labels: Arc::from(labels) })
 }
 
 pub fn validate_schemas(config: &RelationExtractorConfig) -> Result<(), String> {
@@ -176,15 +168,6 @@ pub fn relation_domains(config: &RelationExtractorConfig, plan: &SlotPlan,
     RelationDomains::new(plan, &documents, config.ontology.labels.len(), config.no_relation_label(), device)
 }
 
-/// Semantic sharing is metadata-based and independent of output legality; it never relabels predictions.
-pub fn equivalent_labels(config: &RelationExtractorConfig, left: usize, right: usize) -> bool {
-    if left == right { return left < config.ontology.labels.len(); }
-    let Some(left) = config.ontology.labels.get(left) else { return false; };
-    let Some(right) = config.ontology.labels.get(right) else { return false; };
-    let property = |label: &String| config.output_schemas.iter()
-        .find_map(|schema| schema.relation_properties.get(label));
-    property(left).is_some_and(|left| property(right) == Some(left))
-}
 
 #[cfg(test)]
 mod tests {
@@ -200,11 +183,6 @@ mod tests {
         assert!(schema_domain(&config, None).unwrap_err().contains("explicit output schema"));
         let redfm = schema_domain(&config, Some("redfm")).unwrap();
         assert!(redfm.contains(0) && redfm.contains(1) && !redfm.contains(2));
-        assert!(!redfm.compatible(1, 2));
-        assert!(equivalent_labels(&config, 4, 5), "same frozen P19 metadata can share semantics");
-        assert!(!equivalent_labels(&config, 1, 2), "REDFM country P17 is not SREDFM country of origin P495");
-        assert!(equivalent_labels(&config, 1, 3), "same frozen P17 metadata can share semantics");
-        assert!(!equivalent_labels(&config, 1, 6), "same suffix alone is not semantic evidence");
         assert!(redfm.validate_gold([2]).is_err());
     }
     #[test]

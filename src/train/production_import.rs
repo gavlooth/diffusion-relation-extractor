@@ -1,4 +1,4 @@
-//! Explicit v6-to-v7 parameter/optimizer import; ordinary loading accepts only current policies.
+//! Explicit v6-to-v8 parameter/optimizer import; ordinary loading accepts only current policies.
 use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Path,PathBuf};
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -7,7 +7,7 @@ use burn::lr_scheduler::module_lr_scheduler::{ModuleLearningRate,ModuleLrSchedul
 use burn::module::{Module,ParamGroup};
 use burn::optim::{AdamWConfig,ModuleOptimizer};
 use burn::prelude::Device;
-use burn::tensor::{DType,Shape};
+use burn::tensor::{Bytes,DType,Shape};
 use burn::store::burn_pack::{Reader,Tensor as PackedTensor,Writer};
 use burn::store::ModuleSnapshot;
 use serde::Serialize;
@@ -29,11 +29,17 @@ pub struct OptimizerImportEvent {
     pub retained_param_ids:Vec<u64>,pub removed_param_ids:Vec<u64>,
     pub retained_state_tensors:usize,pub retained_state_scalars:usize,pub newly_initialized_states:usize,
 }
+#[derive(Debug,Clone,Serialize)]
+pub struct ExpandedInput {
+    pub name:String,pub param_id:u64,pub old_shape:Vec<usize>,pub new_shape:Vec<usize>,
+    pub zero_initialized_elements:usize,
+}
 #[derive(Debug,Serialize)]
 pub struct SelectionImportReport {
     pub source:PathBuf,pub output:PathBuf,pub source_manifest_sha256:String,
     pub source_policy:&'static str,pub policy:&'static str,
     pub retained_parameters:Vec<ImportedTensor>,pub initialized_parameters:Vec<ImportedTensor>,
+    pub expanded_inputs:Vec<ExpandedInput>,
     pub optimizer:OptimizerImportEvent,pub next_step:usize,pub consumed_tokens:u64,
     pub calibration_reused:bool,pub previous_validation_reused:bool,
     pub posterior_policy_sha256:String,pub parameter_inventory:crate::model::ParameterInventory,
@@ -45,6 +51,18 @@ fn tensor_info(tensor:&PackedTensor)->Result<ImportedTensor,BundleError> {
 }
 fn new_selection_parameter(name:&str)->bool {
     ["mention_selection.","output_selection.","denoiser.refinement_actions."].iter().any(|prefix|name.starts_with(prefix))
+}
+
+fn expand_input_tensor(tensor:PackedTensor,new_shape:&Shape)->Result<PackedTensor,String> {
+    if tensor.shape.len()!=2||new_shape.len()!=2||tensor.shape[1]!=new_shape[1]
+        ||tensor.shape[0]>=new_shape[0]||tensor.dtype!=DType::F32 {
+        return Err(format!("invalid input-column expansion for {}",tensor.name));
+    }
+    let bytes=tensor.to_bytes().map_err(|error|error.to_string())?;
+    let length=new_shape.num_elements().checked_mul(tensor.dtype.size()).ok_or("expanded tensor byte size overflows")?;
+    if bytes.len()!=tensor.shape.num_elements()*tensor.dtype.size(){return Err(format!("invalid source payload for {}",tensor.name));}
+    let mut expanded=Vec::with_capacity(length);expanded.extend_from_slice(&bytes);expanded.resize(length,0);
+    Ok(PackedTensor::new(tensor.name,tensor.dtype,new_shape.clone(),tensor.param_id,Bytes::from_bytes_vec(expanded)))
 }
 fn v6_import_config(mut value:Value,manifest:&super::checkpoint_bundle::BundleManifest)
     ->Result<RelationExtractorConfig,BundleError> {
@@ -131,17 +149,33 @@ pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<Select
         .map(|tensor|(tensor.name.clone(),(tensor.shape.to_vec(),tensor.dtype))).collect();
     let tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).and_then(Reader::into_tensors)
         .map_err(|error|BundleError::Weights(error.to_string()))?;
-    let mut source_parameters=BTreeMap::new();let mut ids=BTreeSet::new();let mut retained_parameters=Vec::new();
+    let mut source_parameters=BTreeMap::new();let mut source_headers=BTreeMap::new();
+    let mut ids=BTreeSet::new();let mut retained_parameters=Vec::new();let mut expanded_inputs=Vec::new();
+    let mut expanded_shapes=BTreeMap::new();
     for tensor in &tensors {
         let id=tensor.param_id.ok_or_else(||BundleError::Weights(format!("source parameter lacks ID: {}",tensor.name)))?;
+        let header=destination.get(&tensor.name);
+        let expanded=tensor.name=="fact_output_decider.mlp.first.weight"
+            &&tensor.shape.iter().copied().eq([dre_relations::fact_output::fact_output_v6_feature_width(config.denoiser.hidden,config.ontology.labels.len()),512])
+            &&header.is_some_and(|(shape,dtype)|shape.as_slice()==[dre_relations::fact_output::fact_output_feature_width(config.denoiser.hidden,config.ontology.labels.len()),512]&&*dtype==tensor.dtype);
         if new_selection_parameter(&tensor.name)||!ids.insert(id)||source_parameters.insert(tensor.name.clone(),id).is_some()
-            ||destination.get(&tensor.name)!=Some(&(tensor.shape.to_vec(),tensor.dtype)) {
+            ||(header!=Some(&(tensor.shape.to_vec(),tensor.dtype))&&!expanded) {
             return Err(BundleError::Weights(format!("unexpected v6 parameter name, ID, shape or dtype: {}",tensor.name)));
         }
+        source_headers.insert(id,(tensor.name.clone(),tensor.shape.clone()));
         retained_parameters.push(tensor_info(tensor)?);
+        if expanded {
+            let shape=Shape::from(header.expect("validated destination").0.clone());
+            expanded_inputs.push(ExpandedInput {name:tensor.name.clone(),param_id:id,old_shape:tensor.shape.to_vec(),
+                new_shape:shape.to_vec(),zero_initialized_elements:shape.num_elements()-tensor.shape.num_elements()});
+            expanded_shapes.insert(id,shape);
+        }
     }
     let missing:Vec<_>=destination.keys().filter(|name|!new_selection_parameter(name)&&!source_parameters.contains_key(*name)).collect();
     if !missing.is_empty() {return Err(BundleError::Weights(format!("v6 source parameters are missing: {missing:?}")));}
+    let tensors=tensors.into_iter().map(|tensor|match tensor.param_id.and_then(|id|expanded_shapes.get(&id)) {
+        Some(shape)=>expand_input_tensor(tensor,shape).map_err(BundleError::Weights),None=>Ok(tensor),
+    }).collect::<Result<Vec<_>,_>>()?;
     let applied=model.apply(tensors,None,None,false);
     if !applied.errors.is_empty()||!applied.skipped.is_empty()||!applied.unused.is_empty()
         ||applied.missing.iter().any(|(name,_)|!new_selection_parameter(name)) {
@@ -149,8 +183,6 @@ pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<Select
     }
     let parameters=model.collect(None,None,false);
     let mut initialized_parameters=Vec::new();let mut destination_ids=BTreeSet::new();
-    let parameter_headers:BTreeMap<_,_>=parameters.iter().map(|tensor|
-        (tensor.param_id.expect("module parameters have IDs"),(tensor.name.clone(),tensor.shape.clone()))).collect();
     for tensor in &parameters {
         let id=tensor.param_id.expect("module parameters have IDs");
         if !destination_ids.insert(id) {return Err(BundleError::Weights("import produced duplicate parameter IDs".into()));}
@@ -163,18 +195,17 @@ pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<Select
     let adam=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(|error|BundleError::Weights(error.to_string()))?;
     let metadata=adam.metadata().clone();let scalars=adam.scalars().clone();
     let moments=adam.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
-    let old_headers:BTreeMap<_,_>=parameter_headers.iter().filter(|(id,_)|ids.contains(*id)).map(|(&id,header)|(id,header.clone())).collect();
-    verify_adam_headers(&metadata,&scalars,&moments,&old_headers).map_err(BundleError::Weights)?;
+    verify_adam_headers(&metadata,&scalars,&moments,&source_headers).map_err(BundleError::Weights)?;
     resume.best_f1=None;resume.latest_f1=None;resume.baseline_best_f1=None;resume.selection_phase=None;
     let source_manifest_sha256=super::checkpoint_bundle::checksum(&source.join(MANIFEST_FILE))?;
     std::fs::create_dir(&output).map_err(|error|BundleError::Io(output.clone(),error.to_string()))?;
     let result=(|| {
-        let (optimizer,event)=load_optimizer_in(&source.join(OPTIMIZER_FILE),&model,&config.train.optimizer,&output)
+        let (optimizer,event)=load_optimizer_in(&source.join(OPTIMIZER_FILE),&model,&config.train.optimizer,&output,Some(&expanded_shapes))
             .map_err(BundleError::Weights)?;
         if !event.removed_param_ids.is_empty() {return Err(BundleError::Weights("v6 import unexpectedly removed Adam state".into()));}
         save_production_bundle(&output,"latest",&model,&config,&tokenizer_files,&optimizer,&resume,None)?;
         let report=SelectionImportReport {source,output:output.clone(),source_manifest_sha256,source_policy:V6_POLICY,
-            policy:crate::config::LEARNED_OUTPUT_POLICY,retained_parameters,initialized_parameters,optimizer:event,
+            policy:crate::config::LEARNED_OUTPUT_POLICY,retained_parameters,initialized_parameters,expanded_inputs,optimizer:event,
             next_step:resume.next_step,consumed_tokens:resume.consumed_tokens,calibration_reused:false,previous_validation_reused:false,
             posterior_policy_sha256:crate::eval::calibration::posterior_policy_sha256(&config),parameter_inventory:model.parameter_inventory()};
         let path=output.join("selection_import.json");
@@ -255,8 +286,8 @@ fn verify_loaded_state(expected: Reader, actual: Reader) -> Result<(),String> {
     Ok(())
 }
 
-fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scratch_root:&Path)
-    ->Result<(ModuleOptimizer,OptimizerImportEvent),String> {
+fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scratch_root:&Path,
+    expanded_shapes:Option<&BTreeMap<u64,Shape>>)->Result<(ModuleOptimizer,OptimizerImportEvent),String> {
     let mut current=BTreeMap::new();
     for tensor in model.collect(None,None,false) {
         if let Some(id)=tensor.param_id
@@ -292,6 +323,9 @@ fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scra
             if !retained.contains(&id) || tensor.param_id != Some(id) {
                 return Err(format!("optimizer tensor has inconsistent parameter identity: {}",tensor.name));
             }
+            let tensor=match expanded_shapes.and_then(|shapes|shapes.get(&id)) {
+                Some(shape)=>expand_input_tensor(tensor,shape)?,None=>tensor,
+            };
             tensors.push(tensor);
         } else { removed.insert(id); }
     }
@@ -325,7 +359,7 @@ fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scra
 pub fn load_exp004_optimizer<M: Module>(path: &Path, model: &M, config: &OptimizerConfig)
     -> Result<(ModuleOptimizer,OptimizerImportEvent),String> {
     let root = std::env::current_dir().map_err(|error|error.to_string())?.join("runs/exp");
-    load_optimizer_in(path,model,config,&root)
+    load_optimizer_in(path,model,config,&root,None)
 }
 
 #[cfg(test)]
@@ -348,6 +382,49 @@ mod tests {
             }
         }
         let mut sum=Sum(None);model.visit(&mut sum);sum.0.unwrap()
+    }
+
+    #[test]
+    fn selected_label_input_import_preserves_weights_adam_and_next_update_cpu() {
+        if crate::test_support::run_with_cpu_default(concat!(module_path!(),"::",
+            stringify!(selected_label_input_import_preserves_weights_adam_and_next_update_cpu))) {return;}
+        let device=Device::ndarray().autodiff();
+        let mut model=LinearConfig::new(2,2).with_bias(false)
+            .with_initializer(Initializer::Constant {value:0.25}).init(&device);
+        let config=OptimizerConfig::new();let mut optimizer=adamw(&config);
+        let gradients=GradientsParams::from_grads(model.forward(Tensor::ones([1,2],&device)).sum().backward(),&model);
+        model=optimizer.step(0.01,model,gradients);
+        let id=model.weight.id;
+        let root=std::env::temp_dir().join(format!("dre-input-import-{}-{}",std::process::id(),id.val()));
+        std::fs::create_dir(&root).unwrap();let _cleanup=ImportScratch(root.clone());
+        let source=root.join("source.bpk");optimizer.to_record().save(&source).unwrap();
+        let mut expanded=model.clone();
+        expanded.weight=expanded.weight.map(|tensor|
+            Tensor::cat(vec![tensor,Tensor::zeros([2,2],&device)],0).inner().autodiff());
+        let shape=Shape::from([4,2]);
+        let packed=model.collect(None,None,false).pop().unwrap();
+        let padded=expand_input_tensor(packed,&shape).unwrap();
+        let loaded=expanded.apply(vec![padded],None,None,false);assert!(loaded.is_success());
+        assert_eq!(expanded.weight.id,id);
+        assert_eq!(values(expanded.forward(Tensor::ones([1,4],&device))),values(model.forward(Tensor::ones([1,2],&device))));
+        let shapes=BTreeMap::from([(id.val(),shape)]);
+        let (mut imported,event)=load_optimizer_in(&source,&expanded,&config,&root,Some(&shapes)).unwrap();
+        assert!(event.removed_param_ids.is_empty());
+        let target=root.join("expanded.bpk");imported.to_record().save(&target).unwrap();
+        let before=Reader::from_file_exact(&source).unwrap();let after=Reader::from_file_exact(&target).unwrap();
+        assert_eq!(before.metadata(),after.metadata());assert_eq!(before.scalars(),after.scalars());
+        for (old,new) in before.into_tensors().unwrap().iter().zip(after.into_tensors().unwrap()) {
+            let old_bytes=old.to_bytes().unwrap();let new_bytes=new.to_bytes().unwrap();
+            assert_eq!(&new_bytes[..old_bytes.len()],&old_bytes[..]);
+            assert!(new_bytes[old_bytes.len()..].iter().all(|&value|value==0));
+        }
+        let old_grad=GradientsParams::from_grads(model.forward(Tensor::ones([1,2],&device)).sum().backward(),&model);
+        model=optimizer.step(0.01,model,old_grad);
+        let new_grad=GradientsParams::from_grads(expanded.forward(Tensor::ones([1,4],&device)).sum().backward(),&expanded);
+        expanded=imported.step(0.01,expanded,new_grad);
+        let weights=values(expanded.weight.val());
+        assert_eq!(&weights[..4],values(model.weight.val()).as_slice());
+        assert!(weights[4..].iter().any(|&value|value!=0.0));
     }
 
     #[test]

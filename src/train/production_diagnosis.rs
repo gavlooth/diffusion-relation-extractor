@@ -1,5 +1,5 @@
 //! Explicit opt-in production replay at a separately selected weight bundle, or an isolated capture trial.
-//! Run serially on the Spark; every backward owns a fresh graph, so components cannot consume each other's tape.
+//! Run serially; GPU execution requires resource admission. Each backward owns a fresh graph/tape.
 //! `DRE_DIAG_REPEATS` repeats each fixed-weight batch in one process to separate first-use from warm costs.
 //!
 //! `production_gold_pair_trace` is a separate, read-only proposed-mode diagnostic. Required:
@@ -249,8 +249,103 @@ fn exp004_saved_tensor_finiteness_reports_nonfinite_values_without_a_device_cpu(
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Explicit new diagnostic batch, not an attempt to restore a historical loader batch.
+/// Every input record must prepare successfully; no overlength/invalid row is dropped.
+fn real_record_examples(path:&Path,tokenizer:&dre_text::SentencePieceTokenizer,
+    config:&RelationExtractorConfig,max_tokens:usize)->Result<(Vec<ProductionExample>,Value),String> {
+    let bytes=std::fs::read(path).map_err(|error|format!("{}: {error}",path.display()))?;
+    let text=std::str::from_utf8(&bytes).map_err(|error|format!("{}: {error}",path.display()))?;
+    let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+    let mut examples=Vec::new();let mut identities=Vec::new();
+    for (index,line) in text.split_terminator('\n').enumerate() {
+        let record:crate::data::Record=serde_json::from_str(line)
+            .map_err(|error|format!("{}:{}: {error}",path.display(),index+1))?;
+        if record.split!="train" {return Err(format!("{}:{}: real-record action diagnosis requires native train records, got {}",path.display(),index+1,record.split));}
+        let canonical=serde_json::to_vec(&record).map_err(|error|error.to_string())?;
+        let id=record.id.clone();
+        let example=super::super::production_data::prepare_example(record,tokenizer,&labels,max_tokens)?
+            .ok_or_else(||format!("{}:{}: {id} exceeds declared {max_tokens}-token capacity; refusing a subset",path.display(),index+1))?;
+        identities.push(json!({"line":index+1,"id":example.record.id,"source":example.record.source,
+            "source_id":example.record.source_id,"schema":example.output_schema,"language":example.record.language,
+            "split":example.record.split,"tokens":example.tokenized.len(),
+            "line_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(line.as_bytes())),
+            "canonical_record_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(&canonical)),
+            "source_text_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes()))}));
+        examples.push(example);
+    }
+    if examples.is_empty() {return Err(format!("{}: real-record diagnostic file is empty",path.display()));}
+    let origin=json!({"kind":"explicit_real_records_not_historical_loader_batch","path":path,
+        "file_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes)),
+        "records":identities,"documents":examples.len(),"selection":"all supplied records, original file order; no subsets",
+        "provenance":"operator supplies native source provenance; file/record/source hashes bind the exact input",
+        "annotation_semantics":"production prepare_example with bundle tokenizer/ontology; source schema and unknown annotations unchanged"});
+    Ok((examples,origin))
+}
+
+fn complete_real_record_plans(plans:&[PlannedMicrobatch],documents:usize)->Result<(),String> {
+    let mut seen=vec![false;documents];
+    for &index in plans.iter().flat_map(|plan|plan.placement.iter().flatten()) {
+        let visited=seen.get_mut(index).ok_or_else(||format!("real-record physical plan references absent document {index}"))?;
+        if *visited {return Err(format!("real-record physical plans repeat document {index}"));}
+        *visited=true;
+    }
+    if let Some(index)=seen.iter().position(|visited|!*visited) {
+        return Err(format!("real-record physical plans omit document {index}; refusing a subset"));
+    }
+    Ok(())
+}
+
 #[test]
-#[ignore = "requires a production bundle and explicit Spark-only guarded invocation"]
+fn explicit_real_record_diagnosis_preserves_all_bytes_schema_and_unknown_pairs_cpu() {
+    let (_,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let config=RelationExtractorConfig::for_tokenizer(TextConfig::new("fixture".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
+        OntologyConfig::new(vec!["NO_RELATION".into(),"klue:works".into()],"NO_RELATION".into()));
+    let first=super::review_regressions::fixture_record("train",0);
+    let second=super::review_regressions::fixture_record("train",1);
+    let first_line=serde_json::to_string(&first).unwrap();let second_line=serde_json::to_string(&second).unwrap();
+    let bytes=format!("{first_line}\r\n{second_line}\n");
+    let path=std::env::temp_dir().join(format!("dre-real-record-diagnostic-{}.jsonl",std::process::id()));
+    std::fs::write(&path,&bytes).unwrap();
+    let (examples,origin)=real_record_examples(&path,&tokenizer,&config,4096).unwrap();
+    assert_eq!(examples.len(),2);
+    assert_eq!(examples[0].record,first);assert_eq!(examples[1].record,second);
+    for example in &examples {
+        assert_eq!(example.output_schema,"klue");
+        assert_eq!(example.candidate_pairs,vec![(0,1)],"unrated reverse pairs must stay unknown");
+        assert_eq!(example.gold.len(),1);
+    }
+    assert_eq!(origin["file_sha256"],dre_text::source::sha256_hex(&dre_text::source::sha256(bytes.as_bytes())));
+    assert_eq!(origin["records"][0]["line_sha256"],
+        dre_text::source::sha256_hex(&dre_text::source::sha256(format!("{first_line}\r").as_bytes())));
+    assert_eq!(origin["records"][1]["id"],second.id);
+    assert!(real_record_examples(&path,&tokenizer,&config,0).unwrap_err().contains("refusing a subset"));
+    std::fs::write(&path,format!("{first_line}\nnot-a-record\n")).unwrap();
+    assert!(real_record_examples(&path,&tokenizer,&config,4096).is_err(),"a malformed later record cannot be dropped");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn explicit_real_record_plans_reject_omitted_duplicate_and_absent_documents_cpu() {
+    let plan=|placement|PlannedMicrobatch {placement,tokens:1,slots_per_row:2,oversized_document:false};
+    assert!(complete_real_record_plans(&[plan(vec![vec![1],vec![0]])],2).is_ok());
+    assert!(complete_real_record_plans(&[plan(vec![vec![0]])],2).unwrap_err().contains("omit"));
+    assert!(complete_real_record_plans(&[plan(vec![vec![0,0],vec![1]])],2).unwrap_err().contains("repeat"));
+    assert!(complete_real_record_plans(&[plan(vec![vec![0,2]])],2).unwrap_err().contains("absent"));
+}
+
+/// Fixed-weight real-batch A1/A2 comparison:
+/// DRE_DIAG_ACTION_PAIR=1, DRE_DIAG_WEIGHTS=<bundle>, DRE_DIAG_STATE=<resume>,
+/// DRE_DIAG_REPORT=runs/prod/diagnosis/<new-report>.jsonl. Optionally set
+/// DRE_DIAG_CPU=1; GPU execution requires the caller's resource admission.
+/// Do not set DRE_DIAG_UPDATE or DRE_DIAG_PROFILE_OPTIMIZER. The completed
+/// paired_action_gradient_summary is the only matched before/after comparison;
+/// it ablates A1/A2 on the current policy, not older bank/Fact implementations.
+/// DRE_DIAG_REAL_RECORDS=<native train Record JSONL> explicitly replaces loader
+/// restoration with one new all-record logical batch; state supplies seed/counters/
+/// packing only. DRE_DIAG_ACTION_REWARD_ONLY=1 instead runs one sampled-training
+/// forward per physical microbatch, reporting return variances but no gradients.
+#[test]
+#[ignore = "requires an explicit production bundle/data and CPU or resource-admitted GPU invocation"]
 fn production_component_gradient_replay() -> Result<(), String> {
     let weights = PathBuf::from(std::env::var("DRE_DIAG_WEIGHTS").expect("DRE_DIAG_WEIGHTS"));
     let resume = PathBuf::from(std::env::var("DRE_DIAG_STATE").expect("DRE_DIAG_STATE"));
@@ -261,11 +356,30 @@ fn production_component_gradient_replay() -> Result<(), String> {
         .parse().expect("DRE_DIAG_REPEATS must be a positive integer");
     assert!(repeats > 0, "DRE_DIAG_REPEATS must be positive");
     let hashes: HashSet<String> = std::env::var("DRE_DIAG_HASHES").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect();
+    // This route is opt-in and test-only. It never supplies diagnostic gradients
+    // to an optimizer and never changes the loaded production policy identity.
+    let action_pair=std::env::var_os("DRE_DIAG_ACTION_PAIR").is_some();
+    let reward_only=std::env::var_os("DRE_DIAG_ACTION_REWARD_ONLY").is_some();
+    let real_records=std::env::var_os("DRE_DIAG_REAL_RECORDS").map(PathBuf::from);
+    assert!(!reward_only||(!action_pair&&repeats==1),
+        "reward-only diagnosis is one forward pass, not a paired gradient replay");
+    assert!(real_records.is_none()||(steps==1&&hashes.is_empty()),
+        "explicit real-record diagnosis uses every supplied record as one new logical batch");
+    let required_components=gradient_diagnostics::COMPONENTS.iter().copied()
+        .chain(["supervised","refinement_total","total"]).collect::<Vec<_>>().join(",");
     let components = std::env::var("DRE_DIAG_COMPONENTS")
-        .unwrap_or_else(|_| gradient_diagnostics::COMPONENTS.iter().copied().chain(["total"]).collect::<Vec<_>>().join(","));
-    assert!(components.split(',').all(|c|c=="total" || gradient_diagnostics::COMPONENTS.contains(&c)));
+        .unwrap_or_else(|_|if action_pair {required_components.clone()}else{
+            gradient_diagnostics::COMPONENTS.iter().copied().chain(["total"]).collect::<Vec<_>>().join(",")});
+    assert!(components.split(',').all(|c|["total","supervised","refinement_total"].contains(&c)
+        || gradient_diagnostics::COMPONENTS.contains(&c)));
+    assert!(!action_pair||components==required_components,
+        "paired action diagnosis requires every optimized component and combined supervised/action/total norms");
     let update = std::env::var_os("DRE_DIAG_UPDATE").is_some();
     let profile_optimizer=std::env::var_os("DRE_DIAG_PROFILE_OPTIMIZER").is_some();
+    assert!(!action_pair||(!update&&!profile_optimizer),
+        "paired action diagnosis is fixed-weight only; no optimizer or capture-trial update");
+    assert!((!reward_only&&real_records.is_none())||(!update&&!profile_optimizer),
+        "real-record/reward-only diagnosis cannot apply or profile optimizer updates");
     assert!(!profile_optimizer || (!update && components=="total"),
         "optimizer profiling requires fixed-weight total-objective replay");
     assert!(!update || (components=="total" && hashes.is_empty() && weights==resume),
@@ -280,12 +394,24 @@ fn production_component_gradient_replay() -> Result<(), String> {
     let mut state: ResumeState = if resume.is_dir() { read_resume(&resume).unwrap() } else {
         serde_json::from_slice(&std::fs::read(&resume).unwrap()).unwrap()
     };
-    rebind_loader_tokenizer(&mut state, &weights.join(TOKENIZER_CONFIG_FILE)).unwrap();
-    let snapshot: LoaderState = serde_json::from_value(state.loader.clone()).unwrap();
-    let mut loader = Loader::restore(snapshot.config.clone(), &bundle.config.ontology, snapshot).unwrap();
+    let mut loader=if real_records.is_none() {
+        rebind_loader_tokenizer(&mut state,&weights.join(TOKENIZER_CONFIG_FILE))?;
+        let snapshot:LoaderState=serde_json::from_value(state.loader.clone()).map_err(|error|error.to_string())?;
+        Some(Loader::restore(snapshot.config.clone(),&bundle.config.ontology,snapshot)?)
+    }else{None};
+    let (mut explicit_examples,batch_origin)=if let Some(path)=&real_records {
+        let (examples,origin)=real_record_examples(path,&bundle.tokenizer,&bundle.config,state.packing.max_document_tokens)?;
+        (Some(examples),origin)
+    }else{(None,json!({"kind":"historical_loader_restoration","state":resume}))};
+    let recovery_journal=loader.as_ref().map(|loader|loader.allocation_recovery().clone()).unwrap_or_default();
     let recovery = super::super::production_recovery::AllocationRecovery::install(
-        report.parent().unwrap().join("allocation-recovery.json"),loader.allocation_recovery().clone());
+        report.parent().unwrap().join("allocation-recovery.json"),recovery_journal);
     let mut out = OpenOptions::new().create(true).append(true).open(&report).unwrap();
+    log(&mut out,json!({"kind":"diagnostic_batch_origin","origin":batch_origin,"weights":weights,"state_counter_source":resume,
+        "step":state.next_step,"rng_seed":state.rng_seed,"consumed_tokens":state.consumed_tokens,
+        "historical_batch_match":real_records.is_none(),"reward_only":reward_only}))?;
+    log(&mut out,json!({"kind":"diagnostic_tokenizer","model_sha256":bundle.tokenizer.model_sha256_hex(),
+        "vocabulary":bundle.tokenizer.vocab_size(),"bundle":weights}))?;
     let initial_finiteness=bundle_finiteness(&weights);
     log(&mut out,json!({"kind":"bundle_finiteness","weights":weights,"files":initial_finiteness})).unwrap();
     for file in initial_finiteness.as_object().unwrap().values() {
@@ -302,13 +428,14 @@ fn production_component_gradient_replay() -> Result<(), String> {
         .init().load(weights.join(OPTIMIZER_FILE)).unwrap());
     let mut matched = 0;
     for offset in 0..steps {
-        let before = loader.snapshot();
+        let before=loader.as_ref().map(|loader|loader.snapshot());
         let started = Instant::now();
-        let examples = loader.next_batch(2).unwrap();
+        let examples=if let Some(examples)=explicit_examples.take() {examples}
+            else{loader.as_mut().expect("historical loader").next_batch(2)?};
         assert!(!examples.is_empty());
         let hash = super::super::production_recovery::batch_identity(&examples);
-        check_replay_batch(&mut state.nonfinite_gradient_batch, offset, state.next_step, &hash)?;
-        log(&mut out,json!({"kind":"replay_loader_batch","offset":offset,"loader_step":state.next_step+offset,"batch_hash":hash,
+        if real_records.is_none() {check_replay_batch(&mut state.nonfinite_gradient_batch,offset,state.next_step,&hash)?;}
+        log(&mut out,json!({"kind":"replay_loader_batch","origin":batch_origin,"offset":offset,"loader_step":state.next_step+offset,"batch_hash":hash,
             "documents":examples.len(),"selected":hashes.is_empty()||hashes.contains(&hash),
             "document_identities":examples.iter().map(|example|super::super::production_recovery::document_identity(example)[..16].to_string()).collect::<Vec<_>>(),
             "document_tokens":examples.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>()})).unwrap();
@@ -316,10 +443,13 @@ fn production_component_gradient_replay() -> Result<(), String> {
         matched += 1;
         let step = state.next_step + offset;
         let mut batch_state = state.clone();
-        batch_state.loader = serde_json::to_value(before).unwrap();
-        batch_state.next_step = step;
-        let batch_state_path = report.parent().unwrap().join(format!("batch-{hash}.resume.json"));
-        std::fs::write(batch_state_path,serde_json::to_vec_pretty(&batch_state).unwrap()).unwrap();
+        if let Some(before)=before {
+            batch_state.loader=serde_json::to_value(before).map_err(|error|error.to_string())?;
+            batch_state.next_step=step;
+            let batch_state_path=report.parent().unwrap().join(format!("batch-{hash}.resume.json"));
+            std::fs::write(batch_state_path,serde_json::to_vec_pretty(&batch_state).map_err(|error|error.to_string())?)
+                .map_err(|error|error.to_string())?;
+        }
         let planned = phase2_plans(&examples,&config,&state.packing,step,state.rng_seed).unwrap();
         // DRE_DIAG_PLANS replays recorded `physical_plans` (placement, tokens_per_row, queries_per_row,
         // oversized_document) verbatim, so a failed attempt's exact microbatch grouping can be reproduced.
@@ -333,14 +463,17 @@ fn production_component_gradient_replay() -> Result<(), String> {
             }).collect::<Vec<_>>()
         } else {
             super::super::production_recovery::constrain_plans(planned,&examples,&state.packing,
-                loader.allocation_recovery().batches.get(&hash),
+                loader.as_ref().and_then(|loader|loader.allocation_recovery().batches.get(&hash)),
                 state.recorded_options.get("max_documents_per_microbatch").and_then(Value::as_u64).map(|n|n as usize),
                 |index|phase2_slot_count(&examples[index],&config,step,state.rng_seed),plan_query_microbatches).unwrap()
         };
+        if real_records.is_some() {complete_real_record_plans(&plans,examples.len())?;}
         let physical_plans=gradient_diagnostics::physical_plans(&plans,state.rng_seed,step);
         let plan_identity=gradient_diagnostics::plan_identity(&physical_plans).unwrap();
-        state.bind_gradient_plans(&plan_identity).unwrap();
+        if real_records.is_none() {state.bind_gradient_plans(&plan_identity)?;}
         let selected_microbatches = selected_microbatch_indices();
+        assert!((!action_pair&&!reward_only&&real_records.is_none())||selected_microbatches.is_none(),
+            "paired/reward-only/real-record diagnosis requires the complete logical batch, not a microbatch subset");
         if let Some(indices) = &selected_microbatches {
             assert!(indices.iter().all(|&index| index < plans.len()),
                 "DRE_DIAG_MICROBATCH_INDICES selects an index outside the recorded physical plans");
@@ -350,11 +483,47 @@ fn production_component_gradient_replay() -> Result<(), String> {
         if let Some(indices) = &mut selected_microbatch_log { indices.sort_unstable(); }
         let pad = bundle.tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad> token")?;
         let plain = device.clone().without_autodiff();
-        log(&mut out,json!({"kind":"replay_batch","loader_step":step,"batch_hash":hash,"plan_identity":plan_identity,"physical_plans":physical_plans,"weights":weights,"state":resume,"documents":examples.len(),"physical_microbatches":plans.len(),"method":if update {"isolated AdamW trial; capture pre-update weights and loader on norm >100"} else {"fixed current weights, deterministic historical loader and step seeds; no optimizer updates"}})).unwrap();
+        log(&mut out,json!({"kind":"replay_batch","origin":batch_origin,"loader_step":step,"batch_hash":hash,"plan_identity":plan_identity,"physical_plans":physical_plans,"weights":weights,"state":resume,"documents":examples.len(),"physical_microbatches":plans.len(),"method":if update {"isolated AdamW trial; capture pre-update weights and loader on norm >100"} else if reward_only {"sampled-training forward only; no backward or optimizer updates; no gradient claims"} else {"fixed current weights, deterministic step seeds; no optimizer updates"}})).unwrap();
         log(&mut out,json!({"kind":"replay_controls","pool_poison_mib":poison_mib,"selected_microbatches":selected_microbatch_log})).unwrap();
+        if reward_only {
+            let mut returns=Vec::new();let mut modes=Vec::new();
+            for (micro,physical) in plans.iter().enumerate() {
+                recovery.enter(&hash,step,physical,&examples);
+                device.seed(seed(state.rng_seed,step,micro));
+                let (objective,trajectory)=dre_relations::refinement_action::diagnostic_action_graph(false,||
+                    phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device));
+                let objective=objective?;
+                let observations=gradient_diagnostics::return_observations(&objective);
+                let trajectory_bytes=serde_json::to_vec(&trajectory).map_err(|error|error.to_string())?;
+                log(&mut out,json!({"kind":"action_reward_forward","batch_origin":batch_origin,"batch_hash":hash,
+                    "loader_step":step,"microbatch":micro,"observations":observations,
+                    "action_trajectory_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(&trajectory_bytes)),
+                    "gradient_measurement":false,"backward_passes":0}))?;
+                modes.extend(objective.refinement_returns.iter().map(|value|objective.refinement_return_documents.iter()
+                    .find(|(row,document,_,_,_)|(*row,*document)==value.owner).map(|(_,_,_,_,provided)|*provided)));
+                returns.extend(objective.refinement_returns);
+                recovery.leave();
+            }
+            log(&mut out,json!({"kind":"action_reward_forward_summary","batch_origin":batch_origin,"batch_hash":hash,
+                "weights":weights,"state_counter_source":resume,"loader_step":step,"rng_seed":state.rng_seed,
+                "physical_plans":physical_plans,"plan_identity":plan_identity,"documents":examples.len(),
+                "return_statistics":gradient_diagnostics::return_statistics(&returns),
+                "return_statistics_by_mode":gradient_diagnostics::return_statistics_by_mode(modes.iter().copied().zip(returns.iter())),
+                "gradient_measurement":false,"backward_passes":0,"optimizer_updates":0,
+                "action_graph":"detached_document_mean","sampling":"training categorical draws, not inference argmax",
+                "quality_gate":"return component measurement only; no gradient or quality gate claim"}))?;
+            continue;
+        }
         let mut head_reference = BTreeMap::<String,Vec<f32>>::new();
-        for (repeat,component) in (0..repeats)
-            .flat_map(|repeat| components.split(',').map(move |component| (repeat,component))) {
+        let mut trajectory_reference=BTreeMap::<usize,Value>::new();
+        let mut batch_returns=Vec::new();
+        let mut batch_return_modes=Vec::new();
+        let variants:&[bool]=if action_pair {&[true,false]}else{&[false]};
+        for repeat in 0..repeats {
+        let mut paired_norms=BTreeMap::<String,BTreeMap<String,f64>>::new();
+        for &original in variants {
+        let graph=if original {"original_attached_sum"}else{"detached_document_mean"};
+        for component in components.split(',') {
             let mut profile_optimizer=if profile_optimizer {
                 Some(AdamWConfig::new().with_beta_1(config.train.optimizer.beta_1 as f32)
                     .with_beta_2(config.train.optimizer.beta_2 as f32).with_epsilon(config.train.optimizer.epsilon as f32)
@@ -365,7 +534,8 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 "batch_hash":hash,"repeat":repeat,"component":component,"step":step}).to_string());
             let mut accumulator = GradientsAccumulator::<RelationExtractor>::new();
             let mut value = 0.0;
-            log(&mut out,json!({"kind":"component_begin","loader_step":step,"batch_hash":hash,"component":component,"repeat":repeat})).unwrap();
+            log(&mut out,json!({"kind":"component_begin","loader_step":step,"batch_hash":hash,"component":component,"repeat":repeat,
+                "action_graph":graph,"comparison":if action_pair {"paired_pending_trajectory_check"}else{"unmatched_single_graph"}})).unwrap();
             for (micro, physical) in plans.iter().enumerate()
                 .filter(|(micro, _)| selected_microbatches.as_ref().is_none_or(|indices| indices.contains(micro))) {
                 recovery.enter(&hash,step,physical,&examples);
@@ -382,7 +552,35 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 poison_cubecl_pool(&device, poison_mib);
                 dre_core::profile::memory_phase("replay_microbatch_begin",&device,||json!({"batch_hash":hash,"microbatch":micro,
                     "placement":physical.placement,"tokens_per_row":physical.tokens}).to_string());
-                let objective = phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device).unwrap();
+                let forward=||phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device);
+                let objective=if action_pair {
+                    let (result,trajectory)=dre_relations::refinement_action::diagnostic_action_graph(original,forward);
+                    let objective=result?;
+                    let observations=gradient_diagnostics::return_observations(&objective);
+                    let signature=json!({"trajectory":trajectory,"returns":observations});
+                    if let Some(reference)=trajectory_reference.get(&micro) {
+                        if reference!=&signature {
+                            log(&mut out,json!({"kind":"action_gradient_comparison_rejected","batch_hash":hash,
+                                "microbatch":micro,"repeat":repeat,"component":component,"action_graph":graph,
+                                "comparison":"UNMATCHED_TRAJECTORY_OR_RETURN","reference":reference,"actual":signature}))?;
+                            return Err("action gradient pair is UNMATCHED: sampled decisions or host returns differ".into());
+                        }
+                    } else {
+                        trajectory_reference.insert(micro,signature.clone());
+                        batch_returns.extend(objective.refinement_returns.iter().cloned());
+                        batch_return_modes.extend(objective.refinement_returns.iter().map(|value|
+                            objective.refinement_return_documents.iter()
+                                .find(|(row,document,_,_,_)|(*row,*document)==value.owner)
+                                .map(|(_,_,_,_,provided)|*provided)));
+                    }
+                    if component==gradient_diagnostics::COMPONENTS[0] {
+                        let bytes=serde_json::to_vec(&signature).map_err(|error|error.to_string())?;
+                        log(&mut out,json!({"kind":"action_return_components","batch_hash":hash,"loader_step":step,
+                            "microbatch":micro,"repeat":repeat,"action_graph":graph,"observations":observations,
+                            "trajectory_and_return_hash":dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes))}))?;
+                    }
+                    objective
+                }else{forward()?};
                 let readback_profile=profile::begin("replay_loss_readbacks",profile::Context {step:Some(step),micro:Some(micro),..Default::default()});
                 let (loss,weighted_loss)=gradient_diagnostics::replay_objective(objective,component).unwrap();
                 profile::finish_host(readback_profile);
@@ -408,7 +606,11 @@ fn production_component_gradient_replay() -> Result<(), String> {
             dre_core::profile::memory_phase("replay_production_norm_end",&device,||json!({}).to_string());
             let norms = gradient_groups(&model,&gradients);
             let nonfinite=gradient_diagnostics::nonfinite_parameters(&model,&gradients).unwrap();
-            log(&mut out,json!({"kind":"component_gradient","loader_step":step,"batch_hash":hash,"component":component,"repeat":repeat,"loss":gradient_diagnostics::diagnostic_number(value),"production_gradient_norm":gradient_diagnostics::diagnostic_number(production_norm),"norms":norms,"nonfinite_gradients":nonfinite})).unwrap();
+            log(&mut out,json!({"kind":"component_gradient","loader_step":step,"batch_hash":hash,"component":component,"repeat":repeat,
+                "action_graph":graph,"comparison":if action_pair {"pair_member_pending_completed_summary"}else{"unmatched_single_graph"},
+                "loss":gradient_diagnostics::diagnostic_number(value),"production_gradient_norm":gradient_diagnostics::diagnostic_number(production_norm),
+                "norms":norms,"nonfinite_gradients":nonfinite})).unwrap();
+            if action_pair {paired_norms.entry(graph.into()).or_default().insert(component.into(),production_norm);}
             if std::env::var_os("DRE_DIAG_ASSERT_FINITE").is_some() {
                 assert_eq!(nonfinite["nan_elements"],0,"poisoned replay produced NaN gradients");
                 assert_eq!(nonfinite["infinite_elements"],0,"poisoned replay produced infinite gradients");
@@ -462,7 +664,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 state.clear_gradient_batch();
                 let mut after = state.clone();
                 after.next_step = step+1;
-                after.loader = serde_json::to_value(loader.snapshot()).unwrap();
+                after.loader = serde_json::to_value(loader.as_ref().expect("capture trial historical loader").snapshot()).unwrap();
                 save_production_bundle(&report.parent().unwrap().join("capture-trial"),"latest",&model,&config,
                     &bundle.tokenizer_files,optimizer.as_ref().unwrap(),&after,None).unwrap();
                 let checkpoint=report.parent().unwrap().join("capture-trial/latest");
@@ -476,6 +678,22 @@ fn production_component_gradient_replay() -> Result<(), String> {
             }
             dre_core::profile::memory_phase("replay_repeat_end",&device,||json!({
                 "batch_hash":hash,"repeat":repeat,"component":component,"step":step}).to_string());
+        }
+        }
+        if action_pair {
+            let shares=paired_norms.iter().map(|(graph,norms)|(graph.clone(),
+                gradient_diagnostics::supervised_gradient_share(norms))).collect::<BTreeMap<_,_>>();
+            log(&mut out,json!({"kind":"paired_action_gradient_summary","loader_step":step,"batch_hash":hash,
+                "plan_identity":plan_identity,"weights":weights,"state":resume,"repeat":repeat,
+                "comparison":"paired_same_weights_data_physical_plans_seed_and_exact_sampled_action_decisions","pair_complete":true,
+                "batch_origin":batch_origin,
+                "scope":"A1/A2 graph ablation on the current objective; not a reconstruction of earlier bank or Fact policy versions",
+                "component_gradient_norms":paired_norms,"gradient_shares":shares,
+                "return_statistics":gradient_diagnostics::return_statistics(&batch_returns),
+                "return_statistics_by_mode":gradient_diagnostics::return_statistics_by_mode(
+                    batch_return_modes.iter().copied().zip(batch_returns.iter())),
+                "microbatches":trajectory_reference.len(),"quality_gate":"measurement only; quality/retrain/heldout gates remain unpassed"}))?;
+        }
         }
     }
     assert!(matched > 0, "no requested batch hash matched the historical loader replay");

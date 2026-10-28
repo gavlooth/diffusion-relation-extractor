@@ -733,13 +733,17 @@ fn indefinite_conversion_preserves_trained_counters_stream_and_selection_cpu() {
         next_sequence:89,emitted_documents:76,emitted_tokens:4000,allocation_recovery:Default::default()};
     state.loader=serde_json::to_value(&loader).unwrap();
     let before=serde_json::to_value(&state).unwrap();
-    let options=ProductionOptions {train_indefinitely:true,indefinite_continuation:Some(IndefiniteContinuationRequest {
-        checkpoint:root.join("latest"),reason:"user decides when F1 is sufficient".into()}),..original};
+    let new_output=root.join("retrain");
+    std::fs::create_dir_all(new_output.join("latest")).unwrap();
+    std::fs::copy(root.join("latest/resume.json"),new_output.join("latest/resume.json")).unwrap();
+    let options=ProductionOptions {output:new_output.clone(),train_indefinitely:true,indefinite_continuation:Some(IndefiniteContinuationRequest {
+        checkpoint:new_output.join("latest"),reason:"explicit new-output retrain from imported checkpoint".into()}),..original};
     let mut wrong_source=options.clone();
     wrong_source.indefinite_continuation.as_mut().unwrap().checkpoint=root.clone();
     assert!(select_resume_checkpoint(&wrong_source).is_err(),"conversion must load current latest, never an arbitrary checkpoint string");
     apply_indefinite_continuation(&mut state,&config,&options).unwrap();
     let mut expected_loader=loader;expected_loader.config.train_indefinitely=true;
+    expected_loader.config.allocation_recovery=options.loader_config().allocation_recovery;
     assert_eq!(state.loader,serde_json::to_value(expected_loader).unwrap());
     let mut after=serde_json::to_value(&state).unwrap();
     for key in ["loader","recorded_options","indefinite_continuation"] {
@@ -750,7 +754,7 @@ fn indefinite_conversion_preserves_trained_counters_stream_and_selection_cpu() {
         expected.as_object_mut().unwrap().remove(key);
     }
     assert_eq!(after,expected,"all trained counters, finite provenance and same-cohort selection state survive");
-    assert_eq!(select_resume_checkpoint(&options).unwrap(),root.join("latest"));
+    assert_eq!(select_resume_checkpoint(&options).unwrap(),new_output.join("latest"));
     assert!(apply_indefinite_continuation(&mut state,&config,&options).is_err(),"ordinary resume must not recapture LR");
     let mut changed=options;changed.trial=true;
     assert!(changed.restart_request().is_err());

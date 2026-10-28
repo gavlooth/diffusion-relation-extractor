@@ -20,6 +20,17 @@ pub(super) const JOINT_METRIC_ROUNDS:usize=10;
 pub(super) const JOINT_METRIC_WIDTH:usize=10;
 pub(super) const JOINT_METRIC_VALUES:usize=JOINT_METRIC_ROUNDS*JOINT_METRIC_WIDTH;
 
+/// The central BANK_TRAINING_MIX_POLICY declares 1:1, one episode per logical document.
+/// Selection is stable under physical repacking and alternates modes on consecutive updates.
+fn gold_bank_episode(example:&ProductionExample,step:usize,rng_seed:u64)->bool {
+    use sha2::{Digest,Sha256};
+    let mut identity=Sha256::new();
+    identity.update(example.record.source.as_bytes());identity.update([0]);
+    identity.update(example.record.id.as_bytes());identity.update([0]);identity.update(example.record.text.as_bytes());
+    let digest=identity.finalize();
+    (u64::from(digest[0])^rng_seed^step as u64)&1==0
+}
+
 /// Round NLLs are contributions to the optimized sum, not independently averaged losses.
 pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
     json!({"rounds":values.chunks_exact(JOINT_METRIC_WIDTH).enumerate().map(|(round,value)|
@@ -39,6 +50,10 @@ pub(crate) struct JointObjective {
     pub joint_nll:Tensor<1>,pub joint_known_queries:usize,
     pub joint_round_metrics:Tensor<2>,
     pub refinement_action:Tensor<1>,pub refinement_baseline:Tensor<1>,pub refinement_compute:f64,
+    pub refinement_returns:Vec<dre_relations::refinement_action::ReturnComponents>,
+    /// `(row,document,source,id,provided)` for host returns; `provided` explicitly identifies
+    /// gold/supplied-bank episodes rather than inferring their mode from source IDs.
+    pub refinement_return_documents:Vec<(usize,usize,String,String,bool)>,
     /// Diagnostic only: same physical-mode/document-weighted sum as the Fact loss, not a pooled F1.
     pub fact_output_soft_f1:Tensor<1>,
     pub head_known:[usize;4],pub head_positive:[usize;4],pub tokens:usize,pub slots:usize,
@@ -47,6 +62,7 @@ pub(crate) struct JointObjective {
     pub predicted_bank_counts:[usize;8],
     pub matched:usize,pub overflow:usize,pub unavailable:usize,pub supervised:usize,
     pub unavailable_mentions:usize,
+    pub unavailable_span_gold:usize,pub unavailable_predicted_bank_gold:usize,pub unavailable_provided_bank_gold:usize,
     pub proposed_documents:usize,pub provided_documents:usize,
 }
 
@@ -58,10 +74,12 @@ impl JointObjective {
             joint_nll:zero(),joint_known_queries:0,fact_output_soft_f1:zero(),
             joint_round_metrics:Tensor::zeros([JOINT_METRIC_ROUNDS,JOINT_METRIC_WIDTH],device),
             refinement_action:zero(),refinement_baseline:zero(),refinement_compute:0.0,
+            refinement_returns:Vec::new(),refinement_return_documents:Vec::new(),
             head_known:[0;4],head_positive:[0;4],
             mention_head_bce:zero(),mention_head_byte:zero(),mention_head_positive:0,mention_head_negative:0,
             predicted_bank_counts:[0;8],
             tokens,slots:0,matched:0,overflow:0,unavailable:0,unavailable_mentions:0,supervised:0,
+            unavailable_span_gold:0,unavailable_predicted_bank_gold:0,unavailable_provided_bank_gold:0,
             proposed_documents:0,provided_documents:0}
     }
 }
@@ -81,7 +99,11 @@ fn provided_episode(example:&ProductionExample,step:usize,rng_seed:u64)->bool {
 }
 
 pub(super) fn phase2_slot_count(example:&ProductionExample,config:&RelationExtractorConfig,step:usize,rng_seed:u64)->usize {
-    if config.is_a5() {config.denoiser.source_queries.count(example.tokenized.len())}
+    if config.is_a5() {
+        if gold_bank_episode(example,step,rng_seed) {
+            let entities=example.record.entities.len();entities*entities.saturating_sub(1)
+        }else{config.denoiser.source_queries.count(example.tokenized.len())}
+    }
     else if provided_episode(example,step,rng_seed) {example.candidate_pairs.len()}
     else {config.denoiser.source_queries.count(example.tokenized.len())}
 }
@@ -138,6 +160,7 @@ fn mention_documents(example:&ProductionExample,context:&SourcePointerContext,ro
     (vec![MentionBoundaryDocument {row:0,queries:(0,queries),mentions}],unavailable)
 }
 
+#[derive(Clone)]
 struct PackedDocument {
     example:usize,row:usize,document:usize,first_token:usize,
     queries:std::ops::Range<usize>,provided:bool,
@@ -348,6 +371,7 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
             counts.push(if provided {0} else {queries});
             documents.push(PackedDocument {example:index,row,document,first_token,
                 queries:first_query..first_query+queries,provided});
+            result.refinement_return_documents.push((row,document,example.record.source.clone(),example.record.id.clone(),provided));
             first_token+=example.tokenized.len();
             result.slots+=queries;
         }
@@ -412,6 +436,7 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
                     }
                     observed[document.row*plan.slots_per_row()+query]=fields;
                     result.unavailable+=usize::from(unavailable);
+                    result.unavailable_provided_bank_gold+=usize::from(unavailable);
                 }
             }
         }
@@ -475,6 +500,7 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
                 let (gold_identities,gold)=released_gold(example,&entities,config,document.first_token);
                 let matching=document_matching(model,config,&context,&refinement.rounds[0].output,document,&gold,doc_context)?;
                 result.matched+=matching.matches.len();result.overflow+=matching.overflow_gold;result.unavailable+=matching.unavailable_gold;
+                result.unavailable_span_gold+=matching.unavailable_gold;
                 if matching.overflow_gold>0 {
                     omitted_gold.insert((document.row,document.document),learned_heads::omitted_identities(&gold_identities,&gold,&matching));
                 }
@@ -589,6 +615,7 @@ fn add_action_loss(result:&mut JointObjective,refinement:&dre_relations::trainin
     result.refinement_action=result.refinement_action.clone()+loss.policy*weight;
     result.refinement_baseline=result.refinement_baseline.clone()+loss.baseline*weight;
     result.refinement_compute+=loss.compute;
+    result.refinement_returns.extend(loss.return_components);
 }
 
 /// Detached native candidate F1 on the induced trajectory. The denominator includes

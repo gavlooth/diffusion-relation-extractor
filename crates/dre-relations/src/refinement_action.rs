@@ -7,6 +7,46 @@ use crate::{SlotPlan,training::RelationTargets};
 pub const SUMMARY_WIDTH:usize=12;
 const ACTION_HIDDEN:usize=32;
 
+std::thread_local! {
+    // Only the explicit, fixed-weight diagnostic closure may select the historical
+    // graph. Production never reads this from configuration, checkpoints or env.
+    static DIAGNOSTIC_ORIGINAL:std::cell::Cell<bool>=const {std::cell::Cell::new(false)};
+    static DIAGNOSTIC_TRAJECTORY:std::cell::RefCell<Option<Vec<DiagnosticActionDecision>>>=const {std::cell::RefCell::new(None)};
+}
+
+/// Exact host decisions in execution order, used to reject unmatched diagnostic pairs.
+#[doc(hidden)]
+#[derive(Debug,Clone,PartialEq,serde::Serialize)]
+pub struct DiagnosticActionDecision {
+    pub owners:Vec<(usize,usize)>,pub queries:Vec<Option<usize>>,
+    pub selected:Vec<bool>,pub forced:Vec<bool>,pub eligible:Vec<bool>,pub at_cap:bool,
+}
+
+/// Capture a fixed-weight diagnostic forward, optionally using the original
+/// attached-feature/summed-loss graph. Never pass its gradients to an optimizer.
+/// Both graph variants must use identical weights, data, physical plans and seeds.
+/// Restores the production graph and previous trace on return or panic.
+#[doc(hidden)]
+pub fn diagnostic_action_graph<T>(original:bool,forward:impl FnOnce()->T)->(T,Vec<DiagnosticActionDecision>) {
+    struct Restore {original:bool,trajectory:Option<Vec<DiagnosticActionDecision>>}
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DIAGNOSTIC_ORIGINAL.set(self.original);
+            DIAGNOSTIC_TRAJECTORY.with(|trace|{trace.replace(self.trajectory.take());});
+        }
+    }
+    let _restore=Restore {original:DIAGNOSTIC_ORIGINAL.replace(original),
+        trajectory:DIAGNOSTIC_TRAJECTORY.with(|trace|trace.replace(Some(Vec::new())))};
+    let result=forward();
+    let trajectory=DIAGNOSTIC_TRAJECTORY.with(|trace|trace.take().expect("diagnostic action trace"));
+    (result,trajectory)
+}
+
+fn scorer_input<const D:usize>(value:&Tensor<D>)->Tensor<D> {
+    if value.device().is_autodiff()&&!DIAGNOSTIC_ORIGINAL.get() {value.clone().inner().autodiff()}
+    else {value.clone()}
+}
+
 #[derive(Module,Debug)]
 pub struct RefinementActions {
     pub projection:Linear,
@@ -73,10 +113,14 @@ pub fn decide(actions:&RefinementActions,hidden:&Tensor<3>,relation:&Tensor<3>,t
     assert_eq!(action_uniforms.dims(),[b,q,2]);
     let random=action_uniforms.clone().to_data().try_to_vec_as::<f32>().expect("logical action draws");
     let mut uniforms=Vec::new();
+    // Like the Fact head, actions learn from extractor readouts without training
+    // the extractor. Detach before summaries as well as the raw hidden features.
+    let relation=scorer_input(relation);let previous=scorer_input(previous);
+    let dependence=scorer_input(dependence);let tokens=tokens.each_ref().map(scorer_input);
     let probability=relation.clone().exp();
-    let entropy=-(probability.clone()*relation.clone().clamp_min(-80.0)).sum_dim(2);
+    let entropy=-(probability.clone()*relation.clamp_min(-80.0)).sum_dim(2);
     let top=probability.clone().max_dim(2);
-    let change=(probability.clone()-previous.clone()).abs().sum_dim(2);
+    let change=(probability.clone()-previous).abs().sum_dim(2);
     let finite=dependence.clone().abs().lower_elem(f32::INFINITY);
     let dep=dependence.clone().mask_fill(finite.bool_not(),0.0).mean_dim(2);
     let support=supported.clone().float();
@@ -89,7 +133,7 @@ pub fn decide(actions:&RefinementActions,hidden:&Tensor<3>,relation:&Tensor<3>,t
     let summaries=Tensor::cat(vec![entropy/(r.max(2) as f64).ln(),top,change,dep,support,coverage,none,
         token_entropy/((context.none+1).max(2) as f64).ln(),scalar((round+1) as f32/horizon as f32),
         scalar((horizon-round-1) as f32/horizon as f32),scalar(f32::from(spans)),scalar(1.0)],2);
-    let features=Tensor::cat(vec![hidden.clone().cast(DType::F32),summaries],2).reshape([b*q,h+SUMMARY_WIDTH]);
+    let features=Tensor::cat(vec![scorer_input(hidden).cast(DType::F32),summaries],2).reshape([b*q,h+SUMMARY_WIDTH]);
     let eligible_host=candidates.clone().int().sum_dim(2).greater_elem(0).reshape([b*q])
         .to_data().try_to_vec_as::<bool>().expect("active action queries");
     let mut owners=Vec::new();let mut queries=Vec::new();let mut eligible=Vec::new();let mut pooled=Vec::new();
@@ -124,6 +168,12 @@ pub fn decide(actions:&RefinementActions,hidden:&Tensor<3>,relation:&Tensor<3>,t
     let (logits,baseline)=actions.forward(action_features,spans);
     let (log_probability,selected)=choose(logits,&uniforms,device.is_autodiff());
     let forced=eligible.iter().zip(&selected).map(|(&eligible,&selected)|at_cap&&eligible&&!selected).collect::<Vec<_>>();
+    DIAGNOSTIC_TRAJECTORY.with(|trace| {
+        if let Some(trace)=trace.borrow_mut().as_mut() {
+            trace.push(DiagnosticActionDecision {owners:owners.clone(),queries:queries.clone(),selected:selected.clone(),
+                forced:forced.clone(),eligible:eligible.clone(),at_cap});
+        }
+    });
     let mask=action_for_query.iter().map(|index|index.is_some_and(|index|eligible[index]&&(selected[index]||at_cap))).collect::<Vec<_>>();
     let executed_rows=eligible_host.iter().filter(|&&active|active).count();
     let action_count=eligible.iter().filter(|&&active|active).count().max(1);
@@ -140,11 +190,25 @@ pub fn decide(actions:&RefinementActions,hidden:&Tensor<3>,relation:&Tensor<3>,t
         executed_rows,padded_rows:b*q-executed_rows,costs,at_cap})
 }
 
-pub struct ActionLoss {pub policy:Tensor<1>,pub baseline:Tensor<1>,pub known_documents:usize,pub compute:f64}
+/// Host return decomposition, one entry per annotation-known logical owner.
+/// Cost includes every eligible executed action, including forced cap completion;
+/// eligible_decision_count includes only eligible non-cap decisions used by the losses.
+#[derive(Debug,Clone,PartialEq)]
+pub struct ReturnComponents {
+    pub owner:(usize,usize),pub quality:f64,pub cost:f64,pub penalty:f64,pub net:f64,
+    pub eligible_decision_count:usize,
+}
+
+pub struct ActionLoss {
+    pub policy:Tensor<1>,pub baseline:Tensor<1>,pub known_documents:usize,pub compute:f64,
+    pub return_components:Vec<ReturnComponents>,
+}
 
 /// REINFORCE with a learned state baseline. The terminal return is detached and is
 /// computed on the exact sampled trajectory, never a later-call counterfactual.
-/// Document normalization avoids giving a larger entity bank more policy weight.
+/// Both losses average over each owner's eligible decisions across all executed
+/// non-cap calls, then sum owners. Callers apply their logical-document weight.
+/// At the terminal cap both sampled outcomes complete, so neither trains actions.
 pub fn trajectory_loss(records:&[ActionRecord],plan:&SlotPlan,targets:&RelationTargets,
     committed:&crate::commitment::CommitState,compute_weight:f64,baseline_weight:f64)->ActionLoss {
     let device=committed.values.device();
@@ -173,21 +237,34 @@ pub fn loss_with_returns(records:&[ActionRecord],returns:&std::collections::BTre
     compute_weight:f64,baseline_weight:f64,device:&Device)->ActionLoss {
     let mut policy=Tensor::zeros([1],device);let mut baseline=Tensor::zeros([1],device);
     let mut compute=0.0;
+    let original=DIAGNOSTIC_ORIGINAL.get();
+    let eligible=|record:&ActionRecord,index:usize|record.eligible[index]
+        &&!record.at_cap
+        &&returns.contains_key(&record.owners[index]);
     let mut costs=std::collections::BTreeMap::<(usize,usize),f64>::new();
+    let mut counts=std::collections::BTreeMap::<(usize,usize),usize>::new();
     for record in records {
-        for (index,&owner) in record.owners.iter().enumerate().filter(|(index,_)|record.eligible[*index]) {
-            *costs.entry(owner).or_default()+=f64::from(record.costs[index]);
-            compute+=f64::from(record.costs[index]);
+        for (index,&owner) in record.owners.iter().enumerate() {
+            if record.eligible[index] {
+                *costs.entry(owner).or_default()+=f64::from(record.costs[index]);
+                compute+=f64::from(record.costs[index]);
+            }
+            if eligible(record,index) {*counts.entry(owner).or_default()+=1;}
         }
     }
+    let return_components=returns.iter().map(|(&owner,&quality)| {
+        let cost=costs.get(&owner).copied().unwrap_or(0.0);let penalty=compute_weight*cost;
+        ReturnComponents {owner,quality,cost,penalty,net:quality-penalty,
+            eligible_decision_count:counts.get(&owner).copied().unwrap_or(0)}
+    }).collect();
     for record in records {
         let n=record.owners.len();if n==0 {continue;}
         let mut target=Vec::with_capacity(n);let mut weight=Vec::with_capacity(n);
         for (index,owner) in record.owners.iter().enumerate() {
             let cost=costs.get(owner).copied().unwrap_or(0.0);
             target.push((returns.get(owner).copied().unwrap_or(0.0)-compute_weight*cost) as f32);
-            weight.push(if record.eligible[index]&&!record.at_cap&&returns.contains_key(owner) {
-                1.0
+            weight.push(if eligible(record,index) {
+                if original {1.0}else{1.0/counts[owner] as f32}
             }else{0.0});
         }
         let target=Tensor::<1>::from_data(TensorData::new(target,[n]),device);
@@ -196,5 +273,5 @@ pub fn loss_with_returns(records:&[ActionRecord],returns:&std::collections::BTre
         policy=policy-(record.log_probability.clone()*(target.clone()-detached)*weight.clone()).sum();
         baseline=baseline+((record.baseline.clone()-target).powf_scalar(2.0)*weight).sum()*baseline_weight;
     }
-    ActionLoss {policy,baseline,known_documents:returns.len(),compute}
+    ActionLoss {policy,baseline,known_documents:returns.len(),compute,return_components}
 }

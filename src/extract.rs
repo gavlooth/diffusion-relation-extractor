@@ -10,7 +10,7 @@ use std::path::Path;
 
 use burn::prelude::*;
 use dre_core::{BatchLayout, DocumentLayout, gpu_device};
-use dre_relations::{Candidates, DocumentEntities, Entity, SourcePointerContext, SlotPlan, decode};
+use dre_relations::{Candidates, SourcePointerContext, SlotPlan, decode};
 use dre_text::source::sha256;
 use dre_text::{
     AnnotationOverlay, ByteSpan, ExtractionOutput, Ontology, SentencePieceTokenizer, SlotFields, SourceText,
@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::RelationExtractorConfig;
 use crate::model::RelationExtractor;
-use crate::text::{TokenizedSource, raw_to_tokens, tokens_to_raw};
+use crate::text::{TokenizedSource, tokens_to_raw};
 use crate::train::checkpoint_bundle::{BundleError, BundleManifest, MANIFEST_FILE, load_bundle};
 use crate::proposal_identity::{inference_proposal_uniforms,inference_action_uniforms};
 
@@ -358,20 +358,15 @@ impl Extractor {
                 return Err(ExtractError::Entity("entity facts must match provided entity IDs and order".into()));
             }
         }
-        let mut planned=Vec::with_capacity(entities.len());
-        for entity in entities{
-            let mentions=entity.mentions.iter().map(|span|{
-                let raw=ByteSpan::new(span.start_byte,span.end_byte).map_err(|error|ExtractError::Entity(error.to_string()))?;
-                source.check_span(raw).map_err(|error|ExtractError::Entity(error.to_string()))?;
-                raw_to_tokens(tokenized.tokens(),raw).ok_or_else(||ExtractError::Entity(format!("{}: span {raw} covers no token",entity.id)))
-            }).collect::<Result<Vec<_>,_>>()?;
-            planned.push(Entity::provided(mentions));
-        }
-        let plan=if provided.is_some(){
-            if entities.len()<2{None}else{Some(SlotPlan::new(&layout.host,&[vec![DocumentEntities{entities:planned}]],&Candidates::AllOrderedPairs)
-                .map_err(|error|ExtractError::Entity(error.to_string()))?)}
-        }else{Some(SlotPlan::queries(&layout.host,&[vec![self.config.denoiser.source_queries.count(t)]])
-            .map_err(|error|ExtractError::Entity(error.to_string()))?)};
+        for entity in entities {for span in &entity.mentions {
+            let raw=ByteSpan::new(span.start_byte,span.end_byte).map_err(|error|ExtractError::Entity(error.to_string()))?;
+            source.check_span(raw).map_err(|error|ExtractError::Entity(error.to_string()))?;
+        }}
+        // Supplied inventories choose their learned alias before allocating the pair layout.
+        let queries=if provided.is_some(){0}else{self.config.denoiser.source_queries.count(t)};
+        let plan=if provided.is_some()&&entities.len()<2 {None}else {
+            Some(SlotPlan::queries(&layout.host,&[vec![queries]]).map_err(|error|ExtractError::Entity(error.to_string()))?)
+        };
         let field=if provided.is_some(){CalibrationField::Relation}else{CalibrationField::ProposedRelation};
         let calibration=self.calibration.as_ref().filter(|fit|provided_steps.is_none()&&fit.matches_policy(&self.config));
         let calibrate=|field,values:&[f32]|->Result<Option<Vec<f32>>,ExtractError>{
@@ -392,25 +387,32 @@ impl Extractor {
         let mut cached_query_endpoints=Vec::new();
         if let Some(mut plan)=plan{
             let mut slots=plan.tensors(&self.device);
-            let mut pairs=if provided.is_some(){self.model.pair_features(&encoded,&slots)}else{self.model.denoiser.source_pairs(&plan)};
+            let mut pairs=self.model.denoiser.source_pairs(&plan);
             let cache=self.model.denoiser.prepare(encoded.h_early.clone(),encoded.h_final.clone(),&layout);
             let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
             let source_docs=[dre_relations::pointer::SourcePointerDocument{
                 row:0,document:0,first_token:0,text:source.as_str(),token_offsets:&offsets,
             }];
             let mut context=SourcePointerContext::new(&plan,encoded.h_final.clone(),&source_docs,self.model.denoiser.pointer_head.none.val()).map_err(ExtractError::Entity)?;
-            let mut relation_domains=crate::schema_domain::relation_domains(&self.config,&plan,&[(0,0,schema.id())],&self.device)
-                .map_err(ExtractError::Output)?;
+            let mut selected_provided=Vec::new();
             let mut initial=if provided.is_some(){
-                let observed=plan.rows()[0].iter().map(|slot|{
-                    let endpoints=|entity:usize|entities[entity].mentions.iter().find_map(|mention|context
-                        .span_endpoints(0,0,mention.start_byte,mention.end_byte).into_iter().next())
-                        .ok_or_else(||ExtractError::Entity("provided entity has no representable source mention".into()));
-                    let subject=endpoints(slot.subject)?;let object=endpoints(slot.object)?;
-                    Ok([Some(subject[0]),Some(subject[1]),Some(object[0]),Some(object[1])])
-                }).collect::<Result<Vec<_>,ExtractError>>()?;
+                let metadata=entities.iter().enumerate().map(|(entity,metadata)|ProvidedEntity {
+                    row:0,document:0,entity,id:metadata.id.clone(),
+                    mentions:metadata.mentions.iter().map(|span|(span.start_byte,span.end_byte)).collect(),
+                    selected_alias:(0,0),facts:supplied_facts.map(|facts|facts[entity].clone()),
+                }).collect();
+                let bank=crate::mentions_first::provided_bank(&self.model,&layout,&context,&source_docs,metadata)
+                    .map_err(|error|ExtractError::Entity(error.to_string()))?;
+                plan=SlotPlan::new(&layout.host,&bank.documents,&Candidates::AllOrderedPairs)
+                    .map_err(|error|ExtractError::Entity(error.to_string()))?;
+                slots=plan.tensors(&self.device);context=context.for_plan(&plan).map_err(ExtractError::Entity)?;
+                pairs=self.model.pair_features(&encoded,&slots);
+                let observed=crate::mentions_first::bank_observations(&plan,&context,&bank.entities).map_err(ExtractError::Entity)?;
+                selected_provided=bank.entities;
                 Some(dre_relations::PointerState::initial(&context,&observed).map_err(ExtractError::Entity)?)
             }else{None};
+            let mut relation_domains=crate::schema_domain::relation_domains(&self.config,&plan,&[(0,0,schema.id())],&self.device)
+                .map_err(ExtractError::Output)?;
             let mut predicted_entities=Vec::new();
             let mut predicted_aliases=Vec::new();
             let mut span_statistics=None;
@@ -510,12 +512,13 @@ impl Extractor {
             let boundary=if candidates.scored_roles.is_empty(){candidates.fixed_output()}
                 else{let score_gradients=vec![false;candidates.scored_roles.len()];
                     self.model.boundary_pair_scorer.forward(&candidates,&score_gradients)};
-            let provided_bank=provided.map(|entities|entities.iter().enumerate().map(|(entity,metadata)|ProvidedEntity{
-                row:0,document:0,entity,id:metadata.id.clone(),
-                selected_alias:if first_round>0 {predicted_aliases[entity]}else{metadata.mentions.first().map(|span|(span.start_byte,span.end_byte)).expect("provided entity mention")},
-                mentions:metadata.mentions.iter().map(|span|(span.start_byte,span.end_byte)).collect(),
-                facts:supplied_facts.map(|facts|facts[entity].clone()),
-            }).collect::<Vec<_>>());
+            let provided_bank=if first_round==0&&provided.is_some() {Some(selected_provided)}else {
+                provided.map(|entities|entities.iter().enumerate().map(|(entity,metadata)|ProvidedEntity{
+                    row:0,document:0,entity,id:metadata.id.clone(),selected_alias:predicted_aliases[entity],
+                    mentions:metadata.mentions.iter().map(|span|(span.start_byte,span.end_byte)).collect(),
+                    facts:supplied_facts.map(|facts|facts[entity].clone()),
+                }).collect::<Vec<_>>())
+            };
             let mut query_endpoints=cached_query_endpoints;
             if self.record_round_readouts&&self.config.is_a5() {
                 let (readouts,endpoints)=rounds::episode_readouts(&self.model,&self.config,&plan,&relation_domains,&pairs,&context,&source_docs,&episode,

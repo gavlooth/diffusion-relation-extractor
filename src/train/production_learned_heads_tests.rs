@@ -291,6 +291,9 @@ fn committed_relation_keeps_label_but_uses_current_circuit_confidence_and_allows
     assert_eq!(prepared.fixed_labels,vec![Some(1);2]);
     assert_eq!(host(prepared.fact.relation_probabilities.clone()),expected,"confidence must use the current circuit, not a writing-call cache");
     assert!(expected[1]<expected[0],"the committed positive label is retained despite a conflicting current mode");
+    assert_eq!(host(prepared.fact.selected_relation.clone()),vec![0.0,1.0,0.0,1.0],
+        "exact selected label follows the committed assertion, not the current posterior argmax");
+    assert_eq!(host(prepared.fact.selected_relation_probability.clone()),vec![expected[1],expected[3]]);
     fixture.model.fact_output_decider.output.weight=Param::from_tensor(Tensor::zeros([512,1],&device));
     fixture.model.fact_output_decider.output.bias=Some(Param::from_tensor(Tensor::from_data([-1000.0f32],&device)));
     let decided=crate::learned_output::decide_outputs(&fixture.model,&fixture.config,&fixture.plan,&fixture.context,
@@ -865,12 +868,12 @@ fn a5_empty_placeholder_preserves_nonempty_initializer_cuda() {
 }
 
 #[test]
-fn output_selection_objective_trains_actual_active_rounds_and_keeps_final_energy_cache_cpu() {
+fn output_selection_objective_includes_committed_assertions_without_reactivating_fact_states_cpu() {
     let mut fixture=head_fixture(true);let device=fixture.context.h_final.device();
     fixture.model.fact_output_decider.output.weight=burn::module::Param::from_tensor(Tensor::zeros([512,1],&device));
     fixture.model.fact_output_decider.output.bias=Some(burn::module::Param::from_tensor(Tensor::zeros([1],&device)));
     for (round,frame) in fixture.refinement.rounds.iter_mut().enumerate(){
-        frame.active=Tensor::full([1,2],if round<3{1.0}else{0.0},&device);
+        frame.active=Tensor::from_floats([[0.0f32,if round<3{1.0}else{0.0}]],&device);
         let mut filled=frame.commit.known.to_data().try_to_vec_as::<bool>().unwrap();
         let mut values=frame.commit.values.to_data().try_to_vec_as::<i32>().unwrap();
         for query in 0..2{filled[query*5]=true;values[query*5]=1;}
@@ -883,20 +886,47 @@ fn output_selection_objective_trains_actual_active_rounds_and_keeps_final_energy
     }).collect::<Vec<_>>();
     let documents=[PackedDocument{example:0,row:0,document:0,first_token:0,queries:0..2,provided:true}];
     let source_documents=[SourcePointerDocument{row:0,document:0,first_token:0,text:&fixture.example.record.text,token_offsets:&fixture.offsets}];
-    let loss=mentions_first_objective(LearnedHeadInputs{model:&fixture.model,config:&fixture.config,plan:&fixture.plan,pairs:&fixture.pairs,context:&fixture.context,
+    let evaluate=|fixture:&Fixture|mentions_first_objective(LearnedHeadInputs{model:&fixture.model,config:&fixture.config,plan:&fixture.plan,pairs:&fixture.pairs,context:&fixture.context,
         refinement:&fixture.refinement,examples:std::slice::from_ref(&fixture.example),documents:&documents,source_documents:&source_documents,
         boundary_gold:&fixture.gold,omitted_gold:&fixture.omitted,provided:true,profile_context:profile::Context::default()},Some(&supplied)).unwrap();
-    assert_eq!(loss.known[1],6);assert_eq!(loss.known[2],18,"inactive later calls cannot add utility or group targets");
+    device.seed(8821);let loss=evaluate(&fixture);
+    assert_eq!(loss.known[1],3,"only the still-active query trains Fact; committed tensor states stay inactive");
+    assert_eq!(loss.known[2],18,"both retained assertions train grouping during the document's three executed calls");
     assert_eq!(loss.positive[2],9);
+    for frame in fixture.refinement.rounds.iter().skip(3) {
+        assert_eq!(host(frame.active.clone()),vec![0.0;2],"selection admission must not reactivate committed tensor states");
+    }
     let cache=loss.rank_cache.unwrap();assert!(host(cache.local_energy).iter().all(|value|value.is_finite()));
     assert!(host(cache.proposal).iter().all(|value|value.is_finite()));
-    let gradients=loss.duplicate.backward();
-    assert_nonzero(fixture.model.output_selection.admission.weight.val().grad(&gradients).unwrap());
-    assert_nonzero(fixture.model.output_selection.representative.weight.val().grad(&gradients).unwrap());
-    assert_nonzero(fixture.model.duplicate_fact_detector.output.weight.val().grad(&gradients).unwrap());
-    assert_nonzero(fixture.streams.grad(&gradients).unwrap());
+    // Trailing calls can exist only because a packed neighbor is still executing. Removing
+    // those calls must preserve this finished document's loss and its entire gradient.
+    fixture.refinement.rounds.truncate(3);
+    device.seed(8821);let unpacked=evaluate(&fixture);
+    assert_eq!(loss.known,unpacked.known);
+    assert_eq!(host(loss.duplicate.clone()),host(unpacked.duplicate.clone()));
+    let gradients=(loss.duplicate-unpacked.duplicate).backward();
+    let zero=|value:Option<Tensor<2>>| {
+        if let Some(value)=value {assert!(host(value).iter().all(|value|value.is_finite()&&value.abs()<1e-6));}
+    };
+    zero(fixture.model.output_selection.admission.weight.val().grad(&gradients));
+    zero(fixture.model.output_selection.representative.weight.val().grad(&gradients));
+    zero(fixture.model.duplicate_fact_detector.output.weight.val().grad(&gradients));
+    if let Some(value)=fixture.streams.grad(&gradients) {
+        assert!(host(value).iter().all(|value|value.is_finite()&&value.abs()<1e-6));
+    }
     assert!(fixture.model.energy.local.weight.val().grad(&gradients).is_none());
     assert!(fixture.model.pairs.pair_projection.weight.val().grad(&gradients).is_none());
+    struct ZeroDifference<'a>(&'a GradientsParams);
+    impl burn::module::ModuleVisitor for ZeroDifference<'_> {
+        fn visit_float<const D:usize>(&mut self,param:&burn::module::Param<Tensor<D>>) {
+            if let Some(value)=self.0.get::<D>(param.id) {
+                assert!(host(value).iter().all(|value|value.is_finite()&&value.abs()<1e-6),
+                    "finished-document grouping gradient changed with trailing packed-neighbor calls");
+            }
+        }
+    }
+    let gradients=GradientsParams::from_grads(gradients,&fixture.model);
+    fixture.model.visit(&mut ZeroDifference(&gradients));
 }
 
 #[test]

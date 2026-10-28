@@ -16,13 +16,14 @@ use dre_text::{Ontology, OverlayError};
 pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "WORKS_FOR", "LOCATED_IN"];
 pub const NO_RELATION: &str = "NO_RELATION";
 /// One integrated schema, refinement, mention and output-selection release.
-pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v7";
-pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v7";
+pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v8";
+pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v8";
 pub const JOINT_WEIGHTING_POLICY: &str = "a5_uniform_round_joint_nll_v1";
-pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_v1";
+pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_document_mean_v2";
+pub const BANK_TRAINING_MIX_POLICY: &str = "gold_predicted_document_1_to_1_source_identity_v1";
 pub const PROPOSAL_RNG_POLICY: &str = "codpula_joint_sample_logical_pair_round_field_v2";
 pub const PROPOSAL_SEED_POLICY: &str = "document_schema_span_or_logical_pair_global_call_field_episode_v2";
-pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v7";
+pub const DIAGNOSTIC_MODEL: &str = "multilingual_diffusion_relation_extractor_learned_selection_diagnostic_v8";
 
 /// Recorded mention capacity and training inventory for the learned selection policy.
 #[derive(Config, Debug)]
@@ -312,7 +313,7 @@ impl RelationExtractorConfig {
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
         let value:serde_json::Value=serde_json::from_str(text).map_err(|error|error.to_string())?;
         if value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires learned_output_heads_v7; v6 requires explicit --import-v6 into a new directory".into());
+            return Err("native loading requires learned_output_heads_v8; prepare v6 through explicit --import-v6 into a new directory, never silently resume v7".into());
         }
         for field in ["schema_policy", "output_schemas", "default_output_schema"] {
             if value.get(field).is_none() { return Err(format!("native configuration requires {field}")); }
@@ -383,7 +384,7 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("legacy architecture requires the explicit EXP-004 import operation".into()));
         }
         if self.learned_output_policy != LEARNED_OUTPUT_POLICY {
-            return Err(ConfigError::Train("native architecture requires learned_output_heads_v7; historical sources require explicit import".into()));
+            return Err(ConfigError::Train("native architecture requires learned_output_heads_v8; historical sources require explicit import".into()));
         }
         if a5!=self.mention_head.is_some() {
             return Err(ConfigError::Train("A5 requires a mention head; the nongrown diagnostic must not contain one".into()));

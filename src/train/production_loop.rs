@@ -426,7 +426,7 @@ fn restore_best_selection(state:&mut ResumeState,saved:&ResumeState)->Result<(),
     Ok(())
 }
 
-/// Deliberate policy-only conversion: no new finite endpoint, data replay, or selection reset.
+/// Explicit continuation preserves training state; a copied/imported latest may move to a new output.
 pub fn apply_indefinite_continuation(state:&mut ResumeState,config:&RelationExtractorConfig,
     options:&ProductionOptions)->Result<(),String> {
     options.restart_request()?;
@@ -442,13 +442,14 @@ pub fn apply_indefinite_continuation(state:&mut ResumeState,config:&RelationExtr
     for value in [&mut previous,&mut comparable] {
         let object=value.as_object_mut().ok_or("indefinite continuation requires recorded production options")?;
         for key in ["train_indefinitely","indefinite_continuation","phase2_restart","experiment_start",
-            "experiment_learning_rate_restart","experiment_learning_rate_continue"] {object.remove(key);}
+            "experiment_learning_rate_restart","experiment_learning_rate_continue","output"] {object.remove(key);}
     }
     if previous!=comparable {
-        return Err("indefinite continuation may change only termination policy, not training/data/validation options".into());
+        return Err("indefinite continuation may change only termination policy and output location, not training/data/validation options".into());
     }
     let mut loader:LoaderState=serde_json::from_value(state.loader.clone()).map_err(|error|error.to_string())?;
     loader.continue_indefinitely()?;
+    loader.config.allocation_recovery=options.loader_config().allocation_recovery;
     let loader=serde_json::to_value(loader).map_err(|error|error.to_string())?;
     state.capture_indefinite_learning_rate(config,request.checkpoint.display().to_string(),request.reason.clone(),current)?;
     state.loader=loader;
@@ -806,7 +807,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let native=source_config["model"]==crate::config::A5_MODEL
             ||options.trial&&source_config["model"]==crate::config::DIAGNOSTIC_MODEL;
         if !native {
-            return Err("native resume requires v6 A5 Codpula (or a trial diagnostic bundle); import immutable A4 step 8700 explicitly into a new output".into());
+            return Err("native resume requires the current A5 policy (or a trial diagnostic bundle); prepare v6 with explicit --import-v6 into a new output".into());
         }
         let mut bundle=load_bundle(&latest,&device).map_err(|error|error.to_string())?;
         let mut state=read_resume(&latest).map_err(|error|error.to_string())?;
@@ -1145,6 +1146,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let mut mention_value=0.0;
         let mut mention_head_losses=[0.0f64;2];let mut mention_head_counts=[0usize;2];
         let mut action_losses=[0.0f64;2];let mut refinement_compute=0.0f64;
+        let mut action_return_components=Vec::new();let mut action_return_observations=Vec::new();
+        let mut unavailable_gold_causes=[0usize;3];
         let mut selection_gradients=[false;3];
         let mut predicted_bank_counts=[0usize;8];
         let mut energy_value=0.0;
@@ -1172,6 +1175,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             loss_value=0.0;baseline_value=0.0;evidence_value=0.0;pointer_value=0.0;mention_value=0.0;energy_value=0.0;
             mention_head_losses=[0.0;2];mention_head_counts=[0;2];
             action_losses=[0.0;2];refinement_compute=0.0;selection_gradients=[false;3];
+            action_return_components.clear();action_return_observations.clear();unavailable_gold_causes=[0;3];
             predicted_bank_counts=[0;8];
             joint_nll_value=0.0;joint_known_queries=0;
             joint_round_values=[0.0;JOINT_METRIC_VALUES];
@@ -1210,12 +1214,16 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 objective.provided_documents=physical.placement.iter().flatten().count();objective
             };
             profile::finish(forward_profile,|buffers|buffers.push(objective.total.clone()));
+            if phase==2 {
+                action_return_observations.push(json!({"microbatch":micro,"returns":gradient_diagnostics::return_observations(&objective)}));
+                action_return_components.extend(objective.refinement_returns.iter().cloned());
+            }
             let readback_profile=profile::begin("loss_readback",micro_context);
             let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.baseline.inner(),
                 objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
                 objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
-                objective.joint_nll.inner(),objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner(),
-                objective.refinement_action.inner(),objective.refinement_baseline.inner(),
+                objective.joint_nll.inner(),objective.refinement_action.inner(),objective.refinement_baseline.inner(),
+                objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner(),
                 objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES])],0));
             profile::finish_host(readback_profile);
             if values.iter().any(|value|!value.is_finite()) {
@@ -1249,7 +1257,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             mention_value+=f64::from(values[4]);energy_value+=f64::from(values[5]);
             joint_nll_value+=f64::from(values[10]);joint_known_queries+=objective.joint_known_queries;
             for (sum,value) in joint_round_values.iter_mut().zip(&values[16..]) {*sum+=f64::from(*value);}
-            action_losses[0]+=f64::from(values[14]);action_losses[1]+=f64::from(values[15]);
+            action_losses[0]+=f64::from(values[11]);action_losses[1]+=f64::from(values[12]);
             refinement_compute+=objective.refinement_compute;
             let head_start=1+gradient_diagnostics::COMPONENTS.len();
             fact_soft_f1_value+=f64::from(values[head_start]);
@@ -1263,6 +1271,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             tokens+=objective.tokens;slots+=objective.slots;
             for (total,count) in query_counts.iter_mut().zip([objective.matched,objective.overflow,objective.unavailable,
                 objective.proposed_documents,objective.provided_documents,objective.unavailable_mentions]) {*total+=count;}
+            for (sum,value) in unavailable_gold_causes.iter_mut().zip([objective.unavailable_span_gold,
+                objective.unavailable_predicted_bank_gold,objective.unavailable_provided_bank_gold]){*sum+=value;}
             let real_documents=physical.placement.iter().map(Vec::len).sum::<usize>();
             shapes.push(json!({"rows":physical.placement.len(),"real_rows":physical.placement.iter().filter(|row|!row.is_empty()).count(),
                 "real_documents":real_documents,"execution_documents":if phase==2 {real_documents.next_power_of_two()} else {real_documents},
@@ -1321,7 +1331,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                     "raw_gradient_norm":norm.map(gradient_diagnostics::diagnostic_number),
                     "weighted_losses":gradient_diagnostics::loss_values(loss_value,[baseline_value,evidence_value,
                         pointer_value,mention_value,energy_value,learned_losses[0],learned_losses[1],
-                        learned_losses[2],learned_losses[3],joint_nll_value]),
+                        learned_losses[2],learned_losses[3],joint_nll_value,action_losses[0],action_losses[1]]),
                     "nonfinite_gradient_retries":state.nonfinite_gradient_retries,
                     "nonfinite_gradient_failures":state.nonfinite_gradient_failures,"retry_scheduled":retry,
                     "optimizer_update":"aborted before optimizer.step"}))?;
@@ -1459,6 +1469,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         step_metrics["refinement_action_loss"]=json!(action_losses[0]);
         step_metrics["refinement_baseline_loss"]=json!(action_losses[1]);
         step_metrics["refinement_compute_proxy"]=json!(refinement_compute);
+        step_metrics["refinement_reward_components"]=json!(action_return_observations);
+        step_metrics["refinement_reward_statistics"]=gradient_diagnostics::return_statistics(&action_return_components);
         step_metrics["selection_has_gradient"]=json!({"mention":selection_gradients[0],"output":selection_gradients[1],"refinement":selection_gradients[2]});
         step_metrics["native_validation_documents"]=json!(heldout.len());
         step_metrics["validation_per_shard"]=json!(state.validation_per_shard);
@@ -1473,7 +1485,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 "overlap":predicted_bank_counts[2],"union":predicted_bank_counts[3],"linked_entities":predicted_bank_counts[4],
                 "kept_union":predicted_bank_counts[3]-predicted_bank_counts[7],"kept_linked_entities":predicted_bank_counts[4]-predicted_bank_counts[6],
                 "capped_documents":predicted_bank_counts[5],"dropped_entities":predicted_bank_counts[6],"dropped_mentions":predicted_bank_counts[7]});
-            step_metrics["bank_training_mix"]=json!({"gold_documents":query_counts[4],"predicted_documents":query_counts[3],
+            step_metrics["bank_training_mix"]=json!({"policy":crate::config::BANK_TRAINING_MIX_POLICY,
+                "declared_gold_to_predicted":[1,1],"gold_documents":query_counts[4],"predicted_documents":query_counts[3],
                 "continuation_tokens":state.consumed_tokens.saturating_sub(tokens as u64).saturating_sub(config.mentions_first.continuation_start_tokens)});
             step_metrics["learned_head_reduction"]=json!("sum of source-valid document means divided by logical documents; actual learned phase windows; Fact BCE plus per-document soft-F1; unknown targets zero");
         }
@@ -1484,7 +1497,10 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         log(&mut metrics,step_metrics)?;
         if phase==2 {
             log(&mut metrics,json!({"kind":"source_query_training","step":state.next_step,
-                "matched":query_counts[0],"overflow_gold":query_counts[1],"unavailable_gold":query_counts[2],
+                "matched":query_counts[0],"overflow_gold":query_counts[1],
+                "unavailable_span_gold":unavailable_gold_causes[0],
+                "unavailable_predicted_bank_gold":unavailable_gold_causes[1],
+                "unavailable_provided_bank_gold":unavailable_gold_causes[2],
                 "proposed_documents":query_counts[3],"provided_documents":query_counts[4],
                 "unavailable_mention_boundaries":query_counts[5],
                 "query_formula":options.source_queries}))?;

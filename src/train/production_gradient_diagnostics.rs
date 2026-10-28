@@ -90,10 +90,12 @@ impl ModuleVisitor for GroupNorms<'_> {
     }
 }
 
-/// Weighted terms of [`JointObjective`], in the order they are reported; their sum is the training loss.
-pub(super) const COMPONENTS: [&str; 10] = [
+/// All weighted optimized terms of [`JointObjective`]; their sum is the training loss.
+/// The first ten are supervised terms. The last two train only refinement actions.
+pub(super) const COMPONENTS: [&str; 12] = [
     "baseline", "evidence", "pointer", "mention", "energy",
     "boundary_pair", "fact_output", "duplicate_fact", "same_entity", "joint_nll",
+    "refinement_action", "refinement_baseline",
 ];
 
 /// One reported term of the objective (`"total"` is the training loss itself).
@@ -109,6 +111,11 @@ pub(super) fn objective_component(objective: &JointObjective, component: &str) -
         "duplicate_fact" => objective.duplicate_fact.clone(),
         "same_entity" => objective.same_entity.clone(),
         "joint_nll" => objective.joint_nll.clone(),
+        "refinement_action" => objective.refinement_action.clone(),
+        "refinement_baseline" => objective.refinement_baseline.clone(),
+        "supervised" => COMPONENTS[..10].iter().map(|name|objective_component(objective,name))
+            .reduce(|sum,term|sum+term).expect("supervised components"),
+        "refinement_total" => objective.refinement_action.clone()+objective.refinement_baseline.clone(),
         "total" => objective.total.clone(),
         other => panic!("unknown objective component {other}"),
     }
@@ -119,12 +126,18 @@ pub(super) fn replay_objective(objective:JointObjective,component:&str)->Result<
     let values=host(Tensor::cat(vec![objective.total.clone().inner(),objective.baseline.inner(),
         objective.evidence.inner(),objective.pointer.inner(),objective.mention.inner(),objective.energy.inner(),
         objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
-        objective.joint_nll.inner(),objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner(),
+        objective.joint_nll.inner(),objective.refinement_action.inner(),objective.refinement_baseline.inner(),
+        objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner(),
         objective.joint_round_metrics.inner().reshape([super::JOINT_METRIC_VALUES])],0));
     drop(objective.total);
     if values.iter().any(|value|!value.is_finite()) {return Err(format!("nonfinite objective readback: {values:?}"));}
-    let index=if component=="total" {0}else{1+COMPONENTS.iter().position(|&name|name==component).unwrap()};
-    Ok((loss,f64::from(values[index])))
+    let value=match component {
+        "total"=>values[0],
+        "supervised"=>values[1..11].iter().sum(),
+        "refinement_total"=>values[11]+values[12],
+        _=>values[1+COMPONENTS.iter().position(|&name|name==component).expect("objective component")],
+    };
+    Ok((loss,f64::from(value)))
 }
 
 
@@ -133,6 +146,81 @@ pub(super) fn diagnostic_number(value:f64)->Value {
     else if value==f64::INFINITY {json!("+Infinity")}
     else if value==f64::NEG_INFINITY {json!("-Infinity")}
     else {json!(value)}
+}
+
+fn population_moments(values:impl Iterator<Item=f64>)->Value {
+    let mut count=0usize;let mut mean=0.0;let mut m2=0.0;
+    let mut minimum=f64::INFINITY;let mut maximum=f64::NEG_INFINITY;
+    for value in values {
+        count+=1;let delta=value-mean;mean+=delta/count as f64;m2+=delta*(value-mean);
+        minimum=minimum.min(value);maximum=maximum.max(value);
+    }
+    if count==0 {return json!({"count":0,"mean":null,"variance":null,"minimum":null,"maximum":null});}
+    json!({"count":count,"mean":diagnostic_number(mean),"variance":diagnostic_number(m2/count as f64),
+        "minimum":diagnostic_number(minimum),"maximum":diagnostic_number(maximum)})
+}
+
+/// Host-only, population (not sample) moments over annotation-known document returns.
+/// Unknown documents are absent, not converted into zero-quality observations.
+pub(super) fn return_statistics(components:&[dre_relations::refinement_action::ReturnComponents])->Value {
+    return_statistics_iter(components.iter())
+}
+
+pub(super) fn return_statistics_iter<'a>(components:impl Iterator<Item=&'a dre_relations::refinement_action::ReturnComponents>+Clone)->Value {
+    json!({"documents":components.clone().count(),
+        "eligible_decisions":components.clone().map(|value|value.eligible_decision_count).sum::<usize>(),
+        "quality":population_moments(components.clone().map(|value|value.quality)),
+        "cost":population_moments(components.clone().map(|value|value.cost)),
+        "penalty":population_moments(components.clone().map(|value|value.penalty)),
+        "net":population_moments(components.map(|value|value.net)),
+        "variance_semantics":"population over annotation-known logical owners; no reward formula or weight change"})
+}
+
+pub(super) fn return_statistics_by_mode<'a>(components:impl Iterator<Item=(Option<bool>,&'a dre_relations::refinement_action::ReturnComponents)>+Clone)->Value {
+    let mut modes=serde_json::Map::new();
+    for (name,provided) in [("gold",Some(true)),("predicted",Some(false)),("unknown",None)] {
+        modes.insert(name.into(),return_statistics_iter(components.clone()
+            .filter(move |(mode,_)|*mode==provided).map(|(_,value)|value)));
+    }
+    Value::Object(modes)
+}
+
+pub(super) fn return_observations(objective:&JointObjective)->Value {
+    let documents=objective.refinement_returns.iter().map(|value| {
+        let identity=objective.refinement_return_documents.iter()
+            .find(|(row,document,_,_,_)|(*row,*document)==value.owner);
+        json!({"row":value.owner.0,"document":value.owner.1,
+            "source":identity.map(|(_,_,source,_,_)|source),"id":identity.map(|(_,_,_,id,_)|id),
+            "provided_entities":identity.map(|(_,_,_,_,provided)|provided),
+            "bank_mode":identity.map(|(_,_,_,_,provided)|if *provided {"gold"}else{"predicted"}),
+            "quality":value.quality,"cost":value.cost,"penalty":value.penalty,"net":value.net,
+            "eligible_decision_count":value.eligible_decision_count})
+    }).collect::<Vec<_>>();
+    let modes=objective.refinement_returns.iter().map(|value| {
+        let mode=objective.refinement_return_documents.iter()
+            .find(|(row,document,_,_,_)|(*row,*document)==value.owner).map(|(_,_,_,_,provided)|*provided);
+        (mode,value)
+    });
+    json!({"documents":documents,"statistics":return_statistics(&objective.refinement_returns),
+        "statistics_by_mode":return_statistics_by_mode(modes)})
+}
+
+/// A norm-budget share, not a decomposition of the total squared gradient norm:
+/// component gradients can align or cancel. Also report the actual summed norms.
+pub(super) fn supervised_gradient_share(norms:&BTreeMap<String,f64>)->Value {
+    let supervised=COMPONENTS[..10].iter().map(|name|norms[*name]).sum::<f64>();
+    let action=norms["refinement_action"]+norms["refinement_baseline"];
+    let sum=supervised+action;
+    let supervised_combined=norms["supervised"];let action_combined=norms["refinement_total"];
+    let combined=supervised_combined+action_combined;
+    json!({"supervised_component_norm_sum":diagnostic_number(supervised),
+        "action_component_norm_sum":diagnostic_number(action),
+        "supervised_norm_budget_share":if sum>0.0&&sum.is_finite(){Some(supervised/sum)}else{None},
+        "supervised_combined_gradient_norm":diagnostic_number(supervised_combined),
+        "action_combined_gradient_norm":diagnostic_number(action_combined),
+        "supervised_combined_norm_share":if combined>0.0&&combined.is_finite(){Some(supervised_combined/combined)}else{None},
+        "total_gradient_norm":diagnostic_number(norms["total"]),
+        "semantics":"norm shares, not squared-gradient attribution; cross-component cancellation is possible"})
 }
 
 pub(super) fn loss_values(total:f64,components:[f64;COMPONENTS.len()])->Value {
@@ -367,7 +455,7 @@ mod tests {
             let mut objective=JointObjective::zero(device,0);
             let fields=[&mut objective.baseline,&mut objective.evidence,&mut objective.pointer,&mut objective.mention,
                 &mut objective.energy,&mut objective.boundary_pair,&mut objective.fact_output,&mut objective.duplicate_fact,
-                &mut objective.same_entity,&mut objective.joint_nll];
+                &mut objective.same_entity,&mut objective.joint_nll,&mut objective.refinement_action,&mut objective.refinement_baseline];
             for (index,field) in fields.into_iter().enumerate() {*field=Tensor::full([1],(index+1) as f32,device);}
             objective.total=Tensor::full([1],(COMPONENTS.len()*(COMPONENTS.len()+1)/2) as f32,device);
             objective
@@ -377,8 +465,14 @@ mod tests {
             assert_eq!(value,(index+1) as f64,"reported loss must match the selected gradient component");
             assert_eq!(host(loss),vec![(index+1) as f32]);
         }
+        let (loss,value)=replay_objective(make(),"supervised").unwrap();
+        assert_eq!(value,55.0);assert_eq!(host(loss),vec![55.0]);
+        let (loss,value)=replay_objective(make(),"refinement_total").unwrap();
+        assert_eq!(value,23.0);assert_eq!(host(loss),vec![23.0]);
         let mut invalid=make();invalid.joint_nll=Tensor::full([1],f32::NAN,device);
         assert!(replay_objective(invalid,"total").is_err(),"a nonfinite joint NLL must fail even if total happens to be finite");
+        let mut invalid=make();invalid.refinement_baseline=Tensor::full([1],f32::NAN,device);
+        assert!(replay_objective(invalid,"total").is_err(),"nonfinite refinement baselines must fail replay readback");
     }
 
     #[test]
@@ -419,5 +513,52 @@ mod tests {
         let second=invalid_probability_snapshot_root(&output,5300);
         assert_ne!(first,second);assert!(!second.exists());assert_eq!(std::fs::read(first.join("evidence")).unwrap(),b"keep");
         std::fs::remove_dir_all(output).unwrap();
+    }
+
+    #[test]
+    fn action_return_observations_keep_owner_identity_and_population_variance_cpu() {
+        use dre_relations::refinement_action::ReturnComponents;
+        let mut objective=JointObjective::zero(&Device::ndarray(),0);
+        objective.refinement_returns=vec![
+            ReturnComponents {owner:(2,1),quality:0.0,cost:1.0,penalty:0.01,net:-0.01,eligible_decision_count:2},
+            ReturnComponents {owner:(0,3),quality:1.0,cost:3.0,penalty:0.03,net:0.97,eligible_decision_count:3}];
+        objective.refinement_return_documents=vec![(0,3,"second-source".into(),"second-id".into(),true),
+            (2,1,"first-source".into(),"first-id".into(),false)];
+        let observations=return_observations(&objective);
+        assert_eq!(observations["documents"][0]["source"],"first-source");
+        assert_eq!(observations["documents"][0]["id"],"first-id");
+        assert_eq!(observations["documents"][1]["source"],"second-source");
+        assert_eq!(observations["documents"][0]["bank_mode"],"predicted");
+        assert_eq!(observations["documents"][1]["bank_mode"],"gold");
+        assert_eq!(observations["statistics_by_mode"]["predicted"]["quality"]["mean"],0.0);
+        assert_eq!(observations["statistics_by_mode"]["predicted"]["quality"]["variance"],0.0);
+        assert_eq!(observations["statistics_by_mode"]["gold"]["quality"]["mean"],1.0);
+        assert_eq!(observations["statistics_by_mode"]["gold"]["quality"]["variance"],0.0);
+        assert_eq!(observations["statistics_by_mode"]["unknown"]["documents"],0);
+        let stats=&observations["statistics"];
+        assert_eq!(stats["documents"],2);assert_eq!(stats["eligible_decisions"],5);
+        assert_eq!(stats["quality"]["mean"],0.5);assert_eq!(stats["quality"]["variance"],0.25);
+        assert_eq!(stats["cost"]["mean"],2.0);assert_eq!(stats["cost"]["variance"],1.0);
+        assert!((stats["penalty"]["variance"].as_f64().unwrap()-0.0001).abs()<1e-15);
+        assert!((stats["net"]["mean"].as_f64().unwrap()-0.48).abs()<1e-15);
+        assert!((stats["net"]["variance"].as_f64().unwrap()-0.2401).abs()<1e-15);
+        let empty=return_statistics(&[]);
+        assert_eq!(empty["documents"],0);assert!(empty["quality"]["variance"].is_null());
+    }
+
+    #[test]
+    fn action_gradient_share_reports_norm_budget_and_combined_norms_separately_cpu() {
+        let mut norms=COMPONENTS.into_iter().map(|name|(name.to_string(),1.0)).collect::<BTreeMap<_,_>>();
+        norms.insert("refinement_action".into(),2.0);norms.insert("refinement_baseline".into(),3.0);
+        norms.insert("supervised".into(),4.0);norms.insert("refinement_total".into(),5.0);
+        norms.insert("total".into(),6.0);
+        let report=supervised_gradient_share(&norms);
+        assert_eq!(report["supervised_component_norm_sum"],10.0);
+        assert_eq!(report["action_component_norm_sum"],5.0);
+        assert_eq!(report["supervised_norm_budget_share"],10.0/15.0);
+        assert_eq!(report["supervised_combined_gradient_norm"],4.0);
+        assert_eq!(report["action_combined_gradient_norm"],5.0);
+        assert_eq!(report["supervised_combined_norm_share"],4.0/9.0);
+        assert_eq!(report["total_gradient_norm"],6.0);
     }
 }

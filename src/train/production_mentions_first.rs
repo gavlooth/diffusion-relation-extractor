@@ -5,6 +5,7 @@ use dre_relations::mention_head::{MentionGoldDocument,mention_loss};
 use dre_relations::training::query_chain::QueryRefinement;
 use dre_relations::learned_output::{KnownBinaryTargets,binary_bce};
 use crate::learned_output::ProvidedEntity;
+use crate::mentions_first::bank_observations;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
@@ -28,8 +29,9 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     for (row,indices) in physical.placement.iter().enumerate() {
         let mut first_token=0;let mut query=0;let mut row_counts=Vec::new();
         for (document,&example) in indices.iter().enumerate() {
-            let count=config.denoiser.source_queries.count(examples[example].tokenized.len());
-            documents.push(PackedDocument {example,row,document,first_token,queries:query..query+count,provided:false});
+            let provided=gold_bank_episode(&examples[example],step,rng_seed);
+            let count=if provided {0}else{config.denoiser.source_queries.count(examples[example].tokenized.len())};
+            documents.push(PackedDocument {example,row,document,first_token,queries:query..query+count,provided});
             row_counts.push(count);query+=count;first_token+=examples[example].tokenized.len();
         }
         counts.push(row_counts);
@@ -88,12 +90,26 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     phase("a5_mention_head_decode_and_loss",device,||serde_json::json!({"decoded":decoded.len(),
         "positive_intervals":result.mention_head_positive,"negative_intervals":result.mention_head_negative}));
     profile::finish_host(decode_profile);
+    let mut action_records=Vec::new();let mut form_calls=BTreeMap::new();
+    let mut trajectory_returns=documents.iter().filter(|document| {
+        let example=&examples[document.example];example.record.source=="redocred"||!example.record.relations.is_empty()
+    }).map(|document| {
+        let positive=examples[document.example].record.relations.iter().any(|relation|relation.label!=config.ontology.labels[config.no_relation_label()]);
+        ((document.row,document.document),if positive {0.0}else{1.0})
+    }).collect::<BTreeMap<_,_>>();
+    let horizon=config.denoiser.refinement_steps;
+    if horizon<2 {return Err("learned entity-bank extraction needs at least two available calls".into());}
+    let predicted_documents=documents.iter().filter(|document|!document.provided).cloned().collect::<Vec<_>>();
+    let predicted_sources=source_documents.iter().filter(|source|predicted_documents.iter()
+        .any(|document|source.row==document.row&&source.document==document.document)).copied().collect::<Vec<_>>();
+    let predicted_decoded=decoded.iter().filter(|mention|predicted_documents.iter()
+        .any(|document|mention.span.row==document.row&&mention.span.document==document.document)).cloned().collect::<Vec<_>>();
+    let bank=if !predicted_documents.is_empty() {
+    let documents=predicted_documents;let source_documents=&predicted_sources;
     let strengths=head.prior_strengths();let priors=output.token_priors(&layout);
     let priors=std::array::from_fn(|index|priors[index].clone()*strengths[index].clone().reshape([1,1]));
     let slots=source_plan.tensors(device);let pairs=model.denoiser.source_pairs(&source_plan);
     let observed=vec![[None;4];source_plan.batch()*source_plan.slots_per_row()];
-    let horizon=config.denoiser.refinement_steps;
-    if horizon<2 {return Err("learned entity-bank extraction needs at least two available calls".into());}
     let schemas=documents.iter().map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
     let domains=crate::schema_domain::relation_domains(config,&source_plan,&schemas,device)?;
     let uniforms=refinement_rng::proposal_uniforms(examples,&documents,&source_plan,None,rng_seed,step,occurrence_offset,0,horizon-1,None,device);
@@ -102,17 +118,10 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
         config.no_relation_label(),RefinementWindow {first_round:0,end_round:horizon-1,spans_only:true},Some(&priors))?;
     check_rollout(&refinement,step,"spans")?;
-    let mut action_records=refinement.rounds.iter().map(|round|round.actions.clone()).collect::<Vec<_>>();
-    let mut form_calls=BTreeMap::new();
+    action_records.extend(refinement.rounds.iter().map(|round|round.actions.clone()));
     for (round,record) in action_records.iter().enumerate() {for (index,&owner) in record.owners.iter().enumerate() {
         if record.eligible[index]&&(record.selected[index]||record.forced[index]) {form_calls.entry(owner).or_insert(round+1);}
     }}
-    let mut trajectory_returns=documents.iter().filter(|document| {
-        let example=&examples[document.example];example.record.source=="redocred"||!example.record.relations.is_empty()
-    }).map(|document| {
-        let positive=examples[document.example].record.relations.iter().any(|relation|relation.label!=config.ontology.labels[config.no_relation_label()]);
-        ((document.row,document.document),if positive {0.0}else{1.0})
-    }).collect::<BTreeMap<_,_>>();
     let (loss_documents,span_supervision,boundary)=span_targets(model,config,examples,&documents,&source_plan,&context,&refinement,&mut result)?;
     let span_targets=RelationTargets::from_queries(&source_plan,&span_supervision.0,config.ontology.labels.len(),config.no_relation_label());
     let mut gold=JointGoldHost::default();
@@ -126,7 +135,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         boundary_gold:&boundary,omitted_gold:&omitted,provided:false,profile_context:profile::Context::default()},None)?;
     add_heads(&mut result,heads,document_weight);
     phase("a5_span_learned_heads",device,||serde_json::json!({}));
-    let bank=match crate::mentions_first::predicted_bank(model,&layout,&context,&source_documents,&decoded,&refinement.commit,
+    let bank=match crate::mentions_first::predicted_bank(model,&layout,&context,source_documents,&predicted_decoded,&refinement.commit,
         horizon,&form_calls,config.mentions_first.max_predicted_entities) {
         Ok(bank)=>bank,
         Err(crate::mentions_first::MentionBankError::NonfiniteLinks|crate::mentions_first::MentionBankError::NonfiniteUtilities)=>{
@@ -179,20 +188,60 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     result.pointer=loss.pointer*(document_weight*config.train.pointer_loss_weight);
     result.mention=result.mention+loss.mention*(document_weight*config.train.mention_boundary_loss_weight);
     phase("a5_span_batch_loss",device,||serde_json::json!({}));
-    let bank_documents=bank.documents.clone();
-    let supplied=bank.entities.iter().map(|entity|ProvidedEntity {row:entity.row,document:entity.document,entity:entity.entity,
+    bank
+    }else{
+        crate::mentions_first::predicted_bank(model,&layout,&context,&[],&[],
+            &dre_relations::commitment::CommitState::empty(source_plan.batch(),source_plan.slots_per_row(),device),
+            horizon,&BTreeMap::new(),config.mentions_first.max_predicted_entities).map_err(|error|error.to_string())?
+    };
+    let gold_entities=documents.iter().filter(|document|document.provided).flat_map(|document|
+        gold_entity_metadata(&examples[document.example],document.row,document.document)).collect();
+    let gold=match crate::mentions_first::provided_bank(model,&layout,&context,&source_documents,gold_entities) {
+        Ok(gold)=>gold,
+        Err(crate::mentions_first::MentionBankError::NonfiniteUtilities)=>{
+            result.total=Tensor::full([1],f32::NAN,device);return Ok(result);
+        },
+        Err(error)=>return Err(error.to_string()),
+    };
+    let gold_identities=gold.selection.components.iter().zip(&gold.entities)
+        .flat_map(|(group,entity)|std::iter::repeat_n(Some(entity.entity),group.mentions.len())).collect::<Vec<_>>();
+    let gold_labels=gold.selection.components.iter().flat_map(|group| {
+        let document=documents.iter().find(|document|document.row==group.row&&document.document==group.document).expect("gold document");
+        group.byte_spans.iter().map(move |&span|mention_endpoint_target(&examples[document.example],span))
+    }).collect::<Vec<_>>();
+    result.mention=result.mention+crate::mention_selection::selection_loss(&gold.selection,&gold_identities,&gold_labels).total*document_weight;
+    let mut bank_documents=bank.documents.clone();
+    for document in &documents {
+        result.refinement_return_documents.push((document.row,document.document,
+            examples[document.example].record.source.clone(),examples[document.example].record.id.clone(),document.provided));
+        if document.provided {
+            bank_documents[document.row][document.document]=gold.documents[document.row][document.document].clone();
+            form_calls.insert((document.row,document.document),0);
+            result.provided_documents+=1;
+        }else{result.proposed_documents+=1;}
+    }
+    let mut supplied=bank.entities.iter().map(|entity|ProvidedEntity {row:entity.row,document:entity.document,entity:entity.entity,
         id:entity.id.clone(),mentions:entity.mentions.clone(),selected_alias:entity.selected_alias,facts:None}).collect::<Vec<_>>();
-    result.proposed_documents+=documents.len();
+    supplied.extend(gold.entities);
+    // Zero-pair documents never enter a neural chain, but their missing gold still counts once.
+    for document in documents.iter().filter(|document|bank_documents[document.row][document.document].entities.len()<2) {
+        let unavailable=examples[document.example].record.relations.iter()
+            .filter(|relation|config.ontology.labels.contains(&relation.label)).count();
+        if document.provided {result.unavailable_provided_bank_gold+=unavailable;}
+        else {result.unavailable_predicted_bank_gold+=unavailable;}
+    }
     let _=consumed_tokens;
-    for first_round in 1..horizon {
+    let omitted=learned_heads::OmittedGold::new();
+    for first_round in 0..horizon {
     let phase_banks=bank_documents.iter().enumerate().map(|(row,bank)|bank.iter().enumerate().map(|(document,entities)|
         if form_calls.get(&(row,document))==Some(&first_round) {entities.clone()}else{DocumentEntities::default()}).collect::<Vec<_>>()).collect::<Vec<_>>();
     for rows in pair_row_groups(&phase_banks) {
-        let form_calls=&form_calls;
+        let form_calls=&form_calls;let phase_banks=&phase_banks;
         let source=rows.iter().enumerate().flat_map(|(row,&original)|documents.iter().filter(move |document|
-            document.row==original&&form_calls.get(&(document.row,document.document))==Some(&first_round))
+            document.row==original&&form_calls.get(&(document.row,document.document))==Some(&first_round)
+                &&phase_banks[original][document.document].entities.len()>=2)
             .map(move |document|PackedDocument {example:document.example,row,document:document.document,first_token:document.first_token,
-                queries:document.queries.clone(),provided:true})).collect::<Vec<_>>();
+                queries:document.queries.clone(),provided:document.provided})).collect::<Vec<_>>();
         let plan=pair_group_plan(&layout.host,&phase_banks,&rows)?;
         result.slots+=plan.slot_count();
         phase("a5_pair_plan",device,||serde_json::json!({"source_rows":rows,"batch":plan.batch(),
@@ -264,11 +313,19 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     result.refinement_action=actions.policy*(document_weight*config.train.refinement_action_loss_weight);
     result.refinement_baseline=actions.baseline*(document_weight*config.train.refinement_action_loss_weight);
     result.refinement_compute=actions.compute;
+    result.refinement_returns=actions.return_components;
     result.total=result.joint_nll.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
         +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
         +result.refinement_action.clone()+result.refinement_baseline.clone();
     phase("a5_objective_total",device,||serde_json::json!({"slots":result.slots}));
     Ok(result)
+}
+
+fn gold_entity_metadata(example:&ProductionExample,row:usize,document:usize)->Vec<ProvidedEntity> {
+    example.record.entities.iter().enumerate().zip(crate::guidance::record_facts(&example.record))
+        .map(|((entity,metadata),facts)|ProvidedEntity {row,document,entity,id:facts.id.clone(),
+            mentions:metadata.mentions.iter().map(|mention|(mention.start,mention.end)).collect(),
+            selected_alias:(0,0),facts:Some(facts)}).collect()
 }
 
 fn mention_endpoint_target(example:&ProductionExample,span:(usize,usize))->Option<bool> {
@@ -367,6 +424,7 @@ fn span_targets(model:&RelationExtractor,config:&RelationExtractorConfig,example
         let matching=match_queries(gold,&(0..document.queries.len()).collect::<Vec<_>>(),|_,_|0.0,
             |query,field,endpoint|scores.endpoint_nll(query,field,endpoint))?;
         result.matched+=matching.matches.len();result.overflow+=matching.overflow_gold;result.unavailable+=matching.unavailable_gold;
+        result.unavailable_span_gold+=matching.unavailable_gold;
         let mut alternatives=vec![std::array::from_fn(|_|Vec::new());document.queries.len()];let mut weights=vec![[0.0;4];document.queries.len()];
         for matched in matching.matches {
             let query=document.queries.start+matched.query;let target=&gold[matched.gold];
@@ -395,21 +453,10 @@ fn pair_documents(source:&[PackedDocument],plan:&SlotPlan)->Vec<PackedDocument> 
         let row=&plan.rows()[document.row];let first=row.iter().position(|slot|slot.document==document.document).unwrap_or(0);
         let count=row.iter().filter(|slot|slot.document==document.document).count();
         PackedDocument {example:document.example,row:document.row,document:document.document,first_token:document.first_token,
-            queries:first..first+count,provided:true}
+            queries:first..first+count,provided:document.provided}
     }).collect()
 }
 
-fn bank_observations(plan:&SlotPlan,context:&SourcePointerContext,supplied:&[ProvidedEntity])->Result<Vec<[Option<PointerEndpoint>;4]>,String> {
-    let mut observed=vec![[None;4];plan.batch()*plan.slots_per_row()];
-    for (row,slots) in plan.rows().iter().enumerate() {for (query,slot) in slots.iter().enumerate() {
-        let endpoints=|entity|supplied.iter().find(|entry|entry.row==row&&entry.document==slot.document&&entry.entity==entity)
-            .and_then(|entry|context.span_endpoints(row,slot.document,entry.selected_alias.0,entry.selected_alias.1).into_iter().next())
-            .ok_or_else(||"fixed bank entity has no legal exact source mention".to_string());
-        let [ss,se]=endpoints(slot.subject)?;let [os,oe]=endpoints(slot.object)?;
-        observed[row*plan.slots_per_row()+query]=[Some(ss),Some(se),Some(os),Some(oe)];
-    }}
-    Ok(observed)
-}
 
 
 fn pair_targets(config:&RelationExtractorConfig,examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
@@ -418,7 +465,9 @@ fn pair_targets(config:&RelationExtractorConfig,examples:&[ProductionExample],do
     for document in documents {
         let example=&examples[document.example];let mut available=BTreeSet::new();
         let identities=supplied.iter().filter(|entity|entity.row==document.row&&entity.document==document.document).map(|entity|
-            (entity.entity,head_targets::entity_identity(&example.record,std::iter::once(entity.selected_alias)).known())).collect::<BTreeMap<_,_>>();
+            (entity.entity,if document.provided {Some(entity.entity)}else{
+                head_targets::entity_identity(&example.record,std::iter::once(entity.selected_alias)).known()
+            })).collect::<BTreeMap<_,_>>();
         for query in document.queries.clone() {
             let slot=&plan.rows()[document.row][query];
             let (Some(subject),Some(object))=(identities[&slot.subject],identities[&slot.object])else{continue;};
@@ -434,8 +483,10 @@ fn pair_targets(config:&RelationExtractorConfig,examples:&[ProductionExample],do
             supervision[flat]=QuerySupervision {labels,evidence,relation_weight:weight};
             result.supervised+=usize::from(weight>0.0);
         }
-        result.unavailable+=example.record.relations.iter().filter(|relation|config.ontology.labels.iter().position(|label|label==&relation.label)
+        let unavailable=example.record.relations.iter().filter(|relation|config.ontology.labels.iter().position(|label|label==&relation.label)
             .is_some_and(|label|!available.contains(&(relation.subject,relation.object,label)))).count();
+        if document.provided {result.unavailable_provided_bank_gold+=unavailable;}
+        else {result.unavailable_predicted_bank_gold+=unavailable;}
     }
     RelationTargets::from_queries(plan,&supervision,config.ontology.labels.len(),config.no_relation_label())
 }
