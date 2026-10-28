@@ -407,7 +407,8 @@ fn production_component_gradient_replay() -> Result<(), String> {
         .unwrap_or_else(|_| "0".into())
         .parse()
         .expect("DRE_DIAG_POOL_POISON_MIB must be an integer MiB count");
-    let device = if std::env::var_os("DRE_DIAG_CPU").is_some() { Device::ndarray().autodiff() } else { gpu_device().autodiff() };
+    let cpu=std::env::var_os("DRE_DIAG_CPU").is_some();
+    let device = if cpu { Device::ndarray().autodiff() } else { gpu_device().autodiff() };
     let bundle = load_bundle(&weights, &device).unwrap();
     let bundle_identity=serde_json::to_value(&bundle.manifest).map_err(|error|error.to_string())?;
     let mut state: ResumeState = if resume.is_dir() { read_resume(&resume).unwrap() } else {
@@ -618,7 +619,8 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 super::super::production_recovery::assert_gradient_shapes(&model,&fresh);
                 accumulator.accumulate(&model,fresh);
                 let accumulated = accumulator.grads();
-                recovery.finish_microbatch(&model,&accumulated);
+                // NdArray executes eagerly; only Cube gradients have deferred device handles.
+                if cpu {recovery.leave();}else{recovery.finish_microbatch(&model,&accumulated);}
                 accumulator.accumulate(&model,accumulated);
                 profile::finish_host(accumulate_profile);
                 dre_core::profile::memory_phase("replay_accumulate",&device,||json!({}).to_string());
@@ -662,7 +664,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 let rate=super::super::production_import::module_learning_rate(
                     state.learning_rate(&config.train.optimizer,step),encoder_learning_rate,config.train.optimizer.learning_rate);
                 let updated=optimizer.step(rate,model.clone(),gradients);
-                if dre_core::profile::time_phases_enabled() {
+                if !cpu&&dre_core::profile::time_phases_enabled() {
                     recovery.finish_optimizer(&updated);
                 }
                 profile::finish(optimizer_profile,|buffers|buffers.parameters(&updated));
@@ -683,7 +685,7 @@ fn production_component_gradient_replay() -> Result<(), String> {
                 let rate=super::super::production_import::module_learning_rate(
                     state.learning_rate(&config.train.optimizer,step),encoder_learning_rate,config.train.optimizer.learning_rate);
                 model = optimizer.as_mut().unwrap().step(rate,model,gradients);
-                recovery.finish_optimizer(&model);
+                if cpu {recovery.leave();}else{recovery.finish_optimizer(&model);}
                 state.consumed_tokens += examples.iter().map(|e|e.tokenized.len() as u64).sum::<u64>();
                 state.clear_gradient_batch();
                 let mut after = state.clone();
