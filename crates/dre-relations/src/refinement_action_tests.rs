@@ -333,7 +333,7 @@ fn exact_finite_trajectory_policy_gradient(returns:[f32;3],baselines:[f32;2],ori
     let device=Device::ndarray().autodiff();
     // A Bernoulli root continues with p=sigmoid(theta)=1/2. Only continuing
     // trajectories visit a second state, with q=sigmoid(eta)=1/4.
-    let parameters=Tensor::from_floats([0.0,(1.0f32/3.0).ln()],&device).require_grad();
+    let parameters=Tensor::<1>::from_floats([0.0,(1.0f32/3.0).ln()],&device).require_grad();
     let state_baselines=Tensor::from_floats(baselines,&device).require_grad();
     let paths:[&[bool];3]=[&[false],&[true,false],&[true,true]];
     let (objective,_)=diagnostic_action_graph(original,|| {

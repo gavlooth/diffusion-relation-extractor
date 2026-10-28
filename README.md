@@ -85,6 +85,8 @@ sequential group decisions do not perform a GPU forward/readback per candidate.
 Unknown annotation targets remain masked; no gold entity IDs enter inference.
 Fact and representative utility receive the exact selected relation identity and
 its posterior, independently of whichever relation has the maximum probability.
+When all assertions are excluded or committed to NO_RELATION, selected-label
+features retain zero rows; no placeholder fact or zero-sized broadcast is created.
 Training Duplicate grouping includes retained committed assertions during the
 document's executed window, not only its still-active rows.
 

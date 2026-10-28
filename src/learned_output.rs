@@ -520,8 +520,10 @@ fn prepare_head_batch_impl(model:&RelationExtractor,config:&RelationExtractorCon
     let select_roles=|value:Tensor<2>,width:usize|value.select(0,role_indices.clone()).reshape([n,width*2]);
     let selected_labels=int(rows.iter().map(|row|gpu_index(row.positive_label,r)).collect(),r,&device).reshape([n,1]);
     let selected_relation_probability=relation.clone().gather(1,selected_labels.clone());
-    let selected_relation=Tensor::<1,Int>::arange(0..r as i64,&device).reshape([1,r]).expand([n,r])
-        .equal(selected_labels.expand([n,r])).float();
+    let selected_relation=if n==0 {Tensor::zeros([0,r],&device)}else{
+        Tensor::<1,Int>::arange(0..r as i64,&device).reshape([1,r]).expand([n,r])
+            .equal(selected_labels.expand([n,r])).float()
+    };
     let fact=FactOutputFeatures{query_hidden,relation_probabilities:relation,
         span_probabilities:select_roles(boundary.selected_probability.clone().unsqueeze_dim(1),1),
         none_probabilities:select_roles(boundary.none_probability.clone().unsqueeze_dim(1),1),
