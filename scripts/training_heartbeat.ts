@@ -122,7 +122,7 @@ function acceptQuality(memory: Memory, row: Row, ref: RecallReference, events: Q
   if (!validCounts) required.push(`${mode}.counts`);
   if (validCounts) {
     const recall = counts[0] / 287;
-    // Counts are authoritative, but contradictory reported metrics are not qualified.
+    // Counts define recall; contradictory reported metrics do not qualify.
     expect(`${mode}.metrics.recall`, recall);
     const primary = field(row, 'metrics.counts');
     if (!Array.isArray(primary) || primary.length !== 3 || primary.some((value, i) => value !== counts[i])) required.push('metrics.counts');
@@ -376,8 +376,9 @@ export async function observe(config: Config, service: Service, gpu: Gpu, now = 
   } : undefined;
   const status = { timestamp: new Date(now).toISOString(), unix_time: now / 1000, initial_sample: initial,
     unit: config.unit, run: config.run, ...decision, ...(quality ? { ...quality,
-      alert: decision.alert || ['alert', 'stop'].includes(quality.quality_action) ||
-        qualityEvents.some(event => event.action === 'alert' || event.action === 'stop') } : {}), service, completed_step: memory.step ?? null,
+      alert: decision.alert || !!referenceError || memory.quality?.decision?.action === 'unverified' ||
+        ['alert', 'stop'].includes(quality.quality_action) ||
+        qualityEvents.some(event => ['alert', 'stop', 'unverified'].includes(event.action)) } : {}), service, completed_step: memory.step ?? null,
     checkpoint, latest_validation: memory.validation ?? null, gpu: { ...gpu, ...processMatch },
     metrics: { path: config.metrics, ...metrics },
     progress_age_seconds: Math.max(0, (now - Math.max(memory.observed_since, memory.last_activity ?? 0)) / 1000),

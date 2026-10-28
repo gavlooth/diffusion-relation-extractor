@@ -344,6 +344,7 @@ describe('opt-in historical native54 recall quality policy', () => {
     await writeFile(config.metrics, records([row]));
     const status = await observe(config, active, noGpu, now);
     expect(status.quality_action).toBe('unverified');
+    expect(status.alert).toBe(true);
     expect(status.quality?.decision?.required_fields).toEqual(['model_identity', 'output_policy', 'run']);
     expect(status.quality?.prior_best).toBeNull();
     expect(status.quality?.decision?.result).toBeUndefined();

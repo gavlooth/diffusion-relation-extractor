@@ -333,7 +333,7 @@ mod learned_output_tests {
         assert!(value.get("self_conditioning_converged_at").is_none());
         value["self_conditioning_converged_at"]=serde_json::Value::Null;
         assert!(serde_json::from_value::<BundleManifest>(value).is_err(),
-            "retired pre-A4 source state is unsupported by the v6 loader and step-8700 import");
+            "native manifests reject retired self-conditioning state");
     }
 
     #[test]

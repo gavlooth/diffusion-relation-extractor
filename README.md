@@ -39,9 +39,14 @@ sampling and learned stopping. The running **native v9**, pinned to
 checkpoint mutation or live binary swap is part of this preparation. The
 focused mixer gate passed **16 CPU tests** (8 GPU tests ignored), and the
 actual A5 packed forward/reverse/cache-gradient gate passed **1 CPU test**.
-The whole-layer independent f64 forward/gradient gate also passed on local
-Vulkan (**1 test**). These mechanism results do not certify CUDA, import/update,
-quality or deployment.
+Local Vulkan gates passed for independent whole-layer f64 forward/gradients and
+the actual capacity64/span256 distant-cache gradient case (**2 tests**).
+The focused root cases passed **23 tests across two runs**; a standalone CPU
+Adam update and grounded extraction also passed. An immutable ba30 v9 bundle
+was explicitly imported and reloaded on CPU: 509 retained parameters, 208 fresh
+parameters, two exact row subsets and 17 declared non-mixer drops; source
+checksums, step/token/RNG state, retained LR and optimizer profile were preserved.
+These results do not certify CUDA, native quality, full trainer startup or deployment.
 
 The mixer code comes from the exact `delta-block-lm` source revision
 `6231ba0ae9be3320fbe84b7888eed3b6fed6bc44`, not a tensor donor or a claim of

@@ -288,10 +288,13 @@ fn diagnostic_extractor_replays_thresholds_and_each_actual_round_inventory_cpu()
         assert!(diagnostics.report_slot_indices.iter().all(|&query|
             query>=terminal_start&&query<terminal_start+query_count),
             "terminal reports must retain their actual batched flat query identities");
-        assert_eq!(diagnostics.report_slot_indices.len(),output.terminal_fact_probabilities.len());
         let replays=diagnostics.threshold_replays.clone();
         let half=replays.iter().find(|replay|replay.threshold==0.5).unwrap();
         assert_eq!(half.facts.len(),output.terminal_fact_probabilities.len(),"replay excludes every earlier row");
+        let grounded=half.facts.iter().filter(|fact|fact.subject_span.is_some()&&fact.object_span.is_some())
+            .map(|fact|fact.query).collect::<Vec<_>>();
+        assert_eq!(diagnostics.report_slot_indices,grounded,
+            "slot reports include exactly grounded terminal facts, not NONE-boundary Fact rows");
         check_baseline_replay(&output,half).unwrap();
         let (replayed,deviation)=apply_replay_and_score(&example,&mut output,half,&extractor.config).unwrap();
         assert_eq!(replayed,baseline,"all native scores and Fact/duplicate/hard-rule counters must replay exactly");

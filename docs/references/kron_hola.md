@@ -17,12 +17,13 @@ retained as a second runtime reference.
   offsets from ancestor `880d61832bebeee502dc4b67cbce6d91942122ba`.
   Delta is a code source, **not a learned-tensor donor**.
 
-The focused replacement gate passed **16 CPU tests**, with **8 GPU tests ignored**.
-The actual A5 encoder packed forward/reverse and cache value/gradient gate passed
-**1 CPU test**. The independent whole-layer f64 forward/gradient gate passed
-**1 local Vulkan test**. These are mechanism results, not CUDA, F1, throughput,
-trained-quality or deployment certification. Import/update and whole-change
-integration acceptance remain separate from these results.
+The mixer suite passed **16 CPU tests** (8 GPU cases ignored in that invocation).
+The actual A5 packed forward/reverse/cache-gradient gate passed **1 CPU test**.
+Two selected local Vulkan gates passed: independent whole-layer f64 forward/VJPs
+and the capacity64/span256 distant-cache/source-gradient case. All **23 focused
+root cases** passed across22+1 runs. Standalone CPU Adam/extraction and a real
+immutable ba30 v9 import/reload/startup-metadata smoke passed. These are not CUDA,
+native-quality, full-trainer-startup, throughput or deployment certification.
 
 The papers supply the component mathematics. Independent bidirectional ordinary
 source scans, clean-source cache visibility, the twenty-stage extraction encoder,
@@ -192,5 +193,7 @@ The actual A5 gate retains oHC/wavelet/Lngram/banks/relay paths, compares packed
 and separate banks, checks neighboring-document isolation/source-ID immutability
 and live forward/reverse cache gradients. Formula-based parameter inventories
 retain terminal source-only and trainability boundaries without incidental
-hardcoded total-count pins. The reported CPU/Vulkan mechanism passes above do not
-authorize launch or establish import/update, native quality, CUDA or resource admission.
+hardcoded total-count pins. CPU import preserved509 parameters, initialized208,
+applied2 exact row subsets and17 declared non-mixer drops, with lazy fresh Adam
+state. Source checksums and retained counters/RNG/LR/profile passed exact checks.
+Native quality, CUDA, full trainer startup and resource admission remain separate.

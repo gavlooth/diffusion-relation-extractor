@@ -111,15 +111,16 @@ selection/quality scores. This is deliberately **not function-preserving** and
 does not promise equivalent outputs/F1. Historical migration counts/results below
 are not the new inventory or numerical acceptance.
 
-**Focused mechanism evidence:** the replacement suite passed16 CPU tests
-with8 GPU tests ignored, and the actual A5 packed forward/reverse/cache-gradient
-gate passed1 CPU test. The independent whole-layer f64 forward/gradient gate
-passed1 local Vulkan test. These do not certify CUDA, F1, throughput or launch.
-Whole-change integration still requires the focused
-live-ba30 action sum/timing/reward, empty-assertion, strict v9 import and real
-extraction/update checks. Formula-based inventories retain terminal source-only
-and trainability boundaries. No live transition follows automatically from a
-mechanism gate; trained native quality and resource admission remain separate.
+**Focused evidence:** the mixer suite passed16 CPU tests (8 GPU cases ignored
+in that invocation), the actual A5 packed forward/reverse/cache-gradient gate
+passed1 CPU test, and2 selected local Vulkan whole-layer/distant-cache gates
+passed. All23 focused root cases passed across22+1 runs, including the saved8
+regressions, retained/fresh Adam updates, exact subsets and recorded LR rules.
+A standalone CPU Adam/extraction smoke and a real immutable ba30 v9-to-v10
+import/reload/startup-metadata smoke passed. No full suite or new native-quality
+evaluation was run. Formula-based inventories retain terminal source-only and
+trainability boundaries. CUDA, full trainer startup, native quality and resource
+admission remain unmeasured; no live transition follows from these gates.
 
 ### 0.1 Non-negotiable decision rules
 
