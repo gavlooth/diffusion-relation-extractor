@@ -8,7 +8,7 @@ license.workspace = true
 
 [features]
 default = []
-cuda = ["burn/cuda", "dre-core/cuda", "dre-ohc/cuda", "dre-attention/cuda", "dre-wavelet/cuda", "dre-lngram/cuda", "dre-gdn2/cuda"]
+cuda = ["burn/cuda", "dre-core/cuda", "dre-ohc/cuda", "dre-attention/cuda", "dre-wavelet/cuda", "dre-lngram/cuda", "dre-kron-hola/cuda"]
 
 [dependencies]
 burn.workspace = true
@@ -17,11 +17,11 @@ dre-ohc.workspace = true
 dre-attention.workspace = true
 dre-wavelet.workspace = true
 dre-lngram.workspace = true
-dre-gdn2.workspace = true
+dre-kron-hola.workspace = true
 
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray"] }
 dre-attention = { workspace = true, features = ["cpu-oracle"] }
-dre-gdn2 = { workspace = true, features = ["cpu-oracle"] }
+dre-kron-hola = { workspace = true, features = ["cpu-oracle"] }
 dre-wavelet = { workspace = true, features = ["cpu-oracle"] }
 serde_json = "=1.0.154"
