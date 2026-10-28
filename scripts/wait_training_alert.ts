@@ -98,7 +98,17 @@ export function parseReport(text: string): Report {
   if (typeof row.health !== 'string' || ![...healthyStates, ...failedStates, 'inactive'].includes(row.health)) {
     throw new Error('invalid report health');
   }
-  if (typeof row.alert !== 'boolean' || row.alert !== failedStates.includes(row.health)) {
+  const qualityEvents = Array.isArray(row.quality_events) ? row.quality_events.filter(object).toReversed() : [];
+  const qualitySignals = [
+    ...(object(row.quality) ? [{ action: row.quality_action, reason: row.quality.reason }] : []),
+    ...qualityEvents,
+  ];
+  const qualitySignal = qualitySignals.find(signal => ['alert', 'stop', 'unverified'].includes(String(signal.action)) &&
+    typeof signal.reason === 'string' && concise(signal.reason));
+  const failed = failedStates.includes(row.health);
+  if (typeof row.alert !== 'boolean' || failed && !row.alert ||
+    row.alert && !failed && !qualitySignal ||
+    !row.alert && qualitySignal && ['alert', 'stop'].includes(String(qualitySignal.action))) {
     throw new Error('invalid or inconsistent report alert');
   }
   if (typeof row.reason !== 'string' || !concise(row.reason)) throw new Error('invalid report reason');
@@ -108,8 +118,10 @@ export function parseReport(text: string): Report {
     if (!object(row.completed_step) || !nonnegativeInteger(row.completed_step.step)) throw new Error('invalid report completed_step');
     step = row.completed_step.step;
   }
+  const reason = row.alert && !failed && qualitySignal
+    ? `quality_${qualitySignal.action}: ${qualitySignal.reason}` : row.reason;
   return { timestamp: row.timestamp, time: Date.parse(row.timestamp), health: row.health, alert: row.alert,
-    reason: concise(row.reason), pid: row.service.pid, step, unit: typeof row.unit === 'string' ? row.unit : null };
+    reason: concise(reason), pid: row.service.pid, step, unit: typeof row.unit === 'string' ? row.unit : null };
 }
 
 export function sourceFor(config: Config): string {
@@ -145,7 +157,7 @@ export async function waitForAlert(config: Config, reader: Reader): Promise<Noti
     if (age > 2 * config.intervalSeconds * 1000 + freshnessGraceMs) {
       return notice(config, now, report, `heartbeat_stale: age ${Math.floor(age / 1000)}s exceeds two intervals plus 60s grace`);
     }
-    if (failedStates.includes(report.health)) return notice(config, now, report, `${report.health}: ${report.reason}`);
+    if (report.alert) return notice(config, now, report, `${report.health}: ${report.reason}`);
     if (report.health === 'inactive') {
       return notice(config, now, report, `training_stopped: ${report.reason}; cause unconfirmed; inspect user intent/journal before any resume`, true);
     }

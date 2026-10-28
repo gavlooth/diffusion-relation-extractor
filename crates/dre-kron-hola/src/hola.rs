@@ -138,7 +138,7 @@ fn selection_kernel(scores: &View<f32>, documents: &View<f32>,
         if lane < capacity { next[lane] = -1.0f32; }
         let mut i = lane;
         while i < capacity + span {
-            let mut p: f32 = f32::new(-1.0);
+            let mut p: f32 = f32::new(-1.0f32);
             if i < capacity { p = cache[i]; }
             else {
                 let t = first + i - capacity;
@@ -204,7 +204,7 @@ fn source(schedule: &View<f32>, map: &View<f32>, b: usize, t: usize, h: usize,
     let first = metadata(map, b, t, 0) as usize;
     let end = metadata(map, b, t, 1) as usize;
     let snapshot = metadata(map, b, t, 2);
-    let mut p: f32 = f32::new(-1.0);
+    let mut p: f32 = f32::new(-1.0f32);
     if slot < capacity {
         if snapshot >= 0.0f32 { p = schedule[(snapshot as usize * heads + h) * capacity + slot]; }
     } else {
@@ -243,7 +243,7 @@ fn forward_kernel(q: &View<f32>, k: &View<f32>, v: &View<f32>, map: &View<f32>,
     while i < capacity + span {
         let p = source(schedule, map, b, t, h, heads, i, capacity);
         positions[i] = p;
-        let mut score: f32 = f32::new(-3.402823466e38);
+        let mut score: f32 = f32::new(-3.402823466e38f32);
         if valid && p >= 0.0f32 { score = logit(q, k, b, t, p as usize, h); }
         probabilities[i] = score;
         maximum = f32::max(maximum, score);
