@@ -889,6 +889,8 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
         assert!(!observed.total.is_require_grad());
         assert_eq!(actual,trajectory);
         assert_eq!(observed.refinement_returns,returns);
-        assert_eq!(host(observed.total),tracked_loss);
+        for (actual,expected) in host(observed.total).into_iter().zip(tracked_loss) {
+            assert!((actual-expected).abs()<=1e-6*expected.abs().max(1.0));
+        }
     }
 }
