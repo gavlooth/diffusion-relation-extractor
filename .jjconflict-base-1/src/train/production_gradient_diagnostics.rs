@@ -171,13 +171,12 @@ pub(super) fn return_statistics_iter<'a>(components:impl Iterator<Item=&'a dre_r
         "eligible_decisions":components.clone().map(|value|value.eligible_decision_count).sum::<usize>(),
         "quality":population_moments(components.clone().map(|value|value.quality)),
         "cost":population_moments(components.clone().map(|value|value.cost)),
-        "policy_cost":population_moments(components.clone().map(|value|value.policy_cost)),
         "penalty":population_moments(components.clone().map(|value|value.penalty)),
         "net":population_moments(components.map(|value|value.net)),
         "variance_semantics":"population over annotation-known logical owners",
         "quality_semantics":"source_known_candidate_quality_surrogate_before_output_projection",
-        "cost_units":"synchronized_wall_seconds",
-        "policy_cost_semantics":"common_total_measured_physical_trajectory"})
+        "cost_units":"dimension_weighted_compute_proxy",
+        "cost_semantics":"per_owner_eligible_executed_actions_including_forced_caps"})
 }
 
 pub(super) fn return_statistics_by_mode<'a>(components:impl Iterator<Item=(Option<bool>,&'a dre_relations::refinement_action::ReturnComponents)>+Clone)->Value {
@@ -197,7 +196,7 @@ pub(super) fn return_observations(objective:&JointObjective)->Value {
             "source":identity.map(|(_,_,source,_,_)|source),"id":identity.map(|(_,_,_,id,_)|id),
             "provided_entities":identity.map(|(_,_,_,_,provided)|provided),
             "bank_mode":identity.map(|(_,_,_,_,provided)|if *provided {"gold"}else{"predicted"}),
-            "quality":value.quality,"cost":value.cost,"policy_cost":value.policy_cost,"penalty":value.penalty,"net":value.net,
+            "quality":value.quality,"cost":value.cost,"penalty":value.penalty,"net":value.net,
             "eligible_decision_count":value.eligible_decision_count})
     }).collect::<Vec<_>>();
     let modes=objective.refinement_returns.iter().map(|value| {
@@ -519,6 +518,36 @@ mod tests {
         std::fs::remove_dir_all(output).unwrap();
     }
 
+    #[test]
+    fn action_return_observations_keep_owner_identity_and_population_variance_cpu() {
+        use dre_relations::refinement_action::ReturnComponents;
+        let mut objective=JointObjective::zero(&Device::ndarray(),0);
+        objective.refinement_returns=vec![
+            ReturnComponents {owner:(2,1),quality:0.0,cost:1.0,penalty:0.01,net:-0.01,eligible_decision_count:2},
+            ReturnComponents {owner:(0,3),quality:1.0,cost:3.0,penalty:0.03,net:0.97,eligible_decision_count:3}];
+        objective.refinement_return_documents=vec![(0,3,"second-source".into(),"second-id".into(),true),
+            (2,1,"first-source".into(),"first-id".into(),false)];
+        let observations=return_observations(&objective);
+        assert_eq!(observations["documents"][0]["source"],"first-source");
+        assert_eq!(observations["documents"][0]["id"],"first-id");
+        assert_eq!(observations["documents"][1]["source"],"second-source");
+        assert_eq!(observations["documents"][0]["bank_mode"],"predicted");
+        assert_eq!(observations["documents"][1]["bank_mode"],"gold");
+        assert_eq!(observations["statistics_by_mode"]["predicted"]["quality"]["mean"],0.0);
+        assert_eq!(observations["statistics_by_mode"]["predicted"]["quality"]["variance"],0.0);
+        assert_eq!(observations["statistics_by_mode"]["gold"]["quality"]["mean"],1.0);
+        assert_eq!(observations["statistics_by_mode"]["gold"]["quality"]["variance"],0.0);
+        assert_eq!(observations["statistics_by_mode"]["unknown"]["documents"],0);
+        let stats=&observations["statistics"];
+        assert_eq!(stats["documents"],2);assert_eq!(stats["eligible_decisions"],5);
+        assert_eq!(stats["quality"]["mean"],0.5);assert_eq!(stats["quality"]["variance"],0.25);
+        assert_eq!(stats["cost"]["mean"],2.0);assert_eq!(stats["cost"]["variance"],1.0);
+        assert!((stats["penalty"]["variance"].as_f64().unwrap()-0.0001).abs()<1e-15);
+        assert!((stats["net"]["mean"].as_f64().unwrap()-0.48).abs()<1e-15);
+        assert!((stats["net"]["variance"].as_f64().unwrap()-0.2401).abs()<1e-15);
+        let empty=return_statistics(&[]);
+        assert_eq!(empty["documents"],0);assert!(empty["quality"]["variance"].is_null());
+    }
 
     #[test]
     fn action_gradient_share_reports_norm_budget_and_combined_norms_separately_cpu() {
