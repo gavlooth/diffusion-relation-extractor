@@ -62,6 +62,7 @@ fn metrics(counts:&Counts)->Value {
     let values=counts.metrics();
     json!({"precision":values[3],"recall":values[4],"f1":values[5]})
 }
+type ValidationDocument=(Counts,String,f64,Vec<[u64;3]>,super::slot_diagnostics::SlotDiagnostics,crate::extract::RefinementDiagnostics);
 fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize)->Result<Value,String> {
     let started=Instant::now();
     let provided=mode==ExtractionMode::ProvidedEntities;
@@ -91,17 +92,18 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
             super::modes::round_counts(example,&extraction,&extractor.config),
             super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction,&extractor.config),extraction.refinement))
     })?;
+    Ok(aggregate_mode(documents,posterior_policy_sha256(&extractor.config),workers,started))
+}
+fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,started:Instant)->Value{
     let mut total=Counts::default();
     let mut slices:BTreeMap<String,Counts>=BTreeMap::new();
     let mut document_seconds=0.0;
-    let mut refinement=crate::extract::RefinementDiagnostics::default();let mut round_counts=Vec::<[u64;3]>::new();
+    let mut refinement=crate::extract::RefinementDiagnostics::default();
+    let round_counts=super::modes::aggregate_round_counts(documents.iter().map(|(counts,_,_,rounds,_,_)|(rounds.as_slice(),counts)));
     let mut slot_diagnostics=super::slot_diagnostics::SlotDiagnostics::default();
-    for (counts,key,seconds,rounds,slots,diagnostics) in documents {
+    for (counts,key,seconds,_,slots,diagnostics) in documents {
         total.add(&counts);slices.entry(key).or_default().add(&counts);document_seconds+=seconds;refinement.add(&diagnostics);
         slot_diagnostics.add(&slots);
-        if round_counts.is_empty(){round_counts.resize(rounds.len(),[0;3]);}
-        if !rounds.is_empty(){assert_eq!(round_counts.len(),rounds.len());}
-        for (total,round) in round_counts.iter_mut().zip(rounds){for field in 0..3{total[field]+=round[field];}}
     }
     let slices:BTreeMap<_,_>=slices.into_iter().map(|(key,counts)| {
         let metric=metrics(&counts);
@@ -109,8 +111,8 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
     }).collect();
     let seconds=started.elapsed().as_secs_f64();
     let metric=metrics(&total);
-    Ok(json!({"seconds":seconds,"f1":metric["f1"],"counts":[total.tp,total.fp,total.fn_],"metrics":metric,
-        "slices":slices,"details":total,"posterior_policy_sha256":posterior_policy_sha256(&extractor.config),
+    json!({"seconds":seconds,"f1":metric["f1"],"counts":[total.tp,total.fp,total.fn_],"metrics":metric,
+        "slices":slices,"details":total,"posterior_policy_sha256":policy,
         "span_recall":(total.span_gold>0).then(||total.span_matched as f64/total.span_gold as f64),
         "relation_pair_coverage":(total.pair_gold>0).then(||total.pair_covered as f64/total.pair_gold as f64),
         "per_round":super::modes::round_curve(&round_counts),"refinement":refinement.report(),
@@ -119,7 +121,7 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
             "document_workers":workers,
             "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
             "tokens_per_wall_second":(seconds>0.0).then(||total.tokens as f64/seconds),
-            "scope":"source tokens once; includes batched validation readouts over cached executed rounds; no extra encoder or denoiser passes"}}))
+            "scope":"source tokens once; includes batched validation readouts over cached executed rounds; no extra encoder or denoiser passes"}})
 }
 fn assemble_report(modes:Map<String,Value>,selection_mode:ExtractionMode,documents:usize,policy:String,seconds:f64,workers:usize,native_validation:bool)->Value {
     let selected=match selection_mode {ExtractionMode::ProvidedEntities=>"provided_entities",ExtractionMode::ProposedEntities=>"proposed_entities"};
@@ -191,6 +193,38 @@ fn supervised_labels(gold:&BTreeMap<(usize,usize),std::collections::BTreeSet<usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn round_document(counts:Counts,rounds:Vec<[u64;3]>)->ValidationDocument{
+        (counts,"s/en/validation".into(),0.0,rounds,Default::default(),Default::default())
+    }
+    #[test]
+    fn validation_rounds_carry_six_calls_through_ten_independent_of_document_order(){
+        let long=round_document(Counts{tp:8,fp:2,fn_:2,..Default::default()},
+            (1..=10).map(|round|[round,0,10-round]).collect());
+        let short=round_document(Counts{tp:3,fp:4,fn_:3,..Default::default()},
+            (1..=6).map(|round|[round,2,6-round]).collect());
+        let report=aggregate_mode(vec![long.clone(),short.clone()],"policy".into(),1,Instant::now());
+        let expected:Vec<_>=(1..=10).map(|round|{
+            let short_round=round.min(6);
+            [round+short_round,2,16-round-short_round]
+        }).collect();
+        assert_eq!(report["per_round"],super::super::modes::round_curve(&expected));
+        let reversed=aggregate_mode(vec![short,long],"policy".into(),1,Instant::now());
+        assert_eq!(report["per_round"],reversed["per_round"]);
+        assert_eq!(report["counts"],json!([11,6,5]),"primary final scoring is not replaced by terminal readouts");
+        assert_eq!(report["slices"]["s/en/validation"]["counts"],report["counts"]);
+    }
+    #[test]
+    fn validation_rounds_include_round_free_final_counts_but_keep_round_free_cohorts_empty(){
+        let stopped=round_document(Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
+        let live=round_document(Counts{tp:1,fn_:1,..Default::default()},vec![[0,1,2],[1,0,1]]);
+        let report=aggregate_mode(vec![stopped.clone(),live.clone()],"policy".into(),1,Instant::now());
+        assert_eq!(report["per_round"],super::super::modes::round_curve(&[[2,2,7],[3,1,6]]));
+        let reversed=aggregate_mode(vec![live,stopped.clone()],"policy".into(),1,Instant::now());
+        assert_eq!(report["per_round"],reversed["per_round"]);
+        assert_eq!(report["counts"],json!([3,1,6]));
+        assert_eq!(aggregate_mode(vec![stopped],"policy".into(),1,Instant::now())["per_round"],json!([]));
+        assert_eq!(aggregate_mode(Vec::new(),"policy".into(),1,Instant::now())["per_round"],json!([]));
+    }
     #[test]
     fn exp004_validation_document_worker_control_uses_serial_real_dispatch_and_reports_actual_count_cpu(){
         use std::sync::atomic::{AtomicUsize,Ordering};

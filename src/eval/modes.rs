@@ -315,6 +315,26 @@ pub(super) fn round_counts(example:&ProductionExample,extraction:&Extraction,con
         [predicted.intersection(&gold).count() as u64,predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64]
     }).collect()
 }
+/// Cohort curves use only executed rounds, carrying each stopped document's last readout.
+/// Documents without readouts contribute their final native counts, even before the first
+/// document with rounds; an entirely round-free cohort still has no curve.
+pub(super) fn aggregate_round_counts<'a>(
+    documents:impl Iterator<Item=(&'a [[u64;3]],&'a Counts)>+Clone,
+)->Vec<[u64;3]>{
+    let horizon=documents.clone().map(|(rounds,_)|rounds.len()).max().unwrap_or(0);
+    if horizon==0{return Vec::new();}
+    let mut totals=vec![[0;3];horizon];
+    for (rounds,counts) in documents{
+        let terminal=rounds.last().copied().unwrap_or([counts.tp,counts.fp,counts.fn_]);
+        for (total,round) in totals.iter_mut().zip(rounds){
+            for field in 0..3{total[field]+=round[field];}
+        }
+        for total in &mut totals[rounds.len()..]{
+            for field in 0..3{total[field]+=terminal[field];}
+        }
+    }
+    totals
+}
 pub(super) fn round_curve(counts:&[[u64;3]])->Value{
     json!(counts.iter().enumerate().map(|(index,&[tp,fp,fn_])|json!({"round":index+1,"tp":tp,"fp":fp,"fn":fn_,
         "precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),"f1":ratio(2*tp,2*tp+fp+fn_)})).collect::<Vec<_>>())
@@ -348,16 +368,14 @@ pub(super) fn aggregate(documents:&[&DocumentScore],samples:usize,seed:u64,wall_
     }
     let mut times:Vec<_>=documents.iter().map(|d|d.seconds).collect();times.sort_by(f64::total_cmp);
     let sum_seconds:f64=times.iter().sum();
-    let mut refinement=crate::extract::RefinementDiagnostics::default();let mut rounds=Vec::<[u64;3]>::new();
+    let mut refinement=crate::extract::RefinementDiagnostics::default();
+    let rounds=aggregate_round_counts(documents.iter().map(|document|(document.round_counts.as_slice(),&document.counts)));
     let mut slot_diagnostics=super::slot_diagnostics::SlotDiagnostics::default();
     let mut mention_bank=MentionBankCoverage::default();
     for document in documents{
         refinement.add(&document.refinement);
         slot_diagnostics.add(&document.proposed_slot_diagnostics);
         if let Some(bank)=&document.mention_bank{mention_bank.add(bank);}
-        if rounds.is_empty(){rounds.resize(document.round_counts.len(),[0;3]);}
-        if !document.round_counts.is_empty(){assert_eq!(rounds.len(),document.round_counts.len());}
-        for (total,document) in rounds.iter_mut().zip(&document.round_counts){for field in 0..3{total[field]+=document[field];}}
     }
     let mut report=json!({"documents":documents.len(),"canonical_document_clusters":groups.len(),"counts":total,"metrics":metrics,
         "refinement":refinement.report(),"per_round":round_curve(&rounds),
@@ -507,6 +525,38 @@ pub fn write_report(path:&Path,report:&Value)->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn round_document(id:&str,counts:Counts,round_counts:Vec<[u64;3]>)->DocumentScore{
+        DocumentScore{id:id.into(),source:"s".into(),language:"en".into(),record_sha256:id.into(),
+            counts,seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts,
+            refinement:Default::default(),proposed_slot_diagnostics:Default::default(),mention_bank:None}
+    }
+    #[test]
+    fn aggregate_rounds_carry_six_calls_through_ten_independent_of_document_order(){
+        let long=round_document("long",Counts{tp:8,fp:2,fn_:2,..Default::default()},
+            (1..=10).map(|round|[round,0,10-round]).collect());
+        let short=round_document("short",Counts{tp:3,fp:4,fn_:3,..Default::default()},
+            (1..=6).map(|round|[round,2,6-round]).collect());
+        let report=aggregate(&[&long,&short],0,17,None);
+        let expected:Vec<_>=(1..=10).map(|round|{
+            let short_round=round.min(6);
+            [round+short_round,2,16-round-short_round]
+        }).collect();
+        assert_eq!(report["per_round"],round_curve(&expected));
+        assert_eq!(report["per_round"],aggregate(&[&short,&long],0,17,None)["per_round"]);
+        assert_eq!(report["counts"]["tp"],11);assert_eq!(report["counts"]["fp"],6);
+        assert_eq!(report["counts"]["fn_"],5,"primary final scoring is not replaced by terminal readouts");
+    }
+    #[test]
+    fn aggregate_rounds_include_round_free_final_counts_but_keep_round_free_cohorts_empty(){
+        let stopped=round_document("stopped",Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
+        let live=round_document("live",Counts{tp:1,fn_:1,..Default::default()},vec![[0,1,2],[1,0,1]]);
+        let report=aggregate(&[&stopped,&live],0,17,None);
+        assert_eq!(report["per_round"],round_curve(&[[2,2,7],[3,1,6]]));
+        assert_eq!(report["per_round"],aggregate(&[&live,&stopped],0,17,None)["per_round"]);
+        assert_eq!(report["counts"]["fn_"],6);
+        assert_eq!(aggregate(&[&stopped],0,17,None)["per_round"],json!([]));
+        assert_eq!(aggregate(&[],0,17,None)["per_round"],json!([]));
+    }
     #[test]
     fn exp004_absolute_bootstrap_keeps_repeated_document_exposures_together() {
         let a=DocumentScore{id:"a".into(),source:"s".into(),language:"en".into(),record_sha256:"a".into(),
