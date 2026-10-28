@@ -140,6 +140,18 @@ protect display responsiveness; it is **not a CUDA or whole-step speed claim**.
 CUDA timing remains the transition owner's acceptance step. The temporary
 legacy-kernel timer and error-print instrumentation are not retained.
 
+The sparse-pair change is independent of Kron's workgroup decomposition. This
+candidate keeps the original 64-lane Kron recurrence, reduction trees and
+checkpoint/replay layout; the separate 256-lane cooperative experiment is not
+part of this cutover. Model parameters, native checkpoint identity, optimizer,
+RNG policy, packing limits and learning-rate policy do not change.
+
+CUDA acceptance must distinguish first-use compilation/autotuning from warmed
+kernel execution and whole-update wall time. Compare complete query-plus-K/V
+backward, not just the source kernel, and count recovery events separately.
+Profiling requires a deploy-owner-scheduled exclusive GPU window: even an
+isolated output can consume the live trainer's host-memory reserve.
+
 ## Initialization, schedules and retained contracts
 
 Input projection weights and convolution taps use `Normal(0,.02)`. Learned
