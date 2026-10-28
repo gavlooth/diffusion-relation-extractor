@@ -44,7 +44,9 @@ run_gate circuit_and_grouped_losses fp32 cargo test --release --locked --feature
 run_gate attention fp32 cargo test --release --features cuda -p dre-attention --lib attention_kernel -- --ignored --nocapture --test-threads=1
 run_gate relay fp32 cargo test --release --features cuda -p dre-attention --lib relay_ -- --ignored --nocapture --test-threads=1
 run_gate split fp32 cargo test --release --features cuda -p dre-attention --lib forced_split -- --ignored --nocapture --test-threads=1
-run_gate gdn2 fp32 cargo test --release --features cuda -p dre-gdn2 --lib -- --ignored --skip timing --nocapture --test-threads=1
+# Kron/HOLA oracles currently exercise FP32; do not relabel them as BF16 gates.
+run_gate kron_hola fp32 cargo test --release --features cuda -p dre-kron-hola --lib -- --ignored --nocapture --test-threads=1 kron_scan_gpu_ hola_gpu_ kron_hola_whole_layer_f64_forward_and_gradients_gpu
+run_gate kron_hola_encoder fp32 cargo test --release --features cuda -p dre-encoder --lib kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_gpu -- --ignored --nocapture --test-threads=1
 run_gate encoder_gradients fp32 cargo test --release --features cuda -p dre-encoder encoder_gradients_default_encoder -- --ignored --nocapture --test-threads=1
 run_gate packing fp32 cargo test --release --features cuda -p dre-encoder packing_equivalence -- --ignored --nocapture --test-threads=1
 run_gate train_smoke fp32 cargo test --release --features cuda --test integration train_smoke:: -- --ignored --nocapture --test-threads=1
@@ -56,7 +58,6 @@ run_gate bf16_embedding bf16 cargo test --release --features cuda -p dre-encoder
 run_gate bf16_swiglu bf16 cargo test --release --features cuda -p dre-encoder swiglu_matches_f64_oracle -- --ignored --nocapture --test-threads=1
 run_gate bf16_wavelet bf16 cargo test --release --features cuda -p dre-wavelet wavelet_gradients_match_reference -- --ignored --nocapture --test-threads=1
 run_gate bf16_lngram bf16 cargo test --release --features cuda -p dre-lngram matches_f64_oracle -- --ignored --nocapture --test-threads=1
-run_gate bf16_gdn2 bf16 cargo test --release --features cuda -p dre-gdn2 --lib -- --ignored --skip timing --nocapture --test-threads=1
 run_gate bf16_encoder_gradients bf16 cargo test --release --features cuda -p dre-encoder encoder_gradients_default_encoder -- --ignored --nocapture --test-threads=1
 run_gate bf16_relations_projection bf16 cargo test --release --features cuda -p dre-relations --test integration relations::precision_projection_reference -- --ignored --exact --nocapture --test-threads=1
 run_gate bf16_mention_pool bf16 cargo test --release --features cuda -p dre-relations --test integration relations::mention_pool -- --ignored --exact --nocapture --test-threads=1
@@ -68,7 +69,8 @@ run_gate timing_bf16 bf16 cargo test --release --features cuda -p dre-encoder en
 # These suites select the ndarray tests, including the ordinary twins of CUDA oracles.
 run_gate attention_cpu fp32 cargo test --release -p dre-attention --lib -- --nocapture --test-threads=1
 run_gate encoder_cpu fp32 cargo test --release -p dre-encoder --lib -- --nocapture --test-threads=1
-run_gate gdn2_cpu fp32 cargo test --release -p dre-gdn2 --lib -- --nocapture --test-threads=1
+run_gate kron_hola_cpu fp32 cargo test --release -p dre-kron-hola --lib -- --nocapture --test-threads=1
+run_gate kron_hola_encoder_cpu fp32 cargo test --release -p dre-encoder --lib kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_cpu -- --nocapture --test-threads=1
 run_gate lngram_cpu fp32 cargo test --release -p dre-lngram --test lngram -- --nocapture --test-threads=1
 run_gate ohc_cpu fp32 cargo test --release -p dre-ohc --lib -- --nocapture --test-threads=1
 run_gate wavelet_cpu fp32 cargo test --release -p dre-wavelet --test wavelet -- --nocapture --test-threads=1

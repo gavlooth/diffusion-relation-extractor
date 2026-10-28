@@ -411,7 +411,7 @@ review groups were run serially on CUDA. Every process used a fresh CubeCL envir
 | `cli_end_to_end` | 1/1 PASS | 175.49 s | 4 → 4 |
 | `checkpoint_round_trip` | 1/1 PASS | 135.46 s | 4 → 4 |
 
-The first root-review attempt exposed an invalid fixture width (32 versus GDN-2's required 512).
+The first historical root-review attempt exposed an invalid fixture width (32 versus the production encoder's required512).
 FixReview5 retained the production-width encoder and all encoder operators, then the test exposed
 an entity-facts ID mismatch. FixReview5 corrected the production validation adapter and fixture to
 use the same `e{native_id}` convention; trusted-facts checks were not bypassed. Both root tests

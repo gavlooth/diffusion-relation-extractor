@@ -283,8 +283,8 @@ was run as part of this upgrade; its next ordinary validation remains scheduled.
 
 Production run `exp004-codpula-final-20261024` resumed at step 8912 as an ordinary resume with trainer
 `97369dfe…` (commit `b84ab76c`), kernel environment `dre-aed-20261025`. The previous trainer `48b6ff31…` is kept
-next to it as `executables/prod_train-48b6ff31`. Changes: fused GDN short convolution and wavelet smoothing
-kernels with explicit backward; boundary-scorer option projections run as one row-wise GEMM
+next to it as `executables/prod_train-48b6ff31`. Retained non-mixer changes include fused wavelet smoothing
+with explicit backward; boundary-scorer option projections run as one row-wise GEMM
 (`[roles·65,512]·[512,512]`) instead of a broadcast batched GEMM; the scheduler no longer prepares
 supplied-pair readouts it never consumes and reuses round-invariant tensors. Model, checkpoint, policy hash
 and objectives are unchanged.
@@ -2307,9 +2307,9 @@ The orchestrator selected **true FP32** for the production run: CUDA's validated
 23.706729 s versus 13.029763 s for FP32 encoder forward+backward at B=4, T=2048 (**1.82× slower**).
 Mixed BF16 remains available, with FP32 fallbacks for components that failed their f64 checks, but using it would
 work against the requested throughput goal. The FP32 matmul vendor patch prevents silent TF32 promotion.
-Final production tuning uses the now-default **chunked GDN-2 scan**, after local Vulkan and Spark CUDA f64 checks,
-not the earlier serial-scan timing. Trials record a synchronized per-stage encoder forward profile at the second
-baseline step, plus synchronized encoder/relation/backward component timings for a representative step of each
+These are historical tuning observations, not native mixer certification.
+Trials recorded a synchronized per-stage encoder forward profile at the second
+baseline step, plus synchronized encoder/relation/backward timings for representative steps of each
 phase. Stage timings exclude backward and synchronization can change fusion. Selection now uses **all observed
 source batches**, including expensive Re-DocRED batches, rather than discarding the first two as warm-up.
 
@@ -2473,8 +2473,8 @@ pointer/proposer/energy resume regressions **2/2 in72.46s**, the pointer suite *
 calibration overrides/applicability **1/1**, CLI **1/1**, and checkpoint roundtrip **1/1**. The roundtrip compared
 **425 parameter tensors bit-for-bit**, with identical in-process and fresh-process final distributions.
 The resume regression saves after two real prepared-data updates, restores model/Adam/loader/schedule state,
-and requires identical next-step component losses and every parameter. All encoder operators, including the
-production-width512 GDN-2, remain in that fixture. Native validation mention IDs and guidance facts both use
+and requires identical next-step component losses and every parameter. The historical fixture retained
+the full production-width512 encoder. Native validation mention IDs and guidance facts both use
 `e{native_id}`; the regression exercises their checked ID/order contract.
 
 CudaPort executed these GPU groups serially with fresh CubeCL environments, timeout600, and systemd user scopes

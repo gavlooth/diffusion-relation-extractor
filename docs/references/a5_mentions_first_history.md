@@ -8,9 +8,9 @@
 
 ## Decision and scope
 
-Build one combined design with **all three changes**: a deeper encoder, a document mention head, and **ten refinement rounds**. Score spans once; use them as a pointer prior while A3 retains spans in rounds 1–3; merge head proposals and retained spans into a linked predicted entity bank; then resolve relations through the provided-entities computational path in rounds **4–10**. Add **exactly five encoder blocks: two LocalGlobalRelaySparse, two Gdn2, and one SwiGlu**, spread through the stack (section 4). Do not add encoder LocalAttention blocks, replace A4's existing first LocalAttention, or widen existing SwiGLUs.
+The historical combined A5 decision coupled a twenty-stage encoder, one document mention pass and ten calls. At that time it used three span calls followed by seven bank-conditioned relation calls. Those reveal/import policies are superseded, not native runtime options. The active source architecture and immutable v9 donor contract are in [the A5 reference](a5_mentions_first.md); obsolete mixer growth recipes are not retained here.
 
-**Single configuration (user decision, 23 October).** The mention head is H2 with **one mention attention layer and scorer width 1024**. After the all-query coverage check and a representative cost pilot (memory and seconds/update), train this one configuration and compare it with final A4. No head/depth/horizon variants or compute-matched A4 control training run are planned. Additional encoder groups, wider GDN-2 and widening the existing feed-forward blocks are outside A5.
+**Single configuration (user decision, 23 October).** H2 has one mention attention layer and scorer width1024. The selected combined design was one configuration, not a head/depth/horizon search or compute-matched A4 control run. The original first LocalAttention and original FF widths were retained.
 
 Candidate B below is the recommendation. FactOutputDecider threshold tuning is a cheap complement, not a substitute for finding missing mentions. Encoder growth, mention prediction, reveal order, and the predicted bank form **one architecture**, with ten rounds in the full design. Looped denoiser computation is a later controlled comparison, not a substitute for the five new encoder blocks or two extra refinement rounds.
 
@@ -186,77 +186,26 @@ All quality gains and implementation times below are **assumptions for planning*
 | Candidate | Expected benefit and limit | Compute and effort assumption | Decision |
 |---|---|---|---|
 | **A. Threshold/calibration only** | May recover some of the 213 step-7650 misses after a pair exists; cannot recover missing endpoints or absent pairs. No assumed numeric F1 gain. | No training for threshold search; one trace plus downstream replay. About 1–2 engineer-days for faithful diagnostic/replay support. | Do it as a cheap complement/control; not the principal A5 design. |
-| **B. Five-block encoder growth + mention head + ten-round chain** | More trainable source processing, direct mention supervision, three span rounds, then linked mentions feeding seven relation rounds. Identity insertion preserves the starting encoder function, not future F1. Target +0.03 F1 is an acceptance criterion, not a prediction. | Two new relay-attention blocks, two GDN-2 blocks at the existing size, one SwiGLU; H2 once; O(U²) linking and seven pair-query rounds after three source-query rounds. Ten versus eight equal-sized calls alone costs 1.25×. Engineer-days are an assumption (per-block configuration, imports, rollout, mention head and tests; no new GDN-2 kernels). | **Single selected combined experiment**, with H2 fixed at one layer and scorer width 1024. |
+| **B. Five-block encoder growth + mention head + ten-round chain** | Historical plan: more source processing and direct mention supervision before bank-conditioned relation calls. Target +0.03 F1 was an acceptance criterion, not a forecast. | H2 once, quadratic linking/pair work and ten rather than eight available calls; cost required measurement. Obsolete mixer-specific recipes/totals are removed rather than rebranded as new evidence. | Single selected combined experiment; H2 fixed at one layer/scorer1024. |
 | **C. B plus looped denoiser** | More within-round reasoning could improve relation inference after mention recall is adequate. There is no evidence it finds missing mentions better than B or beats spending the same compute on more B training. | 1–3 shared denoiser-block passes per round, extra training activations, unchanged encoder count; roughly 3–5 additional engineer-days plus a matched-compute control. | Defer until B meets the mention target and relation errors still dominate. |
 
 The selected run order is: final A4 → coverage/proposer/Fact diagnostics → representative combined cost pilot → one combined quality pilot → continuation. The architecture is fixed; no capacity/horizon variants or compute-matched A4 training run are planned. If memory/time is unsuitable, change physical batching without dropping supervision and remeasure. If quality/cost fails, retain A4 rather than add looping to an unidentified problem. Threshold tuning complements B but does not replace it.
 
 ## 4. Encoder growth and the shared mention predictor
 
-### Exactly five new blocks, appended before the final readout
+### Source architecture reference
 
-The current sequence in [`schedule.rs`](../../crates/dre-encoder/src/schedule.rs) is `L W N D F H W N D F H W N D F`. It already has **six attention-based token mixers**: one local softmax-attention block, two local/global relay-attention blocks, and three GDN-2 gated delta-rule linear-attention blocks. Do not describe GDN-2 as something other than attention or diagnose an absence of attention.
+The original mixer-specific growth/configuration/initialization recipe and
+parameter envelope are obsolete. Use [the native A5 architecture](a5_mentions_first.md#native-twenty-stage-source-encoder)
+and [Kron/HOLA reference](kron_hola.md), not this historical record, for the
+implemented source schedule, fresh mixer initialization, packed-document contract
+and exact v9 import. Replacement does not promise old-function identity.
 
-Insert one new `D H` pair after original block 10 (the end of the second group) and the remaining `D H F_2048` after original block 15, before the existing final readout:
-
-`L W N D F | H W N D F | D H | H W N D F | D H F_2048`
-
-This gives **20 blocks** (5 + 5 + 2 + 5 + 3), with exactly two new `LocalGlobalRelaySparse`, two new `Gdn2`, and one new `SwiGlu`; new blocks are at positions 11, 12, 18, 19 and 20. The mid-stack pair adds long-range mixing (GDN-2 linear attention and relay attention) before the third original group, so its local blocks work on features with more document context; the top three blocks sit next to the readout and heads. Original blocks 1–10 keep their indices and `H_early` (after block 5) is unchanged; original blocks 11–15 move to positions 13–17. The importer maps old block indices to new ones explicitly and must pass the identity/import test in section 8 (unverified until implemented). The final readout uses the new block-20 streams with its original learned parameters.
-
-Each new H uses the existing 512-wide, eight-head, 64-per-head, radius-128 local/global relay operator. It already includes the local ±128 attention served by L and adds global relay access; a new LocalAttention block is unnecessary. Replacing the original first L with H could change the imported function and is outside A5, at most a later experiment.
-
-The two new GDN-2 blocks use the **existing GDN-2 size: 4 heads, key width 32, value width 64** (user decision, 23 October: the new mention head and ten refinement rounds are already large changes, so A5 does not also widen GDN-2). Keep the old three GDN-2 modules untouched. The new F has **`d_ff = 2048`**; the original three remain at 1024. There is no existing-SwiGLU widening switch in A5. A wider GDN-2 (8 heads, key/value 64) is a possible later experiment; it needs K=64 chunked-kernel specializations, configuration-driven reshapes and a 1024→512 output projection, so it is not part of A5.
-
-### Per-block configuration is required implementation work
-
-The new GDN-2 blocks match the existing ones, so the chunked kernels (`K = 32`, `V = 64`), fusion metadata and module reshapes need no change. The new SwiGLU does differ: [`Backbone15Config`](../../crates/dre-encoder/src/backbone.rs) currently clones one shared GDN configuration and one shared SwiGLU configuration into every block, so it cannot represent the original 1024-wide F alongside the new 2048-wide F. Add explicit serialized **per-block operator configurations**, validated against width 512 and the exact schedule. Native A5 records must state each block's dimensions. The explicit A4 importer expands old shared settings into the first 15 descriptors; normal loading remains strict. Update fixed schedule-length/three-SwiGLU checks, module inventories, and shape tests; do not delete the checks without replacing them with the new explicit configuration contract.
-
-Initialize each new relay and GDN-2 operator from the nearest compatible original A4 module of the same kind, as values with **fresh IDs and zero Adam state**, not shared parameters. Distance is measured in the grown schedule; an equal-distance tie selects the earlier original block. Initialize the new F normally at its new shape; it has no shape-identical A4 counterpart. The oHC wrappers make either operator initialization function-preserving at insertion, without fabricating old optimizer moments for new tensors.
-
-### Parameter counts from the declarations
-
-These are **exact calculations for the declared/default A4 dimensions**, checked against [`module_shapes.rs`](../../crates/dre-encoder/src/tests/module_shapes.rs), not a live checkpoint inventory. Encoder body here excludes the token table and token projection, but includes original operators, oHC wrappers, source/relay initialization, and both readouts.
-
-| Component | Parameters |
-|---|---:|
-| Existing LocalAttention, one | 1,050,624 |
-| Existing/new LocalGlobalRelaySparse, each | 2,101,248 |
-| Existing GDN-2 (4/32/64), each | 1,364,872 |
-| New GDN-2 (4/32/64, same as existing), each | 1,364,872 |
-| Existing SwiGLU, `d_ff = 1024`, each | 1,572,864 |
-| New SwiGLU, `d_ff = 2048`, one | 3,145,728 |
-| Existing Wavelet, each | 806,952 |
-| Existing Lngram, each | 2,888,192 |
-| oHC wrapper, each | 33,299 |
-| Original body, including 15 wrappers and shared initialization/readouts | **25,685,047** |
-| Five new operators plus five wrappers | **10,244,463** |
-| Resulting encoder body | **35,929,510 (+39.88%)** |
-
-The added count is `2*2,101,248 + 2*1,364,872 + 3,145,728 + 5*33,299`. GDN counts include both directions, all gate/decay projections, convolution parameters, normalization, and the final concatenation projection; counting only Q/K/V understates them. The preliminary 15–20M body estimate is not supported by these declarations: Lngram alone contributes over 8.66M across its three modules. A wider new GDN-2 (8/64/64) would add 14,359,423 (+55.91%) instead and is deferred (see above). Confirm the actual checkpoint inventory before import; a differing source configuration requires recalculation, not silent use of these totals.
-
-### Function-preserving oHC insertion and relay handling
-
-[`OhcStage::write`](../../crates/dre-ohc/src/stage.rs) implements `X' = Q(X) X + gamma * b(X) * F(u(X))`. Defaults `gate_scale_init = 0.01` and `write_scale_init = 0.1` are nonzero. For **each of the five new wrappers only**, set:
-
-1. `write_scale` (`gamma`) to exact FP32 **zero**.
-2. Mixer-output columns **8..16** of its `[2048,16]` `gate_projection.weight` to exact zero, and all eight `mix_bias` values to zero. Retain the fixed nonzero `mix_scale = 0.01` so those columns can learn.
-3. Keep the read/write projection columns, read/write biases and trainable scales, and stream normalization normally initialized. `write_gate_scale = 0` is not an off switch (`2*sigmoid(0)=1`), and `read_scale = 0` also leaves positive reads. Do not zero or reinitialize imported `StreamInit.scales/offsets`.
-
-[`QuaternionPair::rotation`](../../crates/dre-ohc/src/rotation.rs) adds `(1,0,0,0,1,0,0,0)` to zero mixer logits. Its `1e-12` epsilon rounds away at one in FP32, so **Q = I exactly in FP32**. With finite operator outputs and zero gamma, each inserted block is the identity on its source streams. Zero gamma alone would be insufficient if Q still rotated them.
-
-Keep the same **16 relays per document**, their original learned vectors/scales/offsets, and their document-indexed sidecar. Added relay blocks receive and update that same sidecar; do not initialize new relays at the appended group. The existing H-block code uses its oHC wrapper for **both source and relay writes**, so the identity settings preserve both. The non-relay GDN/F blocks leave the relay sidecar unchanged. With original blocks and readout parameters preserved, the final readout simply moves from after block 15 to after block 20. No additional relay slots or separate final-bank readout is needed.
-
-The identity is not permanently dead: `dL/dgamma = <upstream, b*F(u)>` can be nonzero on the first update, and zeroed mixer columns/biases can receive gradients because their fixed scale is nonzero. Operator/read/write-branch gradients through the residual are initially zero while gamma is zero, then can learn after gamma changes. This one-update delay is deliberate. Do not also zero the operator output weights, which can leave both routes unable to start, or skip computing F at zero gamma during training: its value is needed for the gamma gradient. Nonzero gradients require a nondegenerate fixture; they are not guaranteed for every batch.
-
-Production oHC is explicitly FP32. If its mixed path is enabled later, `write` casts to BF16: already-BF16-representable finite values may remain unchanged, but **a general FP32 input is not preserved bit-exactly through that cast**; signed-zero bits also need separate treatment. Do not extend the FP32 identity statement to arbitrary mixed inputs.
-
-Required CPU equivalence test: hold every other policy at A4 (eight rounds, no mention/prior/bank change) and compare the original and depth-grown models on identical inputs/targets. Compare source/relay states, both encoder readouts, relation outputs, and the same scalar loss **within FP32 rounding**, using `abs(delta) <= 1e-6 + 1e-5*abs(reference)`; record bit equality where obtained. Original imported tensors/Adam entries and discrete metadata must be identical. Test nonzero first-step gamma/mixer gradients and operator gradients after gamma changes. The full ten-round/head-enabled A5 is intentionally not required to equal A4. These tests are requirements, not results.
 
 ### Physical memory and a representative cost pilot
 
 **Supplied measured reference:** Spark pool backing peaks near **80 GB** at **8,192-token logical batches**, at roughly **184 source tokens/s**. These observations were supplied, not rerun. Repository [memory notes](../benchmarks/prod_training.md) distinguish pool backing from live tensor memory: a near-cap pool neither proves free headroom nor supports multiplying 80 GB by a parameter ratio.
 
-The five new FP32 blocks require approximately **164 MB** for weights, gradients, and two Adam moments at 16 bytes per parameter, excluding allocation overhead. Activations are the larger uncertainty: the two new GDN-2 blocks have the same saved-state size as existing ones, and the new relay, GDN-2 and F blocks add their activations for the backward pass. Additional attention, head, and denoiser activations add to this. Zero-gamma initialization still computes F and retains the information needed for gradients.
 
 After A4 finishes and correctness tests pass, time the combined design and unchanged A4 on the same representative committed sequence, including high-token/high-query documents: short warmup, then **at least 20 timed updates**. Separate cold compilation, synchronized median/p95 seconds/update, source tokens/s, physical shapes, union/entity/pair counts, live allocation if available, pool backing peak, system available memory, and optimizer/checkpoint/validation time. Do not remove expensive shapes from the measurement.
 
@@ -479,7 +428,7 @@ Rollback means loading the untouched final-A4 bundle and its own policy/configur
 
 ## 8. Implementation work and required CPU tests
 
-The implementation includes explicit per-block dimensions and encoder growth, identity oHC insertion, one H2 mention pass, two extended round embeddings, window-sized targets/diagnostics, cached-source extraction, immutable predicted banks, mixed known-label training and strict import/parameter inventories. GDN-2 reuses the existing kernels. CPU-only `cpu-oracle` features expose the existing attention/GDN/graph reference paths to dependent-crate tests through dev-dependencies; production builds retain their existing GPU dispatch.
+Historical implementation covered per-block shapes, encoder growth, one H2 mention pass, round embeddings, cached-source extraction, mention/label diagnostics and strict state inventories. These dated results do not certify the native source replacement; its independent references and reported16+1 CPU mechanism gates are documented in [kron_hola.md](kron_hola.md).
 
 ### Implemented chain and diagnostics
 
@@ -522,7 +471,7 @@ This option rejects A4 bundles, test scoring and pre-check actions. The report l
 Required tests before any GPU trial:
 
 - **Depth identity/import:** compare original versus grown (five spread blocks, old blocks 11–15 remapped to 13–17) source/relay states, encoder banks, relation outputs, and the same loss at fixed A4 policy within the stated FP32 tolerance. Verify unchanged old tensors/Adam entries under the index remap, first LocalAttention, old FF widths, readouts, source/relay initialization, and fresh new-block IDs/state. Check zero gamma/mixer settings, first-step gamma/mixer gradients, later operator gradients, packed documents, and BF16 casting separately.
-- **Per-block configuration:** mixed old/new block dimensions (1024-wide original F, 2048-wide new F) build, import and round-trip; the two new GDN-2 blocks reuse the existing 4/32/64 kernels and pass the existing GDN-2 oracle tests unchanged.
+- **Per-block configuration:** historical mixed original/new FF widths (1024 and2048) required explicit descriptors and import/roundtrip coverage. Current source mixers have separate replacement references and evidence.
 - **Ten-round extension:** preserve original eight embedding/moment rows, initialize two independent copies of row 7 with zero moment rows, preserve counters, and round-trip horizon metadata. Check new-row gradients, 1/10 versus 1/8 ages, visibility intervals, reproducible exploration after resume, final loss/readout, and zero targets for unknown or untaken actions.
 
 - All-query coverage fixtures with a valid span in a retained-NO_RELATION row, zero-mass row, one-NONE-role row, Fact-rejected row, and duplicate-removed row. Existing inventory recall is unchanged by Fact threshold alone; the new all-query count includes excluded rows where a real span exists.
@@ -572,6 +521,6 @@ The soft-rule template cache records each entry's index footprint at insertion a
 - **Quadratic linking/pair work can erase the benefit of one-time mention computation.** Measure end-to-end time and peak storage, not just scorer parameter count or one head's forward time.
 - **A4 already couples endpoints and relations.** The reveal schedule removes early relation feedback that may sometimes locate mentions. HMDLM does not settle this trade-off, nor prove that changing query layouts after three calls is better than eight jointly editable calls.
 - **Single head configuration.** H2 with one layer at width 1024 is a fixed choice, not selected by search; parameter count and model size are not quality evidence.
-- **Depth, extra rounds, looping, and training longer compete for compute.** Neither LM paper establishes a gain here. Identity initialization preserves only the starting encoder function, not quality or memory cost. Wider GDN-2 is deferred; it would need native forward/backward kernel work and tests.
+- **Depth, rounds, looping and training longer compete for compute.** Neither LM paper established a gain here. Historical insertion identity was not quality or memory evidence, and does not imply function preservation for native mixer replacement.
 
 Supplied A4h metrics and ~80-GB/~184-tok/s observations were accepted as measured evidence, but their artifacts were not opened. Final-A4 results, all-query coverage, real-corpus W/K inventories, the proposer response surface, the final-checkpoint parameter inventory and identity/gradient results, and A5 throughput/gains remain unmeasured. Synthetic CPU identity/gradient results are recorded in section 8 and do not replace those final-checkpoint checks. The encoder was distilled per the user; teacher, objective and token count are not recorded in the repository.

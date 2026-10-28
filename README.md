@@ -32,14 +32,16 @@ Burn 0.22.1 implementation of the source-anchored multilingual diffusion relatio
 
 ## Extraction and grounded outputs
 
-The **PREPARED v10 KronLSTM + HOLA replacement** replaces the source encoder's
-GDN-2 stages while retaining WNet J4, compact Lngram, the extraction-specific oHC
-wrapper, K64/AdamW/no EM, exact conditional sampling and learned stopping. The
-running **native v9**, pinned to
+The **PREPARED v10 KronLSTM + HOLA source encoder** retains WNet J4, compact
+Lngram, the extraction-specific oHC wrapper, K64/AdamW/no EM, exact conditional
+sampling and learned stopping. The running **native v9**, pinned to
 `ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, is untouched: no service restart,
-checkpoint mutation or live binary swap is part of this preparation. Numerical,
-update/import and quality gates remain pending; historical results do not certify
-v10 or establish deployment readiness.
+checkpoint mutation or live binary swap is part of this preparation. The
+focused mixer gate passed **16 CPU tests** (8 GPU tests ignored), and the
+actual A5 packed forward/reverse/cache-gradient gate passed **1 CPU test**.
+The whole-layer independent f64 forward/gradient gate also passed on local
+Vulkan (**1 test**). These mechanism results do not certify CUDA, import/update,
+quality or deployment.
 
 The mixer code comes from the exact `delta-block-lm` source revision
 `6231ba0ae9be3320fbe84b7888eed3b6fed6bc44`, not a tensor donor or a claim of
@@ -51,7 +53,8 @@ never annotations or refinement guesses. Its **64-position retained cache** and
 **256-token document-relative logical span** are independent of the **16-token
 numerical tile**. Native A5 is `LWNKFHWNKFKHHWNKFKHF`; Kron residual initialization
 uses the actual schedule depth, 20 for A5. See the
-[mixer reference and frozen GDN-2 history](docs/references/gdn2.md).
+[native mixer reference](docs/references/kron_hola.md) for the paper mathematics,
+the user's bidirectional clean-source/diffusion adaptation and evidence boundary.
 
 Encode once and run the query-independent mention head once. Each document learns
 whether to continue source-span refinement or form its entity bank. The bank
@@ -167,7 +170,7 @@ This is one extended migration, not a v6 import followed by a hidden conversion:
   `transition_logits:[64,64]`, and shared group gate
   `gates.1.weight:[512,1024]` / `.bias:[1024]`. Fresh IDs are disjoint from all
   source IDs; Adam state is lazy zero/time0 until the first real gradient.
-  No old GDN projection, memory, gate or moment is converted by shape alone.
+  No old mixer projection, memory, gate or moment is converted by shape alone.
 
 The destination must be new and outside the immutable source. Every tensor must
 be classified exactly once; missing or unexpected tensors are errors. Architecture-
@@ -388,7 +391,7 @@ length (4096). Training, calibration, and gradient replay require the tokenizer'
 `<pad>` token; a missing token is an error rather than vocabulary ID zero.
 
 Normal CPU tests use ndarray for backend-independent attention, encoder, KronLSTM + HOLA,
-Lngram, oHC, wavelet and relation behavior; GDN-2 tests are historical. CUDA custom-op tests and CUDA oracle
+Lngram, oHC, wavelet and relation behavior. CUDA custom-op tests and CUDA oracle
 twins are ignored with `Spark CUDA; requires DRE_TEST_GPU=1`; running them requires
 both `--ignored` and `DRE_TEST_GPU=1`. `scripts/cuda_gates.sh` selects the ignored CUDA
 tests separately from the ordinary CPU twins.

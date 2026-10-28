@@ -76,8 +76,9 @@ not source results that have already been written during the same stage.
 
 The per-stream read norm, flattened controller norm and bank readout norms have different roles.
 There is **no blanket second wrapper norm** on the summed operator input. Lngram keeps its required
-internal discretizer/query/key/smoothing norms; GDN-2 keeps its output norm; attention and wavelet do
-not acquire an extra wrapper pre-norm. The readout controller retains `sqrt(mean(x²)+ε)` and the
+internal discretizer/query/key/smoothing norms; Kron/HOLA keeps separate cache Q/K
+RMSNorms and sigmoid-gated value-head output RMSNorm; attention and wavelet acquire
+no extra wrapper pre-norm. The readout controller retains `sqrt(mean(x²)+ε)` and the
 output RMSNorm retains its existing epsilon convention: the controller correction above does not
 move any readout or per-stream-read epsilon.
 

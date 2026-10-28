@@ -968,6 +968,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         restore_best_selection(&mut state,&saved)?;
     }
     std::fs::create_dir_all(&options.output).map_err(|e| e.to_string())?;
+    let run=std::fs::canonicalize(&options.output).map_err(|error|error.to_string())?;
     let mut metrics = OpenOptions::new().create(true).append(true).open(options.output.join("metrics.jsonl")).map_err(|e| e.to_string())?;
     log(&mut metrics,json!({"kind":"start","resume_step":state.next_step,"precision":config.train.precision,"options":options,"validation_identity":state.validation_identity,"validation_skipped":validation_skips,"native_validation_documents":heldout.len(),"checked_diagnostic_documents":checked.len(),
         "termination_policy":if options.train_indefinitely {"indefinite_manual_stop_or_safety_error"} else {"finite"},
@@ -1046,6 +1047,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         state.loader = loader_snapshot(&loader, &bundled_tokenizer)?;
         state.elapsed_seconds = previous_elapsed + run_started.elapsed().as_secs_f64();
         log(&mut metrics, json!({"kind":"eval","step":0,"phase":1,"seconds":evaluated.elapsed().as_secs_f64(),"metrics":report,"f1":f1,
+            "model_identity":config.model,"output_policy":config.learned_output_policy,"run":run,
             "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
         save_production_bundle(&options.output, "latest", &model, &config, &tokenizer_files, &optimizer, &state, None).map_err(|e| e.to_string())?;
         log(&mut metrics, json!({"kind":"checkpoint","bundle":"latest","step":0}))?;
@@ -1515,6 +1517,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             state.latest_f1 = Some(f1);
             update_cuda_memory_metrics(&mut telemetry);
             log(&mut metrics,json!({"kind":"eval","step":state.next_step,"phase":phase,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"f1":f1,"gpu":telemetry,"memory":memory_snapshot(),"minimum_available_bytes":memory_guard.minimum_available_bytes(),
+                "model_identity":config.model,"output_policy":config.learned_output_policy,"run":run,
                 "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
                 "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
             if state.record_selection(phase,f1) {
@@ -1552,6 +1555,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let f1 = report["f1"].as_f64().expect("validation F1");
         state.latest_f1 = Some(f1);
         log(&mut metrics,json!({"kind":"eval","step":state.next_step,"phase":2,"seconds":started.elapsed().as_secs_f64(),"metrics":report,"f1":f1,"reason":"final_token_budget_exhausted",
+            "model_identity":config.model,"output_policy":config.learned_output_policy,"run":run,
             "native_validation_documents":heldout.len(),"validation_per_shard":state.validation_per_shard,"validation_identity":state.validation_identity,
             "nonfinite_gradient_retries":state.nonfinite_gradient_retries,"nonfinite_gradient_failures":state.nonfinite_gradient_failures}))?;
         if state.record_selection(2,f1) {

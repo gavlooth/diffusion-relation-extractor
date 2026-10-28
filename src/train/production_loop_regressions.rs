@@ -54,8 +54,8 @@ fn exp004_checked_diagnostics_default_preserves_legacy_options_and_fixed_cohort_
 fn fixture_config(files:&TokenizerFiles,tokenizer:&dre_text::SentencePieceTokenizer)->RelationExtractorConfig {
     let mut c=RelationExtractorConfig::for_tokenizer(TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
         OntologyConfig::new(vec!["NO_RELATION".into(),"klue:works".into(),"klue:other".into()],"NO_RELATION".into()));
-    // GDN-2's checked kernels require the production width/head dimensions. Keep every
-    // encoder operator, while reducing only configurable table/FFN capacity for this fixture.
+    // Keep the production key/value widths and every encoder operator;
+    // only configurable table and feed-forward capacity are smaller in this fixture.
     c.encoder.embedding.embedding_dim=16;
     c.encoder.backbone.lngram.routes=4;c.encoder.backbone.lngram.bits_per_route=4;c.encoder.backbone.lngram.memory_dim=8;
     c.encoder.backbone.swiglu.d_ff=64;
@@ -747,6 +747,34 @@ fn indefinite_conversion_preserves_trained_counters_stream_and_selection_cpu() {
     assert_eq!(after,expected,"all trained counters, finite provenance and same-cohort selection state survive");
     assert_eq!(select_resume_checkpoint(&options).unwrap(),new_output.join("latest"));
     assert!(apply_indefinite_continuation(&mut state,&config,&options).is_err(),"ordinary resume must not recapture LR");
+    let trained=serde_json::to_value(&state).unwrap();
+    let replacement=root.join("replacement");
+    let paths=super::super::production_import::relocate_v10_resume(&mut state,&config,&replacement).unwrap();
+    assert_eq!(paths.previous_output,new_output);
+    let relocated:ProductionOptions=serde_json::from_value(state.recorded_options.clone()).unwrap();
+    let saved_loader:LoaderState=serde_json::from_value(state.loader.clone()).unwrap();
+    assert_eq!(saved_loader.config,relocated.loader_config(),"the native loader must accept the relocated config exactly");
+    let mut relocated_state=serde_json::to_value(&state).unwrap();
+    let mut trained_state=trained.clone();
+    for value in [&mut relocated_state,&mut trained_state] {
+        for key in ["loader","recorded_options"] {value.as_object_mut().unwrap().remove(key);}
+    }
+    assert_eq!(relocated_state,trained_state,"captured LR, request, clocks, RNG and schedule history must not be recaptured");
+    let mut saved_stream=state.loader.clone();
+    let mut original_stream=trained["loader"].clone();
+    for value in [&mut saved_stream,&mut original_stream] {
+        for key in ["tokenizer_config","allocation_recovery"] {value["config"].as_object_mut().unwrap().remove(key);}
+    }
+    assert_eq!(saved_stream,original_stream,"positions, pending records, stream RNG and recovery decisions stay exact");
+    std::fs::create_dir_all(replacement.join("latest")).unwrap();
+    std::fs::write(replacement.join("latest/resume.json"),serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(select_resume_checkpoint(&relocated).unwrap(),replacement.join("latest"),
+        "the historical indefinite request must select this imported latest without rereading its old source");
+    relocated.validate_document_cap_resume(&state.recorded_options).unwrap();
+    relocated.validate_validation_resume(&state,false).unwrap();
+    assert!(!state.enable_nonfinite_gradient_recovery(&serde_json::to_value(&relocated).unwrap()).unwrap());
+    assert!(!state.disable_checked_diagnostics(&serde_json::to_value(&relocated).unwrap()).unwrap());
+    assert!(!state.extend_evaluation_interval(&serde_json::to_value(&relocated).unwrap()).unwrap());
     let mut changed=options;changed.trial=true;
     assert!(changed.restart_request().is_err());
     std::fs::remove_dir_all(root).unwrap();

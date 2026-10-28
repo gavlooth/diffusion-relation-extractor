@@ -1,28 +1,29 @@
-# A5 Codpula: mentions first, encoder growth and ten calls
+# A5 Codpula: native source encoder, mentions first and ten calls
 
 ## Prepared native v10 policy and historical v6 evidence
 
 The current prepared target is
 `multilingual_diffusion_relation_extractor_exp004_a5_kron_hola_v10`,
 `learned_output_heads_v10`, with mixer policy
-`kron_hola_bidirectional_clean_source_v1`. It replaces all five active GDN-2
-operators with bidirectional KronLSTM + HOLA, while retaining the K64 exact
+`kron_hola_bidirectional_clean_source_v1`. All five source mixers are
+bidirectional KronLSTM + HOLA, while retaining the K64 exact
 circuit, schema domains, learned component/alias utilities, document layout/query
 commitment actions, compatible group admission and learned representative utility.
 The sampler remains exact; the selection decoder remains an explicit paper
 adaptation. The authoritative WNet J4, compact Lngram, oHC-wrapper, K64 and no-EM
 choices are unchanged.
 
-This preparation does not authorize a live restart or binary swap. The pinned
-native v9 trainer, checkpoints and monitors remain untouched. Extend the existing
-explicit immutable v6 step-9450 migration directly to v10, retaining compatible
-non-mixer tensor values/IDs/Adam state and clocks exactly. All replacement mixer
-parameters and optimizer state are fresh; GDN-specific state is not converted.
-Native resumes require the new identity and reject incompatible older bundles.
-Old-policy calibration/selection values are not reused. Integrated numerical,
-gradient, migration and actual extractor/update gates, launch authorization and
-native/held-out quality comparisons remain pending; historical checks establish
-neither v10 quality nor deployment readiness.
+This preparation does not authorize a live restart or binary swap. The native-v9
+trainer pinned to `ba30ca3e337f28f8a5f2ad5eefebafffa434d240`, its checkpoints
+and monitors remain untouched. The only explicit import is
+`prod_train --import-v9 IMMUTABLE_V9_BUNDLE NEW_OUTPUT_DIRECTORY`, directly from
+immutable live-ba30 A5/K64/ten-call v9 into a new v10 output. Compatible non-mixer
+values/IDs/Adam state and clocks survive exactly; every replacement mixer is
+fresh. Native resumes reject incompatible older identities and old-policy
+calibration/selection is cleared. The parent-reported replacement gate passed
+**16 CPU tests** with **8 GPU tests ignored**; the actual A5 packed
+forward/reverse/cache-gradient gate passed **1 CPU test**. Import/update,
+integration, native quality, CUDA and launch acceptance are separate, not implied.
 
 Commitment policy remains
 `learned_refinement_actions_detached_policy_sum_document_baseline_mean_v3`.
@@ -93,38 +94,40 @@ Spark evidence is under `runs/exp/codpula-final-20261024/`:
 `handoff-validation.json`. The production run records its own deployment
 metadata and subsequent live observations.
 
-## Historical encoder growth and native v10 replacement
+## Native twenty-stage source encoder
 
-The fifteen-block source sequence is `L W N D F | H W N D F | H W N D F`. Insert exactly two GDN-2, two LocalGlobalRelaySparse and one SwiGLU:
-
-`L W N D F | H W N D F | D H | H W N D F | D H F_2048`.
-
-New one-based positions are **11,12,18,19,20**. Original positions 1–10 stay; original 11–15 remap to 13–17. H_early remains after block 5 and the original final readout moves to the block-20 streams. Keep the original first LocalAttention, the original three 1024-wide SwiGLUs and all source/relay initialization/readout values. There are no new relay slots: all H blocks use the same sixteen document-local relays.
-
-Each new H uses width512, eight64-wide heads and local radius128. Each new GDN-2 keeps4 heads/key32/value64 and the new F alone uses inner width2048. Native A5 serializes exact per-block dimensions. New H/D operators copy values from the nearest compatible **original** A4 operator in the grown schedule, with earlier-original tie breaking, fresh IDs and no old moments. New F is normally initialized. In v9 the terminal H (block19) omits task-unused relay Q/O; original A4 terminal block11 becomes intermediate block13 and gains fresh-ID Q/O copied from original block6. Inserted block12 also copies Q/O from that task-connected block6 donor.
-
-For each new oHC wrapper only, set FP32 write scale to zero, mixer-output columns8..16 and mix bias to zero, and keep mix scale0.01. Read/write branches, stream norms and original stream initialization stay normally initialized/imported. Growth preserves the **source banks and task outputs** for finite FP32 inputs, not arbitrary BF16 bit patterns or the final task-unused relay sidecar. Operators still compute at zero write scale so first-update write-scale/mixer gradients exist; operator residual gradients start after the write scale changes. The terminal H only reads relay K/V and returns its unchanged input sidecar; intermediate H updates remain synchronous. Existing source identity/gradient tests remain required.
-
-The historical encoder-body envelope (excluding token embedding/projection) was25,685,047 original +10,244,463 new =35,929,510. That is not a v9 parameter inventory: terminal relay Q/O alone remove525,312 parameters, and the corrected component profiles determine the current inventory. It is not a live checkpoint count or throughput prediction. The K64 circuit is separately described in [the circuit reference](joint_circuit.md); no decider or retained-marker count is implied here.
-
-Native v10 keeps that twenty-block schedule, replacing each D with K:
+The A5 schedule is
 `L W N K F | H W N K F | K H | H W N K F | K H F_2048`
-(`LWNKFHWNKFKHHWNKFKHF`). Each K is a width512 bidirectional KronLSTM + HOLA
-operator, with independent forward/reverse state and four heads/key32/value64 per
-direction. Both directions scan ordinary clean source tokens and reset at every
-document boundary, including packed rows. Reverse outputs realign to original
-source positions. Temporary query guesses, relation labels and other documents
-never enter its persistent source memory.
+(`LWNKFHWNKFKHHWNKFKHF`). Early source banks are read after block5 and final
+source banks after block20. The first attention block remains local-only; H uses
+width512, eight64-wide heads, radius128 and the same sixteen document-local
+relays. The original three SwiGLUs retain inner width1024; only the final F has
+inner width2048. Terminal H retains source and relay K/V but no unused relay Q/O.
+Native descriptors serialize exact per-block dimensions.
 
-HOLA uses separate normalized Q/K and exact committed clean-source token memory.
-Its logical local span is256 tokens and cache capacity64, independently of the
-16-token numerical recurrence tile; forward/reverse visibility is
-document-relative and directional, not an across-document cache or causal-only LM
-transplant. Kron retains affine gate biases, floor-based Q/K/V normalization and
-one recurrent query scale. Mixer parameters are newly initialized rather than
-copied from GDN leaves. Existing oHC wrappers and compatible non-mixer parameters
-remain retained by the explicit migration contract; historical zero-write growth
-identity does not imply unchanged outputs after this mixer replacement.
+Each K is a width512 bidirectional KronLSTM + HOLA operator, with independent
+forward/reverse parameters/state and four heads/key32/value64 per direction.
+Reverse each packed document before convolution, scan and cache selection, then
+realign its finished features. Both directions scan ordinary clean source and
+reset at document boundaries. Padding, other documents, annotations and temporary
+refinement guesses never enter source memory.
+
+HOLA uses separate learned RMSNorms of pre-floor Q/K and original pre-floor V.
+Logical local span256 and cache capacity64 are independent of numerical tile16.
+Reads combine earlier completed-chunk top-surprise memory with the current
+directional chunk's causal prefix. Kron uses floor-normalized recurrent Q/K/V,
+one query scale, learned affine erase/write/output biases and sigmoid output
+gating before value-head RMSNorm. Residual output initialization uses actual
+depth20. See the [mixer reference](kron_hola.md) for equations, initialization,
+convolution coverage and explicit v9 import classification.
+
+The papers provide component mathematics; ordinary bidirectional clean-source
+encoding inside annotation-only diffusion is the user's extraction adaptation,
+not a published integrated architecture. All five mixers initialize fresh in the
+explicit v9 import, while compatible oHC/non-mixer state is retained. Replacement
+does not preserve the old source function. Parameter inventories are derived from
+the implemented per-block shapes and trainability boundaries; obsolete growth
+envelopes are not current model totals or throughput forecasts.
 
 
 ## Once-per-document mention head and prior
@@ -274,26 +277,25 @@ For the exact chosen endpoint token representation, confidence always uses the l
 
 Proposal policy remains **`codpula_joint_sample_document_query_round_field_v1`**, and native v10 retains the commitment identity stated above. Indexed uniforms use resume seed/update/occurrence/document/query/global-round/field during training and sampling seed/stable source-document/query/global-round/field at inference. Packed rows, chunk order, skipped branches, retries and wall time are not RNG identities. Inverse CDF follows ascending legal values; no backend-global randomness, best-of-N or argmax fallback. K64, horizon, objective weighting, confidence, compute-proxy semantics and observed-gradient semantics remain persisted/hashed; no historical dependence cutoff controls learned decisions.
 
-## Historical A4-to-v6 import, not the native v10 entry
+## Immutable v9 donor contract
 
-The command and source checks in this section record the historical A4-to-v6
-cutover only. Native v10 uses the single extended explicit v6 step-9450 migration
-described above; do not run this old command as a v10 import or reinterpret a
-native v9 bundle as a compatible resume.
+Only `--import-v9` prepares native v10; there is no historical growth/import
+runtime route. The donor is the checksummed live-ba30 A5/K64/ten-call bundle,
+not an A4 checkpoint or the LM code source. The destination must be new and
+outside the immutable source. Every source/target tensor is classified exactly
+once as retained, dropped, row-subset or fresh; undeclared tensors fail.
+Preserve compatible values/IDs/moments/clocks and loader/RNG/token/LR state.
+Drop old `Gdn2` subtrees/state, obsolete circuit heads and terminal relay Q/O;
+initialize all five `KronHolaBidir` subtrees and the declared shared circuit
+parameters with disjoint IDs and lazy-zero Adam state. Do not append selected-label
+rows: the donor already contains them. The
+[full migration contract](joint_circuit.md#extended-explicit-v9-to-v10-import-contract)
+specifies the exact row subsets and fresh circuit shapes. No intermediate older
+import, equivalent-F1 promise or old calibration reuse is allowed.
 
-```sh
-prod_train --import-v4 SOURCE_A4_STEP8700 NEW_OUTPUT_DIRECTORY
-```
-
-The destination must not exist and must be outside the immutable source. Verify every source checksum including discarded calibration, original v4 policy, exact A4 tensor shapes/dtypes/unique IDs and optimizer records. Both `manifest.optimizer_steps` and `resume.next_step` must be **8700**. Require phase2/actual phase1 finish and no pending nonfinite record. A latest symlink/directory name is not the counter. Native v4/v5 load is rejected; retained earlier import routes precisely reject unsupported architectures.
-
-The import-only historical schema does not instantiate A3 or load old weights through the new native model. Compatible source tensor bytes/IDs and Adam moments/counters survive the declared encoder remap. Remove every `refinement_decider.*` and `denoiser.retained_markers` tensor/state. Discard/reinitialize the **entire old joint-circuit namespace** with fresh K64 IDs and lazy-zero Adam states; do not pad/copy32-state leaves/transitions or retain their moments.
-
-Extend **only `denoiser.step_embedding.weight`** from8×512 to10×512: original rows0–7 and ID survive, rows8/9 are independent copies of row7, appended moment rows zero, original tensor counter unchanged. This adds **1,024 weights**. The removed decider has no embedding to widen. Initialize the approved five new encoder blocks and mention head as above, including copied mention-byte projections. Reports distinguish retained, removed decider/marker, reinitialized old circuit, one extended embedding and new A5 growth, with source manifest checksum/source-target K/objective/policies.
-
-Historical v6 import preserved loader/clock/LR state and declared a50:50→25:75 curriculum. Its A5 fast path did not execute the declared gold episodes; this was a defect, not measured training coverage. The current policy retains explicit1:1 gold/predicted episodes, records actual counts/unavailable causes and shares learned alias selection with provided inference.
-
-The historical endpoint arithmetic is97,268,124+20M=117,268,124 tokens, but source verification controls actual import values. Preserved historical metrics/selection records are history, not evidence that v6 is trained/calibrated/deployable. Rollback uses an untouched historical A4-compatible revision and its own policy; v6 does not silently reinterpret it.
+Historical v6 execution did not honor its declared gold-bank curriculum; this was
+a defect, not training evidence. Native v10 retains deterministic1:1 gold/predicted
+episodes and shares learned alias selection with provided inference.
 
 ## Verification and evaluation boundary
 

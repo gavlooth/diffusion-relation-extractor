@@ -19,10 +19,10 @@ zero-row empty-assertion guards remain part of the consumer contract.
 
 Current **native v9** training is pinned to
 `ba30ca3e337f28f8a5f2ad5eefebafffa434d240` and remains untouched. V10 prepares
-the [ordinary bidirectional KronLSTM + HOLA source replacement](gdn2.md) under a
-new identity; it does not deploy, restart or retrain the live service. Numerical,
-import/update and trained-quality gates are pending. Historical v6/v7 measurements
-are not new certification or a deployment claim.
+the [ordinary bidirectional KronLSTM + HOLA source replacement](kron_hola.md) under
+a new identity; it does not deploy, restart or retrain the live service. Reported
+mechanism evidence is16+1 CPU passes,8 GPU cases ignored. Import/update, quality,
+CUDA and launch acceptance remain separate; historical v6/v7 metrics are not v10 results.
 
 The entire live-v9 action/timing contract is retained: detached features and
 advantages, the complete eligible trajectory policy-score sum times
@@ -362,7 +362,7 @@ Under `denoiser.joint_circuit`, the target tensor contract is:
 | old `gates.2..4.*` | absent | Drop parameters and optimizer state |
 
 This **same import** drops all five old `Gdn2` subtrees/state and initializes all
-five `KronHolaBidir` mixers fresh. No GDN projection, gate, memory or Adam state is
+five `KronHolaBidir` mixers fresh. No old mixer projection, gate, memory or Adam state is
 converted merely because a shape matches. It drops unused terminal stage18 relay
 Q/O weights/biases/state, retains source/relay K/V, and makes these exact row subsets:
 
