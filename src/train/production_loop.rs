@@ -357,6 +357,28 @@ fn validate_experiment_output(options:&ProductionOptions)->Result<(),String> {
     Ok(())
 }
 
+/// An explicit physical-only request changes one positive cap and no other serialized option.
+fn physical_document_cap_change(recorded:&Value,current:&Value)->Option<(usize,usize)> {
+    let recorded=recorded.as_object()?;
+    let current=current.as_object()?;
+    let key="max_documents_per_microbatch";
+    let old=usize::try_from(recorded.get(key)?.as_u64()?).ok()?;
+    let new=usize::try_from(current.get(key)?.as_u64()?).ok()?;
+    if old==0||new==0||old==new||recorded.len()!=current.len()
+        ||recorded.iter().any(|(name,value)|name!=key&&current.get(name)!=Some(value)) {
+        return None;
+    }
+    Some((old,new))
+}
+
+/// Native indefinite resumes may change physical grouping without rewriting captured policy/history.
+fn apply_indefinite_physical_document_cap_change(state:&mut ResumeState,current:&Value)->Option<(usize,usize)> {
+    state.indefinite_continuation.as_ref()?;
+    let (old,new)=physical_document_cap_change(&state.recorded_options,current)?;
+    *state.recorded_options.get_mut("max_documents_per_microbatch")?=json!(new);
+    Some((old,new))
+}
+
 
 /// Prefer a new explicit restart source. An identical recorded request resumes output/latest
 /// even if its historical copied source has since been retired.
@@ -793,6 +815,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let mut checked_diagnostics_changed=false;
     let mut evaluation_interval_changed=false;
     let mut converted_indefinite=false;
+    let mut physical_document_cap_changed=None;
     let bundled_tokenizer = options.output.join("latest").join(TOKENIZER_CONFIG_FILE);
     let mut loader_config = options.loader_config();
     if latest.exists() { loader_config.tokenizer_config = latest.join(TOKENIZER_CONFIG_FILE); }
@@ -811,6 +834,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let current_options = serde_json::to_value(options).map_err(|e|e.to_string())?;
         converted_indefinite=options.indefinite_continuation.is_some()&&state.indefinite_continuation.is_none();
         if converted_indefinite {apply_indefinite_continuation(&mut state,&bundle.config,options)?;}
+        physical_document_cap_changed=apply_indefinite_physical_document_cap_change(&mut state,&current_options);
         let recorded_indefinite=state.recorded_options.get("train_indefinitely").and_then(Value::as_bool).unwrap_or(false);
         if recorded_indefinite!=options.train_indefinitely
             ||state.indefinite_continuation.is_some()&&!options.train_indefinitely {
@@ -999,12 +1023,17 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "checked_diagnostics":options.checked_diagnostics,"selection_mode":state.selection_mode,
             "optimizer":"preserved","loader":"preserved","learning_rate":"preserved"}))?;
     }
-    if converted_indefinite||rescheduled||recovery_policy_changed||checked_diagnostics_changed||evaluation_interval_changed {
+    if converted_indefinite||rescheduled||recovery_policy_changed||checked_diagnostics_changed||evaluation_interval_changed
+        ||physical_document_cap_changed.is_some() {
         if converted_indefinite {log(&mut metrics,json!({"kind":"indefinite_continuation","change":state.indefinite_continuation}))?;}
         if rescheduled {log(&mut metrics,json!({"kind":"schedule_change","change":state.schedule_changes.last()}))?;}
         let checkpoint_profile=profile::begin("startup_checkpoint",profile::Context::default());
         save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state,None).map_err(|e|e.to_string())?;
         profile::finish_host(checkpoint_profile);
+        if let Some((old_cap,new_cap))=physical_document_cap_changed {
+            log(&mut metrics,json!({"kind":"physical_document_cap_changed","step":state.next_step,
+                "old_cap":old_cap,"new_cap":new_cap}))?;
+        }
     }
     let run_started = Instant::now();
     let previous_elapsed = state.elapsed_seconds;
