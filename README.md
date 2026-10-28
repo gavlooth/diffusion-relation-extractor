@@ -167,6 +167,45 @@ rate is `8.22695164589204e-6`; initialized parameter groups retain the 10× rati
 The service has `TimeoutStopSec=infinity` so an operator stop can wait for the
 current update and checkpoint instead of killing the worker after 90 seconds.
 
+## GPU allocation recovery
+
+An allocation failure attributed to a training microbatch persists a smaller
+physical document limit and exits the worker with status `70`. The supervisor
+loads the last complete checkpoint in a fresh worker and applies that saved plan.
+Failed GPU accumulators and deferred buffers are never reused. A single document
+is excluded only after its own clean-process allocation failure.
+
+Automatic replay requires durable recovery progress. An unchanged recovery plan
+or fatal CUDA execution error stops with status `78`. An uninitialized-resource
+failure without an attributed allocation refusal also stops rather than being
+treated as an OOM. No model or optimizer checkpoint is serialized from a failed
+GPU context.
+
+## Fifteen-minute heartbeat
+
+`scripts/training_heartbeat.ts` observes the training service without running the
+model or changing it. It reports completed steps/tokens, checkpoint age, latest
+validation F1, GPU activity and worker processes belonging to the service cgroup.
+Zero utilization alone is not a failure. Missing progress alerts after 45 minutes;
+scheduled validation is explicitly inferred and receives a 180-minute grace.
+Neither alert stops or restarts training.
+
+Run from the repository on the training host, with `RUN` pointing to the directory
+containing `metrics.jsonl` and `latest/`:
+
+```sh
+bun scripts/training_heartbeat.ts --install --unit dre-newv7-candidate-172c12ac.service --run "$RUN" --output "$RUN/heartbeat"
+systemctl --user daemon-reload
+systemctl --user enable --now dre-training-heartbeat.timer
+```
+
+The timer starts with an immediate sample, then runs every 15 minutes. For an
+immediate manual sample, use the same command with `--once` instead of `--install`.
+`latest.json` contains current health; `heartbeat.jsonl` retains samples and
+alerts. Alerts also appear in the heartbeat service journal. The observer reads
+only new complete metrics records after its first sample, and never loads model,
+optimizer or large resume contents.
+
 
 ## Native validation
 
