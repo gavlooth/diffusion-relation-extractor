@@ -1,4 +1,4 @@
-//! Explicit immutable v6-to-v9 parameter/optimizer import; native v8 resume is unsupported.
+//! Explicit immutable architecture imports and native Adam retention; native v8 resume is unsupported.
 use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Path,PathBuf};
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -217,6 +217,246 @@ pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<Select
     result
 }
 
+/// A pure axis-0 selection: no reordering, dtype/rank conversion, padding, or averaging.
+#[derive(Debug,Clone,Serialize)]
+pub struct ArchitectureRetainedRows {
+    pub name:String,pub source_shape:Vec<usize>,pub target_shape:Vec<usize>,pub kept_rows:Vec<usize>,
+}
+
+/// Closed declarations supplied by the architecture owner in addition to mixer subtrees.
+/// Same-name replacement requires BOTH a source drop and a fresh target declaration.
+#[derive(Debug,Default)]
+pub struct ArchitectureParameterChanges {
+    pub removed_source_names:Vec<String>,pub fresh_target_names:Vec<String>,
+    pub retained_rows:Vec<ArchitectureRetainedRows>,
+}
+
+/// The replacement contract is supplied by the architecture owner, never inferred from shape.
+/// Fresh parameters have no Adam record until their first gradient (time 1, zero moments).
+#[derive(Debug,Serialize)]
+pub struct ArchitectureImport {
+    pub old_mixer_prefixes:Vec<String>,pub new_mixer_prefixes:Vec<String>,
+    pub retained_parameters:Vec<ImportedTensor>,pub removed_parameters:Vec<ImportedTensor>,
+    pub initialized_parameters:Vec<ImportedTensor>,
+    pub row_subset_parameters:Vec<ImportedTensor>,pub retained_rows:Vec<ArchitectureRetainedRows>,
+    pub removed_source_names:Vec<String>,pub fresh_target_names:Vec<String>,
+    pub fresh_optimizer_state_policy:&'static str,
+    #[serde(skip)]
+    source_headers:BTreeMap<u64,(String,Shape)>,
+    #[serde(skip)]
+    target_headers:BTreeMap<String,(Shape,DType,u64)>,
+    #[serde(skip)]
+    rows_by_id:BTreeMap<u64,ArchitectureRetainedRows>,
+}
+
+/// A validated, unapplied replacement. Planning neither seeds RNG nor touches resume clocks.
+pub struct ArchitectureImportPlan {
+    retained:Vec<PackedTensor>,
+    destination:Vec<PackedTensor>,
+    import:ArchitectureImport,
+}
+
+fn architecture_headers(tensors:&[PackedTensor])->Result<BTreeMap<String,(Shape,DType,u64)>,String> {
+    let mut headers=BTreeMap::new();let mut ids=BTreeSet::new();
+    for tensor in tensors {
+        let id=tensor.param_id.ok_or_else(||format!("architecture parameter lacks ID: {}",tensor.name))?;
+        if !ids.insert(id)||headers.insert(tensor.name.clone(),(tensor.shape.clone(),tensor.dtype,id)).is_some() {
+            return Err(format!("duplicate architecture parameter name or ID: {}",tensor.name));
+        }
+    }
+    Ok(headers)
+}
+
+fn validate_mixer_prefixes(prefixes:&[&str],tensors:&[PackedTensor])->Result<(),String> {
+    if prefixes.is_empty() {return Err("changed-mixer prefix list must not be empty".into());}
+    for (index,&prefix) in prefixes.iter().enumerate() {
+        if !prefix.ends_with('.')||prefix.split_terminator('.').any(|part|part.is_empty()
+            ||!part.chars().all(|character|character.is_ascii_alphanumeric()||character=='_'))
+            ||!tensors.iter().any(|tensor|tensor.name.starts_with(prefix)) {
+            return Err(format!("invalid or unmatched changed-mixer subtree: {prefix:?}"));
+        }
+        if prefixes[..index].iter().any(|other|prefix.starts_with(other)||other.starts_with(prefix)) {
+            return Err(format!("duplicate or overlapping changed-mixer subtree: {prefix}"));
+        }
+    }
+    Ok(())
+}
+
+fn slice_architecture_rows(tensor:PackedTensor,rows:&ArchitectureRetainedRows)->Result<PackedTensor,String> {
+    if tensor.dtype!=DType::F32||tensor.shape.as_slice()!=rows.source_shape.as_slice()
+        ||rows.source_shape.is_empty()||rows.target_shape.len()!=rows.source_shape.len()
+        ||rows.source_shape[1..]!=rows.target_shape[1..]||rows.kept_rows.is_empty()
+        ||rows.kept_rows.len()!=rows.target_shape[0]||rows.target_shape[0]>=rows.source_shape[0]
+        ||rows.kept_rows.iter().any(|&row|row>=rows.source_shape[0])
+        ||rows.kept_rows.windows(2).any(|pair|pair[0]>=pair[1]) {
+        return Err(format!("invalid ordered F32 axis-0 row subset: {}",rows.name));
+    }
+    let row_bytes=rows.source_shape[1..].iter().try_fold(DType::F32.size(),|size,&dimension|size.checked_mul(dimension))
+        .ok_or_else(||format!("row subset byte size overflows: {}",rows.name))?;
+    let source_bytes=row_bytes.checked_mul(rows.source_shape[0]).ok_or("source row subset size overflows")?;
+    let target_bytes=row_bytes.checked_mul(rows.kept_rows.len()).ok_or("target row subset size overflows")?;
+    let bytes=tensor.to_bytes().map_err(|error|error.to_string())?;
+    if bytes.len()!=source_bytes {return Err(format!("invalid row subset source payload: {}",rows.name));}
+    let mut selected=Vec::with_capacity(target_bytes);
+    for &row in &rows.kept_rows {selected.extend_from_slice(&bytes[row*row_bytes..(row+1)*row_bytes]);}
+    Ok(PackedTensor::new(tensor.name,tensor.dtype,Shape::from(rows.target_shape.clone()),tensor.param_id,
+        Bytes::from_bytes_vec(selected)))
+}
+
+/// Plan four exclusive classes: exact retained copy, declared source drop, declared axis-0
+/// row subset, or fresh target. Prefixes are nonempty dot-terminated mixer module paths.
+/// Every declaration must match, with no overlapping classification on either inventory.
+/// All old-mixer tensors are discarded, including same-name/same-shape tensors.
+/// The caller verifies source checksums/config identity and initializes the actual new model;
+/// this helper intentionally has no config conversion, RNG seeding, or resume-state access.
+pub fn plan_architecture_import(source:Vec<PackedTensor>,destination:&[PackedTensor],
+    old_mixer_prefixes:&[&str],new_mixer_prefixes:&[&str],changes:&ArchitectureParameterChanges)
+    ->Result<ArchitectureImportPlan,String> {
+    validate_mixer_prefixes(old_mixer_prefixes,&source)?;
+    validate_mixer_prefixes(new_mixer_prefixes,destination)?;
+    let source_inventory=architecture_headers(&source)?;
+    let target_headers=architecture_headers(destination)?;
+    let source_ids:BTreeSet<_>=source_inventory.values().map(|(_,_,id)|*id).collect();
+    let old_mixer=|name:&str|old_mixer_prefixes.iter().any(|prefix|name.starts_with(prefix));
+    let new_mixer=|name:&str|new_mixer_prefixes.iter().any(|prefix|name.starts_with(prefix));
+    let mut dropped=BTreeSet::new();let mut fresh=BTreeSet::new();let mut row_names=BTreeSet::new();
+    for name in &changes.removed_source_names {
+        if !source_inventory.contains_key(name)||old_mixer(name)||!dropped.insert(name.as_str()) {
+            return Err(format!("unmatched or overlapping source drop: {name}"));
+        }
+    }
+    for name in &changes.fresh_target_names {
+        if !target_headers.contains_key(name)||new_mixer(name)||!fresh.insert(name.as_str()) {
+            return Err(format!("unmatched or overlapping fresh target: {name}"));
+        }
+    }
+    let mut rows_by_id=BTreeMap::new();
+    for rows in &changes.retained_rows {
+        let Some((source_shape,source_dtype,id))=source_inventory.get(&rows.name) else {
+            return Err(format!("unmatched row subset source: {}",rows.name));
+        };
+        let Some((target_shape,target_dtype,_))=target_headers.get(&rows.name) else {
+            return Err(format!("unmatched row subset target: {}",rows.name));
+        };
+        if old_mixer(&rows.name)||new_mixer(&rows.name)||dropped.contains(rows.name.as_str())
+            ||fresh.contains(rows.name.as_str())||!row_names.insert(rows.name.as_str())
+            ||source_shape.as_slice()!=rows.source_shape.as_slice()||target_shape.as_slice()!=rows.target_shape.as_slice()
+            ||*source_dtype!=DType::F32||*target_dtype!=DType::F32 {
+            return Err(format!("overlapping or incompatible row subset declaration: {}",rows.name));
+        }
+        rows_by_id.insert(*id,rows.clone());
+    }
+    let mut import=ArchitectureImport {
+        old_mixer_prefixes:old_mixer_prefixes.iter().map(|prefix|(*prefix).into()).collect(),
+        new_mixer_prefixes:new_mixer_prefixes.iter().map(|prefix|(*prefix).into()).collect(),
+        retained_parameters:Vec::new(),removed_parameters:Vec::new(),initialized_parameters:Vec::new(),
+        row_subset_parameters:Vec::new(),retained_rows:changes.retained_rows.clone(),
+        removed_source_names:changes.removed_source_names.clone(),fresh_target_names:changes.fresh_target_names.clone(),
+        fresh_optimizer_state_policy:"native_lazy_no_state_until_first_gradient_time_1_zero_moments",
+        source_headers:BTreeMap::new(),target_headers,rows_by_id,
+    };
+    let mut retained=Vec::new();
+    for tensor in source {
+        let id=tensor.param_id.expect("validated source ID");
+        import.source_headers.insert(id,(tensor.name.clone(),tensor.shape.clone()));
+        if old_mixer(&tensor.name)||dropped.contains(tensor.name.as_str()) {
+            import.removed_parameters.push(tensor_info(&tensor).map_err(|error|error.to_string())?);
+        } else if let Some(rows)=import.rows_by_id.get(&id) {
+            let tensor=slice_architecture_rows(tensor,rows)?;
+            import.row_subset_parameters.push(tensor_info(&tensor).map_err(|error|error.to_string())?);
+            retained.push(tensor);
+        } else {
+            let target=import.target_headers.get(&tensor.name);
+            if new_mixer(&tensor.name)||fresh.contains(tensor.name.as_str())
+                ||!target.is_some_and(|(shape,dtype,_)|*shape==tensor.shape&&*dtype==tensor.dtype) {
+                return Err(format!("undeclared source parameter or incompatible retained shape/dtype: {}",tensor.name));
+            }
+            import.retained_parameters.push(tensor_info(&tensor).map_err(|error|error.to_string())?);retained.push(tensor);
+        }
+    }
+    for tensor in destination {
+        if new_mixer(&tensor.name)||fresh.contains(tensor.name.as_str()) {
+            if source_ids.contains(&tensor.param_id.expect("validated target ID")) {
+                return Err(format!("fresh parameter reuses a source ID: {}",tensor.name));
+            }
+            import.initialized_parameters.push(tensor_info(tensor).map_err(|error|error.to_string())?);
+        } else if old_mixer(&tensor.name)||dropped.contains(tensor.name.as_str())||!source_inventory.contains_key(&tensor.name) {
+            return Err(format!("missing retained target or undeclared new parameter: {}",tensor.name));
+        }
+    }
+    Ok(ArchitectureImportPlan {retained,destination:destination.to_vec(),import})
+}
+
+impl ArchitectureImportPlan {
+    /// Apply only retained parameters and verify exact bytes/IDs, leaving new mixer values native.
+    /// On error discard the candidate model; the immutable source is never modified.
+    pub fn apply<M:Module>(mut self,model:&mut M)->Result<ArchitectureImport,String> {
+        if architecture_headers(&model.collect(None,None,false))?!=self.import.target_headers {
+            return Err("architecture destination changed after planning".into());
+        }
+        let applied=model.apply(self.retained.clone(),None,None,false);
+        let fresh:BTreeSet<_>=self.import.initialized_parameters.iter().map(|tensor|tensor.name.as_str()).collect();
+        let missing:BTreeSet<_>=applied.missing.iter().map(|(name,_)|name.as_str()).collect();
+        if !applied.errors.is_empty()||!applied.skipped.is_empty()||!applied.unused.is_empty()||missing!=fresh {
+            return Err(format!("architecture retained parameter import failed: {applied}"));
+        }
+        let actual=model.collect(None,None,false);
+        let headers=architecture_headers(&actual)?;
+        let mut expected:BTreeMap<_,_>=self.destination.into_iter().map(|tensor|(tensor.name.clone(),tensor)).collect();
+        for tensor in self.retained {expected.insert(tensor.name.clone(),tensor);}
+        if actual.len()!=expected.len() {return Err("architecture import changed parameter count".into());}
+        for tensor in &actual {
+            let before=expected.get(&tensor.name).ok_or_else(||format!("undeclared imported parameter: {}",tensor.name))?;
+            if tensor.shape!=before.shape||tensor.dtype!=before.dtype||tensor.param_id!=before.param_id
+                ||tensor.to_bytes().map_err(|error|error.to_string())?!=before.to_bytes().map_err(|error|error.to_string())? {
+                return Err(format!("architecture import changed parameter bytes/header: {}",tensor.name));
+            }
+        }
+        self.import.target_headers=headers;
+        Ok(self.import)
+    }
+}
+
+/// Verify ALL source Adam headers before dropping only declared source state, then apply the
+/// identical declared row subsets to both moments, retaining ParamId/rank/time.
+/// Missing state is legitimate native lazy Adam, not fabricated zero state.
+/// Caller preserves the resume record (including clocks, loader and RNG) independently.
+pub fn load_architecture_optimizer<M:Module>(path:&Path,model:&M,config:&OptimizerConfig,
+    scratch_root:&Path,import:&ArchitectureImport)->Result<(ModuleOptimizer,OptimizerImportEvent),String> {
+    if architecture_headers(&model.collect(None,None,false))?!=import.target_headers {
+        return Err("architecture optimizer target differs from applied import".into());
+    }
+    let source=Reader::from_file_exact(path).map_err(|error|error.to_string())?;
+    let metadata=source.metadata().clone();let scalars=source.scalars().clone();
+    let tensors=source.into_tensors().map_err(|error|error.to_string())?;
+    verify_adam_headers(&metadata,&scalars,&tensors,&import.source_headers)?;
+    let model_headers:BTreeMap<_,_>=import.target_headers.iter().map(|(name,(shape,_,id))|(*id,(name.clone(),shape.clone()))).collect();
+    let removed:BTreeSet<_>=import.removed_parameters.iter().filter_map(|tensor|tensor.param_id).collect();
+    let mut retained_ids=Vec::new();let mut removed_ids=Vec::new();let mut retained_metadata=BTreeMap::new();
+    for (key,value) in metadata {
+        let id=record_id(&key)?;
+        if removed.contains(&id) {removed_ids.push(id);}
+        else if model_headers.contains_key(&id) {retained_ids.push(id);retained_metadata.insert(key,value);}
+        else {return Err(format!("architecture optimizer would discard undeclared state: {id}"));}
+    }
+    let retained_scalars:BTreeMap<_,_>=scalars.into_iter().filter(|(key,_)|
+        !removed.contains(&record_id(key).expect("verified source scalar ID"))).collect();
+    let mut retained_tensors=Vec::new();
+    for tensor in tensors {
+        let id=tensor.param_id.expect("verified source moment ID");
+        if removed.contains(&id) {continue;}
+        retained_tensors.push(match import.rows_by_id.get(&id) {
+            Some(rows)=>slice_architecture_rows(tensor,rows)?,None=>tensor,
+        });
+    }
+    retained_ids.sort_unstable();removed_ids.sort_unstable();
+    let event=OptimizerImportEvent {retained_param_ids:retained_ids,removed_param_ids:removed_ids,
+        retained_state_tensors:retained_tensors.len(),retained_state_scalars:retained_scalars.len(),newly_initialized_states:0};
+    verify_adam_headers(&retained_metadata,&retained_scalars,&retained_tensors,&model_headers)?;
+    let optimizer=materialize_imported_optimizer(retained_tensors,retained_metadata,retained_scalars,config,scratch_root)?;
+    Ok((optimizer,event))
+}
+
 /// Native module learning-rate rules do not replace any optimizer group or its moments.
 pub fn module_learning_rate(head_lr: f64, encoder_peak: f64, head_peak: f64) -> ModuleLearningRate {
     assert!(head_lr.is_finite() && head_lr >= 0.0 && encoder_peak.is_finite() && encoder_peak >= 0.0
@@ -248,6 +488,7 @@ fn verify_adam_headers(metadata: &BTreeMap<String,String>, scalars: &BTreeMap<St
     }
     for id in metadata.keys() {
         let numeric: u64 = id.parse().map_err(|_|format!("invalid optimizer parameter ID {id}"))?;
+        if numeric.to_string()!=*id {return Err(format!("noncanonical optimizer parameter ID {id}"));}
         let (parameter_name,shape) = model.get(&numeric).ok_or_else(||format!("orphan optimizer parameter {id}"))?;
         if metadata[id]!=""&&metadata[id]!=*parameter_name {return Err(format!("optimizer parameter name differs for {id}"));}
         let rank = scalars.get(&format!("{id}.__rank")).copied().and_then(|value|usize::try_from(value).ok())
@@ -258,7 +499,9 @@ fn verify_adam_headers(metadata: &BTreeMap<String,String>, scalars: &BTreeMap<St
         for field in ["moment_1","moment_2"] {
             let name = format!("{id}.momentum.{field}");
             let tensor = headers.get(name.as_str()).ok_or_else(||format!("missing Adam tensor {name}"))?;
-            if tensor.shape != *shape || tensor.param_id != Some(numeric)||tensor.dtype!=DType::F32 {
+            let bytes=shape.iter().try_fold(DType::F32.size(),|size,&dimension|size.checked_mul(dimension))
+                .ok_or_else(||format!("Adam tensor byte size overflows: {name}"))?;
+            if tensor.shape != *shape || tensor.param_id != Some(numeric)||tensor.dtype!=DType::F32||tensor.byte_len()!=bytes {
                 return Err(format!("Adam tensor shape/ID differs from model: {name}"));
             }
         }
@@ -332,6 +575,13 @@ fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scra
     let event = OptimizerImportEvent {retained_param_ids:retained.into_iter().collect(),removed_param_ids:removed.into_iter().collect(),
         retained_state_tensors:tensors.len(),retained_state_scalars:scalars.len(),newly_initialized_states:0};
     verify_adam_headers(&metadata,&scalars,&tensors,&model)?;
+    let optimizer=materialize_imported_optimizer(tensors,metadata,scalars,config,scratch_root)?;
+    Ok((optimizer,event))
+}
+
+fn materialize_imported_optimizer(tensors:Vec<PackedTensor>,metadata:BTreeMap<String,String>,
+    scalars:BTreeMap<String,burn::store::burn_pack::Scalar>,config:&OptimizerConfig,scratch_root:&Path)
+    ->Result<ModuleOptimizer,String> {
     std::fs::create_dir_all(scratch_root).map_err(|error|error.to_string())?;
     static NEXT_IMPORT: AtomicU64 = AtomicU64::new(0);
     let path = scratch_root.join(format!(".exp004-optimizer-import-{}-{}",std::process::id(),NEXT_IMPORT.fetch_add(1,Ordering::Relaxed)));
@@ -350,7 +600,7 @@ fn load_optimizer_in<M: Module>(path:&Path,model:&M,config:&OptimizerConfig,scra
     optimizer.to_record().save(&materialized).map_err(|error|error.to_string())?;
     let actual = Reader::from_file_exact(&materialized).map_err(|error|error.to_string())?;
     verify_loaded_state(expected,actual)?;
-    Ok((optimizer,event))
+    Ok(optimizer)
 }
 
 /// Retain source Adam state by current model ParamId, dropping only state with no current parameter.

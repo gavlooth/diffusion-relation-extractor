@@ -413,11 +413,40 @@ fn exp004_root_matching_overflow_omits_only_unassigned_available_gold_cpu() {
 #[test]
 fn exp004_root_overflow_fact_has_no_fact_duplicate_or_boundary_loss_but_keeps_entity_identity_cpu() {
     let mut fixture=fixture();
+    let device=fixture.context.h_final.device();
+    fixture.model.fact_output_decider.output.weight=burn::module::Param::from_tensor(Tensor::zeros([512,1],&device));
+    fixture.model.fact_output_decider.output.bias=Some(burn::module::Param::from_tensor(Tensor::zeros([1],&device)));
     fixture.omitted.insert((0,0),BTreeSet::from([GoldTriple {subject:0,object:2,label:1}]));
     fixture.gold.remove(&(0,1,0));fixture.gold.remove(&(0,1,1));
     let losses=run(&fixture);
-    assert_eq!(losses.known,[2,1,0,6]);assert_eq!(losses.positive,[2,1,0,1]);
-    assert_eq!(host(losses.duplicate),vec![0.0]);
+    let terminal=fixture.refinement.rounds.last().unwrap();
+    let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&terminal.pointers,&terminal.output,terminal.conditional_tokens(),Some(&fixture.refinement.commit));
+    let (gold,weights)=boundary_labels(&candidates.owners,&fixture.gold,false);
+    let targets=BoundaryTargets::new(&candidates,&gold,&weights,&device).unwrap();
+    for (&role,&known) in candidates.scored_roles.iter().zip(&targets.score_gradients) {
+        assert_eq!(known,candidates.owners[role].query==0,
+            "only the assigned query's available boundaries receive score supervision");
+    }
+    assert_eq!(losses.known[0],targets.count);
+    let retained=fact_target(&fixture.example.record,&fixture.config,&fixture.example.output_schema,1,
+        Some((1,4)),Some((14,18)),fixture.omitted.get(&(0,0)));
+    let overflow=fact_target(&fixture.example.record,&fixture.config,&fixture.example.output_schema,1,
+        Some((1,4)),Some((20,23)),fixture.omitted.get(&(0,0)));
+    assert_eq!(retained.value,Some(true));
+    assert!(overflow.value.is_none()&&overflow.gold.is_none(),
+        "overflow cannot become a Fact or representative-validity negative");
+    assert_eq!(losses.known[1],usize::from(retained.value.is_some())+usize::from(overflow.value.is_some()));
+    assert_eq!(losses.positive[1],losses.known[1]);
+    assert!(losses.known[2]>losses.known[1],"accepted overflow still supplies known endpoint comparisons");
+    let gradients=(losses.duplicate+losses.entity).backward();
+    let admission=host(fixture.model.output_selection.admission.bias.as_ref().unwrap().val()
+        .grad(&gradients).expect("known endpoint identities must train group comparisons"));
+    assert_eq!([admission[0],admission[3],admission[4]],[0.0;3],
+        "unknown assertion equivalence and admission must have no gradient");
+    assert!(admission[1].abs()>1e-9&&admission[2].abs()>1e-9,
+        "shared subject and distinct object identities remain supervised");
+    assert_nonzero(fixture.model.same_entity_linker.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
 }
 
 #[test]
@@ -435,7 +464,20 @@ fn exp004_root_boundary_objective_alone_reaches_encoder_readout_parameters_cpu()
 #[test]
 fn exp004_root_provided_boundaries_stay_fixed_and_energy_cache_keeps_encoder_gradients_cpu() {
     let fixture=fixture_in_mode(true);let losses=run(&fixture);
-    assert_eq!(losses.known,[0,2,1,3]);assert_eq!(losses.positive,[0,2,0,0]);
+    assert_eq!(losses.known[0],0);
+    assert!(losses.known[1]>0);assert_eq!(losses.positive[1],losses.known[1]);
+    let terminal=fixture.refinement.rounds.last().unwrap();
+    let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&terminal.pointers,&terminal.output,terminal.conditional_tokens(),Some(&fixture.refinement.commit));
+    assert!(candidates.scored_roles.is_empty(),"provided boundaries must bypass the learned scorer");
+    let boundary=candidates.fixed_output();
+    let expected=candidates.owners.iter().map(|owner| {
+        let role=match owner.role {BoundaryRole::Subject=>0,BoundaryRole::Object=>1};
+        Some(fixture.gold[&(owner.row,owner.query,role)][0])
+    }).collect::<Vec<_>>();
+    assert_eq!(boundary.chosen,expected,"fixed boundaries retain their supplied source aliases");
+    assert!(host(boundary.selected_probability).iter().all(|&value|value==1.0));
+    assert!(host(boundary.none_probability).iter().all(|&value|value==0.0));
     assert_eq!(host(losses.boundary),vec![0.0]);
     let cache=losses.rank_cache.expect("provided energy ranking must reuse the actual local projection");
     let gradients=cache.local_energy.square().mean().backward();
@@ -443,11 +485,41 @@ fn exp004_root_provided_boundaries_stay_fixed_and_energy_cache_keeps_encoder_gra
     assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.streams.grad(&gradients).unwrap());
     assert!(fixture.model.pairs.pair_projection.weight.val().grad(&gradients).is_none(),"cached projection must preserve pair-parameter freeze");
+    assert!(fixture.model.boundary_pair_scorer.score_projection.weight.val().grad(&gradients).is_none());
 }
 
 #[test]
 fn root_joint_event_training_reaches_circuit_and_retained_output_heads_cpu() {
-    let fixture=fixture();let heads=run(&fixture);let device=fixture.context.h_final.device();
+    for accepted in [true,false] {
+    let mut fixture=fixture();let device=fixture.context.h_final.device();
+    fixture.model.fact_output_decider.output.weight=burn::module::Param::from_tensor(Tensor::zeros([512,1],&device));
+    fixture.model.fact_output_decider.output.bias=Some(burn::module::Param::from_tensor(
+        Tensor::full([1],if accepted {0.0}else{-1000.0},&device)));
+    let heads=run(&fixture);
+    // Representative validity trains every known row. Only accepted assertions
+    // can add visited comparison targets and connect duplicate embeddings to loss.
+    if accepted {assert!(heads.known[2]>heads.known[1]);}
+    else {assert_eq!(heads.known[2],heads.known[1]);}
+    let terminal=fixture.refinement.rounds.last().unwrap();
+    let candidates=fixture.model.boundary_pair_scorer.candidates(&fixture.model.denoiser.pointer_head,
+        &fixture.context,&terminal.pointers,&terminal.output,terminal.conditional_tokens(),Some(&fixture.refinement.commit));
+    let boundary=fixture.model.boundary_pair_scorer.forward(&candidates,&vec![false;candidates.scored_roles.len()]);
+    let documents=[SourcePointerDocument {row:0,document:0,first_token:0,
+        text:&fixture.example.record.text,token_offsets:&fixture.offsets}];
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&fixture.plan,fixture.config.ontology.labels.len(),
+        fixture.config.no_relation_label(),&device);
+    let prepared=crate::learned_output::prepare_head_batch(&fixture.model,&fixture.config,&fixture.plan,&domains,
+        &fixture.pairs,&fixture.context,&terminal.output,&terminal.circuit,&terminal.supplied,&candidates,&boundary,
+        &documents,None,None,Some(&fixture.refinement.commit)).unwrap();
+    let decisions=crate::learned_output::decide_outputs(&fixture.model,&fixture.config,&fixture.plan,&fixture.context,
+        &candidates,&prepared,false).unwrap();
+    assert!(!decisions.fact_probabilities.is_empty());
+    assert!(decisions.fact_probabilities.iter().all(|&probability|(probability>=0.5)==accepted));
+    if accepted {assert!(decisions.duplicate_pairs_scored>0,"accepted assertions must actually visit a comparison");}
+    else {
+        assert_eq!(decisions.duplicate_pairs_scored,0);
+        assert!(decisions.emitted.iter().all(|&emitted|!emitted));
+    }
     let values=(0..2).flat_map(|query| {
         let subject=fixture.context.span_endpoints(0,0,1,4)[0];
         let object=fixture.context.span_endpoints(0,0,if query==0 {14}else{20},if query==0 {18}else{23})[0];
@@ -460,24 +532,47 @@ fn root_joint_event_training_reaches_circuit_and_retained_output_heads_cpu() {
     assert_nonzero(fixture.model.denoiser.joint_circuit.relation_table.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.boundary_pair_scorer.score_projection.weight.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.fact_output_decider.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
-    assert_nonzero(fixture.model.duplicate_fact_detector.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
+    if accepted {
+        assert_nonzero(fixture.model.duplicate_fact_detector.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
+        assert_nonzero(fixture.model.output_selection.admission.weight.val().grad(&gradients).unwrap());
+    }else{
+        assert!(fixture.model.duplicate_fact_detector.output.bias.as_ref().unwrap().val().grad(&gradients).is_none());
+        assert!(fixture.model.output_selection.admission.weight.val().grad(&gradients).is_none());
+    }
+    assert_nonzero(fixture.model.output_selection.representative.weight.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.same_entity_linker.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
     assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).unwrap());
+    }
 }
 
 #[test]
 fn exp004_root_zero_boundary_targets_keep_duplicate_encoder_span_gradients_without_score_gradients_cpu() {
     for provided in [false,true] {
+    for accepted in [true,false] {
     let mut fixture=fixture_in_mode(provided);fixture.gold.clear();
+    let device=fixture.context.h_final.device();
+    fixture.model.fact_output_decider.output.weight=burn::module::Param::from_tensor(Tensor::zeros([512,1],&device));
+    fixture.model.fact_output_decider.output.bias=Some(burn::module::Param::from_tensor(
+        Tensor::full([1],if accepted {0.0}else{-1000.0},&device)));
     // Isolate the selected-span route: duplicate query and relation inputs cannot reach the encoder.
     let last=&mut fixture.refinement.rounds.last_mut().unwrap().output;
     last.hidden=last.hidden.clone().inner().autodiff();
     last.annotations.relation=last.annotations.relation.clone().inner().autodiff();
     assert!(fixture.model.boundary_pair_scorer.score_projection.weight.is_require_grad());
     let losses=run(&fixture);
-    assert_eq!(losses.known[0],0);assert_eq!(losses.known[2],1);assert_eq!(host(losses.boundary),vec![0.0]);
+    assert_eq!(losses.known[0],0);assert_eq!(host(losses.boundary),vec![0.0]);
+    assert!(losses.known[1]>0);
+    if accepted {assert!(losses.known[2]>losses.known[1],"accepted candidates must add comparison supervision");}
+    else {assert_eq!(losses.known[2],losses.known[1],"Fact rejection leaves only representative validity targets");}
     let gradients=losses.duplicate.backward();
-    assert_nonzero(fixture.model.duplicate_fact_detector.output.weight.val().grad(&gradients).unwrap());
+    if accepted {
+        assert_nonzero(fixture.model.duplicate_fact_detector.output.weight.val().grad(&gradients).unwrap());
+        assert_nonzero(fixture.model.output_selection.admission.weight.val().grad(&gradients).unwrap());
+    }else{
+        assert!(fixture.model.duplicate_fact_detector.output.weight.val().grad(&gradients).is_none());
+        assert!(fixture.model.output_selection.admission.weight.val().grad(&gradients).is_none());
+    }
+    assert_nonzero(fixture.model.output_selection.representative.weight.val().grad(&gradients).unwrap());
     assert_nonzero(fixture.streams.grad(&gradients).expect("selected spans must pool original encoder features"));
     assert_nonzero(fixture.model.encoder.backbone.final_readout.norm.gamma.val().grad(&gradients).unwrap());
     assert!(fixture.model.boundary_pair_scorer.mlp.first.weight.val().grad(&gradients).is_none());
@@ -486,6 +581,7 @@ fn exp004_root_zero_boundary_targets_keep_duplicate_encoder_span_gradients_witho
     assert!(fixture.model.denoiser.relation_head.weight.val().grad(&gradients).is_none());
     assert!(fixture.model.boundary_pair_scorer.score_projection.weight.is_require_grad(),
         "the temporary scoring view must not change the trainable original module");
+    }
     }
 }
 

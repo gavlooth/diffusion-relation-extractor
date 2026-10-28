@@ -258,6 +258,15 @@ fn diagnostic_extractor_replays_thresholds_and_each_actual_round_inventory_cpu()
     }
     let mut extractor=Extractor::new(config,model,tokenizer,device.clone()).unwrap();
     extractor.record_round_readouts=true;
+    let horizon=extractor.config.schedule().steps;
+    let query_count=extractor.config.denoiser.source_queries.count(example.tokenized.len());
+    for early_commit in [false,true] {
+    // Control the learned action, not the denoising schedule: continue reaches
+    // the forced cap, while commit ends this document after its first call.
+    let action=&mut extractor.model.denoiser.refinement_actions.relation;
+    action.weight=Param::from_tensor(Tensor::zeros(action.weight.dims(),&device));
+    action.bias=Some(Param::from_tensor(Tensor::from_data(
+        if early_commit {[-1000.0f32,1000.0]}else{[1000.0f32,-1000.0]},&device)));
     for fact_bias in [-1000.0,1000.0]{
         let head=&mut extractor.model.fact_output_decider.output;
         head.weight=Param::from_tensor(Tensor::zeros(head.weight.dims(),&device));
@@ -267,13 +276,19 @@ fn diagnostic_extractor_replays_thresholds_and_each_actual_round_inventory_cpu()
         let baseline=modes::score(&example,&output,&extractor.config,false);
         if fact_bias<0.0 {assert_eq!(baseline.fact_rejected,output.slots.len() as u64);}
         let diagnostics=output.diagnostics.as_ref().unwrap();
-        assert_eq!(diagnostics.threshold_replays.len(),12);
+        assert_eq!(diagnostics.threshold_replays.len(),FACT_THRESHOLDS.len());
         assert_eq!(diagnostics.report_slot_indices.len(),output.slots.len());
-        let queries:Vec<_>=diagnostics.query_endpoints.iter().filter(|endpoint|endpoint.round==8)
+        let executed=output.step_checks.len();
+        assert_eq!(executed,if early_commit {1}else{horizon},
+            "the controlled learned action must determine the actual executed horizon");
+        let queries:Vec<_>=diagnostics.query_endpoints.iter().filter(|endpoint|endpoint.round==executed)
             .map(|endpoint|endpoint.query).collect();
-        assert_eq!(queries,vec![0,1,2]);
-        assert!(diagnostics.report_slot_indices.iter().all(|&query|query>=7*3&&query<8*3),
-            "batched final-round reports must retain their global query identities");
+        assert_eq!(queries,(0..query_count).collect::<Vec<_>>());
+        let terminal_start=(executed-1)*query_count;
+        assert!(diagnostics.report_slot_indices.iter().all(|&query|
+            query>=terminal_start&&query<terminal_start+query_count),
+            "terminal reports must retain their actual batched flat query identities");
+        assert_eq!(diagnostics.report_slot_indices.len(),output.terminal_fact_probabilities.len());
         let replays=diagnostics.threshold_replays.clone();
         let half=replays.iter().find(|replay|replay.threshold==0.5).unwrap();
         assert_eq!(half.facts.len(),output.terminal_fact_probabilities.len(),"replay excludes every earlier row");
@@ -281,13 +296,16 @@ fn diagnostic_extractor_replays_thresholds_and_each_actual_round_inventory_cpu()
         let (replayed,deviation)=apply_replay_and_score(&example,&mut output,half,&extractor.config).unwrap();
         assert_eq!(replayed,baseline,"all native scores and Fact/duplicate/hard-rule counters must replay exactly");
         assert!(deviation<=FACT_REPLAY_TOLERANCE);
-        assert_eq!(output.round_readouts.iter().map(|readout|readout.round).collect::<Vec<_>>(),(1..=8).collect::<Vec<_>>());
+        let actual_rounds=(1..=executed).collect::<Vec<_>>();
+        assert_eq!(output.round_readouts.iter().map(|readout|readout.round).collect::<Vec<_>>(),actual_rounds);
         let coverage=coverage_document(&example,&output,0.0,extractor.config.no_relation_label()).unwrap();
-        assert_eq!(coverage.rounds.keys().copied().collect::<Vec<_>>(),(1..=8).collect::<Vec<_>>());
+        assert_eq!(coverage.rounds.keys().copied().collect::<Vec<_>>(),actual_rounds);
         for (&round,counts) in &coverage.rounds{
             let endpoints:Vec<_>=coverage.query_endpoints.iter().filter(|endpoint|endpoint.round==round).collect();
-            assert_eq!(endpoints.len(),3);assert!(endpoints.iter().all(|endpoint|endpoint.row+1==round));
-            let inventory=if round==8{inventory(&output)}else{
+            assert_eq!(endpoints.iter().map(|endpoint|endpoint.query).collect::<Vec<_>>(),
+                (0..query_count).collect::<Vec<_>>());
+            assert!(endpoints.iter().all(|endpoint|endpoint.row+1==round));
+            let inventory=if round==executed{inventory(&output)}else{
                 output.round_readouts.iter().find(|readout|readout.round==round).unwrap().mentions.iter()
                     .map(|span|(span.start(),span.end())).collect()
             };
@@ -295,6 +313,7 @@ fn diagnostic_extractor_replays_thresholds_and_each_actual_round_inventory_cpu()
             assert_eq!(serde_json::to_value(counts).unwrap(),serde_json::to_value(expected).unwrap());
             assert!(coverage.mention_token_length.contains_key(&round));
         }
+    }
     }
 }
 #[test]
