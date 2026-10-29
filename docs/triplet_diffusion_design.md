@@ -252,6 +252,9 @@ Reuse Duplicate representations only to choose representatives of semantically e
 
 Isolated entities with no final relation are not emitted by this head. Distinguish all-gold-mention recall from coverage of relation-participating endpoints; improving relation recall does not imply recovering every isolated mention.
 
+The current terminal serializer uses the first complete joint document draw from round ten, never a relation-marginal argmax. `raw_score` is that complete raw-tuple event probability; public `fact_probability` and calibrated `confidence` are omitted because this probability is not a learned correctness calibration. EMPTY and invalid draws have no output endpoints. Exact tuple-key ties choose the lowest logical query ID; learned duplicate components choose the highest complete-event probability, then source-byte key and query ID. Duplicate comparisons are restricted to an equal selected relation and equal learned subject/object groups. Hard constraints may discard a representative but cannot substitute a new predicate or endpoint. The JSON relation retains its own exact subject/object byte spans and tuple-conditioned source evidence, independently of its alias group's first mention. Native evaluation continues to score those selected spans rather than borrowing identities from other group members.
+
+
 ## 6. Production-shape budget and cost
 
 At B4/T512/Q256/H512/R942/K64/k8/Z16, these are **single-buffer arithmetic estimates**, not a peak-memory measurement of the new head:

@@ -77,11 +77,13 @@ fn validate(report:&Report,name:&str)->Result<Counts,String> {
         return Err(format!("{name}: missing/unsupported evaluator provenance"));
     }
     let cohort=&report.cohort;
-    if cohort.name!="native-216-v1"||cohort.seed!=COHORT_SEED||cohort.split!="validation"||cohort.checked_diagnostics||cohort.test_splits_opened {
-        return Err(format!("{name}: requires the fixed native-216 validation referee, without checked/test data"));
+    let expected=match cohort.name.as_str() {"native-54-v1"=>54,"native-216-v1"=>216,"native-1000-v2"=>1000,
+        _=>return Err(format!("{name}: requires a declared fixed native validation referee"))};
+    if cohort.seed!=COHORT_SEED||cohort.split!="validation"||cohort.checked_diagnostics||cohort.test_splits_opened {
+        return Err(format!("{name}: requires fixed native validation, without checked/test data"));
     }
     let documents=&report.modes.proposed_entities.documents;
-    if documents.len()!=216||cohort.records.len()!=216 {return Err(format!("{name}: expected exactly216 aligned document rows"));}
+    if documents.len()!=expected||cohort.records.len()!=expected {return Err(format!("{name}: expected exactly {expected} aligned document rows"));}
     if documents.iter().zip(&cohort.records).any(|(document,identity)|!document.matches(identity)) {
         return Err(format!("{name}: proposed-mode document identities disagree with its cohort inventory"));
     }
@@ -100,8 +102,8 @@ fn compare_reports(control:&Report,treatment:&Report,samples:usize,seed:u64)->Re
     if samples<100 {return Err("paired comparison requires bootstrap>=100".into());}
     let control_counts=validate(control,"control")?;let treatment_counts=validate(treatment,"treatment")?;
     if control.evaluator_sha256!=treatment.evaluator_sha256 {return Err("different evaluator executables: not a matched referee comparison".into());}
-    if control.cohort.sha256.is_empty()||control.cohort.sha256!=treatment.cohort.sha256||control.cohort.records!=treatment.cohort.records {
-        return Err("cohort hash or ordered216 record identities differ".into());
+    if control.cohort.name!=treatment.cohort.name||control.cohort.sha256.is_empty()||control.cohort.sha256!=treatment.cohort.sha256||control.cohort.records!=treatment.cohort.records {
+        return Err("cohort hash, declaration or ordered record identities differ".into());
     }
     if control.query_policy!=treatment.query_policy{
         return Err("query policies differ: match the measured length-to-query rule for a paired training comparison".into());
@@ -142,7 +144,7 @@ mod tests {
         let documents:Vec<_>=records.iter().map(|r|Document {id:r.id.clone(),source:r.source.clone(),language:r.language.clone(),record_sha256:r.record_sha256.clone(),
             counts:Counts {tp,fn_:10-tp,span_matched:1,span_gold:2,pair_covered:1,pair_gold:2,..Default::default()}}).collect();
         Report {version:3,evaluator_sha256:"same-binary".into(),model_sha256:format!("model-{tp}"),posterior_policy_sha256:format!("policy-{tp}"),
-            query_policy:json!({"minimum":64,"density_numerator":10,"density_denominator":29}),
+            query_policy:json!({"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","rounds":10}),
             cohort:Cohort {name:"native-216-v1".into(),sha256:"same-cohort".into(),seed:COHORT_SEED,split:"validation".into(),checked_diagnostics:false,test_splits_opened:false,records},
             modes:Modes {proposed_entities:Mode {overall:Overall {counts:counts(&documents)},documents}}}
     }
@@ -162,7 +164,7 @@ mod tests {
         assert!(compare_reports(&control,&changed,100,7).unwrap_err().contains("executables"));
         changed=control.clone();changed.cohort.records.swap(0,1);
         assert!(compare_reports(&control,&changed,100,7).unwrap_err().contains("inventory"));
-        changed=control.clone();changed.query_policy["density_numerator"]=json!(11);
+        changed=control.clone();changed.query_policy["minimum_slots"]=json!(512);
         assert!(compare_reports(&control,&changed,100,7).unwrap_err().contains("query policies"));
         changed=control.clone();changed.modes.proposed_entities.documents[0].counts.tp+=1;
         assert!(compare_reports(&control,&changed,100,7).unwrap_err().contains("overall counts"));

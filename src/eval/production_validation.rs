@@ -7,7 +7,6 @@ use serde_json::{Map, Value, json};
 use crate::{RelationExtractor, RelationExtractorConfig};
 use crate::extract::{EntityMentions, ExtractionMode, Extractor, SpanInput};
 use crate::train::production_data::ProductionExample;
-use super::calibration::posterior_policy_sha256;
 use super::modes::{Counts, document_map, score};
 
 pub const VALIDATION_DOCUMENT_WORKERS_ENV:&str="DRE_VALIDATION_DOCUMENT_WORKERS";
@@ -56,7 +55,7 @@ fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfi
     for (name,mode) in [("provided_entities",ExtractionMode::ProvidedEntities),("proposed_entities",ExtractionMode::ProposedEntities)] {
         modes.insert(name.into(),evaluate_mode(&extractor,examples,mode,workers)?);
     }
-    Ok(assemble_report(modes,selection_mode,examples.len(),posterior_policy_sha256(config),started.elapsed().as_secs_f64(),workers,native_validation))
+    Ok(assemble_report(modes,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation))
 }
 fn metrics(counts:&Counts)->Value {
     let values=counts.metrics();
@@ -92,7 +91,7 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
             super::modes::round_counts(example,&extraction,&extractor.config),
             super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction,&extractor.config),extraction.refinement))
     })?;
-    Ok(aggregate_mode(documents,posterior_policy_sha256(&extractor.config),workers,started))
+    Ok(aggregate_mode(documents,extractor.config.posterior_policy_sha256(),workers,started))
 }
 fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,started:Instant)->Value{
     let mut total=Counts::default();
@@ -132,62 +131,7 @@ fn assemble_report(modes:Map<String,Value>,selection_mode:ExtractionMode,documen
         "document_worker_control":VALIDATION_DOCUMENT_WORKERS_ENV,
         "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
         "selected_posterior_policy_sha256":policy,
-        "semantics":"full_source_boundary_queries_exp004; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"})
-}
-/// Native-validation-only temperatures use the exact deployed extraction path. No unmatched
-/// endpoint, unknown pair, or absent annotation is turned into a calibration negative.
-pub fn calibration_examples(model:&RelationExtractor,config:&RelationExtractorConfig,
-    examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,phase:u8,
-    limits:&crate::train::production_packing::MicrobatchLimits,_pad:u32,device:&Device)
-    ->Result<Vec<super::calibration::CalibrationExample>,String> {
-    use super::calibration::{CalibrationExample,CalibrationField,dominant_script};
-    if phase<2{return Err("calibration requires a trained annotation denoiser".into());}
-    if examples.iter().any(|example|example.record.split!="validation"){
-        return Err("calibration refuses non-validation split metadata".into());
-    }
-    if examples.iter().any(|example|example.tokenized.is_empty()||example.tokenized.len()>limits.max_document_tokens){
-        return Err("calibration document outside encoder token limits".into());
-    }
-    let extractor=Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).map_err(|e|e.to_string())?;
-    let documents=document_map(dre_relations::factor_constraints::inference_cpu_pool(),examples,validation_document_workers()?,&|example|{
-        let entities:Vec<_>=example.record.entities.iter().map(|entity|EntityMentions{
-            id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|mention|SpanInput{
-                start_byte:mention.start,end_byte:mention.end,
-            }).collect(),
-        }).collect();
-        let facts=crate::guidance::record_facts(&example.record);
-        let mut gold:BTreeMap<_,std::collections::BTreeSet<_>>=BTreeMap::new();
-        for target in &example.gold{gold.entry((target.subject,target.object)).or_default().insert(target.label);}
-        let script=dominant_script(&example.record.text);
-        let make=|field,probabilities,gold_labels|CalibrationExample{
-            split:example.record.split.clone(),native_validation:true,namespace:example.record.source.clone(),
-            language:example.record.language.clone(),script:script.clone(),source:example.record.source.clone(),
-            field,probabilities,gold_labels,
-        };
-        let mut rows=Vec::new();
-        for (mode,field,provided) in [
-            (ExtractionMode::ProvidedEntities,CalibrationField::Relation,true),
-            (ExtractionMode::ProposedEntities,CalibrationField::ProposedRelation,false),
-        ]{
-            let extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
-                provided.then_some(entities.as_slice()),mode,provided.then_some(facts.as_slice()),&example.output_schema).map_err(|e|e.to_string())?;
-            let native=super::modes::native_entities(example,&extraction,provided);
-            for slot in &extraction.slots{
-                let (subjects,objects)=super::modes::native_slot_matches(example,slot,provided,&native);
-                let labels=supervised_labels(&gold,&subjects,&objects);
-                if labels.is_empty(){continue;}
-                rows.push(make(field,slot.distribution.iter().map(|&p|f64::from(p)).collect(),labels));
-            }
-        }
-        Ok(rows)
-    })?;
-    Ok(documents.into_iter().flatten().collect())
-}
-
-fn supervised_labels(gold:&BTreeMap<(usize,usize),std::collections::BTreeSet<usize>>,
-    subjects:&[usize],objects:&[usize])->Vec<usize>{
-    subjects.iter().flat_map(|&subject|objects.iter().filter_map(move |&object|gold.get(&(subject,object))))
-        .flatten().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+        "semantics":"whole_triplet_diffusion_ten_rounds; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"})
 }
 
 #[cfg(test)]
@@ -267,15 +211,6 @@ mod tests {
         assert_eq!(report["evaluation_role"],"checked_diagnostic");
         assert!(report["modes"]["proposed_entities"]["per_round"].as_array().unwrap().is_empty());
         assert_eq!(report["evaluation_streams"],1);assert_eq!(report["document_execution"],"inline_caller_thread");
-    }
-    #[test]
-    fn exp004_calibration_unknown_pairs_and_unmatched_endpoints_have_no_targets() {
-        let gold=[((0,1),[2,3].into_iter().collect()),((1,0),[0].into_iter().collect())].into_iter().collect();
-        assert_eq!(supervised_labels(&gold,&[0],&[1]),vec![2,3]);
-        assert_eq!(supervised_labels(&gold,&[1],&[0]),vec![0]);
-        assert!(supervised_labels(&gold,&[0],&[2]).is_empty());
-        assert!(supervised_labels(&gold,&[],&[1]).is_empty());
-        assert!(supervised_labels(&gold,&[0],&[]).is_empty());
     }
     #[test]
     fn selected_proposed_metric_is_not_replaced_by_better_provided_metric() {

@@ -17,12 +17,6 @@ pub(super) struct SlotDiagnostics {
     pub unscored_slots:u64,
     pub retained_no_relation:u64,
 }
-fn raw_label(distribution:&[f32])->Option<usize>{
-    // First native-ontology index wins ties, as in the ordinary argmax convention.
-    distribution.iter().enumerate().fold(None,|best:Option<(usize,f32)>,(index,&value)|{
-        match best{Some((_,previous)) if previous>=value=>best,_=>Some((index,value))}
-    }).map(|(index,_)|index)
-}
 impl SlotDiagnostics {
     pub fn from_extraction(example:&ProductionExample,extraction:&mut Extraction,config:&crate::RelationExtractorConfig)->Self{
         if extraction.mode!=ExtractionMode::ProposedEntities||example.record.split!="validation"{return Self::default();}
@@ -34,10 +28,10 @@ impl SlotDiagnostics {
             retained_no_relation:extraction.output_diagnostics.retained_no_relation,
             eligible_slots:extraction.slots.len() as u64,..Default::default()};
         let mut predicted=HashSet::new();
-        // SlotReport exists iff both readout roles are non-NONE and retained relation is not NR.
-        // This comparator omits Fact, Duplicate and hard repair; retention remains part of readout.
+        // The selected complete joint tuple is the diagnostic value too. Taking
+        // a relation marginal argmax would manufacture a different final fact.
         for slot in &extraction.slots{
-            let Some(label)=raw_label(&slot.distribution) else{continue;};
+            let Some(label)=config.ontology.labels.iter().position(|label|label==&slot.predicate_id) else{continue;};
             if label==nr{continue;}
             result.raw_kept_slots+=1;
             let (subjects,objects)=native_slot_matches(example,slot,false,&bank);
@@ -70,16 +64,16 @@ impl SlotDiagnostics {
         let count=values.len();let [tp,fp,fn_]=self.raw_counts;
         let ratio=|n:u64,d:u64|if d==0{0.0}else{n as f64/d as f64};
         json!({"diagnostic_only":true,"documents":self.documents,
-            "fact_probability":{"count":count,"mean":(count>0).then(||values.iter().sum::<f64>()/count as f64),
+            "complete_tuple_probability":{"count":count,"mean":(count>0).then(||values.iter().sum::<f64>()/count as f64),
                 "p50":(count>0).then(||percentile(&values,0.5)),"p90":(count>0).then(||percentile(&values,0.9)),
                 "p99":(count>0).then(||percentile(&values,0.99)),
                 "fraction_above_0_5":(count>0).then(||values.iter().filter(|&&p|p>0.5).count() as f64/count as f64)},
             "raw_slot_gate":{"tp":tp,"fp":fp,"fn_":fn_,"precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),
                 "f1":ratio(2*tp,2*tp+fp+fn_),"total_slots":self.total_slots,"eligible_slots":self.eligible_slots,
                 "raw_kept_slots":self.raw_kept_slots,"unscored_slots":self.unscored_slots,"retained_no_relation":self.retained_no_relation,
-                "rule":"diagnostic current-circuit relation argmax is non-NR and both selected boundaries are non-NONE; committed NR rows are absent; confidence conditions on exact output endpoint tokens, never on R itself; no Fact/Duplicate/hard-rule gate",
+                "rule":"final selected joint tuple before duplicate/hard projection; EMPTY has no endpoint record; no independent marginal argmax",
                 "scoring":"strict selected-byte aliases; rated pairs only; unknown outputs unscored, never false positives; triples deduplicated"},
-            "scope":"same current-circuit readout; Fact distribution includes actual fact rows including Boundary NONE, excludes committed NO_RELATION without inventing a probability; no extra neural forwards or device readbacks"})
+            "scope":"complete raw-tuple event mass, not calibrated fact correctness; no additional forwards or device readbacks"})
     }
 }
 
@@ -91,18 +85,13 @@ mod tests{
         let mut total=SlotDiagnostics{documents:1,fact_probabilities:vec![0.0],total_slots:1,..Default::default()};
         total.add(&SlotDiagnostics{documents:1,fact_probabilities:vec![1.0;9],total_slots:9,..Default::default()});
         let report=total.report();
-        assert_eq!(report["fact_probability"]["count"],10);
-        assert_eq!(report["fact_probability"]["mean"],0.9);
-        assert_eq!(report["fact_probability"]["p50"],1.0);
-        assert_eq!(report["fact_probability"]["p90"],1.0);
-        assert_eq!(report["fact_probability"]["p99"],1.0);
-        assert_eq!(report["fact_probability"]["fraction_above_0_5"],0.9);
-        assert!(SlotDiagnostics{documents:1,..Default::default()}.report()["fact_probability"]["mean"].is_null());
+        assert_eq!(report["complete_tuple_probability"]["count"],10);
+        assert_eq!(report["complete_tuple_probability"]["mean"],0.9);
+        assert_eq!(report["complete_tuple_probability"]["p50"],1.0);
+        assert_eq!(report["complete_tuple_probability"]["p90"],1.0);
+        assert_eq!(report["complete_tuple_probability"]["p99"],1.0);
+        assert_eq!(report["complete_tuple_probability"]["fraction_above_0_5"],0.9);
+        assert!(SlotDiagnostics{documents:1,..Default::default()}.report()["complete_tuple_probability"]["mean"].is_null());
         assert!(SlotDiagnostics::default().report().is_null());
-    }
-    #[test]
-    fn exp004_raw_slot_argmax_includes_nr_and_preserves_first_tie_cpu(){
-        assert_eq!(raw_label(&[0.8,0.2]),Some(0));assert_eq!(raw_label(&[0.2,0.8]),Some(1));
-        assert_eq!(raw_label(&[0.5,0.5]),Some(0));assert_eq!(raw_label(&[]),None);
     }
 }

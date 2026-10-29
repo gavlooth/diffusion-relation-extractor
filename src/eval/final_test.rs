@@ -22,7 +22,6 @@ fn evaluate_document(extractor: &Extractor, example: &ProductionExample, provide
     Ok(DocumentScore {id: example.record.id.clone(), source: example.record.source.clone(),
         language: example.record.language.clone(), record_sha256: record_digest(example),
         counts: score(example, &extraction, &extractor.config, provided), seconds: started.elapsed().as_secs_f64(),
-        mention_bank:super::modes::MentionBankCoverage::from_extraction(example,&extraction,extractor.config.no_relation_label()),
         boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:extraction.refinement,proposed_slot_diagnostics:Default::default()})
 }
 
@@ -35,9 +34,7 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
     let evaluator_sha256 = checksum(&std::env::current_exe().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let manifest_path = options.bundle.join(MANIFEST_FILE);
     let manifest: Value = serde_json::from_slice(&std::fs::read(&manifest_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let mut extractor = Extractor::from_bundle(&options.bundle).map_err(|e| e.to_string())?;
-    // Raw configured decisions; this path never fits a policy or temperatures.
-    extractor.calibration = None;
+    let extractor = Extractor::from_bundle(&options.bundle).map_err(|e| e.to_string())?;
     let loader = LoaderConfig {prepared_root: options.prepared_root.clone(), checked_root: PathBuf::new(),
         tokenizer_config: options.bundle.join(TOKENIZER_CONFIG_FILE), max_tokens: extractor.config.encoder.max_tokens,
         documents_per_batch: 1, tokens_per_batch: 0, workers: 1, seed: 20261018,
@@ -97,8 +94,8 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
             "records":records,"shards":inventories,"per_shard":per_shard,"skipped":{"over_encoder_max_tokens":skipped},
             "checked_diagnostics":false,"selection":"lowest canonical-record SHA256 per native test shard, before tokenization; no replacements"},
         "timing":timing,"modes":modes,
-        "posterior_policy_sha256":super::calibration::posterior_policy_sha256(&extractor.config),
-        "policy":{"mode":"full_source_boundary_queries_exp004","calibration":"not fitted or applied; label decisions unchanged"},
+        "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
+        "policy":{"mode":"whole_triplet_diffusion_ten_rounds","calibration":"not fitted or applied"},
         "bootstrap":{"unit":"canonical record hash clusters preserving repeated row exposures","samples":options.bootstrap_samples,"seed":options.bootstrap_seed,"confidence":0.95,
             "method":"percentile cluster bootstrap; common draws across modes; slice-local resampling"},
         "semantics":{"scoring":"strict source-rated entity-pair label-set triples; duplicate triples deduplicated; unknown pairs are not negatives",
