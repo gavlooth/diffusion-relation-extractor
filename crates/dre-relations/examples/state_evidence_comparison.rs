@@ -1,5 +1,6 @@
 //! Small CPU comparison of refinement state inputs (PLAN §0.7): no state circuit (v9 hard
-//! MASK inputs), top-k allowed sets around earlier draws (state1), continuous provisional
+//! MASK inputs), soft-masking feedback of the previous call's top-3 Codpula marginals with no
+//! extra circuit (Hersche et al., ICLR 2026), top-k allowed sets around earlier draws (state1), continuous provisional
 //! evidence, and continuous evidence with joint tuple samples (state2).
 //!
 //! A tiny plain transformer encoder (1–4 layers, no OHC) feeds the production denoiser, its
@@ -98,13 +99,13 @@ struct TinyExtractor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Arm { Off, TopK, Continuous, Tuples }
+enum Arm { Off, SoftTopK, TopK, Continuous, Tuples }
 impl Arm {
     fn name(self) -> &'static str {
-        match self { Arm::Off => "off", Arm::TopK => "topk", Arm::Continuous => "continuous", Arm::Tuples => "tuples" }
+        match self { Arm::Off => "off", Arm::SoftTopK => "softtopk", Arm::TopK => "topk", Arm::Continuous => "continuous", Arm::Tuples => "tuples" }
     }
     fn parse(name: &str) -> Self {
-        match name { "off" => Arm::Off, "topk" => Arm::TopK, "continuous" => Arm::Continuous, "tuples" => Arm::Tuples,
+        match name { "off" => Arm::Off, "softtopk" => Arm::SoftTopK, "topk" => Arm::TopK, "continuous" => Arm::Continuous, "tuples" => Arm::Tuples,
             other => panic!("unknown arm {other}") }
     }
 }
@@ -112,8 +113,10 @@ impl Arm {
 fn model(arm: Arm, layers: usize, task: Task, device: &Device) -> TinyExtractor {
     let mut denoiser = AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(4).with_head_dim(16).with_graph_hidden(HIDDEN)
         .with_labels(RELATIONS).with_refinement_steps(CALLS).with_max_refinement_steps(CALLS).with_slot_chunk(task.facts)
-        .with_circuit_states(task.coupling_states).with_state_circuit_states((arm != Arm::Off).then_some(task.state_states))
-        .with_state_circuit_tuples((arm != Arm::Off).then_some(if arm == Arm::Tuples { 3 } else { 0 }))
+        .with_circuit_states(task.coupling_states)
+        .with_state_circuit_states((!matches!(arm, Arm::Off | Arm::SoftTopK)).then_some(task.state_states))
+        .with_state_circuit_tuples((!matches!(arm, Arm::Off | Arm::SoftTopK)).then_some(if arm == Arm::Tuples { 3 } else { 0 }))
+        .with_soft_top_k_feedback((arm == Arm::SoftTopK).then_some(3))
         .init(device);
     if arm == Arm::TopK {
         let state = denoiser.state_circuit.take().unwrap();
@@ -269,6 +272,7 @@ fn main() {
             "task": if task.union { "union" } else { "ordered" }, "facts": task.facts, "coupling_states": task.coupling_states, "state_states": task.state_states,
             "heldout_queries": total, "final_exact_tuple_accuracy": final_correct as f64 / total as f64,
             "exact_tuple_accuracy_by_call": by_call.iter().map(|&correct| correct as f64 / total as f64).collect::<Vec<_>>(),
+            "soft_top_k_gate": evaluation.denoiser.soft_top_k_gate.as_ref().map(|gate| gate.val().into_data().try_to_vec_as::<f32>().unwrap()),
             "train_seconds": train_seconds, "train_seconds_per_step": train_seconds / steps as f64,
             "heldout_seconds": start.elapsed().as_secs_f64(), "gates": gates,
         }));

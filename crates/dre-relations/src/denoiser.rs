@@ -109,6 +109,11 @@ pub struct AnnotationDenoiserConfig {
     /// `None` uses the state circuit's default (3).
     #[config(default = "None")]
     pub state_circuit_tuples: Option<usize>,
+    /// Soft-masking feedback (Hersche et al., ICLR 2026) without a state circuit: each
+    /// unresolved field reads MASK plus the gated expected embedding of the previous call's
+    /// top-k Codpula marginal values; `None` is off.
+    #[config(default = "None")]
+    pub soft_top_k_feedback: Option<usize>,
 }
 
 impl AnnotationDenoiserConfig {
@@ -176,6 +181,11 @@ impl AnnotationDenoiserConfig {
                 let tuples = self.state_circuit_tuples.unwrap_or(config.tuples);
                 config.with_tuples(tuples).init(device)
             }),
+            soft_top_k_gate: self.soft_top_k_feedback.map(|top_k| {
+                assert!(top_k > 0 && self.state_circuit_states.is_none(), "soft top-k feedback replaces the state circuit");
+                Param::from_tensor(Tensor::zeros([crate::joint_circuit::CIRCUIT_FIELDS], device))
+            }),
+            soft_top_k: self.soft_top_k_feedback.unwrap_or(0),
             source_query: embedding.init([h], device),
             source_query_position: LinearConfig::new(h, h).with_bias(false).init(device),
             hidden: h,
@@ -232,6 +242,9 @@ pub struct AnnotationDenoiser {
     pub joint_circuit: JointCircuit,
     pub refinement_actions: crate::refinement_action::RefinementActions,
     pub state_circuit: Option<StateCircuit>,
+    /// Per-field gate of soft top-k feedback, zero at initialization.
+    pub soft_top_k_gate: Option<Param<Tensor<1>>>,
+    pub(crate) soft_top_k: usize,
     pub source_query: Param<Tensor<1>>,
     pub source_query_position: Linear,
     hidden: usize,
@@ -336,6 +349,9 @@ impl AnnotationDenoiser {
     pub fn labels(&self) -> usize {
         self.labels
     }
+
+    /// Values kept per field by soft top-k feedback; 0 when it is off.
+    pub fn soft_top_k(&self) -> usize { self.soft_top_k }
 
     pub fn max_refinement_steps(&self) -> usize {
         self.max_refinement_steps

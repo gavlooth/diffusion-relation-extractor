@@ -19,7 +19,7 @@ pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
 /// The optional state circuit is omitted while off, so existing v9 policy hashes are unchanged.
 fn policy_config(config:&crate::RelationExtractorConfig)->serde_json::Value {
     let mut value=serde_json::to_value(config).expect("config serializes");
-    for key in ["state_circuit_states","state_circuit_tuples"] {
+    for key in ["state_circuit_states","state_circuit_tuples","soft_top_k_feedback"] {
         if value["denoiser"][key].is_null()
             && let Some(denoiser)=value["denoiser"].as_object_mut() {denoiser.remove(key);}
     }

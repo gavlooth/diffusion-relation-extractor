@@ -510,3 +510,39 @@ fn finalized_queries_keep_the_values_bytes_and_statistics_of_their_stopping_call
     }
     assert!(stopped_early,"the fixture stops one query before the last call");
 }
+
+/// Soft top-k keeps the k largest values per row and renormalizes them.
+#[test]
+fn top_k_log_marginal_keeps_the_largest_values_renormalized() {
+    let device=Device::ndarray();
+    let log=Tensor::<3>::from_data(TensorData::new(vec![0.1f32,0.4,0.2,0.3].into_iter().map(f32::ln).collect::<Vec<_>>(),[1,1,4]),&device);
+    let kept=host(&top_k_log_marginal(log,2)).into_iter().map(f32::exp).collect::<Vec<_>>();
+    close(&kept,&[0.0,4.0/7.0,0.0,3.0/7.0],1e-6);
+}
+
+/// Soft top-k feedback with its zero-initialized gate reproduces the model without it; open, it
+/// reads the previous call's marginals from call 1 on and trains its gate.
+#[test]
+fn soft_top_k_feedback_is_inert_when_closed_and_feeds_previous_marginals_when_open_cpu() {
+    let device=Device::ndarray().autodiff();let f=fixture(&device);
+    let mut with=f.model.clone();
+    with.soft_top_k=2;with.soft_top_k_gate=Some(Param::from_tensor(Tensor::zeros([5],&device)));
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let run=|model:&AnnotationDenoiser|model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,
+        &domains,None,&f.schedule,0,RefinementWindow::full(4),&uniforms(&device,4),&action_uniforms(&device,4),None,|_|{});
+    let (closed,plain)=(run(&with),run(&f.model));
+    assert!(closed.rounds[0].state.is_none()&&closed.rounds[1].state.is_some(),"call 0 has no previous call");
+    for (closed,plain) in closed.rounds.iter().zip(&plain.rounds) {
+        assert_eq!(ints(&closed.proposals),ints(&plain.proposals));
+        assert_eq!(host(&closed.output.annotations.relation),host(&plain.output.annotations.relation));
+    }
+    let fed=closed.rounds[1].state.as_ref().unwrap();
+    let previous=host(&top_k_log_marginal(plain.rounds[0].conditional_relation().clone(),2));
+    close(&host(&fed.relation),&previous,1e-6);
+    with.soft_top_k_gate=Some(Param::from_tensor(Tensor::ones([5],&device)));
+    let open=run(&with);
+    let objective=open.output.last.as_ref().unwrap().annotations.relation.clone().slice([0..1,0..2,0..3]).sum();
+    let gradients=objective.backward();
+    let gate=host(&with.soft_top_k_gate.as_ref().unwrap().val().grad(&gradients).unwrap());
+    assert!(gate.iter().all(|value|value.is_finite())&&gate.iter().any(|value|value.abs()>1e-9),"the feedback gate trains");
+}

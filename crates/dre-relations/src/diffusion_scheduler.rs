@@ -98,6 +98,18 @@ impl RefinementRound {
     }
 }
 
+/// `log p` restricted to its `k` largest values per row and renormalized; ties at the k-th
+/// value enter together, and fewer than `k` finite values keep all of them.
+pub fn top_k_log_marginal(log:Tensor<3>,k:usize)->Tensor<3> {
+    let [b,q,width]=log.dims();
+    let k=k.min(width);
+    let threshold=log.clone().sort_descending(2).slice([0..b,0..q,k-1..k]);
+    let kept=log.clone().mask_fill(log.lower(threshold.expand([b,q,width])),f32::NEG_INFINITY);
+    let total=kept.clone().exp().sum_dim(2).log();
+    let absent=total.clone().equal_elem(f32::NEG_INFINITY);
+    (kept-total.mask_fill(absent.clone(),0.0)).mask_fill(absent.expand([b,q,width]),f32::NEG_INFINITY)
+}
+
 /// Only uncoupled evidence uses eta/visibility increments. Circuit inputs are exact values or masks.
 fn advance_committed_state(annotations:&SoftState,pointers:&PointerState,output:&PointerStepOutput,
     commit:&CommitState,supplied:&CircuitEvidence,schedule:&DenoiseSchedule,valid:&Tensor<2>,active:&Tensor<2>,spans_only:bool)->(SoftState,PointerState) {
@@ -351,6 +363,15 @@ impl AnnotationDenoiser {
                 (state,evidence)
             });
             let (soft_state,state_evidence)=match state_read {Some((state,evidence))=>(Some(state),Some(evidence)),None=>(None,None)};
+            // Soft top-k feedback: the previous call's Codpula marginals, cut to their top k and
+            // renormalized, detached. Call 0 has none and reads plain MASK.
+            let soft_state=soft_state.or_else(|| {
+                let gate=self.soft_top_k_gate.as_ref()?;let previous:&RefinementRound=rounds.last()?;
+                let detach=|log:&Tensor<3>|{let value=top_k_log_marginal(log.clone().inner(),self.soft_top_k());
+                    if device.is_autodiff(){value.autodiff()}else{value}};
+                Some(StateReadout {relation:detach(previous.conditional_relation()),
+                    tokens:previous.conditional_tokens().each_ref().map(detach),gate:gate.val(),tuples:None})
+            });
             let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,
                 &prepared,soft_state.as_ref());
             if let Some(prior)=prior {for field in 0..4 {
