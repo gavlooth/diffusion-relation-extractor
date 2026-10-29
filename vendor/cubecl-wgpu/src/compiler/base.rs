@@ -24,7 +24,7 @@ use super::wgsl;
 #[cfg(feature = "msl")]
 pub use cubecl_cpp::MslCompiler;
 #[cfg(feature = "spirv")]
-pub use cubecl_spirv::SpirvCompiler;
+pub use crate::vulkan::SpirvCompiler;
 pub use wgsl::WgslCompiler;
 
 /// Compiler that dispatches to the most appropriate shader language backend for the active
@@ -39,7 +39,7 @@ pub enum AutoCompiler {
     Wgsl(WgslCompiler),
     /// SPIR-V backend used on Vulkan when the device supports the required features.
     #[cfg(feature = "spirv")]
-    SpirV(cubecl_spirv::SpirvCompiler),
+    SpirV(SpirvCompiler),
     /// Metal Shading Language backend used on the Metal backend.
     #[cfg(feature = "msl")]
     Msl(MslCompiler),
@@ -154,7 +154,7 @@ impl Compiler for AutoCompiler {
         match repr {
             AutoRepresentation::Wgsl(shader) => WgslCompiler::buffer_io(shader),
             #[cfg(feature = "spirv")]
-            AutoRepresentation::SpirV(kernel) => cubecl_spirv::SpirvCompiler::buffer_io(kernel),
+            AutoRepresentation::SpirV(kernel) => SpirvCompiler::buffer_io(kernel),
             #[cfg(feature = "msl")]
             AutoRepresentation::Msl(kernel) => MslCompiler::buffer_io(kernel),
         }
@@ -355,7 +355,7 @@ impl WgpuCompiler for MslCompiler {
 }
 
 #[cfg(feature = "spirv")]
-impl WgpuCompiler for cubecl_spirv::SpirvCompiler {
+impl WgpuCompiler for SpirvCompiler {
     fn init(_backend: wgpu::Backend, _options: &WgpuCompilationOptions) -> Self {
         Self
     }

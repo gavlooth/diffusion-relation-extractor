@@ -162,7 +162,7 @@ impl<C: WgpuCompiler> WgpuServer<C> {
         #[cfg(feature = "spirv")]
         let spirv_cache = compilation_store(
             "vulkan",
-            format!("spirv_{}_{}", adapter_info.vendor, adapter_info.device),
+            format!("spirv_no_contraction_v1_{}_{}", adapter_info.vendor, adapter_info.device),
         );
 
         // WGSL is compiled by the driver on every run, so without the SPIR-V

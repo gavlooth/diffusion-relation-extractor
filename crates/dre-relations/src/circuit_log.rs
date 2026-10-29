@@ -154,3 +154,33 @@ pub(crate) mod scalar {
         two_sum(sum.high,sum.low+(a.low+b.low))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn large_common_scale_case(device: &Device) {
+        let base = Tensor::<2>::from_data([[1.0e8f32; 4]], device).require_grad();
+        let boost = 4.0f32.ln();
+        let gate = Tensor::<2>::from_data([[boost, boost, 0.0, 0.0]], device).require_grad();
+        let combined = LogValue::from_tensor(base) + LogValue::from_tensor(gate);
+        let low = combined.low.to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(low, vec![boost, boost, 0.0, 0.0], "TwoSum must retain the gate residual");
+        let probabilities = combined.normalized(1).value().exp().to_data().try_to_vec_as::<f32>().unwrap();
+        for (actual, expected) in probabilities.into_iter().zip([0.4, 0.4, 0.1, 0.1]) {
+            assert!((actual - expected).abs() < 2.0e-6, "{actual} != {expected}");
+        }
+    }
+
+    #[test]
+    fn compensated_log_common_scale_preserves_gate_residual_cpu() {
+        large_common_scale_case(&Device::ndarray().autodiff());
+    }
+
+    #[test]
+    #[ignore = "GPU backend; requires DRE_TEST_GPU=1"]
+    fn compensated_log_common_scale_preserves_gate_residual_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        large_common_scale_case(&dre_core::gpu_device().autodiff());
+    }
+}
