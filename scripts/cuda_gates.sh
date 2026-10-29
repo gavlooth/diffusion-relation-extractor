@@ -11,4 +11,5 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/home/christos/build-targets/diffus
 cargo test --features cuda -p dre-relations -p diffusion-relation-extractor --lib --no-run
 cargo test --features cuda -p dre-relations -p diffusion-relation-extractor --lib shared_root_fp64_oracle_gpu -- --ignored --nocapture --test-threads=1
 cargo test --features cuda -p dre-relations -p diffusion-relation-extractor --lib shared_root_supplied_span_fp64_oracle_gpu -- --ignored --nocapture --test-threads=1
+cargo test --features cuda -p dre-relations --lib joint_circuit::tests::shared_root_tests::shared_root_positive_only_mixed_evidence_fp64_gpu -- --exact --ignored --nocapture --test-threads=1
 cargo test --features cuda -p diffusion-relation-extractor --lib real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda -- --ignored --nocapture --test-threads=1
