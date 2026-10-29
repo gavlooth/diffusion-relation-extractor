@@ -191,7 +191,7 @@ fn shared_root_slot_permutation_padding_empty_and_impossible_cpu() {
     assert_eq!(host(&prepared.log_evidence()),vec![0.0]);
     assert!(host(&prepared.root_log_posterior()).iter().all(|x|*x==f64::NEG_INFINITY));
     assert_eq!(prepared.sample_stratified(&du,&Tensor::zeros([1,0,5],&device),16).values.dims(),[1,0,16,5]);
-    let impossible=root.weighted(&[Some(Tensor::full([1,2,3],f32::NEG_INFINITY,&device)),None,None,None,None]);
+    let impossible=root.weighted(&[Some(Tensor::full([1,2,3],f32::NEG_INFINITY,&device)),None,None,None,None],0);
     assert!(host(&impossible.prepared(&evidence).log_evidence())[0].is_infinite());
     assert!(impossible.prepared(&evidence).sample_stratified(&du,&u,16).valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|x|!*x));
 }

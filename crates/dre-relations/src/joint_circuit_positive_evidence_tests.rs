@@ -1,0 +1,140 @@
+// Independent FP64 branch oracle: slot zero has relation-only evidence, while
+// slot one has endpoint evidence from positive draws. This deliberately does not
+// multiply the same evidence into EMPTY or into every slot/field.
+const BRANCH_WEIGHTS: [[[f64; 3]; 5]; 2] = [
+    [[0.3, 1.0, 0.6], [1.0; 3], [1.0; 3], [1.0; 3], [1.0; 3]],
+    [[1.0; 3], [1.0, 0.04, 0.4], [0.25, 0.05, 1.0], [0.2, 0.08, 0.9], [0.8, 0.02, 0.3]],
+];
+const BRANCH_SPAN_WEIGHTS: [[f64; 2]; 2] = [[0.6, 0.4], [0.7, 0.2]];
+fn branch_weights(weights: &[[[f64; 3]; 5]; 2], device: &Device) -> [Option<Tensor<3>>; 5] {
+    std::array::from_fn(|field| Some(tensor(&weights.iter().flat_map(|slot| slot[field].map(f64::ln)).collect::<Vec<_>>(),
+        [1, 2, 3], device)))
+}
+fn branch_components(oracle: &RootOracle, events: &[Vec<([usize; 5], [bool; 5])>; 2],
+    weights: &[[[f64; 3]; 5]; 2], branches: [Option<bool>; 2], supplied: bool) -> Vec<f64> {
+    oracle.prior.iter().enumerate().map(|(z, prior)| prior * (0..2).map(|q| {
+        oracle.local[q][z].entries.iter().filter(|(x, _)| {
+            branches[q].is_none_or(|positive| positive == (x[0] != 0)) &&
+            (events[q].is_empty() || events[q].iter().any(|(value, known)| (0..5).all(|f| !known[f] || value[f] == x[f])))
+        }).map(|(x, p)| {
+            let endpoints = if x[0] == 0 { 1.0 } else { (1..5).map(|f| weights[q][f][x[f]]).product::<f64>() };
+            let spans = if !supplied || x[0] == 0 { 1.0 } else {
+                (0..2).map(|role| (0..2).filter(|&span| x[1 + role * 2] == span && x[2 + role * 2] == span)
+                    .map(|span| BRANCH_SPAN_WEIGHTS[role][span]).sum::<f64>()).product::<f64>()
+            };
+            p * weights[q][0][x[0]] * endpoints * spans
+        }).sum::<f64>()
+    }).product::<f64>()).collect()
+}
+fn branch_mass(oracle: &RootOracle, events: &[Vec<([usize; 5], [bool; 5])>; 2],
+    weights: &[[[f64; 3]; 5]; 2], branches: [Option<bool>; 2], supplied: bool) -> f64 {
+    branch_components(oracle, events, weights, branches, supplied).iter().sum()
+}
+fn branch_gold(device: &Device) -> JointGoldEvents {
+    JointGoldEvents::from_host(vec![0, 1, 1], vec![1,0,0,0,0, 1,0,0,1,1, 2,1,1,0,0], vec![0,1,1],
+        vec![true,false,false,false,false, true,true,true,true,true], 2, device)
+}
+fn positive_evidence_oracle_case(device: &Device) {
+    let theta = parameters(); let model = make_model(&theta, device);
+    let (call, _, _) = two_slots(&model, device);
+    let base = call.with_document_root(tensor(&PI,[1,1,3],device),tensor(&DELTA,[1,2,3,2],device));
+    let oracle = RootOracle::new(&theta,&DELTA,&PI);
+    let empty = CircuitEvidence::empty(1,2,device);
+    let weights = branch_weights(&BRANCH_WEIGHTS,device);
+    let root = base.weighted(&weights,0);
+    let relation_only = base.weighted(&[weights[0].clone(),None,None,None,None],0);
+    let mut nr_values=vec![0;10];nr_values[5]=0;
+    let mut nr_known=vec![false;10];nr_known[5]=true;
+    let nr_evidence=CircuitEvidence::from_host(nr_values,nr_known,1,2,device);
+    close(host(&root.prepared(&nr_evidence).log_evidence())[0],host(&relation_only.prepared(&nr_evidence).log_evidence())[0],5e-6);
+    let gold = branch_gold(device);
+    let events = [vec![([1,0,0,0,0],[true,false,false,false,false])],
+        vec![([1,0,0,1,1],[true;5]),([2,1,1,0,0],[true;5])]];
+    for supplied in [false,true] {
+        let root = if supplied { root.with_supplied_spans(Some(SuppliedSpans {
+            spans:vec![vec![supplied_inventory()]],no_relation:0,
+            role_log_factors:std::array::from_fn(|role|tensor(&[BRANCH_SPAN_WEIGHTS[role].map(f64::ln),BRANCH_SPAN_WEIGHTS[role].map(f64::ln)].concat(),[1,2,2],device)),
+        })) } else { root.clone() };
+        let prepared=root.prepared(&empty);
+        let denominator=branch_mass(&oracle,&[vec![],vec![]],&BRANCH_WEIGHTS,[None,None],supplied);
+        close(host(&prepared.log_evidence())[0].exp(),denominator,1e-5);
+        let posterior=host(&prepared.root_log_posterior());
+        for (actual,expected) in posterior.into_iter().zip(branch_components(&oracle,&[vec![],vec![]],&BRANCH_WEIGHTS,[None,None],supplied)) {
+            close(actual.exp(),expected/denominator,1e-5);
+        }
+        close(host(&root.joint_event_nll(&gold,&empty))[0],(denominator/branch_mass(&oracle,&events,&BRANCH_WEIGHTS,[None,None],supplied)).ln(),2e-5);
+        let factors=tensor(&[0.0,0.25f64.ln(),0.25f64.ln()],[3],device);
+        close(host(&root.joint_event_nll_with_log_factors(&gold,&empty,&factors))[0],
+            host(&root.joint_event_nll(&gold,&empty))[0]-0.25f64.ln(),2e-5);
+        let fields=prepared.conditional_log_marginals(false);
+        let (positive,empty_tokens)=prepared.conditional_branch_token_log_marginals();
+        for (field,actual) in std::iter::once(fields.0).chain(fields.1).enumerate() {for q in 0..2 {for value in 0..3 {
+            let mut e=[vec![],vec![]];let mut values=[0;5];values[field]=value;
+            let mut known=[false;5];known[field]=true;e[q].push((values,known));
+            close(host(&actual)[q*3+value].exp(),branch_mass(&oracle,&e,&BRANCH_WEIGHTS,[None,None],supplied)/denominator,2e-5);
+            if field>0 {
+                for (branch,readout) in [(true,&positive[field-1]),(false,&empty_tokens[field-1])] {
+                    let mut branches=[None,None];branches[q]=Some(branch);
+                    close(host(readout)[q*3+value].exp(),branch_mass(&oracle,&e,&BRANCH_WEIGHTS,branches,supplied)/denominator,2e-5);
+                }
+                close(host(&actual)[q*3+value].exp(),host(&positive[field-1])[q*3+value].exp()+host(&empty_tokens[field-1])[q*3+value].exp(),2e-6);
+            }
+        }}}
+        if supplied {
+            let role_spans=prepared.supplied_positive_span_log_marginals().unwrap();
+            for role in 0..2 {for q in 0..2 {for span in 0..2 {
+                let mut e=[vec![],vec![]];let mut values=[0;5];values[1+role*2]=span;values[2+role*2]=span;
+                let mut known=[false;5];known[1+role*2]=true;known[2+role*2]=true;e[q].push((values,known));
+                let mut branches=[None,None];branches[q]=Some(true);
+                close(host(&role_spans[role])[q*2+span].exp(),branch_mass(&oracle,&e,&BRANCH_WEIGHTS,branches,true)/denominator,2e-5);
+            }}}
+        } else { assert!(prepared.supplied_positive_span_log_marginals().is_none()); }
+        let candidate=JointGoldEvents::from_host(vec![1],vec![1,0,0,1,1],vec![0],vec![true;5],1,device);
+        let candidate_event=[vec![],vec![([1,0,0,1,1],[true;5])]];
+        close((-host(&prepared.event_nll(&candidate))[0]).exp(),branch_mass(&oracle,&candidate_event,&BRANCH_WEIGHTS,[None,None],supplied)/denominator,2e-5);
+        let mut rng=0x4173ab29u64;let mut random=||{rng=rng.wrapping_mul(6364136223846793005).wrapping_add(1);((rng>>40) as f64+0.5)/(1u64<<24) as f64};
+        let mut counts=[[0usize;3];3];let mut endpoint=[[0usize;3];2];
+        for _ in 0..96 {
+            let u=tensor(&(0..10).map(|_|random()).collect::<Vec<_>>(),[1,2,5],device);let du=tensor(&[random()],[1,1],device);
+            let draw=prepared.sample_stratified(&du,&u,16);
+            assert!(draw.valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|x|*x));
+            let values=host_int(&draw.values);
+            for m in 0..16 {let left=values[m*5] as usize;let right=values[(16+m)*5] as usize;
+                counts[left][right]+=1;endpoint[usize::from(right!=0)][values[(16+m)*5+1] as usize]+=1;
+            }
+        }
+        for r0 in 0..3 {for r1 in 0..3 {
+            let e=[vec![([r0,0,0,0,0],[true,false,false,false,false])],vec![([r1,0,0,0,0],[true,false,false,false,false])]];
+            close(counts[r0][r1] as f64/1536.0,branch_mass(&oracle,&e,&BRANCH_WEIGHTS,[None,None],supplied)/denominator,0.04);
+        }}
+        for branch in 0..2 {for token in 0..3 {
+            let e=[vec![],vec![([0,token,0,0,0],[false,true,false,false,false])]];
+            close(endpoint[branch][token] as f64/1536.0,branch_mass(&oracle,&e,&BRANCH_WEIGHTS,[None,Some(branch!=0)],supplied)/denominator,0.04);
+        }}
+    }
+    // Gold outside the previous top-k retains finite mass and receives a gradient
+    // through the attached endpoint likelihood; no hard admission list is used.
+    let rare=JointGoldEvents::from_host(vec![1],vec![1,1,1,1,1],vec![0],vec![true;5],1,device);
+    let nll=root.prepared(&empty).event_nll(&rare);
+    assert!(host(&nll)[0].is_finite());let gradients=nll.sum().backward();
+    for field in 1..5 {
+        let gradient=host(&weights[field].as_ref().unwrap().grad(&gradients).unwrap());
+        assert!(gradient[4].abs()>1e-5,"missing gold endpoint must train its pre-selection evidence");
+    }
+    let mut rescued=BRANCH_WEIGHTS;for field in 1..5 {rescued[1][field][1]=1.0;}
+    let repaired=base.weighted(&branch_weights(&rescued,device),0);
+    assert!(host(&repaired.prepared(&empty).event_nll(&rare))[0]<host(&root.prepared(&empty).event_nll(&rare))[0]);
+}
+#[test]
+fn shared_root_positive_only_mixed_evidence_fp64_cpu(){positive_evidence_oracle_case(&Device::ndarray().autodiff());}
+#[test]
+#[ignore="CUDA GPU window required; DRE_TEST_GPU=1"]
+fn shared_root_positive_only_mixed_evidence_fp64_gpu(){assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));positive_evidence_oracle_case(&dre_core::gpu_device().autodiff());}
+#[test]
+fn shared_root_event_probability_roundoff_window_is_counted_not_hidden_cpu(){
+    let device=Device::ndarray().autodiff();
+    let (values,count)=nll_roundoff(tensor(&[-2e-6,-9e-6,-2e-5,0.0,0.3,f64::INFINITY],[6],&device));
+    let actual=host(&values);assert_eq!(actual[0],0.0);assert_eq!(actual[1],0.0);
+    assert!(actual[2].is_nan());assert_eq!(actual[3],0.0);close(actual[4],0.3,1e-7);assert_eq!(actual[5],f64::INFINITY);
+    assert_eq!(host_int(&count),vec![2]);
+}
