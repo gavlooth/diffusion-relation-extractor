@@ -679,6 +679,14 @@ Strength, level and effective gate summaries use actual executed query-row
 weights across physical microbatches, not an unweighted mean of differently
 sized microbatch means.
 
+In `feedback_strengths`, relation/token entries summarize actual total
+strengths. Byte entries use the representative current raw-center-token
+domain for context/diagnostics, **not one universal strength for every
+source token**. Actual byte evidence recomputes the total strength for each
+token's legal offset count using the logged offset, repeat level and stated
+law. An absent center has level0 and therefore all-one evidence even when
+its diagnostic strength is positive.
+
 Step records expose global `feedback_offsets[9]`, field-major
 `repeat_levels[27]` (9×3), `feedback_field_gates[9]`,
 `feedback_chosen_gate[1]` and `h2_endpoint_prior_strengths[4]` in
