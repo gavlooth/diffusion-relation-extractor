@@ -7,6 +7,8 @@
 //! before normalization, while circuit tables and gates remain differentiable.
 //! Decisions use exact conditional sampling with explicit indexed uniforms and absolute
 //! candidate-subset dependence. Undefined conditionals have zero mass and no valid sample.
+//! Soft value evidence multiplies leaf potentials without changing their base normalizers;
+//! weighted readouts and stratified whole-triplet draws retain exact joint conditioning.
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
@@ -274,6 +276,14 @@ pub struct CircuitSample {
     pub valid: Tensor<3, Bool>,
 }
 
+/// Batched detached whole-triplet draws in field order R, SS, SE, OS, OE.
+/// Values are `[B,Q,M,5]`; validity is `[B,Q,M]`, including exact evidence and padding.
+#[derive(Debug,Clone)]
+pub struct CircuitSamples {
+    pub values:Tensor<4,Int>,
+    pub valid:Tensor<3,Bool>,
+}
+
 #[derive(Debug, Clone)]
 struct Leaf {
     /// Sanitized potentials from this call only, before its evidence-gradient mask.
@@ -287,6 +297,8 @@ struct Leaf {
     log_normalizer: Tensor<3>,
     log_total_mass: Tensor<3>,
     coordinates: Tensor<3, Int>,
+    /// Accumulated log value evidence; base leaf normalizers remain unweighted.
+    evidence_log_weights:Option<Tensor<3>>,
 }
 
 impl Leaf {
@@ -308,8 +320,21 @@ impl Leaf {
         let log_potential = logits;
         let (normalizer_maximum, log_normalizer, log_total_mass) =
             local_normalizer(log_potential.clone(), self.table.log_weights.clone());
-        Self { neural_logits: self.neural_logits.clone(), log_potential, table: self.table.clone(),
-            normalizer_maximum, log_normalizer, log_total_mass, coordinates: self.coordinates.clone() }
+        let leaf=Self { neural_logits: self.neural_logits.clone(), log_potential, table: self.table.clone(),
+            normalizer_maximum, log_normalizer, log_total_mass, coordinates: self.coordinates.clone(),evidence_log_weights:None };
+        match &self.evidence_log_weights {Some(weights)=>leaf.weigh(weights.clone()),None=>leaf}
+    }
+
+    fn weigh(&self,log_weights:Tensor<3>)->Self {
+        assert_eq!(log_weights.dims(),self.log_potential.dims(),"evidence weights match the leaf axis");
+        let log_potential=self.log_potential.clone()+log_weights.clone();
+        let weights=match &self.evidence_log_weights {Some(previous)=>previous.clone()+log_weights,None=>log_weights};
+        let (maximum,residual,empty)=local_normalizer(log_potential.clone(),self.table.log_weights.clone());
+        // Cancel split normalizer coordinates before collapsing to v10's tensor leaf mass.
+        let log_total_mass=((LogValue::from_tensor(maximum)-self.normalizer_maximum.clone())
+            +(LogValue::from_tensor(residual)-self.log_normalizer.clone())).value()
+            .mask_fill(empty.equal_elem(f32::NEG_INFINITY),f32::NEG_INFINITY);
+        Self {log_potential,log_total_mass,evidence_log_weights:Some(weights),..self.clone()}
     }
 }
 
@@ -552,7 +577,7 @@ impl JointCircuit {
             let (normalizer_maximum, log_normalizer, log_total_mass) =
                 local_normalizer(log_potential.clone(), table.log_weights.clone());
             let coordinates=coordinates[field].clone();
-            Leaf { neural_logits, log_potential, table, normalizer_maximum, log_normalizer, log_total_mass, coordinates }
+            Leaf { neural_logits, log_potential, table, normalizer_maximum, log_normalizer, log_total_mass, coordinates,evidence_log_weights:None }
         });
         CircuitCall { leaves, initial, transitions, transition_normalizers, missing, query_documents: tables.query_documents.clone(),
             document_ranges: tables.document_ranges.clone(), none: tables.none }
@@ -576,6 +601,7 @@ impl CircuitCall {
                 log_normalizer:leaf.log_normalizer.clone().detach(),
                 log_total_mass:leaf.log_total_mass.clone().detach(),
                 coordinates:leaf.coordinates.clone(),
+                evidence_log_weights:leaf.evidence_log_weights.as_ref().map(|weights|weights.clone().detach()),
             }),
             initial:detached(&self.initial),
             transitions:self.transitions.each_ref().map(detached),
@@ -679,9 +705,13 @@ impl CircuitCall {
     fn marginal_leaf(leaf: &Leaf, weights: LogValue<3>, detached: bool) -> Tensor<3> {
         let weights = weights.normalized(2);
         let probability = computation(&leaf.log_potential, detached);
-        normalized_mixture(weights - computation(&leaf.log_normalizer, detached),
+        let mixture=normalized_mixture(weights.clone() - computation(&leaf.log_normalizer, detached),
             computation(&leaf.table.log_weights, detached), probability,
-            computation(&leaf.normalizer_maximum, detached))
+            computation(&leaf.normalizer_maximum, detached));
+        if leaf.evidence_log_weights.is_none() {return mixture;}
+        let mass=(weights+computation(&leaf.log_total_mass,detached)).logsumexp(2);
+        let absent=mass.high.clone().equal_elem(f32::NEG_INFINITY);let dims=mixture.dims();
+        (mixture-mass.mask_fill(absent.clone(),0.0).value()).mask_fill(absent.expand(dims),f32::NEG_INFINITY)
     }
 
 
@@ -763,6 +793,75 @@ impl CircuitCall {
         call.leaves = std::array::from_fn(|field| self.leaves[field].with_gradient_mask(Some(
             evidence.known.clone().slice([0..batch, 0..queries, field..field + 1]))));
         call
+    }
+
+    /// Condition on continuous value evidence `L_f(v) >= 0`, supplied as `[B,Q,V_f]`
+    /// log weights: `P(x | E,L) ∝ P(x | E) ∏_f L_f(x_f)`. `None` leaves a field
+    /// unweighted. Repeated weighting multiplies evidence; all-zero log weights
+    /// leave the distribution unchanged. No cutoff prunes finite-weight candidates.
+    /// Readouts normalize the weighted joint, including self-excluded marginals and
+    /// event NLLs. A single finite weight is the exact-evidence limit; all `-∞` is impossible.
+    pub fn weighted(&self,log_weights:&[Option<Tensor<3>>;CIRCUIT_FIELDS])->Self {
+        let mut call=self.clone();
+        for (leaf,weights) in call.leaves.iter_mut().zip(log_weights) {
+            if let Some(weights)=weights {*leaf=leaf.weigh(weights.clone());}
+        }
+        call
+    }
+
+    /// Exact joint whole-triplet draws using `frac(u + m/M)` from this round's
+    /// indexed variates. All M draws share source tables and run in one query-axis
+    /// batch, not M independent circuit traversals. Exact evidence is kept in every draw.
+    pub fn sample_stratified(&self,evidence:&CircuitEvidence,uniforms:&Tensor<3>,samples:usize)->CircuitSamples {
+        assert!(samples>0,"at least one stratified circuit sample");
+        let (batch,queries,_)=self.shape();let device=self.initial.device();
+        assert_eq!(uniforms.dims(),[batch,queries,CIRCUIT_FIELDS]);
+        let evidence=self.evidence(evidence);
+        if batch*queries==0 {
+            return CircuitSamples {values:int(Vec::new(),[batch,queries,samples,CIRCUIT_FIELDS],&device),
+                valid:boolean(Vec::new(),[batch,queries,samples],&device)};
+        }
+        let repeat3=|value:Tensor<3>| {
+            let [b,q,width]=value.dims();
+            value.inner().unsqueeze_dim::<4>(2).expand([b,q,samples,width]).reshape([b,q*samples,width])
+        };
+        let repeat_log3=|value:&LogValue<3>|LogValue::new(repeat3(value.high.clone()),repeat3(value.low.clone()));
+        let repeat_log4=|value:&LogValue<4>| {
+            let repeat=|part:Tensor<4>| {
+                let [b,q,from,to]=part.dims();
+                part.inner().unsqueeze_dim::<5>(2).expand([b,q,samples,from,to]).reshape([b,q*samples,from,to])
+            };
+            LogValue::new(repeat(value.high.clone()),repeat(value.low.clone()))
+        };
+        let repeat_int=|value:Tensor<3,Int>|value.inner().unsqueeze_dim::<4>(2)
+            .expand([batch,queries,samples,CIRCUIT_FIELDS]).reshape([batch,queries*samples,CIRCUIT_FIELDS]);
+        let repeat_bool=|value:Tensor<3,Bool>| {
+            let [b,q,width]=value.dims();
+            value.inner().unsqueeze_dim::<4>(2).expand([b,q,samples,width]).reshape([b,q*samples,width])
+        };
+        let call=Self {
+            leaves:self.leaves.each_ref().map(|leaf|Leaf {
+                neural_logits:repeat3(leaf.neural_logits.clone()),log_potential:repeat3(leaf.log_potential.clone()),
+                table:LeafTable {log_weights:leaf.table.log_weights.clone().inner()},
+                normalizer_maximum:repeat3(leaf.normalizer_maximum.clone()),log_normalizer:repeat3(leaf.log_normalizer.clone()),
+                log_total_mass:repeat3(leaf.log_total_mass.clone()),coordinates:leaf.coordinates.clone().inner(),
+                evidence_log_weights:leaf.evidence_log_weights.as_ref().map(|weights|repeat3(weights.clone())),
+            }),
+            initial:repeat_log3(&self.initial),transitions:self.transitions.each_ref().map(repeat_log4),
+            transition_normalizers:self.transition_normalizers.each_ref().map(repeat_log4),
+            missing:repeat_bool(self.missing.clone()),
+            query_documents:std::sync::Arc::new(self.query_documents.iter().map(|row|
+                std::sync::Arc::new(row.iter().flat_map(|&document|std::iter::repeat_n(document,samples)).collect())).collect()),
+            document_ranges:self.document_ranges.clone(),none:self.none,
+        };
+        let evidence=CircuitEvidence {values:repeat_int(evidence.values),known:repeat_bool(evidence.known)};
+        let offsets=Tensor::<1,Int>::arange(0..samples as i64,&device).float().inner()
+            .div_scalar(samples as f64).reshape([1,1,samples,1]);
+        let shifted=uniforms.clone().inner().unsqueeze_dim::<4>(2)+offsets;
+        let draws=(shifted.clone()-shifted.floor()).reshape([batch,queries*samples,CIRCUIT_FIELDS]);
+        let sample=call.prepared_decisions(&evidence).sample(&evidence.known.clone().bool_not(),&draws);
+        CircuitSamples {values:sample.values.reshape([batch,queries,samples,CIRCUIT_FIELDS]),
+            valid:sample.valid.reshape([batch,queries,samples])}
     }
 
     pub fn relation_given_spans(&self, spans: &CircuitEvidence) -> Tensor<3> {
@@ -942,7 +1041,8 @@ impl CircuitCall {
                     log_total_mass: leaf.log_total_mass.clone().slice([row..row + 1, range.clone()]),
                     table: if field == 0 { leaf.table.clone() } else {
                         LeafTable { log_weights: leaf.table.log_weights.clone().slice([row..row + 1]) }
-                    }, coordinates: leaf.coordinates.clone() }
+                    }, coordinates: leaf.coordinates.clone(),
+                    evidence_log_weights:leaf.evidence_log_weights.as_ref().map(|weights|weights.clone().slice([row..row+1,range.clone()])) }
             }),
             initial: self.initial.clone().slice([row..row + 1, range.clone()]),
             transitions: std::array::from_fn(|edge| self.transitions[edge].clone().slice([row..row + 1, range.clone()])),
@@ -970,6 +1070,10 @@ impl CircuitCall {
                         log_weights: Tensor::cat(rows.iter().map(|row| row.leaves[field].table.log_weights.clone()).collect(), 0),
                     }
                 }, coordinates: rows[0].leaves[field].coordinates.clone(),
+                evidence_log_weights:rows.iter().any(|row|row.leaves[field].evidence_log_weights.is_some()).then(||Tensor::cat(rows.iter().map(|row| {
+                    let leaf=&row.leaves[field];leaf.evidence_log_weights.clone()
+                        .unwrap_or_else(||Tensor::zeros(leaf.log_potential.dims(),&leaf.log_potential.device()))
+                }).collect(),0)),
             }),
             initial: LogValue::cat(rows.iter().map(|row| row.initial.clone()).collect(), 0),
             transitions: std::array::from_fn(|edge| LogValue::cat(rows.iter().map(|row| row.transitions[edge].clone()).collect(), 0)),
@@ -2595,5 +2699,247 @@ mod tests {
         let device = dre_core::gpu_device().autodiff();
         impossible_evidence_case(&device);
         observed_endpoints_case(&device);
+    }
+
+    mod weighted_tests {
+        use super::*;
+
+        impl Dense {
+            fn weighted_mass(&self,weights:[[f64;3];5],values:[usize;5],known:[bool;5])->f64 {
+                self.entries.iter().filter(|(candidate,_)|(0..5).all(|field|!known[field]||candidate[field]==values[field]))
+                    .map(|(candidate,probability)|probability*(0..5).map(|field|weights[field][candidate[field]]).product::<f64>()).sum()
+            }
+            fn weighted_marginal(&self,weights:[[f64;3];5],field:usize,values:[usize;5],mut known:[bool;5],exclude_own:bool)->Vec<f64> {
+                if exclude_own {known[field]=false;}
+                let denominator=self.weighted_mass(weights,values,known);
+                (0..3).map(|value| {
+                    if denominator==0.0||(known[field]&&values[field]!=value) {return f64::NEG_INFINITY;}
+                    let mut candidate=values;candidate[field]=value;let mut selected=known;selected[field]=true;
+                    (self.weighted_mass(weights,candidate,selected)/denominator).ln()
+                }).collect()
+            }
+            fn weighted_event_nll(&self,weights:[[f64;3];5],alternatives:&[[usize;5]],supervised:[bool;5],values:[usize;5],known:[bool;5])->f64 {
+                let numerator:f64=self.entries.iter().filter(|(candidate,_)| {
+                    (0..5).all(|field|!known[field]||candidate[field]==values[field])
+                        &&alternatives.iter().any(|target|(0..5).all(|field|!supervised[field]||candidate[field]==target[field]))
+                }).map(|(candidate,probability)|probability*(0..5).map(|field|weights[field][candidate[field]]).product::<f64>()).sum();
+                -(numerator/self.weighted_mass(weights,values,known)).ln()
+            }
+        }
+        fn log_weights(weights:[[f64;3];5],device:&Device)->[Option<Tensor<3>>;5] {
+            std::array::from_fn(|field|Some(tensor(&weights[field].map(f64::ln),[1,1,3],device)))
+        }
+        const WEIGHTS:[[[f64;3];5];3]=[
+            [[1.0,0.2,3.0],[0.5,1.0,1e-3],[2.0;3],[1e-6,1.0,0.7],[0.3,0.3,1.0]],
+            [[1.0,2.061e-9,2.061e-9],[2.061e-9,1.0,2.061e-9],[1.0;3],[2.061e-9,2.061e-9,1.0],[1.0,1.0,2.061e-9]],
+            [[1.0;3];5],
+        ];
+
+        #[test]
+        fn joint_circuit_weighted_evidence_matches_fp64_masses_marginals_events_and_limits_cpu() {
+            let device=Device::ndarray().autodiff();let theta=parameters();let model=make_model(&theta,&device);
+            let (call,_)=fixture(&model,&device);let dense=Dense::new(&theta);let values=[1,1,0,1,2];
+            for weights in WEIGHTS {
+                let weighted=call.weighted(&log_weights(weights,&device));
+                for mask in 0..32 {
+                    let known=std::array::from_fn(|field|mask&(1<<field)!=0);let supplied=evidence(values,known,&device);
+                    close(host(&weighted.log_evidence(&supplied))[0],dense.weighted_mass(weights,values,known).ln(),5e-5);
+                    let prepared=weighted.prepared(&supplied);
+                    for exclude in [false,true] {
+                        let (relation,endpoints)=prepared.conditional_log_marginals(exclude);
+                        let logs=[relation,endpoints[0].clone(),endpoints[1].clone(),endpoints[2].clone(),endpoints[3].clone()];
+                        for field in 0..5 {
+                            let actual=host(&logs[field]);
+                            for (actual,expected) in actual.iter().copied().zip(dense.weighted_marginal(weights,field,values,known,exclude)) {
+                                close(actual,expected,5e-5);
+                            }
+                            close(actual.iter().map(|value|value.exp()).sum(),1.0,3e-5);
+                        }
+                    }
+                }
+                for (alternatives,supervised,known) in [
+                    (vec![[0,1,0,1,2],[2,2,1,0,2]],[true;5],[false;5]),
+                    (vec![[0,1,0,1,2]],[true;5],[false,true,false,false,false]),
+                    (vec![[1,0,2,0,2]],[true,false,false,true,true],[false;5]),
+                ] {
+                    close(host(&weighted.joint_event_nll(&event(&alternatives,supervised,&device),&evidence(values,known,&device)))[0],
+                        dense.weighted_event_nll(weights,&alternatives,supervised,values,known),5e-5);
+                }
+            }
+            let empty=CircuitEvidence::empty(1,1,&device);
+            let ones=call.weighted(&log_weights(WEIGHTS[2],&device));
+            let (actual,actual_tokens)=ones.conditional_log_marginals(&empty,false);
+            let (plain,plain_tokens)=call.conditional_log_marginals(&empty,false);
+            for (actual,plain) in [actual].into_iter().chain(actual_tokens).zip([plain].into_iter().chain(plain_tokens)) {
+                for (actual,plain) in host(&actual).into_iter().zip(host(&plain)) {close(actual,plain,1e-6);}
+            }
+            let product=std::array::from_fn(|field|std::array::from_fn(|value|WEIGHTS[0][field][value]*WEIGHTS[1][field][value]));
+            let twice=call.weighted(&log_weights(WEIGHTS[0],&device)).weighted(&log_weights(WEIGHTS[1],&device));
+            close(host(&twice.log_evidence(&empty))[0],dense.weighted_mass(product,[0;5],[false;5]).ln(),5e-5);
+            let target=[2,1,0,2,2];
+            for other in [(-40.0f64).exp(),0.0] {
+                let weights=std::array::from_fn(|field|std::array::from_fn(|value|if value==target[field] {1.0}else{other}));
+                let exact=call.weighted(&log_weights(weights,&device));
+                close(host(&exact.log_evidence(&empty))[0],host(&call.log_evidence(&evidence(target,[true;5],&device)))[0],1e-5);
+                let draws=exact.sample_stratified(&empty,&tensor(&[0.3;5],[1,1,5],&device),4);
+                assert_eq!(host_int(&draws.values),target.map(|value|value as i64).repeat(4));
+            }
+            let mut zero=WEIGHTS[0];zero[2]=[0.0;3];let impossible=call.weighted(&log_weights(zero,&device));
+            assert_eq!(host(&impossible.log_evidence(&empty))[0],f64::NEG_INFINITY);
+            let (relation,_)=impossible.prepared(&empty).conditional_log_marginals(false);
+            assert!(host(&relation).iter().all(|&value|value==f64::NEG_INFINITY));
+            let draws=impossible.sample_stratified(&empty,&tensor(&[0.5;5],[1,1,5],&device),4);
+            assert_eq!(draws.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![false;4]);
+            let joined=CircuitCall::cat_rows(&[call.weighted(&log_weights(WEIGHTS[0],&device)),call.clone()]);
+            let masses=host(&joined.log_evidence(&CircuitEvidence::empty(2,1,&device)));
+            close(masses[0],dense.weighted_mass(WEIGHTS[0],[0;5],[false;5]).ln(),5e-5);close(masses[1],0.0,3e-6);
+            close(host(&joined.slot_view(0,0..1).log_evidence(&empty))[0],masses[0],1e-6);
+            let detached=joined.detach();
+            assert!(!detached.log_evidence(&CircuitEvidence::empty(2,1,&device)).is_tracked());
+            assert_eq!(host(&detached.log_evidence(&CircuitEvidence::empty(2,1,&device))),masses);
+        }
+
+        #[test]
+        fn joint_circuit_weighted_all_one_evidence_matches_unweighted_values_and_gradients_cpu() {
+            let device=Device::ndarray().autodiff();
+            let snapshot=|weighted:bool,known:[bool;5],objective:usize| {
+                let model=make_model(&parameters(),&device);let (_,context,inputs)=fixture_with_inputs(&model,&device);
+                let supplied=evidence(GOLD[0],known,&device);
+                let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,&model.endpoint_tables(&context),
+                    &Tensor::ones([1,1],&device),&supplied);
+                let call=if weighted {call.weighted(&log_weights([[1.0;3];5],&device))}else{call};
+                let mass=call.log_evidence(&supplied);
+                let (relation,tokens)=call.conditional_log_marginals(&supplied,true);
+                let nll=call.joint_event_nll(&event(&GOLD,[true;5],&device),&supplied);
+                let mut values=host(&mass);values.extend(host(&relation));
+                for token in &tokens {values.extend(host(token));}
+                values.extend(host(&nll));
+                let objective=match objective {
+                    0=>mass.sum(),
+                    1=>tokens.into_iter().fold(relation.sum(),|sum,token|sum+token.sum()),
+                    2=>nll.sum(),
+                    _=>unreachable!(),
+                };
+                let gradients=objective.backward();
+                let grad1=|value:&Tensor<1>|value.grad(&gradients).map(|gradient|host(&gradient))
+                    .unwrap_or_else(||vec![0.0;value.dims().iter().product()]);
+                let grad2=|value:&Tensor<2>|value.grad(&gradients).map(|gradient|host(&gradient))
+                    .unwrap_or_else(||vec![0.0;value.dims().iter().product()]);
+                let grad3=|value:&Tensor<3>|value.grad(&gradients).map(|gradient|host(&gradient))
+                    .unwrap_or_else(||vec![0.0;value.dims().iter().product()]);
+                let mut adjoints=grad2(&model.relation_table.val());
+                for endpoint in &model.endpoints {adjoints.extend(grad2(&endpoint.weight.val()));}
+                adjoints.extend(grad1(&model.initial_logits.val()));adjoints.extend(grad2(&model.transition_logits.val()));
+                for gate in &model.gates {
+                    adjoints.extend(grad2(&gate.weight.val()));adjoints.extend(grad1(&gate.bias.as_ref().unwrap().val()));
+                }
+                adjoints.extend(grad3(&inputs.hidden));adjoints.extend(grad3(&inputs.relation));
+                for token in &inputs.tokens {adjoints.extend(grad3(token));}
+                adjoints.extend(grad3(&context.values));
+                (values,adjoints)
+            };
+            for known in [[false;5],[false,true,false,false,false],[true;5]] {for objective in 0..3 {
+                let plain=snapshot(false,known,objective);let weighted=snapshot(true,known,objective);
+                for (actual,expected) in weighted.0.into_iter().zip(plain.0) {close(actual,expected,3e-6);}
+                assert_eq!(weighted.1.len(),plain.1.len());
+                for (actual,expected) in weighted.1.into_iter().zip(plain.1) {close(actual,expected,3e-6);}
+            }}
+        }
+
+        #[test]
+        fn joint_circuit_weighted_evidence_gradients_match_fp64_finite_differences_cpu() {
+            let device=Device::ndarray().autodiff();let theta=parameters();
+            let alternatives=[[0,1,0,1,2],[2,2,1,0,2]];let known=[false,true,false,false,false];let values=[0,1,0,0,0];
+            for weights in [WEIGHTS[0],WEIGHTS[1]] {
+                let objective=|dense:Dense|dense.weighted_event_nll(weights,&alternatives,[true;5],values,known);
+                let model=make_model(&theta,&device);let (_,context,inputs)=fixture_with_inputs(&model,&device);
+                let supplied=evidence(values,known,&device);
+                let evidence_weights=log_weights(weights,&device).map(|weight|weight.map(Tensor::require_grad));
+                let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,&model.endpoint_tables(&context),
+                    &Tensor::ones([1,1],&device),&supplied).weighted(&evidence_weights);
+                let gradients=call.joint_nll_from_call(&event(&alternatives,[true;5],&device),&supplied).0.backward();
+                let actual=host(&model.relation_table.val().grad(&gradients).unwrap());
+                for index in 0..6 {
+                    let mut plus=theta.clone();plus[index]+=1e-5;let mut minus=theta.clone();minus[index]-=1e-5;
+                    close(actual[index],(objective(Dense::new(&plus))-objective(Dense::new(&minus)))/2e-5,8e-5);
+                }
+                for field in 0..5 {
+                    let input=if field==0 {&inputs.relation}else{&inputs.tokens[field-1]};
+                    let actual=input.grad(&gradients).map(|gradient|host(&gradient)).unwrap_or_else(||vec![0.0;3]);
+                    let weight_gradient=host(&evidence_weights[field].as_ref().unwrap().grad(&gradients).unwrap());
+                    for index in 0..3 {
+                        let expected=if known[field] {0.0}else {
+                            let mut plus=LOGITS;plus[field][index]+=1e-5;let mut minus=LOGITS;minus[field][index]-=1e-5;
+                            (objective(Dense::with_inputs(&theta,HIDDEN,SOURCE,plus))-objective(Dense::with_inputs(&theta,HIDDEN,SOURCE,minus)))/2e-5
+                        };
+                        close(actual[index],expected,if known[field] {0.0}else{8e-5});
+                        let mut plus=weights;plus[field][index]*=(1e-5f64).exp();
+                        let mut minus=weights;minus[field][index]*=(-1e-5f64).exp();
+                        let expected=(Dense::new(&theta).weighted_event_nll(plus,&alternatives,[true;5],values,known)
+                            -Dense::new(&theta).weighted_event_nll(minus,&alternatives,[true;5],values,known))/2e-5;
+                        close(weight_gradient[index],expected,8e-5);
+                    }
+                }
+                // Rebuilding an observed-field gradient mask must retain its value evidence.
+                let marginal=call.conditional_log_marginals(&supplied,true).0;
+                for (actual,expected) in host(&marginal).into_iter().zip(Dense::new(&theta).weighted_marginal(weights,0,values,known,true)) {
+                    close(actual,expected,5e-5);
+                }
+            }
+        }
+
+        #[test]
+        fn joint_circuit_weighted_stratified_batched_triplets_match_fp64_chain_draws_cpu() {
+            let device=Device::ndarray().autodiff();let theta=parameters();let model=make_model(&theta,&device);
+            let (call,context,inputs)=fixture_with_inputs(&model,&device);let dense=Dense::new(&theta);
+            let values=[1,1,0,1,2];let base=[0.95,0.8,0.5,0.2,0.0];
+            for weights in WEIGHTS {for known in [[false;5],[false,true,false,false,false],[false,true,true,true,true],[true;5]] {
+                let call=call.weighted(&log_weights(weights,&device));let supplied=evidence(values,known,&device);
+                for samples in [1,2,4,7] {
+                    let draws=call.sample_stratified(&supplied,&tensor(&base,[1,1,5],&device),samples);
+                    assert_eq!(draws.values.dims(),[1,1,samples,5]);assert_eq!(draws.valid.dims(),[1,1,samples]);
+                    assert_eq!(draws.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![true;samples]);
+                    let actual=host_int(&draws.values);
+                    for sample in 0..samples {
+                        let mut expected=values;let mut fixed=known;
+                        let shifted=std::array::from_fn::<_,5,_>(|field| {
+                            let value=base[field] as f32+(sample as f64/samples as f64) as f32;(value-value.floor()) as f64
+                        });
+                        for field in 0..5 {if !fixed[field] {
+                            expected[field]=inverse_cdf(&dense.weighted_marginal(weights,field,expected,fixed,false),shifted[field]);fixed[field]=true;
+                        }}
+                        assert_eq!(&actual[sample*5..sample*5+5],&expected.map(|value|value as i64));
+                        let direct=call.prepared_decisions(&supplied).sample(&boolean(vec![true;5],[1,1,5],&device),
+                            &tensor(&shifted,[1,1,5],&device));
+                        assert_eq!(&actual[sample*5..sample*5+5],host_int(&direct.values).as_slice());
+                    }
+                }
+            }}
+            // Exercise the B,Q,M ordering and padded rows without duplicating source tables per draw.
+            let plan=SlotPlan::queries(&DocumentLayout::packed(vec![vec![2]],2),&[vec![2]]).unwrap();
+            let context=context.for_plan(&plan).unwrap();
+            let repeat=|value:Tensor<3>|Tensor::cat(vec![value.clone(),value],1);
+            let supplied=CircuitEvidence::empty(1,2,&device);
+            let row=model.call(repeat(inputs.hidden),repeat(inputs.relation),&inputs.tokens.map(repeat),
+                &model.endpoint_tables(&context),&Tensor::ones([1,2],&device),&supplied);
+            let mut packed=CircuitCall::cat_rows(&[row.clone(),row]);
+            packed.missing=boolean(vec![false,false,false,true],[2,2,1],&device);
+            let supplied=CircuitEvidence::empty(2,2,&device);
+            let base=tensor(&[0.05,0.2,0.4,0.6,0.8,0.15,0.3,0.5,0.7,0.9,0.25,0.4,0.6,0.8,0.0,0.35,0.5,0.7,0.9,0.1],[2,2,5],&device);
+            let draws=packed.sample_stratified(&supplied,&base,4);let actual=host_int(&draws.values);
+            assert_eq!(draws.valid.to_data().try_to_vec_as::<bool>().unwrap(),[vec![true;12],vec![false;4]].concat());
+            for row in 0..2 {for query in 0..2 {for sample in 0..4 {
+                if row==1&&query==1 {continue;}
+                let view=packed.slot_view(row,query..query+1);let shifted=base.clone().slice([row..row+1,query..query+1,0..5]).add_scalar(sample as f64/4.0);
+                let shifted=shifted.clone()-shifted.floor();
+                let direct=view.prepared_decisions(&CircuitEvidence::empty(1,1,&device))
+                    .sample(&boolean(vec![true;5],[1,1,5],&device),&shifted);
+                let start=((row*2+query)*4+sample)*5;
+                assert_eq!(&actual[start..start+5],host_int(&direct.values).as_slice());
+            }}}
+            let empty=packed.slot_view(0,0..0);
+            let draws=empty.sample_stratified(&CircuitEvidence::empty(1,0,&device),&Tensor::zeros([1,0,5],&device),3);
+            assert_eq!(draws.values.dims(),[1,0,3,5]);assert_eq!(draws.valid.dims(),[1,0,3]);
+        }
     }
 }
