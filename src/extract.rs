@@ -143,6 +143,7 @@ impl Extractor {
         let input_ids=Tensor::<2,Int>::from_data(TensorData::new(frozen_ids.iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),&self.device);
         let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
         let encoded=self.model.encode(&input_ids,&layout);
+        let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
         let q=TripletDenoiserConfig::query_count(t);
         let plan=SlotPlan::queries(&layout.host,&[vec![q]]).map_err(|e|ExtractError::Output(e.to_string()))?;
         let slots=plan.tensors(&self.device);
@@ -152,7 +153,9 @@ impl Extractor {
         let supplied=provided.map(|entities|supplied_span_coordinates(&context,entities)).transpose()?;
         let schema=crate::schema_domain::schema_domain(&self.config,Some(output_schema)).map_err(ExtractError::Output)?;
         let domains=crate::schema_domain::relation_domains(&self.config,&plan,&[(0,0,schema.id())],&self.device).map_err(ExtractError::Output)?;
-        let cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
+        let mut cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
+        cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
+        cache.span_prior=Some((self.model.mention_head.clone(),prior.cache));
         let mut episode=self.model.denoiser.initial_state(&plan,self.config.no_relation_label());
         let mut identity=id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(schema.id().as_bytes());
         let identity=sha256(&identity);let document_key=u64::from_le_bytes(identity[..8].try_into().expect("eight hash bytes"));
