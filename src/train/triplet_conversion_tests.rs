@@ -185,6 +185,8 @@ fn conversion_profile_is_source_exact_without_model_allocation_cpu() {
     assert_eq!(converted.train.optimizer.learning_rate, options.learning_rate);
     assert_eq!(converted.train.optimizer.warmup_steps, options.warmup_steps);
     assert_eq!(converted.span_prior.max_width as u64, raw["mention_head"]["max_width"].as_u64().unwrap());
+    assert!(converted.encoder.max_tokens > 512, "fixture must exercise documents longer than the old training default");
+    assert_eq!(converted.train.max_document_tokens, converted.encoder.max_tokens, "imported training must accept every document the encoder accepts");
     assert_eq!(source_query_count(&raw, 12), 64); assert_eq!(source_query_count(&raw, 512), 177);
     let mut wrong = options.clone(); wrong.learning_rate *= 2.0; assert!(config_from_v10(&raw, &wrong).is_err());
     let mut wrong = options.clone(); wrong.warmup_steps += 1; assert!(config_from_v10(&raw, &wrong).is_err());

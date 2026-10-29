@@ -36,6 +36,7 @@ pub fn config_from_v10(value:&Value,options:&ProductionOptions)->Result<Relation
         return Err("one-time import options must retain the exact source optimizer profile".into());
     }
     config.train.freeze_encoder=options.freeze_encoder;config.train.uniform_remask_steps=options.uniform_remask_steps;
+    config.train.max_document_tokens=config.encoder.max_tokens;
     config.train.model_seed=options.seed;config.train.sampling_seed=options.seed;
     config.validate().map_err(|e|e.to_string())?;Ok(config)
 }

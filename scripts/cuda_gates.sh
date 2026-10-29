@@ -5,7 +5,7 @@ set -euo pipefail
 : "${DRE_GPU_WINDOW:?Set DRE_GPU_WINDOW=1 only after the coordinator releases the DGX GPU}"
 [[ "$DRE_GPU_WINDOW" == 1 ]] || { echo 'GPU window is not open' >&2; exit 2; }
 : "${DRE_V10_BUNDLE:?Set the immutable frozen step-9646 v10 source bundle path}"
-export DRE_TEST_GPU=1 BURN_DEVICE=cuda
+export DRE_TEST_GPU=1 BURN_DEVICE=cuda DRE_V10_BUNDLE
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-/home/christos/build-targets/diffusion-relation-extractor}"
 # One compilation batch, then serialized exact-name test invocations. No full suites.
 cargo test --features cuda -p dre-relations -p diffusion-relation-extractor --lib --no-run
