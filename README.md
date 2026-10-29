@@ -1,36 +1,34 @@
 # Whole-triplet diffusion relation extraction
 
-The production extractor keeps the source encoder and predicts a set of complete grounded triplets. There is one extraction head and one weighted Codpula circuit. The architecture and acceptance contract are in [the approved design](docs/triplet_diffusion_design.md).
+The production extractor keeps the source encoder and predicts complete grounded triplets. There is one head and one weighted Codpula circuit, not a selectable historical model. The architecture and all acceptance gates are in [the approved design](docs/triplet_diffusion_design.md).
 
-## Model and source contract
+## Source and model contract
 
-A latent slot is `(subject raw span, relation, object raw span)` or `EMPTY`. EMPTY is the event `R=NO_RELATION`, with endpoints marginalized. Positive relations with incoherent endpoints are invalid proposals, not EMPTY labels.
+A latent slot is `(subject raw span, relation, object raw span)` or EMPTY. EMPTY is `R=NO_RELATION` with endpoint/byte fields marginalized. Positive relations with incoherent endpoints are invalid proposals, never fabricated EMPTY labels.
 
-The head runs ten actual rounds. Capacity is `next_power_of_two(max(256, ceil(T/2)))` per document, chosen from source length alone. Every round scores the schema's relation labels and four endpoint tokens over the entire source, with conditional legal UTF-8 byte offsets. Source bytes, token IDs, packed-document boundaries and supplied observations are immutable.
+Capacity is `next_power_of_two(max(256, ceil(T/2)))` per document, chosen from source length alone. Ten actual rounds score schema labels, four endpoint tokens over the entire source, and conditional legal UTF-8 byte offsets. Source bytes, token IDs, packed-document boundaries and supplied observations remain immutable. The retained H2 span encoder supplies all-source start/end priors; it has no decoder, admission threshold or inventory output.
 
-Each round draws sixteen exact joint document assignments: one shared document latent Z16 and slot-local paths conditional on it. It scores complete raw-tuple union events, deduplicates sampled tuple identities and retains at most eight candidates per slot. Their original event probabilities, normalized retained weights, retained mass and explicitly retained-list entropy feed the next round. This list is feedback, never an output-support restriction. The source domain remains available even when every retained candidate is wrong.
+Each round draws sixteen exact joint document assignments through shared Z16. It scores complete raw-tuple union events, deduplicates identities and retains at most eight candidates per slot. Original event probabilities, normalized retained weights, retained mass and explicitly retained-list entropy feed the next call. This list is feedback, not a restriction of circuit support: missing gold values retain positive likelihood and a route to re-enter.
 
-Predicted likelihood factors have a positive floor of 0.05. Byte likelihoods are factored into token evidence and exact conditional byte draws; no source-token × byte-offset × latent-state Cartesian tensor is created. Neural feedback uses a nonlinear subject/relation/object/context encoder, weighted aggregation in bounded tiles, learned entropy/mass confidence and spherical interpolation. Current feedback is detached between rounds; old round graphs are not stored as recurrent state.
+Predicted likelihoods have a 0.05 floor. Byte likelihoods are factored into token evidence and exact conditional byte draws, without a source × byte × state Cartesian tensor. A nonlinear joint tuple encoder, learned entropy/mass confidence and spherical interpolation provide neural feedback in bounded tiles. Latest feedback is detached; no old round graph is retained as persistent state.
 
-A whole-slot unary fixed-cardinality remask sampler uses the ten-round cosine counts, with a 0.1 uniform / 0.9 learned mixture after warm start. Remasking hides the whole provisional hard tuple while retaining its soft candidates. No slot retires early.
+The unary fixed-cardinality remask sampler uses the ten-round cosine counts, then a 0.1 uniform / 0.9 learned mixture after warm start. Remasking hides the whole provisional hard tuple but retains its soft candidates. Slots never retire early.
 
 ### Supplied spans
 
-Provided-entity evaluation uses the same slots and ten-round rollout. Exact supplied spans constrain each positive endpoint jointly through a sparse span factor inside the same circuit, before normalization, sampling and event likelihood. Independent endpoint masks or post-hoc discard are not equivalent. EMPTY remains unconstrained on endpoints; an empty supplied inventory admits only EMPTY. No entity-pair expansion is performed.
+Provided-entity evaluation uses the same slots and rollout. Exact supplied spans constrain each positive endpoint jointly through a sparse factor inside the circuit, before normalization, sampling and likelihood. Independent endpoint masks and post-hoc discard are not equivalent. EMPTY remains unconstrained on endpoints, and an empty supplied inventory admits only EMPTY. No entity-pair expansion occurs.
 
 ### Terminal output
 
-Only the final joint assignment determines output. Exact triplets are deduplicated first. The endpoint mention inventory is then derived from surviving grounded facts, without an entity-count cap. Tiled SameEntity and Duplicate scoring can group endpoint aliases and choose equivalent representatives; it cannot rewrite a fact's selected exact spans or invent another relation query. Isolated entities are not emitted by this head.
-
-Public evidence is tuple-conditioned. Raw complete-event probability is a model score, not calibrated correctness. Mandatory ontology projection and visible hard-repair reports remain supported.
+Only the final joint assignment determines output. Exact triplets are deduplicated, then their endpoint mentions derive the entity inventory without an entity-count cap. Tiled SameEntity/Duplicate scoring can group aliases and select equivalent representatives; it cannot rewrite selected exact fact spans or launch another relation pass. Isolated entities are not emitted. Public evidence is tuple-conditioned, complete-event probability is a raw model score rather than calibrated correctness, and mandatory ontology repairs are reported.
 
 ## Training
 
-The production objective establishes one detached complete-event Hungarian match on the first round and retains it through the episode. All ten rounds train full-domain gold-event likelihood under the model's own previous feedback. Raw alias alternatives are coherent unions, with duplicate raw events removed. Unknown source annotations remain unconstrained; only source-known negatives supervise unmatched EMPTY slots. Capacity overflow is an error, not a reason to remove positives from a denominator.
+An initial detached complete-event Hungarian match remains fixed through the episode. All ten rounds train full-domain document gold-event likelihood under the model's own previous wrong feedback. Coherent raw alias alternatives are unions without duplicate raw events. Unknown annotations remain unconstrained; only source-known negatives supervise unmatched EMPTY slots. Capacity overflow is an error, not a denominator adjustment.
 
-Additional source-known losses cover full-source spans/tuple scores, evidence, terminal aliases/duplicates and learned remasking. Remask rank labels come only from actually evaluated equal-work branches with shared indexed random identities. Training initially freezes the encoder and uses uniform corruption; native validation does not train the selector.
+Source-known auxiliaries cover full-source spans/tuple scores, evidence, terminal aliases/duplicates and remasking. Remask rank labels come only from evaluated equal-work branches with shared indexed random identities. Warm start freezes the encoder and uses uniform corruption; native validation never trains the selector.
 
-Detached recurrence allows round-local backward and one optimizer update per logical batch. With an unfrozen encoder, per-round source-output adjoints are accumulated and backpropagated through the encoder once. CPU tests contain the retained-all-round comparison; production GPU memory and latency must be measured separately.
+Round-local backward accumulates gradients for one optimizer update per logical batch. When the encoder is unfrozen, detached per-round source-output adjoints are summed and backpropagated through the encoder once. Source-only prior projections use the same cached-output/adjoint discipline. A retained-all-round CPU oracle checks this lifetime transformation separately from production GPU memory measurements.
 
 ## Commands
 
@@ -41,34 +39,34 @@ cargo run --release --bin extract -- --bundle runs/triplet/latest --schema redfm
 cargo run --release --bin extract -- --bundle runs/triplet/latest --schema redfm --entities mentions.json --input document.txt
 ```
 
-`mentions.json` contains exact document-local raw byte intervals:
+The extraction input is raw UTF-8 from a file or stdin. `mentions.json` uses document-local raw byte intervals:
 
 ```json
 {"entities":[{"id":"e1","mentions":[{"start_byte":0,"end_byte":5}]}]}
 ```
 
-An explicit schema is required unless the bundle records a default. Extraction can read UTF-8 from stdin. Public source strings are slices of the original bytes; nothing is generated from the tokenizer vocabulary.
+A schema is required unless the bundle records a default. Every public surface is a slice of the original source; nothing is generated from the vocabulary.
 
 ### Checkpoint boundary
 
-Native bundles use a new whole-triplet identity and reject historical heads. A one-time explicit v10 import checks every tensor name, shape and dtype, preserving encoder/source-head weights and the exact transferred parameter optimizer state. A checksummed `tensor_transfer.json` lists reused, new and dropped tensors and clocks. New residual outputs start at zero; fixed distinct non-centred document codes allow coupling gradients to distinguish Z branches. Import starts a separate experiment, not a transparent historical-head resume.
+Native bundles use the whole-triplet identity and reject historical extraction heads. Explicit v10 import checks every tensor name, shape and dtype. A checksummed `tensor_transfer.json` lists reused, new and dropped tensors and optimizer clocks. Exact reused encoder/source/prior tensors retain their state; new tensors start fresh. Zero residual outputs preserve imported behavior, while fixed distinct non-centred document codes permit symmetry-breaking coupling gradients.
 
 ```sh
 cargo run --release --bin import_triplet -- --source IMMUTABLE_V10_BUNDLE --config OPTIONS.json
 ```
 
-The immutable pre-cutover model and frozen measurements remain in jj history. The approved design records the original source commit, frozen checkpoint hashes and measurement report identities. There is no dormant historical model switch in the current tree.
+The destination must not exist. Import starts a separate experiment rather than a transparent old-head resume. The immutable restore lineage and frozen checkpoint/measurement identities are recorded in the approved design and jj history, not dormant source branches.
 
 ## Verification and GPU discipline
 
-Targeted CPU gates cover feedback/evidence math, UTF-8 grounding, SLERP edge cases and gradients, matching, Q256 remask cardinality, circuit FP64 parity, exact raw-event unions, supplied inventories, migration manifests, terminal projection, gradient lifetime and a tiny update/extraction episode. The learned-use gate freezes neural features and perturbs only another slot's circuit evidence, measuring relation TV/KL and root-posterior changes against zero-coupling ablation.
+Targeted CPU gates cover feedback/evidence, UTF-8 grounding, SLERP values/gradients, matching, Q256 remask cardinality, FP64 circuit parity, raw-event unions, supplied inventories, migration manifests, terminal output, bounded gradients and a tiny update/extraction episode. The learned-use gate freezes neural features and perturbs only another slot's circuit evidence, reporting relation TV/KL and root-posterior change against zero-coupling ablation.
 
-GPU measurements are separate acceptance gates, not implied by CPU correctness. The DGX GPU may be used only in an explicitly released window; never run beside live training. Local display-GPU fixtures must remain small and serialized with `flock /tmp/delta-block-lm-gpu.lock`. Required production-shape probes are B4/T512/Q256/K64/k8/M16/Z16/ten rounds, cold and warm inference and training, live/backing/reserved memory, longer buckets and 2Q-endpoint terminal stress cases. The hard allocator/reserve limits are 80,000,000,000 and 27,000,000,000 bytes.
+GPU correctness, trained quality, latency and peak memory are separate acceptance gates. The DGX GPU requires an explicitly released window and must never run beside live training. Local display-GPU fixtures stay small and serialized with `flock /tmp/delta-block-lm-gpu.lock`. Production probes are B4/T512/Q256/K64/k8/M16/Z16/ten rounds, cold/warm inference and training, live/backing/reserved peaks, longer buckets and 2Q-endpoint terminal stress. Hard allocator/reserve limits are 80,000,000,000 and 27,000,000,000 bytes.
 
-No numerical extraction-quality improvement or GPU memory/latency claim follows from the architecture change alone. The frozen continuation reports in `docs/benchmarks/triplet_*.json` describe the historical head, not the replacement.
+No extraction-quality gain or GPU performance claim follows from the architecture alone. Historical frozen continuation reports under `docs/benchmarks/triplet_*.json` describe the old head, not this replacement.
 
-## Source and encoder references
+## References
 
-- [Relation data](docs/relations_data.md), [source provenance](docs/data_sources.md), [manifest](docs/data_manifest.md)
+- [Current specification](docs/SPEC.md), [relation data](docs/relations_data.md), [source provenance](docs/data_sources.md), [data manifest](docs/data_manifest.md)
 - [Tokenizer corpus](docs/tokenizer_corpus.md)
-- [Kron-HOLA](docs/references/kron_hola.md), [Lngram](docs/references/lngram.md), [local attention](docs/references/local_attention.md), [relay attention](docs/references/relay_attention.md), [OHC](docs/references/ohc.md), [wavelet](docs/references/wavelet.md)
+- Encoder components: [Kron-HOLA](docs/references/kron_hola.md), [Lngram](docs/references/lngram.md), [local attention](docs/references/local_attention.md), [relay attention](docs/references/relay_attention.md), [OHC](docs/references/ohc.md), [wavelet](docs/references/wavelet.md)

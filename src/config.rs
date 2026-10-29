@@ -100,6 +100,8 @@ pub struct TrainConfig {
 #[derive(Config,Debug)]
 pub struct RelationExtractorConfig {
     pub text:TextConfig,pub ontology:OntologyConfig,pub encoder:EncoderConfig,pub denoiser:TripletDenoiserConfig,pub train:TrainConfig,
+    #[config(default = "dre_relations::span_prior::SpanPriorConfig::new(28)")]
+    pub span_prior:dre_relations::span_prior::SpanPriorConfig,
     #[config(default = "GuidanceConfig::new()")]pub guidance:GuidanceConfig,
     #[config(default = "TRIPLET_MODEL.to_string()")]pub model:String,
     #[config(default = "LEARNED_OUTPUT_POLICY.to_string()")]pub learned_output_policy:String,
@@ -141,6 +143,7 @@ impl RelationExtractorConfig {
         self.ontology.ontology().map_err(|e|ConfigError::Ontology(e.to_string()))?;
         if self.denoiser.labels!=self.ontology.labels.len(){return Err(ConfigError::Mismatch{what:"relation labels",expected:self.ontology.labels.len(),found:self.denoiser.labels});}
         if self.denoiser.hidden!=self.encoder.embedding.d_model{return Err(ConfigError::Mismatch{what:"denoiser width",expected:self.encoder.embedding.d_model,found:self.denoiser.hidden});}
+        if self.span_prior.source_hidden!=self.denoiser.hidden{return Err(ConfigError::Mismatch{what:"span prior width",expected:self.denoiser.hidden,found:self.span_prior.source_hidden});}
         if self.text.vocab_size!=self.encoder.embedding.vocab_size{return Err(ConfigError::Mismatch{what:"tokenizer vocabulary",expected:self.text.vocab_size,found:self.encoder.embedding.vocab_size});}
         if self.model!=TRIPLET_MODEL||self.learned_output_policy!=LEARNED_OUTPUT_POLICY||self.mixer_policy!=MIXER_POLICY{return Err(ConfigError::Train("unsupported model identity".into()));}
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}

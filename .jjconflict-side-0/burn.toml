@@ -1,4 +1,0 @@
-# Avoid repeated independent-block graph searches during joint-boundary autodiff.
-# Tensor operations, full-document reads and FP32 arithmetic remain unchanged.
-[fusion.beam_search]
-max_blocks = 1

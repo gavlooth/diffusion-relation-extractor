@@ -82,6 +82,8 @@ pub struct TripletDenoiser {
 pub struct TripletSourceCache {
     pub early_bank:SourceBank,pub final_bank:SourceBank,
     pub document_values:Tensor<2>,pub document_offsets:Vec<usize>,pub evidence_start_keys:Tensor<3>,pub evidence_end_keys:Tensor<3>,
+    pub token_priors:Option<[Tensor<2>;2]>,
+    pub span_prior:Option<(crate::span_prior::SpanPrior,crate::span_prior::SpanPriorCache)>,
 }
 #[derive(Debug,Clone)]
 pub struct TripletEpisode {
@@ -133,6 +135,7 @@ impl TripletDenoiser {
             document_values,document_offsets,
             evidence_start_keys:self.evidence_start_key.forward(final_.clone()).mask_fill(missing.clone(),0.0),
             evidence_end_keys:self.evidence_end_key.forward(final_).mask_fill(missing,0.0),
+            token_priors:None,span_prior:None,
         }
     }
     pub fn initial_state(&self,plan:&SlotPlan,no_relation:usize)->TripletEpisode {
@@ -143,15 +146,29 @@ impl TripletDenoiser {
             logical_ids:(0..count).map(|owner|plan.slot(owner/plan.slots_per_row(),owner%plan.slots_per_row()).map_or(0,|slot|slot.logical_id)).collect(),field_entropy:vec![[0.0;5];count]}
     }
     /// Features are source-grounded and evaluated only for requested spans; no span Cartesian grid.
-    pub fn span_representations(&self,context:&SourcePointerContext,spans:&[[usize;6]])->Tensor<2> {
+    pub fn span_representations(&self,cache:&TripletSourceCache,context:&SourcePointerContext,spans:&[[usize;6]])->Tensor<2> {
         let h=self.hidden;let device=context.values.device();
         if spans.is_empty(){return Tensor::zeros([0,h],&device);}
         let mut features=Vec::with_capacity(spans.len());
-        for &[row,_query,start,end,start_byte,end_byte] in spans {
+        let shared=cache.span_prior.as_ref().map(|(encoder,source)|{
+            use burn::tensor::IndexingUpdateOp;
+            let mut owners=Vec::new();let mut intervals=Vec::new();
+            for (index,&[row,query,start,end,_,_]) in spans.iter().enumerate() {
+                if start<context.none&&end<context.none {
+                    owners.push(index as i32);
+                    intervals.push(crate::span_prior::SpanInterval {row,document:context.slot_documents[row][query].expect("span in source document"),token_start:start,token_end:end+1});
+                }
+            }
+            let result=Tensor::zeros([spans.len(),h],&device);
+            if owners.is_empty(){result}else{let n=owners.len();result.select_assign(0,int(owners,[n],&device),
+                encoder.span_representations(source,&intervals).expect("validated source spans"),IndexingUpdateOp::Assign)}
+        });
+        for (index,&[row,_query,start,end,start_byte,end_byte]) in spans.iter().enumerate() {
             let a=context.values.clone().slice([row..row+1,start..start+1]).reshape([1,h]);
             let b=context.values.clone().slice([row..row+1,end..end+1]).reshape([1,h]);
             let lo=start.min(end);let hi=start.max(end).min(context.none);
-            let interior=if lo<context.none {context.h_final.clone().slice([row..row+1,lo..hi+1]).mean_dim(1).reshape([1,h])}else{Tensor::zeros([1,h],&device)};
+            let interior=if let Some(shared)=&shared {shared.clone().slice([index..index+1])}
+                else if lo<context.none {context.h_final.clone().slice([row..row+1,lo..hi+1]).mean_dim(1).reshape([1,h])}else{Tensor::zeros([1,h],&device)};
             let geometry=vec![(end as f32-start as f32)/(context.none.max(1) as f32),start_byte as f32,end_byte as f32,
                 (end_byte as f32-start_byte as f32), (start as f32)/(context.none.max(1) as f32),(end as f32)/(context.none.max(1) as f32),
                 (start==end) as u8 as f32,1.0];
@@ -167,7 +184,7 @@ impl TripletDenoiser {
             TripletValue::Fact{relation,..}=>{
                 let spans=[[row,query,candidate.tokens[0],candidate.tokens[1],candidate.byte_offsets[0],candidate.byte_offsets[1]],
                     [row,query,candidate.tokens[2],candidate.tokens[3],candidate.byte_offsets[2],candidate.byte_offsets[3]]];
-                let encoded=self.span_representations(context,&spans);
+                let encoded=self.span_representations(cache,context,&spans);
                 (encoded.clone().slice([0..1]),encoded.slice([1..2]),*relation)
             }
         };
@@ -193,7 +210,7 @@ impl TripletDenoiser {
             empty.push(is_empty);relations.push(relation as i32);source_indices.push((cache.document_offsets[row]+document) as i32);owners.push(owner as i32);
             geometry.extend(candidate.tokens.iter().map(|&x|x as f32/context.none.max(1) as f32).chain(candidate.byte_offsets.iter().map(|&x|x as f32)));
         }
-        let span=self.span_representations(context,&spans).reshape([n,2,h]).mask_fill(boolean(empty,[n,1,1],&device),0.0);
+        let span=self.span_representations(cache,context,&spans).reshape([n,2,h]).mask_fill(boolean(empty,[n,1,1],&device),0.0);
         let subject=span.clone().slice([0..n,0..1]).reshape([n,h]);let object=span.slice([0..n,1..2]).reshape([n,h]);
         let relation=self.relation_labels.val().select(0,int(relations,[n],&device));
         let slot=slots.clone().reshape([batch*queries,h]).select(0,int(owners,[n],&device));
@@ -247,7 +264,11 @@ impl TripletDenoiser {
         let early=Tensor::cat(ranges.iter().map(|range|self.sparse_global_attention_1.forward(query.clone().slice([0..batch,range.clone()]),&cache.early_bank,slots.outside_document(range.clone()))).collect(),1);
         let mixed=self.graph.forward(early,slots).mask_fill(invalid.clone(),0.0);
         let hidden=Tensor::cat(ranges.iter().map(|range|self.head_norm.forward(self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,slots.outside_document(range.clone())))).collect(),1).mask_fill(invalid.clone(),0.0);
-        let pointer=self.pointer_head.features(hidden.clone(),context,0..queries);
+        let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries);
+        if let Some(priors)=&cache.token_priors {
+            for field in 0..4 {pointer.token[field]=(pointer.token[field].clone()+priors[field%2].clone().unsqueeze_dim::<3>(1))
+                .mask_fill(context.outside.clone(),f32::NEG_INFINITY);}
+        }
         let relation_logits=domains.mask_logits(self.relation_head.forward(hidden.clone()));
         let evidence_start=(self.evidence_start_query.forward(hidden.clone()).matmul(cache.evidence_start_keys.clone().swap_dims(1,2))/(h as f64).sqrt()).mask_fill(slots.outside_document(0..queries),f32::NEG_INFINITY).mask_fill(invalid.clone(),0.0);
         let evidence_end=(self.evidence_end_query.forward(hidden.clone()).matmul(cache.evidence_end_keys.clone().swap_dims(1,2))/(h as f64).sqrt()).mask_fill(slots.outside_document(0..queries),f32::NEG_INFINITY).mask_fill(invalid,0.0);

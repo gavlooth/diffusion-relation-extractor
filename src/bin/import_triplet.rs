@@ -19,6 +19,16 @@ fn source_config(value:&Value,options:&ProductionOptions)->Result<RelationExtrac
     config.output_schemas=serde_json::from_value(field("output_schemas")?).map_err(|e|e.to_string())?;
     config.default_output_schema=serde_json::from_value(field("default_output_schema")?).map_err(|e|e.to_string())?;
     config.schema_policy=field("schema_policy")?.as_str().ok_or("source schema policy must be a string")?.to_owned();
+    let mut prior=field("mention_head")?;
+    let prior_fields=prior.as_object_mut().ok_or("source H2 prior config must be present")?;
+    for retired in ["byte_alternatives","rho","score_threshold"] {prior_fields.remove(retired);}
+    config.span_prior=serde_json::from_value(prior).map_err(|e|e.to_string())?;
+    let guidance=&value["guidance"];
+    config.guidance.constraint_specs=serde_json::from_value(guidance["constraint_specs"].clone()).map_err(|e|e.to_string())?;
+    config.guidance.max_component_slots=serde_json::from_value(guidance["max_component_slots"].clone()).map_err(|e|e.to_string())?;
+    config.guidance.max_assignments=serde_json::from_value(guidance["max_assignments"].clone()).map_err(|e|e.to_string())?;
+    config.guidance.max_total_assignments=serde_json::from_value(guidance["max_total_assignments"].clone()).map_err(|e|e.to_string())?;
+    if options.precision!=config.encoder.precision{return Err("import must retain the exact source encoder execution precision".into());}
     let head=&value["denoiser"];
     let integer=|name:&str|head[name].as_u64().and_then(|n|usize::try_from(n).ok()).ok_or_else(||format!("source denoiser {name} must be an integer"));
     config.denoiser.hidden=integer("hidden")?;config.denoiser.heads=integer("heads")?;config.denoiser.head_dim=integer("head_dim")?;
