@@ -76,6 +76,31 @@ impl core::fmt::Debug for Graph {
 static STATE: Mutex<Option<GraphLocator>> = Mutex::new(None);
 
 impl GraphMutexClient {
+    #[cfg(feature = "std")]
+    pub(crate) fn snapshot() -> crate::profile::GraphSnapshot {
+        let (mut snapshot, graphs) = match STATE.lock().as_ref() {
+            Some(state) => (
+                crate::profile::GraphSnapshot {
+                    locator_entries: state.graphs.len(),
+                    origin_key_sets: state.keys.len(),
+                    origin_aliases: state.keys.values().map(HashSet::len).sum(),
+                    ..Default::default()
+                },
+                state.unique_graphs(),
+            ),
+            None => return Default::default(),
+        };
+        snapshot.graphs = graphs.len();
+        for graph in graphs.into_values() {
+            if let Some(state) = graph.state.try_lock() {
+                state.server.snapshot(&mut snapshot);
+            } else {
+                snapshot.busy_graphs += 1;
+            }
+        }
+        snapshot
+    }
+
     /// Collect dropped forward branches, retaining every still-referenced backward graph.
     pub(crate) fn cleanup_dropped_graphs() {
         let graphs = match STATE.lock().as_ref() {
