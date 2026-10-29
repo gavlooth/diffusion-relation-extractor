@@ -539,9 +539,16 @@ denoiser joint out) with joint-aware soft masking.
    ablation. p is an engineering default to tune, not measured. The replayable
    variates use a new stream (10) in `production_refinement_rng.rs`, added when
    the training loop consumes it (step 4). Unknown gold stays fully masked.
-4. **Denoiser input.** Replace `Z`/`rho` and coupling-marginal feedback with state
-   circuit expectations plus per-field `|S|` and an endpoint-token
-   "still allowed" bit. Keep the expectation path differentiable; `S` detached.
+4. **Denoiser input** (done, flag-gated). `AnnotationDenoiserConfig::state_circuit_states`
+   defaults to `None`: model, checkpoint tensors and the posterior-policy hash are
+   unchanged (the null key is omitted from the hash), and native validation rejects
+   `Some` until step 7 defines its policy. When on, `refinement_rollout_window`
+   builds state potentials once per batch from `pairs.pairs` and reads the state
+   every call given supplied/committed hard evidence; S stays full until step 5.
+   An unresolved relation or endpoint input is MASK + its expected embedding under
+   the state; committed and supplied fields stay exact. Training and extraction
+   share this path. The state circuit trains end-to-end through denoiser losses
+   only. `|S|` and "still allowed" input features are deferred until S can narrow.
 5. **Inference loop (≤10 calls, pair-evaluation reserve unchanged).** Each call:
    coupling circuit draws an exact joint sample given `S`; the controller shrinks,
    holds or widens each field's `S` around that sample using the training kernel.

@@ -408,6 +408,9 @@ impl RelationExtractorConfig {
         if self.denoiser.circuit_states != 64 {
             return Err(ConfigError::Train("native circuit requires 64 states".into()));
         }
+        if self.denoiser.state_circuit_states.is_some() {
+            return Err(ConfigError::Train("the state circuit has no native policy version yet (PLAN §0.7 step 7)".into()));
+        }
         if self.denoiser.temperature!=1.0 {
             return Err(ConfigError::Train("native neural-potential decode temperature must be 1".into()));
         }
@@ -716,5 +719,22 @@ mod schema_release_tests {
         let foreign=config.output_schemas.iter().find(|schema|schema.id=="sredfm").unwrap().labels[1].clone();
         config.output_schemas.iter_mut().find(|schema|schema.id=="redfm").unwrap().labels.push(foreign);
         assert!(config.validate().unwrap_err().to_string().contains("foreign label"));
+    }
+
+    #[test]
+    fn state_circuit_is_off_by_default_loads_from_legacy_configs_and_is_not_native_yet() {
+        let config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(),"0".repeat(64),131072),OntologyConfig::synthetic());
+        assert_eq!(config.denoiser.state_circuit_states,None);
+        let mut legacy=serde_json::to_value(&config).unwrap();
+        legacy["denoiser"].as_object_mut().unwrap().remove("state_circuit_states");
+        let restored:RelationExtractorConfig=serde_json::from_value(legacy).unwrap();
+        assert_eq!(restored.denoiser.state_circuit_states,None);
+        restored.validate().unwrap();
+        let hash=crate::eval::calibration::posterior_policy_sha256;
+        assert_eq!(hash(&restored),hash(&config));
+        let mut enabled=config.clone();enabled.denoiser.state_circuit_states=Some(32);
+        assert_ne!(hash(&enabled),hash(&config));
+        assert!(enabled.validate().unwrap_err().to_string().contains("state circuit"));
     }
 }

@@ -300,6 +300,9 @@ impl AnnotationDenoiser {
         let tables=if let Some(tables)=tables {tables}else{local_tables=self.joint_circuit.endpoint_tables(context);&local_tables};
         let supplied=pointers.host_circuit_evidence(context).unwrap_or_else(||pointers.circuit_evidence(&slots.slot_valid));
         let prepared=self.prepare_refinement(pairs,slots,&pointers,schedule.slot_chunk);
+        // Encoder-only state circuit: potentials once per batch, one soft readout per call.
+        let state_potentials=self.state_circuit.as_ref()
+            .map(|state|state.potentials(pairs.pairs.clone(),context,domains,&slots.slot_valid));
         let mut rounds=Vec::with_capacity(window.len());let mut last:Option<PointerStepOutput>=None;let indices:Vec<_>=(0..b*q).collect();
         let mut active=slots.slot_valid.clone();
         let mut executed=vec![0usize;b*q];
@@ -309,7 +312,10 @@ impl AnnotationDenoiser {
             if !active_host.iter().any(|&value|value>0.5) {break;}
             for (index,&value) in active_host.iter().enumerate() {executed[index]+=usize::from(value>0.5);}
             let execution_timer=device.is_autodiff().then(||crate::refinement_action::ExecutionTimer::start(&device));
-            let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,&prepared);
+            let soft_state=state_potentials.as_ref().map(|potentials|crate::state_circuit::StateCircuit::read(potentials,
+                &std::array::from_fn(|_|None),&commit.evidence(&supplied,&slots.slot_valid)));
+            let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,
+                &prepared,soft_state.as_ref());
             if let Some(prior)=prior {for field in 0..4 {
                 let value=prior[field%2].clone().unsqueeze_dim::<3>(1).expand([b,q,slots.tokens+1]);
                 output.pointers.token[field]=(output.pointers.token[field].clone()+value).mask_fill(context.outside.clone(),f32::NEG_INFINITY);

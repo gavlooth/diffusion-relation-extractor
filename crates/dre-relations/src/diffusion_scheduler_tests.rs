@@ -9,11 +9,13 @@ use dre_core::{BatchLayout,DocumentLayout};
 
 struct Fixture {model:AnnotationDenoiser,plan:SlotPlan,slots:SlotTensors,pairs:PairFeatures,
     cache:DocumentCache,context:SourcePointerContext,schedule:DenoiseSchedule}
-fn fixture(device:&Device)->Fixture {
+fn fixture(device:&Device)->Fixture {fixture_with_state(device,None)}
+fn fixture_with_state(device:&Device,state_circuit_states:Option<usize>)->Fixture {
     let layout=DocumentLayout::packed(vec![vec![2,2],vec![1]],4);
     let plan=SlotPlan::queries(&layout,&[vec![1,1],vec![0]]).unwrap();let slots=plan.tensors(device);
     let mut model=AnnotationDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
-        .with_labels(3).with_circuit_states(2).with_refinement_steps(10).with_max_refinement_steps(10).with_slot_chunk(1).init(device);
+        .with_labels(3).with_circuit_states(2).with_refinement_steps(10).with_max_refinement_steps(10).with_slot_chunk(1)
+        .with_state_circuit_states(state_circuit_states).init(device);
     defer_fixture_actions(&mut model,device);
     let source=Tensor::from_data(TensorData::new((0..16).map(|index|(index as f32*0.37).sin()).collect::<Vec<_>>(),[2,4,2]),device);
     let context=SourcePointerContext::new(&plan,source.clone(),&[
@@ -317,3 +319,50 @@ fn shared_endpoint_tables_preserve_multi_document_reordered_row_gradients_cpu() 
 
 #[path="refinement_action_tests.rs"]
 mod learned_actions;
+
+/// Unresolved endpoints add the state-circuit expectation to MASK; committed ones stay exact.
+#[test]
+fn state_circuit_soft_inputs_extend_mask_only_for_unresolved_fields_cpu() {
+    let device=Device::ndarray();let f=fixture_with_state(&device,Some(2));
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let pointers=PointerState::masked(&f.context);let supplied=pointers.circuit_evidence(&f.slots.slot_valid);
+    let mut commit=CommitState::empty(2,2,&device);
+    // Row 0, query 0 commits SS = token 0.
+    commit.known=Tensor::from_data(TensorData::new((0..20).map(|index|index==1).collect::<Vec<_>>(),[2,2,5]),&device);
+    let potentials=f.model.state_circuit.as_ref().unwrap().potentials(f.pairs.pairs.clone(),&f.context,&domains,&f.slots.slot_valid);
+    let readout=crate::state_circuit::StateCircuit::read(&potentials,&std::array::from_fn(|_|None),
+        &commit.evidence(&supplied,&f.slots.slot_valid));
+    let (hard_subject,hard_object)=f.model.pointer_head.fields_committed(&pointers,&f.context,&commit);
+    let (soft_subject,soft_object)=f.model.pointer_head.fields_committed_soft(&pointers,&f.context,&commit,Some(&readout.tokens));
+    let expected=readout.tokens.each_ref().map(|log|host(&log.clone().exp().matmul(f.context.values.clone())));
+    let (hard,soft)=([host(&hard_subject),host(&hard_object)],[host(&soft_subject),host(&soft_object)]);
+    for role in 0..2 {for query in 0..4 {for channel in 0..2 {
+        let index=query*2+channel;
+        let added=(0..2).map(|end|{
+            let field=role*2+end;
+            if query>=2||(field==0&&query==0) {0.0}else{expected[field][index]*0.5}
+        }).sum::<f32>();
+        close(&[soft[role][index]],&[hard[role][index]+added],1e-5);
+    }}}
+    assert!(host(&readout.tokens[0])[0].abs()<1e-6,"committed SS reads as its value");
+}
+
+/// The rollout reads the state each call, and denoiser outputs train the state circuit end to end.
+#[test]
+fn state_circuit_rollout_trains_the_state_circuit_through_denoiser_outputs_cpu() {
+    let device=Device::ndarray().autodiff();let f=fixture_with_state(&device,Some(2));
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let window=RefinementWindow {first_round:0,end_round:3,spans_only:false};
+    let episode=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,
+        window,&uniforms(&device,3),&action_uniforms(&device,3),None,|_|{});
+    let last=episode.output.last.as_ref().expect("executed rounds");
+    let objective=last.annotations.relation.clone().slice([0..1,0..2,0..3]).sum()
+        +last.pointers.token[2].clone().slice([0..1,0..1,0..2]).sum()+last.pointers.token[2].clone().slice([0..1,1..2,2..4]).sum();
+    assert!(host(&objective).iter().all(|value|value.is_finite()));
+    let gradients=objective.backward();
+    let state=f.model.state_circuit.as_ref().unwrap();
+    let nonzero=|values:Vec<f32>|values.iter().all(|value|value.is_finite())&&values.iter().any(|value|value.abs()>1e-9);
+    assert!(nonzero(host(&state.relation_prior.weight.val().grad(&gradients).unwrap())));
+    assert!(nonzero(host(&state.endpoint_queries[0].weight.val().grad(&gradients).unwrap())));
+    assert!(nonzero(host(&state.circuit.transition_logits.val().grad(&gradients).unwrap())));
+}

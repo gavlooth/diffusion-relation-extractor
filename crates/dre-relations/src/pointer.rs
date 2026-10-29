@@ -448,6 +448,14 @@ impl PointerHead {
     /// Exact ordinary value/mask embeddings for hard-visible circuit fields.
     pub fn fields_committed(&self,state:&PointerState,context:&SourcePointerContext,commit:&crate::commitment::CommitState)
         ->(Tensor<3>,Tensor<3>) {
+        self.fields_committed_soft(state,context,commit,None)
+    }
+
+    /// As `fields_committed`; with state-circuit log marginals `[B,M,V]` per endpoint, an
+    /// unresolved field adds its expected source value to the MASK embedding, so MASK still
+    /// marks "not committed" while the expectation carries the joint soft state.
+    pub fn fields_committed_soft(&self,state:&PointerState,context:&SourcePointerContext,
+        commit:&crate::commitment::CommitState,soft:Option<&[Tensor<3>;4]>)->(Tensor<3>,Tensor<3>) {
         if let Some([subject,object])=&state.fixed_fields {return (subject.clone(),object.clone());}
         let [b,m,_]=state.visibility.dims();let h=context.values.dims()[2];
         let fields:[Tensor<3>;4]=std::array::from_fn(|field| {
@@ -464,8 +472,12 @@ impl PointerHead {
             let value=context.values.clone().reshape([b*(context.none+1),h]).select(0,tokens.reshape([b*m])).reshape([b,m,h])
                 .mask_fill(hidden.clone(),0.0)
                 +context.offset_features.clone().select(0,offsets).reshape([b,m,h]).mask_fill(hidden,0.0);
-            self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h])
-                .mask_where(visible.expand([b,m,h]),value).mask_fill(context.query_missing.clone(),0.0)
+            let mask=match soft {
+                Some(soft)=>self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h])
+                    +soft[field].clone().exp().matmul(context.values.clone()),
+                None=>self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h]),
+            };
+            mask.mask_where(visible.expand([b,m,h]),value).mask_fill(context.query_missing.clone(),0.0)
         });
         ((fields[0].clone()+fields[1].clone())*0.5,(fields[2].clone()+fields[3].clone())*0.5)
     }

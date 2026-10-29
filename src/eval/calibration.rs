@@ -16,6 +16,13 @@ pub const CALIBRATION_FORMAT_VERSION:u32=5;
 pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
     sha256_hex(&sha256(&serde_json::to_vec(&posterior_policy(config)).expect("posterior policy serializes")))
 }
+/// The optional state circuit is omitted while off, so existing v9 policy hashes are unchanged.
+fn policy_config(config:&crate::RelationExtractorConfig)->serde_json::Value {
+    let mut value=serde_json::to_value(config).expect("config serializes");
+    if value["denoiser"]["state_circuit_states"].is_null()
+        && let Some(denoiser)=value["denoiser"].as_object_mut() {denoiser.remove("state_circuit_states");}
+    value
+}
 fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
     serde_json::json!({
         "version":14,
@@ -23,7 +30,7 @@ fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {
         "circuit_policy":crate::config::CIRCUIT_POLICY,
         "gdn2":"scaled_normalized_queries_log_decay_intervals",
         "query_graph":"same_document_known_entity_sharing_or_self",
-        "config":config,
+        "config":policy_config(config),
         "schema":"explicit_requested_domain_before_normalization_targets_sampling_and_output",
         "proposal_identity":"source_schema_exact_subject_object_spans_call_field_episode",
         "mention_selection":"learned_joint_interval_byte_ranking_then_component_utility_and_alias_utility",
