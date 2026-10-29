@@ -17,7 +17,13 @@ use cubecl_environment::backtrace::BackTrace;
 use cubecl_ir::{AdapterLuid, DeviceProperties, Type, features::*};
 use cubecl_server::compiler::CompilationError;
 use cubecl_server::kernel::CompiledKernel;
-use cubecl_spirv::{SpirvCompiler, SpirvKernel};
+use cubecl_spirv::SpirvKernel;
+use cubecl_core::Compiler;
+use rspirv::{
+    binary::Assemble,
+    dr::{Instruction, Module, Operand},
+    spirv::{Decoration, Op},
+};
 use features::ExtendedFeatures;
 use tracel_ash::{
     khr::cooperative_matrix,
@@ -39,6 +45,49 @@ use wgpu::{
 use crate::{HostPtr, WgpuCompiler, WgpuMemory, WgpuServer};
 
 mod features;
+
+/// SPIR-V arithmetic must preserve the evaluation order required by compensated
+/// FP32 sums. Vulkan otherwise permits reassociating `(a + b) - a` into `b`,
+/// even though CubeCL's default floating-point mode did not request fast math.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SpirvCompiler;
+
+impl Compiler for SpirvCompiler {
+    type Representation = SpirvKernel;
+    type CompilationOptions = WgpuCompilationOptions;
+
+    fn compile(&mut self, definition: KernelDefinition, options: &WgpuCompilationOptions)
+        -> Result<SpirvKernel, CompilationError> {
+        let mut kernel = cubecl_spirv::SpirvCompiler.compile(definition, options)?;
+        let module = std::sync::Arc::get_mut(kernel.module.as_mut().expect("fresh SPIR-V module"))
+            .expect("fresh SPIR-V module is uniquely owned");
+        preserve_float_evaluation_order(module);
+        kernel.assembled_module = module.assemble();
+        Ok(kernel)
+    }
+
+    fn buffer_io(kernel: &SpirvKernel) -> Option<Vec<cubecl_server::kernel::BufferIOAttr>> {
+        cubecl_spirv::SpirvCompiler::buffer_io(kernel)
+    }
+
+    fn extension(&self) -> &'static str { "spv" }
+    fn lang_tag(&self) -> &'static str { "spirv" }
+}
+
+fn preserve_float_evaluation_order(module: &mut Module) {
+    for function in &module.functions {
+        for block in &function.blocks {
+            for instruction in &block.instructions {
+                if matches!(instruction.class.opcode, Op::FAdd | Op::FSub | Op::FMul) {
+                    module.annotations.push(Instruction::new(Op::Decorate, None, None, vec![
+                        Operand::IdRef(instruction.result_id.expect("float arithmetic has a result")),
+                        Operand::Decoration(Decoration::NoContraction),
+                    ]));
+                }
+            }
+        }
+    }
+}
 
 pub type VkSpirvCompiler = SpirvCompiler;
 

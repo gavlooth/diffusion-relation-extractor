@@ -65,6 +65,7 @@ spirv = [
     "ash",
     "tracel-ash",
     "cubecl-common/hash",
+    "dep:rspirv",
 ]
 std = [
     "cubecl-server/std",
@@ -219,6 +220,11 @@ default-features = false
 [dependencies.pliron]
 version = "0.19"
 default-features = false
+
+[dependencies.rspirv]
+version = "0.16.0"
+package = "tracel-rspirv"
+optional = true
 
 [dependencies.sanitize-filename]
 version = "0.6"
