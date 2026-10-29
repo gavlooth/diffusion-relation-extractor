@@ -285,8 +285,13 @@ struct Leaf {
     normalizer_maximum: Tensor<3>,
     /// Shifted log-sum in forward values; carries the full denominator adjoint.
     log_normalizer: Tensor<3>,
-    log_total_mass: Tensor<3>,
+    /// Per-state leaf mass of the allowed values, `log Σ_{v∈S} g_z(v)`: zero for an
+    /// unrestricted nonempty leaf, `-∞` for empty support.
+    log_total_mass: LogValue<3>,
     coordinates: Tensor<3, Int>,
+    /// Allowed-value set S. `log_potential` is already `-∞` outside it, while both
+    /// normalizer coordinates stay those of the full leaf, so `g_z` keeps its meaning.
+    allowed: Option<Tensor<3, Bool>>,
 }
 
 impl Leaf {
@@ -300,8 +305,24 @@ impl Leaf {
         let log_potential = logits;
         let (normalizer_maximum, log_normalizer, log_total_mass) =
             local_normalizer(log_potential.clone(), self.table.log_weights.clone());
-        Self { neural_logits: self.neural_logits.clone(), log_potential, table: self.table.clone(),
-            normalizer_maximum, log_normalizer, log_total_mass, coordinates: self.coordinates.clone() }
+        let leaf = Self { neural_logits: self.neural_logits.clone(), log_potential, table: self.table.clone(),
+            normalizer_maximum, log_normalizer, log_total_mass: LogValue::from_tensor(log_total_mass),
+            coordinates: self.coordinates.clone(), allowed: None };
+        match &self.allowed { Some(allowed) => leaf.restrict(allowed.clone()), None => leaf }
+    }
+
+    /// Soft-evidence restriction to S, intersected with any previous restriction.
+    /// Values outside S get zero mass; the local normalizer is unchanged.
+    fn restrict(&self, allowed: Tensor<3, Bool>) -> Self {
+        assert_eq!(allowed.dims(), self.log_potential.dims(), "allowed values match the leaf axis");
+        let allowed = match &self.allowed { Some(previous) => previous.clone().bool_and(allowed), None => allowed };
+        let log_potential = self.log_potential.clone().mask_fill(allowed.clone().bool_not(), f32::NEG_INFINITY);
+        let (maximum, residual, empty) = local_normalizer(log_potential.clone(), self.table.log_weights.clone());
+        // log Z_z(S) - log Z_z in paired coordinates: detached maxima first, then residuals.
+        let log_total_mass = ((LogValue::from_tensor(maximum) - self.normalizer_maximum.clone())
+            + (LogValue::from_tensor(residual) - self.log_normalizer.clone()))
+            .mask_fill(empty.equal_elem(f32::NEG_INFINITY), f32::NEG_INFINITY);
+        Self { log_potential, log_total_mass, allowed: Some(allowed), ..self.clone() }
     }
 }
 
@@ -537,7 +558,8 @@ impl JointCircuit {
             let (normalizer_maximum, log_normalizer, log_total_mass) =
                 local_normalizer(log_potential.clone(), table.log_weights.clone());
             let coordinates=coordinates[field].clone();
-            Leaf { neural_logits, log_potential, table, normalizer_maximum, log_normalizer, log_total_mass, coordinates }
+            Leaf { neural_logits, log_potential, table, normalizer_maximum, log_normalizer,
+                log_total_mass: LogValue::from_tensor(log_total_mass), coordinates, allowed: None }
         });
         CircuitCall { leaves, initial, transitions, transition_normalizers, missing, query_documents: tables.query_documents.clone(),
             document_ranges: tables.document_ranges.clone(), none: tables.none }
@@ -587,7 +609,7 @@ impl CircuitCall {
             let selected = selected
                 - computation(&leaf.log_normalizer, detached).mask_fill(unused.expand(leaf.log_normalizer.dims()), 0.0);
             let selected = selected.mask_fill(outside.bool_and(unknown.clone().bool_not()).expand(leaf.log_normalizer.dims()), f32::NEG_INFINITY)
-                .mask_where(unknown.expand(leaf.log_normalizer.dims()), LogValue::from_tensor(computation(&leaf.log_total_mass, detached)));
+                .mask_where(unknown.expand(leaf.log_normalizer.dims()), leaf.log_total_mass.computation(detached));
             (selected, offset)
         });
         (pairs.each_ref().map(|pair| pair.0.clone()), pairs.each_ref().map(|pair| pair.1.clone()))
@@ -622,9 +644,15 @@ impl CircuitCall {
     fn marginal_leaf(leaf: &Leaf, weights: LogValue<3>, detached: bool) -> Tensor<3> {
         let weights = weights.normalized(2);
         let probability = computation(&leaf.log_potential, detached);
-        normalized_mixture(weights - computation(&leaf.log_normalizer, detached),
+        let mixture = normalized_mixture(weights.clone() - computation(&leaf.log_normalizer, detached),
             computation(&leaf.table.log_weights, detached), probability,
-            computation(&leaf.normalizer_maximum, detached))
+            computation(&leaf.normalizer_maximum, detached));
+        if leaf.allowed.is_none() { return mixture; }
+        // Full-support leaves sum to g_z(S) on S: P(v|S) = Σ_z w_z g_z(v) / Σ_z w_z g_z(S).
+        let mass = (weights + leaf.log_total_mass.computation(detached)).logsumexp(2);
+        let absent = mass.high.clone().equal_elem(f32::NEG_INFINITY);
+        let dims = mixture.dims();
+        (mixture - mass.mask_fill(absent.clone(), 0.0).value()).mask_fill(absent.expand(dims), f32::NEG_INFINITY)
     }
 
 
@@ -705,6 +733,19 @@ impl CircuitCall {
         let mut call = self.clone();
         call.leaves = std::array::from_fn(|field| self.leaves[field].with_gradient_mask(Some(
             evidence.known.clone().slice([0..batch, 0..queries, field..field + 1]))));
+        call
+    }
+
+    /// Restrict fields to allowed-value sets S (`[B,Q,V_f]`, `None` leaves a field
+    /// unrestricted); a second restriction intersects. Hard evidence is the singleton
+    /// case, an all-true set is fully masked, and widening S requires the unrestricted
+    /// call. Every readout of the result conditions on S, including self-excluded
+    /// marginals; the event NLL is `-log P(event | evidence, S)`.
+    pub fn restricted(&self, allowed: &[Option<Tensor<3, Bool>>; CIRCUIT_FIELDS]) -> Self {
+        let mut call = self.clone();
+        for (leaf, allowed) in call.leaves.iter_mut().zip(allowed) {
+            if let Some(allowed) = allowed { *leaf = leaf.restrict(allowed.clone()); }
+        }
         call
     }
 
@@ -833,7 +874,7 @@ impl CircuitCall {
             event_offsets.push((offset - conditioning_offset).reshape([count]).detach());
             (selected-normalizer)
                 .mask_fill(field.outside.clone().expand([count,states]),f32::NEG_INFINITY)
-                .mask_where(field.unknown.clone().expand([count,states]),LogValue::from_tensor(total))
+                .mask_where(field.unknown.clone().expand([count,states]),total)
         });
         let mut forward = self.initial.clone().reshape([batch * queries, states])
             .select(0, gold.query.clone()).reshape([1, count, states]);
@@ -885,7 +926,8 @@ impl CircuitCall {
                     log_total_mass: leaf.log_total_mass.clone().slice([row..row + 1, range.clone()]),
                     table: if field == 0 { leaf.table.clone() } else {
                         LeafTable { log_weights: leaf.table.log_weights.clone().slice([row..row + 1]) }
-                    }, coordinates: leaf.coordinates.clone() }
+                    }, coordinates: leaf.coordinates.clone(),
+                    allowed: leaf.allowed.clone().map(|allowed| allowed.slice([row..row + 1, range.clone()])) }
             }),
             initial: self.initial.clone().slice([row..row + 1, range.clone()]),
             transitions: std::array::from_fn(|edge| self.transitions[edge].clone().slice([row..row + 1, range.clone()])),
@@ -907,12 +949,17 @@ impl CircuitCall {
                 log_potential: Tensor::cat(rows.iter().map(|row| row.leaves[field].log_potential.clone()).collect(), 0),
                 normalizer_maximum: Tensor::cat(rows.iter().map(|row| row.leaves[field].normalizer_maximum.clone()).collect(), 0),
                 log_normalizer: Tensor::cat(rows.iter().map(|row| row.leaves[field].log_normalizer.clone()).collect(), 0),
-                log_total_mass: Tensor::cat(rows.iter().map(|row| row.leaves[field].log_total_mass.clone()).collect(), 0),
+                log_total_mass: LogValue::cat(rows.iter().map(|row| row.leaves[field].log_total_mass.clone()).collect(), 0),
                 table: if field == 0 { rows[0].leaves[field].table.clone() } else {
                     LeafTable {
                         log_weights: Tensor::cat(rows.iter().map(|row| row.leaves[field].table.log_weights.clone()).collect(), 0),
                     }
                 }, coordinates: rows[0].leaves[field].coordinates.clone(),
+                // An unrestricted row allows every value of its leaf axis.
+                allowed: rows.iter().any(|row| row.leaves[field].allowed.is_some()).then(|| Tensor::cat(rows.iter().map(|row| {
+                    let leaf = &row.leaves[field];
+                    leaf.allowed.clone().unwrap_or_else(|| Tensor::<3>::ones(leaf.log_potential.dims(), &leaf.log_potential.device()).equal_elem(1.0))
+                }).collect(), 0)),
             }),
             initial: LogValue::cat(rows.iter().map(|row| row.initial.clone()).collect(), 0),
             transitions: std::array::from_fn(|edge| LogValue::cat(rows.iter().map(|row| row.transitions[edge].clone()).collect(), 0)),
@@ -1609,6 +1656,31 @@ mod tests {
         fn nll(&self) -> f64 {
             self.event_nll(&GOLD, [true; 5], [0; 5], [false, true, false, false, false])
         }
+        fn allowed_mass(&self, allowed: [[bool; 3]; 5], values: [usize; 5], known: [bool; 5]) -> f64 {
+            self.entries.iter().filter(|(candidate, _)| (0..5).all(|field| allowed[field][candidate[field]]
+                && (!known[field] || candidate[field] == values[field]))).map(|(_, probability)| probability).sum()
+        }
+        /// Own-field exclusion drops only its supplied value; S remains conditioning.
+        fn allowed_marginal(&self, allowed: [[bool; 3]; 5], field: usize, values: [usize; 5], known: [bool; 5],
+            exclude_own: bool) -> Vec<f64> {
+            let mut known = known;
+            if exclude_own { known[field] = false; }
+            let denominator = self.allowed_mass(allowed, values, known);
+            (0..3).map(|value| {
+                if denominator == 0.0 || (known[field] && values[field] != value) { return f64::NEG_INFINITY; }
+                let mut candidate = values; candidate[field] = value;
+                let mut selected = known; selected[field] = true;
+                (self.allowed_mass(allowed, candidate, selected) / denominator).ln()
+            }).collect()
+        }
+        fn allowed_event_nll(&self, allowed: [[bool; 3]; 5], alternatives: &[[usize; 5]], supervised: [bool; 5],
+            values: [usize; 5], known: [bool; 5]) -> f64 {
+            let numerator: f64 = self.entries.iter().filter(|(candidate, _)| {
+                (0..5).all(|field| allowed[field][candidate[field]] && (!known[field] || candidate[field] == values[field]))
+                    && alternatives.iter().any(|target| (0..5).all(|field| !supervised[field] || candidate[field] == target[field]))
+            }).map(|(_, probability)| probability).sum();
+            -(numerator / self.allowed_mass(allowed, values, known)).ln()
+        }
     }
 
     fn event(alternatives: &[[usize; 5]], supervised: [bool; 5], device: &Device) -> JointGoldEvents {
@@ -2122,6 +2194,146 @@ mod tests {
     fn joint_circuit_empty_support_invalid_evidence_and_impossible_gold_cpu() {
         impossible_evidence_case(&Device::ndarray().autodiff());
     }
+
+    const SETS: [[[bool; 3]; 5]; 3] = [
+        [[true; 3]; 5],
+        [[true, false, true], [false, true, true], [true, true, false], [true; 3], [false, false, true]],
+        [[false, true, true], [true, true, true], [true, false, true], [false, true, true], [true, true, false]],
+    ];
+    fn allowed(sets: [[bool; 3]; 5], device: &Device) -> [Option<Tensor<3, Bool>>; 5] {
+        std::array::from_fn(|field| Some(boolean(sets[field].to_vec(), [1, 1, 3], device)))
+    }
+
+    fn allowed_values_case(device: &Device) {
+        let theta = parameters();
+        let model = make_model(&theta, device);
+        let (call, _) = fixture(&model, device);
+        let dense = Dense::new(&theta);
+        let values = [1, 1, 0, 1, 2];
+        for sets in SETS {
+            let restricted = call.restricted(&allowed(sets, device));
+            for mask in 0..32 {
+                let known = std::array::from_fn(|field| mask & (1 << field) != 0);
+                let supplied = evidence(values, known, device);
+                close(host(&restricted.log_evidence(&supplied))[0].exp(), dense.allowed_mass(sets, values, known), 3e-5);
+                let prepared = restricted.prepared(&supplied);
+                for exclude in [false, true] {
+                    let (relation, endpoints) = prepared.conditional_log_marginals(exclude);
+                    let logs = [relation, endpoints[0].clone(), endpoints[1].clone(), endpoints[2].clone(), endpoints[3].clone()];
+                    for field in 0..5 {
+                        let actual = host(&logs[field]);
+                        let expected = dense.allowed_marginal(sets, field, values, known, exclude);
+                        for (&actual, &expected) in actual.iter().zip(&expected) { close(actual, expected, 3e-5); }
+                        if expected.iter().any(|value| value.is_finite()) {
+                            close(actual.iter().map(|value| value.exp()).sum(), 1.0, 3e-5);
+                        }
+                    }
+                }
+            }
+        }
+        // Gold events and conditioning inside S; S itself is not a supervised field.
+        let sets = SETS[1];
+        let restricted = call.restricted(&allowed(sets, device));
+        let inside = [[0, 1, 0, 1, 2], [2, 2, 1, 0, 2]];
+        for (alternatives, supervised, known) in [
+            (inside.to_vec(), [true; 5], [false; 5]),
+            (inside.to_vec(), [true; 5], [false, true, false, false, false]),
+            (vec![inside[0]], [true, false, false, true, true], [false; 5]),
+            (vec![[1, 1, 0, 1, 2]], [true; 5], [false; 5]),
+        ] {
+            let expected = dense.allowed_event_nll(sets, &alternatives, supervised, values, known);
+            close(host(&restricted.joint_event_nll(&event(&alternatives, supervised, device),
+                &evidence(values, known, device)))[0], expected, 4e-5);
+        }
+        assert_eq!(host(&restricted.joint_event_nll(&event(&[[1, 1, 0, 1, 2]], [true; 5], device),
+            &CircuitEvidence::empty(1, 1, device)))[0], f64::INFINITY, "gold outside S has zero mass");
+        // A singleton set is hard evidence; nested restrictions intersect.
+        let target = [2, 1, 0, 2, 2];
+        let singleton = std::array::from_fn(|field| std::array::from_fn(|value| value == target[field]));
+        close(host(&call.restricted(&allowed(singleton, device)).log_evidence(&CircuitEvidence::empty(1, 1, device)))[0],
+            host(&call.log_evidence(&evidence(target, [true; 5], device)))[0], 1e-6);
+        let intersection = std::array::from_fn(|field| std::array::from_fn(|value| SETS[1][field][value] && SETS[2][field][value]));
+        let nested = call.restricted(&allowed(SETS[1], device)).restricted(&allowed(SETS[2], device));
+        close(host(&nested.log_evidence(&CircuitEvidence::empty(1, 1, device)))[0].exp(),
+            dense.allowed_mass(intersection, [0; 5], [false; 5]), 3e-5);
+        // Empty S has zero mass and no valid draw.
+        let mut empty = SETS[1]; empty[3] = [false; 3];
+        let impossible = call.restricted(&allowed(empty, device));
+        assert_eq!(host(&impossible.log_evidence(&CircuitEvidence::empty(1, 1, device)))[0], f64::NEG_INFINITY);
+        let draw = impossible.prepared_decisions(&CircuitEvidence::empty(1, 1, device))
+            .sample(&boolean(vec![true; 5], [1, 1, 5], device), &tensor(&[0.5; 5], [1, 1, 5], device));
+        assert_eq!(draw.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![false]);
+        // Exact chain-rule draws stay inside S.
+        let prepared = restricted.prepared_decisions(&CircuitEvidence::empty(1, 1, device));
+        for uniforms in [[0.0, 0.15, 0.33, 0.67, 0.99], [0.95, 0.8, 0.5, 0.2, 0.0], [0.5; 5]] {
+            let sampled = prepared.sample(&boolean(vec![true; 5], [1, 1, 5], device), &tensor(&uniforms, [1, 1, 5], device));
+            assert_eq!(sampled.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true]);
+            let mut expected = [0; 5];
+            let mut fixed = [false; 5];
+            for field in 0..5 {
+                expected[field] = inverse_cdf(&dense.allowed_marginal(sets, field, expected, fixed, false), uniforms[field]);
+                fixed[field] = true;
+            }
+            assert!((0..5).all(|field| sets[field][expected[field]]));
+            assert_eq!(host_int(&sampled.values), expected.map(|value| value as i64));
+        }
+        // Mixed restricted/unrestricted rows survive concatenation and views.
+        let joined = CircuitCall::cat_rows(&[restricted.clone(), call.clone()]);
+        let masses = host(&joined.log_evidence(&CircuitEvidence::empty(2, 1, device)));
+        close(masses[0].exp(), dense.allowed_mass(sets, [0; 5], [false; 5]), 3e-5);
+        close(masses[1], 0.0, 3e-6);
+        close(host(&joined.slot_view(0, 0..1).log_evidence(&CircuitEvidence::empty(1, 1, device)))[0], masses[0], 1e-6);
+    }
+
+    fn allowed_gradients_case(device: &Device) {
+        let theta = parameters();
+        let sets = SETS[1];
+        let alternatives = [[0, 1, 0, 1, 2], [2, 2, 1, 0, 2]];
+        let known = [false, true, false, false, false];
+        let values = [0, 1, 0, 0, 0];
+        let objective = |dense: Dense| dense.allowed_event_nll(sets, &alternatives, [true; 5], values, known);
+        let model = make_model(&theta, device);
+        let (_, context, inputs) = fixture_with_inputs(&model, device);
+        let supplied = evidence(values, known, device);
+        let call = model.call(inputs.hidden.clone(), inputs.relation.clone(), &inputs.tokens,
+            &model.endpoint_tables(&context), &Tensor::ones([1, 1], device), &supplied).restricted(&allowed(sets, device));
+        let gradients = call.joint_nll_from_call(&event(&alternatives, [true; 5], device), &supplied).0.backward();
+        let grad3 = |value: &Tensor<3>| value.grad(&gradients).map(|gradient| host(&gradient))
+            .unwrap_or_else(|| vec![0.0; value.dims().iter().product()]);
+        let actual = host(&model.relation_table.val().grad(&gradients).unwrap());
+        for index in 0..6 {
+            let mut plus = theta.clone(); plus[index] += 1e-5;
+            let mut minus = theta.clone(); minus[index] -= 1e-5;
+            close(actual[index], (objective(Dense::new(&plus)) - objective(Dense::new(&minus))) / 2e-5, 8e-5);
+        }
+        // Values outside S still move the full local normalizer, so their logits keep gradients.
+        for field in 0..5 {
+            let actual = if field == 0 { grad3(&inputs.relation) } else { grad3(&inputs.tokens[field - 1]) };
+            for index in 0..3 {
+                let expected = if known[field] { 0.0 } else {
+                    let mut plus = LOGITS; plus[field][index] += 1e-5;
+                    let mut minus = LOGITS; minus[field][index] -= 1e-5;
+                    (objective(Dense::with_inputs(&theta, HIDDEN, SOURCE, plus))
+                        - objective(Dense::with_inputs(&theta, HIDDEN, SOURCE, minus))) / 2e-5
+                };
+                close(actual[index], expected, if known[field] { 0.0 } else { 8e-5 });
+            }
+        }
+        // Differentiable self-excluded readouts keep S after rebuilding gradient paths.
+        let marginal = call.conditional_log_marginals(&supplied, true).0;
+        for (actual, expected) in host(&marginal).into_iter().zip(Dense::new(&theta).allowed_marginal(sets, 0, values, known, true)) {
+            close(actual, expected, 3e-5);
+        }
+    }
+
+    #[test]
+    fn joint_circuit_allowed_value_sets_match_fp64_enumeration_samples_and_views_cpu() {
+        allowed_values_case(&Device::ndarray().autodiff());
+    }
+    #[test]
+    fn joint_circuit_allowed_value_sets_have_fp64_finite_difference_gradients_cpu() {
+        allowed_gradients_case(&Device::ndarray().autodiff());
+    }
     fn inverse_cdf(logs: &[f64], uniform: f64) -> usize {
         let mut cumulative = 0.0;
         let mut last = None;
@@ -2447,7 +2659,7 @@ mod tests {
                 leaf.log_potential = Tensor::zeros([batch, queries, 3], device);
                 leaf.normalizer_maximum = Tensor::zeros([batch, queries, states], device);
                 leaf.log_normalizer = Tensor::zeros([batch, queries, states], device);
-                leaf.log_total_mass = Tensor::zeros([batch, queries, states], device);
+                leaf.log_total_mass = LogValue::from_tensor(Tensor::zeros([batch, queries, states], device));
             }
             let e = CircuitEvidence::empty(batch, queries, device);
             assert_eq!(empty.log_evidence(&e).dims(), [batch, queries, 1]);

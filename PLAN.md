@@ -480,9 +480,11 @@ three limits:
 | Output | marginals `P_s(x_f | S)`: the soft state the denoiser reads | exact joint proposals, joint NLL, confidence, dependence |
 | Training | denoiser losses end-to-end (+ optional own NLL auxiliary) | its existing joint NLL only |
 
-Evidence `S` per field `f ∈ {R, SS, SE, OS, OE}` is an allowed set, stored as
-`[B,Q,F,m]` indices plus counts (`m ≤ 16`), not a `[B,Q,V]` mask (~0.5 GB at
-Q=992, V=1024). `|S|=V` is fully masked, `|S|=1` is today's hard commitment,
+Evidence `S` per field `f ∈ {R, SS, SE, OS, OE}` is an allowed set, stored as a
+`[B,Q,V_f]` Boolean mask on the call (`CircuitCall::restricted`). Leaf potentials
+are already dense `[B,Q,V_f]`, so the mask is the same order as existing per-call
+tensors; an index list would save memory only if potentials became sparse.
+`|S|=V` is fully masked, `|S|=1` is today's hard commitment,
 widening `S` is remasking. The state circuit's emission for field f is
 `log Σ_{v∈S_f} g_{f,z}(v)`, computed with the existing compensated high/residual
 arithmetic. Its output is soft: the denoiser reads
@@ -506,10 +508,13 @@ denoiser joint out) with joint-aware soft masking.
 
 #### Steps
 
-1. **Set evidence in the circuit math.** Generalize `CircuitEvidence` with
-   `candidates`/`count`; `known` evidence becomes `m=1`. Oracles: exhaustive FP64
-   and finite-difference parity; `m=1` equals current gather, full `S` equals
-   unknown; zero-mass and impossible-evidence `-∞` semantics retained.
+1. **Set evidence in the circuit math.** `CircuitCall::restricted` masks leaf
+   potentials outside S, keeps the full local normalizer, stores per-state
+   `log g_z(S)` as paired coordinates, and renormalizes conditional marginals
+   over S. Hard `CircuitEvidence` is unchanged and composes with S. Oracles:
+   exhaustive FP64 and finite-difference parity; singleton S equals hard
+   evidence, full S equals unrestricted; nested restrictions intersect;
+   zero-mass and impossible-evidence `-∞` semantics retained.
 2. **State circuit module.** Same five-field chain and stable kernels as
    `joint_circuit.rs`, own parameters, leaves from encoder/source features only.
    Separate endpoint tables initially. K is an ablation (16/32/64).
