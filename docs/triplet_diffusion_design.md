@@ -283,6 +283,22 @@ values, evaluated in tiles rather than a source×byte×state Cartesian tensor.
 Compare this factored calculation, raw-boundary aliases and gradients with
 independent FP64 enumeration.
 
+The whole-source neural byte expectation contracts the additive byte score
+as `(q+h_t)·offset = q·offset+h_t·offset`, caching source `[B,T,C]`
+projections and four query `[B,Q,C]` projections before tiled softmax and
+token-positive-joint-mass reduction to `[B,Q,4,C]`. This is an algebraic
+factorization, not a new sampling distribution; the raw-event/sampler byte
+head path stays unchanged. Supplied-span neural feedback instead scatters
+exact **joint span probabilities** into sparse byte indices, without the
+whole-source byte contraction.
+
+At B4/T512/Q256/H512/C32, naive repeated byte projections imply about34.36G
+MAC/round; the cached projection expression implies100.66M MAC/round plus
+about67.11M reduction elements. These are arithmetic estimates, **not measured
+speedups or GPU latency**. Owner blocks64, at most4096tile rows, and at most
+262,144FP32elements cap each tile buffer at1MiB; multiple buffers, saved
+graphs and the rest of the model still determine actual memory.
+
 Start≤end/coherent nonempty spans are checked in raw source coordinates. The expanded proposal domain can place mass on incoherent assignments; they emit no fact and are counted. Do not assert normalization over only coherent subject-span×relation×object-span tuples unless that factor and its partition are implemented. Gold raw tuples retain full-domain likelihood under positive evidence without candidate-list membership.
 
 ## 4. Supervision and gradient contract
@@ -685,6 +701,7 @@ per-step peak reset. No current-head GPU peak is asserted before a real run.
 | `R/triplet_head.rs` | Ten rounds, M16 draws, Z16 document states; default K64 | Execution budget and latent capacity, not differentiable value scales. |
 | `R/triplet_head.rs` | Nine fields; three repeat categories (1,2,>=3) | Coordinate/state representation; category strengths themselves are learned. |
 | `R/triplet_head.rs` | Default H512, eight heads ×64, graph width512, slot chunks64 | Model dimensions and execution tiling; imported shapes/config identify them. |
+| `R/triplet_head.rs` | Byte owner blocks64, tile rows at most4096, tile elements at most262,144 | Execution-memory geometry; one FP32tile buffer is at most1MiB. The exact probability law and legal domain are unchanged; total peak is not inferred from this limit. |
 | `R/triplet_head.rs` | Context width32, metadata width40, output width19 | Explicit small-MLP compute budget and feature/output schema; §11 compares richer alternatives. |
 | `R/triplet_head.rs` | Normalize round by `TRIPLET_ROUNDS-1`; repeats saturate at category3 | Unit normalization and finite state indexing, not an evidence-strength constant. |
 | `R/triplet_head.rs` | Latent code `one_hot(z)*(1+z/Z)` | Fixed distinct symmetry-breaking inputs; the consuming projection is learned. |
