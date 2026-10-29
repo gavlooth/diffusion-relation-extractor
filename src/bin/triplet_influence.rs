@@ -59,9 +59,8 @@ fn run(args:&[String])->Result<bool,String> {
     let target=(0..tokens).filter(|&token|logs[begin+token].is_finite())
         .max_by(|&a,&b|logs[begin+a].total_cmp(&logs[begin+b])).ok_or("no source-valid intervention token")?;
     let mut weights=vec![0.0f32;queries*(tokens+1)];
-    let cap=bundle.model.denoiser.feedback_caps().to_data().try_to_vec_as::<f32>().map_err(|e|format!("{e:?}"))?[1];
-    let legal=(0..=tokens).filter(|&token|logs[begin+token].is_finite()).count();
-    let penalty=-(cap as f64+(legal.saturating_sub(1).max(1) as f64).ln()) as f32;
+    let strength=round.feedback_strengths.clone().inner().to_data().try_to_vec_as::<f32>().map_err(|e|format!("{e:?}"))?[source_slot*9+1];
+    let penalty=-strength;
     for token in 0..=tokens {if logs[begin+token].is_finite(){weights[begin+token]=if token==target{0.0}else{penalty};}}
     let mut intervention:[Option<Tensor<3>>;5]=std::array::from_fn(|_|None);
     intervention[1]=Some(Tensor::from_data(TensorData::new(weights,[1,queries,tokens+1]),&device));
@@ -69,7 +68,7 @@ fn run(args:&[String])->Result<bool,String> {
     let distance:Vec<_>=report.slots.iter().map(|slot|serde_json::json!({"document":slot.document,"source_slot":slot.source_slot,
         "affected_slot":slot.affected_slot,"slot_distance":slot.source_slot.abs_diff(slot.affected_slot),"tv":slot.relation_tv,"kl":slot.relation_kl})).collect();
     println!("{}",serde_json::to_string_pretty(&serde_json::json!({"model":bundle.config.model,"source_sha256":dre_text::source::sha256_hex(&identity),
-        "rounds":TRIPLET_ROUNDS,"intervention":{"field":"subject_start","source_slot":source_slot,"source_token":target,"learned_cap":cap,"level":1.0,"other_log_likelihood":penalty},
+        "rounds":TRIPLET_ROUNDS,"intervention":{"field":"subject_start","source_slot":source_slot,"source_token":target,"learned_strength":strength,"level":1.0,"other_log_likelihood":penalty},
         "source_and_neural_features_frozen":true,"gate":report,"by_slot_distance":distance,
         "quality_likelihood_tradeoff":"not measured by this source-only command; run source-rated native evaluation separately"})).map_err(|e|e.to_string())?);
     Ok(report.passed)
