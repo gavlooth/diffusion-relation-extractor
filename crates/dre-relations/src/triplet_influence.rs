@@ -117,7 +117,7 @@ fn root_distribution(readout: &Readout, document_owner: usize) -> &[f32] {
 /// joint denoising. All reported TV/KL values are recomputed from normalized f64
 /// probabilities after device readback; this does not train or update the model.
 pub fn evaluate_influence(circuit: &SharedRootCircuit, zero_coupling: &SharedRootCircuit,
-    supplied: &CircuitEvidence, intervention: &[Option<Tensor<3>>; 5],
+    supplied: &CircuitEvidence, no_relation: usize, intervention: &[Option<Tensor<3>>; 5],
     logical_doc_slots: &[Vec<Vec<usize>>], floor: f64) -> Result<InfluenceReport, String> {
     if !floor.is_finite() || floor < MINIMUM_INFLUENCE {
         return Err(format!("influence floor must be finite and at least {MINIMUM_INFLUENCE}"));
@@ -173,8 +173,8 @@ pub fn evaluate_influence(circuit: &SharedRootCircuit, zero_coupling: &SharedRoo
             *source = Some(query);
         }
     }
-    let changed = readout(&frozen.weighted(&factors), supplied)?;
-    let zero_changed = readout(&ablation.weighted(&factors), supplied)?;
+    let changed = readout(&frozen.weighted(&factors, no_relation), supplied)?;
+    let zero_changed = readout(&ablation.weighted(&factors, no_relation), supplied)?;
     let mut result = InfluenceReport { floor, passed: false, documents: Vec::new(), slots: Vec::new(),
         maximum_cross_slot_tv: 0.0, maximum_zero_coupling_tv: 0.0, maximum_cross_document_tv: 0.0,
         training_nll_before: None, training_nll_after: None, frozen_zero_coupling_nll: None };
