@@ -984,3 +984,26 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
         }
     }
 }
+
+/// PLAN §0.7 step 5: with the state circuit on, A5 span and pair windows train it end to end
+/// on both 1:1 centering modes, and the replayable level stream reproduces the objective.
+#[test]
+fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu() {
+    let device=Device::ndarray().autodiff();let (example,mut config,mut model,physical)=full_fixture(&device);
+    config.denoiser.state_circuit_states=Some(2);
+    model.denoiser.state_circuit=Some(dre_relations::StateCircuitConfig::new(config.denoiser.hidden,config.denoiser.labels)
+        .with_states(2).init(&device));
+    model.visit(&mut InitializeParameters);
+    let modes=(0..2).map(|step|refinement_rng::state_gold_episode(&example,step,17)).collect::<Vec<_>>();
+    assert_ne!(modes[0],modes[1],"consecutive updates alternate gold and sample centering");
+    for step in 0..2 {
+        let objective=forward(&model,&config,&example,&physical,step,0,&device);
+        assert!(host(objective.total.clone()).iter().all(|value|value.is_finite()));
+        // CPU objective replay is not bit-exact on the base revision either (see the
+        // exp004_a5_training_updates test); the level stream itself is checked exactly in refinement_rng.
+        let (first,replay)=(host(objective.total.clone())[0],host(forward(&model,&config,&example,&physical,step,0,&device).total)[0]);
+        assert!((first-replay).abs()<=1e-4*(1.0+first.abs()),"{first} vs {replay}");
+        let gradients=GradientsParams::from_grads(objective.total.backward(),&model);
+        assert!(any_gradient(model.denoiser.state_circuit.as_ref().unwrap(),&gradients),"step {step} trains the state circuit");
+    }
+}

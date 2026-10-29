@@ -459,6 +459,9 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
                 return Err(format!("refinement input non-finite at step {step}, {} queries: {nonfinite:?}",if provided {"provided"}else{"proposed"}));
             }
         }
+        if model.denoiser.state_circuit.is_some() {
+            return Err("the state circuit is wired for A5 training only (PLAN §0.7 step 5)".into());
+        }
         let chain_profile=profile::begin("refinement_chain_forward",mode_context);
         let schemas=documents.iter().filter(|document|document.provided==provided)
             .map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();

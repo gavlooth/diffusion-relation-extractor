@@ -549,9 +549,24 @@ denoiser joint out) with joint-aware soft masking.
    the state; committed and supplied fields stay exact. Training and extraction
    share this path. The state circuit trains end-to-end through denoiser losses
    only. `|S|` and "still allowed" input features are deferred until S can narrow.
-5. **Inference loop (≤10 calls, pair-evaluation reserve unchanged).** Each call:
-   coupling circuit draws an exact joint sample given `S`; the controller shrinks,
-   holds or widens each field's `S` around that sample using the training kernel.
+5. **S across calls** (done). Each call rebuilds S per unresolved field around a
+   center with the step-3 kernel; supplied/committed fields stay unrestricted (hard
+   evidence). The coupling circuit still samples given only hard evidence, so a draw
+   can leave S: S is soft guidance, rebuilt every call, never absorbing.
+   - Inference: call 0 fully masked; call i centers on call i−1's exact draw (candidate
+     fields with a defined draw) at `t = 1 − i/(calls−1)`, a singleton at the last call
+     (`inference_level`). Step 6 replaces this fixed schedule with learned actions.
+   - Training (A5): per-call levels from replayable stream 10; a per-document 1:1
+     gold/sample bit (`state_gold_episode`, alternating per update, keyed apart from
+     the bank mix). Gold centers exist only where targets precede the rollout: R in
+     pair windows (first label of the union set). Source spans are matched after the
+     rollout, so span windows always center on draws. The exp004 non-A5 path rejects
+     the state circuit. The coupling likelihood never conditions on S.
+   - Each `RefinementRound` keeps the state it fed the denoiser (`state`) and its draw
+     validity (`proposal_valid`).
+   - Caveat found while testing: CPU objective replay is not bit-exact on the base
+     revision either (`exp004_a5_training_updates_…` fails there by ~1e-5 relative);
+     the level stream itself replays exactly.
 6. **Controller.** Replace absorbing commit with learned shrink/hold/remask per
    field, reusing `refinement_action` policy loss, baseline and compute cost.
    Output readout uses the final coupling conditional as now.
