@@ -25,6 +25,11 @@ enum NodeMemoryStatus {
 }
 
 impl GraphMemoryManagement {
+    #[cfg(feature = "std")]
+    pub(crate) fn counts(&self) -> (usize, usize, usize) {
+        (self.nodes.len(), self.leaves.len(), self.statuses.len())
+    }
+
     pub fn extend(&mut self, other: Self) {
         self.nodes.extend(other.nodes);
         self.leaves.extend(other.leaves);
