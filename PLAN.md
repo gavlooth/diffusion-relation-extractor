@@ -1153,7 +1153,7 @@ establish CUDA, trained quality, launch permission or import/update acceptance.
   earlier `K_diff=4`), progressive visibility; relation head `[B,M,R]` and evidence heads `[B,M,T]×2` with their loss.
 - Training touches only annotation fields. The original corruption and self-conditioning path (§8.1) was removed with
   EXP-004 (`training_loss`, corruption and `SelfConditioningSchedule` are deleted): the joint phase-2 objective,
-  used by production and by synthetic `train --phase 2`, feeds predictions back in every round (M10).
+  historically fed predictions back in every round (M10). That synthetic driver is now removed; current production uses the ten-round whole-triplet objective in `docs/triplet_diffusion_design.md`.
 - v1.2 work items (`docs/spec_v1_2_changes.md`), done 14 Oct 2026, all in `dre-relations` unless stated:
   1. `GlobalRead` (`read_early`/`read_final`) and the bank projections of `SourceBanks` are replaced by two
      standalone modules `SparseGlobalAttention1` (stage-5 bank) and `SparseGlobalAttention2` (stage-15 bank),

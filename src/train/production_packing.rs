@@ -5,10 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::train::multilingual_sampling::padded_length;
+fn padded_length(longest:usize,length_bucket:usize,max_tokens:usize)->usize {
+    longest.div_ceil(length_bucket.max(1)).saturating_mul(length_bucket.max(1)).min(max_tokens).max(longest)
+}
 
 /// Checkpoint identity: bump whenever physical ordering or RNG partition policy changes.
-pub const PACKING_POLICY: &str = "token_candidate_rows_v5";
+pub const PACKING_POLICY: &str = "triplet_source_rows_v1";
 
 /// Serializable physical limits, compared exactly when restoring a production checkpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

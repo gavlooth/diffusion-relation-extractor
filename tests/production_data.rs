@@ -2,7 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
-use super::{common, resume};
+use super::common;
 
 use diffusion_relation_extractor::config::OntologyConfig;
 use diffusion_relation_extractor::data::{Record, convert};
@@ -102,8 +102,6 @@ fn real_spans_map_to_raw_unicode_and_keep_nfc_alignment_and_licence() {
 fn mapped_evidence_duplicates_coalesce_without_losing_raw_spans_alternatives_or_labels() {
     use diffusion_relation_extractor::data::{Entity as RecordEntity, Relation, Span};
     use diffusion_relation_extractor::text::raw_to_tokens;
-    use dre_core::DocumentLayout;
-    use dre_relations::{Candidates, DocumentEntities, Entity, RelationTargets, SlotPlan};
 
     let root = FixtureRoot::new(); let config = root.config();
     let tokenizer = SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
@@ -137,22 +135,8 @@ fn mapped_evidence_duplicates_coalesce_without_losing_raw_spans_alternatives_or_
     assert_eq!(example.gold.iter().filter(|gold| gold.label == map["klue:other"])
         .map(|gold| gold.evidence).collect::<Vec<_>>(), vec![Some(composed)]);
 
-    // Exercise the downstream host constructor that rejected repeated mapped annotations.
-    let assert_targets = |example: &ProductionExample| {
-        let layout = DocumentLayout::one_document_per_row(&[example.tokenized.len()], example.tokenized.len());
-        let documents = [vec![DocumentEntities {
-            entities: example.entities.iter().cloned().map(Entity::provided).collect(),
-        }]];
-        let plan = SlotPlan::new(&layout, &documents, &Candidates::Supplied(vec![vec![example.candidate_pairs.clone()]])).unwrap();
-        let targets = RelationTargets::new(&plan, &example.gold, ontology.labels.len(), map["NO_RELATION"], 0.1)
-            .expect("token aliases must not produce GoldPairRepeated");
-        assert_eq!(targets.labels(0), &[map["klue:composed"], map["klue:other"]]);
-        assert_eq!(targets.evidence_spans(0), &[(composed.start, composed.end - 1), (other.start, other.end - 1)]);
-    };
-    assert_targets(&example);
 
-    // Old checkpoints store pending source positions, not mapped GoldRelation values.
-    // Restore must reread the unchanged raw evidence and regenerate deduplicated targets.
+    // Resume stores pending source positions and rereads unchanged raw evidence.
     let records = copies(&record, 3, "klue", &record.language, "train");
     root.write("klue", &record.language, "train", &records);
     let mut loader_config = config;
@@ -170,7 +154,6 @@ fn mapped_evidence_duplicates_coalesce_without_losing_raw_spans_alternatives_or_
         assert_eq!(batch.len(), 1);
         assert_eq!(&batch[0].record, expected, "pending restore must preserve every original raw evidence span");
         assert_eq!(batch[0].gold, example.gold, "pending gold must be regenerated through prepare_example");
-        assert_targets(&batch[0]);
     }
     assert!(restored.next_batch(2).unwrap().is_empty());
 }
@@ -934,146 +917,6 @@ fn smaller_token_batches_drain_oversized_restored_pool_without_loss_or_duplicati
     assert_eq!(final_state.emitted_tokens, (records.len() * tokens) as u64);
 }
 
-#[test]
-fn exp004_phase2_reschedule_preserves_history_and_resets_same_mode_champion() {
-    use diffusion_relation_extractor::{RelationExtractorConfig,TextConfig,TokenizerFiles};
-    use diffusion_relation_extractor::train::production_checkpoint::ResumeState;
-    use diffusion_relation_extractor::train::production_loop::{ProductionOptions,Phase2Restart,apply_phase2_restart};
-    let root = FixtureRoot::new();
-    let mut loader_config = root.config();
-    loader_config.max_tokens = 4096;
-    loader_config.warm_start_tokens = 0;
-    let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
-    let tokens = fixture_tokens(&loader_config,&base);
-    loader_config.phase1_consolidation_tokens = 4 * tokens;
-    root.write("sredfm","ar","train",&copies(&base,40,"sredfm","ar","train"));
-    let ontology = OntologyConfig::new(Loader::discover(&loader_config).unwrap(),"NO_RELATION".into());
-    let (files, tokenizer) = TokenizerFiles::read(&loader_config.tokenizer_config).unwrap();
-    let config = RelationExtractorConfig::for_tokenizer(TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),ontology.clone());
-    let mut loader = Loader::new(loader_config.clone(),&ontology).unwrap();
-    let mut state = ResumeState {
-        next_step:1491,total_steps:4248,phase1_steps:1489,
-        elapsed_seconds:123.0,consumed_tokens:77,rng_seed:loader_config.seed,batch_documents:loader_config.documents_per_batch,
-        baseline_best_f1:Some(0.4),
-        selection_mode:diffusion_relation_extractor::extract::ExtractionMode::ProvidedEntities,latest_f1:Some(0.3),
-        loader:serde_json::to_value(loader.snapshot()).unwrap(),
-        validation_identity:"unchanged".into(),
-        ..resume::resume_state()
-    };
-    let options = ProductionOptions {
-        prepared_root:loader_config.prepared_root.clone(),checked_root:loader_config.checked_root.clone(),
-        tokenizer:loader_config.tokenizer_config.clone(),batch_documents:loader_config.documents_per_batch,
-        workers:loader_config.workers,seed:loader_config.seed,warm_start_tokens:loader_config.warm_start_tokens,
-        phase1_consolidation_tokens:loader_config.phase1_consolidation_tokens,
-        phase2_consolidation_tokens:loader_config.phase2_consolidation_tokens,batch_tokens:32768,phase1_steps:1489,
-        slot_chunk:2048,max_padded_slots:16384,
-        phase2_restart:Some(Phase2Restart {checkpoint:root.0.join("latest"),reason:"new token batching".into(),remaining_tokens:42_760_000,trial_steps:None}),
-        ..Default::default()
-    };
-    let old_options = serde_json::json!({"batch_documents":7,"steps":4248});
-    assert!(apply_phase2_restart(&mut state,&config,&options,old_options.clone()).is_err(),"estimated phase boundary cannot skip consolidation");
-    while !loader.next_batch(1).unwrap().is_empty() {}
-    state.loader = serde_json::to_value(loader.snapshot()).unwrap();
-    let old_loader = loader.snapshot();
-    let pre_restart = state.clone();
-    apply_phase2_restart(&mut state,&config,&options,old_options.clone()).unwrap();
-    assert_eq!(state.next_step,1491);
-    assert_eq!(state.phase1_steps,1489);
-    assert_eq!(state.phase1_finished_at,Some(1491));
-    assert_eq!(state.consumed_tokens,77);
-    assert_eq!(state.elapsed_seconds,123.0);
-    assert_eq!(state.baseline_best_f1,Some(0.4));
-    assert_eq!(state.total_steps,1491 + 42_760_000usize.div_ceil(32768));
-    assert_eq!(state.schedule_changes[0].old_options,old_options);
-    assert_eq!(state.schedule_changes[0].new_options,serde_json::to_value(&options).unwrap());
-    assert_eq!(state.schedule_changes[0].new_options["slot_chunk"],2048);
-    assert_eq!(state.packing.max_padded_slots,16384);
-    let new_loader: LoaderState = serde_json::from_value(state.loader.clone()).unwrap();
-    assert_eq!(new_loader.positions,old_loader.positions);
-    assert_eq!(new_loader.realized,old_loader.realized);
-    assert_eq!(new_loader.rng_state,old_loader.rng_state);
-    assert_eq!(new_loader.config.tokens_per_batch,32768);
-    assert_eq!(new_loader.config.phase2_consolidation_tokens,42_760_000);
-    let start_lr = config.train.optimizer.learning_rate_at(1491,4248);
-    assert_eq!(state.learning_rate(&config.train.optimizer,1491),start_lr);
-    assert!((state.learning_rate(&config.train.optimizer,state.total_steps)
-        - config.train.optimizer.learning_rate * config.train.optimizer.final_learning_rate_fraction).abs() < 1e-15);
-    let restored: ResumeState = serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
-    assert_eq!(restored.learning_rate(&config.train.optimizer,1492),state.learning_rate(&config.train.optimizer,1492));
-    // A few committed phase-2 updates are retained, not replayed or silently discarded.
-    let batch = loader.next_batch(2).unwrap();
-    let delivered: u64 = batch.iter().map(|example|example.tokenized.len() as u64).sum();
-    let phase2_loader = loader.snapshot();
-    // An objective experiment starts separately, preserving optimizer/RNG/data history while
-    // resetting the deployment champion so a different primary mode cannot inherit an old score.
-    let source=root.0.join("copied-source/latest");
-    std::fs::create_dir_all(&source).unwrap();
-    let mut experiment=options.clone();
-    experiment.output=root.0.join("runs/exp/source-queries");
-    experiment.phase2_restart=None;
-    experiment.experiment_start=Some(Phase2Restart {checkpoint:source.clone(),reason:"source query objective".into(),
-        remaining_tokens:2_000_000,trial_steps:None});
-    experiment.encoder_learning_rate=1e-5;
-    experiment.selection_mode=diffusion_relation_extractor::extract::ExtractionMode::ProposedEntities;
-    let mut experiment_state=pre_restart.clone();
-    experiment_state.best_f1=Some(0.2404);
-    experiment_state.latest_f1=Some(0.2404);
-    experiment_state.selection_mode=diffusion_relation_extractor::extract::ExtractionMode::ProposedEntities;
-    experiment_state.selection_phase=Some(2);
-    apply_phase2_restart(&mut experiment_state,&config,&experiment,serde_json::to_value(&options).unwrap()).unwrap();
-    assert_eq!(experiment_state.next_step,pre_restart.next_step);
-    assert_eq!(experiment_state.consumed_tokens,pre_restart.consumed_tokens);
-    assert_eq!(experiment_state.rng_seed,pre_restart.rng_seed);
-    assert_eq!(experiment_state.best_f1,None);
-    assert_eq!(experiment_state.latest_f1,None);
-    assert_eq!(experiment_state.selection_phase,None);
-    assert_eq!(experiment_state.selection_mode,experiment.selection_mode);
-    assert_eq!(experiment_state.schedule_changes.last().unwrap().new_options["encoder_learning_rate"],1e-5);
-    assert!(experiment_state.record_selection(2,0.0),"the first new-architecture validation must select best even at zero");
-    let mut production=experiment.clone();
-    production.output=root.0.join("runs/prod/e2e-new");
-    production.experiment_learning_rate_restart=Some(
-        diffusion_relation_extractor::train::production_loop::LearningRateRestart {
-            peak_learning_rate:config.train.optimizer.learning_rate,warmup_tokens:20_000,
-        });
-    let mut reset=pre_restart.clone();
-    apply_phase2_restart(&mut reset,&config,&production,serde_json::to_value(&options).unwrap()).unwrap();
-    let change=reset.schedule_changes.last().unwrap();
-    assert_eq!(change.token_learning_rate.as_ref().unwrap().start_consumed_tokens,pre_restart.consumed_tokens);
-    assert_eq!(change.new_options["experiment_learning_rate_restart"]["warmup_tokens"],20_000);
-    assert_eq!(reset.learning_rate(&config.train.optimizer,reset.next_step),start_lr);
-    reset.consumed_tokens+=20_000;
-    assert!((reset.learning_rate(&config.train.optimizer,reset.next_step)-config.train.optimizer.learning_rate).abs()<1e-15);
-    reset.consumed_tokens=pre_restart.consumed_tokens+2_000_000;
-    assert!((reset.learning_rate(&config.train.optimizer,reset.next_step)
-        -config.train.optimizer.learning_rate*config.train.optimizer.final_learning_rate_fraction).abs()<1e-15);
-    let mut unsafe_experiment=experiment.clone();
-    unsafe_experiment.output=root.0.join("runs/prod");
-    assert!(apply_phase2_restart(&mut pre_restart.clone(),&config,&unsafe_experiment,Value::Null).is_err());
-    unsafe_experiment.output=source.parent().unwrap().to_owned();
-    assert!(apply_phase2_restart(&mut pre_restart.clone(),&config,&unsafe_experiment,Value::Null).is_err());
-    let mut entered = pre_restart;
-    entered.phase1_finished_at = Some(1491);
-    entered.next_step = 1492;
-    entered.loader = serde_json::to_value(&phase2_loader).unwrap();
-    apply_phase2_restart(&mut entered,&config,&options,old_options).unwrap();
-    assert_eq!(entered.phase1_finished_at,Some(1491));
-    assert_eq!(entered.schedule_changes[0].step,1492);
-    let after: LoaderState = serde_json::from_value(entered.loader).unwrap();
-    assert_eq!(after.pending,phase2_loader.pending);
-    assert_eq!(after.positions,phase2_loader.positions);
-    assert_eq!(after.config.phase2_consolidation_tokens,42_760_000 + delivered);
-    let effective_target=after.config.phase2_consolidation_tokens;
-    let exact=Loader::restore(after.config.clone(),&ontology,after.clone()).unwrap();
-    let saved=exact.snapshot();
-    assert_eq!(saved.config.phase2_consolidation_tokens,effective_target);
-    assert_eq!(saved.pending,after.pending);
-    assert_eq!(saved.positions,after.positions);
-    assert_eq!(saved.rng_state,after.rng_state);
-    let exact_again=Loader::restore(saved.config.clone(),&ontology,saved).unwrap();
-    assert_eq!(exact_again.snapshot().config.phase2_consolidation_tokens,effective_target,
-        "ordinary resume must not reset or add the recorded token budget again");
-}
 
 #[test]
 fn exp004_phase2_retains_exhaustive_single_mention_documents() {

@@ -1,0 +1,3675 @@
+{
+  "records": [
+    {
+      "source": "redfm",
+      "language": "ar",
+      "split": "validation",
+      "native": {
+        "docid": "2205281-0",
+        "title": "حاسوب آي بي إم الشخصي",
+        "uri": "Q202712",
+        "text": "حاسوب آي بي إم الشخصي والمعروف اختصارا بـIBM PC هو جهاز حاسوب أنتجته شركة آي بي إم في 12 أغسطس 1981. قام بإنشائه فريق من المهندسين والمصممين بتوجيه من دون استريدج.",
+        "entities": [
+          {
+            "uri": "Q202712",
+            "boundaries": [
+              0,
+              21
+            ],
+            "surfaceform": "حاسوب آي بي إم الشخصي",
+            "annotator": "Me",
+            "type": "MISC"
+          },
+          {
+            "uri": "Q37156",
+            "boundaries": [
+              6,
+              14
+            ],
+            "surfaceform": "آي بي إم",
+            "annotator": "Me",
+            "type": "ORG"
+          },
+          {
+            "uri": "Q68",
+            "boundaries": [
+              51,
+              61
+            ],
+            "surfaceform": "جهاز حاسوب",
+            "annotator": "Me",
+            "type": "Concept"
+          },
+          {
+            "uri": "Q37156",
+            "boundaries": [
+              74,
+              82
+            ],
+            "surfaceform": "آي بي إم",
+            "annotator": "Me",
+            "type": "ORG"
+          },
+          {
+            "uri": "1981-08-12T00:00:00Z^^http://www.w3.org/2001/XMLSchema#dateTime",
+            "boundaries": [
+              86,
+              99
+            ],
+            "surfaceform": "12 أغسطس 1981",
+            "annotator": "Date_Linker",
+            "type": "DATE"
+          }
+        ],
+        "lan": "ar",
+        "relations": [
+          {
+            "subject": {
+              "uri": "Q202712",
+              "boundaries": [
+                0,
+                21
+              ],
+              "surfaceform": "حاسوب آي بي إم الشخصي",
+              "annotator": "Me",
+              "type": "MISC"
+            },
+            "predicate": {
+              "uri": "P176",
+              "boundaries": null,
+              "surfaceform": "manufacturer",
+              "annotator": "NoSubject-Triple-aligner"
+            },
+            "object": {
+              "uri": "Q37156",
+              "boundaries": [
+                6,
+                14
+              ],
+              "surfaceform": "آي بي إم",
+              "annotator": "Me",
+              "type": "ORG"
+            },
+            "sentence_id": 1,
+            "dependency_path": null,
+            "confidence": 0.9990234375,
+            "annotator": "NoSubject-Triple-aligner",
+            "answer_true": 3,
+            "answer_false": 0
+          }
+        ]
+      }
+    },
+    {
+      "source": "sredfm",
+      "language": "ar",
+      "split": "validation",
+      "native": {
+        "docid": "2162349",
+        "title": "إل جي VS740",
+        "uri": "Q6458490",
+        "text": "إل جي VS740 هو هاتف ذكي من إل جي أليكترونيكس يعمل بنظام أندرويد، تم طرحه في الأسواق في .",
+        "entities": [
+          {
+            "uri": "Q22645",
+            "boundaries": [
+              15,
+              23
+            ],
+            "surfaceform": "هاتف ذكي",
+            "annotator": "Me",
+            "type": "Concept"
+          },
+          {
+            "uri": "Q162345",
+            "boundaries": [
+              27,
+              44
+            ],
+            "surfaceform": "إل جي أليكترونيكس",
+            "annotator": "Me",
+            "type": "ORG"
+          },
+          {
+            "uri": "Q94",
+            "boundaries": [
+              56,
+              63
+            ],
+            "surfaceform": "أندرويد",
+            "annotator": "Me",
+            "type": "MISC"
+          },
+          {
+            "uri": "Q6458490",
+            "boundaries": [
+              0,
+              11
+            ],
+            "surfaceform": "إل جي VS740",
+            "annotator": "Me",
+            "type": "MISC"
+          },
+          {
+            "uri": "+740^^http://www.w3.org/2001/XMLSchema#decimal",
+            "boundaries": [
+              8,
+              11
+            ],
+            "surfaceform": "740",
+            "annotator": "Value_Linker",
+            "type": "NUMBER"
+          }
+        ],
+        "lan": "ar",
+        "relations": [
+          {
+            "subject": {
+              "uri": "Q6458490",
+              "boundaries": [
+                0,
+                11
+              ],
+              "surfaceform": "إل جي VS740",
+              "annotator": "Me",
+              "type": "MISC"
+            },
+            "predicate": {
+              "uri": "P279",
+              "boundaries": null,
+              "surfaceform": "صنف فرعي من",
+              "annotator": "NoSubject-Triple-aligner"
+            },
+            "object": {
+              "uri": "Q22645",
+              "boundaries": [
+                15,
+                23
+              ],
+              "surfaceform": "هاتف ذكي",
+              "annotator": "Me",
+              "type": "Concept"
+            },
+            "sentence_id": 0,
+            "dependency_path": null,
+            "confidence": 1.0,
+            "annotator": "NoSubject-Triple-aligner"
+          },
+          {
+            "subject": {
+              "uri": "Q6458490",
+              "boundaries": [
+                0,
+                11
+              ],
+              "surfaceform": "إل جي VS740",
+              "annotator": "Me",
+              "type": "MISC"
+            },
+            "predicate": {
+              "uri": "P176",
+              "boundaries": null,
+              "surfaceform": "الشَّركة المُصنِّعة",
+              "annotator": "NoSubject-Triple-aligner"
+            },
+            "object": {
+              "uri": "Q162345",
+              "boundaries": [
+                27,
+                44
+              ],
+              "surfaceform": "إل جي أليكترونيكس",
+              "annotator": "Me",
+              "type": "ORG"
+            },
+            "sentence_id": 0,
+            "dependency_path": null,
+            "confidence": 0.99951171875,
+            "annotator": "NoSubject-Triple-aligner"
+          },
+          {
+            "subject": {
+              "uri": "Q6458490",
+              "boundaries": [
+                0,
+                11
+              ],
+              "surfaceform": "إل جي VS740",
+              "annotator": "Me",
+              "type": "MISC"
+            },
+            "predicate": {
+              "uri": "P306",
+              "boundaries": null,
+              "surfaceform": "نظام التشغيل",
+              "annotator": "NoSubject-Triple-aligner"
+            },
+            "object": {
+              "uri": "Q94",
+              "boundaries": [
+                56,
+                63
+              ],
+              "surfaceform": "أندرويد",
+              "annotator": "Me",
+              "type": "MISC"
+            },
+            "sentence_id": 0,
+            "dependency_path": null,
+            "confidence": 1.0,
+            "annotator": "NoSubject-Triple-aligner"
+          },
+          {
+            "subject": {
+              "uri": "Q22645",
+              "boundaries": [
+                15,
+                23
+              ],
+              "surfaceform": "هاتف ذكي",
+              "annotator": "Me",
+              "type": "Concept"
+            },
+            "predicate": {
+              "uri": "P176",
+              "boundaries": null,
+              "surfaceform": "الشَّركة المُصنِّعة",
+              "annotator": "Simple-Aligner"
+            },
+            "object": {
+              "uri": "Q162345",
+              "boundaries": [
+                27,
+                44
+              ],
+              "surfaceform": "إل جي أليكترونيكس",
+              "annotator": "Me",
+              "type": "ORG"
+            },
+            "sentence_id": 0,
+            "dependency_path": null,
+            "confidence": 0.99755859375,
+            "annotator": "Simple-Aligner"
+          }
+        ]
+      }
+    },
+    {
+      "source": "redocred",
+      "language": "en",
+      "split": "validation",
+      "native": {
+        "title": "Willi Schneider (skeleton racer)",
+        "vertexSet": [
+          [
+            {
+              "type": "PER",
+              "pos": [
+                0,
+                5
+              ],
+              "name": "Wilfried \" Willi \" Schneider",
+              "sent_id": 0,
+              "global_pos": [
+                0,
+                0
+              ],
+              "index": "0_0"
+            },
+            {
+              "name": "Schneider",
+              "pos": [
+                4,
+                5
+              ],
+              "sent_id": 4,
+              "type": "PER",
+              "global_pos": [
+                92,
+                92
+              ],
+              "index": "0_1"
+            },
+            {
+              "name": "Schneider",
+              "pos": [
+                3,
+                4
+              ],
+              "sent_id": 5,
+              "type": "PER",
+              "global_pos": [
+                154,
+                154
+              ],
+              "index": "0_2"
+            },
+            {
+              "type": "PER",
+              "pos": [
+                0,
+                1
+              ],
+              "name": "Schneider",
+              "sent_id": 2,
+              "global_pos": [
+                53,
+                53
+              ],
+              "index": "0_3"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                7,
+                10
+              ],
+              "name": "13 March 1963",
+              "sent_id": 0,
+              "global_pos": [
+                7,
+                7
+              ],
+              "index": "1_0"
+            }
+          ],
+          [
+            {
+              "name": "Mediaș",
+              "pos": [
+                11,
+                12
+              ],
+              "sent_id": 0,
+              "type": "LOC",
+              "global_pos": [
+                11,
+                11
+              ],
+              "index": "2_0"
+            }
+          ],
+          [
+            {
+              "name": "Transylvania",
+              "pos": [
+                13,
+                14
+              ],
+              "sent_id": 0,
+              "type": "LOC",
+              "global_pos": [
+                13,
+                13
+              ],
+              "index": "3_0"
+            }
+          ],
+          [
+            {
+              "name": "German",
+              "pos": [
+                17,
+                18
+              ],
+              "sent_id": 0,
+              "type": "LOC",
+              "global_pos": [
+                17,
+                17
+              ],
+              "index": "4_0"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                23,
+                24
+              ],
+              "name": "1992",
+              "sent_id": 0,
+              "global_pos": [
+                23,
+                23
+              ],
+              "index": "5_0"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                25,
+                26
+              ],
+              "name": "2002",
+              "sent_id": 0,
+              "global_pos": [
+                25,
+                25
+              ],
+              "index": "6_0"
+            }
+          ],
+          [
+            {
+              "name": "two",
+              "pos": [
+                2,
+                3
+              ],
+              "sent_id": 1,
+              "type": "NUM",
+              "global_pos": [
+                29,
+                29
+              ],
+              "index": "7_0"
+            }
+          ],
+          [
+            {
+              "name": "FIBT World Championships",
+              "pos": [
+                12,
+                15
+              ],
+              "sent_id": 1,
+              "type": "MISC",
+              "global_pos": [
+                39,
+                39
+              ],
+              "index": "8_0"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                19,
+                20
+              ],
+              "name": "1998",
+              "sent_id": 1,
+              "global_pos": [
+                46,
+                46
+              ],
+              "index": "9_0"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                24,
+                25
+              ],
+              "name": "1999",
+              "sent_id": 1,
+              "global_pos": [
+                51,
+                51
+              ],
+              "index": "10_0"
+            }
+          ],
+          [
+            {
+              "name": "2002 Winter Olympics",
+              "pos": [
+                12,
+                15
+              ],
+              "sent_id": 2,
+              "type": "MISC",
+              "global_pos": [
+                65,
+                65
+              ],
+              "index": "11_0"
+            }
+          ],
+          [
+            {
+              "name": "Salt Lake City",
+              "pos": [
+                16,
+                19
+              ],
+              "sent_id": 2,
+              "type": "LOC",
+              "global_pos": [
+                69,
+                69
+              ],
+              "index": "12_0"
+            }
+          ],
+          [
+            {
+              "name": "Skeleton World Cup",
+              "pos": [
+                6,
+                9
+              ],
+              "sent_id": 3,
+              "type": "MISC",
+              "global_pos": [
+                79,
+                79
+              ],
+              "index": "13_0"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                11,
+                14
+              ],
+              "name": "1997 - 8",
+              "sent_id": 3,
+              "global_pos": [
+                84,
+                84
+              ],
+              "index": "14_0"
+            }
+          ],
+          [
+            {
+              "name": "Canadian",
+              "pos": [
+                11,
+                12
+              ],
+              "sent_id": 4,
+              "type": "LOC",
+              "global_pos": [
+                99,
+                99
+              ],
+              "index": "15_0"
+            }
+          ],
+          [
+            {
+              "name": "2006 Winter Olympics",
+              "pos": [
+                19,
+                22
+              ],
+              "sent_id": 4,
+              "type": "MISC",
+              "global_pos": [
+                107,
+                107
+              ],
+              "index": "16_0"
+            }
+          ],
+          [
+            {
+              "name": "Turin",
+              "pos": [
+                23,
+                24
+              ],
+              "sent_id": 4,
+              "type": "LOC",
+              "global_pos": [
+                111,
+                111
+              ],
+              "index": "17_0"
+            }
+          ],
+          [
+            {
+              "name": "Duff Gibson",
+              "pos": [
+                28,
+                30
+              ],
+              "sent_id": 4,
+              "type": "PER",
+              "global_pos": [
+                116,
+                116
+              ],
+              "index": "18_0"
+            }
+          ],
+          [
+            {
+              "name": "Jeff Pain",
+              "pos": [
+                34,
+                36
+              ],
+              "sent_id": 4,
+              "type": "PER",
+              "global_pos": [
+                122,
+                122
+              ],
+              "index": "19_0"
+            }
+          ],
+          [
+            {
+              "name": "Melissa Hollingsworth",
+              "pos": [
+                40,
+                42
+              ],
+              "sent_id": 4,
+              "type": "PER",
+              "global_pos": [
+                128,
+                128
+              ],
+              "index": "20_0"
+            }
+          ],
+          [
+            {
+              "name": "Jon Montgomery",
+              "pos": [
+                46,
+                48
+              ],
+              "sent_id": 4,
+              "type": "PER",
+              "global_pos": [
+                134,
+                134
+              ],
+              "index": "21_0"
+            }
+          ],
+          [
+            {
+              "type": "MISC",
+              "pos": [
+                52,
+                55
+              ],
+              "name": "2010 Winter Olympics",
+              "sent_id": 4,
+              "global_pos": [
+                140,
+                140
+              ],
+              "index": "22_0"
+            }
+          ],
+          [
+            {
+              "name": "Vancouver",
+              "pos": [
+                56,
+                57
+              ],
+              "sent_id": 4,
+              "type": "LOC",
+              "global_pos": [
+                144,
+                144
+              ],
+              "index": "23_0"
+            }
+          ],
+          [
+            {
+              "name": "British Columbia",
+              "pos": [
+                58,
+                60
+              ],
+              "sent_id": 4,
+              "type": "LOC",
+              "global_pos": [
+                146,
+                146
+              ],
+              "index": "24_0"
+            }
+          ],
+          [
+            {
+              "name": "Canada",
+              "pos": [
+                61,
+                62
+              ],
+              "sent_id": 4,
+              "type": "LOC",
+              "global_pos": [
+                149,
+                149
+              ],
+              "index": "25_0"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                1,
+                3
+              ],
+              "name": "July 2012",
+              "sent_id": 5,
+              "global_pos": [
+                152,
+                152
+              ],
+              "index": "26_0"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                6,
+                9
+              ],
+              "name": "two - year",
+              "sent_id": 5,
+              "global_pos": [
+                157,
+                157
+              ],
+              "index": "27_0"
+            }
+          ],
+          [
+            {
+              "name": "Russian",
+              "pos": [
+                13,
+                14
+              ],
+              "sent_id": 5,
+              "type": "LOC",
+              "global_pos": [
+                164,
+                164
+              ],
+              "index": "28_0"
+            }
+          ]
+        ],
+        "labels": [
+          {
+            "r": "P580",
+            "h": 11,
+            "t": 6,
+            "evidence": [
+              2
+            ]
+          },
+          {
+            "r": "P582",
+            "h": 11,
+            "t": 6,
+            "evidence": [
+              2
+            ]
+          },
+          {
+            "r": "P276",
+            "h": 11,
+            "t": 12,
+            "evidence": [
+              2
+            ]
+          },
+          {
+            "r": "P276",
+            "h": 16,
+            "t": 17,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P1344",
+            "h": 18,
+            "t": 16,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P27",
+            "h": 18,
+            "t": 15,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P1344",
+            "h": 19,
+            "t": 16,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P27",
+            "h": 19,
+            "t": 15,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P1344",
+            "h": 20,
+            "t": 16,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P27",
+            "h": 20,
+            "t": 15,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P27",
+            "h": 21,
+            "t": 15,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P17",
+            "h": 23,
+            "t": 25,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P17",
+            "h": 24,
+            "t": 25,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P131",
+            "h": 24,
+            "t": 25,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P150",
+            "h": 25,
+            "t": 24,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "r": "P569",
+            "h": 0,
+            "t": 1,
+            "evidence": [
+              0
+            ]
+          },
+          {
+            "r": "P1344",
+            "h": 0,
+            "t": 11,
+            "evidence": [
+              0,
+              2
+            ]
+          },
+          {
+            "r": "P19",
+            "h": 0,
+            "t": 2,
+            "evidence": [
+              0
+            ]
+          },
+          {
+            "r": "P27",
+            "h": 0,
+            "t": 4,
+            "evidence": [
+              0
+            ]
+          },
+          {
+            "r": "P150",
+            "h": 15,
+            "t": 24,
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "h": 2,
+            "t": 3,
+            "r": "P131",
+            "evidence": []
+          },
+          {
+            "h": 20,
+            "t": 25,
+            "r": "P27",
+            "evidence": []
+          },
+          {
+            "h": 21,
+            "t": 25,
+            "r": "P27",
+            "evidence": []
+          },
+          {
+            "h": 24,
+            "t": 15,
+            "r": "P131",
+            "evidence": []
+          },
+          {
+            "h": 23,
+            "t": 15,
+            "r": "P17",
+            "evidence": []
+          },
+          {
+            "h": 22,
+            "t": 23,
+            "r": "P276",
+            "evidence": []
+          },
+          {
+            "h": 16,
+            "t": 22,
+            "r": "P156",
+            "evidence": []
+          },
+          {
+            "h": 0,
+            "t": 8,
+            "r": "P1344",
+            "evidence": []
+          },
+          {
+            "h": 21,
+            "t": 22,
+            "r": "P1344",
+            "evidence": []
+          },
+          {
+            "h": 22,
+            "t": 25,
+            "r": "P17",
+            "evidence": []
+          },
+          {
+            "h": 19,
+            "t": 25,
+            "r": "P27",
+            "evidence": []
+          },
+          {
+            "h": 24,
+            "t": 15,
+            "r": "P17",
+            "evidence": []
+          },
+          {
+            "h": 18,
+            "t": 25,
+            "r": "P27",
+            "evidence": []
+          },
+          {
+            "h": 3,
+            "t": 2,
+            "r": "P150",
+            "evidence": []
+          },
+          {
+            "h": 22,
+            "t": 24,
+            "r": "P131",
+            "evidence": []
+          },
+          {
+            "h": 22,
+            "t": 23,
+            "r": "P131",
+            "evidence": []
+          },
+          {
+            "h": 0,
+            "t": 13,
+            "r": "P1344",
+            "evidence": []
+          },
+          {
+            "h": 22,
+            "t": 16,
+            "r": "P155",
+            "evidence": []
+          },
+          {
+            "h": 11,
+            "t": 16,
+            "r": "P156",
+            "evidence": []
+          },
+          {
+            "h": 16,
+            "t": 11,
+            "r": "P155",
+            "evidence": []
+          },
+          {
+            "h": 16,
+            "t": 18,
+            "r": "P710",
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "h": 16,
+            "t": 19,
+            "r": "P710",
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "h": 16,
+            "t": 20,
+            "r": "P710",
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "h": 11,
+            "t": 0,
+            "r": "P710",
+            "evidence": [
+              0,
+              2
+            ]
+          },
+          {
+            "h": 8,
+            "t": 0,
+            "r": "P710",
+            "evidence": []
+          },
+          {
+            "h": 22,
+            "t": 21,
+            "r": "P710",
+            "evidence": []
+          },
+          {
+            "h": 13,
+            "t": 0,
+            "r": "P710",
+            "evidence": []
+          },
+          {
+            "h": 23,
+            "t": 25,
+            "r": "P131",
+            "evidence": [
+              4
+            ]
+          },
+          {
+            "h": 23,
+            "t": 15,
+            "r": "P131",
+            "evidence": []
+          },
+          {
+            "h": 22,
+            "t": 15,
+            "r": "P131",
+            "evidence": []
+          },
+          {
+            "h": 22,
+            "t": 25,
+            "r": "P131",
+            "evidence": []
+          }
+        ],
+        "sents": [
+          [
+            "Wilfried",
+            "\"",
+            "Willi",
+            "\"",
+            "Schneider",
+            "(",
+            "born",
+            "13",
+            "March",
+            "1963",
+            "in",
+            "Mediaș",
+            ",",
+            "Transylvania",
+            ")",
+            "is",
+            "a",
+            "German",
+            "skeleton",
+            "racer",
+            "who",
+            "competed",
+            "from",
+            "1992",
+            "to",
+            "2002",
+            "."
+          ],
+          [
+            "He",
+            "won",
+            "two",
+            "medals",
+            "in",
+            "the",
+            "men",
+            "'s",
+            "skeleton",
+            "event",
+            "at",
+            "the",
+            "FIBT",
+            "World",
+            "Championships",
+            "with",
+            "a",
+            "gold",
+            "in",
+            "1998",
+            "and",
+            "a",
+            "bronze",
+            "in",
+            "1999",
+            "."
+          ],
+          [
+            "Schneider",
+            "also",
+            "finish",
+            "ninth",
+            "in",
+            "the",
+            "men",
+            "'s",
+            "skeleton",
+            "event",
+            "at",
+            "the",
+            "2002",
+            "Winter",
+            "Olympics",
+            "in",
+            "Salt",
+            "Lake",
+            "City",
+            "."
+          ],
+          [
+            "He",
+            "won",
+            "the",
+            "men",
+            "'s",
+            "overall",
+            "Skeleton",
+            "World",
+            "Cup",
+            "title",
+            "in",
+            "1997",
+            "-",
+            "8",
+            "."
+          ],
+          [
+            "After",
+            "retiring",
+            "from",
+            "competition",
+            "Schneider",
+            "became",
+            "a",
+            "coach",
+            ",",
+            "leading",
+            "the",
+            "Canadian",
+            "skeleton",
+            "team",
+            "to",
+            "three",
+            "medals",
+            "at",
+            "the",
+            "2006",
+            "Winter",
+            "Olympics",
+            "in",
+            "Turin",
+            "(",
+            "a",
+            "gold",
+            "for",
+            "Duff",
+            "Gibson",
+            ",",
+            "a",
+            "silver",
+            "for",
+            "Jeff",
+            "Pain",
+            "and",
+            "a",
+            "bronze",
+            "for",
+            "Melissa",
+            "Hollingsworth",
+            ")",
+            ",",
+            "and",
+            "coaching",
+            "Jon",
+            "Montgomery",
+            "to",
+            "victory",
+            "in",
+            "the",
+            "2010",
+            "Winter",
+            "Olympics",
+            "in",
+            "Vancouver",
+            ",",
+            "British",
+            "Columbia",
+            ",",
+            "Canada",
+            "."
+          ],
+          [
+            "In",
+            "July",
+            "2012",
+            "Schneider",
+            "agreed",
+            "a",
+            "two",
+            "-",
+            "year",
+            "contract",
+            "to",
+            "coach",
+            "the",
+            "Russian",
+            "skeleton",
+            "team",
+            "."
+          ]
+        ]
+      }
+    },
+    {
+      "source": "klue",
+      "language": "ko",
+      "split": "validation",
+      "native": {
+        "guid": "klue-re-v1_dev_00000",
+        "sentence": "20대 남성 A(26)씨가 아버지 치료비를 위해 B(30)씨가 모아둔 돈을 훔쳐 인터넷 방송 BJ에게 '별풍선'으로 쏜 사실이 알려졌다.",
+        "subject_entity": {
+          "word": "A",
+          "start_idx": 7,
+          "end_idx": 7,
+          "type": "PER"
+        },
+        "object_entity": {
+          "word": "30",
+          "start_idx": 29,
+          "end_idx": 30,
+          "type": "NOH"
+        },
+        "label": "no_relation",
+        "source": "wikitree"
+      }
+    },
+    {
+      "source": "webred",
+      "language": "en",
+      "split": "test",
+      "native": {
+        "relation_id": "P366",
+        "num_pos_raters": 4,
+        "relation_name": "use",
+        "sentence": "The OBJ{Atlanta Streetcar} is a modern OBJ{streetcar route} SUBJ{that} is powered by an overhead line and operates in mixed vehicle traffic.",
+        "target_name": "tram system",
+        "source_name": "tramcar",
+        "num_raters": 5,
+        "url": "https://en.wikipedia.org/wiki/Metropolitan_Atlanta_Rapid_Transit_Authority",
+        "id": "3"
+      }
+    },
+    {
+      "source": "redocred",
+      "language": "en",
+      "split": "validation",
+      "native": {
+        "title": "Song of Freedom",
+        "vertexSet": [
+          [
+            {
+              "pos": [
+                0,
+                3
+              ],
+              "type": "MISC",
+              "sent_id": 0,
+              "name": "Song of Freedom",
+              "global_pos": [
+                0,
+                0
+              ],
+              "index": "0_0"
+            },
+            {
+              "pos": [
+                0,
+                3
+              ],
+              "type": "MISC",
+              "sent_id": 4,
+              "name": "Song of Freedom",
+              "global_pos": [
+                64,
+                64
+              ],
+              "index": "0_1"
+            }
+          ],
+          [
+            {
+              "pos": [
+                5,
+                6
+              ],
+              "type": "TIME",
+              "sent_id": 0,
+              "name": "1936",
+              "global_pos": [
+                5,
+                5
+              ],
+              "index": "1_0"
+            }
+          ],
+          [
+            {
+              "name": "England",
+              "pos": [
+                8,
+                9
+              ],
+              "sent_id": 9,
+              "type": "LOC",
+              "global_pos": [
+                206,
+                206
+              ],
+              "index": "2_0"
+            },
+            {
+              "name": "England",
+              "pos": [
+                14,
+                15
+              ],
+              "sent_id": 11,
+              "type": "LOC",
+              "global_pos": [
+                248,
+                248
+              ],
+              "index": "2_1"
+            },
+            {
+              "name": "British",
+              "pos": [
+                6,
+                7
+              ],
+              "sent_id": 0,
+              "type": "LOC",
+              "global_pos": [
+                6,
+                6
+              ],
+              "index": "2_2"
+            }
+          ],
+          [
+            {
+              "pos": [
+                0,
+                2
+              ],
+              "type": "PER",
+              "sent_id": 1,
+              "name": "Elder Wills",
+              "global_pos": [
+                11,
+                11
+              ],
+              "index": "3_0"
+            }
+          ],
+          [
+            {
+              "name": "Paul Robeson",
+              "pos": [
+                4,
+                6
+              ],
+              "sent_id": 1,
+              "type": "PER",
+              "global_pos": [
+                15,
+                15
+              ],
+              "index": "4_0"
+            },
+            {
+              "name": "Robeson",
+              "pos": [
+                18,
+                19
+              ],
+              "sent_id": 15,
+              "type": "PER",
+              "global_pos": [
+                361,
+                361
+              ],
+              "index": "4_1"
+            },
+            {
+              "name": "Robeson",
+              "pos": [
+                0,
+                1
+              ],
+              "sent_id": 9,
+              "type": "PER",
+              "global_pos": [
+                198,
+                198
+              ],
+              "index": "4_2"
+            },
+            {
+              "name": "Robeson",
+              "pos": [
+                24,
+                25
+              ],
+              "sent_id": 8,
+              "type": "PER",
+              "global_pos": [
+                171,
+                171
+              ],
+              "index": "4_3"
+            },
+            {
+              "name": "Robeson",
+              "pos": [
+                0,
+                1
+              ],
+              "sent_id": 7,
+              "type": "PER",
+              "global_pos": [
+                123,
+                123
+              ],
+              "index": "4_4"
+            },
+            {
+              "name": "Robeson",
+              "pos": [
+                8,
+                9
+              ],
+              "sent_id": 4,
+              "type": "PER",
+              "global_pos": [
+                72,
+                72
+              ],
+              "index": "4_5"
+            },
+            {
+              "name": "Robeson",
+              "pos": [
+                9,
+                10
+              ],
+              "sent_id": 3,
+              "type": "PER",
+              "global_pos": [
+                53,
+                53
+              ],
+              "index": "4_6"
+            }
+          ],
+          [
+            {
+              "pos": [
+                2,
+                3
+              ],
+              "type": "NUM",
+              "sent_id": 2,
+              "name": "two",
+              "global_pos": [
+                20,
+                20
+              ],
+              "index": "5_0"
+            }
+          ],
+          [
+            {
+              "name": "Gabriel Donizetti",
+              "pos": [
+                13,
+                15
+              ],
+              "sent_id": 2,
+              "type": "PER",
+              "global_pos": [
+                31,
+                31
+              ],
+              "index": "6_0"
+            },
+            {
+              "name": "Gaetano Donizetti",
+              "pos": [
+                23,
+                25
+              ],
+              "sent_id": 2,
+              "type": "PER",
+              "global_pos": [
+                41,
+                41
+              ],
+              "index": "6_1"
+            }
+          ],
+          [
+            {
+              "name": "African",
+              "pos": [
+                19,
+                20
+              ],
+              "sent_id": 12,
+              "type": "LOC",
+              "global_pos": [
+                269,
+                269
+              ],
+              "index": "7_0"
+            },
+            {
+              "name": "African",
+              "pos": [
+                17,
+                18
+              ],
+              "sent_id": 3,
+              "type": "LOC",
+              "global_pos": [
+                61,
+                61
+              ],
+              "index": "7_1"
+            },
+            {
+              "name": "African",
+              "pos": [
+                6,
+                7
+              ],
+              "sent_id": 11,
+              "type": "LOC",
+              "global_pos": [
+                240,
+                240
+              ],
+              "index": "7_2"
+            },
+            {
+              "name": "African",
+              "pos": [
+                23,
+                24
+              ],
+              "sent_id": 13,
+              "type": "LOC",
+              "global_pos": [
+                309,
+                309
+              ],
+              "index": "7_3"
+            }
+          ],
+          [
+            {
+              "pos": [
+                2,
+                6
+              ],
+              "type": "MISC",
+              "sent_id": 8,
+              "name": "Sanders of the River",
+              "global_pos": [
+                149,
+                149
+              ],
+              "index": "8_0"
+            }
+          ],
+          [
+            {
+              "name": "West African",
+              "pos": [
+                14,
+                16
+              ],
+              "sent_id": 8,
+              "type": "LOC",
+              "global_pos": [
+                161,
+                161
+              ],
+              "index": "9_0"
+            }
+          ],
+          [
+            {
+              "name": "Zinga",
+              "pos": [
+                2,
+                3
+              ],
+              "sent_id": 9,
+              "type": "PER",
+              "global_pos": [
+                200,
+                200
+              ],
+              "index": "10_0"
+            }
+          ],
+          [
+            {
+              "name": "US",
+              "pos": [
+                11,
+                12
+              ],
+              "sent_id": 14,
+              "type": "LOC",
+              "global_pos": [
+                323,
+                323
+              ],
+              "index": "11_0"
+            }
+          ],
+          [
+            {
+              "pos": [
+                18,
+                19
+              ],
+              "type": "TIME",
+              "sent_id": 14,
+              "name": "1950",
+              "global_pos": [
+                330,
+                330
+              ],
+              "index": "12_0"
+            }
+          ],
+          [
+            {
+              "pos": [
+                24,
+                30
+              ],
+              "type": "ORG",
+              "name": "Ghana 's Convention People 's Party",
+              "sent_id": 14,
+              "global_pos": [
+                336,
+                336
+              ],
+              "index": "13_0"
+            }
+          ],
+          [
+            {
+              "name": "Convention People's Party",
+              "pos": [
+                26,
+                30
+              ],
+              "sent_id": 14,
+              "type": "ORG",
+              "global_pos": [
+                338,
+                338
+              ],
+              "index": "14_0"
+            }
+          ],
+          [
+            {
+              "name": "Ghana",
+              "pos": [
+                13,
+                14
+              ],
+              "sent_id": 15,
+              "type": "LOC",
+              "global_pos": [
+                356,
+                356
+              ],
+              "index": "15_0"
+            }
+          ],
+          [
+            {
+              "name": "Kwame Nkrumah",
+              "pos": [
+                15,
+                17
+              ],
+              "sent_id": 15,
+              "type": "PER",
+              "global_pos": [
+                358,
+                358
+              ],
+              "index": "16_0"
+            }
+          ],
+          [
+            {
+              "name": "London",
+              "pos": [
+                23,
+                24
+              ],
+              "sent_id": 15,
+              "type": "LOC",
+              "global_pos": [
+                366,
+                366
+              ],
+              "index": "17_0"
+            }
+          ]
+        ],
+        "labels": [
+          {
+            "r": "P17",
+            "h": 14,
+            "t": 15,
+            "evidence": [
+              14
+            ]
+          },
+          {
+            "r": "P27",
+            "h": 16,
+            "t": 15,
+            "evidence": [
+              15
+            ]
+          },
+          {
+            "r": "P577",
+            "h": 0,
+            "t": 1,
+            "evidence": [
+              0
+            ]
+          },
+          {
+            "r": "P161",
+            "h": 0,
+            "t": 4,
+            "evidence": [
+              0,
+              1,
+              4,
+              7,
+              9
+            ]
+          },
+          {
+            "r": "P57",
+            "h": 0,
+            "t": 3,
+            "evidence": [
+              0,
+              1
+            ]
+          },
+          {
+            "r": "P161",
+            "h": 8,
+            "t": 4,
+            "evidence": [
+              8
+            ]
+          },
+          {
+            "h": 16,
+            "t": 14,
+            "r": "P463",
+            "evidence": []
+          },
+          {
+            "h": 15,
+            "t": 16,
+            "r": "P35",
+            "evidence": []
+          },
+          {
+            "h": 0,
+            "t": 2,
+            "r": "P495",
+            "evidence": []
+          },
+          {
+            "h": 10,
+            "t": 4,
+            "r": "P175",
+            "evidence": []
+          },
+          {
+            "h": 15,
+            "t": 16,
+            "r": "P6",
+            "evidence": []
+          },
+          {
+            "h": 17,
+            "t": 2,
+            "r": "P131",
+            "evidence": []
+          },
+          {
+            "h": 17,
+            "t": 2,
+            "r": "P17",
+            "evidence": []
+          },
+          {
+            "h": 3,
+            "t": 0,
+            "r": "P800",
+            "evidence": [
+              0,
+              1
+            ]
+          },
+          {
+            "h": 16,
+            "t": 15,
+            "r": "P1001",
+            "evidence": []
+          },
+          {
+            "h": 4,
+            "t": 10,
+            "r": "P800",
+            "evidence": []
+          },
+          {
+            "h": 14,
+            "t": 15,
+            "r": "P131",
+            "evidence": [
+              14
+            ]
+          }
+        ],
+        "sents": [
+          [
+            "Song",
+            "of",
+            "Freedom",
+            "is",
+            "a",
+            "1936",
+            "British",
+            "film",
+            "directed",
+            "by",
+            "J."
+          ],
+          [
+            "Elder",
+            "Wills",
+            "and",
+            "starring",
+            "Paul",
+            "Robeson",
+            "."
+          ],
+          [
+            "One",
+            "of",
+            "two",
+            "elements",
+            "pivotal",
+            "to",
+            "the",
+            "plot",
+            "is",
+            "an",
+            "opera",
+            "composer",
+            "named",
+            "Gabriel",
+            "Donizetti",
+            ",",
+            "presumably",
+            "suggested",
+            "by",
+            "the",
+            "historical",
+            "opera",
+            "composer",
+            "Gaetano",
+            "Donizetti",
+            "."
+          ],
+          [
+            "The",
+            "other",
+            "is",
+            "a",
+            "medallion",
+            "that",
+            "serves",
+            "to",
+            "identify",
+            "Robeson",
+            "'s",
+            "character",
+            "as",
+            "a",
+            "descendant",
+            "of",
+            "an",
+            "African",
+            "monarch",
+            "."
+          ],
+          [
+            "Song",
+            "of",
+            "Freedom",
+            "may",
+            "best",
+            "represent",
+            "the",
+            "opportunity",
+            "Robeson",
+            "was",
+            "looking",
+            "for",
+            "to",
+            "\"",
+            "give",
+            "a",
+            "true",
+            "picture",
+            "of",
+            "many",
+            "aspects",
+            "of",
+            "the",
+            "life",
+            "of",
+            "the",
+            "coloured",
+            "man",
+            "in",
+            "the",
+            "West",
+            "."
+          ],
+          [
+            "Hitherto",
+            "on",
+            "the",
+            "screen",
+            ",",
+            "he",
+            "has",
+            "been",
+            "characterized",
+            "or",
+            "presented",
+            "only",
+            "as",
+            "a",
+            "comedy",
+            "character",
+            "."
+          ],
+          [
+            "This",
+            "film",
+            "shows",
+            "him",
+            "as",
+            "a",
+            "real",
+            "man",
+            ".",
+            "\""
+          ],
+          [
+            "Robeson",
+            "was",
+            "also",
+            "given",
+            "final",
+            "cut",
+            "approval",
+            "on",
+            "the",
+            "film",
+            ",",
+            "an",
+            "unprecedented",
+            "option",
+            "at",
+            "the",
+            "time",
+            "for",
+            "an",
+            "actor",
+            "of",
+            "any",
+            "race",
+            "."
+          ],
+          [
+            "As",
+            "in",
+            "Sanders",
+            "of",
+            "the",
+            "River",
+            ",",
+            "the",
+            "film",
+            "called",
+            "for",
+            "documentary",
+            "scenes",
+            "of",
+            "West",
+            "African",
+            "traditional",
+            "dances",
+            "and",
+            "ceremonies",
+            ",",
+            "but",
+            "this",
+            "time",
+            "Robeson",
+            "obtained",
+            "a",
+            "contract",
+            "giving",
+            "him",
+            "final",
+            "cut",
+            ",",
+            "so",
+            "that",
+            "the",
+            "film",
+            "’s",
+            "message",
+            "would",
+            "not",
+            "be",
+            "changed",
+            "behind",
+            "the",
+            "doors",
+            "of",
+            "the",
+            "editing",
+            "room",
+            "."
+          ],
+          [
+            "Robeson",
+            "plays",
+            "Zinga",
+            ",",
+            "a",
+            "black",
+            "dockworker",
+            "in",
+            "England",
+            "with",
+            "a",
+            "great",
+            "baritone",
+            "singing",
+            "voice",
+            "."
+          ],
+          [
+            "He",
+            "is",
+            "discovered",
+            "by",
+            "an",
+            "opera",
+            "impresario",
+            ",",
+            "and",
+            "is",
+            "catapulted",
+            "into",
+            "great",
+            "fame",
+            "as",
+            "an",
+            "international",
+            "opera",
+            "star",
+            "."
+          ],
+          [
+            "Yet",
+            "he",
+            "feels",
+            "alienated",
+            "from",
+            "his",
+            "African",
+            "past",
+            ",",
+            "and",
+            "out",
+            "of",
+            "place",
+            "in",
+            "England",
+            "."
+          ],
+          [
+            "By",
+            "chance",
+            ",",
+            "he",
+            "is",
+            "informed",
+            "that",
+            "an",
+            "ancestral",
+            "medallion",
+            "that",
+            "he",
+            "wears",
+            "is",
+            "proof",
+            "of",
+            "his",
+            "lineage",
+            "to",
+            "African",
+            "kings",
+            ",",
+            "and",
+            "he",
+            "leaves",
+            "fame",
+            "and",
+            "fortune",
+            "to",
+            "take",
+            "his",
+            "rightful",
+            "place",
+            "of",
+            "royalty",
+            "."
+          ],
+          [
+            "Reunited",
+            "with",
+            "his",
+            "people",
+            ",",
+            "he",
+            "plans",
+            "to",
+            "improve",
+            "their",
+            "lives",
+            "by",
+            "combining",
+            "the",
+            "best",
+            "of",
+            "western",
+            "technology",
+            "with",
+            "the",
+            "best",
+            "of",
+            "traditional",
+            "African",
+            "ways",
+            "."
+          ],
+          [
+            "Although",
+            "the",
+            "film",
+            "was",
+            "not",
+            "a",
+            "box",
+            "office",
+            "success",
+            "in",
+            "the",
+            "US",
+            ",",
+            "it",
+            "was",
+            "notably",
+            "chosen",
+            "in",
+            "1950",
+            "to",
+            "open",
+            "the",
+            "convention",
+            "of",
+            "Ghana",
+            "'s",
+            "Convention",
+            "People",
+            "'s",
+            "Party",
+            "."
+          ],
+          [
+            "The",
+            "ceremonies",
+            "were",
+            "presided",
+            "over",
+            "by",
+            "the",
+            "future",
+            "first",
+            "prime",
+            "minister",
+            "of",
+            "independent",
+            "Ghana",
+            ",",
+            "Kwame",
+            "Nkrumah",
+            ",",
+            "Robeson",
+            "'s",
+            "friend",
+            "from",
+            "his",
+            "London",
+            "years",
+            "."
+          ]
+        ]
+      }
+    },
+    {
+      "source": "redocred",
+      "language": "en",
+      "split": "validation",
+      "native": {
+        "title": "Scimitar oryx",
+        "vertexSet": [
+          [
+            {
+              "type": "MISC",
+              "pos": [
+                0,
+                2
+              ],
+              "name": "Scimitar oryx",
+              "sent_id": 8,
+              "global_pos": [
+                174,
+                174
+              ],
+              "index": "0_0"
+            },
+            {
+              "name": "Oryx",
+              "pos": [
+                19,
+                20
+              ],
+              "sent_id": 1,
+              "type": "MISC",
+              "global_pos": [
+                58,
+                58
+              ],
+              "index": "0_1"
+            },
+            {
+              "name": "Oryx",
+              "pos": [
+                24,
+                25
+              ],
+              "sent_id": 0,
+              "type": "MISC",
+              "global_pos": [
+                24,
+                24
+              ],
+              "index": "0_2"
+            },
+            {
+              "name": "Oryx",
+              "pos": [
+                9,
+                10
+              ],
+              "sent_id": 0,
+              "type": "MISC",
+              "global_pos": [
+                9,
+                9
+              ],
+              "index": "0_3"
+            },
+            {
+              "name": "scimitar - horned oryx",
+              "pos": [
+                4,
+                8
+              ],
+              "sent_id": 0,
+              "type": "MISC",
+              "global_pos": [
+                4,
+                4
+              ],
+              "index": "0_4"
+            }
+          ],
+          [
+            {
+              "name": "North Africa",
+              "pos": [
+                28,
+                30
+              ],
+              "sent_id": 0,
+              "type": "LOC",
+              "global_pos": [
+                28,
+                28
+              ],
+              "index": "1_0"
+            },
+            {
+              "name": "Sahara",
+              "pos": [
+                17,
+                18
+              ],
+              "sent_id": 0,
+              "type": "LOC",
+              "global_pos": [
+                17,
+                17
+              ],
+              "index": "1_1"
+            },
+            {
+              "name": "Africa",
+              "pos": [
+                8,
+                9
+              ],
+              "sent_id": 12,
+              "type": "LOC",
+              "global_pos": [
+                233,
+                233
+              ],
+              "index": "1_2"
+            },
+            {
+              "name": "Tunisia",
+              "pos": [
+                11,
+                12
+              ],
+              "sent_id": 14,
+              "type": "LOC",
+              "global_pos": [
+                270,
+                270
+              ],
+              "index": "1_3"
+            },
+            {
+              "name": "Morocco",
+              "pos": [
+                13,
+                14
+              ],
+              "sent_id": 14,
+              "type": "LOC",
+              "global_pos": [
+                272,
+                272
+              ],
+              "index": "1_4"
+            },
+            {
+              "name": "Senegal",
+              "pos": [
+                15,
+                16
+              ],
+              "sent_id": 14,
+              "type": "LOC",
+              "global_pos": [
+                274,
+                274
+              ],
+              "index": "1_5"
+            },
+            {
+              "name": "Texas Hill Country",
+              "pos": [
+                24,
+                27
+              ],
+              "sent_id": 14,
+              "type": "LOC",
+              "global_pos": [
+                283,
+                283
+              ],
+              "index": "1_6"
+            },
+            {
+              "name": "Chad",
+              "pos": [
+                17,
+                18
+              ],
+              "sent_id": 15,
+              "type": "LOC",
+              "global_pos": [
+                304,
+                304
+              ],
+              "index": "1_7"
+            },
+            {
+              "type": "LOC",
+              "pos": [
+                6,
+                8
+              ],
+              "name": "Ancient Egypt",
+              "sent_id": 16,
+              "global_pos": [
+                312,
+                312
+              ],
+              "index": "1_8"
+            },
+            {
+              "name": "Ancient Rome",
+              "pos": [
+                3,
+                5
+              ],
+              "sent_id": 17,
+              "type": "LOC",
+              "global_pos": [
+                333,
+                333
+              ],
+              "index": "1_9"
+            }
+          ],
+          [
+            {
+              "type": "TIME",
+              "pos": [
+                11,
+                12
+              ],
+              "name": "1816",
+              "sent_id": 1,
+              "global_pos": [
+                50,
+                50
+              ],
+              "index": "2_0"
+            },
+            {
+              "type": "TIME",
+              "pos": [
+                37,
+                38
+              ],
+              "name": "2000",
+              "sent_id": 0,
+              "global_pos": [
+                37,
+                37
+              ],
+              "index": "2_1"
+            },
+            {
+              "type": "TIME",
+              "pos": [
+                3,
+                4
+              ],
+              "name": "March",
+              "sent_id": 9,
+              "global_pos": [
+                197,
+                197
+              ],
+              "index": "2_2"
+            },
+            {
+              "type": "TIME",
+              "pos": [
+                5,
+                6
+              ],
+              "name": "October",
+              "sent_id": 9,
+              "global_pos": [
+                199,
+                199
+              ],
+              "index": "2_3"
+            },
+            {
+              "type": "TIME",
+              "pos": [
+                1,
+                2
+              ],
+              "name": "2016",
+              "sent_id": 15,
+              "global_pos": [
+                288,
+                288
+              ],
+              "index": "2_4"
+            },
+            {
+              "name": "Middle Ages",
+              "pos": [
+                9,
+                11
+              ],
+              "sent_id": 18,
+              "type": "TIME",
+              "global_pos": [
+                348,
+                348
+              ],
+              "index": "2_5"
+            }
+          ],
+          [
+            {
+              "name": "Lorenz Oken",
+              "pos": [
+                13,
+                15
+              ],
+              "sent_id": 1,
+              "type": "PER",
+              "global_pos": [
+                52,
+                52
+              ],
+              "index": "3_0"
+            }
+          ],
+          [
+            {
+              "name": "3–12 months",
+              "pos": [
+                19,
+                21
+              ],
+              "sent_id": 5,
+              "type": "NUM",
+              "global_pos": [
+                123,
+                123
+              ],
+              "index": "4_0"
+            },
+            {
+              "type": "NUM",
+              "pos": [
+                11,
+                12
+              ],
+              "name": "70",
+              "sent_id": 6,
+              "global_pos": [
+                138,
+                138
+              ],
+              "index": "4_1"
+            },
+            {
+              "type": "NUM",
+              "pos": [
+                4,
+                5
+              ],
+              "name": "eight",
+              "sent_id": 10,
+              "global_pos": [
+                205,
+                205
+              ],
+              "index": "4_2"
+            },
+            {
+              "name": "nine months",
+              "pos": [
+                6,
+                8
+              ],
+              "sent_id": 10,
+              "type": "NUM",
+              "global_pos": [
+                207,
+                207
+              ],
+              "index": "4_3"
+            }
+          ],
+          [
+            {
+              "name": "one",
+              "pos": [
+                9,
+                10
+              ],
+              "sent_id": 10,
+              "type": "NUM",
+              "global_pos": [
+                210,
+                210
+              ],
+              "index": "5_0"
+            }
+          ],
+          [
+            {
+              "name": "Egyptian Oryx",
+              "pos": [
+                9,
+                11
+              ],
+              "sent_id": 20,
+              "type": "MISC",
+              "global_pos": [
+                377,
+                377
+              ],
+              "index": "6_0"
+            }
+          ],
+          [
+            {
+              "name": "Sahara Conservation Fund",
+              "pos": [
+                20,
+                23
+              ],
+              "sent_id": 20,
+              "type": "ORG",
+              "global_pos": [
+                388,
+                388
+              ],
+              "index": "7_0"
+            }
+          ]
+        ],
+        "labels": [],
+        "sents": [
+          [
+            "The",
+            "scimitar",
+            "oryx",
+            "or",
+            "scimitar",
+            "-",
+            "horned",
+            "oryx",
+            "(",
+            "Oryx",
+            "dammah",
+            ")",
+            ",",
+            "also",
+            "known",
+            "as",
+            "the",
+            "Sahara",
+            "oryx",
+            ",",
+            "is",
+            "a",
+            "species",
+            "of",
+            "Oryx",
+            "once",
+            "widespread",
+            "across",
+            "North",
+            "Africa",
+            "which",
+            "went",
+            "extinct",
+            "in",
+            "the",
+            "wild",
+            "in",
+            "2000",
+            "."
+          ],
+          [
+            "It",
+            "has",
+            "a",
+            "long",
+            "taxonomic",
+            "history",
+            "since",
+            "its",
+            "scientific",
+            "description",
+            "in",
+            "1816",
+            "by",
+            "Lorenz",
+            "Oken",
+            ",",
+            "who",
+            "named",
+            "it",
+            "Oryx",
+            "algazel",
+            "."
+          ],
+          [
+            "This",
+            "antelope",
+            "stands",
+            "a",
+            "little",
+            "more",
+            "than",
+            "at",
+            "the",
+            "shoulder",
+            "."
+          ],
+          [
+            "The",
+            "males",
+            "weigh",
+            "and",
+            "the",
+            "females",
+            "weigh",
+            "."
+          ],
+          [
+            "The",
+            "coat",
+            "is",
+            "white",
+            "with",
+            "a",
+            "red",
+            "-",
+            "brown",
+            "chest",
+            "and",
+            "black",
+            "markings",
+            "on",
+            "the",
+            "forehead",
+            "and",
+            "down",
+            "the",
+            "length",
+            "of",
+            "the",
+            "nose",
+            "."
+          ],
+          [
+            "The",
+            "calves",
+            "are",
+            "born",
+            "with",
+            "a",
+            "yellow",
+            "coat",
+            "without",
+            "distinguishing",
+            "marks",
+            ";",
+            "their",
+            "coats",
+            "change",
+            "to",
+            "adult",
+            "coloration",
+            "at",
+            "3–12",
+            "months",
+            "old",
+            "."
+          ],
+          [
+            "The",
+            "scimitar",
+            "oryx",
+            "formed",
+            "herds",
+            "of",
+            "mixed",
+            "sexes",
+            "of",
+            "up",
+            "to",
+            "70",
+            "members",
+            ",",
+            "usually",
+            "guided",
+            "by",
+            "the",
+            "bulls",
+            "."
+          ],
+          [
+            "They",
+            "inhabited",
+            "semideserts",
+            "and",
+            "deserts",
+            "and",
+            "were",
+            "adapted",
+            "to",
+            "live",
+            "in",
+            "the",
+            "extreme",
+            "heat",
+            ",",
+            "with",
+            "their",
+            "efficient",
+            "cooling",
+            "mechanism",
+            "and",
+            "very",
+            "low",
+            "requirement",
+            "of",
+            "water",
+            "."
+          ],
+          [
+            "Scimitar",
+            "oryx",
+            "feed",
+            "on",
+            "foliage",
+            ",",
+            "grasses",
+            ",",
+            "succulent",
+            "plants",
+            "and",
+            "plant",
+            "parts",
+            "during",
+            "the",
+            "night",
+            "or",
+            "early",
+            "morning",
+            "."
+          ],
+          [
+            "Births",
+            "peak",
+            "between",
+            "March",
+            "and",
+            "October",
+            "."
+          ],
+          [
+            "After",
+            "a",
+            "gestation",
+            "of",
+            "eight",
+            "to",
+            "nine",
+            "months",
+            ",",
+            "one",
+            "calf",
+            "is",
+            "born",
+            "."
+          ],
+          [
+            "Soon",
+            "after",
+            ",",
+            "the",
+            "female",
+            "has",
+            "a",
+            "postpartum",
+            "estrus",
+            "."
+          ],
+          [
+            "The",
+            "scimitar",
+            "oryx",
+            "was",
+            "once",
+            "widespread",
+            "across",
+            "northern",
+            "Africa",
+            "."
+          ],
+          [
+            "Its",
+            "decline",
+            "began",
+            "as",
+            "a",
+            "result",
+            "of",
+            "climate",
+            "change",
+            "during",
+            "the",
+            "neolithic",
+            "period",
+            ",",
+            "and",
+            "later",
+            "it",
+            "was",
+            "hunted",
+            "extensively",
+            "for",
+            "its",
+            "horns",
+            "."
+          ],
+          [
+            "Today",
+            ",",
+            "it",
+            "is",
+            "bred",
+            "in",
+            "captivity",
+            "in",
+            "special",
+            "reserves",
+            "in",
+            "Tunisia",
+            ",",
+            "Morocco",
+            "and",
+            "Senegal",
+            "and",
+            "on",
+            "private",
+            "exotic",
+            "animal",
+            "ranches",
+            "in",
+            "the",
+            "Texas",
+            "Hill",
+            "Country",
+            "."
+          ],
+          [
+            "In",
+            "2016",
+            "a",
+            "reintroduction",
+            "program",
+            "was",
+            "launched",
+            "and",
+            "currently",
+            "a",
+            "small",
+            "herd",
+            "has",
+            "been",
+            "successfully",
+            "reintroduced",
+            "in",
+            "Chad",
+            "."
+          ],
+          [
+            "The",
+            "scimitar",
+            "oryx",
+            "was",
+            "domesticated",
+            "in",
+            "Ancient",
+            "Egypt",
+            "and",
+            "is",
+            "believed",
+            "to",
+            "have",
+            "been",
+            "used",
+            "as",
+            "food",
+            "and",
+            "sacrificed",
+            "as",
+            "offerings",
+            "to",
+            "gods",
+            "."
+          ],
+          [
+            "Wealthy",
+            "people",
+            "in",
+            "Ancient",
+            "Rome",
+            "also",
+            "bred",
+            "them",
+            "."
+          ],
+          [
+            "The",
+            "use",
+            "of",
+            "their",
+            "valuable",
+            "hides",
+            "began",
+            "in",
+            "the",
+            "Middle",
+            "Ages",
+            "."
+          ],
+          [
+            "The",
+            "unicorn",
+            "myth",
+            "may",
+            "have",
+            "originated",
+            "from",
+            "sightings",
+            "of",
+            "a",
+            "scimitar",
+            "oryx",
+            "with",
+            "a",
+            "broken",
+            "horn",
+            "."
+          ],
+          [
+            "The",
+            "scimitar",
+            "oryx",
+            "was",
+            "the",
+            "emblem",
+            "of",
+            "the",
+            "ancient",
+            "Egyptian",
+            "Oryx",
+            "nome",
+            "and",
+            "today",
+            "is",
+            "the",
+            "animal",
+            "symbol",
+            "of",
+            "the",
+            "Sahara",
+            "Conservation",
+            "Fund",
+            "."
+          ]
+        ]
+      }
+    }
+  ],
+  "relations": {
+    "P6": "head of government",
+    "P16": "highway system",
+    "P17": "country",
+    "P19": "place of birth",
+    "P20": "place of death",
+    "P26": "spouse",
+    "P27": "country of citizenship",
+    "P30": "continent",
+    "P31": "instance of",
+    "P35": "head of state",
+    "P36": "capital",
+    "P37": "official language",
+    "P38": "currency",
+    "P39": "position held",
+    "P40": "child",
+    "P47": "shares border with",
+    "P50": "author",
+    "P53": "family",
+    "P54": "member of sports team",
+    "P57": "director",
+    "P58": "screenwriter",
+    "P59": "constellation",
+    "P61": "discoverer or inventor",
+    "P65": "site of astronomical discovery",
+    "P69": "educated at",
+    "P78": "top-level Internet domain",
+    "P81": "connecting line",
+    "P84": "architect",
+    "P85": "anthem",
+    "P86": "composer",
+    "P87": "librettist",
+    "P88": "commissioned by",
+    "P92": "main regulatory text",
+    "P97": "noble title",
+    "P98": "editor",
+    "P101": "field of work",
+    "P102": "member of political party",
+    "P103": "native language",
+    "P105": "taxon rank",
+    "P106": "occupation",
+    "P108": "employer",
+    "P110": "illustrator",
+    "P111": "measured physical quantity",
+    "P112": "founded by",
+    "P113": "airline hub",
+    "P115": "home venue",
+    "P118": "league",
+    "P119": "place of burial",
+    "P121": "item operated",
+    "P122": "basic form of government",
+    "P123": "publisher",
+    "P126": "maintained by",
+    "P127": "owned by",
+    "P131": "located in the administrative territorial entity",
+    "P135": "movement",
+    "P136": "genre",
+    "P138": "named after",
+    "P140": "religion",
+    "P141": "IUCN conservation status",
+    "P144": "based on",
+    "P149": "architectural style",
+    "P155": "follows",
+    "P157": "killed by",
+    "P159": "headquarters location",
+    "P161": "cast member",
+    "P162": "producer",
+    "P166": "award received",
+    "P169": "chief executive officer",
+    "P170": "creator",
+    "P171": "parent taxon",
+    "P172": "ethnic group",
+    "P175": "performer",
+    "P176": "manufacturer",
+    "P177": "crosses",
+    "P178": "developer",
+    "P179": "part of the series",
+    "P180": "depicts",
+    "P183": "endemic to",
+    "P184": "doctoral advisor",
+    "P186": "made from material",
+    "P189": "location of discovery",
+    "P190": "twinned administrative body",
+    "P194": "legislative body",
+    "P195": "collection",
+    "P196": "minor planet group",
+    "P197": "adjacent station",
+    "P199": "business division",
+    "P200": "inflows",
+    "P201": "lake outflow",
+    "P205": "basin country",
+    "P206": "located in or next to body of water",
+    "P208": "executive body",
+    "P209": "highest judicial authority",
+    "P241": "military branch",
+    "P263": "official residence",
+    "P264": "record label",
+    "P272": "production company",
+    "P275": "copyright license",
+    "P276": "location",
+    "P277": "programming language",
+    "P279": "subclass of",
+    "P282": "writing system",
+    "P286": "head coach",
+    "P287": "designed by",
+    "P291": "place of publication",
+    "P306": "operating system",
+    "P344": "director of photography",
+    "P355": "subsidiary",
+    "P360": "is a list of",
+    "P361": "part of",
+    "P364": "original language of film or TV show",
+    "P366": "use",
+    "P371": "presenter",
+    "P375": "space launch vehicle",
+    "P376": "located on astronomical body",
+    "P397": "parent astronomical body",
+    "P400": "platform",
+    "P403": "mouth of the watercourse",
+    "P404": "game mode",
+    "P407": "language of work or name",
+    "P408": "software engine",
+    "P410": "military rank",
+    "P411": "canonization status",
+    "P412": "voice type",
+    "P413": "position played on team / speciality",
+    "P414": "stock exchange",
+    "P415": "radio format",
+    "P417": "patron saint",
+    "P425": "field of this occupation",
+    "P427": "taxonomic type",
+    "P437": "distribution format",
+    "P449": "original broadcaster",
+    "P450": "astronaut mission",
+    "P451": "unmarried partner",
+    "P452": "industry",
+    "P457": "foundational text",
+    "P460": "said to be the same as",
+    "P461": "opposite of",
+    "P462": "color",
+    "P463": "member of",
+    "P466": "occupant",
+    "P467": "legislated by",
+    "P469": "lakes on river",
+    "P485": "archives at",
+    "P488": "chairperson",
+    "P495": "country of origin",
+    "P501": "enclave within",
+    "P509": "cause of death",
+    "P516": "powered by",
+    "P530": "diplomatic relation",
+    "P533": "target",
+    "P541": "office contested",
+    "P547": "commemorates",
+    "P551": "residence",
+    "P556": "crystal system",
+    "P559": "terminus",
+    "P567": "underlies",
+    "P598": "commander of (DEPRECATED)",
+    "P607": "conflict",
+    "P609": "terminus location",
+    "P610": "highest point",
+    "P611": "religious order",
+    "P629": "edition or translation of",
+    "P641": "sport",
+    "P647": "drafted by",
+    "P658": "tracklist",
+    "P664": "organizer",
+    "P669": "located on street",
+    "P674": "characters",
+    "P676": "lyrics by",
+    "P680": "molecular function",
+    "P688": "encodes",
+    "P689": "afflicts",
+    "P703": "found in taxon",
+    "P706": "located on terrain feature",
+    "P708": "diocese",
+    "P710": "participant",
+    "P725": "voice actor",
+    "P726": "candidate",
+    "P734": "family name",
+    "P735": "given name",
+    "P737": "influenced by",
+    "P739": "ammunition",
+    "P740": "location of formation",
+    "P748": "appointed by",
+    "P750": "distributed by",
+    "P765": "surface played on",
+    "P767": "contributor to the creative work or subject",
+    "P780": "symptoms and signs",
+    "P793": "significant event",
+    "P797": "authority",
+    "P800": "notable work",
+    "P802": "student",
+    "P807": "separated from",
+    "P825": "dedicated to",
+    "P828": "has cause",
+    "P831": "parent club",
+    "P832": "public holiday",
+    "P833": "interchange station",
+    "P840": "narrative location",
+    "P859": "sponsor",
+    "P870": "instrumentation",
+    "P881": "type of variable star",
+    "P885": "origin of the watercourse",
+    "P915": "filming location",
+    "P921": "main subject",
+    "P927": "anatomical location",
+    "P931": "place served by transport hub",
+    "P937": "work location",
+    "P941": "inspired by",
+    "P945": "allegiance",
+    "P991": "successful candidate",
+    "P1001": "applies to jurisdiction",
+    "P1027": "conferred by",
+    "P1029": "crew member(s)",
+    "P1037": "director / manager",
+    "P1038": "relative",
+    "P1040": "film editor",
+    "P1049": "worshipped by",
+    "P1050": "medical condition",
+    "P1057": "chromosome",
+    "P1064": "track gauge",
+    "P1071": "location of creation",
+    "P1080": "from narrative universe",
+    "P1142": "political ideology",
+    "P1192": "connecting service",
+    "P1196": "manner of death",
+    "P1268": "represents",
+    "P1269": "facet of",
+    "P1302": "primary destinations",
+    "P1303": "instrument",
+    "P1304": "central bank",
+    "P1313": "office held by head of government",
+    "P1327": "partner in business or sport",
+    "P1336": "territory claimed by",
+    "P1343": "described by source",
+    "P1346": "winner",
+    "P1363": "points/goal scored by",
+    "P1365": "replaces",
+    "P1383": "contains settlement",
+    "P1387": "political alignment",
+    "P1389": "product certification",
+    "P1399": "convicted of",
+    "P1408": "licensed to broadcast to",
+    "P1411": "nominated for",
+    "P1412": "languages spoken, written or signed",
+    "P1414": "GUI toolkit or framework",
+    "P1416": "affiliation",
+    "P1427": "start point",
+    "P1431": "executive producer",
+    "P1433": "published in",
+    "P1434": "takes place in fictional universe",
+    "P1435": "heritage designation",
+    "P1444": "destination point",
+    "P1454": "legal form",
+    "P1462": "standards body",
+    "P1532": "country for sport",
+    "P1535": "used by",
+    "P1552": "has quality",
+    "P1582": "natural product of taxon",
+    "P1589": "lowest point",
+    "P1598": "consecrator",
+    "P1716": "brand",
+    "P1811": "list of episodes",
+    "P1876": "vehicle",
+    "P1877": "after a work by",
+    "P1881": "list of characters",
+    "P1885": "cathedral",
+    "P1889": "different from",
+    "P1891": "signatory",
+    "P1906": "office held by head of state",
+    "P1923": "participating team",
+    "P1995": "health specialty",
+    "P2012": "cuisine",
+    "P2079": "fabrication method",
+    "P2094": "competition class",
+    "P2098": "substitute/deputy/replacement of office/officeholder",
+    "P2175": "medical condition treated",
+    "P2184": "history of topic",
+    "P2293": "genetic association",
+    "P2321": "general classification of race participants",
+    "P2341": "indigenous to",
+    "P2348": "time period",
+    "P2388": "office held by head of the organization",
+    "P2416": "sports discipline competed in",
+    "P2499": "league level above",
+    "P2505": "carries",
+    "P2512": "series spin-off",
+    "P2541": "operating area",
+    "P2546": "sidekick of",
+    "P2554": "production designer",
+    "P2578": "studies",
+    "P2596": "culture",
+    "P2597": "Gram staining",
+    "P2632": "place of detention",
+    "P2650": "interested in",
+    "P2789": "connects with",
+    "P2868": "subject has role",
+    "P2936": "language used",
+    "P2962": "title of chess person",
+    "P2975": "host",
+    "P2978": "wheel arrangement",
+    "P3018": "located in protected area",
+    "P3085": "qualifies for event",
+    "P3137": "parent peak",
+    "P3179": "territory overlaps",
+    "P3301": "broadcast by",
+    "P3342": "significant person",
+    "P3373": "sibling",
+    "P3450": "sports season of league or competition",
+    "P3461": "designated as terrorist by",
+    "P3679": "stock market index",
+    "P3729": "next lower rank",
+    "P3764": "pole position",
+    "P3842": "located in present-day administrative territorial entity",
+    "P3912": "newspaper format",
+    "P3966": "programming paradigm",
+    "P3967": "final event",
+    "P3975": "secretary general",
+    "P4151": "game mechanics",
+    "P4330": "contains",
+    "P4552": "mountain range",
+    "P4614": "drainage basin",
+    "P4647": "location of first performance",
+    "P4661": "reservoir created",
+    "P4743": "animal breed",
+    "P4777": "has boundary",
+    "P4791": "commanded by",
+    "P4792": "dam",
+    "P4884": "court",
+    "P4908": "season",
+    "P4913": "dialect of",
+    "P5025": "gens",
+    "P5138": "season of club or team",
+    "P5353": "school district",
+    "P5869": "model item",
+    "P6087": "coach of sports team",
+    "P6379": "has works in the collection",
+    "P6587": "league system",
+    "P6872": "has written for",
+    "P6885": "historical region",
+    "P7047": "enemy of",
+    "P7153": "significant place",
+    "P7888": "merged into",
+    "P7937": "form of creative work",
+    "P7959": "historic county",
+    "P8047": "country of registry",
+    "P8138": "located in the statistical territorial entity",
+    "P8345": "media franchise",
+    "P9215": "set during recurring event",
+    "P1082": "population",
+    "P1092": "total produced",
+    "P1100": "number of cylinders",
+    "P1101": "floors above ground",
+    "P1113": "number of episodes",
+    "P1114": "quantity",
+    "P1120": "number of deaths",
+    "P1132": "number of participants",
+    "P1198": "unemployment rate",
+    "P1215": "apparent magnitude",
+    "P1339": "number of injured",
+    "P1342": "number of seats",
+    "P1350": "number of matches played/races/starts",
+    "P1352": "ranking",
+    "P2043": "length",
+    "P2044": "elevation above sea level",
+    "P2046": "area",
+    "P2047": "duration",
+    "P2048": "height",
+    "P2049": "width",
+    "P2067": "mass",
+    "P2120": "radius",
+    "P2144": "frequency",
+    "P2257": "event interval",
+    "P2437": "number of seasons",
+    "P2635": "number of parts of this work",
+    "P3157": "event distance",
+    "P3983": "sports league level",
+    "P569": "date of birth",
+    "P570": "date of death",
+    "P571": "inception",
+    "P575": "time of discovery or invention",
+    "P576": "dissolved, abolished or demolished date",
+    "P577": "publication date",
+    "P580": "start time",
+    "P582": "end time",
+    "P585": "point in time",
+    "P606": "first flight",
+    "P619": "UTC date of spacecraft launch",
+    "P729": "service entry",
+    "P730": "service retirement",
+    "P1191": "date of first performance",
+    "P1249": "time of earliest written record",
+    "P1317": "floruit",
+    "P1619": "date of official opening",
+    "P2031": "work period (start)",
+    "P2032": "work period (end)",
+    "P3999": "date of official closure",
+    "P4566": "awarded for period",
+    "P625": "coordinate location"
+  }
+}
