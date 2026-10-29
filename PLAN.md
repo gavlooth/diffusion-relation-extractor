@@ -9,6 +9,9 @@ The current model is whole-triplet diffusion with continuous evidence and the re
 - Choose Q from source length: `next_power_of_two(max(256,ceil(T/2)))`. Default local circuit K64 and document Z16 are compute/capacity choices; capacity never uses gold.
 - One Codpula combines current neural potentials with positive continuous evidence. Nine fields have raw centers and learned repeat levels initialized1/3,2/3,1. Total strength is softplus of a cardinality-dependent inverse-softplus base plus learned offset/context residual, initialized to9+max(0,ln(n-1)); learning total strength toward0 disables the entire penalty, not just a9-nat addend.
 - Neural feedback uses the preceding weighted circuit's exact relation/token/byte marginals plus the chosen whole tuple. Field gates start zero; the chosen gate starts1 with a separate zero-output residual projection. The slot graph is self-only, not cross-slot neural communication; the document root supplies probabilistic coupling.
+  Relation marginals include EMPTY; endpoint/byte neural weights are joint
+  `P(positive,field=value)` with total mass P(positive), not full dummy-endpoint
+  marginals or a renormalized conditional slice.
 - Draw M16 exact joint document samples with replayable indexed randomness. Each slot takes the first source-valid draw in stratum order, not best-of-M. No top-eight list, epsilon-floor formula or SLERP remains.
 - Remove remasking entirely: no energy, DP/subset sampler, exploration, cosine counts, visibility flag, ranking/comparison forks, warmup, config, metrics or tests. Positive support and own-evidence supervision supply recovery; useful recovery still requires measurement.
 

@@ -14,6 +14,12 @@ Continuous evidence stores centers/repeats for nine relation/token/byte fields. 
 
 Neural recurrence uses exact previous weighted relation/token/byte marginal embeddings and a nonlinear chosen-tuple representation. Field gates start zero; the chosen gate starts1 but its separate output projection starts zero. Latest feedback is detached. There is no epsilon-floor formula, SLERP, hard-visible state, remask energy/DP/sampler, ranking fork, exploration or remask warmup. The self-only slot graph is not neural communication; the shared document root supplies probabilistic coupling.
 
+Relation feedback includes EMPTY. Endpoint/byte embedding weights are exact
+previous weighted **joint** masses `P(positive relation, field=value)`, summing
+to P(positive), not a renormalized conditional posterior or dummy EMPTY
+endpoints. EMPTY contributes zero endpoint/byte embedding; context uncertainty
+accounts for its absent-value mass.
+
 ### Supplied spans
 
 Provided-entity evaluation uses the same slots and rollout. Exact supplied spans constrain each positive endpoint jointly through a sparse factor inside the circuit, before normalization, sampling and likelihood. Independent endpoint masks and post-hoc discard are not equivalent. EMPTY remains unconstrained on endpoints, and an empty supplied inventory admits only EMPTY. No entity-pair expansion occurs.

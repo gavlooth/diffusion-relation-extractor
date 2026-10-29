@@ -213,6 +213,14 @@ Its denoising residual is separate from the public evidence representation:
 training public evidence must not silently open the recurrent-input gate.
 No SLERP or retained-mass confidence cap remains.
 
+Relation input uses its full weighted marginal, including NO_RELATION.
+Endpoint and byte input uses exact **positive-branch joint mass**
+`P(R!=NO_RELATION, field=value)`. Each such vector sums to P(positive), not1:
+do not include NO_RELATION's dummy endpoints and do not renormalize by
+P(positive). EMPTY contributes zero endpoint/byte embedding. Context field
+entropy/maximum includes a conceptual absent value with mass P(NO_RELATION),
+so its uncertainty is not measured on a spuriously normalized positive slice.
+
 Persistent marginals, centers and discrete samples are detached between
 rounds. Reconstruct attached current-round embedding/gate/cap/level operations
 where consumed; do not claim gradients through IDs, repeat decisions or old
