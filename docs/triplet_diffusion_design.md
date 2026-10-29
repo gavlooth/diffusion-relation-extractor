@@ -311,9 +311,14 @@ alias-event unions must not double count alternative byte encodings.
 Keep source-known pointer/byte, full-source span coverage, tuple ranking,
 public evidence and SameEntity/Duplicate auxiliaries. Their fixed weights
 are declared in §10, not learned from the same scalar objective. Duplicate
-training and inference consume the same **detached weighted circuit relation
-marginals** and current span features; changed feature contracts require fresh
-duplicate-detector tensors, not an exact legacy transfer.
+training and inference consume the same grounded-span, query-hidden,
+exact weighted relation-marginal and geometry feature contract. At the
+training detector call, detach the **whole duplicate base**, not only R:
+duplicate BCE trains the fresh detector parameters only, with no gradient
+into source span features, query hidden state or the relation head. The
+shared feature helper can construct attached span/hidden features internally;
+the caller detachment defines this auxiliary's gradient contract. Changed
+feature semantics require fresh detector tensors, not an exact old transfer.
 
 ### Training relation corruption
 
