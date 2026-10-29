@@ -312,6 +312,48 @@ Delete `src/mentions_first.rs`, `src/mention_selection.rs`, `src/train/productio
 
 Use the historical loader for a one-time tensor export/conversion and preserve its command/manifest in the restore commit; remove the converter/old loader from the current tree once conversion is complete. Start new head/remask optimizers and a new experiment identity, not a transparent resume of old bank-policy moments. Encoder optimizer moments may transfer only with exact ID mapping and a tested migration; keeping encoder **weights** does not require carrying stale head optimizer state.
 
+The explicit Rust import API is `train::triplet_import::import_v10(source, &mut target,
+&optimizer_config, scratch)`. Its source-only contract is the checked-in
+`src/train/v10_tensor_inventory.json`: every one of the production v10 source's
+719 named, shaped, typed tensors is declared exactly once (638 exact transfers,
+81 drops). All-source H2 span scoring, token-prior strengths and the consumed
+`mention_head.span_to_byte` representation transfer exactly; only that module's
+unused `start_byte_query.weight` and `end_byte_query.weight` drop. No mention
+decoder, inventory top-K, admission threshold or bank state survives.
+The target adds 16 tensors: weights and biases for `denoiser`'s
+`tuple_input`, `tuple_output`, `confidence`, `root_input`, `root_output`,
+`root_prior`, `remask_energy`, and `span_input`. `tuple_output`, `root_output`,
+`root_prior`, and `remask_energy` must have zero weights and biases; nonzero residuals, extra or
+missing tensors, changed shapes/dtypes, duplicate parameter IDs, and undeclared
+target parameters reject before transfer.
+
+For this import the explicit optimizer contract is stronger than the optional
+encoder-only transfer above: **every exact transfer keeps its original ParamId,
+both Adam moments, rank, and per-parameter time**. Every dropped tensor loses
+all state. Every new tensor starts with native lazy Adam state (no record until
+its first gradient, then time 1); exact transfers that never had a gradient
+remain lazy too. Source optimizer records, including dropped records, are
+validated before filtering. Native reconstruction is checked byte-for-byte.
+The caller starts a new experiment/global training clock and preserves the
+returned source resume/config only as provenance. The returned exhaustive
+`TensorTransferManifest` belongs in `tensor_transfer.json` and the new bundle's
+checksummed files. Source text/tokenizer, encoder, ontology and schema IDs must
+be copied without reinterpretation when constructing the new configuration.
+The current native envelope is `dre-triplet-checkpoint-bundle-1`; the historical
+`dre-checkpoint-bundle-1` envelope is accepted only by the explicit v10 importer,
+never native resume. There is no historical model deserializer in the importer.
+
+A read-only live tensor-list check on 2026-10-29 read the Burnpack header and
+metadata from
+`dgx-christos:/home/christos/dre-scratch/burn0221-run/runs/exp/v10-kron-hola-9450-20261028/latest/model.bpk`.
+All 719 names/shapes/dtypes matched the closed source inventory with no extras
+or omissions; the 638/81 transfer/drop split (including 28 consumed span-prior tensors) covered the whole source. Header
+plus CBOR metadata SHA-256 was
+`71ca54b6219a3c5dccf355c78d7531a677dc3645fbc5db2753e0ac8ddd06c75a`.
+The separately read live manifest reported optimizer step 9648; since the live
+writer was not paused, that counter is not asserted to identify the same weight
+snapshot. No live weights, optimizer state, output, service, or GPU were changed.
+
 Train the replacement head initially with frozen encoder, full-domain gold likelihood, EMPTY/unknown masks, uniform whole-slot corruption and actual ten-round self-feedback. Then fit/validate learned remasking on training outcomes, verify cross-slot influence and candidate recovery, and unfreeze encoder only after gradient/memory gates. Native validation is a referee, not policy-training data. Substantial head retraining is necessary; no frozen-weight experiment establishes a numerical gain for the new head.
 
 During the same production cutover remove old head/bank/cap/pair code, configs, tests/docs and unused functions. Measurement-only forced-span APIs/binaries also live only in jj history after use; measured reports/design remain. Final reference search must prove one current model, no obsolete paths/shims/reexports, and no experimental model flag retaining dead implementations.
