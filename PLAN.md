@@ -582,9 +582,15 @@ denoiser joint out) with joint-aware soft masking.
    loop indexes by call. Remask resets to full support; partial widening is an
    ablation. With the controller, training no longer draws random levels: S
    diversity comes from the policy's own exploration.
-7. **Contract and import.** New policy version (v10); explicit `--import-v9`
-   initializing the state circuit and controller heads; no implicit loading.
-   Update README, `joint_circuit.md` and `a5_mentions_first.md` absorbing-commit text.
+7. **Contract and import.** *Done.* Policy `learned_output_heads_v9_state1`
+   (not v10: that name and `--import-v9` belong to the Kron/HOLA line), A5 and
+   K32 only; v9 configs that enable the state circuit are rejected. Manifest
+   switch `state_circuit_schedule_policy` appears only when enabled, so v9 bundles
+   load unchanged. `prod_train --add-state-circuit V9_BUNDLE NEW_OUTPUT` keeps every
+   v9 value, ID and Adam moment, initializes only `denoiser.state_circuit.*` and
+   clears validation scores; CPU round-trip test. README, `joint_circuit.md` and
+   `a5_mentions_first.md` describe the policy; absorbing commits are unchanged.
+   Still A5 training only (`production_query` refuses it).
 
 #### Ablations (after A passes its gate)
 

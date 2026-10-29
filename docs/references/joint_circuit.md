@@ -227,6 +227,28 @@ normalization, each observed field logit vector is replaced by its detached valu
 
 Forward values do not change. The same masked potential feeds positive/conditioning passes and every differentiable conditional from that call. Detaching only gathered gold scores or the complete conditioning denominator is wrong. Circuit tables, gates, transitions and unobserved potentials retain gradients; observing a neural endpoint vector does not freeze every source-encoder contextual path. A separately differentiable commitment-conditioned readout must instantiate its matching evidence-gradient mask.
 
+## Allowed-value restriction and the optional state circuit
+
+`CircuitCall::restricted` conditions a field on an allowed set `S` rather than one
+value. A restricted leaf masks its potential outside `S` but keeps the full
+normalizer, so its total mass is `P(x_f∈S)` in compensated log coordinates;
+marginal reads renormalize over `S`. Nested restrictions intersect, an empty set
+has `-∞` mass, and the gradient mask is reapplied. FP64 dense oracles cover masses,
+marginals, event NLL and gradients.
+
+Policy `learned_output_heads_v9_state1` adds a second, encoder-only K32 circuit
+(`denoiser.state_circuit`); the K64 coupling circuit, its likelihood, sampler and
+absorbing commits are unchanged. Each call builds `S` for every unresolved field
+around a center: the previous call's exact draw, or gold R in half of the training
+pair windows, chosen per document and update. `S` adds the top `round(n^t)-1`
+values of the state circuit's detached prior at level `t`, or is the full domain with
+probability 0.25 or at `t=1`. The marginals `P_s(x_f|S, E)` replace hard `MASK`
+inputs with `MASK + E_P[embedding]` for unresolved fields only, so double counting
+is limited to an input feature; the coupling circuit still scores hard evidence. A
+detached per-field controller chooses shrink, hold or remask (`t` back to 1) after
+each non-final call and trains with the existing terminal return. Hard commit stays
+the stop action. No CUDA, cost or quality measurement exists yet.
+
 ## Direct partial-event conditional likelihood
 
 A group g has one supervised field mask `A_g`, mutually exclusive alternatives `V_g` on those coordinates, and positive finite query weight. Its event is `G_g = ⋃_{v∈V_g}{x:x[A_g]=v}`. The only optimized five-field objective is

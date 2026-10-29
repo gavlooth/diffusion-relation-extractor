@@ -167,6 +167,17 @@ changes; stopped queries retain their last actually executed features while thei
 neighbors may continue. The global horizon remains a hard resource cap, not a
 learned schedule. No cached later-call counterfactual supplies the action return.
 
+### Optional progressive soft state
+
+Under `learned_output_heads_v9_state1`, unresolved fields enter each call as soft
+state marginals over a shrinking allowed set rather than bare `MASK` (see the
+[circuit reference](joint_circuit.md#allowed-value-restriction-and-the-optional-state-circuit)).
+Span windows center on the previous draw; source spans are matched only after the
+rollout, so they are never gold-centered. Pair windows center R on gold in half the
+episodes (stream-seeded per document and update). Per-field shrink/hold/remask
+decisions use RNG stream 10 in training and argmax at inference; their records join
+the layout records in `loss_with_returns`. Commit and continue are unchanged.
+
 ## Objective, evidence and time weighting
 
 Likelihood evidence is supplied-only `E_loss=E_sup`; proposals use `E_commit=E_sup + prior commitments`. Generated values can affect recurrent hidden context but never become gold observations. The exact partial-event NLL is `log Z(E_sup)-log Σ_alternatives Z(E_sup ∧ supervised coordinates)`. Alternatives share one known mask and deduplicate on those coordinates. Unknown fields sum out; the joint likelihood adds no raw relation CE or independent token-endpoint CE. The separate discrete-action objective is defined below.
