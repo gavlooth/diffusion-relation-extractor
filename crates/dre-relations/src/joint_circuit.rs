@@ -1,14 +1,22 @@
-//! Exact five-field conditional annotation distribution for A5 Codpula.
+//! Exact five-field Codpula with a shared permutation-equivariant document root.
 //!
 //! Field order is R, SS, SE, OS, OE. Source-dependent log leaf tables are shared
 //! across calls; fused log-products avoid query × position × state allocations.
-//! Supervision is a conditional union-event NLL, with supplied-only loss evidence
-//! distinct from absorbing model commitments. Observed neural potentials are detached
+//! Supervision is a conditional union-event NLL; immutable supplied evidence is
+//! separate from revisable predicted soft likelihoods. Observed neural potentials are detached
 //! before normalization, while circuit tables and gates remain differentiable.
 //! Decisions use exact conditional sampling with explicit indexed uniforms and absolute
 //! candidate-subset dependence. Undefined conditionals have zero mass and no valid sample.
 //! Soft value evidence multiplies leaf potentials without changing their base normalizers;
 //! weighted readouts and stratified whole-triplet draws retain exact joint conditioning.
+//!
+//! The document root uses rho(k|z)=softmax(log rho_old(k)+delta(z,k)).
+//! Local backward messages are shared across Z states and M joint draws; masked,
+//! balanced compensated slot reductions retain the full evidence partition.
+//! Gold constrains simultaneous slot events; unknown slots remain integrated out.
+//! Exact supplied raw spans are endpoint blocks, never independent coordinate
+//! masks. Their factor applies only to positive relations; EMPTY retains the
+//! unconstrained endpoint union. Byte factors stay attached to the caller's heads.
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
@@ -181,6 +189,11 @@ pub struct JointGoldEvents {
 }
 
 impl JointGoldEvents {
+    pub fn queries(&self) -> &[i64] { &self.host_query }
+    pub fn coordinates(&self) -> &[i64] { &self.host_values }
+    pub fn alternative_groups(&self) -> &[i64] { &self.host_group }
+    pub fn known_fields(&self) -> &[bool] { &self.host_known }
+
     pub fn from_host(query: Vec<i64>, values: Vec<i64>, group: Vec<i64>, known: Vec<bool>,
         groups: usize, device: &Device) -> Self {
         Self::from_host_weighted(query, values, group, known, groups, vec![1.0; groups], device)
@@ -282,6 +295,8 @@ pub struct CircuitSample {
 pub struct CircuitSamples {
     pub values:Tensor<4,Int>,
     pub valid:Tensor<3,Bool>,
+    /// Exact supplied inventory indices `[B,Q,M,2]`; -1 for EMPTY.
+    pub supplied_span_indices: Option<Tensor<4, Int>>,
 }
 
 #[derive(Debug, Clone)]
@@ -463,6 +478,69 @@ pub struct PreparedCircuit<'a> {
     detached: bool,
 }
 
+/// Exact raw-span inventory, never independent endpoint coordinate masks.
+/// Span order is start token, end token, start byte, end byte. Padded tensor
+/// entries beyond a document's inventory are excluded, not weight-one options.
+#[derive(Debug, Clone)]
+pub struct SuppliedSpans {
+    pub spans: Vec<Vec<Vec<[usize; 4]>>>,
+    /// Attached conditional byte probabilities, `[B,Q,Smax]` for each role.
+    pub role_log_factors: [Tensor<3>; 2],
+    pub no_relation: usize,
+}
+
+#[derive(Debug, Clone)]
+struct SpanOption {
+    start: LogValue<3>,
+    end: LogValue<3>,
+    weight: Tensor<3>,
+    tokens: [Tensor<3, Int>; 2],
+}
+
+#[derive(Debug)]
+struct SpanMessages {
+    options: [Vec<SpanOption>; 2],
+    suffix: [LogValue<3>; 2],
+    option_backward: [Vec<LogValue<3>>; 2],
+    positive_backward: LogValue<3>,
+    relation: [LogValue<3>; 2],
+    message: LogValue<3>,
+}
+
+/// The same five-field Codpula coupled by one document mixture. Parameters are
+/// supplied by the denoiser; the imported local circuit and its tables are unchanged.
+#[derive(Debug, Clone)]
+pub struct SharedRootCircuit {
+    call: CircuitCall,
+    document_logits: Tensor<3>,
+    delta: Tensor<4>,
+    documents: usize,
+    slot_document: Tensor<1, Int>,
+    document_present: Tensor<3, Bool>,
+    supplied: Option<SuppliedSpans>,
+}
+
+/// Local backward messages are evaluated once, independently of the number of
+/// document states or draws. Cavity messages exclude the complete slot factor.
+#[derive(Debug)]
+pub struct PreparedSharedRoot<'a> {
+    root: &'a SharedRootCircuit,
+    local: SharedLocal,
+    rho: LogValue<4>,
+    slot_mass: LogValue<3>,
+    root_scores: LogValue<3>,
+    cavity: LogValue<3>,
+    offsets: LogValue<3>,
+    spans: Option<SpanMessages>,
+}
+
+#[derive(Debug, Clone)]
+struct SharedLocal {
+    evidence: CircuitEvidence,
+    emissions: [LogValue<3>; CIRCUIT_FIELDS],
+    backward: [LogValue<3>; CIRCUIT_FIELDS],
+}
+
 fn computation<const D: usize>(value: &Tensor<D>, detached: bool) -> Tensor<D> {
     if detached { value.clone().inner() } else { value.clone() }
 }
@@ -489,6 +567,12 @@ fn centered_scores<const D: usize>(values: LogValue<D>, dim: usize) -> (LogValue
     (values - offset.clone(), offset)
 }
 
+fn log_add(left: LogValue<3>, right: LogValue<3>) -> LogValue<3> {
+    let [batch, queries, states] = left.dims();
+    LogValue::cat(vec![left, right], 2).reshape([batch, queries, 2, states])
+        .logsumexp(2).reshape([batch, queries, states])
+}
+
 
 
 /// Inverse CDF in ascending legal coordinate order. The last positive class handles
@@ -508,6 +592,19 @@ fn categorical(scores: &Tensor<3>, uniform: Tensor<3>) -> (Tensor<3, Int>, Tenso
         .bool_and(uniform.clone().is_finite()).bool_and(uniform.clone().greater_equal_elem(0.0))
         .bool_and(uniform.lower_elem(1.0));
     (choice, valid)
+}
+
+/// Invert a categorical CDF and retain the within-bin uniform. This gives an
+/// exact hierarchical state/value draw from a single indexed field variate.
+fn categorical_residual(scores: &Tensor<3>, uniform: Tensor<3>)
+    -> (Tensor<3, Int>, Tensor<3, Bool>, Tensor<3>) {
+    let (choice, valid) = categorical(scores, uniform.clone());
+    let probability = scores.clone().exp();
+    let mass = probability.clone().gather(2, choice.clone());
+    let before = (probability.clone().cumsum(2) - probability).gather(2, choice.clone());
+    let residual = ((uniform - before) / mass.mask_fill(valid.clone().bool_not(), 1.0))
+        .clamp(0.0, 1.0 - f32::EPSILON);
+    (choice, valid, residual)
 }
 
 impl JointCircuit {
@@ -585,6 +682,34 @@ impl JointCircuit {
 }
 
 impl CircuitCall {
+    /// `document_logits` is `[B,D,Z]`, using the existing packed document IDs;
+    /// `delta` is `[B,Q,Z,K]`. Missing documents and physical slots have no factor.
+    pub fn with_document_root(&self, document_logits: Tensor<3>, delta: Tensor<4>) -> SharedRootCircuit {
+        let (batch, queries, states) = self.shape();
+        let [b, documents, branches] = document_logits.dims();
+        assert_eq!(b, batch);
+        assert!(documents > 0 && branches > 0);
+        assert_eq!(delta.dims(), [batch, queries, branches, states]);
+        let slot_document: Vec<i32> = self.query_documents.iter().enumerate().flat_map(|(row, slots)|
+            slots.iter().map(move |&document| {
+                if let Some(document) = document { assert!(document < documents); }
+                (row * documents + document.unwrap_or(0)) as i32
+            })).collect();
+        let slot_document = int(slot_document, [batch * queries], &self.initial.device());
+        let document_present = if batch * queries == 0 {
+            boolean(vec![false; batch * documents], [batch, documents, 1], &self.initial.device())
+        } else {
+            Tensor::<2>::zeros([batch * documents, 1], &self.initial.device())
+                .select_assign(0, slot_document.clone(), self.missing.clone().bool_not().float()
+                    .reshape([batch * queries, 1]), IndexingUpdateOp::Add)
+                .greater_elem(0.0).reshape([batch, documents, 1])
+        };
+        SharedRootCircuit {
+            call: self.clone(), document_logits, delta, documents,
+            slot_document, document_present,
+            supplied: None,
+        }
+    }
     /// Untracked readout view with identical values and device. This only drops
     /// autodiff ancestry: leaf normalizers stay reusable, and attached consumers
     /// must continue using the original call.
@@ -819,7 +944,7 @@ impl CircuitCall {
         let evidence=self.evidence(evidence);
         if batch*queries==0 {
             return CircuitSamples {values:int(Vec::new(),[batch,queries,samples,CIRCUIT_FIELDS],&device),
-                valid:boolean(Vec::new(),[batch,queries,samples],&device)};
+                valid:boolean(Vec::new(),[batch,queries,samples],&device), supplied_span_indices:None};
         }
         let repeat3=|value:Tensor<3>| {
             let [b,q,width]=value.dims();
@@ -861,7 +986,7 @@ impl CircuitCall {
         let draws=(shifted.clone()-shifted.floor()).reshape([batch,queries*samples,CIRCUIT_FIELDS]);
         let sample=call.prepared_decisions(&evidence).sample(&evidence.known.clone().bool_not(),&draws);
         CircuitSamples {values:sample.values.reshape([batch,queries,samples,CIRCUIT_FIELDS]),
-            valid:sample.valid.reshape([batch,queries,samples])}
+            valid:sample.valid.reshape([batch,queries,samples]), supplied_span_indices:None}
     }
 
     pub fn relation_given_spans(&self, spans: &CircuitEvidence) -> Tensor<3> {
@@ -1083,6 +1208,683 @@ impl CircuitCall {
             none: rows[0].none,
             missing: Tensor::cat(rows.iter().map(|row| row.missing.clone()).collect(), 0),
         }
+    }
+}
+
+impl SharedRootCircuit {
+    pub fn detach(&self) -> Self {
+        Self { call: self.call.detach(), document_logits: self.document_logits.clone().detach(),
+            delta: self.delta.clone().detach(), documents: self.documents,
+            slot_document: self.slot_document.clone(), document_present: self.document_present.clone(),
+            supplied: self.supplied.as_ref().map(|s| SuppliedSpans { spans: s.spans.clone(),
+                role_log_factors: s.role_log_factors.clone().map(|x| x.detach()), no_relation: s.no_relation }) }
+    }
+
+    pub fn with_supplied_spans(&self, supplied: Option<SuppliedSpans>) -> Self {
+        if let Some(s) = &supplied {
+            let (batch, queries, _) = self.call.shape();
+            assert_eq!(s.spans.len(), batch);
+            assert!(s.no_relation < self.call.leaves[0].log_potential.dims()[2]);
+            let width = s.role_log_factors[0].dims()[2];
+            for role in &s.role_log_factors { assert_eq!(role.dims(), [batch, queries, width]); }
+            for (row, docs) in s.spans.iter().enumerate() {
+                assert_eq!(docs.len(), self.call.document_ranges[row].len());
+                for (doc, spans) in docs.iter().enumerate() {
+                    assert!(spans.len() <= width);
+                    let (first, last) = self.call.document_ranges[row][doc];
+                    let mut unique = std::collections::HashSet::new();
+                    for span in spans {
+                        assert!(first <= span[0] && span[0] <= span[1] && span[1] <= last,
+                            "supplied span belongs to its document");
+                        assert!(unique.insert(*span), "supplied raw spans are unique");
+                    }
+                }
+            }
+        }
+        Self { supplied, ..self.clone() }
+    }
+
+    pub fn zero_coupling(&self) -> Self {
+        Self { delta: Tensor::zeros(self.delta.dims(), &self.delta.device()), ..self.clone() }
+    }
+    pub fn shape(&self) -> (usize, usize, usize) { self.call.shape() }
+    pub fn documents(&self) -> usize { self.documents }
+    pub fn slot_documents(&self) -> &[std::sync::Arc<Vec<Option<usize>>>] { &self.call.query_documents }
+
+    pub fn weighted(&self, weights: &[Option<Tensor<3>>; CIRCUIT_FIELDS]) -> Self {
+        Self { call: self.call.weighted(weights), ..self.clone() }
+    }
+
+    fn slot_values(&self, document: LogValue<3>) -> LogValue<3> {
+        let (batch, queries, _) = self.call.shape();
+        let width = document.dims()[2];
+        document.reshape([batch * self.documents, width])
+            .select(0, self.slot_document.clone()).reshape([batch, queries, width])
+    }
+
+    // Balanced compensated reductions retain small log residuals and have
+    // logarithmic slot depth. Documents never allocate a D × Q Cartesian table.
+    fn document_sum(&self, slots: LogValue<3>) -> LogValue<3> {
+        let (batch, queries, _) = self.call.shape();
+        let width = slots.dims()[2];
+        let device = slots.device();
+        if batch == 0 { return LogValue::from_tensor(Tensor::zeros([0, self.documents, width], &device)); }
+        let slots = slots.mask_fill(self.call.missing.clone().expand([batch, queries, width]), 0.0)
+            .reshape([batch * queries, width]);
+        let mut totals = Vec::with_capacity(batch * self.documents);
+        for row in 0..batch { for doc in 0..self.documents {
+            let indices: Vec<i32> = self.call.query_documents[row].iter().enumerate()
+                .filter_map(|(query, &owner)| (owner == Some(doc)).then_some((row * queries + query) as i32)).collect();
+            if indices.is_empty() {
+                totals.push(LogValue::from_tensor(Tensor::zeros([1, width], &device)));
+                continue;
+            }
+            let mut count = indices.len();
+            let mut values = slots.clone().select(0, int(indices, [count], &device));
+            while count > 1 {
+                let pairs = count / 2;
+                let sum = values.clone().slice([0..pairs]) + values.clone().slice([pairs..pairs * 2]);
+                values = if count % 2 == 0 { sum } else {
+                    LogValue::cat(vec![sum, values.slice([count - 1..count])], 0)
+                };
+                count = count.div_ceil(2);
+            }
+            totals.push(values);
+        }}
+        LogValue::cat(totals, 0).reshape([batch, self.documents, width])
+    }
+
+    fn span_messages(&self, supplied: &SuppliedSpans, evidence: &CircuitEvidence,
+        emissions: &[LogValue<3>; CIRCUIT_FIELDS], backward: &[LogValue<3>; CIRCUIT_FIELDS]) -> SpanMessages {
+        let call = &self.call;
+        let (batch, queries, states) = call.shape();
+        let device = call.initial.device();
+        let zero = || LogValue::from_tensor(Tensor::zeros([batch, queries, states], &device));
+        let absent = || LogValue::from_tensor(Tensor::full([batch, queries, states], f32::NEG_INFINITY, &device));
+        let offsets = call.conditioning_offsets(evidence);
+        let width = supplied.role_log_factors[0].dims()[2];
+        let options: [Vec<SpanOption>; 2] = std::array::from_fn(|role| (0..width).map(|rank| {
+            let mut starts = Vec::with_capacity(batch * queries);
+            let mut ends = Vec::with_capacity(batch * queries);
+            let mut exists = Vec::with_capacity(batch * queries);
+            for row in 0..batch { for query in 0..queries {
+                let span = call.query_documents[row][query]
+                    .and_then(|doc| supplied.spans[row][doc].get(rank));
+                starts.push(span.map_or(0, |s| s[0] as i32));
+                ends.push(span.map_or(0, |s| s[1] as i32));
+                exists.push(span.is_some());
+            }}
+            let tokens = [int(starts, [batch, queries, 1], &device), int(ends, [batch, queries, 1], &device)];
+            let exists = boolean(exists, [batch, queries, 1], &device);
+            let selected: [LogValue<3>; 2] = std::array::from_fn(|side| {
+                let field = 1 + role * 2 + side;
+                let value = tokens[side].clone();
+                let known = evidence.known.clone().slice([0..batch, 0..queries, field..field + 1]);
+                let incompatible = known.bool_and(evidence.values.clone().slice([0..batch, 0..queries, field..field + 1])
+                    .equal(value.clone()).bool_not());
+                let unused = exists.clone().bool_not().bool_or(call.missing.clone());
+                let leaf = &call.leaves[field];
+                (leaf.unnormalized_emission(value, unused.clone(), false)
+                    - leaf.log_normalizer.clone() - offsets[field].clone())
+                    .mask_fill(unused.bool_or(incompatible).expand([batch, queries, states]), f32::NEG_INFINITY)
+            });
+            SpanOption { start: selected[0].clone(), end: selected[1].clone(), tokens,
+                weight: supplied.role_log_factors[role].clone().slice([0..batch, 0..queries, rank..rank + 1]) }
+        }).collect());
+        let mut suffix = [zero(), zero()];
+        let mut option_backward: [Vec<LogValue<3>>; 2] = [Vec::new(), Vec::new()];
+        let mut blocks = [absent(), absent()];
+        for role in (0..2).rev() {
+            let start = 1 + role * 2;
+            if role == 0 {
+                suffix[role] = message_step_split(blocks[1].clone(), zero(), call.transitions[2].clone(),
+                    call.transition_normalizers[2].clone(), true);
+            }
+            for option in &options[role] {
+                let message = option.start.clone() + message_step_split(suffix[role].clone(), option.end.clone(),
+                    call.transitions[start].clone(), call.transition_normalizers[start].clone(), true)
+                    + option.weight.clone();
+                blocks[role] = log_add(blocks[role].clone(), message.clone());
+                option_backward[role].push(message);
+            }
+        }
+        let positive_backward = message_step_split(blocks[0].clone(), zero(), call.transitions[0].clone(),
+            call.transition_normalizers[0].clone(), true);
+        let nr = Tensor::<3, Int>::full([batch, queries, 1], supplied.no_relation as i64, &device);
+        let known = evidence.known.clone().slice([0..batch, 0..queries, 0..1]);
+        let is_nr = evidence.values.clone().slice([0..batch, 0..queries, 0..1]).equal(nr.clone());
+        let leaf = &call.leaves[0];
+        let empty_relation = (leaf.unnormalized_emission(nr, call.missing.clone(), false)
+            - leaf.log_normalizer.clone() - offsets[0].clone())
+            .mask_fill(known.clone().bool_and(is_nr.clone().bool_not()).expand([batch, queries, states]), f32::NEG_INFINITY);
+        let classes = leaf.log_potential.dims()[2];
+        let non_nr_mask = leaf.coordinates.clone().expand([batch, queries, classes]).equal_elem(supplied.no_relation as i64);
+        let non_nr = Tensor::zeros([batch, queries, classes], &device).mask_fill(non_nr_mask, f32::NEG_INFINITY);
+        let positive_relation = LogValue::from_tensor(leaf.weigh(non_nr).log_total_mass)
+            .mask_where(known.clone().expand([batch, queries, states]), emissions[0].clone())
+            .mask_fill(known.bool_and(is_nr).expand([batch, queries, states]), f32::NEG_INFINITY);
+        let message = log_add(empty_relation.clone() + backward[0].clone(),
+            positive_relation.clone() + positive_backward.clone());
+        SpanMessages { options, suffix, option_backward, positive_backward,
+            relation: [empty_relation, positive_relation], message }
+    }
+
+    pub fn prepared(&self, evidence: &CircuitEvidence) -> PreparedSharedRoot<'_> {
+        let evidence = self.call.evidence(evidence);
+        let (batch, queries, states) = self.call.shape();
+        let branches = self.document_logits.dims()[2];
+        if batch * queries == 0 {
+            let device = self.call.initial.device();
+            let empty = LogValue::from_tensor(Tensor::zeros([batch, queries, states], &device));
+            let local = SharedLocal { evidence,
+                emissions: std::array::from_fn(|_| empty.clone()), backward: std::array::from_fn(|_| empty.clone()) };
+            return PreparedSharedRoot { root: self, local,
+                rho: LogValue::from_tensor(Tensor::zeros([batch, queries, branches, states], &device)),
+                slot_mass: LogValue::from_tensor(Tensor::zeros([batch, queries, branches], &device)),
+                root_scores: LogValue::from_tensor(Tensor::zeros([batch, self.documents, branches], &device)),
+                cavity: LogValue::from_tensor(Tensor::zeros([batch, queries, branches], &device)),
+                offsets: LogValue::from_tensor(Tensor::zeros([batch, self.documents, 1], &device)), spans: None };
+        }
+        let (emissions, offsets) = self.call.scaled_emissions_using(&evidence, false);
+        let backward = self.call.backward_messages_using(&emissions, false);
+        let local = SharedLocal { evidence, emissions, backward };
+        let rho = (self.call.initial.clone().reshape([batch, queries, 1, states])
+            + self.delta.clone()).normalized(3);
+        let spans = self.supplied.as_ref().map(|s| self.span_messages(s, &local.evidence, &local.emissions, &local.backward));
+        let message = spans.as_ref().map(|s| s.message.clone())
+            .unwrap_or_else(|| local.emissions[0].clone() + local.backward[0].clone())
+            .reshape([batch, queries, 1, states]);
+        let slot_mass = (rho.clone() + message).logsumexp(3).reshape([batch, queries, branches]);
+        // Count impossible factors separately: subtracting -infinity to form a
+        // cavity is undefined, whereas excluding its sole impossible factor is valid.
+        let impossible = slot_mass.high.clone().equal_elem(f32::NEG_INFINITY);
+        let safe = slot_mass.clone().mask_fill(impossible.clone(), 0.0);
+        let total = self.document_sum(safe.clone());
+        let counts = self.document_sum(LogValue::from_tensor(impossible.clone().float()));
+        let prior = LogValue::from_tensor(self.document_logits.clone()).normalized(2);
+        let root_scores = (prior.clone() + total.clone()).mask_fill(counts.high.clone().greater_elem(0.5), f32::NEG_INFINITY);
+        let cavity = (self.slot_values(prior + total) - safe)
+            .mask_fill((self.slot_values(counts).value() - impossible.float()).greater_elem(0.5), f32::NEG_INFINITY);
+        let mut offset = LogValue::from_tensor(Tensor::zeros([batch, queries, 1], &self.call.initial.device()));
+        for field in offsets { offset = offset + field; }
+        PreparedSharedRoot { root: self, local, rho, slot_mass, root_scores, cavity,
+            offsets: self.document_sum(offset), spans }
+    }
+
+    /// One simultaneous event per supervised slot; all absent/unknown slots are
+    /// integrated out. Multiple groups for one owner are ambiguous here and rejected.
+    /// Weights belong to the caller's document objective, not inside an event union.
+    pub fn joint_event_nll(&self, gold: &JointGoldEvents, evidence: &CircuitEvidence) -> Tensor<2> {
+        self.joint_event_nll_with_log_factors(gold, evidence,
+            &Tensor::zeros([gold.host_query.len()], &self.call.initial.device()))
+    }
+
+    /// Attached conditional-byte/other disjoint event factors, one per canonical
+    /// token alternative. Sum disjoint byte alternatives before passing a factor.
+    pub fn joint_event_nll_with_log_factors(&self, gold: &JointGoldEvents, evidence: &CircuitEvidence,
+        log_factors: &Tensor<1>) -> Tensor<2> {
+        if gold.groups == 0 {
+            return Tensor::zeros([self.call.shape().0, self.documents], &self.call.initial.device());
+        }
+        let prepared = self.prepared(evidence);
+        let events = prepared.event_messages(gold, log_factors);
+        let (batch, queries, _) = self.call.shape();
+        let branches = self.document_logits.dims()[2];
+        let mut owners = std::collections::HashSet::new();
+        for &owner in gold.host_owner.iter() { assert!(owners.insert(owner), "one gold event group per slot"); }
+        let owner = int(gold.host_owner.iter().map(|&q| q as i32).collect(), [gold.groups], &self.call.initial.device());
+        let event_mass = (prepared.rho.clone().reshape([batch * queries, branches, self.call.shape().2])
+            .select(0, owner.clone()) + events.reshape([gold.groups, 1, self.call.shape().2]))
+            .logsumexp(2).reshape([gold.groups, branches]);
+        let replace = |part: Tensor<3>, event: Tensor<2>| part.reshape([batch * queries, branches])
+            .select_assign(0, owner.clone(), event, IndexingUpdateOp::Assign).reshape([batch, queries, branches]);
+        let slots = if gold.groups == 0 { prepared.slot_mass.clone() } else {
+            LogValue::new(replace(prepared.slot_mass.high.clone(), event_mass.high),
+                replace(prepared.slot_mass.low.clone(), event_mass.low))
+        };
+        let impossible = slots.high.clone().equal_elem(f32::NEG_INFINITY);
+        let counts = self.document_sum(LogValue::from_tensor(impossible.clone().float()));
+        let numerator = (LogValue::from_tensor(self.document_logits.clone()).normalized(2)
+            + self.document_sum(slots.mask_fill(impossible, 0.0)))
+            .mask_fill(counts.high.greater_elem(0.5), f32::NEG_INFINITY).logsumexp(2);
+        let denominator = prepared.root_scores.clone().logsumexp(2);
+        let undefined = denominator.high.clone().is_finite().bool_not();
+        let nll = (denominator.mask_fill(undefined.clone(), 0.0) - numerator.mask_fill(undefined.clone(), 0.0))
+            .value().mask_fill(undefined, f32::INFINITY);
+        nll.mask_fill(self.document_present.clone().bool_not(), 0.0).reshape([batch, self.documents])
+    }
+}
+
+impl PreparedSharedRoot<'_> {
+    /// Raw weighted evidence mass. Absent document cells have identity mass.
+    pub fn log_evidence(&self) -> Tensor<2> {
+        let [batch, documents, _] = self.root.document_logits.dims();
+        (self.root_scores.clone().logsumexp(2) + self.offsets.clone()).value()
+            .mask_fill(self.root.document_present.clone().bool_not(), 0.0).reshape([batch, documents])
+    }
+
+    /// Absent documents have no posterior, represented by all -infinity.
+    pub fn root_log_posterior(&self) -> Tensor<3> {
+        let dims = self.root_scores.dims();
+        self.root_scores.clone().normalized(2).value()
+            .mask_fill(self.root.document_present.clone().bool_not().expand(dims), f32::NEG_INFINITY)
+    }
+
+    fn effective_call(&self) -> CircuitCall {
+        let (batch, queries, states) = self.root.call.shape();
+        let branches = self.root.document_logits.dims()[2];
+        let cavity = self.cavity.clone().reshape([batch, queries, branches, 1]);
+        let mut call = self.root.call.clone();
+        call.initial = (self.rho.clone() + cavity).logsumexp(2).reshape([batch, queries, states]).normalized(2);
+        call
+    }
+
+    /// Leave-one-slot root messages supply the initial local mixture; all local
+    /// backward tables are reused. Self-exclusion concerns hard field evidence.
+    pub fn conditional_log_marginals(&self, exclude_own_field: bool) -> (Tensor<3>, [Tensor<3>; 4]) {
+        if self.root.call.shape().0 * self.root.call.shape().1 == 0 {
+            return self.root.call.prepared(&self.local.evidence).conditional_log_marginals(exclude_own_field);
+        }
+        if self.spans.is_some() {
+            if !exclude_own_field { return self.span_marginals(None); }
+            let fields: [Tensor<3>; CIRCUIT_FIELDS] = std::array::from_fn(|field| {
+                let (relation, endpoints) = self.span_marginals(Some(field));
+                if field == 0 { relation } else { endpoints[field - 1].clone() }
+            });
+            let [relation, ss, se, os, oe] = fields;
+            return (relation, [ss, se, os, oe]);
+        }
+        let call = self.effective_call();
+        let mut forward = Vec::with_capacity(CIRCUIT_FIELDS);
+        forward.push(call.initial.clone());
+        for edge in 0..4 {
+            forward.push(message_step_split(forward[edge].clone(), self.local.emissions[edge].clone(),
+                call.transitions[edge].clone(), call.transition_normalizers[edge].clone(), false));
+        }
+        let log_evidence = (forward[4].clone() + self.local.emissions[4].clone()).logsumexp(2);
+        PreparedCircuit { call: &call, evidence: self.local.evidence.clone(),
+            emissions: self.local.emissions.clone(), forward: forward.try_into().unwrap(),
+            backward: self.local.backward.clone(), log_evidence, detached: false }
+            .conditional_log_marginals(exclude_own_field)
+    }
+
+    fn span_marginals(&self, exclude: Option<usize>) -> (Tensor<3>, [Tensor<3>; 4]) {
+        let mut call = self.effective_call();
+        let (batch, queries, states) = call.shape();
+        let mut evidence = self.local.evidence.clone();
+        if let Some(field) = exclude {
+            let channels = int((0..CIRCUIT_FIELDS).map(|f| f as i32).collect(), [1, 1, CIRCUIT_FIELDS], &call.initial.device());
+            evidence.known = evidence.known.bool_and(channels.equal_elem(field as i64).bool_not()
+                .expand([batch, queries, CIRCUIT_FIELDS]));
+            call = call.with_gradient_evidence(&evidence);
+        }
+        let local = if exclude.is_some() {
+            let (emissions, _) = call.scaled_emissions_using(&evidence, false);
+            let backward = call.backward_messages_using(&emissions, false);
+            SharedLocal { evidence: evidence.clone(), emissions, backward }
+        } else { self.local.clone() };
+        let mut temporary = self.root.clone();
+        temporary.call = call.clone();
+        let supplied = self.root.supplied.as_ref().unwrap();
+        let span_messages;
+        let spans = if exclude.is_some() {
+            span_messages = temporary.span_messages(supplied, &evidence, &local.emissions, &local.backward);
+            &span_messages
+        } else { self.spans.as_ref().unwrap() };
+        let zero = || LogValue::from_tensor(Tensor::zeros([batch, queries, states], &call.initial.device()));
+        let total = (call.initial.clone() + spans.message.clone()).logsumexp(2);
+        let undefined = total.high.clone().is_finite().bool_not();
+        let total = total.mask_fill(undefined.clone(), 0.0);
+        let empty_mass = (call.initial.clone() + spans.relation[0].clone() + local.backward[0].clone()).logsumexp(2);
+        let empty_weight = empty_mass.clone() - total.clone();
+        let positive_mass = (call.initial.clone() + spans.relation[1].clone() + spans.positive_backward.clone()).logsumexp(2);
+        let positive_weight = positive_mass - total.clone();
+        let nr = supplied.no_relation;
+        let classes = call.leaves[0].log_potential.dims()[2];
+        let nr_mask = call.leaves[0].coordinates.clone().expand([batch, queries, classes]).equal_elem(nr as i64);
+        let positive_relation = LogValue::from_tensor(call.marginal_using(0,
+            call.initial.clone() + spans.positive_backward.clone(), false).mask_fill(nr_mask.clone(), f32::NEG_INFINITY))
+            .normalized(2) + positive_weight;
+        let mut relation = positive_relation.value().mask_where(nr_mask, empty_weight.value().expand([batch, queries, classes]));
+        let known = evidence.known.clone().slice([0..batch, 0..queries, 0..1]).expand([batch, queries, classes]);
+        let value = evidence.values.clone().slice([0..batch, 0..queries, 0..1]).expand([batch, queries, classes]);
+        let unequal = call.leaves[0].coordinates.clone().expand([batch, queries, classes]).equal(value).bool_not();
+        let fixed = Tensor::zeros([batch, queries, classes], &call.initial.device()).mask_fill(unequal, f32::NEG_INFINITY);
+        relation = relation.mask_where(known, fixed);
+        let mut forward_empty = vec![call.initial.clone()];
+        for edge in 0..4 {
+            let emission = if edge == 0 { spans.relation[0].clone() } else { local.emissions[edge].clone() };
+            forward_empty.push(message_step_split(forward_empty[edge].clone(), emission,
+                call.transitions[edge].clone(), call.transition_normalizers[edge].clone(), false));
+        }
+        let mut empty_emissions = local.emissions.clone();
+        empty_emissions[0] = spans.relation[0].clone();
+        let empty_readout = PreparedCircuit { call: &call, evidence: evidence.clone(), emissions: empty_emissions,
+            forward: forward_empty.try_into().unwrap(), backward: local.backward.clone(),
+            log_evidence: empty_mass, detached: false }.conditional_log_marginals(false).1;
+        let mut endpoint = Vec::with_capacity(4);
+        let mut forward = message_step_split(call.initial.clone(), spans.relation[1].clone(),
+            call.transitions[0].clone(), call.transition_normalizers[0].clone(), false);
+        for role in 0..2 {
+            let start = 1 + role * 2;
+            let width = call.leaves[start].log_potential.dims()[2];
+            let mut probabilities = [Tensor::<3>::zeros([batch, queries, width], &call.initial.device()),
+                Tensor::<3>::zeros([batch, queries, width], &call.initial.device())];
+            let mut end_forward = LogValue::from_tensor(Tensor::full([batch, queries, states], f32::NEG_INFINITY, &call.initial.device()));
+            for (rank, option) in spans.options[role].iter().enumerate() {
+                let mass = ((forward.clone() + spans.option_backward[role][rank].clone()).logsumexp(2) - total.clone())
+                    .value().exp();
+                for side in 0..2 {
+                    probabilities[side] = probabilities[side].clone().scatter(2, option.tokens[side].clone(), mass.clone(), IndexingUpdateOp::Add);
+                }
+                let next = message_step_split(forward.clone(), option.start.clone(), call.transitions[start].clone(),
+                    call.transition_normalizers[start].clone(), false) + option.end.clone() + option.weight.clone();
+                end_forward = log_add(end_forward, next);
+            }
+            for side in 0..2 {
+                let empty = (LogValue::from_tensor(empty_readout[start + side - 1].clone()) + empty_weight.clone()).value().exp();
+                endpoint.push((probabilities[side].clone() + empty).log());
+            }
+            if role == 0 {
+                forward = message_step_split(end_forward, zero(), call.transitions[2].clone(), call.transition_normalizers[2].clone(), false);
+            }
+        }
+        let invalid = undefined.bool_or(call.missing.clone());
+        let dims = relation.dims();
+        relation = relation.mask_fill(invalid.clone().expand(dims), f32::NEG_INFINITY);
+        let endpoints: [Tensor<3>; 4] = endpoint.try_into().ok().unwrap();
+        (relation, endpoints.map(|x| { let dims = x.dims(); x.mask_fill(invalid.clone().expand(dims), f32::NEG_INFINITY) }))
+    }
+
+    // Rank-batch disjoint alternatives on their original slot layout. Transitions
+    // stay [B,Q,K,K], never [B,Q,L,K,K]. Each alternative uses the existing five
+    // field kernel; local root states are retained rather than prematurely summed.
+    fn event_messages(&self, gold: &JointGoldEvents, log_factors: &Tensor<1>) -> LogValue<2> {
+        let call = &self.root.call;
+        let (batch, queries, states) = call.shape();
+        let device = call.initial.device();
+        let count = gold.host_query.len();
+        assert_eq!(log_factors.dims(), [count]);
+        if gold.groups == 0 { return LogValue::from_tensor(Tensor::zeros([0, states], &device)); }
+        let validated = call.prepare_events(gold, &self.local.evidence);
+        let conditioning = call.conditioning_offsets(&self.local.evidence);
+        let mut by_slot = vec![Vec::new(); batch * queries];
+        for (index, &owner) in gold.host_query.iter().enumerate() { by_slot[owner as usize].push(index); }
+        let width = by_slot.iter().map(Vec::len).max().unwrap_or(0);
+        let mut scores = LogValue::from_tensor(Tensor::full([count, states], f32::NEG_INFINITY, &device));
+        for rank in 0..width {
+            let mut values = vec![0; batch * queries * CIRCUIT_FIELDS];
+            let mut known = vec![false; values.len()];
+            let mut indices = Vec::new();
+            let mut owners = Vec::new();
+            for (owner, alternatives) in by_slot.iter().enumerate() {
+                let Some(&index) = alternatives.get(rank) else { continue };
+                indices.push(index as i32);
+                owners.push(owner as i32);
+                let group = gold.host_group[index] as usize;
+                values[owner * CIRCUIT_FIELDS..(owner + 1) * CIRCUIT_FIELDS]
+                    .copy_from_slice(&gold.host_values[index * CIRCUIT_FIELDS..(index + 1) * CIRCUIT_FIELDS]);
+                known[owner * CIRCUIT_FIELDS..(owner + 1) * CIRCUIT_FIELDS]
+                    .copy_from_slice(&gold.host_known[group * CIRCUIT_FIELDS..(group + 1) * CIRCUIT_FIELDS]);
+            }
+            let target = CircuitEvidence::from_host(values, known, batch, queries, &device);
+            let evidence = CircuitEvidence {
+                values: self.local.evidence.values.clone().mask_where(target.known.clone(), target.values),
+                known: self.local.evidence.known.clone().bool_or(target.known),
+            };
+            let (emissions, offsets) = call.scaled_emissions_using(&evidence, false);
+            let backward = call.backward_messages_using(&emissions, false);
+            let mut message = self.root.supplied.as_ref()
+                .map(|s| self.root.span_messages(s, &evidence, &emissions, &backward).message)
+                .unwrap_or_else(|| emissions[0].clone() + backward[0].clone());
+            for field in 0..CIRCUIT_FIELDS {
+                message = message + (offsets[field].clone() - conditioning[field].clone());
+            }
+            let n = indices.len();
+            let indices = int(indices, [n], &device);
+            let owners = int(owners, [n], &device);
+            let invalid = validated.invalid.clone().select(0, indices.clone()).expand([n, states]);
+            let selected = (message.reshape([batch * queries, states]).select(0, owners)
+                + log_factors.clone().select(0, indices.clone()).reshape([n, 1]))
+                .mask_fill(invalid, f32::NEG_INFINITY);
+            scores = LogValue::new(
+                scores.high.select_assign(0, indices.clone(), selected.high, IndexingUpdateOp::Assign),
+                scores.low.select_assign(0, indices, selected.low, IndexingUpdateOp::Assign));
+        }
+        let maximum_high = Tensor::<2>::full([gold.groups, states], f32::NEG_INFINITY, &device)
+            .select_assign(0, gold.group.clone(), scores.high.clone().detach(), IndexingUpdateOp::Max);
+        let selected = scores.high.clone().equal(maximum_high.clone().select(0, gold.group.clone()));
+        let maximum_low = Tensor::<2>::full([gold.groups, states], f32::NEG_INFINITY, &device)
+            .select_assign(0, gold.group.clone(), scores.low.clone().detach()
+                .mask_fill(selected.bool_not(), f32::NEG_INFINITY), IndexingUpdateOp::Max);
+        let absent = maximum_high.clone().equal_elem(f32::NEG_INFINITY);
+        let maximum_high = maximum_high.mask_fill(absent.clone(), 0.0);
+        let maximum_low = maximum_low.mask_fill(absent.clone(), 0.0);
+        let shifted = (scores.high - maximum_high.clone().select(0, gold.group.clone()))
+            + (scores.low - maximum_low.clone().select(0, gold.group.clone()));
+        let total = Tensor::<2>::zeros([gold.groups, states], &device)
+            .select_assign(0, gold.group.clone(), shifted.exp(), IndexingUpdateOp::Add);
+        (LogValue::new(maximum_high, maximum_low) + total.mask_fill(absent.clone(), 1.0).log())
+            .mask_fill(absent, f32::NEG_INFINITY)
+    }
+
+    /// Independent candidate-event costs under the joint document posterior.
+    /// Multiple groups may name the same slot (e.g. M sampled tuple candidates).
+    pub fn event_nll(&self, gold: &JointGoldEvents) -> Tensor<1> {
+        self.event_nll_with_log_factors(gold,
+            &Tensor::zeros([gold.host_query.len()], &self.root.call.initial.device()))
+    }
+
+    pub fn event_nll_with_log_factors(&self, gold: &JointGoldEvents, log_factors: &Tensor<1>) -> Tensor<1> {
+        if gold.groups == 0 { return Tensor::zeros([0], &self.root.call.initial.device()); }
+        let (batch, queries, states) = self.root.call.shape();
+        let branches = self.root.document_logits.dims()[2];
+        let owner = int(gold.host_owner.iter().map(|&q| q as i32).collect(), [gold.groups], &self.root.call.initial.device());
+        let message = self.event_messages(gold, log_factors).reshape([gold.groups, 1, states]);
+        let rho = self.rho.clone().reshape([batch * queries, branches, states]).select(0, owner.clone());
+        let cavity = self.cavity.clone().reshape([batch * queries, branches]).select(0, owner.clone());
+        let numerator = ((rho + message).logsumexp(2).reshape([gold.groups, branches]) + cavity).logsumexp(1);
+        let denominator = self.root.slot_values(self.root_scores.clone().logsumexp(2))
+            .reshape([batch * queries, 1]).select(0, owner);
+        let undefined = denominator.high.clone().is_finite().bool_not();
+        (denominator.mask_fill(undefined.clone(), 0.0) - numerator.mask_fill(undefined.clone(), 0.0))
+            .value().mask_fill(undefined, f32::INFINITY).reshape([gold.groups])
+    }
+
+    /// Exact document draws: one Z per document/sample, then local hidden paths
+    /// and fields. M is a tensor axis; only selected transition rows [BQ,M,K]
+    /// are gathered. No [B,Q,M,K,K] transition copies or M marginal passes.
+    pub fn sample_stratified(&self, document_uniforms: &Tensor<2>, slot_uniforms: &Tensor<3>,
+        samples: usize) -> CircuitSamples {
+        assert!(samples > 0);
+        let call = &self.root.call;
+        let (batch, queries, states) = call.shape();
+        let documents = self.root.documents;
+        let branches = self.root.document_logits.dims()[2];
+        let device = call.initial.device();
+        assert_eq!(document_uniforms.dims(), [batch, documents]);
+        assert_eq!(slot_uniforms.dims(), [batch, queries, CIRCUIT_FIELDS]);
+        if batch * queries == 0 {
+            return CircuitSamples { values: int(Vec::new(), [batch, queries, samples, CIRCUIT_FIELDS], &device),
+                valid: boolean(Vec::new(), [batch, queries, samples], &device), supplied_span_indices:None };
+        }
+        let shifts = Tensor::<1, Int>::arange(0..samples as i64, &device).float().inner()
+            .div_scalar(samples as f64).reshape([1, samples, 1]);
+        let doc_u = document_uniforms.clone().inner().reshape([batch * documents, 1, 1]) + shifts.clone();
+        let doc_u = doc_u.clone() - doc_u.floor();
+        let root_scores = self.root_log_posterior().inner().reshape([batch * documents, 1, branches])
+            .expand([batch * documents, samples, branches]);
+        let (z, doc_valid) = categorical(&root_scores, doc_u);
+        let z = z.reshape([batch * documents, samples]).select(0, self.root.slot_document.clone())
+            .reshape([batch * queries, samples, 1]);
+        let mut valid = doc_valid.reshape([batch * documents, samples]).select(0, self.root.slot_document.clone())
+            .reshape([batch * queries, samples, 1])
+            .bool_and(call.missing.clone().inner().reshape([batch * queries, 1, 1])
+                .bool_not().expand([batch * queries, samples, 1]));
+        let rho = self.rho.clone().inner().reshape([batch * queries, branches, states]);
+        let gather_rho = |part: Tensor<3>| part.gather(1, z.clone().expand([batch * queries, samples, states]));
+        let selected_rho = LogValue::new(gather_rho(rho.high), gather_rho(rho.low));
+        let mut state_scores = selected_rho.clone()
+            + (self.local.emissions[0].clone().inner() + self.local.backward[0].clone().inner())
+                .reshape([batch * queries, 1, states]);
+        let uniform = slot_uniforms.clone().inner().reshape([batch * queries, 1, CIRCUIT_FIELDS])
+            + shifts;
+        let uniform = uniform.clone() - uniform.floor();
+        if self.spans.is_some() { return self.sample_supplied(selected_rho, valid, uniform, samples); }
+        let mut chosen = Vec::with_capacity(CIRCUIT_FIELDS);
+        for field in 0..CIRCUIT_FIELDS {
+            let u = uniform.clone().slice([0..batch * queries, 0..samples, field..field + 1]);
+            let (state, supported, residual) = categorical_residual(&state_scores.clone().normalized(2).value(), u);
+            valid = valid.bool_and(supported);
+            let leaf = &call.leaves[field];
+            let classes = leaf.log_potential.dims()[2];
+            let [rows, positions, _] = leaf.table.log_weights.dims();
+            let row = if rows == 1 { Tensor::<2, Int>::zeros([batch * queries, samples], &device) }
+                else {
+                    int((0..batch).flat_map(|b| std::iter::repeat_n(b as i32, queries)).collect(),
+                        [batch * queries, 1], &device).expand([batch * queries, samples])
+                };
+            let table_index = (row * states as i32 + state.clone().reshape([batch * queries, samples]))
+                .reshape([batch * queries * samples]);
+            let table = leaf.table.log_weights.clone().inner().swap_dims(1, 2)
+                .reshape([rows * states, positions]).select(0, table_index)
+                .reshape([batch * queries, samples, classes]);
+            let scores = LogValue::from_tensor(leaf.log_potential.clone().inner().reshape([batch * queries, 1, classes]))
+                + table;
+            let (value, value_valid) = categorical(&scores.normalized(2).value(), residual);
+            let known = self.local.evidence.known.clone().inner()
+                .slice([0..batch, 0..queries, field..field + 1]).reshape([batch * queries, 1, 1])
+                .expand([batch * queries, samples, 1]);
+            let supplied = self.local.evidence.values.clone().inner()
+                .slice([0..batch, 0..queries, field..field + 1]).reshape([batch * queries, 1, 1])
+                .expand([batch * queries, samples, 1]);
+            chosen.push(value.mask_where(known.clone(), supplied));
+            valid = valid.bool_and(known.bool_or(value_valid));
+            if field < 4 {
+                let transition = call.transitions[field].clone().inner().reshape([batch * queries, states, states]);
+                let gather = |part: Tensor<3>| part.gather(1, state.clone().expand([batch * queries, samples, states]));
+                // A row's transition normalizer is common to all next states.
+                state_scores = LogValue::new(gather(transition.high), gather(transition.low))
+                    + (self.local.emissions[field + 1].clone().inner() + self.local.backward[field + 1].clone().inner())
+                        .reshape([batch * queries, 1, states]);
+            }
+        }
+        CircuitSamples { values: Tensor::cat(chosen, 2).reshape([batch, queries, samples, CIRCUIT_FIELDS]),
+            valid: valid.reshape([batch, queries, samples]), supplied_span_indices:None }
+    }
+
+    fn leaf_scores(&self, field: usize, state: &Tensor<3, Int>, samples: usize) -> Tensor<3> {
+        let call = &self.root.call;
+        let (batch, queries, states) = call.shape();
+        let leaf = &call.leaves[field];
+        let classes = leaf.log_potential.dims()[2];
+        let [rows, positions, _] = leaf.table.log_weights.dims();
+        let device = call.initial.device();
+        let row = if rows == 1 { Tensor::<2, Int>::zeros([batch * queries, samples], &device) } else {
+            int((0..batch).flat_map(|b| std::iter::repeat_n(b as i32, queries)).collect(), [batch * queries, 1], &device)
+                .expand([batch * queries, samples])
+        };
+        let index = (row * states as i32 + state.clone().reshape([batch * queries, samples]))
+            .reshape([batch * queries * samples]);
+        let table = leaf.table.log_weights.clone().inner().swap_dims(1, 2).reshape([rows * states, positions])
+            .select(0, index).reshape([batch * queries, samples, classes]);
+        let scores = LogValue::from_tensor(leaf.log_potential.clone().inner().reshape([batch * queries, 1, classes])) + table;
+        let known = self.local.evidence.known.clone().inner().slice([0..batch, 0..queries, field..field + 1])
+            .reshape([batch * queries, 1, 1]).expand([batch * queries, samples, classes]);
+        let value = self.local.evidence.values.clone().inner().slice([0..batch, 0..queries, field..field + 1])
+            .reshape([batch * queries, 1, 1]).expand([batch * queries, samples, classes]);
+        let unequal = leaf.coordinates.clone().inner().expand([batch * queries, samples, classes]).equal(value).bool_not();
+        scores.mask_fill(known.bool_and(unequal), f32::NEG_INFINITY).value()
+    }
+
+    fn sample_supplied(&self, rho: LogValue<3>, mut valid: Tensor<3, Bool>, uniforms: Tensor<3>,
+        samples: usize) -> CircuitSamples {
+        let call = &self.root.call;
+        let spans = self.spans.as_ref().unwrap();
+        let supplied = self.root.supplied.as_ref().unwrap();
+        let (batch, queries, states) = call.shape();
+        let rows = batch * queries;
+        let device = call.initial.device();
+        let expand_message = |message: &LogValue<3>| message.clone().inner().reshape([rows, 1, states]);
+        let transition_row = |edge: usize, state: &Tensor<3, Int>| {
+            let transition = call.transitions[edge].clone().inner().reshape([rows, states, states]);
+            let gather = |part: Tensor<3>| part.gather(1, state.clone().expand([rows, samples, states]));
+            LogValue::new(gather(transition.high), gather(transition.low))
+        };
+        let channel = |field: usize| uniforms.clone().slice([0..rows, 0..samples, field..field + 1]);
+        let initial = rho + expand_message(&spans.message);
+        let (mut state, supported, residual) = categorical_residual(&initial.normalized(2).value(), channel(0));
+        valid = valid.bool_and(supported);
+        let selected = |message: &LogValue<3>, state: &Tensor<3, Int>| {
+            let message = expand_message(message);
+            let gather = |part: Tensor<3>| part.expand([rows, samples, states]).gather(2, state.clone());
+            LogValue::new(gather(message.high), gather(message.low))
+        };
+        let relation_classes = call.leaves[0].log_potential.dims()[2];
+        let nr_mask = call.leaves[0].coordinates.clone().inner().expand([rows, samples, relation_classes])
+            .equal_elem(supplied.no_relation as i64);
+        let empty_backward = selected(&self.local.backward[0], &state).value().expand([rows, samples, relation_classes]);
+        let positive_backward = selected(&spans.positive_backward, &state).value().expand([rows, samples, relation_classes]);
+        let relation_scores = LogValue::from_tensor(self.leaf_scores(0, &state, samples))
+            + positive_backward.mask_where(nr_mask, empty_backward);
+        let (relation, relation_valid) = categorical(&relation_scores.normalized(2).value(), residual);
+        valid = valid.bool_and(relation_valid);
+        let positive = relation.clone().equal_elem(supplied.no_relation as i64).bool_not();
+        let mut chosen = vec![relation];
+        let mut span_indices = Vec::with_capacity(2);
+        for role in 0..2 {
+            let start = 1 + role * 2;
+            let prior = transition_row(start - 1, &state);
+            let mut scores = Vec::new();
+            for backward in &spans.option_backward[role] {
+                scores.push((prior.clone() + expand_message(backward)).logsumexp(2).value());
+            }
+            // Empty inventories have no positive mass. This excluded placeholder
+            // keeps tensor axes nonzero without admitting a supplied span.
+            if scores.is_empty() { scores.push(Tensor::full([rows, samples, 1], f32::NEG_INFINITY, &device)); }
+            let scores = LogValue::from_tensor(Tensor::cat(scores, 2)).normalized(2).value();
+            let (span, supported, span_residual) = categorical_residual(&scores, channel(start));
+            valid = valid.bool_and(positive.clone().bool_not().bool_or(supported));
+            span_indices.push(span.clone().mask_fill(positive.clone().bool_not(), -1));
+            let option_message = |end: bool, backward: bool| {
+                let mut messages = if backward { spans.option_backward[role].iter().map(expand_message).collect::<Vec<_>>() } else {
+                    spans.options[role].iter().map(|option| expand_message(if end { &option.end } else { &option.start })).collect()
+                };
+                if messages.is_empty() {
+                    messages.push(LogValue::from_tensor(Tensor::full([rows, 1, states], f32::NEG_INFINITY, &device)));
+                }
+                let messages = LogValue::cat(messages, 1);
+                let gather = |part: Tensor<3>| part.gather(1, span.clone().expand([rows, samples, states]));
+                LogValue::new(gather(messages.high), gather(messages.low))
+            };
+            let start_positive = prior.clone() + option_message(false, true);
+            let start_empty = prior + expand_message(&(self.local.emissions[start].clone() + self.local.backward[start].clone()));
+            let start_scores = start_empty.mask_where(positive.clone().expand([rows, samples, states]), start_positive);
+            let start_uniform = channel(start).mask_where(positive.clone(), span_residual);
+            let (start_state, supported, residual) = categorical_residual(&start_scores.normalized(2).value(), start_uniform);
+            valid = valid.bool_and(supported);
+            let (empty_start, supported) = categorical(&LogValue::from_tensor(self.leaf_scores(start, &start_state, samples)).normalized(2).value(), residual);
+            valid = valid.bool_and(positive.clone().bool_or(supported));
+            let token = |side: usize| {
+                let mut tokens = spans.options[role].iter().map(|option| option.tokens[side].clone().inner().reshape([rows, 1, 1])).collect::<Vec<_>>();
+                if tokens.is_empty() { tokens.push(Tensor::<3, Int>::zeros([rows, 1, 1], &device)); }
+                Tensor::cat(tokens, 1).gather(1, span.clone())
+            };
+            chosen.push(empty_start.mask_where(positive.clone(), token(0)));
+            let prior = transition_row(start, &start_state);
+            let end_positive = prior.clone() + option_message(true, false) + expand_message(&spans.suffix[role]);
+            let end_empty = prior + expand_message(&(self.local.emissions[start + 1].clone() + self.local.backward[start + 1].clone()));
+            let end_scores = end_empty.mask_where(positive.clone().expand([rows, samples, states]), end_positive);
+            let (end_state, supported, residual) = categorical_residual(&end_scores.normalized(2).value(), channel(start + 1));
+            valid = valid.bool_and(supported);
+            let (empty_end, supported) = categorical(&LogValue::from_tensor(self.leaf_scores(start + 1, &end_state, samples)).normalized(2).value(), residual);
+            valid = valid.bool_and(positive.clone().bool_or(supported));
+            chosen.push(empty_end.mask_where(positive.clone(), token(1)));
+            state = end_state;
+        }
+        CircuitSamples { values: Tensor::cat(chosen, 2).reshape([batch, queries, samples, CIRCUIT_FIELDS]),
+            valid: valid.reshape([batch, queries, samples]),
+            supplied_span_indices: Some(Tensor::cat(span_indices, 2).reshape([batch, queries, samples, 2])) }
     }
 }
 
@@ -2941,5 +3743,11 @@ mod tests {
             let draws=empty.sample_stratified(&CircuitEvidence::empty(1,0,&device),&Tensor::zeros([1,0,5],&device),3);
             assert_eq!(draws.values.dims(),[1,0,3,5]);assert_eq!(draws.valid.dims(),[1,0,3]);
         }
+    }
+
+    mod shared_root_tests {
+        use super::*;
+        include!("joint_circuit_shared_root_tests.rs");
+        include!("joint_circuit_supplied_span_tests.rs");
     }
 }
