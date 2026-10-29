@@ -545,6 +545,31 @@ impl JointCircuit {
 }
 
 impl CircuitCall {
+    /// Untracked readout view with identical values and device. This only drops
+    /// autodiff ancestry: leaf normalizers stay reusable, and attached consumers
+    /// must continue using the original call.
+    pub fn detach(&self) -> Self {
+        fn detached<const D:usize>(value:&LogValue<D>)->LogValue<D> {
+            LogValue::new(value.high.clone().detach(),value.low.clone().detach())
+        }
+        Self {
+            leaves:self.leaves.each_ref().map(|leaf|Leaf {
+                neural_logits:leaf.neural_logits.clone().detach(),
+                log_potential:leaf.log_potential.clone().detach(),
+                table:LeafTable {log_weights:leaf.table.log_weights.clone().detach()},
+                normalizer_maximum:leaf.normalizer_maximum.clone().detach(),
+                log_normalizer:leaf.log_normalizer.clone().detach(),
+                log_total_mass:leaf.log_total_mass.clone().detach(),
+                coordinates:leaf.coordinates.clone(),
+            }),
+            initial:detached(&self.initial),
+            transitions:self.transitions.each_ref().map(detached),
+            transition_normalizers:self.transition_normalizers.each_ref().map(detached),
+            missing:self.missing.clone(),query_documents:self.query_documents.clone(),
+            document_ranges:self.document_ranges.clone(),none:self.none,
+        }
+    }
+
     /// Retain only source/parameter leaf tables, not this call's query-dependent graph.
     pub fn endpoint_tables(&self,context:&SourcePointerContext)->EndpointTables {
         EndpointTables {
@@ -2385,6 +2410,11 @@ mod tests {
                 for (actual, &expected) in host_log(&prepared.backward[field]).iter().zip(&backward[field]) { close(*actual, expected, 4e-5); }
             }
             let relation = call.relation_given_spans(&e);
+            let detached_relation=call.detach().relation_given_spans(&e);
+            assert!(!detached_relation.is_tracked(),"readout-only circuit must not retain parameter ancestry");
+            for (actual,expected) in host(&detached_relation).into_iter().zip(host(&relation)) {
+                close(actual,expected,5e-5);
+            }
             let mut spans = known; spans[0] = false;
             let (_, backward, _) = scalar_messages(&call, &evidence(GOLD[0], spans, device), true);
             let initial = host_log(&call.initial);

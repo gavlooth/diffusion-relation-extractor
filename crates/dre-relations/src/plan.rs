@@ -415,27 +415,40 @@ impl SlotPlan {
 
     /// Same-document known-entity sharing plus self, without a cap. Unknown endpoints are not identities.
     fn neighbor_lists(rows: &[Vec<Slot>], slots_per_row: usize) -> Vec<Vec<usize>> {
-        let mut neighbors: Vec<Vec<usize>> = (0..rows.len() * slots_per_row).map(|flat| vec![flat]).collect();
+        let mut neighbors = Vec::with_capacity(rows.len() * slots_per_row);
         for (row, slots) in rows.iter().enumerate() {
-            // Slots of each known (document, entity), in slot order.
+            // Each incidence list is already in ascending slot order. Avoid
+            // appending both lists and sorting the same neighborhoods per slot.
             let mut by_entity: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
             for (m, slot) in slots.iter().enumerate() {
-                for entity in [slot.subject, slot.object] {
-                    if entity != usize::MAX {
+                for (role, entity) in [slot.subject, slot.object].into_iter().enumerate() {
+                    if entity != usize::MAX && (role == 0 || entity != slot.subject) {
                         by_entity.entry((slot.document, entity)).or_default().push(m);
                     }
                 }
             }
+            let base = row * slots_per_row;
             for (m, slot) in slots.iter().enumerate() {
-                let list = &mut neighbors[row * slots_per_row + m];
-                for entity in [slot.subject, slot.object] {
-                    if let Some(sharing) = by_entity.get(&(slot.document, entity)) {
-                        list.extend(sharing.iter().map(|&other| row * slots_per_row + other));
-                    }
+                let mut left = by_entity.get(&(slot.document, slot.subject)).map_or(&[][..], Vec::as_slice);
+                let mut right = if slot.object == slot.subject { &[][..] }
+                    else { by_entity.get(&(slot.document, slot.object)).map_or(&[][..], Vec::as_slice) };
+                let mut list = Vec::with_capacity((left.len() + right.len()).max(1));
+                while !left.is_empty() || !right.is_empty() {
+                    let next = match (left.first(), right.first()) {
+                        (Some(&a), Some(&b)) => a.min(b),
+                        (Some(&a), None) => a,
+                        (None, Some(&b)) => b,
+                        (None, None) => unreachable!(),
+                    };
+                    list.push(base + next);
+                    if left.first() == Some(&next) { left = &left[1..]; }
+                    if right.first() == Some(&next) { right = &right[1..]; }
                 }
-                list.sort_unstable();
-                list.dedup();
+                // A known endpoint's incidence list already contains self.
+                if list.is_empty() { list.push(base + m); }
+                neighbors.push(list);
             }
+            neighbors.extend((slots.len()..slots_per_row).map(|m| vec![base + m]));
         }
         neighbors
     }
@@ -835,6 +848,109 @@ pub(crate) fn boolean<const D: usize>(values: Vec<bool>, shape: [usize; D], devi
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Frozen pre-merge implementation, used only for exact order comparison and
+    // the opt-in host benchmark below.
+    fn sorted_neighbor_reference(rows: &[Vec<Slot>], slots_per_row: usize) -> Vec<Vec<usize>> {
+        let mut neighbors: Vec<Vec<usize>> = (0..rows.len() * slots_per_row).map(|flat| vec![flat]).collect();
+        for (row, slots) in rows.iter().enumerate() {
+            let mut by_entity: std::collections::HashMap<(usize, usize), Vec<usize>> = Default::default();
+            for (m, slot) in slots.iter().enumerate() {
+                for entity in [slot.subject, slot.object] {
+                    if entity != usize::MAX { by_entity.entry((slot.document, entity)).or_default().push(m); }
+                }
+            }
+            for (m, slot) in slots.iter().enumerate() {
+                let list = &mut neighbors[row * slots_per_row + m];
+                for entity in [slot.subject, slot.object] {
+                    if let Some(sharing) = by_entity.get(&(slot.document, entity)) {
+                        list.extend(sharing.iter().map(|&other| row * slots_per_row + other));
+                    }
+                }
+                list.sort_unstable();
+                list.dedup();
+            }
+        }
+        neighbors
+    }
+
+    #[test]
+    fn merged_graph_neighbors_preserve_sorted_order_documents_sentinels_and_padding() {
+        let mut rows = vec![Vec::new(), Vec::new(), Vec::new()];
+        for row in 0..2 {
+            for document in 0..3 {
+                for subject in [usize::MAX, 0, 1, 2] {
+                    for object in [2, usize::MAX, 1, 0] {
+                        rows[row].push(Slot { row, document, subject, object });
+                    }
+                }
+            }
+            rows[row].rotate_left(row * 7);
+        }
+        for padding in [48, 64] {
+            assert_eq!(SlotPlan::neighbor_lists(&rows, padding), sorted_neighbor_reference(&rows, padding));
+        }
+        assert!(SlotPlan::neighbor_lists(&[], 0).is_empty());
+    }
+
+    #[test]
+    #[ignore = "CPU timing diagnostic; run optimized with --nocapture"]
+    fn graph_neighbor_host_before_after_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+        for entities in [16, 32, 64] {
+            let rows = (0..4).map(|row| (0..entities).flat_map(|subject| (0..entities)
+                .filter(move |&object| object != subject)
+                .map(move |object| Slot { row, document: 0, subject, object })).collect::<Vec<_>>()).collect::<Vec<_>>();
+            let width = pair_axis_bucket(rows[0].len());
+            assert_eq!(SlotPlan::neighbor_lists(&rows, width), sorted_neighbor_reference(&rows, width));
+            let repeats = 12;
+            // Alternate arms so neither arm always receives a colder allocator.
+            let mut before = std::time::Duration::ZERO;
+            let mut after = std::time::Duration::ZERO;
+            for repeat in 0..repeats {
+                for candidate in [repeat % 2 == 0, repeat % 2 != 0] {
+                    let start = Instant::now();
+                    let output = if candidate { SlotPlan::neighbor_lists(black_box(&rows), width) }
+                        else { sorted_neighbor_reference(black_box(&rows), width) };
+                    black_box(output);
+                    if candidate { after += start.elapsed(); } else { before += start.elapsed(); }
+                }
+            }
+            println!("graph_neighbor_host entities={entities} rows=4 slots_per_row={width} repeats={repeats} before_ms={:.6} after_ms={:.6} speedup={:.3}",
+                before.as_secs_f64()*1000.0/repeats as f64, after.as_secs_f64()*1000.0/repeats as f64,
+                before.as_secs_f64()/after.as_secs_f64());
+        }
+        // Actual pair-plan entity counts from the warm fbfa update9480 trace:
+        // 23 groups, preserving each group's physical rows and document splits.
+        let shapes: Vec<Vec<Vec<usize>>> = serde_json::from_str(
+            "[[[21],[20]],[[32]],[[32]],[[16],[15]],[[32]],[[32]],[[15]],[[11,13]],[[32]],[[13],[9,13]],[[32]],[[13],[12]],[[32],[32]],[[32]],[[32,32]],[[32]],[[32]],[[32,32]],[[32]],[[32,32],[32,32]],[[8]],[[12,2]],[[32]]]").unwrap();
+        let fixtures=shapes.iter().map(|group| {
+            let rows=group.iter().enumerate().map(|(row,documents)| documents.iter().enumerate()
+                .flat_map(|(document,&entities)| (0..entities).flat_map(move |subject| (0..entities)
+                    .filter(move |&object| object!=subject)
+                    .map(move |object| Slot {row,document,subject,object}))).collect::<Vec<_>>()).collect::<Vec<_>>();
+            let width=pair_axis_bucket(rows.iter().map(Vec::len).max().unwrap());
+            assert_eq!(SlotPlan::neighbor_lists(&rows,width),sorted_neighbor_reference(&rows,width));
+            (rows,width)
+        }).collect::<Vec<_>>();
+        let repeats=12;
+        let mut before=std::time::Duration::ZERO;
+        let mut after=std::time::Duration::ZERO;
+        for repeat in 0..repeats {
+            for candidate in [repeat%2==0,repeat%2!=0] {
+                let start=Instant::now();
+                for (rows,width) in &fixtures {
+                    black_box(if candidate {SlotPlan::neighbor_lists(black_box(rows),*width)}
+                        else {sorted_neighbor_reference(black_box(rows),*width)});
+                }
+                if candidate {after+=start.elapsed();}else{before+=start.elapsed();}
+            }
+        }
+        println!("graph_neighbor_host warm_fbfa_update9480 groups={} repeats={repeats} before_ms={:.6} after_ms={:.6} saved_ms={:.6} speedup={:.3}",
+            fixtures.len(),before.as_secs_f64()*1000.0/repeats as f64,after.as_secs_f64()*1000.0/repeats as f64,
+            (before.as_secs_f64()-after.as_secs_f64())*1000.0/repeats as f64,before.as_secs_f64()/after.as_secs_f64());
+    }
+
     #[test]
     fn exp004_decoded_self_pairs_are_valid_features_without_changing_supplied_pair_policy(){
         let layout=DocumentLayout::one_document_per_row(&[2],2);

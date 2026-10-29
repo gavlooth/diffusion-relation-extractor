@@ -37,6 +37,17 @@ pub struct FactOutputFeatures {
 }
 impl FactOutputFeatures {
     pub fn rows(&self)->usize {self.query_hidden.dims()[0]}
+    /// Preserve feature values/device without recording the already detached
+    /// score-network input's cast/concatenation ancestry. Other attached views
+    /// (for example a separately retained energy projection) are unaffected.
+    pub fn detach(self)->Self {
+        let detach=|value:Tensor<2>|if value.is_tracked(){value.detach()}else{value};
+        Self {query_hidden:detach(self.query_hidden),relation_probabilities:detach(self.relation_probabilities),
+            span_probabilities:detach(self.span_probabilities),none_probabilities:detach(self.none_probabilities),
+            byte_probabilities:detach(self.byte_probabilities),entropies:detach(self.entropies),
+            local_energy:detach(self.local_energy),energy_terms:detach(self.energy_terms),geometry:detach(self.geometry),
+            selected_relation:detach(self.selected_relation),selected_relation_probability:detach(self.selected_relation_probability)}
+    }
     pub fn select(&self,indices:Tensor<1,Int>)->Self {
         let rows=self.rows();
         let pick=|tensor:&Tensor<2>| {

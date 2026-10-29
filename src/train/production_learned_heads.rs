@@ -6,6 +6,34 @@ use crate::output_selection::{SelectionInputs,SelectionLossRows,SourceTarget,sel
 use dre_relations::same_entity::{LinkTarget,link_targets};
 use super::head_targets::{GoldTriple,RawSpan,entity_identity,fact_target};
 
+#[cfg(test)]
+thread_local! {
+    // Scoped old-path reference for the complete production-update regression.
+    // The call count proves that the fixture exercises multiple head rounds.
+    static HEAD_POSTERIOR_REFERENCE:std::cell::Cell<(bool,usize)>=const {std::cell::Cell::new((false,0))};
+}
+
+#[cfg(test)]
+pub(super) fn with_head_posterior_reference<T>(attached:bool,f:impl FnOnce()->T)->(T,usize) {
+    struct Restore((bool,usize));
+    impl Drop for Restore {
+        fn drop(&mut self) {HEAD_POSTERIOR_REFERENCE.set(self.0);}
+    }
+    let _restore=Restore(HEAD_POSTERIOR_REFERENCE.replace((attached,0)));
+    let result=f();
+    (result,HEAD_POSTERIOR_REFERENCE.get().1)
+}
+
+fn head_readout_circuit(circuit:&dre_relations::CircuitCall)->dre_relations::CircuitCall {
+    #[cfg(test)]
+    {
+        let (attached,calls)=HEAD_POSTERIOR_REFERENCE.get();
+        HEAD_POSTERIOR_REFERENCE.set((attached,calls+1));
+        if attached {return circuit.clone();}
+    }
+    circuit.detach()
+}
+
 pub(super) type BoundaryGoldSpans=BTreeMap<(usize,usize,usize),Vec<RawSpan>>;
 pub(super) type OmittedGold=BTreeMap<(usize,usize),BTreeSet<GoldTriple>>;
 
@@ -170,8 +198,21 @@ pub(super) fn mentions_first_objective(inputs:LearnedHeadInputs<'_>,supplied:Opt
     let mut selection_logits=Vec::new();let mut selection_targets=KnownBinaryTargets::default();let mut selection_owners=Vec::new();
     for (round,terminal) in inputs.refinement.rounds.iter().enumerate() {
         let prepare_profile=profile::begin("learned_head_feature_prepare",inputs.profile_context);
-        let prepared=crate::learned_output::prepare_pair_round(inputs.model,inputs.config,inputs.plan,inputs.pairs,inputs.context,
-            &terminal.output,&terminal.circuit,&terminal.commit,&chain)?;
+        // Every posterior consumer below already detaches or reads host data:
+        // Fact features, selection scalars, duplicate posterior features and the
+        // ranking proposal. Keep hidden/source/local-energy graphs attached.
+        let readout=head_readout_circuit(&terminal.circuit);
+        let mut prepared=crate::learned_output::prepare_pair_round(inputs.model,inputs.config,inputs.plan,inputs.pairs,inputs.context,
+            &terminal.output,&readout,&terminal.commit,&chain)?;
+        // Fact inputs and selection scalars already stop all feature gradients.
+        // Detach before their select/cast/cat operations, not after recording
+        // unused ancestry. Duplicate hidden/span views and the ranking projection
+        // live in separate fields and remain attached.
+        #[cfg(test)]
+        let attached_reference=HEAD_POSTERIOR_REFERENCE.get().0;
+        #[cfg(not(test))]
+        let attached_reference=false;
+        if !attached_reference {prepared.fact=prepared.fact.detach();}
         profile::finish(prepare_profile,|buffers| {
             buffers.push(prepared.fact.query_hidden.clone());buffers.push(prepared.fact.relation_probabilities.clone());
             buffers.push(prepared.duplicate_base.clone());

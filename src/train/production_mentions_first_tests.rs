@@ -509,6 +509,73 @@ fn exp004_a5_nonfinite_gold_alias_utility_uses_existing_objective_recovery_cpu()
 }
 
 #[test]
+fn exp004_a5_readout_detach_preserves_complete_training_update_bitwise_cpu() {
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(),"::exp004_a5_readout_detach_preserves_complete_training_update_bitwise_cpu")) {return;}
+    use burn::tensor::Distribution;
+    use std::time::Instant;
+    let device=Device::ndarray().autodiff();
+    let (example,mut config,mut baseline,physical)=full_fixture(&device);
+    config.guidance.energy_enabled=true;
+    config.train.energy_rank_weight=0.2;
+    // Cover every available per-round head readout, rather than an early-stop-only path.
+    let action=&mut baseline.denoiser.refinement_actions.relation;
+    action.weight=Param::from_tensor(Tensor::zeros(action.weight.val().dims(),&device));
+    action.bias=Some(Param::from_tensor(Tensor::from_floats([100.0f32,0.0],&device)));
+    let mut candidate=config.init(&device).unwrap().load_record(baseline.clone().into_record());
+    candidate.pairs=pair_parameters_for_phase(candidate.pairs,2);
+    let step=(0..2).find(|&step|gold_bank_episode(&example,step,17)).unwrap();
+    let run=|model:RelationExtractor,attached:bool| {
+        let start=Instant::now();
+        let (objective,calls)=learned_heads::with_head_posterior_reference(attached,||
+            forward(&model,&config,&example,&physical,step,0,&device));
+        let forward_seconds=start.elapsed().as_secs_f64();
+        assert_eq!(objective.provided_documents,1);
+        assert!(calls>=2,"the production fixture must prepare at least two refinement rounds");
+        assert!(objective.head_known[1]>0&&objective.joint_known_queries>0);
+        let counts=(objective.head_known,objective.head_positive,objective.joint_known_queries,calls);
+        let loss=host(Tensor::cat(vec![objective.total.clone(),objective.joint_nll.clone(),objective.evidence.clone(),
+            objective.pointer.clone(),objective.mention.clone(),objective.energy.clone(),objective.boundary_pair.clone(),
+            objective.fact_output.clone(),objective.duplicate_fact.clone(),objective.same_entity.clone(),
+            objective.refinement_action.clone(),objective.refinement_baseline.clone()],0));
+        assert!(loss.iter().all(|value|value.is_finite()));
+        let loss_bits=loss.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        let next_rng=host(Tensor::<1>::random([13],Distribution::Uniform(0.0,1.0),&device))
+            .into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        let start=Instant::now();
+        let gradients=GradientsParams::from_grads(objective.total.backward(),&model);
+        let backward_seconds=start.elapsed().as_secs_f64();
+        struct Collect<'a> {gradients:&'a GradientsParams,values:Vec<Option<Vec<u32>>>}
+        impl ModuleVisitor for Collect<'_> {
+            fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+                self.values.push(self.gradients.get::<D>(param.id).map(|gradient| {
+                    let values=host(gradient);
+                    assert!(values.iter().all(|value|value.is_finite()));
+                    values.into_iter().map(f32::to_bits).collect()
+                }));
+            }
+        }
+        let mut collected=Collect {gradients:&gradients,values:Vec::new()};
+        model.visit(&mut collected);
+        let gradient_values=collected.values;
+        let (gradients,_,norm)=clip_and_split(&model,gradients,&HashSet::new(),1.0);
+        assert!(norm.is_finite()&&norm>0.0);
+        let mut optimizer:ModuleOptimizer=AdamWConfig::new().with_weight_decay(0.0).init();
+        let updated=optimizer.step(1e-4,model,gradients);
+        println!("readout_training_update attached={attached} rounds={calls} parameters={} forward_seconds={forward_seconds:.6} backward_seconds={backward_seconds:.6}",
+            gradient_values.len());
+        (loss_bits,gradient_values,norm.to_bits(),fingerprint(&updated),counts,next_rng)
+    };
+    let before=run(baseline,true);
+    let after=run(candidate,false);
+    assert_eq!(before.0,after.0,"every loss component must be bitwise unchanged");
+    assert_eq!(before.1,after.1,"every parameter gradient, including absent entries and signed zero, must be bitwise unchanged");
+    assert_eq!(before.2,after.2,"global clipping norm must be bitwise unchanged");
+    assert_eq!(before.3,after.3,"all parameter bytes after the AdamW step must be unchanged");
+    assert_eq!(before.4,after.4,"supervision and executed head-round counts must be unchanged");
+    assert_eq!(before.5,after.5,"detached readouts must not consume RNG");
+}
+
+#[test]
 fn exp004_a5_training_updates_are_finite_replay_and_train_new_blocks_cpu() {
     let device=Device::ndarray().autodiff();let (example,config,mut model,physical)=full_fixture(&device);
     let mut optimizer:ModuleOptimizer=AdamWConfig::new().with_weight_decay(0.0).init();let mut consumed=0;

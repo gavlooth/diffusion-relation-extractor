@@ -146,8 +146,9 @@ fn adjoint(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, tr
 #[cube(launch)]
 fn backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
     normalizer_high: &View<f32>, normalizer_low: &View<f32>, stats: &View<f32>, grad: &View<f32>,
-    input_gradient: &mut View<f32>, transition_gradient: &mut View<f32>,
-    #[comptime] reverse: bool, #[comptime] input_grad: bool, #[comptime] transition_grad: bool) {
+    input_gradient: &mut View<f32>, transition_gradient: &mut View<f32>, normalizer_gradient: &mut View<f32>,
+    #[comptime] reverse: bool, #[comptime] input_grad: bool, #[comptime] transition_grad: bool,
+    #[comptime] normalizer_grad: bool) {
     let index = ABSOLUTE_POS as usize;
     let states = message.shape(2);
     let queries = message.shape(1);
@@ -156,9 +157,14 @@ fn backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<
     let q = (index / states) % queries;
     let b = index / (states * queries);
     let mut total = 0.0f32;
+    let mut normalizer_total = 0.0f32;
     for state in 0..states {
         let value = adjoint(message, emission, transition, transition_low, normalizer_high, normalizer_low, stats, grad, b, q, input, state, reverse);
         if comptime!(input_grad) { total += value; }
+        // In the forward direction the input and normalizer VJPs traverse the
+        // very same row. Keep the original ascending-state subtraction, rather
+        // than negating `total` (which would change signed-zero/rounding behavior).
+        if comptime!(normalizer_grad) { normalizer_total -= value; }
         if comptime!(transition_grad) {
             let row = if comptime!(reverse) {state} else {input};
             let column = if comptime!(reverse) {input} else {state};
@@ -172,6 +178,11 @@ fn backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<
         let residual = destination + input_gradient.stride(3);
         input_gradient[destination] = total;
         input_gradient[residual] = total;
+    }
+    if comptime!(normalizer_grad) {
+        let destination = b * normalizer_gradient.stride(0) + q * normalizer_gradient.stride(1)
+            + input * normalizer_gradient.stride(2);
+        normalizer_gradient[destination] = normalizer_total;
     }
 }
 #[cube(launch)]
@@ -230,13 +241,16 @@ impl CircuitMessageOps for CubeBackend {
             normalization_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
                 message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
                 normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(), reverse);
-            if input_grad || transition_grad {
+            if input_grad || transition_grad || (normalizer_grad && !reverse) {
                 backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
                     message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
                     normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(),
-                    grad.clone().into_tensor_arg(), dx.clone().into_tensor_arg(), dt.clone().into_tensor_arg(), reverse, input_grad, transition_grad);
+                    grad.clone().into_tensor_arg(), dx.clone().into_tensor_arg(), dt.clone().into_tensor_arg(),
+                    dn.clone().into_tensor_arg(), reverse, input_grad, transition_grad, normalizer_grad && !reverse);
             }
-            if normalizer_grad {
+            // Reverse messages reduce the normalizer along a different axis;
+            // retaining that kernel also retains its exact reduction order.
+            if normalizer_grad && reverse {
                 normalizer_backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
                     message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(), transition_low.into_tensor_arg(),
                     normalizer_high.into_tensor_arg(), normalizer_low.into_tensor_arg(), stats.into_tensor_arg(),
@@ -434,20 +448,28 @@ mod tests {
             let zero=Tensor::<4>::zeros([1,1,1,1],device);
             let norm=zero.clone().expand([batch,queries,states,1]);
             let grad=cotangent.clone().inner().unsqueeze_dim::<4>(3).expand([batch,queries,states,2]);
-            for (input_grad, transition_grad) in [(true, true), (true, false), (false, true)] {
+            for (input_grad, transition_grad, normalizer_grad) in [(true, true, false), (true, false, false),
+                (false, true, false), (true, true, true), (true, false, true), (false, true, true), (false, false, true)] {
                 let (actual_dx, actual_dt, actual_dn) = <burn::backend::Dispatch as CircuitMessageOps>::circuit_message_backward(
                     LogValue::from_tensor(message.clone().inner()).packed().into_dispatch(),
                     LogValue::from_tensor(emission.clone().inner()).packed().into_dispatch(),
                     transition.clone().inner().into_dispatch(),zero.clone().expand(transition.dims()).into_dispatch(),
                     norm.clone().into_dispatch(),norm.clone().into_dispatch(),grad.clone().into_dispatch(),
-                    reverse,input_grad,transition_grad,false);
+                    reverse,input_grad,transition_grad,normalizer_grad);
                 if input_grad {
                     let actual=LogValue::from_packed(Tensor::<4>::from_dispatch(actual_dx));
                     close(&host(&actual.high),&dx);close(&host(&actual.low),&dx);
                 } else {assert_eq!(actual_dx.shape().num_elements(),0);}
                 if transition_grad {close(&host(&Tensor::<4>::from_dispatch(actual_dt)),&dt);}
                 else {assert_eq!(actual_dt.shape().num_elements(),0);}
-                assert_eq!(actual_dn.shape().num_elements(),0);
+                if normalizer_grad {
+                    let dn=(0..count).map(|index| {
+                        let mut total=0.0;
+                        for column in 0..states {total-=dt[index*states+column];}
+                        total
+                    }).collect::<Vec<_>>();
+                    close(&host(&Tensor::<4>::from_dispatch(actual_dn)),&dn);
+                } else {assert_eq!(actual_dn.shape().num_elements(),0);}
             }
         }
         let detached = message_step(message.inner(), emission.inner(), transition.inner(), reverse);
@@ -558,6 +580,12 @@ mod tests {
     #[test]
     fn circuit_message_fp64_forward_full_vjp_strides_support_and_empty_cpu() {
         primitive_cases(&Device::ndarray().autodiff());
+    }
+    #[test]
+    #[ignore = "GPU backend; requires DRE_TEST_GPU=1"]
+    fn circuit_message_fp64_forward_full_vjp_strides_support_and_empty_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        primitive_cases(&dre_core::gpu_device().autodiff());
     }
     #[cfg(feature = "cuda")]
     #[test]
