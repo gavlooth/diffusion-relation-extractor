@@ -15,6 +15,8 @@ members = [
     "crates/dre-encoder",
     "crates/dre-gpu-check",
     "vendor/burn-cubecl-fusion",
+    "vendor/burn-fusion",
+    "vendor/cubecl-common",
 ]
 
 [workspace.package]
@@ -48,6 +50,8 @@ cubecl-cuda = { path = "vendor/cubecl-cuda" }
 cubecl-llvm = { path = "vendor/cubecl-llvm" }
 burn-cubecl-fusion = { path = "vendor/burn-cubecl-fusion" }
 burn-autodiff = { path = "vendor/burn-autodiff" }
+burn-fusion = { path = "vendor/burn-fusion" }
+cubecl-common = { path = "vendor/cubecl-common" }
 
 [package]
 name = "diffusion-relation-extractor"
@@ -65,6 +69,8 @@ path = "tests/integration/main.rs"
 [features]
 default = []
 cuda = ["burn/cuda", "dre-core/cuda", "dre-encoder/cuda", "dre-relations/cuda"]
+# Only used by the opt-in tiny-tensor drop benchmark.
+gpu-drop-bench-large-channel = ["cubecl-common/large-channel"]
 
 [dependencies]
 burn.workspace = true
@@ -86,6 +92,8 @@ sha2 = "=0.10.9"
 
 [dev-dependencies]
 burn = { workspace = true, features = ["ndarray"] }
+burn-fusion = { version = "=0.22.1", features = ["test-util"] }
+cubecl-common = { version = "=0.11.1", features = ["channel-stats"] }
 dre-attention = { workspace = true, features = ["cpu-oracle"] }
 dre-kron-hola = { workspace = true, features = ["cpu-oracle"] }
 dre-wavelet = { workspace = true, features = ["cpu-oracle"] }

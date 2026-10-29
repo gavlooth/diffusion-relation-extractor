@@ -1060,3 +1060,159 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
         }
     }
 }
+
+fn cleanup_gradient_fingerprint(model: &RelationExtractor, gradients: &GradientsParams) -> (Vec<u8>, usize) {
+    use sha2::{Digest, Sha256};
+    struct Visitor<'a> { hash: Sha256, gradients: &'a GradientsParams, parameters: usize }
+    impl ModuleVisitor for Visitor<'_> {
+        fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+            self.parameters += 1;
+            match self.gradients.get::<D>(param.id) {
+                Some(gradient) => {
+                    self.hash.update([1]);
+                    for value in host(gradient) { self.hash.update(value.to_bits().to_le_bytes()); }
+                }
+                None => self.hash.update([0]),
+            }
+        }
+    }
+    let mut visitor = Visitor { hash: Sha256::new(), gradients, parameters: 0 };
+    model.visit(&mut visitor);
+    (visitor.hash.finalize().to_vec(), visitor.parameters)
+}
+
+/// Opt-in native-depth host profiling: shrink sequence length, not the graph's
+/// twenty encoder blocks, ten refinement rounds, source slots or document loops.
+#[test]
+#[ignore = "explicit CPU host profiling; DRE_CLEANUP_DOCUMENTS selects 1 or 4"]
+fn autodiff_cleanup_production_scaling_cpu() {
+    let documents: usize = std::env::var("DRE_CLEANUP_DOCUMENTS")
+        .unwrap_or_else(|_| "1".into()).parse().unwrap();
+    assert!([1, 4].contains(&documents));
+    let device = Device::ndarray().autodiff();
+    let (example, mut config, mut model, _) = full_fixture(&device);
+    config.denoiser.source_queries.minimum = 64;
+    assert_eq!(config.encoder.backbone.schedule.len(), 20);
+    assert_eq!(config.denoiser.refinement_steps, 10);
+    assert_eq!(config.denoiser.circuit_states, 64);
+    // Source-independent scores expose a substantial predicted bank without
+    // inserting gold identities or pairs into the learned proposal path.
+    model.mention_head.as_mut().unwrap().output.bias =
+        Some(Param::from_tensor(Tensor::full([1], 20.0, &device)));
+    model.same_entity_linker.output.bias =
+        Some(Param::from_tensor(Tensor::full([1], -10.0, &device)));
+    let (_, tokenizer) = TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let labels = config.ontology.labels.iter().cloned().enumerate()
+        .map(|(index, label)| (label, index)).collect();
+    let mut record = example.record;
+    record.text = "A B C D E F G H I J K L".into();
+    let prototype = record.entities[0].clone();
+    record.entities = (0..12).map(|id| {
+        let mut entity = prototype.clone();
+        entity.id = id;
+        entity.mentions.truncate(1);
+        entity.mentions[0].start = id * 2;
+        entity.mentions[0].end = id * 2 + 1;
+        entity.mentions[0].text = record.text[id * 2..id * 2 + 1].into();
+        entity
+    }).collect();
+    let examples: Vec<_> = (0..documents).map(|index| {
+        let mut record = record.clone();
+        record.id = format!("autodiff-cleanup-cpu-{index}");
+        crate::train::production_data::prepare_example(record, &tokenizer, &labels, 4096)
+            .unwrap().unwrap()
+    }).collect();
+    let physical = PlannedMicrobatch {
+        placement: (0..documents).map(|index| vec![index]).collect(),
+        tokens: examples[0].tokenized.len(),
+        slots_per_row: 64,
+        oversized_document: false,
+    };
+    let mut optimizer: ModuleOptimizer = AdamWConfig::new().with_weight_decay(0.0).init();
+    let mut stable_snapshot = None;
+    let mut stable_backward = None;
+    for step in 0..3 {
+        // Repeat one episode while AdamW evolves the weights, so bookkeeping
+        // stability is not confounded by alternating provided/proposed graphs.
+        device.seed(seed(17, 0, 0));
+        let before = burn::backend::autodiff::profile::registration_counts().0;
+        let started = Instant::now();
+        let (loss, slots, gradients) = {
+            let objective = phase2_objective(&model, &config, &examples, &physical,
+                0, 17, 0, 0, 3, documents, &device).unwrap();
+            let loss = host(objective.total.clone())[0];
+            assert!(loss.is_finite());
+            let slots = objective.slots;
+            (loss, slots, GradientsParams::from_grads(objective.total.backward(), &model))
+        };
+        device.memory_cleanup();
+        let backward_snapshot = burn::backend::autodiff::profile::graph_snapshot();
+        assert_eq!(backward_snapshot.busy_graphs, 0);
+        assert_eq!(backward_snapshot.statuses, 0);
+        if step == 1 {
+            stable_backward = Some(backward_snapshot.clone());
+        } else if step > 1 {
+            assert_eq!(Some(&backward_snapshot), stable_backward.as_ref(),
+                "all graph maps must return to stable size after warm backwards");
+        }
+        let (gradient_fingerprint, parameters) = cleanup_gradient_fingerprint(&model, &gradients);
+        let (gradients, _, norm) = clip_and_split(&model, gradients, &HashSet::new(), 1.0);
+        assert!(norm.is_finite() && norm > 0.0);
+        if documents == 1 {
+            model = optimizer.step(1e-4, model, gradients);
+        } else {
+            // The B4 leak case repeats a genuinely fixed graph: moving weights
+            // legitimately change sampled action paths and live-root counts.
+            drop(gradients);
+        }
+        let parameter_fingerprint = fingerprint(&model);
+        let rng: Vec<_> = host(Tensor::<1>::random([16],
+            burn::tensor::Distribution::Uniform(0.0, 1.0), &device))
+            .into_iter().map(f32::to_bits).collect();
+        device.memory_cleanup();
+        let snapshot = burn::backend::autodiff::profile::graph_snapshot();
+        assert_eq!(snapshot.busy_graphs, 0);
+        assert_eq!(snapshot.statuses, 0);
+        if step == 1 {
+            stable_snapshot = Some(snapshot.clone());
+        } else if step > 1 {
+            assert_eq!(Some(&snapshot), stable_snapshot.as_ref(),
+                "all graph maps must return to stable size after warm updates");
+        }
+        burn::backend::autodiff::profile::report_unused_operations();
+        eprintln!("{}", json!({"kind":"autodiff_cleanup_cpu_update","step":step,"documents":documents,
+            "optimizer_step":documents==1,"objective_step":0,"tokens_per_row":physical.tokens,"source_queries_per_document":64,
+            "entities_per_document":12,"encoder_blocks":20,"refinement_rounds":10,
+            "hidden":config.encoder.backbone.d_model,"labels":config.ontology.labels.len(),
+            "slots":slots,"loss_bits":loss.to_bits(),"gradient_norm_bits":norm.to_bits().to_string(),
+            "parameters":parameters,"gradient_fingerprint":gradient_fingerprint,
+            "parameter_fingerprint":parameter_fingerprint,"rng_bits":rng,
+            "graph_maps":format!("{snapshot:?}"),
+            "backward_graph_maps":format!("{backward_snapshot:?}"),
+            "registrations":burn::backend::autodiff::profile::registration_counts().0-before,
+            "seconds":started.elapsed().as_secs_f64()}));
+    }
+}
+
+#[test]
+fn autodiff_untracked_constants_preserve_new_roots_and_checkpointed_gradients_cpu() {
+    for checkpointed in [false, true] {
+        let device = Device::ndarray().autodiff();
+        let device = if checkpointed { device.gradient_checkpointing() } else { device };
+        let before = burn::backend::autodiff::profile::registration_counts().0;
+        let constant = (Tensor::<1>::from_floats([2.0, 3.0], &device) * 2.0).powf_scalar(2.0);
+        if !checkpointed {
+            assert_eq!(burn::backend::autodiff::profile::registration_counts().0, before,
+                "non-recomputable untracked arithmetic must not allocate tape entries");
+        }
+        let x = Tensor::<1>::from_floats([1.0, 2.0], &device).require_grad();
+        let gradients = (x.clone() * constant.clone()).sum().backward();
+        assert_eq!(host(x.grad(&gradients).unwrap()), vec![16.0, 36.0]);
+        let new_root = constant.require_grad();
+        let gradients = (new_root.clone() * 2.0).sum().backward();
+        assert_eq!(host(new_root.grad(&gradients).unwrap()), vec![2.0, 2.0]);
+        drop(new_root);
+        drop(x);
+        device.memory_cleanup();
+    }
+}

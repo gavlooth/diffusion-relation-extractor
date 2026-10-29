@@ -76,6 +76,10 @@ pub(crate) enum ActionType {
 }
 
 impl CheckpointerBuilder {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.explicit_actions.is_empty() && self.backup_actions.is_empty()
+    }
+
     pub(crate) fn checkpoint<B: Backend>(
         &mut self,
         tensor: &AutodiffTensor<B>,

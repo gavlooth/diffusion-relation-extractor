@@ -227,14 +227,24 @@ where
             self.requirement,
             self.compute_property,
         );
+        // Non-recomputable, untracked outputs have no gradient parents and no
+        // state for a future checkpointer. Their value/NodeId/order still exist
+        // on the tensor, but a no-op tape/locator entry cannot serve a backward.
+        if !matches!(&output.node.properties, ComputingProperty::MemoryBound { .. })
+            && self.checkpointer_builder.is_empty()
+        {
+            return output;
+        }
         let parents = self
             .nodes
             .each_ref()
             .map(|guard| guard.node.clone_if_require_grad());
         let ops = Ops::new(parents, output.node.clone(), ());
+        #[cfg(feature = "std")]
+        crate::profile::operation(output.node.id, core::any::type_name::<BO>());
 
-        // We register the ops in the graph even if untracked, otherwise memory bound operations
-        // that have an untracked parent would not be able to retrieve it
+        // Recomputable outputs or saved actions still need the original no-op
+        // entry so a later checkpointer can retrieve their node-tree ancestry.
         register_step(
             self.nodes,
             output,
@@ -263,6 +273,8 @@ where
             .each_ref()
             .map(|guard| guard.node.clone_if_require_grad());
         let ops = Ops::new(parents, output.node.clone(), state);
+        #[cfg(feature = "std")]
+        crate::profile::operation(output.node.id, core::any::type_name::<BO>());
 
         register_step(
             self.nodes,

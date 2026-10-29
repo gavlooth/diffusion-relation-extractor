@@ -33,6 +33,81 @@ pub(crate) fn register(inserted: bool) {
     if inserted { INSERTIONS.fetch_add(1, Ordering::Relaxed); }
 }
 
+/// Internal-map sizes for explicit, quiescent CPU regression fixtures.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GraphSnapshot {
+    pub locator_entries: usize,
+    pub origin_key_sets: usize,
+    pub origin_aliases: usize,
+    pub graphs: usize,
+    pub busy_graphs: usize,
+    pub steps: usize,
+    pub checkpoint_builders: usize,
+    pub nodes: usize,
+    pub leaves: usize,
+    pub statuses: usize,
+}
+
+/// Snapshot graph bookkeeping without retaining tensor/node owners.
+#[doc(hidden)]
+pub fn graph_snapshot() -> GraphSnapshot {
+    crate::runtime::graph::GraphMutexClient::snapshot()
+}
+
+#[derive(Default)]
+struct UnusedOperations {
+    registered: HashMap<NodeId, (&'static str, Option<String>)>,
+    removed: HashMap<&'static str, (usize, Vec<String>)>,
+}
+
+fn unused_enabled() -> bool {
+    static ENABLED: LazyLock<bool> = LazyLock::new(||
+        std::env::var("DRE_AUTODIFF_UNUSED_PROFILE").is_ok_and(|value| value == "1"));
+    *ENABLED && enabled()
+}
+
+fn unused_operations() -> &'static std::sync::Mutex<UnusedOperations> {
+    static STATE: LazyLock<std::sync::Mutex<UnusedOperations>> =
+        LazyLock::new(|| std::sync::Mutex::new(UnusedOperations::default()));
+    &STATE
+}
+
+pub(crate) fn operation(node: NodeId, operation: &'static str) {
+    if !unused_enabled() { return; }
+    // Count every operation; sample source stacks at 1/64 to bound diagnostic
+    // overhead. This is opt-in CPU attribution, never a training-time profile.
+    let stack = (node.value % 64 == 0)
+        .then(|| std::backtrace::Backtrace::force_capture().to_string());
+    unused_operations().lock().unwrap().registered.insert(node, (operation, stack));
+}
+
+pub(crate) fn discarded(node: &NodeId) {
+    if !unused_enabled() { return; }
+    let mut state = unused_operations().lock().unwrap();
+    if let Some((operation, stack)) = state.registered.remove(node) {
+        let (count, samples) = state.removed.entry(operation).or_default();
+        *count += 1;
+        if let Some(stack) = stack {
+            if samples.len() < 4 { samples.push(stack); }
+        }
+    }
+}
+
+/// Print exact discarded-operation counts and sampled registration call sites.
+/// Requires `DRE_AUTODIFF_UNUSED_PROFILE=1` plus the ordinary graph profiling
+/// flag; use only in isolated CPU fixtures.
+#[doc(hidden)]
+pub fn report_unused_operations() {
+    if !unused_enabled() { return; }
+    let removed = core::mem::take(&mut unused_operations().lock().unwrap().removed);
+    let mut removed: Vec<_> = removed.into_iter().collect();
+    removed.sort_by(|left, right| right.1.0.cmp(&left.1.0).then(left.0.cmp(right.0)));
+    for (operation, (count, samples)) in removed {
+        std::eprintln!("{{\"kind\":\"autodiff_unused_operation\",\"operation\":{operation:?},\"count\":{count},\"sampled_stacks\":{samples:?}}}");
+    }
+}
+
 pub(crate) struct Backward {
     root: u64,
     registered_steps: usize,
@@ -78,6 +153,9 @@ impl Backward {
             let parents=steps[node].parents();
             self.edges+=parents.len();
             self.leaves+=usize::from(parents.is_empty());
+            if unused_enabled() {
+                unused_operations().lock().unwrap().registered.remove(node);
+            }
         }
         self.statistics_seconds=statistics.elapsed().as_secs_f64();
         self.phase=Instant::now();
