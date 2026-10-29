@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! <dir>/config.json      RelationExtractorConfig: dimensions, ontology + label order + version,
-//!                        commitment policy, replayable proposal stream, optimizer, sampling, seeds
+//!                        triplet policy, replayable proposal stream, optimizer, sampling, seeds
 //! <dir>/model.bpk        Burnpack weights
 //! <dir>/<name>.model     exact SentencePiece model copy
 //! <dir>/tokenizer.json   TokenizerConfig: model file, vocab size, model + vocab sha256, specials, spm flags
@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RelationExtractorConfig;
 use crate::model::RelationExtractor;
 
-pub const BUNDLE_FORMAT: &str = "dre-checkpoint-bundle-1";
+pub const BUNDLE_FORMAT: &str = "dre-triplet-checkpoint-bundle-1";
 pub const CONFIG_FILE: &str = "config.json";
 pub const WEIGHTS_FILE: &str = "model.bpk";
 pub const TOKENIZER_CONFIG_FILE: &str = "tokenizer.json";
@@ -99,7 +99,7 @@ pub struct FileChecksum {
 #[serde(deny_unknown_fields)]
 pub struct BundleManifest {
     pub format: String,
-    /// 0 = initialized, not trained; 1 = encoder + baseline head trained; 2 = denoiser trained on top.
+    /// 0 = initialized, not trained; 2 = current triplet extraction model.
     pub phase: u8,
     /// Optimizer steps of the run that wrote the bundle.
     pub optimizer_steps: usize,
@@ -117,40 +117,28 @@ pub struct BundleState {
 }
 
 fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, String> {
-    let packing = if config.train.pack_documents {
-        format!("packed rows of {} tokens", config.train.packed_row_tokens)
-    } else {
-        "one document per row".to_string()
-    };
-    [
-        ("entity_mode", if config.is_a5() {"provided_entities/mentions_first_predicted_bank"}else{"codpula_diagnostic_only"}),
-        ("pointer_candidates", if config.is_a5() {"head_top_k_union_complete_committed_exact_offsets_then_all_ordered_linked_entity_pairs"}
-            else {"any_source_byte_boundary"}),
-        ("energy_guidance", if config.guidance.energy_enabled { "trained_rank_and_inference" } else { "disabled" }),
-        ("exact_constraints", "embedded_ontology_definitions"),
-        ("graph_neighbor_limit", "none (PLAN M9: waits for a coverage measurement)"),
-        ("refinement_updates", "ten_call_budget_learned_document_layout_and_query_commitment"),
-        ("learned_output_policy", config.learned_output_policy.as_str()),
-        ("bank_training_mix_policy",if config.is_a5(){crate::config::BANK_TRAINING_MIX_POLICY}else{"diagnostic_source_query_episodes"}),
-    ]
-    .into_iter()
-    .map(|(key, value)| (key.to_string(), value.to_string()))
-    .chain([
-        ("packing".to_string(), packing),
-        ("joint_weighting_policy".to_string(),config.train.joint_weighting_policy.clone()),
-        ("commitment_policy".to_string(),config.train.commitment_policy.clone()),
-        ("proposal_rng_policy".to_string(),config.train.proposal_rng_policy.clone()),
-        ("proposal_seed_policy".to_string(),config.train.proposal_seed_policy.clone()),
-        ("inference_proposal_seed_policy".to_string(),config.train.inference_proposal_seed_policy.clone()),
-        ("schema_policy".to_string(),config.schema_policy.clone()),
-        ("output_schemas".to_string(),serde_json::to_string(&config.output_schemas).expect("schema configuration serializes")),
-        ("default_output_schema".to_string(),serde_json::to_string(&config.default_output_schema).expect("schema configuration serializes")),
-        ("proposal_seed".to_string(),config.train.sampling_seed.to_string()),
-        ("circuit_states".to_string(),config.denoiser.circuit_states.to_string()),
-        ("circuit_policy".to_string(),crate::config::CIRCUIT_POLICY.to_string()),
-        ("posterior_policy_sha256".to_string(),crate::eval::calibration::posterior_policy_sha256(config)),
-    ])
-    .collect()
+    let mut switches: BTreeMap<String, String> = [
+        ("model".to_string(), config.model.clone()),
+        ("learned_output_policy".to_string(), config.learned_output_policy.clone()),
+        ("circuit_policy".to_string(), crate::config::CIRCUIT_POLICY.to_string()),
+        ("triplet_denoiser".to_string(), serde_json::to_string(&config.denoiser)
+            .expect("triplet denoiser configuration serializes")),
+        ("query_policy".into(), "max_256_ceil_tokens_over_2_next_power_of_two_v1".into()),
+        ("refinement_rounds".into(), "10".into()),
+        ("feedback_candidates".into(), "8".into()),
+        ("joint_samples".into(), "16".into()),
+        ("document_states".into(), "16".into()),
+        ("noise_schedule".into(), "cosine_exact_whole_slot_remaining_v1".into()),
+    ].into_iter().collect();
+    let value = serde_json::to_value(config).expect("current configuration serializes");
+    for key in ["schema_policy", "output_schemas", "default_output_schema"] {
+        switches.insert(key.into(), value[key].to_string());
+    }
+    for key in ["pack_documents", "packed_row_tokens", "sampling_seed", "joint_weighting_policy",
+        "proposal_rng_policy", "proposal_seed_policy", "inference_proposal_seed_policy", "precision"] {
+        switches.insert(key.into(), value["train"][key].to_string());
+    }
+    switches
 }
 
 pub(crate) fn checksum(path: &Path) -> Result<String, BundleError> {
@@ -230,12 +218,22 @@ pub struct Bundle {
 
 /// Verify recorded files before any configuration or model is loaded.
 pub fn verified_bundle_manifest(dir: &Path) -> Result<BundleManifest, BundleError> {
+    verified_bundle_manifest_for_format(dir, BUNDLE_FORMAT)
+}
+
+/// Explicit imports alone may verify the historical envelope. Native loading never accepts it.
+pub(crate) fn verified_bundle_manifest_for_format(
+    dir: &Path, expected_format: &str,
+) -> Result<BundleManifest, BundleError> {
     let manifest_path = dir.join(MANIFEST_FILE);
     let manifest_json = std::fs::read_to_string(&manifest_path).map_err(io(&manifest_path))?;
     let manifest:BundleManifest=serde_json::from_str(&manifest_json)
         .map_err(|error| BundleError::Json(manifest_path.clone(), error.to_string()))?;
-    if manifest.format != BUNDLE_FORMAT {
-        return Err(BundleError::Format(format!("{} is not {BUNDLE_FORMAT}", manifest.format)));
+    if manifest.format != expected_format {
+        return Err(BundleError::Format(format!(
+            "{} is not {expected_format}; old-format bundles cannot resume the triplet model; use the explicit v10 import into a new run",
+            manifest.format
+        )));
     }
     let mut members = std::collections::BTreeSet::new();
     for entry in &manifest.files {
@@ -289,7 +287,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint requires learned_output_heads_v10; older native architectures cannot resume directly; use prod_train --import-v9 IMMUTABLE_V9_BUNDLE NEW_OUTPUT for an explicit v9-to-v10 import".into()));
+        return Err(BundleError::Format("native triplet checkpoint identity differs; old-format bundles require the explicit v10 import into a new run".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
@@ -317,115 +315,35 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
 }
 
 #[cfg(test)]
-mod learned_output_tests {
+mod triplet_identity_tests {
     use super::*;
 
-    struct TestDirectory(PathBuf);
-    impl Drop for TestDirectory {
-        fn drop(&mut self) {let _=std::fs::remove_dir_all(&self.0);}
-    }
-
     #[test]
-    fn exp004_native_manifest_has_no_self_conditioning_state() {
-        let manifest=BundleManifest {format:BUNDLE_FORMAT.into(),phase:2,optimizer_steps:5250,
-            relation_prior:"uniform".into(),ablation_switches:BTreeMap::new(),files:Vec::new()};
-        let mut value=serde_json::to_value(manifest).unwrap();
-        assert!(value.get("self_conditioning_converged_at").is_none());
-        value["self_conditioning_converged_at"]=serde_json::Value::Null;
-        assert!(serde_json::from_value::<BundleManifest>(value).is_err(),
-            "native manifests reject retired self-conditioning state");
-    }
-
-    #[test]
-    fn exp004_native_pre_heads_checkpoint_is_rejected_before_model_initialization() {
-        let root=std::env::temp_dir().join(format!("dre-native-learned-policy-{}-{}",std::process::id(),burn::module::ParamId::new().val()));
+    fn old_envelope_cannot_resume_even_with_a_forged_new_policy() {
+        let root = std::env::temp_dir().join(format!("dre-triplet-identity-{}",
+            burn::module::ParamId::new().val()));
         std::fs::create_dir(&root).unwrap();
-        let cleanup=TestDirectory(root.clone());
-        let mut files=Vec::new();
-        for (name,bytes) in [
-            (CONFIG_FILE,br#"{"model":"multilingual_diffusion_relation_extractor_exp004"}"#.as_slice()),
-            (WEIGHTS_FILE,b"unread old weight fixture".as_slice()),
-            (TOKENIZER_CONFIG_FILE,b"{}".as_slice()),
-        ] {
-            let path=root.join(name);
-            std::fs::write(&path,bytes).unwrap();
-            files.push(serde_json::json!({"file":name,"sha256":checksum(&path).unwrap()}));
-        }
-        for policy in [None,Some("learned_output_heads_v1"),Some("learned_output_heads_v2"),Some("learned_output_heads_v3"),
-            Some("learned_output_heads_v4"),Some("learned_output_heads_v5"),Some("learned_output_heads_v6"),
-            Some("learned_output_heads_v7"),Some("learned_output_heads_v8"),Some("learned_output_heads_v9")] {
-            let mut switches=serde_json::json!({});
-            if let Some(policy)=policy {switches["learned_output_policy"]=serde_json::Value::String(policy.into());}
-            let manifest=serde_json::json!({"format":BUNDLE_FORMAT,"phase":2,"optimizer_steps":5251,
-                "relation_prior":"uniform","ablation_switches":switches,"files":files});
-            std::fs::write(root.join(MANIFEST_FILE),serde_json::to_vec(&manifest).unwrap()).unwrap();
-            match load_bundle(&root,&Device::ndarray()) {
-                Err(BundleError::Format(_))=>{},
-                other=>panic!("old native policy must fail before model/config fallback: {other:?}"),
-            }
-        }
-        drop(cleanup);
+        let manifest = BundleManifest {
+            format: "dre-checkpoint-bundle-1".into(), phase: 2, optimizer_steps: 9450,
+            relation_prior: "uniform".into(),
+            ablation_switches: BTreeMap::from([("learned_output_policy".into(),
+                crate::config::LEARNED_OUTPUT_POLICY.into())]),
+            files: Vec::new(),
+        };
+        std::fs::write(root.join(MANIFEST_FILE), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let error = verified_bundle_manifest(&root).unwrap_err().to_string();
+        assert!(error.contains("old-format bundles cannot resume"));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn native_config_save_load_preserves_measured_float_policy_identity() {
-        let root=std::env::temp_dir().join(format!("dre-native-float-policy-{}-{}",std::process::id(),burn::module::ParamId::new().val()));
-        std::fs::create_dir(&root).unwrap();
-        let cleanup=TestDirectory(root.clone());
-        let base=RelationExtractorConfig::for_tokenizer(
-            crate::TextConfig::new("fixture.model".into(),"0".repeat(64),32),crate::OntologyConfig::synthetic());
-        // Actual training-inventory values: ordinary JSON parsing previously moved each by one ULP.
-        let rho=0.44999999999999996_f64;
-        let density=0.11764705882352941_f64;
-        let mut config=base.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(28).with_rho(rho),97_268_124).unwrap();
-        config.mentions_first.inventory=Some(serde_json::json!({"measurement":{
-            "recommended_rho":rho,"strata":[{"distribution":{"density_p999":density}}]}}));
-        config.validate().unwrap();
-        let expected=ablation_switches(&config);
-        let path=root.join(CONFIG_FILE);
-        config.save(&path).unwrap();
-        let stored=std::fs::read_to_string(&path).unwrap();
-        let restored=RelationExtractorConfig::from_bundle_json(&stored).unwrap();
-        assert_eq!(restored.mention_head.as_ref().unwrap().rho.to_bits(),rho.to_bits());
-        assert_eq!(restored.mentions_first.inventory,config.mentions_first.inventory);
-        assert_eq!(ablation_switches(&restored),expected,"saved config must pass the unchanged native policy comparison");
-        let mut changed=restored.clone();
-        changed.mention_head.as_mut().unwrap().rho=f64::from_bits(rho.to_bits()+1);
-        assert_ne!(ablation_switches(&changed)["posterior_policy_sha256"],expected["posterior_policy_sha256"]);
-        changed=restored;
-        changed.mentions_first.inventory.as_mut().unwrap()["measurement"]["recommended_rho"]=serde_json::json!(0.45);
-        assert_ne!(ablation_switches(&changed)["posterior_policy_sha256"],expected["posterior_policy_sha256"],
-            "inventory provenance must remain part of the strict policy identity");
-        drop(cleanup);
-    }
-
-    #[test]
-    fn native_refinement_replay_contract_is_verified_before_weight_loading() {
-        let root=std::env::temp_dir().join(format!("dre-native-refinement-replay-{}-{}",std::process::id(),burn::module::ParamId::new().val()));
-        std::fs::create_dir(&root).unwrap();
-        let cleanup=TestDirectory(root.clone());
-        let config=RelationExtractorConfig::for_tokenizer(
-            crate::TextConfig::new("fixture.model".into(),"0".repeat(64),32),crate::OntologyConfig::synthetic());
-        std::fs::write(root.join(CONFIG_FILE),serde_json::to_vec(&config).unwrap()).unwrap();
-        std::fs::write(root.join(WEIGHTS_FILE),b"must not load these weights").unwrap();
-        std::fs::write(root.join(TOKENIZER_CONFIG_FILE),b"must not load this tokenizer").unwrap();
-        let files=[CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE].into_iter()
-            .map(|file|FileChecksum {file:file.into(),sha256:checksum(&root.join(file)).unwrap()}).collect::<Vec<_>>();
-        for key in ["joint_weighting_policy","commitment_policy","proposal_rng_policy",
-            "proposal_seed_policy","inference_proposal_seed_policy","proposal_seed","circuit_states","circuit_policy",
-            "schema_policy","output_schemas","default_output_schema","posterior_policy_sha256"] {
-            for missing in [false,true] {
-                let mut switches=ablation_switches(&config);
-                if missing {switches.remove(key);} else {switches.insert(key.into(),"different".into());}
-                let manifest=BundleManifest {format:BUNDLE_FORMAT.into(),phase:2,optimizer_steps:77,
-                    relation_prior:"uniform".into(),ablation_switches:switches,files:files.clone()};
-                std::fs::write(root.join(MANIFEST_FILE),serde_json::to_vec(&manifest).unwrap()).unwrap();
-                match load_bundle(&root,&Device::ndarray()) {
-                    Err(BundleError::Format(message))=>assert!(message.contains(key)),
-                    other=>panic!("replay mismatch must fail before tokenizer/model fallback: {other:?}"),
-                }
-            }
-        }
-        drop(cleanup);
+    fn native_manifest_rejects_retired_state() {
+        let manifest = BundleManifest {
+            format: BUNDLE_FORMAT.into(), phase: 2, optimizer_steps: 0,
+            relation_prior: "uniform".into(), ablation_switches: BTreeMap::new(), files: Vec::new(),
+        };
+        let mut value = serde_json::to_value(manifest).unwrap();
+        value["self_conditioning_converged_at"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<BundleManifest>(value).is_err());
     }
 }

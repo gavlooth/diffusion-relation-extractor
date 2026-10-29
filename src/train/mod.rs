@@ -8,6 +8,7 @@ pub mod training_loop;
 pub mod production_checkpoint;
 pub mod production_data;
 pub mod production_import;
+pub mod triplet_import;
 pub mod production_loop;
 pub mod production_memory;
 pub mod production_packing;
