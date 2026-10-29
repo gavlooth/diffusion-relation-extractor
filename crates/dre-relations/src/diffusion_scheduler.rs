@@ -319,6 +319,7 @@ impl AnnotationDenoiser {
         if let Some(draws)=state_schedule.and_then(|schedule|schedule.evidence_uniforms.as_ref()) {assert_eq!(draws.len(),window.len());}
         // Provisional evidence from earlier draws: one center per field and a level (PLAN §0.7).
         let mut provisional=ProvisionalEvidence::masked(b,q,&device);
+        provisional.top_k_sets=self.state_circuit.as_ref().is_some_and(|state|state.uses_top_k_sets());
         let mut repeats=Tensor::<3,Int>::zeros([b,q,CIRCUIT_FIELDS],&device);
         let mut rounds=Vec::with_capacity(window.len());let mut last:Option<PointerStepOutput>=None;let indices:Vec<_>=(0..b*q).collect();
         let mut active=slots.slot_valid.clone();
@@ -338,8 +339,9 @@ impl AnnotationDenoiser {
                     let draws=state_schedule.and_then(|schedule|schedule.evidence_uniforms.as_ref())
                         .expect("gold episodes need evidence level draws");
                     let levels=gold_evidence_levels(&draws[round-window.first_round],full_probability);
-                    evidence=ProvisionalEvidence {centers:CircuitEvidence {values:evidence.centers.values.mask_where(gold_fields.clone(),gold.values.clone()),
-                        known:evidence.centers.known.bool_or(gold_fields.clone())},level:evidence.level.mask_where(gold_fields,levels)};
+                    evidence.centers=CircuitEvidence {values:evidence.centers.values.mask_where(gold_fields.clone(),gold.values.clone()),
+                        known:evidence.centers.known.bool_or(gold_fields.clone())};
+                    evidence.level=evidence.level.mask_where(gold_fields,levels);
                 }
                 // Supplied facts and finalized queries are exact evidence, never provisional.
                 let exact=commit.evidence(&supplied,&slots.slot_valid);

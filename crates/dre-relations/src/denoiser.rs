@@ -498,9 +498,9 @@ impl AnnotationDenoiser {
             + step;
         // Each query attends to its state circuit's joint tuple samples in this same call.
         let input = match (soft_state, pointers, self.state_circuit.as_ref()) {
-            (Some(soft_state), Some((_, bank)), Some(state_circuit)) => {
-                let tuples = self.tuple_embeddings(soft_state, bank);
-                input.clone() + state_circuit.tuple_attention.forward(input, tuples, soft_state.tuples.valid.clone())
+            (Some(StateReadout { tuples: Some(sampled), .. }), Some((_, bank)), Some(state_circuit)) => {
+                let tuples = self.tuple_embeddings(sampled, bank);
+                input.clone() + state_circuit.tuple_attention.forward(input, tuples, sampled.valid.clone())
             }
             _ => input,
         };
@@ -510,10 +510,10 @@ impl AnnotationDenoiser {
     /// `[B,Q,M,H]` embeddings of sampled tuples through the same relation, subject and object
     /// projections as the query fields, so each tuple keeps which values belong together and
     /// which role each endpoint has.
-    fn tuple_embeddings(&self, soft_state: &StateReadout, bank: &SourcePointerContext) -> Tensor<4> {
-        let [b, m, samples, _] = soft_state.tuples.values.dims();
+    fn tuple_embeddings(&self, tuples: &crate::state_circuit::StateTuples, bank: &SourcePointerContext) -> Tensor<4> {
+        let [b, m, samples, _] = tuples.values.dims();
         let h = self.hidden;
-        let field = |index: usize| soft_state.tuples.values.clone().slice([0..b, 0..m, 0..samples, index..index + 1]).reshape([b, m * samples]);
+        let field = |index: usize| tuples.values.clone().slice([0..b, 0..m, 0..samples, index..index + 1]).reshape([b, m * samples]);
         let relation = self.relation_labels.val().select(0, field(0).reshape([b * m * samples])).reshape([b, m * samples, h]);
         let subject = (bank.values_at(field(1)) + bank.values_at(field(2))) * 0.5;
         let object = (bank.values_at(field(3)) + bank.values_at(field(4))) * 0.5;

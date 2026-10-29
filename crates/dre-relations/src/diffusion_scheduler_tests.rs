@@ -415,7 +415,7 @@ fn state_evidence_centers_on_previous_draws_with_repeat_levels_and_keeps_every_c
         RefinementWindow::full(10),&uniforms(&device,10),&action_uniforms(&device,10),None,|_|{});
     for (round,again) in episode.rounds.iter().zip(&replay.rounds) {
         let (state,repeat)=(round.state.as_ref().unwrap(),again.state.as_ref().unwrap());
-        assert_eq!(ints(&state.tuples.values),ints(&repeat.tuples.values),"tuples replay");
+        assert_eq!(ints(&state.tuples.as_ref().unwrap().values),ints(&repeat.tuples.as_ref().unwrap().values),"tuples replay");
         assert_eq!(ints(&round.proposals),ints(&again.proposals),"draws replay");
     }
     let first=episode.rounds[0].state_evidence.as_ref().unwrap();
@@ -443,7 +443,7 @@ fn state_evidence_centers_on_previous_draws_with_repeat_levels_and_keeps_every_c
         }
         let state=episode.rounds[round].state.as_ref().unwrap();
         assert!(host(&state.relation)[0..6].iter().all(|value|value.is_finite()),"call {round}: every legal relation survives");
-        assert!(state.tuples.valid.to_data().try_to_vec_as::<bool>().unwrap()[0..6].iter().all(|valid|*valid),"real queries have tuples");
+        assert!(state.tuples.as_ref().unwrap().valid.to_data().try_to_vec_as::<bool>().unwrap()[0..6].iter().all(|valid|*valid),"real queries have tuples");
     }
 }
 
