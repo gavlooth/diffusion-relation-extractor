@@ -505,7 +505,7 @@ impl TripletRound {
             if !token_active&&!byte_active{continue;}
             let token_weight=if token_active{
                 center_tokens.sort_unstable();center_tokens.dedup();let n=center_tokens.len();
-                let center=Tensor::zeros([owners*width],&device).select_assign(0,int(center_tokens,[n],&device),Tensor::ones([n],&device),IndexingUpdateOp::Assign)
+                let center=Tensor::<1>::zeros([owners*width],&device).select_assign(0,int(center_tokens,[n],&device),Tensor::<1>::ones([n],&device),IndexingUpdateOp::Assign)
                     .reshape([batch,queries,width]).equal_elem(1.0);
                 let strength=self.feedback_strengths.clone().slice([0..batch,0..queries,field+1..field+2]);
                 let level=self.feedback_levels.clone().slice([0..batch,0..queries,field+1..field+2]);
@@ -743,7 +743,7 @@ impl TripletRound {
         let batch=self.hidden.dims()[0];let queries=self.hidden.dims()[1];let device=self.hidden.device();let n=rows.len();let classes=self.context.byte_classes;let width=self.context.none+1;
         let owners=int(rows.iter().map(|&(owner,_)|owner as i32).collect(),[n],&device);
         let sources=int(rows.iter().map(|&(owner,token)|((owner/queries)*width+token) as i32).collect(),[n],&device);
-        let valid=self.context.valid_bytes.clone().reshape([batch*width,classes]).select(0,sources.clone());
+        let valid=self.context.byte_outside.clone().reshape([batch*width,classes]).select(0,sources.clone()).bool_not();
         let logits=(query_logits.clone().select(0,owners)+source_logits.clone().select(0,sources)).mask_fill(valid.bool_not(),f32::NEG_INFINITY);
         let probability=log_softmax(log_softmax(logits,1)+self.byte_log_weights(field,rows),1).exp();
         let mass=token_mass.clone().select(0,int(rows.iter().map(|&(owner,token)|(owner*width+token) as i32).collect(),[n],&device)).reshape([n,1]);
@@ -810,7 +810,10 @@ fn stable_logsumexp<const D:usize>(values:Tensor<D>,axis:usize)->Tensor<D> {
     ((values-maximum.clone()).exp().sum_dim(axis).log()+maximum).mask_fill(absent,f32::NEG_INFINITY)
 }
 
-fn draw_validity(data:&TensorData)->Result<Vec<bool>,String>{data.try_to_vec_as::<bool>().map_err(|error|format!("{error:?}"))}
+fn draw_validity(data:&TensorData)->Result<Vec<bool>,String>{
+    let values=data.try_to_vec_as::<u8>().map_err(|error|format!("{error:?}"))?;
+    values.into_iter().map(|value|match value{0=>Ok(false),1=>Ok(true),_=>Err(format!("non-boolean validity byte {value}"))}).collect()
+}
 fn keep_first_valid(chosen:&mut Option<TripletCandidate>,candidate:TripletCandidate){if chosen.is_none(){*chosen=Some(candidate);}}
 
 

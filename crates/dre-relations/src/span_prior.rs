@@ -49,6 +49,8 @@ impl SpanPriorConfig {
             span_to_byte: LinearConfig::new(self.scorer_width, h).init(device),
             start_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
             end_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
+            object_start_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
+            object_end_prior_strength: Param::from_tensor(Tensor::full([1], 0.1f64.exp_m1().ln(), device)),
             max_width: self.max_width, span_chunk: self.span_chunk,
         }
     }
@@ -66,8 +68,14 @@ pub struct SpanPrior {
     pub second_norm: LayerNorm,
     pub output: Linear,
     pub span_to_byte: Linear,
+    /// Original named scalars remain actual subject parameters, preserving
+    /// their imported IDs, Adam moments and local clocks.
     pub start_prior_strength: Param<Tensor<1>>,
     pub end_prior_strength: Param<Tensor<1>>,
+    /// Independent object-role scalars get exact source-derived values during
+    /// import, but fresh IDs and optimizer state.
+    pub object_start_prior_strength: Param<Tensor<1>>,
+    pub object_end_prior_strength: Param<Tensor<1>>,
     max_width: usize,
     span_chunk: usize,
 }
@@ -128,8 +136,15 @@ fn document_ranges(layout: &DocumentLayout) -> Vec<Vec<(usize, usize)>> {
 }
 
 impl SpanPrior {
-    pub fn prior_strengths(&self) -> [Tensor<1>; 2] {
-        [softplus(self.start_prior_strength.val(), 1.0), softplus(self.end_prior_strength.val(), 1.0)]
+    /// Endpoint order is SS, SE, OS, OE. Raw source priors remain start/end;
+    /// weighting is independent for every endpoint in the current model.
+    pub fn endpoint_prior_strengths(&self) -> [Tensor<1>; 4] {
+        [
+            softplus(self.start_prior_strength.val(), 1.0),
+            softplus(self.end_prior_strength.val(), 1.0),
+            softplus(self.object_start_prior_strength.val(), 1.0),
+            softplus(self.object_end_prior_strength.val(), 1.0),
+        ]
     }
     /// Exactly the imported pre-norm attention/feedforward residual calculation.
     /// Select padding out before arithmetic, including poisoned padding inputs.
@@ -255,6 +270,28 @@ mod tests {
     fn tiny(device: &Device) -> SpanPrior {
         SpanPriorConfig::new(2).with_source_hidden(4).with_scorer_width(8).with_width_embedding(3)
             .with_heads(1).with_head_dim(4).with_radius(4).with_feedforward_hidden(8).with_span_chunk(3).init(device)
+    }
+
+    #[test]
+    fn endpoint_strengths_start_compatible_but_have_four_independent_gradients() {
+        let device = Device::ndarray().autodiff(); let head = tiny(&device);
+        let strengths = head.endpoint_prior_strengths();
+        for value in &strengths {
+            assert!((value.clone().inner().into_scalar::<f32>() - 0.1).abs() < 1e-6);
+        }
+        assert_ne!(head.start_prior_strength.id, head.object_start_prior_strength.id);
+        assert_ne!(head.end_prior_strength.id, head.object_end_prior_strength.id);
+        let coefficients = [2.0, 3.0, 5.0, 7.0];
+        let loss = strengths[0].clone() * coefficients[0] + strengths[1].clone() * coefficients[1]
+            + strengths[2].clone() * coefficients[2] + strengths[3].clone() * coefficients[3];
+        let gradients = loss.backward();
+        let parameters = [&head.start_prior_strength, &head.end_prior_strength,
+            &head.object_start_prior_strength, &head.object_end_prior_strength];
+        let derivative = 1.0 - (-0.1f64).exp();
+        for (parameter, coefficient) in parameters.into_iter().zip(coefficients) {
+            let actual = parameter.val().grad(&gradients).expect("independent endpoint gradient").into_scalar::<f32>();
+            assert!((f64::from(actual) - coefficient * derivative).abs() < 1e-6);
+        }
     }
     #[test]
     fn all_interval_endpoint_priors_match_fp64_log_mean_exp_and_keep_none_padding_zero() {

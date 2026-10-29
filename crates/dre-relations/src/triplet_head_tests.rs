@@ -401,14 +401,14 @@ fn actually_trained_root_passes_frozen_cross_slot_influence_gate_cpu(){
     let after=mean_training_nll(&head,&layout,&plan,&device);let (cache,context)=source(&head,&layout,&plan,&device);
     let round=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();let frozen=round.circuit.detach();let zero=frozen.zero_coupling();
     let intervention=[Some(float(vec![0.0,0.0,0.0,-2.0,0.0,0.0],[1,2,3],&device)),None,None,None,None];
-    let mut report=evaluate_influence(&frozen,&zero,&round.supplied,&intervention,&[vec![vec![0,1]]],MINIMUM_INFLUENCE).unwrap();
+    let mut report=evaluate_influence(&frozen,&zero,&round.supplied,2,&intervention,&[vec![vec![0,1]]],MINIMUM_INFLUENCE).unwrap();
     let a:f32=zero.joint_event_nll_with_log_factors(&correlated_gold(0,&device),&round.supplied,&Tensor::zeros([2],&device)).mean().inner().into_scalar();
     let b:f32=zero.joint_event_nll_with_log_factors(&correlated_gold(1,&device),&round.supplied,&Tensor::zeros([2],&device)).mean().inner().into_scalar();
     report.training_nll_before=Some(before);report.training_nll_after=Some(after);report.frozen_zero_coupling_nll=Some(f64::from(a+b)*0.5);
     eprintln!("{}",serde_json::json!({"kind":"trained_triplet_influence_gate","updates":48,"report":report}));
     assert!(report.passed);assert!(report.maximum_cross_slot_tv>1e-3);assert!(report.maximum_zero_coupling_tv<MINIMUM_INFLUENCE);
     assert!(after<before-1e-3);
-    assert!(!evaluate_influence(&zero,&zero,&round.supplied,&intervention,&[vec![vec![0,1]]],MINIMUM_INFLUENCE).unwrap().passed);
+    assert!(!evaluate_influence(&zero,&zero,&round.supplied,2,&intervention,&[vec![vec![0,1]]],MINIMUM_INFLUENCE).unwrap().passed);
 }
 
 #[test]
@@ -448,4 +448,39 @@ fn physical_permutation_preserves_continuous_history_and_keyed_joint_draws_cpu()
             assert!((state.field_maximum[owner][field]-other.field_maximum[1-owner][field]).abs()<1e-4);
         }
     }
+}
+#[test]
+fn validity_bytes_decode_and_reject_non_boolean_values_cpu(){
+    let data=TensorData::new(vec![0u8,1,1,0],[4]);
+    assert_eq!(draw_validity(&data).unwrap(),vec![false,true,true,false]);
+    assert!(draw_validity(&TensorData::new(vec![2u8],[1])).is_err());
+}
+
+#[test]
+fn first_valid_draw_is_retained_not_replaced_by_later_draws_cpu(){
+    let mut selected=None;
+    let first=draw(0,0,0.01);
+    let later=draw(2,1,0.99);
+    keep_first_valid(&mut selected,first);
+    keep_first_valid(&mut selected,later);
+    assert_eq!(selected,Some(first));
+}
+
+#[test]
+fn roundoff_tolerance_preserves_small_positive_probability_cpu(){
+    assert_eq!(probability_with_roundoff(1e-8).unwrap(),(1e-8,false));
+    assert_eq!(probability_with_roundoff(1e-8+PROBABILITY_ROUNDOFF_TOLERANCE/2.0).unwrap().1,false);
+}
+
+#[test]
+fn empty_feedback_weights_only_the_no_relation_event_cpu(){
+    let device=Device::ndarray();let head=tiny_head(&device);let (layout,plan)=layout(&device);
+    let (cache,context)=source(&head,&layout,&plan,&device);let mut state=head.initial_state(&plan,2);
+    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[999;4],byte_offsets:[999;4],probability:0.9};
+    observe(&mut state,0,empty,2);
+    let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
+    let weights=round.feedback_weights(&state,3).unwrap();
+    let relation=host(weights[0].as_ref().expect("EMPTY has an R=NR factor"));
+    assert_eq!(relation[2],0.0);assert!(relation[0]<0.0&&relation[1]<0.0);
+    assert!(weights[1..].iter().all(Option::is_none));
 }

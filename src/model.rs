@@ -51,8 +51,9 @@ impl RelationExtractor {
     pub fn prepare_source_prior(&self,h_final:Tensor<3>,layout:&BatchLayout)->SpanPriorOutput {
         self.mention_head.forward(h_final,layout)
     }
-    pub fn source_token_priors(&self,output:&SpanPriorOutput,layout:&BatchLayout)->[Tensor<2>;2] {
-        let priors=output.token_priors(layout);let strengths=self.mention_head.prior_strengths();
-        std::array::from_fn(|field|priors[field].clone()*strengths[field].clone().reshape([1,1]))
+    /// Four already-weighted endpoint channels, ordered SS, SE, OS, OE.
+    pub fn source_token_priors(&self,output:&SpanPriorOutput,layout:&BatchLayout)->[Tensor<2>;4] {
+        let priors=output.token_priors(layout);let strengths=self.mention_head.endpoint_prior_strengths();
+        std::array::from_fn(|field|priors[field%2].clone()*strengths[field].clone().reshape([1,1]))
     }
 }
