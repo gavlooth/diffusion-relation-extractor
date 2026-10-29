@@ -1,5 +1,7 @@
 use super::*;
 use crate::triplet_influence::{evaluate_influence, MINIMUM_INFLUENCE};
+use crate::triplet::PROBABILITY_ROUNDOFF_TOLERANCE;
+use burn::tensor::{BoolStore,DType};
 use dre_core::DocumentLayout;
 
 fn host<const D: usize>(tensor: &Tensor<D>) -> Vec<f32> {
@@ -338,7 +340,11 @@ fn wrong_positive_centers_are_corrected_by_actual_gold_loss_sgd_cpu(){
 fn actual_advance_near_empty_decodes_bool_storage_and_preserves_joint_absent_mass_cpu(){
     let device=Device::ndarray();let mut head=tiny_head(&device);
     head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
-    head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([-40.0,-40.0,40.0],&device)));
+    head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
+    let positive=(5e-9f64).ln() as f32;
+    head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([positive,positive,0.0],&device)));
+    let implied_empty=1.0/(1.0+2.0*f64::from(positive).exp());
+    assert!(((1.0-implied_empty)-1e-8).abs()<1e-13);
     let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
     let mut state=head.initial_state(&plan,2);state.document_keys=vec![vec![772]];
     let slots=plan.tensors(&device);let domains=RelationDomains::all(&plan,3,2,&device);
@@ -450,10 +456,13 @@ fn physical_permutation_preserves_continuous_history_and_keyed_joint_draws_cpu()
     }
 }
 #[test]
-fn validity_bytes_decode_and_reject_non_boolean_values_cpu(){
-    let data=TensorData::new(vec![0u8,1,1,0],[4]);
+fn cuda_u8_bool_validity_decodes_without_requiring_native_storage_cpu(){
+    let data=TensorData::from_bytes_vec(vec![0u8,1,1,0],[1,2,2],DType::Bool(BoolStore::U8));
+    assert_eq!(data.dtype(),DType::Bool(BoolStore::U8));
+    assert!(data.try_to_vec::<bool>().is_err(),"the former strict decoder reproduces the CUDA dtype failure");
     assert_eq!(draw_validity(&data).unwrap(),vec![false,true,true,false]);
-    assert!(draw_validity(&TensorData::new(vec![2u8],[1])).is_err());
+    let native=TensorData::new(vec![false,true,true,false],[1,2,2]);
+    assert_eq!(draw_validity(&native).unwrap(),draw_validity(&data).unwrap());
 }
 
 #[test]
@@ -483,4 +492,41 @@ fn empty_feedback_weights_only_the_no_relation_event_cpu(){
     let relation=host(weights[0].as_ref().expect("EMPTY has an R=NR factor"));
     assert_eq!(relation[2],0.0);assert!(relation[0]<0.0&&relation[1]<0.0);
     assert!(weights[1..].iter().all(Option::is_none));
+    for field in 0..4 {
+        assert!(host(&round.byte_log_weights(field,&[(0,0),(0,1),(0,context.none)]))
+            .iter().all(|value|*value==0.0),"EMPTY leaves every byte likelihood equal to one");
+    }
+}
+
+#[test]
+fn actual_advance_uses_later_empty_when_first_stratum_is_incoherent_cpu(){
+    let device=Device::ndarray();let mut head=tiny_head(&device);
+    head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
+    head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,-100.0,0.0],&device)));
+    head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let mut state=head.initial_state(&plan,2);state.document_keys=vec![vec![772]];
+    let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,
+        &RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
+    round.supplied=CircuitEvidence::from_host(
+        [vec![0],vec![context.none as i64;4]].concat().repeat(2),
+        [false,true,true,true,true].repeat(2),1,2,&device);
+    let prepared=round.circuit.prepared(&round.supplied);
+    let selected=(1..=64).find(|&seed|{
+        let uniforms=(0..2).flat_map(|owner|(0..5).map({
+            let state=&state;
+            move |field|indexed_uniform(seed,772,0,state.logical_ids[owner],0,field+1)
+        })).collect();
+        let draws=prepared.sample_stratified(
+            &float(vec![indexed_uniform(seed,772,0,0,0,0)],[1,1],&device),
+            &float(uniforms,[1,2,5],&device),TRIPLET_DRAWS);
+        let values=draws.values.to_data().try_to_vec_as::<i32>().unwrap();
+        let valid=draw_validity(&draws.valid.to_data()).unwrap();
+        valid[0]&&values[0]!=2&&values[1..5].iter().all(|&value|value==context.none as i32)
+    }).expect("fixture includes a first positive draw with incoherent NONE endpoints");
+    let report=head.advance(&round,&context,&mut state,selected,0).unwrap();
+    assert_eq!(report.total_draws,2*TRIPLET_DRAWS);
+    assert!(report.invalid_draws>0);
+    assert!(state.chosen.iter().all(|chosen|chosen.as_ref().is_some_and(|candidate|candidate.value==TripletValue::Empty)),
+        "later valid EMPTY strata replace invalid first proposals, never fabricated facts");
 }

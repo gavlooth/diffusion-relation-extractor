@@ -811,8 +811,7 @@ fn stable_logsumexp<const D:usize>(values:Tensor<D>,axis:usize)->Tensor<D> {
 }
 
 fn draw_validity(data:&TensorData)->Result<Vec<bool>,String>{
-    let values=data.try_to_vec_as::<u8>().map_err(|error|format!("{error:?}"))?;
-    values.into_iter().map(|value|match value{0=>Ok(false),1=>Ok(true),_=>Err(format!("non-boolean validity byte {value}"))}).collect()
+    data.try_to_vec_as::<bool>().map_err(|error|format!("{error:?}"))
 }
 fn keep_first_valid(chosen:&mut Option<TripletCandidate>,candidate:TripletCandidate){if chosen.is_none(){*chosen=Some(candidate);}}
 

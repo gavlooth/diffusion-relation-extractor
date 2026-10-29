@@ -75,7 +75,7 @@ fn relation_gold_selection_alternates_logical_documents_not_physical_rows_cpu(){
 #[test]
 fn tuple_complement_is_stable_near_one_and_does_not_force_empty_cpu(){
     let device=Device::ndarray().autodiff();
-    let values=[1e-8f32,0.7,10.0];let nll=Tensor::<1>::from_data(TensorData::new(values,[3]),&device).require_grad();
+    let values=[1e-8f32,0.7,10.0];let nll=Tensor::<1>::from_data(TensorData::new(values.to_vec(),[3]),&device).require_grad();
     let loss=tuple_complement_nll(nll.clone());
     for (actual,input) in host(loss.clone().inner()).into_iter().zip(values){
         let complement= -(-f64::from(input)).exp_m1();let expected= -complement.ln();
@@ -85,7 +85,7 @@ fn tuple_complement_is_stable_near_one_and_does_not_force_empty_cpu(){
     assert!(gradients.iter().all(|value|value.is_finite()&&*value<0.0));
     assert!((gradients[0]/-1e8-1.0).abs()<1e-5);
     assert!(host(tuple_complement_nll(Tensor::<1>::zeros([1],&device)).inner())[0].is_infinite());
-    let logits=Tensor::<1>::from_data(TensorData::new([2.0f32,1.0,0.0],[3]),&device).require_grad();
+    let logits=Tensor::<1>::from_data(TensorData::new(vec![2.0f32,1.0,0.0],[3]),&device).require_grad();
     let wrong=burn::tensor::activation::log_softmax(logits.clone(),0).slice([0..1]).neg();
     let gradients=tuple_complement_nll(wrong).sum().backward();let gradients=host(logits.grad(&gradients).unwrap());
     assert!(gradients[0]>0.0&&gradients[1]<0.0&&gradients[2]<0.0);
