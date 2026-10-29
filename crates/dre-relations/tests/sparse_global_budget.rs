@@ -3,6 +3,8 @@
 //! `T` and logical scores `[B, heads, C, T]`, for a total score work of `2·K_diff·B·heads·M·T`; no operation of the
 //! episode, nor of a joint refinement training step's forward and backward (conditional joint NLL,
 //! evidence and conditional bytes over every call), has a tensor with two `T`-sized axes.
+//! The joint training fixture supplies full relation domains and deterministic per-round action
+//! uniforms, matching the shared `relations::joint_chain` integration fixture.
 //!
 //! Observed with the process-wide fusion observer (PLAN §8.2). Both tests hold the same mutex for their
 //! entire device lifetime so neither observer receives the other test's operations. `T = 777` is unique here.
@@ -292,13 +294,17 @@ fn sparse_global_budget() {
     let count=weights.len();
     let events=dre_relations::joint_circuit::JointGoldEvents::from_host_weighted(owners,values,groups,known,count,weights,&autodiff);
     let uniforms=(0..STEPS).map(|round|Tensor::full([b,m,5],(round as f32+0.5)/STEPS as f32,&autodiff)).collect::<Vec<_>>();
+    let action_uniforms=(0..STEPS).map(|_|Tensor::zeros([b,m,2],&autodiff)).collect::<Vec<_>>();
+    let relation_domains=dre_relations::joint_circuit::RelationDomains::all(&plan,LABELS,0,&autodiff);
     let observed_ops = observe(&autodiff, || {
         let slots = plan.tensors(&autodiff);
         let pairs = trained_encoder.forward(h_final.clone(), &slots);
         let cache = trained.prepare(h_early.clone(), h_final.clone(), &layout);
         let context = SourcePointerContext::new(&plan, h_final.clone(), &sources, trained.pointer_head.none.val())
             .expect("source pointer context");
-        let inputs = QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, observed: &observed, proposal_uniforms: &uniforms };
+        let inputs = QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache,
+            context: &context, relation_domains: &relation_domains, observed: &observed,
+            proposal_uniforms: &uniforms, action_uniforms: &action_uniforms };
         let refinement = trained.joint_query_forward(inputs, &schedule, &training, 0).expect("joint refinement");
         assert_eq!(refinement.rounds.len(), STEPS, "every refinement round is trained");
         let joint=refinement.rounds.iter().fold(Tensor::zeros([1],&autodiff),|sum,round|
