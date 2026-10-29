@@ -65,6 +65,16 @@ pub struct SourcePointerContext {
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
 }
 
+impl SourcePointerContext {
+    /// Source values `[B,N,H]` at per-row token positions `tokens: [B,N]`; NONE is position `none`.
+    pub(crate) fn values_at(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
+        let [batch, count] = tokens.dims();
+        let hidden = self.values.dims()[2];
+        self.values.clone().reshape([batch * (self.none + 1), hidden])
+            .select(0, (tokens + self.row_offsets.clone()).reshape([batch * count])).reshape([batch, count, hidden])
+    }
+}
+
 /// Deterministic position features have no learned table length and impose no query or byte-offset cap.
 pub(crate) fn position_features(position: usize, hidden: usize) -> impl Iterator<Item = f32> {
     (0..hidden).map(move |channel| {

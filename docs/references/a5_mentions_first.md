@@ -167,16 +167,19 @@ changes; stopped queries retain their last actually executed features while thei
 neighbors may continue. The global horizon remains a hard resource cap, not a
 learned schedule. No cached later-call counterfactual supplies the action return.
 
-### Optional progressive soft state
+### Optional state circuit with provisional evidence
 
-Under `learned_output_heads_v9_state1`, unresolved fields enter each call as soft
-state marginals over a shrinking allowed set rather than bare `MASK` (see the
-[circuit reference](joint_circuit.md#allowed-value-restriction-and-the-optional-state-circuit)).
-Span windows center on the previous draw; source spans are matched only after the
-rollout, so they are never gold-centered. Pair windows center R on gold in half the
-episodes (stream-seeded per document and update). Per-field shrink/hold/remask
-decisions use RNG stream 10 in training and argmax at inference; their records join
-the layout records in `loss_with_returns`. Commit and continue are unchanged.
+Under `learned_output_heads_v9_state2`, unresolved fields enter each call as state
+marginals plus a few coherent tuple samples rather than bare `MASK` (see the
+[circuit reference](joint_circuit.md#weighted-value-evidence-and-the-optional-state-circuit)).
+Earlier draws are provisional evidence, never conditions: in A5 a commit is the stop
+decision itself, written all-or-nothing for the query (pair windows) or the document's
+queries (span windows) at the call whose learned action stops it, or at the cap. Values,
+bytes, statistics and the writing call are stored together once; the query receives no
+later call, and output, Fact, energy and rules read that commit. Active queries are
+resampled every call from supplied evidence only. Span windows center on draws; pair
+windows center R on gold in half the episodes. The state's own per-call gold likelihood
+is added to the objective. There is no state controller and no extra action record.
 
 ## Objective, evidence and time weighting
 

@@ -329,9 +329,11 @@ fn state_circuit_soft_inputs_extend_mask_only_for_unresolved_fields_cpu() {
     let mut commit=CommitState::empty(2,2,&device);
     // Row 0, query 0 commits SS = token 0.
     commit.known=Tensor::from_data(TensorData::new((0..20).map(|index|index==1).collect::<Vec<_>>(),[2,2,5]),&device);
-    let potentials=f.model.state_circuit.as_ref().unwrap().potentials(f.pairs.pairs.clone(),&f.context,&domains,&f.slots.slot_valid);
-    let readout=crate::state_circuit::StateCircuit::read(&potentials,&std::array::from_fn(|_|None),
-        &commit.evidence(&supplied,&f.slots.slot_valid),Tensor::ones([5],&device));
+    let state_circuit=f.model.state_circuit.as_ref().unwrap();
+    let potentials=state_circuit.potentials(f.pairs.pairs.clone(),&f.context,&domains,&f.slots.slot_valid);
+    let mut readout=state_circuit.read(&potentials,&crate::state_circuit::ProvisionalEvidence::masked(2,2,&device),
+        &commit.evidence(&supplied,&f.slots.slot_valid),&Tensor::full([2,2,5],0.5,&device));
+    readout.gate=Tensor::ones([5],&device);
     let (hard_subject,hard_object)=f.model.pointer_head.fields_committed(&pointers,&f.context,&commit);
     let (soft_subject,soft_object)=f.model.pointer_head.fields_committed_soft(&pointers,&f.context,&commit,Some(&readout));
     let expected=readout.tokens.each_ref().map(|log|host(&log.clone().exp().matmul(f.context.values.clone())));
@@ -347,13 +349,14 @@ fn state_circuit_soft_inputs_extend_mask_only_for_unresolved_fields_cpu() {
     assert!(host(&readout.tokens[0])[0].abs()<1e-6,"committed SS reads as its value");
 }
 
-/// A closed (initial) gate makes the state circuit invisible: every call's outputs equal the
-/// model without it, so an imported v9 model keeps its function until the gate opens.
+/// Closed (initial) gates make the state circuit invisible: every call's outputs and draws equal
+/// the model without it, so an imported v9 model keeps its function until training opens them.
 #[test]
-fn state_circuit_closed_gate_reproduces_the_model_without_it_cpu() {
+fn state_circuit_closed_gates_reproduce_the_model_without_it_cpu() {
     let device=Device::ndarray();let with=fixture_with_state(&device,Some(2));
     let mut without=with.model.clone();without.state_circuit=None;
-    assert!(host(&with.model.state_circuit.as_ref().unwrap().input_gate.val()).iter().all(|&gate|gate==0.0));
+    let state_circuit=with.model.state_circuit.as_ref().unwrap();
+    assert!(host(&state_circuit.input_gate.val()).iter().chain(&host(&state_circuit.tuple_attention.gate.val())).all(|&gate|gate==0.0));
     let domains=RelationDomains::all(&with.plan,3,0,&device);
     let run=|model:&AnnotationDenoiser|model.run_pointer_window_with_hooks(&with.plan,&with.pairs,&with.cache,&with.slots,&with.context,
         &domains,None,&with.schedule,0,RefinementWindow::full(10),&uniforms(&device,10),&action_uniforms(&device,10),None,|_|{});
@@ -364,17 +367,21 @@ fn state_circuit_closed_gate_reproduces_the_model_without_it_cpu() {
         assert_eq!(ints(&gated.proposals),ints(&plain.proposals));
         for (left,right) in [(&gated.output.annotations.relation,&plain.output.annotations.relation),
             (&gated.output.pointers.token[0],&plain.output.pointers.token[0]),(&gated.output.pointers.token[3],&plain.output.pointers.token[3])] {
-            assert_eq!(host(left),host(right),"a closed gate changes no denoiser output");
+            assert_eq!(host(left),host(right),"closed gates change no denoiser output");
         }
     }
+    assert_eq!(ints(&gated.commit.values),ints(&plain.commit.values));
+    assert_eq!(ints(&gated.commit.bytes),ints(&plain.commit.bytes));
 }
 
-/// The rollout reads the state each call, and denoiser outputs train the state circuit end to end.
+/// With open gates the denoiser reads the marginals and the tuples, and its outputs train the
+/// state circuit and the tuple attention end to end.
 #[test]
-fn state_circuit_rollout_trains_the_state_circuit_through_denoiser_outputs_cpu() {
+fn state_circuit_rollout_trains_the_state_circuit_and_tuple_attention_through_denoiser_outputs_cpu() {
     let device=Device::ndarray().autodiff();let mut f=fixture_with_state(&device,Some(2));
-    // Open the gate: at its zero initialization only the gate itself receives denoiser gradient.
-    f.model.state_circuit.as_mut().unwrap().input_gate=Param::from_tensor(Tensor::ones([5],&device));
+    let state_circuit=f.model.state_circuit.as_mut().unwrap();
+    state_circuit.input_gate=Param::from_tensor(Tensor::ones([5],&device));
+    state_circuit.tuple_attention.gate=Param::from_tensor(Tensor::ones([1],&device));
     let domains=RelationDomains::all(&f.plan,3,0,&device);
     let window=RefinementWindow {first_round:0,end_round:3,spans_only:false};
     let episode=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,
@@ -390,79 +397,116 @@ fn state_circuit_rollout_trains_the_state_circuit_through_denoiser_outputs_cpu()
     assert!(nonzero(host(&state.endpoint_queries[0].weight.val().grad(&gradients).unwrap())));
     assert!(nonzero(host(&state.circuit.transition_logits.val().grad(&gradients).unwrap())));
     assert!(nonzero(host(&state.input_gate.val().grad(&gradients).unwrap())));
+    assert!(nonzero(host(&state.tuple_attention.gate.val().grad(&gradients).unwrap())));
+    assert!(nonzero(host(&state.tuple_attention.query.weight.val().grad(&gradients).unwrap())));
+    assert!(nonzero(host(&state.tuple_attention.output.weight.val().grad(&gradients).unwrap())));
 }
 
-fn log_at(log:&Tensor<3>,query:usize,value:i64)->f32 {let width=log.dims()[2];host(log)[query*width+value as usize]}
-
-/// Inference: call 0 is fully masked; each later call narrows S around the previous exact draw,
-/// reaching a singleton at the last call, so the state there is that draw's value.
+/// Inference evidence follows the draws: each call centers every drawn field on the previous
+/// call's exact draw, its level counts repeats, and every legal value keeps positive mass.
 #[test]
-fn state_circuit_inference_narrows_s_around_the_previous_draw_cpu() {
+fn state_evidence_centers_on_previous_draws_with_repeat_levels_and_keeps_every_candidate_cpu() {
     let device=Device::ndarray();let f=fixture_with_state(&device,Some(2));
     let domains=RelationDomains::all(&f.plan,3,0,&device);
     let episode=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,
         RefinementWindow::full(10),&uniforms(&device,10),&action_uniforms(&device,10),None,|_|{});
     assert_eq!(episode.rounds.len(),10,"deferred actions keep every query refining");
-    let first=episode.rounds[0].state.as_ref().unwrap();
-    assert!(host(&first.relation)[0..3].iter().all(|value|value.is_finite()),"call 0 keeps every legal relation");
-    let (previous,last)=(&episode.rounds[8],&episode.rounds[9]);
-    let state=last.state.as_ref().unwrap();
-    let proposals=ints(&previous.proposals);
-    let centered=host(&previous.proposal_valid.clone().float());
-    let candidates=previous.candidates.to_data().try_to_vec_as::<bool>().unwrap();
-    for query in 0..2 {
-        if centered[query]<0.5 {continue;}
-        for field in 0..5 {
-            if !candidates[query*5+field] {continue;}
-            let log=if field==0 {&state.relation}else{&state.tokens[field-1]};
-            assert!(log_at(log,query,proposals[query*5+field]).abs()<1e-5,"query {query}, field {field} is a singleton at its draw");
+    let replay=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,
+        RefinementWindow::full(10),&uniforms(&device,10),&action_uniforms(&device,10),None,|_|{});
+    for (round,again) in episode.rounds.iter().zip(&replay.rounds) {
+        let (state,repeat)=(round.state.as_ref().unwrap(),again.state.as_ref().unwrap());
+        assert_eq!(ints(&state.tuples.values),ints(&repeat.tuples.values),"tuples replay");
+        assert_eq!(ints(&round.proposals),ints(&again.proposals),"draws replay");
+    }
+    let first=episode.rounds[0].state_evidence.as_ref().unwrap();
+    assert!(host(&first.level).iter().all(|&level|level==0.0),"call 0 is fully masked");
+    let mut repeats=[0usize;20];let mut centers=[None;20];
+    for round in 1..10 {
+        let previous=&episode.rounds[round-1];
+        let drawn=previous.candidates.to_data().try_to_vec_as::<bool>().unwrap();
+        let valid=previous.proposal_valid.to_data().try_to_vec_as::<bool>().unwrap();
+        let draws=ints(&previous.proposals);
+        for index in 0..20 {
+            if drawn[index]&&valid[index/5] {
+                repeats[index]=if centers[index]==Some(draws[index]) {repeats[index]+1} else {1};
+                centers[index]=Some(draws[index]);
+            }else{repeats[index]=0;centers[index]=None;}
         }
+        let evidence=episode.rounds[round].state_evidence.as_ref().unwrap();
+        let (known,values,level)=(evidence.centers.known.to_data().try_to_vec_as::<bool>().unwrap(),ints(&evidence.centers.values),host(&evidence.level));
+        for index in 0..10 {
+            assert_eq!(known[index],centers[index].is_some(),"call {round}, field {index}");
+            if let Some(center)=centers[index] {
+                assert_eq!(values[index],center);
+                close(&[level[index]],&[(repeats[index].min(3) as f32)/3.0],1e-6);
+            }
+        }
+        let state=episode.rounds[round].state.as_ref().unwrap();
+        assert!(host(&state.relation)[0..6].iter().all(|value|value.is_finite()),"call {round}: every legal relation survives");
+        assert!(state.tuples.valid.to_data().try_to_vec_as::<bool>().unwrap()[0..6].iter().all(|valid|*valid),"real queries have tuples");
     }
 }
 
-/// Training gold mode: gold-centered queries read S around gold, not around their own draws.
+/// Training gold mode: gold-centered queries read evidence around gold at drawn levels, not
+/// around their own draws; sample-mode queries keep the inference rule.
 #[test]
-fn state_circuit_gold_mode_centers_s_on_gold_cpu() {
+fn state_circuit_gold_mode_centers_evidence_on_gold_cpu() {
     let device=Device::ndarray();let f=fixture_with_state(&device,Some(2));
     let domains=RelationDomains::all(&f.plan,3,0,&device);
     let gold=CircuitEvidence::from_host(vec![2,0,0,0,0, 1,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0],
         (0..20).map(|index|index%5==0&&index<10).collect(),2,2,&device);
     let mode=Tensor::<2,Bool>::from_data(TensorData::new(vec![true,false,false,false],[2,2]),&device);
-    // Argmax actions start as shrink: call 0 is fully masked and the last call is a singleton.
-    let schedule=crate::state_circuit::StateSchedule {action_uniforms:None,gold:Some((gold,mode)),full_probability:0.25};
+    let draws=(0..10).map(|_|Tensor::full([2,2,5],0.625,&device)).collect();
+    let schedule=crate::state_circuit::StateSchedule {evidence_uniforms:Some(draws),gold:Some((gold,mode)),full_probability:0.25};
     let episode=f.model.refinement_rollout_window(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,PointerState::masked(&f.context),
         &f.schedule,None,0,&uniforms(&device,10),&action_uniforms(&device,10),false,RefinementWindow::full(10),None,None,true,
         Some(&schedule),|_,output,_|output,|_|{});
-    assert!(host(&episode.rounds[0].state.as_ref().unwrap().relation)[0..6].iter().all(|value|value.is_finite()),"call 0 is fully masked");
-    let last=episode.rounds[9].state.as_ref().unwrap();
-    assert!(log_at(&last.relation,0,2).abs()<1e-5,"gold-mode query 0 narrows around its gold relation");
-    let draw=ints(&episode.rounds[8].proposals)[5];
-    assert!(log_at(&last.relation,1,draw).abs()<1e-5,"sample-mode query 1 narrows around its own previous draw");
+    for round in 0..10 {
+        let evidence=episode.rounds[round].state_evidence.as_ref().unwrap();
+        assert_eq!(ints(&evidence.centers.values)[0],2,"gold-mode query 0 centers R on gold");
+        close(&[host(&evidence.level)[0]],&[0.5],1e-6);
+        if round>0 {
+            assert_eq!(ints(&evidence.centers.values)[5],ints(&episode.rounds[round-1].proposals)[5],"sample-mode query 1 centers on its draw");
+        }
+    }
 }
 
-/// Sampled actions follow their replayable variates: u≈1 picks remask, which keeps every
-/// level fully masked; each non-final call records a differentiable controller decision.
+/// Finalization: a query's values are written once, at the call whose learned action stops it
+/// (or the cap); bytes and statistics come from that same call, the query receives no later
+/// call, and later draws of other queries never touch them.
 #[test]
-fn state_controller_remask_resets_levels_and_records_trainable_decisions_cpu() {
-    let device=Device::ndarray().autodiff();let f=fixture_with_state(&device,Some(2));
-    let domains=RelationDomains::all(&f.plan,3,0,&device);
-    let schedule=crate::state_circuit::StateSchedule {action_uniforms:Some((0..4).map(|_|Tensor::full([2,2,5],0.999,&device)).collect()),
-        gold:None,full_probability:0.25};
-    let window=RefinementWindow {first_round:0,end_round:4,spans_only:false};
-    let episode=f.model.refinement_rollout_window(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,PointerState::masked(&f.context),
-        &f.schedule,None,0,&uniforms(&device,4),&action_uniforms(&device,4),false,window,None,None,true,Some(&schedule),
-        |_,output,_|output,|_|{});
-    for round in &episode.rounds {
-        assert!(host(&round.state.as_ref().unwrap().relation)[0..6].iter().all(|value|value.is_finite()),"remask keeps S full");
+fn finalized_queries_keep_the_values_bytes_and_statistics_of_their_stopping_call_cpu() {
+    let device=Device::ndarray().autodiff();let mut f=fixture_with_state(&device,Some(2));
+    for head in [&mut f.model.refinement_actions.span,&mut f.model.refinement_actions.relation] {
+        head.bias=Some(Param::from_tensor(Tensor::from_floats([0.0f32,0.0],&device)));
     }
-    assert!(episode.rounds[3].state_actions.is_none(),"the window's last call has no next level");
-    let records=episode.rounds[..3].iter().map(|round|round.state_actions.clone().expect("controller decision")).collect::<Vec<_>>();
-    assert!(records.iter().all(|record|record.eligible.iter().filter(|&&live|live).count()==2));
-    let objective=records.iter().map(|record|record.log_probability.clone().sum()).reduce(|left,right|left+right).unwrap();
-    assert!(host(&objective)[0].is_finite());
-    let gradients=objective.backward();
-    let actions=&f.model.state_circuit.as_ref().unwrap().actions;
-    assert!(host(&actions.actions.bias.as_ref().unwrap().val().grad(&gradients).unwrap()).iter().any(|value|value.abs()>1e-6));
-    assert!(f.model.state_circuit.as_ref().unwrap().relation_prior.weight.val().grad(&gradients).is_none(),
-        "controller features are detached from the state circuit");
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    // Query (0,0) draws stop early; query (0,1) keeps refining (one variate per logical query).
+    let actions=(0..10).map(|_|Tensor::from_data(TensorData::new(vec![0.02f32,0.02,0.98,0.98,0.5,0.5,0.5,0.5],[2,2,2]),&device)).collect::<Vec<_>>();
+    let episode=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,
+        RefinementWindow::full(10),&uniforms(&device,10),&actions,None,|_|{});
+    let commit=&episode.commit;
+    let (known,values,rounds,bytes)=(commit.known.to_data().try_to_vec_as::<bool>().unwrap(),ints(&commit.values),ints(&commit.rounds),ints(&commit.bytes));
+    let statistics=host(&commit.statistics);
+    let mut stopped_early=false;
+    for query in 0..2 {
+        let fields=(0..5).filter(|&field|known[query*5+field]).collect::<Vec<_>>();
+        if fields.is_empty() {continue;}
+        let call=rounds[query*5+fields[0]] as usize-1;
+        assert!(fields.iter().all(|&field|rounds[query*5+field] as usize-1==call),"a query finalizes all its fields at one call");
+        stopped_early|=call+1<episode.rounds.len();
+        let round=&episode.rounds[call];
+        for &field in &fields {assert_eq!(values[query*5+field],ints(&round.proposals)[query*5+field],"final value is that call's draw");}
+        for endpoint in 0..4 {
+            if !known[query*5+endpoint+1] {continue;}
+            let chosen=ints(&round.output.pointers.byte[endpoint].clone().argmax(2))[query];
+            assert_eq!(bytes[query*4+endpoint],chosen,"final byte comes from the stopping call");
+        }
+        assert!(statistics[query*28..query*28+28].iter().all(|value|value.is_finite()));
+        for later in &episode.rounds[call+1..] {
+            assert!(host(&later.active)[query]<0.5,"a finalized query receives no later call");
+            assert!(!later.candidates.to_data().try_to_vec_as::<bool>().unwrap()[query*5..query*5+5].iter().any(|candidate|*candidate));
+        }
+    }
+    assert!(stopped_early,"the fixture stops one query before the last call");
 }

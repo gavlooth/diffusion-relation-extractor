@@ -17,10 +17,14 @@ pub const SYNTHETIC_LABELS: [&str; 5] = ["NO_RELATION", "FOUNDED", "BORN_IN", "W
 pub const NO_RELATION: &str = "NO_RELATION";
 /// One integrated schema, refinement, mention and output-selection release.
 pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v9";
-/// v9 plus the progressive soft-masking state circuit (PLAN §0.7); reached only by explicit import.
-pub const STATE_CIRCUIT_POLICY: &str = "learned_output_heads_v9_state1";
+/// v9 plus the state circuit with continuous provisional evidence and tuple attention
+/// (PLAN §0.7); reached only by explicit import. Its unreleased allowed-set predecessor
+/// `learned_output_heads_v9_state1` is not loadable.
+pub const STATE_CIRCUIT_POLICY: &str = "learned_output_heads_v9_state2";
 pub const STATE_CIRCUIT_STATES: usize = 32;
-pub const STATE_CIRCUIT_SCHEDULE_POLICY: &str = "gold_or_previous_draw_centered_topk_full_mask_quarter_learned_shrink_hold_remask_zero_gate_direct_gold_nll_v1";
+pub const STATE_CIRCUIT_TUPLES: usize = 3;
+pub const STATE_CIRCUIT_SCHEDULE_POLICY: &str = "previous_draw_centered_repeat_ramp_3_cap_9_nats_gold_r_half_levels_full_mask_quarter_\
+stratified_tuples_zero_gates_per_call_gold_nll_v1";
 pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9";
 pub const JOINT_WEIGHTING_POLICY: &str = "a5_uniform_round_joint_nll_v1";
 pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_fixed_scale_measured_cost_v3";
@@ -421,6 +425,10 @@ impl RelationExtractorConfig {
         if self.denoiser.state_circuit_states.is_some_and(|states|!a5||states!=STATE_CIRCUIT_STATES) {
             return Err(ConfigError::Train("the native state circuit requires A5 and 32 states".into()));
         }
+        if self.denoiser.state_circuit_states.is_some()!=self.denoiser.state_circuit_tuples.is_some()
+            ||self.denoiser.state_circuit_tuples.is_some_and(|tuples|!(2..=4).contains(&tuples)) {
+            return Err(ConfigError::Train("the native state circuit samples 2 to 4 tuples per call, and only with the state circuit".into()));
+        }
         if self.denoiser.temperature!=1.0 {
             return Err(ConfigError::Train("native neural-potential decode temperature must be 1".into()));
         }
@@ -743,16 +751,24 @@ mod schema_release_tests {
         restored.validate().unwrap();
         let hash=crate::eval::calibration::posterior_policy_sha256;
         assert_eq!(hash(&restored),hash(&config));
-        let mut enabled=config.clone();enabled.denoiser.state_circuit_states=Some(32);
+        let mut enabled=config.clone();enabled.denoiser.state_circuit_states=Some(32);enabled.denoiser.state_circuit_tuples=Some(3);
         assert_ne!(hash(&enabled),hash(&config));
         assert!(enabled.validate().is_err(),"the diagnostic model has no state circuit");
         let mut a5=config.grow_a4(dre_relations::mention_head::MentionHeadConfig::new(7),0).unwrap();
-        a5.denoiser.state_circuit_states=Some(32);
+        a5.denoiser.state_circuit_states=Some(32);a5.denoiser.state_circuit_tuples=Some(3);
         assert!(a5.validate().unwrap_err().to_string().contains(LEARNED_OUTPUT_POLICY),"v9 cannot silently gain the state circuit");
         a5.learned_output_policy=STATE_CIRCUIT_POLICY.into();a5.validate().unwrap();
         let restored=RelationExtractorConfig::from_bundle_json(&serde_json::to_string(&a5).unwrap()).unwrap();
         assert_eq!(restored.denoiser.state_circuit_states,Some(32));
+        assert_eq!(restored.denoiser.state_circuit_tuples,Some(3));
+        for tuples in [None,Some(1),Some(5)] {
+            let mut invalid=a5.clone();invalid.denoiser.state_circuit_tuples=tuples;assert!(invalid.validate().is_err(),"{tuples:?} tuples");
+        }
+        let mut superseded=a5.clone();superseded.learned_output_policy="learned_output_heads_v9_state1".into();
+        assert!(superseded.validate().is_err()&&RelationExtractorConfig::from_bundle_json(&serde_json::to_string(&superseded).unwrap()).is_err(),
+            "the allowed-set predecessor is not loadable");
         a5.denoiser.state_circuit_states=Some(16);assert!(a5.validate().is_err());
-        a5.denoiser.state_circuit_states=None;assert!(a5.validate().is_err(),"the state policy requires the state circuit");
+        a5.denoiser.state_circuit_states=None;a5.denoiser.state_circuit_tuples=None;
+        assert!(a5.validate().is_err(),"the state policy requires the state circuit");
     }
 }

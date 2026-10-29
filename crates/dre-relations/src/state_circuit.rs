@@ -1,34 +1,57 @@
-//! Encoder-only state circuit (PLAN §0.7): the soft denoiser state given allowed-value sets S.
+//! Encoder-only state circuit (PLAN §0.7): the soft denoiser state given continuous
+//! provisional evidence on every legal value.
 //!
 //! A second five-field circuit with its own parameters. Its potentials read only an
-//! encoder-side query vector and the source bank, never a denoiser output or any circuit
-//! posterior, so its readout cannot feed its own evidence back. Refinement progress enters
-//! only through S and supplied/committed hard evidence; potentials are built once per batch
-//! and every call only restricts and re-reads them.
+//! encoder-side query vector and the source bank, never a denoiser output or a circuit
+//! posterior. Separation does not remove feedback: earlier draws of the coupling circuit,
+//! which read the denoiser, return here as provisional evidence. Each call rebuilds
+//!
+//!   log P_t(x) = log P_enc(x | E) + Σ_f log L_t,f(x_f) - log Z_t
+//!
+//! from the batch's unchanged encoder potentials, exact evidence `E` (supplied facts and
+//! finalized queries) and the current call's evidence `L_t` only. Earlier posteriors are
+//! never multiplied in as further observations: `L_t` holds one center per field.
 use burn::module::Param;
 use burn::nn::{Linear, LinearConfig};
 use burn::prelude::*;
-use crate::joint_circuit::{CircuitCall, CircuitEvidence, JointCircuit, JointCircuitConfig, RelationDomains, CIRCUIT_FIELDS};
+use crate::joint_circuit::{CircuitCall, CircuitEvidence, JointCircuit, JointCircuitConfig, JointGoldEvents, RelationDomains, CIRCUIT_FIELDS};
 use crate::pointer::SourcePointerContext;
+
+/// Evidence strength at level 1, in nats of posterior odds of the center against all other
+/// legal values together under a uniform prior. Also the numerical floor: no legal value's
+/// weight falls below `exp(-(cap + ln(n - 1)))`, so evidence never becomes exact.
+/// Engineering default, not measured.
+pub const STATE_EVIDENCE_CAP: f64 = 9.0;
+/// Consecutive calls with the same draw until a field's evidence reaches level 1.
+pub const STATE_EVIDENCE_RAMP_CALLS: usize = 3;
+/// Training gold-centered fields are fully masked with this probability (engineering default).
+pub const STATE_FULL_MASK_PROBABILITY: f64 = 0.25;
 
 #[derive(Config, Debug)]
 pub struct StateCircuitConfig {
     pub hidden: usize,
     pub relations: usize,
-    /// Smaller than the coupling circuit's K64 by default; the state only summarizes S.
+    /// Smaller than the coupling circuit's K64 by default; the state only summarizes evidence.
     #[config(default = 32)]
     pub states: usize,
+    /// Coherent joint tuples sampled per call for the denoiser to attend to (2–4).
+    #[config(default = 3)]
+    pub tuples: usize,
+    #[config(default = 64)]
+    pub tuple_attention_width: usize,
 }
 
 impl StateCircuitConfig {
     pub fn init(&self, device: &Device) -> StateCircuit {
+        assert!((1..=8).contains(&self.tuples), "a small number of tuple samples");
         let square = || LinearConfig::new(self.hidden, self.hidden).with_bias(false).init(device);
         StateCircuit {
             circuit: JointCircuitConfig::new(self.hidden, self.relations).with_states(self.states).init(device),
             relation_prior: LinearConfig::new(self.hidden, self.relations).init(device),
             endpoint_queries: std::array::from_fn(|_| square()),
-            actions: StateActions::new(self.hidden, device),
             input_gate: Param::from_tensor(Tensor::zeros([CIRCUIT_FIELDS], device)),
+            tuple_attention: TupleAttention::new(self.hidden, self.tuple_attention_width, device),
+            tuples: self.tuples,
         }
     }
 }
@@ -40,20 +63,29 @@ pub struct StateCircuit {
     pub relation_prior: Linear,
     /// Encoder-only source-token potentials in field order SS, SE, OS, OE.
     pub endpoint_queries: [Linear; 4],
-    pub actions: StateActions,
-    /// Per-field scale of the soft input, zero at initialization: an imported v9 model
-    /// computes exactly its v9 function until training opens the gate.
+    /// Per-field scale of the marginal expected embedding, zero at initialization: an
+    /// imported v9 model computes exactly its v9 function until training opens it.
     pub input_gate: Param<Tensor<1>>,
+    pub tuple_attention: TupleAttention,
+    tuples: usize,
 }
 
-/// Per-field log marginals `log P_s(x_f | S, E)`: R `[B,Q,R]`, endpoints `[B,Q,V]`.
-/// Each includes its own S and hard evidence; padding rows are `-∞`.
-/// `gate: [5]` scales each field's expected embedding where the denoiser reads it.
+/// Sampled joint tuples `[B,Q,M,5]` in field order R, SS, SE, OS, OE, with draw validity
+/// `[B,Q,M]`. Exactly known fields hold their known value in every tuple.
+#[derive(Debug, Clone)]
+pub struct StateTuples {
+    pub values: Tensor<4, Int>,
+    pub valid: Tensor<3, Bool>,
+}
+
+/// Per-field log marginals `log P_t(x_f | E, L_t)`: R `[B,Q,R]`, endpoints `[B,Q,V]`, the
+/// marginal input gate `[5]` and the call's tuple samples. Padding rows are `-∞`.
 #[derive(Debug, Clone)]
 pub struct StateReadout {
     pub relation: Tensor<3>,
     pub tokens: [Tensor<3>; 4],
     pub gate: Tensor<1>,
+    pub tuples: StateTuples,
 }
 
 impl StateReadout {
@@ -61,6 +93,93 @@ impl StateReadout {
     pub fn field_gate(&self, field: usize, like: &Tensor<3>) -> Tensor<3> {
         self.gate.clone().slice([field..field + 1]).reshape([1, 1, 1]).cast(like.dtype())
     }
+    pub fn slot_view(&self, row: usize, queries: std::ops::Range<usize>) -> Self {
+        let view = |tensor: &Tensor<3>| tensor.clone().slice([row..row + 1, queries.clone()]);
+        let [_, _, samples, fields] = self.tuples.values.dims();
+        Self { relation: view(&self.relation), tokens: self.tokens.each_ref().map(view), gate: self.gate.clone(),
+            tuples: StateTuples { values: self.tuples.values.clone().slice([row..row + 1, queries.clone(), 0..samples, 0..fields]),
+                valid: self.tuples.valid.clone().slice([row..row + 1, queries]) } }
+    }
+}
+
+/// One call's provisional evidence: a center per field (`known` where one exists) and an
+/// evidence level in `[0,1]` (`[B,Q,5]`). Level 0 or no center is all-one evidence (fully
+/// masked); lowering the level interpolates toward all-one, which remasks.
+#[derive(Debug, Clone)]
+pub struct ProvisionalEvidence {
+    pub centers: CircuitEvidence,
+    pub level: Tensor<3>,
+}
+
+impl ProvisionalEvidence {
+    pub fn masked(batch: usize, queries: usize, device: &Device) -> Self {
+        Self { centers: CircuitEvidence::empty(batch, queries, device), level: Tensor::zeros([batch, queries, CIRCUIT_FIELDS], device) }
+    }
+
+    /// `log L_f(v) = 0` at the center and `-level · (cap + ln(max(n_f - 1, 1)))` at every other
+    /// legal value, for `n_f` legal values of that query (`legal: [B,Q,V_f]`). Weights need no
+    /// normalization: the circuit renormalizes. Illegal values stay impossible through the
+    /// potentials, whatever their weight.
+    pub fn log_weights(&self, legal: &[Tensor<3, Bool>; CIRCUIT_FIELDS]) -> [Option<Tensor<3>>; CIRCUIT_FIELDS] {
+        let [batch, queries, _] = self.level.dims();
+        std::array::from_fn(|field| {
+            let column = [0..batch, 0..queries, field..field + 1];
+            let width = legal[field].dims()[2];
+            let device = self.level.device();
+            let count = legal[field].clone().inner().int().sum_dim(2).float().sub_scalar(1.0).clamp_min(1.0);
+            let level = self.level.clone().inner().slice(column.clone())
+                .mask_fill(self.centers.known.clone().inner().slice(column.clone()).bool_not(), 0.0);
+            let penalty = (count.log().add_scalar(STATE_EVIDENCE_CAP) * level).neg();
+            let positions = Tensor::<1, Int>::arange(0..width as i64, &device).reshape([1, 1, width]).expand([batch, queries, width]);
+            let center = positions.equal(self.centers.values.clone().inner().slice(column).expand([batch, queries, width]));
+            let weights = penalty.expand([batch, queries, width]).mask_fill(center, 0.0);
+            Some(if device.is_autodiff() { weights.autodiff() } else { weights })
+        })
+    }
+
+    pub fn slot_view(&self, row: usize, queries: std::ops::Range<usize>) -> Self {
+        Self { centers: self.centers.slot_view(row, queries.clone()), level: self.level.clone().slice([row..row + 1, queries]) }
+    }
+}
+
+/// The evidence rule shared by inference and training sample episodes, with no learned
+/// decision: each field with a defined draw is centered on it; its level is
+/// `min(repeats, RAMP) / RAMP`, where `repeats` counts consecutive calls ending in this draw.
+/// A changed draw restarts at one repeat (partial remask around the new value); a field
+/// without a draw has no center (fully masked). Returns the next evidence and repeats.
+pub fn next_provisional_evidence(previous: &ProvisionalEvidence, repeats: &Tensor<3, Int>, draws: &Tensor<3, Int>,
+    drawn: &Tensor<3, Bool>) -> (ProvisionalEvidence, Tensor<3, Int>) {
+    let same = drawn.clone().bool_and(previous.centers.known.clone())
+        .bool_and(draws.clone().equal(previous.centers.values.clone()));
+    let repeats = repeats.clone().add_scalar(1).mask_fill(same.bool_not(), 1).mask_fill(drawn.clone().bool_not(), 0);
+    let level = repeats.clone().float().div_scalar(STATE_EVIDENCE_RAMP_CALLS as f64).clamp_max(1.0);
+    let centers = CircuitEvidence { values: draws.clone().mask_fill(drawn.clone().bool_not(), 0), known: drawn.clone() };
+    (ProvisionalEvidence { centers, level }, repeats)
+}
+
+/// Training levels for gold-centered fields from one replayable variate each:
+/// `u < p` is fully masked, otherwise `(u - p) / (1 - p)`.
+pub fn gold_evidence_levels(uniforms: &Tensor<3>, full_probability: f64) -> Tensor<3> {
+    assert!((0.0..1.0).contains(&full_probability));
+    uniforms.clone().sub_scalar(full_probability).div_scalar(1.0 - full_probability).clamp(0.0, 1.0)
+}
+
+/// Cranley–Patterson rotation of one call's proposal variates: tuple `m` of `M` uses
+/// `frac(u + m / M)`, so tuples replay with the proposal draws in training and inference
+/// alike and cover the conditional CDFs in `M` evenly spaced strata.
+pub fn stratified_uniforms(base: &Tensor<3>, sample: usize, samples: usize) -> Tensor<3> {
+    let shifted = base.clone().add_scalar(sample as f64 / samples as f64);
+    shifted.clone() - shifted.floor()
+}
+
+/// How evidence evolves across one rollout. Queries whose `gold.1` is true center on
+/// `gold.0` where it is known, at levels drawn from `evidence_uniforms` (one `[B,Q,5]` per
+/// call); all other fields follow `next_provisional_evidence`, as in inference.
+#[derive(Debug, Clone)]
+pub struct StateSchedule {
+    pub evidence_uniforms: Option<Vec<Tensor<3>>>,
+    pub gold: Option<(CircuitEvidence, Tensor<2, Bool>)>,
+    pub full_probability: f64,
 }
 
 impl StateCircuit {
@@ -77,202 +196,97 @@ impl StateCircuit {
             &CircuitEvidence::empty(batch, count, &context.values.device()))
     }
 
-    /// Soft state for one refinement call. Observed potentials receive no gradient
-    /// through their own fixed value, as in the coupling circuit's likelihood path.
-    pub fn read(potentials: &CircuitCall, allowed: &[Option<Tensor<3, Bool>>; CIRCUIT_FIELDS],
-        evidence: &CircuitEvidence, gate: Tensor<1>) -> StateReadout {
-        let call = potentials.restricted(allowed).with_gradient_evidence(evidence);
-        let (relation, tokens) = call.prepared(evidence).conditional_log_marginals(false);
-        StateReadout { relation, tokens, gate }
+    /// The call's state distribution: encoder potentials, exact evidence and provisional evidence.
+    pub fn conditioned(potentials: &CircuitCall, provisional: &ProvisionalEvidence, exact: &CircuitEvidence) -> CircuitCall {
+        potentials.weighted(&provisional.log_weights(&potentials.legal_values())).with_gradient_evidence(exact)
     }
 
-    /// Direct supervision: the weighted gold-event NLL under the unrestricted state circuit
-    /// given supplied evidence, the distribution whose detached prior ranks S.
-    pub fn gold_nll(potentials: &CircuitCall, gold: &crate::joint_circuit::JointGoldEvents,
+    /// Soft state for one refinement call: differentiable marginals and `M` detached joint tuples.
+    /// Exactly observed potentials receive no gradient through their own value.
+    pub fn read(&self, potentials: &CircuitCall, provisional: &ProvisionalEvidence, exact: &CircuitEvidence,
+        proposal_uniforms: &Tensor<3>) -> StateReadout {
+        let call = Self::conditioned(potentials, provisional, exact);
+        let (relation, tokens) = call.prepared(exact).conditional_log_marginals(false);
+        let tuples = sample_tuples(&call, exact, proposal_uniforms, self.tuples);
+        StateReadout { relation, tokens, gate: self.input_gate.val(), tuples }
+    }
+
+    /// Direct supervision per gold group: `-log P_t(gold | E_sup, L_t)` under the call's
+    /// provisional evidence (`None`: the unweighted distribution). Evidence built on wrong
+    /// earlier draws teaches the state to let gold survive them.
+    pub fn gold_event_nll(potentials: &CircuitCall, provisional: Option<&ProvisionalEvidence>, gold: &JointGoldEvents,
         supplied: &CircuitEvidence) -> Tensor<1> {
-        potentials.with_gradient_evidence(supplied).joint_nll_from_call(gold, supplied).0
-    }
-
-    /// Detached full-support prior log marginals, the distractor ranking for every call of a batch.
-    pub fn rankings(potentials: &CircuitCall) -> [Tensor<3>; CIRCUIT_FIELDS] {
-        let [batch, queries] = potentials.layout();
-        let empty = CircuitEvidence::empty(batch, queries, &potentials.device());
-        let (relation, tokens) = potentials.prepared_decisions(&empty).conditional_log_marginals(false);
-        [relation, tokens[0].clone(), tokens[1].clone(), tokens[2].clone(), tokens[3].clone()].map(|ranking| ranking.inner())
-    }
-
-    /// S around known centers (PLAN §0.7 steps 3 and 5): gold in training, the previous
-    /// sample in both training and inference, one kernel for both. `levels: [B,Q,5]`.
-    pub fn around(rankings: &[Tensor<3>; CIRCUIT_FIELDS], centers: &CircuitEvidence, levels: &Tensor<3>,
-        full_probability: f64) -> [Option<Tensor<3, Bool>>; CIRCUIT_FIELDS] {
-        let [batch, queries, fields] = levels.dims();
-        assert_eq!(fields, CIRCUIT_FIELDS);
-        std::array::from_fn(|field| {
-            let column = [0..batch, 0..queries, field..field + 1];
-            Some(allowed_around(&centers.values.clone().inner().slice(column.clone()), &centers.known.clone().inner().slice(column.clone()),
-                rankings[field].clone(), levels.clone().inner().slice(column), full_probability))
-        })
-    }
-}
-
-/// Engineering default for the kernel's full-mask probability p; tuned in step 7, not measured.
-pub const STATE_FULL_MASK_PROBABILITY: f64 = 0.25;
-
-/// Kernel variates for per-field levels `t ∈ [0,1]` (`[B,Q,5]`): `t = 1` is fully masked
-/// (the kernel's full branch); otherwise `u = p + (1-p) t`, so `k = round(n^t) - 1`.
-pub fn kernel_uniforms(levels: &Tensor<3>, full_probability: f64) -> Tensor<3> {
-    levels.clone().mul_scalar(1.0 - full_probability).add_scalar(full_probability)
-        .mask_fill(levels.clone().greater_equal_elem(1.0), 0.0)
-}
-
-/// How S evolves across one rollout. Queries whose `gold.1` is true center on `gold.0`
-/// where it is known; all others center on the previous call's exact draw. Training
-/// samples state actions with `action_uniforms` (one `[B,Q,5]` per call, replayable);
-/// `None` takes the argmax action, as inference does.
-#[derive(Debug, Clone)]
-pub struct StateSchedule {
-    pub action_uniforms: Option<Vec<Tensor<3>>>,
-    pub gold: Option<(CircuitEvidence, Tensor<2, Bool>)>,
-    pub full_probability: f64,
-}
-
-/// Per-field state actions, in logit order.
-pub const STATE_SHRINK: usize = 0;
-pub const STATE_HOLD: usize = 1;
-pub const STATE_REMASK: usize = 2;
-const STATE_ACTION_COUNT: usize = 3;
-const STATE_FIELD_FEATURES: usize = 5;
-pub const STATE_ACTION_FEATURES: usize = CIRCUIT_FIELDS * STATE_FIELD_FEATURES + 2;
-const STATE_ACTION_HIDDEN: usize = 32;
-/// Initial shrink preference: the untrained argmax reproduces the fixed narrowing schedule.
-const STATE_SHRINK_BIAS: f32 = 2.0;
-
-/// Learned shrink/hold/remask controller for each unresolved field's level (PLAN §0.7 step 6).
-/// Hard commitment stays the separate stop action; S is the reversible provisional state.
-#[derive(Module, Debug)]
-pub struct StateActions {
-    pub projection: Linear,
-    pub actions: Linear,
-    pub baseline: Linear,
-}
-
-impl StateActions {
-    pub fn new(hidden: usize, device: &Device) -> Self {
-        let mut bias = vec![0.0f32; CIRCUIT_FIELDS * STATE_ACTION_COUNT];
-        for field in 0..CIRCUIT_FIELDS { bias[field * STATE_ACTION_COUNT + STATE_SHRINK] = STATE_SHRINK_BIAS; }
-        let mut actions = LinearConfig::new(STATE_ACTION_HIDDEN, CIRCUIT_FIELDS * STATE_ACTION_COUNT)
-            .with_initializer(burn::nn::Initializer::Zeros).init(device);
-        actions.bias = Some(burn::module::Param::from_tensor(Tensor::from_data(
-            TensorData::new(bias, [CIRCUIT_FIELDS * STATE_ACTION_COUNT]), device)));
-        Self { projection: LinearConfig::new(hidden + STATE_ACTION_FEATURES, STATE_ACTION_HIDDEN).init(device),
-            actions, baseline: LinearConfig::new(STATE_ACTION_HIDDEN, 1).init(device) }
-    }
-
-    /// Choose next-call levels for fields with a defined draw (`centered: [B,Q,5]`) of active
-    /// queries. Features are detached extractor readouts, like the existing action heads.
-    /// One record row per real query; its log probability sums over its centered fields.
-    #[allow(clippy::too_many_arguments)]
-    pub fn decide(&self, hidden: &Tensor<3>, state: &StateReadout, levels: &Tensor<3>, proposals: &Tensor<3, Int>,
-        centered: &Tensor<3, Bool>, uniforms: Option<&Tensor<3>>, index: usize, calls: usize,
-        slot_documents: &[std::sync::Arc<Vec<Option<usize>>>]) -> (Tensor<3>, crate::refinement_action::ActionRecord) {
-        let [b, q, h] = hidden.dims();
-        let device = hidden.device();
-        let detach = |value: Tensor<3>| if device.is_autodiff() { value.inner().autodiff() } else { value };
-        let logs = [state.relation.clone(), state.tokens[0].clone(), state.tokens[1].clone(), state.tokens[2].clone(), state.tokens[3].clone()];
-        let centered_float = centered.clone().float();
-        let fields = (0..CIRCUIT_FIELDS).map(|field| {
-            let log = detach(logs[field].clone());
-            let width = log.dims()[2];
-            let probability = log.clone().exp();
-            let entropy = -(probability.clone() * log.clone().clamp_min(-80.0)).sum_dim(2) / (width.max(2) as f64).ln();
-            let draw = proposals.clone().slice([0..b, 0..q, field..field + 1]).clamp(0, width as i64 - 1);
-            Tensor::cat(vec![levels.clone().slice([0..b, 0..q, field..field + 1]), entropy, probability.max_dim(2),
-                log.gather(2, draw).clamp_min(-80.0) / 80.0, centered_float.clone().slice([0..b, 0..q, field..field + 1])], 2)
-        }).collect::<Vec<_>>();
-        let step = 1.0 / (calls - 1).max(1) as f32;
-        let progress = Tensor::<3>::full([b, q, 1], (index + 1) as f32 * step, &device);
-        let features = Tensor::cat([vec![detach(hidden.clone()).cast(burn::tensor::DType::F32)], fields,
-            vec![progress.clone(), progress.neg().add_scalar(1.0)]].concat(), 2);
-        let mut rows = Vec::new(); let mut owners = Vec::new(); let mut queries = Vec::new();
-        for (row, slots) in slot_documents.iter().enumerate() {
-            for (query, document) in slots.iter().enumerate() {
-                if let Some(document) = document { rows.push((row * q + query) as i32); owners.push((row, *document)); queries.push(Some(query)); }
-            }
-        }
-        let count = rows.len();
-        let select = Tensor::<1, Int>::from_data(TensorData::new(rows.clone(), [count]), &device);
-        let hidden_actions = burn::tensor::activation::relu(self.projection.forward(
-            features.reshape([b * q, h + STATE_ACTION_FEATURES]).select(0, select.clone())));
-        let logp = burn::tensor::activation::log_softmax(
-            self.actions.forward(hidden_actions.clone()).reshape([count, CIRCUIT_FIELDS, STATE_ACTION_COUNT]), 2);
-        let mask = centered.clone().reshape([b * q, CIRCUIT_FIELDS]).select(0, select.clone());
-        let chosen = match uniforms {
-            // Inverse CDF over the three actions with one replayable variate per field.
-            Some(uniforms) => {
-                let uniform = uniforms.clone().inner().reshape([b * q, CIRCUIT_FIELDS]).select(0, select.clone())
-                    .reshape([count, CIRCUIT_FIELDS, 1]);
-                logp.clone().inner().exp().cumsum(2).lower_equal(uniform.expand([count, CIRCUIT_FIELDS, STATE_ACTION_COUNT]))
-                    .int().sum_dim(2).clamp_max(STATE_ACTION_COUNT as i64 - 1)
-            }
-            None => logp.clone().inner().argmax(2),
+        let call = match provisional {
+            Some(provisional) => Self::conditioned(potentials, provisional, supplied),
+            None => potentials.with_gradient_evidence(supplied),
         };
-        let chosen = chosen.mask_fill(mask.clone().bool_not().unsqueeze_dim(2), STATE_HOLD as i64);
-        let log_probability = (logp.gather(2, chosen.clone()).squeeze_dim::<2>(2) * mask.clone().float()).sum_dim(1).squeeze_dim(1);
-        let baseline = self.baseline.forward(hidden_actions).squeeze_dim(1);
-        let action = Tensor::<3, Int>::from_data(TensorData::new(vec![STATE_HOLD as i64; b * q * CIRCUIT_FIELDS], [b, q, CIRCUIT_FIELDS]), &device)
-            .reshape([b * q, CIRCUIT_FIELDS]).select_assign(0, select, chosen.reshape([count, CIRCUIT_FIELDS])
-                .sub_scalar(STATE_HOLD as i64), burn::tensor::IndexingUpdateOp::Add).reshape([b, q, CIRCUIT_FIELDS]);
-        let next = levels.clone().sub_scalar(step).clamp_min(0.0).mask_where(action.clone().equal_elem(STATE_HOLD as i64), levels.clone())
-            .mask_fill(action.equal_elem(STATE_REMASK as i64), 1.0);
-        let eligible = mask.int().sum_dim(1).greater_elem(0).reshape([count]).to_data().try_to_vec_as::<bool>()
-            .expect("state action eligibility");
-        let executed_rows = eligible.iter().filter(|&&live| live).count();
-        let record = crate::refinement_action::ActionRecord { log_probability, baseline, owners, queries,
-            selected: vec![false; count], forced: vec![false; count], eligible, executed_rows, padded_rows: b * q - executed_rows,
-            costs: vec![0.0; count], at_cap: false };
-        (next.inner(), record)
+        call.joint_event_nll(gold, supplied)
+    }
+
+    pub fn tuple_samples(&self) -> usize { self.tuples }
+}
+
+/// `M` exact joint draws from the conditioned state, one per stratum of the call's variates.
+fn sample_tuples(call: &CircuitCall, exact: &CircuitEvidence, proposal_uniforms: &Tensor<3>, samples: usize) -> StateTuples {
+    let [batch, queries] = call.layout();
+    let prepared = call.prepared_decisions(exact);
+    let candidates = exact.known.clone().inner().bool_not();
+    let draws = (0..samples).map(|sample| prepared.sample(&candidates, &stratified_uniforms(&proposal_uniforms.clone().inner(), sample, samples)))
+        .collect::<Vec<_>>();
+    StateTuples {
+        values: Tensor::stack(draws.iter().map(|draw| draw.values.clone()).collect(), 2),
+        valid: Tensor::cat(draws.iter().map(|draw| draw.valid.clone().reshape([batch, queries, 1])).collect(), 2),
     }
 }
 
+/// Gated attention of each query over its `M` tuple embeddings. The gate starts at zero, so
+/// imported behavior is unchanged; at zero only the gate itself receives gradient, and the
+/// projections train once the first update opens it.
+#[derive(Module, Debug)]
+pub struct TupleAttention {
+    pub query: Linear,
+    pub key: Linear,
+    pub value: Linear,
+    pub output: Linear,
+    pub gate: Param<Tensor<1>>,
+}
 
-/// Allowed set around `center: [B,Q,1]`: the center plus the `k` legal values with the
-/// highest `ranking: [B,Q,V]` (`-∞` = illegal); ties at the k-th score enter together.
-/// With probability `full_probability` (and always for unknown centers) the field is
-/// fully masked, returned as all-true; legality already lives in the potentials.
-/// Otherwise `t = (u-p)/(1-p)` and `k = round(n^t) - 1` for `n` legal values: geometric
-/// in t, from a singleton toward full support. The explicit full-mask mass covers the
-/// first inference call, which a continuous schedule would almost never sample.
-pub fn allowed_around(center: &Tensor<3, Int>, known: &Tensor<3, Bool>, ranking: Tensor<3>, uniform: Tensor<3>,
-    full_probability: f64) -> Tensor<3, Bool> {
-    assert!((0.0..1.0).contains(&full_probability));
-    let [batch, queries, values] = ranking.dims();
-    assert_eq!(center.dims(), [batch, queries, 1]);
-    let device = ranking.device();
-    let legal = ranking.clone().greater_elem(f32::NEG_INFINITY);
-    let count = legal.clone().int().sum_dim(2).float();
-    let level = (uniform.clone().sub_scalar(full_probability) / (1.0 - full_probability)).clamp(0.0, 1.0);
-    let size = (count.powf(level).round().sub_scalar(1.0)).clamp_min(0.0);
-    let positions = Tensor::<1, Int>::arange(0..values as i64, &device).reshape([1, 1, values]).expand([batch, queries, values]);
-    let is_center = positions.equal(center.clone().expand([batch, queries, values]));
-    let score = ranking.mask_fill(is_center.clone(), f32::NEG_INFINITY);
-    let threshold = score.clone().sort_descending(2).gather(2, size.clone().sub_scalar(1.0).clamp_min(0.0).int())
-        .mask_fill(size.equal_elem(0.0), f32::INFINITY);
-    let allowed = score.greater_equal(threshold.expand([batch, queries, values])).bool_and(legal).bool_or(is_center);
-    let full = uniform.lower_elem(full_probability).bool_or(known.clone().bool_not());
-    allowed.bool_or(full.expand([batch, queries, values]))
+impl TupleAttention {
+    pub fn new(hidden: usize, width: usize, device: &Device) -> Self {
+        let linear = |inputs, outputs| LinearConfig::new(inputs, outputs).with_bias(false).init(device);
+        Self { query: linear(hidden, width), key: linear(hidden, width), value: linear(hidden, width),
+            output: linear(width, hidden), gate: Param::from_tensor(Tensor::zeros([1], device)) }
+    }
+
+    /// `queries: [B,Q,H]`, `tuples: [B,Q,M,H]`, `valid: [B,Q,M]` → gated `[B,Q,H]` in the queries' dtype.
+    /// A query with no valid tuple receives zero.
+    pub fn forward(&self, queries: Tensor<3>, tuples: Tensor<4>, valid: Tensor<3, Bool>) -> Tensor<3> {
+        let [batch, count, samples, _] = tuples.dims();
+        let dtype = queries.dtype();
+        let width = self.query.weight.dims()[1];
+        let query = self.query.forward(queries.cast(burn::tensor::DType::F32)).reshape([batch, count, 1, width]);
+        let tuples = tuples.cast(burn::tensor::DType::F32);
+        let scores = (self.key.forward(tuples.clone()) * query).sum_dim(3).reshape([batch, count, samples])
+            .div_scalar((width as f64).sqrt()).mask_fill(valid.clone().bool_not(), -1.0e9);
+        let weights = burn::tensor::activation::softmax(scores, 2).reshape([batch, count, samples, 1]);
+        let mixed = (self.value.forward(tuples) * weights).sum_dim(2).reshape([batch, count, width]);
+        let any = valid.int().sum_dim(2).greater_elem(0).float();
+        (self.output.forward(mixed) * any * self.gate.val().reshape([1, 1, 1])).cast(dtype)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::plan::{SlotPlan, boolean, float};
+    use crate::plan::{SlotPlan, boolean, float, int};
     use crate::pointer::SourcePointerDocument;
-    use burn::module::Param;
     use dre_core::DocumentLayout;
 
     fn host<const D: usize>(value: &Tensor<D>) -> Vec<f64> {
         value.to_data().try_to_vec_as::<f32>().unwrap().into_iter().map(f64::from).collect()
     }
+    fn ints<const D: usize>(value: &Tensor<D, Int>) -> Vec<i64> { value.to_data().try_to_vec_as::<i64>().unwrap() }
+    fn bools<const D: usize>(value: &Tensor<D, Bool>) -> Vec<bool> { value.to_data().try_to_vec_as::<bool>().unwrap() }
     fn close(actual: f64, expected: f64) {
         if expected.is_finite() { assert!((actual - expected).abs() <= 3e-5 * (1.0 + expected.abs()), "{actual} != {expected}"); }
         else { assert_eq!(actual, expected); }
@@ -295,9 +309,9 @@ mod tests {
         let queries = float(vec![0.4, -0.6, -0.3, 0.8, 0.9, 0.2, 0.0, 0.0], [2, 2, 2], device).require_grad();
         Fixture { plan, context, queries, valid: float(vec![1.0, 1.0, 1.0, 0.0], [2, 2], device) }
     }
-    fn unrestricted() -> [Option<Tensor<3, Bool>>; CIRCUIT_FIELDS] { std::array::from_fn(|_| None) }
+    fn half(device: &Device) -> Tensor<3> { Tensor::full([2, 2, 5], 0.5, device) }
 
-    /// With zero circuit reweighting and one state, the full-S readout is exactly the
+    /// With zero circuit reweighting and one state, the unweighted readout is exactly the
     /// encoder-only potentials: domain-masked relation softmax and source-token softmax.
     fn potential_wiring_case(device: &Device) {
         let f = fixture(device);
@@ -306,12 +320,12 @@ mod tests {
         for endpoint in &mut model.circuit.endpoints { endpoint.weight = Param::from_tensor(Tensor::zeros([2, 1], device)); }
         let domains = RelationDomains::all(&f.plan, 3, 2, device);
         let call = model.potentials(f.queries.clone(), &f.context, &domains, &f.valid);
-        let state = StateCircuit::read(&call, &unrestricted(), &CircuitEvidence::empty(2, 2, device), Tensor::ones([5], device));
+        let state = model.read(&call, &ProvisionalEvidence::masked(2, 2, device), &CircuitEvidence::empty(2, 2, device), &half(device));
         let queries = host(&f.queries);
         let weight = |linear: &Linear| host(&linear.weight.val());
         let relation_bias = host(&model.relation_prior.bias.as_ref().unwrap().val());
         let values = host(&f.context.values);
-        let outside = f.context.outside.to_data().try_to_vec_as::<bool>().unwrap();
+        let outside = bools(&f.context.outside);
         let relation = host(&state.relation);
         let tokens = state.tokens.each_ref().map(host);
         for (row, query) in [(0, 0), (0, 1), (1, 0)] {
@@ -331,40 +345,169 @@ mod tests {
             }
         }
         assert!(relation[9..12].iter().chain(&tokens[0][9..12]).all(|value| *value == f64::NEG_INFINITY), "padding has no state");
+        assert!(bools(&state.tuples.valid)[9..12].iter().all(|valid| !valid), "padding has no tuple");
     }
 
+    /// Weights: zero at the center, `-level (cap + ln(n-1))` at other legal values, all-one
+    /// without a center or at level 0.
+    #[test]
+    fn provisional_evidence_weights_follow_level_cap_and_legal_count() {
+        let device = Device::ndarray();
+        let legal = boolean(vec![true, true, true, true, false, true, true, false], [1, 2, 4], &device);
+        let legal = std::array::from_fn(|_| legal.clone());
+        let centers = CircuitEvidence::from_host(vec![2, 0, 0, 0, 0, 1, 3, 0, 0, 0],
+            vec![true, true, false, false, false, true, true, false, false, false], 1, 2, &device);
+        let level = float(vec![1.0, 0.0, 1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5], [1, 2, 5], &device);
+        let weights = ProvisionalEvidence { centers, level }.log_weights(&legal).map(|weights| host(&weights.unwrap()));
+        let full = STATE_EVIDENCE_CAP + 3f64.ln();
+        // Query 1 has two legal values, so ln(n - 1) = 0.
+        let half = 0.5 * STATE_EVIDENCE_CAP;
+        assert_eq!(weights[0][0..4].iter().map(|value| (value * 1e4).round() / 1e4).collect::<Vec<_>>(),
+            vec![(-full * 1e4).round() / 1e4, (-full * 1e4).round() / 1e4, 0.0, (-full * 1e4).round() / 1e4]);
+        for (index, expected) in [-half, 0.0, -half, -half].into_iter().enumerate() { close(weights[0][4 + index], expected); }
+        assert!(weights[1][0..4].iter().all(|value| *value == 0.0), "level 0 is all-one evidence");
+        assert!(weights[2].iter().all(|value| *value == 0.0), "no center is all-one evidence");
+        for (index, expected) in [-half, -half, -half, 0.0].into_iter().enumerate() { close(weights[1][4 + index], expected); }
+    }
+
+    /// The evidence rule: a repeated draw strengthens, a changed draw restarts around the new
+    /// value, and a field without a draw is fully masked.
+    #[test]
+    fn provisional_evidence_strengthens_on_repeats_and_partially_remasks_on_change() {
+        let device = Device::ndarray();
+        let mut evidence = ProvisionalEvidence::masked(1, 1, &device);
+        let mut repeats = Tensor::<3, Int>::zeros([1, 1, 5], &device);
+        let drawn = boolean(vec![true, true, true, true, false], [1, 1, 5], &device);
+        let mut levels = Vec::new();
+        for draws in [[1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [2, 0, 1, 0, 0]] {
+            (evidence, repeats) = next_provisional_evidence(&evidence, &repeats, &int(draws.to_vec(), [1, 1, 5], &device), &drawn);
+            levels.push(host(&evidence.level));
+        }
+        let ramp = STATE_EVIDENCE_RAMP_CALLS as f64;
+        close(levels[0][0], 1.0 / ramp);
+        close(levels[2][0], 1.0);
+        close(levels[3][0], 1.0);
+        for (actual, expected) in [(levels[4][0], 1.0 / ramp), (levels[4][1], 1.0), (levels[4][2], 1.0 / ramp)] { close(actual, expected); }
+        assert_eq!(levels[4][4], 0.0, "no draw, no center");
+        assert_eq!(ints(&evidence.centers.values)[0..3], [2, 0, 1]);
+        assert_eq!(bools(&evidence.centers.known), vec![true, true, true, true, false]);
+    }
+
+    /// Strongly coupled two-state circuit: one latent state picks both subject start and object
+    /// start. The prior favors state 0 (SS = token 0); token 1 is the low-ranked SS candidate.
+    fn coupled(device: &Device) -> (StateCircuit, CircuitCall) {
+        let plan = SlotPlan::queries(&DocumentLayout::packed(vec![vec![2]], 2), &[vec![1]]).unwrap();
+        let mut context = SourcePointerContext::new(&plan, Tensor::zeros([1, 2, 2], device), &[
+            SourcePointerDocument { row: 0, document: 0, first_token: 0, text: "ab", token_offsets: &[(0, 1), (1, 2)] },
+        ], Tensor::zeros([2], device)).unwrap();
+        context.values = float(vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [1, 3, 2], device);
+        let mut model = StateCircuitConfig::new(2, 3).with_states(2).with_tuples(4).init(device);
+        let zero = |linear: &mut Linear| { linear.weight = Param::from_tensor(Tensor::zeros(linear.weight.dims(), device));
+            if let Some(bias) = &linear.bias { linear.bias = Some(Param::from_tensor(Tensor::zeros(bias.dims(), device))); } };
+        zero(&mut model.relation_prior);
+        for query in &mut model.endpoint_queries { zero(query); }
+        for gate in &mut model.circuit.gates { zero(gate); }
+        model.circuit.relation_table = Param::from_tensor(Tensor::zeros([3, 2], device));
+        model.circuit.initial_logits = Param::from_tensor(float(vec![2.0, -2.0], [2], device));
+        model.circuit.transition_logits = Param::from_tensor(float(vec![12.0, -12.0, -12.0, 12.0], [2, 2], device));
+        for (field, endpoint) in model.circuit.endpoints.iter_mut().enumerate() {
+            let strength = if field == 0 || field == 2 { 12.0 } else { 0.0 };
+            endpoint.weight = Param::from_tensor(float(vec![strength, -strength, -strength, strength], [2, 2], device));
+        }
+        let domains = RelationDomains::all(&plan, 3, 2, device);
+        let call = model.potentials(Tensor::zeros([1, 1, 2], device), &context, &domains, &Tensor::ones([1, 1], device));
+        (model, call)
+    }
+
+    /// Later exact object-start evidence restores the low-ranked subject start that strong
+    /// provisional evidence on the earlier draw disfavored, and every tuple now carries it; an
+    /// allowed set around the earlier draw would have made the restored value impossible.
+    fn restore_case(device: &Device) {
+        let (model, call) = coupled(device);
+        let probability = |state: &StateReadout, field: usize, value: usize| host(&state.tokens[field - 1])[value].exp();
+        let none = CircuitEvidence::empty(1, 1, device);
+        let prior = model.read(&call, &ProvisionalEvidence::masked(1, 1, device), &none, &Tensor::full([1, 1, 5], 0.3, device));
+        assert!(probability(&prior, 1, 0) > 0.9 && probability(&prior, 1, 1) < 0.1, "token 1 is the low-ranked SS value");
+        // An earlier call drew SS = token 0 three times: full-strength provisional evidence.
+        let provisional = ProvisionalEvidence { centers: CircuitEvidence::from_host(vec![0, 0, 0, 0, 0],
+            vec![false, true, false, false, false], 1, 1, device), level: Tensor::ones([1, 1, 5], device) };
+        let held = model.read(&call, &provisional, &none, &Tensor::full([1, 1, 5], 0.3, device));
+        assert!(probability(&held, 1, 0) > 0.99);
+        // Exact cross-field evidence arrives: OS = token 1, which only the low-ranked state explains.
+        let object = CircuitEvidence::from_host(vec![0, 0, 0, 1, 0], vec![false, false, false, true, false], 1, 1, device);
+        let restored = model.read(&call, &provisional, &object, &Tensor::full([1, 1, 5], 0.3, device));
+        assert!(probability(&restored, 1, 1) > 0.9, "the low-ranked SS candidate is restored: {}", probability(&restored, 1, 1));
+        let tuples = ints(&restored.tuples.values);
+        assert!(bools(&restored.tuples.valid).iter().all(|valid| *valid));
+        assert!((0..4).all(|sample| tuples[sample * 5 + 3] == 1), "exact evidence is in every tuple");
+        assert!((0..4).filter(|sample| tuples[sample * 5 + 1] == 1).count() >= 3, "tuples move SS to the restored value");
+        // The next call's center follows the new draw: the earlier provisional endpoint changes.
+        let (next, _) = next_provisional_evidence(&provisional, &Tensor::full([1, 1, 5], 3, device),
+            &int(tuples[0..5].iter().map(|&value| value as i32).collect(), [1, 1, 5], device), &boolean(vec![false, true, false, false, false], [1, 1, 5], device));
+        assert_eq!(ints(&next.centers.values)[1], tuples[1]);
+        // With hard set exclusion S = {token 0} the restored value has zero probability.
+        let set = Some(boolean(vec![true, false, false], [1, 1, 3], device));
+        let excluded = call.restricted(&[None, set, None, None, None]).with_gradient_evidence(&object);
+        let (_, tokens) = excluded.prepared(&object).conditional_log_marginals(false);
+        assert_eq!(host(&tokens[0])[1], f64::NEG_INFINITY, "set exclusion cannot restore it");
+    }
+
+    /// Tuples are exact chain-rule draws from the conditioned state with rotated variates:
+    /// they replay, respect exact evidence and stay jointly consistent.
+    fn tuple_case(device: &Device) {
+        let (model, call) = coupled(device);
+        let none = CircuitEvidence::empty(1, 1, device);
+        let base = float(vec![0.1, 0.7, 0.2, 0.9, 0.4], [1, 1, 5], device);
+        let first = model.read(&call, &ProvisionalEvidence::masked(1, 1, device), &none, &base);
+        let again = model.read(&call, &ProvisionalEvidence::masked(1, 1, device), &none, &base);
+        assert_eq!(ints(&first.tuples.values), ints(&again.tuples.values), "tuples replay from the proposal variates");
+        assert_eq!(first.tuples.values.dims(), [1, 1, 4, 5]);
+        let prepared = call.prepared_decisions(&none);
+        let all = boolean(vec![true; 5], [1, 1, 5], device);
+        let values = ints(&first.tuples.values);
+        for sample in 0..4 {
+            let direct = prepared.sample(&all, &stratified_uniforms(&base, sample, 4));
+            assert_eq!(values[sample * 5..sample * 5 + 5], ints(&direct.values)[..], "tuple {sample} is the rotated chain-rule draw");
+            // The shared latent state keeps SS and OS together in each tuple.
+            assert_eq!(values[sample * 5 + 1], values[sample * 5 + 3]);
+        }
+        close(host(&stratified_uniforms(&float(vec![0.9; 5], [1, 1, 5], device), 1, 4))[0], 0.15);
+    }
+
+    /// Weighted readouts stay normalized, keep exact evidence, and the per-call gold NLL under
+    /// wrong provisional evidence trains every potential group with finite gradients.
     fn support_and_gradient_case(device: &Device) {
         let f = fixture(device);
         let model = StateCircuitConfig::new(2, 3).with_states(4).init(device);
         let domains = RelationDomains::all(&f.plan, 3, 2, device);
         let call = model.potentials(f.queries.clone(), &f.context, &domains, &f.valid);
-        // Row 0, query 0: R ∈ {0,2}, SS = token 1, SE ∈ {0,1}; other queries unrestricted.
-        let relation = boolean(vec![true, false, true].into_iter().chain(std::iter::repeat_n(true, 9)).collect(), [2, 2, 3], device);
-        let subject = boolean(vec![false, true, false].into_iter().chain(std::iter::repeat_n(true, 9)).collect(), [2, 2, 3], device);
-        let end = boolean(vec![true, true, false].into_iter().chain(std::iter::repeat_n(true, 9)).collect(), [2, 2, 3], device);
-        let allowed = [Some(relation), Some(subject), Some(end), None, None];
+        // Query (0,0): provisional R = 1 and SS = token 1 at level 1; query (0,1): SE committed to token 1.
+        let provisional = ProvisionalEvidence { centers: CircuitEvidence::from_host(
+            vec![1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            (0..20).map(|index| index == 0 || index == 1).collect(), 2, 2, device), level: Tensor::ones([2, 2, 5], device) };
         let mut values = vec![0; 20]; let mut known = vec![false; 20];
         values[5 + 2] = 1; known[5 + 2] = true;
         let committed = CircuitEvidence::from_host(values, known, 2, 2, device);
-        let state = StateCircuit::read(&call, &allowed, &committed, Tensor::ones([5], device));
+        let state = model.read(&call, &provisional, &committed, &Tensor::full([2, 2, 5], 0.5, device));
         let logs = [state.relation.clone(), state.tokens[0].clone(), state.tokens[1].clone(), state.tokens[2].clone(), state.tokens[3].clone()];
-        for (field, log) in logs.iter().enumerate() {
+        for log in &logs {
             let values = host(log);
-            for query in 0..3 {
-                let row = &values[query * 3..query * 3 + 3];
-                close(row.iter().map(|value| value.exp()).sum(), 1.0);
-            }
+            for query in 0..3 { close(values[query * 3..query * 3 + 3].iter().map(|value| value.exp()).sum(), 1.0); }
             assert!(values[9..].iter().all(|value| *value == f64::NEG_INFINITY));
-            if field == 0 { assert_eq!(values[1], f64::NEG_INFINITY); }
-            if field == 1 { close(values[1], 0.0); }
-            if field == 2 { assert_eq!(values[2], f64::NEG_INFINITY); }
+            assert!(values[0..9].iter().all(|value| value.is_finite() || *value == f64::NEG_INFINITY));
         }
-        // Committed SE (query 1) is a delta at its value.
+        // Every legal value survives provisional evidence; committed SE is a delta at its value.
+        assert!(host(&state.relation)[0..3].iter().all(|value| value.is_finite()));
         close(host(&state.tokens[1])[3 + 1], 0.0);
-        // A soft readout trains every state-circuit parameter group and the encoder-side query.
-        let objective = state.relation.clone().slice([0..1, 0..1, 2..3]).exp().sum()
-            + state.tokens[2].clone().slice([0..1, 1..2, 1..2]).exp().sum();
-        let gradients = objective.backward();
+        let tuples = ints(&state.tuples.values);
+        assert!((0..3).all(|sample| tuples[(3 + sample) * 5 + 2] == 1), "committed SE is in every tuple of query (0,1)");
+        // Gold R = 2 against the provisional draw R = 1.
+        let gold = JointGoldEvents::from_host(vec![0], vec![2, 0, 0, 0, 0], vec![0], vec![true, false, false, false, false], 1, device);
+        let empty = CircuitEvidence::empty(2, 2, device);
+        let corrected = StateCircuit::gold_event_nll(&call, Some(&provisional), &gold, &empty);
+        let unweighted = StateCircuit::gold_event_nll(&call, None, &gold, &empty);
+        assert!(host(&corrected)[0] > host(&unweighted)[0], "wrong provisional evidence makes gold harder");
+        let gradients = (corrected.sum() + state.tokens[2].clone().slice([0..1, 1..2, 1..2]).exp().sum()).backward();
         let nonzero = |values: Vec<f64>| values.iter().all(|value| value.is_finite()) && values.iter().any(|value| value.abs() > 1e-7);
         assert!(nonzero(host(&model.relation_prior.weight.val().grad(&gradients).unwrap())));
         assert!(nonzero(host(&model.endpoint_queries[2].weight.val().grad(&gradients).unwrap())));
@@ -372,78 +515,150 @@ mod tests {
         assert!(nonzero(host(&f.queries.grad(&gradients).unwrap())));
     }
 
-    fn bools(tensor: &Tensor<3, Bool>) -> Vec<bool> { tensor.to_data().try_to_vec_as::<bool>().unwrap() }
-
-    fn allowed_around_case(device: &Device) {
-        // Five legal values (index 1 illegal); center 2 is excluded from the distractor ranking.
-        let ranking = float(vec![0.5, f32::NEG_INFINITY, 2.0, 1.0, 3.0, -1.0], [1, 1, 6], device);
-        let center = crate::plan::int(vec![2], [1, 1, 1], device);
-        let known = boolean(vec![true], [1, 1, 1], device);
-        let around = |uniform: f32, known: &Tensor<3, Bool>| bools(&allowed_around(&center, known, ranking.clone(),
-            float(vec![uniform], [1, 1, 1], device), 0.25));
-        assert_eq!(around(0.1, &known), vec![true; 6], "full-mask draw");
-        assert_eq!(around(0.9, &boolean(vec![false], [1, 1, 1], device)), vec![true; 6], "unknown center");
-        assert_eq!(around(0.25, &known), vec![false, false, true, false, false, false], "t=0 is the singleton");
-        // t = ln 3.2 / ln 5: round(5^t) = 3, so the two best non-center legal values join.
-        let level = 3.2f64.ln() / 5f64.ln();
-        assert_eq!(around((0.25 + 0.75 * level) as f32, &known), vec![false, false, true, true, true, false]);
-        assert_eq!(around(0.999, &known), vec![true, false, true, true, true, true], "t→1 reaches all legal values");
-    }
-
-    fn corruption_case(device: &Device) {
-        let f = fixture(device);
-        let model = StateCircuitConfig::new(2, 3).with_states(4).init(device);
-        let domains = RelationDomains::all(&f.plan, 3, 2, device);
-        let call = model.potentials(f.queries.clone(), &f.context, &domains, &f.valid);
-        let gold = CircuitEvidence::from_host(vec![2, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0],
-            vec![true, true, true, true, true, true, false, true, true, true, true, true, true, true, true,
-                false, false, false, false, false], 2, 2, device);
-        let mut uniforms = vec![0.6f32; 20]; uniforms[2] = 0.1; uniforms[4] = 0.25;
-        let allowed = StateCircuit::around(&StateCircuit::rankings(&call), &gold, &float(uniforms, [2, 2, 5], device), 0.25);
-        let values = gold.values.to_data().try_to_vec_as::<i64>().unwrap();
-        let known = bools(&gold.known);
-        let outside = bools(&f.context.outside);
-        for (field, allowed) in allowed.iter().enumerate() {
-            let allowed = bools(allowed.as_ref().unwrap());
-            for query in 0..4 {
-                let set = &allowed[query * 3..query * 3 + 3];
-                let index = query * 5 + field;
-                if !known[index] || index == 2 { assert_eq!(set, [true; 3]); continue; }
-                assert!(set[values[index] as usize], "gold stays in S");
-                if index == 4 { assert_eq!(set.iter().filter(|value| **value).count(), 1); }
-                if field > 0 {
-                    for token in 0..3 { assert!(!set[token] || !outside[query * 3 + token] || token == values[index] as usize); }
-                }
-            }
+    /// The tuple attention adds nothing at its zero gate; there only the gate is trained, and
+    /// the projections train once it is open. Queries without a valid tuple receive zero.
+    fn tuple_attention_case(device: &Device) {
+        let mut attention = TupleAttention::new(2, 3, device);
+        let queries = float(vec![0.3, -0.2, 0.5, 0.1], [1, 2, 2], device).require_grad();
+        let tuples = float(vec![0.1, 0.2, -0.3, 0.4, 0.5, -0.6, 0.7, 0.8], [1, 2, 2, 2], device).require_grad();
+        let valid = boolean(vec![true, true, false, false], [1, 2, 2], device);
+        let closed = attention.forward(queries.clone(), tuples.clone(), valid.clone());
+        assert!(host(&closed).iter().all(|value| *value == 0.0));
+        let gradients = closed.sum().backward();
+        assert!(host(&attention.gate.val().grad(&gradients).unwrap())[0].abs() > 1e-6, "the closed gate is trained");
+        assert!(host(&attention.query.weight.val().grad(&gradients).unwrap()).iter().all(|value| *value == 0.0));
+        attention.gate = Param::from_tensor(Tensor::ones([1], device));
+        let open = attention.forward(queries, tuples, valid);
+        let values = host(&open);
+        assert!(values[0..2].iter().any(|value| value.abs() > 1e-6) && values[2..4].iter().all(|value| *value == 0.0));
+        let gradients = open.sum().backward();
+        for linear in [&attention.query, &attention.key, &attention.value, &attention.output] {
+            assert!(host(&linear.weight.val().grad(&gradients).unwrap()).iter().all(|value| value.is_finite()));
         }
-        // Training readouts under corrupted S stay normalized and contain their gold value.
-        let state = StateCircuit::read(&call, &allowed, &CircuitEvidence::empty(2, 2, device), Tensor::ones([5], device));
-        close(host(&state.relation)[0..3].iter().map(|value| value.exp()).sum(), 1.0);
-        assert!(host(&state.relation)[2].is_finite());
+        assert!(host(&attention.output.weight.val().grad(&gradients).unwrap()).iter().any(|value| value.abs() > 1e-7));
     }
 
     #[test]
-    fn state_levels_map_full_to_the_mask_branch_and_zero_to_a_singleton() {
-        let device = Device::ndarray();
-        let uniforms = host(&kernel_uniforms(&float(vec![1.0, 0.0, 0.5], [1, 1, 3], &device), 0.25));
-        assert_eq!(uniforms[0], 0.0, "t = 1 is fully masked");
-        close(uniforms[1], 0.25);
-        close(uniforms[2], 0.625);
-    }
-    #[test]
-    fn state_corruption_keeps_center_and_follows_the_geometric_size_schedule_cpu() {
-        allowed_around_case(&Device::ndarray());
-    }
-    #[test]
-    fn state_corruption_from_own_prior_keeps_gold_and_legal_support_cpu() {
-        corruption_case(&Device::ndarray().autodiff());
-    }
-    #[test]
-    fn state_circuit_full_support_reads_encoder_only_potentials_cpu() {
+    fn state_circuit_unweighted_readout_is_the_encoder_only_potentials_cpu() {
         potential_wiring_case(&Device::ndarray().autodiff());
     }
     #[test]
-    fn state_circuit_restricted_readout_is_normalized_on_s_and_trains_its_parameters_cpu() {
+    fn state_circuit_later_cross_field_evidence_restores_a_low_ranked_candidate_cpu() {
+        restore_case(&Device::ndarray());
+    }
+    #[test]
+    fn state_tuples_are_replayable_jointly_consistent_chain_rule_draws_cpu() {
+        tuple_case(&Device::ndarray());
+    }
+    #[test]
+    fn state_circuit_weighted_readout_is_normalized_and_its_gold_nll_trains_it_cpu() {
         support_and_gradient_case(&Device::ndarray().autodiff());
+    }
+    #[test]
+    fn tuple_attention_is_inert_at_its_zero_gate_and_trains_once_open_cpu() {
+        tuple_attention_case(&Device::ndarray().autodiff());
+    }
+}
+
+/// Per-call state-circuit cost at the measured production microbatch shape (4 rows × 512
+/// tokens, 256 queries per row, H 512, R 942, K32, three tuples) against one coupling-circuit
+/// decision call at K64. CPU only; prints seconds and peak RSS for the part named by
+/// `DRE_STATE_COST_PART` (potentials, read, train, coupling), one part per process.
+#[cfg(test)]
+mod cost {
+    use super::*;
+    use crate::plan::SlotPlan;
+    use crate::pointer::SourcePointerDocument;
+    use burn::tensor::Distribution;
+    use dre_core::DocumentLayout;
+
+    fn peak_rss_kib() -> u64 {
+        std::fs::read_to_string("/proc/self/status").unwrap().lines().find(|line| line.starts_with("VmHWM:"))
+            .and_then(|line| line.split_whitespace().nth(1)).and_then(|value| value.parse().ok()).unwrap_or(0)
+    }
+
+    #[test]
+    #[ignore = "CPU cost measurement; run with DRE_STATE_COST_PART set, in release mode"]
+    fn state_circuit_cost_at_production_microbatch_shape() {
+        let part = std::env::var("DRE_STATE_COST_PART").expect("DRE_STATE_COST_PART");
+        let (rows, tokens, queries, hidden, relations) = (4, 512, 256, 512, 942);
+        let device = if part.ends_with("train") { Device::ndarray().autodiff() } else { Device::ndarray() };
+        device.seed(7);
+        let plan = SlotPlan::queries(&DocumentLayout::packed(vec![vec![tokens]; rows], tokens), &vec![vec![queries]; rows]).unwrap();
+        let offsets = (0..tokens).map(|token| (token, token + 1)).collect::<Vec<_>>();
+        let text = "a".repeat(tokens);
+        let documents = (0..rows).map(|row| SourcePointerDocument { row, document: 0, first_token: 0, text: &text, token_offsets: &offsets })
+            .collect::<Vec<_>>();
+        let context = SourcePointerContext::new(&plan, Tensor::random([rows, tokens, hidden], Distribution::Normal(0.0, 1.0), &device),
+            &documents, Tensor::zeros([hidden], &device)).unwrap();
+        let queries_tensor = Tensor::<3>::random([rows, queries, hidden], Distribution::Normal(0.0, 1.0), &device);
+        let valid = Tensor::<2>::ones([rows, queries], &device);
+        let domains = RelationDomains::all(&plan, relations, 0, &device);
+        let base = Tensor::<3>::random([rows, queries, CIRCUIT_FIELDS], Distribution::Uniform(0.0, 1.0), &device);
+        let exact = CircuitEvidence::empty(rows, queries, &device);
+        let draws = Tensor::<3>::random([rows, queries, CIRCUIT_FIELDS], Distribution::Uniform(0.0, 1.0), &device)
+            .mul_scalar(tokens as f64).int().clamp_max(tokens as i64 - 1);
+        let provisional = ProvisionalEvidence { centers: CircuitEvidence { values: draws, known: Tensor::<3>::ones([rows, queries, CIRCUIT_FIELDS], &device).equal_elem(1.0) },
+            level: Tensor::full([rows, queries, CIRCUIT_FIELDS], 2.0 / 3.0, &device) };
+        let sync = |tensor: Tensor<3>| { let _ = tensor.slice([0..1, 0..1, 0..1]).into_data(); };
+        let start = std::time::Instant::now();
+        let seconds = match part.as_str() {
+            "potentials" | "read" | "marginals" | "train" => {
+                let model = StateCircuitConfig::new(hidden, relations).init(&device);
+                let potentials = model.potentials(queries_tensor.clone(), &context, &domains, &valid);
+                sync(potentials.legal_values()[1].clone().float());
+                let built = start.elapsed().as_secs_f64();
+                if part == "potentials" { built } else {
+                    let call = std::time::Instant::now();
+                    if part == "marginals" {
+                        // The read without tuple samples: weighted marginals only.
+                        let conditioned = StateCircuit::conditioned(&potentials, &provisional, &exact);
+                        let (_, tokens) = conditioned.prepared(&exact).conditional_log_marginals(false);
+                        sync(tokens[3].clone());
+                        return eprintln!("{}", serde_json::json!({"part": part, "seconds": call.elapsed().as_secs_f64(), "peak_rss_kib": peak_rss_kib()}));
+                    }
+                    let state = model.read(&potentials, &provisional, &exact, &base);
+                    sync(state.tokens[3].clone());
+                    let _ = state.tuples.values.clone().into_data();
+                    if part == "train" {
+                        let gold = crate::joint_circuit::JointGoldEvents::from_host((0..(rows * queries) as i64).collect(),
+                            (0..rows * queries).flat_map(|index| [1, (index % tokens) as i64, 3, 5, 7]).collect(),
+                            (0..(rows * queries) as i64).collect(), vec![true; 5 * rows * queries], rows * queries, &device);
+                        let nll = StateCircuit::gold_event_nll(&potentials, Some(&provisional), &gold, &exact);
+                        let objective = nll.sum() + state.tokens[0].clone().exp().sum() + state.relation.clone().exp().sum();
+                        let _ = objective.backward();
+                    }
+                    call.elapsed().as_secs_f64()
+                }
+            }
+            "coupling" | "coupling_train" => {
+                let circuit = JointCircuitConfig::new(hidden, relations).with_states(64).init(&device);
+                let tables = circuit.endpoint_tables(&context);
+                let relation = Tensor::<3>::random([rows, queries, relations], Distribution::Normal(0.0, 1.0), &device);
+                let token = std::array::from_fn(|_| Tensor::<3>::random([rows, queries, tokens + 1], Distribution::Normal(0.0, 1.0), &device)
+                    .mask_fill(context.outside.clone(), f32::NEG_INFINITY));
+                let call_start = std::time::Instant::now();
+                let call = circuit.call(queries_tensor.clone(), relation, &token, &tables, &valid, &exact);
+                let prepared = call.prepared_decisions(&exact);
+                let all = Tensor::<3>::ones([rows, queries, CIRCUIT_FIELDS], &device).equal_elem(1.0);
+                let sample = prepared.sample(&all, &base);
+                let (_, marginals) = prepared.conditional_log_marginals(true);
+                sync(marginals[3].clone());
+                let _ = sample.values.into_data();
+                if part == "coupling_train" {
+                    // One supervised call: the joint gold NLL and the differentiable readouts, then backward.
+                    let gold = crate::joint_circuit::JointGoldEvents::from_host((0..(rows * queries) as i64).collect(),
+                        (0..rows * queries).flat_map(|index| [1, (index % tokens) as i64, 3, 5, 7]).collect(),
+                        (0..(rows * queries) as i64).collect(), vec![true; 5 * rows * queries], rows * queries, &device);
+                    let (relation, endpoints) = call.prepared(&exact).conditional_log_marginals(true);
+                    let objective = call.joint_nll_from_call(&gold, &exact).0 + endpoints[0].clone().exp().sum() + relation.exp().sum();
+                    let _ = objective.backward();
+                }
+                call_start.elapsed().as_secs_f64()
+            }
+            other => panic!("unknown part {other}"),
+        };
+        eprintln!("{}", serde_json::json!({"part": part, "seconds": seconds, "peak_rss_kib": peak_rss_kib(),
+            "shape": {"rows": rows, "tokens": tokens, "queries": queries, "hidden": hidden, "relations": relations}}));
     }
 }

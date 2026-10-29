@@ -256,15 +256,16 @@ fn add_joint_rounds(result:&mut JointObjective,refinement:&dre_relations::traini
     let owners=Tensor::<1,Int>::from_data(TensorData::new(owners,[groups]),&result.total.device());
     let events=(groups>0).then(||joint_events(host,&result.total.device()));
     let gold=events.as_ref().map(|events|refinement.rounds[0].circuit.prepare_events(events,&refinement.rounds[0].supplied));
-    // The state circuit is read every executed call; its unrestricted likelihood is evaluated
-    // once and weighted like that many calls of the coupling likelihood.
-    if let (Some(events),Some(state))=(&events,&refinement.state_potentials) {
-        let nll=dre_relations::StateCircuit::gold_nll(state,events,&refinement.rounds[0].supplied);
-        result.state_nll=result.state_nll.clone()
-            +nll*(refinement.rounds.len() as f64/(round_divisor*logical_documents.max(1)) as f64);
-    }
     assert!(first_round+refinement.rounds.len()<=JOINT_METRIC_ROUNDS);
     for (index,round) in refinement.rounds.iter().enumerate() {
+        // The state circuit's own likelihood of gold at each executed call, under the provisional
+        // evidence that call read (built after Hungarian matching for span windows).
+        if let (Some(events),Some(potentials),Some(evidence))=(&events,&refinement.state_potentials,&round.state_evidence) {
+            let active=round.active.clone().flatten::<1>(0,1).select(0,owners.clone());
+            let nll=dre_relations::StateCircuit::gold_event_nll(potentials,Some(evidence),events,&round.supplied);
+            result.state_nll=result.state_nll.clone()
+                +(nll*events.group_weight.clone()*active).sum()/(round_divisor*logical_documents.max(1)) as f64;
+        }
         let contribution=if let Some(gold)=&gold {
             let active=round.active.clone().flatten::<1>(0,1).select(0,owners.clone());
             let nll=gold.weighted_sum(round.joint_event_nll(gold)*active);

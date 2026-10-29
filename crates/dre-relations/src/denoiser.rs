@@ -105,6 +105,10 @@ pub struct AnnotationDenoiserConfig {
     /// States of the optional encoder-only state circuit (PLAN §0.7); `None` keeps hard MASK inputs.
     #[config(default = "None")]
     pub state_circuit_states: Option<usize>,
+    /// Joint tuples the state circuit samples per call for the denoiser to attend to;
+    /// `None` uses the state circuit's default (3).
+    #[config(default = "None")]
+    pub state_circuit_tuples: Option<usize>,
 }
 
 impl AnnotationDenoiserConfig {
@@ -167,8 +171,11 @@ impl AnnotationDenoiserConfig {
             joint_circuit: JointCircuitConfig::new(h, self.labels)
                 .with_states(self.circuit_states).init(device),
             refinement_actions: crate::refinement_action::RefinementActions::new(h,device),
-            state_circuit: self.state_circuit_states.map(|states|
-                StateCircuitConfig::new(h, self.labels).with_states(states).init(device)),
+            state_circuit: self.state_circuit_states.map(|states| {
+                let config = StateCircuitConfig::new(h, self.labels).with_states(states);
+                let tuples = self.state_circuit_tuples.unwrap_or(config.tuples);
+                config.with_tuples(tuples).init(device)
+            }),
             source_query: embedding.init([h], device),
             source_query_position: LinearConfig::new(h, h).with_bias(false).init(device),
             hidden: h,
@@ -485,12 +492,33 @@ impl AnnotationDenoiser {
             [project(&self.subject_field,subject,self.mixed),project(&self.object_field,object,self.mixed)]
         };
         let [subject,object]=if let Some(cached)=cached {cached.get_or_init(project_fields).clone()}else{project_fields()};
-        self.query_norm.forward(
-            query + subject + object
-                + project(&self.evidence_start_field, start, self.mixed)
-                + project(&self.evidence_end_field, end, self.mixed)
-                + step,
-        ).mask_fill(invalid, 0.0)
+        let input = query + subject + object
+            + project(&self.evidence_start_field, start, self.mixed)
+            + project(&self.evidence_end_field, end, self.mixed)
+            + step;
+        // Each query attends to its state circuit's joint tuple samples in this same call.
+        let input = match (soft_state, pointers, self.state_circuit.as_ref()) {
+            (Some(soft_state), Some((_, bank)), Some(state_circuit)) => {
+                let tuples = self.tuple_embeddings(soft_state, bank);
+                input.clone() + state_circuit.tuple_attention.forward(input, tuples, soft_state.tuples.valid.clone())
+            }
+            _ => input,
+        };
+        self.query_norm.forward(input).mask_fill(invalid, 0.0)
+    }
+
+    /// `[B,Q,M,H]` embeddings of sampled tuples through the same relation, subject and object
+    /// projections as the query fields, so each tuple keeps which values belong together and
+    /// which role each endpoint has.
+    fn tuple_embeddings(&self, soft_state: &StateReadout, bank: &SourcePointerContext) -> Tensor<4> {
+        let [b, m, samples, _] = soft_state.tuples.values.dims();
+        let h = self.hidden;
+        let field = |index: usize| soft_state.tuples.values.clone().slice([0..b, 0..m, 0..samples, index..index + 1]).reshape([b, m * samples]);
+        let relation = self.relation_labels.val().select(0, field(0).reshape([b * m * samples])).reshape([b, m * samples, h]);
+        let subject = (bank.values_at(field(1)) + bank.values_at(field(2))) * 0.5;
+        let object = (bank.values_at(field(3)) + bank.values_at(field(4))) * 0.5;
+        (project(&self.relation_field, relation, self.mixed) + project(&self.subject_field, subject, self.mixed)
+            + project(&self.object_field, object, self.mixed)).reshape([b, m, samples, h])
     }
 
     /// One refinement step (§6.4): `S1` per chunk, one graph update over all slots, `S2` and the heads per chunk.

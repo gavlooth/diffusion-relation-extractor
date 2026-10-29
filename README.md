@@ -141,8 +141,8 @@ remapped, discarded and initialized tensor; calibration and previous validation
 scores are cleared. See the [circuit reference](docs/references/joint_circuit.md)
 and [implementation plan](PLAN.md#06-execution-plan-remove-the-conflicting-policies).
 
-The progressive soft-masking state circuit (PLAN §0.7) has its own policy,
-`learned_output_heads_v9_state1`, and is reached only by explicit import from a
+The state circuit with provisional evidence (PLAN §0.7) has its own policy,
+`learned_output_heads_v9_state2`, and is reached only by explicit import from a
 checksummed native A5 v9 bundle, again **without launching training**:
 
 ```sh
@@ -150,12 +150,13 @@ prod_train --add-state-circuit IMMUTABLE_V9_BUNDLE NEW_OUTPUT_DIRECTORY
 ```
 
 Every v9 value, parameter ID and Adam moment is retained; only
-`denoiser.state_circuit.*` is initialized. Its soft-input gate starts at zero, so the
-imported model's outputs equal v9's until training opens it; the state circuit trains
-from its own gold likelihood from the first step (logged as `state_nll`).
-Validation scores are cleared. Loading a
-v9 bundle never adds the state circuit, and a v9 configuration that enables it is
-rejected. The name avoids the separate Kron/HOLA `learned_output_heads_v10` line.
+`denoiser.state_circuit.*` is initialized (32 states, 3 tuples per call). Its marginal
+and tuple-attention gates start at zero, so the imported model's outputs equal v9's
+until training opens them; the state circuit trains from its own per-call gold
+likelihood from the first step (logged as `state_nll`). Validation scores are cleared.
+Loading a v9 bundle never adds the state circuit, a v9 configuration that enables it is
+rejected, and the unreleased allowed-set predecessor `learned_output_heads_v9_state1`
+is not loadable. The name avoids the separate Kron/HOLA `learned_output_heads_v10` line.
 
 The historical v7 import retained **101,079,201 parameters** and initialized **135,742**
 across the three new modules, for **101,214,943 total**. Existing Adam state,

@@ -227,33 +227,54 @@ normalization, each observed field logit vector is replaced by its detached valu
 
 Forward values do not change. The same masked potential feeds positive/conditioning passes and every differentiable conditional from that call. Detaching only gathered gold scores or the complete conditioning denominator is wrong. Circuit tables, gates, transitions and unobserved potentials retain gradients; observing a neural endpoint vector does not freeze every source-encoder contextual path. A separately differentiable commitment-conditioned readout must instantiate its matching evidence-gradient mask.
 
-## Allowed-value restriction and the optional state circuit
+## Weighted value evidence and the optional state circuit
 
-`CircuitCall::restricted` conditions a field on an allowed set `S` rather than one
-value. A restricted leaf masks its potential outside `S` but keeps the full
-normalizer, so its total mass is `P(x_f∈S)` in compensated log coordinates;
-marginal reads renormalize over `S`. Nested restrictions intersect, an empty set
-has `-∞` mass, and the gradient mask is reapplied. FP64 dense oracles cover masses,
-marginals, event NLL and gradients.
+`CircuitCall::weighted` conditions on continuous evidence `L_f(v) ≥ 0`, given per field as
+`log L_f` (`[B,Q,V_f]`): `P(x | E, L) ∝ P(x | E) Π_f L_f(x_f)`. A weighted leaf adds
+`log L` to its potential but keeps the unweighted normalizer, so its per-state mass is
+`Σ_v g_z(v) L(v)` in compensated log coordinates and every readout renormalizes. Evidence
+multiplies (a second call adds log weights); all-zero log weights change nothing; `-∞`
+outside a set is `CircuitCall::restricted`; a single finite value is hard evidence. FP64
+enumeration covers masses, marginals, event NLL, exact draws and finite-difference
+gradients, with weights at `e^-20`, the all-one and exact limits, products of evidence
+and all-zero (impossible) evidence, which gives `-∞` mass and no valid draw.
 
-Policy `learned_output_heads_v9_state1` adds a second, encoder-only K32 circuit
-(`denoiser.state_circuit`); the K64 coupling circuit, its likelihood, sampler and
-absorbing commits are unchanged. Each call builds `S` for every unresolved field
-around a center: the previous call's exact draw, or gold R in half of the training
-pair windows, chosen per document and update. `S` adds the top `round(n^t)-1`
-values of the state circuit's detached prior at level `t`, or is the full domain with
-probability 0.25 or at `t=1`. The marginals `P_s(x_f|S, E)` replace hard `MASK`
-inputs with `MASK + g_f·E_P[embedding]` for unresolved fields only, so double counting
-is limited to an input feature; the coupling circuit still scores hard evidence. The
-per-field gate `g` starts at zero, so an imported v9 model computes exactly its v9
-outputs until training opens it. The state circuit has its own loss: the gold-event
-NLL under its unrestricted distribution given supplied evidence, evaluated once per
-window and weighted like one coupling-likelihood call per executed call. Its detached
-prior, which ranks S, is therefore trained to put gold first, and it learns before the
-gate opens. Supplied endpoints receive no gradient, as in the coupling likelihood. A
-detached per-field controller chooses shrink, hold or remask (`t` back to 1) after
-each non-final call and trains with the existing terminal return. Hard commit stays
-the stop action. No CUDA, cost or quality measurement exists yet.
+Policy `learned_output_heads_v9_state2` adds a second, encoder-only K32 circuit
+(`denoiser.state_circuit`). The K64 coupling circuit, its likelihood, sampler and
+commits are unchanged. Each call rebuilds the state
+`log P_t(x) = log P_enc(x | E) + Σ_f log L_t,f(x_f) - log Z_t` from the batch's unchanged
+encoder potentials, exact evidence `E` (supplied facts and finalized queries) and the
+current evidence only, never by multiplying earlier posteriors in again:
+
+- **Evidence.** One center per field: the previous call's exact draw, or, in half of the
+  training pair windows, gold R. `log L(v) = 0` at the center and
+  `-level·(9 + ln(n-1))` at the other `n-1` legal values, so level 1 gives the center
+  9 nats of posterior odds over all alternatives together under a uniform prior. No
+  legal value falls below that floor, so later evidence can still restore it; illegal
+  values stay impossible through the potentials.
+- **Levels.** Inference and training sample episodes use one rule with no learned
+  decision: `level = min(repeats, 3)/3`, where `repeats` counts consecutive calls ending
+  in the same draw. A changed draw restarts at one repeat (partial remask around the new
+  value); no draw, no center. Gold-centered training fields draw levels from stream 10:
+  fully masked with probability 0.25, otherwise uniform.
+- **Inputs.** Unresolved fields read `MASK + g_f·E_P[embedding]` (per-field gate `g`).
+  Each query also attends, in the same denoiser call, to `M` (2–4, default 3) exact
+  joint tuples drawn from `P_t`, embedded through the query's own relation, subject and
+  object projections so roles and co-membership survive. Tuples use the call's proposal
+  variates rotated by `m/M` (Cranley–Patterson), so they replay in training and
+  inference alike. Marginals stay, because samples can miss modes.
+- **Gates.** Both the marginal gate and the tuple-attention gate start at zero: an
+  imported v9 model computes exactly its v9 outputs and draws (CPU test). At zero only
+  the gates receive gradient; the tuple projections train after the first update opens
+  them, the potentials train from their own likelihood below.
+- **Loss.** At every executed call, `-log P_t(gold | E_sup, L_t)` under that call's
+  evidence, weighted like the coupling likelihood (active queries, executed calls,
+  horizon and logical documents) and logged as `state_nll`. Evidence built on wrong
+  earlier draws teaches the state to let gold survive them. Span-window gold comes from
+  matching after the rollout.
+
+Separating the circuits does not remove feedback: coupling draws, which read the
+denoiser, return as evidence. No CUDA, quality or GPU cost measurement exists yet.
 
 ## Direct partial-event conditional likelihood
 

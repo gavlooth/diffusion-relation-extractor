@@ -453,8 +453,10 @@ gate; do not rescue the result with hand-tuned thresholds or relaxed scoring.
 
 ### 0.7 Proposed: circuit-based progressive soft masking (state circuit) — 29 October 2026
 
-**Status:** research proposal, not implemented. Nothing here changes v7/v9, launches
-training or replaces a deployed bundle without explicit user approval.
+**Status:** implemented on CPU as policy `learned_output_heads_v9_state2` (step 9
+supersedes the allowed sets of steps 3 and 5 and the controller of step 6); no CUDA run,
+training or quality measurement. Nothing here changes v7/v9, launches training or
+replaces a deployed bundle without explicit user approval.
 
 #### Problem
 
@@ -597,6 +599,50 @@ denoiser joint out) with joint-aware soft masking.
    weighted by executed calls / horizon / logical documents, added to the total and
    logged as `state_nll`; it trains the ranking prior and potentials while the gate is
    closed. Supplied endpoints get no gradient (gold-bank episodes train R only).
+
+9. **Continuous evidence, provisional choices, tuples (state2).** *Done on CPU.*
+   - **Finding that shaped it.** In A5 a commit is the stop decision: `select_commitments`
+     writes all candidate fields of a query (pair windows) or of a document's queries
+     (span windows) at the call whose learned action stops them, or at the cap, and the
+     query receives no later call. Active queries are resampled every call from
+     `E_sup` alone, so the coupling circuit never conditioned on a model choice it could
+     not revise. The only exclusion of candidates was the state1 allowed set. Measured
+     in the one-update CUDA log `head-circuit-one-update` (step 9132, 7 microbatches of
+     4×512 tokens, 256 slots per row): 13,332 span query-calls all formed banks at call 1
+     and 36,920 pair queries committed at their first pair call; no query took a second
+     call. Under that action policy provisional evidence never acts; only the call-0
+     marginals and tuples would.
+   - **Evidence.** `CircuitCall::weighted` (log evidence, FP64-enumerated). One center
+     per field, `log L = -level·(9 + ln(n-1))` off-center, floor at level 1, recomputed
+     each call from the unchanged encoder potentials. Levels: `min(repeats,3)/3` over
+     consecutive equal draws, the same rule in inference and training sample episodes;
+     gold-centered training fields (pair-window R, 1:1 episodes) draw levels from stream
+     10 (repurposed from the controller), 0.25 fully masked.
+   - **Finalization.** Unchanged and now tested: values, bytes, statistics and the
+     writing call come from the stopping call; no later call or draw touches them.
+   - **Tuples.** `M` (2–4, default 3) exact joint draws per call with proposal variates
+     rotated by `m/M`; the denoiser attends to their role-preserving embeddings in the
+     same call through gated attention (width 64). Marginal expectations stay.
+   - **Training.** Per-call state gold NLL under that call's evidence, after matching for
+     span windows; denoiser objectives unchanged. Both gates start at zero; at zero only
+     the gates get gradient, the tuple projections after the first update. The state
+     controller and its REINFORCE records are removed: their only effect was choosing
+     levels, which the repeat rule now sets without terminal-return variance.
+   - **Contract.** `learned_output_heads_v9_state2`, `state_circuit_tuples = 2..4`
+     required with the state circuit, schedule switch
+     `previous_draw_centered_repeat_ramp_3_cap_9_nats_…_v1`. state1 is not loadable; it
+     never left this workspace.
+
+   | Candidate | What it keeps | Cost per call (CPU, release, ndarray, 4×512 tokens, 256 queries/row, H512, R942) | Verdict |
+   |---|---|---|---|
+   | Marginal feedback only (existing gate, unweighted or set evidence) | soft per-field input; no joint coupling in the input, no revision of excluded values with sets | state marginals 3.5 s (measured), on top of the K64 coupling decision work 11.1 s (measured) | cheapest; loses joint consistency in the input |
+   | **Continuous evidence + revisable provisional choices + 3 tuples (chosen)** | candidate survival, joint tuples, revision by later cross-field evidence | inference read 10.8 s (measured: marginals 3.5 s + tuples ≈7.3 s); training call 25.7 s and 10.4 GB peak RSS vs 25.1 s and 6.8 GB for one supervised K64 coupling call (measured) | best expected return; tuples dominate its cost, so M=2 is the first cost lever |
+   | Separate denoiser rollout per hypothesis | full hypothesis-specific denoising | ≈(M-1) extra denoiser and coupling calls per query-call (estimated from structure; the denoiser's per-call share of the 208.7 s update was not separately logged) | rejected: multiplies the dominant cost |
+
+   CPU numbers are not GPU numbers: the CPU oracle path may materialize intermediates the
+   fused GPU kernels avoid, and autodiff graphs of every executed call stay alive until
+   backward, so per-call memory adds across calls for both circuits. GPU cost, peak
+   memory and active query-calls under a policy that continues must be measured on CUDA.
 
 #### Ablations (after A passes its gate)
 

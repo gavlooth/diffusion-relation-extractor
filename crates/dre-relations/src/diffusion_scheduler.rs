@@ -6,7 +6,7 @@ use crate::pointer::{SourcePointerContext, PointerDenoiseOutput, PointerFeatures
 use crate::denoiser::PointerStepFeatures;
 use crate::commitment::{CommitState, select_commitments, writing_statistics};
 use crate::state::{DenoiseSchedule, EVIDENCE, FIELDS, MASKED_FIELDS, RELATION, SoftState, StepOutput};
-use crate::state_circuit::{StateCircuit,StateReadout,StateSchedule,STATE_FULL_MASK_PROBABILITY,kernel_uniforms};
+use crate::state_circuit::{ProvisionalEvidence,StateReadout,StateSchedule,STATE_FULL_MASK_PROBABILITY,gold_evidence_levels,next_provisional_evidence};
 use crate::joint_circuit::{CircuitCall, CircuitEvidence, EndpointTables, PreparedJointGoldEvents, RelationDomains, CIRCUIT_FIELDS};
 
 /// Half-open global call indices. Span calls leave one relation call available.
@@ -67,7 +67,8 @@ pub struct RefinementRound {
     /// State-circuit soft state this call's denoiser read; `None` when the state circuit is off.
     pub state:Option<StateReadout>,
     /// Shrink/hold/remask decisions after this call; `None` when off or at the window's last call.
-    pub state_actions:Option<crate::refinement_action::ActionRecord>,
+    /// Provisional evidence the state read this call, kept for its per-call gold likelihood.
+    pub state_evidence:Option<ProvisionalEvidence>,
 }
 impl RefinementRound {
     pub fn conditional_relation(&self)->&Tensor<3> {self.conditional_relation.as_ref().expect("conditional readouts requested")}
@@ -92,9 +93,8 @@ impl RefinementRound {
             committed:self.committed.clone().slice([row..row+1,slots.clone()]),commit:self.commit.slot_view(row,slots.clone()),
             actions:self.actions.slot_view(row,slots.clone()),forced:self.forced.clone().slice([row..row+1,slots.clone()]),
             policy_relation:view(&self.policy_relation),proposal_valid:self.proposal_valid.clone().slice([row..row+1,slots.clone()]),
-            state:self.state.as_ref().map(|state|StateReadout {relation:view(&state.relation),tokens:state.tokens.each_ref().map(view),
-                gate:state.gate.clone()}),
-            state_actions:self.state_actions.as_ref().map(|record|record.slot_view(row,slots.clone()))}
+            state:self.state.as_ref().map(|state|state.slot_view(row,slots.clone())),
+            state_evidence:self.state_evidence.as_ref().map(|evidence|evidence.slot_view(row,slots.clone()))}
     }
 }
 
@@ -237,7 +237,7 @@ fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,
     }else{advance_committed_state(annotations,pointers,&output,commit,supplied,&feedback_schedule,valid,active,window.spans_only)};
     RefinementRound {output,circuit,supplied:supplied.clone(),commit_evidence,conditional_relation,conditional_tokens,
         annotations,pointers,active:active.clone(),proposals:sample.values,candidates,dependence,committed,commit:commit.clone(),
-        actions,forced,policy_relation:proposal_relation.exp(),proposal_valid:sample.valid,state:None,state_actions:None,loss_denominator:std::sync::OnceLock::new()}
+        actions,forced,policy_relation:proposal_relation.exp(),proposal_valid:sample.valid,state:None,state_evidence:None,loss_denominator:std::sync::OnceLock::new()}
 }
 
 #[derive(Debug,Clone)]
@@ -315,12 +315,11 @@ impl AnnotationDenoiser {
         // Encoder-only state circuit: potentials once per batch, one soft readout per call.
         let state_potentials=self.state_circuit.as_ref()
             .map(|state|state.potentials(pairs.pairs.clone(),context,domains,&slots.slot_valid));
-        let state_rankings=state_potentials.as_ref().map(StateCircuit::rankings);
         let full_probability=state_schedule.map_or(STATE_FULL_MASK_PROBABILITY,|schedule|schedule.full_probability);
-        if let Some(draws)=state_schedule.and_then(|schedule|schedule.action_uniforms.as_ref()) {assert_eq!(draws.len(),window.len());}
-        let mut previous_sample:Option<CircuitEvidence>=None;
-        // Per-field state levels: 1 is fully masked; the controller moves them between calls.
-        let mut state_levels=Tensor::<3>::ones([b,q,CIRCUIT_FIELDS],&device);
+        if let Some(draws)=state_schedule.and_then(|schedule|schedule.evidence_uniforms.as_ref()) {assert_eq!(draws.len(),window.len());}
+        // Provisional evidence from earlier draws: one center per field and a level (PLAN §0.7).
+        let mut provisional=ProvisionalEvidence::masked(b,q,&device);
+        let mut repeats=Tensor::<3,Int>::zeros([b,q,CIRCUIT_FIELDS],&device);
         let mut rounds=Vec::with_capacity(window.len());let mut last:Option<PointerStepOutput>=None;let indices:Vec<_>=(0..b*q).collect();
         let mut active=slots.slot_valid.clone();
         let mut executed=vec![0usize;b*q];
@@ -330,25 +329,26 @@ impl AnnotationDenoiser {
             if !active_host.iter().any(|&value|value>0.5) {break;}
             for (index,&value) in active_host.iter().enumerate() {executed[index]+=usize::from(value>0.5);}
             let execution_timer=device.is_autodiff().then(||crate::refinement_action::ExecutionTimer::start(&device));
-            let soft_state=state_potentials.as_ref().zip(state_rankings.as_ref()).map(|(potentials,rankings)| {
-                let levels=kernel_uniforms(&state_levels,full_probability);
-                let mut centers=previous_sample.clone().unwrap_or_else(||CircuitEvidence::empty(b,q,&device));
+            let call_uniforms=&uniforms[round-window.first_round];
+            let state_read=state_potentials.as_ref().map(|potentials| {
+                let mut evidence=provisional.clone();
                 if let Some((gold,mode))=state_schedule.and_then(|schedule|schedule.gold.as_ref()) {
-                    let mode=mode.clone().unsqueeze_dim::<3>(2).expand([b,q,CIRCUIT_FIELDS]);
-                    centers=CircuitEvidence {values:centers.values.mask_where(mode.clone(),gold.values.clone()),
-                        known:centers.known.bool_and(mode.clone().bool_not()).bool_or(gold.known.clone().bool_and(mode))};
+                    // Training gold episodes center known gold fields at replayable levels.
+                    let gold_fields=mode.clone().unsqueeze_dim::<3>(2).expand([b,q,CIRCUIT_FIELDS]).bool_and(gold.known.clone());
+                    let draws=state_schedule.and_then(|schedule|schedule.evidence_uniforms.as_ref())
+                        .expect("gold episodes need evidence level draws");
+                    let levels=gold_evidence_levels(&draws[round-window.first_round],full_probability);
+                    evidence=ProvisionalEvidence {centers:CircuitEvidence {values:evidence.centers.values.mask_where(gold_fields.clone(),gold.values.clone()),
+                        known:evidence.centers.known.bool_or(gold_fields.clone())},level:evidence.level.mask_where(gold_fields,levels)};
                 }
-                // S narrows only unresolved fields; supplied and committed values are hard evidence.
-                let visible=commit.evidence(&supplied,&slots.slot_valid);
-                let mut field=0;
-                let allowed=StateCircuit::around(rankings,&centers,&levels,full_probability).map(|allowed| {
-                    let allowed=allowed.expect("every field has a set");let dims=allowed.dims();
-                    let resolved=visible.known.clone().slice([0..b,0..q,field..field+1]).expand(dims);field+=1;
-                    Some(allowed.bool_or(resolved))
-                });
-                StateCircuit::read(potentials,&allowed,&visible,
-                    self.state_circuit.as_ref().expect("state potentials need the state circuit").input_gate.val())
+                // Supplied facts and finalized queries are exact evidence, never provisional.
+                let exact=commit.evidence(&supplied,&slots.slot_valid);
+                evidence.level=evidence.level.mask_fill(exact.known.clone(),0.0);
+                let state=self.state_circuit.as_ref().expect("state potentials need the state circuit")
+                    .read(potentials,&evidence,&exact,call_uniforms);
+                (state,evidence)
             });
+            let (soft_state,state_evidence)=match state_read {Some((state,evidence))=>(Some(state),Some(evidence)),None=>(None,None)};
             let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,
                 &prepared,soft_state.as_ref());
             if let Some(prior)=prior {for field in 0..4 {
@@ -380,19 +380,12 @@ impl AnnotationDenoiser {
             let mut readout=refinement_transition_features(&annotations,&pointers,output,&mut commit,context,domains,self,tables,&supplied,
                 schedule,no_relation,&slots.slot_valid,&active,&previous_relation,round,&uniforms[round-window.first_round],
                 &action_uniforms[round-window.first_round],detach_between_steps,window,readouts);
-            readout.state=soft_state;
+            readout.state=soft_state;readout.state_evidence=state_evidence;
             annotations=readout.annotations.clone();pointers=readout.pointers.clone();last=Some(readout.output.clone());
-            if let (Some(state_circuit),Some(state))=(self.state_circuit.as_ref(),readout.state.as_ref()) {
-                // Next call's centers: this call's exact draw on its candidate fields only.
-                let centered=readout.candidates.clone().inner().bool_and(readout.proposal_valid.clone().inner().expand([b,q,CIRCUIT_FIELDS]));
-                previous_sample=Some(CircuitEvidence {values:readout.proposals.clone().inner(),known:centered.clone()});
-                if round+1<window.end_round {
-                    let index=round-window.first_round;
-                    let draws=state_schedule.and_then(|schedule|schedule.action_uniforms.as_ref()).map(|draws|&draws[index]);
-                    let (next,record)=state_circuit.actions.decide(&readout.output.hidden,state,&state_levels,&readout.proposals,
-                        &centered,draws,index,window.len(),&context.slot_documents[..]);
-                    state_levels=next;readout.state_actions=Some(record);
-                }
+            if self.state_circuit.is_some() {
+                // Next call's evidence: this call's exact draws on its candidate fields.
+                let drawn=readout.candidates.clone().inner().bool_and(readout.proposal_valid.clone().inner().expand([b,q,CIRCUIT_FIELDS]));
+                (provisional,repeats)=next_provisional_evidence(&provisional,&repeats,&readout.proposals.clone().inner(),&drawn);
             }
             previous_relation=if device.is_autodiff(){readout.policy_relation.clone().inner().autodiff()}else{readout.policy_relation.clone()};
             if window.spans_only {

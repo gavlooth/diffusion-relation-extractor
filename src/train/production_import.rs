@@ -303,7 +303,7 @@ fn state_circuit_parameter(name:&str)->bool {
 /// Adds the state circuit (PLAN §0.7) to a native v9 bundle: every v9 value, ID and Adam moment is kept;
 /// only the state circuit and its controller are new. Validation scores are cleared because the policy changed.
 pub fn import_state_circuit(source:&Path,output:&Path,device:&Device)->Result<SelectionImportReport,BundleError> {
-    use crate::config::{LEARNED_OUTPUT_POLICY,STATE_CIRCUIT_POLICY,STATE_CIRCUIT_STATES};
+    use crate::config::{LEARNED_OUTPUT_POLICY,STATE_CIRCUIT_POLICY,STATE_CIRCUIT_STATES,STATE_CIRCUIT_TUPLES};
     let (source,output,manifest,mut resume)=verified_import_source(source,output,"state circuit")?;
     let path=source.join(CONFIG_FILE);
     let text=std::fs::read_to_string(&path).map_err(|error|BundleError::Io(path.clone(),error.to_string()))?;
@@ -319,6 +319,7 @@ pub fn import_state_circuit(source:&Path,output:&Path,device:&Device)->Result<Se
         }
     }
     config.denoiser.state_circuit_states=Some(STATE_CIRCUIT_STATES);
+    config.denoiser.state_circuit_tuples=Some(STATE_CIRCUIT_TUPLES);
     config.learned_output_policy=STATE_CIRCUIT_POLICY.into();
     config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
     resume.validate_a5_learning_rate(&config).map_err(BundleError::Config)?;

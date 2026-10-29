@@ -990,7 +990,7 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
 #[test]
 fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu() {
     let device=Device::ndarray().autodiff();let (example,mut config,mut model,physical)=full_fixture(&device);
-    config.denoiser.state_circuit_states=Some(2);
+    config.denoiser.state_circuit_states=Some(2);config.denoiser.state_circuit_tuples=Some(3);
     model.denoiser.state_circuit=Some(dre_relations::StateCircuitConfig::new(config.denoiser.hidden,config.denoiser.labels)
         .with_states(2).init(&device));
     model.visit(&mut InitializeParameters);
@@ -1001,7 +1001,7 @@ fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu
         let objective=forward(&model,&config,&example,&physical,step,0,&device);
         assert!(host(objective.total.clone()).iter().all(|value|value.is_finite()));
         // CPU objective replay is not bit-exact on the base revision either (see the
-        // exp004_a5_training_updates test); the level stream itself is checked exactly in refinement_rng.
+        // exp004_a5_training_updates test); the evidence-level stream is checked exactly in refinement_rng.
         let (first,replay)=(host(objective.total.clone())[0],host(forward(&model,&config,&example,&physical,step,0,&device).total)[0]);
         assert!((first-replay).abs()<=1e-4*(1.0+first.abs()),"{first} vs {replay}");
         let state_nll=host(objective.state_nll.clone())[0];
@@ -1016,8 +1016,11 @@ fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu
         // Endpoints are supervised only where they are not supplied (predicted-bank span windows).
         endpoint_gradients|=any_gradient(&state.endpoint_queries[0],&gradients);
         assert!(any_gradient(state,&gradients),"step {step} trains the state circuit");
-        assert!(any_gradient(&model.denoiser.state_circuit.as_ref().unwrap().actions,&gradients),
-            "step {step}: controller decisions receive the trajectory return");
+        // Closed gates are themselves trained from the first update; the tuple projections
+        // behind the zero gate wait until it opens.
+        assert!(any_gradient(&state.input_gate,&gradients)&&any_gradient(&state.tuple_attention.gate,&gradients),
+            "step {step}: closed gates receive gradient");
+        assert!(!any_gradient(&state.tuple_attention.query,&gradients),"step {step}: no gradient behind a zero gate");
     }
     assert!(endpoint_gradients,"unsupplied endpoints train the state circuit's endpoint potentials");
 }
