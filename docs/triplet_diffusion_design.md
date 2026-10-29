@@ -383,13 +383,17 @@ reported as measured:
 | coupling `[B,Q,Z16,K64]` | 4.000MiB | 8.000MiB | 16.000MiB |
 | local evidence `[B,Q,K64]` | 0.250MiB | 0.500MiB | 1.000MiB |
 | document evidence `[B,Q,Z16]` | 0.063MiB | 0.125MiB | 0.250MiB |
-| four local K64² transitions, high+residual coordinates | 128.000MiB | 256.000MiB | 512.000MiB |
-| **Sum of listed core buffers only** | **146.605MiB** | **301.211MiB** | **602.422MiB** |
+| unique homogeneous K64² transition high+residual pair (four edge aliases) | 32.000MiB | 64.000MiB | 128.000MiB |
+| **Sum of listed core buffers only** | **50.605MiB** | **109.211MiB** | **218.422MiB** |
 
-These sums assume distinct materialized buffers of the named shapes and
-omit gradients, encoder/model/optimizer state, backward tape, temporary
-projections, aliases, previous feedback and allocator reservation. They are
-neither observed live storage nor a prediction of total training peak.
+`joint_circuit.rs:673–678` constructs one homogeneous transition `LogValue`
+pair, then clones its handles for the four edges; normalizers are shared
+likewise. Count that pair once, **not four allocated copies**. The table
+assumes the other listed shapes are distinct buffers; further aliases may
+reduce storage. It omits gradients, encoder/model/optimizer state, backward
+tape, temporary projections, previous feedback and allocator reservation.
+These are neither observed live bytes nor a prediction of total training
+peak; logical four-edge work is not four-edge unique storage.
 
 For the **assumed** B8/T768/H512 source, one source-shaped tensor is12MiB;
 early+final source views are24MiB together, not another independent12MiB if
