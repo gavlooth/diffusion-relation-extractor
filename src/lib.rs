@@ -12,7 +12,7 @@ pub mod train;
 
 #[cfg(test)]mod test_support;
 #[cfg(test)]mod fusion_drop_tests;
-pub use config::{GuidanceConfig,OntologyConfig,OptimizerConfig,RelationExtractorConfig,SamplingConfig,TextConfig,TrainConfig};
+pub use config::{GuidanceConfig,OntologyConfig,OptimizerConfig,RelationExtractorConfig,TextConfig,TrainConfig};
 pub use extract::{EntityMentions,EntityMentionsFile,ExtractError,Extraction,ExtractionMode,Extractor,SpanInput,StepCheck};
 pub use model::RelationExtractor;
 pub use train::checkpoint_bundle::{Bundle,BundleManifest,TokenizerFiles,load_bundle,save_bundle};

@@ -99,8 +99,7 @@ pub(super) fn cohort(options:&Options, extractor:&Extractor)->Result<(Vec<Produc
         prepared_root:options.prepared_root.clone(), checked_root:PathBuf::new(),
         tokenizer_config:options.bundle.join(TOKENIZER_CONFIG_FILE),
         max_tokens:extractor.config.encoder.max_tokens,documents_per_batch:1,tokens_per_batch:0,
-        workers:6,seed:COHORT_SEED,warm_start_tokens:0,phase1_consolidation_tokens:0,
-        phase2_consolidation_tokens:0,train_indefinitely:false,allocation_recovery:None,
+        workers:6,seed:COHORT_SEED,training_tokens:0,train_indefinitely:false,allocation_recovery:None,
     };
     let per_shard=if options.documents==54 {2}else{8};
     let expected=if options.documents==54 {54}else{216};

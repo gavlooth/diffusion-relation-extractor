@@ -22,7 +22,7 @@ impl FixtureRoot {
             tokenizer_config: Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/dre-text/tests/fixtures/fixture_unigram_4099.json"),
             max_tokens: 8192, documents_per_batch: 7, workers: 3, seed: 20261014,
             tokens_per_batch: 0,
-            warm_start_tokens: 500_000_000, phase1_consolidation_tokens: 100_000_000, phase2_consolidation_tokens: 100_000_000,
+            training_tokens: 100_000_000,
             train_indefinitely: false,
             allocation_recovery: None,
         }
@@ -141,21 +141,21 @@ fn mapped_evidence_duplicates_coalesce_without_losing_raw_spans_alternatives_or_
     root.write("klue", &record.language, "train", &records);
     let mut loader_config = config;
     loader_config.documents_per_batch = 1;
-    loader_config.phase2_consolidation_tokens = 3 * example.tokenized.len() as u64;
+    loader_config.training_tokens = 3 * example.tokenized.len() as u64;
     let mut loader = Loader::new(loader_config.clone(), &ontology).unwrap();
-    assert_eq!(loader.next_batch(2).unwrap()[0].record, records[0]);
+    assert_eq!(loader.next_batch().unwrap()[0].record, records[0]);
     let snapshot = loader.snapshot();
     assert_eq!(snapshot.pending.len(), 2, "restore must exercise cached source references");
     let serialized = serde_json::to_vec(&snapshot).unwrap();
     drop(loader);
     let mut restored = Loader::restore(loader_config, &ontology, serde_json::from_slice(&serialized).unwrap()).unwrap();
     for expected in &records[1..] {
-        let batch = restored.next_batch(2).unwrap();
+        let batch = restored.next_batch().unwrap();
         assert_eq!(batch.len(), 1);
         assert_eq!(&batch[0].record, expected, "pending restore must preserve every original raw evidence span");
         assert_eq!(batch[0].gold, example.gold, "pending gold must be regenerated through prepare_example");
     }
-    assert!(restored.next_batch(2).unwrap().is_empty());
+    assert!(restored.next_batch().unwrap().is_empty());
 }
 
 #[test]
@@ -163,8 +163,16 @@ fn source_semantics_keep_unknown_pairs_unknown_and_exhaustive_pairs_negative() {
     let root = FixtureRoot::new(); let config = root.config();
     let records = native_records(); let ontology = ontology(&records); let map = labels(&ontology);
     let tokenizer = SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
-    let model_config=diffusion_relation_extractor::RelationExtractorConfig::for_tokenizer(
+    let mut model_config=diffusion_relation_extractor::RelationExtractorConfig::for_tokenizer(
         diffusion_relation_extractor::TextConfig::new("unused.model".into(),"0".repeat(64),tokenizer.vocab_size()),ontology.clone());
+    // A source inventory may contain only explicitly rated negatives, with no positive namespace label.
+    for source in records.iter().map(|record|record.source.as_str()).collect::<BTreeSet<_>>() {
+        if !model_config.output_schemas.iter().any(|schema|schema.id==source) {
+            model_config.output_schemas.push(diffusion_relation_extractor::schema_domain::OutputSchemaConfig::new(
+                source.to_owned(),vec![ontology.no_relation.clone()]));
+        }
+    }
+    assert_eq!(model_config.ontology.labels,ontology.labels,"declaring source schemas must not expand the global ontology");
     for record in &records {
         let example = prepare_example(record.clone(), &tokenizer, &map, config.max_tokens).unwrap().unwrap();
         let domain=diffusion_relation_extractor::schema_domain::example_domain(&model_config,&example).unwrap();
@@ -202,21 +210,20 @@ fn resume_discards_prefetch_but_matches_uninterrupted_records_rng_and_counters()
     root.write("sredfm", "de", "train", &copies(&base, 23, "sredfm", "de", "train"));
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    loader.next_batch(1).unwrap();
+    loader.next_batch().unwrap();
     let state: LoaderState = serde_json::from_str(&serde_json::to_string(&loader.snapshot()).unwrap()).unwrap();
     assert!(!state.pending.is_empty(), "resume must cover a nonempty serialized bucketing pool");
     assert_eq!(state.emitted_documents, 7);
     let mut restored = Loader::restore(config, &ontology, state).unwrap();
-    // Cross the automatic warm-start/consolidation boundary, including a partial CPU window.
+    // Cross shard EOFs with a nonempty committed pool and a partial CPU window.
     for _ in 0..20 {
-        assert_eq!(signature(loader.next_batch(1).unwrap()), signature(restored.next_batch(1).unwrap()));
+        assert_eq!(signature(loader.next_batch().unwrap()), signature(restored.next_batch().unwrap()));
         assert_eq!(loader.snapshot(), restored.snapshot());
     }
-    assert_eq!(loader.snapshot().stage, 2);
 }
 
 #[test]
-fn consolidation_token_mixture_and_temperature_language_targets_match() {
+fn current_source_token_mixture_and_temperature_language_targets_match() {
     let root = FixtureRoot::new(); let mut config = root.config(); config.documents_per_batch = 500;
     let mut base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
     let relation = base.relations[0].clone();
@@ -231,7 +238,7 @@ fn consolidation_token_mixture_and_temperature_language_targets_match() {
     }
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config, &ontology).unwrap();
-    let batch = loader.next_batch(2).unwrap();
+    let batch = loader.next_batch().unwrap();
     let total: usize = batch.iter().map(|example| example.tokenized.len()).sum();
     for (source, target) in targets {
         let tokens: usize = batch.iter().filter(|example| example.record.source == source).map(|example| example.tokenized.len()).sum();
@@ -243,7 +250,7 @@ fn consolidation_token_mixture_and_temperature_language_targets_match() {
     for (index, count) in counts.iter().enumerate() { root.write("sredfm", &format!("l{index}"), "train", &copies(&base, *count, "sredfm", &format!("l{index}"), "train")); }
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config, &ontology).unwrap();
-    let batch = loader.next_batch(2).unwrap();
+    let batch = loader.next_batch().unwrap();
     // Independently compute capped n^.3 probabilities by bisection.
     let mut low = 0.0; let mut high = 1.0;
     for _ in 0..100 {
@@ -297,22 +304,22 @@ fn overlong_records_are_skipped_with_reason_and_gold_stops_after_twenty_passes()
     root.write("webred", "en", "train", &copies(&base, 2, "webred", "en", "train"));
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    assert_eq!(loader.next_batch(2).unwrap().len(), 40);
-    assert!(loader.next_batch(2).unwrap().is_empty());
+    assert_eq!(loader.next_batch().unwrap().len(), 40);
+    assert!(loader.next_batch().unwrap().is_empty());
     assert_eq!(loader.snapshot().positions[0].completed_passes, 20);
     config.max_tokens = 1;
     let mut loader = Loader::new(config, &ontology).unwrap();
-    assert!(loader.next_batch(2).unwrap().is_empty());
+    assert!(loader.next_batch().unwrap().is_empty());
     assert_eq!(loader.realized_mix().skipped["over_encoder_max_tokens"], 40);
 }
 
 #[test]
-fn indefinite_phase2_repeats_every_source_and_restores_weighted_draws_past_old_limits() {
+fn indefinite_training_repeats_every_source_and_restores_weighted_draws_past_finite_limits() {
     let root = FixtureRoot::new();
     let mut config = root.config();
     config.train_indefinitely = true;
     config.documents_per_batch = 5;
-    config.phase2_consolidation_tokens = 0;
+    config.training_tokens = 0;
     let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
     for (source, _) in [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)] {
         root.write(source, "ar", "train", &copies(&base, 1, source, "ar", "train"));
@@ -320,142 +327,30 @@ fn indefinite_phase2_repeats_every_source_and_restores_weighted_draws_past_old_l
     root.write("sredfm", "de", "train", &copies(&base, 3, "sredfm", "de", "train"));
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    loader.next_batch(2).unwrap();
+    loader.next_batch().unwrap();
     let saved = loader.snapshot();
     assert!(!saved.pending.is_empty());
     let saved: LoaderState = serde_json::from_slice(&serde_json::to_vec(&saved).unwrap()).unwrap();
     let mut restored = Loader::restore(config, &ontology, saved).unwrap();
     for _ in 0..119 {
-        let expected = loader.next_batch(2).unwrap();
+        let expected = loader.next_batch().unwrap();
         assert_eq!(expected.len(), 5);
-        assert_eq!(signature(expected), signature(restored.next_batch(2).unwrap()));
+        assert_eq!(signature(expected), signature(restored.next_batch().unwrap()));
         assert_eq!(loader.snapshot(), restored.snapshot());
     }
     let state = loader.snapshot();
     assert_eq!(state.emitted_documents, 600);
-    assert!(state.stage_tokens > state.config.phase2_consolidation_tokens);
+    assert!(state.sampled_tokens > state.config.training_tokens);
     assert!(state.positions.iter().all(|position| position.completed_passes > 20 && !position.exhausted));
     for (source, target) in [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)] {
-        let actual: u64 = state.realized.strata.iter().filter(|(key, _)| key.starts_with(&format!("2/2/{source}/"))).map(|(_, count)| count.documents).sum();
+        let actual: u64 = state.realized.strata.iter().filter(|(key, _)| key.starts_with(&format!("{source}/"))).map(|(_, count)| count.documents).sum();
         assert!((actual as f64 / 600.0 - target).abs() < 0.02, "{source}: {actual}");
     }
-    let ar = state.realized.strata["2/2/sredfm/ar"].documents as f64;
-    let de = state.realized.strata["2/2/sredfm/de"].documents as f64;
+    let ar = state.realized.strata["sredfm/ar"].documents as f64;
+    let de = state.realized.strata["sredfm/de"].documents as f64;
     assert!((de / (ar + de) - 3.0_f64.powf(0.3) / (1.0 + 3.0_f64.powf(0.3))).abs() < 0.02);
 }
 
-#[test]
-fn explicit_indefinite_conversion_revives_legacy_exhaustion_without_resetting_progress() {
-    let root = FixtureRoot::new();
-    let mut config = root.config();
-    config.documents_per_batch = 2;
-    let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
-    for source in ["sredfm", "webred"] {
-        root.write(source, "ar", "train", &copies(&base, 1, source, "ar", "train"));
-    }
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
-    let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    while !loader.next_batch(2).unwrap().is_empty() {}
-    let mut legacy = serde_json::to_value(loader.snapshot()).unwrap();
-    for position in legacy["positions"].as_array_mut().unwrap() {
-        position.as_object_mut().unwrap().remove("pass_had_usable_data");
-        position.as_object_mut().unwrap().remove("pass_complete");
-    }
-    let old: LoaderState = serde_json::from_value(legacy).unwrap();
-    assert!(old.positions.iter().all(|position| position.exhausted));
-    assert_eq!(old.emitted_documents, 21);
-    let mut converted = old.clone();
-    converted.continue_indefinitely().unwrap();
-    let mut expected = old.clone();
-    expected.config.train_indefinitely = true;
-    for position in &mut expected.positions {
-        position.exhausted = false;
-        position.pass_complete = true;
-    }
-    assert_eq!(converted, expected, "only the policy and finite exhaustion markers may change");
-    converted.continue_indefinitely().unwrap();
-    assert_eq!(converted, expected, "ordinary indefinite resume must not recapture or reset state");
-    drop(loader);
-    config.train_indefinitely = true;
-    let mut restored = Loader::restore(config, &ontology, converted).unwrap();
-    let batch = restored.next_batch(2).unwrap();
-    assert_eq!(batch.len(), 2);
-    let state = restored.snapshot();
-    assert_eq!(state.phase, 2);
-    assert_eq!(state.stage, 2);
-    assert_eq!(state.phase_documents, old.phase_documents + state.next_sequence - old.next_sequence);
-    assert_eq!(state.emitted_documents, old.emitted_documents + 2);
-    assert!(state.positions.iter().all(|position| position.documents >= old.positions[position.shard_index].documents));
-    for position in &state.positions {
-        assert_eq!(position.completed_passes as u64, position.documents - u64::from(position.line_offset > 0 && !position.pass_complete),
-            "resuming an already-accounted finite EOF must not count that pass twice");
-    }
-}
-
-#[test]
-fn legacy_partial_pass_conversion_preserves_usable_prefix_and_current_cursor() {
-    let root = FixtureRoot::new();
-    let mut config = root.config();
-    config.documents_per_batch = 1;
-    let base = native_records().into_iter().find(|record| record.source == "webred").unwrap();
-    let tokens = fixture_tokens(&config, &base);
-    let mut records = copies(&base, 2, "webred", "en", "train");
-    records[1].relations.clear();
-    root.write("webred", "en", "train", &records);
-    config.phase2_consolidation_tokens = tokens;
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
-    let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    assert_eq!(loader.next_batch(2).unwrap()[0].record, records[0]);
-    let mut legacy = serde_json::to_value(loader.snapshot()).unwrap();
-    legacy["positions"][0].as_object_mut().unwrap().remove("pass_had_usable_data");
-    legacy["positions"][0].as_object_mut().unwrap().remove("pass_complete");
-    let mut saved: LoaderState = serde_json::from_value(legacy).unwrap();
-    let old = saved.clone();
-    assert_eq!(saved.positions[0].line_offset, 1);
-    assert!(saved.pending.is_empty());
-    saved.continue_indefinitely().unwrap();
-    assert_eq!(saved.positions, old.positions);
-    drop(loader);
-    config.train_indefinitely = true;
-    let mut restored = Loader::restore(config, &ontology, saved).unwrap();
-    assert_eq!(restored.snapshot().positions, old.positions);
-    for _ in 0..25 {
-        assert_eq!(restored.next_batch(2).unwrap()[0].record, records[0]);
-    }
-    assert!(restored.snapshot().positions[0].completed_passes > 20);
-    assert!(!restored.snapshot().positions[0].exhausted);
-}
-
-#[test]
-fn indefinite_policy_keeps_phase1_warm_start_and_consolidation_finite() {
-    let root = FixtureRoot::new();
-    let mut config = root.config();
-    config.train_indefinitely = true;
-    config.documents_per_batch = 2;
-    let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
-    let tokens = fixture_tokens(&config, &base);
-    root.write("sredfm", "ar", "train", &copies(&base, 4, "sredfm", "ar", "train"));
-    config.warm_start_tokens = tokens;
-    config.phase1_consolidation_tokens = tokens;
-    config.phase2_consolidation_tokens = tokens;
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
-    let mut loader = Loader::new(config, &ontology).unwrap();
-    let mut phase1_documents = 0;
-    loop {
-        let batch = loader.next_batch(1).unwrap();
-        if batch.is_empty() { break; }
-        phase1_documents += batch.len();
-    }
-    assert_eq!(phase1_documents, 2);
-    let old = loader.snapshot();
-    assert_eq!(old.realized.strata["1/1/sredfm/ar"].documents, 1);
-    assert_eq!(old.realized.strata["1/2/sredfm/ar"].documents, 1);
-    let mut wrong_phase = old.clone();
-    assert!(wrong_phase.continue_indefinitely().is_err());
-    assert_eq!(wrong_phase, old);
-    assert_eq!(loader.next_batch(2).unwrap().len(), 2);
-    assert!(loader.snapshot().phase_tokens > tokens);
-}
 
 #[test]
 fn indefinite_empty_overlong_and_unannotated_corpora_report_no_usable_data() {
@@ -476,13 +371,13 @@ fn indefinite_empty_overlong_and_unannotated_corpora_report_no_usable_data() {
         let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
         if mode == "empty" {
             let error = Loader::new(config, &ontology).err().expect("empty inventory must fail without starting a producer");
-            assert!(error.contains("no usable phase-2 training data"), "{mode}: {error}");
+            assert!(error.contains("no usable training data"), "{mode}: {error}");
             continue;
         }
         let mut loader = Loader::new(config, &ontology).unwrap();
-        let error = loader.next_batch(2).unwrap_err();
-        assert!(error.contains("no usable phase-2 training data"), "{mode}: {error}");
-        assert_eq!(loader.next_batch(2).unwrap_err(), error);
+        let error = loader.next_batch().unwrap_err();
+        assert!(error.contains("no usable training data"), "{mode}: {error}");
+        assert_eq!(loader.next_batch().unwrap_err(), error);
     }
 }
 
@@ -499,18 +394,15 @@ fn indefinite_unusable_shards_are_excluded_without_stopping_usable_sources() {
     root.write("klue", "ko", "train", &unusable);
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    assert_eq!(loader.next_batch(2).unwrap()[0].record.source, "webred");
-    let mut saved = loader.snapshot();
+    assert_eq!(loader.next_batch().unwrap()[0].record.source, "webred");
+    let saved = loader.snapshot();
     let excluded = saved.shards.iter().position(|shard| shard.source == "klue").unwrap();
     assert!(saved.positions[excluded].exhausted);
     assert_eq!(saved.positions[excluded].completed_passes, 1);
     assert_eq!(saved.realized.skipped["no_annotated_candidates_unknown_not_negative"], 2);
-    let unchanged = saved.clone();
-    saved.continue_indefinitely().unwrap();
-    assert_eq!(saved, unchanged, "ordinary resume must not revive unusable full passes");
     let mut restored = Loader::restore(config, &ontology, saved).unwrap();
     for _ in 0..25 {
-        assert_eq!(signature(loader.next_batch(2).unwrap()), signature(restored.next_batch(2).unwrap()));
+        assert_eq!(signature(loader.next_batch().unwrap()), signature(restored.next_batch().unwrap()));
         assert_eq!(loader.snapshot(), restored.snapshot());
     }
     assert_eq!(restored.snapshot().realized.skipped["no_annotated_candidates_unknown_not_negative"], 2);
@@ -536,15 +428,14 @@ fn allocation_recovery_skips_only_training_and_does_not_consume_document_budgets
     recovery.skipped_documents.insert(document_identity(&example), "fixture: isolated document allocation refusal".into());
     fs::write(config.allocation_recovery.as_ref().unwrap(), serde_json::to_vec(&recovery).unwrap()).unwrap();
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    let delivered = loader.next_batch(2).unwrap();
+    let delivered = loader.next_batch().unwrap();
     assert_eq!(delivered.len(), 20);
     assert!(delivered.iter().all(|item| item.record.id == records[1].id));
-    assert!(loader.next_batch(2).unwrap().is_empty());
+    assert!(loader.next_batch().unwrap().is_empty());
     let state = loader.snapshot();
     assert_eq!(state.realized.skipped["allocator_refusal_single_document"], 20);
     assert_eq!(state.emitted_documents, 20);
-    assert_eq!(state.phase_documents, 20);
-    assert_eq!(state.stage_documents, 20);
+    assert_eq!(state.sampled_documents, 20);
     assert_eq!(state.positions[0].documents, 20);
     assert_eq!(fixed_validation(&config, &ontology, 1).unwrap().examples.len(), 1);
 }
@@ -562,7 +453,7 @@ fn allocation_recovery_restores_pending_accounting_and_preserves_full_batch_cove
     root.write("webred", "en", "train", &records);
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    let first = loader.next_batch(2).unwrap();
+    let first = loader.next_batch().unwrap();
     let state = loader.snapshot();
     drop(loader);
     let source = fs::read_to_string(&state.shards[0].path).unwrap();
@@ -577,11 +468,10 @@ fn allocation_recovery_restores_pending_accounting_and_preserves_full_batch_cove
     recovery.skipped_documents.insert(document_identity(&excluded), "fixture: irreducible allocation refusal".into());
     fs::write(config.allocation_recovery.as_ref().unwrap(), serde_json::to_vec(&recovery).unwrap()).unwrap();
     let mut restored = Loader::restore(config, &ontology, state.clone()).unwrap();
-    assert_eq!(restored.snapshot().phase_documents, state.phase_documents - pending_count);
-    assert_eq!(restored.snapshot().stage_documents, state.stage_documents - pending_count);
+    assert_eq!(restored.snapshot().sampled_documents, state.sampled_documents - pending_count);
     assert_eq!(restored.snapshot().positions[0].documents, state.positions[0].documents - pending_count);
     assert_eq!(restored.realized_mix().skipped["allocator_refusal_single_document"], pending_count);
-    let examples = restored.next_batch(2).unwrap();
+    let examples = restored.next_batch().unwrap();
     assert!(examples.iter().all(|example| example.record.id != record.id));
     let limits = MicrobatchLimits {row_tokens:512,row_slots:2048,max_padded_tokens:8192,max_padded_slots:8192,length_bucket:32,max_document_tokens:8192};
     let lengths: Vec<_> = first.iter().map(|example| example.tokenized.len()).collect();
@@ -611,8 +501,8 @@ fn multiple_labels_and_multiple_evidence_annotations_are_never_dropped() {
     assert!(labels.len() >= 2);
     root.write("sredfm", "ar", "train", &copies(&record, 1, "sredfm", "ar", "train"));
     let mut config = config; config.documents_per_batch = 1;
-    let mut loader = Loader::new(config, &ontology).unwrap(); loader.next_batch(2).unwrap();
-    let counts = &loader.realized_mix().strata["2/2/sredfm/ar"];
+    let mut loader = Loader::new(config, &ontology).unwrap(); loader.next_batch().unwrap();
+    let counts = &loader.realized_mix().strata["sredfm/ar"];
     assert_eq!(counts.multilabel_documents, 1);
     assert!(counts.multilabel_pairs >= 1);
 }
@@ -702,122 +592,103 @@ fn fixture_tokens(config: &LoaderConfig, record: &Record) -> u64 {
 }
 
 #[test]
-fn measured_curriculum_budgets_resume_and_reach_all_sources_before_phase_two() {
+fn current_token_budget_resumes_exactly_and_reaches_every_source() {
     let root = FixtureRoot::new(); let mut config = root.config();
     let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
     let tokens = fixture_tokens(&config, &base);
     for (source, language, count) in [("sredfm", "ar", 100), ("redfm", "de", 20), ("redocred", "en", 20), ("klue", "ko", 20), ("webred", "en", 20)] {
         root.write(source, language, "train", &copies(&base, count, source, language, "train"));
     }
-    config.warm_start_tokens = 50 * tokens;
-    config.phase1_consolidation_tokens = 10 * tokens;
-    config.phase2_consolidation_tokens = 7 * tokens;
+    config.training_tokens = 60 * tokens;
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    let mut phase1 = loader.next_batch(1).unwrap();
+    let mut documents = loader.next_batch().unwrap();
     let snapshot = loader.snapshot();
+    assert_eq!(snapshot.version, 3);
     assert!(!snapshot.pending.is_empty());
-    let mut changed = config.clone(); changed.phase2_consolidation_tokens += 1;
+    let mut changed = config.clone(); changed.training_tokens += 1;
     assert!(Loader::restore(changed, &ontology, snapshot.clone()).is_err());
     let state: LoaderState = serde_json::from_slice(&serde_json::to_vec(&snapshot).unwrap()).unwrap();
     let mut restored = Loader::restore(config, &ontology, state).unwrap();
     loop {
-        let batch = loader.next_batch(1).unwrap();
-        assert_eq!(signature(batch.clone()), signature(restored.next_batch(1).unwrap()));
+        let batch = loader.next_batch().unwrap();
+        assert_eq!(signature(batch.clone()), signature(restored.next_batch().unwrap()));
         assert_eq!(loader.snapshot(), restored.snapshot());
         if batch.is_empty() { break; }
-        phase1.extend(batch);
+        documents.extend(batch);
     }
-    assert_eq!(phase1.len(), 60);
-    assert!(phase1[..50].iter().all(|example| example.record.source == "sredfm"));
-    assert_eq!(phase1[..50].iter().map(|example| &example.record.id).collect::<BTreeSet<_>>().len(), 50);
-    assert_eq!(phase1[50..].iter().map(|example| example.record.source.as_str()).collect::<BTreeSet<_>>(), BTreeSet::from(["sredfm", "redfm", "redocred", "klue", "webred"]));
+    assert_eq!(documents.len(), 60);
+    assert_eq!(documents.iter().map(|example| example.record.source.as_str()).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["sredfm", "redfm", "redocred", "klue", "webred"]));
     let snapshot = loader.snapshot();
-    assert_eq!(snapshot.phase_tokens, 60 * tokens);
-    assert_eq!(snapshot.stage_tokens, 10 * tokens);
-    assert_eq!(snapshot.realized.strata["1/1/sredfm/ar"].tokens, 50 * tokens);
-    assert_eq!(snapshot.realized.strata.iter().filter(|(key, _)| key.starts_with("1/2/")).map(|(_, count)| count.tokens).sum::<u64>(), 10 * tokens);
-    let phase2 = loader.next_batch(2).unwrap();
-    assert_eq!(phase2.len(), 7);
-    assert!(loader.next_batch(2).unwrap().is_empty());
-    let snapshot = loader.snapshot();
-    assert_eq!(snapshot.phase_tokens, 7 * tokens);
-    assert_eq!(snapshot.stage_tokens, 7 * tokens);
-    assert_eq!(snapshot.emitted_documents, 67);
-    assert_eq!(snapshot.realized.strata.iter().filter(|(key, _)| key.starts_with("2/2/")).map(|(_, count)| count.tokens).sum::<u64>(), 7 * tokens);
+    assert_eq!(snapshot.sampled_tokens, 60 * tokens);
+    assert_eq!(snapshot.sampled_documents, 60);
+    assert_eq!(snapshot.emitted_documents, 60);
+    assert_eq!(snapshot.realized.strata.values().map(|count| count.tokens).sum::<u64>(), 60 * tokens);
 }
 
 #[test]
-fn exhausted_source_budget_transfer_uses_the_current_training_phase_budget() {
+fn exhausted_source_quota_transfers_against_the_current_token_budget() {
     let root = FixtureRoot::new(); let mut config = root.config();
     let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
     let tokens = fixture_tokens(&config, &base);
     root.write("sredfm", "ar", "train", &copies(&base, 300, "sredfm", "ar", "train"));
     root.write("redfm", "de", "train", &copies(&base, 1, "redfm", "de", "train"));
     root.write("redocred", "en", "train", &copies(&base, 20, "redocred", "en", "train"));
-    config.warm_start_tokens = 0;
-    config.phase1_consolidation_tokens = 100 * tokens;
-    config.phase2_consolidation_tokens = 200 * tokens;
+    config.training_tokens = 200 * tokens;
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config, &ontology).unwrap();
-    for (phase, expected) in [(1, [("sredfm", 60u64), ("redfm", 20), ("redocred", 20)]), (2, [("sredfm", 140), ("redfm", 20), ("redocred", 40)])] {
-        while !loader.next_batch(phase).unwrap().is_empty() {}
-        for (source, target) in expected {
-            let actual: u64 = loader.realized_mix().strata.iter().filter(|(key, _)| key.starts_with(&format!("{phase}/2/{source}/"))).map(|(_, count)| count.documents).sum();
-            assert!(actual.abs_diff(target) <= 1, "phase {phase} {source}: {actual} documents, target {target}");
-        }
+    while !loader.next_batch().unwrap().is_empty() {}
+    for (source, target) in [("sredfm", 140u64), ("redfm", 20), ("redocred", 40)] {
+        let actual: u64 = loader.realized_mix().strata.iter().filter(|(key, _)| key.starts_with(&format!("{source}/")))
+            .map(|(_, count)| count.documents).sum();
+        assert!(actual.abs_diff(target) <= 1, "{source}: {actual} documents, target {target}");
     }
-    assert!(!loader.realized_mix().strata.keys().any(|key| key.starts_with("1/1/")));
 }
 
 #[test]
-fn zero_token_budgets_skip_stages_without_drawing_or_dividing_by_zero() {
+fn zero_token_budget_ends_without_drawing_or_dividing_by_zero() {
     let root = FixtureRoot::new(); let mut config = root.config();
     let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
     root.write("sredfm", "ar", "train", &copies(&base, 2, "sredfm", "ar", "train"));
-    config.warm_start_tokens = 0; config.phase1_consolidation_tokens = 0; config.phase2_consolidation_tokens = 0;
+    config.training_tokens = 0;
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config, &ontology).unwrap();
-    assert!(loader.next_batch(1).unwrap().is_empty());
-    assert!(loader.next_batch(2).unwrap().is_empty());
+    assert!(loader.next_batch().unwrap().is_empty());
+    assert!(loader.next_batch().unwrap().is_empty());
     let state = loader.snapshot();
-    assert_eq!(state.phase_tokens, 0);
-    assert_eq!(state.stage_tokens, 0);
+    assert_eq!(state.sampled_tokens, 0);
+    assert_eq!(state.sampled_documents, 0);
     assert_eq!(state.emitted_tokens, 0);
     assert_eq!(state.next_sequence, 0);
+    assert_eq!(state.rng_state, state.config.seed);
     assert!(state.realized.strata.is_empty());
 }
 
 #[test]
-fn token_budget_boundaries_keep_whole_documents_without_truncation() {
+fn token_budget_boundary_keeps_the_last_whole_document() {
     let root = FixtureRoot::new(); let mut config = root.config();
     let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
     let tokens = fixture_tokens(&config, &base); assert!(tokens > 1);
     root.write("sredfm", "ar", "train", &copies(&base, 20, "sredfm", "ar", "train"));
-    config.warm_start_tokens = 2 * tokens + 1;
-    config.phase1_consolidation_tokens = tokens + 1;
-    config.phase2_consolidation_tokens = 1;
+    config.training_tokens = 2 * tokens + 1;
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config, &ontology).unwrap();
-    let phase1 = loader.next_batch(1).unwrap();
-    assert_eq!(phase1.len(), 5);
-    assert!(phase1.iter().all(|example| example.record.text == base.text && example.tokenized.len() as u64 == tokens));
-    assert!(loader.next_batch(1).unwrap().is_empty());
-    assert_eq!(loader.realized_mix().strata["1/1/sredfm/ar"].documents, 3);
-    assert_eq!(loader.realized_mix().strata["1/2/sredfm/ar"].documents, 2);
-    assert_eq!(loader.next_batch(2).unwrap().len(), 1);
-    assert!(loader.next_batch(2).unwrap().is_empty());
+    let documents = loader.next_batch().unwrap();
+    assert_eq!(documents.len(), 3);
+    assert!(documents.iter().all(|example| example.record.text == base.text && example.tokenized.len() as u64 == tokens));
+    assert!(loader.next_batch().unwrap().is_empty());
+    assert_eq!(loader.realized_mix().strata["sredfm/ar"].documents, 3);
+    assert_eq!(loader.snapshot().sampled_tokens, 3 * tokens);
 }
 
 #[test]
-fn curriculum_token_budget_fields_are_explicit_checkpoint_configuration() {
+fn current_token_budget_is_explicit_checkpoint_configuration() {
     let root = FixtureRoot::new(); let config = root.config();
     let value = serde_json::to_value(&config).unwrap();
-    for field in ["warm_start_tokens", "phase1_consolidation_tokens", "phase2_consolidation_tokens"] {
-        let mut missing = value.clone();
-        missing.as_object_mut().unwrap().remove(field);
-        assert!(serde_json::from_value::<LoaderConfig>(missing).is_err(), "missing {field} must not silently choose a new budget");
-    }
+    let mut missing = value.clone();
+    missing.as_object_mut().unwrap().remove("training_tokens");
+    assert!(serde_json::from_value::<LoaderConfig>(missing).is_err());
     assert_eq!(serde_json::from_value::<LoaderConfig>(value).unwrap(), config);
 }
 
@@ -829,11 +700,11 @@ fn token_batches_fill_whole_documents_ignore_document_count_and_resume_exactly()
     let tokens = fixture_tokens(&config, &base);
     config.documents_per_batch = 2;
     config.tokens_per_batch = (5 * tokens + tokens / 2) as usize;
-    config.phase2_consolidation_tokens = 23 * tokens;
+    config.training_tokens = 23 * tokens;
     root.write("sredfm", "ar", "train", &copies(&base, 40, "sredfm", "ar", "train"));
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
-    let first = loader.next_batch(2).unwrap();
+    let first = loader.next_batch().unwrap();
     assert_eq!(first.len(), 5, "token batching must not retain the old document-count ceiling");
     assert!(first.iter().all(|example|example.record.text == base.text && example.tokenized.len() as u64 == tokens));
     let snapshot = loader.snapshot();
@@ -844,8 +715,8 @@ fn token_batches_fill_whole_documents_ignore_document_count_and_resume_exactly()
     let mut restored = Loader::restore(config.clone(), &ontology, snapshot).unwrap();
     let mut documents = first.len();
     loop {
-        let batch = loader.next_batch(2).unwrap();
-        assert_eq!(signature(batch.clone()),signature(restored.next_batch(2).unwrap()));
+        let batch = loader.next_batch().unwrap();
+        assert_eq!(signature(batch.clone()),signature(restored.next_batch().unwrap()));
         assert_eq!(loader.snapshot(),restored.snapshot());
         if batch.is_empty() { break; }
         let used: usize = batch.iter().map(|example|example.tokenized.len()).sum();
@@ -868,17 +739,17 @@ fn smaller_token_batches_drain_oversized_restored_pool_without_loss_or_duplicati
     config.tokens_per_batch = 16 * tokens;
     let old_capacity = (config.documents_per_batch * 16).max(config.tokens_per_batch / 16);
     let records = copies(&base, old_capacity + 7, "sredfm", "ar", "train");
-    config.phase2_consolidation_tokens = (records.len() * tokens) as u64;
+    config.training_tokens = (records.len() * tokens) as u64;
     root.write("sredfm", "ar", "train", &records);
     let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
     let mut loader = Loader::new(config, &ontology).unwrap();
-    let first = loader.next_batch(2).unwrap();
+    let first = loader.next_batch().unwrap();
     assert_eq!(first.len(), 16);
     let mut snapshot = loader.snapshot();
     drop(loader);
     assert_eq!(snapshot.next_sequence as usize, old_capacity, "leave unread records beyond the saved pool");
 
-    // apply_phase2_restart preserves pending entries while replacing this field.
+    // Preserve pending entries while explicitly lowering the batch target.
     snapshot.config.tokens_per_batch = 2 * tokens;
     let smaller_config = snapshot.config.clone();
     let capacity = (smaller_config.documents_per_batch * 16).max(smaller_config.tokens_per_batch / 16);
@@ -890,14 +761,14 @@ fn smaller_token_batches_drain_oversized_restored_pool_without_loss_or_duplicati
     let mut resumed_refill = false;
     loop {
         let before = restored.snapshot();
-        let batch = restored.next_batch(2).unwrap();
+        let batch = restored.next_batch().unwrap();
         let after = restored.snapshot();
         if before.pending.len() >= capacity {
             drained_oversized_pool = true;
             assert_eq!(after.positions, before.positions, "draining must not consume more shard input");
             assert_eq!(after.rng_state, before.rng_state, "draining must not draw new samples");
             assert_eq!(after.next_sequence, before.next_sequence);
-            assert_eq!(after.phase_tokens, before.phase_tokens);
+            assert_eq!(after.sampled_tokens, before.sampled_tokens);
             assert_eq!(after.pending.len() + batch.len(), before.pending.len(), "keep every saved pending entry");
         }
         resumed_refill |= after.next_sequence > before.next_sequence;
@@ -919,7 +790,7 @@ fn smaller_token_batches_drain_oversized_restored_pool_without_loss_or_duplicati
 
 
 #[test]
-fn exp004_phase2_retains_exhaustive_single_mention_documents() {
+fn triplet_training_retains_exhaustive_single_mention_documents() {
     let root=FixtureRoot::new();
     let records=native_records();
     let ontology=ontology(&records);
@@ -929,8 +800,8 @@ fn exp004_phase2_retains_exhaustive_single_mention_documents() {
     let language=record.language.clone();
     root.write("redocred",&language,"train",&copies(&record,3,"redocred",&language,"train"));
     let mut loader=Loader::new(root.config(),&ontology).unwrap();
-    let examples=loader.next_batch(2).unwrap();
-    assert!(!examples.is_empty(),"all-mention supervision must retain exhaustive documents without entity pairs");
+    let examples=loader.next_batch().unwrap();
+    assert!(!examples.is_empty(),"EMPTY supervision must retain exhaustive documents without entity pairs");
     assert!(examples.iter().all(|example|example.entities.len()==1 && example.candidate_pairs.is_empty() && example.gold.is_empty()));
     assert_eq!(loader.realized_mix().skipped.get("no_annotated_candidates_unknown_not_negative"),None);
 }

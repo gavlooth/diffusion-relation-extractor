@@ -24,7 +24,6 @@ use super::production_recovery::{RecoveryJournal, document_identity};
 
 pub type Result<T, E = String> = std::result::Result<T, E>;
 const SOURCES: [(&str, f64); 5] = [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)];
-const WARM_DOCUMENTS: u64 = 3_000_000;
 
 #[derive(Debug, Clone)]
 pub struct ProductionExample {
@@ -40,6 +39,7 @@ pub struct ProductionExample {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct LoaderConfig {
     /// The `prepared/` directory, not the relation corpus parent.
     pub prepared_root: PathBuf,
@@ -53,13 +53,9 @@ pub struct LoaderConfig {
     pub tokens_per_batch: usize,
     pub workers: usize,
     pub seed: u64,
-    /// Phase-1 unique silver warm-start token budget; zero explicitly skips this stage.
-    pub warm_start_tokens: u64,
-    /// Phase-1 all-source consolidation token budget, separate from the warm-start.
-    pub phase1_consolidation_tokens: u64,
-    /// Phase-2 all-source consolidation token budget; no second silver warm-start.
-    pub phase2_consolidation_tokens: u64,
-    /// Repeat all phase-2 sources without a token or pass endpoint; phase 1 remains finite.
+    /// Whole-source-token budget; the final document is never truncated to fit it.
+    pub training_tokens: u64,
+    /// Repeat usable sources without a token or pass endpoint.
     #[serde(default)]
     pub train_indefinitely: bool,
     /// Durable allocation-recovery sidecar; known irreducible inputs are excluded like overlength inputs.
@@ -88,11 +84,9 @@ pub struct ShardPosition {
     pub documents: u64,
     pub tokens: u64,
     pub exhausted: bool,
-    /// None preserves an unknown partial-pass prefix in historical checkpoints.
-    #[serde(default)]
-    pub pass_had_usable_data: Option<bool>,
-    /// EOF has already contributed to completed_passes, even if a finite pass cap stopped here.
-    #[serde(default)]
+    /// Whether the current pass has produced any usable training document.
+    pub pass_had_usable_data: bool,
+    /// EOF has already contributed to completed_passes.
     pub pass_complete: bool,
 }
 
@@ -107,34 +101,27 @@ pub struct MixCount {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RealizedMix {
-    /// Keys `phase/stage/source/language`; licence remains in each unchanged Record.
+    /// Keys `source/language`; licence remains in each unchanged Record.
     pub strata: BTreeMap<String, MixCount>,
     /// Explicit reasons, rather than silently truncating or repairing annotations.
     pub skipped: BTreeMap<String, u64>,
     /// Small fixtures/subsets can make the 15% language ceiling mathematically infeasible.
     pub language_cap_infeasible: bool,
-    /// Selected unique silver quotas and unavailable budget, before overlength/empty skips.
-    pub warm_quotas: BTreeMap<String, u64>,
-    pub warm_document_shortfall: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct LoaderState {
     pub version: u32,
     pub config: LoaderConfig,
     pub labels: Vec<String>,
     pub shards: Vec<Shard>,
-    /// Training phase: 0 before first batch, 1 baseline, 2 denoiser.
-    pub phase: u8,
-    /// Mixture stage: 1 unique silver warm-start, 2 consolidation.
-    pub stage: u8,
     pub positions: Vec<ShardPosition>,
     /// Explicit SplitMix64 state; not a non-serializable thread-local RNG.
     pub rng_state: u64,
-    pub phase_documents: u64,
-    pub phase_tokens: u64,
-    pub stage_documents: u64,
-    pub stage_tokens: u64,
+    /// Includes source draws retained in the pending bucket.
+    pub sampled_documents: u64,
+    pub sampled_tokens: u64,
     pub realized: RealizedMix,
     /// Bucket members are immutable source references, not duplicated JSON/text/token arrays.
     pub pending: Vec<BufferedPosition>,
@@ -145,32 +132,12 @@ pub struct LoaderState {
     pub allocation_recovery: RecoveryJournal,
 }
 
-impl LoaderState {
-    /// Explicitly continue the current trained phase-2 stream without resetting committed draws.
-    /// Ordinary indefinite resumes must retain genuinely unusable shard exhaustion.
-    pub fn continue_indefinitely(&mut self) -> Result<()> {
-        if self.phase != 2 || self.stage != 2 {
-            return Err("indefinite continuation requires a current phase-2 consolidation checkpoint".into());
-        }
-        if self.config.train_indefinitely { return Ok(()); }
-        self.config.train_indefinitely = true;
-        for position in &mut self.positions {
-            if position.exhausted {
-                // Finite checkpoints stopped after accounting for EOF, with the cursor retained.
-                position.pass_complete = true;
-                position.exhausted = false;
-            }
-        }
-        Ok(())
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
 pub struct BufferedPosition {
     pub shard_index: usize,
     pub byte_offset: u64,
-    pub phase: u8,
-    pub stage: u8,
     pub sequence: u64,
 }
 
@@ -447,12 +414,10 @@ type BatchMessage = Result<(Vec<ProductionExample>, LoaderState)>;
 /// Only delivered batch snapshots become visible to the training/checkpoint caller.
 pub struct Loader {
     state: LoaderState,
-    ontology: OntologyConfig,
     core: Option<LoaderCore>,
     receiver: Option<mpsc::Receiver<BatchMessage>>,
     handle: Option<JoinHandle<()>>,
     cancelled: Option<Arc<AtomicBool>>,
-    active_phase: Option<u8>,
     exhausted: bool,
     failure: Option<String>,
 }
@@ -461,39 +426,33 @@ impl Loader {
     pub fn discover(config: &LoaderConfig) -> Result<Vec<String>> { LoaderCore::discover(config) }
 
     pub fn new(config: LoaderConfig, ontology: &OntologyConfig) -> Result<Self> {
-        Self::from_core(LoaderCore::new(config, ontology)?, ontology)
+        Ok(Self::from_core(LoaderCore::new(config, ontology)?))
     }
 
     pub fn restore(config: LoaderConfig, ontology: &OntologyConfig, state: LoaderState) -> Result<Self> {
-        Self::from_core(LoaderCore::restore(config, ontology, state)?, ontology)
+        Ok(Self::from_core(LoaderCore::restore(config, ontology, state)?))
     }
 
-    fn from_core(core: LoaderCore, ontology: &OntologyConfig) -> Result<Self> {
+    fn from_core(core: LoaderCore) -> Self {
         let state = core.snapshot();
-        Ok(Self { state, ontology: ontology.clone(), core: Some(core), receiver: None, handle: None, cancelled: None, active_phase: None, exhausted: false, failure: None })
+        Self { state, core: Some(core), receiver: None, handle: None, cancelled: None, exhausted: false, failure: None }
     }
 
     pub fn snapshot(&self) -> LoaderState { self.state.clone() }
     pub fn realized_mix(&self) -> &RealizedMix { &self.state.realized }
     pub fn allocation_recovery(&self) -> &RecoveryJournal { &self.state.allocation_recovery }
 
-    pub(crate) fn merge_allocation_recovery(&mut self,journal:RecoveryJournal)->Result<()> {
-        self.state.allocation_recovery.merge(journal)
-    }
 
-    pub fn next_batch(&mut self, phase: u8) -> Result<Vec<ProductionExample>> {
+    pub fn next_batch(&mut self) -> Result<Vec<ProductionExample>> {
         if let Some(error) = &self.failure { return Err(error.clone()); }
-        if !(1..=2).contains(&phase) { return Err("training phase must be 1 or 2".into()); }
-        if self.active_phase != Some(phase) {
-            self.stop_producer();
-            let mut core = if let Some(core) = self.core.take() { core } else {
-                LoaderCore::restore(self.state.config.clone(), &self.ontology, self.state.clone())?
-            };
+        if self.exhausted { return Ok(Vec::new()); }
+        if self.receiver.is_none() {
+            let mut core = self.core.take().ok_or("missing loader producer state")?;
             let cancelled = Arc::clone(&core.cancelled);
             let (sender, receiver) = mpsc::sync_channel(1);
             let handle = thread::spawn(move || loop {
                 if core.cancelled.load(Ordering::Relaxed) { return; }
-                let result = core.next_batch(phase);
+                let result = core.next_batch();
                 let finished = match &result { Ok(batch) => batch.is_empty(), Err(_) => true };
                 let message = result.map(|batch| (batch, core.snapshot()));
                 if sender.send(message).is_err() || finished { return; }
@@ -501,10 +460,7 @@ impl Loader {
             self.receiver = Some(receiver);
             self.handle = Some(handle);
             self.cancelled = Some(cancelled);
-            self.active_phase = Some(phase);
-            self.exhausted = false;
         }
-        if self.exhausted { return Ok(Vec::new()); }
         let message = self.receiver.as_ref().ok_or("missing loader producer")?.recv().map_err(|_| "loader producer stopped before result")?;
         match message {
             Ok((batch, mut state)) => {
@@ -534,7 +490,6 @@ struct LoaderCore {
     readers: Vec<BufReader<File>>,
     queues: Vec<VecDeque<Pending>>,
     pool: TokenizerPool,
-    warm_quotas: Vec<f64>,
     language_weights: Vec<f64>,
     failed: bool,
     bucket: Vec<BufferedExample>,
@@ -553,10 +508,12 @@ impl LoaderCore {
         check_config(&config)?;
         let shards = cached_inventory(&config)?.0;
         if shards.is_empty() {
-            return Err(if config.train_indefinitely { "no usable phase-2 training data: no nonempty prepared training shards" } else { "no prepared training shards" }.into());
+            return Err(if config.train_indefinitely { "no usable training data: no nonempty prepared training shards" } else { "no prepared training shards" }.into());
         }
         let positions = (0..shards.len()).map(|shard_index| ShardPosition { shard_index, ..Default::default() }).collect();
-        let state = LoaderState { version: 2, rng_state: config.seed, config, labels: ontology.labels.clone(), shards, positions, phase: 0, stage: 0, phase_documents: 0, phase_tokens: 0, stage_documents: 0, stage_tokens: 0, realized: RealizedMix::default(), pending: Vec::new(), next_sequence: 0, emitted_documents: 0, emitted_tokens: 0, allocation_recovery:RecoveryJournal::default() };
+        let state = LoaderState { version: 3, rng_state: config.seed, config, labels: ontology.labels.clone(), shards, positions,
+            sampled_documents: 0, sampled_tokens: 0, realized: RealizedMix::default(), pending: Vec::new(),
+            next_sequence: 0, emitted_documents: 0, emitted_tokens: 0, allocation_recovery: RecoveryJournal::default() };
         Self::restore_state(state, ontology)
     }
 
@@ -567,17 +524,12 @@ impl LoaderCore {
 
     fn restore_state(mut state: LoaderState, ontology: &OntologyConfig) -> Result<Self> {
         check_config(&state.config)?;
-        if state.version != 2 || state.labels != ontology.labels || state.positions.len() != state.shards.len() || state.phase > 2 || state.stage > 2 {
+        if state.version != 3 || state.labels != ontology.labels || state.positions.len() != state.shards.len() {
             return Err("incompatible loader checkpoint/ontology".into());
         }
         if cached_inventory(&state.config)?.0 != state.shards { return Err("prepared shard checksums differ from checkpoint".into()); }
         let recovered = RecoveryJournal::read(state.config.allocation_recovery.as_deref())?;
         state.allocation_recovery.merge(recovered)?;
-        for position in &mut state.positions {
-            if position.line_offset == 0 && !position.pass_complete {
-                position.pass_had_usable_data = Some(false);
-            }
-        }
         let mut readers = Vec::new();
         for (i, (shard, position)) in state.shards.iter().zip(&state.positions).enumerate() {
             if position.shard_index != i || position.byte_offset > shard.bytes || position.line_offset > shard.records {
@@ -589,40 +541,19 @@ impl LoaderCore {
             reader.seek(SeekFrom::Start(position.byte_offset)).map_err(|e| e.to_string())?;
             readers.push(reader);
         }
-        let mut warm_quotas = vec![0.0; state.shards.len()];
         let mut language_weights = vec![0.0; state.shards.len()];
         for (source, _) in SOURCES {
             let indices: Vec<_> = state.shards.iter().enumerate().filter(|(_, shard)| shard.source == source).map(|(i, _)| i).collect();
             if indices.is_empty() { continue; }
             let capacities: Vec<_> = indices.iter().map(|&i| state.shards[i].records as f64).collect();
-            let total: f64 = capacities.iter().sum();
             let silver = source == "sredfm";
             let capped = silver && indices.len() >= 7;
             if silver && !capped { state.realized.language_cap_infeasible = true; }
-            let weights = temperature_quotas(&capacities, 1.0, if capped { 0.15 } else { 1.0 }, false);
-            let budget = total.min(WARM_DOCUMENTS as f64);
-            let cap = if capped { 0.15 } else { 1.0 };
-            let mut quotas = temperature_quotas(&capacities, budget, cap, true);
-            // Largest remainders preserve the exact attainable unique-document budget.
-            let mut order: Vec<_> = (0..quotas.len()).collect();
-            order.sort_unstable_by(|&a, &b| quotas[b].fract().total_cmp(&quotas[a].fract()).then(a.cmp(&b)));
-            let limits: Vec<_> = capacities.iter().map(|&available| available.min((budget * cap).floor()) as u64).collect();
-            let target = (budget as u64).min(limits.iter().sum());
-            let mut remaining = target.saturating_sub(quotas.iter().map(|quota| quota.floor() as u64).sum());
-            for quota in &mut quotas { *quota = quota.floor(); }
-            for index in order {
-                if remaining > 0 && quotas[index] < limits[index] as f64 {
-                    quotas[index] += 1.0;
-                    remaining -= 1;
-                }
-            }
+            let weights = temperature_weights(&capacities, if capped { 0.15 } else { 1.0 });
             for (j, &index) in indices.iter().enumerate() {
                 language_weights[index] = weights[j];
-                if silver { warm_quotas[index] = quotas[j]; }
             }
         }
-        state.realized.warm_quotas = state.shards.iter().enumerate().filter(|(_, shard)| shard.source == "sredfm").map(|(i, shard)| (shard.language.clone(), warm_quotas[i].floor() as u64)).collect();
-        state.realized.warm_document_shortfall = WARM_DOCUMENTS.saturating_sub(state.realized.warm_quotas.values().sum());
         let queues = (0..state.shards.len()).map(|_| VecDeque::new()).collect();
         let pool = TokenizerPool::new(&state.config, ontology)?;
         let mut bucket = Vec::with_capacity(state.config.documents_per_batch * 16);
@@ -652,21 +583,15 @@ impl LoaderCore {
                     continue;
                 }
                 let tokens = item.example.tokenized.len() as u64;
-                if item.position.phase == state.phase {
-                    state.phase_documents = state.phase_documents.checked_sub(1).ok_or("invalid pending phase document count")?;
-                    state.phase_tokens = state.phase_tokens.checked_sub(tokens).ok_or("invalid pending phase token count")?;
-                }
-                if item.position.phase == state.phase && item.position.stage == state.stage {
-                    let position = &mut state.positions[item.position.shard_index];
-                    position.documents = position.documents.checked_sub(1).ok_or("invalid pending shard document count")?;
-                    position.tokens = position.tokens.checked_sub(tokens).ok_or("invalid pending shard token count")?;
-                    state.stage_documents = state.stage_documents.checked_sub(1).ok_or("invalid pending stage document count")?;
-                    state.stage_tokens = state.stage_tokens.checked_sub(tokens).ok_or("invalid pending stage token count")?;
-                }
+                state.sampled_documents = state.sampled_documents.checked_sub(1).ok_or("invalid pending document count")?;
+                state.sampled_tokens = state.sampled_tokens.checked_sub(tokens).ok_or("invalid pending token count")?;
+                let position = &mut state.positions[item.position.shard_index];
+                position.documents = position.documents.checked_sub(1).ok_or("invalid pending shard document count")?;
+                position.tokens = position.tokens.checked_sub(tokens).ok_or("invalid pending shard token count")?;
             }
             bucket = retained;
         }
-        Ok(Self { state, readers, queues, pool, warm_quotas, language_weights, failed: false, bucket, cancelled: Arc::new(AtomicBool::new(false)) })
+        Ok(Self { state, readers, queues, pool, language_weights, failed: false, bucket, cancelled: Arc::new(AtomicBool::new(false)) })
     }
 
     fn snapshot(&self) -> LoaderState {
@@ -675,15 +600,13 @@ impl LoaderCore {
         state
     }
 
-    /// Baseline phase 1 automatically moves from unique silver warm-start to consolidation.
-    /// Denoiser phase 2 starts fresh consolidation; indefinite continuation preserves that stream.
-    fn next_batch(&mut self, phase: u8) -> Result<Vec<ProductionExample>> {
+    /// Draw from the one current source mixture; preserve committed pending draws on resume.
+    fn next_batch(&mut self) -> Result<Vec<ProductionExample>> {
         if self.failed { return Err("loader stopped after previous input error".into()); }
-        if self.state.phase != phase { self.bucket.clear(); }
         let capacity = (self.state.config.documents_per_batch * 16).max(self.state.config.tokens_per_batch / 16);
         // A deliberate batching restart can lower the target below the saved pool size.
         // Preserve those committed draws and drain them before replenishing the pool.
-        let sampled = self.draw_samples(phase, capacity.saturating_sub(self.bucket.len()));
+        let sampled = self.draw_samples(capacity.saturating_sub(self.bucket.len()));
         let sampled = match sampled {
             Ok(sampled) => sampled,
             Err(error) => { self.failed = true; return Err(error); }
@@ -692,10 +615,8 @@ impl LoaderCore {
         let Some(anchor) = self.bucket.iter().min_by_key(|item| item.position.sequence) else { return Ok(Vec::new()); };
         let length = anchor.example.tokenized.len().div_ceil(64);
         let candidates = anchor.example.candidate_pairs.len().div_ceil(16);
-        let stage = anchor.position.stage;
         // Anchor the oldest draw so a short-document tail cannot starve long documents.
         self.bucket.sort_unstable_by_key(|item| (
-            item.position.stage != stage,
             item.example.tokenized.len().div_ceil(64).abs_diff(length),
             item.example.candidate_pairs.len().div_ceil(16).abs_diff(candidates),
             item.position.sequence,
@@ -720,7 +641,7 @@ impl LoaderCore {
             let tokens = example.tokenized.len() as u64;
             self.state.emitted_documents += 1;
             self.state.emitted_tokens += tokens;
-            let key = format!("{}/{}/{}/{}", item.position.phase, item.position.stage, example.record.source, example.record.language);
+            let key = format!("{}/{}", example.record.source, example.record.language);
             let count = self.state.realized.strata.entry(key).or_default();
             count.documents += 1;
             count.tokens += tokens;
@@ -745,75 +666,36 @@ impl LoaderCore {
         Ok(batch)
     }
 
-    fn reset_stage(&mut self, stage: u8) -> Result<()> {
-        for (i, position) in self.state.positions.iter_mut().enumerate() {
-            *position = ShardPosition { shard_index: i, pass_had_usable_data: Some(false), ..Default::default() };
-            self.readers[i].seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
-            self.queues[i].clear();
-        }
-        self.state.stage = stage;
-        self.state.stage_documents = 0;
-        self.state.stage_tokens = 0;
-        Ok(())
-    }
-
-    fn consolidation_tokens(&self) -> u64 {
-        if self.state.phase == 1 {
-            self.state.config.phase1_consolidation_tokens
-        } else {
-            self.state.config.phase2_consolidation_tokens
-        }
-    }
-
-    fn indefinite_phase2(&self) -> bool {
-        self.state.phase == 2 && self.state.config.train_indefinitely
-    }
-
-    fn draw_samples(&mut self, phase: u8, limit: usize) -> Result<Vec<BufferedExample>> {
-        if !(1..=2).contains(&phase) { return Err("training phase must be 1 (baseline) or 2 (denoiser)".into()); }
-        if phase != self.state.phase {
-            if self.state.phase != 0 && !(self.state.phase == 1 && phase == 2) { return Err("cannot move data loader backwards between phases".into()); }
-            self.state.phase = phase;
-            self.state.phase_documents = 0;
-            self.state.phase_tokens = 0;
-            self.reset_stage(if phase == 1 { 1 } else { 2 })?;
-        }
+    fn draw_samples(&mut self, limit: usize) -> Result<Vec<BufferedExample>> {
         let mut batch = Vec::with_capacity(limit);
         while batch.len() < limit {
             if self.cancelled.load(Ordering::Relaxed) { return Err("loader producer cancelled".into()); }
-            if self.state.stage == 1 && (self.state.stage_documents >= WARM_DOCUMENTS || self.state.stage_tokens >= self.state.config.warm_start_tokens) {
-                self.reset_stage(2)?;
-            }
-            if self.state.stage == 2 && !self.indefinite_phase2() && self.state.stage_tokens >= self.consolidation_tokens() { break; }
+            if !self.state.config.train_indefinitely && self.state.sampled_tokens >= self.state.config.training_tokens { break; }
             let Some(index) = self.select_shard() else {
-                if self.state.stage == 1 {
-                    self.reset_stage(2)?;
-                    continue;
-                }
-                if self.indefinite_phase2() {
-                    return Err("no usable phase-2 training data: every shard completed a full pass without usable documents".into());
+                if self.state.config.train_indefinitely {
+                    return Err("no usable training data: every shard completed a full pass without usable documents".into());
                 }
                 break;
             };
             if self.queues[index].is_empty() { self.prefetch(index)?; }
             let Some(pending) = self.queues[index].pop_front() else {
-                let indefinite = self.indefinite_phase2();
+                let indefinite = self.state.config.train_indefinitely;
                 let position = &mut self.state.positions[index];
                 if !position.pass_complete {
                     position.completed_passes = position.completed_passes.saturating_add(1);
                     position.pass_complete = true;
-                    if indefinite && position.pass_had_usable_data == Some(false) {
+                    if indefinite && !position.pass_had_usable_data {
                         position.exhausted = true;
                     }
                 }
-                let max_passes = if self.state.stage == 1 || self.state.shards[index].source == "sredfm" { 1 } else { 20 };
+                let max_passes = if self.state.shards[index].source == "sredfm" { 1 } else { 20 };
                 if !indefinite && position.completed_passes >= max_passes {
                     position.exhausted = true;
                 }
                 if !position.exhausted {
                     position.line_offset = 0;
                     position.byte_offset = 0;
-                    position.pass_had_usable_data = Some(false);
+                    position.pass_had_usable_data = false;
                     position.pass_complete = false;
                     self.readers[index].seek(SeekFrom::Start(0)).map_err(|e| e.to_string())?;
                 }
@@ -831,7 +713,7 @@ impl LoaderCore {
             if example.record.source != self.state.shards[index].source || example.record.language != self.state.shards[index].language || example.record.split != "train" {
                 return Err("record source/language/split does not match training shard".into());
             }
-            if example.candidate_pairs.is_empty() && !(phase==2 && example.record.source=="redocred") {
+            if example.candidate_pairs.is_empty() && example.record.source != "redocred" {
                 *self.state.realized.skipped.entry("no_annotated_candidates_unknown_not_negative".into()).or_default() += 1;
                 continue;
             }
@@ -839,12 +721,10 @@ impl LoaderCore {
             let tokens = example.tokenized.len() as u64;
             self.state.positions[index].documents += 1;
             self.state.positions[index].tokens += tokens;
-            self.state.positions[index].pass_had_usable_data = Some(true);
-            self.state.phase_documents += 1;
-            self.state.phase_tokens += tokens;
-            self.state.stage_documents += 1;
-            self.state.stage_tokens += tokens;
-            let position = BufferedPosition { shard_index: index, byte_offset: start_byte, phase, stage: self.state.stage, sequence: self.state.next_sequence };
+            self.state.positions[index].pass_had_usable_data = true;
+            self.state.sampled_documents += 1;
+            self.state.sampled_tokens += tokens;
+            let position = BufferedPosition { shard_index: index, byte_offset: start_byte, sequence: self.state.next_sequence };
             self.state.next_sequence += 1;
             batch.push(BufferedExample { position, example });
         }
@@ -867,41 +747,35 @@ impl LoaderCore {
         Ok(())
     }
 
-    fn active(&self, i: usize) -> bool {
-        let position = &self.state.positions[i];
-        !position.exhausted && (self.state.stage != 1 || (self.state.shards[i].source == "sredfm" && (position.documents as f64) < self.warm_quotas[i].floor()))
-    }
+    fn active(&self, i: usize) -> bool { !self.state.positions[i].exhausted }
 
     fn select_shard(&mut self) -> Option<usize> {
         let has_source = |source: &str| self.state.shards.iter().enumerate().any(|(i, shard)| shard.source == source && self.active(i));
-        let source = if self.state.stage == 1 {
-            if !has_source("sredfm") { return None; }
-            "sredfm"
+        let missing: f64 = if self.state.config.train_indefinitely {
+            0.0
         } else {
-            let missing: f64 = if self.indefinite_phase2() {
-                0.0
-            } else {
-                SOURCES.iter().filter(|(source, _)| *source != "sredfm" && !has_source(source)).map(|(source, weight)| {
-                    let spent: u64 = self.state.positions.iter().zip(&self.state.shards).filter(|(_, shard)| shard.source == *source).map(|(position, _)| position.tokens).sum();
-                    (weight - spent as f64 / self.consolidation_tokens() as f64).max(0.0)
-                }).sum()
-            };
-            let mut best = f64::INFINITY;
-            let mut selected = None;
-            for (source, weight) in SOURCES {
-                if !has_source(source) { continue; }
-                let tokens: u64 = self.state.positions.iter().zip(&self.state.shards).filter(|(_, shard)| shard.source == source).map(|(position, _)| position.tokens).sum();
-                let score = tokens as f64 / (weight + if source == "sredfm" { missing } else { 0.0 });
-                if score < best { best = score; selected = Some(source); }
-            }
-            selected?
+            SOURCES.iter().filter(|(source, _)| *source != "sredfm" && !has_source(source)).map(|(source, weight)| {
+                let spent: u64 = self.state.positions.iter().zip(&self.state.shards)
+                    .filter(|(_, shard)| shard.source == *source).map(|(position, _)| position.tokens).sum();
+                (weight - spent as f64 / self.state.config.training_tokens as f64).max(0.0)
+            }).sum()
         };
+        let mut best = f64::INFINITY;
+        let mut selected = None;
+        for (source, weight) in SOURCES {
+            if !has_source(source) { continue; }
+            let tokens: u64 = self.state.positions.iter().zip(&self.state.shards)
+                .filter(|(_, shard)| shard.source == source).map(|(position, _)| position.tokens).sum();
+            let score = tokens as f64 / (weight + if source == "sredfm" { missing } else { 0.0 });
+            if score < best { best = score; selected = Some(source); }
+        }
+        let source = selected?;
         self.state.rng_state = self.state.rng_state.wrapping_add(0x9e3779b97f4a7c15);
         let mut selected = None;
         let mut best = (f64::INFINITY, u64::MAX);
         for (index, shard) in self.state.shards.iter().enumerate() {
             if shard.source != source || !self.active(index) { continue; }
-            let weight = if self.state.stage == 1 { self.warm_quotas[index] } else { self.language_weights[index] };
+            let weight = self.language_weights[index];
             let score = (self.state.positions[index].documents as f64 / weight, mix64(self.state.rng_state ^ index as u64));
             if score < best { best = score; selected = Some(index); }
         }
@@ -919,17 +793,17 @@ fn record_allocation_skip(state: &mut LoaderState, example: &ProductionExample) 
     true
 }
 
-/// Water filling at n^0.3, with unavailable unique records and language caps removed first.
-fn temperature_quotas(capacities: &[f64], budget: f64, cap: f64, unique: bool) -> Vec<f64> {
+/// Water filling at n^0.3, retaining the current source-specific language ceiling.
+fn temperature_weights(capacities: &[f64], cap: f64) -> Vec<f64> {
     let mut quotas = vec![0.0; capacities.len()];
     let mut active: Vec<_> = (0..capacities.len()).collect();
-    let mut remaining = budget;
+    let mut remaining = 1.0;
     while !active.is_empty() && remaining > 1e-9 {
         let weight: f64 = active.iter().map(|&i| capacities[i].powf(0.3)).sum();
         let available = remaining;
         let mut saturated = Vec::new();
         for &i in &active {
-            let limit = (budget * cap).min(if unique { capacities[i] } else { f64::INFINITY });
+            let limit = cap;
             let proposed = available * capacities[i].powf(0.3) / weight;
             if proposed >= limit {
                 quotas[i] = limit;

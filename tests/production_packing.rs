@@ -310,10 +310,10 @@ fn exp004_cross_shape_merges_obey_actual_max_axes_and_keep_physical_exceptions()
     assert_query_inventory(&lengths,&queries,&limits,&plans);
     let exception=plans.iter().find(|plan|plan.placement.iter().flatten().any(|&index|index==0)).unwrap();
     assert_eq!(exception.placement,vec![vec![0]]);assert_eq!(exception.slots_per_row,16384);
-    let phase1=plan_microbatches(&[300;4],&[256,1,1,1],&limits).unwrap();
-    assert_eq!(phase1.len(),2,"phase 1 retains separate query shape classes");
-    assert!(phase1.iter().any(|plan|plan.slots_per_row==256&&plan.placement==vec![vec![0]]));
-    assert!(phase1.iter().any(|plan|plan.slots_per_row==1&&plan.placement.len()==3));
+    let shape_classes=plan_microbatches(&[300;4],&[256,1,1,1],&limits).unwrap();
+    assert_eq!(shape_classes.len(),2,"packing retains separate query shape classes");
+    assert!(shape_classes.iter().any(|plan|plan.slots_per_row==256&&plan.placement==vec![vec![0]]));
+    assert!(shape_classes.iter().any(|plan|plan.slots_per_row==1&&plan.placement.len()==3));
 }
 
 #[test]
@@ -348,19 +348,15 @@ fn exp004_padded_batch_rows_are_empty_and_count_against_token_and_query_budgets(
 
 
 #[test]
-fn exp004_dense_8896_provided_queries_survive_the_reduced_physical_budget_cpu() {
-    use dre_relations::{Candidates,DocumentEntities,Entity,GoldRelation,RelationTargets,SlotPlan,TokenSpan};
-    use std::collections::BTreeMap;
+fn dense_8896_latent_queries_survive_reduced_physical_budget_cpu() {
+    use dre_relations::SlotPlan;
+    use std::collections::BTreeSet;
 
-    // Synthetic shape regression, not recovered source documents: match the observed
-    // 8,896-query B16/T512/Q1024 case without inventing its unavailable per-document counts.
+    // Generic planner stress, not recovered documents or the production Q formula:
+    // preserve the 8,896 latent-query B16/T512/Q1024 shape while changing physical grouping.
     let lengths=[350;16];
     let queries=[556;16];
     assert_eq!(queries.iter().sum::<usize>(),8896);
-    let candidates=(0..25).flat_map(|subject|(0..25).filter(move |&object|subject!=object)
-        .map(move |object|(subject,object))).take(556).collect::<Vec<_>>();
-    let entities=DocumentEntities {entities:(0..25).map(|index|
-        Entity::provided(vec![TokenSpan::new(index,index+1)])).collect()};
     let mut limits=limits();limits.row_slots=2048;limits.max_padded_slots=16_384;
     let original=plan_query_microbatches(&lengths,&queries,&limits).unwrap();
     assert_query_inventory(&lengths,&queries,&limits,&original);
@@ -368,35 +364,23 @@ fn exp004_dense_8896_provided_queries_survive_the_reduced_physical_budget_cpu() 
     assert_eq!((original[0].placement.len(),original[0].tokens,original[0].slots_per_row),(16,512,1024));
 
     let inventory=|physical:&[PlannedMicrobatch]| {
-        let mut result=BTreeMap::new();
+        let mut result=BTreeSet::new();
         let mut tokens=0;let mut documents=0;
         for batch in physical {
             let layout=dre_core::DocumentLayout::packed(batch.placement.iter().map(|row|
                 row.iter().map(|&index|lengths[index]).collect()).collect(),batch.tokens);
-            let given=batch.placement.iter().map(|row|row.iter().map(|_|entities.clone()).collect()).collect::<Vec<_>>();
-            let pairs=batch.placement.iter().map(|row|row.iter().map(|_|candidates.clone()).collect()).collect::<Vec<_>>();
-            let plan=SlotPlan::new(&layout,&given,&Candidates::Supplied(pairs)).unwrap();
+            let counts=batch.placement.iter().map(|row|row.iter().map(|&index|queries[index]).collect()).collect::<Vec<_>>();
+            let plan=SlotPlan::queries(&layout,&counts).unwrap();
             let axis=dre_relations::query_axis_bucket(plan.slots_per_row());
             assert!(axis<=batch.slots_per_row);
             let plan=plan.with_slot_padding(axis);
-            let mut gold=Vec::with_capacity(plan.slot_count());
-            for (row,indices) in batch.placement.iter().enumerate() {
-                for document in 0..indices.len() {
-                    for &(subject,object) in &candidates {
-                        gold.push(GoldRelation {row,document,subject,object,label:1,
-                            evidence:Some(TokenSpan::new(subject,subject+1))});
-                    }
-                }
-            }
-            let targets=RelationTargets::new(&plan,&gold,3,0,0.25).unwrap();
             for (row,slots) in plan.rows().iter().enumerate() {
-                for (query,slot) in slots.iter().enumerate() {
+                for slot in slots {
                     let index=batch.placement[row][slot.document];
-                    let flat=row*plan.slots_per_row()+query;
-                    let previous=result.insert((index,slot.subject,slot.object),
-                        (targets.labels(flat).to_vec(),targets.evidence_spans(flat).to_vec(),
-                            targets.relation_weight(flat),targets.evidence_weight(flat)));
-                    assert!(previous.is_none(),"a document/query must not be duplicated by replanning");
+                    assert_eq!(slot.row,row);
+                    assert!(slot.logical_id<queries[index]);
+                    assert!(result.insert((index,slot.logical_id)),
+                        "a logical document/query must not be duplicated by replanning");
                 }
             }
             documents+=layout.document_count();
@@ -415,5 +399,5 @@ fn exp004_dense_8896_provided_queries_survive_the_reduced_physical_budget_cpu() 
         assert!(batch.placement.len()*batch.slots_per_row<=8192);
         assert_eq!((batch.placement.len(),batch.tokens,batch.slots_per_row),(8,512,1024));
     }
-    assert_eq!(inventory(&smaller),before,"every provided query, gold label, evidence and loss weight must survive");
+    assert_eq!(inventory(&smaller),before,"every latent query identity must survive physical replanning");
 }

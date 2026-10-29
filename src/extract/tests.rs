@@ -187,3 +187,102 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
     assert!(empty.chosen.iter().all(|candidate|candidate.is_some_and(|candidate|candidate.value==TripletValue::Empty)),
         "an empty supplied inventory must leave exactly the EMPTY union event");
 }
+
+#[test]
+fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_cpu(){
+    use burn::module::Param;
+    use burn::optim::{GradientsParams,SgdConfig};
+    use dre_relations::joint_circuit::{JointGoldEvents,RelationDomains};
+    let device=Device::ndarray().autodiff();device.seed(113);
+    let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(&device);
+    // Begin with a confidently wrong predicate. The real gold-event loss must
+    // update the head even though its own chosen tuples miss the gold label.
+    head.relation_head.weight=Param::from_tensor(Tensor::zeros([4,3],&device));
+    head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([-80.0,80.0,-80.0],&device)));
+    let text="李 🙂 C";let raw=text.as_bytes().to_vec();let snapshot=sha256(&raw);
+    let source_text=SourceText::new(text);
+    let offsets=[(0,3),(4,8),(9,10)];
+    let documents=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text,token_offsets:&offsets}];
+    let features=Tensor::<3>::from_data(TensorData::new(vec![0.1,-0.2,0.3,0.4,0.2,0.1,-0.4,0.3,-0.1,0.4,0.2,-0.3],[1,3,4]),&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[3],3),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let slots=plan.tensors(&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&documents,head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(features.clone(),features.clone(),&layout);
+    let domains=RelationDomains::all(&plan,3,0,&device);
+    let episode=head.initial_state(&plan,0);
+    // Query 1 is unknown and integrated out of this document event. Gold is
+    // used only in the loss, never as a recurrent input or supplied inventory.
+    let gold=JointGoldEvents::from_host(vec![0],vec![2,0,0,1,1],vec![0],vec![true;5],1,&device);
+    let bytes=vec![vec![[0,3,0,4]]];
+    let frame=head.round(&plan,&slots,&cache,&context,&domains,&episode,None).unwrap();
+    let loss=frame.document_raw_event_nll(&gold,&bytes).sum();
+    let measured=loss.clone().inner().to_data().try_to_vec::<f32>().unwrap()[0];
+    assert!(measured.is_finite()&&measured>0.0);
+    let before=head.relation_head.bias.as_ref().unwrap().val().inner().to_data();
+    let gradients=GradientsParams::from_grads(loss.backward(),&head);
+    let bias_gradient=gradients.get::<1>(head.relation_head.bias.as_ref().unwrap().id).unwrap();
+    assert!(bias_gradient.to_data().try_to_vec::<f32>().unwrap().iter().all(|value|value.is_finite()));
+    assert!(bias_gradient.to_data().try_to_vec::<f32>().unwrap().iter().any(|value|value.abs()>1e-6));
+    let mut optimizer=SgdConfig::new().init();
+    head=optimizer.step(1e-3,head,gradients);
+    assert_ne!(head.relation_head.bias.as_ref().unwrap().val().inner().to_data(),before,
+        "a real raw-document backward and SGD step must change a current head parameter");
+    drop(frame);drop(cache);drop(context);
+
+    let inference=head.valid();let plain=Device::ndarray();let features=features.inner();
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[3],3),&plain);
+    let slots=plan.tensors(&plain);
+    let context=SourcePointerContext::new(&plan,features.clone(),&documents,inference.pointer_head.none.val()).unwrap();
+    let cache=inference.prepare(features.clone(),features,&layout);
+    let domains=RelationDomains::all(&plan,3,0,&plain);
+    let entities=vec![EntityMentions{id:"subject".into(),mentions:vec![SpanInput{start_byte:0,end_byte:3}]},
+        EntityMentions{id:"object".into(),mentions:vec![SpanInput{start_byte:4,end_byte:8}]}];
+    let supplied=supplied_span_coordinates(&context,&entities).unwrap();
+    let mut episode=inference.initial_state(&plan,0);episode.document_keys=vec![vec![1019]];
+    let mut final_readout=None;
+    for round in 0..TRIPLET_ROUNDS {
+        let frame=inference.round(&plan,&slots,&cache,&context,&domains,&episode,Some(&supplied)).unwrap();
+        inference.advance(&frame,&context,&mut episode,29,round).unwrap();
+        if round+1==TRIPLET_ROUNDS {
+            let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
+            let distribution=relation.exp().to_data().try_to_vec::<f32>().unwrap();
+            let (start,end)=inference.evidence_for_candidates(&cache,&context,&frame,&episode.chosen,0);
+            final_readout=Some((distribution,start.argmax(2).to_data().try_to_vec_as::<i32>().unwrap(),
+                end.argmax(2).to_data().try_to_vec_as::<i32>().unwrap()));
+        }
+        assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
+        for candidate in episode.chosen.iter().flatten() {
+            if let TripletValue::Fact{subject,object,..}=candidate.value {
+                for span in [subject,object] {assert!([(0,3),(4,8)].contains(&(span.start,span.end)));}
+            }
+        }
+    }
+    assert_eq!(episode.round,TRIPLET_ROUNDS);
+    let labels=labels();
+    let (distribution,evidence_start,evidence_end)=final_readout.unwrap();
+    let draws=episode.chosen.iter().enumerate().map(|(query,candidate)|match candidate {
+        None=>FinalDraw::Invalid,Some(candidate)=>match candidate.value {
+            TripletValue::Empty=>FinalDraw::Empty,
+            TripletValue::Fact{subject,relation,object}=>FinalDraw::Fact(FinalFact{
+                query,subject:(subject.start,subject.end),object:(object.start,object.end),relation,
+                probability:candidate.probability as f32,distribution:distribution[query*3..(query+1)*3].to_vec(),
+                evidence:if evidence_start[query]>=0&&evidence_end[query]>=evidence_start[query]&&(evidence_end[query] as usize)<offsets.len(){
+                    vec![ByteSpan::new(offsets[evidence_start[query] as usize].0,offsets[evidence_end[query] as usize].1).unwrap()]
+                }else{Vec::new()},byte_offsets:candidate.byte_offsets}),
+        }
+    }).collect();
+    let inventory=terminal::inventory(&source_text,draws,&labels,&[0,1,2],0);
+    assert!(!inventory.facts.is_empty(),"the trained tiny head must reach a positive terminal extraction");
+    let groups:Vec<_>=(0..inventory.mentions.len()).collect();
+    let representatives=terminal::representatives(&inventory,&groups,&[]);
+    let emitted:Vec<_>=representatives.iter().enumerate().map(|(index,&representative)|index==representative).collect();
+    let (output,reports)=terminal::output("trained-fixture",&source_text,&labels,&inventory,&groups,&representatives,&emitted,&vec![false;inventory.facts.len()],None).unwrap();
+    let expected: BTreeSet<_>=output.relations.iter().flat_map(|relation|[relation.subject_span,relation.object_span]).collect();
+    let actual: BTreeSet<_>=output.entities.iter().flat_map(|entity|entity.mentions.iter().flatten().copied()).collect();
+    assert_eq!(actual,expected,"the emitted entity inventory is derived only from surviving final endpoints");
+    assert_eq!(reports.iter().filter(|report|report.emitted).count(),output.relations.len());
+    assert!(output.source_text_unchanged);verify_grounding(&output,&source_text).unwrap();
+    assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
+}

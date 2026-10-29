@@ -2,6 +2,12 @@
 use dre_relations::factor_constraints::{ConstraintReport,ConstraintSolver,OntologyConstraints};
 use serde::{Serialize,Deserialize};
 use crate::config::RelationExtractorConfig;
+/// Preserve supplied canonical identities without claiming a complete native NER type closure.
+pub fn record_facts(record:&crate::data::Record)->Vec<dre_relations::factor_constraints::EntityFacts>{
+    use dre_relations::factor_constraints::{EntityFacts,TypeProvenance};
+    record.entities.iter().map(|entity|EntityFacts{id:format!("e{}",entity.id),canonical_id:entity.source_id.clone(),
+        types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false}).collect()
+}
 pub(crate) struct PreparedOntology {pub(crate) solver:ConstraintSolver}
 impl PreparedOntology {
     pub(crate) fn new(config:&RelationExtractorConfig)->Result<Self,String> {

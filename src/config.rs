@@ -55,13 +55,6 @@ impl OptimizerConfig {
     }
 }
 #[derive(Config,Debug)]
-pub struct SamplingConfig {
-    #[config(default = 2.0)]pub language_temperature:f64,
-    #[config(default = 32)]pub length_bucket:usize,
-    #[config(default = "vec![256,512,1024]")]pub candidate_buckets:Vec<usize>,
-    #[config(default = 16)]pub pool_batches:usize,
-}
-#[derive(Config,Debug)]
 pub struct GuidanceConfig {
     #[config(default = "crate::guidance::builtin_constraint_specs()")]pub constraint_specs:Vec<dre_relations::factor_constraints::OntologyConstraints>,
     #[config(default = 10)]pub max_component_slots:usize,
@@ -71,7 +64,6 @@ pub struct GuidanceConfig {
 #[derive(Config,Debug)]
 pub struct TrainConfig {
     #[config(default = "OptimizerConfig::new()")]pub optimizer:OptimizerConfig,
-    #[config(default = "SamplingConfig::new()")]pub sampling:SamplingConfig,
     #[config(default = 1.0)]pub pointer_loss_weight:f64,
     #[config(default = 0.1)]pub evidence_loss_weight:f64,
     #[config(default = 0.1)]pub span_coverage_loss_weight:f64,
@@ -82,20 +74,15 @@ pub struct TrainConfig {
     #[config(default = true)]pub freeze_encoder:bool,
     #[config(default = 100)]pub uniform_remask_steps:usize,
     #[config(default = 17)]pub model_seed:u64,
-    #[config(default = 1)]pub data_seed:u64,
-    #[config(default = 2)]pub heldout_seed:u64,
     #[config(default = 3)]pub sampling_seed:u64,
     #[config(default = "JOINT_WEIGHTING_POLICY.to_string()")]pub joint_weighting_policy:String,
     #[config(default = "PROPOSAL_RNG_POLICY.to_string()")]pub proposal_rng_policy:String,
     #[config(default = "PROPOSAL_SEED_POLICY.to_string()")]pub proposal_seed_policy:String,
     #[config(default = "INFERENCE_PROPOSAL_SEED_POLICY.to_string()")]pub inference_proposal_seed_policy:String,
-    #[config(default = 4000)]pub train_documents:usize,
-    #[config(default = 96)]pub heldout_documents:usize,
     #[config(default = 512)]pub max_document_tokens:usize,
     #[config(default = 64)]pub slot_chunk:usize,
     #[config(default = true)]pub pack_documents:bool,
     #[config(default = 512)]pub packed_row_tokens:usize,
-    #[config(default = "\"fp32\".to_string()")]pub precision:String,
 }
 #[derive(Config,Debug)]
 pub struct RelationExtractorConfig {

@@ -38,7 +38,7 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
     let loader = LoaderConfig {prepared_root: options.prepared_root.clone(), checked_root: PathBuf::new(),
         tokenizer_config: options.bundle.join(TOKENIZER_CONFIG_FILE), max_tokens: extractor.config.encoder.max_tokens,
         documents_per_batch: 1, tokens_per_batch: 0, workers: 1, seed: 20261018,
-        warm_start_tokens: 0, phase1_consolidation_tokens: 0, phase2_consolidation_tokens: 0, train_indefinitely:false, allocation_recovery: None};
+        training_tokens:0,train_indefinitely:false,allocation_recovery:None};
     let mut shards = fixed_native_test(&loader, &extractor.config.ontology, 40)?;
     let pool = rayon::ThreadPoolBuilder::new().num_threads(options.threads).build().map_err(|e| e.to_string())?;
     let first = &shards[0];

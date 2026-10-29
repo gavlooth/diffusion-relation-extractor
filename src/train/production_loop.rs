@@ -59,7 +59,7 @@ impl ProductionOptions {
         LoaderConfig {prepared_root:self.prepared_root.clone(),checked_root:self.checked_root.clone(),
             tokenizer_config:self.tokenizer.clone(),max_tokens:dre_encoder::EncoderConfig::new().max_tokens,
             documents_per_batch:self.batch_documents,tokens_per_batch:self.batch_tokens,workers:self.workers,seed:self.seed,
-            warm_start_tokens:0,phase1_consolidation_tokens:0,phase2_consolidation_tokens:self.training_tokens,
+            training_tokens:self.training_tokens,
             train_indefinitely:self.train_indefinitely,allocation_recovery:Some(self.output.join(super::production_recovery::JOURNAL_FILE))}
     }
     pub fn packing_limits(&self,config:&RelationExtractorConfig)->MicrobatchLimits {
@@ -160,7 +160,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let recovery=super::production_recovery::AllocationRecovery::install(options.output.join(super::production_recovery::JOURNAL_FILE),loader.allocation_recovery().clone());
     let validation_set=fixed_validation(&loader_config,&config.ontology,options.validation_per_shard)?;
     let (mut heldout,checked):(Vec<_>,Vec<_>)=validation_set.examples.into_iter().partition(|example|example.record.split=="validation");
-    heldout.sort_by_key(|example|(example.tokenized.len()/32,phase2_slot_count(example,&config,0,0)));
+    heldout.sort_by_key(|example|(example.tokenized.len()/32,triplet_slot_count(example)));
     if heldout.is_empty(){return Err("no native validation documents".into());}
     let identity=dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&heldout.iter().chain(&checked)
         .map(|example|&example.record).collect::<Vec<_>>()).map_err(|e|e.to_string())?));
@@ -181,21 +181,21 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     while (options.train_indefinitely||state.next_step<state.total_steps)&&!STOP.load(Ordering::Relaxed){
         let step_started=Instant::now();let step=state.next_step;
         let before=loader.snapshot();let mut examples=Vec::new();
-        for _ in 0..options.accumulation{let batch=loader.next_batch(2)?;if batch.is_empty(){break;}examples.extend(batch);}
+        for _ in 0..options.accumulation{let batch=loader.next_batch()?;if batch.is_empty(){break;}examples.extend(batch);}
         if examples.is_empty(){break;}
         let hash=super::production_recovery::batch_identity(&examples);
         if state.failed_batch.as_ref().is_some_and(|failed|failed!=&hash){return Err("pending numeric retry drew a different logical batch".into());}
-        let planned=phase2_plans(&examples,&config,&limits,step,state.rng_seed)?;
+        let planned=triplet_plans(&examples,&limits)?;
         let plans=super::production_recovery::constrain_plans(planned,&examples,&limits,
             recovery.journal().batches.get(&hash),options.max_documents_per_microbatch,
-            |index|phase2_slot_count(&examples[index],&config,step,state.rng_seed),plan_query_microbatches)?;
+            |index|triplet_slot_count(&examples[index]),plan_query_microbatches)?;
         let mut retried=state.failed_batch.is_some();
         let (grads,norm,loss,rounds,tokens,slots)=loop{
             let mut accumulated=GradientsAccumulator::<RelationExtractor>::new();let mut loss=0.0;let mut tokens=0;let mut slots=0;
             let mut rounds=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match phase2_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device){
+                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device){
                     Ok(mut objective)=>{
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
                         for (sum,value) in rounds.iter_mut().zip(host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]))){*sum+=f64::from(value);}
@@ -246,5 +246,5 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
 
 #[path="production_query.rs"]
 mod source_training;
-pub(crate) use source_training::{JointObjective,phase2_objective,phase2_plans};
-use source_training::{phase2_slot_count,JOINT_METRIC_ROUNDS,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,joint_round_report};
+pub(crate) use source_training::{triplet_objective,triplet_plans};
+use source_training::{triplet_slot_count,JOINT_METRIC_VALUES,joint_round_report};

@@ -275,7 +275,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
         let (mut first_token, mut first_query) = (0, 0);
         let mut row_counts = Vec::new();
         for (document, &example) in indices.iter().enumerate() {
-            let count = phase2_slot_count(&examples[example], config, step, rng_seed);
+            let count = triplet_slot_count(&examples[example]);
             documents.push(Document { example, row, document, first_token, queries: first_query..first_query + count });
             row_counts.push(count);
             first_token += examples[example].tokenized.len();
@@ -524,7 +524,7 @@ fn remask_ranking(model: &RelationExtractor, current: &dre_relations::triplet_he
             source.source.clone().inner(), &plain_layout)));
     let first = inference.round(plan, &plain_slots, &cache, &context, &plain_domains, state, None)?;
     let first_nll = host(first.document_raw_event_nll(&events.tensors(&plain_device), &events.bytes).flatten::<1>(0, 1));
-    let capacity = first.circuit.log_evidence.dims()[1];
+    let capacity = first.circuit.documents();
     drop(first);
     let second = inference.round(plan, &plain_slots, &cache, &context, &plain_domains, &alternative, None)?;
     let second_nll = host(second.document_raw_event_nll(&events.tensors(&plain_device), &events.bytes).flatten::<1>(0, 1));

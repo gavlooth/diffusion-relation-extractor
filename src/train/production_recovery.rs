@@ -1,5 +1,5 @@
 //! GPU allocation refusals persist a smaller physical plan and replay from the latest checkpoint.
-//! Only explicit ndarray CPU attempts may discard gradients and replan in the same process.
+//! Recovery persists host-only replay metadata; the current driver never retries device work in process.
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write;
@@ -22,23 +22,6 @@ fn assert_gradient_shape<const D:usize>(parameter:&Param<Tensor<D>>,gradient:&Te
     let _=(parameter,gradient);
 }
 
-/// Debug/test host metadata checks only; release training adds no traversal or synchronization.
-pub(crate) fn assert_gradient_shapes(model:&impl Module,grads:&GradientsParams) {
-    #[cfg(any(test,debug_assertions))]
-    {
-        struct Shapes<'a>(&'a GradientsParams);
-        impl ModuleVisitor for Shapes<'_> {
-            fn visit_float<const D:usize>(&mut self,parameter:&Param<Tensor<D>>) {
-                if let Some(gradient)=self.0.get::<D>(parameter.id) {
-                    assert_gradient_shape(parameter,&gradient);
-                }
-            }
-        }
-        model.visit(&mut Shapes(grads));
-    }
-    #[cfg(not(any(test,debug_assertions)))]
-    let _=(model,grads);
-}
 
 // Production uses one fused Cube backend (CUDA or Vulkan). Resolve gradient IR without copying
 // values to the host, then check the actual output handles: device synchronization alone cannot report
@@ -81,22 +64,6 @@ pub const UNRECORDED_EXIT: i32 = 78;
 pub const CURRENT_BATCH_FILE:&str="current-batch.json";
 pub const FATAL_CUDA_PREFIX:&str="fatal CUDA execution:";
 
-#[derive(Clone,Copy,Serialize)]
-pub(crate) struct AllocationMemory {
-    committed_bytes:u64,peak_committed_bytes:u64,reserved_bytes:u64,peak_reserved_bytes:u64,
-}
-
-/// Host atomic loads only; take the snapshot before every attempt, serialize only after refusal.
-pub(crate) fn allocation_memory_usage()->Option<AllocationMemory> {
-    #[cfg(feature="cuda")]
-    {
-        let usage=burn::cubecl::cuda::cuda_memory_usage();
-        Some(AllocationMemory {committed_bytes:usage.committed_bytes,peak_committed_bytes:usage.peak_committed_bytes,
-            reserved_bytes:usage.reserved_bytes,peak_reserved_bytes:usage.peak_reserved_bytes})
-    }
-    #[cfg(not(feature="cuda"))]
-    {None}
-}
 
 #[derive(Serialize)]
 struct CurrentBatch<'a> {
@@ -321,26 +288,9 @@ struct RecoveryContext {
     current_batch:PathBuf,
     current_batch_temp:PathBuf,
     journal: Mutex<RecoveryJournal>,
-    retry_policy: AllocationRetryPolicy,
     active: Mutex<Option<ActiveBatch>>,
-    attempt_thread: Mutex<Option<std::thread::ThreadId>>,
 }
 
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum AllocationRetryPolicy {
-    FreshProcess,
-    InProcessCpu,
-}
-
-#[cfg(test)]
-impl AllocationRetryPolicy {
-    fn for_device(device:&burn::prelude::Device)->Self {
-        match device.clone().without_autodiff().as_dispatch() {
-            burn::backend::DispatchDevice::NdArray(_)=>Self::InProcessCpu,
-            _=>Self::FreshProcess,
-        }
-    }
-}
 
 static CURRENT_RECOVERY: Mutex<Option<Arc<RecoveryContext>>> = Mutex::new(None);
 static RECOVERY_HOOK: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
@@ -367,12 +317,7 @@ static RECOVERY_HOOK: std::sync::LazyLock<()> = std::sync::LazyLock::new(|| {
             eprintln!("Allocation refusal outside a training microbatch; stopping without automatic retry");
             std::process::exit(UNRECORDED_EXIT);
         };
-        // Never unwind CUDA work into another attempt: failed fusion/autodiff buffers
-        // can survive cleanup. The CPU path alone owns a safe in-process retry.
-        if context.retry_policy==AllocationRetryPolicy::InProcessCpu
-            && *context.attempt_thread.lock()==Some(std::thread::current().id()) && active.documents>1 {
-            return;
-        }
+        // Persist host-only replay metadata and exit before unwinding or reusing device state.
         let mut journal = context.journal.lock();
         let event = journal.record(active, &message);
         if let Err(error) = journal.write(&context.path) {
@@ -389,102 +334,22 @@ pub struct AllocationRecovery {
     context: Arc<RecoveryContext>,
 }
 
-pub(crate) enum AllocationAttempt<T> {
-    Complete(T),
-    Replan(serde_json::Value),
-}
-
-struct CatchingAttempt<'a>(&'a Mutex<Option<std::thread::ThreadId>>);
-impl Drop for CatchingAttempt<'_> {
-    fn drop(&mut self) { *self.0.lock()=None; }
-}
-
-fn panic_message(payload:&(dyn std::any::Any+Send))->Option<&str> {
-    payload.downcast_ref::<String>().map(String::as_str)
-        .or_else(||payload.downcast_ref::<&'static str>().copied())
-}
 
 impl AllocationRecovery {
     pub fn install(path: PathBuf, journal: RecoveryJournal) -> Self {
-        Self::install_with_policy(path,journal,AllocationRetryPolicy::FreshProcess)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn install_for_device(path:PathBuf,journal:RecoveryJournal,device:&burn::prelude::Device)->Self {
-        Self::install_with_policy(path,journal,AllocationRetryPolicy::for_device(device))
-    }
-
-    fn install_with_policy(path:PathBuf,journal:RecoveryJournal,retry_policy:AllocationRetryPolicy)->Self {
         install_cuda_failure_hook(path.parent().unwrap_or_else(||Path::new(".")));
         let current_batch=path.with_file_name(CURRENT_BATCH_FILE);
         let current_batch_temp=current_batch.with_extension("json.tmp");
         let context = Arc::new(RecoveryContext {path,current_batch,current_batch_temp,journal:Mutex::new(journal),
-            retry_policy,active:Mutex::new(None),attempt_thread:Mutex::new(None)});
+            active:Mutex::new(None)});
         *CURRENT_RECOVERY.lock() = Some(Arc::clone(&context));
         std::sync::LazyLock::force(&RECOVERY_HOOK);
         Self { context }
     }
 
-    pub(crate) fn batch_limit(&self,hash:&str)->Option<BatchRecovery> {
-        self.context.journal.lock().batches.get(hash).cloned()
-    }
 
     pub(crate) fn journal(&self)->RecoveryJournal {self.context.journal.lock().clone()}
 
-    /// The closure owns every temporary tensor and accumulated gradient; the optimizer is
-    /// outside it. GPU refusals exit after host-only journal persistence, without cleanup,
-    /// tensor reads, an optimizer update, or checkpoint serialization. CPU retries unwind.
-    pub(crate) fn attempt<T>(&self,run:impl FnOnce()->Result<T,String>)->Result<AllocationAttempt<T>,String> {
-        let previous=self.context.attempt_thread.lock().replace(std::thread::current().id());
-        assert!(previous.is_none(),"nested allocation attempt");
-        let catching=CatchingAttempt(&self.context.attempt_thread);
-        let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(run));
-        drop(catching);
-        let reason=match result {
-            Ok(Ok(value))=>{self.leave();return Ok(AllocationAttempt::Complete(value));},
-            Ok(Err(reason))=>reason,
-            Err(payload)=>{
-                let recoverable=panic_message(payload.as_ref())
-                    .is_some_and(|message|is_allocation_refusal(message)&&!is_fatal_cuda_error(message));
-                if !recoverable {std::panic::resume_unwind(payload);}
-                panic_message(payload.as_ref()).expect("classified string panic").to_owned()
-            }
-        };
-        if !is_allocation_refusal(&reason)||is_fatal_cuda_error(&reason) {
-            self.leave();
-            return Err(reason);
-        }
-        let active=self.context.active.lock();
-        let active=active.as_ref().ok_or_else(||format!(
-            "{FATAL_CUDA_PREFIX} allocation refusal outside an attributed microbatch: {reason}"))?;
-        let mut journal=self.context.journal.lock();
-        let mut event=journal.record(active,&reason);
-        if let Err(error)=journal.write(&self.context.path) {
-            eprintln!("Cannot persist allocation recovery: {error}");
-            std::process::exit(UNRECORDED_EXIT);
-        }
-        // A CPU split reaching one document must also replay before trying that document:
-        // a refusal after any abandoned attempt cannot justify excluding it.
-        if self.context.retry_policy==AllocationRetryPolicy::FreshProcess
-            || active.single_document.is_some()
-            || journal.batches.get(&active.hash).is_some_and(|entry|entry.max_documents==1) {
-            eprintln!("{event}");
-            std::process::exit(RECOVERABLE_EXIT);
-        }
-        event["action"]=serde_json::json!("split_logical_batch_in_process");
-        eprintln!("{event}");
-        Ok(AllocationAttempt::Replan(event))
-    }
-
-    /// CPU-only cleanup after the closure and all its tensors have been dropped.
-    pub(crate) fn release_failed_attempt(&self,device:&burn::prelude::Device)->Result<(),String> {
-        assert_eq!(self.context.retry_policy,AllocationRetryPolicy::InProcessCpu,
-            "GPU allocation refusals must replay in a fresh process");
-        self.leave();
-        device.memory_cleanup();
-        let plain=device.clone().without_autodiff();
-        plain.sync().map_err(|error|format!("CPU device check after allocation refusal: {error}"))
-    }
 
     pub fn enter(&self, hash: &str, step: usize, plan: &PlannedMicrobatch, examples: &[ProductionExample]) {
         let count = plan.placement.iter().map(Vec::len).sum();
@@ -655,39 +520,13 @@ mod tests {
 
     #[test]
     #[should_panic(expected="parameter gradient shape differs")]
-    fn exp004_gradient_shape_guard_rejects_broadcastable_wrong_parameter_dimensions_cpu() {
+    fn gradient_shape_guard_rejects_broadcastable_wrong_parameter_dimensions_cpu() {
         let device=burn::prelude::Device::ndarray();
         let model=burn::nn::LinearConfig::new(3,2).with_bias(false).init(&device);
-        let mut gradients=GradientsParams::new();
-        gradients.register(model.weight.id,Tensor::<2>::zeros([1,2],&device));
-        assert_gradient_shapes(&model,&gradients);
+        let gradient=Tensor::<2>::zeros([1,2],&device);
+        assert_gradient_shape(&model.weight,&gradient);
     }
 
-    #[test]
-    fn exp004_gradient_accumulation_drain_and_restore_preserves_different_batch_shapes_cpu() {
-        use burn::optim::GradientsAccumulator;
-        use burn::prelude::{Device,TensorData};
-        let device=Device::ndarray().autodiff();
-        let model=burn::nn::LinearConfig::new(3,2).with_bias(false)
-            .with_initializer(burn::nn::Initializer::Constant {value:0.25}).init(&device);
-        let episode=|rows:usize|model.forward(Tensor::<2>::from_data(
-            TensorData::new((0..rows*3).map(|index|index as f32*0.5+0.5).collect::<Vec<_>>(),[rows,3]),&device)).square().sum();
-        let expected=GradientsParams::from_grads((episode(3)+episode(1)).backward(),&model);
-        let mut accumulated=GradientsAccumulator::new();
-        assert_gradient_shapes(&model,&GradientsParams::new());
-        for rows in [3,1] {
-            let gradients=GradientsParams::from_grads(episode(rows).backward(),&model);
-            assert_gradient_shapes(&model,&gradients);
-            accumulated.accumulate(&model,gradients);
-            let drained=accumulated.grads();
-            assert_gradient_shapes(&model,&drained);
-            assert!(accumulated.grads().is_empty(),"native drain must reset state before buffer inspection");
-            accumulated.accumulate(&model,drained);
-        }
-        let actual=accumulated.grads();
-        assert_eq!(actual.get::<2>(model.weight.id).unwrap().to_data().try_to_vec_as::<f32>().unwrap(),
-            expected.get::<2>(model.weight.id).unwrap().to_data().try_to_vec_as::<f32>().unwrap());
-    }
 
     #[test]
     fn merge_is_monotone_and_refuses_zero_document_plans() {

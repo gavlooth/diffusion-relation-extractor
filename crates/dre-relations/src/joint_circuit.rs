@@ -354,7 +354,7 @@ impl Leaf {
 }
 
 /// Reusable legal relation sets, one per document rather than one per query.
-/// The small exclusion tensors broadcast over each contiguous document's queries.
+/// Query runs carry their own document domain, including interleaved slot layouts.
 #[derive(Debug, Clone)]
 pub struct RelationDomains {
     rows: Vec<Vec<(std::ops::Range<usize>, usize)>>,
@@ -414,15 +414,9 @@ impl RelationDomains {
 
     /// An explicit single-schema domain for mathematical and diagnostic consumers.
     pub fn all(plan: &crate::SlotPlan, labels: usize, no_relation: usize, device: &Device) -> Self {
-        let documents = plan.rows().iter().enumerate().flat_map(|(row, slots)| {
-            let mut documents = Vec::new();
-            for slot in slots {
-                if documents.last().is_none_or(|(_, document, _)| *document != slot.document) {
-                    documents.push((row, slot.document, (0..labels).collect()));
-                }
-            }
-            documents
-        }).collect::<Vec<_>>();
+        let documents = (0..plan.batch()).flat_map(|row|
+            (0..plan.documents_in_row(row)).map(move |document|
+                (row, document, (0..labels).collect()))).collect::<Vec<_>>();
         Self::new(plan, &documents, labels, no_relation, device).expect("explicit full relation domain")
     }
 
@@ -2036,6 +2030,8 @@ mod tests {
     use crate::plan::{SlotPlan, float};
     use crate::pointer::SourcePointerDocument;
     use dre_core::DocumentLayout;
+
+    include!("joint_circuit_relation_domain_tests.rs");
 
     const HIDDEN: [f64; 2] = [0.4, -0.6];
     const SOURCE: [[f64; 2]; 3] = [[0.2, -0.8], [0.7, 0.3], [-0.4, 0.5]];

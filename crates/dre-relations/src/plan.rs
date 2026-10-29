@@ -2,6 +2,21 @@
 use std::fmt;
 use burn::prelude::*;
 use dre_core::DocumentLayout;
+/// Positions outside the union of requested source ranges, without cross-document pooling.
+pub(crate) fn source_union_missing(batch:usize,tokens:usize,
+    ranges:impl IntoIterator<Item=(usize,usize,usize)>,device:&Device)->Tensor<3,Bool> {
+    let mut difference=vec![0isize;batch*(tokens+1)];
+    for (row,start,end) in ranges {
+        assert!(row<batch&&start<=end&&end<=tokens,"source range is outside its physical row");
+        difference[row*(tokens+1)+start]+=1;difference[row*(tokens+1)+end]-=1;
+    }
+    let mut missing=Vec::with_capacity(batch*tokens);
+    for row in 0..batch {
+        let mut count=0isize;
+        for token in 0..tokens {count+=difference[row*(tokens+1)+token];missing.push(count==0);}
+    }
+    boolean(missing,[batch,tokens,1],device)
+}
 pub const DISTANCE_BUCKETS:usize=14;
 pub fn distance_bucket(distance:usize)->usize {if distance<=4{distance}else{((usize::BITS-distance.leading_zeros()) as usize+2).min(DISTANCE_BUCKETS-1)}}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]
@@ -53,6 +68,7 @@ impl SlotPlan {
         Ok(reordered)
     }
     pub fn batch(&self)->usize{self.batch}pub fn tokens(&self)->usize{self.tokens}pub fn slots_per_row(&self)->usize{self.slots_per_row}
+    pub fn slot_count(&self)->usize{self.rows.iter().map(Vec::len).sum()}
     pub fn rows(&self)->&[Vec<Slot>]{&self.rows}pub fn slot(&self,row:usize,query:usize)->Option<&Slot>{self.rows.get(row)?.get(query)}
     pub fn documents_in_row(&self,row:usize)->usize{self.document_ranges[row].len()}
     pub fn document_range(&self,row:usize,document:usize)->(usize,usize){self.document_ranges[row][document]}

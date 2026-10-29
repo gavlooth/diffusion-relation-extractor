@@ -57,9 +57,26 @@ cargo run --release --bin import_triplet -- --source IMMUTABLE_V10_BUNDLE --conf
 
 The destination must not exist. Import starts a separate experiment rather than a transparent old-head resume. The immutable restore lineage and frozen checkpoint/measurement identities are recorded in the approved design and jj history, not dormant source branches.
 
+Training input uses a single `training_tokens` budget, or `train_indefinitely`; there is no loader phase,
+silver-only warm-start stage, or curriculum transition. Version-3 loader snapshots retain sampled and emitted
+counters separately, pending immutable source references, source/language mixture counts, shard pass state
+and deterministic RNG state. Whole documents may cross the finite token endpoint; they are never truncated.
+Native resume requires the same loader configuration, while allocation-rejected documents do not consume
+the source budget. Unknown partial-source annotations remain unknown; exhaustive documents without entity
+pairs remain valid EMPTY supervision.
+
 ## Verification and GPU discipline
 
 Targeted CPU gates cover feedback/evidence, UTF-8 grounding, SLERP values/gradients, matching, Q256 remask cardinality, FP64 circuit parity, raw-event unions, supplied inventories, migration manifests, terminal output, bounded gradients and a tiny update/extraction episode. The learned-use gate freezes neural features and perturbs only another slot's circuit evidence, reporting relation TV/KL and root-posterior change against zero-coupling ablation.
+
+After the coordinator opens an exclusive DGX window, the current exact gates are:
+
+```sh
+DRE_GPU_WINDOW=1 DRE_V10_BUNDLE=/home/christos/.cache/dre-triplet-diffusion/checkpoint bash scripts/cuda_gates.sh
+cargo run --release --features cuda --bin triplet_influence -- --bundle runs/triplet/latest --input gate-source.txt --schema redfm --floor 0.00001
+```
+
+The real-checkpoint gate is ignored by default and refuses a full-model CPU fallback. The influence command reports per-slot distance, TV/KL, root change and zero-coupling controls, exiting unsuccessfully below the floor. Source-rated quality/likelihood tradeoffs require a separate native evaluation; this source-only command does not invent them.
 
 GPU correctness, trained quality, latency and peak memory are separate acceptance gates. The DGX GPU requires an explicitly released window and must never run beside live training. Local display-GPU fixtures stay small and serialized with `flock /tmp/delta-block-lm-gpu.lock`. Production probes are B4/T512/Q256/K64/k8/M16/Z16/ten rounds, cold/warm inference and training, live/backing/reserved peaks, longer buckets and 2Q-endpoint terminal stress. Hard allocator/reserve limits are 80,000,000,000 and 27,000,000,000 bytes.
 

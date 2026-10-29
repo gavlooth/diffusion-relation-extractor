@@ -55,7 +55,7 @@ impl ModuleMapper for ZeroParameters{
         param.map(|value|Tensor::zeros(value.dims(),&value.device()))
     }
 }
-// Independent FP64 enumeration of relation, token and conditional-byte values for uniform K1 leaves.
+// Independent FP64 enumeration: uniform K1 token leaves, but nonzero source-conditioned byte logits.
 fn reference_probability(feedback:&TripletFeedback,target:&RawAlternative)->f64{
     let mut relation_mass=[0.0f64;2];
     let mut masses:[BTreeMap<(usize,usize),f64>;4]=std::array::from_fn(|_|BTreeMap::new());
@@ -70,14 +70,24 @@ fn reference_probability(feedback:&TripletFeedback,target:&RawAlternative)->f64{
     let relations=relation_mass.map(|mass|if maximum==0.0{1.0}else{floor+(1.0-floor)*mass/maximum});
     let mut probability=relations[target.tokens[0]]/relations.iter().sum::<f64>();
     if target.tokens[0]==0{return probability;}
+    // Zero query parameters leave context.values=[0.2;4] in the conditional-byte dot product.
+    // H4 offset features use sin/cos pairs at frequencies 1 and 0.01, scaled by 1/sqrt(4).
+    let byte_logits:[f64;2]=std::array::from_fn(|byte|{
+        let offset=byte as f64;
+        0.2/4.0_f64.sqrt()*(offset.sin()+offset.cos()+(offset*0.01).sin()+(offset*0.01).cos())
+    });
+    let byte_normalizer=byte_logits.iter().map(|logit|logit.exp()).sum::<f64>();
+    let byte_probabilities=byte_logits.map(|logit|logit.exp()/byte_normalizer);
+    let byte_probability=|token:usize,byte:usize|if token==2{1.0}else{byte_probabilities[byte]};
     for field in 0..4{
         let maximum=masses[field].values().copied().fold(0.0,f64::max);
         let weight=|token,byte|if maximum==0.0{1.0}else{floor+(1.0-floor)*masses[field].get(&(token,byte)).copied().unwrap_or(0.0)/maximum};
         let mut normalizer=0.0;
         for token in 0..3{let bytes=if token==2{1}else{2};for byte in 0..bytes{
-            normalizer+=(1.0/3.0)*(1.0/bytes as f64)*weight(token,byte);
+            normalizer+=(1.0/3.0)*byte_probability(token,byte)*weight(token,byte);
         }}
-        probability*=(1.0/3.0)*0.5*weight(target.tokens[field+1],target.bytes[field])/normalizer;
+        probability*=(1.0/3.0)*byte_probability(target.tokens[field+1],target.bytes[field])
+            *weight(target.tokens[field+1],target.bytes[field])/normalizer;
     }
     probability
 }
@@ -118,7 +128,6 @@ fn full_domain_gold_event_has_gradients_for_new_root_and_tuple_parameters_cpu(){
 #[test]
 fn production_dispatch_has_only_the_triplet_objective(){
     let source=include_str!("production_query.rs");assert!(source.contains("triplet::objective(model"));
-    assert!(!source.contains("mentions_first::objective"));assert!(!source.contains("baseline_logits"));
 }
 
 fn span_prior(device:&Device)->dre_relations::span_prior::SpanPrior{

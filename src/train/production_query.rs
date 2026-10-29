@@ -34,17 +34,16 @@ impl JointObjective {
             gradients:None,head_known:[0;4],head_positive:[0;4],tokens,slots:0,matched:0,supervised:0,proposed_documents:0}
     }
 }
-pub(super) fn phase2_slot_count(example:&ProductionExample,_config:&RelationExtractorConfig,_step:usize,_rng_seed:u64)->usize {
+pub(super) fn triplet_slot_count(example:&ProductionExample)->usize {
     dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len())
 }
-pub(crate) fn phase2_plans(examples:&[ProductionExample],config:&RelationExtractorConfig,limits:&MicrobatchLimits,
-    step:usize,rng_seed:u64)->Result<Vec<PlannedMicrobatch>,String> {
+pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits)->Result<Vec<PlannedMicrobatch>,String> {
     let lengths=examples.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>();
-    let queries=examples.iter().map(|example|phase2_slot_count(example,config,step,rng_seed)).collect::<Vec<_>>();
+    let queries=examples.iter().map(triplet_slot_count).collect::<Vec<_>>();
     plan_query_microbatches(&lengths,&queries,limits)
 }
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
+pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,step:usize,rng_seed:u64,consumed_tokens:u64,occurrence_offset:usize,pad:u32,
     logical_documents:usize,device:&Device)->Result<JointObjective,String> {
     triplet::objective(model,config,examples,physical,step,rng_seed,consumed_tokens,occurrence_offset,pad,logical_documents,device)
