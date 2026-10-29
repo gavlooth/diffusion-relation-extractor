@@ -68,12 +68,18 @@ impl<const D: usize> LogValue<D> {
     }
     pub fn logsumexp(self, dim: usize) -> Self {
         let dims = self.dims();
-        let maximum_high = self.high.clone().max_dim(dim).detach();
-        let selected = self.high.clone().equal(maximum_high.clone().expand(dims));
-        let maximum_low = self.low.clone().mask_fill(selected.bool_not(), f32::NEG_INFINITY).max_dim(dim).detach();
+        let autodiff=self.device().is_autodiff();
+        // Both centering coordinates are statistics with stopped gradients.
+        // Keep max/selection/mask work off the tape from its inputs onward.
+        let maximum_high = self.high.clone().inner().max_dim(dim);
+        let selected = self.high.clone().inner().equal(maximum_high.clone().expand(dims));
+        let maximum_low = self.low.clone().inner().mask_fill(selected.bool_not(), f32::NEG_INFINITY).max_dim(dim);
         let absent = maximum_high.clone().equal_elem(f32::NEG_INFINITY);
         let maximum_high = maximum_high.mask_fill(absent.clone(), 0.0);
         let maximum_low = maximum_low.mask_fill(absent.clone(), 0.0);
+        let (maximum_high,maximum_low)=if autodiff {
+            (maximum_high.autodiff(),maximum_low.autodiff())
+        }else{(maximum_high,maximum_low)};
         let shifted = (self.high - maximum_high.clone()) + (self.low - maximum_low.clone());
         let total = shifted.exp().sum_dim(dim).mask_fill(absent.clone(), 1.0);
         (Self::new(maximum_high, maximum_low) + Self::from_tensor(total.log()))

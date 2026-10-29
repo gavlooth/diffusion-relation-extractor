@@ -563,7 +563,21 @@ fn exp004_a5_readout_detach_preserves_complete_training_update_bitwise_cpu() {
         let updated=optimizer.step(1e-4,model,gradients);
         println!("readout_training_update attached={attached} rounds={calls} parameters={} forward_seconds={forward_seconds:.6} backward_seconds={backward_seconds:.6}",
             gradient_values.len());
-        (loss_bits,gradient_values,norm.to_bits(),fingerprint(&updated),counts,next_rng)
+        // Stable byte fingerprints also compare this exact update across
+        // separately compiled source-statistics variants.
+        use sha2::{Digest,Sha256};
+        let mut gradient_fingerprint=Sha256::new();
+        for entry in &gradient_values {
+            gradient_fingerprint.update([u8::from(entry.is_some())]);
+            if let Some(values)=entry {
+                for value in values {gradient_fingerprint.update(value.to_le_bytes());}
+            }
+        }
+        let parameter_fingerprint=fingerprint(&updated);
+        println!("{}",serde_json::json!({"kind":"readout_training_update_fingerprint","attached":attached,
+            "parameters":gradient_values.len(),"loss_bits":loss_bits,"gradient_fingerprint":gradient_fingerprint.finalize().to_vec(),
+            "gradient_norm_bits":norm.to_bits().to_string(),"parameter_fingerprint":parameter_fingerprint,"rng_bits":next_rng}));
+        (loss_bits,gradient_values,norm.to_bits(),parameter_fingerprint,counts,next_rng)
     };
     let before=run(baseline,true);
     let after=run(candidate,false);

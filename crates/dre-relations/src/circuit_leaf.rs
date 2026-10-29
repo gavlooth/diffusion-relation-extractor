@@ -262,6 +262,7 @@ fn product(left:LogValue<3>,right:Tensor<3>,potential:Tensor<3>,local_maximum:Te
     }
     #[cfg(any(test,feature="cpu-oracle"))]
     if left.high.clone().inner().device()==burn::tensor::Device::ndarray() {
+        let autodiff=left.device().is_autodiff();
         let mut outputs=Vec::with_capacity(columns);let mut maxima=Vec::with_capacity(columns);
         let mut low=Vec::with_capacity(columns);let mut inverse=Vec::with_capacity(columns);
         for j in 0..columns {
@@ -269,18 +270,24 @@ fn product(left:LogValue<3>,right:Tensor<3>,potential:Tensor<3>,local_maximum:Te
             let scores=if normalized {
                 (LogValue::from_tensor(potential.clone().slice([0..batch,0..queries,j..j+1]))+column-local_maximum.clone())+left.clone()
             }else{left.clone()+column};
-            let high=scores.high.clone().max_dim(2).detach();
-            let selected=scores.high.clone().equal(high.clone().expand(scores.dims()));
-            let residual=scores.low.clone().mask_fill(selected.bool_not(),f32::NEG_INFINITY).max_dim(2).detach();
+            let high=scores.high.clone().inner().max_dim(2);
+            let selected=scores.high.clone().inner().equal(high.clone().expand(scores.dims()));
+            let residual=scores.low.clone().inner().mask_fill(selected.bool_not(),f32::NEG_INFINITY).max_dim(2);
             let absent=high.clone().equal_elem(f32::NEG_INFINITY);
             let safe_high=high.clone().mask_fill(absent.clone(),0.0);
             let safe_low=residual.clone().mask_fill(absent.clone(),0.0);
+            // Match the custom kernel: these coordinates/inverse statistics
+            // never carry an adjoint. Only the score/total path is attached.
+            let safe_high=if autodiff{safe_high.autodiff()}else{safe_high};
+            let safe_low=if autodiff{safe_low.autodiff()}else{safe_low};
             let total=((scores.high-safe_high.clone())+(scores.low-safe_low.clone())).exp().sum_dim(2).mask_fill(absent.clone(),1.0);
             outputs.push((LogValue::new(safe_high,safe_low)+total.clone().log()).value().mask_fill(absent.clone(),f32::NEG_INFINITY));
-            maxima.push(high);low.push(residual.mask_fill(absent.clone(),0.0));inverse.push(total.recip().mask_fill(absent,0.0).detach());
+            maxima.push(high);low.push(residual.mask_fill(absent.clone(),0.0));inverse.push(total.inner().recip().mask_fill(absent,0.0));
         }
         let stats=Tensor::cat(vec![Tensor::cat(low,2).unsqueeze_dim::<4>(3),Tensor::cat(inverse,2).unsqueeze_dim::<4>(3)],3);
-        return(Tensor::cat(outputs,2),Tensor::cat(maxima,2),stats);
+        let maximum=Tensor::cat(maxima,2);
+        let (maximum,stats)=if autodiff{(maximum.autodiff(),stats.autodiff())}else{(maximum,stats)};
+        return(Tensor::cat(outputs,2),maximum,stats);
     }
     let (output,maximum,stats)=<burn::backend::Dispatch as CircuitLeafOps>::circuit_leaf(
         left.high.into_dispatch(),left.low.into_dispatch(),right.into_dispatch(),potential.into_dispatch(),local_maximum.into_dispatch(),normalized);
@@ -290,16 +297,21 @@ fn product(left:LogValue<3>,right:Tensor<3>,potential:Tensor<3>,local_maximum:Te
 /// Split local normalizer. The small residual carries the full denominator
 /// adjoint; the large coordinate is detached and never prematurely subtracted.
 pub(crate) fn local_normalizer(potential:Tensor<3>,table:Tensor<3>)->(Tensor<3>,Tensor<3>,Tensor<3>) {
+    let autodiff=potential.device().is_autodiff();
+    let restore=|value:Tensor<3>|if autodiff{value.autodiff()}else{value};
     let unused=potential.clone().detach();
     let (total,maximum,stats)=product(LogValue::from_tensor(potential),table,unused.clone(),unused,false);
     let [batch,queries,states,_]=stats.dims();
-    let low=stats.clone().slice([0..batch,0..queries,0..states,0..1]).reshape([batch,queries,states]);
-    let inverse=stats.slice([0..batch,0..queries,0..states,1..2]).reshape([batch,queries,states]);
+    // Values returned as forward statistics have no adjoint. Their slices,
+    // masks and log belong on the inner backend, not on an unreachable tape.
+    let low=stats.clone().inner().slice([0..batch,0..queries,0..states,0..1]).reshape([batch,queries,states]);
+    let inverse=stats.inner().slice([0..batch,0..queries,0..states,1..2]).reshape([batch,queries,states]);
+    let maximum=maximum.inner();
     let absent=maximum.clone().equal_elem(f32::NEG_INFINITY);
     let safe_total=total.mask_fill(absent.clone(),0.0);
-    let residual=(safe_total.clone()-safe_total.detach())+low.detach()-inverse.mask_fill(absent.clone(),1.0).log().detach();
-    let mass=Tensor::zeros(residual.dims(),&residual.device()).mask_fill(absent.clone(),f32::NEG_INFINITY);
-    (maximum.mask_fill(absent,0.0).detach(),residual,mass)
+    let residual=(safe_total.clone()-safe_total.detach())+restore(low)-restore(inverse.mask_fill(absent.clone(),1.0).log());
+    let mass=Tensor::zeros(residual.dims(),&maximum.device()).mask_fill(absent.clone(),f32::NEG_INFINITY);
+    (restore(maximum.mask_fill(absent,0.0)),residual,restore(mass))
 }
 pub(crate) fn normalized_mixture(left:LogValue<3>,table:Tensor<3>,potential:Tensor<3>,local_maximum:Tensor<3>)->Tensor<3> {
     product(left,table.swap_dims(1,2),potential,local_maximum.detach(),true).0

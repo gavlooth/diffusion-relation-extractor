@@ -290,6 +290,14 @@ struct Leaf {
 }
 
 impl Leaf {
+    // Detached callers also supply inner indices/masks: AD metadata would
+    // otherwise re-wrap constant float computations and record no-op steps.
+    fn unnormalized_emission(&self,value:Tensor<3,Int>,unused:Tensor<3,Bool>,detached:bool)->LogValue<3> {
+        LogValue::from_tensor(computation(&self.log_potential,detached).gather(2,value.clone()).mask_fill(unused.clone(),0.0))
+            + self.table.selected(value,detached).mask_fill(unused.clone().expand(self.log_normalizer.dims()),0.0)
+            - computation(&self.normalizer_maximum,detached).mask_fill(unused.expand(self.log_normalizer.dims()),0.0)
+    }
+
     fn with_gradient_mask(&self, observed: Option<Tensor<3, Bool>>) -> Self {
         if !self.neural_logits.is_tracked() { return self.clone(); }
         let logits = match observed {
@@ -440,12 +448,19 @@ fn outside_axis<const D: usize>(indices: &Tensor<D, Int>, length: usize) -> Tens
 }
 
 
+/// The coordinate offset has no adjoint. Compute its complete statistic on the
+/// inner backend instead of recording a max/mask graph and detaching it later.
+fn score_offset<const D:usize>(values:&LogValue<D>,dim:usize)->Tensor<D> {
+    let maximum=values.high.clone().inner().max_dim(dim);
+    let absent=maximum.clone().equal_elem(f32::NEG_INFINITY);
+    let offset=maximum.mask_fill(absent,0.0);
+    if values.device().is_autodiff(){offset.autodiff()}else{offset}
+}
+
 /// Center only a combined score on its actual query support. The detached
 /// offset is either restored for raw masses or cancels from conditional ratios.
 fn centered_scores<const D: usize>(values: LogValue<D>, dim: usize) -> (LogValue<D>, Tensor<D>) {
-    let maximum = values.high.clone().max_dim(dim);
-    let absent = maximum.clone().equal_elem(f32::NEG_INFINITY);
-    let offset = maximum.mask_fill(absent, 0.0).detach();
+    let offset=score_offset(&values,dim);
     (values - offset.clone(), offset)
 }
 
@@ -598,14 +613,14 @@ impl CircuitCall {
         let (batch, queries, _) = self.shape();
         let pairs: [(LogValue<3>, Tensor<3>); CIRCUIT_FIELDS] = std::array::from_fn(|field| {
             let leaf = &self.leaves[field];
-            let unknown = evidence.known.clone().slice([0..batch, 0..queries, field..field + 1]).bool_not();
-            let value = evidence.values.clone().slice([0..batch, 0..queries, field..field + 1]);
+            let known=if detached{evidence.known.clone().inner()}else{evidence.known.clone()};
+            let values=if detached{evidence.values.clone().inner()}else{evidence.values.clone()};
+            let unknown = known.slice([0..batch, 0..queries, field..field + 1]).bool_not();
+            let value = values.slice([0..batch, 0..queries, field..field + 1]);
             let outside = outside_axis(&value, leaf.log_potential.dims()[2]);
             let unused = unknown.clone().bool_or(outside.clone());
             let value = value.mask_fill(unused.clone(), 0);
-            let selected = LogValue::from_tensor(computation(&leaf.log_potential, detached).gather(2, value.clone()).mask_fill(unused.clone(), 0.0))
-                + leaf.table.selected(value, detached).mask_fill(unused.clone().expand(leaf.log_normalizer.dims()), 0.0)
-                - computation(&leaf.normalizer_maximum, detached).mask_fill(unused.clone().expand(leaf.log_normalizer.dims()), 0.0);
+            let selected=leaf.unnormalized_emission(value,unused.clone(),detached);
             // Remove a rare observation's common scale BEFORE its small local
             // residual and chain weights are added, not after a rounded log Z.
             let (selected, offset) = centered_scores(selected, 2);
@@ -616,6 +631,23 @@ impl CircuitCall {
             (selected, offset)
         });
         (pairs.each_ref().map(|pair| pair.0.clone()), pairs.each_ref().map(|pair| pair.1.clone()))
+    }
+
+    /// Event scale cancellation needs only these detached coordinates, not a
+    /// second attached emission graph whose normalized outputs are discarded.
+    fn conditioning_offsets(&self,evidence:&CircuitEvidence)->[Tensor<3>;CIRCUIT_FIELDS] {
+        let (batch,queries,_)=self.shape();
+        let autodiff=self.initial.device().is_autodiff();
+        std::array::from_fn(|field| {
+            let leaf=&self.leaves[field];
+            let unknown=evidence.known.clone().inner().slice([0..batch,0..queries,field..field+1]).bool_not();
+            let value=evidence.values.clone().inner().slice([0..batch,0..queries,field..field+1]);
+            let unused=unknown.bool_or(outside_axis(&value,leaf.log_potential.dims()[2]));
+            let value=value.mask_fill(unused.clone(),0);
+            let selected=leaf.unnormalized_emission(value,unused,true);
+            let offset=score_offset(&selected,2);
+            if autodiff {offset.autodiff()}else{offset}
+        })
     }
 
 
@@ -835,7 +867,7 @@ impl CircuitCall {
         let gold=&prepared.gold;
         if gold.groups==0 {return Tensor::zeros([0],&device);}
         let count = gold.host_query.len();
-        let (_, conditioning_offsets) = self.scaled_emissions_using(&prepared.conditioning, false);
+        let conditioning_offsets=self.conditioning_offsets(&prepared.conditioning);
         let mut event_offsets = Vec::with_capacity(CIRCUIT_FIELDS);
         let emissions: [LogValue<2>; CIRCUIT_FIELDS] = std::array::from_fn(|field| {
             let leaf = &self.leaves[field];
@@ -2408,6 +2440,15 @@ mod tests {
             for field in 0..5 {
                 for (actual, &expected) in host_log(&prepared.forward[field]).iter().zip(&forward[field]) { close(*actual, expected, 4e-5); }
                 for (actual, &expected) in host_log(&prepared.backward[field]).iter().zip(&backward[field]) { close(*actual, expected, 4e-5); }
+            }
+            let conditioned=call.evidence(&e);
+            let reference_offsets=call.scaled_emissions_using(&conditioned,false).1;
+            let offsets=call.conditioning_offsets(&conditioned);
+            let bits=|value:&Tensor<3>|value.to_data().try_to_vec_as::<f32>().unwrap()
+                .into_iter().map(f32::to_bits).collect::<Vec<_>>();
+            for field in 0..CIRCUIT_FIELDS {
+                assert_eq!(bits(&offsets[field]),bits(&reference_offsets[field]),"conditioning coordinate bits");
+                assert!(!offsets[field].is_tracked(),"conditioning coordinates must not retain ancestry");
             }
             let relation = call.relation_given_spans(&e);
             let detached_relation=call.detach().relation_given_spans(&e);
