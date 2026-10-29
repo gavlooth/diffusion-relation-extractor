@@ -44,6 +44,7 @@ pub mod commitment;
 pub mod same_entity;
 pub mod sparse_global_attention;
 pub mod state;
+pub mod state_circuit;
 pub mod training;
 
 #[cfg(test)]
@@ -74,6 +75,7 @@ pub use sparse_global_attention::{
     SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig, SparseGlobalAttentionInfo,
 };
 pub use state::{DenoiseSchedule, SoftState, StepOutput};
+pub use state_circuit::{StateCircuit, StateCircuitConfig, StateReadout};
 pub use training::{
     DenoiserTrainingConfig, GoldRelation, RelationTargets, TargetTensors, evidence_loss, relation_loss,
 };

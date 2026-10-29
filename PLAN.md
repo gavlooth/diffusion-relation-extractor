@@ -458,19 +458,22 @@ training or replaces a deployed bundle without explicit user approval.
 
 #### Problem
 
-The denoising state is per-field: soft `Z` distributions with visibility `rho`
-(`state.rs`) plus, in production joint queries, the coupling circuit's
-self-excluded conditional marginals fed back as relation/token input. That has
-three limits:
+In the production joint-query loop (`diffusion_scheduler.rs`,
+`advance_committed_state`, `PointerHead::fields_committed`) the denoiser reads
+**hard** inputs: an exact value embedding for supplied/committed fields and a
+learned MASK embedding otherwise. Soft `Z`/`rho` updates remain only for the
+evidence span and annotation-only experiments. The coupling circuit's
+self-excluded marginals feed the refinement-action policy and auxiliary heads,
+not the denoiser input. Limits:
 
-1. The soft state is factorized; joint uncertainty (subject ⇔ relation ⇔ object)
-   reaches the denoiser only through the coupling circuit's own posterior.
-2. Feeding that posterior back makes the coupling circuit double as state and
-   proposal model: denoiser losses and its NLL share parameters, and its belief
-   re-enters its own leaves through ψ on the next call (confidence amplification
-   is avoided only by self-exclusion and unrolled training).
-3. Commitments are absorbing (`commitment.rs`); there is no partial reveal and no
+1. An unresolved field carries no information to the denoiser: it is MASK until
+   committed, so partial certainty and joint uncertainty (subject ⇔ relation ⇔
+   object) never reach the next call.
+2. Commitments are absorbing (`commitment.rs`); there is no partial reveal and no
    remasking.
+3. Feeding the coupling posterior in instead would make the coupling circuit
+   double as state and proposal model: shared parameters across objectives, and
+   its belief re-entering its own leaves through ψ on the next call.
 
 #### Design: two circuits, separate jobs
 
@@ -515,9 +518,16 @@ denoiser joint out) with joint-aware soft masking.
    exhaustive FP64 and finite-difference parity; singleton S equals hard
    evidence, full S equals unrestricted; nested restrictions intersect;
    zero-mass and impossible-evidence `-∞` semantics retained.
-2. **State circuit module.** Same five-field chain and stable kernels as
-   `joint_circuit.rs`, own parameters, leaves from encoder/source features only.
-   Separate endpoint tables initially. K is an ablation (16/32/64).
+2. **State circuit module** (`state_circuit.rs`, done). A second `JointCircuit`
+   (default K32) plus encoder-only potentials: a relation prior and four
+   source-token bilinear scores from the query vector. Potentials are built once
+   per batch; each call only restricts and reads (`StateCircuit::read`). Own
+   endpoint tables. ≈1.78 M parameters at H=512, R=942, K=32 (endpoint queries
+   1.05 M, relation prior 0.48 M, circuit 0.24 M), ≈1.8 % of the model.
+   Caveat: source-query pair features are position-only, so before S narrows the
+   state is a positional prior; query content then enters only through S.
+   Ablations: K16/32/64, low-rank endpoint queries, one encoder-bank read for the
+   query vector.
 3. **Forward corruption for training.** Sample step t; per field build `S` as the
    gold value plus ≈`(1−α_t)(m−1)` legal distractors drawn from the neural prior.
    Separate replayable RNG stream keyed like `production_refinement_rng.rs`.
