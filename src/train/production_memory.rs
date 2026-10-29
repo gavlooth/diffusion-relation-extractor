@@ -41,6 +41,24 @@ pub fn memory_snapshot() -> MemorySnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct CudaMemorySnapshot {
+    pub committed_bytes:u64,pub peak_committed_bytes:u64,
+    pub reserved_bytes:u64,pub peak_reserved_bytes:u64,
+}
+
+/// Allocator atomic counters only; the caller has already synchronized optimizer outputs.
+pub fn cuda_memory_snapshot()->Option<CudaMemorySnapshot> {
+    #[cfg(feature="cuda")]
+    {
+        let usage=burn::cubecl::cuda::cuda_memory_usage();
+        Some(CudaMemorySnapshot {committed_bytes:usage.committed_bytes,peak_committed_bytes:usage.peak_committed_bytes,
+            reserved_bytes:usage.reserved_bytes,peak_reserved_bytes:usage.peak_reserved_bytes})
+    }
+    #[cfg(not(feature="cuda"))]
+    {None}
+}
+
 pub fn memory_available() -> Option<u64> {
     let mut buffer = [0u8; 8192];
     let count = proc_text("/proc/meminfo", &mut buffer)?;

@@ -6,32 +6,35 @@ mod triplet;
 mod head_targets;
 
 pub(super) const JOINT_METRIC_ROUNDS: usize = 10;
-pub(super) const JOINT_METRIC_WIDTH: usize = 11;
+pub(super) const JOINT_METRIC_WIDTH: usize = 40;
 pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_ROUNDS * JOINT_METRIC_WIDTH;
 
 pub(super) fn joint_round_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
     json!({"rounds": values.chunks_exact(JOINT_METRIC_WIDTH).enumerate().map(|(round,v)|
         json!({"round":round+1,"joint_nll":v[0],"known_targets":v[1] as u64,
             "invalid_draws":v[2] as u64,"total_draws":v[3] as u64,
-            "coverage_loss":v[4],"tuple_ranking_loss":v[5],"remask_ranking_loss":v[6],
-            "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":v[10] as u64}))
-        .collect::<Vec<_>>(),"joint_nll_semantics":"document/known-target normalized contributions, each weighted 1/10",
-        "recurrence":"ten actual rounds; detached own-draw feedback; no bank or fixed-pair objective"})
+            "coverage_loss":v[4],"tuple_ranking_loss":v[5],"negative_tuple_complement_loss":v[6],
+            "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":v[10] as u64,
+            "feedback_strengths":&v[11..20],"feedback_levels":&v[20..29],"draw_probability_roundoff_clamps":v[29] as u64,
+            "feedback_field_gates":&v[30..39],"feedback_chosen_gate":v[39]}))
+        .collect::<Vec<_>>(),"joint_nll_semantics":"positive joint plus explicitly weighted conditional EMPTY event; each document divided by max(1,positive gold count) and all logical documents; each round weighted 1/10",
+        "feedback_fields":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
+        "recurrence":"ten actual rounds; detached continuous own-draw evidence; alternating half-document training relation evidence after round one"})
 }
 
 pub(crate) struct JointObjective {
-    pub total:Tensor<1>,pub pointer:Tensor<1>,pub energy:Tensor<1>,pub fact_output:Tensor<1>,
-    pub duplicate_fact:Tensor<1>,pub same_entity:Tensor<1>,pub joint_nll:Tensor<1>,pub evidence:Tensor<1>,
-    pub joint_known_queries:usize,pub joint_round_metrics:Tensor<2>,pub gradients:Option<GradientsParams>,
-    pub head_known:[usize;4],pub head_positive:[usize;4],pub tokens:usize,pub slots:usize,
-    pub matched:usize,pub supervised:usize,pub proposed_documents:usize,
+    pub total:Tensor<1>,pub joint_round_metrics:Tensor<2>,pub gradients:Option<GradientsParams>,
+    pub tokens:usize,pub slots:usize,
+    #[cfg(test)]
+    pub source_adjoints:Option<[Tensor<3>;2]>,
 }
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
-        let zero=||Tensor::zeros([1],device);
-        Self {total:zero(),pointer:zero(),energy:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),
-            joint_nll:zero(),evidence:zero(),joint_known_queries:0,joint_round_metrics:Tensor::zeros([JOINT_METRIC_ROUNDS,JOINT_METRIC_WIDTH],device),
-            gradients:None,head_known:[0;4],head_positive:[0;4],tokens,slots:0,matched:0,supervised:0,proposed_documents:0}
+        Self {total:Tensor::zeros([1],device),
+            joint_round_metrics:Tensor::zeros([JOINT_METRIC_ROUNDS,JOINT_METRIC_WIDTH],device),
+            gradients:None,tokens,slots:0,
+            #[cfg(test)]
+            source_adjoints:None}
     }
 }
 pub(super) fn triplet_slot_count(example:&ProductionExample)->usize {
@@ -44,9 +47,9 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 }
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    physical:&PlannedMicrobatch,step:usize,rng_seed:u64,consumed_tokens:u64,occurrence_offset:usize,pad:u32,
-    logical_documents:usize,device:&Device)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,step,rng_seed,consumed_tokens,occurrence_offset,pad,logical_documents,device)
+    physical:&PlannedMicrobatch,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
+    device:&Device)->Result<JointObjective,String> {
+    triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,device)
 }
 
 #[cfg(test)]

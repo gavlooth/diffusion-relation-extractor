@@ -39,7 +39,7 @@ pub struct ProductionOptions {
     pub validation_per_shard:usize,pub checked_diagnostics:bool,pub eval_interval:usize,
     pub checkpoint_minutes:f64,pub checkpoint_steps:Option<usize>,pub seed:u64,pub precision:Precision,
     pub learning_rate:f64,pub warmup_steps:usize,pub memory_headroom_bytes:u64,
-    pub freeze_encoder:bool,pub uniform_remask_steps:usize,
+    pub freeze_encoder:bool,pub contextual_feedback:bool,
     pub trial:bool,pub throughput_only:bool,pub retry_nonfinite_gradient_once:bool,
 }
 impl Default for ProductionOptions {
@@ -51,7 +51,7 @@ impl Default for ProductionOptions {
             max_documents_per_microbatch:None,slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
             eval_interval:150,checkpoint_minutes:30.0,checkpoint_steps:None,seed:20261029,precision:Precision::Fp32,
             learning_rate:2e-4,warmup_steps:500,memory_headroom_bytes:MINIMUM_RESERVE_BYTES,
-            freeze_encoder:true,uniform_remask_steps:100,trial:false,throughput_only:false,retry_nonfinite_gradient_once:false}
+            freeze_encoder:true,contextual_feedback:true,trial:false,throughput_only:false,retry_nonfinite_gradient_once:false}
     }
 }
 impl ProductionOptions {
@@ -127,6 +127,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         if state.recorded_options!=serde_json::to_value(options).map_err(|e|e.to_string())? {
             return Err("native triplet resume options differ from saved experiment; import into a separate output to change policy".into());
         }
+        if bundle.config.denoiser.contextual_feedback!=options.contextual_feedback {
+            return Err("native feedback context policy differs from recorded production options".into());
+        }
         loader_config.tokenizer_config=latest.join(TOKENIZER_CONFIG_FILE);
         if !state.loader.is_null(){let mut saved:LoaderState=serde_json::from_value(state.loader).map_err(|e|e.to_string())?;
             saved.config.tokenizer_config=loader_config.tokenizer_config.clone();state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
@@ -137,11 +140,11 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let ontology=OntologyConfig::new(Loader::discover(&loader_config)?,"NO_RELATION".into());
         let text=TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size());
         let mut config=RelationExtractorConfig::for_tokenizer(text,ontology);
-        config.encoder=config.encoder.with_precision(options.precision);config.train.slot_chunk=options.slot_chunk;
+        config.encoder=config.encoder.with_precision(options.precision);
         config.denoiser.slot_chunk=options.slot_chunk;config.train.optimizer.learning_rate=options.learning_rate;
+        config.denoiser.contextual_feedback=options.contextual_feedback;
         config.train.optimizer.warmup_steps=options.warmup_steps;config.train.freeze_encoder=options.freeze_encoder;
         config.train.max_document_tokens=config.encoder.max_tokens;
-        config.train.uniform_remask_steps=options.uniform_remask_steps;config.train.model_seed=options.seed;
         config.train.sampling_seed=options.seed;device.seed(options.seed);
         let model=config.init(&device).map_err(|e|e.to_string())?;model.visit(&mut InitializeParameters);
         let state=ResumeState{version:1,next_step:0,total_steps:options.steps,elapsed_seconds:0.0,consumed_tokens:0,
@@ -195,10 +198,16 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             let mut rounds=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,state.consumed_tokens,0,pad,examples.len(),&device){
+                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&device){
                     Ok(mut objective)=>{
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
-                        for (sum,value) in rounds.iter_mut().zip(host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]))){*sum+=f64::from(value);}
+                        let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
+                        for (sum,values) in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
+                            for index in 0..11 {sum[index]+=f64::from(values[index]);}
+                            for index in 11..29 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
+                            sum[29]+=f64::from(values[29]);
+                            for index in 30..40 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
+                        }
                         if let Some(grads)=objective.gradients.take(){recovery.finish_microbatch(&model,&grads);accumulated.accumulate(&model,grads);}else{recovery.leave();}
                     },
                     Err(error) if error.starts_with("non-finite triplet objective")=>{objective_failure=Some(error);recovery.leave();break;},
@@ -206,7 +215,13 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 }
             }
             let (grads,_,norm)=clip_and_split(&model,accumulated.grads(),&no_tables,config.train.optimizer.gradient_clip_norm);
-            if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){break(grads,norm,loss,rounds,tokens,slots);}
+            if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
+                for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
+                    let rows=values[10].max(1.0);for value in &mut values[11..29]{*value/=rows;}
+                    for value in &mut values[30..40]{*value/=rows;}
+                }
+                break(grads,norm,loss,rounds,tokens,slots);
+            }
             state.nonfinite_gradient_failures+=1;
             let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet gradient norm {norm}"));
             state.failed_batch=Some(hash.clone());state.loader=serde_json::to_value(&before).map_err(|e|e.to_string())?;
@@ -218,9 +233,17 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         model=optimizer.step(rate,model,grads);recovery.finish_optimizer(&model);
         state.next_step+=1;state.consumed_tokens+=tokens as u64;state.failed_batch=None;
         state.elapsed_seconds=elapsed_before+started.elapsed().as_secs_f64();state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
+        let update_seconds=step_started.elapsed().as_secs_f64();
+        let cuda_memory=super::production_memory::cuda_memory_snapshot();
         log(&mut metrics,json!({"kind":"step","step":state.next_step,"loss":loss,"gradient_norm":norm,"learning_rate":rate,
-            "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":step_started.elapsed().as_secs_f64(),
-            "rounds":joint_round_report(&rounds),"memory":memory_snapshot()}))?;
+            "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
+            "rounds":joint_round_report(&rounds),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
+            "feedback_offsets":host(model.denoiser.feedback_offsets().inner()),
+            "repeat_levels":host(model.denoiser.repeat_levels().inner().reshape([27])),
+            "feedback_field_gates":host(model.denoiser.field_gates.val().inner()),
+            "feedback_chosen_gate":host(model.denoiser.chosen_gate.val().inner()),
+            "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
+                .into_iter().map(|value|value.inner()).collect(),0))}))?;
         let last=!options.train_indefinitely&&state.next_step==state.total_steps;
         if !options.throughput_only&&(last||state.next_step%options.eval_interval==0){
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
@@ -247,4 +270,4 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
 #[path="production_query.rs"]
 mod source_training;
 pub(crate) use source_training::{triplet_objective,triplet_plans};
-use source_training::{triplet_slot_count,JOINT_METRIC_VALUES,joint_round_report};
+use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,joint_round_report};

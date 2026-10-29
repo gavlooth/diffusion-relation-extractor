@@ -7,13 +7,11 @@ use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
 pub const TRIPLET_MODEL:&str="multilingual_whole_triplet_diffusion_z16_v1";
-pub const LEARNED_OUTPUT_POLICY:&str="whole_triplet_ten_round_k8_m16_z16_v1";
+pub const LEARNED_OUTPUT_POLICY:&str="whole_triplet_ten_round_continuous_m16_z16_v1";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-pub const JOINT_WEIGHTING_POLICY:&str="document_joint_raw_event_all_ten_rounds_v1";
+pub const JOINT_WEIGHTING_POLICY:&str="document_positive_joint_empty_conditional_complement_ten_rounds_v2";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_round_logical_slot_sample_channel_v1";
-pub const PROPOSAL_SEED_POLICY:&str=PROPOSAL_RNG_POLICY;
-pub const INFERENCE_PROPOSAL_SEED_POLICY:&str=PROPOSAL_RNG_POLICY;
 
 #[derive(Config,Debug)]
 pub struct TextConfig {
@@ -65,24 +63,17 @@ pub struct GuidanceConfig {
 pub struct TrainConfig {
     #[config(default = "OptimizerConfig::new()")]pub optimizer:OptimizerConfig,
     #[config(default = 1.0)]pub pointer_loss_weight:f64,
+    #[config(default = 1.0)]pub empty_loss_weight:f64,
     #[config(default = 0.1)]pub evidence_loss_weight:f64,
     #[config(default = 0.1)]pub span_coverage_loss_weight:f64,
     #[config(default = 0.1)]pub tuple_ranking_loss_weight:f64,
     #[config(default = 0.1)]pub alias_loss_weight:f64,
     #[config(default = 0.1)]pub duplicate_loss_weight:f64,
-    #[config(default = 0.1)]pub remask_rank_weight:f64,
     #[config(default = true)]pub freeze_encoder:bool,
-    #[config(default = 100)]pub uniform_remask_steps:usize,
-    #[config(default = 17)]pub model_seed:u64,
     #[config(default = 3)]pub sampling_seed:u64,
     #[config(default = "JOINT_WEIGHTING_POLICY.to_string()")]pub joint_weighting_policy:String,
     #[config(default = "PROPOSAL_RNG_POLICY.to_string()")]pub proposal_rng_policy:String,
-    #[config(default = "PROPOSAL_SEED_POLICY.to_string()")]pub proposal_seed_policy:String,
-    #[config(default = "INFERENCE_PROPOSAL_SEED_POLICY.to_string()")]pub inference_proposal_seed_policy:String,
     #[config(default = 512)]pub max_document_tokens:usize,
-    #[config(default = 64)]pub slot_chunk:usize,
-    #[config(default = true)]pub pack_documents:bool,
-    #[config(default = 512)]pub packed_row_tokens:usize,
 }
 #[derive(Config,Debug)]
 pub struct RelationExtractorConfig {
@@ -134,10 +125,10 @@ impl RelationExtractorConfig {
         if self.text.vocab_size!=self.encoder.embedding.vocab_size{return Err(ConfigError::Mismatch{what:"tokenizer vocabulary",expected:self.text.vocab_size,found:self.encoder.embedding.vocab_size});}
         if self.model!=TRIPLET_MODEL||self.learned_output_policy!=LEARNED_OUTPUT_POLICY||self.mixer_policy!=MIXER_POLICY{return Err(ConfigError::Train("unsupported model identity".into()));}
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
-        if self.train.slot_chunk==0||self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
-        for (name,weight) in [("pointer",self.train.pointer_loss_weight),("evidence",self.train.evidence_loss_weight),
+        if self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
+        for (name,weight) in [("pointer",self.train.pointer_loss_weight),("empty",self.train.empty_loss_weight),("evidence",self.train.evidence_loss_weight),
             ("span coverage",self.train.span_coverage_loss_weight),("tuple ranking",self.train.tuple_ranking_loss_weight),
-            ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight),("remasking",self.train.remask_rank_weight)] {
+            ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight)] {
             if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
         }
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
