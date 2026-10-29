@@ -5,6 +5,7 @@
 //! posterior, so its readout cannot feed its own evidence back. Refinement progress enters
 //! only through S and supplied/committed hard evidence; potentials are built once per batch
 //! and every call only restricts and re-reads them.
+use burn::module::Param;
 use burn::nn::{Linear, LinearConfig};
 use burn::prelude::*;
 use crate::joint_circuit::{CircuitCall, CircuitEvidence, JointCircuit, JointCircuitConfig, RelationDomains, CIRCUIT_FIELDS};
@@ -27,6 +28,7 @@ impl StateCircuitConfig {
             relation_prior: LinearConfig::new(self.hidden, self.relations).init(device),
             endpoint_queries: std::array::from_fn(|_| square()),
             actions: StateActions::new(self.hidden, device),
+            input_gate: Param::from_tensor(Tensor::zeros([CIRCUIT_FIELDS], device)),
         }
     }
 }
@@ -39,14 +41,26 @@ pub struct StateCircuit {
     /// Encoder-only source-token potentials in field order SS, SE, OS, OE.
     pub endpoint_queries: [Linear; 4],
     pub actions: StateActions,
+    /// Per-field scale of the soft input, zero at initialization: an imported v9 model
+    /// computes exactly its v9 function until training opens the gate.
+    pub input_gate: Param<Tensor<1>>,
 }
 
 /// Per-field log marginals `log P_s(x_f | S, E)`: R `[B,Q,R]`, endpoints `[B,Q,V]`.
 /// Each includes its own S and hard evidence; padding rows are `-∞`.
+/// `gate: [5]` scales each field's expected embedding where the denoiser reads it.
 #[derive(Debug, Clone)]
 pub struct StateReadout {
     pub relation: Tensor<3>,
     pub tokens: [Tensor<3>; 4],
+    pub gate: Tensor<1>,
+}
+
+impl StateReadout {
+    /// Field gate broadcastable to `[B,Q,H]` in the dtype of `like`.
+    pub fn field_gate(&self, field: usize, like: &Tensor<3>) -> Tensor<3> {
+        self.gate.clone().slice([field..field + 1]).reshape([1, 1, 1]).cast(like.dtype())
+    }
 }
 
 impl StateCircuit {
@@ -66,10 +80,17 @@ impl StateCircuit {
     /// Soft state for one refinement call. Observed potentials receive no gradient
     /// through their own fixed value, as in the coupling circuit's likelihood path.
     pub fn read(potentials: &CircuitCall, allowed: &[Option<Tensor<3, Bool>>; CIRCUIT_FIELDS],
-        evidence: &CircuitEvidence) -> StateReadout {
+        evidence: &CircuitEvidence, gate: Tensor<1>) -> StateReadout {
         let call = potentials.restricted(allowed).with_gradient_evidence(evidence);
         let (relation, tokens) = call.prepared(evidence).conditional_log_marginals(false);
-        StateReadout { relation, tokens }
+        StateReadout { relation, tokens, gate }
+    }
+
+    /// Direct supervision: the weighted gold-event NLL under the unrestricted state circuit
+    /// given supplied evidence, the distribution whose detached prior ranks S.
+    pub fn gold_nll(potentials: &CircuitCall, gold: &crate::joint_circuit::JointGoldEvents,
+        supplied: &CircuitEvidence) -> Tensor<1> {
+        potentials.with_gradient_evidence(supplied).joint_nll_from_call(gold, supplied).0
     }
 
     /// Detached full-support prior log marginals, the distractor ranking for every call of a batch.
@@ -285,7 +306,7 @@ mod tests {
         for endpoint in &mut model.circuit.endpoints { endpoint.weight = Param::from_tensor(Tensor::zeros([2, 1], device)); }
         let domains = RelationDomains::all(&f.plan, 3, 2, device);
         let call = model.potentials(f.queries.clone(), &f.context, &domains, &f.valid);
-        let state = StateCircuit::read(&call, &unrestricted(), &CircuitEvidence::empty(2, 2, device));
+        let state = StateCircuit::read(&call, &unrestricted(), &CircuitEvidence::empty(2, 2, device), Tensor::ones([5], device));
         let queries = host(&f.queries);
         let weight = |linear: &Linear| host(&linear.weight.val());
         let relation_bias = host(&model.relation_prior.bias.as_ref().unwrap().val());
@@ -325,7 +346,7 @@ mod tests {
         let mut values = vec![0; 20]; let mut known = vec![false; 20];
         values[5 + 2] = 1; known[5 + 2] = true;
         let committed = CircuitEvidence::from_host(values, known, 2, 2, device);
-        let state = StateCircuit::read(&call, &allowed, &committed);
+        let state = StateCircuit::read(&call, &allowed, &committed, Tensor::ones([5], device));
         let logs = [state.relation.clone(), state.tokens[0].clone(), state.tokens[1].clone(), state.tokens[2].clone(), state.tokens[3].clone()];
         for (field, log) in logs.iter().enumerate() {
             let values = host(log);
@@ -396,7 +417,7 @@ mod tests {
             }
         }
         // Training readouts under corrupted S stay normalized and contain their gold value.
-        let state = StateCircuit::read(&call, &allowed, &CircuitEvidence::empty(2, 2, device));
+        let state = StateCircuit::read(&call, &allowed, &CircuitEvidence::empty(2, 2, device), Tensor::ones([5], device));
         close(host(&state.relation)[0..3].iter().map(|value| value.exp()).sum(), 1.0);
         assert!(host(&state.relation)[2].is_finite());
     }

@@ -48,7 +48,7 @@ fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,mode
             state:None,state_actions:None,
         }
     }).collect();
-    QueryRefinement {rounds,initial_pointers:initial,commit}
+    QueryRefinement {rounds,initial_pointers:initial,commit,state_potentials:None}
 }
 type Fixture=(SourcePointerContext,RelationTargets,Vec<QueryLossDocument>,Vec<[Option<PointerEndpoint>;4]>,Tensor<3>,SlotPlan);
 fn fixture_with_batch_padding(model:&AnnotationDenoiser,device:&Device,padded_rows:usize)->Fixture {

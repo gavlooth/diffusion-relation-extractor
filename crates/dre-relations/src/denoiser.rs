@@ -442,9 +442,12 @@ impl AnnotationDenoiser {
         let relation = soft(&self.relation_mask, relation_rho, relation_expected);
         // An unresolved relation adds its state-circuit expectation to MASK; resolved ones stay exact.
         let relation = match soft_state {
-            Some(soft_state) => relation + mixed_matmul(soft_state.relation.clone().exp()
-                .mask_fill(relation_hidden.bool_not().expand([b, m, labels]), 0.0).reshape([b * m, labels]),
-                self.relation_labels.val(), self.mixed).reshape([b, m, h]),
+            Some(soft_state) => {
+                let expected = mixed_matmul(soft_state.relation.clone().exp()
+                    .mask_fill(relation_hidden.bool_not().expand([b, m, labels]), 0.0).reshape([b * m, labels]),
+                    self.relation_labels.val(), self.mixed).reshape([b, m, h]);
+                relation + soft_state.field_gate(0, &expected) * expected
+            }
             None => relation,
         };
         let evidence_rho = visible(EVIDENCE);
@@ -461,7 +464,7 @@ impl AnnotationDenoiser {
         let endpoints=if cached.is_some_and(|fields|fields.get().is_some()) {None}else{
             let (subject, object) = match pointers {
                 Some((state, bank)) if slots.source_queries => match commit {
-                    Some(commit)=>self.pointer_head.fields_committed_soft(state,bank,commit,soft_state.map(|soft|&soft.tokens)),
+                    Some(commit)=>self.pointer_head.fields_committed_soft(state,bank,commit,soft_state),
                     None=>self.pointer_head.fields(state,bank),
                 },
                 _ => {

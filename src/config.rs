@@ -20,7 +20,7 @@ pub const LEARNED_OUTPUT_POLICY: &str = "learned_output_heads_v9";
 /// v9 plus the progressive soft-masking state circuit (PLAN §0.7); reached only by explicit import.
 pub const STATE_CIRCUIT_POLICY: &str = "learned_output_heads_v9_state1";
 pub const STATE_CIRCUIT_STATES: usize = 32;
-pub const STATE_CIRCUIT_SCHEDULE_POLICY: &str = "gold_or_previous_draw_centered_topk_full_mask_quarter_learned_shrink_hold_remask_v1";
+pub const STATE_CIRCUIT_SCHEDULE_POLICY: &str = "gold_or_previous_draw_centered_topk_full_mask_quarter_learned_shrink_hold_remask_zero_gate_direct_gold_nll_v1";
 pub const A5_MODEL: &str = "multilingual_diffusion_relation_extractor_exp004_a5_learned_selection_v9";
 pub const JOINT_WEIGHTING_POLICY: &str = "a5_uniform_round_joint_nll_v1";
 pub const COMMITMENT_POLICY: &str = "learned_refinement_actions_detached_fixed_scale_measured_cost_v3";

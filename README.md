@@ -150,7 +150,10 @@ prod_train --add-state-circuit IMMUTABLE_V9_BUNDLE NEW_OUTPUT_DIRECTORY
 ```
 
 Every v9 value, parameter ID and Adam moment is retained; only
-`denoiser.state_circuit.*` is initialized. Validation scores are cleared. Loading a
+`denoiser.state_circuit.*` is initialized. Its soft-input gate starts at zero, so the
+imported model's outputs equal v9's until training opens it; the state circuit trains
+from its own gold likelihood from the first step (logged as `state_nll`).
+Validation scores are cleared. Loading a
 v9 bundle never adds the state circuit, and a v9 configuration that enables it is
 rejected. The name avoids the separate Kron/HOLA `learned_output_heads_v10` line.
 

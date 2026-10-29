@@ -331,9 +331,9 @@ fn state_circuit_soft_inputs_extend_mask_only_for_unresolved_fields_cpu() {
     commit.known=Tensor::from_data(TensorData::new((0..20).map(|index|index==1).collect::<Vec<_>>(),[2,2,5]),&device);
     let potentials=f.model.state_circuit.as_ref().unwrap().potentials(f.pairs.pairs.clone(),&f.context,&domains,&f.slots.slot_valid);
     let readout=crate::state_circuit::StateCircuit::read(&potentials,&std::array::from_fn(|_|None),
-        &commit.evidence(&supplied,&f.slots.slot_valid));
+        &commit.evidence(&supplied,&f.slots.slot_valid),Tensor::ones([5],&device));
     let (hard_subject,hard_object)=f.model.pointer_head.fields_committed(&pointers,&f.context,&commit);
-    let (soft_subject,soft_object)=f.model.pointer_head.fields_committed_soft(&pointers,&f.context,&commit,Some(&readout.tokens));
+    let (soft_subject,soft_object)=f.model.pointer_head.fields_committed_soft(&pointers,&f.context,&commit,Some(&readout));
     let expected=readout.tokens.each_ref().map(|log|host(&log.clone().exp().matmul(f.context.values.clone())));
     let (hard,soft)=([host(&hard_subject),host(&hard_object)],[host(&soft_subject),host(&soft_object)]);
     for role in 0..2 {for query in 0..4 {for channel in 0..2 {
@@ -347,10 +347,34 @@ fn state_circuit_soft_inputs_extend_mask_only_for_unresolved_fields_cpu() {
     assert!(host(&readout.tokens[0])[0].abs()<1e-6,"committed SS reads as its value");
 }
 
+/// A closed (initial) gate makes the state circuit invisible: every call's outputs equal the
+/// model without it, so an imported v9 model keeps its function until the gate opens.
+#[test]
+fn state_circuit_closed_gate_reproduces_the_model_without_it_cpu() {
+    let device=Device::ndarray();let with=fixture_with_state(&device,Some(2));
+    let mut without=with.model.clone();without.state_circuit=None;
+    assert!(host(&with.model.state_circuit.as_ref().unwrap().input_gate.val()).iter().all(|&gate|gate==0.0));
+    let domains=RelationDomains::all(&with.plan,3,0,&device);
+    let run=|model:&AnnotationDenoiser|model.run_pointer_window_with_hooks(&with.plan,&with.pairs,&with.cache,&with.slots,&with.context,
+        &domains,None,&with.schedule,0,RefinementWindow::full(10),&uniforms(&device,10),&action_uniforms(&device,10),None,|_|{});
+    let (gated,plain)=(run(&with.model),run(&without));
+    assert_eq!(gated.rounds.len(),plain.rounds.len());
+    assert!(gated.rounds[0].state.is_some()&&plain.rounds[0].state.is_none());
+    for (gated,plain) in gated.rounds.iter().zip(&plain.rounds) {
+        assert_eq!(ints(&gated.proposals),ints(&plain.proposals));
+        for (left,right) in [(&gated.output.annotations.relation,&plain.output.annotations.relation),
+            (&gated.output.pointers.token[0],&plain.output.pointers.token[0]),(&gated.output.pointers.token[3],&plain.output.pointers.token[3])] {
+            assert_eq!(host(left),host(right),"a closed gate changes no denoiser output");
+        }
+    }
+}
+
 /// The rollout reads the state each call, and denoiser outputs train the state circuit end to end.
 #[test]
 fn state_circuit_rollout_trains_the_state_circuit_through_denoiser_outputs_cpu() {
-    let device=Device::ndarray().autodiff();let f=fixture_with_state(&device,Some(2));
+    let device=Device::ndarray().autodiff();let mut f=fixture_with_state(&device,Some(2));
+    // Open the gate: at its zero initialization only the gate itself receives denoiser gradient.
+    f.model.state_circuit.as_mut().unwrap().input_gate=Param::from_tensor(Tensor::ones([5],&device));
     let domains=RelationDomains::all(&f.plan,3,0,&device);
     let window=RefinementWindow {first_round:0,end_round:3,spans_only:false};
     let episode=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,
@@ -365,6 +389,7 @@ fn state_circuit_rollout_trains_the_state_circuit_through_denoiser_outputs_cpu()
     assert!(nonzero(host(&state.relation_prior.weight.val().grad(&gradients).unwrap())));
     assert!(nonzero(host(&state.endpoint_queries[0].weight.val().grad(&gradients).unwrap())));
     assert!(nonzero(host(&state.circuit.transition_logits.val().grad(&gradients).unwrap())));
+    assert!(nonzero(host(&state.input_gate.val().grad(&gradients).unwrap())));
 }
 
 fn log_at(log:&Tensor<3>,query:usize,value:i64)->f32 {let width=log.dims()[2];host(log)[query*width+value as usize]}

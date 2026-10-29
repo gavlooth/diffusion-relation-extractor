@@ -92,7 +92,8 @@ impl RefinementRound {
             committed:self.committed.clone().slice([row..row+1,slots.clone()]),commit:self.commit.slot_view(row,slots.clone()),
             actions:self.actions.slot_view(row,slots.clone()),forced:self.forced.clone().slice([row..row+1,slots.clone()]),
             policy_relation:view(&self.policy_relation),proposal_valid:self.proposal_valid.clone().slice([row..row+1,slots.clone()]),
-            state:self.state.as_ref().map(|state|StateReadout {relation:view(&state.relation),tokens:state.tokens.each_ref().map(view)}),
+            state:self.state.as_ref().map(|state|StateReadout {relation:view(&state.relation),tokens:state.tokens.each_ref().map(view),
+                gate:state.gate.clone()}),
             state_actions:self.state_actions.as_ref().map(|record|record.slot_view(row,slots.clone()))}
     }
 }
@@ -243,7 +244,9 @@ fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,
 pub struct ScheduledOutput {pub output:DenoiseOutput,pub slot_steps:Vec<usize>,pub average_steps:f64}
 #[derive(Debug,Clone)]
 pub struct ScheduledPointerOutput {pub output:PointerDenoiseOutput,pub rounds:Vec<RefinementRound>,pub commit:CommitState,
-    pub slot_steps:Vec<usize>,pub average_steps:f64}
+    pub slot_steps:Vec<usize>,pub average_steps:f64,
+    /// Unrestricted state-circuit call of this window, for its direct gold likelihood.
+    pub state_potentials:Option<CircuitCall>}
 fn valid_slots(plan:&SlotPlan,slots:&SlotTensors)->Vec<bool> {
     let mut valid=vec![false;slots.batch*slots.slots_per_row];
     for (row,entries) in plan.rows().iter().enumerate() {valid[row*slots.slots_per_row..row*slots.slots_per_row+entries.len()].fill(true);}
@@ -343,7 +346,8 @@ impl AnnotationDenoiser {
                     let resolved=visible.known.clone().slice([0..b,0..q,field..field+1]).expand(dims);field+=1;
                     Some(allowed.bool_or(resolved))
                 });
-                StateCircuit::read(potentials,&allowed,&visible)
+                StateCircuit::read(potentials,&allowed,&visible,
+                    self.state_circuit.as_ref().expect("state potentials need the state circuit").input_gate.val())
             });
             let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,
                 &prepared,soft_state.as_ref());
@@ -411,7 +415,7 @@ impl AnnotationDenoiser {
         let steps=rounds.len();let valid=valid_slots(plan,slots);
         let sum=executed.iter().sum::<usize>();let count=valid.iter().filter(|&&real|real).count();
         ScheduledPointerOutput {output:PointerDenoiseOutput {annotations,pointers,last,steps},rounds,commit,
-            slot_steps:executed,average_steps:if count>0 {sum as f64/count as f64}else{0.0}}
+            slot_steps:executed,average_steps:if count>0 {sum as f64/count as f64}else{0.0},state_potentials}
     }
 }
 #[cfg(test)]

@@ -335,7 +335,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     result.refinement_baseline=actions.baseline*(document_weight*config.train.refinement_action_loss_weight);
     result.refinement_compute=actions.compute;
     result.refinement_returns=actions.return_components;
-    result.total=result.joint_nll.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
+    result.total=result.joint_nll.clone()+result.state_nll.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
         +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
         +result.refinement_action.clone()+result.refinement_baseline.clone();
     phase("a5_objective_total",device,||serde_json::json!({"slots":result.slots}));

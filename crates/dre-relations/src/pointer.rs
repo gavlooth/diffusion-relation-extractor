@@ -455,7 +455,7 @@ impl PointerHead {
     /// unresolved field adds its expected source value to the MASK embedding, so MASK still
     /// marks "not committed" while the expectation carries the joint soft state.
     pub fn fields_committed_soft(&self,state:&PointerState,context:&SourcePointerContext,
-        commit:&crate::commitment::CommitState,soft:Option<&[Tensor<3>;4]>)->(Tensor<3>,Tensor<3>) {
+        commit:&crate::commitment::CommitState,soft:Option<&crate::state_circuit::StateReadout>)->(Tensor<3>,Tensor<3>) {
         if let Some([subject,object])=&state.fixed_fields {return (subject.clone(),object.clone());}
         let [b,m,_]=state.visibility.dims();let h=context.values.dims()[2];
         let fields:[Tensor<3>;4]=std::array::from_fn(|field| {
@@ -473,8 +473,10 @@ impl PointerHead {
                 .mask_fill(hidden.clone(),0.0)
                 +context.offset_features.clone().select(0,offsets).reshape([b,m,h]).mask_fill(hidden,0.0);
             let mask=match soft {
-                Some(soft)=>self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h])
-                    +soft[field].clone().exp().matmul(context.values.clone()),
+                Some(soft)=> {
+                    let expected=soft.tokens[field].clone().exp().matmul(context.values.clone());
+                    self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h])+soft.field_gate(field+1,&expected)*expected
+                },
                 None=>self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h]),
             };
             mask.mask_where(visible.expand([b,m,h]),value).mask_fill(context.query_missing.clone(),0.0)

@@ -34,6 +34,8 @@ pub struct QueryRefinement {
     pub rounds:Vec<RefinementRound>,
     pub initial_pointers:PointerState,
     pub commit:CommitState,
+    /// Unrestricted state-circuit call; `None` when the state circuit is off.
+    pub state_potentials:Option<crate::joint_circuit::CircuitCall>,
 }
 
 impl QueryRefinement {
@@ -43,7 +45,8 @@ impl QueryRefinement {
         Self {
             rounds:self.rounds.iter().map(|round|round.slot_view(row,queries.clone())).collect(),
             initial_pointers:self.initial_pointers.slot_view(row,queries.clone()),
-            commit:self.commit.slot_view(row,queries),
+            commit:self.commit.slot_view(row,queries.clone()),
+            state_potentials:self.state_potentials.as_ref().map(|call|call.slot_view(row,queries)),
         }
     }
 }
@@ -109,7 +112,7 @@ impl AnnotationDenoiser {
         let rollout=self.refinement_rollout_window(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,inputs.relation_domains,initial_pointers.clone(),
             schedule,None,no_relation,inputs.proposal_uniforms,inputs.action_uniforms,config.detach_between_steps,
             window,prior,tables,readouts,inputs.state_schedule,|_,output,_|output,|_|{});
-        Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,commit:rollout.commit})
+        Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,commit:rollout.commit,state_potentials:rollout.state_potentials})
     }
 
     /// Independent per-document reference for the physical-batch loss regression tests.

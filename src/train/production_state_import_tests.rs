@@ -42,7 +42,8 @@ fn state_circuit_import_keeps_v9_and_initializes_only_the_state_circuit_cpu() {
     let imported=load_bundle(&root.join("imported/latest"),&Device::ndarray()).unwrap();
     assert_eq!(imported.config.learned_output_policy,STATE_CIRCUIT_POLICY);
     assert_eq!(imported.config.denoiser.state_circuit_states,Some(32));
-    assert!(imported.model.denoiser.state_circuit.is_some());
+    let gate=imported.model.denoiser.state_circuit.as_ref().unwrap().input_gate.val();
+    assert!(gate.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0),"imported soft input starts closed");
     assert!(imported.manifest.ablation_switches.contains_key("state_circuit_schedule_policy"));
     let (old,new)=(values(&model),values(&imported.model));
     for (name,value) in &old {assert_eq!(new.get(name),Some(value),"v9 value or ID changed: {name}");}

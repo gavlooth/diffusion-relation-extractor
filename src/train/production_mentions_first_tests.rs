@@ -620,7 +620,7 @@ fn uniform_training_rounds(model:&dre_relations::AnnotationDenoiser,plan:&SlotPl
         annotations=output.annotations.clone();pointers=output.pointers.clone();rounds.push(output);
         relations.push(relation);tokens.push(token);
     }
-    (QueryRefinement {rounds,initial_pointers,commit},relations,tokens)
+    (QueryRefinement {rounds,initial_pointers,commit,state_potentials:None},relations,tokens)
 }
 
 #[test]
@@ -996,6 +996,7 @@ fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu
     model.visit(&mut InitializeParameters);
     let modes=(0..2).map(|step|refinement_rng::state_gold_episode(&example,step,17)).collect::<Vec<_>>();
     assert_ne!(modes[0],modes[1],"consecutive updates alternate gold and sample centering");
+    let mut endpoint_gradients=false;
     for step in 0..2 {
         let objective=forward(&model,&config,&example,&physical,step,0,&device);
         assert!(host(objective.total.clone()).iter().all(|value|value.is_finite()));
@@ -1003,9 +1004,20 @@ fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu
         // exp004_a5_training_updates test); the level stream itself is checked exactly in refinement_rng.
         let (first,replay)=(host(objective.total.clone())[0],host(forward(&model,&config,&example,&physical,step,0,&device).total)[0]);
         assert!((first-replay).abs()<=1e-4*(1.0+first.abs()),"{first} vs {replay}");
+        let state_nll=host(objective.state_nll.clone())[0];
+        assert!(state_nll.is_finite()&&state_nll>0.0,"the state circuit has its own gold likelihood: {state_nll}");
         let gradients=GradientsParams::from_grads(objective.total.backward(),&model);
-        assert!(any_gradient(model.denoiser.state_circuit.as_ref().unwrap(),&gradients),"step {step} trains the state circuit");
+        let state=model.denoiser.state_circuit.as_ref().unwrap();
+        assert!(host(state.input_gate.val().inner()).iter().all(|&gate|gate==0.0),"the soft input starts closed");
+        // With the gate closed, the denoiser path carries no gradient into the potentials:
+        // these updates come from the direct likelihood alone.
+        assert!(any_gradient(&state.relation_prior,&gradients)&&any_gradient(&state.circuit,&gradients),
+            "step {step} trains the state circuit directly");
+        // Endpoints are supervised only where they are not supplied (predicted-bank span windows).
+        endpoint_gradients|=any_gradient(&state.endpoint_queries[0],&gradients);
+        assert!(any_gradient(state,&gradients),"step {step} trains the state circuit");
         assert!(any_gradient(&model.denoiser.state_circuit.as_ref().unwrap().actions,&gradients),
             "step {step}: controller decisions receive the trajectory return");
     }
+    assert!(endpoint_gradients,"unsupplied endpoints train the state circuit's endpoint potentials");
 }

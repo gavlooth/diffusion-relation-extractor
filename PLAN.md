@@ -591,6 +591,12 @@ denoiser joint out) with joint-aware soft masking.
    clears validation scores; CPU round-trip test. README, `joint_circuit.md` and
    `a5_mentions_first.md` describe the policy; absorbing commits are unchanged.
    Still A5 training only (`production_query` refuses it).
+8. **Review fixes.** *Done.* (a) Per-field soft-input gate initialized to zero: the
+   imported model reproduces v9 exactly (CPU test against the model without the
+   state circuit). (b) Direct gold-event NLL for the state circuit, once per window,
+   weighted by executed calls / horizon / logical documents, added to the total and
+   logged as `state_nll`; it trains the ranking prior and potentials while the gate is
+   closed. Supplied endpoints get no gradient (gold-bank episodes train R only).
 
 #### Ablations (after A passes its gate)
 

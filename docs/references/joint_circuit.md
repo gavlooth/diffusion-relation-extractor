@@ -243,8 +243,14 @@ around a center: the previous call's exact draw, or gold R in half of the traini
 pair windows, chosen per document and update. `S` adds the top `round(n^t)-1`
 values of the state circuit's detached prior at level `t`, or is the full domain with
 probability 0.25 or at `t=1`. The marginals `P_s(x_f|S, E)` replace hard `MASK`
-inputs with `MASK + E_P[embedding]` for unresolved fields only, so double counting
-is limited to an input feature; the coupling circuit still scores hard evidence. A
+inputs with `MASK + g_f·E_P[embedding]` for unresolved fields only, so double counting
+is limited to an input feature; the coupling circuit still scores hard evidence. The
+per-field gate `g` starts at zero, so an imported v9 model computes exactly its v9
+outputs until training opens it. The state circuit has its own loss: the gold-event
+NLL under its unrestricted distribution given supplied evidence, evaluated once per
+window and weighted like one coupling-likelihood call per executed call. Its detached
+prior, which ranks S, is therefore trained to put gold first, and it learns before the
+gate opens. Supplied endpoints receive no gradient, as in the coupling likelihood. A
 detached per-field controller chooses shrink, hold or remask (`t` back to 1) after
 each non-final call and trains with the existing terminal return. Hard commit stays
 the stop action. No CUDA, cost or quality measurement exists yet.
