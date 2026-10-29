@@ -15,6 +15,7 @@ pub(crate) struct LogValue<const D: usize> {
     packed: std::sync::OnceLock<Tensor<4>>,
 }
 
+#[cfg(any(test, feature = "cpu-oracle"))]
 fn two_sum<const D: usize>(a: Tensor<D>, b: Tensor<D>) -> (Tensor<D>, Tensor<D>) {
     let high = a.clone() + b.clone();
     let virtual_b = high.clone() - a.clone();
@@ -111,18 +112,50 @@ impl LogValue<3> {
     }
 }
 
+/// Tensor-operation form; kept for the CPU oracle, whose backend has no custom kernels.
+#[cfg(any(test, feature = "cpu-oracle"))]
+fn add_by_tensor_ops<const D: usize>(left: LogValue<D>, right: LogValue<D>) -> LogValue<D> {
+    let (high, error) = two_sum(left.high, right.high);
+    let correction = error + (left.low + right.low);
+    let (high, low) = two_sum(high, correction);
+    LogValue::new(high, low)
+}
+
+/// `left + right`, or `left - right` when `subtract`, as one compensated kernel.
+fn combine<const D: usize>(left: LogValue<D>, right: LogValue<D>, subtract: bool) -> LogValue<D> {
+    #[cfg(any(test, feature = "cpu-oracle"))]
+    if left.high.clone().inner().device() == burn::tensor::Device::ndarray() {
+        let right = if subtract { LogValue::new(-right.high, -right.low) } else { right };
+        return add_by_tensor_ops(left, right);
+    }
+    let parts = [&left.high, &left.low, &right.high, &right.low];
+    let mut shape = [1usize; D];
+    for part in parts {
+        assert_eq!(part.dtype(), burn::tensor::DType::F32, "log values are FP32");
+        for (extent, &dim) in shape.iter_mut().zip(part.dims().iter()) {
+            if dim != 1 {
+                assert!(*extent == 1 || *extent == dim, "log value shapes do not broadcast");
+                *extent = dim;
+            }
+        }
+    }
+    if shape.contains(&0) {
+        return LogValue::new(Tensor::zeros(shape, &left.device()), Tensor::zeros(shape, &left.device()));
+    }
+    // Inputs keep their size-one dimensions; the kernel broadcasts them.
+    let (high, low) = <burn::backend::Dispatch as crate::circuit_log_fused::LogValueAddOps>::log_value_add(
+        left.high.into_dispatch(), left.low.into_dispatch(),
+        right.high.into_dispatch(), right.low.into_dispatch(), subtract);
+    LogValue::new(Tensor::from_dispatch(high), Tensor::from_dispatch(low))
+}
+
 impl<const D: usize> Add for LogValue<D> {
     type Output = Self;
-    fn add(self, rhs: Self) -> Self {
-        let (high, error) = two_sum(self.high, rhs.high);
-        let correction = error + (self.low + rhs.low);
-        let (high, low) = two_sum(high, correction);
-        Self::new(high, low)
-    }
+    fn add(self, rhs: Self) -> Self { combine(self, rhs, false) }
 }
 impl<const D: usize> Sub for LogValue<D> {
     type Output = Self;
-    fn sub(self, rhs: Self) -> Self { self + Self::new(-rhs.high, -rhs.low) }
+    fn sub(self, rhs: Self) -> Self { combine(self, rhs, true) }
 }
 impl<const D: usize> Add<Tensor<D>> for LogValue<D> {
     type Output = Self;
@@ -182,5 +215,76 @@ mod tests {
     fn compensated_log_common_scale_preserves_gate_residual_gpu() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
         large_common_scale_case(&dre_core::gpu_device().autodiff());
+    }
+
+    /// Bit patterns; any NaN maps to one pattern. On mismatch, `same_bits` names the first differing element.
+    fn bits(tensor: Tensor<3>) -> Vec<u32> {
+        tensor.to_data().try_to_vec_as::<f32>().unwrap().into_iter()
+            .map(|value| if value.is_nan() { f32::NAN.to_bits() } else { value.to_bits() }).collect()
+    }
+
+    fn same_bits(actual: Tensor<3>, expected: Tensor<3>, what: &str) {
+        let (actual, expected) = (bits(actual), bits(expected));
+        if let Some(index) = (0..actual.len()).find(|&i| actual[i] != expected[i]) {
+            panic!("{what}: element {index} is {} but expected {}", f32::from_bits(actual[index]), f32::from_bits(expected[index]));
+        }
+    }
+
+    fn edge_values(len: usize, seed: u32) -> Vec<f32> {
+        let special = [1.0e8f32, -1.0e8, 4.0f32.ln(), 0.0, -0.0, f32::NEG_INFINITY, f32::INFINITY, f32::NAN,
+            1.0e-40, -3.5, 7.25e3, 1.0e-7];
+        (0..len).map(|index| {
+            let mix = (index as u32).wrapping_mul(2_654_435_761).wrapping_add(seed.wrapping_mul(40_503));
+            if mix % 3 == 0 { special[(mix as usize / 3) % special.len()] }
+            else { ((mix % 20_011) as f32 - 10_005.0) * 1.0e-2 * if mix % 7 == 0 { 1.0e6 } else { 1.0 } }
+        }).collect()
+    }
+
+    /// The fused kernel must give bit-identical values to the tensor form and the exact gradient:
+    /// every input receives the large coordinate's adjoint (negated for a subtracted right operand).
+    #[test]
+    #[ignore = "GPU backend; requires DRE_TEST_GPU=1"]
+    fn fused_log_value_add_matches_tensor_form_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        let device = dre_core::gpu_device().autodiff();
+        let full = [2usize, 3, 5];
+        let narrow = [2usize, 1, 5];
+        let tensor = |dims: [usize; 3], seed| Tensor::<3>::from_data(
+            burn::tensor::TensorData::new(edge_values(dims.iter().product(), seed), dims), &device).require_grad();
+        for subtract in [false, true] {
+            let (ah, al, bh, bl) = (tensor(full, 1), tensor(full, 2), tensor(narrow, 3), tensor(narrow, 4));
+            let fused = combine(LogValue::new(ah.clone(), al.clone()), LogValue::new(bh.clone(), bl.clone()), subtract);
+            let negated = if subtract { LogValue::new(-bh.clone(), -bl.clone()) } else { LogValue::new(bh.clone(), bl.clone()) };
+            let reference = add_by_tensor_ops(LogValue::new(ah.clone().detach(), al.clone().detach()),
+                LogValue::new(negated.high.detach(), negated.low.detach()));
+            same_bits(fused.high.clone(), reference.high, &format!("large coordinate (subtract={subtract})"));
+            same_bits(fused.low.clone(), reference.low, &format!("residual (subtract={subtract})"));
+
+            // Finite adjoints only: weights multiply both coordinates of the result.
+            let weight_high = Tensor::<3>::from_data(burn::tensor::TensorData::new(
+                (0..30).map(|i| 0.5 + i as f32 * 0.25).collect::<Vec<_>>(), full), &device);
+            let weight_low = Tensor::<3>::from_data(burn::tensor::TensorData::new(
+                (0..30).map(|i| 3.0 - i as f32 * 0.125).collect::<Vec<_>>(), full), &device);
+            let finite = fused.high.clone().is_finite().bool_and(fused.low.clone().is_finite());
+            let loss = (fused.high.mask_fill(finite.clone().bool_not(), 0.0) * weight_high.clone()).sum()
+                + (fused.low.mask_fill(finite.bool_not(), 0.0) * weight_low).sum();
+            let grads = loss.backward();
+            let expected_masked = weight_high.clone().inner().mask_fill(
+                fused_finite_mask(&ah, &al, &bh, &bl, subtract).bool_not(), 0.0);
+            for (name, input) in [("left high", &ah), ("left low", &al)] {
+                same_bits(input.grad(&grads).unwrap(), expected_masked.clone(), &format!("{name} gradient"));
+            }
+            let reduced = expected_masked.sum_dim(1);
+            let reduced = if subtract { -reduced } else { reduced };
+            for (name, input) in [("right high", &bh), ("right low", &bl)] {
+                same_bits(input.grad(&grads).unwrap(), reduced.clone(), &format!("{name} gradient"));
+            }
+        }
+    }
+
+    fn fused_finite_mask(ah: &Tensor<3>, al: &Tensor<3>, bh: &Tensor<3>, bl: &Tensor<3>, subtract: bool) -> Tensor<3, Bool> {
+        let value = combine(LogValue::new(ah.clone().inner(), al.clone().inner()),
+            LogValue::new(bh.clone().inner(), bl.clone().inner()), subtract);
+        value.high.is_finite().bool_and(value.low.is_finite())
     }
 }

@@ -22,6 +22,7 @@ pub mod baseline;
 pub mod boundary_pair;
 mod circuit_leaf;
 mod circuit_log;
+mod circuit_log_fused;
 mod circuit_message;
 pub mod decode;
 pub mod denoiser;
