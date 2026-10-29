@@ -76,9 +76,9 @@ pub(super) fn action_uniforms(examples:&[ProductionExample],documents:&[PackedDo
     indexed_uniforms(examples,documents,plan,provided,seed,update,occurrence_offset,first_round,end_round,identity,device,2,9)
 }
 
-/// State-circuit evidence levels: one variate per logical query/global call/field (stream 10).
+/// State-circuit shrink/hold/remask draws: one variate per logical query/global call/field (stream 10).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn state_level_uniforms(examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
+pub(super) fn state_action_uniforms(examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
     provided:Option<bool>,seed:u64,update:usize,occurrence_offset:usize,first_round:usize,end_round:usize,
     identity:Option<(&SourcePointerContext,&[[Option<dre_relations::pointer::PointerEndpoint>;4]])>,
     device:&Device)->Vec<Tensor<3>> {
@@ -134,8 +134,8 @@ mod tests {
         assert_ne!(host(&draws[0]),host(&draws[1]));
         assert_ne!(host(&draws[0].clone().slice([0..1,0..2,0..5])),host(&draws[0].clone().slice([0..1,3..5,0..5])));
         assert_ne!(host(&actions[0]),host(&draws[0].clone().slice([0..1,0..5,0..2])));
-        let levels=state_level_uniforms(&examples,&packed_docs,&packed,None,4,18,0,0,10,None,&device);
-        let replay_levels=state_level_uniforms(&examples,&unpacked_docs,&unpacked,None,4,18,0,0,10,None,&device);
+        let levels=state_action_uniforms(&examples,&packed_docs,&packed,None,4,18,0,0,10,None,&device);
+        let replay_levels=state_action_uniforms(&examples,&unpacked_docs,&unpacked,None,4,18,0,0,10,None,&device);
         for round in 0..10 {for (packed_queries,row,queries) in [(0..3,1,0..3),(3..5,0,0..2)] {
             assert_eq!(host(&levels[round].clone().slice([0..1,packed_queries.clone(),0..5])),
                 host(&replay_levels[round].clone().slice([row..row+1,queries.clone(),0..5])));

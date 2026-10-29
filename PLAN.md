@@ -553,10 +553,10 @@ denoiser joint out) with joint-aware soft masking.
    center with the step-3 kernel; supplied/committed fields stay unrestricted (hard
    evidence). The coupling circuit still samples given only hard evidence, so a draw
    can leave S: S is soft guidance, rebuilt every call, never absorbing.
-   - Inference: call 0 fully masked; call i centers on call i−1's exact draw (candidate
-     fields with a defined draw) at `t = 1 − i/(calls−1)`, a singleton at the last call
-     (`inference_level`). Step 6 replaces this fixed schedule with learned actions.
-   - Training (A5): per-call levels from replayable stream 10; a per-document 1:1
+   - Call 0 is fully masked; call i centers on call i−1's exact draw (candidate fields
+     with a defined draw) at that field's level. Step 5 used a fixed schedule
+     `t = 1 − i/(calls−1)`; step 6 makes the level a learned action.
+   - Training (A5): a per-document 1:1
      gold/sample bit (`state_gold_episode`, alternating per update, keyed apart from
      the bank mix). Gold centers exist only where targets precede the rollout: R in
      pair windows (first label of the union set). Source spans are matched after the
@@ -567,9 +567,21 @@ denoiser joint out) with joint-aware soft masking.
    - Caveat found while testing: CPU objective replay is not bit-exact on the base
      revision either (`exp004_a5_training_updates_…` fails there by ~1e-5 relative);
      the level stream itself replays exactly.
-6. **Controller.** Replace absorbing commit with learned shrink/hold/remask per
-   field, reusing `refinement_action` policy loss, baseline and compute cost.
-   Output readout uses the final coupling conditional as now.
+6. **Controller** (done). Hard commitment stays the absorbing stop action (it ends a
+   query's compute and fixes its output, so Fact, energy and hard rules read final
+   commits unchanged). S is the reversible provisional layer: each field has a level
+   `t ∈ [0,1]` (1 = fully masked) and `StateActions` chooses, per unresolved field of a
+   continuing query, shrink (`t − 1/(calls−1)`), hold, or remask (`t = 1`). It lives in
+   the optional `StateCircuit`, reads detached features (denoiser hidden, per-field
+   level, state entropy/top probability, the draw's state log probability, centered
+   flag, call progress) and starts with a shrink bias, so the untrained argmax
+   reproduces the step-5 narrowing schedule. Training samples actions on-policy with
+   stream 10 (repurposed from random levels); inference takes the argmax. Its records
+   join the existing `loss_with_returns` (same detached return, compute cost, baseline,
+   fixed reference scale) but are kept apart from the layout records that the span
+   loop indexes by call. Remask resets to full support; partial widening is an
+   ablation. With the controller, training no longer draws random levels: S
+   diversity comes from the policy's own exploration.
 7. **Contract and import.** New policy version (v10); explicit `--import-v9`
    initializing the state circuit and controller heads; no implicit loading.
    Update README, `joint_circuit.md` and `a5_mentions_first.md` absorbing-commit text.

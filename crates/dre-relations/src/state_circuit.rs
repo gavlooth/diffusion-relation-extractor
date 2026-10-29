@@ -26,6 +26,7 @@ impl StateCircuitConfig {
             circuit: JointCircuitConfig::new(self.hidden, self.relations).with_states(self.states).init(device),
             relation_prior: LinearConfig::new(self.hidden, self.relations).init(device),
             endpoint_queries: std::array::from_fn(|_| square()),
+            actions: StateActions::new(self.hidden, device),
         }
     }
 }
@@ -37,6 +38,7 @@ pub struct StateCircuit {
     pub relation_prior: Linear,
     /// Encoder-only source-token potentials in field order SS, SE, OS, OE.
     pub endpoint_queries: [Linear; 4],
+    pub actions: StateActions,
 }
 
 /// Per-field log marginals `log P_s(x_f | S, E)`: R `[B,Q,R]`, endpoints `[B,Q,V]`.
@@ -92,26 +94,123 @@ impl StateCircuit {
     }
 }
 
-/// Engineering default for the full-mask probability p; tuned in step 7, not measured.
+/// Engineering default for the kernel's full-mask probability p; tuned in step 7, not measured.
 pub const STATE_FULL_MASK_PROBABILITY: f64 = 0.25;
 
-/// Deterministic inference level for call `index` of a `calls`-call window: the first call
-/// is fully masked; later calls shrink geometrically (`t = 1 - index/(calls-1)`) to a
-/// singleton around the previous sample at the last call. A learned controller replaces it (step 6).
-pub fn inference_level(index: usize, calls: usize, full_probability: f64) -> f32 {
-    if index == 0 { return 0.0; }
-    let level = 1.0 - index as f64 / (calls - 1).max(1) as f64;
-    (full_probability + (1.0 - full_probability) * level) as f32
+/// Kernel variates for per-field levels `t ∈ [0,1]` (`[B,Q,5]`): `t = 1` is fully masked
+/// (the kernel's full branch); otherwise `u = p + (1-p) t`, so `k = round(n^t) - 1`.
+pub fn kernel_uniforms(levels: &Tensor<3>, full_probability: f64) -> Tensor<3> {
+    levels.clone().mul_scalar(1.0 - full_probability).add_scalar(full_probability)
+        .mask_fill(levels.clone().greater_equal_elem(1.0), 0.0)
 }
 
-/// How S evolves across one rollout. `levels` (training) holds one `[B,Q,5]` variate per call
-/// from the replayable state stream; `None` selects `inference_level`. Queries whose `gold.1`
-/// is true center on `gold.0` where it is known; all others center on the previous call's sample.
+/// How S evolves across one rollout. Queries whose `gold.1` is true center on `gold.0`
+/// where it is known; all others center on the previous call's exact draw. Training
+/// samples state actions with `action_uniforms` (one `[B,Q,5]` per call, replayable);
+/// `None` takes the argmax action, as inference does.
 #[derive(Debug, Clone)]
 pub struct StateSchedule {
-    pub levels: Option<Vec<Tensor<3>>>,
+    pub action_uniforms: Option<Vec<Tensor<3>>>,
     pub gold: Option<(CircuitEvidence, Tensor<2, Bool>)>,
     pub full_probability: f64,
+}
+
+/// Per-field state actions, in logit order.
+pub const STATE_SHRINK: usize = 0;
+pub const STATE_HOLD: usize = 1;
+pub const STATE_REMASK: usize = 2;
+const STATE_ACTION_COUNT: usize = 3;
+const STATE_FIELD_FEATURES: usize = 5;
+pub const STATE_ACTION_FEATURES: usize = CIRCUIT_FIELDS * STATE_FIELD_FEATURES + 2;
+const STATE_ACTION_HIDDEN: usize = 32;
+/// Initial shrink preference: the untrained argmax reproduces the fixed narrowing schedule.
+const STATE_SHRINK_BIAS: f32 = 2.0;
+
+/// Learned shrink/hold/remask controller for each unresolved field's level (PLAN §0.7 step 6).
+/// Hard commitment stays the separate stop action; S is the reversible provisional state.
+#[derive(Module, Debug)]
+pub struct StateActions {
+    pub projection: Linear,
+    pub actions: Linear,
+    pub baseline: Linear,
+}
+
+impl StateActions {
+    pub fn new(hidden: usize, device: &Device) -> Self {
+        let mut bias = vec![0.0f32; CIRCUIT_FIELDS * STATE_ACTION_COUNT];
+        for field in 0..CIRCUIT_FIELDS { bias[field * STATE_ACTION_COUNT + STATE_SHRINK] = STATE_SHRINK_BIAS; }
+        let mut actions = LinearConfig::new(STATE_ACTION_HIDDEN, CIRCUIT_FIELDS * STATE_ACTION_COUNT)
+            .with_initializer(burn::nn::Initializer::Zeros).init(device);
+        actions.bias = Some(burn::module::Param::from_tensor(Tensor::from_data(
+            TensorData::new(bias, [CIRCUIT_FIELDS * STATE_ACTION_COUNT]), device)));
+        Self { projection: LinearConfig::new(hidden + STATE_ACTION_FEATURES, STATE_ACTION_HIDDEN).init(device),
+            actions, baseline: LinearConfig::new(STATE_ACTION_HIDDEN, 1).init(device) }
+    }
+
+    /// Choose next-call levels for fields with a defined draw (`centered: [B,Q,5]`) of active
+    /// queries. Features are detached extractor readouts, like the existing action heads.
+    /// One record row per real query; its log probability sums over its centered fields.
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide(&self, hidden: &Tensor<3>, state: &StateReadout, levels: &Tensor<3>, proposals: &Tensor<3, Int>,
+        centered: &Tensor<3, Bool>, uniforms: Option<&Tensor<3>>, index: usize, calls: usize,
+        slot_documents: &[std::sync::Arc<Vec<Option<usize>>>]) -> (Tensor<3>, crate::refinement_action::ActionRecord) {
+        let [b, q, h] = hidden.dims();
+        let device = hidden.device();
+        let detach = |value: Tensor<3>| if device.is_autodiff() { value.inner().autodiff() } else { value };
+        let logs = [state.relation.clone(), state.tokens[0].clone(), state.tokens[1].clone(), state.tokens[2].clone(), state.tokens[3].clone()];
+        let centered_float = centered.clone().float();
+        let fields = (0..CIRCUIT_FIELDS).map(|field| {
+            let log = detach(logs[field].clone());
+            let width = log.dims()[2];
+            let probability = log.clone().exp();
+            let entropy = -(probability.clone() * log.clone().clamp_min(-80.0)).sum_dim(2) / (width.max(2) as f64).ln();
+            let draw = proposals.clone().slice([0..b, 0..q, field..field + 1]).clamp(0, width as i64 - 1);
+            Tensor::cat(vec![levels.clone().slice([0..b, 0..q, field..field + 1]), entropy, probability.max_dim(2),
+                log.gather(2, draw).clamp_min(-80.0) / 80.0, centered_float.clone().slice([0..b, 0..q, field..field + 1])], 2)
+        }).collect::<Vec<_>>();
+        let step = 1.0 / (calls - 1).max(1) as f32;
+        let progress = Tensor::<3>::full([b, q, 1], (index + 1) as f32 * step, &device);
+        let features = Tensor::cat([vec![detach(hidden.clone()).cast(burn::tensor::DType::F32)], fields,
+            vec![progress.clone(), progress.neg().add_scalar(1.0)]].concat(), 2);
+        let mut rows = Vec::new(); let mut owners = Vec::new(); let mut queries = Vec::new();
+        for (row, slots) in slot_documents.iter().enumerate() {
+            for (query, document) in slots.iter().enumerate() {
+                if let Some(document) = document { rows.push((row * q + query) as i32); owners.push((row, *document)); queries.push(Some(query)); }
+            }
+        }
+        let count = rows.len();
+        let select = Tensor::<1, Int>::from_data(TensorData::new(rows.clone(), [count]), &device);
+        let hidden_actions = burn::tensor::activation::relu(self.projection.forward(
+            features.reshape([b * q, h + STATE_ACTION_FEATURES]).select(0, select.clone())));
+        let logp = burn::tensor::activation::log_softmax(
+            self.actions.forward(hidden_actions.clone()).reshape([count, CIRCUIT_FIELDS, STATE_ACTION_COUNT]), 2);
+        let mask = centered.clone().reshape([b * q, CIRCUIT_FIELDS]).select(0, select.clone());
+        let chosen = match uniforms {
+            // Inverse CDF over the three actions with one replayable variate per field.
+            Some(uniforms) => {
+                let uniform = uniforms.clone().inner().reshape([b * q, CIRCUIT_FIELDS]).select(0, select.clone())
+                    .reshape([count, CIRCUIT_FIELDS, 1]);
+                logp.clone().inner().exp().cumsum(2).lower_equal(uniform.expand([count, CIRCUIT_FIELDS, STATE_ACTION_COUNT]))
+                    .int().sum_dim(2).clamp_max(STATE_ACTION_COUNT as i64 - 1)
+            }
+            None => logp.clone().inner().argmax(2),
+        };
+        let chosen = chosen.mask_fill(mask.clone().bool_not().unsqueeze_dim(2), STATE_HOLD as i64);
+        let log_probability = (logp.gather(2, chosen.clone()).squeeze_dim::<2>(2) * mask.clone().float()).sum_dim(1).squeeze_dim(1);
+        let baseline = self.baseline.forward(hidden_actions).squeeze_dim(1);
+        let action = Tensor::<3, Int>::from_data(TensorData::new(vec![STATE_HOLD as i64; b * q * CIRCUIT_FIELDS], [b, q, CIRCUIT_FIELDS]), &device)
+            .reshape([b * q, CIRCUIT_FIELDS]).select_assign(0, select, chosen.reshape([count, CIRCUIT_FIELDS])
+                .sub_scalar(STATE_HOLD as i64), burn::tensor::IndexingUpdateOp::Add).reshape([b, q, CIRCUIT_FIELDS]);
+        let next = levels.clone().sub_scalar(step).clamp_min(0.0).mask_where(action.clone().equal_elem(STATE_HOLD as i64), levels.clone())
+            .mask_fill(action.equal_elem(STATE_REMASK as i64), 1.0);
+        let eligible = mask.int().sum_dim(1).greater_elem(0).reshape([count]).to_data().try_to_vec_as::<bool>()
+            .expect("state action eligibility");
+        let executed_rows = eligible.iter().filter(|&&live| live).count();
+        let record = crate::refinement_action::ActionRecord { log_probability, baseline, owners, queries,
+            selected: vec![false; count], forced: vec![false; count], eligible, executed_rows, padded_rows: b * q - executed_rows,
+            costs: vec![0.0; count], at_cap: false };
+        (next.inner(), record)
+    }
 }
 
 
@@ -303,11 +402,12 @@ mod tests {
     }
 
     #[test]
-    fn state_inference_schedule_starts_fully_masked_and_ends_at_a_singleton() {
-        assert_eq!(inference_level(0, 10, 0.25), 0.0);
-        assert!(inference_level(0, 10, 0.25) < 0.25, "call 0 is the full-mask branch");
-        assert!((inference_level(9, 10, 0.25) - 0.25).abs() < 1e-7, "t = 0 at the last call");
-        assert!(inference_level(1, 10, 0.25) > inference_level(5, 10, 0.25));
+    fn state_levels_map_full_to_the_mask_branch_and_zero_to_a_singleton() {
+        let device = Device::ndarray();
+        let uniforms = host(&kernel_uniforms(&float(vec![1.0, 0.0, 0.5], [1, 1, 3], &device), 0.25));
+        assert_eq!(uniforms[0], 0.0, "t = 1 is fully masked");
+        close(uniforms[1], 0.25);
+        close(uniforms[2], 0.625);
     }
     #[test]
     fn state_corruption_keeps_center_and_follows_the_geometric_size_schedule_cpu() {

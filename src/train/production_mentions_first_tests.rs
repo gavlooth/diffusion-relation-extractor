@@ -985,7 +985,7 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
     }
 }
 
-/// PLAN §0.7 step 5: with the state circuit on, A5 span and pair windows train it end to end
+/// PLAN §0.7 steps 5-6: with the state circuit on, A5 span and pair windows train it end to end
 /// on both 1:1 centering modes, and the replayable level stream reproduces the objective.
 #[test]
 fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu() {
@@ -1005,5 +1005,7 @@ fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu
         assert!((first-replay).abs()<=1e-4*(1.0+first.abs()),"{first} vs {replay}");
         let gradients=GradientsParams::from_grads(objective.total.backward(),&model);
         assert!(any_gradient(model.denoiser.state_circuit.as_ref().unwrap(),&gradients),"step {step} trains the state circuit");
+        assert!(any_gradient(&model.denoiser.state_circuit.as_ref().unwrap().actions,&gradients),
+            "step {step}: controller decisions receive the trajectory return");
     }
 }

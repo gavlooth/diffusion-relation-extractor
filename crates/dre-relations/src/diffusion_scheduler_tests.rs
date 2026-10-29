@@ -403,19 +403,41 @@ fn state_circuit_gold_mode_centers_s_on_gold_cpu() {
     let gold=CircuitEvidence::from_host(vec![2,0,0,0,0, 1,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0],
         (0..20).map(|index|index%5==0&&index<10).collect(),2,2,&device);
     let mode=Tensor::<2,Bool>::from_data(TensorData::new(vec![true,false,false,false],[2,2]),&device);
-    // Level p is t=0: a singleton around each center on every call.
-    let schedule=crate::state_circuit::StateSchedule {levels:Some((0..3).map(|_|Tensor::full([2,2,5],0.25,&device)).collect()),
-        gold:Some((gold,mode)),full_probability:0.25};
-    let window=RefinementWindow {first_round:0,end_round:3,spans_only:false};
+    // Argmax actions start as shrink: call 0 is fully masked and the last call is a singleton.
+    let schedule=crate::state_circuit::StateSchedule {action_uniforms:None,gold:Some((gold,mode)),full_probability:0.25};
     let episode=f.model.refinement_rollout_window(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,PointerState::masked(&f.context),
-        &f.schedule,None,0,&uniforms(&device,3),&action_uniforms(&device,3),false,window,None,None,true,Some(&schedule),
+        &f.schedule,None,0,&uniforms(&device,10),&action_uniforms(&device,10),false,RefinementWindow::full(10),None,None,true,
+        Some(&schedule),|_,output,_|output,|_|{});
+    assert!(host(&episode.rounds[0].state.as_ref().unwrap().relation)[0..6].iter().all(|value|value.is_finite()),"call 0 is fully masked");
+    let last=episode.rounds[9].state.as_ref().unwrap();
+    assert!(log_at(&last.relation,0,2).abs()<1e-5,"gold-mode query 0 narrows around its gold relation");
+    let draw=ints(&episode.rounds[8].proposals)[5];
+    assert!(log_at(&last.relation,1,draw).abs()<1e-5,"sample-mode query 1 narrows around its own previous draw");
+}
+
+/// Sampled actions follow their replayable variates: u≈1 picks remask, which keeps every
+/// level fully masked; each non-final call records a differentiable controller decision.
+#[test]
+fn state_controller_remask_resets_levels_and_records_trainable_decisions_cpu() {
+    let device=Device::ndarray().autodiff();let f=fixture_with_state(&device,Some(2));
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let schedule=crate::state_circuit::StateSchedule {action_uniforms:Some((0..4).map(|_|Tensor::full([2,2,5],0.999,&device)).collect()),
+        gold:None,full_probability:0.25};
+    let window=RefinementWindow {first_round:0,end_round:4,spans_only:false};
+    let episode=f.model.refinement_rollout_window(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,PointerState::masked(&f.context),
+        &f.schedule,None,0,&uniforms(&device,4),&action_uniforms(&device,4),false,window,None,None,true,Some(&schedule),
         |_,output,_|output,|_|{});
     for round in &episode.rounds {
-        let state=round.state.as_ref().unwrap();
-        assert!(log_at(&state.relation,0,2).abs()<1e-5,"gold-mode query 0 reads its gold relation");
+        assert!(host(&round.state.as_ref().unwrap().relation)[0..6].iter().all(|value|value.is_finite()),"remask keeps S full");
     }
-    // Query 1 is sample-centered: call 0 has no previous draw, so its relation stays fully masked.
-    assert!(host(&episode.rounds[0].state.as_ref().unwrap().relation)[3..6].iter().all(|value|value.is_finite()));
-    let draw=ints(&episode.rounds[0].proposals)[5];
-    assert!(log_at(&episode.rounds[1].state.as_ref().unwrap().relation,1,draw).abs()<1e-5,"query 1 centers on its own draw");
+    assert!(episode.rounds[3].state_actions.is_none(),"the window's last call has no next level");
+    let records=episode.rounds[..3].iter().map(|round|round.state_actions.clone().expect("controller decision")).collect::<Vec<_>>();
+    assert!(records.iter().all(|record|record.eligible.iter().filter(|&&live|live).count()==2));
+    let objective=records.iter().map(|record|record.log_probability.clone().sum()).reduce(|left,right|left+right).unwrap();
+    assert!(host(&objective)[0].is_finite());
+    let gradients=objective.backward();
+    let actions=&f.model.state_circuit.as_ref().unwrap().actions;
+    assert!(host(&actions.actions.bias.as_ref().unwrap().val().grad(&gradients).unwrap()).iter().any(|value|value.abs()>1e-6));
+    assert!(f.model.state_circuit.as_ref().unwrap().relation_prior.weight.val().grad(&gradients).is_none(),
+        "controller features are detached from the state circuit");
 }

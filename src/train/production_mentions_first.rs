@@ -91,6 +91,9 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         "positive_intervals":result.mention_head_positive,"negative_intervals":result.mention_head_negative}));
     profile::finish_host(decode_profile);
     let mut action_records=Vec::new();let mut form_calls=BTreeMap::new();
+    // State-controller decisions train with the same returns; kept apart because span
+    // layout decisions are indexed by call in `action_records`.
+    let mut state_records=Vec::new();
     let mut trajectory_returns=documents.iter().filter(|document| {
         let example=&examples[document.example];example.record.source=="redocred"||!example.record.relations.is_empty()
     }).map(|document| {
@@ -122,6 +125,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         config.no_relation_label(),RefinementWindow {first_round:0,end_round:horizon-1,spans_only:true},Some(&priors))?;
     check_rollout(&refinement,step,"spans")?;
     action_records.extend(refinement.rounds.iter().map(|round|round.actions.clone()));
+    state_records.extend(refinement.rounds.iter().filter_map(|round|round.state_actions.clone()));
     for (round,record) in action_records.iter().enumerate() {for (index,&owner) in record.owners.iter().enumerate() {
         if record.eligible[index]&&(record.selected[index]||record.forced[index]) {form_calls.entry(owner).or_insert(round+1);}
     }}
@@ -292,6 +296,9 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         action_records.extend(refinement.rounds.iter().map(|round| {
             let mut record=round.actions.clone();for owner in &mut record.owners {owner.0=rows[owner.0];}record
         }));
+        state_records.extend(refinement.rounds.iter().filter_map(|round|round.state_actions.clone()).map(|mut record| {
+            for owner in &mut record.owners {owner.0=rows[owner.0];}record
+        }));
         check_rollout(&refinement,step,"relations")?;
         phase("a5_pair_forward",device,||serde_json::json!({"source_rows":rows,"rounds":refinement.rounds.len(),"batch":plan.batch(),
             "slots_per_row":plan.slots_per_row(),"tokens":plan.tokens()}));
@@ -321,6 +328,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         phase("a5_pair_batch_loss",device,||serde_json::json!({"source_rows":rows}));
     }
     }
+    action_records.extend(state_records);
     let actions=dre_relations::refinement_action::loss_with_returns(&action_records,&trajectory_returns,&overhead_seconds,horizon,
         config.train.refinement_compute_weight,config.train.refinement_baseline_loss_weight,device);
     result.refinement_action=actions.policy*(document_weight*config.train.refinement_action_loss_weight);
@@ -336,7 +344,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
 
 
 /// Allocation is diagnostic only: every policy return is charged the common physical-trajectory total.
-/// PLAN §0.7 step 5: replayable state levels and the 1:1 gold/sample centering mix. Only
+/// PLAN §0.7 steps 5-6: replayable state-action draws and the 1:1 gold/sample centering mix. Only
 /// relation targets exist before the rollout (source spans are matched afterwards), so gold
 /// centers cover R in pair windows; span windows and unsupervised pairs center on draws.
 #[allow(clippy::too_many_arguments)]
@@ -346,7 +354,7 @@ fn state_schedule(model:&RelationExtractor,examples:&[ProductionExample],documen
     relations:Option<&RelationTargets>,device:&Device)->Option<dre_relations::state_circuit::StateSchedule> {
     use dre_relations::joint_circuit::{CircuitEvidence,CIRCUIT_FIELDS};
     model.denoiser.state_circuit.as_ref()?;
-    let levels=refinement_rng::state_level_uniforms(examples,documents,plan,None,seed,step,occurrence_offset,
+    let draws=refinement_rng::state_action_uniforms(examples,documents,plan,None,seed,step,occurrence_offset,
         first_round,end_round,identity,device);
     let gold=relations.map(|targets| {
         let (batch,slots)=(plan.batch(),plan.slots_per_row());
@@ -365,7 +373,7 @@ fn state_schedule(model:&RelationExtractor,examples:&[ProductionExample],documen
         (CircuitEvidence::from_host(values,known,batch,slots,device),
             Tensor::<2,Bool>::from_data(TensorData::new(mode,[batch,slots]),device))
     });
-    Some(dre_relations::state_circuit::StateSchedule {levels:Some(levels),gold,
+    Some(dre_relations::state_circuit::StateSchedule {action_uniforms:Some(draws),gold,
         full_probability:dre_relations::state_circuit::STATE_FULL_MASK_PROBABILITY})
 }
 

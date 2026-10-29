@@ -45,7 +45,7 @@ fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,mode
             committed:Tensor::<3,Bool>::from_data(TensorData::new(vec![false;batch*slots*5],[batch,slots,5]),&device),
             commit:commit.clone(),
             proposal_valid:Tensor::<3,Bool>::from_data(TensorData::new(vec![false;batch*slots],[batch,slots,1]),&device),
-            state:None,
+            state:None,state_actions:None,
         }
     }).collect();
     QueryRefinement {rounds,initial_pointers:initial,commit}
