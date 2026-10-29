@@ -5,7 +5,7 @@ use burn::module::ParamId;
 use burn::prelude::*;
 use burn::store::ModuleSnapshot;
 use burn::store::burn_pack::Reader as BurnpackReader;
-use burn::tensor::activation::{gelu, softmax};
+use burn::tensor::activation::{gelu, softmax, softplus};
 use dre_core::{BatchLayout, DocumentLayout, Precision, project};
 use dre_relations::{SlotPlan, SourcePointerContext, SourcePointerDocument};
 use dre_relations::joint_circuit::{CircuitCall, CircuitEvidence, RelationDomains};
@@ -43,6 +43,18 @@ fn compare<const D: usize>(name: &str, actual: Tensor<D>, expected: Tensor<D>, t
     }
     maximum
 }
+fn normalized_log_marginals(name: &str, logs: Tensor<3>) -> f32 {
+    let values = logs.to_data().try_to_vec_as::<f32>().unwrap();
+    assert!(values.iter().all(|value| value.is_finite() || *value == f32::NEG_INFINITY),
+        "{name} contains NaN or positive infinity");
+    let sums = logs.exp().sum_dim(2).to_data().try_to_vec_as::<f32>().unwrap();
+    sums.into_iter().map(|mass| {
+        let error = (mass - 1.0).abs();
+        assert!(error <= 2e-3, "{name} is not normalized: {mass}");
+        error
+    }).fold(0.0, f32::max)
+}
+
 fn source_query_count(source: &Value, tokens: usize) -> usize {
     let profile = &source["denoiser"]["source_queries"];
     let positive = |key: &str| profile[key].as_u64().filter(|value| *value > 0).expect("positive source query profile");
@@ -92,7 +104,9 @@ fn source_prior_reference(prior: &SpanPrior, final_source: Tensor<3>, layout: &B
         let second = prior.second_norm.forward(gelu(prior.second.forward(first)));
         scores.push(prior.output.forward(second).reshape([count]));
     }
-    let scores = Tensor::cat(scores, 0); let strengths = prior.prior_strengths();
+    let scores = Tensor::cat(scores, 0);
+    let strengths = [softplus(prior.start_prior_strength.val(), 1.0),
+        softplus(prior.end_prior_strength.val(), 1.0)];
     std::array::from_fn(|endpoint| {
         let mut columns = Vec::with_capacity(tokens + 1);
         for token in 0..=tokens {
@@ -203,10 +217,10 @@ fn tiny_initial_source_arithmetic_matches_current_head_prefix_cpu() {
     let early = floats((0..16).map(|value| (value as f32 * 0.17).sin()).collect(), [1, 4, 4], &device);
     let final_ = floats((0..16).map(|value| (value as f32 * 0.13).cos()).collect(), [1, 4, 4], &device);
     let output = prior.forward(final_.clone(), &layout);
-    let current_priors = output.token_priors(&layout); let strengths = prior.prior_strengths();
-    let current_priors = std::array::from_fn(|field| current_priors[field].clone() * strengths[field].clone().reshape([1, 1]));
+    let raw_priors = output.token_priors(&layout); let strengths = prior.endpoint_prior_strengths();
+    let current_priors: [Tensor<2>; 4] = std::array::from_fn(|field| raw_priors[field % 2].clone() * strengths[field].clone().reshape([1, 1]));
     let reference_priors = source_prior_reference(&prior, final_.clone(), &layout, 2, 4096);
-    for field in 0..2 { compare("tiny original H2 priors", current_priors[field].clone(), reference_priors[field].clone(), 2e-5); }
+    for field in 0..4 { compare("tiny original H2 priors", current_priors[field].clone(), reference_priors[field % 2].clone(), 2e-5); }
     let new_plan = SlotPlan::queries(&layout.host, &[vec![4]]).unwrap();
     let old_plan = SlotPlan::queries(&layout.host, &[vec![2]]).unwrap();
     let documents = [SourcePointerDocument { row:0, document:0, first_token:0, text:"abcd", token_offsets:&[(0,1),(1,2),(2,3),(3,4)] }];
@@ -233,6 +247,8 @@ impl Drop for Scratch { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&se
 
 /// Run ONLY inside a Main-authorized exclusive GPU window, on the frozen step9646
 /// copy. The test is compiled on CPU but never constructs a full CPU model.
+/// After independent initial-call parity, execute advance, a complete continuous-feedback
+/// round and its next advance. This is not a short training or quality gate.
 #[test]
 #[ignore = "requires an exclusive CUDA window and DRE_V10_BUNDLE frozen checkpoint copy"]
 fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
@@ -248,8 +264,9 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     let scratch = Scratch(std::env::temp_dir().join(format!("dre-v10-triplet-parity-{}", ParamId::new().val())));
     std::fs::create_dir(&scratch.0).unwrap();
     let imported = super::super::triplet_import::import_v10(&source, &mut model, &config.train.optimizer, &scratch.0).unwrap();
-    assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::TransferredExactly).count(), 638);
-    assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::Dropped).count(), 81);
+    assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::TransferredExactly).count(), 628);
+    assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::Dropped).count(), 91);
+    assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::NewlyInitialized).count(), 28);
     // Independently read the ORIGINAL source encoder, not model.encoder.clone().
     let mut tensors = BurnpackReader::from_file_exact(source.join("model.bpk")).unwrap().into_tensors().unwrap();
     tensors.retain(|tensor| tensor.name.starts_with("encoder.")); assert!(!tensors.is_empty());
@@ -272,7 +289,7 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     let reference_priors = source_prior_reference(&model.mention_head, actual.h_final.clone(), &layout, max_width, span_chunk);
     let prior = model.prepare_source_prior(actual.h_final.clone(), &layout);
     let priors = model.source_token_priors(&prior, &layout);
-    for field in 0..2 { compare("imported original H2 prior", priors[field].clone(), reference_priors[field].clone(), 5e-5); }
+    for field in 0..4 { compare("imported original H2 prior", priors[field].clone(), reference_priors[field % 2].clone(), 5e-5); }
     let old_queries = source_query_count(&raw, tokens);
     let new_queries = TripletDenoiserConfig::query_count(tokens);
     assert_eq!(new_queries, 256, "tiny source must exercise current production Q256"); assert!(old_queries <= new_queries);
@@ -286,8 +303,10 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     cache.token_priors = Some(priors); cache.span_prior = Some((model.mention_head.clone(), prior.cache));
     let domains = RelationDomains::all(&new_plan, config.denoiser.labels, config.no_relation_label(), &device);
     let old_domains = RelationDomains::all(&old_plan, config.denoiser.labels, config.no_relation_label(), &device);
-    let current = model.denoiser.round(&new_plan, &new_plan.tensors(&device), &cache, &context, &domains,
-        &model.denoiser.initial_state(&new_plan, config.no_relation_label()), None).unwrap();
+    let slots = new_plan.tensors(&device);
+    let mut episode = model.denoiser.initial_state(&new_plan, config.no_relation_label());
+    episode.document_keys[0][0] = 0x9646_2026;
+    let current = model.denoiser.round(&new_plan, &slots, &cache, &context, &domains, &episode, None).unwrap();
     let reference = initial_source_reference(&model.denoiser, &old_plan, &cache, &old_context, &old_domains,
         config.denoiser.hidden, options.slot_chunk, config.denoiser.precision, &reference_priors);
     let hidden_error = compare("imported initial hidden", current.hidden.clone().slice([0..1,0..old_queries]), reference.hidden, 1e-4);
@@ -297,8 +316,31 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     let relation_marginal_error = compare("imported relation marginal", relation.slice([0..1,0..old_queries]), old_relation, 2e-4);
     let pointer_errors: Vec<_> = (0..4).map(|field| compare("imported pointer logits", current.token_logits[field].clone().slice([0..1,0..old_queries]), reference.tokens[field].clone(), 1e-4)).collect();
     let pointer_marginal_errors: Vec<_> = (0..4).map(|field| compare("imported pointer marginals", endpoints[field].clone().slice([0..1,0..old_queries]), old_endpoints[field].clone(), 2e-4)).collect();
+    let first_feedback = model.denoiser.advance(&current, &context, &mut episode, config.train.sampling_seed, 0)
+        .expect("real imported checkpoint must complete initial advance");
+    assert_eq!(first_feedback.total_draws, new_queries * dre_relations::triplet_head::TRIPLET_DRAWS);
+    assert!(first_feedback.invalid_draws < first_feedback.total_draws);
+    assert_eq!(episode.round, 1);
+    assert!(episode.chosen.iter().flatten().all(|candidate|
+        candidate.probability.is_finite() && (0.0..=1.0).contains(&candidate.probability)));
+    let feedback_round = model.denoiser.round(&new_plan, &slots, &cache, &context, &domains, &episode, None)
+        .expect("real imported checkpoint must consume full continuous feedback");
+    assert!(feedback_round.hidden.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|value| value.is_finite()));
+    let (feedback_relation, feedback_endpoints) = feedback_round.circuit.prepared(&feedback_round.supplied)
+        .conditional_log_marginals(false);
+    let feedback_relation_error = normalized_log_marginals("feedback relation", feedback_relation);
+    let feedback_endpoint_errors: Vec<_> = feedback_endpoints.into_iter()
+        .map(|logs| normalized_log_marginals("feedback endpoint", logs)).collect();
+    let second_feedback = model.denoiser.advance(&feedback_round, &context, &mut episode, config.train.sampling_seed, 1)
+        .expect("real imported checkpoint must score and save feedback-round events");
+    assert_eq!(second_feedback.total_draws, new_queries * dre_relations::triplet_head::TRIPLET_DRAWS);
+    assert!(second_feedback.invalid_draws < second_feedback.total_draws);
+    assert_eq!(episode.round, 2);
     eprintln!("{}", serde_json::json!({"kind":"real_v10_initial_parity","source":source,"source_step":imported.manifest.source_optimizer_steps,
         "tokens":tokens,"old_queries":old_queries,"new_queries":new_queries,"encoder_h_early_error":early_error,"encoder_h_final_error":final_error,
         "hidden_error":hidden_error,"relation_logit_error":relation_error,"relation_marginal_error":relation_marginal_error,
-        "pointer_logit_errors":pointer_errors,"pointer_marginal_errors":pointer_marginal_errors,"precision":config.denoiser.precision}));
+        "pointer_logit_errors":pointer_errors,"pointer_marginal_errors":pointer_marginal_errors,"precision":config.denoiser.precision,
+        "feedback_rounds_completed":episode.round,"advance_draws":[first_feedback.total_draws,second_feedback.total_draws],
+        "invalid_draws":[first_feedback.invalid_draws,second_feedback.invalid_draws],
+        "feedback_relation_normalization_error":feedback_relation_error,"feedback_endpoint_normalization_errors":feedback_endpoint_errors}));
 }

@@ -1047,7 +1047,7 @@
         512
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.mlp.first.weight",
@@ -1056,7 +1056,7 @@
         512
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.mlp.first_norm.beta",
@@ -1064,7 +1064,7 @@
         512
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.mlp.first_norm.gamma",
@@ -1072,7 +1072,7 @@
         512
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.mlp.second.bias",
@@ -1080,7 +1080,7 @@
         512
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.mlp.second.weight",
@@ -1089,7 +1089,7 @@
         512
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.mlp.second_norm.beta",
@@ -1097,7 +1097,7 @@
         512
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.mlp.second_norm.gamma",
@@ -1105,7 +1105,7 @@
         512
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.output.bias",
@@ -1113,7 +1113,7 @@
         1
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "duplicate_fact_detector.output.weight",
@@ -1122,7 +1122,7 @@
         1
       ],
       "dtype": "F32",
-      "disposition": "transferred_exactly"
+      "disposition": "dropped"
     },
     {
       "name": "encoder.backbone.early_readout.gate_bias",

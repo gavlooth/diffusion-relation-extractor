@@ -1,5 +1,5 @@
 use super::*;
-use burn::module::ParamId;
+use burn::module::{Param, ParamId};
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::optim::GradientsParams;
 use burn::prelude::*;
@@ -10,6 +10,8 @@ struct Source { encoder: Linear, baseline: Linear }
 struct NewHead { tuple_output: Linear }
 #[derive(Module, Debug)]
 struct Target { encoder: Linear, denoiser: NewHead }
+#[derive(Module, Debug)]
+struct Replacement { encoder: Linear, baseline: Linear, denoiser: NewHead }
 
 fn linear(device: &Device, value: f64) -> Linear {
     LinearConfig::new(1, 1).with_initializer(Initializer::Constant { value }).init(device)
@@ -46,21 +48,40 @@ fn triplet_manifest_accounts_for_all_719_live_v10_tensors() {
     let names: BTreeSet<_> = inventory.tensors.iter().map(|tensor| &tensor.name).collect();
     assert_eq!(names.len(), 719);
     let copied = inventory.tensors.iter().filter(|tensor| tensor.disposition == TensorDisposition::TransferredExactly).count();
-    assert_eq!(copied, 638);
-    assert_eq!(inventory.tensors.iter().filter(|tensor| tensor.disposition == TensorDisposition::Dropped).count(), 81);
+    assert_eq!(copied, 628);
+    assert_eq!(inventory.tensors.iter().filter(|tensor| tensor.disposition == TensorDisposition::Dropped).count(), 91);
     for tensor in &inventory.tensors {
         let retained = tensor.name.starts_with("encoder.")
             || (tensor.name.starts_with("denoiser.") && !tensor.name.starts_with("denoiser.refinement_actions."))
-            || tensor.name.starts_with("same_entity_linker.") || tensor.name.starts_with("duplicate_fact_detector.")
+            || tensor.name.starts_with("same_entity_linker.")
             || (tensor.name.starts_with("mention_head.")
                 && tensor.name != "mention_head.start_byte_query.weight"
                 && tensor.name != "mention_head.end_byte_query.weight");
         assert_eq!(tensor.disposition == TensorDisposition::TransferredExactly, retained, "{}", tensor.name);
         assert_eq!(tensor.dtype, "F32");
     }
-    let fresh = fresh_parameters(512, 64);
-    assert_eq!(fresh.len(), 16);
-    assert!(fresh.keys().all(|name| !names.contains(name)));
+    let fresh = fresh_parameters(512, 64, 942);
+    assert_eq!(fresh.len(), 28);
+    for name in fresh.keys().filter(|name| names.contains(name)) {
+        assert!(name.starts_with("duplicate_fact_detector."));
+        assert_eq!(inventory.tensors.iter().find(|tensor| &tensor.name == name).unwrap().disposition,
+            TensorDisposition::Dropped);
+    }
+    assert_eq!(fresh.keys().filter(|name| names.contains(name)).count(), 2);
+    assert_eq!(fresh.keys().filter(|name| name.starts_with("duplicate_fact_detector.")).count(), 6);
+    assert!(!fresh.contains_key("denoiser.confidence.weight"));
+    assert!(!fresh.contains_key("denoiser.remask_energy.weight"));
+    assert_eq!(fresh["denoiser.feedback_cap_raw"], (vec![9], false));
+    assert_eq!(fresh["denoiser.field_gates"], (vec![9], true));
+    assert_eq!(fresh["denoiser.repeat_increments_raw"], (vec![9, 3], false));
+    assert_eq!(fresh["denoiser.chosen_gate"], (vec![1], false));
+    assert_eq!(fresh["denoiser.feedback_context_input.weight"], (vec![543, 32], false));
+    assert_eq!(fresh["denoiser.feedback_context_output.weight"], (vec![32, 19], true));
+    assert_eq!(fresh["mention_head.object_start_prior_strength"], (vec![1], false));
+    assert_eq!(fresh["mention_head.object_end_prior_strength"], (vec![1], false));
+    assert_eq!(fresh["duplicate_fact_detector.unary.weight"], (vec![2478, 64], false));
+    assert_eq!(fresh["duplicate_fact_detector.pair.weight"], (vec![197, 128], false));
+    assert_eq!(fresh["duplicate_fact_detector.output.weight"], (vec![128, 1], true));
     assert_eq!(fresh["denoiser.tuple_input.weight"].0, vec![2568, 512]);
     assert_eq!(fresh["denoiser.root_input.weight"].0, vec![1040, 512]);
     assert_eq!(fresh["denoiser.root_output.weight"], (vec![512, 64], true));
@@ -137,6 +158,66 @@ fn triplet_transfer_is_byte_exact_and_preserves_moments_and_local_clocks_cpu() {
     imported.to_record().save(&updated_file).unwrap();
     let updated = Reader::from_file_exact(&updated_file).unwrap();
     for (id, expected) in [(retained_id, 4), (new_id, 1), (lazy_id, 1)] {
+        assert_eq!(usize::try_from(updated.scalars()[&format!("{id}.momentum.time")]).unwrap(), expected);
+    }
+}
+
+#[test]
+fn changed_contract_same_name_is_fresh_and_drops_source_moments_cpu() {
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(), "::",
+        stringify!(changed_contract_same_name_is_fresh_and_drops_source_moments_cpu))) { return; }
+    let device = Device::ndarray().autodiff();
+    let mut source = Source { encoder: linear(&device, 0.4), baseline: linear(&device, 0.5) };
+    let config = OptimizerConfig::new().with_weight_decay(0.0);
+    let mut optimizer = production_optimizer(&config);
+    let loss = source.encoder.weight.val().sum() + source.baseline.weight.val().sum()
+        + source.baseline.bias.as_ref().unwrap().val().sum();
+    let gradients = GradientsParams::from_grads(loss.backward(), &source);
+    source = optimizer.step(0.01, source, gradients);
+    let source_tensors = source.collect(None, None, false);
+    let declarations = contract(&source_tensors);
+    let mut target = Replacement { encoder: linear(&device, 0.1), baseline: linear(&device, 0.9),
+        denoiser: NewHead { tuple_output: linear(&device, 0.0) } };
+    let initialized = target.baseline.weight.val().into_data();
+    let source_id = source.baseline.weight.id.val();
+    let target_id = target.baseline.weight.id.val();
+    assert_ne!(source_id, target_id);
+    let mut fresh = fresh();
+    assert!(plan(source_tensors.clone(), target.collect(None, None, false), &declarations, &fresh).is_err(),
+        "a source drop cannot silently keep a same-name target without a fresh declaration");
+    fresh.insert("baseline.weight".into(), (vec![1, 1], false));
+    fresh.insert("baseline.bias".into(), (vec![1], false));
+    let mut reused_id = target.collect(None, None, false);
+    reused_id.iter_mut().find(|tensor| tensor.name == "baseline.weight").unwrap().param_id = Some(source_id);
+    assert!(plan(source_tensors.clone(), reused_id, &declarations, &fresh).is_err(),
+        "same-name initialization must not inherit the old parameter identity");
+    let transfer = plan(source_tensors, target.collect(None, None, false), &declarations, &fresh).unwrap();
+    let entries: Vec<_> = transfer.entries.iter().filter(|entry| entry.name == "baseline.weight").collect();
+    assert_eq!(entries.len(), 2);
+    assert!(entries.iter().any(|entry| entry.disposition == TensorDisposition::Dropped
+        && entry.source_param_id == Some(source_id) && entry.target_param_id.is_none()));
+    assert!(entries.iter().any(|entry| entry.disposition == TensorDisposition::NewlyInitialized
+        && entry.source_param_id.is_none() && entry.target_param_id == Some(target_id)));
+    let root = temp();
+    let path = root.0.join(OPTIMIZER_FILE);
+    optimizer.to_record().save(&path).unwrap();
+    let (mut imported, retained, dropped) = optimizer_import(&path, &config, &root.0, &transfer).unwrap();
+    assert!(retained.contains(&source.encoder.weight.id.val()));
+    assert!(dropped.contains(&source_id));
+    transfer.apply(&mut target).unwrap();
+    assert_eq!(target.baseline.weight.val().into_data(), initialized);
+    let imported_path = root.0.join("fresh.bpk");
+    imported.to_record().save(&imported_path).unwrap();
+    let record = Reader::from_file_exact(&imported_path).unwrap();
+    assert!(!record.metadata().contains_key(&source_id.to_string()));
+    assert!(!record.metadata().contains_key(&target_id.to_string()));
+    let loss = target.encoder.weight.val().sum() + target.baseline.weight.val().sum();
+    let gradients = GradientsParams::from_grads(loss.backward(), &target);
+    let _target = imported.step(0.01, target, gradients);
+    let updated_path = root.0.join("updated.bpk");
+    imported.to_record().save(&updated_path).unwrap();
+    let updated = Reader::from_file_exact(&updated_path).unwrap();
+    for (id, expected) in [(source.encoder.weight.id.val(), 2), (target_id, 1)] {
         assert_eq!(usize::try_from(updated.scalars()[&format!("{id}.momentum.time")]).unwrap(), expected);
     }
 }
@@ -223,4 +304,87 @@ fn triplet_import_rejects_malformed_even_dropped_adam_state_cpu() {
     moments[0].param_id = Some(dropped_id.wrapping_add(1));
     assert!(verify_adam(&metadata, &scalars, &moments, &model).is_err(), "dropped moment ID must still validate");
     assert!(verify_adam(&BTreeMap::from([("123".into(), "orphan".into())]), &BTreeMap::new(), &[], &model).is_err());
+}
+
+#[derive(Module, Debug)]
+struct SourcePrior { start_prior_strength: Param<Tensor<1>>, end_prior_strength: Param<Tensor<1>> }
+#[derive(Module, Debug)]
+struct ExpandedPrior {
+    start_prior_strength: Param<Tensor<1>>, end_prior_strength: Param<Tensor<1>>,
+    object_start_prior_strength: Param<Tensor<1>>, object_end_prior_strength: Param<Tensor<1>>,
+}
+#[derive(Module, Debug)]
+struct SourceWithPrior { mention_head: SourcePrior }
+#[derive(Module, Debug)]
+struct TargetWithPrior { mention_head: ExpandedPrior }
+
+#[test]
+fn object_prior_initialization_copies_source_values_but_not_ids_or_moments_cpu() {
+    if crate::test_support::run_with_cpu_default(concat!(module_path!(), "::",
+        stringify!(object_prior_initialization_copies_source_values_but_not_ids_or_moments_cpu))) { return; }
+    let device = Device::ndarray().autodiff();
+    let scalar = |value: f32| Param::from_tensor(Tensor::from_floats([value], &device));
+    let mut source = SourceWithPrior { mention_head: SourcePrior {
+        start_prior_strength: scalar(-1.7), end_prior_strength: scalar(2.3),
+    }};
+    let config = OptimizerConfig::new().with_weight_decay(0.0);
+    let mut optimizer = production_optimizer(&config);
+    let loss = source.mention_head.start_prior_strength.val().square().sum()
+        + source.mention_head.end_prior_strength.val().square().sum();
+    let gradients = GradientsParams::from_grads(loss.backward(), &source);
+    source = optimizer.step(0.01, source, gradients);
+    let mut target = TargetWithPrior { mention_head: ExpandedPrior {
+        start_prior_strength: scalar(0.0), end_prior_strength: scalar(0.0),
+        object_start_prior_strength: scalar(-4.0), object_end_prior_strength: scalar(-4.0),
+    }};
+    let source_tensors = source.collect(None, None, false);
+    let declarations: Vec<_> = source_tensors.iter().map(|tensor| SourceTensor {
+        name: tensor.name.clone(), shape: tensor.shape.to_vec(), dtype: "F32".into(),
+        disposition: TensorDisposition::TransferredExactly,
+    }).collect();
+    let fresh = BTreeMap::from([
+        ("mention_head.object_start_prior_strength".into(), (vec![1], false)),
+        ("mention_head.object_end_prior_strength".into(), (vec![1], false)),
+    ]);
+    let new_ids = [target.mention_head.object_start_prior_strength.id.val(),
+        target.mention_head.object_end_prior_strength.id.val()];
+    let old_ids = [source.mention_head.start_prior_strength.id.val(), source.mention_head.end_prior_strength.id.val()];
+    let transfer = plan(source_tensors, target.collect(None, None, false), &declarations, &fresh).unwrap();
+    assert_eq!(transfer.initialized.len(), 2);
+    assert!(transfer.entries.iter().filter(|entry| entry.disposition == TensorDisposition::NewlyInitialized)
+        .all(|entry| entry.initialization.as_ref().unwrap().starts_with("byte_exact_value_from_mention_head.")));
+    let root = temp();
+    let path = root.0.join(OPTIMIZER_FILE);
+    optimizer.to_record().save(&path).unwrap();
+    let (mut imported, retained, dropped) = optimizer_import(&path, &config, &root.0, &transfer).unwrap();
+    assert!(dropped.is_empty()); assert_eq!(retained.len(), 2);
+    transfer.apply(&mut target).unwrap();
+    let actual = target.collect(None, None, false);
+    for (target_name, source_name) in [
+        ("mention_head.object_start_prior_strength", "mention_head.start_prior_strength"),
+        ("mention_head.object_end_prior_strength", "mention_head.end_prior_strength"),
+    ] {
+        let original = actual.iter().find(|tensor| tensor.name == source_name).unwrap();
+        let initialized = actual.iter().find(|tensor| tensor.name == target_name).unwrap();
+        assert_ne!(original.param_id, initialized.param_id);
+        assert_eq!(original.to_bytes().unwrap(), initialized.to_bytes().unwrap());
+    }
+    let imported_path = root.0.join("imported.bpk");
+    imported.to_record().save(&imported_path).unwrap();
+    let state = Reader::from_file_exact(&imported_path).unwrap();
+    for id in new_ids { assert!(!state.metadata().contains_key(&id.to_string())); }
+    let loss = target.mention_head.start_prior_strength.val().sum()
+        + target.mention_head.end_prior_strength.val().sum()
+        + target.mention_head.object_start_prior_strength.val().sum()
+        + target.mention_head.object_end_prior_strength.val().sum();
+    let gradients = GradientsParams::from_grads(loss.backward(), &target);
+    let _target = imported.step(0.01, target, gradients);
+    let updated_path = root.0.join("updated.bpk");
+    imported.to_record().save(&updated_path).unwrap();
+    let updated = Reader::from_file_exact(&updated_path).unwrap();
+    for (ids, expected) in [(old_ids, 2), (new_ids, 1)] {
+        for id in ids {
+            assert_eq!(usize::try_from(updated.scalars()[&format!("{id}.momentum.time")]).unwrap(), expected);
+        }
+    }
 }

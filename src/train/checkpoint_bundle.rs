@@ -125,17 +125,15 @@ fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, Strin
             .expect("triplet denoiser configuration serializes")),
         ("query_policy".into(), "max_256_ceil_tokens_over_2_next_power_of_two_v1".into()),
         ("refinement_rounds".into(), "10".into()),
-        ("feedback_candidates".into(), "8".into()),
+        ("feedback_policy".into(), "continuous_joint_raw_event_evidence_v1".into()),
         ("joint_samples".into(), "16".into()),
         ("document_states".into(), "16".into()),
-        ("noise_schedule".into(), "cosine_exact_whole_slot_remaining_v1".into()),
     ].into_iter().collect();
     let value = serde_json::to_value(config).expect("current configuration serializes");
     for key in ["schema_policy", "output_schemas", "default_output_schema"] {
         switches.insert(key.into(), value[key].to_string());
     }
-    for key in ["pack_documents", "packed_row_tokens", "sampling_seed", "joint_weighting_policy",
-        "proposal_rng_policy", "proposal_seed_policy", "inference_proposal_seed_policy", "precision"] {
+    for key in ["sampling_seed", "joint_weighting_policy", "proposal_rng_policy"] {
         switches.insert(key.into(), value["train"][key].to_string());
     }
     switches
@@ -317,6 +315,23 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
 #[cfg(test)]
 mod triplet_identity_tests {
     use super::*;
+
+    #[test]
+    fn native_metadata_records_continuous_feedback_without_retired_switches() {
+        let config = RelationExtractorConfig::for_tokenizer(
+            crate::config::TextConfig::new("fixture.model".into(), "0".repeat(64), 32),
+            crate::config::OntologyConfig::synthetic(),
+        );
+        let switches = ablation_switches(&config);
+        assert_eq!(switches["feedback_policy"], "continuous_joint_raw_event_evidence_v1");
+        for retired in ["feedback_candidates", "noise_schedule", "precision", "pack_documents",
+            "packed_row_tokens", "proposal_seed_policy", "inference_proposal_seed_policy"] {
+            assert!(!switches.contains_key(retired), "retired manifest switch: {retired}");
+        }
+        for key in ["sampling_seed", "joint_weighting_policy", "proposal_rng_policy"] {
+            assert_ne!(switches[key], "null", "live manifest switch must name an existing field");
+        }
+    }
 
     #[test]
     fn old_envelope_cannot_resume_even_with_a_forged_new_policy() {

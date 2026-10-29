@@ -139,26 +139,56 @@ fn verify_source_inventory(source: &[PackedTensor]) -> Result<(), BundleError> {
 }
 
 /// Shapes agreed with TripletHead. Codes are fixed generated features, not trainable tensors.
-fn fresh_parameters(hidden: usize, states: usize) -> BTreeMap<String, (Vec<usize>, bool)> {
+fn fresh_parameters(hidden: usize, states: usize, relations: usize) -> BTreeMap<String, (Vec<usize>, bool)> {
     let mut fields = BTreeMap::new();
     for (field, input, output, zero) in [
         ("tuple_input", 5 * hidden + 8, hidden, false),
         ("tuple_output", hidden, hidden, true),
-        ("confidence", 4, 1, false),
         ("root_input", 2 * hidden + 16, hidden, false),
         ("root_output", hidden, states, true),
         ("root_prior", hidden, 16, true),
-        ("remask_energy", 4, 1, true),
         ("span_input", 3 * hidden + 8, hidden, false),
+        ("feedback_context_input", hidden + 31, 32, false),
+        ("feedback_context_output", 32, 19, true),
     ] {
         fields.insert(format!("denoiser.{field}.weight"), (vec![input, output], zero));
         fields.insert(format!("denoiser.{field}.bias"), (vec![output], zero));
     }
+    for (name, shape, zero) in [
+        ("denoiser.feedback_cap_raw", vec![9], false),
+        ("denoiser.field_gates", vec![9], true),
+        ("denoiser.repeat_increments_raw", vec![9, 3], false),
+        ("denoiser.chosen_gate", vec![1], false),
+        ("mention_head.object_start_prior_strength", vec![1], false),
+        ("mention_head.object_end_prior_strength", vec![1], false),
+    ] {
+        fields.insert(name.into(), (shape, zero));
+    }
+    // The tuple feature contract changed. No old duplicate detector weight or moment survives.
+    for (name, shape, zero) in [
+        ("unary.weight", vec![3 * hidden + relations, 64], false),
+        ("unary.bias", vec![64], false),
+        ("pair.weight", vec![3 * 64 + 5, 128], false),
+        ("pair.bias", vec![128], false),
+        ("output.weight", vec![128, 1], true),
+        ("output.bias", vec![1], true),
+    ] {
+        fields.insert(format!("duplicate_fact_detector.{name}"), (shape, zero));
+    }
     fields
+}
+
+fn source_value_initializer(name: &str) -> Option<&'static str> {
+    match name {
+        "mention_head.object_start_prior_strength" => Some("mention_head.start_prior_strength"),
+        "mention_head.object_end_prior_strength" => Some("mention_head.end_prior_strength"),
+        _ => None,
+    }
 }
 
 struct TransferPlan {
     retained: Vec<PackedTensor>,
+    initialized: Vec<PackedTensor>,
     target: Vec<PackedTensor>,
     entries: Vec<TensorTransfer>,
     source_headers: Headers,
@@ -178,6 +208,15 @@ fn plan(source: Vec<PackedTensor>, target: Vec<PackedTensor>, contract: &[Source
     let source_ids: BTreeSet<_> = source_headers.values().map(|(_, _, id)| *id).collect();
     let mut entries = Vec::new();
     let mut retained = Vec::new();
+    let mut initialized = Vec::new();
+    let mut initial_values = BTreeMap::new();
+    for name in fresh.keys() {
+        if let Some(source_name) = source_value_initializer(name) {
+            let tensor = source.iter().find(|tensor| tensor.name == source_name)
+                .ok_or_else(|| weights(format!("source-derived initializer is missing: {source_name}")))?;
+            initial_values.insert(name.clone(), tensor.clone());
+        }
+    }
     let mut expected_target = BTreeSet::new();
     for tensor in source {
         let declaration = declarations.get(tensor.name.as_str())
@@ -193,9 +232,12 @@ fn plan(source: Vec<PackedTensor>, target: Vec<PackedTensor>, contract: &[Source
                 return Err(weights(format!("exact transfer shape/dtype/meaning differs: {}", tensor.name)));
             }
             expected_target.insert(tensor.name.clone());
-        } else if declaration.disposition != TensorDisposition::Dropped || target_headers.contains_key(&tensor.name) {
+        } else if declaration.disposition != TensorDisposition::Dropped
+            || (target_headers.contains_key(&tensor.name) && !fresh.contains_key(&tensor.name)) {
             return Err(weights(format!("invalid/overlapping source drop: {}", tensor.name)));
         }
+        // A changed feature contract may reuse a module path, but not its source weights or IDs.
+        // Its source-drop and target-initialization are separate manifest entries.
         entries.push(TensorTransfer {
             name: tensor.name.clone(), shape: tensor.shape.to_vec(), dtype: format!("{:?}", tensor.dtype),
             disposition: declaration.disposition, source_param_id: tensor.param_id,
@@ -218,31 +260,48 @@ fn plan(source: Vec<PackedTensor>, target: Vec<PackedTensor>, contract: &[Source
                 return Err(weights(format!("residual output must be zero initialized: {name}")));
             }
         }
+        let initialization = if let Some(source) = initial_values.get(name) {
+            if source.shape != *actual_shape || source.dtype != *dtype || *zero {
+                return Err(weights(format!("source-derived initializer shape/dtype differs: {name}")));
+            }
+            initialized.push(PackedTensor::new(name.clone(), *dtype, actual_shape.clone(), Some(*id),
+                source.to_bytes().map_err(weights)?));
+            format!("byte_exact_value_from_{};fresh_param_id_and_Adam", source.name)
+        } else if *zero {
+            "zero_initializer".into()
+        } else {
+            "current_model_initializer".into()
+        };
         entries.push(TensorTransfer {
             name: name.clone(), shape: shape.clone(), dtype: "F32".into(),
             disposition: TensorDisposition::NewlyInitialized, source_param_id: None, target_param_id: Some(*id),
             optimizer: "fresh_lazy_Adam_no_state_until_first_gradient_then_time_1".into(),
-            initialization: Some(if *zero { "zero_residual_output" } else { "current_model_initializer" }.into()),
+            initialization: Some(initialization),
         });
     }
     if expected_target != target_headers.keys().cloned().collect() {
         return Err(weights("target contains an undeclared triplet tensor"));
     }
     entries.sort_by(|left, right| left.name.cmp(&right.name));
-    Ok(TransferPlan { retained, target, entries, source_headers })
+    Ok(TransferPlan { retained, initialized, target, entries, source_headers })
 }
 
 impl TransferPlan {
     fn apply<M: Module>(&self, model: &mut M) -> Result<(), BundleError> {
-        let result = model.apply(self.retained.clone(), None, None, false);
-        let fresh: BTreeSet<_> = self.entries.iter().filter(|entry| entry.disposition == TensorDisposition::NewlyInitialized)
+        let mut applied = self.retained.clone();
+        applied.extend(self.initialized.iter().cloned());
+        let result = model.apply(applied, None, None, false);
+        let initialized: BTreeSet<_> = self.initialized.iter().map(|tensor| tensor.name.as_str()).collect();
+        let fresh: BTreeSet<_> = self.entries.iter()
+            .filter(|entry| entry.disposition == TensorDisposition::NewlyInitialized
+                && !initialized.contains(entry.name.as_str()))
             .map(|entry| entry.name.as_str()).collect();
         let missing: BTreeSet<_> = result.missing.iter().map(|(name, _)| name.as_str()).collect();
         if !result.errors.is_empty() || !result.skipped.is_empty() || !result.unused.is_empty() || missing != fresh {
             return Err(weights(format!("triplet tensor transfer failed: {result}")));
         }
         let mut expected: BTreeMap<_, _> = self.target.iter().map(|tensor| (tensor.name.as_str(), tensor)).collect();
-        for tensor in &self.retained { expected.insert(&tensor.name, tensor); }
+        for tensor in self.retained.iter().chain(&self.initialized) { expected.insert(&tensor.name, tensor); }
         let actual = model.collect(None, None, false);
         if actual.len() != expected.len() { return Err(weights("triplet transfer changed tensor count")); }
         for tensor in actual {
@@ -362,7 +421,7 @@ pub fn import_v10<M: Module>(source: &Path, target: &mut M, optimizer_config: &O
     let source_tensors = Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights)?.into_tensors().map_err(weights)?;
     verify_source_inventory(&source_tensors)?;
     let contract = inventory();
-    let transfer = plan(source_tensors, target.collect(None, None, false), &contract.tensors, &fresh_parameters(512, 64))?;
+    let transfer = plan(source_tensors, target.collect(None, None, false), &contract.tensors, &fresh_parameters(512, 64, 942))?;
     // Validate/materialize all optimizer state before mutating target weights.
     let (optimizer, retained_state_ids, dropped_state_ids) = optimizer_import(&source.join(OPTIMIZER_FILE), optimizer_config, scratch, &transfer)?;
     transfer.apply(target)?;
