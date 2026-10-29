@@ -777,3 +777,41 @@ validation cohort; report quality/likelihood **and measured seconds/update
 and peak memory for each**. Select quality per measured cost, not highest F1
 alone; delete the loser and temporary switch afterward.
 
+## 12. Exercised continuous-evidence CPU acceptance
+
+The integrated CUDA-feature library and binary test targets built successfully
+with `CARGO_TARGET_DIR=/home/heefoo/build-targets/diffusion-relation-extractor`.
+Execution used `BURN_DEVICE=ndarray`, serialized tests and tiny source/model
+fixtures only: **80 distinct CPU tests passed, zero failed; four CUDA gates
+were ignored**. No GPU, full-model CPU run or full test suite was used.
+
+| Focused selection | Passed | Ignored |
+|---|---:|---:|
+| `triplet_head::tests` | 18 | 0 |
+| `shared_root_tests` | 10 | 3 |
+| `triplet::tests` | 7 | 0 |
+| `duplicate_fact::tests` | 6 | 0 |
+| Actual production triplet objective | 11 | 0 |
+| Extraction/terminal behavior | 13 | 0 |
+| Tensor import/optimizer migration | 7 | 0 |
+| Configuration conversion and independent imported-prefix arithmetic | 2 | 1 |
+| Durable allocation split and fresh-process supervisor replay | 3 | 0 |
+| Retained binary-loss and plan-padding checks | 3 | 0 |
+
+These checks exercise actual `advance` near an FP64-implied
+`P(EMPTY)=1-1e-8`, real Bool(U8) host data (including proof that the former
+strict bool decoder fails), an incoherent first stratum followed by a valid
+EMPTY choice, all-one endpoint/byte likelihoods after EMPTY, boundary aliases,
+learned repeat/strength/gate behavior, conditioned feature interventions through
+weights/marginals/draws, and gold-supervised correction of wrong positive centers.
+The actual production rollout matches its retained full-objective/source-gradient
+reference and trains four source-prior strengths with a frozen encoder. K>1
+root gradients have nonzero magnitude; mixed-slot FP64 enumeration covers
+positive-only endpoint evidence and unchanged raw EMPTY branch mass.
+
+The tiny CPU trained-root intervention measured cross-slot TV about0.364825,
+with zero-coupling TV0. This is a toy correctness/learned-use check, **not**
+evidence of trained production quality or real-checkpoint influence. Real CUDA
+training/recovery, checkpoint save/native resume, throughput, peak memory and
+the scalar/context comparison remain the exclusive GPU-window gates above.
+
