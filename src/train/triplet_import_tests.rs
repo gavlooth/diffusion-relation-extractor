@@ -71,11 +71,12 @@ fn triplet_manifest_accounts_for_all_719_live_v10_tensors() {
     assert_eq!(fresh.keys().filter(|name| name.starts_with("duplicate_fact_detector.")).count(), 6);
     assert!(!fresh.contains_key("denoiser.confidence.weight"));
     assert!(!fresh.contains_key("denoiser.remask_energy.weight"));
-    assert_eq!(fresh["denoiser.feedback_cap_raw"], (vec![9], false));
+    assert!(!fresh.contains_key("denoiser.feedback_cap_raw"));
+    assert_eq!(fresh["denoiser.feedback_strength_offset"], (vec![9], true));
     assert_eq!(fresh["denoiser.field_gates"], (vec![9], true));
     assert_eq!(fresh["denoiser.repeat_increments_raw"], (vec![9, 3], false));
     assert_eq!(fresh["denoiser.chosen_gate"], (vec![1], false));
-    assert_eq!(fresh["denoiser.feedback_context_input.weight"], (vec![543, 32], false));
+    assert_eq!(fresh["denoiser.feedback_context_input.weight"], (vec![552, 32], false));
     assert_eq!(fresh["denoiser.feedback_context_output.weight"], (vec![32, 19], true));
     assert_eq!(fresh["mention_head.object_start_prior_strength"], (vec![1], false));
     assert_eq!(fresh["mention_head.object_end_prior_strength"], (vec![1], false));

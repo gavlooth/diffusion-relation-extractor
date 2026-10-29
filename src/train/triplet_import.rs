@@ -148,14 +148,14 @@ fn fresh_parameters(hidden: usize, states: usize, relations: usize) -> BTreeMap<
         ("root_output", hidden, states, true),
         ("root_prior", hidden, 16, true),
         ("span_input", 3 * hidden + 8, hidden, false),
-        ("feedback_context_input", hidden + 31, 32, false),
+        ("feedback_context_input", hidden + 40, 32, false),
         ("feedback_context_output", 32, 19, true),
     ] {
         fields.insert(format!("denoiser.{field}.weight"), (vec![input, output], zero));
         fields.insert(format!("denoiser.{field}.bias"), (vec![output], zero));
     }
     for (name, shape, zero) in [
-        ("denoiser.feedback_cap_raw", vec![9], false),
+        ("denoiser.feedback_strength_offset", vec![9], true),
         ("denoiser.field_gates", vec![9], true),
         ("denoiser.repeat_increments_raw", vec![9, 3], false),
         ("denoiser.chosen_gate", vec![1], false),
