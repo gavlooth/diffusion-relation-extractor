@@ -302,6 +302,11 @@ impl<R: FusionRuntime> MultiStream<R> {
         ir: &burn_ir::TensorIr,
         handles: &mut HandleContainer<R::FusionHandle>,
     ) -> bool {
+        // A/B probe: the direct idle release is disabled; every drop takes the
+        // ordinary queued path, exactly as upstream Burn does.
+        if cfg!(not(test)) {
+            return false;
+        }
         let Some(stream) = self.streams.get_mut(&id) else {
             // Preserve normal registration/stream creation for a tensor that
             // has never participated in this stream's operation queue.
