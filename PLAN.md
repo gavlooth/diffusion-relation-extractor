@@ -528,10 +528,17 @@ denoiser joint out) with joint-aware soft masking.
    state is a positional prior; query content then enters only through S.
    Ablations: K16/32/64, low-rank endpoint queries, one encoder-bank read for the
    query vector.
-3. **Forward corruption for training.** Sample step t; per field build `S` as the
-   gold value plus ≈`(1−α_t)(m−1)` legal distractors drawn from the neural prior.
-   Separate replayable RNG stream keyed like `production_refinement_rng.rs`.
-   Unknown gold stays fully masked with zero loss.
+3. **Forward corruption for training** (`StateCircuit::corrupt`/`allowed_around`,
+   done). Per field, one uniform u: with probability p the field is fully masked
+   (covers the first inference call, which a continuous schedule almost never
+   samples); otherwise `t=(u−p)/(1−p)` and S = gold ∪ the `round(n^t)−1` legal
+   values ranked highest by the state circuit's own detached full-support prior
+   (n legal values; geometric from singleton to full). Inference uses the same
+   kernel around a sampled center. Deterministic hard-negative ranking keeps the
+   kernel replayable from one variate per field; Gumbel-perturbed ranking is an
+   ablation. p is an engineering default to tune, not measured. The replayable
+   variates use a new stream (10) in `production_refinement_rng.rs`, added when
+   the training loop consumes it (step 4). Unknown gold stays fully masked.
 4. **Denoiser input.** Replace `Z`/`rho` and coupling-marginal feedback with state
    circuit expectations plus per-field `|S|` and an endpoint-token
    "still allowed" bit. Keep the expectation path differentiable; `S` detached.

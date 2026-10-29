@@ -69,6 +69,51 @@ impl StateCircuit {
         let (relation, tokens) = call.prepared(evidence).conditional_log_marginals(false);
         StateReadout { relation, tokens }
     }
+
+    /// Training corruption (PLAN §0.7 step 3): S around each known gold value, ranked by
+    /// this circuit's own detached full-support prior. Inference shrinks S around a sampled
+    /// value with the same kernel, so both see the same distribution of S given a center.
+    /// `uniforms: [B,Q,5]` come from the replayable state-corruption stream.
+    pub fn corrupt(potentials: &CircuitCall, gold: &CircuitEvidence, uniforms: &Tensor<3>,
+        full_probability: f64) -> [Option<Tensor<3, Bool>>; CIRCUIT_FIELDS] {
+        let [batch, queries, fields] = uniforms.dims();
+        assert_eq!(fields, CIRCUIT_FIELDS);
+        let empty = CircuitEvidence::empty(batch, queries, &uniforms.device());
+        let (relation, tokens) = potentials.prepared_decisions(&empty).conditional_log_marginals(false);
+        let rankings = [relation, tokens[0].clone(), tokens[1].clone(), tokens[2].clone(), tokens[3].clone()];
+        std::array::from_fn(|field| {
+            let column = [0..batch, 0..queries, field..field + 1];
+            Some(allowed_around(&gold.values.clone().inner().slice(column.clone()), &gold.known.clone().inner().slice(column.clone()),
+                rankings[field].clone().inner(), uniforms.clone().inner().slice(column), full_probability))
+        })
+    }
+}
+
+/// Allowed set around `center: [B,Q,1]`: the center plus the `k` legal values with the
+/// highest `ranking: [B,Q,V]` (`-∞` = illegal); ties at the k-th score enter together.
+/// With probability `full_probability` (and always for unknown centers) the field is
+/// fully masked, returned as all-true; legality already lives in the potentials.
+/// Otherwise `t = (u-p)/(1-p)` and `k = round(n^t) - 1` for `n` legal values: geometric
+/// in t, from a singleton toward full support. The explicit full-mask mass covers the
+/// first inference call, which a continuous schedule would almost never sample.
+pub fn allowed_around(center: &Tensor<3, Int>, known: &Tensor<3, Bool>, ranking: Tensor<3>, uniform: Tensor<3>,
+    full_probability: f64) -> Tensor<3, Bool> {
+    assert!((0.0..1.0).contains(&full_probability));
+    let [batch, queries, values] = ranking.dims();
+    assert_eq!(center.dims(), [batch, queries, 1]);
+    let device = ranking.device();
+    let legal = ranking.clone().greater_elem(f32::NEG_INFINITY);
+    let count = legal.clone().int().sum_dim(2).float();
+    let level = (uniform.clone().sub_scalar(full_probability) / (1.0 - full_probability)).clamp(0.0, 1.0);
+    let size = (count.powf(level).round().sub_scalar(1.0)).clamp_min(0.0);
+    let positions = Tensor::<1, Int>::arange(0..values as i64, &device).reshape([1, 1, values]).expand([batch, queries, values]);
+    let is_center = positions.equal(center.clone().expand([batch, queries, values]));
+    let score = ranking.mask_fill(is_center.clone(), f32::NEG_INFINITY);
+    let threshold = score.clone().sort_descending(2).gather(2, size.clone().sub_scalar(1.0).clamp_min(0.0).int())
+        .mask_fill(size.equal_elem(0.0), f32::INFINITY);
+    let allowed = score.greater_equal(threshold.expand([batch, queries, values])).bool_and(legal).bool_or(is_center);
+    let full = uniform.lower_elem(full_probability).bool_or(known.clone().bool_not());
+    allowed.bool_or(full.expand([batch, queries, values]))
 }
 
 #[cfg(test)]
@@ -181,6 +226,64 @@ mod tests {
         assert!(nonzero(host(&f.queries.grad(&gradients).unwrap())));
     }
 
+    fn bools(tensor: &Tensor<3, Bool>) -> Vec<bool> { tensor.to_data().try_to_vec_as::<bool>().unwrap() }
+
+    fn allowed_around_case(device: &Device) {
+        // Five legal values (index 1 illegal); center 2 is excluded from the distractor ranking.
+        let ranking = float(vec![0.5, f32::NEG_INFINITY, 2.0, 1.0, 3.0, -1.0], [1, 1, 6], device);
+        let center = crate::plan::int(vec![2], [1, 1, 1], device);
+        let known = boolean(vec![true], [1, 1, 1], device);
+        let around = |uniform: f32, known: &Tensor<3, Bool>| bools(&allowed_around(&center, known, ranking.clone(),
+            float(vec![uniform], [1, 1, 1], device), 0.25));
+        assert_eq!(around(0.1, &known), vec![true; 6], "full-mask draw");
+        assert_eq!(around(0.9, &boolean(vec![false], [1, 1, 1], device)), vec![true; 6], "unknown center");
+        assert_eq!(around(0.25, &known), vec![false, false, true, false, false, false], "t=0 is the singleton");
+        // t = ln 3.2 / ln 5: round(5^t) = 3, so the two best non-center legal values join.
+        let level = 3.2f64.ln() / 5f64.ln();
+        assert_eq!(around((0.25 + 0.75 * level) as f32, &known), vec![false, false, true, true, true, false]);
+        assert_eq!(around(0.999, &known), vec![true, false, true, true, true, true], "t→1 reaches all legal values");
+    }
+
+    fn corruption_case(device: &Device) {
+        let f = fixture(device);
+        let model = StateCircuitConfig::new(2, 3).with_states(4).init(device);
+        let domains = RelationDomains::all(&f.plan, 3, 2, device);
+        let call = model.potentials(f.queries.clone(), &f.context, &domains, &f.valid);
+        let gold = CircuitEvidence::from_host(vec![2, 0, 1, 1, 0, 1, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0],
+            vec![true, true, true, true, true, true, false, true, true, true, true, true, true, true, true,
+                false, false, false, false, false], 2, 2, device);
+        let mut uniforms = vec![0.6f32; 20]; uniforms[2] = 0.1; uniforms[4] = 0.25;
+        let allowed = StateCircuit::corrupt(&call, &gold, &float(uniforms, [2, 2, 5], device), 0.25);
+        let values = gold.values.to_data().try_to_vec_as::<i64>().unwrap();
+        let known = bools(&gold.known);
+        let outside = bools(&f.context.outside);
+        for (field, allowed) in allowed.iter().enumerate() {
+            let allowed = bools(allowed.as_ref().unwrap());
+            for query in 0..4 {
+                let set = &allowed[query * 3..query * 3 + 3];
+                let index = query * 5 + field;
+                if !known[index] || index == 2 { assert_eq!(set, [true; 3]); continue; }
+                assert!(set[values[index] as usize], "gold stays in S");
+                if index == 4 { assert_eq!(set.iter().filter(|value| **value).count(), 1); }
+                if field > 0 {
+                    for token in 0..3 { assert!(!set[token] || !outside[query * 3 + token] || token == values[index] as usize); }
+                }
+            }
+        }
+        // Training readouts under corrupted S stay normalized and contain their gold value.
+        let state = StateCircuit::read(&call, &allowed, &CircuitEvidence::empty(2, 2, device));
+        close(host(&state.relation)[0..3].iter().map(|value| value.exp()).sum(), 1.0);
+        assert!(host(&state.relation)[2].is_finite());
+    }
+
+    #[test]
+    fn state_corruption_keeps_center_and_follows_the_geometric_size_schedule_cpu() {
+        allowed_around_case(&Device::ndarray());
+    }
+    #[test]
+    fn state_corruption_from_own_prior_keeps_gold_and_legal_support_cpu() {
+        corruption_case(&Device::ndarray().autodiff());
+    }
     #[test]
     fn state_circuit_full_support_reads_encoder_only_potentials_cpu() {
         potential_wiring_case(&Device::ndarray().autodiff());
