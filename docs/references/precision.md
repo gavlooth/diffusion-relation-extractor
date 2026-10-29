@@ -281,9 +281,8 @@ remain enabled.
 The fixed backend passed three exact gather/backward/packed-axis regressions, CUDA memcheck with
 zero errors, and **299 real-data optimizer steps from checkpoint 72 to 371**. Post-fix Xid stayed
 **4 → 4** throughout replay and all final application review groups. See
-[`guidance.md`](guidance.md#cuda-700-investigation) and
-[`vendor/burn-cubecl-fusion/PATCHES.md`](../../vendor/burn-cubecl-fusion/PATCHES.md) for the actual
-specialization, argument sizes, preserved legacy source and replay-control amendment.
+[`vendor/burn-cubecl-fusion/PATCHES.md`](../../vendor/burn-cubecl-fusion/PATCHES.md)
+for the specialization, argument sizes, preserved legacy source and replay-control amendment.
 
 ## Non-finite entropy from a finite one-hot input (EXP-004, 19 October 2026)
 

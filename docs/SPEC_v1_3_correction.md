@@ -3,7 +3,7 @@
 **Applies to:** `multilingual_diffusion_relation_extractor_spec.md` (v1.2, 14 October 2026)  
 **Component:** small, non-generative, multilingual, source-anchored diffusion relation extractor  
 **Status:** historical relay-attention amendment; its mathematical attention contract remains applicable, not an alternative native runtime architecture.
-**Native precedence:** [SPEC.md](SPEC.md) and [the A5 contract](references/a5_mentions_first.md) define native v10; [Kron/HOLA](references/kron_hola.md) defines the source mixer and explicit v9 donor contract.
+**Native precedence:** [SPEC.md](SPEC.md) and [the whole-triplet design](triplet_diffusion_design.md) define the current production model; [Kron/HOLA](references/kron_hola.md) defines retained source-mixer mathematics and historical donor provenance. This relay amendment is not an active inventory/commit/pair-phase plan.
 **Reference foundations:** Longformer [22], ETC [23], Longformer implementation [24], BigBird [25].  
 **Design provenance:** the particular learned-relay, two-stage, oHC-wrapped arrangement below is **our proposed adaptation**, not a faithful reproduction of any single cited architecture.
 

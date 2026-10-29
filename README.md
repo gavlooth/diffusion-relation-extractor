@@ -8,11 +8,11 @@ A latent slot is `(subject raw span, relation, object raw span)` or EMPTY. EMPTY
 
 Capacity is `next_power_of_two(max(256, ceil(T/2)))` per document, chosen from source length alone. Ten actual rounds score schema labels, four endpoint tokens over the entire source, and conditional legal UTF-8 byte offsets. Source bytes, token IDs, packed-document boundaries and supplied observations remain immutable. The retained H2 span encoder supplies all-source start/end priors; it has no decoder, admission threshold or inventory output.
 
-Each round draws sixteen exact joint document assignments through shared Z16. It scores complete raw-tuple union events, deduplicates identities and retains at most eight candidates per slot. Original event probabilities, normalized retained weights, retained mass and explicitly retained-list entropy feed the next call. This list is feedback, not a restriction of circuit support: missing gold values retain positive likelihood and a route to re-enter.
+Each round draws sixteen exact joint document assignments through shared Z16. Each slot takes the first source-valid draw in stratum order, including EMPTY; it is not best-of-sixteen. Invalid draws are counted, and no valid draw means no invented fact. There is no top-eight feedback list.
 
-Predicted likelihoods have a 0.05 floor. Byte likelihoods are factored into token evidence and exact conditional byte draws, without a source × byte × state Cartesian tensor. A nonlinear joint tuple encoder, learned entropy/mass confidence and spherical interpolation provide neural feedback in bounded tiles. Latest feedback is detached; no old round graph is retained as persistent state.
+Continuous evidence stores centers/repeats for nine relation/token/byte fields. Total strengths are `softplus(inverse_softplus(9+max(0,ln(n-1)))+learned_offset+context_residual)`, with zero offsets/residuals initially; strength approaching0 turns the **whole** predicted penalty off. Learned monotone levels start at1/3,2/3,1 for repeats1,2,>=3. Changed raw centers reset repeats. Endpoint evidence applies only to positive relations: raw EMPTY mass is unchanged, while its normalized probability may change.
 
-The unary fixed-cardinality remask sampler uses the ten-round cosine counts, then a 0.1 uniform / 0.9 learned mixture after warm start. Remasking hides the whole provisional hard tuple but retains its soft candidates. Slots never retire early.
+Neural recurrence uses exact previous weighted relation/token/byte marginal embeddings and a nonlinear chosen-tuple representation. Field gates start zero; the chosen gate starts1 but its separate output projection starts zero. Latest feedback is detached. There is no epsilon-floor formula, SLERP, hard-visible state, remask energy/DP/sampler, ranking fork, exploration or remask warmup. The self-only slot graph is not neural communication; the shared document root supplies probabilistic coupling.
 
 ### Supplied spans
 
@@ -20,13 +20,13 @@ Provided-entity evaluation uses the same slots and rollout. Exact supplied spans
 
 ### Terminal output
 
-Only the final joint assignment determines output. Exact triplets are deduplicated, then their endpoint mentions derive the entity inventory without an entity-count cap. Tiled SameEntity/Duplicate scoring can group aliases and select equivalent representatives; it cannot rewrite selected exact fact spans or launch another relation pass. Isolated entities are not emitted. Public evidence is tuple-conditioned, complete-event probability is a raw model score rather than calibrated correctness, and mandatory ontology repairs are reported.
+Only final-round first-valid tuples determine output. Exact tuples are deduplicated, then their endpoint mentions derive the entity inventory without an entity-count cap. Tiled SameEntity/Duplicate scoring can group aliases and choose equivalent representatives, but cannot rewrite selected fact spans or launch another relation pass. Isolated entities are not emitted. Public evidence is tuple-conditioned, complete-event probability is a raw model score rather than calibrated correctness, and ontology repairs are reported.
 
 ## Training
 
-An initial detached complete-event Hungarian match remains fixed through the episode. All ten rounds train full-domain document gold-event likelihood under the model's own previous wrong feedback. Coherent raw alias alternatives are unions without duplicate raw events. Unknown annotations remain unconstrained; only source-known negatives supervise unmatched EMPTY slots. Capacity overflow is an error, not a denominator adjustment.
+An initial detached complete-event Hungarian match remains fixed through the episode. All ten rounds train full-domain document gold-event likelihood under their own previous evidence, including wrong centers. Coherent raw aliases form unions without duplicate events. Normalize each document by `max(1,positive_gold_count)` and average logical documents/rounds; exhaustive spare EMPTY events have explicit weight. A rated-negative tuple in a partial source trains its exact complement, not EMPTY. Unrated annotations remain unknown; capacity overflow is an error.
 
-Source-known auxiliaries cover full-source spans/tuple scores, evidence, terminal aliases/duplicates and remasking. Remask rank labels come only from evaluated equal-work branches with shared indexed random identities. Warm start freezes the encoder and uses uniform corruption; native validation never trains the selector.
+Source-known auxiliaries cover full-source spans/tuple scores, public evidence and terminal aliases/duplicates. Gold relation corruption is training-only with a dedicated RNG; endpoints remain sampled. Caps, repeat levels, gates and four H2 endpoint-prior strengths train through their consuming losses and are logged. The [fixed-versus-learned inventory](docs/triplet_diffusion_design.md#10-fixed-versus-learned-values) explains every retained policy constant.
 
 Round-local backward accumulates gradients for one optimizer update per logical batch. When the encoder is unfrozen, detached per-round source-output adjoints are summed and backpropagated through the encoder once. Source-only prior projections use the same cached-output/adjoint discipline. A retained-all-round CPU oracle checks this lifetime transformation separately from production GPU memory measurements.
 
@@ -67,7 +67,7 @@ pairs remain valid EMPTY supervision.
 
 ## Verification and GPU discipline
 
-Targeted CPU gates cover feedback/evidence, UTF-8 grounding, SLERP values/gradients, matching, Q256 remask cardinality, FP64 circuit parity, raw-event unions, supplied inventories, migration manifests, terminal output, bounded gradients and a tiny update/extraction episode. The learned-use gate freezes neural features and perturbs only another slot's circuit evidence, reporting relation TV/KL and root-posterior change against zero-coupling ablation.
+Required CPU gates cover centers/repeats, learned evidence gradients, exact previous weighted marginal inputs, closed-gate parity, first-valid M16, UTF-8 raw-boundary aliases, full-domain matching, FP64 circuit/EMPTY/event checks, actual objective gradient equivalence, migration and tiny update/extraction. They are acceptance requirements, not newly run results. The trained influence gate freezes neural features and perturbs another slot's evidence, reporting relation TV/KL and root-posterior change against zero coupling.
 
 After the coordinator opens an exclusive DGX window, the current exact gates are:
 
@@ -78,9 +78,11 @@ cargo run --release --features cuda --bin triplet_influence -- --bundle runs/tri
 
 The real-checkpoint gate is ignored by default and refuses a full-model CPU fallback. The influence command reports per-slot distance, TV/KL, root change and zero-coupling controls, exiting unsuccessfully below the floor. Source-rated quality/likelihood tradeoffs require a separate native evaluation; this source-only command does not invent them.
 
-GPU correctness, trained quality, latency and peak memory are separate acceptance gates. The DGX GPU requires an explicitly released window and must never run beside live training. Local display-GPU fixtures stay small and serialized with `flock /tmp/delta-block-lm-gpu.lock`. Production probes are B4/T512/Q256/K64/k8/M16/Z16/ten rounds, cold/warm inference and training, live/backing/reserved peaks, longer buckets and 2Q-endpoint terminal stress. Hard allocator/reserve limits are 80,000,000,000 and 27,000,000,000 bytes.
+GPU correctness, trained quality, latency and peak memory are separate gates. Do not run beside live training. The next exclusive DGX window must reproduce the archived eight-document OOM, retry four documents in a **new process**, complete an update, save, then resume the next update. The archived replay shape was B4/T768/Q512, not T512. Details and the independent CUDA Bool(Native)/Bool(U8) readback failure are recorded in [the design](docs/triplet_diffusion_design.md#reported-smoke-failure-not-a-new-performance-result).
 
-No extraction-quality gain or GPU performance claim follows from the architecture alone. Historical frozen continuation reports under `docs/benchmarks/triplet_*.json` describe the old head, not this replacement.
+The recommended smoke options are `scripts/triplet-smoke-options.json`, with maximum4documents and a fresh `continuous-9646-20261029` output. This recommendation is not a measured peak/fit guarantee. Production probes also cover cold/warm B4/T512/Q256/K64/M16/Z16 inference/training, longer shapes and2Q-endpoint terminal stress. Allocator/reserve limits remain80,000,000,000/27,000,000,000bytes. Local display-GPU fixtures stay small and serialized.
+
+Current extraction quality, GPU latency and peak memory are **unmeasured**. Frozen reports in `docs/benchmarks/triplet_*.json` describe old-head weights only.
 
 ## References
 

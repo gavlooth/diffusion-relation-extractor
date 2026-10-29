@@ -1,8 +1,8 @@
 # End-to-end checkpoint referee
 
-> **Historical A3 evaluation record.** The source-policy, controller and commands described below are preserved as recorded, not current deployment instructions. Current native v6 A5 layouts and admission rules are in [`../references/joint_circuit.md`](../references/joint_circuit.md) and [`../references/a5_mentions_first.md`](../references/a5_mentions_first.md). No historical result qualifies the new model.
+> **Historical A3 evaluation record.** The policies, controller, commands and results below describe their recorded revisions, not deployment instructions. Current architecture and acceptance are in [the whole-triplet design](../triplet_diffusion_design.md) and [SPEC](../SPEC.md). No historical result qualifies the continuous-evidence model.
 
-Current source target: `proposed_entities` with EXP-004 full-source boundary queries under `learned_output_heads_v3`. BoundaryPairScorer, FactOutputDecider, DuplicateFactDetector and SameEntityLinker decode the result; RefinementDecider separates retained-answer acceptance/replacement from next-proposal keep/remask outcomes. Every real slot executes eight calls, with no freezing or early exit. `provided_entities` remains a fixed-input diagnostic. The existing production run remains on v2 until explicit import/deployment. A3 has CPU and import-CLI verification, not CUDA throughput or extraction-quality results; see `docs/references/refinement.md`. Measured rows below remain historical.
+The historical source target used EXP-004 boundary queries, learned output heads, an eight-call controller and a supplied-entity diagnostic. Those modules and identities are not selectable current runtime paths. Preserve the measured rows below as historical evidence only; current tuple decoding has no inventory/commit phase or remasking.
 
 ## Reproducible command
 

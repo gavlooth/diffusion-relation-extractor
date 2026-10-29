@@ -1,24 +1,10 @@
-> **Prepared source policy (28 October 2026): v9 paper-fidelity repairs.**
-> The existing trainer and monitors are unchanged. Current native loading rejects
-> v7/v8; an explicit immutable-v6 import is required for a new corrected candidate.
-> No historical timing, quality or service result below certifies v9. Retraining
-> and launch remain separate user-approved operations.
->
-> **Historical architecture cutover (24 October 2026): A5 Codpula v6/K64.**
-> The current implementation requires a fresh `prod_train --import-v4 SOURCE_STEP8700 NEW_OUTPUT`
-> from the checksummed immutable A4 checkpoint with both persisted update counters equal to 8700.
-> Do not resume the superseded A5 v5 run or reuse its calibration, weights, counters or Adam state.
-> The source's actual consumed-token counter defines the continuation origin; prior history stays intact.
-> See [the exact likelihood/commitment contract and deviation register](../references/joint_circuit.md)
-> and [the current A5 architecture/import](../references/a5_mentions_first.md).
-> Existing run measurements and older model descriptions below are historical evidence for their
-> recorded revisions only. They are not K64 throughput, correctness or deployment results.
-> v6 CPU integration, the repaired CUDA checks, a fresh import and three real K64
-> training updates have completed. Production run `exp004-codpula-final-20261024`
-> continued from step 8703 and checkpointed step 8704 with finite losses, all ten
-> per-call NLLs finite and zero service restarts. See the
-> [verified cutover record](../references/a5_mentions_first.md#verified-cutover-24-october-2026)
-> for exact coverage, measured costs, identities and remaining quality limits.
+> **Historical production-training record.** Every timing, quality, service,
+> import and architecture statement below is scoped to its recorded revision.
+> None is a launch instruction or acceptance result for continuous evidence.
+> Current behavior, migration and gates are in [SPEC](../SPEC.md),
+> [the whole-triplet design](../triplet_diffusion_design.md), and
+> [the current plan](../../PLAN.md). The live training service and its immutable
+> source checkpoints are not changed by these documentation corrections.
 
 # Production training on DGX Spark
 
@@ -1918,7 +1904,7 @@ the configured65,536-assignment per-component **and per-document** budgets. A co
 retains the existing visible `fallback_size_limit` status and Level-1 independent labels. BFS/report ordering,
 exact score accumulation and tie behavior are preserved. Work limits live in checkpointed `guidance` config;
 an exact resume cannot change them. An explicit recorded phase2 restart may change only these projection limits,
-not the other guidance settings. See [guidance](../references/guidance.md).
+not the other guidance settings. This is a historical projection policy; current solver limits and output semantics are in [the whole-triplet design](../triplet_diffusion_design.md#5-final-triplets-produce-entities-and-aliases).
 
 The preceding guarded CUDA acceptance passed **38/38 tests across seven groups**:
 11 constraint tests (including the729-assignment×20-score oracle, every soft-factor scope against an independent
@@ -2680,7 +2666,7 @@ The corrected whitespace-grounding proposer passed all **15/15** guarded Spark s
 in 86.62 seconds, including the new direct evidence-head component/total adjoint invariant and
 the GPU whitespace-grounding fixture. Its **6/6** host canonical/whitespace boundary tests passed
 in 0.01 seconds. These checks do not establish high corpus recall; the rank/cap and exact-byte
-representability limits are reported separately in `docs/references/span_pointer.md`.
+representability limits belong to that historical proposer. Current raw token/byte domains are specified in [the whole-triplet design](../triplet_diffusion_design.md#bytes-legality-and-full-support).
 
 ### Gold-bank pointer control and restart handoff
 

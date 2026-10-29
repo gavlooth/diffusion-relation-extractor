@@ -2,15 +2,15 @@
 
 ## Decision
 
-Replace the production extraction head with **whole-triplet diffusion**, keeping the encoder. Every slot predicts a complete `(subject raw span, relation, object raw span)` or EMPTY and is revisable throughout a ten-round episode. Every round retains complete top-k tuple candidates with probabilities; those candidates become next-round neural input **and soft evidence in the same Codpula circuit**. Extend that circuit with one shared document latent to couple slots without imposing an arbitrary slot-neighbour chain. Entities, aliases and duplicate representatives are derived from final triplets.
+The production extraction head is **whole-triplet diffusion** with the retained source encoder. Every slot predicts a complete `(subject raw span, relation, object raw span)` or EMPTY throughout ten revisable rounds. Recurrence uses **continuous evidence**: a center and repeat-derived learned level for each of nine fields, the preceding weighted circuit's exact field marginals, and one source-valid chosen tuple. There is one weighted Codpula with a shared document latent, not a second state circuit.
 
-There is **no pre-decision mention top-K, entity bank, 32-entity cap, all-ordered-pair expansion, or separate relation-only phase**. Top-k is bounded feedback, not a restricted output vocabulary. Missing gold values must retain finite likelihood and a route to re-enter later rounds.
+There is **no pre-decision mention top-K, entity inventory, 32-entity cap, all-ordered-pair expansion, separate relation-only phase, top-eight feedback list, probability-floor evidence formula or SLERP input**. Remasking is removed entirely: no energy head, subset sampler, ranking/comparison forks, warmup, exploration, cosine counts or visible/hidden tuple input. Positive evidence and all-round own-evidence gold likelihood provide the recovery path.
 
-This is a design for the replacement production head, not a claim that it has been trained or implemented. The frozen experiment changes the old stop decision only: no new proposal feedback, circuit coupling or training. Its gains cannot be attributed to the proposed head.
+The sections below specify this replacement contract and its required checks. Historical frozen continuation measurements in §1 describe old weights, not the current head. New-head quality, production latency and peak memory are **unmeasured**; only the integrator's executed gates can establish implementation acceptance.
 
 ## 1. Evidence, provenance and measurement semantics
 
-The baseline source is `5a30a23b781812367a0455308e1bed3064832029`. The earlier `~/.cache/dre-late-candidates/docs/late_candidate_design.md` was read for its stopping-path analysis; its provisional-bank recommendation is superseded. The current form-bank decision removes every source query of a document from the active set; pair refinement subsequently has fixed endpoints. Continuing a source query currently advances the round embedding but **does not feed its deferred sampled endpoints/relation into the next call** (`diffusion_scheduler.rs:92-127,338-348` in the baseline). Thus this experiment tests whether later calls with the present weights and state transition help; it does not test trained triplet recurrence.
+The historical baseline source is `5a30a23b781812367a0455308e1bed3064832029`. Its provisional-inventory recommendation is superseded. That baseline's inventory decision removed every source query of a document from the active set; pair refinement subsequently had fixed endpoints. Continuing a source query advanced its round embedding but **did not feed deferred sampled endpoints/relation into the next call** (`diffusion_scheduler.rs:92–127,338–348` in the historical baseline). The experiment below therefore tests later calls with those weights and transitions, not trained continuous-evidence recurrence.
 
 Historical live step-9600 native-54, supplied by the parent/ranking audit, is TP/FP/FN **14/8/273**, gold mentions **166/734**, ordered gold pairs **66/282**, with FN buckets **218 missing endpoint, 30 wrong boundary/NONE, 25 wrong relation/output**. Provided-entity output is **60/44/227**. The 60-versus-14 gap is an availability diagnostic, **not evidence that the proposed head recovers 46 facts**, and not a universal quality ceiling.
 
@@ -85,7 +85,7 @@ Synthetic text, explicit **klue** schema, existing full R942 tensor axes, FP32/K
 
 Cold encoder: **6.1681 s**, after-encoder live 438,029,528 bytes; pre-call live 485,359,888 bytes. Ten calls total **7.8691 s**, of which 6.3715 s is the first cold call. Calls 2–10 mean **0.1664 s**, median **0.1578 s**. Final backing/reservation peak **1,798,638,080 bytes** (1.675 GiB); final live **1,728,951,320 bytes**. Approximately 118 MiB of live frame state is retained per extra call. Do not extrapolate that retained-history growth to a streaming rollout or claim a measured new-head training peak.
 
-**Recommendation from the measurement:** do not deploy forced continuation as the correction. Present weights produce some extra raw endpoints/tuples, but no end-to-end recall/F1 gain and no durable recurrence. Proceed with the requested production triplet-denoiser replacement and retraining: full-domain gold likelihood every round under its own soft feedback, whole-tuple candidate input, shared-root coupling and remasking directly address what the intervention does not change. The numerical quality gain of that replacement is **unmeasured**; neither +25 raw mentions nor the historical provided-entity gap is a predicted TP gain.
+**Recommendation from the historical measurement:** do not deploy forced continuation as the correction. Those weights produced some extra raw endpoints/tuples, but no end-to-end recall/F1 gain or durable recurrence. The selected replacement trains full-domain gold likelihood every round under its own continuous evidence, with nonlinear tuple input and shared-root coupling. Its numerical quality gain is **unmeasured**; neither +25 raw mentions nor the historical provided-entity gap predicts a TP gain.
 
 Raw artifacts:
 
@@ -97,75 +97,132 @@ Native-only record identity: `efe25b6f76f41ab3b696ecf4b56e6ba970bf87433524b2d7e4
 
 ## 2. Current production state and one round
 
-### Concrete state
+### Persistent state
 
-```rust
-enum TripletValue {
-    Empty,
-    Fact { subject: RawSpan, relation: RelationId, object: RawSpan },
-}
-struct TripletFeedback {
-    // Exact tuple identities, not independent field top-k lists.
-    coordinates: IntTensor4,    // [B,Q,k,9]: R + 4 tokens + 4 in-token offsets
-    probability: FloatTensor3, // unrenormalized joint tuple marginal, [B,Q,k]
-    weight: FloatTensor3,      // normalized retained mass, [B,Q,k]
-    valid: BoolTensor3,
-    entropy: FloatTensor2,
-    retained_mass: FloatTensor2,
-}
-struct TripletState {
-    chosen: TripletAssignments, // provisional complete tuple per slot
-    hard_visible: BoolTensor2, // provisional input view, never immutable evidence
-    feedback: TripletFeedback,
-    round: usize,
-}
-```
+Each logical slot stores its chosen whole raw tuple or EMPTY; nine field
+centers (relation, four endpoint tokens, four conditional byte offsets);
+consecutive same-center repeat counts; and the latest detached exact weighted
+field marginals needed by neural feedback. A missing center has level zero.
+There is no hard-visible flag or retained candidate list. The source bytes,
+token IDs, schema, supplied observations and document boundaries are immutable.
+Padding contributes no likelihood, loss, document latent or random identity.
 
-Keep document-local raw-byte identity and canonical token/byte addressing together. Source bytes, token IDs, schema, supplied observations and document boundaries are immutable. Padding has no likelihood, candidate, loss, document latent, or RNG identity. Model predictions are never written into supplied evidence.
-
-Initial declared production choices: **Q256, k8, M16 batched joint samples per round, local circuit K64, shared document states Z16, ten rounds**, H512/R942. Z16 is an assumption to test, not a truth about extraction. Q256 applies through T512; for longer documents declare `next_power_of_two(max(256,ceil(T/2)))` and reduce physical batch size to the row/token/slot budget. Record gold-triplet capacity overflow and fail the acceptance gate rather than silently dropping positives. Multiple labels on one ordered pair consume distinct triplet slots. Never choose inference capacity using gold.
+Production compute choices are **Q256, M16 joint draws per round, local K64,
+shared Z16, ten rounds, H512/R942**. For source length T, capacity is
+`next_power_of_two(max(256,ceil(T/2)))`; capacity never depends on gold.
+Multiple labels on an ordered pair consume different slots. An overflow is
+reported as an error rather than silently dropping a positive.
 
 ### Full round, with no shortlist
 
-1. Encode the document once and cache source features. Each slot receives its query identity/round, provisional hard tuple or MASK, and the complete weighted tuple feedback. Use current document-local source reads and graph mixer to share contextual information across slots.
-2. Score relation labels over the schema and four endpoint tokens over the **whole source**, plus conditional legal in-token byte offsets. Reuse current pointer/byte heads, span encoders and the five-field Codpula. Mention scoring, if retained, supplies all-source priors and an auxiliary loss—not decoded mention admission.
-3. Build strictly positive soft per-value likelihoods from the previous complete tuples and apply `CircuitCall::weighted`; retain unweighted local normalizers. The shared document root connects all slot factors. Compute normalized evidence mass, field/tuple readouts and gold-event likelihood using that weighted circuit.
-4. Draw M=16 **joint document assignments**: first shared document Z, then each slot's local latent/path and fields conditional on Z and soft evidence. Reuse the batched stratified sampling machinery, with `frac(u+m/M)` from indexed round variates. One draw's document Z is shared by its slots; independently calling the old slot sampler would not implement the new joint distribution. Batch M and share local tables/transitions; do not loop through full marginal recomputation M times.
-5. Produce legal source-grounded tuples with exact offsets. Deduplicate exact tuple values per slot, score their **complete event probabilities** under the current weighted circuit, and retain top k by those probabilities. Sampling frequency, candidate rank and k-best latent paths are not tuple probabilities. Fewer than k distinct legal samples is valid; mask unused records. Invalid/incoherent draws are counted and discarded, never replaced by a fabricated fact. The full-domain circuit remains available next round even if its sampled feedback list missed every gold value.
-   This is top-k **among M exact joint draws**, not a claim to enumerate the globally most probable k raw triplets. Retained mass is the sum of their exact disjoint tuple-event probabilities. For confidence, label normalized retained-list entropy separately from full-distribution uncertainty; use exact field entropies and, if useful, `-mean(log P(tuple_sample))` over all M draws as a finite-sample tuple-entropy estimate. Do not call entropy of the eight retained candidates the entropy of the full source-triplet distribution. Keep invalid draws in the expanded-domain uncertainty accounting even though they cannot be emitted.
-6. Keep latest feedback only, choose the next whole-slot remask set, and repeat. Finalize after round ten; no form-bank/commit action retires slots. All Q slots still provide circuit/neural context even when their hard input is unmasked.
+1. Encode source once and cache document-local reads. Each slot receives its
+   query identity/round and zero-gated neural feedback: exact previous weighted
+   marginal embedding expectations plus a nonlinear representation of the
+   chosen complete tuple. The current slot graph has self-edges only; it is a
+   per-slot transform, **not neural communication between slots**. Source reads
+   are shared context; the document circuit root supplies probabilistic coupling.
+2. Score every schema relation and all four whole-source endpoint token
+   domains, with conditional legal UTF-8 byte offsets. The retained H2 span
+   encoder supplies all-source priors/features, not mention admission.
+3. Build positive continuous-evidence weights from previous centers and learned
+   levels, preserving unweighted leaf normalizers. Recompute the current
+   weighted circuit from current neural potentials and those weights only;
+   do not multiply the previous posterior into the circuit again.
+4. Draw M16 joint document assignments: one document Z per draw, then local
+   paths/fields conditional on that Z. Use indexed stratified uniforms
+   `frac(u+m/M)` with replayable document/round/slot/channel identities.
+   Share prepared transitions; do not recompute complete marginals per draw.
+5. For each slot choose the **first source-valid draw in stratum order**,
+   including EMPTY. Count invalid draws. If no draw is valid, keep an explicit
+   invalid/no-choice state; do not fabricate a fact. Do not rank the sixteen
+   draws or choose the highest-probability one: there is **no best-of-M** rule.
+   Complete raw-event probabilities remain scores, not selection thresholds.
+6. Set field centers from that draw, increment repeats for unchanged raw values,
+   reset to one on a changed draw and to zero without a center. Cache the
+   current weighted marginals detached for the next neural input. Continue all
+   slots for ten rounds; none retires early.
 
-The tuple candidate list approximates feedback representation, **not the circuit support or gold likelihood**. There is no gold injection into inference, no previous-candidate legality mask, and no earlier entity inventory. Define **EMPTY as the union event R=NO_RELATION with all endpoint/byte fields marginalized**, so the existing relation vocabulary transfers unchanged. Every such draw maps to one canonical Empty record; its score is P(R=NO_RELATION), not one arbitrarily chosen endpoint assignment. Empty contributes only relation evidence; endpoint feedback is computed from positive tuples, or all-one if there are none. Train empty targets on R only. A positive relation with an incoherent/NONE endpoint is an invalid proposal, not a positive fact and not a fabricated Empty target. Report that probability/miss separately.
+**EMPTY is the union R=NO_RELATION with all endpoints and bytes marginalized.**
+It has no invented endpoints. Endpoint/token-byte evidence applies only when
+R!=NO_RELATION in the partition, cavity/leave-one-slot messages, marginals,
+event likelihood and sampler. Relation evidence applies to both branches.
+Positive evidence therefore leaves the **unnormalized EMPTY branch mass**
+unchanged, not its normalized probability: the shared denominator may change.
+An incoherent positive draw is invalid, not an EMPTY training target.
 
 ## 3. One Codpula with soft evidence and permutation-equivariant coupling
 
 ### Narrow v9 port, not a branch merge
 
-Port only the named components from historical `state-circuit-v9` (`e2859d4f`, based on old v9), onto the v10 line: **`CircuitCall::weighted` with its FP64 tests and exact batched stratified joint-triplet sampler**. The accepted narrow commit is `4b976f78234fa7376cabf1ebe050906feb4de521`, direct parent `5a30a23b`. Do not merge the branch, port its separate state circuit, tuple-attention module or repeat-count rule, or retain two Codpula implementations.
+The historical narrow `state-circuit-v9` port (`e2859d4f`, based on v9) contributes `CircuitCall::weighted` and exact batched stratified tuple sampling to the single current circuit; accepted port `4b976f78234fa7376cabf1ebe050906feb4de521` had parent `5a30a23b`. Continuous evidence uses the same positive weighted-call mechanism. Do not restore the donor's separate state circuit or retain two Codpula implementations.
 
-Its API accepts log likelihood tensors per value and forms
+For a slot q, let
+`W_q(x)=L_R(R)*[1(R=NO_RELATION)+1(R!=NO_RELATION)*product_endpoint/byte L_f(x_f)]`.
+The current weighted distribution is
+`P_L(X|E)=P_neural(X|E)*product_q W_q(X_q)/Z_L(E)`.
+Endpoint weights are branch-specific; do not apply an unconditional product
+of all nine field weights to EMPTY.
 
-`P_L(x | E) = P(x | E) * product_f L_f(x_f) / Z_L(E)`.
+Add log L to leaf potentials, preserve the **unweighted normalizer**, and recompute evidence/conditional normalization. Renormalizing a weighted leaf as though it were an original emission would erase evidence information. Weights must survive views, detach, row concatenation and gradient reconstruction. Historical port checks recorded32CPU passes/one ignored GPU case, including FP64 mass/marginal/event/draw/gradient and all-one parity checks; those results do not certify the subsequent continuous-evidence or positive-branch changes.
 
-Add log L to leaf potentials, preserve the **unweighted normalizer**, and recompute evidence/conditional normalization. Renormalizing a weighted leaf as if it were the original emission would erase soft-evidence information. Evidence weights survive gradient-mask reconstruction, views, detach and row concatenation. v10 has a Tensor leaf mass rather than the branch's LogValue; adapt to that representation and use its existing compensated/fused log arithmetic rather than replacing the whole circuit. The port's existing joint-circuit CPU suite ran **32 passed, 0 failed, 1 GPU test ignored**; four weighted tests cover FP64 mass/marginals/events/draws/gradients, all-one/exact/impossible limits and all-one parity with current model/input gradients. These are port tests, not tests of the as-yet-unimplemented shared root.
+### Continuous evidence and neural feedback
 
-### How complete top-k candidates become soft evidence
+For each of nine fields f, let n_f be its legal-domain count, lambda_f its
+learned repeat level, and C_f every encoding of the same raw center. Token
+domains include NONE; byte counts use legal UTF-8 offsets conditional on the
+token. Equivalent raw boundaries receive identical evidence.
 
-For each field value, accumulate probability mass from the **whole tuple** posterior list, but never set unlisted legal values to zero. One explicit bounded choice is
+`base_f(n)=inverse_softplus(9+max(0,ln(n_f-1)))`
 
-`L_f(v) = epsilon + (1-epsilon) * min(1, p_retained,f(v) / max(p_retained,f))`, with epsilon=0.05 initially.
+`strength_f=softplus(base_f(n)+learned_offset_f+context_delta_f)`
 
-Handle a zero retained list as all-one evidence. Domain-illegal values remain illegal; positive floors apply only inside the legal domain. Duplicate tuple records are merged before accumulating mass. EMPTY uses its explicit event representation rather than four invented endpoint offsets. Store the original tuple correlations separately: per-value likelihood factors alone cannot distinguish two tuple distributions with the same field marginals.
+`log L_f(v in C_f)=0`
 
-Therefore the **neural input** also uses a nonlinear tuple encoder of subject-span representation, relation embedding, object-span representation, geometry and slot/source context before probability-weighted aggregation. An additive `e(s)+e(r)+e(o)` average is not sufficient. Adapt normalized top-k/retained-mass and learned entropy-confidence ideas from delta-block-lm `crates/experiment/src/soft.rs:15-48,70-162,183-248,418-501` (read-only). DRE currently has pointer/annotation soft state and Boundary top-eight machinery, not a complete-tuple recurrent top-k implementation; that missing mechanism must be implemented rather than claimed to exist.
+`log L_f(v not in C_f)=-lambda_f*strength_f`.
 
-Blend the old/input mask direction and candidate direction using **SLERP**, as requested (arXiv [2608.06529](https://arxiv.org/abs/2608.06529)), with learned entropy/retained-mass confidence. Separate norm from direction; stable near-parallel, zero-vector and antipodal handling must be explicit and tested. For nearly equal directions use the analytic small-angle limit; for a zero norm use the nonzero direction/mask convention; for antipodal vectors use a deterministic orthogonal direction derived from tuple/slot identity, not NaNs or an unreported linear fallback. Remasking removes the hard tuple view and lowers the candidate confidence cap; it does not delete stored soft candidates. No quality gain from SLERP is measured here.
+No center, zero level or an already exact supplied field gives all-one
+predicted evidence. Singleton domains need no alternatives penalty. Illegal
+values remain impossible through domain masks, not evidence zeros.
+The learned offset and contextual output start zero, so **total** initial
+strength is `9+max(0,ln(n_f-1))`, reproducing the initial odds of the earlier
+9-nat/domain-adjusted rule. With one center encoding and uniform prior over
+n_f>1 legal values, level1 starts at exp(9):1 odds against all alternatives.
+Multiple encodings remain one raw-value center, not independent observations.
 
-Current-round tuple probabilities/entropy are detached when saved between rounds, following delta's actual soft-state behavior. Rebuild current-round embedding/confidence transforms after restoring detached feedback. The new input path is zero-residual initialized for checkpoint compatibility, not left a no-op in the completed model.
+Crucially, the **entire** penalty is now learned: as total strength approaches
+zero, all predicted weights approach one, irrespective of domain size.
+Strength0, level0 or no center gives all-one evidence. There is **no additive
+domain-size penalty outside softplus**; the former cap0-but-still-biased rule
+is superseded. Feed log-domain cardinality into the context network.
+Every legal alternative retains positive mathematical likelihood.
+
+Use separate learned monotone levels for repeat1, repeat2 and repeat>=3,
+initialized to **1/3, 2/3, 1**. Repeats refer to consecutive equal **raw**
+values, not arbitrary token encodings. A changed center returns to the learned
+first level; agreement strengthens evidence without an immutable commitment.
+Total strengths and levels train through weighted gold NLL and are logged.
+
+Neural feedback reads the **preceding weighted circuit's exact marginals**,
+not sample frequencies, independent unweighted logits, a top-k approximation
+or the new current-round posterior. Per-field embedding gates start exactly
+at zero. The chosen gate starts at1 but its separate `tuple_output` projection
+starts zero, preserving imported input parity without a dead zero×zero product.
+A nonlinear tuple representation keeps joint
+identity information that marginal expectations alone cannot distinguish.
+Its denoising residual is separate from the public evidence representation:
+training public evidence must not silently open the recurrent-input gate.
+No SLERP or retained-mass confidence cap remains.
+
+Persistent marginals, centers and discrete samples are detached between
+rounds. Reconstruct attached current-round embedding/gate/cap/level operations
+where consumed; do not claim gradients through IDs, repeat decisions or old
+posterior graphs. At call0 there are no predicted centers or posterior input.
+Every later loss sees the model's own preceding evidence, including wrong
+centers, so it can learn to preserve and restore the correct raw event.
 
 ### Shared document root instead of a 1,280-position chain
 
-Current DRE `[B,Q,...]` five-field circuits are probabilistically independent between slots, despite graph-conditioned hidden states. A chain over Q×5 fields would introduce arbitrary neighbour bias and roughly 256 times the sequential message depth of a five-field call. A generic associative scan is possible mathematically, but composing dense K64 transfer matrices changes vector-message work O(K²) to matrix-composition work O(K³), adds many temporary matrices and needs a new measured kernel; it is not a free parallelization. Do not choose that chain without evidence it is worth its order and latency cost.
+Slot hidden transforms use a self-only graph, so there is no cross-slot neural attention to credit. A chain over Q×5 fields would add arbitrary neighbor bias and roughly256times a five-field chain's sequential depth. Dense K64 transfer-matrix composition would change vector-message O(K²) work into O(K³) matrix work and allocate new temporaries. The shared document root below supplies all-slot probabilistic coupling without that chain.
 
 Instead extend the **same Codpula** with one shared document latent Z and parallel slot factors. Let F_q(x,k) be the current five-field path likelihood conditional on its initial local state k, including its weighted value evidence. Let
 
@@ -203,89 +260,200 @@ Do not initialize every Z branch as an identical trainable table with symmetric 
 
 ### Bytes, legality and full support
 
-The narrow weighted/sampler port concerns R and four token coordinates. A full raw-span design must not pretend that token-joint draws plus byte argmax are exact draws of complete raw tuples. Retain current legal UTF-8 conditional byte heads. Either sample bytes conditionally after token draws, or absorb sparse byte-feedback effects into token leaves:
+Continuous raw-byte centers may have several equivalent token/offset encodings.
+Apply identical raw-value evidence to **every** legal encoding, including both
+sides of a token boundary; otherwise feedback depends on an incidental address.
+Conditional byte evidence enters a token leaf through
 
-`L_eff,f(t) = sum_b P_f(b|t) L_f(t,b)`.
+`L_eff,f(t)=sum_b P_f(b|t)*L_f(t,b)`.
 
-Draw token fields from the weighted circuit using L_eff, then bytes from `P(b|t)*L(t,b)/L_eff(t)`. When unlisted byte values have baseline likelihood one, only feedback-mentioned tokens/offsets need the correction; compute them in bounded tiles using the existing conditional byte head. Keep the unweighted byte normalizer. This gives exact token/byte weighting without allocating `[B,Q,T,byte_classes,K]`. The implementation gate must compare this factored calculation to FP64 enumeration.
+Draw token coordinates using these effective weights, then bytes from
+`P(b|t)*L(t,b)/L_eff(t)`, retaining unweighted byte normalizers. Apply the
+endpoint/byte factor only in the positive-relation branch everywhere it is
+used. Exact marginal embedding expectations include bytes and use all legal
+values, evaluated in tiles rather than a source×byte×state Cartesian tensor.
+Compare this factored calculation, raw-boundary aliases and gradients with
+independent FP64 enumeration.
 
-Start≤end/coherent nonempty spans are still checked in raw source coordinates; the existing proposal domain may put mass on incoherent assignments. Such assignments receive no positive output and their mass is reported. Do not silently assert exact normalization over only legal subject-span×relation×object-span tuples unless that legality factor and its partition have actually been implemented. Positive gold raw tuples have finite weighted likelihood independent of top-k membership.
+Start≤end/coherent nonempty spans are checked in raw source coordinates. The expanded proposal domain can place mass on incoherent assignments; they emit no fact and are counted. Do not assert normalization over only coherent subject-span×relation×object-span tuples unless that factor and its partition are implemented. Gold raw tuples retain full-domain likelihood under positive evidence without candidate-list membership.
 
-## 4. Supervision, remasking and gradient contract
+## 4. Supervision and gradient contract
 
 ### Matching and objectives
 
-Targets are source-known **gold triplets**, preserving multiple labels on one pair and annotated exact mention alternatives. Reuse the Hungarian solver, source-known masking, pointer/byte targets and `JointGoldEvents`, but replace old sum-of-marginal matching cost with detached complete-event/byte cost. Establish one assignment from the initial round and keep it through that episode. Final evaluation is set/permutation invariant. This is a matching surrogate, not an exact sum over all set permutations.
+Targets are source-known gold triplets, preserving multiple relations per
+ordered pair and coherent exact alias alternatives. Compute a detached
+complete-event Hungarian assignment once on the first round and retain it
+through the episode. This is a set-matching surrogate, not an exact sum over
+every set permutation. Gold never enters inference features or sampled centers.
 
-At every round train the circuit on gold under the soft evidence generated from **its own wrong previous draws**. Gold enters loss construction only, never feedback, masks, candidate selection or neural features. No training-only gold candidate injection is necessary because soft weights preserve full support. The loss is a document-normalized weighted combination of:
+Every round trains full-domain document gold-event NLL under the model's own
+previous continuous evidence. Normalize each document by
+`max(1,positive_gold_count)`, then average logical documents and the ten
+rounds, not emitted/surviving slots. The positive shared-Z joint NLL has
+coefficient1. Exhaustive spare slots add conditional EMPTY event NLL with
+explicit `empty_loss_weight` initialized1; derive this from the full joint
+minus positive-only joint likelihood, not independent slot CEs.
 
-1. **Joint document event NLL** from the shared-root weighted Codpula, with matched tuple/alias events and full evidence denominator. Do not replace it with independent field marginal CEs.
-2. **Exact conditional byte/span loss**, with complete coherent alias alternatives and no duplicated raw events. Keep a full-domain likelihood path even when a gold endpoint never appears in feedback.
-3. **EMPTY/existence supervision** on unmatched slots only where the source annotation semantics establish a negative. Unknown/unannotated partial-source pairs/spans remain unknown, including inside joint event construction. Exhaustive positive/empty targets and unknown unconstrained slots are different cases.
-4. **All-source span and tuple-score coverage/ranking auxiliaries** before discrete top-k. Mention scoring is allowed as an auxiliary/prior, not admission. Fact representations may score existence **inside** the current tuple model, not become a later fixed-pair phase.
-5. **SameEntity/Duplicate auxiliary supervision** for final tuple endpoint aliases/representatives, using the existing source-known masks. They cannot select a bank before tuple decisions or create labels for unknown pairs.
-6. **Remask-energy ranking** from actually evaluated equal-work branches, described below.
+Partial sources do **not** make every unmatched slot EMPTY. For an explicitly
+rated-negative sampled raw tuple, train the complement `-log(1-P(tuple))`,
+not EMPTY. Unrated tuples and unknown fields stay unconstrained. Exact
+alias-event unions must not double count alternative byte encodings.
 
-Average the ten actual round losses with fixed weights (initially 1/10 each), and normalize by known documents/targets, not emitted/surviving rows. No missing-bank gold is removed from denominators, and no shorter stopped trajectory can reduce the number of supervised tuple rounds. Remove the old quality-minus-compute form-bank/commit policy. A5 currently dispatches to mentions-first (`production_query.rs:325-326`), whose source learned-head objective returns after Boundary loss (`production_learned_heads.rs:179-189`): changing the inference loop alone does not train this head.
+Keep source-known pointer/byte, full-source span coverage, tuple ranking,
+public evidence and SameEntity/Duplicate auxiliaries. Their fixed weights
+are declared in §10, not learned from the same scalar objective. Duplicate
+training and inference consume the same **detached weighted circuit relation
+marginals** and current span features; changed feature contracts require fresh
+duplicate-detector tensors, not an exact legacy transfer.
 
-**No gradient is assumed through** top-k IDs, exact draws, Hungarian assignment, remask set sampling, output deduplication or entity grouping. Full-domain event NLL supplies gradients to scores **before** selection even for absent candidates. Gathered current-round scores remain differentiable; that is not a straight-through estimator for index membership. Persistent feedback is detached between rounds; current-round tuple encoders, likelihood/confidence transforms and circuit parameters train through their actual attached uses. Do not claim unrolled gradients through old detached probability records.
+### Training relation corruption
 
-### Whole-slot learned remasking
+Gold-mode relation corruption is a training noise distribution, not an
+inference controller. Alternate its half-document selection across updates,
+using a dedicated replayable RNG channel. On matched relation fields, center
+the first gold label; level is zero with probability0.25, otherwise
+`(u-0.25)/0.75`. Endpoint/byte centers remain the model's own draws.
+Sample-mode episodes use repeat-derived learned levels. Log the mode rather
+than representing gold corruption as an inference feature.
 
-Use ten actual rounds initially, without learned early termination. At input round r=0..9, hard-remask exactly `ceil(Q*cos(pi*r/20))` slots; at Q256 the counts are **256,253,244,229,208,182,151,117,80,41**. A remask clears the provisional hard subject/relation/object view together, never one endpoint permanently, and keeps retained candidate records for soft input. Every unfinalized slot is eligible, including confident but wrong tuples.
+### No remasking
 
-Adapt delta-block-lm's learned unary fixed-cardinality sampler: 0.1 uniform / 0.9 learned energy mixture, stable f64 suffix DP, no exponential pairwise enumeration. Its current `mask_energy.rs:18` caps eligibility at 16; explicitly lift that restriction for the polynomial unary DP (`:218-269`) and test Q256 cardinality. Unary features can include shared-root messages, neighbor/duplicate summaries, endpoint uncertainty, entropy, retained mass and remaining rounds, all detached inference-available features.
-
-Train selection using equal-work forks: identical provisional state, same future mask counts and number of calls, shared indexed random identities, different equal-cardinality masks. Score source-known joint/event/set outcomes and train lower energy for the better branch. Only evaluated outcomes create labels; unknown outcomes stay masked. This reuses delta `remask.rs:743-817` and `mask_energy.rs:107-115,490-569`, not a claimed gradient through sampling. Warm-start with uniform masks, then fit and validate learned remasking on training data; no untrained selector ships. The LM's marginal-argmax decoder and repeat-count rule are not imported.
-
-Slot masks control input corruption, not proportional CUDA work: all Q slots still participate. RNG is keyed by document/occurrence/round/logical slot/sample/decision channel, not mutable stream consumption. For stratified candidates the document-Z draw channel is shared by slots and the field channels retain replayable identities.
+Recovery is solely positive continuous evidence, center-change level resets
+and own-evidence supervision. Delete the energy module, unary DP, subset
+sampling, ranking/comparison branches, exploration, warmup, cosine counts and
+hard-visible tuple path with their configs, metrics and tests. There is no
+optional runtime restoration. A repeated wrong center can still be sticky;
+measure wrong-center recovery and learned strengths rather than asserting that
+positive support guarantees useful recovery.
 
 ### Activation lifetime
 
-Inference stores only source cache and current/next tuple feedback/circuit state. For training with detached recurrence, backpropagate each round's head loss before discarding its graph, accumulate parameter gradients, and update the optimizer once per logical batch. With a frozen encoder this is direct. After unfreezing, use per-round detached leaves for cached encoder outputs, accumulate their output gradients, then backpropagate the summed output-gradient surrogate through the encoder once. Recompute round-local source projections rather than reuse freed attached graphs. A tiny all-round-retained value/gradient oracle must establish equivalence before claiming that memory saving. No per-round optimizer steps or hidden truncation of source gradients.
+Inference stores source cache and latest feedback only. With detached
+recurrence, backpropagate each round's attached loss, accumulate gradients,
+then update once per logical batch. With an unfrozen encoder, accumulate
+per-round source-output adjoints and backpropagate their sum through the
+encoder once. Source-only prior projections follow the same discipline.
+Compare the **actual production objective**, including every auxiliary, to
+a tiny retained-all-round value/gradient oracle; a test-only copy of the
+adjoint scheme is not acceptance. Discrete draws, matching, output dedup,
+repeat changes and entity grouping have no assumed gradient.
 
 ## 5. Final triplets produce entities and aliases
 
-After round ten take one joint assignment. Drop EMPTY, deterministically deduplicate exact `(document,subject raw span,relation,object raw span)` keys, then derive the mention/entity inventory from surviving tuple endpoints. Exact source offsets identify mentions. Optional learned SameEntity grouping derives aliases afterward; every relation keeps its selected exact subject/object spans. A mistaken group cannot lend another alias's identity to a relation grounded on the wrong span.
+After round ten, each slot contributes its first source-valid tuple in M16 stratum order. Drop EMPTY/invalid states, deterministically deduplicate exact `(document,subject raw span,relation,object raw span)` keys, then derive the mention/entity inventory from surviving endpoints. There is no best-of-M score search. Exact source offsets identify mentions; learned SameEntity grouping derives aliases afterward and cannot rewrite a relation's selected spans.
 
 Reuse Duplicate representations only to choose representatives of semantically equivalent grounded final tuples; exact identical keys do not need a learned decision. Grouping/representative selection cannot invent endpoints/labels or launch new all-pairs relation queries. Preserve existing explicit schema/hard-constraint repair reporting and public evidence-output requirements where applicable. Stream linker/duplicate scoring in bounded tiles: at most 2Q distinct endpoint mentions per document before aliases, **not 32**. No `[mentions,mentions,H]` or `[Q,Q,k,k,H]` dense features, alias Cartesian expansion or second relation pass.
 
 Isolated entities with no final relation are not emitted by this head. Distinguish all-gold-mention recall from coverage of relation-participating endpoints; improving relation recall does not imply recovering every isolated mention.
 
-The current terminal serializer uses the first complete joint document draw from round ten, never a relation-marginal argmax. `raw_score` is that complete raw-tuple event probability; public `fact_probability` and calibrated `confidence` are omitted because this probability is not a learned correctness calibration. EMPTY and invalid draws have no output endpoints. Exact tuple-key ties choose the lowest logical query ID; learned duplicate components choose the highest complete-event probability, then source-byte key and query ID. Duplicate comparisons are restricted to an equal selected relation and equal learned subject/object groups. Hard constraints may discard a representative but cannot substitute a new predicate or endpoint. The JSON relation retains its own exact subject/object byte spans and tuple-conditioned source evidence, independently of its alias group's first mention. Native evaluation continues to score those selected spans rather than borrowing identities from other group members.
+The terminal serializer uses that first-valid rule, never a relation-marginal argmax or highest-scoring draw. `raw_score` is the complete raw-tuple union-event probability, not calibrated correctness; public `fact_probability` and calibrated `confidence` remain omitted. Exact tuple-key ties choose the lowest logical query ID. Learned duplicate components use complete-event probability, then source-byte key and query ID, only among equal selected relations and equal learned endpoint groups. Hard constraints may discard a representative but cannot substitute a predicate or span. JSON evidence and native scoring retain each fact's own exact grounding.
 
 Extraction prepares the retained H2 all-source token priors and span-feature cache once from the immutable encoder output and reuses them across the ten rounds. These priors do not decode or admit mentions, restrict tuple support, or construct an entity inventory.
 
 
 ## 6. Production-shape budget and cost
 
-At B4/T512/Q256/H512/R942/K64/k8/Z16, these are **single-buffer arithmetic estimates**, not a peak-memory measurement of the new head:
+The table is **FP32/i32 storage arithmetic, not observed allocations or a
+training peak**. The B4/T768/Q512 column uses archived replay axes.
+The B8/T768/Q512 column is an **ASSUMED extrapolation**; the original failing
+eight-document batch's padded T/Q were not preserved, so those axes are not
+reported as measured:
 
-| Buffer | FP32/i32 size |
-|---|---:|
-| one `[B,Q,H]` hidden tensor | 2.000 MiB |
-| four `[B,Q,T+1]` endpoint distributions | 8.016 MiB |
-| `[B,Q,R]` relation distribution | 3.680 MiB |
-| k8 tuple coordinates + one probability (`9 i32 + f32`) | 0.313 MiB |
-| additional normalized k8 weights | 0.031 MiB |
-| M16 sampled tuple coordinates + one probability | 0.625 MiB |
-| one `[B,Q,Z16,K64]` shared-root coupling tensor | 4.000 MiB |
-| local backward/evidence `[B,Q,K64]` message | 0.250 MiB |
-| document-root per-slot evidence `[B,Q,Z16]` | 0.063 MiB |
-| one old local `[B,Q,K64,K64]` transition coordinate | 16.000 MiB |
-| materialized `[B,Q,k8,H]` tuple embeddings (avoid by tiling) | 16.000 MiB |
+| Core buffer | B4/T512/Q256 target | B4/T768/Q512 replay axes | ASSUMED B8/T768/Q512 |
+|---|---:|---:|---:|
+| hidden `[B,Q,H]` | 2.000MiB | 4.000MiB | 8.000MiB |
+| four endpoint distributions `[B,Q,T+1]` | 8.016MiB | 24.031MiB | 48.063MiB |
+| relation distribution `[B,Q,R]` | 3.680MiB | 7.359MiB | 14.719MiB |
+| nine i32 centers per slot | 0.035MiB | 0.070MiB | 0.141MiB |
+| M16 coordinates `[B,Q,M,9]` | 0.563MiB | 1.125MiB | 2.250MiB |
+| coupling `[B,Q,Z16,K64]` | 4.000MiB | 8.000MiB | 16.000MiB |
+| local evidence `[B,Q,K64]` | 0.250MiB | 0.500MiB | 1.000MiB |
+| document evidence `[B,Q,Z16]` | 0.063MiB | 0.125MiB | 0.250MiB |
+| four local K64² transitions, high+residual coordinates | 128.000MiB | 256.000MiB | 512.000MiB |
+| **Sum of listed core buffers only** | **146.605MiB** | **301.211MiB** | **602.422MiB** |
 
-Thus the feedback records preserve **k × slots × five token fields plus four byte fields**, not four full-source distributions per candidate. Double-buffer records/weights, entropy, masks and assignments remain modest. A 64-slot×8-candidate×H tuple-embedding tile is 1 MiB; accumulate one 2 MiB slot representation. Share candidate-message transitions by original query index.
+These sums assume distinct materialized buffers of the named shapes and
+omit gradients, encoder/model/optimizer state, backward tape, temporary
+projections, aliases, previous feedback and allocator reservation. They are
+neither observed live storage nor a prediction of total training peak.
 
-**Critical allocation trap:** naively calling existing `joint_event_nll_prepared` for M/L candidates can gather one K64×K64 transition for every candidate (`joint_circuit.rs:898-902` baseline). At B4/Q256/L32 that is **512 MiB per FP32 coordinate per edge**, approximately 1 GiB for high/residual before other intermediates. Implement indexed candidate/event message evaluation or shared-prefix batching, not replicated transition tensors. Batching M must not secretly materialize `[B,Q,M,K,K]`. Likewise do not construct `[B,Q,T,byte_classes,K]` for sparse byte feedback.
+For the **assumed** B8/T768/H512 source, one source-shaped tensor is12MiB;
+early+final source views are24MiB together, not another independent12MiB if
+aliased. H2 transformed source and its prefix are12MiB/12.02MiB.
+The closed `src/train/v10_tensor_inventory.json` records W28, scorer1024 and
+width embedding32: `mention_head.first.weight[1568,1024]`,
+`second.weight[1024,1024]`, `width_embedding.weight[28,32]`.
+Full intervals number `8*(28*768-28*27/2)=169,008`. The H2 concatenation
+`[169008,1568]` is1,010.912MiB and **each** scorer hidden
+`[169008,1024]` is660.188MiB. The concatenation plus two such hidden buffers
+alone sum2,331.287MiB at assumed B8, or1,165.644MiB at B4; this illustrative
+buffer sum is not the whole graph or a measured concurrent live peak.
+Saved activations/gradients, aliases and execution lifetime determine the
+actual peak; no unsupported1.3–2.5GiB graph range is used. The source-prior
+graph is built once, not ten times for ten rounds. Matching's host-consumed
+costs run without an autodiff graph; no quantified peak saving follows from
+that change alone.
 
-The new root reduction adds O(BQZK) arithmetic, about **1.05 million root terms** per forward root pass, versus roughly **16.8 million K² terms** for the current four local transitions, before leaf scoring. It adds no Q-long recurrence: five-field chains run in parallel across slots, then a masked sum/log-sum-exp reduction across Q with logarithmic parallel depth. This is the chosen alternative to a 1,280-position chain, not a claim of arbitrary factor-graph expressivity. M16 sampling/event scoring and byte feedback add real work; GPU latency of that implementation is **not measured yet** and cannot be inferred from the root arithmetic ratio or the v9 CPU observation that three sequential draws cost about two marginal passes. Measure batched M16 separately.
+Repeats, levels, validity and previous weighted marginals add real storage;
+do not quote center coordinates alone as total feedback memory. Exact byte
+marginal expectations must be tiled. Do not replicate transitions per M16
+candidate or allocate source×byte×state features. A copied K64² transition at
+B4/Q256/L32 would already cost512MiB per coordinate.
 
-The empirical production-shape probe uses the existing source-triplet neural/circuit path plus H2 priors at B4/T512/**256 actual queries per row**, synthetic cost-only text, ten forced calls and all old frames retained. It excludes the new root, top-k/SLERP, byte feedback and learned remasking. Its measured time/memory is a baseline/proxy, not the replacement head's result. Cold encoder/JIT and per-call peaks must be distinguished.
+The shared root adds O(BQZK) terms without Q-long recurrence; this does not
+predict GPU latency. Full-source byte expectations, repeated event scoring,
+matching and supplied-span preparation remain actual costs, not a free
+consequence of circuit correctness.
 
-For capacity planning only, assume **2× the measured 0.1664 s warm source call**, approximately **0.33 s per B4 round / 3.3 s for ten head rounds**, excluding encoder. This is an explicit unverified engineering allowance for weighted feedback, M16 batched draws, tuple scoring and the shared root—not a benchmark or promised bound. The candidate-transition allocation trap can invalidate it completely. Replace it with measured component and end-to-end timings before a performance recommendation; no gain/cost claim depends on meeting this estimate.
+The old forced-round measurements in §1 exclude this continuous-evidence
+neural/circuit path. **Current inference/training latency and live/backing/
+reserved peak memory are unmeasured.** The former2×warm-call allowance is not
+a benchmark and is not retained as a performance promise.
 
-Hard DGX gates remain allocator limit **80,000,000,000 bytes** and reserve **27,000,000,000 bytes**. Establish actual new inference and training peaks including model/encoder/gradients/optimizer and reservation accounting before production. Longer document shapes need separately measured buckets and smaller physical batches. Unary remask DP uses O(Q*r) host memory; two f64 `(Q+1)^2` arrays are about 1.008 MiB at Q256, not an exponential subset table.
+The DGX limits remain80,000,000,000allocator bytes and27,000,000,000reserve
+bytes. The next exclusive window must reproduce the reported eight-document
+OOM, then retry four documents in a **new process**. Acceptance requires a
+completed optimizer update, checkpoint save, and a resumed next update.
+Record failures and full cold/warm B4/T512/Q256/K64/M16/Z16/ten-round inference
+and training costs, longer-document shapes and 2Q-endpoint terminal stress.
+Do not start this work beside live training or replace it with a smaller
+undisclosed workload.
+### Reported smoke failure, not a new performance result
+
+Read-only archived evidence is under
+`dgx-christos:/home/christos/dre-scratch/triplet-runs-failure-20261029/`.
+`smoke-training-b.log:2–34` records an eight-document objective readback panic
+whose allocator cause is **273,678,336bytes (261MiB)**. Lines35–36 record
+`split_logical_batch_on_replay` from8to4 and `oom_process_replay`.
+`smoke-9646-20261029b/current-batch.json` identifies the restarted process
+3882802 at step0 with **B4/T768/Q512**, not the B4/T512/Q256 arithmetic
+example above; `allocation-recovery.json` retains its exact batch hash/cause.
+
+Line37 then reports `DTypeMismatch { expected: Bool(Native), actual: Bool(U8) }`.
+The old `TripletDenoiser::advance` called
+`draws.valid.to_data().try_to_vec::<bool>()`, which requires native Boolean
+storage. CUDA returned U8 Boolean storage. This is a backend readback contract
+error reached after restart, **not evidence that process recovery corrupted
+state**; any CUDA path reaching that strict conversion could fail. The repair
+must use the converting Boolean readback and exercise real-checkpoint
+`advance`. The log establishes neither a completed optimizer update nor a
+saved/resumed current-head checkpoint, and it reports no current-head GPU peak.
+
+`scripts/triplet-smoke-options.json` recommends maximum4documents and a fresh
+`/home/christos/dre-scratch/triplet-runs/continuous-9646-20261029` output.
+Its `row_tokens:512` is not a maximum observed sequence length: the archived
+actual replay padded to768tokens. The next window first attempts the genuine
+eight-document workload; if it no longer OOMs, a **real tightened allocator
+cap** may test the failure path, with the cap and induced status explicitly
+reported rather than presented as a natural OOM. Then a fresh process at four
+documents must complete update→save→native resume→next update.
+
+The existing fused `circuit_leaf` path avoids materializing a complete
+`[B,Q,V,K]` leaf tensor. No such allocation is inferred as the261MiB root
+cause. The table above is analytical storage arithmetic, not allocator
+attribution or a measured memory saving.
+
 
 ## 7. File layout, tensor migration and one-model cutover
 
@@ -294,86 +462,245 @@ First describe a neutral, immutable jj restore commit identifying current source
 | Location | Responsibility |
 |---|---|
 | `src/model.rs` | current encoder + TripletDenoiser only; live tensor inventory |
-| `crates/dre-relations/src/triplet.rs` with focused state/feedback/remask/rollout/loss modules | complete tuple state, SLERP input, positive likelihood construction, joint samples, remasking and losses |
+| `crates/dre-relations/src/triplet.rs` and `triplet_head.rs` | raw centers/repeats, continuous evidence, exact marginal and chosen-tuple neural inputs, current draws |
 | existing `joint_circuit.rs`, log/message kernels | the ONE Codpula: weighted evidence + shared document root + indexed multi-candidate events |
 | retained `pointer.rs` and span encoders | full-source token/byte domains, legal grounding, tuple features; obsolete absorbing/pair APIs removed |
 | `src/train/production_triplet.rs` and current packing/RNG/checkpoint drivers | matching, source-known joint losses, actual self-feedback, bounded backward and current shape contract |
 | `src/extract.rs` | encode once → ten tuple rounds → final triplets/entities/alias/dedup |
-| `src/config.rs`, bundle/resume manifest | one new model/policy identity, Q/k/M/Z/noise schedule/precision; explicit old-bundle rejection |
+| `src/config.rs`, bundle/resume manifest | current Q/M/Z/precision and objective identity; reject obsolete controls and historical native resume |
 | `src/eval/*` | current model set/endpoint/candidate/influence/cost metrics, no dormant two-phase branch |
 
 Delete `src/mentions_first.rs`, `src/mention_selection.rs`, `src/train/production_mentions_first.rs` and obsolete tests/configs/docs; bank/cap/pair-phase interfaces; `CommitState`, form-bank/commit policies and their baseline losses; phase1/baseline/pair encoder branches unused by the current head; obsolete output-selection/calibration paths and every newly unreferenced helper. Move actually reused span pooling/grounding/loss code into current modules before removing old containers. Mention scoring survives only as consumed full-source prior/loss; **its top-K decoder does not survive**. SameEntity/Duplicate survive only where terminal grouping/dedup calls them. Preserve a required public evidence field with an implemented current tuple-conditioned path rather than silently narrowing output scope.
 
 ### Exact checkpoint transfer
 
-- **Encoder kept exactly:** tokenizer/ontology/schema IDs and every encoder tensor, including Kron/Hola/Lngram/etc. Verify fixed-source encoder output parity before training. Do not silently partial-load changed widths.
-- **Warm-start unchanged meanings/shapes:** source query/position/round embeddings, document reads/graph mixer, four token/byte pointer parameters, relation embeddings/projection, local five-field circuit relation/endpoint/gate parameters. These weights are initialization, not evidence that recurrent tuple denoising is already learned.
-- **Reuse feature components where actually consumed:** Boundary span attention/interior/width representations, Fact existence features, SameEntity/Duplicate representations. Retrain their new uses and drop final layers whose feature/target contract changes. All-source mention scoring may remain, but bank/component/alias-admission heads do not.
-- **New tensors:** nonlinear joint tuple encoder/SLERP confidence, positive evidence transforms, shared-root contextual residual and distinct latent codes/document prior, EMPTY/existence output as needed, remask energy. Zero-initialize residual output projections to preserve imported behavior, while verifying symmetry-breaking coupling gradients and the learned-use gate.
-- **Drop:** old baseline/pair encoder, bank/component/alias utility and selection heads, stop/commit heads and baselines, absorbing metadata, stale threshold/calibration and unused energy/output-selection/evidence branches. List every tensor copied, reinitialized or dropped in a shape/name-checked conversion manifest.
+- **Encoder kept exactly:** tokenizer/ontology/schema IDs and every encoder tensor, including Kron/Hola/Lngram. The real-checkpoint gate compares fixed-source encoder output against an independently loaded source encoder; a changed width cannot partial-load.
+- **Warm-start unchanged meanings/shapes:** source query/position/round embeddings, document reads/graph mixer, token/byte pointer parameters, relation embeddings/projection, and the local five-field circuit. These weights are initialization, not evidence that continuous recurrent denoising is already learned.
+- **Consumed source features:** retain H2 all-source span scoring, attention/interior/width features, `mention_head.span_to_byte`, the original subject start/end prior strengths, and the unchanged SameEntity module. No mention decoder, inventory top-K, admission threshold or bank state survives.
+- **New current-model parameters:** tuple/span transforms, continuous field cap/gate/repeat parameters, optional contextual cap/gate residuals, shared-root residual/prior, the two additional object-role prior strengths, and a newly trained duplicate detector. There is no SLERP-confidence tensor or remask energy.
+- **Drop:** all old pair/baseline, bank/component/alias-selection, stop/commit/baseline, unused energy/output-selection branches, and both old mention byte queries. The complete old duplicate module also drops: its feature contract changed, so neither old weights nor old moments transfer.
 
-Use the historical loader for a one-time tensor export/conversion and preserve its command/manifest in the restore commit; remove the converter/old loader from the current tree once conversion is complete. Start new head/remask optimizers and a new experiment identity, not a transparent resume of old bank-policy moments. Encoder optimizer moments may transfer only with exact ID mapping and a tested migration; keeping encoder **weights** does not require carrying stale head optimizer state.
+The explicit Rust API is
+`train::triplet_import::import_v10(source, &mut target, &optimizer_config, scratch)`.
+It reads the expected native v10 envelope and raw Burnpack tensors without
+linking the historical model/config deserializer. Source weights and optimizer
+are read-only. The caller writes a **new experiment**, not a transparent resume
+of the old training run.
 
-The explicit Rust import API is `train::triplet_import::import_v10(source, &mut target,
-&optimizer_config, scratch)`. Its source-only contract is the checked-in
-`src/train/v10_tensor_inventory.json`: every one of the production v10 source's
-719 named, shaped, typed tensors is declared exactly once (638 exact transfers,
-81 drops). All-source H2 span scoring, token-prior strengths and the consumed
-`mention_head.span_to_byte` representation transfer exactly; only that module's
-unused `start_byte_query.weight` and `end_byte_query.weight` drop. No mention
-decoder, inventory top-K, admission threshold or bank state survives.
-The target adds 16 tensors: weights and biases for `denoiser`'s
-`tuple_input`, `tuple_output`, `confidence`, `root_input`, `root_output`,
-`root_prior`, `remask_energy`, and `span_input`. `tuple_output`, `root_output`,
-`root_prior`, and `remask_energy` must have zero weights and biases; nonzero residuals, extra or
-missing tensors, changed shapes/dtypes, duplicate parameter IDs, and undeclared
-target parameters reject before transfer.
+The closed `src/train/v10_tensor_inventory.json` lists every one of the source's
+**719 named, shaped, typed tensors exactly once: 628 exact transfers and 91
+drops**. The target has **28 newly initialized tensors**:
 
-For this import the explicit optimizer contract is stronger than the optional
-encoder-only transfer above: **every exact transfer keeps its original ParamId,
-both Adam moments, rank, and per-parameter time**. Every dropped tensor loses
-all state. Every new tensor starts with native lazy Adam state (no record until
-its first gradient, then time 1); exact transfers that never had a gradient
-remain lazy too. Source optimizer records, including dropped records, are
-validated before filtering. Native reconstruction is checked byte-for-byte.
-The caller starts a new experiment/global training clock and preserves the
-returned source resume/config only as provenance. The returned exhaustive
-`TensorTransferManifest` belongs in `tensor_transfer.json` and the new bundle's
-checksummed files. Source text/tokenizer, encoder, ontology and schema IDs must
-be copied without reinterpretation when constructing the new configuration.
-The current native envelope is `dre-triplet-checkpoint-bundle-1`; the historical
-`dre-checkpoint-bundle-1` envelope is accepted only by the explicit v10 importer,
-never native resume. There is no historical model deserializer in the importer.
+| Component | Exact fresh parameter paths/count | Initialization |
+|---|---|---|
+| tuple/root/span | weight+bias for `denoiser.{tuple_input,tuple_output,root_input,root_output,root_prior,span_input}`: 12 | current constructors; `tuple_output`, `root_output`, `root_prior` outputs zero |
+| contextual residual | `denoiser.feedback_context_input` weight `[H+40,32]` and bias `[32]`; `feedback_context_output` weight `[32,19]` and bias `[19]`: 4 | input ordinary; output zero; context includes nine legal-domain cardinality features |
+| continuous global controls | `denoiser.feedback_strength_offset[9]`, `field_gates[9]`, `repeat_increments_raw[9,3]`, `chosen_gate[1]`: 4 | zero, zero, inverse-softplus(1/3), one respectively |
+| object H2 strengths | `mention_head.object_start_prior_strength[1]`, `object_end_prior_strength[1]`: 2 | byte-exact values from imported `start_prior_strength` / `end_prior_strength`, but fresh IDs/state |
+| duplicate detector | weight+bias for `duplicate_fact_detector.{unary,pair,output}`: 6 | `[3H+R,64]` unary, `[197,128]` pair; zero `[128,1]` output and bias |
 
-A read-only live tensor-list check on 2026-10-29 read the Burnpack header and
-metadata from
+The learned global strength offset starts at zero. For legal domain size
+`n > 1`, total strength is
+`softplus(inverse_softplus(9 + ln(n-1)) + learned_offset + contextual_delta)`;
+the offset tensor is not an old inverse-softplus(9) raw cap. The zero-offset,
+zero-context constructor preserves this cardinality-calibrated base strength.
+As the total strength approaches zero, the evidence factor is all-one.
+
+The scalar/contextual experiment switch uses the same tensor inventory. The
+zero contextual output preserves scalar initialization; the chosen residual
+uses a nonzero chosen gate with a zero tuple output, not a dead product of two
+zero gates. The original two H2 strengths remain the actual subject scalars;
+the two object scalars copy their **trained source values**, not a hardcoded
+default. This preserves the original four endpoint token priors initially.
+
+**Every exact transfer keeps its original ParamId, both Adam moments, rank and
+local time.** Every dropped source tensor loses all state. Every fresh tensor,
+including the source-value-initialized object strengths and changed-contract
+duplicate output, keeps a fresh ID and native lazy Adam state: no record until
+its first gradient, then time 1. A same-name replacement is explicitly two
+manifest entries (source dropped / target new); a name never implies inherited
+weights or moments. Exact transfers without prior gradients remain lazy too.
+Source optimizer records, even dropped records, are validated before filtering;
+native reconstruction and all applied tensor payloads are checked byte-exact.
+Changed/missing/extra names, shapes, dtypes, reused fresh IDs, or nonzero declared
+zero outputs reject.
+
+The returned `TensorTransferManifest` is persisted as `tensor_transfer.json`
+and included in the native bundle's checksummed files. Historical global
+counters stay provenance; new experiment counters reset. Source text/tokenizer,
+encoder, ontology and schema IDs are copied without reinterpretation.
+The current native envelope is `dre-triplet-checkpoint-bundle-1`; historical
+`dre-checkpoint-bundle-1` bundles are accepted only by the explicit v10 importer.
+Native metadata records continuous feedback, not a top-k budget, noise schedule,
+or nonexistent `train.precision` field.
+
+The original read-only live-header check on 2026-10-29 covered all 719 source
+names/shapes/dtypes without extras or omissions at
 `dgx-christos:/home/christos/dre-scratch/burn0221-run/runs/exp/v10-kron-hola-9450-20261028/latest/model.bpk`.
-All 719 names/shapes/dtypes matched the closed source inventory with no extras
-or omissions; the 638/81 transfer/drop split (including 28 consumed span-prior tensors) covered the whole source. Header
-plus CBOR metadata SHA-256 was
+Header plus CBOR metadata SHA-256 was
 `71ca54b6219a3c5dccf355c78d7531a677dc3645fbc5db2753e0ac8ddd06c75a`.
-The separately read live manifest reported optimizer step 9648; since the live
-writer was not paused, that counter is not asserted to identify the same weight
-snapshot. No live weights, optimizer state, output, service, or GPU were changed.
+The current 628/91 disposition split reclassifies the old duplicate module as
+dropped; it does not change that source header list. The separately read live
+manifest reported step 9648, not an asserted atomic weight snapshot because
+the writer was not paused. No live output, service or GPU was changed.
+The ignored frozen-step-9646 CUDA gate additionally requires independent
+encoder/initial-call parity, initial `advance`, a complete continuous-feedback
+round and the next `advance`; writing that gate is not evidence it has run.
 
-Train the replacement head initially with frozen encoder, full-domain gold likelihood, EMPTY/unknown masks, uniform whole-slot corruption and actual ten-round self-feedback. Then fit/validate learned remasking on training outcomes, verify cross-slot influence and candidate recovery, and unfreeze encoder only after gradient/memory gates. Native validation is a referee, not policy-training data. Substantial head retraining is necessary; no frozen-weight experiment establishes a numerical gain for the new head.
+Train the replacement initially with a frozen encoder, full-domain gold likelihood, source-known EMPTY/unknown semantics and actual ten-round continuous feedback. Verify wrong-center recovery and cross-slot influence; unfreeze the encoder only after gradient/memory checks. Native validation is a referee, not training data. Substantial head retraining is necessary; frozen old-head measurements establish no numerical gain for this model.
 
-During the same production cutover remove old head/bank/cap/pair code, configs, tests/docs and unused functions. Measurement-only forced-span APIs/binaries also live only in jj history after use; measured reports/design remain. Final reference search must prove one current model, no obsolete paths/shims/reexports, and no experimental model flag retaining dead implementations.
+Remove obsolete head/inventory/pair and remasking code/configs/tests/metrics, retaining provenance in jj history rather than dormant runtime branches. The sole temporary experiment switch is `contextual_feedback`: compare scalar versus small contextual cap/gate residuals in the next exclusive window using identical steps, random inputs and native validation; report costs and outcomes, then delete the losing path and the switch. It is not a permanent second model. No other obsolete runtime path is retained.
 
 ## 8. Acceptance gates
 
-1. **Raw-source correctness:** multi-byte/in-token UTF-8 boundaries, repeated surfaces, coherent spans, source/ID immutability, no packed-document leakage, schema domains, padding, empty/no-positive documents and multiple labels per pair. Unknown native pairs never become negative labels.
-2. **Weighted circuit:** port FP64 mass/marginal/event/draw/gradient and all-one/exact/impossible tests; v10 unweighted parity. Byte factored-weighting oracle matches explicit token×offset enumeration. No zero support from feedback truncation.
-3. **Shared-root initialization:** implemented Rust FP64 oracle reproduces the current independent-slot distribution, marginals, event NLL and imported-parameter/input gradients at zero residual; new coupling gradients finite/nonzero where expected. Mathematical reference above is necessary, not sufficient.
-4. **Actual cross-slot use:** after short training freeze neural features, intervene only on another slot's soft evidence, measure nonzero meaningful TV/KL/root-posterior influence relative to zero-residual ablation, and report quality/likelihood tradeoff. A perpetually unused Z fails completion. Test physical slot permutation equivariance and document separation.
-5. **Tuple feedback:** stable top-k/ties, true complete-event probabilities, normalization/retained mass, correlation-distinguishing nonlinear tuple input, SLERP zero/parallel/antipodal cases, exact tuple remap after reorder, no stale graph, no gradient claimed through IDs. A tuple absent from previous feedback must be proposed and selected later without gold input.
-6. **Supervision:** missed endpoint/relation has nonzero pre-selection full-domain gradient; gold remains in all denominators; alias/event unions do not double count; unknown slots integrate out; capacity overflow explicit; matching/set semantics consistent. Tiny retained-all-round versus local-backward gradients/values agree.
-7. **Remasking:** exact whole-slot counts/eligibility at Q256; no absorbing wrong endpoint; equal-work learned/uniform comparison; small-Q enumeration matches DP distribution; rank labels come from real branch outcomes; later-round rescues and meaningful learned choices observed, not just reachable in code.
-8. **Output projection:** final triplets produce all entities, >32 entities allowed, aliases cannot rewrite fact grounding, exact dedup deterministic, learned representatives preserve truth, no alias Cartesian/pair-phase re-evaluation. Required public fields remain implemented.
-9. **Production cost:** synchronized cold/warm B4/T512/Q256 inference **and training**, k8/M16/Z16/ten rounds; live/backing/reserved peaks, model/encoder/head/optimizer scope, allocation failures and calls/second. No replicated candidate transitions or source×byte×state Cartesian tensor; no growing history across documents. Measure longer shape buckets and 2Q-endpoint linker/dedup stress cases.
-10. **Quality:** frozen native-54 plus larger native validation; exact TP/FP/FN, rated/unrated outputs, endpoint/pair/triplet coverage before/after feedback truncation, slotwise and permutation-invariant changes, later rescues/losses, false merges/duplicates. Compare trained one-round versus trained multi-round and learned-versus-uniform remasking at equal work. Do not infer the new head's gain from the historical provided/proposed gap.
-11. **Cutover:** encoder transfer, copied/dropped/new manifest, old-bundle rejection and current resume round trip; no unused legacy model branches/callers/config/tests/docs. Neutral restore commit, no push, final obsolete-name/reference search.
+1. **Raw source:** UTF-8/in-token boundaries and all equivalent encodings,
+   repeated surfaces, coherent spans, immutable IDs/source, packed-document
+   separation, schema domains, padding, empty/no-positive documents and
+   multiple labels per pair. Unknown native pairs never become negatives.
+2. **Weighted circuit:** independent FP64 mass/marginal/event/sampling/gradient
+   enumeration; all-one/exact/impossible limits; factored token-byte parity.
+   Use relation-only evidence on one slot and endpoint evidence on another.
+   Assert unchanged **raw EMPTY mass** and the correct normalized formula,
+   not false invariance of normalized P(EMPTY).
+3. **Shared root:** zero-residual distribution/imported-gradient parity;
+   K>1 fixtures with a strictly nonzero root gradient assertion, not only
+   gradient presence. Slot permutation equivariance and document isolation.
+4. **Learned use:** freeze trained neural features, intervene on another
+   slot's evidence, report meaningful TV/KL/root-posterior change against
+   zero-coupling control and source-rated quality/likelihood tradeoffs.
+5. **Continuous feedback:** repeat agreement/reset/missing-center transitions,
+   learned monotone level/cap gradients, exact previous weighted token/byte/
+   relation expectations, zero-gate parity, raw token-boundary aliases,
+   correlation-distinguishing chosen-tuple input, first-valid M16 and no
+   best-of-M. Demonstrate recovery from wrong centers without gold injection.
+6. **Supervision:** actual `objective()` streamed-versus-retained gradient
+   equivalence including auxiliaries; finite full-domain gradients for missed
+   positives; exact partial-negative complements; explicit EMPTY weighting;
+   no hidden positive drops; all unknowns marginalized.
+7. **Numerical failure path:** `advance` on P(EMPTY) near1, tolerance-sized
+   negative-NLL accounting and larger-error rejection; the real step9646
+   checkpoint must call `advance`, not only an all-one first forward.
+8. **Output:** final triplets derive entities beyond32, own-span grounding,
+   deterministic exact dedup, matched duplicate feature contracts, calibrated
+   decision thresholds with closure effects reported, no new pair phase.
+9. **Production cost:** eight-document OOM then fresh-process four-document
+   update/save/resume-next-update; synchronized cold/warm production-shape
+   training/inference and memory, longer shapes and terminal stress.
+10. **Quality:** frozen native54 and larger native validation, exact TP/FP/FN,
+    rated/unrated output, endpoint/pair/tuple coverage, later rescues/losses,
+    duplicate/repair effects and trained one-versus-ten-round comparisons.
+    No quality conclusion from the historical provided/proposed gap.
+11. **Cutover:** exact encoder/optimizer transfer manifest and native resume;
+    no old input policy, remasking code/configs/tests/metrics, unused model
+    branches or dead document links. Neutral described jj changes, no push.
 
 ## 9. What remains assumed
 
-The numeric benefit of a **trained replacement head**, its actual inference/training peak and its M16 batched sampling latency are unmeasured. Z16 mixture capacity, Q256 sufficiency at T512, k8/M16 feedback quality, epsilon=0.05, the cosine mask counts, SLERP's quality benefit and the 2× warm-call planning allowance are initial design assumptions. Exact zero-residual parity is proved algebraically and in an FP64 mathematical reference, but still needs the implemented Rust oracle; actual learned cross-slot influence still requires a short training run. The frozen measurement establishes net per-call coverage and terminal output, not identities of every newly found/later lost gold tuple, annotation-complete precision, or a retraining-quality estimate. No assumption is a waived acceptance gate.
+Trained extraction quality, production latency/peak memory, longer-shape fit and the rate of recovery from strong wrong centers remain **unmeasured**. Q256/Z16/M16 capacity and ten rounds are declared compute choices, not tuned quality optima. Positive support allows recovery but does not prove it occurs. The historical mathematical/frozen-head reports remain evidence only for their recorded formulas and weights. The integrator must report the new executed CPU/GPU gates, real-checkpoint failure diagnosis and exclusive-window update/save/resume result separately; no assumption waives an acceptance gate.
+
+## 10. Fixed versus learned values
+
+This is the disposition of the fixed-value audit for the **current**
+continuous-evidence path, not a list of tunable legacy controls.
+`R/` below means `crates/dre-relations/src/`.
+Learned quantities must receive gradients through their consuming loss and
+appear in training metrics; a registered tensor with a permanently zero
+gradient is not a learned replacement.
+
+### Learned values and initialization
+
+| File | Learned value | Initialization / consuming signal |
+|---|---|---|
+| `R/triplet_head.rs` | `feedback_strength_offset[9]` plus contextual residuals | Offsets/context outputs zero; runtime base `inverse_softplus(9+max(0,ln(n-1)))` gives initial total strength9+domain term. Weighted NLL can reduce the **entire** strength toward zero/all-one evidence. |
+| `R/triplet_head.rs` | `repeat_increments_raw[9,3]` | Each increment starts at `inverse_softplus(1/3)`; cumulative softplus sums clipped to1 give per-field levels1/3,2/3,1. Weighted NLL trains the monotone level map. |
+| `R/triplet_head.rs` | Nine field gates plus contextual residuals | Global gates and context output start zero. The next-round NLL trains exact previous weighted marginal embedding input. |
+| `R/triplet_head.rs` | `chosen_gate[1]` and chosen-tuple residual | Scalar starts1, contextual residual0, `tuple_output` weights/bias zero. The whole path starts zero without a dead zero×zero product; the next-round NLL trains it. |
+| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→19`, SiLU, final output zero. Nine raw-strength deltas, nine field-gate deltas and one chosen-gate delta; attached actual uses train the network. |
+| `R/span_prior.rs`, `src/model.rs` | Four positive H2 prior strengths: subject/object × start/end | Fresh-model softplus strengths start0.1. Subject start/end keep imported strengths; object start/end are fresh parameters initialized from the corresponding imported value, not fresh0.1 over trained weights. Endpoint likelihood/coverage trains all four. |
+| `R/triplet_head.rs` | Nonlinear chosen-tuple encoder and separate public-evidence transform | Existing span/tuple feature projections are trainable; zero chosen-output residual preserves closed-input parity. Public evidence loss must not share the recurrent zero-output gate. |
+| `R/triplet_head.rs` | Shared-root contextual coupling and document prior | Distinct fixed latent codes with zero root-output/prior projections preserve initial imported distribution. NLL trains contextual coupling; test K>1 nonzero coupling gradients. |
+| `R/duplicate_fact.rs` | Fresh unary/pair/output duplicate MLP | Grounded-span/weighted-relation/geometry features; unary64, pair128, zero output weights/bias give initial probability0.5. Source-known BCE trains it; no old detector final layers transfer. |
+
+The 40 contextual metadata values are nine normalized repeat counts, nine
+previous field maxima, nine previous field entropies, nine log-domain counts,
+normalized round, chosen-event probability, previous root entropy and previous
+root maximum. Input feedback uses previous hidden state; evidence strength
+uses current hidden state. For byte fields, context uses mean log-count over
+raw-center-equivalent token encodings (document maximum when absent), while
+the actual byte likelihood recalibrates n for each token's legal offsets.
+No byte center gives level0. Neither input reads gold outcomes as context.
+Round metrics include `feedback_strengths` and `feedback_levels`; the global
+getter `feedback_offsets` exposes learned offsets. Report effective field/
+chosen gates and H2 strengths too, not only unconstrained parameters.
+
+### Fixed values with a reason
+
+| File | Value / policy retained | Reason it is fixed rather than learned |
+|---|---|---|
+| `R/triplet_head.rs::query_count` | `next_power_of_two(max(256,ceil(T/2)))` | Source-derived compute/capacity contract; gold overflow is explicit. |
+| `R/triplet_head.rs` | Ten rounds, M16 draws, Z16 document states; default K64 | Execution budget and latent capacity, not differentiable value scales. |
+| `R/triplet_head.rs` | Nine fields; three repeat categories (1,2,>=3) | Coordinate/state representation; category strengths themselves are learned. |
+| `R/triplet_head.rs` | Default H512, eight heads ×64, graph width512, slot chunks64 | Model dimensions and execution tiling; imported shapes/config identify them. |
+| `R/triplet_head.rs` | Context width32, metadata width40, output width19 | Explicit small-MLP compute budget and feature/output schema; §11 compares richer alternatives. |
+| `R/triplet_head.rs` | Normalize round by `TRIPLET_ROUNDS-1`; repeats saturate at category3 | Unit normalization and finite state indexing, not an evidence-strength constant. |
+| `R/triplet_head.rs` | Latent code `one_hot(z)*(1+z/Z)` | Fixed distinct symmetry-breaking inputs; the consuming projection is learned. |
+| `R/triplet_head.rs`, `R/pointer.rs` | Raw geometry/normalized positions; embedding initialization std0.02 where retained | Features and initialization conventions, not frozen decision scales; learned projections/embeddings consume them. |
+| `R/triplet_head.rs`, `R/joint_circuit.rs` | Exact posterior sampling temperature1, stratified shift m/M | Preserve the trained normalized posterior. NLL cannot identify a separate sampling temperature. |
+| `R/triplet_head.rs` | First valid M16 draw in stratum order | Declared sampling/output rule; no probability threshold or best-of-M optimization. |
+| `R/joint_circuit.rs` | `EVENT_NLL_ROUNDOFF_TOLERANCE=1e-5` | Only tolerance-sized negative NLLs may map to probability1; count corrections and reject larger errors. This is numerical error handling, not fitted confidence. |
+| `R/joint_circuit.rs` | Residual uniforms clipped to `[0,1-f32::EPSILON]` | Keeps inverse-CDF sampling inside its finite-precision domain. |
+| `R/joint_circuit.rs`, `R/circuit_leaf.rs` | Five circuit fields; gate grouping width2; impossible values `-infinity`; 0/1 validity masks | Circuit factorization, parameter layout and exact domain semantics, not tunable extraction thresholds. Existing numerical-reference tolerances are unchanged. |
+| `R/span_prior.rs` | Prior max width28, scorer1024, width embedding32, span chunks4096, attention radius128, feedforward1024 | Imported feature/compute geometry; width clamping is not an endpoint-admission limit. |
+| `src/train/production_triplet.rs` | Match once at round0; matching/event chunks64 | Stable episode target assignment and execution memory, not a learned output decision. |
+| `src/train/production_triplet.rs` | First gold label for training relation corruption | Defined corruption target in matched training slots only; no inference gold injection. |
+| `src/train/production_triplet.rs` | Alternate half-document gold mode; full-mask probability0.25; otherwise `(u-.25)/.75` | Training noise distribution and replay protocol, not differentiable model parameters. |
+| `src/train/production_triplet.rs` | Equal round weights1/10; positive NLL and negative-complement coefficient1 | Defines the objective and workload; minimizing the same loss over its weights would collapse them to zero. |
+| `src/config.rs::TrainConfig` | `empty_loss_weight=1`, pointer weight1; evidence/coverage/tuple-ranking/alias/duplicate weights0.1 | Explicit objective tradeoffs. Do not learn same-loss multipliers that can mute supervision. |
+| `src/train/production_triplet.rs` | Gold-ranking softplus margin0/scale1; `max(1,positive_gold_count)` normalization | Loss definition and empty-document arithmetic, not sampled confidence. |
+| `src/train/production_triplet.rs` | Exhaustive EMPTY semantics for `redocred`; unknowns marginalized elsewhere | Annotation semantics; a source rating is not a learnable truth label. |
+| `src/config.rs::OptimizerConfig` | LR2e-4, warmup100, final fraction0.1, Adam betas0.9/0.999, epsilon1e-8, weight decay0.05, clip1 | Optimizer protocol. Explicit smoke options override warmup to212; these are recorded run settings, not value-scaling components of the posterior. |
+| `src/config.rs` | Lngram table LR multiplier5, table weight decay0 | Retained optimizer/reference rule, not a triplet inference scale. |
+| `src/config.rs`, `src/train/production_triplet.rs` | Sampling seed3 by default; smoke loader seed20261015; dedicated corruption channel | Replay identity; seeds/stream keys cannot be learned from NLL. |
+| `src/extract/terminal.rs` | Exact-key tie: lowest logical query; representative score then raw-key/query tie | Deterministic set projection. Report learned duplicate effects rather than assume no lost true positive. |
+| `R/same_entity.rs`, `src/extract/terminal.rs` | Link/duplicate probability threshold0.5 | BCE-calibrated binary decisions. Connected-component closure lowers the effective pairwise threshold; report transitive merges. |
+| `src/extract.rs` | Terminal duplicate pair tiles256; source-grounded evidence/output validity | Execution memory and public-output legality, not admission confidence. |
+| `src/config.rs::GuidanceConfig`, `src/extract.rs` | Component slots10; assignments65,536 per component/document | Solver work budget. Approximate/fallback status and dropped facts are reported. |
+| `src/bin/triplet_influence.rs`, `R/triplet_influence.rs` | Influence floor at least1e-5 | Predeclared gate above numerical noise; intervention uses the current learned total-strength law, not deleted epsilon0.05. |
+| `src/eval/boundaries.rs`, `src/eval/final_test.rs` | Relaxed-IoU0.5, bootstrap confidence0.95, configured sample counts/seeds/deadlines | Evaluation definitions; they must not be fitted to the referee outcomes. Strict raw-span scoring remains separate. |
+| `scripts/triplet-smoke-options.json` |50steps, maximum4documents, checkpoint every1step, validation every25steps; allocator80GB/reserve27GB | Reproducible execution/recovery protocol, not a measured fit or quality optimum. Actual padded shapes must be logged. |
+
+Removed audit items have **no learned or scheduled replacement**: epsilon0.05,
+the p/max exponent, top-eight aggregate temperature, SLERP caps and numerical
+branches, retained-list confidence, remask energy, exploration0.1, warmup100,
+cosine counts, DP, rotated comparison masks, remask-rank weight and branch
+tie threshold. The evidence cap/levels now replace the old feedback-strength
+mechanism; remasking itself is deleted.
+
+## 11. Learned-component return versus cost
+
+The comparisons below are **analytical engineering choices**, not trained
+quality or GPU latency measurements. All gains are assumptions unless tied
+to an explicit correctness constraint. Shape is B4/T512/Q256/H512/R942,
+ten rounds; one multiply-accumulate is one MAC, excluding nonlinearities,
+backward, source encoding, sampling, transfers and optimizer work. Common
+work cancels only within a row's alternatives, not across components.
+
+| Component | Real candidates | Choice, expected return and analytical cost |
+|---|---|---|
+| Evidence strengths | Nine global offsets; shared small contextual MLP; contextual all-slot attention | Retain scalar and context32 only for the temporary equal-step GPU comparison. Context can condition total evidence trust on current hidden state, domain cardinality and prior uncertainty, unlike a global offset; that quality benefit is **assumed**. Shared `(552→32→19)` has18,323parameters and187.11M MAC for one evaluation per slot per round over all ten rounds, at most374.21M for previous-input and current-strength evaluations. Attention adds Q² work and a new neural-communication contract without evidence of return; reject it for this repair. |
+| Neural field/chosen gates | Scalar gates; same shared context32 outputs; per-field H-dimensional vector gates | Scalars are the cheapest control. Context shares18,323parameters with strength adaptation, not a second network. Output9H+10instead of19 (including nine strength deltas) costs about3.39G MAC for two evaluations/ten rounds, versus0.374G for scalar outputs. Extra per-channel flexibility has no measured benefit; reject vector gates. All input paths start with zero effective residual. |
+| Repeat levels | One shared3increment map; nine independent3increment maps; contextual27increment outputs | Choose27global learned increments. They permit per-field uncertainty at negligible storage/elementwise cost while preserving monotonicity and init thirds. Shared3cannot distinguish relation/token/byte stability; contextual levels duplicate cap adaptation and add unsupported complexity. Evidence of quality gain is **assumed**, not measured. |
+| H2 strengths | Two shared start/end scalars; four independent endpoint scalars; per-slot512→32→4strength network | Choose four positive scalars: only two extra scalar parameters, initialized from corresponding imported strengths. A contextual network adds about169.08M MAC/ten rounds before common endpoint-prior work; no evidence justifies it. The four roles have different boundary statistics, an **assumed** reason to avoid sharing. |
+| Duplicate detector | Fresh old7439→512→512→1pair MLP; selected cached2478→64unary plus197→128→1pair MLP; richer unary128/pair256 | Choose unary64/pair128, six fresh tensors,184,129parameters and zero output init. Symmetric pair features are192unary values plus5geometry values. At130,560within-document pairs/round, estimates are34.71G MAC/ten rounds selected,5.316T old,133.60G richer. Cached unary work is included; source/model work is not. The selected nonlinear capacity is **assumed** sufficient; richer quality is unmeasured. Tile pairs instead of allocating dense all-pair features. |
+| Chosen-tuple encoding | Linear/additive field sum; retained nonlinear whole-tuple MLP; tuple attention | Retain the nonlinear MLP: additive marginal sums provably cannot distinguish tuples with the same field marginals, while the chosen tuple carries correlation. The512-wide `(5H+8)→H→H` path is about16.15G MAC/ten rounds with one tuple/slot, excluding span encoding. Tuple attention adds machinery without measured return and is not needed to preserve whole-tuple identity. Zero output gives imported input parity. |
+| Document coupling | Independent slots/no coupling; shared Z16root; Q-long chain or slot attention | Keep the previously approved exact shared root, not an architecture rewrite. Independent slots fail the required cross-slot distribution; a Q-long chain changes order/depth, and neural slot attention is not equivalent to exact document coupling. Root message reduction is O(BQZK), but its retained1040→512→64neural context runs for each Z and costs about92.61G MAC/ten rounds: do not mislabel it as just5.79G by omitting Z16. A narrower32hidden root would be about5.79G but has unmeasured capacity/quality and is outside this repair. Existing correctness motivates retention, not a proved speed optimum. |
+
+The sole temporary switch, `contextual_feedback`, bypasses the contextual
+network for the scalar comparison while keeping the same tensor inventory.
+Default context selection is an engineering hypothesis, **not a benchmark
+winner**. First pass the real training/recovery/save/resume gates. Only then
+compare equal steps, common data/random identities and the same native
+validation cohort; report quality/likelihood **and measured seconds/update
+and peak memory for each**. Select quality per measured cost, not highest F1
+alone; delete the loser and temporary switch afterward.
+

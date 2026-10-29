@@ -5,15 +5,21 @@ The one current extraction model is whole-triplet diffusion with the retained so
 ## Implementation map
 
 - `src/model.rs`: source encoder, all-source prior/span encoder, TripletDenoiser and terminal SameEntity/Duplicate modules.
-- `crates/dre-relations/src/triplet.rs`: raw identities, detached latest feedback, positive evidence reference, matching, unary remasking and logical random identities.
+- `crates/dre-relations/src/triplet.rs`: raw centers/repeats, continuous-evidence state, matching and logical random identities.
 - `crates/dre-relations/src/span_prior.rs`: retained H2 source transform and full-source token priors, with no decoder/admission policy; reused span representations for tuple input.
-- `crates/dre-relations/src/triplet_head.rs`: full-source relation/token/byte scoring, tiled nonlinear tuple input, confidence/SLERP, current soft evidence, ten actual rounds and tuple-conditioned public evidence.
+- `crates/dre-relations/src/triplet_head.rs`: full-source relation/token/byte scoring, exact previous weighted marginal inputs, zero-gated chosen-tuple residual, learned caps/levels, ten rounds and tuple-conditioned public evidence.
 - `crates/dre-relations/src/joint_circuit.rs`: the single weighted five-field Codpula, shared document Z16, exact event partitions/batched draws and exact supplied-span union observations.
-- `src/train/production_triplet.rs`: fixed first-round matching, source-known alias unions, all-round own-feedback losses, evaluated equal-work remask forks and bounded backward.
+- `src/train/production_triplet.rs`: first-round matching, source-known alias unions, all-round own-evidence losses, partial-negative complements and round-local backward.
 - `src/extract.rs` and `src/extract/terminal.rs`: encode once, ten tuple rounds, final grounded triplets deriving entities, aliases and deduplication.
 - `src/train/triplet_import.rs`, `checkpoint_bundle.rs`, `production_checkpoint.rs`: explicit historical tensor transfer and current native save/resume.
 
 Native identity, objective, schema, tensor shapes and random identity are checked at load. Historical bundles are import-only. There is no dormant old extraction switch.
+
+Remasking, top-eight feedback, epsilon-floor evidence and SLERP are removed,
+not optional policies. The self-only slot graph does not communicate between
+slots; document-root circuit coupling does. Each slot selects its first valid
+M16 draw in stratum order, not best-of-M. Learned/fixed constants and required
+checks are listed in the design.
 
 ## Retained source encoder
 
