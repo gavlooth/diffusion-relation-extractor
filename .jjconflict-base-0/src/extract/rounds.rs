@@ -1,0 +1,37 @@
+//! Readouts of actual complete-triplet rounds, without a second decoding pass.
+use dre_text::ByteSpan;
+use serde::{Deserialize,Serialize};
+use serde_json::{Value,json};
+#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
+pub struct RoundFact {
+    pub query:usize,pub subject_span:Option<ByteSpan>,pub object_span:Option<ByteSpan>,
+    pub predicate_id:String,pub emitted:bool,
+}
+#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
+pub struct RoundReadout {pub round:usize,pub facts:Vec<RoundFact>,pub mentions:Vec<ByteSpan>}
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+pub struct RoundStatistics {
+    pub round:usize,pub executed_slots:u64,pub remasked_slots:u64,
+    pub invalid_draws:u64,pub total_draws:u64,
+}
+#[derive(Clone,Debug,Default,Serialize,Deserialize)]
+pub struct RefinementDiagnostics {
+    pub slots:u64,pub executed_round_sum:u64,pub rounds:Vec<RoundStatistics>,
+}
+impl RefinementDiagnostics {
+    pub fn add(&mut self,other:&Self){
+        self.slots+=other.slots;self.executed_round_sum+=other.executed_round_sum;
+        for incoming in &other.rounds {
+            if let Some(round)=self.rounds.iter_mut().find(|round|round.round==incoming.round) {
+                round.executed_slots+=incoming.executed_slots;round.remasked_slots+=incoming.remasked_slots;
+                round.invalid_draws+=incoming.invalid_draws;round.total_draws+=incoming.total_draws;
+            }else{self.rounds.push(incoming.clone());}
+        }
+        self.rounds.sort_by_key(|round|round.round);
+    }
+    pub fn report(&self)->Value{
+        json!({"slots":self.slots,"mean_executed_rounds":(self.slots>0).then(||self.executed_round_sum as f64/self.slots as f64),
+            "rounds":self.rounds,"semantics":"ten_actual_complete_triplet_rounds;whole_slot_remasking;no_absorbing_commitments",
+            "relation_confidence":"complete_raw_tuple_event_probability;uncalibrated;not_fact_correctness"})
+    }
+}

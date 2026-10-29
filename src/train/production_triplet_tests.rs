@@ -121,41 +121,93 @@ fn production_dispatch_has_only_the_triplet_objective(){
     assert!(!source.contains("mentions_first::objective"));assert!(!source.contains("baseline_logits"));
 }
 
+fn span_prior(device:&Device)->dre_relations::span_prior::SpanPrior{
+    dre_relations::span_prior::SpanPriorConfig::new(2).with_source_hidden(4).with_scorer_width(8)
+        .with_width_embedding(3).with_heads(1).with_head_dim(4).with_radius(4)
+        .with_feedforward_hidden(8).with_span_chunk(3).init(device)
+}
+
 #[test]
-fn immediate_round_backward_matches_retained_value_parameter_and_source_gradients_cpu(){
+fn immediate_round_backward_matches_retained_head_h2_prior_and_source_gradients_cpu(){
     use burn::module::ModuleVisitor;
-    let device=Device::ndarray().autodiff();let (head,plan,layout,context)=fixture(&device);
+    use dre_relations::span_prior::{SpanPrior,SpanPriorCache,SpanPriorOutput};
+    use dre_relations::triplet::{TripletCandidate,RawSpan};
+    #[derive(Module,Debug)]
+    struct Model{head:TripletDenoiser,mention_head:SpanPrior}
+    let device=Device::ndarray().autodiff();let (mut head,plan,layout,context)=fixture(&device);
+    // Exercise direct tuple-span gradients as well as endpoint-prior gradients.
+    head.tuple_output.weight=head.tuple_output.weight.map(|value|Tensor::full(value.dims(),0.02,&device).require_grad());
+    let model=Model{head,mention_head:span_prior(&device)};
     let slots=plan.tensors(&device);let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
     let mut events=RawEvents::default();events.push(0,&[alternative([1,0,0,1,1],[0,1,0,1])],false);
     events.push(1,&[alternative([0,0,0,0,0],[0;4])],true);
     let source=context.h_final.clone().detach().require_grad();
     let context_for=|value:Tensor<3>|SourcePointerContext::new_padded(&plan,value,&[SourcePointerDocument{
-        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],head.pointer_head.none.val(),4).unwrap();
-    let mut state=head.initial_state(&plan,0);state.document_keys=vec![vec![623]];
-    let mut retained=Tensor::zeros([1],&device);
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],model.head.pointer_head.none.val(),4).unwrap();
+    let weighted_priors=|output:&SpanPriorOutput| -> [Tensor<2>;2] {
+        let values=output.token_priors(&layout);let strengths=model.mention_head.prior_strengths();
+        std::array::from_fn(|field|values[field].clone()*strengths[field].clone().reshape([1,1]))
+    };
+    let initial=||{
+        let mut state=model.head.initial_state(&plan,0);state.document_keys=vec![vec![623]];
+        // An inference-valid wrong tuple, never a gold candidate injection.
+        let wrong=TripletCandidate{value:TripletValue::Fact{
+            subject:RawSpan{start:1,end:2},relation:1,object:RawSpan{start:0,end:1}},
+            tokens:[1,1,0,0],byte_offsets:[0,1,0,1],probability:0.1};
+        state.feedback[0]=TripletFeedback::from_candidates(&[wrong],8).unwrap();state.chosen[0]=Some(wrong);
+        state
+    };
+    let retained_prior=model.mention_head.forward(source.clone(),&layout);
+    let retained_priors=weighted_priors(&retained_prior);
+    let mut state=initial();let mut retained=Tensor::zeros([1],&device);
     for index in 0..ROUNDS{
-        let context=context_for(source.clone());let cache=head.prepare(source.clone()*0.7,source.clone(),&layout);
-        let round=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+        let context=context_for(source.clone());let mut cache=model.head.prepare(source.clone()*0.7,source.clone(),&layout);
+        cache.token_priors=Some(retained_priors.clone());
+        cache.span_prior=Some((model.mention_head.clone(),retained_prior.cache.clone()));
+        let round=model.head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
         retained=retained+round.document_raw_event_nll(&events.tensors(&device),&events.bytes).sum()*ROUND_WEIGHT/2.0;
-        head.advance(&round,&context,&mut state,623,index).unwrap();
+        model.head.advance(&round,&context,&mut state,623,index).unwrap();
     }
     let expected_value=f64::from(host(retained.clone().inner())[0]);let gradients=retained.backward();
     let expected_source=host(source.grad(&gradients).unwrap());
-    let expected=GradientsParams::from_grads(gradients,&head);
-    let mut accumulated=GradientsAccumulator::<TripletDenoiser>::new();
+    assert!(host(model.mention_head.span_to_byte.weight.val().grad(&gradients).unwrap())
+        .iter().any(|value|value.abs()>1e-9),"tuple spans must train the retained span projection");
+    assert!(model.mention_head.start_prior_strength.val().grad(&gradients).is_some());
+    let expected=GradientsParams::from_grads(gradients,&model);
+    let mut accumulated=GradientsAccumulator::<Model>::new();
     let mut source_adjoint=Tensor::zeros(source.dims(),&device);let mut actual_value=0.0;
-    let mut state=head.initial_state(&plan,0);state.document_keys=vec![vec![623]];
+    let prior_source=source.clone().detach().require_grad();
+    let stored_prior=model.mention_head.forward(prior_source.clone(),&layout);
+    let stored_priors=weighted_priors(&stored_prior);
+    let mut prior_adjoint:[Tensor<2>;2]=std::array::from_fn(|_|Tensor::zeros([1,3],&device));
+    let mut h2_adjoint=Tensor::zeros(stored_prior.cache.source.dims(),&device);
+    let mut state=initial();
     for index in 0..ROUNDS{
         let leaf=source.clone().detach().require_grad();let context=context_for(leaf.clone());
-        let cache=head.prepare(leaf.clone()*0.7,leaf.clone(),&layout);
-        let round=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+        let prior_leaves=stored_priors.each_ref().map(|value|value.clone().detach().require_grad());
+        let h2_leaf=stored_prior.cache.source.clone().detach().require_grad();
+        let mut cache=model.head.prepare(leaf.clone()*0.7,leaf.clone(),&layout);
+        cache.token_priors=Some(prior_leaves.clone());
+        cache.span_prior=Some((model.mention_head.clone(),SpanPriorCache::from_source(h2_leaf.clone(),&layout)));
+        let round=model.head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
         let loss=round.document_raw_event_nll(&events.tensors(&device),&events.bytes).sum()*ROUND_WEIGHT/2.0;
         actual_value+=f64::from(host(loss.clone().inner())[0]);
-        head.advance(&round,&context,&mut state,623,index).unwrap();
+        model.head.advance(&round,&context,&mut state,623,index).unwrap();
         let gradients=loss.backward();
         source_adjoint=source_adjoint+leaf.grad(&gradients).unwrap().detach();
-        accumulated.accumulate(&head,GradientsParams::from_grads(gradients,&head));
+        for field in 0..2{
+            prior_adjoint[field]=prior_adjoint[field].clone()
+                +prior_leaves[field].grad(&gradients).expect("per-round cached prior leaf").detach();
+        }
+        if let Some(gradient)=h2_leaf.grad(&gradients){h2_adjoint=h2_adjoint+gradient.detach();}
+        accumulated.accumulate(&model,GradientsParams::from_grads(gradients,&model));
     }
+    let prior_surrogate=(stored_priors[0].clone()*prior_adjoint[0].clone()).sum()
+        +(stored_priors[1].clone()*prior_adjoint[1].clone()).sum()
+        +(stored_prior.cache.source.clone()*h2_adjoint).sum();
+    let prior_gradients=prior_surrogate.backward();
+    source_adjoint=source_adjoint+prior_source.grad(&prior_gradients).expect("once-only prior source adjoint").detach();
+    accumulated.accumulate(&model,GradientsParams::from_grads(prior_gradients,&model));
     assert!((actual_value-expected_value).abs()<2e-5);
     for (actual,expected) in host(source_adjoint).into_iter().zip(expected_source){
         assert!((actual-expected).abs()<2e-5,"source adjoint {actual} != {expected}");
@@ -172,7 +224,7 @@ fn immediate_round_backward_matches_retained_value_parameter_and_source_gradient
             }
         }
     }
-    head.visit(&mut Compare{expected:&expected,actual:&accumulated.grads()});
+    model.visit(&mut Compare{expected:&expected,actual:&accumulated.grads()});
 }
 
 #[test]
@@ -195,4 +247,30 @@ fn partial_source_negative_masks_require_exact_unambiguous_rated_pairs_cpu(){
     assert_eq!(targets.group_count,2);assert_eq!(targets.owners,vec![0,1]);
     assert_eq!(&targets.known[5..],&[true,false,false,false,false]);
     assert!(targets.bytes[1].is_empty());
+}
+
+#[test]
+fn cached_source_priors_train_with_a_frozen_encoder_without_retaining_round_graphs_cpu(){
+    let device=Device::ndarray().autodiff();let (head,plan,layout,context)=fixture(&device);
+    let source=context.h_final.clone().detach();
+    let prior=span_prior(&device);
+    let output=prior.forward(source.clone(),&layout);
+    let values=output.token_priors(&layout);let strengths=prior.prior_strengths();
+    let stored:[Tensor<2>;2]=std::array::from_fn(|field|values[field].clone()*strengths[field].clone().reshape([1,1]));
+    let leaves=stored.each_ref().map(|value|value.clone().detach().require_grad());
+    let mut cache=head.prepare(source.clone(),source.clone(),&layout);cache.token_priors=Some(leaves.clone());
+    let slots=plan.tensors(&device);let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
+    let state=head.initial_state(&plan,0);
+    let round=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+    let mut events=RawEvents::default();events.push(0,&[alternative([1,0,0,1,1],[0,1,0,1])],false);
+    let gradients=round.document_raw_event_nll(&events.tensors(&device),&events.bytes).sum().backward();
+    assert!(prior.output.weight.val().grad(&gradients).is_none(),"round graph must stop at detached prior leaves");
+    assert!(source.grad(&gradients).is_none(),"frozen source has no round adjoint");
+    let surrogate=(stored[0].clone()*leaves[0].grad(&gradients).unwrap().detach()).sum()
+        +(stored[1].clone()*leaves[1].grad(&gradients).unwrap().detach()).sum();
+    let gradients=surrogate.backward();
+    let values=host(prior.output.weight.val().grad(&gradients).expect("prior remains trainable with frozen source"));
+    assert!(values.iter().all(|value|value.is_finite()));
+    assert!(values.iter().any(|value|value.abs()>1e-8));
+    assert!(source.grad(&gradients).is_none());
 }

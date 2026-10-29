@@ -306,6 +306,14 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     let train_source = device.is_autodiff() && !config.train.freeze_encoder;
     let mut early_adjoint = train_source.then(|| Tensor::zeros(encoded.h_early.dims(), device));
     let mut final_adjoint = train_source.then(|| Tensor::zeros(encoded.h_final.dims(), device));
+    // H2 source transforms and all-source interval priors are computed exactly once.
+    // Their attached graph survives only for one final output-adjoint surrogate backward.
+    let prior_source = encoded.h_final.clone().detach();
+    let prior_source = if train_source { prior_source.require_grad() } else { prior_source };
+    let source_prior = model.prepare_source_prior(prior_source.clone(), &layout);
+    let token_priors = model.source_token_priors(&source_prior, &layout);
+    let mut token_prior_adjoint: [Option<Tensor<2>>; 2] = std::array::from_fn(|_| None);
+    let mut h2_source_adjoint: Option<Tensor<3>> = None;
     let mut assignments = None;
     let mut gold = None;
     let mut target_events = None;
@@ -317,7 +325,16 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
         let final_ = encoded.h_final.clone().detach();
         let early = if train_source { early.require_grad() } else { early };
         let final_ = if train_source { final_.require_grad() } else { final_ };
-        let cache = model.denoiser.prepare(early.clone(), final_.clone(), &layout);
+        let mut cache = model.denoiser.prepare(early.clone(), final_.clone(), &layout);
+        let prior_leaves = token_priors.each_ref().map(|value| {
+            let value = value.clone().detach();
+            if device.is_autodiff() { value.require_grad() } else { value }
+        });
+        let h2_source = source_prior.cache.source.clone().detach();
+        let h2_source = if device.is_autodiff() { h2_source.require_grad() } else { h2_source };
+        cache.token_priors = Some(prior_leaves.clone());
+        cache.span_prior = Some((model.mention_head.clone(),
+            dre_relations::span_prior::SpanPriorCache::from_source(h2_source.clone(), &layout)));
         let context = SourcePointerContext::new_padded(&plan, final_.clone(), &sources,
             model.denoiser.pointer_head.none.val(), byte_classes)?;
         let round = model.denoiser.round(&plan, &slots, &cache, &context, &domains, &state, None)?;
@@ -364,7 +381,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
             uniform_remask(&mut state, &documents, plan.slots_per_row(), rng_seed);
         }
         let remask = if round_index + 1 < ROUNDS && events.group_count > 0 {
-            remask_ranking(model, &round, &plan, &slots, &layout, &domains, &context, &state,
+            remask_ranking(model, &round, &plan, &slots, &layout, &cache, &domains, &context, &state,
                 &early, &final_, &documents, events, &known, known_documents)? * config.train.remask_rank_weight
         } else { Tensor::zeros([1], device) };
         let (entity, duplicate, counts, positives) = terminal_auxiliaries(model, config, examples,
@@ -392,6 +409,20 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
             draws.total_draws as f32, values[2], values[3], values[4], values[5], values[6], values[7], plan.slot_count() as f32]);
         if device.is_autodiff() && result.supervised > 0 && loss.is_tracked() {
             let gradients = loss.backward();
+            for field in 0..2 {
+                if let Some(gradient) = prior_leaves[field].grad(&gradients) {
+                    let gradient = gradient.detach();
+                    token_prior_adjoint[field] = Some(match token_prior_adjoint[field].take() {
+                        Some(previous) => previous + gradient, None => gradient,
+                    });
+                }
+            }
+            if let Some(gradient) = h2_source.grad(&gradients) {
+                let gradient = gradient.detach();
+                h2_source_adjoint = Some(match h2_source_adjoint.take() {
+                    Some(previous) => previous + gradient, None => gradient,
+                });
+            }
             if train_source {
                 if let Some(gradient) = early.grad(&gradients) {
                     let adjoint = early_adjoint.as_mut().expect("trainable early source");
@@ -407,6 +438,31 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
         // round/cache/context and all attached head activations die at this boundary.
     }
     if device.is_autodiff() && result.supervised > 0 {
+        let mut prior_surrogate: Option<Tensor<1>> = None;
+        for (prior, adjoint) in token_priors.iter().zip(token_prior_adjoint) {
+            if let Some(adjoint) = adjoint {
+                let term = (prior.clone() * adjoint).sum();
+                prior_surrogate = Some(match prior_surrogate.take() {
+                    Some(previous) => previous + term, None => term,
+                });
+            }
+        }
+        if let Some(adjoint) = h2_source_adjoint {
+            let term = (source_prior.cache.source.clone() * adjoint).sum();
+            prior_surrogate = Some(match prior_surrogate.take() {
+                Some(previous) => previous + term, None => term,
+            });
+        }
+        if let Some(surrogate) = prior_surrogate.filter(|value| value.is_tracked()) {
+            let gradients = surrogate.backward();
+            if train_source {
+                if let Some(gradient) = prior_source.grad(&gradients) {
+                    let adjoint = final_adjoint.as_mut().expect("trainable prior source");
+                    *adjoint = adjoint.clone() + gradient.detach();
+                }
+            }
+            accumulator.accumulate(model, GradientsParams::from_grads(gradients, model));
+        }
         if let (Some(early_adjoint), Some(final_adjoint)) = (early_adjoint, final_adjoint) {
             let surrogate = (encoded.h_early.clone() * early_adjoint).sum()
                 + (encoded.h_final.clone() * final_adjoint).sum();
@@ -428,6 +484,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
 #[allow(clippy::too_many_arguments)]
 fn remask_ranking(model: &RelationExtractor, current: &dre_relations::triplet_head::TripletRound,
     plan: &SlotPlan, slots: &dre_relations::SlotTensors, layout: &BatchLayout,
+    current_cache: &dre_relations::triplet_head::TripletSourceCache,
     domains: &dre_relations::joint_circuit::RelationDomains, context: &SourcePointerContext,
     state: &dre_relations::triplet_head::TripletEpisode, early: &Tensor<3>, final_: &Tensor<3>,
     documents: &[Document], events: &RawEvents, known: &[usize], known_documents: usize) -> Result<Tensor<1>, String> {
@@ -459,7 +516,12 @@ fn remask_ranking(model: &RelationExtractor, current: &dre_relations::triplet_he
         domains.labels(document.row, document.queries.start).to_vec())).collect::<Vec<_>>();
     let plain_domains = dre_relations::joint_circuit::RelationDomains::new(plan, &document_domains,
         inference.labels(), state.no_relation, &plain_device)?;
-    let cache = inference.prepare(early.clone().inner(), final_.clone().inner(), &plain_layout);
+    let mut cache = inference.prepare(early.clone().inner(), final_.clone().inner(), &plain_layout);
+    cache.token_priors = current_cache.token_priors.as_ref()
+        .map(|values| values.each_ref().map(|value| value.clone().inner()));
+    cache.span_prior = current_cache.span_prior.as_ref().map(|(prior, source)| (
+        prior.valid(), dre_relations::span_prior::SpanPriorCache::from_source(
+            source.source.clone().inner(), &plain_layout)));
     let first = inference.round(plan, &plain_slots, &cache, &context, &plain_domains, state, None)?;
     let first_nll = host(first.document_raw_event_nll(&events.tensors(&plain_device), &events.bytes).flatten::<1>(0, 1));
     let capacity = first.circuit.log_evidence.dims()[1];

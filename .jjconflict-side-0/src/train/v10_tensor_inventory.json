@@ -1,0 +1,6068 @@
+{
+  "model": "multilingual_diffusion_relation_extractor_exp004_a5_kron_hola_v10",
+  "policy": "learned_output_heads_v10",
+  "tensors": [
+    {
+      "name": "baseline.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.output.bias",
+      "shape": [
+        942
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.output.weight",
+      "shape": [
+        512,
+        942
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "baseline.read.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.attention_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.mlp.first.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.mlp.first.weight",
+      "shape": [
+        2085,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.mlp.first_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.mlp.first_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.mlp.second.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.mlp.second.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.mlp.second_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.mlp.second_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.score_projection.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.score_projection.weight",
+      "shape": [
+        512,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "boundary_pair_scorer.width_embedding.weight",
+      "shape": [
+        65,
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.evidence_end_field.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_end_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_end_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_end_mask",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_end_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_end_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_source.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_source.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_start_field.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_start_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_start_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_start_mask",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_start_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.evidence_start_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.update_in.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.update_in.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.update_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.update_out.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.update_out.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.graph.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.head_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.endpoints.0.weight",
+      "shape": [
+        512,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.endpoints.1.weight",
+      "shape": [
+        512,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.endpoints.2.weight",
+      "shape": [
+        512,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.endpoints.3.weight",
+      "shape": [
+        512,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.gates.0.bias",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.gates.0.weight",
+      "shape": [
+        512,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.gates.1.bias",
+      "shape": [
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.gates.1.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.initial_logits",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.relation_table",
+      "shape": [
+        942,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.joint_circuit.transition_logits",
+      "shape": [
+        64,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.object_field.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.masks",
+      "shape": [
+        4,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.none",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.object_end_byte_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.object_end_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.object_start_byte_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.object_start_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.subject_end_byte_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.subject_end_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.subject_start_byte_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.pointer_head.subject_start_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.query_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.refinement_actions.projection.bias",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.projection.weight",
+      "shape": [
+        524,
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.relation.bias",
+      "shape": [
+        2
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.relation.weight",
+      "shape": [
+        32,
+        2
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.relation_baseline.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.relation_baseline.weight",
+      "shape": [
+        32,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.span.bias",
+      "shape": [
+        2
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.span.weight",
+      "shape": [
+        32,
+        2
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.span_baseline.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.refinement_actions.span_baseline.weight",
+      "shape": [
+        32,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "denoiser.relation_field.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.relation_head.bias",
+      "shape": [
+        942
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.relation_head.weight",
+      "shape": [
+        512,
+        942
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.relation_labels",
+      "shape": [
+        942,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.relation_mask",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.source_query",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.source_query_position.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_1.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.sparse_global_attention_2.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.step_embedding.weight",
+      "shape": [
+        10,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "denoiser.subject_field.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.mlp.first.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.mlp.first.weight",
+      "shape": [
+        7439,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.mlp.first_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.mlp.first_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.mlp.second.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.mlp.second.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.mlp.second_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.mlp.second_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.output.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "duplicate_fact_detector.output.weight",
+      "shape": [
+        512,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.early_readout.gate_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.early_readout.gate_projection.weight",
+      "shape": [
+        2048,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.early_readout.gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.early_readout.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.final_readout.gate_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.final_readout.gate_projection.weight",
+      "shape": [
+        2048,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.final_readout.gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.final_readout.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.relay_init.offsets",
+      "shape": [
+        4,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.relay_init.relay_vectors",
+      "shape": [
+        16,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.relay_init.scales",
+      "shape": [
+        4,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.operator.LocalAttention.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.operator.LocalAttention.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.operator.LocalAttention.output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.operator.LocalAttention.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.operator.LocalAttention.query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.operator.LocalAttention.query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.operator.LocalAttention.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.0.operator.LocalAttention.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.operator.Wavelet.gate.bias",
+      "shape": [
+        40
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.operator.Wavelet.gate.weight",
+      "shape": [
+        512,
+        40
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.operator.Wavelet.input.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.operator.Wavelet.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.1.operator.Wavelet.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.forward.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.10.operator.KronHolaBidir.reverse.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.relay_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.relay_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.relay_output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.relay_output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.relay_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.relay_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.relay_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.relay_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.source_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.source_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.source_output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.source_output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.source_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.source_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.source_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.11.operator.LocalGlobalRelaySparse.source_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.relay_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.relay_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.relay_output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.relay_output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.relay_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.relay_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.relay_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.relay_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.source_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.source_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.source_output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.source_output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.source_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.source_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.source_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.12.operator.LocalGlobalRelaySparse.source_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.operator.Wavelet.gate.bias",
+      "shape": [
+        40
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.operator.Wavelet.gate.weight",
+      "shape": [
+        512,
+        40
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.operator.Wavelet.input.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.operator.Wavelet.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.13.operator.Wavelet.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.discretizer.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.discretizer_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.key_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.query_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.smoothing.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.smoothing.weight",
+      "shape": [
+        3,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.tables.0.weight",
+      "shape": [
+        16384,
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.tables.1.weight",
+      "shape": [
+        262144,
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.14.operator.Lngram.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.forward.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.15.operator.KronHolaBidir.reverse.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.operator.SwiGlu.gate_value.linear_inner.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.operator.SwiGlu.gate_value.linear_outer.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.16.operator.SwiGlu.output.weight",
+      "shape": [
+        1024,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.forward.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.17.operator.KronHolaBidir.reverse.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.relay_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.source_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.source_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.source_output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.source_output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.source_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.source_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.source_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.18.operator.LocalGlobalRelaySparse.source_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.operator.SwiGlu.gate_value.linear_inner.weight",
+      "shape": [
+        512,
+        2048
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.operator.SwiGlu.gate_value.linear_outer.weight",
+      "shape": [
+        512,
+        2048
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.19.operator.SwiGlu.output.weight",
+      "shape": [
+        2048,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.discretizer.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.discretizer_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.key_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.query_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.smoothing.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.smoothing.weight",
+      "shape": [
+        3,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.tables.0.weight",
+      "shape": [
+        16384,
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.tables.1.weight",
+      "shape": [
+        262144,
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.2.operator.Lngram.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.forward.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.3.operator.KronHolaBidir.reverse.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.operator.SwiGlu.gate_value.linear_inner.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.operator.SwiGlu.gate_value.linear_outer.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.4.operator.SwiGlu.output.weight",
+      "shape": [
+        1024,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.relay_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.relay_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.relay_output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.relay_output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.relay_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.relay_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.relay_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.relay_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.source_key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.source_key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.source_output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.source_output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.source_query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.source_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.source_value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.5.operator.LocalGlobalRelaySparse.source_value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.operator.Wavelet.gate.bias",
+      "shape": [
+        40
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.operator.Wavelet.gate.weight",
+      "shape": [
+        512,
+        40
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.operator.Wavelet.input.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.operator.Wavelet.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.6.operator.Wavelet.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.discretizer.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.discretizer_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.key_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.query_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.smoothing.norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.smoothing.weight",
+      "shape": [
+        3,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.tables.0.weight",
+      "shape": [
+        16384,
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.tables.1.weight",
+      "shape": [
+        262144,
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.7.operator.Lngram.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.forward.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.cache.gate",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.cache.k_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.cache.q_norm.gamma",
+      "shape": [
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.cache.sink",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.decay.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.decay_bias",
+      "shape": [
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.decay_scale",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.erase.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.erase.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.k.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.k_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.norm.gamma",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.output_gate.bias",
+      "shape": [
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.output_gate.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.q.weight",
+      "shape": [
+        512,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.q_conv",
+      "shape": [
+        4,
+        128
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.v.weight",
+      "shape": [
+        512,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.v_conv",
+      "shape": [
+        4,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.write.bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.8.operator.KronHolaBidir.reverse.write.weight",
+      "shape": [
+        512,
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.ohc.gate_projection.weight",
+      "shape": [
+        2048,
+        16
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.ohc.mix_bias",
+      "shape": [
+        8
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.ohc.read_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.ohc.read_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.ohc.stream_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.ohc.write_bias",
+      "shape": [
+        4
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.ohc.write_gate_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.ohc.write_scale",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.operator.SwiGlu.gate_value.linear_inner.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.operator.SwiGlu.gate_value.linear_outer.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.backbone.stages.9.operator.SwiGlu.output.weight",
+      "shape": [
+        1024,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.embedding.projection.weight",
+      "shape": [
+        256,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.embedding.table.weight",
+      "shape": [
+        131072,
+        256
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.stream_init.offsets",
+      "shape": [
+        4,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "encoder.stream_init.scales",
+      "shape": [
+        4,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "energy.interaction.weight",
+      "shape": [
+        942,
+        942
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "energy.local.bias",
+      "shape": [
+        942
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "energy.local.weight",
+      "shape": [
+        512,
+        942
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "energy.rule_weights",
+      "shape": [
+        3
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.mlp.first.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.mlp.first.weight",
+      "shape": [
+        3365,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.mlp.first_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.mlp.first_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.mlp.second.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.mlp.second.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.mlp.second_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.mlp.second_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.output.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "fact_output_decider.output.weight",
+      "shape": [
+        512,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "mention_head.attention.key.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.attention.key.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.attention.output.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.attention.output.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.attention.query.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.attention.query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.attention.value.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.attention.value.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.attention_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.end_byte_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "mention_head.end_prior_strength",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.feedforward.gate_value.linear_inner.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.feedforward.gate_value.linear_outer.weight",
+      "shape": [
+        512,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.feedforward.output.weight",
+      "shape": [
+        1024,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.feedforward_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.first.bias",
+      "shape": [
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.first.weight",
+      "shape": [
+        1568,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.first_norm.beta",
+      "shape": [
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.first_norm.gamma",
+      "shape": [
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.output.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.output.weight",
+      "shape": [
+        1024,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.second.bias",
+      "shape": [
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.second.weight",
+      "shape": [
+        1024,
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.second_norm.beta",
+      "shape": [
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.second_norm.gamma",
+      "shape": [
+        1024
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.span_to_byte.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.span_to_byte.weight",
+      "shape": [
+        1024,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.start_byte_query.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "mention_head.start_prior_strength",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_head.width_embedding.weight",
+      "shape": [
+        28,
+        32
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "mention_selection.alias.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "mention_selection.alias.weight",
+      "shape": [
+        64,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "mention_selection.component.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "mention_selection.component.weight",
+      "shape": [
+        64,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "mention_selection.projection.bias",
+      "shape": [
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "mention_selection.projection.weight",
+      "shape": [
+        1556,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "output_selection.admission.bias",
+      "shape": [
+        5
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "output_selection.admission.weight",
+      "shape": [
+        111,
+        5
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "output_selection.projection.bias",
+      "shape": [
+        31
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "output_selection.projection.weight",
+      "shape": [
+        512,
+        31
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "output_selection.representative.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "output_selection.representative.weight",
+      "shape": [
+        3445,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.direction_embedding.weight",
+      "shape": [
+        2,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.distance_embedding.weight",
+      "shape": [
+        14,
+        64
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.mention_projection.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.mention_projection.weight",
+      "shape": [
+        1536,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.mention_score.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.mention_score.weight",
+      "shape": [
+        512,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.pair_projection.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.pair_projection.weight",
+      "shape": [
+        1602,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.span_score.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "pairs.span_score.weight",
+      "shape": [
+        512,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "dropped"
+    },
+    {
+      "name": "same_entity_linker.mlp.first.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.mlp.first.weight",
+      "shape": [
+        4626,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.mlp.first_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.mlp.first_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.mlp.second.bias",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.mlp.second.weight",
+      "shape": [
+        512,
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.mlp.second_norm.beta",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.mlp.second_norm.gamma",
+      "shape": [
+        512
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.output.bias",
+      "shape": [
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    },
+    {
+      "name": "same_entity_linker.output.weight",
+      "shape": [
+        512,
+        1
+      ],
+      "dtype": "F32",
+      "disposition": "transferred_exactly"
+    }
+  ]
+}

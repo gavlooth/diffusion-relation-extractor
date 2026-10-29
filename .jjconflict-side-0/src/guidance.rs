@@ -1,0 +1,25 @@
+//! Terminal hard-constraint projection reporting for selected grounded triplets.
+use dre_relations::factor_constraints::{ConstraintReport,ConstraintSolver,OntologyConstraints};
+use serde::{Serialize,Deserialize};
+use crate::config::RelationExtractorConfig;
+pub(crate) struct PreparedOntology {pub(crate) solver:ConstraintSolver}
+impl PreparedOntology {
+    pub(crate) fn new(config:&RelationExtractorConfig)->Result<Self,String> {
+        Ok(Self {solver:OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,config.no_relation_label())?})
+    }
+}
+pub fn builtin_constraint_specs()->Vec<OntologyConstraints> {
+    [include_str!("../data/ontology_constraints/sredfm.json"),include_str!("../data/ontology_constraints/redfm.json"),
+        include_str!("../data/ontology_constraints/redocred.json"),include_str!("../data/ontology_constraints/webred.json"),
+        include_str!("../data/ontology_constraints/klue.json")].iter().map(|json|OntologyConstraints::from_json(json).expect("pinned ontology constraints")).collect()
+}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct DocumentConstraintReport {pub row:usize,pub document:usize,#[serde(flatten)]pub report:ConstraintReport}
+pub fn output_constraints(reports:&[DocumentConstraintReport])->Vec<dre_text::output::ConstraintOutput> {
+    use dre_relations::factor_constraints::ComponentStatus;
+    reports.iter().map(|document|dre_text::output::ConstraintOutput {namespace:document.report.namespace.clone(),fallback:document.report.fallback,
+        components:document.report.components.iter().map(|component|dre_text::output::ConstraintComponentOutput {
+            slots:component.slots.clone(),assignments:component.assignments,status:match component.status {
+                ComponentStatus::Exact=>"exact",ComponentStatus::FallbackSizeLimit=>"fallback_size_limit",ComponentStatus::NoFeasibleAssignment=>"no_feasible_assignment"}.into(),
+        }).collect()}).collect()
+}

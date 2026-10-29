@@ -1,0 +1,18 @@
+{
+  "precision": "IEEE754 f64",
+  "scope": "Independent enumerated mathematical reference, not an implemented Rust shared-root circuit",
+  "slots": 2,
+  "fields": 5,
+  "local_states": 2,
+  "document_states": 16,
+  "enumerated_assignments": 1024,
+  "parameters_checked": 112,
+  "soft_evidence": "strictly positive nonuniform per-value likelihoods",
+  "max_distribution_error": 8.673617379884035e-19,
+  "max_marginal_error": 1.1102230246251565e-16,
+  "event_nll_error": 0,
+  "max_finite_difference_gradient_error": 3.3306690738754696e-11,
+  "max_document_prior_gradient_at_zero_coupling": 2.2204460492503128e-11,
+  "finite_difference_step": 0.00001,
+  "pass_tolerances": {"distribution_marginal_event": 1e-13, "gradient": 1e-8}
+}

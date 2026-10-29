@@ -1,0 +1,32 @@
+{
+  "model_file": "fixture_unigram_4099.model",
+  "vocab_size": 4099,
+  "model_sha256": "675207a183efbff0fd0e6eefd89246894fdd62556523b19a30f3d5826a46b11a",
+  "vocab_sha256": "6bda6490055e45ae6af819b9eafdf6baa136e118a68302ca388678360fa441e9",
+  "special_tokens": [
+    "<unk>",
+    "<bos>",
+    "<eos>",
+    "<pad>",
+    "<doc>"
+  ],
+  "spm_train_flags": [
+    "--input=tests/fixtures/tokenizer_corpus.txt",
+    "--model_type=unigram",
+    "--byte_fallback=true",
+    "--normalization_rule_name=identity",
+    "--remove_extra_whitespaces=false",
+    "--add_dummy_prefix=false",
+    "--vocab_size=4099",
+    "--character_coverage=0.9995",
+    "--unk_id=0",
+    "--bos_id=1",
+    "--eos_id=2",
+    "--pad_id=3",
+    "--unk_piece=<unk>",
+    "--bos_piece=<bos>",
+    "--eos_piece=<eos>",
+    "--pad_piece=<pad>",
+    "--control_symbols=<doc>"
+  ]
+}
