@@ -96,5 +96,5 @@ pub(crate) fn boolean<const D:usize>(values:Vec<bool>,shape:[usize;D],device:&De
 
 #[cfg(test)]mod tests {
     use super::*;
-    #[test]fn triplet_plan_padding_keeps_documents_separate_cpu(){let device=Device::ndarray();let layout=DocumentLayout::packed(vec![vec![2,3],vec![1]],5);let plan=SlotPlan::queries(&layout,&[vec![3,2],vec![1]]).unwrap().with_slot_padding(8);assert_eq!(plan.rows()[0].len(),5);assert_eq!(plan.document_range(0,1),(2,4));let tensors=plan.tensors(&device);let outside=tensors.outside_document(0..8).to_data().try_to_vec::<bool>().unwrap();assert_eq!(&outside[..5],&[false,false,true,true,true]);assert_eq!(tensors.slot_valid.to_data().try_to_vec::<f32>().unwrap().iter().sum::<f32>(),6.0);}
+    #[test]fn triplet_plan_padding_keeps_documents_separate_cpu(){let device=Device::ndarray();let layout=DocumentLayout::packed(vec![vec![2,3],vec![1]],5);let plan=SlotPlan::queries(&layout,&[vec![3,2],vec![1]]).unwrap().with_slot_padding(8);assert_eq!(plan.rows()[0].len(),5);assert_eq!(plan.document_range(0,1),(2,4));let tensors=plan.tensors(&device);let outside=tensors.outside_document(0..8).to_data().try_to_vec_as::<bool>().unwrap();assert_eq!(&outside[..5],&[false,false,true,true,true]);assert_eq!(tensors.slot_valid.to_data().try_to_vec::<f32>().unwrap().iter().sum::<f32>(),6.0);}
 }

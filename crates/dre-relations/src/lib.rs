@@ -19,7 +19,7 @@ pub mod triplet;
 pub mod triplet_head;
 pub mod triplet_influence;
 
-pub use duplicate_fact::{DuplicateFactDetector,DuplicateFactDetectorConfig,FactLocation,GoldTriple,DUPLICATE_GEOMETRY_FEATURES,duplicate_fact_feature_width,duplicate_geometry,duplicate_targets,within_document_fact_pairs};
+pub use duplicate_fact::{DuplicateFactDetector,DuplicateFactDetectorConfig,FactLocation,GoldTriple,DUPLICATE_GEOMETRY_FEATURES,duplicate_geometry,duplicate_targets,within_document_fact_pairs};
 pub use graph::{GraphMixer,GraphMixerConfig};
 pub use joint_circuit::{JointCircuit,JointCircuitConfig,EndpointTables,CircuitCall,CircuitEvidence,JointGoldEvents,CircuitSample,CircuitSamples,CIRCUIT_FIELDS};
 pub use learned_output::{KnownBinaryTargets,LearnedOutputMlp,PreparedBinaryTargets,LEARNED_OUTPUT_CHUNK,LEARNED_OUTPUT_WIDTH,binary_bce,binary_output_logits,connected_components,output_row_bucket,output_row_logits,probability_entropy,symmetric_features};

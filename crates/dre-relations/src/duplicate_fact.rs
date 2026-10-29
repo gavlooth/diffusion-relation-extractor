@@ -1,67 +1,50 @@
 //! Learned source-grounded assertion representations and source-known equivalence targets.
 use burn::nn::{Linear,LinearConfig};
 use burn::prelude::*;
-use burn::tensor::activation::sigmoid;
+use burn::tensor::{IndexingUpdateOp,activation::{gelu,sigmoid}};
 use std::collections::BTreeMap;
-use crate::learned_output::{KnownBinaryTargets,LearnedOutputDropout,LearnedOutputMlp,LEARNED_OUTPUT_CHUNK,LEARNED_OUTPUT_WIDTH,binary_output_logits,output_row_logits_with_dropout,symmetric_features};
+use crate::learned_output::{KnownBinaryTargets,LEARNED_OUTPUT_CHUNK,symmetric_features};
 
 pub const DUPLICATE_GEOMETRY_FEATURES:usize=5;
-pub fn duplicate_fact_feature_width(hidden:usize,relations:usize)->usize {3*(3*hidden+relations)+DUPLICATE_GEOMETRY_FEATURES}
+/// Cached per-tuple bottleneck; pair work is independent of encoder/relation width.
+pub const DUPLICATE_TUPLE_WIDTH:usize=64;
+pub const DUPLICATE_PAIR_WIDTH:usize=128;
 
 #[derive(Config,Debug)]
 pub struct DuplicateFactDetectorConfig {pub hidden:usize,pub relations:usize}
 impl DuplicateFactDetectorConfig {pub fn init(&self,device:&Device)->DuplicateFactDetector {DuplicateFactDetector::new(self.hidden,self.relations,device)}}
 #[derive(Module,Debug)]
-pub struct DuplicateFactDetector {pub mlp:LearnedOutputMlp,pub output:Linear,hidden:usize,relations:usize}
+pub struct DuplicateFactDetector {pub unary:Linear,pub pair:Linear,pub output:Linear,hidden:usize,relations:usize}
 impl DuplicateFactDetector {
     pub fn new(hidden:usize,relations:usize,device:&Device)->Self {
         assert!(hidden>0&&relations>1);
-        Self {mlp:LearnedOutputMlp::new(duplicate_fact_feature_width(hidden,relations),device),
-            output:LinearConfig::new(LEARNED_OUTPUT_WIDTH,1).init(device),hidden,relations}
+        Self {unary:LinearConfig::new(3*hidden+relations,DUPLICATE_TUPLE_WIDTH).init(device),
+            pair:LinearConfig::new(3*DUPLICATE_TUPLE_WIDTH+DUPLICATE_GEOMETRY_FEATURES,DUPLICATE_PAIR_WIDTH).init(device),
+            output:LinearConfig::new(DUPLICATE_PAIR_WIDTH,1).with_initializer(burn::nn::Initializer::Zeros).init(device),
+            hidden,relations}
     }
-    /// Cache one source-grounded representation per assertion, using the existing
-    /// symmetric self features. Admission compares projected cached rows, not repeated
-    /// pair MLP calls. Dropout is disabled on both paths so host actions and loss logits
-    /// use the same learned function while gradients still reach these parameters.
-    pub fn unary_representation(&self,base:Tensor<2>)->Tensor<2> {
-        let [rows,width]=base.dims();assert_eq!(width,3*self.hidden+self.relations);
-        let device=base.device();let mut outputs=Vec::with_capacity(rows.div_ceil(LEARNED_OUTPUT_CHUNK));
-        for first in (0..rows).step_by(LEARNED_OUTPUT_CHUNK){
-            let end=(first+LEARNED_OUTPUT_CHUNK).min(rows);let row=base.clone().slice([first..end]);
-            let geometry=Tensor::<2>::from_floats([[1.0,1.0,0.0,0.0,1.0]],&device).expand([end-first,DUPLICATE_GEOMETRY_FEATURES]);
-            let input=Tensor::cat(vec![symmetric_features(row.clone(),row),geometry],1);
-            outputs.push(self.mlp.forward_from_first_linear_with_dropout(self.mlp.first.forward(input),&LearnedOutputDropout::default()));
-        }
-        if outputs.is_empty(){Tensor::zeros([0,LEARNED_OUTPUT_WIDTH],&device)}
-        else if outputs.len()==1{outputs.pop().unwrap()}else{Tensor::cat(outputs,0)}
-    }
-    /// Base rows are actual query hidden, pooled subject, pooled object and all native relation probabilities.
-    /// Pair rows span the whole physical mode; execution tiles do not change the pair set.
+    /// Detached query hidden, grounded subject/object pools and exact weighted relation
+    /// marginals share one contract at training and inference. Encode each tuple once,
+    /// then score symmetric pairs in tiles without materializing an all-pairs feature bank.
     pub fn forward(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>)->Tensor<1> {
-        self.forward_impl(base,left,right,geometry,None)
-    }
-    /// Retained-round pair rows with their original dropout masks, including old bucket padding draws.
-    pub fn forward_with_dropout(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>,
-        draw:&LearnedOutputDropout)->Tensor<1> {
-        self.forward_impl(base,left,right,geometry,Some(draw))
-    }
-    fn forward_impl(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>,
-        draw:Option<&LearnedOutputDropout>)->Tensor<1> {
         let pairs=left.dims()[0];assert_eq!(right.dims(),[pairs]);assert_eq!(geometry.dims(),[pairs,DUPLICATE_GEOMETRY_FEATURES]);
-        assert_eq!(base.dims()[1],3*self.hidden+self.relations);
+        let [rows,width]=base.dims();assert_eq!(width,3*self.hidden+self.relations);
         if pairs==0 {return Tensor::zeros([0],&base.device());}
-        debug_assert!(base.dims()[0]>0&&base.dims()[0]<=i32::MAX as usize,"duplicate endpoint target rows outside index representation");
+        // Unknown pair rows were selected out by loss(). Sanitize unused tuple rows
+        // before the unary matmul, so unobserved NaNs cannot enter its weight adjoint.
+        let device=base.device();
+        let used=Tensor::<1,Int>::zeros([rows],&device)
+            .select_assign(0,left.clone(),Tensor::<1,Int>::ones([pairs],&device),IndexingUpdateOp::Add)
+            .select_assign(0,right.clone(),Tensor::<1,Int>::ones([pairs],&device),IndexingUpdateOp::Add)
+            .equal_elem(0).reshape([rows,1]).expand([rows,width]);
+        let encoded=gelu(self.unary.forward(base.mask_fill(used,0.0)));
         let mut outputs=Vec::with_capacity(pairs.div_ceil(LEARNED_OUTPUT_CHUNK));
         for first in (0..pairs).step_by(LEARNED_OUTPUT_CHUNK) {
             let end=(first+LEARNED_OUTPUT_CHUNK).min(pairs);
-            debug_assert!(first<end&&end<=pairs&&end-first<=LEARNED_OUTPUT_CHUNK,"duplicate tail slice outside pair rows");
-            let a=base.clone().select(0,left.clone().slice([first..end]));
-            let b=base.clone().select(0,right.clone().slice([first..end]));
+            let a=encoded.clone().select(0,left.clone().slice([first..end]));
+            let b=encoded.clone().select(0,right.clone().slice([first..end]));
             let input=Tensor::cat(vec![symmetric_features(a,b),geometry.clone().slice([first..end])],1);
-            outputs.push(match draw {
-                Some(draw)=>output_row_logits_with_dropout(&self.mlp,&self.output,input,&draw.slice(first,end)).reshape([end-first]),
-                None=>binary_output_logits(&self.mlp,&self.output,input),
-            });
+            outputs.push(self.output.forward(gelu(self.pair.forward(input))).reshape([end-first]));
         }
         if outputs.len()==1 {outputs.pop().unwrap()}else{Tensor::cat(outputs,0)}
     }
@@ -146,7 +129,8 @@ mod tests {
     fn tensor(values:Vec<f32>,shape:[usize;2],device:&Device)->Tensor<2> {Tensor::from_data(TensorData::new(values,shape),device)}
     #[test]
     fn exp004_duplicate_features_and_inference_are_symmetric_cpu() {
-        let device=Device::ndarray();let model=DuplicateFactDetector::new(2,3,&device);
+        let device=Device::ndarray();let mut model=DuplicateFactDetector::new(2,3,&device);
+        model.output.weight=burn::module::Param::from_tensor(Tensor::full([DUPLICATE_PAIR_WIDTH,1],0.1,&device));
         let base=tensor((0..18).map(|index|(index as f32-7.0)/11.0).collect(),[2,9],&device);
         let left=crate::plan::int(vec![0],[1],&device);let right=crate::plan::int(vec![1],[1],&device);
         let geometry=tensor(vec![0.4,0.6,0.1,0.2,1.0],[1,5],&device);
@@ -179,7 +163,7 @@ mod tests {
         assert_eq!(loss.to_data().try_to_vec_as::<f32>().unwrap(),vec![0.0]);
         let anchor=Tensor::<1>::ones([1],&device).require_grad();let gradients=(loss+anchor.sum()).backward();
         assert!(base.grad(&gradients).is_none()&&geometry.grad(&gradients).is_none());
-        assert!(model.output.weight.val().grad(&gradients).is_none()&&model.mlp.first.weight.val().grad(&gradients).is_none());
+        assert!(model.output.weight.val().grad(&gradients).is_none()&&model.unary.weight.val().grad(&gradients).is_none());
     }
     #[test]
     fn exp004_duplicate_degenerate_geometry_and_gradients_are_finite_cpu() {
@@ -217,5 +201,16 @@ mod tests {
         assert!(finite(base.grad(&gradients)),"base gradient");
         assert!(finite(geometry.grad(&gradients)),"geometry gradient");
         assert!(finite(model.output.weight.val().grad(&gradients)),"head gradient");
+        let output=host_gradient(model.output.weight.val().grad(&gradients).unwrap());
+        assert!(output.iter().any(|value|value.abs()>1e-6),"fresh neutral detector must learn on its first update");
+    }
+    fn host_gradient(value:Tensor<2>)->Vec<f32>{value.to_data().try_to_vec_as::<f32>().unwrap()}
+    #[test]
+    fn fresh_duplicate_detector_starts_neutral_for_actual_tuple_contract_cpu() {
+        let device=Device::ndarray();let model=DuplicateFactDetector::new(2,3,&device);
+        let logits=model.forward(tensor(vec![0.2;18],[2,9],&device),
+            crate::plan::int(vec![0],[1],&device),crate::plan::int(vec![1],[1],&device),
+            tensor(vec![0.4,0.6,0.1,0.2,1.0],[1,5],&device));
+        assert_eq!(logits.to_data().try_to_vec_as::<f32>().unwrap(),vec![0.0]);
     }
 }
