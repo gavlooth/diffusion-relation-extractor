@@ -1060,3 +1060,71 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
         }
     }
 }
+
+// Investigation-only fixture, confined to the profiling workspace. Match the
+// coordinator's B1/three-AdamW-update workload without changing production code.
+#[test]
+#[ignore = "explicit unused-operation CPU profiling"]
+fn circuit_unused_source_profile_cpu() {
+    use sha2::{Digest,Sha256};
+    struct GradientFingerprint<'a> {hash:Sha256,gradients:&'a GradientsParams,parameters:usize}
+    impl ModuleVisitor for GradientFingerprint<'_> {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            self.parameters+=1;
+            match self.gradients.get::<D>(param.id) {
+                Some(gradient)=>{
+                    self.hash.update([1]);
+                    for value in host(gradient) {self.hash.update(value.to_bits().to_le_bytes());}
+                }
+                None=>self.hash.update([0]),
+            }
+        }
+    }
+    let device=Device::ndarray().autodiff();
+    let (example,mut config,mut model,_)=full_fixture(&device);
+    config.denoiser.source_queries.minimum=64;
+    model.mention_head.as_mut().unwrap().output.bias=Some(Param::from_tensor(Tensor::full([1],20.0,&device)));
+    model.same_entity_linker.output.bias=Some(Param::from_tensor(Tensor::full([1],-10.0,&device)));
+    let (_,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+    let mut record=example.record;
+    record.text="A B C D E F G H I J K L".into();
+    let prototype=record.entities[0].clone();
+    record.entities=(0..12).map(|id| {
+        let mut entity=prototype.clone();
+        entity.id=id;entity.mentions.truncate(1);
+        entity.mentions[0].start=id*2;entity.mentions[0].end=id*2+1;
+        entity.mentions[0].text=record.text[id*2..id*2+1].into();entity
+    }).collect();
+    record.id="autodiff-cleanup-cpu-0".into();
+    let examples=vec![crate::train::production_data::prepare_example(record,&tokenizer,&labels,4096).unwrap().unwrap()];
+    let physical=PlannedMicrobatch {placement:vec![vec![0]],tokens:examples[0].tokenized.len(),
+        slots_per_row:64,oversized_document:false};
+    let mut optimizer:ModuleOptimizer=AdamWConfig::new().with_weight_decay(0.0).init();
+    for step in 0..3 {
+        device.seed(seed(17,0,0));
+        let before=burn::backend::autodiff::profile::registration_counts().0;
+        let (loss,slots,gradients)={
+            let objective=phase2_objective(&model,&config,&examples,&physical,0,17,0,0,3,1,&device).unwrap();
+            let loss=host(objective.total.clone())[0];assert!(loss.is_finite());
+            (loss,objective.slots,GradientsParams::from_grads(objective.total.backward(),&model))
+        };
+        device.memory_cleanup();
+        let mut visitor=GradientFingerprint {hash:Sha256::new(),gradients:&gradients,parameters:0};
+        model.visit(&mut visitor);
+        let parameters=visitor.parameters;let gradient_fingerprint=visitor.hash.finalize().to_vec();
+        let (gradients,_,norm)=clip_and_split(&model,gradients,&HashSet::new(),1.0);
+        assert!(norm.is_finite()&&norm>0.0);
+        model=optimizer.step(1e-4,model,gradients);
+        let parameter_fingerprint=fingerprint(&model);
+        let rng_bits=host(Tensor::<1>::random([16],burn::tensor::Distribution::Uniform(0.0,1.0),&device))
+            .into_iter().map(f32::to_bits).collect::<Vec<_>>();
+        device.memory_cleanup();
+        burn::backend::autodiff::profile::report_unused_operations();
+        eprintln!("{}",serde_json::json!({"kind":"circuit_unused_source_profile","step":step,
+            "parameters":parameters,"loss_bits":loss.to_bits(),"gradient_norm_bits":norm.to_bits().to_string(),
+            "gradient_fingerprint":gradient_fingerprint,"parameter_fingerprint":parameter_fingerprint,
+            "rng_bits":rng_bits,"slots":slots,
+            "registrations":burn::backend::autodiff::profile::registration_counts().0-before}));
+    }
+}

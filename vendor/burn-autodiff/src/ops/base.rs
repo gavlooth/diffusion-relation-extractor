@@ -232,6 +232,8 @@ where
             .each_ref()
             .map(|guard| guard.node.clone_if_require_grad());
         let ops = Ops::new(parents, output.node.clone(), ());
+        #[cfg(feature = "std")]
+        crate::profile::operation(output.node.id, core::any::type_name::<BO>());
 
         // We register the ops in the graph even if untracked, otherwise memory bound operations
         // that have an untracked parent would not be able to retrieve it
@@ -263,6 +265,8 @@ where
             .each_ref()
             .map(|guard| guard.node.clone_if_require_grad());
         let ops = Ops::new(parents, output.node.clone(), state);
+        #[cfg(feature = "std")]
+        crate::profile::operation(output.node.id, core::any::type_name::<BO>());
 
         register_step(
             self.nodes,

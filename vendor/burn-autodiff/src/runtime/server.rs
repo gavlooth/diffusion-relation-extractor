@@ -48,6 +48,16 @@ impl AutodiffServer {
         self.actions_builder.extend(other.actions_builder);
         self.memory_management.extend(other.memory_management);
     }
+    #[cfg(feature = "std")]
+    pub(crate) fn snapshot(&self, snapshot: &mut crate::profile::GraphSnapshot) {
+        snapshot.steps += self.steps.len();
+        snapshot.checkpoint_builders += self.actions_builder.len();
+        let (nodes, leaves, statuses) = self.memory_management.counts();
+        snapshot.nodes += nodes;
+        snapshot.leaves += leaves;
+        snapshot.statuses += statuses;
+    }
+
 
     pub fn register(&mut self, rc: NodeRefCount, step: StepBoxed, actions: CheckpointerBuilder) {
         let parents = step.parents();
@@ -120,6 +130,8 @@ impl AutodiffServer {
         let mut cleaner = NC::init();
         self.memory_management
             .free_unavailable_nodes(|node_id: &NodeId| {
+                #[cfg(feature = "std")]
+                crate::profile::discarded(node_id);
                 self.steps.remove(node_id);
                 self.actions_builder.remove(node_id);
                 NC::clean(&mut cleaner, node_id);
@@ -132,6 +144,8 @@ impl AutodiffServer {
     /// Release abandoned forward branches without running their backward operations.
     pub(crate) fn free_unreferenced_nodes(&mut self, mut on_free_graph: impl FnMut(&NodeId)) {
         self.memory_management.free_unavailable_nodes(|node_id| {
+            #[cfg(feature = "std")]
+            crate::profile::discarded(node_id);
             self.steps.remove(node_id);
             self.actions_builder.remove(node_id);
             on_free_graph(node_id);
@@ -140,6 +154,8 @@ impl AutodiffServer {
 
     pub(crate) fn free_orphaned_nodes(&mut self, mut on_free_graph: impl FnMut(&NodeId)) {
         self.memory_management.free_orphaned_nodes(|node_id| {
+            #[cfg(feature = "std")]
+            crate::profile::discarded(node_id);
             self.steps.remove(node_id);
             self.actions_builder.remove(node_id);
             on_free_graph(node_id);
