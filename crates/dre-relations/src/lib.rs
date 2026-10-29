@@ -16,6 +16,7 @@ pub mod same_entity;
 pub mod sparse_global_attention;
 pub mod triplet;
 pub mod triplet_head;
+pub mod triplet_influence;
 
 pub use duplicate_fact::{DuplicateFactDetector,DuplicateFactDetectorConfig,FactLocation,GoldTriple,DUPLICATE_GEOMETRY_FEATURES,duplicate_fact_feature_width,duplicate_geometry,duplicate_targets,within_document_fact_pairs};
 pub use graph::{GraphMixer,GraphMixerConfig};

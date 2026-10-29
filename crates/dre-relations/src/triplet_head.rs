@@ -81,7 +81,7 @@ pub struct TripletDenoiser {
 #[derive(Debug,Clone)]
 pub struct TripletSourceCache {
     pub early_bank:SourceBank,pub final_bank:SourceBank,
-    pub evidence_values:Tensor<3>,pub evidence_start_keys:Tensor<3>,pub evidence_end_keys:Tensor<3>,
+    pub document_values:Tensor<2>,pub document_offsets:Vec<usize>,pub evidence_start_keys:Tensor<3>,pub evidence_end_keys:Tensor<3>,
 }
 #[derive(Debug,Clone)]
 pub struct TripletEpisode {
@@ -91,6 +91,8 @@ pub struct TripletEpisode {
     pub round:usize,
     pub no_relation:usize,
     pub document_keys:Vec<Vec<u64>>,
+    pub logical_ids:Vec<usize>,
+    pub field_entropy:Vec<[f64;5]>,
 }
 #[derive(Debug,Clone,Default)]
 pub struct RoundFeedback {pub invalid_draws:usize,pub total_draws:usize}
@@ -119,10 +121,16 @@ impl TripletDenoiser {
         let missing=layout.valid.clone().lower_elem(0.5);
         let early=h_early.mask_fill(missing.clone(),0.0);
         let final_=h_final.mask_fill(missing.clone(),0.0);
+        let mut document_means=Vec::new();let mut document_offsets=Vec::new();
+        for (row,lengths) in layout.host.documents_per_row().iter().enumerate() {
+            document_offsets.push(document_means.len());let mut first=0;
+            for &length in lengths {document_means.push(final_.clone().slice([row..row+1,first..first+length]).mean_dim(1).reshape([1,self.hidden]));first+=length;}
+        }
+        let document_values=self.evidence_source.forward(Tensor::cat(document_means,0));
         TripletSourceCache {
             early_bank:self.sparse_global_attention_1.project_bank(early),
             final_bank:self.sparse_global_attention_2.project_bank(final_.clone()),
-            evidence_values:self.evidence_source.forward(final_.clone()).mask_fill(missing.clone(),0.0),
+            document_values,document_offsets,
             evidence_start_keys:self.evidence_start_key.forward(final_.clone()).mask_fill(missing.clone(),0.0),
             evidence_end_keys:self.evidence_end_key.forward(final_).mask_fill(missing,0.0),
         }
@@ -131,7 +139,8 @@ impl TripletDenoiser {
         assert!(no_relation<self.labels);
         let count=plan.batch()*plan.slots_per_row();
         TripletEpisode {chosen:vec![None;count],feedback:(0..count).map(|_|TripletFeedback::from_candidates(&[],TRIPLET_FEEDBACK).expect("empty feedback")).collect(),hard_visible:vec![false;count],round:0,no_relation,
-            document_keys:(0..plan.batch()).map(|row|(0..plan.documents_in_row(row)).map(|document|document as u64).collect()).collect()}
+            document_keys:(0..plan.batch()).map(|row|(0..plan.documents_in_row(row)).map(|document|document as u64).collect()).collect(),
+            logical_ids:(0..count).map(|owner|plan.slot(owner/plan.slots_per_row(),owner%plan.slots_per_row()).map_or(0,|slot|slot.logical_id)).collect(),field_entropy:vec![[0.0;5];count]}
     }
     /// Features are source-grounded and evaluated only for requested spans; no span Cartesian grid.
     pub fn span_representations(&self,context:&SourcePointerContext,spans:&[[usize;6]])->Tensor<2> {
@@ -150,6 +159,7 @@ impl TripletDenoiser {
         }
         silu(self.span_input.forward(Tensor::cat(features,0)))
     }
+    #[cfg(test)]
     fn tuple_embedding(&self,cache:&TripletSourceCache,context:&SourcePointerContext,row:usize,query:usize,candidate:&TripletCandidate,slot:Tensor<2>,no_relation:usize)->Tensor<2> {
         let h=self.hidden;let device=context.values.device();
         let (subject,object,relation)=match &candidate.value {
@@ -163,11 +173,32 @@ impl TripletDenoiser {
         };
         let relation=self.relation_labels.val().slice([relation..relation+1]);
         let document=context.slot_documents[row][query].expect("tuple belongs to real source slot");
-        let (first,last)=context.document_ranges[row][document];
-        let source=cache.evidence_values.clone().slice([row..row+1,first..last+1]).mean_dim(1).reshape([1,h]);
+        let index=cache.document_offsets[row]+document;
+        let source=cache.document_values.clone().slice([index..index+1]);
         let geometry=float(candidate.tokens.iter().map(|&x|x as f32/context.none.max(1) as f32)
             .chain(candidate.byte_offsets.iter().map(|&x|x as f32)).collect(),[1,8],&device);
         silu(self.tuple_input.forward(Tensor::cat(vec![subject,relation,object,slot,source,geometry],1)))
+    }
+    fn tuple_embeddings(&self,cache:&TripletSourceCache,context:&SourcePointerContext,slots:&Tensor<3>,
+        records:&[(usize,TripletCandidate)],no_relation:usize)->Tensor<2> {
+        let [batch,queries,h]=slots.dims();let n=records.len();let device=slots.device();
+        if n==0{return Tensor::zeros([0,h],&device);}
+        let mut spans=Vec::with_capacity(2*n);let mut empty=Vec::with_capacity(n);let mut relations=Vec::with_capacity(n);
+        let mut source_indices=Vec::with_capacity(n);let mut owners=Vec::with_capacity(n);let mut geometry=Vec::with_capacity(n*8);
+        for &(owner,candidate) in records {
+            let row=owner/queries;let query=owner%queries;let document=context.slot_documents[row][query].expect("tuple belongs to source");
+            let is_empty=candidate.value==TripletValue::Empty;
+            let relation=match candidate.value{TripletValue::Empty=>no_relation,TripletValue::Fact{relation,..}=>relation};
+            for role in 0..2 {spans.push([row,query,if is_empty{context.none}else{candidate.tokens[role*2]},if is_empty{context.none}else{candidate.tokens[role*2+1]},candidate.byte_offsets[role*2],candidate.byte_offsets[role*2+1]]);}
+            empty.push(is_empty);relations.push(relation as i32);source_indices.push((cache.document_offsets[row]+document) as i32);owners.push(owner as i32);
+            geometry.extend(candidate.tokens.iter().map(|&x|x as f32/context.none.max(1) as f32).chain(candidate.byte_offsets.iter().map(|&x|x as f32)));
+        }
+        let span=self.span_representations(context,&spans).reshape([n,2,h]).mask_fill(boolean(empty,[n,1,1],&device),0.0);
+        let subject=span.clone().slice([0..n,0..1]).reshape([n,h]);let object=span.slice([0..n,1..2]).reshape([n,h]);
+        let relation=self.relation_labels.val().select(0,int(relations,[n],&device));
+        let slot=slots.clone().reshape([batch*queries,h]).select(0,int(owners,[n],&device));
+        let source=cache.document_values.clone().select(0,int(source_indices,[n],&device));
+        silu(self.tuple_input.forward(Tensor::cat(vec![subject,relation,object,slot,source,float(geometry,[n,8],&device)],1)))
     }
     pub fn round(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         domains:&RelationDomains,state:&TripletEpisode,supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletRound,String> {
@@ -175,26 +206,34 @@ impl TripletDenoiser {
         if state.round>=TRIPLET_ROUNDS || state.feedback.len()!=batch*queries {return Err("triplet state shape or round mismatch".into());}
         let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let mut position=vec![0.0;batch*queries*h];
-        for row in 0..batch {let mut previous=None;let mut identity=0;
-            for (q,slot) in plan.rows()[row].iter().enumerate(){if previous!=Some(slot.document){identity=0;previous=Some(slot.document);}
-                for (c,value) in position_features(identity,h).enumerate(){position[(row*queries+q)*h+c]=value;}identity+=1;}}
+        for row in 0..batch {
+            for (q,slot) in plan.rows()[row].iter().enumerate(){
+                for (c,value) in position_features(slot.logical_id,h).enumerate(){position[(row*queries+q)*h+c]=value;}}}
         let identity=self.source_query_position.forward(float(position,[batch,queries,h],&device))+self.source_query.val().reshape([1,1,h]);
-        let mut tuple_inputs=Vec::with_capacity(batch*queries);let mut confidence_features=Vec::with_capacity(batch*queries*4);
+        use burn::tensor::IndexingUpdateOp;
+        let mut confidence_features=Vec::with_capacity(batch*queries*4);
+        let mut records=Vec::new();let mut weights=Vec::new();let mut hard_records=Vec::new();
         for owner in 0..batch*queries {
-            let row=owner/queries;let q=owner%queries;let feedback=&state.feedback[owner];
-            let slot=identity.clone().slice([row..row+1,q..q+1]).reshape([1,h]);
-            let mut aggregate=Tensor::zeros([1,h],&device);
-            for (candidate,&weight) in feedback.candidates.iter().zip(&feedback.weights){aggregate=aggregate+self.tuple_embedding(cache,context,row,q,candidate,slot.clone(),state.no_relation)*weight;}
-            let features=[feedback.entropy as f32,feedback.retained_mass as f32,(!state.hard_visible[owner]) as u8 as f32,state.round as f32/9.0];
-            confidence_features.extend(features);
-            let cap=if state.hard_visible[owner]{1.0}else{0.5};
-            let confidence=sigmoid(self.confidence.forward(float(features.to_vec(),[1,4],&device)))*cap;
-            let mask=self.relation_mask.val().reshape([1,h]);
-            let hard=if state.hard_visible[owner] {state.chosen[owner].as_ref().map(|candidate|self.tuple_embedding(cache,context,row,q,candidate,slot,state.no_relation)).unwrap_or_else(||mask.clone())}else{mask};
-            let logical=plan.slot(row,q).map(|entry|plan.rows()[row][..q].iter().filter(|slot|slot.document==entry.document).count()).unwrap_or(0);
-            tuple_inputs.push(tensor_slerp(hard,aggregate,confidence,logical as u64));
+            let feedback=&state.feedback[owner];
+            confidence_features.extend([(state.field_entropy[owner].iter().sum::<f64>()/5.0) as f32,feedback.retained_mass as f32,feedback.entropy as f32,state.round as f32/9.0]);
+            for (candidate,&weight) in feedback.candidates.iter().zip(&feedback.weights){records.push((owner,*candidate));weights.push(weight as f32);}
+            if state.hard_visible[owner] {if let Some(candidate)=state.chosen[owner]{hard_records.push((owner,candidate));}}
         }
-        let tuple_input=self.tuple_output.forward(Tensor::cat(tuple_inputs,0)).reshape([batch,queries,h]);
+        let mut aggregate=Tensor::zeros([batch*queries,h],&device);
+        for (tile,weights) in records.chunks(512).zip(weights.chunks(512)) {
+            let n=tile.len();let owners=int(tile.iter().map(|(owner,_)|*owner as i32).collect(),[n],&device);
+            let values=self.tuple_embeddings(cache,context,&identity,tile,state.no_relation)*float(weights.to_vec(),[n,1],&device);
+            aggregate=aggregate.select_assign(0,owners,values,IndexingUpdateOp::Add);
+        }
+        let mut hard=self.relation_mask.val().reshape([1,h]).expand([batch*queries,h]);
+        for tile in hard_records.chunks(512) {let n=tile.len();
+            hard=hard.select_assign(0,int(tile.iter().map(|(owner,_)|*owner as i32).collect(),[n],&device),
+                self.tuple_embeddings(cache,context,&identity,tile,state.no_relation),IndexingUpdateOp::Assign);
+        }
+        let cap=float(state.hard_visible.iter().map(|visible|if *visible{1.0}else{0.5}).collect(),[batch*queries,1],&device);
+        let confidence_features=float(confidence_features,[batch*queries,4],&device);
+        let confidence=sigmoid(self.confidence.forward(confidence_features.clone()))*cap;
+        let tuple_input=self.tuple_output.forward(tensor_slerp_keyed(hard,aggregate,confidence,&state.logical_ids)).reshape([batch,queries,h]);
         // Original masked query assembly is retained exactly at zero new-input residual.
         let relation=self.relation_field.forward(self.relation_mask.val().reshape([1,1,h]));
         let pointer_masks=self.pointer_head.masks.val();
@@ -230,7 +269,7 @@ impl TripletDenoiser {
         debug_assert_eq!(delta.dims(),[batch,queries,DOCUMENT_STATES,self.states]);
         let circuit=call.with_document_root(self.root_prior.forward(summary),delta);
         let mut round=TripletRound {circuit,supplied,hidden,relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
-            evidence_start,evidence_end,remask_energy:self.remask_energy.forward(float(confidence_features,[batch,queries,4],&device)).reshape([batch,queries]),
+            evidence_start,evidence_end,remask_energy:self.remask_energy.forward(confidence_features.reshape([batch,queries,4])).reshape([batch,queries]),
             context:context.clone(),byte_evidence:vec![std::array::from_fn(|_|ByteEvidence {baseline:1.0,weights:Default::default()});batch*queries],supplied_spans:None};
         let weights=round.feedback_weights(state,self.labels)?;
         round.circuit=round.circuit.weighted(&weights);
@@ -245,6 +284,10 @@ impl TripletDenoiser {
 
 /// Direction interpolation and norm interpolation are separate. Every branch has finite derivatives.
 pub fn tensor_slerp(left:Tensor<2>,right:Tensor<2>,fraction:Tensor<2>,identity:u64)->Tensor<2> {
+    let identities=(0..left.dims()[0]).map(|row|identity as usize+row).collect::<Vec<_>>();
+    tensor_slerp_keyed(left,right,fraction,&identities)
+}
+fn tensor_slerp_keyed(left:Tensor<2>,right:Tensor<2>,fraction:Tensor<2>,identities:&[usize])->Tensor<2> {
     let [rows,width]=left.dims();assert!(width>1);let device=left.device();
     let ln=left.clone().square().sum_dim(1).clamp_min(1e-24).sqrt();let rn=right.clone().square().sum_dim(1).clamp_min(1e-24).sqrt();
     let l=left/ln.clone().clamp_min(1e-12);let r=right/rn.clone().clamp_min(1e-12);
@@ -252,8 +295,8 @@ pub fn tensor_slerp(left:Tensor<2>,right:Tensor<2>,fraction:Tensor<2>,identity:u
     let angle=dot.clone().clamp(-0.999999,0.999999).acos();
     let normal=(l.clone()*((fraction.clone().neg()+1.0)*angle.clone()).sin()+r.clone()*(fraction.clone()*angle.clone()).sin())/angle.sin().clamp_min(1e-12);
     let parallel=l.clone()*(fraction.clone().neg()+1.0)+r.clone()*fraction.clone();
-    let axis=float((0..rows).flat_map(|row|(0..width).map(move |c|(c==(identity as usize+row)%width) as u8 as f32)).collect(),[rows,width],&device);
-    let alternate=float((0..rows).flat_map(|row|(0..width).map(move |c|(c==(identity as usize+row+1)%width) as u8 as f32)).collect(),[rows,width],&device);
+    let axis=float(identities.iter().flat_map(|&identity|(0..width).map(move |c|(c==identity%width) as u8 as f32)).collect(),[rows,width],&device);
+    let alternate=float(identities.iter().flat_map(|&identity|(0..width).map(move |c|(c==(identity+1)%width) as u8 as f32)).collect(),[rows,width],&device);
     let orthogonal=axis.clone()-l.clone()*(axis*l.clone()).sum_dim(1);
     let alternate=alternate.clone()-l.clone()*(alternate*l.clone()).sum_dim(1);
     let orthogonal=orthogonal.clone().mask_where(orthogonal.clone().square().sum_dim(1).lower_elem(1e-10).expand([rows,width]),alternate);
@@ -319,6 +362,41 @@ impl TripletRound {
         let source=int(vec![((owner/queries)*(self.context.none+1)+token) as i32],[1],&device);
         let logits=crate::pointer::conditional_byte_logits_selected(query,&self.context,source);
         log_softmax(log_softmax(logits,1)+float(self.byte_evidence[owner][field].log_weights(token,self.context.byte_classes),[1,self.context.byte_classes],&device),1)
+    }
+    fn sample_bytes(&self,coordinates:&[i32],valid:&[bool],state:&TripletEpisode,seed:u64,round:usize,logical_ids:&[usize])->Result<Vec<[usize;4]>,String> {
+        let [batch,queries,h]=self.hidden.dims();let draws=batch*queries*TRIPLET_DRAWS;let device=self.hidden.device();
+        let mut bytes=vec![[0usize;4];draws];
+        if self.supplied_spans.is_some(){return Ok(bytes);}
+        for field in 0..4 {
+            let mut needed=std::collections::BTreeMap::<(usize,usize),Vec<usize>>::new();
+            for draw in 0..draws {
+                if !valid[draw]||coordinates[draw*5] as usize==state.no_relation{continue;}
+                needed.entry((draw/TRIPLET_DRAWS,coordinates[draw*5+field+1] as usize)).or_default().push(draw);
+            }
+            let entries:Vec<_>=needed.into_iter().collect();
+            for tile in entries.chunks(256) {
+                let n=tile.len();let owners=tile.iter().map(|((owner,_),_)|*owner as i32).collect();
+                let sources=tile.iter().map(|((owner,token),_)|((owner/queries)*(self.context.none+1)+token) as i32).collect();
+                let query=self.byte_queries[field].clone().inner().reshape([batch*queries,h]).select(0,int(owners,[n],&device));
+                let plain=self.context.without_autodiff();
+                let logits=crate::pointer::conditional_byte_logits_selected(query,&plain,int(sources,[n],&device));
+                let weights=tile.iter().flat_map(|((owner,token),_)|self.byte_evidence[*owner][field].log_weights(*token,self.context.byte_classes)).collect();
+                let probability=log_softmax(log_softmax(logits,1)+float(weights,[n,self.context.byte_classes],&device).inner(),1).exp()
+                    .to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
+                for (index,((owner,_),draws)) in tile.iter().enumerate() {
+                    let document=self.context.slot_documents[owner/queries][owner%queries].ok_or("byte sample belongs to padding")?;
+                    for &draw in draws {
+                        let uniform=indexed_uniform(seed,state.document_keys[owner/queries][document],round,logical_ids[*owner],draw%TRIPLET_DRAWS,field+8) as f64;
+                        let mut total=0.0;let mut selected=None;let mut last=None;
+                        for (byte,&p) in probability[index*self.context.byte_classes..(index+1)*self.context.byte_classes].iter().enumerate() {
+                            if p>0.0 {last=Some(byte);total+=p as f64;if uniform<total{selected=Some(byte);break;}}
+                        }
+                        bytes[draw][field]=selected.or(last).ok_or("conditional byte draw has zero legal mass")?;
+                    }
+                }
+            }
+        }
+        Ok(bytes)
     }
     fn prepare_supplied_spans(&self,spans:&[Vec<Vec<[usize;4]>>],no_relation:usize)->Result<SuppliedSpans,String> {
         let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();
@@ -410,17 +488,23 @@ impl TripletDenoiser {
         if state.round!=round_index{return Err("feedback round identity mismatch".into());}
         let documents=state.document_keys.iter().map(Vec::len).max().unwrap_or(0);
         let mut roots=vec![0.5f32;batch*documents];let mut uniforms=vec![0.5f32;batch*queries*5];
-        let mut logical_ids=vec![0usize;batch*queries];
+        let logical_ids=&state.logical_ids;
         for row in 0..batch {
             for document in 0..state.document_keys[row].len(){roots[row*documents+document]=indexed_uniform(seed,state.document_keys[row][document],round_index,0,0,0) as f32;}
-            let mut local=vec![0usize;state.document_keys[row].len()];
             for q in 0..queries {if let Some(document)=context.slot_documents[row][q] {
-                let logical=local[document];local[document]+=1;logical_ids[row*queries+q]=logical;
+                let logical=logical_ids[row*queries+q];
                 for field in 0..5 {uniforms[(row*queries+q)*5+field]=indexed_uniform(seed,state.document_keys[row][document],round_index,logical,0,field+1) as f32;}
             }}
         }
         let detached=round.circuit.detach();
         let draws=detached.prepared(&round.supplied).sample_stratified(&float(roots,[batch,documents],&device),&float(uniforms,[batch,queries,5],&device),TRIPLET_DRAWS);
+        let (relation,endpoint)=detached.prepared(&round.supplied).conditional_log_marginals(false);
+        for (field,logs) in std::iter::once(relation).chain(endpoint).enumerate() {
+            let probability=logs.clone().exp();
+            let entropy=(probability.clone()*logs.mask_fill(probability.equal_elem(0.0),0.0)).sum_dim(2).neg().reshape([batch*queries])
+                .to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
+            for (owner,value) in entropy.into_iter().enumerate(){state.field_entropy[owner][field]=value as f64;}
+        }
         let coordinates=draws.values.to_data().try_to_vec_as::<i32>().map_err(|e|format!("{e:?}"))?;
         let valid=draws.valid.to_data().try_to_vec::<bool>().map_err(|e|format!("{e:?}"))?;
         let supplied_indices=draws.supplied_span_indices.as_ref().map(|indices|indices.to_data().try_to_vec_as::<i32>().map_err(|e|format!("{e:?}"))).transpose()?;
@@ -505,11 +589,12 @@ impl TripletDenoiser {
             let energies=round.remask_energy.clone().inner().to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
             state.hard_visible.fill(false);
             for row in 0..batch {for document in 0..state.document_keys[row].len() {
-                let owners:Vec<_>=(0..queries).filter(|&q|context.slot_documents[row][q]==Some(document)).map(|q|row*queries+q).collect();
-                let count=remask_count(owners.len(),state.round,TRIPLET_ROUNDS);
+                let mut owners:Vec<_>=(0..queries).filter(|&q|context.slot_documents[row][q]==Some(document)).map(|q|row*queries+q).collect();
+                owners.sort_unstable_by_key(|&owner|state.logical_ids[owner]);
+                let count=remask_count(owners.len(),state.round,TRIPLET_ROUNDS)?;
                 let costs:Vec<_>=owners.iter().map(|&owner|energies[owner] as f64).collect();
                 let dp=UnaryRemask::new(&costs,count)?;
-                let variates:Vec<_>=(0..owners.len()).map(|slot|indexed_uniform(seed,state.document_keys[row][document],state.round,slot,0,21) as f64).collect();
+                let variates:Vec<_>=owners.iter().map(|&owner|indexed_uniform(seed,state.document_keys[row][document],state.round,state.logical_ids[owner],0,21) as f64).collect();
                 let selected=dp.sample(&(0..owners.len()).collect::<Vec<_>>(),indexed_uniform(seed,state.document_keys[row][document],state.round,0,0,20) as f64,&variates,0.1)?;
                 for (index,&owner) in owners.iter().enumerate(){state.hard_visible[owner]=!selected.slots.contains(&index);}
             }}
@@ -523,18 +608,23 @@ impl TripletDenoiser {
     pub fn evidence_for_candidates(&self,cache:&TripletSourceCache,context:&SourcePointerContext,round:&TripletRound,
         candidates:&[Option<TripletCandidate>],no_relation:usize)->(Tensor<3>,Tensor<3>) {
         let [batch,queries,h]=round.hidden.dims();assert_eq!(candidates.len(),batch*queries);
-        let mut features=Vec::with_capacity(candidates.len());let device=round.hidden.device();
-        for (owner,candidate) in candidates.iter().enumerate() {
-            let hidden=round.hidden.clone().reshape([batch*queries,h]).slice([owner..owner+1]);
-            let tuple=match candidate {Some(candidate) if context.slot_documents[owner/queries][owner%queries].is_some()=>
-                self.tuple_embedding(cache,context,owner/queries,owner%queries,candidate,hidden.clone(),no_relation),
-                _=>Tensor::zeros([1,h],&device)};
-            features.push(hidden+self.tuple_output.forward(tuple));
+        use burn::tensor::IndexingUpdateOp;
+        let device=round.hidden.device();
+        let records:Vec<_>=candidates.iter().enumerate().filter_map(|(owner,candidate)|candidate.as_ref()
+            .filter(|_|context.slot_documents[owner/queries][owner%queries].is_some()).map(|candidate|(owner,*candidate))).collect();
+        let mut tuple=Tensor::zeros([batch*queries,h],&device);
+        for tile in records.chunks(512) {let n=tile.len();
+            tuple=tuple.select_assign(0,int(tile.iter().map(|(owner,_)|*owner as i32).collect(),[n],&device),
+                self.tuple_embeddings(cache,context,&round.hidden,tile,no_relation),IndexingUpdateOp::Assign);
         }
-        let feature=Tensor::cat(features,0).reshape([batch,queries,h]);
+        let feature=round.hidden.clone()+self.tuple_output.forward(tuple).reshape([batch,queries,h]);
         let outside=context.outside.clone().slice([0..batch,0..queries,0..context.none]);
         let start=(self.evidence_start_query.forward(feature.clone()).matmul(cache.evidence_start_keys.clone().swap_dims(1,2))/(h as f64).sqrt()).mask_fill(outside.clone(),f32::NEG_INFINITY);
         let end=(self.evidence_end_query.forward(feature).matmul(cache.evidence_end_keys.clone().swap_dims(1,2))/(h as f64).sqrt()).mask_fill(outside,f32::NEG_INFINITY);
         (start,end)
     }
 }
+
+#[cfg(test)]
+#[path = "triplet_head_tests.rs"]
+mod tests;

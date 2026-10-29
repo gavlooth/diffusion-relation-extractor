@@ -1,4 +1,4 @@
-//! Source-anchored extraction with supplied entities or full-source boundary queries (EXP-004).
+//! Whole-triplet diffusion over immutable source, optionally conditioned on supplied spans.
 //!
 //! ```sh
 //! cargo run --release --bin extract -- --bundle runs/p2 --schema redfm --entities mentions.json --input document.txt
@@ -10,10 +10,8 @@
 //! offsets of the input. Without `--entities`, learned relation queries resolve boundaries in the source.
 //! The spec §9 JSON goes to stdout; `--report FILE` writes the verification report (per-step source and token-id
 //! checks, every candidate slot's distribution).
-//! `--energy on|off` enables or disables learned energy features used by Fact selection.
 //! `--entity-facts` supplies optional trusted canonical IDs and complete known-type closures.
 //! `--schema` selects the exact native output task. It may be omitted only when the bundle records a default;
-//! `--namespace` selects calibration independently and never supplies an output schema.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -28,24 +26,20 @@ struct Options {
     input: Option<PathBuf>,
     source_id: Option<String>,
     report: Option<PathBuf>,
-    namespace: Option<String>,
     output_schema: Option<String>,
-    language: Option<String>,
-    energy:Option<bool>,
     entity_facts: Option<PathBuf>,
 }
 
 fn usage() -> &'static str {
-    "usage: extract --bundle DIR [--schema NAME] [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--namespace NAME] [--language CODE] [--energy on|off] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
+    "usage: extract --bundle DIR [--schema NAME] [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
      (reads stdin when --input is absent)"
 }
 
 fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
     let (mut bundle, mut entities, mut input, mut source_id, mut report) = (None, None, None, None, None);
     let mut mode = None;
-    let (mut namespace, mut language) = (None, None);
-    let (mut energy,mut entity_facts)=(None,None);
     let mut output_schema = None;
+    let mut entity_facts=None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
@@ -54,12 +48,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
             "--input" => input = Some(PathBuf::from(value)),
             "--source-id" => source_id = Some(value),
             "--report" => report = Some(PathBuf::from(value)),
-            "--namespace" => namespace = Some(value),
             "--schema" => output_schema = Some(value),
-            "--language" => language = Some(value),
-            "--energy"=>energy=Some(match value.as_str(){
-                "on"=>true,"off"=>false,_=>return Err(format!("energy must be on or off, got {value}")),
-            }),
             "--entity-facts" => entity_facts=Some(PathBuf::from(value)),
             "--mode" => mode = Some(match value.as_str() {
                 "provided_entities" => diffusion_relation_extractor::extract::ExtractionMode::ProvidedEntities,
@@ -76,10 +65,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
         input,
         source_id,
         report,
-        namespace,
         output_schema,
-        language,
-        energy,
         entity_facts,
     })
 }
@@ -103,11 +89,8 @@ fn run(options: Options) -> Result<(), String> {
     });
 
     let mut extractor = Extractor::from_bundle(&options.bundle).map_err(|e| e.to_string())?;
-    extractor.calibration_namespace = options.namespace;
     extractor.output_schema = options.output_schema;
-    extractor.calibration_language = options.language;
     extractor.capture_diagnostics=options.report.is_some();
-    if let Some(energy)=options.energy{extractor.config.guidance.energy_enabled=energy;}
     if let Some(path)=options.entity_facts {
         let json=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
         extractor.entity_facts=Some(serde_json::from_str(&json).map_err(|e|format!("{}: {e}",path.display()))?);
@@ -153,21 +136,17 @@ mod tests{
         let options=parse(args(&["--bundle","bundle","--input","document.txt","--source-id","roundtrip"])).unwrap();
         assert_eq!(options.source_id.as_deref(),Some("roundtrip"));
         assert_eq!(options.input,Some(PathBuf::from("document.txt")));
-        let options=parse(args(&["--bundle","bundle","--schema","redfm","--namespace","temperature-fit"])).unwrap();
+        let options=parse(args(&["--bundle","bundle","--schema","redfm"])).unwrap();
         assert_eq!(options.output_schema.as_deref(),Some("redfm"));
-        assert_eq!(options.namespace.as_deref(),Some("temperature-fit"));
     }
     #[test]
-    fn exp004_cli_has_only_energy_control_and_no_hard_rule_override(){
-        assert_eq!(parse(args(&["--bundle","bundle","--energy","off"])).unwrap().energy,Some(false));
-        assert_eq!(parse(args(&["--bundle","bundle","--energy","on"])).unwrap().energy,Some(true));
+    fn triplet_cli_has_no_legacy_output_controls(){
         for values in [
-            ["--bundle","bundle","--guidance","none"],
-            ["--bundle","bundle","--guidance","energy"],
+            ["--bundle","bundle","--energy","on"],
+            ["--bundle","bundle","--namespace","temperature-fit"],
             ["--bundle","bundle","--constraint-spec","rules.json"],
         ]{
             assert!(parse(args(&values)).err().unwrap().contains("unknown option"));
         }
-        assert!(parse(args(&["--bundle","bundle","--energy","maybe"])).err().unwrap().contains("on or off"));
     }
 }

@@ -73,6 +73,7 @@ pub struct TrainConfig {
     #[config(default = "OptimizerConfig::new()")]pub optimizer:OptimizerConfig,
     #[config(default = "SamplingConfig::new()")]pub sampling:SamplingConfig,
     #[config(default = 1.0)]pub pointer_loss_weight:f64,
+    #[config(default = 0.1)]pub evidence_loss_weight:f64,
     #[config(default = 0.1)]pub span_coverage_loss_weight:f64,
     #[config(default = 0.1)]pub tuple_ranking_loss_weight:f64,
     #[config(default = 0.1)]pub alias_loss_weight:f64,
@@ -144,6 +145,11 @@ impl RelationExtractorConfig {
         if self.model!=TRIPLET_MODEL||self.learned_output_policy!=LEARNED_OUTPUT_POLICY||self.mixer_policy!=MIXER_POLICY{return Err(ConfigError::Train("unsupported model identity".into()));}
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
         if self.train.slot_chunk==0||self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
+        for (name,weight) in [("pointer",self.train.pointer_loss_weight),("evidence",self.train.evidence_loss_weight),
+            ("span coverage",self.train.span_coverage_loss_weight),("tuple ranking",self.train.tuple_ranking_loss_weight),
+            ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight),("remasking",self.train.remask_rank_weight)] {
+            if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
+        }
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
         Ok(())
     }

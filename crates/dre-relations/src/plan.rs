@@ -19,7 +19,7 @@ pub struct GoldRelation {pub row:usize,pub document:usize,pub subject:usize,pub 
 pub struct Entity {pub mentions:Vec<TokenSpan>,pub entity_type:Option<usize>,pub confidence:f32}
 impl Entity {pub fn provided(mentions:Vec<TokenSpan>)->Self{Self{mentions,entity_type:None,confidence:1.0}}}
 #[derive(Debug,Clone,Default,PartialEq)]pub struct DocumentEntities {pub entities:Vec<Entity>}
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]pub struct Slot {pub row:usize,pub document:usize}
+#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]pub struct Slot {pub row:usize,pub document:usize,pub logical_id:usize}
 #[derive(Debug,Clone,PartialEq,Eq)]pub enum PlanError {RowCount{expected:usize,found:usize},DocumentCount{row:usize,expected:usize,found:usize},EmptyDocument{row:usize,document:usize}}
 impl fmt::Display for PlanError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"invalid tuple slot plan: {self:?}")}}
 impl std::error::Error for PlanError {}
@@ -35,12 +35,23 @@ impl SlotPlan {
             let mut position=0;let mut slots=Vec::new();let mut row_ranges=Vec::new();
             for (document,(&tokens,&count)) in documents.iter().zip(counts).enumerate(){
                 if tokens==0{return Err(PlanError::EmptyDocument{row,document});}
-                row_ranges.push((position,position+tokens-1));position+=tokens;slots.extend(std::iter::repeat_n(Slot{row,document},count));
+                row_ranges.push((position,position+tokens-1));position+=tokens;slots.extend((0..count).map(|logical_id|Slot{row,document,logical_id}));
             }rows.push(slots);ranges.push(row_ranges);
         }
         Ok(Self{batch:layout.batch(),tokens:layout.tokens(),slots_per_row:rows.iter().map(Vec::len).max().unwrap_or(0),rows,document_ranges:ranges})
     }
     pub fn with_slot_padding(mut self,slots:usize)->Self{assert!(slots>=self.slots_per_row,"padding cannot remove tuple capacity");self.slots_per_row=slots;self}
+    /// Physically reorder complete logical records; IDs and their keyed RNG do not change.
+    pub fn permute_slots(&self,permutations:&[Vec<usize>])->Result<Self,String>{
+        if permutations.len()!=self.batch{return Err("slot permutation row count differs".into());}
+        let mut reordered=self.clone();
+        for (row,indices) in permutations.iter().enumerate(){
+            let mut sorted=indices.clone();sorted.sort_unstable();
+            if sorted!=(0..self.rows[row].len()).collect::<Vec<_>>(){return Err("slot permutation must cover every real logical slot once".into());}
+            reordered.rows[row]=indices.iter().map(|&index|self.rows[row][index]).collect();
+        }
+        Ok(reordered)
+    }
     pub fn batch(&self)->usize{self.batch}pub fn tokens(&self)->usize{self.tokens}pub fn slots_per_row(&self)->usize{self.slots_per_row}
     pub fn rows(&self)->&[Vec<Slot>]{&self.rows}pub fn slot(&self,row:usize,query:usize)->Option<&Slot>{self.rows.get(row)?.get(query)}
     pub fn documents_in_row(&self,row:usize)->usize{self.document_ranges[row].len()}
@@ -70,5 +81,5 @@ pub(crate) fn boolean<const D:usize>(values:Vec<bool>,shape:[usize;D],device:&De
 
 #[cfg(test)]mod tests {
     use super::*;
-    #[test]fn triplet_plan_padding_keeps_documents_separate_cpu(){let device=Device::ndarray();let layout=DocumentLayout::new(vec![vec![2,3],vec![1]],5).unwrap();let plan=SlotPlan::queries(&layout,&[vec![3,2],vec![1]]).unwrap().with_slot_padding(8);assert_eq!(plan.rows()[0].len(),5);assert_eq!(plan.document_range(0,1),(2,4));let tensors=plan.tensors(&device);let outside=tensors.outside_document(0..8).to_data().try_to_vec::<bool>().unwrap();assert_eq!(&outside[..5],&[false,false,true,true,true]);assert_eq!(tensors.slot_valid.to_data().try_to_vec::<f32>().unwrap().iter().sum::<f32>(),6.0);}
+    #[test]fn triplet_plan_padding_keeps_documents_separate_cpu(){let device=Device::ndarray();let layout=DocumentLayout::packed(vec![vec![2,3],vec![1]],5);let plan=SlotPlan::queries(&layout,&[vec![3,2],vec![1]]).unwrap().with_slot_padding(8);assert_eq!(plan.rows()[0].len(),5);assert_eq!(plan.document_range(0,1),(2,4));let tensors=plan.tensors(&device);let outside=tensors.outside_document(0..8).to_data().try_to_vec::<bool>().unwrap();assert_eq!(&outside[..5],&[false,false,true,true,true]);assert_eq!(tensors.slot_valid.to_data().try_to_vec::<f32>().unwrap().iter().sum::<f32>(),6.0);}
 }

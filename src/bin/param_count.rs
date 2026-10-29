@@ -17,57 +17,11 @@ fn row(name: &str, count: usize) {
 }
 
 fn relation_rows(model: &RelationExtractor) {
-    let pairs = &model.pairs;
-    row("pair encoder (mention/entity pooling, pair features)", pairs.num_params());
-    row("baseline head (phase 1)", model.baseline.num_params());
-    row("graph energy (local, pair and soft-rule coefficients)", model.energy.num_params());
-    let denoiser = &model.denoiser;
-    row(
-        "denoiser: evidence value/key projections",
-        denoiser.evidence_source.num_params()
-            + denoiser.evidence_start_key.num_params()
-            + denoiser.evidence_end_key.num_params(),
-    );
-    row(
-        "denoiser: label and mask embeddings",
-        denoiser.relation_labels.num_params()
-            + denoiser.relation_mask.num_params()
-            + denoiser.evidence_start_mask.num_params()
-            + denoiser.evidence_end_mask.num_params(),
-    );
-    row(
-        "denoiser: field projections W_f",
-        denoiser.relation_field.num_params()
-            + denoiser.subject_field.num_params()
-            + denoiser.object_field.num_params()
-            + denoiser.evidence_start_field.num_params()
-            + denoiser.evidence_end_field.num_params(),
-    );
-    row("denoiser: step embedding + query norm", denoiser.step_embedding.num_params() + denoiser.query_norm.num_params());
-    row("denoiser: SparseGlobalAttention1 (early bank, Q/K/V/O)", denoiser.sparse_global_attention_1.num_params());
-    row("denoiser: graph mixer", denoiser.graph.num_params());
-    row("denoiser: SparseGlobalAttention2 (final bank, Q/K/V/O)", denoiser.sparse_global_attention_2.num_params());
-    row(
-        "denoiser: relation and evidence heads",
-        denoiser.head_norm.num_params()
-            + denoiser.relation_head.num_params()
-            + denoiser.evidence_start_query.num_params()
-            + denoiser.evidence_end_query.num_params(),
-    );
-    row("denoiser: joint annotation circuit",denoiser.joint_circuit.num_params());
-    row("denoiser total", denoiser.num_params());
-    let boundary=model.boundary_pair_scorer.num_params();
-    let fact=model.fact_output_decider.num_params();
-    let duplicate=model.duplicate_fact_detector.num_params();
-    let linker=model.same_entity_linker.num_params();
-    row("learned boundary pair scorer",boundary);
-    row("learned fact output decider",fact);
-    row("learned duplicate fact detector",duplicate);
-    row("learned same-entity linker",linker);
-    row("learned mention selection",model.mention_selection.num_params());
-    row("learned output-group selection",model.output_selection.num_params());
-    row("learned output modules total",model.parameter_inventory().learned_output_total);
-    if let Some(head)=&model.mention_head {row("query-independent mention head",head.num_params());}
+    let inventory=model.parameter_inventory();
+    row("whole-triplet denoiser",inventory.denoiser);
+    row("  of which weighted shared-root Codpula",inventory.joint_circuit);
+    row("terminal duplicate detector",inventory.duplicate_fact_detector);
+    row("terminal same-entity linker",inventory.same_entity_linker);
 }
 
 fn main() {
