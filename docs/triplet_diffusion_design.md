@@ -648,12 +648,18 @@ SE_byte, OS_byte, OE_byte. Per-round records include `joint_nll`,
 `known_targets`, `invalid_draws`, `total_draws`, `coverage_loss`,
 `tuple_ranking_loss`, `negative_tuple_complement_loss`, `same_entity_loss`,
 `duplicate_loss`, `evidence_loss`, `executed_query_rows`,
-`feedback_strengths[9]`, `feedback_levels[9]` and
-`draw_probability_roundoff_clamps`. Summary means across physical
-microbatches use actual executed query-row weights, not an unweighted mean
-of differently sized microbatch means.
+`feedback_strengths[9]`, `feedback_levels[9]`, `feedback_field_gates[9]`,
+scalar `feedback_chosen_gate` and `draw_probability_roundoff_clamps`.
+Strength, level and effective gate summaries use actual executed query-row
+weights across physical microbatches, not an unweighted mean of differently
+sized microbatch means.
 
-Step records expose `feedback_offsets[9]` and `repeat_levels[27]` in9×3order.
+Step records expose global `feedback_offsets[9]`, field-major
+`repeat_levels[27]` (9×3), `feedback_field_gates[9]`,
+`feedback_chosen_gate[1]` and `h2_endpoint_prior_strengths[4]` in
+SS/SE/OS/OE order. These global parameters differ from applied per-round
+contextual gate/strength means; contextual MLP weights remain ordinary model
+parameters rather than being dumped individually.
 `seconds` is read after `finish_optimizer` synchronization.
 `cuda_memory.{committed,peak_committed,reserved,peak_reserved}_bytes` comes
 from atomic allocator counters without an additional GPU barrier; host RSS
