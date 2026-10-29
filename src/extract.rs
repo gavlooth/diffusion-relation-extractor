@@ -95,8 +95,9 @@ pub struct Extractor {
 
 /// Shared source-grounded duplicate features for current training and inference.
 /// Token bounds are inclusive; rows are (physical row, logical query, four tokens).
-/// The exact weighted circuit relation marginal is detached input metadata;
-/// duplicate BCE trains its head/source features, not the relation distribution.
+/// The exact weighted circuit relation marginal is detached input metadata.
+/// Feature construction preserves source/hidden attachment; detector callers
+/// detach the completed base so duplicate BCE trains only the detector.
 pub(crate) fn terminal_duplicate_base(source:Tensor<3>,hidden:Tensor<3>,rows:&[(usize,usize,[usize;4])],
     relation_probabilities:Tensor<2>)->Tensor<2> {
     let h=source.dims()[2];let r=relation_probabilities.dims()[1];let device=source.device();
@@ -309,7 +310,7 @@ impl Extractor {
             .ok_or_else(||ExtractError::Output("final fact lost its selected draw".into()))?.tokens))).collect::<Result<Vec<_>,ExtractError>>()?;
         let relation=Tensor::<2>::from_data(TensorData::new(inventory.facts.iter().flat_map(|fact|fact.distribution.iter().copied()).collect::<Vec<_>>(),
             [inventory.facts.len(),self.config.ontology.labels.len()]),&self.device);
-        let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation);
+        let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation).detach();
         let locations=inventory.facts.iter().map(|fact|FactLocation{document:0,subject:fact.subject,object:fact.object,
             relation:fact.relation,document_bytes,source_index:fact.query}).collect::<Vec<_>>();
         let mut tile=Vec::with_capacity(256);let mut links=Vec::new();
