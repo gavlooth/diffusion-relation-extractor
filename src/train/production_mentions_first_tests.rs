@@ -255,7 +255,7 @@ fn pair_rows_case(replay:bool) {
             let schemas=docs.iter().map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
             let domains=crate::schema_domain::relation_domains(&config,&plan,&schemas,&device).unwrap();
             let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,
-                context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
+                context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms,state_schedule:None},&config.schedule(),&config.train.denoiser,
                 config.no_relation_label(),RefinementWindow {first_round:3,end_round:10,spans_only:false},None).unwrap();
             calls+=refinement.rounds.len();
             for (row,&original) in rows.iter().enumerate() {

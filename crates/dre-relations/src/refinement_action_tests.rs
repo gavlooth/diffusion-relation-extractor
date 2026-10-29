@@ -217,7 +217,7 @@ fn terminal_fact_inputs_stay_at_last_active_call_when_another_query_continues_cp
         }).collect::<Vec<_>>();
         let mut call=0;
         f.model.refinement_rollout_window(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,initial.clone(),
-            &f.schedule,None,0,&proposals,&actions,false,RefinementWindow::full(10),None,None,true,
+            &f.schedule,None,0,&proposals,&actions,false,RefinementWindow::full(10),None,None,true,None,
             |_,mut output,_| {
                 if change_stopped_logits&&call>0 {
                     output.relation=output.relation.slice_assign([0..1,0..1,0..3],

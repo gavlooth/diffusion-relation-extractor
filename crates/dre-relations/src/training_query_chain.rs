@@ -26,6 +26,8 @@ pub struct QueryForwardInputs<'a> {
     pub observed:&'a [[Option<crate::pointer::PointerEndpoint>;4]],
     pub proposal_uniforms:&'a [Tensor<3>],
     pub action_uniforms:&'a [Tensor<3>],
+    /// State-circuit evidence schedule; `None` uses the inference schedule (or nothing when the state circuit is off).
+    pub state_schedule:Option<&'a crate::state_circuit::StateSchedule>,
 }
 
 pub struct QueryRefinement {
@@ -106,7 +108,7 @@ impl AnnotationDenoiser {
         if inputs.proposal_uniforms.len()!=window.len() {return Err("proposal uniform calls do not match the query window".into());}
         let rollout=self.refinement_rollout_window(inputs.plan,inputs.pairs,inputs.cache,inputs.slots,inputs.context,inputs.relation_domains,initial_pointers.clone(),
             schedule,None,no_relation,inputs.proposal_uniforms,inputs.action_uniforms,config.detach_between_steps,
-            window,prior,tables,readouts,|_,output,_|output,|_|{});
+            window,prior,tables,readouts,inputs.state_schedule,|_,output,_|output,|_|{});
         Ok(QueryRefinement {rounds:rollout.rounds,initial_pointers,commit:rollout.commit})
     }
 
@@ -674,7 +676,7 @@ mod detached_transition_tests {
         let schedule=DenoiseSchedule {steps:CALLS,eta:0.5,temperature:1.0,slot_chunk:1};
         let config=DenoiserTrainingConfig::new().with_detach_between_steps(detach);
         let uniforms=(0..CALLS).map(|_|Tensor::full([2,2,5],0.37,device)).collect::<Vec<_>>();
-        let inputs=QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &uniforms, action_uniforms: &(&uniforms).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>() };
+        let inputs=QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &uniforms, action_uniforms: &(&uniforms).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>(),state_schedule:None };
         let refinement=model.joint_query_forward(inputs,&schedule,&config,0).unwrap();
         let (floats,integers)=capture(&refinement);
         let mut total=Tensor::<1>::zeros([1],device);

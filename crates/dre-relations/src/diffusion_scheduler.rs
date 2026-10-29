@@ -6,6 +6,7 @@ use crate::pointer::{SourcePointerContext, PointerDenoiseOutput, PointerFeatures
 use crate::denoiser::PointerStepFeatures;
 use crate::commitment::{CommitState, select_commitments, writing_statistics};
 use crate::state::{DenoiseSchedule, EVIDENCE, FIELDS, MASKED_FIELDS, RELATION, SoftState, StepOutput};
+use crate::state_circuit::{StateCircuit,StateReadout,StateSchedule,STATE_FULL_MASK_PROBABILITY,inference_level};
 use crate::joint_circuit::{CircuitCall, CircuitEvidence, EndpointTables, PreparedJointGoldEvents, RelationDomains, CIRCUIT_FIELDS};
 
 /// Half-open global call indices. Span calls leave one relation call available.
@@ -61,6 +62,10 @@ pub struct RefinementRound {
     pub actions:crate::refinement_action::ActionRecord,
     pub forced:Tensor<3,Bool>,
     pub policy_relation:Tensor<3>,
+    /// `[B,Q,1]`: the exact draw was defined; invalid placeholder proposals are never state centers.
+    pub proposal_valid:Tensor<3,Bool>,
+    /// State-circuit soft state this call's denoiser read; `None` when the state circuit is off.
+    pub state:Option<StateReadout>,
 }
 impl RefinementRound {
     pub fn conditional_relation(&self)->&Tensor<3> {self.conditional_relation.as_ref().expect("conditional readouts requested")}
@@ -84,7 +89,8 @@ impl RefinementRound {
             candidates:self.candidates.clone().slice([row..row+1,slots.clone()]),dependence:view(&self.dependence),
             committed:self.committed.clone().slice([row..row+1,slots.clone()]),commit:self.commit.slot_view(row,slots.clone()),
             actions:self.actions.slot_view(row,slots.clone()),forced:self.forced.clone().slice([row..row+1,slots.clone()]),
-            policy_relation:view(&self.policy_relation)}
+            policy_relation:view(&self.policy_relation),proposal_valid:self.proposal_valid.clone().slice([row..row+1,slots.clone()]),
+            state:self.state.as_ref().map(|state|StateReadout {relation:view(&state.relation),tokens:state.tokens.each_ref().map(view)})}
     }
 }
 
@@ -227,7 +233,7 @@ fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,
     }else{advance_committed_state(annotations,pointers,&output,commit,supplied,&feedback_schedule,valid,active,window.spans_only)};
     RefinementRound {output,circuit,supplied:supplied.clone(),commit_evidence,conditional_relation,conditional_tokens,
         annotations,pointers,active:active.clone(),proposals:sample.values,candidates,dependence,committed,commit:commit.clone(),
-        actions,forced,policy_relation:proposal_relation.exp(),loss_denominator:std::sync::OnceLock::new()}
+        actions,forced,policy_relation:proposal_relation.exp(),proposal_valid:sample.valid,state:None,loss_denominator:std::sync::OnceLock::new()}
 }
 
 #[derive(Debug,Clone)]
@@ -266,7 +272,7 @@ impl AnnotationDenoiser {
         no_relation:usize,window:RefinementWindow,uniforms:&[Tensor<3>],action_uniforms:&[Tensor<3>],prior:Option<&[Tensor<2>;2]>,observe:impl FnMut(usize))->ScheduledPointerOutput {
         let initial=initial_pointers.cloned().unwrap_or_else(||PointerState::masked(context));
         self.refinement_rollout_window(plan,pairs,cache,slots,context,domains,initial,schedule,None,no_relation,uniforms,action_uniforms,false,
-            window,prior,None,true,|_,output,_|output,observe)
+            window,prior,None,true,None,|_,output,_|output,observe)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn run_pointer_with_hooks(&self,plan:&SlotPlan,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,
@@ -275,13 +281,13 @@ impl AnnotationDenoiser {
         observe:impl FnMut(usize))->ScheduledPointerOutput {
         let initial=initial_pointers.cloned().unwrap_or_else(||PointerState::masked(context));
         self.refinement_rollout_window(plan,pairs,cache,slots,context,domains,initial,schedule,relation_prior,no_relation,uniforms,action_uniforms,false,
-            RefinementWindow::full(schedule.steps),None,None,true,transform,observe)
+            RefinementWindow::full(schedule.steps),None,None,true,None,transform,observe)
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn refinement_rollout_window(&self,plan:&SlotPlan,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,
         context:&SourcePointerContext,domains:&RelationDomains,initial_pointers:PointerState,schedule:&DenoiseSchedule,relation_prior:Option<&[f32]>,
         no_relation:usize,uniforms:&[Tensor<3>],action_uniforms:&[Tensor<3>],detach_between_steps:bool,window:RefinementWindow,prior:Option<&[Tensor<2>;2]>,
-        tables:Option<&EndpointTables>,readouts:bool,
+        tables:Option<&EndpointTables>,readouts:bool,state_schedule:Option<&StateSchedule>,
         mut transform:impl FnMut(&SoftState,StepOutput,&[usize])->StepOutput,mut observe:impl FnMut(usize))->ScheduledPointerOutput {
         self.check_schedule(schedule);window.validate(schedule.steps);assert_eq!(uniforms.len(),window.len());
         assert_eq!(action_uniforms.len(),window.len());
@@ -303,6 +309,10 @@ impl AnnotationDenoiser {
         // Encoder-only state circuit: potentials once per batch, one soft readout per call.
         let state_potentials=self.state_circuit.as_ref()
             .map(|state|state.potentials(pairs.pairs.clone(),context,domains,&slots.slot_valid));
+        let state_rankings=state_potentials.as_ref().map(StateCircuit::rankings);
+        let full_probability=state_schedule.map_or(STATE_FULL_MASK_PROBABILITY,|schedule|schedule.full_probability);
+        if let Some(levels)=state_schedule.and_then(|schedule|schedule.levels.as_ref()) {assert_eq!(levels.len(),window.len());}
+        let mut previous_sample:Option<CircuitEvidence>=None;
         let mut rounds=Vec::with_capacity(window.len());let mut last:Option<PointerStepOutput>=None;let indices:Vec<_>=(0..b*q).collect();
         let mut active=slots.slot_valid.clone();
         let mut executed=vec![0usize;b*q];
@@ -312,8 +322,26 @@ impl AnnotationDenoiser {
             if !active_host.iter().any(|&value|value>0.5) {break;}
             for (index,&value) in active_host.iter().enumerate() {executed[index]+=usize::from(value>0.5);}
             let execution_timer=device.is_autodiff().then(||crate::refinement_action::ExecutionTimer::start(&device));
-            let soft_state=state_potentials.as_ref().map(|potentials|crate::state_circuit::StateCircuit::read(potentials,
-                &std::array::from_fn(|_|None),&commit.evidence(&supplied,&slots.slot_valid)));
+            let soft_state=state_potentials.as_ref().zip(state_rankings.as_ref()).map(|(potentials,rankings)| {
+                let index=round-window.first_round;
+                let levels=state_schedule.and_then(|schedule|schedule.levels.as_ref()).map(|levels|levels[index].clone())
+                    .unwrap_or_else(||Tensor::full([b,q,CIRCUIT_FIELDS],inference_level(index,window.len(),full_probability),&device));
+                let mut centers=previous_sample.clone().unwrap_or_else(||CircuitEvidence::empty(b,q,&device));
+                if let Some((gold,mode))=state_schedule.and_then(|schedule|schedule.gold.as_ref()) {
+                    let mode=mode.clone().unsqueeze_dim::<3>(2).expand([b,q,CIRCUIT_FIELDS]);
+                    centers=CircuitEvidence {values:centers.values.mask_where(mode.clone(),gold.values.clone()),
+                        known:centers.known.bool_and(mode.clone().bool_not()).bool_or(gold.known.clone().bool_and(mode))};
+                }
+                // S narrows only unresolved fields; supplied and committed values are hard evidence.
+                let visible=commit.evidence(&supplied,&slots.slot_valid);
+                let mut field=0;
+                let allowed=StateCircuit::around(rankings,&centers,&levels,full_probability).map(|allowed| {
+                    let allowed=allowed.expect("every field has a set");let dims=allowed.dims();
+                    let resolved=visible.known.clone().slice([0..b,0..q,field..field+1]).expand(dims);field+=1;
+                    Some(allowed.bool_or(resolved))
+                });
+                StateCircuit::read(potentials,&allowed,&visible)
+            });
             let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,
                 &prepared,soft_state.as_ref());
             if let Some(prior)=prior {for field in 0..4 {
@@ -345,7 +373,13 @@ impl AnnotationDenoiser {
             let mut readout=refinement_transition_features(&annotations,&pointers,output,&mut commit,context,domains,self,tables,&supplied,
                 schedule,no_relation,&slots.slot_valid,&active,&previous_relation,round,&uniforms[round-window.first_round],
                 &action_uniforms[round-window.first_round],detach_between_steps,window,readouts);
+            readout.state=soft_state;
             annotations=readout.annotations.clone();pointers=readout.pointers.clone();last=Some(readout.output.clone());
+            if state_potentials.is_some() {
+                // Next call's centers: this call's exact draw on its candidate fields only.
+                previous_sample=Some(CircuitEvidence {values:readout.proposals.clone().inner(),
+                    known:readout.candidates.clone().inner().bool_and(readout.proposal_valid.clone().inner().expand([b,q,CIRCUIT_FIELDS]))});
+            }
             previous_relation=if device.is_autodiff(){readout.policy_relation.clone().inner().autodiff()}else{readout.policy_relation.clone()};
             if window.spans_only {
                 let finished=readout.actions.owners.iter().enumerate().filter_map(|(index,&owner)|

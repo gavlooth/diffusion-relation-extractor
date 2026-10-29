@@ -464,7 +464,7 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
             .map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
         let domains=crate::schema_domain::relation_domains(config,plan,&schemas,device)?;
         let refinement=model.denoiser.joint_query_forward(QueryForwardInputs {plan,slots:&slots,pairs:&pairs,
-            cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
+            cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms,state_schedule:None},&config.schedule(),&config.train.denoiser,
             config.no_relation_label())?;
         profile::finish(chain_profile,|buffers| {
             for round in &refinement.rounds {

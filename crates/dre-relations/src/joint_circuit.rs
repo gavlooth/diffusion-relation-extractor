@@ -577,6 +577,9 @@ impl CircuitCall {
             document_ranges:context.document_ranges.clone(),none:context.none,
         }
     }
+    /// `[B,Q]` query layout of this call.
+    pub fn layout(&self) -> [usize; 2] { let (batch, queries, _) = self.shape(); [batch, queries] }
+    pub fn device(&self) -> Device { self.initial.device() }
     fn shape(&self) -> (usize, usize, usize) {
         let [batch, queries, states] = self.initial.dims();
         (batch, queries, states)

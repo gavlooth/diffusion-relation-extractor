@@ -70,24 +70,50 @@ impl StateCircuit {
         StateReadout { relation, tokens }
     }
 
-    /// Training corruption (PLAN §0.7 step 3): S around each known gold value, ranked by
-    /// this circuit's own detached full-support prior. Inference shrinks S around a sampled
-    /// value with the same kernel, so both see the same distribution of S given a center.
-    /// `uniforms: [B,Q,5]` come from the replayable state-corruption stream.
-    pub fn corrupt(potentials: &CircuitCall, gold: &CircuitEvidence, uniforms: &Tensor<3>,
-        full_probability: f64) -> [Option<Tensor<3, Bool>>; CIRCUIT_FIELDS] {
-        let [batch, queries, fields] = uniforms.dims();
-        assert_eq!(fields, CIRCUIT_FIELDS);
-        let empty = CircuitEvidence::empty(batch, queries, &uniforms.device());
+    /// Detached full-support prior log marginals, the distractor ranking for every call of a batch.
+    pub fn rankings(potentials: &CircuitCall) -> [Tensor<3>; CIRCUIT_FIELDS] {
+        let [batch, queries] = potentials.layout();
+        let empty = CircuitEvidence::empty(batch, queries, &potentials.device());
         let (relation, tokens) = potentials.prepared_decisions(&empty).conditional_log_marginals(false);
-        let rankings = [relation, tokens[0].clone(), tokens[1].clone(), tokens[2].clone(), tokens[3].clone()];
+        [relation, tokens[0].clone(), tokens[1].clone(), tokens[2].clone(), tokens[3].clone()].map(|ranking| ranking.inner())
+    }
+
+    /// S around known centers (PLAN §0.7 steps 3 and 5): gold in training, the previous
+    /// sample in both training and inference, one kernel for both. `levels: [B,Q,5]`.
+    pub fn around(rankings: &[Tensor<3>; CIRCUIT_FIELDS], centers: &CircuitEvidence, levels: &Tensor<3>,
+        full_probability: f64) -> [Option<Tensor<3, Bool>>; CIRCUIT_FIELDS] {
+        let [batch, queries, fields] = levels.dims();
+        assert_eq!(fields, CIRCUIT_FIELDS);
         std::array::from_fn(|field| {
             let column = [0..batch, 0..queries, field..field + 1];
-            Some(allowed_around(&gold.values.clone().inner().slice(column.clone()), &gold.known.clone().inner().slice(column.clone()),
-                rankings[field].clone().inner(), uniforms.clone().inner().slice(column), full_probability))
+            Some(allowed_around(&centers.values.clone().inner().slice(column.clone()), &centers.known.clone().inner().slice(column.clone()),
+                rankings[field].clone(), levels.clone().inner().slice(column), full_probability))
         })
     }
 }
+
+/// Engineering default for the full-mask probability p; tuned in step 7, not measured.
+pub const STATE_FULL_MASK_PROBABILITY: f64 = 0.25;
+
+/// Deterministic inference level for call `index` of a `calls`-call window: the first call
+/// is fully masked; later calls shrink geometrically (`t = 1 - index/(calls-1)`) to a
+/// singleton around the previous sample at the last call. A learned controller replaces it (step 6).
+pub fn inference_level(index: usize, calls: usize, full_probability: f64) -> f32 {
+    if index == 0 { return 0.0; }
+    let level = 1.0 - index as f64 / (calls - 1).max(1) as f64;
+    (full_probability + (1.0 - full_probability) * level) as f32
+}
+
+/// How S evolves across one rollout. `levels` (training) holds one `[B,Q,5]` variate per call
+/// from the replayable state stream; `None` selects `inference_level`. Queries whose `gold.1`
+/// is true center on `gold.0` where it is known; all others center on the previous call's sample.
+#[derive(Debug, Clone)]
+pub struct StateSchedule {
+    pub levels: Option<Vec<Tensor<3>>>,
+    pub gold: Option<(CircuitEvidence, Tensor<2, Bool>)>,
+    pub full_probability: f64,
+}
+
 
 /// Allowed set around `center: [B,Q,1]`: the center plus the `k` legal values with the
 /// highest `ranking: [B,Q,V]` (`-∞` = illegal); ties at the k-th score enter together.
@@ -253,7 +279,7 @@ mod tests {
             vec![true, true, true, true, true, true, false, true, true, true, true, true, true, true, true,
                 false, false, false, false, false], 2, 2, device);
         let mut uniforms = vec![0.6f32; 20]; uniforms[2] = 0.1; uniforms[4] = 0.25;
-        let allowed = StateCircuit::corrupt(&call, &gold, &float(uniforms, [2, 2, 5], device), 0.25);
+        let allowed = StateCircuit::around(&StateCircuit::rankings(&call), &gold, &float(uniforms, [2, 2, 5], device), 0.25);
         let values = gold.values.to_data().try_to_vec_as::<i64>().unwrap();
         let known = bools(&gold.known);
         let outside = bools(&f.context.outside);
@@ -276,6 +302,13 @@ mod tests {
         assert!(host(&state.relation)[2].is_finite());
     }
 
+    #[test]
+    fn state_inference_schedule_starts_fully_masked_and_ends_at_a_singleton() {
+        assert_eq!(inference_level(0, 10, 0.25), 0.0);
+        assert!(inference_level(0, 10, 0.25) < 0.25, "call 0 is the full-mask branch");
+        assert!((inference_level(9, 10, 0.25) - 0.25).abs() < 1e-7, "t = 0 at the last call");
+        assert!(inference_level(1, 10, 0.25) > inference_level(5, 10, 0.25));
+    }
     #[test]
     fn state_corruption_keeps_center_and_follows_the_geometric_size_schedule_cpu() {
         allowed_around_case(&Device::ndarray());

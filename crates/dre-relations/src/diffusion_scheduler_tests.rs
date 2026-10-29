@@ -190,7 +190,7 @@ fn cached_rollout_run(device:&Device,optimized:bool,spans_only:bool)->CachedRun 
     let before=burn::backend::autodiff::profile::registration_counts().0;
     let rounds=if optimized {
         let inputs=QueryForwardInputs {plan:&f.plan,slots:&f.slots,pairs:&f.pairs,cache:&f.cache,
-            context:&f.context,relation_domains:&domains,observed:&observed,proposal_uniforms:&draws,action_uniforms:&action_draws};
+            context:&f.context,relation_domains:&domains,observed:&observed,proposal_uniforms:&draws,action_uniforms:&action_draws,state_schedule:None};
         let config=DenoiserTrainingConfig::new().with_detach_between_steps(true);
         if spans_only {f.model.joint_query_forward_window(inputs,&f.schedule,&config,0,window,None).unwrap().rounds}
         else{f.model.joint_query_forward_supplied_window(inputs,&f.schedule,&config,0,window,None,None).unwrap().rounds}
@@ -365,4 +365,57 @@ fn state_circuit_rollout_trains_the_state_circuit_through_denoiser_outputs_cpu()
     assert!(nonzero(host(&state.relation_prior.weight.val().grad(&gradients).unwrap())));
     assert!(nonzero(host(&state.endpoint_queries[0].weight.val().grad(&gradients).unwrap())));
     assert!(nonzero(host(&state.circuit.transition_logits.val().grad(&gradients).unwrap())));
+}
+
+fn log_at(log:&Tensor<3>,query:usize,value:i64)->f32 {let width=log.dims()[2];host(log)[query*width+value as usize]}
+
+/// Inference: call 0 is fully masked; each later call narrows S around the previous exact draw,
+/// reaching a singleton at the last call, so the state there is that draw's value.
+#[test]
+fn state_circuit_inference_narrows_s_around_the_previous_draw_cpu() {
+    let device=Device::ndarray();let f=fixture_with_state(&device,Some(2));
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let episode=f.model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,None,&f.schedule,0,
+        RefinementWindow::full(10),&uniforms(&device,10),&action_uniforms(&device,10),None,|_|{});
+    assert_eq!(episode.rounds.len(),10,"deferred actions keep every query refining");
+    let first=episode.rounds[0].state.as_ref().unwrap();
+    assert!(host(&first.relation)[0..3].iter().all(|value|value.is_finite()),"call 0 keeps every legal relation");
+    let (previous,last)=(&episode.rounds[8],&episode.rounds[9]);
+    let state=last.state.as_ref().unwrap();
+    let proposals=ints(&previous.proposals);
+    let centered=host(&previous.proposal_valid.clone().float());
+    let candidates=previous.candidates.to_data().try_to_vec_as::<bool>().unwrap();
+    for query in 0..2 {
+        if centered[query]<0.5 {continue;}
+        for field in 0..5 {
+            if !candidates[query*5+field] {continue;}
+            let log=if field==0 {&state.relation}else{&state.tokens[field-1]};
+            assert!(log_at(log,query,proposals[query*5+field]).abs()<1e-5,"query {query}, field {field} is a singleton at its draw");
+        }
+    }
+}
+
+/// Training gold mode: gold-centered queries read S around gold, not around their own draws.
+#[test]
+fn state_circuit_gold_mode_centers_s_on_gold_cpu() {
+    let device=Device::ndarray();let f=fixture_with_state(&device,Some(2));
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let gold=CircuitEvidence::from_host(vec![2,0,0,0,0, 1,0,0,0,0, 0,0,0,0,0, 0,0,0,0,0],
+        (0..20).map(|index|index%5==0&&index<10).collect(),2,2,&device);
+    let mode=Tensor::<2,Bool>::from_data(TensorData::new(vec![true,false,false,false],[2,2]),&device);
+    // Level p is t=0: a singleton around each center on every call.
+    let schedule=crate::state_circuit::StateSchedule {levels:Some((0..3).map(|_|Tensor::full([2,2,5],0.25,&device)).collect()),
+        gold:Some((gold,mode)),full_probability:0.25};
+    let window=RefinementWindow {first_round:0,end_round:3,spans_only:false};
+    let episode=f.model.refinement_rollout_window(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,&domains,PointerState::masked(&f.context),
+        &f.schedule,None,0,&uniforms(&device,3),&action_uniforms(&device,3),false,window,None,None,true,Some(&schedule),
+        |_,output,_|output,|_|{});
+    for round in &episode.rounds {
+        let state=round.state.as_ref().unwrap();
+        assert!(log_at(&state.relation,0,2).abs()<1e-5,"gold-mode query 0 reads its gold relation");
+    }
+    // Query 1 is sample-centered: call 0 has no previous draw, so its relation stays fully masked.
+    assert!(host(&episode.rounds[0].state.as_ref().unwrap().relation)[3..6].iter().all(|value|value.is_finite()));
+    let draw=ints(&episode.rounds[0].proposals)[5];
+    assert!(log_at(&episode.rounds[1].state.as_ref().unwrap().relation,1,draw).abs()<1e-5,"query 1 centers on its own draw");
 }

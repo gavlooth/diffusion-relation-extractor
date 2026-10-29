@@ -226,7 +226,7 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,modes:Modes,batched:bool,devi
             let pairs=if mode==Mode::Source {model.source_pairs(&plan)}else{pool.forward(final_source.clone(),&slots)};
             let observed=observed(&plan,&context,mode);
             let draws=uniforms(&plan,device);
-            let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>() },&schedule,&config,0).unwrap();
+            let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>(),state_schedule:None },&schedule,&config,0).unwrap();
             forwards+=1;
             let full_targets=targets(&plan,mode);
             let mut descriptors=Vec::new();let mut rngs=Vec::new();
@@ -264,7 +264,7 @@ fn run(model:&AnnotationDenoiser,pool:&PairEncoder,modes:Modes,batched:bool,devi
             let pairs=if mode==Mode::Source {model.source_pairs(&plan)}else{pool.forward(final_row,&slots)};
             let observed=observed(&plan,&context,mode);
             let draws=uniforms(&plan,device);
-            let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>() },&schedule,&config,0).unwrap();
+            let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observed, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>(),state_schedule:None },&schedule,&config,0).unwrap();
             forwards+=1;
             let selected=targets(&plan,mode).slot_view(0,0..plan.slot_count());
             let (loss,values,snapshots,next)=document_loss(model,refinement,&context,&selected,mode,row,document,first,last,&schedule);
@@ -345,7 +345,7 @@ fn source_chunk_snapshot(model:&AnnotationDenoiser,chunk:usize,device:&Device)->
     let schedule=DenoiseSchedule {steps:DIAGNOSTIC_STEPS,eta:0.5,temperature:0.8,slot_chunk:chunk};
     let config=DenoiserTrainingConfig::new().with_detach_between_steps(false);
     let draws=uniforms(&plan,device);
-    let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observations, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>() },&schedule,&config,0).unwrap();
+    let refinement=model.joint_query_forward(QueryForwardInputs { plan: &plan, slots: &slots, pairs: &pairs, cache: &cache, context: &context, relation_domains: &crate::joint_circuit::RelationDomains::all(&plan,3,0,device), observed: &observations, proposal_uniforms: &draws, action_uniforms: &(&draws).iter().map(|draw|draw.clone().slice([0..draw.dims()[0],0..draw.dims()[1],0..2])).collect::<Vec<_>>(),state_schedule:None },&schedule,&config,0).unwrap();
     assert_eq!(refinement.rounds.len(),DIAGNOSTIC_STEPS);
     let forward=capture(&refinement.slot_view(0,0..65),&context.slot_view(0,0..65),0,0,2);
     let targets=targets(&plan,Mode::Source);

@@ -116,7 +116,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     let uniforms=refinement_rng::proposal_uniforms(examples,&documents,&source_plan,None,rng_seed,step,occurrence_offset,0,horizon-1,None,device);
     let action_uniforms=refinement_rng::action_uniforms(examples,&documents,&source_plan,None,rng_seed,step,occurrence_offset,0,horizon-1,None,device);
     let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&source_plan,slots:&slots,pairs:&pairs,
-        cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
+        cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms,state_schedule:None},&config.schedule(),&config.train.denoiser,
         config.no_relation_label(),RefinementWindow {first_round:0,end_round:horizon-1,spans_only:true},Some(&priors))?;
     check_rollout(&refinement,step,"spans")?;
     action_records.extend(refinement.rounds.iter().map(|round|round.actions.clone()));
@@ -278,7 +278,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         for document in &documents {*overhead_seconds.entry((rows[document.row],document.document)).or_default()+=document_seconds;}
         let targets=pair_targets(config,examples,&documents,&plan,&supplied,&mut result);
         let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,
-            context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
+            context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms,state_schedule:None},&config.schedule(),&config.train.denoiser,
             config.no_relation_label(),RefinementWindow {first_round,end_round:horizon,spans_only:false},None)?;
         let return_documents=documents.iter().collect::<Vec<_>>();
         for ((row,document),value) in source_trajectory_returns(config,examples,&return_documents,&plan,&context,&observed,&refinement.commit) {
