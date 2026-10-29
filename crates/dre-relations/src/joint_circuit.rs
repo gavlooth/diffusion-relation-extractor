@@ -1315,7 +1315,10 @@ mod tests {
         for endpoint in &mut model.endpoints {
             endpoint.weight = Param::from_tensor(tensor(&[1.0, 0.0], [2, 1], device));
         }
-        let context = packed_numerical_context(device);
+        let mut context = packed_numerical_context(device);
+        // `values` is a concatenation intermediate whose adjoint is consumed by
+        // backward. Make the tested source coordinates retained gradient leaves.
+        context.values = context.values.detach().require_grad();
         let relation = tensor(&neural, [1, 1, 2], device);
         let tokens = std::array::from_fn(|_| tensor(&[0.0, 0.0, 0.0, f64::NEG_INFINITY], [1, 1, 4], device));
         let empty = CircuitEvidence::empty(1, 1, device);
@@ -1338,6 +1341,8 @@ mod tests {
             .zip([probability, -probability]) { close(actual, expected, 2e-5); }
         close(host(&model.endpoints[0].weight.val().grad(&gradients).unwrap())[0], -probability, 2e-5);
         let source = host(&context.values.grad(&gradients).unwrap());
+        close(source[0], probability, 2e-5);
+        close(source[2], -probability, 2e-5);
         assert_eq!(&source[4..6], &[0.0, 0.0], "foreign packed content has no local-normalizer adjoint");
     }
     fn raw_combination_support_case(device:&Device) {
