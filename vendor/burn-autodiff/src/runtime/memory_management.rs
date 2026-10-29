@@ -4,7 +4,7 @@ use crate::{
     graph::Parent,
     tensor::NodeRefCount,
 };
-use alloc::{borrow::ToOwned, vec::Vec};
+use alloc::vec::Vec;
 
 use burn_std::sync::Arc;
 
@@ -17,7 +17,7 @@ pub struct GraphMemoryManagement {
     statuses: HashMap<NodeId, NodeMemoryStatus>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum NodeMemoryStatus {
     Useful,
     Unavailable,
@@ -25,6 +25,11 @@ enum NodeMemoryStatus {
 }
 
 impl GraphMemoryManagement {
+    #[cfg(feature = "std")]
+    pub(crate) fn counts(&self) -> (usize, usize, usize) {
+        (self.nodes.len(), self.leaves.len(), self.statuses.len())
+    }
+
     pub fn extend(&mut self, other: Self) {
         self.nodes.extend(other.nodes);
         self.leaves.extend(other.leaves);
@@ -56,14 +61,14 @@ impl GraphMemoryManagement {
     /// This function goes into three steps, which must happen for all leaves
     /// before going into the next step. Then it deletes what can be safely deleted
     pub(crate) fn free_unavailable_nodes(&mut self, mut on_free_graph: impl FnMut(&NodeId)) {
-        let leaves = self.leaves.clone();
+        let leaves = mem::take(&mut self.leaves);
         let mut new_leaves = HashSet::new();
         let mut deletables = Vec::new();
 
         // When consuming nodes with a backward pass, some other backward passes become
         // unavailable because some of their parents have been consumed. They are
         // identified here.
-        for leaf in leaves.clone() {
+        for &leaf in &leaves {
             self.unavailable_propagation(leaf);
         }
 
@@ -71,14 +76,14 @@ impl GraphMemoryManagement {
         // available node with a tensor reference exist in their descendance.
         // But some may seem useless from some leaf but be useful from another one,
         // hence the need to iterate on all leaves.
-        self.useful_propagation(leaves.clone());
+        self.useful_propagation(leaves.iter().copied());
 
         // New leaves are the roots of a useful backward sub-tree.
         // Deletables are everything not marked as useful.
         self.identify_leaves_and_deletables(leaves, &mut new_leaves, &mut deletables);
 
         // Replace leaves by the new ones and delete everything not useful anymore
-        mem::swap(&mut self.leaves, &mut new_leaves);
+        self.leaves = new_leaves;
 
         self.clear_unused_roots(&mut deletables);
 
@@ -111,119 +116,100 @@ impl GraphMemoryManagement {
                 Some(NodeMemoryStatus::Useful)
             );
 
-            // Check if parents are either empty or absent from self.nodes
-            let parents_absent = parents.iter().all(|p| !self.nodes.contains_key(&p.id));
-
-            if !is_useful && Arc::strong_count(id) == 1 && parents_absent {
+            if is_useful || Arc::strong_count(id) != 1 {
+                continue;
+            }
+            // Only unreferenced, non-useful nodes can be unused roots.
+            if parents.iter().all(|p| !self.nodes.contains_key(&p.id)) {
                 to_delete.push(*id.as_ref())
             }
         }
     }
 
     fn unavailable_propagation(&mut self, node_id: NodeId) -> NodeMemoryStatus {
-        // If already visited
-        if let Some(status) = self.statuses.get(&node_id) {
-            return status.clone();
-        }
-
-        match self.nodes.get(&node_id).cloned() {
-            // If node exists and any of its parents is unavailable, it is unavailable as well
-            // If node exists but the parents vec is empty, it is a tensor that never had parents;
-            //  the status remains unknown
-            Some(parents) => {
-                let mut node_status = NodeMemoryStatus::Unknown;
-                for parent in parents {
-                    // Consuming a leaf's no-op step must not invalidate another branch,
-                    // including when the leaf's tensor handle has already been dropped.
-                    if parent.is_leaf && !self.nodes.contains_key(&parent.id) {
-                        continue;
-                    }
-                    let parent_status = self.unavailable_propagation(parent.id);
-                    if let NodeMemoryStatus::Unavailable = parent_status {
-                        node_status = NodeMemoryStatus::Unavailable;
-                    }
-                }
-                self.statuses.insert(node_id, node_status.clone());
-                node_status
-            }
-            // If node does not exist, it was
-            // deleted, so this and all its descendants are unavailable
-            None => {
-                self.statuses.insert(node_id, NodeMemoryStatus::Unavailable);
-                NodeMemoryStatus::Unavailable
-            }
-        }
+        Self::propagate_unavailable(&self.nodes, &mut self.statuses, node_id)
     }
 
-    fn useful_propagation(&mut self, leaves: HashSet<NodeId>) {
-        // Accumulate visited nodes
-        let mut explored = HashSet::new();
-        let mut tagged_useful = HashSet::new();
+    fn propagate_unavailable(
+        nodes: &HashMap<NodeRefCount, Vec<Parent>>,
+        statuses: &mut HashMap<NodeId, NodeMemoryStatus>,
+        node_id: NodeId,
+    ) -> NodeMemoryStatus {
+        if let Some(&status) = statuses.get(&node_id) {
+            return status;
+        }
 
-        // Queue of nodes to visit
-        let mut to_tag_useful = PopNodeSet::default();
-        let mut to_explore = PopNodeSet::new(leaves);
-
-        // Utility function to iterate over a node's parents
-        let parents = |node_id| {
-            self.nodes
-                .get(&node_id)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|parent| !parent.is_leaf || self.nodes.contains_key(&parent.id))
-                .map(|parent| parent.id)
-        };
-
-        loop {
-            // Pop a node id, greedily looking at tag_useful ones first
-            let (node_id, status) = match to_tag_useful.pop() {
-                Some(node_id) => (node_id, NodeMemoryStatus::Useful),
-                None => match to_explore.pop() {
-                    Some(node_id) => {
-                        let node_status = self
-                            .statuses
-                            .get(&node_id)
-                            .expect("All nodes should have received a status during unavailable_propagation")
-                            .to_owned();
-
-                        if let NodeMemoryStatus::Unknown = node_status {
-                            match self.is_referenced(node_id) {
-                                true => (node_id, NodeMemoryStatus::Useful),
-                                false => (node_id, NodeMemoryStatus::Unknown),
-                            }
-                        } else {
-                            (node_id, node_status)
-                        }
+        // The graph metadata is immutable throughout classification. Borrow parent
+        // slices across recursion instead of allocating a copy for every node.
+        let mut status = NodeMemoryStatus::Unknown;
+        match nodes.get(&node_id) {
+            Some(parents) => {
+                for parent in parents {
+                    if parent.is_leaf && !nodes.contains_key(&parent.id) {
+                        continue;
                     }
-                    None => {
-                        // There are no nodes in the queues anymore
-                        break;
-                    }
-                },
-            };
-
-            match status {
-                NodeMemoryStatus::Useful => {
-                    tagged_useful.insert(node_id);
-                    for parent in parents(node_id) {
-                        // The node can be explored, as long as it's not already tagged useful
-                        if !(tagged_useful.contains(&parent) || to_tag_useful.contains(&parent)) {
-                            to_tag_useful.insert(parent);
-                        }
-                    }
-                }
-                _ => {
-                    explored.insert(node_id);
-                    for parent in parents(node_id) {
-                        if !(explored.contains(&parent) || to_explore.contains(&parent)) {
-                            to_explore.insert(parent);
-                        }
+                    if Self::propagate_unavailable(nodes, statuses, parent.id)
+                        == NodeMemoryStatus::Unavailable
+                    {
+                        status = NodeMemoryStatus::Unavailable;
                     }
                 }
             }
+            None => status = NodeMemoryStatus::Unavailable,
+        }
+        statuses.insert(node_id, status);
+        status
+    }
 
-            self.statuses.insert(node_id, status);
+    fn useful_propagation(&mut self, leaves: impl IntoIterator<Item = NodeId>) {
+        let mut to_explore: Vec<_> = leaves.into_iter().collect();
+        let mut explored: HashSet<_> = to_explore.iter().copied().collect();
+        let mut to_tag_useful = Vec::new();
+
+        loop {
+            if let Some(node_id) = to_tag_useful.pop() {
+                if let Some(parents) = self.nodes.get(&node_id) {
+                    for parent in parents {
+                        if parent.is_leaf && !self.nodes.contains_key(&parent.id) {
+                            continue;
+                        }
+                        let status = self.statuses.get_mut(&parent.id).expect(
+                            "All nodes should have received an availability status",
+                        );
+                        // Mark when enqueuing: Useful is also the queue's membership
+                        // bit, so a shared ancestor is queued and propagated once.
+                        if *status != NodeMemoryStatus::Useful {
+                            *status = NodeMemoryStatus::Useful;
+                            to_tag_useful.push(parent.id);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let Some(node_id) = to_explore.pop() else { break; };
+            let status = *self.statuses.get(&node_id).expect(
+                "All nodes should have received an availability status",
+            );
+            if status == NodeMemoryStatus::Useful {
+                // Its ancestors were already tagged by the priority queue.
+                continue;
+            }
+            if status == NodeMemoryStatus::Unknown && self.is_referenced(node_id) {
+                self.statuses.insert(node_id, NodeMemoryStatus::Useful);
+                to_tag_useful.push(node_id);
+                continue;
+            }
+
+            if let Some(parents) = self.nodes.get(&node_id) {
+                for parent in parents {
+                    if (!parent.is_leaf || self.nodes.contains_key(&parent.id))
+                        && explored.insert(parent.id)
+                    {
+                        to_explore.push(parent.id);
+                    }
+                }
+            }
         }
     }
 
@@ -280,6 +266,7 @@ impl GraphMemoryManagement {
     }
 }
 
+#[cfg(test)]
 /// Set with an insertion stack for amortized constant-time popping.
 #[derive(Default)]
 struct PopNodeSet {
@@ -287,6 +274,7 @@ struct PopNodeSet {
     pending: Vec<NodeId>,
 }
 
+#[cfg(test)]
 impl PopNodeSet {
     fn new(hash_set: HashSet<NodeId>) -> Self {
         let pending = hash_set.iter().copied().collect();
@@ -312,6 +300,10 @@ impl PopNodeSet {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "memory_management_regressions.rs"]
+mod regressions;
 
 #[cfg(test)]
 mod tests {
