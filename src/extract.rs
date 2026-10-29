@@ -1,7 +1,9 @@
 //! Source-anchored whole-triplet extraction.
 //!
-//! Encode immutable source bytes once, execute ten complete-triplet rounds, and
-//! project one final joint draw. Entities exist only after tuple decisions; there
+//! Encode immutable source bytes once, execute ten continuous-evidence rounds,
+//! and use each slot's first valid final-round draw in M16 stratum order, never best-of-M.
+//! The assembled output is not claimed to be one sampled joint document assignment.
+//! Entities exist only after tuple decisions; there
 //! is no mention bank, entity cap, ordered-pair expansion or relation-only phase.
 //! Alias grouping and duplicate scoring operate on final endpoints in bounded
 //! neural tiles and cannot rewrite the exact bytes selected by a relation.
@@ -9,7 +11,7 @@ use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
 use burn::prelude::*;
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
-use dre_relations::triplet::{TripletCandidate,TripletValue};
+use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletRound,TRIPLET_ROUNDS};
 use dre_relations::same_entity::{LinkBatch,LinkMention,link_groups};
 use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry};
@@ -93,10 +95,13 @@ pub struct Extractor {
 
 /// Shared source-grounded duplicate features for current training and inference.
 /// Token bounds are inclusive; rows are (physical row, logical query, four tokens).
+/// The exact weighted circuit relation marginal is detached input metadata;
+/// duplicate BCE trains its head/source features, not the relation distribution.
 pub(crate) fn terminal_duplicate_base(source:Tensor<3>,hidden:Tensor<3>,rows:&[(usize,usize,[usize;4])],
     relation_probabilities:Tensor<2>)->Tensor<2> {
     let h=source.dims()[2];let r=relation_probabilities.dims()[1];let device=source.device();
     assert_eq!(relation_probabilities.dims()[0],rows.len());
+    let relation_probabilities=relation_probabilities.detach();
     if rows.is_empty(){return Tensor::zeros([0,3*h+r],&device);}
     let mut features=Vec::with_capacity(rows.len());
     for (index,&(row,query,tokens)) in rows.iter().enumerate() {
@@ -164,21 +169,22 @@ impl Extractor {
         let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
         let mut terminal=None;
         for round in 0..TRIPLET_ROUNDS {
-            let remasked=episode.hard_visible.iter().filter(|visible|!**visible).count();
             let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
             let feedback=self.model.denoiser.advance(&frame,&context,&mut episode,self.config.train.sampling_seed,round).map_err(ExtractError::Output)?;
             let check=StepCheck{step:round+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                 input_ids_unchanged:input_ids.to_data().iter::<i32>().map(|id|id as u32).eq(frozen_ids.iter().copied())&&tokenized.ids()==frozen_ids.as_slice()};
             if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:round+1,check});}
             step_checks.push(check);refinement.executed_round_sum+=q as u64;
-            refinement.rounds.push(RoundStatistics{round:round+1,executed_slots:q as u64,remasked_slots:remasked as u64,
-                invalid_draws:feedback.invalid_draws as u64,total_draws:feedback.total_draws as u64});
+            refinement.rounds.push(RoundStatistics{round:round+1,executed_slots:q as u64,
+                invalid_draws:feedback.invalid_draws as u64,total_draws:feedback.total_draws as u64,
+                probability_clamps:feedback.probability_clamps as u64});
             if self.record_round_readouts {readouts.push(round_readout(round+1,&episode.chosen,&self.config.ontology.labels));}
             terminal=Some(frame);
         }
         let frame=terminal.expect("ten rounds");
         let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
-        let relation=relation.exp().to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;
+        let (relation,marginal_clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?)?;
+        refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=marginal_clamps;
         let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&episode.chosen,self.config.no_relation_label());
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
@@ -300,7 +306,7 @@ impl Extractor {
         inventory:&Inventory,groups:&[usize],document_bytes:usize)->Result<Vec<(usize,usize,f32)>,ExtractError>{
         if inventory.facts.len()<2{return Ok(Vec::new());}
         let rows=inventory.facts.iter().map(|fact|Ok((0,fact.query,chosen[fact.query]
-            .ok_or_else(||ExtractError::Output("final fact lost its joint draw".into()))?.tokens))).collect::<Result<Vec<_>,ExtractError>>()?;
+            .ok_or_else(||ExtractError::Output("final fact lost its selected draw".into()))?.tokens))).collect::<Result<Vec<_>,ExtractError>>()?;
         let relation=Tensor::<2>::from_data(TensorData::new(inventory.facts.iter().flat_map(|fact|fact.distribution.iter().copied()).collect::<Vec<_>>(),
             [inventory.facts.len(),self.config.ontology.labels.len()]),&self.device);
         let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation);
@@ -364,4 +370,16 @@ fn checked_probabilities(values:&[f32])->Result<(),ExtractError>{
     if values.iter().any(|p|!p.is_finite()||!(0.0..=1.0).contains(p)) {
         return Err(ExtractError::Output("nonfinite or out-of-domain learned terminal probability".into()));
     }Ok(())
+}
+
+/// Preserve the circuit readout exactly except for counted roundoff excursions
+/// outside probability bounds. This is not a distribution renormalizer.
+fn bounded_probability_readout(mut values:Vec<f32>)->Result<(Vec<f32>,u64),ExtractError>{
+    let mut clamps=0;
+    for value in &mut values {
+        let (bounded,clamped)=probability_with_roundoff(f64::from(*value))
+            .map_err(|error|ExtractError::Output(format!("circuit marginal probability: {error}")))?;
+        *value=bounded as f32;clamps+=u64::from(clamped);
+    }
+    Ok((values,clamps))
 }

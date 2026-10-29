@@ -247,7 +247,7 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_cpu(){
         inference.advance(&frame,&context,&mut episode,29,round).unwrap();
         if round+1==TRIPLET_ROUNDS {
             let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
-            let distribution=relation.exp().to_data().try_to_vec::<f32>().unwrap();
+            let (distribution,_)=bounded_probability_readout(relation.exp().to_data().try_to_vec::<f32>().unwrap()).unwrap();
             let (start,end)=inference.evidence_for_candidates(&cache,&context,&frame,&episode.chosen,0);
             final_readout=Some((distribution,start.argmax(2).to_data().try_to_vec_as::<i32>().unwrap(),
                 end.argmax(2).to_data().try_to_vec_as::<i32>().unwrap()));
@@ -285,4 +285,55 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_cpu(){
     assert_eq!(reports.iter().filter(|report|report.emitted).count(),output.relations.len());
     assert!(output.source_text_unchanged);verify_grounding(&output,&source_text).unwrap();
     assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
+}
+
+#[test]
+fn terminal_duplicate_features_share_exact_order_and_detached_relation_contract_cpu(){
+    let device=Device::ndarray().autodiff();
+    let source=Tensor::<3>::from_data(TensorData::new(vec![1.0f32,2.0,3.0,4.0,5.0,6.0],[1,3,2]),&device).require_grad();
+    let hidden=Tensor::<3>::from_data(TensorData::new(vec![7.0f32,8.0],[1,1,2]),&device).require_grad();
+    let relation=Tensor::<2>::from_floats([[0.2,0.3,0.5]],&device).require_grad();
+    let base=terminal_duplicate_base(source.clone(),hidden.clone(),&[(0,0,[0,1,1,2])],relation.clone());
+    assert_eq!(base.clone().inner().to_data().try_to_vec::<f32>().unwrap(),vec![7.0,8.0,2.0,3.0,4.0,5.0,0.2,0.3,0.5]);
+    let gradients=base.sum().backward();
+    assert!(relation.grad(&gradients).is_none(),"duplicate supervision must not train the circuit relation marginal");
+    assert!(source.grad(&gradients).unwrap().to_data().try_to_vec::<f32>().unwrap().iter().any(|&value|value!=0.0));
+    assert!(hidden.grad(&gradients).unwrap().to_data().try_to_vec::<f32>().unwrap().iter().all(|&value|value==1.0));
+}
+
+#[test]
+fn continuous_round_diagnostics_aggregate_without_obsolete_hard_views_cpu(){
+    let one=RefinementDiagnostics{slots:2,executed_round_sum:20,
+        rounds:vec![RoundStatistics{round:1,executed_slots:2,invalid_draws:3,total_draws:32,probability_clamps:5}]};
+    let mut total=one.clone();total.add(&one);
+    let report=total.report();
+    assert_eq!(report["slots"],4);
+    assert_eq!(report["mean_executed_rounds"],10.0);
+    assert_eq!(report["rounds"][0]["executed_slots"],4);
+    assert_eq!(report["rounds"][0]["invalid_draws"],6);
+    assert_eq!(report["rounds"][0]["total_draws"],64);
+    assert_eq!(report["rounds"][0]["probability_clamps"],10);
+    assert_eq!(report["probability_clamps"],10);
+    let text=serde_json::to_string(&report).unwrap();
+    assert!(!text.contains("remask")&&!text.contains("hard_visible"));
+    assert_eq!(report["semantics"],"ten_actual_complete_triplet_rounds;continuous_positive_evidence;all_slots_revisable");
+    assert_eq!(report["terminal_selection"],"first_valid_m16_draw_per_slot_in_stratum_order;not_one_joint_document_sample_or_best_of_m");
+}
+
+#[test]
+fn circuit_marginal_roundoff_is_counted_without_renormalizing_or_hiding_errors_cpu(){
+    let tolerance=dre_relations::triplet::PROBABILITY_ROUNDOFF_TOLERANCE as f32;
+    let exact=vec![0.0,0.15,1.0];
+    let (readout,count)=bounded_probability_readout(exact.clone()).unwrap();
+    assert_eq!(readout,exact);assert_eq!(count,0);
+    let (readout,count)=bounded_probability_readout(vec![1.0+tolerance*0.5,-tolerance*0.5,0.7]).unwrap();
+    assert_eq!(readout,vec![1.0,0.0,0.7]);assert_eq!(count,2);
+    let not_rescaled=vec![0.4,0.6+tolerance*0.5];
+    let (readout,count)=bounded_probability_readout(not_rescaled.clone()).unwrap();
+    assert_eq!(readout,not_rescaled,"bounded entries retain the exact weighted circuit marginal, without renormalization");
+    assert_eq!(count,0);
+    for invalid in [1.0+2.0*tolerance,-2.0*tolerance,f32::NAN,f32::INFINITY] {
+        assert!(bounded_probability_readout(vec![invalid]).is_err(),
+            "nonfinite or beyond-tolerance probabilities must remain explicit failures");
+    }
 }

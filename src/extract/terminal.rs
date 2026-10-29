@@ -1,4 +1,5 @@
-//! Terminal-only projection of one complete joint document draw.
+//! Terminal projection of each slot's first valid final-round M16 draw.
+//! These per-slot choices are not a single joint document sample or best-of-M search.
 //!
 //! Exact byte identity, not text equality, determines mentions. Learned links may
 //! group aliases and select duplicate representatives, never change a fact's bytes.

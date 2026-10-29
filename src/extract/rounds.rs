@@ -11,8 +11,8 @@ pub struct RoundFact {
 pub struct RoundReadout {pub round:usize,pub facts:Vec<RoundFact>,pub mentions:Vec<ByteSpan>}
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct RoundStatistics {
-    pub round:usize,pub executed_slots:u64,pub remasked_slots:u64,
-    pub invalid_draws:u64,pub total_draws:u64,
+    pub round:usize,pub executed_slots:u64,
+    pub invalid_draws:u64,pub total_draws:u64,pub probability_clamps:u64,
 }
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct RefinementDiagnostics {
@@ -23,15 +23,18 @@ impl RefinementDiagnostics {
         self.slots+=other.slots;self.executed_round_sum+=other.executed_round_sum;
         for incoming in &other.rounds {
             if let Some(round)=self.rounds.iter_mut().find(|round|round.round==incoming.round) {
-                round.executed_slots+=incoming.executed_slots;round.remasked_slots+=incoming.remasked_slots;
+                round.executed_slots+=incoming.executed_slots;
                 round.invalid_draws+=incoming.invalid_draws;round.total_draws+=incoming.total_draws;
+                round.probability_clamps+=incoming.probability_clamps;
             }else{self.rounds.push(incoming.clone());}
         }
         self.rounds.sort_by_key(|round|round.round);
     }
     pub fn report(&self)->Value{
         json!({"slots":self.slots,"mean_executed_rounds":(self.slots>0).then(||self.executed_round_sum as f64/self.slots as f64),
-            "rounds":self.rounds,"semantics":"ten_actual_complete_triplet_rounds;whole_slot_remasking;no_absorbing_commitments",
+            "rounds":self.rounds,"semantics":"ten_actual_complete_triplet_rounds;continuous_positive_evidence;all_slots_revisable",
+            "probability_clamps":self.rounds.iter().map(|round|round.probability_clamps).sum::<u64>(),
+            "terminal_selection":"first_valid_m16_draw_per_slot_in_stratum_order;not_one_joint_document_sample_or_best_of_m",
             "relation_confidence":"complete_raw_tuple_event_probability;uncalibrated;not_fact_correctness"})
     }
 }
