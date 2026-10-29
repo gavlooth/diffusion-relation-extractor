@@ -1,7 +1,7 @@
 //! Shared fixed-width learned output layers, exact known-label losses and link components.
 use burn::nn::{Dropout,DropoutConfig,LayerNorm,LayerNormConfig,Linear,LinearConfig};
 use burn::prelude::*;
-use burn::tensor::{DType,IndexingUpdateOp,activation::{gelu,sigmoid,softplus}};
+use burn::tensor::{DType,activation::{gelu,softplus}};
 use std::sync::LazyLock;
 
 pub const LEARNED_OUTPUT_WIDTH:usize=512;
@@ -177,8 +177,6 @@ pub struct PreparedBinaryTargets {
     pub original_rows:usize,
     labels:Tensor<1>,weights:Tensor<1>,
 }
-#[derive(Debug,Clone)]
-pub struct BinaryLoss {pub bce:Tensor<1>,pub soft_f1:Tensor<1>,pub total:Tensor<1>}
 impl PreparedBinaryTargets {
     pub fn select_rows(&self,input:Tensor<2>)->Tensor<2> {
         assert_eq!(input.dims()[0],self.original_rows);
@@ -195,16 +193,6 @@ impl PreparedBinaryTargets {
         ((softplus(logits.clone(),1.0)-logits*self.labels.clone())*self.weights.clone()).sum()
             /self.weights.clone().sum().clamp_min(f32::MIN_POSITIVE)
     }
-    pub fn bce_soft_f1(&self,known_logits:Tensor<1>)->BinaryLoss {
-        assert_eq!(known_logits.dims(),[self.count]);
-        if self.count==0 {let zero=zero_loss(known_logits);return BinaryLoss {bce:zero.clone(),soft_f1:zero.clone(),total:zero};}
-        let bce=self.bce(known_logits.clone());let probability=sigmoid(known_logits.cast(DType::F32));
-        let true_positive=(probability.clone()*self.labels.clone()*self.weights.clone()).sum();
-        let predicted=(probability*self.weights.clone()).sum();let gold=(self.labels.clone()*self.weights.clone()).sum();
-        let soft_f1=(true_positive*2.0+1e-7)/(predicted+gold+1e-7);
-        let soft_f1=soft_f1.neg()+1.0;
-        BinaryLoss {total:bce.clone()+soft_f1.clone(),bce,soft_f1}
-    }
 }
 
 /// A true constant zero keeps an unsupervised head out of optimizer momentum and weight-decay updates.
@@ -214,66 +202,6 @@ pub fn zero_loss(input:Tensor<1>)->Tensor<1> {
 pub fn binary_bce(logits:Tensor<1>,targets:&KnownBinaryTargets)->Tensor<1> {
     let prepared=targets.prepare(&logits.device());
     if prepared.count==0 {zero_loss(logits)}else{prepared.bce(prepared.select_logits(logits))}
-}
-pub fn binary_bce_soft_f1(logits:Tensor<1>,targets:&KnownBinaryTargets)->BinaryLoss {
-    let prepared=targets.prepare(&logits.device());
-    if prepared.count==0 {let zero=zero_loss(logits);BinaryLoss {bce:zero.clone(),soft_f1:zero.clone(),total:zero}}
-    else {prepared.bce_soft_f1(prepared.select_logits(logits))}
-}
-
-/// Compact live document/round segments. Empty rounds contribute neither a denominator nor a graph.
-/// Row losses are already weighted; each document first averages its live rounds, then documents sum.
-pub struct DocumentRoundReduction {
-    groups:Tensor<1,Int>,row_scale:Tensor<1>,round_scale:Tensor<1>,count:usize,
-}
-impl DocumentRoundReduction {
-    /// Owners are `(round, row, document)` in the known-row order used by the forward.
-    pub fn new(owners:&[(usize,usize,usize)],weights:&[f32],device:&Device)->Self {
-        use std::collections::BTreeMap;
-        assert_eq!(owners.len(),weights.len());
-        let mut mass=BTreeMap::<(usize,usize,usize),f32>::new();
-        for (&owner,&weight) in owners.iter().zip(weights) {
-            assert!(weight.is_finite()&&weight>0.0,"grouped losses accept only known positive-weight rows");
-            *mass.entry(owner).or_default()+=weight;
-        }
-        let mut live=BTreeMap::<(usize,usize),usize>::new();
-        for &(_,row,document) in mass.keys() {*live.entry((row,document)).or_default()+=1;}
-        let ids=mass.keys().copied().enumerate().map(|(id,owner)|(owner,id)).collect::<BTreeMap<_,_>>();
-        let groups=owners.iter().map(|owner|ids[owner] as i32).collect::<Vec<_>>();
-        let row_scale=owners.iter().map(|owner|1.0/mass[owner]/live[&(owner.1,owner.2)] as f32).collect::<Vec<_>>();
-        let round_scale=mass.keys().map(|&(_,row,document)|1.0/live[&(row,document)] as f32).collect::<Vec<_>>();
-        Self {groups:crate::plan::int(groups,[owners.len()],device),
-            row_scale:crate::plan::float(row_scale,[owners.len()],device),
-            round_scale:crate::plan::float(round_scale,[mass.len()],device),count:mass.len()}
-    }
-    pub fn mean_sum(&self,weighted_rows:Tensor<1>)->Tensor<1> {
-        assert_eq!(weighted_rows.dims(),self.row_scale.dims());
-        if self.count==0 {return zero_loss(weighted_rows);}
-        (weighted_rows*self.row_scale.clone()).sum()
-    }
-    fn sum_groups(&self,values:Tensor<1>)->Tensor<1> {
-        Tensor::zeros([self.count],&values.device()).select_assign(0,self.groups.clone(),values,IndexingUpdateOp::Add)
-    }
-}
-impl PreparedBinaryTargets {
-    pub fn document_round_bce(&self,known_logits:Tensor<1>,reduction:&DocumentRoundReduction)->Tensor<1> {
-        assert_eq!(known_logits.dims(),[self.count]);
-        if self.count==0 {return zero_loss(known_logits);}
-        let logits=known_logits.cast(DType::F32);
-        reduction.mean_sum((softplus(logits.clone(),1.0)-logits*self.labels.clone())*self.weights.clone())
-    }
-    pub fn document_round_bce_soft_f1(&self,known_logits:Tensor<1>,reduction:&DocumentRoundReduction)->BinaryLoss {
-        assert_eq!(known_logits.dims(),[self.count]);
-        if self.count==0 {let zero=zero_loss(known_logits);return BinaryLoss {bce:zero.clone(),soft_f1:zero.clone(),total:zero};}
-        let bce=self.document_round_bce(known_logits.clone(),reduction);
-        let probability=sigmoid(known_logits.cast(DType::F32));
-        let true_positive=reduction.sum_groups(probability.clone()*self.labels.clone()*self.weights.clone());
-        let predicted=reduction.sum_groups(probability*self.weights.clone());
-        let gold=reduction.sum_groups(self.labels.clone()*self.weights.clone());
-        let soft_f1=((true_positive*2.0+1e-7)/(predicted+gold+1e-7)).neg()+1.0;
-        let soft_f1=(soft_f1*reduction.round_scale.clone()).sum();
-        BinaryLoss {total:bce.clone()+soft_f1.clone(),bce,soft_f1}
-    }
 }
 
 /// Exact entropy on nonnegative mass: zero terms and their adjoints are zero, without clipping positive mass.
@@ -400,33 +328,14 @@ mod tests {
         let device=Device::ndarray().autodiff();
         let logits=Tensor::<1>::from_data(TensorData::new(vec![0.7f32,f32::NAN,-0.2,f32::INFINITY],[4]),&device).require_grad();
         let targets=KnownBinaryTargets {labels:vec![1.0,f32::NAN,0.0,f32::NAN],weights:vec![1.0,0.0,1.0,0.0]};
-        let loss=binary_bce_soft_f1(logits.clone(),&targets);assert!(host(&loss.total)[0].is_finite());
-        let gradients=host(&logits.grad(&loss.total.backward()).unwrap());
+        let loss=binary_bce(logits.clone(),&targets);assert!(host(&loss)[0].is_finite());
+        let gradients=host(&logits.grad(&loss.backward()).unwrap());
         assert_eq!(gradients[1],0.0);assert_eq!(gradients[3],0.0);assert!(gradients[0]<0.0&&gradients[2]>0.0);
         let unknown=Tensor::<1>::from_data(TensorData::new(vec![f32::NAN,f32::NEG_INFINITY],[2]),&device).require_grad();
         let loss=binary_bce(unknown.clone(),&KnownBinaryTargets {labels:vec![f32::NAN;2],weights:vec![0.0;2]});
         assert_eq!(host(&loss),vec![0.0]);
         let anchor=Tensor::<1>::ones([1],&device).require_grad();
         let gradients=(loss+anchor.sum()).backward();assert!(unknown.grad(&gradients).is_none());
-    }
-    #[test]
-    fn exp004_binary_soft_f1_has_finite_nonzero_gradients() {
-        let device=Device::ndarray().autodiff();
-        let logits=Tensor::<1>::from_data(TensorData::new(vec![-0.8f32,0.6,-0.3],[3]),&device).require_grad();
-        let loss=binary_bce_soft_f1(logits.clone(),&KnownBinaryTargets {labels:vec![1.0,0.0,1.0],weights:vec![1.0,0.5,1.0]});
-        let raw=[-0.8f32,0.6,-0.3];let labels=[1.0f64,0.0,1.0];let weights=[1.0f64,0.5,1.0];
-        let probability=raw.map(|value|1.0/(1.0+(-f64::from(value)).exp()));
-        let numerator=2.0*(0..3).map(|i|probability[i]*labels[i]*weights[i]).sum::<f64>()+1e-7;
-        let denominator=(0..3).map(|i|weights[i]*(probability[i]+labels[i])).sum::<f64>()+1e-7;
-        let expected_bce=(0..3).map(|i|weights[i]*((1.0+f64::from(raw[i]).exp()).ln()-labels[i]*f64::from(raw[i]))).sum::<f64>()/2.5;
-        assert!((f64::from(host(&loss.bce)[0])-expected_bce).abs()<1e-6);
-        assert!((f64::from(host(&loss.soft_f1)[0])-(1.0-numerator/denominator)).abs()<1e-6);
-        let gradient=host(&logits.grad(&loss.soft_f1.backward()).unwrap());
-        assert!(gradient.iter().all(|value|value.is_finite()));assert!(gradient[0]<0.0&&gradient[1]>0.0&&gradient[2]<0.0);
-        for i in 0..3 {
-            let expected=weights[i]*(numerator-2.0*labels[i]*denominator)/denominator.powi(2)*probability[i]*(1.0-probability[i]);
-            assert!((f64::from(gradient[i])-expected).abs()<1e-6);
-        }
     }
     #[test]
     fn exp004_link_components_are_transitive_and_order_independent() {
@@ -475,72 +384,6 @@ mod tests {
             let expected=(probability-f64::from(labels[i]))/6.0;
             assert!(gradient[i].is_finite()&&(f64::from(gradient[i])-expected).abs()<1e-6,"BCE gradient {} != {expected}",gradient[i]);
         }
-    }
-    fn grouped_binary_f64_reference(device:&Device) {
-        use std::collections::BTreeMap;
-        // Unequal packed documents, a missing middle round, an unknown-only document and empty rows.
-        let owners=[(0,0,0),(0,0,1),(0,0,1),(0,2,0),(1,0,0),(1,0,0),(2,0,1),(2,0,1),(2,0,1),(2,3,0)];
-        let raw=[-1000.0f32,0.0,4.0,f32::NAN,-2.0,1.0,-4.0,2.0,1000.0,f32::NAN];
-        let labels=[1.0f32,0.0,1.0,f32::NAN,0.0,1.0,1.0,0.0,0.0,f32::NAN];
-        let weights=[0.5f32,1.0,0.25,0.0,2.0,1.0,0.5,1.0,0.25,0.0];
-        let targets=KnownBinaryTargets {labels:labels.to_vec(),weights:weights.to_vec()}.prepare(device);
-        let known=weights.iter().enumerate().filter_map(|(row,&weight)|(weight>0.0).then_some(row)).collect::<Vec<_>>();
-        let reduction=DocumentRoundReduction::new(&known.iter().map(|&row|owners[row]).collect::<Vec<_>>(),
-            &known.iter().map(|&row|weights[row]).collect::<Vec<_>>(),device);
-        let leaf=Tensor::<1>::from_data(TensorData::new(raw.to_vec(),[raw.len()]),device).require_grad();
-        let loss=targets.document_round_bce_soft_f1(targets.select_logits(leaf.clone()),&reduction);
-        let mut groups=BTreeMap::<(usize,usize,usize),[f64;5]>::new();
-        for &row in &known {
-            let x=f64::from(raw[row]);let y=f64::from(labels[row]);let w=f64::from(weights[row]);
-            let p=if x>=0.0 {1.0/(1.0+(-x).exp())}else{x.exp()/(1.0+x.exp())};
-            let group=groups.entry(owners[row]).or_default();
-            group[0]+=(x.max(0.0)-x*y+(-x.abs()).exp().ln_1p())*w;
-            group[1]+=w;group[2]+=p*y*w;group[3]+=p*w;group[4]+=y*w;
-        }
-        let mut live=BTreeMap::<(usize,usize),usize>::new();
-        for &(_,row,document) in groups.keys() {*live.entry((row,document)).or_default()+=1;}
-        let mut expected_bce=0.0;let mut expected_soft=0.0;let mut expected_gradient=vec![0.0;raw.len()];
-        for (&(_,row,document),&[bce,mass,tp,predicted,gold]) in &groups {
-            let rounds=live[&(row,document)] as f64;
-            expected_bce+=bce/mass/rounds;expected_soft+=(1.0-(2.0*tp+1e-7)/(predicted+gold+1e-7))/rounds;
-        }
-        for &row in &known {
-            let [_,mass,tp,predicted,gold]=groups[&owners[row]];let x=f64::from(raw[row]);let y=f64::from(labels[row]);
-            let w=f64::from(weights[row]);let rounds=live[&(owners[row].1,owners[row].2)] as f64;
-            let p=if x>=0.0 {1.0/(1.0+(-x).exp())}else{x.exp()/(1.0+x.exp())};
-            let denominator=predicted+gold+1e-7;
-            expected_gradient[row]=(w*(p-y)/mass
-                +w*((2.0*tp+1e-7)-2.0*y*denominator)/denominator.powi(2)*p*(1.0-p))/rounds;
-        }
-        // No host synchronization until after backward, including CUDA fusion execution.
-        let gradients=loss.total.clone().backward();
-        for (actual,expected) in [(host(&loss.bce)[0],expected_bce),(host(&loss.soft_f1)[0],expected_soft),
-            (host(&loss.total)[0],expected_bce+expected_soft)] {
-            assert!(actual.is_finite()&&(f64::from(actual)-expected).abs()<=3e-5+2e-6*expected.abs(),"{actual} != {expected}");
-        }
-        let actual=host(&leaf.grad(&gradients).unwrap());
-        for (row,(&actual,&expected)) in actual.iter().zip(&expected_gradient).enumerate() {
-            assert!(actual.is_finite()&&(f64::from(actual)-expected).abs()<3e-6,"grouped row {row}: {actual} != {expected}");
-            if weights[row]==0.0 {assert_eq!(actual,0.0);}
-        }
-        let empty_targets=KnownBinaryTargets::default().prepare(device);
-        let empty=Tensor::<1>::zeros([0],device).require_grad();
-        let reduction=DocumentRoundReduction::new(&[],&[],device);
-        let zero=empty_targets.document_round_bce_soft_f1(empty.clone(),&reduction);
-        assert_eq!(host(&zero.total),vec![0.0]);
-        let anchor=Tensor::<1>::ones([1],device).require_grad();let gradients=(zero.total+anchor).backward();
-        assert!(empty.grad(&gradients).is_none(),"empty heads must remain outside optimizer gradients");
-    }
-    #[test]
-    fn a5_grouped_binary_unequal_documents_missing_rounds_unknown_and_empty_f64_cpu() {
-        grouped_binary_f64_reference(&Device::ndarray().autodiff());
-    }
-    #[cfg(feature="cuda")]
-    #[test]
-    #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
-    fn a5_grouped_binary_unequal_documents_missing_rounds_unknown_and_empty_f64_cuda() {
-        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-        grouped_binary_f64_reference(&dre_core::gpu_device().autodiff());
     }
 
     #[test]

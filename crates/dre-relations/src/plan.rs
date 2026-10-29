@@ -33,7 +33,6 @@ pub struct GoldRelation {pub row:usize,pub document:usize,pub subject:usize,pub 
 #[derive(Debug,Clone,PartialEq)]
 pub struct Entity {pub mentions:Vec<TokenSpan>,pub entity_type:Option<usize>,pub confidence:f32}
 impl Entity {pub fn provided(mentions:Vec<TokenSpan>)->Self{Self{mentions,entity_type:None,confidence:1.0}}}
-#[derive(Debug,Clone,Default,PartialEq)]pub struct DocumentEntities {pub entities:Vec<Entity>}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]pub struct Slot {pub row:usize,pub document:usize,pub logical_id:usize}
 #[derive(Debug,Clone,PartialEq,Eq)]pub enum PlanError {RowCount{expected:usize,found:usize},DocumentCount{row:usize,expected:usize,found:usize},EmptyDocument{row:usize,document:usize}}
 impl fmt::Display for PlanError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"invalid tuple slot plan: {self:?}")}}
