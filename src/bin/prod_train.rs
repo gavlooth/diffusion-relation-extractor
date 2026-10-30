@@ -1,5 +1,5 @@
 //! Real production training, configured by a JSON file, resuming output/latest automatically.
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Child, Command, ExitCode, ExitStatus};
 use std::os::unix::process::ExitStatusExt;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -135,26 +135,59 @@ fn training_failure_exit(error:&str)->u8 {
     } else {1}
 }
 
+const USAGE: &str = "usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4 --config OPTIONS.json";
+
+#[derive(Debug, PartialEq, Eq)]
+enum TrainingCommand {
+    Train,
+    PrepareData,
+    ProfileMicrobatch(usize),
+}
+
+fn parse_command_line(args: &[std::ffi::OsString]) -> Result<(&Path, TrainingCommand), &'static str> {
+    match args {
+        [flag, path] if flag == "--config" => Ok((Path::new(path), TrainingCommand::Train)),
+        [flag, path] if flag == "--prepare-data" => Ok((Path::new(path), TrainingCommand::PrepareData)),
+        [flag, documents, config, path] if flag == "--profile-microbatch" && config == "--config" => {
+            match documents.to_str().and_then(|value| value.parse::<usize>().ok()) {
+                Some(documents @ (1 | 2 | 4)) => Ok((Path::new(path), TrainingCommand::ProfileMicrobatch(documents))),
+                _ => Err("profile microbatch documents must be 1, 2, or 4"),
+            }
+        }
+        _ => Err(USAGE),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() != 2 || (args[0] != "--config" && args[0] != "--prepare-data") {
-        eprintln!("usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json");
-        return ExitCode::from(2);
-    }
-    let path = PathBuf::from(&args[1]);
+    let (path, command) = match parse_command_line(&args) {
+        Ok(command) => command,
+        Err(error) => { eprintln!("{error}"); return ExitCode::from(2); }
+    };
     let options = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|bytes| serde_json::from_slice::<ProductionOptions>(&bytes).map_err(|e| e.to_string()));
     let options = match options {
         Ok(options) => options,
         Err(error) => { eprintln!("{}: {error}", path.display()); return ExitCode::from(2); }
     };
-    if args[0] == "--prepare-data" {
+    if let TrainingCommand::ProfileMicrobatch(documents) = command {
+        // A bounded single-process measurement must never launch a recovery replay.
+        return match diffusion_relation_extractor::train::production_loop::profile_microbatch(&options, documents) {
+            Ok(report) => { println!("{report}"); ExitCode::SUCCESS }
+            Err(error) => {
+                eprintln!("microbatch profile failed: {error}");
+                if is_fatal_cuda_error(&error) {preserve_cuda_failure(&options.output,&error,std::process::id());}
+                ExitCode::from(training_failure_exit(&error))
+            }
+        };
+    }
+    if command == TrainingCommand::PrepareData {
         return match prepare_production_data(&options) {
             Ok(report) => { println!("{report}"); ExitCode::SUCCESS }
             Err(error) => { eprintln!("data inventory failed: {error}"); ExitCode::FAILURE }
         };
     }
     if !options.trial && std::env::var_os("DRE_PROD_TRAIN_CHILD").is_none() {
-        return supervise(&path, &options);
+        return supervise(path, &options);
     }
     install_cuda_failure_hook(&options.output);
     match production_train(&options) {
@@ -172,7 +205,33 @@ mod tests {
     use super::*;
     use std::fs::{self, OpenOptions};
     use std::io::Write;
+    use std::path::PathBuf;
     use std::time::Instant;
+
+    #[test]
+    fn profile_cli_accepts_only_explicit_supported_physical_batches() {
+        for documents in ["1", "2", "4"] {
+            let args = ["--profile-microbatch", documents, "--config", "profile.json"].map(Into::into);
+            assert_eq!(parse_command_line(&args), Ok((Path::new("profile.json"),
+                TrainingCommand::ProfileMicrobatch(documents.parse().unwrap()))));
+        }
+        for documents in ["0", "3", "8", "-1", "not-a-number", "999999999999999999999999"] {
+            let args = ["--profile-microbatch", documents, "--config", "profile.json"].map(Into::into);
+            assert!(parse_command_line(&args).is_err());
+        }
+        let missing = ["--profile-microbatch", "1"].map(Into::into);
+        assert!(parse_command_line(&missing).is_err());
+        let reordered = ["--config", "profile.json", "--profile-microbatch", "1"].map(Into::into);
+        assert!(parse_command_line(&reordered).is_err());
+    }
+
+    #[test]
+    fn existing_training_and_inventory_cli_forms_are_preserved() {
+        for (flag, command) in [("--config", TrainingCommand::Train), ("--prepare-data", TrainingCommand::PrepareData)] {
+            let args = [flag, "options.json"].map(Into::into);
+            assert_eq!(parse_command_line(&args), Ok((Path::new("options.json"), command)));
+        }
+    }
 
     #[test]
     fn exhausted_nonfinite_gradient_retry_is_fatal_without_reclassifying_other_errors() {

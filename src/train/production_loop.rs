@@ -1,9 +1,12 @@
 //! Resumable production whole-triplet diffusion training. One optimizer update per logical batch.
 use std::collections::HashSet;
 use std::fs::{File,OpenOptions};
-use std::io::Write;
+use std::io::{BufWriter,Write};
 use std::path::{Path,PathBuf};
 use std::sync::atomic::{AtomicBool,Ordering};
+use std::sync::Arc;
+use parking_lot::Mutex;
+use dre_core::profile::{self,PhaseContext,PhaseRecord,PhaseSink};
 use std::time::{Instant,SystemTime,UNIX_EPOCH};
 use burn::module::{Module,ModuleVisitor,Param};
 use burn::optim::{GradientsAccumulator,GradientsParams};
@@ -40,6 +43,7 @@ pub struct ProductionOptions {
     pub checkpoint_minutes:f64,pub checkpoint_steps:Option<usize>,pub seed:u64,pub precision:Precision,
     pub learning_rate:f64,pub warmup_steps:usize,pub memory_headroom_bytes:u64,
     pub freeze_encoder:bool,pub contextual_feedback:bool,
+    pub profile_phase_sync:bool,
     pub trial:bool,pub throughput_only:bool,pub retry_nonfinite_gradient_once:bool,
 }
 impl Default for ProductionOptions {
@@ -51,7 +55,8 @@ impl Default for ProductionOptions {
             max_documents_per_microbatch:None,slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
             eval_interval:150,checkpoint_minutes:30.0,checkpoint_steps:None,seed:20261029,precision:Precision::Fp32,
             learning_rate:2e-4,warmup_steps:500,memory_headroom_bytes:MINIMUM_RESERVE_BYTES,
-            freeze_encoder:true,contextual_feedback:true,trial:false,throughput_only:false,retry_nonfinite_gradient_once:false}
+            freeze_encoder:true,contextual_feedback:true,profile_phase_sync:false,
+            trial:false,throughput_only:false,retry_nonfinite_gradient_once:false}
     }
 }
 impl ProductionOptions {
@@ -82,7 +87,9 @@ pub fn prepare_production_data(options:&ProductionOptions)->Result<Value,String>
     let started=Instant::now();let labels=Loader::discover(&options.loader_config())?;
     Ok(json!({"kind":"data_inventory","labels":labels.len(),"seconds":started.elapsed().as_secs_f64(),"prepared_root":options.prepared_root}))
 }
-fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{tensor.into_data().try_to_vec_as::<f32>().expect("float tensor")}
+fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{
+    profile::host_readback("production.float",||tensor.into_data().try_to_vec_as::<f32>().expect("float tensor"))
+}
 pub(super) fn seed(base:u64,step:usize,micro:usize)->u64 {
     let mut x=base^(step as u64).wrapping_mul(0x9e3779b97f4a7c15)^(micro as u64).wrapping_mul(0xbf58476d1ce4e5b9);
     x=(x^(x>>30)).wrapping_mul(0xbf58476d1ce4e5b9);x=(x^(x>>27)).wrapping_mul(0x94d049bb133111eb);x^(x>>31)
@@ -102,6 +109,59 @@ fn log(file:&mut File,mut value:Value)->Result<(),String> {
     value["unix_time"]=json!(SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e|e.to_string())?.as_secs_f64());
     writeln!(file,"{value}").and_then(|_|file.flush()).map_err(|e|e.to_string())
 }
+
+struct PhaseLog {file:BufWriter<File>,error:Option<String>}
+type SharedPhaseLog=Arc<Mutex<PhaseLog>>;
+
+fn open_phase_log(path:&Path)->Result<(PhaseSink,SharedPhaseLog),String>{
+    if let Some(parent)=path.parent(){std::fs::create_dir_all(parent).map_err(|error|error.to_string())?;}
+    let file=OpenOptions::new().create(true).append(true).open(path).map_err(|error|error.to_string())?;
+    let state=Arc::new(Mutex::new(PhaseLog{file:BufWriter::new(file),error:None}));let output=Arc::clone(&state);
+    let sink:PhaseSink=Arc::new(move |record:&PhaseRecord<'_>|{
+        let mut state=output.lock();
+        if state.error.is_some(){return;}
+        let result=(||->Result<(),String>{
+            if record.phase=="round_metrics" {
+                let values=record.values.expect("round metric event values");
+                let value=json!({"kind":record.kind,"phase":record.phase,"id":record.id,"session_id":record.session_id,
+                    "process_id":record.process_id,"step":record.context.step,"microbatch":record.context.microbatch,
+                    "round":record.context.round,"unix_time":record.unix_time,"synchronized":record.synchronized,
+                    "total_readback_calls":record.total_readback_calls,"total_readback_seconds":record.total_readback_seconds,
+                    "metrics":joint_round_values_report(values)});
+                serde_json::to_writer(&mut state.file,&value).map_err(|error|error.to_string())?;
+            } else {
+                serde_json::to_writer(&mut state.file,record).map_err(|error|error.to_string())?;
+            }
+            state.file.write_all(b"\n").and_then(|_|state.file.flush()).map_err(|error|error.to_string())
+        })();
+        if let Err(error)=result {
+            eprintln!("production phase telemetry failed: {error}");
+            state.error=Some(error);
+        }
+    });
+    Ok((sink,state))
+}
+fn check_phase_log(state:&SharedPhaseLog)->Result<(),String>{
+    if let Some(error)=&state.lock().error{return Err(format!("production phase telemetry failed: {error}"));}
+    Ok(())
+}
+fn write_phase_value(state:&SharedPhaseLog,value:impl Serialize)->Result<(),String>{
+    #[derive(Serialize)]
+    struct Entry<T>{unix_time:f64,#[serde(flatten)]value:T}
+    check_phase_log(state)?;
+    let value=Entry{unix_time:SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error|error.to_string())?.as_secs_f64(),value};
+    let mut state=state.lock();
+    serde_json::to_writer(&mut state.file,&value).map_err(|error|error.to_string())?;
+    state.file.write_all(b"\n").and_then(|_|state.file.flush()).map_err(|error|error.to_string())
+}
+fn same_experiment_options(saved:&Value,options:&ProductionOptions)->Result<bool,String>{
+    let mut saved=saved.clone();let mut requested=serde_json::to_value(options).map_err(|error|error.to_string())?;
+    // Synchronization is diagnostic, not model/data/RNG policy; old snapshots omitted this default.
+    for value in [&mut saved,&mut requested]{
+        if let Some(object)=value.as_object_mut(){object.remove("profile_phase_sync");}
+    }
+    Ok(saved==requested)
+}
 fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
     let mut snapshot=loader.snapshot();snapshot.config.tokenizer_config=path.to_owned();serde_json::to_value(snapshot).map_err(|e|e.to_string())
 }
@@ -114,6 +174,9 @@ pub fn production_train(options:&ProductionOptions)->Result<(),String>{productio
 
 fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOnce()->Device)->Result<(),String> {
     options.validate()?;
+    let phase_path=options.output.join("phases.jsonl");
+    let (phase_sink,phase_log)=open_phase_log(&phase_path)?;
+    let _run_session=profile::phase_session(PhaseContext::default(),options.profile_phase_sync,Arc::clone(&phase_sink));
     cleanup_incomplete_bundles(&options.output).map_err(|e|e.to_string())?;
     STOP.store(false,Ordering::Relaxed);
     let memory_guard=MemoryGuard::start(options.memory_headroom_bytes,&STOP)?;
@@ -121,10 +184,11 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let plain=make_device();let device=plain.clone().autodiff();
     let latest=options.output.join("latest");
     let mut loader_config=options.loader_config();
+    let load_phase=profile::phase("load_bundle",||device.clone());
     let (config,mut model,tokenizer_files,tokenizer,mut state)=if latest.exists(){
         let bundle=load_bundle(&latest,&device).map_err(|e|e.to_string())?;
         let mut state=read_resume(&latest).map_err(|e|e.to_string())?;
-        if state.recorded_options!=serde_json::to_value(options).map_err(|e|e.to_string())? {
+        if !same_experiment_options(&state.recorded_options,options)? {
             return Err("native triplet resume options differ from saved experiment; import into a separate output to change policy".into());
         }
         if bundle.config.denoiser.contextual_feedback!=options.contextual_feedback {
@@ -155,9 +219,11 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,failed_batch:None};
         (config,model,files,tokenizer,state)
     };
+    drop(load_phase);
     config.validate().map_err(|e|e.to_string())?;
     model.encoder=model.encoder.set_require_grad(!config.train.freeze_encoder);
     let limits=options.packing_limits(&config);
+    let data_phase=profile::phase("data_setup",||device.clone());
     let mut loader=if state.loader.is_null(){Loader::new(loader_config.clone(),&config.ontology)?}else{
         Loader::restore(loader_config.clone(),&config.ontology,serde_json::from_value(state.loader.clone()).map_err(|e|e.to_string())?)?};
     let recovery=super::production_recovery::AllocationRecovery::install(options.output.join(super::production_recovery::JOURNAL_FILE),loader.allocation_recovery().clone());
@@ -169,37 +235,53 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         .map(|example|&example.record).collect::<Vec<_>>()).map_err(|e|e.to_string())?));
     if !state.validation_identity.is_empty()&&state.validation_identity!=identity{return Err("fixed validation subset changed since checkpoint".into());}
     state.validation_identity=identity;
+    drop(data_phase);
     let pad=tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad>")?;
     let mut optimizer=production_optimizer(&config.train.optimizer);
-    if latest.exists(){optimizer=optimizer.load(latest.join(OPTIMIZER_FILE)).map_err(|e|format!("optimizer load: {e:?}"))?;}
+    if latest.exists(){let _phase=profile::phase("optimizer.load",||device.clone());
+        optimizer=optimizer.load(latest.join(OPTIMIZER_FILE)).map_err(|e|format!("optimizer load: {e:?}"))?;}
     std::fs::create_dir_all(&options.output).map_err(|e|e.to_string())?;
     let mut metrics=OpenOptions::new().create(true).append(true).open(options.output.join("metrics.jsonl")).map_err(|e|e.to_string())?;
     let bundled_tokenizer=latest.join(TOKENIZER_CONFIG_FILE);
     state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
     if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;}
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
-        "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))","rounds":10,"feedback":8,"draws":16}))?;
+        "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
+        "rounds":10,"feedback":"continuous_joint_raw_event","draws":16,"phase_file":phase_path,
+        "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
     let no_tables=HashSet::new();
     while (options.train_indefinitely||state.next_step<state.total_steps)&&!STOP.load(Ordering::Relaxed){
         let step_started=Instant::now();let step=state.next_step;
+        let _step_session=profile::phase_session(PhaseContext{step:Some(step),..Default::default()},
+            options.profile_phase_sync,Arc::clone(&phase_sink));
+        let update_phase=profile::phase("update",||device.clone());
+        check_phase_log(&phase_log)?;
         let before=loader.snapshot();let mut examples=Vec::new();
-        for _ in 0..options.accumulation{let batch=loader.next_batch()?;if batch.is_empty(){break;}examples.extend(batch);}
+        {let _phase=profile::phase("loader",||device.clone());
+            for _ in 0..options.accumulation{let batch=loader.next_batch()?;if batch.is_empty(){break;}examples.extend(batch);}}
         if examples.is_empty(){break;}
         let hash=super::production_recovery::batch_identity(&examples);
         if state.failed_batch.as_ref().is_some_and(|failed|failed!=&hash){return Err("pending numeric retry drew a different logical batch".into());}
+        let planning_phase=profile::phase("planning",||device.clone());
         let planned=triplet_plans(&examples,&limits)?;
         let plans=super::production_recovery::constrain_plans(planned,&examples,&limits,
             recovery.journal().batches.get(&hash),options.max_documents_per_microbatch,
             |index|triplet_slot_count(&examples[index]),plan_query_microbatches)?;
+        drop(planning_phase);
         let mut retried=state.failed_batch.is_some();
         let (grads,norm,loss,rounds,tokens,slots)=loop{
             let mut accumulated=GradientsAccumulator::<RelationExtractor>::new();let mut loss=0.0;let mut tokens=0;let mut slots=0;
             let mut rounds=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
+                let _micro_context=profile::phase_scope(Some(micro),None);
+                let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
                 match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&device){
                     Ok(mut objective)=>{
+                        write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
+                            "attempt":usize::from(retried)+1,"timing":objective.timing,"round_wall_seconds":objective.round_wall_seconds,
+                            "tokens":objective.tokens,"slots":objective.slots,"byte_classes":objective.byte_classes}))?;
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
                         let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
                         for (sum,values) in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
@@ -208,13 +290,28 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                             sum[29]+=f64::from(values[29]);
                             for index in 30..40 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
                         }
-                        if let Some(grads)=objective.gradients.take(){recovery.finish_microbatch(&model,&grads);accumulated.accumulate(&model,grads);}else{recovery.leave();}
+                        if let Some(grads)=objective.gradients.take(){
+                            let _phase=profile::phase("microbatch.finish_gradients",||device.clone());
+                            recovery.finish_microbatch(&model,&grads);accumulated.accumulate(&model,grads);
+                        }else{recovery.leave();}
                     },
-                    Err(error) if error.starts_with("non-finite triplet objective")=>{objective_failure=Some(error);recovery.leave();break;},
-                    Err(error)=>return Err(error),
+                    Err(error) if error.starts_with("non-finite triplet objective")=>{
+                        write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,"error":error}))?;
+                        objective_failure=Some(error);recovery.leave();break;
+                    },
+                    Err(error)=>{
+                        write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,"error":error}))?;
+                        return Err(error);
+                    },
                 }
+                if let Some(timer)=micro_phase {
+                    let timing=timer.finish();
+                    write_phase_value(&phase_log,json!({"kind":"microbatch_complete","step":step,"microbatch":micro,"timing":timing}))?;
+                }
+                check_phase_log(&phase_log)?;
             }
-            let (grads,_,norm)=clip_and_split(&model,accumulated.grads(),&no_tables,config.train.optimizer.gradient_clip_norm);
+            let (grads,_,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+                clip_and_split(&model,accumulated.grads(),&no_tables,config.train.optimizer.gradient_clip_norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
                 for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
                     let rows=values[10].max(1.0);for value in &mut values[11..29]{*value/=rows;}
@@ -230,9 +327,12 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             state.nonfinite_gradient_retries+=1;retried=true;
         };
         let rate=state.learning_rate(&config.train.optimizer,step);
-        model=optimizer.step(rate,model,grads);recovery.finish_optimizer(&model);
+        {let _phase=profile::phase("optimizer",||device.clone());
+            model=optimizer.step(rate,model,grads);recovery.finish_optimizer(&model);}
         state.next_step+=1;state.consumed_tokens+=tokens as u64;state.failed_batch=None;
         state.elapsed_seconds=elapsed_before+started.elapsed().as_secs_f64();state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
+        let update_timing=update_phase.map(|timer|timer.finish());
+        check_phase_log(&phase_log)?;
         let update_seconds=step_started.elapsed().as_secs_f64();
         let cuda_memory=super::production_memory::cuda_memory_snapshot();
         log(&mut metrics,json!({"kind":"step","step":state.next_step,"loss":loss,"gradient_norm":norm,"learning_rate":rate,
@@ -242,10 +342,12 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "repeat_levels":host(model.denoiser.repeat_levels().inner().reshape([27])),
             "feedback_field_gates":host(model.denoiser.field_gates.val().inner()),
             "feedback_chosen_gate":host(model.denoiser.chosen_gate.val().inner()),
+            "phase_timing":update_timing,
             "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
                 .into_iter().map(|value|value.inner()).collect(),0))}))?;
         let last=!options.train_indefinitely&&state.next_step==state.total_steps;
         if !options.throughput_only&&(last||state.next_step%options.eval_interval==0){
+            let _phase=profile::phase("validation",||device.clone());
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
             let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain)?;
             let f1=report["f1"].as_f64().or_else(||report["metrics"]["f1"].as_f64()).ok_or("validation report lacks numeric f1")?;
@@ -256,6 +358,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         }
         if last||checkpoint.elapsed().as_secs_f64()>=options.checkpoint_minutes*60.0
             ||options.checkpoint_steps.is_some_and(|interval|state.next_step%interval==0){
+            let _phase=profile::phase("checkpoint.latest",||device.clone());
             save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;checkpoint=Instant::now();
         }
     }
@@ -267,7 +370,180 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     Ok(())
 }
 
+fn profile_cohort_eligible<'a>(tokens:usize,mut relation_labels:impl Iterator<Item=&'a str>)->bool {
+    (513..=768).contains(&tokens)&&relation_labels.any(|label|label!="NO_RELATION")
+}
+
+/// One read-only, real-data production objective/backward for an admitted CUDA profiling process.
+/// No optimizer state, validation, training continuation, checkpoint writes, or failure replay is used.
+pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,String>{
+    if !matches!(batch,1|2|4){return Err("profile microbatch size must be 1, 2, or 4".into());}
+    if !cfg!(feature="cuda"){return Err("profile-microbatch requires a CUDA-enabled binary".into());}
+    options.validate()?;
+    if !options.freeze_encoder{return Err("isolated microbatch profiling requires freeze_encoder=true".into());}
+    let phase_path=options.output.join(format!("profile-b{batch}-phases.jsonl"));
+    let (sink,phase_log)=open_phase_log(&phase_path)?;
+    let session=profile::phase_session(PhaseContext{step:Some(0),microbatch:Some(0),round:None},
+        options.profile_phase_sync,sink);
+    let session_id=session.id();
+    let result=(||->Result<Value,String>{
+        STOP.store(false,Ordering::Relaxed);
+        let memory_guard=MemoryGuard::start(options.memory_headroom_bytes,&STOP)?;
+        let plain=gpu_device();let device=plain.autodiff();
+        let run_phase=profile::phase("profile_microbatch",||device.clone());
+        let latest=options.output.join("latest");
+        let bundle={let _phase=profile::phase("load_bundle",||device.clone());
+            load_bundle(&latest,&device).map_err(|error|error.to_string())?};
+        let config=bundle.config;let mut model=bundle.model;
+        if !config.train.freeze_encoder{return Err("profiling checkpoint must declare a frozen encoder".into());}
+        if config.denoiser.contextual_feedback!=options.contextual_feedback {
+            return Err("profiling feedback mode differs from the loaded checkpoint".into());
+        }
+        model.encoder=model.encoder.set_require_grad(false);
+        let pad=bundle.tokenizer.special_id("<pad>").ok_or("profiling tokenizer has no <pad>")?;
+        let examples={
+            let _phase=profile::phase("profile.cohort_select",||device.clone());
+            let mut loader_config=options.loader_config();
+            loader_config.max_tokens=config.train.max_document_tokens;
+            // Restart the same finite one-document stream for every B; require positive gold
+            // so every selected document exercises matching as well as the backward path.
+            loader_config.documents_per_batch=1;loader_config.tokens_per_batch=0;
+            loader_config.training_tokens=u64::MAX;loader_config.train_indefinitely=false;
+            loader_config.allocation_recovery=None;
+            let mut loader=Loader::new(loader_config,&config.ontology)?;
+            let mut selected=Vec::with_capacity(batch);
+            while selected.len()<batch {
+                let next=loader.next_batch()?;
+                if next.is_empty(){return Err(format!("source inventory exhausted after finding {} profiling documents with 513..768 tokens and an annotated non-NO_RELATION relation",selected.len()));}
+                for example in next {
+                    if profile_cohort_eligible(example.tokenized.len(),example.record.relations.iter().map(|relation|relation.label.as_str())) {
+                        selected.push(example);
+                        if selected.len()==batch{break;}
+                    }
+                }
+            }
+            selected
+        };
+        if examples.iter().any(|example|triplet_slot_count(example)!=512) {
+            return Err("profiling documents do not produce the required Q512 under the current model formula".into());
+        }
+        let physical=PlannedMicrobatch{placement:(0..batch).map(|index|vec![index]).collect(),
+            tokens:768,slots_per_row:512,oversized_document:false};
+        let identities=examples.iter().map(|example|json!({"id":example.record.id,"source":example.record.source,
+            "output_schema":example.output_schema,"language":example.record.language,"tokens":example.tokenized.len(),
+            "released_relation_rows":example.record.relations.len(),"text_sha256":
+                dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes()))})).collect::<Vec<_>>();
+        write_phase_value(&phase_log,json!({"kind":"microbatch_profile_start","session_id":session_id,
+            "batch":batch,"shape":{"batch":batch,"tokens":768,"queries":512},"documents":identities,
+            "checkpoint":latest,"profile_phase_sync":options.profile_phase_sync,
+            "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
+        device.seed(seed(options.seed,0,0));
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&device)?;
+        let loss=f64::from(host(objective.total.inner())[0]);
+        let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
+        let round_values:[f64;JOINT_METRIC_VALUES]=std::array::from_fn(|index|f64::from(values[index]));
+        let gradients=objective.gradients.take().ok_or("profiling objective produced no gradients")?;
+        let gradient_norm={let _phase=profile::phase("profile.gradient_norm",||device.clone());
+            super::production_gradient::global_gradient_norm(&model,&gradients)};
+        let finite=loss.is_finite()&&gradient_norm.is_finite()&&values.iter().all(|value|value.is_finite());
+        let measured=run_phase.map(|timer|timer.finish()).unwrap_or_default();
+        let report=json!({"kind":"microbatch_profile_complete","session_id":session_id,"batch":batch,
+            "shape":{"batch":batch,"tokens":768,"queries":512,"byte_classes":objective.byte_classes},
+            "documents":identities,"checkpoint":latest.canonicalize().map_err(|error|error.to_string())?,
+            "phase_file":phase_path,"profile_phase_sync":options.profile_phase_sync,"contextual_feedback":config.denoiser.contextual_feedback,
+            "timing":measured,"objective_timing":objective.timing,"round_wall_seconds":objective.round_wall_seconds,
+            "loss":loss,"gradient_norm":gradient_norm,"finite":finite,"valid_tokens":objective.tokens,"slots":objective.slots,
+            "rounds":joint_round_report(&round_values),"cuda_memory":super::production_memory::cuda_memory_snapshot(),
+            "host_memory":memory_snapshot(),"memory_guard_requested_stop":memory_guard.checkpoint_requested(),
+            "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false,
+            "readback_count_unit":"wrapped logical host download calls",
+            "timing_semantics":"wall/queued-device synchronization; not guaranteed pure GPU kernel latency"});
+        write_phase_value(&phase_log,&report)?;
+        if !finite{return Err("profiling objective or gradients were non-finite".into());}
+        if memory_guard.checkpoint_requested(){return Err("host memory reserve requested the profiling run to stop".into());}
+        check_phase_log(&phase_log)?;
+        Ok(report)
+    })();
+    if let Err(error)=&result {
+        write_phase_value(&phase_log,json!({"kind":"microbatch_profile_error","session_id":session_id,"batch":batch,"error":error}))?;
+    }
+    result
+}
+
 #[path="production_query.rs"]
 mod source_training;
 pub(crate) use source_training::{triplet_objective,triplet_plans};
-use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,joint_round_report};
+use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,joint_round_report,joint_round_values_report};
+
+#[cfg(test)]
+mod phase_telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn profiling_cohort_requires_length_and_annotated_positive_relation() {
+        for tokens in [512,769] {
+            assert!(!profile_cohort_eligible(tokens,["redocred:r"].into_iter()));
+        }
+        for tokens in [513,768] {
+            assert!(!profile_cohort_eligible(tokens,std::iter::empty()));
+            assert!(!profile_cohort_eligible(tokens,["NO_RELATION"].into_iter()));
+            assert!(profile_cohort_eligible(tokens,["NO_RELATION","redocred:r"].into_iter()));
+        }
+    }
+
+    #[test]
+    fn phase_sync_is_diagnostic_but_schedule_and_rng_remain_strict() {
+        let mut options=ProductionOptions::default();
+        let mut saved=serde_json::to_value(&options).unwrap();
+        options.profile_phase_sync=true;
+        assert!(same_experiment_options(&saved,&options).unwrap());
+        saved.as_object_mut().unwrap().remove("profile_phase_sync");
+        assert!(same_experiment_options(&saved,&options).unwrap());
+        options.seed+=1;
+        assert!(!same_experiment_options(&saved,&options).unwrap());
+        options.seed-=1;options.learning_rate*=2.0;
+        assert!(!same_experiment_options(&saved,&options).unwrap());
+    }
+
+    #[test]
+    fn phase_jsonl_flushes_round_metrics_before_phase_completion_cpu() {
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+        }
+        let scratch=Scratch(std::env::temp_dir().join(format!("dre-production-phases-{}",burn::module::ParamId::new().val())));
+        let path=scratch.0.join("phases.jsonl");
+        let (sink,state)=open_phase_log(&path).unwrap();
+        let session=profile::phase_session(PhaseContext{step:Some(17),microbatch:Some(2),round:None},false,sink);
+        let round=profile::phase_scope(None,Some(3));
+        let timer=profile::phase("round",||panic!("unsynchronized telemetry must not resolve a device")).unwrap();
+        let first=std::fs::read_to_string(&path).unwrap();
+        let begin:Value=serde_json::from_str(first.trim()).unwrap();
+        assert_eq!(begin["kind"],"phase_begin");
+        assert_eq!(begin["step"],17);assert_eq!(begin["microbatch"],2);assert_eq!(begin["round"],3);
+        profile::host_readback("fixture",||7);
+        let values=std::array::from_fn::<f32,JOINT_METRIC_WIDTH,_>(|index|index as f32);
+        profile::phase_values("round_metrics",&values);
+        let records=std::fs::read_to_string(&path).unwrap().lines()
+            .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+        assert_eq!(records.len(),2);
+        assert_eq!(records[1]["kind"],"phase_values");
+        assert_eq!(records[1]["metrics"]["known_targets"],1);
+        assert_eq!(records[1]["metrics"]["feedback_chosen_gate"],39.0);
+        assert_eq!(records[1]["metrics"]["feedback_strengths"].as_array().unwrap().len(),9);
+        assert_eq!(records[1]["session_id"],begin["session_id"]);
+        let measurement=timer.finish();
+        assert_eq!(measurement.readbacks.calls,1);
+        drop(round);drop(session);
+        write_phase_value(&state,json!({"kind":"fixture_complete","finite":true})).unwrap();
+        check_phase_log(&state).unwrap();
+        let records=std::fs::read_to_string(&path).unwrap().lines()
+            .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
+        assert_eq!(records.len(),4);
+        assert_eq!(records[2]["kind"],"phase_end");
+        assert_eq!(records[2]["readback_calls"],1);
+        assert_eq!(records[2]["synchronized"],false);
+        assert_eq!(records[3]["kind"],"fixture_complete");
+        assert!(records[3]["unix_time"].as_f64().unwrap()>0.0);
+    }
+}

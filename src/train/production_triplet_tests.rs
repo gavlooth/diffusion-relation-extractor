@@ -47,6 +47,164 @@ fn alias_union_preserves_byte_alternatives_and_empty_is_relation_only_cpu(){
     assert_eq!(&events.known[5..],&[true,false,false,false,false]);assert_eq!(&events.values[5..],&[0;5]);
     assert_eq!(events.tensors(&Device::ndarray()).groups,2);
 }
+
+#[test]
+fn batched_matching_costs_equal_per_candidate_reference_cpu() {
+    let device = Device::ndarray();
+    let (head, plan, layout, context) = fixture(&device, 2);
+    let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
+    let slots = plan.tensors(&device);
+    let domains = dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device);
+    let round = head.round(&plan, &slots, &cache, &context, &domains,
+        &head.initial_state(&plan, 0), None).unwrap();
+    let mut aliases = raw_alternatives(&context, (0, 1), (1, 2), 1);
+    aliases.extend(raw_alternatives(&context, (1, 2), (1, 2), 1));
+    let targets = vec![
+        GoldTriplet { label: 1, alternatives: aliases, evidence: vec![] },
+        GoldTriplet { label: 1, alternatives: raw_alternatives(&context, (1, 2), (0, 1), 1), evidence: vec![] },
+    ];
+    let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..2 };
+    let detached = round.without_autodiff();
+    let mut all = RawEvents::default();
+    let mut expected = Vec::new();
+    for target in &targets {
+        for query in document.queries.clone() {
+            let mut one = RawEvents::default();
+            one.push(query, &target.alternatives, false);
+            expected.push(host(detached.raw_event_nll(&one.tensors(&device), &one.bytes))[0]);
+            all.push(query, &target.alternatives, false);
+        }
+    }
+    let actual = host(detached.raw_event_nll(&all.tensors(&device), &all.bytes));
+    // Batching changes only independent row packing, not the reduction within an
+    // event. Allow 2e-5 for backend reduction scheduling of split log coordinates.
+    for (&actual, &expected) in actual.iter().zip(&expected) {
+        assert!((actual - expected).abs() < 2e-5, "{actual} != {expected}");
+    }
+    let costs = expected.chunks_exact(2)
+        .map(|row| row.iter().map(|&value| f64::from(value)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assert_eq!(matching(&round, &[document.clone()], &[targets.clone()], 2).unwrap(), vec![match_complete_costs(&costs).unwrap()]);
+    // Empty documents must consume no packed cost rows, including before and
+    // after a nonempty one. The host assignment ordering stays document-local.
+    assert_eq!(matching(&round, &[document.clone(), document.clone(), document],
+        &[vec![], targets, vec![]], 2).unwrap(),
+        vec![vec![], match_complete_costs(&costs).unwrap(), vec![]]);
+}
+
+#[test]
+fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
+    let device = Device::ndarray();
+    let (head, plan, layout, context) = fixture(&device, 2);
+    let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
+    let round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+        &dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device),
+        &head.initial_state(&plan, 0), None).unwrap();
+    let mut events = RawEvents::default();
+    events.push(0, &raw_alternatives(&context, (0, 1), (1, 2), 1), false);
+    let tensors = events.tensors(&device);
+    let raw = round.document_raw_event_nll(&tensors, &events.bytes);
+    let token = round.circuit.joint_event_nll(&tensors, &round.supplied);
+    for pointer_weight in [0.0, 0.25, 1.0, 2.0] {
+        let expected = host(token.clone() + (raw.clone() - token.clone()) * pointer_weight);
+        let actual = host(weighted_document_nll(&round, &events, pointer_weight));
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 2e-5, "{actual} != {expected}");
+        }
+    }
+}
+
+#[test]
+fn packed_feedback_metric_means_match_four_downloads_exactly_cpu() {
+    let device = Device::ndarray();
+    let (head, plan, layout, context) = fixture(&device, 2);
+    let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
+    let mut round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+        &dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device),
+        &head.initial_state(&plan, 0), None).unwrap();
+    let values = |shift| Tensor::from_data(TensorData::new(
+        (0..18).map(|index| (index as f32 - shift) / 7.0).collect::<Vec<_>>(), [1, 2, 9]), &device);
+    round.feedback_strengths = values(3.0);
+    round.feedback_levels = values(8.0);
+    round.field_gates = values(-1.0);
+    round.chosen_gate = Tensor::from_data(TensorData::new(vec![0.7f32, -0.4], [1, 2, 1]), &device);
+    let valid = Tensor::from_data(TensorData::new(vec![1.0f32, 0.0], [1, 2, 1]), &device);
+    let before = dre_core::profile::host_readback_counts();
+    let mut expected = Vec::new();
+    for tensor in [round.feedback_strengths.clone(), round.feedback_levels.clone(),
+        round.field_gates.clone(), round.chosen_gate.clone()] {
+        let fields = tensor.dims()[2];
+        expected.extend(host((tensor.inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([fields])));
+    }
+    assert_eq!(dre_core::profile::host_readback_counts().since(before).calls, 4);
+    let before = dre_core::profile::host_readback_counts();
+    let actual = feedback_metric_means(&round, valid, 1);
+    assert_eq!(dre_core::profile::host_readback_counts().since(before).calls, 1);
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn duplicate_relation_row_gather_preserves_candidate_order_values_and_adjoints_cpu() {
+    let device = Device::ndarray().autodiff();
+    let rows = [(1, 2, [0; 4]), (0, 1, [0; 4]), (1, 2, [0; 4])];
+    let mut outputs = Vec::new();
+    let mut adjoints = Vec::new();
+    for scalar in [true, false] {
+        let probabilities = Tensor::<3>::from_data(TensorData::new(
+            (0..24).map(|index| index as f32 / 17.0).collect::<Vec<_>>(), [2, 3, 4]), &device).require_grad();
+        let selected = if scalar {
+            Tensor::cat(rows.iter().map(|&(row, query, _)| probabilities.clone()
+                .slice([row..row + 1, query..query + 1]).reshape([1, 4])).collect(), 0)
+        } else {
+            duplicate_relation_rows(&probabilities, &rows)
+        };
+        outputs.push(host(selected.clone().inner()));
+        let gradients = selected.square().sum().backward();
+        adjoints.push(host(probabilities.grad(&gradients).unwrap()));
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    // Gather's scatter adjoint can regroup additions at repeated source rows.
+    for (&old, &new) in adjoints[0].iter().zip(&adjoints[1]) {
+        assert!((old - new).abs() < 1e-6, "{old} != {new}");
+    }
+}
+
+#[test]
+fn inner_duplicate_features_preserve_values_and_detector_adjoints_without_source_graph_cpu() {
+    let device = Device::ndarray().autodiff();
+    let mut detector = dre_relations::duplicate_fact::DuplicateFactDetector::new(2, 3, &device);
+    detector.output.weight = Param::from_tensor(Tensor::full(
+        [dre_relations::duplicate_fact::DUPLICATE_PAIR_WIDTH, 1], 0.1, &device));
+    let rows = [(1, 2, [0, 1, 2, 3]), (0, 1, [1, 2, 0, 0])];
+    let mut outputs = Vec::new();
+    let mut adjoints = Vec::new();
+    for original in [true, false] {
+        let source = Tensor::<3>::from_data(TensorData::new(
+            (0..16).map(|index| (index as f32 - 8.0) / 11.0).collect::<Vec<_>>(), [2, 4, 2]), &device).require_grad();
+        let hidden = Tensor::<3>::from_data(TensorData::new(
+            (0..12).map(|index| (index as f32 - 4.0) / 7.0).collect::<Vec<_>>(), [2, 3, 2]), &device).require_grad();
+        let probabilities = Tensor::<2>::from_data(TensorData::new(
+            vec![0.2f32, 0.5, 0.3, 0.7, 0.1, 0.2], [2, 3]), &device).require_grad();
+        let base = if original {
+            crate::extract::terminal_duplicate_base(source.clone(), hidden.clone(), &rows, probabilities.clone()).detach()
+        } else {
+            detached_duplicate_base(source.clone(), hidden.clone(), &rows, probabilities.clone())
+        };
+        assert!(!base.is_tracked());
+        outputs.push(host(base.clone().inner()));
+        let indices = |value| Tensor::<1, Int>::from_data(TensorData::new(vec![value], [1]), &device);
+        let gradients = detector.forward(base, indices(0i32), indices(1i32),
+            Tensor::zeros([1, dre_relations::duplicate_fact::DUPLICATE_GEOMETRY_FEATURES], &device))
+            .square().sum().backward();
+        assert!(source.grad(&gradients).is_none());
+        assert!(hidden.grad(&gradients).is_none());
+        assert!(probabilities.grad(&gradients).is_none());
+        adjoints.push([host(detector.unary.weight.val().grad(&gradients).unwrap()),
+            host(detector.pair.weight.val().grad(&gradients).unwrap()),
+            host(detector.output.weight.val().grad(&gradients).unwrap())]);
+    }
+    assert_eq!(outputs[0], outputs[1]);
+    assert_eq!(adjoints[0], adjoints[1]);
+}
 #[test]
 fn positives_have_equal_source_normalization_and_partial_unknowns_are_not_empty_cpu(){
     let (example,_)=super::super::exp004_tests::example();

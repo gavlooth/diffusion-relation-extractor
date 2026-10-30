@@ -26,13 +26,13 @@ impl ModuleVisitor for MaximumGradient<'_> {
 }
 pub fn global_gradient_norm(model:&impl Module,grads:&GradientsParams)->f64 {
     let mut norm=SquaredNorm{grads,total:None,scale:None};model.visit(&mut norm);
-    let norm=norm.total.map_or(0.0,|total|f64::from(total.into_scalar::<f32>()).sqrt());
+    let norm=norm.total.map_or(0.0,|total|f64::from(dre_core::profile::host_readback("gradient_norm.squared_sum",||total.into_scalar::<f32>())).sqrt());
     if !norm.is_infinite(){return norm;}
     let mut maximum=MaximumGradient{grads,maximum:None};model.visit(&mut maximum);
-    let maximum=maximum.maximum.map_or(0.0,|value|f64::from(value.into_scalar::<f32>()));
+    let maximum=maximum.maximum.map_or(0.0,|value|f64::from(dre_core::profile::host_readback("gradient_norm.maximum",||value.into_scalar::<f32>())));
     if !maximum.is_finite()||maximum==0.0{return norm;}
     let mut scaled=SquaredNorm{grads,total:None,scale:Some(maximum)};model.visit(&mut scaled);
-    maximum*scaled.total.map_or(0.0,|total|f64::from(total.into_scalar::<f32>()).sqrt())
+    maximum*scaled.total.map_or(0.0,|total|f64::from(dre_core::profile::host_readback("gradient_norm.scaled_sum",||total.into_scalar::<f32>())).sqrt())
 }
 struct ScaleAndSplit<'a> { grads:&'a mut GradientsParams,tables:GradientsParams,table_ids:&'a HashSet<ParamId>,scale:Option<f64> }
 impl ModuleVisitor for ScaleAndSplit<'_> {

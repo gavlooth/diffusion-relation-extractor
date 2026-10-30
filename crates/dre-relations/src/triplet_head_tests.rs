@@ -530,3 +530,277 @@ fn actual_advance_uses_later_empty_when_first_stratum_is_incoherent_cpu(){
     assert!(state.chosen.iter().all(|chosen|chosen.as_ref().is_some_and(|candidate|candidate.value==TripletValue::Empty)),
         "later valid EMPTY strata replace invalid first proposals, never fabricated facts");
 }
+
+#[test]
+fn packed_sampler_download_preserves_coordinates_validity_and_supplied_indices_cpu(){
+    let device=Device::ndarray();
+    for supplied in [false,true]{
+        let values=(0..20).map(|value|value-7).collect::<Vec<i32>>();
+        let valid=vec![false,true,true,false];
+        let spans=vec![-1,-1,0,2,3,4,-1,-1];
+        let draws=CircuitSamples{
+            values:int(values.clone(),[1,2,2,5],&device),
+            valid:Tensor::from_data(TensorData::from_bytes_vec(vec![0u8,1,1,0],[1,2,2],DType::Bool(BoolStore::U8)),&device),
+            supplied_span_indices:supplied.then(||int(spans.clone(),[1,2,2,2],&device)),
+        };
+        let (actual,flags,indices)=read_draws(&draws).unwrap();
+        assert_eq!(actual,values);assert_eq!(flags,valid);
+        assert_eq!(indices,supplied.then_some(spans));
+    }
+}
+
+fn scalar_span_reference(head:&TripletDenoiser,cache:&TripletSourceCache,context:&SourcePointerContext,spans:&[[usize;6]])->Tensor<2>{
+    let h=head.hidden;let device=context.values.device();let mut features=Vec::new();
+    for &[row,query,start,end,start_byte,end_byte] in spans{
+        let a=context.values.clone().slice([row..row+1,start..start+1]).reshape([1,h]);
+        let b=context.values.clone().slice([row..row+1,end..end+1]).reshape([1,h]);
+        let lo=start.min(end);let hi=start.max(end).min(context.none);
+        let interior=if let Some((encoder,source))=&cache.span_prior{
+            if start<context.none&&end<context.none{
+                encoder.span_representations(source,&[crate::span_prior::SpanInterval{row,document:context.slot_documents[row][query].unwrap(),
+                    token_start:start,token_end:end+1}]).unwrap()
+            }else{Tensor::zeros([1,h],&device)}
+        }else if lo<context.none{context.h_final.clone().slice([row..row+1,lo..hi+1]).mean_dim(1).reshape([1,h])}
+            else{Tensor::zeros([1,h],&device)};
+        let geometry=vec![(end as f32-start as f32)/context.none.max(1) as f32,start_byte as f32,end_byte as f32,
+            end_byte as f32-start_byte as f32,start as f32/context.none.max(1) as f32,end as f32/context.none.max(1) as f32,
+            (start==end) as u8 as f32,1.0];
+        features.push(Tensor::cat(vec![a,b,interior,float(geometry,[1,8],&device)],1));
+    }
+    silu(head.span_input.forward(Tensor::cat(features,0)))
+}
+
+#[test]
+fn batched_span_features_match_scalar_values_and_adjoints_with_and_without_h2_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(20261103);let head=tiny_head(&device);
+    let (layout,plan)=layout(&device);
+    let spans=[[0,0,0,0,0,1],[0,1,0,1,1,1],[0,0,1,1,0,1],[0,1,2,2,0,0]];
+    for h2 in [false,true]{
+        let mut outputs=Vec::new();let mut adjoints=Vec::new();
+        let encoder=crate::span_prior::SpanPriorConfig::new(2).with_source_hidden(2).with_scorer_width(4).with_width_embedding(2)
+            .with_heads(1).with_head_dim(2).with_feedforward_hidden(4).init(&device);
+        for scalar in [true,false]{
+            let (mut cache,mut context)=source(&head,&layout,&plan,&device);
+            context.values=context.values.detach().require_grad();
+            context.h_final=context.h_final.detach().require_grad();
+            if h2{
+                cache.span_prior=Some((encoder.clone(),crate::span_prior::SpanPriorCache::from_source(context.h_final.clone(),&layout)));
+            }
+            let value=if scalar{scalar_span_reference(&head,&cache,&context,&spans)}else{head.span_representations(&cache,&context,&spans)};
+            outputs.push(host(&value));
+            let gradients=value.square().sum().backward();
+            adjoints.push((host(&head.span_input.weight.val().grad(&gradients).unwrap()),host(&context.values.grad(&gradients).unwrap())));
+        }
+        close(&outputs[0],&outputs[1],2e-5);
+        close(&adjoints[0].0,&adjoints[1].0,3e-5);close(&adjoints[0].1,&adjoints[1].1,3e-5);
+    }
+}
+
+#[test]
+fn factored_root_affine_matches_expanded_values_and_parameter_input_adjoints_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(1007);
+    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
+        .with_labels(3).with_circuit_states(3).init(&device);
+    head.root_output.weight=Param::from_tensor(matrix(&[0.2,-0.4,0.8,-0.1,0.3,0.7],2,3,&device));
+    let mut values=Vec::new();let mut derivatives=Vec::new();
+    for expanded in [true,false]{
+        let hidden=float(vec![0.4,-0.1,0.8,-0.7],[1,2,2],&device).require_grad();
+        let summary=float(vec![-0.2,0.6,0.3,0.9],[1,2,2],&device).require_grad();
+        let result=if expanded{
+            let context=Tensor::cat(vec![hidden.clone(),summary.clone()],2).unsqueeze_dim::<4>(2).expand([1,2,DOCUMENT_STATES,4]);
+            let codes=float((0..DOCUMENT_STATES).flat_map(|z|(0..DOCUMENT_STATES).map(move |column|
+                if z==column{1.0+z as f32/DOCUMENT_STATES as f32}else{0.0})).collect(),[1,1,DOCUMENT_STATES,DOCUMENT_STATES],&device)
+                .expand([1,2,DOCUMENT_STATES,DOCUMENT_STATES]);
+            head.root_output.forward(silu(head.root_input.forward(Tensor::cat(vec![context,codes],3))))
+        }else{head.root_delta(hidden.clone(),summary.clone())};
+        values.push(host(&result));let gradients=result.square().sum().backward();
+        derivatives.push(vec![host(&hidden.grad(&gradients).unwrap()),host(&summary.grad(&gradients).unwrap()),
+            host(&head.root_input.weight.val().grad(&gradients).unwrap()),host(&head.root_input.bias.as_ref().unwrap().val().grad(&gradients).unwrap()),
+            host(&head.root_output.weight.val().grad(&gradients).unwrap())]);
+    }
+    close(&values[0],&values[1],3e-5);
+    for (a,b) in derivatives[0].iter().zip(&derivatives[1]){close(a,b,5e-5);}
+}
+
+#[test]
+fn prepared_round_cache_is_reused_but_cloned_interventions_start_fresh_cpu(){
+    let device=Device::ndarray();let head=tiny_head(&device);let (layout,plan)=layout(&device);
+    let (cache,context)=source(&head,&layout,&plan,&device);
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&head.initial_state(&plan,2),None).unwrap();
+    assert!(round.prepared.get().is_none());
+    assert!(std::ptr::eq(round.prepared(),round.prepared()));
+    let cloned=round.clone();assert!(cloned.prepared.get().is_none());
+    let plain=round.without_autodiff();
+    assert!(std::ptr::eq(round.prepared_decisions(),plain.prepared()));
+    assert!(std::ptr::eq(round.prepared(),plain.prepared()));
+    let (gold,bytes)=correction_gold(&device);
+    let direct=round.circuit.prepared(&round.supplied).event_nll_with_log_factors(&gold,&round.raw_log_factors(&gold,&bytes));
+    close(&host(&round.raw_event_nll(&gold,&bytes)),&host(&direct),1e-6);
+}
+
+#[test]
+fn detached_matching_advance_and_duplicate_messages_share_one_preparation_cpu(){
+    let device=Device::ndarray().autodiff();let head=tiny_head(&device);let (layout,plan)=layout(&device);
+    let (cache,context)=source(&head,&layout,&plan,&device);
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&head.initial_state(&plan,2),None).unwrap();
+    let matching=round.without_autodiff();let advance=round.without_autodiff();
+    assert!(std::ptr::eq(matching.prepared(),advance.prepared()));
+    assert!(std::ptr::eq(round.prepared_decisions(),matching.prepared()));
+    assert!(!std::ptr::eq(round.prepared(),matching.prepared()));
+    let (attached,_)=round.prepared().conditional_log_marginals(false);
+    let (detached,_)=round.prepared_decisions().conditional_log_marginals(false);
+    close(&host(&attached),&host(&detached),1e-6);
+}
+
+#[test]
+fn skipped_empty_span_work_preserves_tuple_values_and_span_adjoints_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(2007);let head=tiny_head(&device);
+    let (layout,plan)=layout(&device);
+    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:0.5};
+    let records=[(0,draw(0,0,0.5)),(1,empty)];let mut outputs=Vec::new();let mut adjoints=Vec::new();
+    for original in [true,false]{
+        let (cache,mut context)=source(&head,&layout,&plan,&device);
+        context.values=context.values.detach().require_grad();
+        let slots=float(vec![0.2,0.5,-0.7,0.1],[1,2,2],&device);
+        let result=if original{
+            let spans=[[0,0,0,0,0,1],[0,0,1,1,0,1],[0,1,2,2,0,0],[0,1,2,2,0,0]];
+            let span=scalar_span_reference(&head,&cache,&context,&spans).reshape([2,2,2])
+                .mask_fill(boolean(vec![false,true],[2,1,1],&device),0.0);
+            let subject=span.clone().slice([0..2,0..1]).reshape([2,2]);let object=span.slice([0..2,1..2]).reshape([2,2]);
+            let relation=head.relation_labels.val().select(0,int(vec![0,2],[2],&device));
+            let source=cache.document_values.clone().select(0,int(vec![0,0],[2],&device));
+            let geometry=records.iter().flat_map(|(_,candidate)|candidate.tokens.iter().map(|&token|token as f32/2.0)
+                .chain(candidate.byte_offsets.iter().map(|&byte|byte as f32))).collect();
+            silu(head.tuple_input.forward(Tensor::cat(vec![subject,relation,object,slots.reshape([2,2]),source,float(geometry,[2,8],&device)],1)))
+        }else{head.tuple_embeddings(&cache,&context,&slots,&records,2)};
+        outputs.push(host(&result));let gradients=result.square().sum().backward();
+        adjoints.push((host(&head.span_input.weight.val().grad(&gradients).unwrap()),host(&context.values.grad(&gradients).unwrap())));
+    }
+    close(&outputs[0],&outputs[1],2e-5);
+    close(&adjoints[0].0,&adjoints[1].0,3e-5);close(&adjoints[0].1,&adjoints[1].1,3e-5);
+}
+
+#[test]
+fn tiled_conditional_byte_sampling_matches_scalar_probabilities_and_keyed_draws_cpu(){
+    let device=Device::ndarray();device.seed(1107);let head=tiny_head(&device);
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let mut state=head.initial_state(&plan,2);state.document_keys=vec![vec![712]];
+    observe(&mut state,0,draw(1,1,0.7),2);
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
+    let mut coordinates=Vec::new();let mut valid=Vec::new();
+    for owner in 0..2{for sample in 0..TRIPLET_DRAWS{
+        coordinates.extend([if sample%3==0{2}else{1},(owner%2) as i32,0,1,(sample%3) as i32]);
+        valid.push(sample%5!=0);
+    }}
+    let actual=round.sample_bytes(&coordinates,&valid,&state,17,0,&state.logical_ids).unwrap();
+    for draw in 0..2*TRIPLET_DRAWS{for field in 0..4{
+        let expected=if !valid[draw]||coordinates[draw*5]==2{0}else{
+            let owner=draw/TRIPLET_DRAWS;
+            let probability=host(&round.byte_log_distribution(owner,field,coordinates[draw*5+field+1] as usize).exp());
+            let uniform=indexed_uniform(17,712,0,state.logical_ids[owner],draw%TRIPLET_DRAWS,field+8) as f64;
+            let mut total=0.0;let mut selected=None;let mut last=None;
+            for (byte,p) in probability.into_iter().enumerate(){if p>0.0{last=Some(byte);total+=p as f64;if uniform<total{selected=Some(byte);break;}}}
+            selected.or(last).unwrap()
+        };
+        assert_eq!(actual[draw][field],expected,"draw {draw}, field {field}");
+    }}
+}
+
+#[test]
+fn all_empty_tuple_batch_keeps_explicit_zero_span_parameter_adjoints_cpu(){
+    let device=Device::ndarray().autodiff();let head=tiny_head(&device);
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let candidate=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:0.5};
+    let slots=float(vec![0.2,0.5,-0.7,0.1],[1,2,2],&device);
+    let result=head.tuple_embeddings(&cache,&context,&slots,&[(0,candidate),(1,candidate)],2);
+    let gradients=result.square().sum().backward();
+    let weight=head.span_input.weight.val().grad(&gradients).expect("zero gradient remains present for optimizer clocks");
+    let bias=head.span_input.bias.as_ref().unwrap().val().grad(&gradients).expect("zero bias gradient remains present");
+    assert!(host(&weight).iter().all(|&value|value==0.0));
+    assert!(host(&bias).iter().all(|&value|value==0.0));
+}
+
+#[test]
+fn packed_feedback_statistics_equal_separate_downloads_with_one_readback_instead_of_two_cpu(){
+    use dre_core::profile::{host_readback,host_readback_counts};
+    let device=Device::ndarray();let head=tiny_head(&device);let (layout,plan)=layout(&device);
+    let (cache,context)=source(&head,&layout,&plan,&device);
+    let mut state=head.initial_state(&plan,2);
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
+    let relation=float(vec![0.2,0.3,0.5,0.1,0.8,0.1],[1,2,3],&device);
+    let positive=std::array::from_fn(|_|float(vec![0.1,0.2,0.2,0.2,0.3,0.4],[1,2,3],&device));
+    let bytes=float((0..2).flat_map(|owner|(0..4).flat_map(move |_|if owner==0{[0.1,0.15,0.0,0.25]}else{[0.2,0.3,0.0,0.4]})).collect(),[1,2,4,4],&device);
+    let root_log=float((1..=DOCUMENT_STATES).map(|value|value as f32/(DOCUMENT_STATES*(DOCUMENT_STATES+1)/2) as f32).collect(),
+        [1,1,DOCUMENT_STATES],&device).log();
+    // Original implementation: two separate field/root downloads.
+    let absent=relation.clone().slice([0..1,0..2,2..3]);
+    let mut entropy=Vec::new();let mut maximum=Vec::new();
+    for field in 0..CONTINUOUS_FIELDS{
+        let probability=if field==0{relation.clone()}else if field<5{positive[field-1].clone()}else{
+            bytes.clone().slice([0..1,0..2,field-5..field-4,0..4]).reshape([1,2,4])};
+        let logs=probability.clone().mask_fill(probability.clone().equal_elem(0.0),1.0).log();
+        let mut uncertainty=(probability.clone()*logs).sum_dim(2).neg();let mut maxima=probability.max_dim(2);
+        if field!=0{
+            uncertainty=uncertainty-absent.clone()*absent.clone().mask_fill(absent.clone().equal_elem(0.0),1.0).log();
+            maxima=maxima.clone().mask_where(absent.clone().greater(maxima),absent.clone());
+        }
+        entropy.push(uncertainty);maximum.push(maxima);
+    }
+    let old_before=host_readback_counts();
+    let fields=host_readback("reference_separate_field_statistics",||
+        host(&Tensor::cat(vec![Tensor::cat(entropy,2),Tensor::cat(maximum,2)],2)));
+    let root_probability=root_log.clone().exp();
+    let root_entropy=(root_probability.clone()*root_log.clone().mask_fill(root_probability.clone().equal_elem(0.0),0.0)).sum_dim(2).neg();
+    let roots=host_readback("reference_separate_root_statistics",||host(&Tensor::cat(vec![root_entropy,root_probability.max_dim(2)],2)));
+    assert_eq!(host_readback_counts().since(old_before).calls,2);
+    let new_before=host_readback_counts();
+    state.persist_marginals(&round,relation,positive,bytes,root_log,vec![Some(draw(0,1,0.4)),None]).unwrap();
+    assert_eq!(host_readback_counts().since(new_before).calls,1);
+    for owner in 0..2{
+        for field in 0..CONTINUOUS_FIELDS{
+            assert_eq!(state.field_entropy[owner][field],fields[owner*18+field] as f64);
+            assert_eq!(state.field_maximum[owner][field],fields[owner*18+9+field] as f64);
+        }
+        assert_eq!(state.root_summary[owner],[roots[0] as f64,roots[1] as f64]);
+    }
+    assert_eq!(state.round,1);assert_eq!(state.continuous[0].repeats,[1;CONTINUOUS_FIELDS]);
+    assert_eq!(state.continuous[1].repeats,[0;CONTINUOUS_FIELDS]);
+}
+
+#[test]
+fn gathered_root_slot_summaries_match_per_slot_slices_and_source_adjoints_for_packed_padding_cpu(){
+    let device=Device::ndarray().autodiff();
+    let layout=DocumentLayout::packed(vec![vec![2,2],vec![3],vec![1,1,1]],4);
+    let plan=SlotPlan::queries(&layout,&[vec![2,1],vec![1],vec![0,2,1]]).unwrap().with_slot_padding(5)
+        .permute_slots(&[vec![2,0,1],vec![0],vec![1,2,0]]).unwrap();
+    let (batch,queries,h)=(3,5,2);let documents=3;
+    let input=(0..batch*queries*h).map(|value|(value as f32-15.0)/10.0).collect::<Vec<_>>();
+    let mut outputs=Vec::new();let mut adjoints=Vec::new();
+    for original in [true,false]{
+        let source=float(input.clone(),[batch,queries,h],&device).require_grad();
+        let (summary,slots)=if original{
+            let mut summaries=Vec::new();let mut per_slot=Vec::new();
+            for row in 0..batch{
+                let mut row_summary=Vec::new();
+                for document in 0..documents{
+                    let ids=plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document).map(|(query,_)|query as i32).collect::<Vec<_>>();
+                    row_summary.push(if ids.is_empty(){Tensor::zeros([1,1,h],&device)}else{
+                        let count=ids.len();source.clone().slice([row..row+1]).select(1,int(ids,[count],&device)).mean_dim(1)});
+                }
+                summaries.push(Tensor::cat(row_summary,1));
+                for query in 0..queries{
+                    let document=plan.slot(row,query).map(|slot|slot.document).unwrap_or(0);
+                    per_slot.push(summaries.last().unwrap().clone().slice([0..1,document..document+1]));
+                }
+            }
+            (Tensor::cat(summaries,0),Tensor::cat(per_slot,1).reshape([batch,queries,h]))
+        }else{TripletDenoiser::root_summaries(&plan,&source)};
+        outputs.push((host(&summary),host(&slots)));
+        let gradients=(summary.square().sum()+slots.square().sum()).backward();
+        adjoints.push(host(&source.grad(&gradients).unwrap()));
+    }
+    assert_eq!(outputs[0],outputs[1]);
+    close(&adjoints[0],&adjoints[1],3e-6);
+    assert!(adjoints[1][(queries+1)*h..2*queries*h].iter().all(|&value|value==0.0),
+        "padded slots are never included in document means");
+}

@@ -1,7 +1,153 @@
-//! Opt-in synchronized component timings. Disabled in production; synchronization changes fusion.
+//! Scoped production wall timings/readback counters and opt-in synchronized component diagnostics.
 use burn::prelude::*;
 use std::sync::LazyLock;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::cell::{Cell,RefCell};
+use std::sync::{Arc,atomic::{AtomicU64,Ordering}};
+use serde::Serialize;
+
+#[derive(Debug,Clone,Copy,Default,Serialize,PartialEq)]
+pub struct ReadbackCounts { pub calls:u64,pub seconds:f64 }
+
+impl ReadbackCounts {
+    pub fn since(self,previous:Self)->Self {
+        Self {calls:self.calls.saturating_sub(previous.calls),seconds:(self.seconds-previous.seconds).max(0.0)}
+    }
+}
+
+#[derive(Debug,Clone,Copy,Default,Serialize,PartialEq,Eq)]
+pub struct PhaseContext {
+    pub step:Option<usize>,pub microbatch:Option<usize>,
+    /// One-based production round number.
+    pub round:Option<usize>,
+}
+
+#[derive(Debug,Serialize)]
+pub struct PhaseRecord<'a> {
+    pub kind:&'static str,pub phase:&'a str,pub id:u64,pub session_id:u64,pub process_id:u32,
+    #[serde(flatten)]
+    pub context:PhaseContext,
+    pub unix_time:f64,pub wall_seconds:Option<f64>,pub start_sync_seconds:f64,
+    pub synchronized:bool,pub panicking:bool,pub sync_error:Option<&'a str>,
+    pub readback_calls:u64,pub readback_seconds:f64,
+    pub total_readback_calls:u64,pub total_readback_seconds:f64,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub values:Option<&'a [f32]>,
+}
+
+pub type PhaseSink=Arc<dyn for<'a> Fn(&PhaseRecord<'a>)+Send+Sync>;
+
+#[derive(Clone)]
+struct ActivePhaseSession {
+    context:PhaseContext,synchronize:bool,sink:PhaseSink,id:u64,process_id:u32,
+}
+thread_local! {
+    static READBACK_COUNTS:Cell<ReadbackCounts>=const { Cell::new(ReadbackCounts{calls:0,seconds:0.0}) };
+    static PHASE_SESSION:RefCell<Option<ActivePhaseSession>>=const { RefCell::new(None) };
+}
+static PHASE_ID:AtomicU64=AtomicU64::new(0);
+
+pub fn host_readback_counts()->ReadbackCounts { READBACK_COUNTS.with(Cell::get) }
+fn unix_time()->f64 {SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_secs_f64()}
+
+/// Install an emitting scope. Without a session, phase guards do not resolve devices or tensors.
+pub fn phase_session(context:PhaseContext,synchronize:bool,sink:PhaseSink)->PhaseSession {
+    let id=SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_nanos() as u64;
+    let session=ActivePhaseSession{context,synchronize,sink,id,process_id:std::process::id()};
+    let previous=PHASE_SESSION.with(|slot|slot.replace(Some(session)));
+    PhaseSession{previous,id,_thread:std::marker::PhantomData}
+}
+pub struct PhaseSession {previous:Option<ActivePhaseSession>,id:u64,_thread:std::marker::PhantomData<std::rc::Rc<()>>}
+impl PhaseSession {pub fn id(&self)->u64 {self.id}}
+impl Drop for PhaseSession {
+    fn drop(&mut self){PHASE_SESSION.with(|slot|{slot.replace(self.previous.take());});}
+}
+
+/// Nested microbatch/round metadata; unspecified fields retain their enclosing values.
+pub fn phase_scope(microbatch:Option<usize>,round:Option<usize>)->PhaseScope {
+    let previous=PHASE_SESSION.with(|slot|{
+        let mut slot=slot.borrow_mut();let session=slot.as_mut()?;
+        let previous=session.context;
+        if microbatch.is_some(){session.context.microbatch=microbatch;}
+        if round.is_some(){session.context.round=round;}
+        Some(previous)
+    });
+    PhaseScope{previous,_thread:std::marker::PhantomData}
+}
+pub struct PhaseScope {previous:Option<PhaseContext>,_thread:std::marker::PhantomData<std::rc::Rc<()>>}
+impl Drop for PhaseScope {
+    fn drop(&mut self){
+        if let Some(previous)=self.previous {
+            PHASE_SESSION.with(|slot|{if let Some(session)=slot.borrow_mut().as_mut(){session.context=previous;}});
+        }
+    }
+}
+
+fn emit(session:&ActivePhaseSession,kind:&'static str,phase:&str,id:u64,measurement:Option<PhaseMeasurement>,
+    start_sync_seconds:f64,sync_error:Option<&str>,values:Option<&[f32]>) {
+    let total=host_readback_counts();let counts=measurement.map_or(ReadbackCounts::default(),|value|value.readbacks);
+    (session.sink)(&PhaseRecord{kind,phase,id,session_id:session.id,process_id:session.process_id,context:session.context,
+        unix_time:unix_time(),wall_seconds:measurement.map(|value|value.wall_seconds),start_sync_seconds,
+        synchronized:session.synchronize,panicking:std::thread::panicking(),sync_error,
+        readback_calls:counts.calls,readback_seconds:counts.seconds,total_readback_calls:total.calls,
+        total_readback_seconds:total.seconds,values});
+}
+
+/// Emit already-computed host metrics immediately, without allocating or downloading tensors.
+pub fn phase_values(name:&str,values:&[f32]) {
+    let session=PHASE_SESSION.with(|slot|slot.borrow().clone());
+    if let Some(session)=session {
+        emit(&session,"phase_values",name,PHASE_ID.fetch_add(1,Ordering::Relaxed),None,0.0,None,Some(values));
+    }
+}
+
+#[derive(Debug,Clone,Copy,Default,Serialize)]
+pub struct PhaseMeasurement {pub wall_seconds:f64,pub readbacks:ReadbackCounts}
+
+pub struct PhaseTimer {
+    session:ActivePhaseSession,name:&'static str,id:u64,device:Option<Device>,
+    started:Instant,readbacks:ReadbackCounts,start_sync_seconds:f64,sync_error:Option<String>,finished:bool,
+    _thread:std::marker::PhantomData<std::rc::Rc<()>>,
+}
+
+/// Wall timing is always emitted in an active session. Only the explicit sync option calls
+/// `device`; neither mode adds a host download or forces lazy output materialization.
+pub fn phase(name:&'static str,device:impl FnOnce()->Device)->Option<PhaseTimer> {
+    let session=PHASE_SESSION.with(|slot|slot.borrow().clone())?;
+    let id=PHASE_ID.fetch_add(1,Ordering::Relaxed);
+    let mut timer=PhaseTimer{device:session.synchronize.then(device),session,name,id,started:Instant::now(),
+        readbacks:host_readback_counts(),start_sync_seconds:0.0,sync_error:None,finished:false,_thread:std::marker::PhantomData};
+    emit(&timer.session,"phase_begin",name,id,None,0.0,None,None);
+    if let Some(device)=&timer.device {
+        let started=Instant::now();let result=device.sync();timer.start_sync_seconds=started.elapsed().as_secs_f64();
+        if let Err(error)=result {
+            timer.sync_error=Some(format!("{error:?}"));
+            panic!("phase {name} start synchronization failed: {error:?}");
+        }
+    }
+    timer.started=Instant::now();timer.readbacks=host_readback_counts();
+    Some(timer)
+}
+impl PhaseTimer {
+    fn complete(&mut self)->PhaseMeasurement {
+        self.finished=true;
+        if !std::thread::panicking() {
+            if let Some(device)=&self.device {
+                self.sync_error=device.sync().err().map(|error|format!("{error:?}"));
+            }
+        }
+        let measurement=PhaseMeasurement{wall_seconds:self.started.elapsed().as_secs_f64(),
+            readbacks:host_readback_counts().since(self.readbacks)};
+        emit(&self.session,"phase_end",self.name,self.id,Some(measurement),self.start_sync_seconds,
+            self.sync_error.as_deref(),None);
+        if !std::thread::panicking() {
+            if let Some(error)=&self.sync_error {panic!("phase {} end synchronization failed: {error}",self.name);}
+        }
+        measurement
+    }
+    pub fn finish(mut self)->PhaseMeasurement {self.complete()}
+}
+impl Drop for PhaseTimer {fn drop(&mut self){if !self.finished{self.complete();}}}
 
 pub struct ComponentProfile {
     name: &'static str,
@@ -60,19 +206,26 @@ pub fn time_phases_enabled() -> bool {
     *ENABLED
 }
 
-/// Times an existing host download without introducing any additional tensor work.
+/// Count/timestamp an existing logical host download. Counts are attempts; seconds include completed
+/// calls. This does not add tensor reads, and the optional detailed stderr stream remains opt-in.
 #[track_caller]
 pub fn host_readback<T>(name: &str, read: impl FnOnce() -> T) -> T {
-    if !time_phases_enabled() {
-        return read();
+    let detailed=time_phases_enabled();
+    let caller=detailed.then(std::panic::Location::caller);
+    let unix_start=detailed.then(unix_time);
+    READBACK_COUNTS.with(|slot|{let mut counts=slot.get();counts.calls+=1;slot.set(counts);});
+    if detailed {
+        eprintln!("{{\"kind\":\"time_readback_begin\",\"name\":{},\"unix_start\":{}}}",json_string(Some(name)),unix_start.unwrap());
     }
-    let caller = std::panic::Location::caller();
-    let unix_start = SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_secs_f64();
     let started = Instant::now();
     let result = read();
     let seconds = started.elapsed().as_secs_f64();
-    eprintln!("{{\"kind\":\"time_readback\",\"name\":{},\"unix_start\":{unix_start},\"seconds\":{seconds},\"file\":{},\"line\":{}}}",
-        json_string(Some(name)), json_string(Some(caller.file())), caller.line());
+    READBACK_COUNTS.with(|slot|{let mut counts=slot.get();counts.seconds+=seconds;slot.set(counts);});
+    if detailed {
+        let caller=caller.unwrap();
+        eprintln!("{{\"kind\":\"time_readback\",\"name\":{},\"unix_start\":{},\"seconds\":{seconds},\"file\":{},\"line\":{}}}",
+            json_string(Some(name)),unix_start.unwrap(),json_string(Some(caller.file())),caller.line());
+    }
     result
 }
 
@@ -226,5 +379,54 @@ impl Exp004Region {
             host_seconds, resolve_seconds, gpu_wait_seconds, total_seconds, self.input_resolve_seconds,
             self.input_gpu_wait_seconds, buffers.len(),
         );
+    }
+}
+
+#[cfg(test)]
+mod production_phase_tests {
+    use super::*;
+    use std::sync::Mutex;
+    #[derive(Debug)]
+    struct Captured {kind:&'static str,name:String,context:PhaseContext,readbacks:u64,seconds:Option<f64>,values:Option<Vec<f32>>}
+    fn recorder()->(PhaseSink,Arc<Mutex<Vec<Captured>>>){
+        let records=Arc::new(Mutex::new(Vec::new()));let output=Arc::clone(&records);
+        let sink:PhaseSink=Arc::new(move |record|{
+            output.lock().unwrap().push(Captured{kind:record.kind,name:record.phase.to_owned(),context:record.context,
+                readbacks:record.readback_calls,seconds:record.wall_seconds,values:record.values.map(<[f32]>::to_vec)});
+        });
+        (sink,records)
+    }
+    #[test]
+    fn unsynchronized_scope_streams_round_records_and_counts_existing_reads_cpu(){
+        let (sink,records)=recorder();let before=host_readback_counts();
+        let session=phase_session(PhaseContext{step:Some(7),..Default::default()},false,sink);
+        let _micro=phase_scope(Some(2),None);
+        {
+            let _round=phase_scope(None,Some(1));
+            let timer=phase("round",||panic!("unsynchronized phase must not request a device")).unwrap();
+            assert_eq!(host_readback("fixture",||42),42);
+            phase_values("round_metrics",&[1.0,2.0]);
+            let measured=timer.finish();assert_eq!(measured.readbacks.calls,1);assert!(measured.wall_seconds>=0.0);
+        }
+        phase("after_round",||panic!("no synchronization")).unwrap().finish();
+        assert_eq!(host_readback_counts().since(before).calls,1);
+        drop(session);
+        assert!(phase("outside",||panic!("unscoped phase must not request a device")).is_none());
+        let records=records.lock().unwrap();
+        assert_eq!(records[0].kind,"phase_begin");assert_eq!(records[0].name,"round");
+        assert_eq!(records[0].context,PhaseContext{step:Some(7),microbatch:Some(2),round:Some(1)});
+        let values=records.iter().find(|record|record.kind=="phase_values").unwrap();
+        assert_eq!(values.values.as_deref(),Some([1.0f32,2.0].as_slice()));
+        let end=records.iter().find(|record|record.kind=="phase_end"&&record.name=="round").unwrap();
+        assert_eq!(end.readbacks,1);assert!(end.seconds.unwrap()>=0.0);
+        assert!(records.iter().filter(|record|record.name=="after_round").all(|record|record.context.round.is_none()));
+    }
+    #[test]
+    fn synchronized_phase_requests_device_only_when_explicitly_enabled_cpu(){
+        let (sink,records)=recorder();let _session=phase_session(PhaseContext::default(),true,sink);
+        let requested=std::sync::atomic::AtomicUsize::new(0);
+        phase("synchronized",||{requested.fetch_add(1,Ordering::Relaxed);Device::ndarray()}).unwrap().finish();
+        assert_eq!(requested.load(Ordering::Relaxed),1);
+        assert_eq!(records.lock().unwrap().iter().filter(|record|record.kind=="phase_end").count(),1);
     }
 }

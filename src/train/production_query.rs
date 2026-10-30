@@ -9,22 +9,28 @@ pub(super) const JOINT_METRIC_ROUNDS: usize = 10;
 pub(super) const JOINT_METRIC_WIDTH: usize = 40;
 pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_ROUNDS * JOINT_METRIC_WIDTH;
 
-pub(super) fn joint_round_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
-    json!({"rounds": values.chunks_exact(JOINT_METRIC_WIDTH).enumerate().map(|(round,v)|
-        json!({"round":round+1,"joint_nll":v[0],"known_targets":v[1] as u64,
-            "invalid_draws":v[2] as u64,"total_draws":v[3] as u64,
-            "coverage_loss":v[4],"tuple_ranking_loss":v[5],"negative_tuple_complement_loss":v[6],
-            "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":v[10] as u64,
-            "feedback_strengths":&v[11..20],"feedback_levels":&v[20..29],"draw_probability_roundoff_clamps":v[29] as u64,
-            "feedback_field_gates":&v[30..39],"feedback_chosen_gate":v[39]}))
-        .collect::<Vec<_>>(),"joint_nll_semantics":"positive joint plus explicitly weighted conditional EMPTY event; each document divided by max(1,positive gold count) and all logical documents; each round weighted 1/10",
+pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
+    let count=|index:usize|Into::<f64>::into(v[index]) as u64;
+    json!({"joint_nll":v[0],"known_targets":count(1),"invalid_draws":count(2),"total_draws":count(3),
+        "coverage_loss":v[4],"tuple_ranking_loss":v[5],"negative_tuple_complement_loss":v[6],
+        "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":count(10),
+        "feedback_strengths":&v[11..20],"feedback_levels":&v[20..29],"draw_probability_roundoff_clamps":count(29),
+        "feedback_field_gates":&v[30..39],"feedback_chosen_gate":v[39]})
+}
+
+pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
+    json!({"rounds":values.chunks_exact(JOINT_METRIC_WIDTH).enumerate().map(|(round,values)|{
+        let mut value=joint_round_values_report(values);value["round"]=json!(round+1);value
+    }).collect::<Vec<_>>(),
+        "joint_nll_semantics":"positive joint plus explicitly weighted conditional EMPTY event; each document divided by max(1,positive gold count) and all logical documents; each round weighted 1/10",
         "feedback_fields":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
         "recurrence":"ten actual rounds; detached continuous own-draw evidence; alternating half-document training relation evidence after round one"})
 }
 
 pub(crate) struct JointObjective {
     pub total:Tensor<1>,pub joint_round_metrics:Tensor<2>,pub gradients:Option<GradientsParams>,
-    pub tokens:usize,pub slots:usize,
+    pub tokens:usize,pub slots:usize,pub byte_classes:usize,
+    pub timing:dre_core::profile::PhaseMeasurement,pub round_wall_seconds:[f64;JOINT_METRIC_ROUNDS],
     #[cfg(test)]
     pub source_adjoints:Option<[Tensor<3>;2]>,
 }
@@ -32,7 +38,8 @@ impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
         Self {total:Tensor::zeros([1],device),
             joint_round_metrics:Tensor::zeros([JOINT_METRIC_ROUNDS,JOINT_METRIC_WIDTH],device),
-            gradients:None,tokens,slots:0,
+            gradients:None,tokens,slots:0,byte_classes:0,
+            timing:Default::default(),round_wall_seconds:[0.0;JOINT_METRIC_ROUNDS],
             #[cfg(test)]
             source_adjoints:None}
     }

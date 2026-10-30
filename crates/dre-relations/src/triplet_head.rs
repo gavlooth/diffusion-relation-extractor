@@ -1,4 +1,5 @@
 //! Whole-source, whole-triplet recurrent denoising. Discrete feedback is detached host state.
+use std::sync::{Arc,OnceLock};
 use burn::module::Param;
 use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
@@ -6,7 +7,7 @@ use burn::tensor::activation::{silu,softplus,log_softmax};
 use dre_core::{BatchLayout,Precision,project};
 use crate::read::mixed_matmul;
 use crate::graph::{GraphMixer, GraphMixerConfig};
-use crate::joint_circuit::{CircuitEvidence, JointCircuit, JointCircuitConfig, JointGoldEvents, RelationDomains, SharedRootCircuit, SuppliedSpans};
+use crate::joint_circuit::{CircuitEvidence, CircuitSamples, JointCircuit, JointCircuitConfig, JointGoldEvents, PreparedSharedRoot, RelationDomains, SharedRootCircuit, SuppliedSpans};
 use crate::plan::{SlotPlan, SlotTensors, float, int, boolean};
 use crate::pointer::{PointerEndpoint, PointerHead, SourcePointerContext, position_features};
 use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig};
@@ -145,16 +146,23 @@ impl TripletEpisode{
             }
             entropy.push(uncertainty);maximum.push(maxima);
         }
-        let statistics=Tensor::cat(vec![Tensor::cat(entropy,2),Tensor::cat(maximum,2)],2).to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
-        for owner in 0..batch*queries{for field in 0..CONTINUOUS_FIELDS{
-            self.field_entropy[owner][field]=statistics[owner*CONTINUOUS_FIELDS*2+field] as f64;
-            self.field_maximum[owner][field]=statistics[owner*CONTINUOUS_FIELDS*2+CONTINUOUS_FIELDS+field] as f64;
-        }}
         let documents=root_log.dims()[1];let root_probability=root_log.clone().exp();
         let root_entropy=(root_probability.clone()*root_log.mask_fill(root_probability.clone().equal_elem(0.0),0.0)).sum_dim(2).neg();
-        let root_stats=Tensor::cat(vec![root_entropy,root_probability.max_dim(2)],2).to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
+        let field_count=batch*queries*CONTINUOUS_FIELDS*2;
+        let root_count=batch*documents*2;
+        let packed=Tensor::cat(vec![Tensor::cat(vec![Tensor::cat(entropy,2),Tensor::cat(maximum,2)],2).reshape([field_count]),
+            Tensor::cat(vec![root_entropy,root_probability.max_dim(2)],2).reshape([root_count])],0);
+        let statistics=dre_core::profile::host_readback("triplet_feedback_statistics",||
+            packed.to_data().try_to_vec::<f32>()).map_err(|e|format!("{e:?}"))?;
         for owner in 0..batch*queries{
-            if let Some(document)=self.slot_documents[owner]{let index=((owner/queries)*documents+document)*2;self.root_summary[owner]=[root_stats[index] as f64,root_stats[index+1] as f64];}
+            for field in 0..CONTINUOUS_FIELDS{
+                self.field_entropy[owner][field]=statistics[owner*CONTINUOUS_FIELDS*2+field] as f64;
+                self.field_maximum[owner][field]=statistics[owner*CONTINUOUS_FIELDS*2+CONTINUOUS_FIELDS+field] as f64;
+            }
+            if let Some(document)=self.slot_documents[owner]{
+                let index=field_count+((owner/queries)*documents+document)*2;
+                self.root_summary[owner]=[statistics[index] as f64,statistics[index+1] as f64];
+            }
             self.continuous[owner].observe(chosen[owner].as_ref(),self.no_relation);
         }
         let training=round.hidden.device().is_autodiff();
@@ -167,7 +175,7 @@ impl TripletEpisode{
 
 #[derive(Debug,Clone,Default)]
 struct ByteEvidence{centers:std::collections::BTreeMap<usize,std::collections::BTreeSet<usize>>}
-#[derive(Debug,Clone)]
+#[derive(Debug)]
 pub struct TripletRound {
     pub circuit:SharedRootCircuit,pub supplied:CircuitEvidence,
     pub hidden:Tensor<3>,pub relation_logits:Tensor<3>,pub token_logits:[Tensor<3>;4],pub byte_queries:[Tensor<3>;4],
@@ -176,6 +184,21 @@ pub struct TripletRound {
     context:SourcePointerContext,byte_evidence:Vec<[ByteEvidence;4]>,
     supplied_spans:Option<SuppliedSpans>,
     no_relation:usize,
+    prepared:OnceLock<Arc<PreparedSharedRoot>>,
+    decisions:OnceLock<Arc<PreparedSharedRoot>>,
+}
+
+impl Clone for TripletRound{
+    fn clone(&self)->Self{
+        // A clone may be used for a circuit intervention before its first loss.
+        // Never carry the original round's prepared messages into that clone.
+        Self{circuit:self.circuit.clone(),supplied:self.supplied.clone(),hidden:self.hidden.clone(),
+            relation_logits:self.relation_logits.clone(),token_logits:self.token_logits.clone(),byte_queries:self.byte_queries.clone(),
+            feedback_strengths:self.feedback_strengths.clone(),feedback_offsets:self.feedback_offsets.clone(),feedback_levels:self.feedback_levels.clone(),
+            field_gates:self.field_gates.clone(),chosen_gate:self.chosen_gate.clone(),context:self.context.clone(),
+            byte_evidence:self.byte_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
+            prepared:OnceLock::new(),decisions:OnceLock::new()}
+    }
 }
 
 impl TripletDenoiser {
@@ -248,6 +271,7 @@ impl TripletDenoiser {
         float(values,[batch,queries,CONTINUOUS_FIELDS],&device)
     }
     pub fn prepare(&self,h_early:Tensor<3>,h_final:Tensor<3>,layout:&BatchLayout)->TripletSourceCache {
+        let _phase=dre_core::profile::phase("denoiser.prepare",||h_final.device());
         let missing=layout.valid.clone().lower_elem(0.5);
         let early=h_early.mask_fill(missing.clone(),0.0);
         let final_=h_final.mask_fill(missing.clone(),0.0);
@@ -279,8 +303,8 @@ impl TripletDenoiser {
     /// Features are source-grounded and evaluated only for requested spans; no span Cartesian grid.
     pub fn span_representations(&self,cache:&TripletSourceCache,context:&SourcePointerContext,spans:&[[usize;6]])->Tensor<2> {
         let h=self.hidden;let device=context.values.device();
+        let _phase=dre_core::profile::phase("denoiser.spans",||device.clone());
         if spans.is_empty(){return Tensor::zeros([0,h],&device);}
-        let mut features=Vec::with_capacity(spans.len());
         let shared=cache.span_prior.as_ref().map(|(encoder,source)|{
             use burn::tensor::IndexingUpdateOp;
             let mut owners=Vec::new();let mut intervals=Vec::new();
@@ -294,32 +318,42 @@ impl TripletDenoiser {
             if owners.is_empty(){result}else{let n=owners.len();result.select_assign(0,int(owners,[n],&device),
                 encoder.span_representations(source,&intervals).expect("validated source spans"),IndexingUpdateOp::Assign)}
         });
-        for (index,&[row,_query,start,end,start_byte,end_byte]) in spans.iter().enumerate() {
-            let a=context.values.clone().slice([row..row+1,start..start+1]).reshape([1,h]);
-            let b=context.values.clone().slice([row..row+1,end..end+1]).reshape([1,h]);
-            let lo=start.min(end);let hi=start.max(end).min(context.none);
-            let interior=if let Some(shared)=&shared {shared.clone().slice([index..index+1])}
-                else if lo<context.none {context.h_final.clone().slice([row..row+1,lo..hi+1]).mean_dim(1).reshape([1,h])}else{Tensor::zeros([1,h],&device)};
-            let geometry=vec![(end as f32-start as f32)/(context.none.max(1) as f32),start_byte as f32,end_byte as f32,
-                (end_byte as f32-start_byte as f32), (start as f32)/(context.none.max(1) as f32),(end as f32)/(context.none.max(1) as f32),
-                (start==end) as u8 as f32,1.0];
-            features.push(Tensor::cat(vec![a,b,interior,float(geometry,[1,8],&device)],1));
+        let count=spans.len();let width=context.none+1;
+        let indices=|end:bool|int(spans.iter().map(|span|(span[0]*width+span[if end{3}else{2}]) as i32).collect(),[count],&device);
+        let values=context.values.clone().reshape([context.values.dims()[0]*width,h]);
+        let a=values.clone().select(0,indices(false));let b=values.select(0,indices(true));
+        let interior=shared.unwrap_or_else(||{
+            let mut pooled=Vec::with_capacity(count);
+            for &[row,_,start,end,_,_] in spans{
+                let lo=start.min(end);let hi=start.max(end).min(context.none);
+                pooled.push(if lo<context.none{context.h_final.clone().slice([row..row+1,lo..hi+1]).mean_dim(1).reshape([1,h])}
+                    else{Tensor::zeros([1,h],&device)});
+            }
+            Tensor::cat(pooled,0)
+        });
+        let mut geometry=Vec::with_capacity(count*8);
+        for &[_,_,start,end,start_byte,end_byte] in spans{
+            geometry.extend([(end as f32-start as f32)/(context.none.max(1) as f32),start_byte as f32,end_byte as f32,
+                end_byte as f32-start_byte as f32,start as f32/context.none.max(1) as f32,end as f32/context.none.max(1) as f32,
+                (start==end) as u8 as f32,1.0]);
         }
-        silu(self.span_input.forward(Tensor::cat(features,0)))
+        silu(self.span_input.forward(Tensor::cat(vec![a,b,interior,float(geometry,[count,8],&device)],1)))
     }
     fn tuple_embeddings(&self,cache:&TripletSourceCache,context:&SourcePointerContext,slots:&Tensor<3>,
         records:&[(usize,TripletCandidate)],no_relation:usize)->Tensor<2> {
+        use burn::tensor::IndexingUpdateOp;
         let [batch,queries,h]=slots.dims();let n=records.len();let device=slots.device();
+        let _phase=dre_core::profile::phase("denoiser.tuple",||device.clone());
         if n==0{return Tensor::zeros([0,h],&device);}
-        let mut spans=Vec::with_capacity(2*n);let mut empty=Vec::with_capacity(n);let mut relations=Vec::with_capacity(n);
+        let mut spans=Vec::with_capacity(2*n);let mut span_rows=Vec::with_capacity(2*n);let mut relations=Vec::with_capacity(n);
         let mut source_indices=Vec::with_capacity(n);let mut owners=Vec::with_capacity(n);let mut geometry=Vec::with_capacity(n*8);
-        for &(owner,candidate) in records {
+        for (index,&(owner,candidate)) in records.iter().enumerate() {
             let row=owner/queries;let query=owner%queries;let document=context.slot_documents[row][query].expect("tuple belongs to source");
-            let is_empty=candidate.value==TripletValue::Empty;
             let relation=match candidate.value{TripletValue::Empty=>no_relation,TripletValue::Fact{relation,..}=>relation};
             let raw=match candidate.value{TripletValue::Empty=>None,TripletValue::Fact{subject,object,..}=>Some([subject,object])};
             for role in 0..2{
                 if let Some(raw)=raw{
+                    span_rows.push((index*2+role) as i32);
                     // Boundary-equivalent pointer encodings may name the token just outside a span.
                     // Pool actual overlapping source tokens, keeping exact addressing in tuple geometry.
                     let mut covered=context.token_offsets[row].iter().enumerate().filter_map(|(token,metadata)|metadata.as_ref()
@@ -331,21 +365,67 @@ impl TripletDenoiser {
                         // A source gap still has real boundary context and exact raw-byte geometry.
                         spans.push([row,query,candidate.tokens[role*2],candidate.tokens[role*2+1],candidate.byte_offsets[role*2],candidate.byte_offsets[role*2+1]]);
                     }
-                }else{spans.push([row,query,context.none,context.none,0,0]);}
+                }
             }
-            empty.push(is_empty);relations.push(relation as i32);source_indices.push((cache.document_offsets[row]+document) as i32);owners.push(owner as i32);
+            relations.push(relation as i32);source_indices.push((cache.document_offsets[row]+document) as i32);owners.push(owner as i32);
             geometry.extend(candidate.tokens.iter().map(|&x|x as f32/context.none.max(1) as f32).chain(candidate.byte_offsets.iter().map(|&x|x as f32)));
         }
-        let span=self.span_representations(cache,context,&spans).reshape([n,2,h]).mask_fill(boolean(empty,[n,1,1],&device),0.0);
+        let span=if spans.is_empty(){
+            // Keep the original explicit zero adjoint (and optimizer clock)
+            // for the span projection when every tuple is EMPTY. One masked
+            // NONE row suffices; no per-EMPTY neural span work is required.
+            let owner=records[0].0;
+            self.span_representations(cache,context,&[[owner/queries,owner%queries,context.none,context.none,0,0]])
+                .mask_fill(boolean(vec![true],[1,1],&device),0.0).expand([n*2,h])
+        }else{let count=spans.len();
+            Tensor::zeros([n*2,h],&device).select_assign(0,int(span_rows,[count],&device),
+                self.span_representations(cache,context,&spans),IndexingUpdateOp::Assign)
+        }.reshape([n,2,h]);
         let subject=span.clone().slice([0..n,0..1]).reshape([n,h]);let object=span.slice([0..n,1..2]).reshape([n,h]);
         let relation=self.relation_labels.val().select(0,int(relations,[n],&device));
         let slot=slots.clone().reshape([batch*queries,h]).select(0,int(owners,[n],&device));
         let source=cache.document_values.clone().select(0,int(source_indices,[n],&device));
         silu(self.tuple_input.forward(Tensor::cat(vec![subject,relation,object,slot,source,float(geometry,[n,8],&device)],1)))
     }
+    fn root_summaries(plan:&SlotPlan,hidden:&Tensor<3>)->(Tensor<3>,Tensor<3>){
+        let [batch,queries,h]=hidden.dims();let device=hidden.device();
+        let documents=(0..batch).map(|row|plan.documents_in_row(row)).max().unwrap_or(0);
+        let mut summaries=Vec::new();let mut per_slot=Vec::with_capacity(batch*queries);
+        for row in 0..batch{
+            let mut row_summary=Vec::new();
+            for document in 0..documents{
+                let ids:Vec<i32>=plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document).map(|(query,_)|query as i32).collect();
+                let summary=if ids.is_empty(){Tensor::zeros([1,1,h],&device)}else{
+                    let count=ids.len();hidden.clone().slice([row..row+1]).select(1,int(ids,[count],&device)).mean_dim(1)};
+                row_summary.push(summary);
+            }
+            summaries.push(Tensor::cat(row_summary,1));
+            for query in 0..queries{
+                let document=plan.slot(row,query).map(|slot|slot.document).unwrap_or(0);
+                per_slot.push((row*documents+document) as i32);
+            }
+        }
+        let summary=Tensor::cat(summaries,0);
+        let slots=summary.clone().reshape([batch*documents,h]).select(0,int(per_slot,[batch*queries],&device)).reshape([batch,queries,h]);
+        (summary,slots)
+    }
+    fn root_delta(&self,hidden:Tensor<3>,slot_summary:Tensor<3>)->Tensor<4>{
+        let [batch,queries,h]=hidden.dims();let device=hidden.device();
+        let weight=self.root_input.weight.val();
+        let mut base=Tensor::cat(vec![hidden,slot_summary],2).reshape([batch*queries,2*h])
+            .matmul(weight.clone().slice([0..2*h,0..h])).reshape([batch,queries,1,h]);
+        if let Some(bias)=&self.root_input.bias{base=base+bias.val().reshape([1,1,1,h]);}
+        let scale=float((0..DOCUMENT_STATES).map(|z|1.0+z as f32/DOCUMENT_STATES as f32).collect(),[DOCUMENT_STATES,1],&device);
+        let code=(weight.slice([2*h..2*h+DOCUMENT_STATES,0..h])*scale).reshape([1,1,DOCUMENT_STATES,h]);
+        // A rank-4 matmul can materialize BQ copies of the RHS on CUDA.
+        // Both learned root projections remain rank 2.
+        self.root_output.forward(silu(base+code).reshape([batch*queries*DOCUMENT_STATES,h]))
+            .reshape([batch,queries,DOCUMENT_STATES,self.states])
+    }
     pub fn round(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         domains:&RelationDomains,state:&TripletEpisode,supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletRound,String> {
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);let device=context.values.device();
+        let _phase=dre_core::profile::phase("denoiser.round",||device.clone());
         if state.round>=TRIPLET_ROUNDS||state.continuous.len()!=batch*queries{return Err("triplet state shape or round mismatch".into());}
         let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let mut position=vec![0.0;batch*queries*h];
@@ -401,18 +481,10 @@ impl TripletDenoiser {
         let supplied=CircuitEvidence {values:Tensor::zeros([batch,queries,5],&device),known:boolean(vec![false;batch*queries*5],[batch,queries,5],&device)};
         let tables=self.joint_circuit.endpoint_tables(context);
         let call=self.joint_circuit.call(hidden.clone(),relation_logits.clone(),&pointer.token,&tables,&slots.slot_valid,&supplied);
-        let documents=(0..batch).map(|row|plan.documents_in_row(row)).max().unwrap_or(0);
-        let mut summaries=Vec::new();let mut per_slot=Vec::new();
-        for row in 0..batch {let mut row_summary=Vec::new();
-            for document in 0..documents {let ids:Vec<i32>=plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document).map(|(q,_)|q as i32).collect();
-                let summary=if ids.is_empty(){Tensor::zeros([1,1,h],&device)}else{let count=ids.len();hidden.clone().slice([row..row+1]).select(1,int(ids,[count],&device)).mean_dim(1)};
-                row_summary.push(summary);
-            }summaries.push(Tensor::cat(row_summary,1));
-            for q in 0..queries {let doc=plan.slot(row,q).map(|slot|slot.document).unwrap_or(0);per_slot.push(summaries.last().unwrap().clone().slice([0..1,doc..doc+1]));}}
-        let summary=Tensor::cat(summaries,0);let slot_summary=Tensor::cat(per_slot,1).reshape([batch,queries,h]);
-        let codes=float((0..DOCUMENT_STATES).flat_map(|z|(0..DOCUMENT_STATES).map(move |c|if z==c {1.0+z as f32/DOCUMENT_STATES as f32}else{0.0})).collect(),[1,1,DOCUMENT_STATES,DOCUMENT_STATES],&device).expand([batch,queries,DOCUMENT_STATES,DOCUMENT_STATES]);
-        let context_features=Tensor::cat(vec![hidden.clone(),slot_summary],2).unsqueeze_dim::<4>(2).expand([batch,queries,DOCUMENT_STATES,2*h]);
-        let delta=self.root_output.forward(silu(self.root_input.forward(Tensor::cat(vec![context_features,codes],3))));
+        let (summary,slot_summary)=Self::root_summaries(plan,&hidden);
+        // Split the root input's exact affine map before broadcasting over Z.
+        // Only the H-dimensional result, not the 2H source context, is repeated.
+        let delta=self.root_delta(hidden.clone(),slot_summary);
         debug_assert_eq!(delta.dims(),[batch,queries,DOCUMENT_STATES,self.states]);
         let circuit=call.with_document_root(self.root_prior.forward(summary),delta);
         let feedback_offsets=self.feedback_strength_offset.val().reshape([1,1,CONTINUOUS_FIELDS])
@@ -421,7 +493,7 @@ impl TripletDenoiser {
         let feedback_levels=self.levels_for_state(state,batch,queries,&device);
         let mut round=TripletRound{circuit,supplied,hidden,relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
             feedback_strengths,feedback_offsets,feedback_levels,field_gates:gates,chosen_gate:chosen_strength,context:context.clone(),byte_evidence:vec![std::array::from_fn(|_|ByteEvidence::default());batch*queries],
-            supplied_spans:None,no_relation:state.no_relation};
+            supplied_spans:None,no_relation:state.no_relation,prepared:OnceLock::new(),decisions:OnceLock::new()};
         let weights=round.feedback_weights(state,self.labels)?;
         round.circuit=round.circuit.weighted(&weights,state.no_relation);
         if let Some(spans)=supplied_spans {
@@ -435,14 +507,31 @@ impl TripletDenoiser {
 
 
 impl TripletRound {
+    /// Reuse exact same-round attached messages across every loss. Circuit and
+    /// supplied evidence are finalized by round() before this cache is accessed.
+    fn prepared_arc(&self)->&Arc<PreparedSharedRoot>{
+        self.prepared.get_or_init(||Arc::new(self.circuit.prepared(&self.supplied)))
+    }
+    pub fn prepared(&self)->&PreparedSharedRoot{self.prepared_arc().as_ref()}
+    fn decisions_arc(&self)->&Arc<PreparedSharedRoot>{
+        self.decisions.get_or_init(||{
+            if !self.hidden.device().is_autodiff(){return self.prepared_arc().clone();}
+            let evidence=CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()};
+            Arc::new(self.circuit.detach().prepared(&evidence))
+        })
+    }
+    /// Matching, advance and duplicate decisions share one non-autodiff message
+    /// graph. No decision-only computation is recorded on the training tape.
+    pub fn prepared_decisions(&self)->&PreparedSharedRoot{self.decisions_arc().as_ref()}
     pub fn without_autodiff(&self)->Self{
+        let decisions=self.decisions_arc().clone();
         Self{circuit:self.circuit.detach(),supplied:CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()},
             hidden:self.hidden.clone().inner(),relation_logits:self.relation_logits.clone().inner(),token_logits:self.token_logits.clone().map(Tensor::inner),
             byte_queries:self.byte_queries.clone().map(Tensor::inner),feedback_strengths:self.feedback_strengths.clone().inner(),feedback_offsets:self.feedback_offsets.clone().inner(),feedback_levels:self.feedback_levels.clone().inner(),
             field_gates:self.field_gates.clone().inner(),chosen_gate:self.chosen_gate.clone().inner(),
             context:self.context.without_autodiff(),byte_evidence:self.byte_evidence.clone(),
             supplied_spans:self.supplied_spans.as_ref().map(|spans|SuppliedSpans{spans:spans.spans.clone(),role_log_factors:spans.role_log_factors.clone().map(Tensor::inner),no_relation:spans.no_relation}),
-            no_relation:self.no_relation}
+            no_relation:self.no_relation,prepared:OnceLock::from(decisions.clone()),decisions:OnceLock::from(decisions)}
     }
     fn byte_log_weights(&self,field:usize,rows:&[(usize,usize)])->Tensor<2>{
         let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();let classes=self.context.byte_classes;
@@ -537,6 +626,10 @@ impl TripletRound {
         let [batch,queries,h]=self.hidden.dims();let draws=batch*queries*TRIPLET_DRAWS;let device=self.hidden.device();
         let mut bytes=vec![[0usize;4];draws];
         if self.supplied_spans.is_some(){return Ok(bytes);}
+        let plain=self.context.without_autodiff();
+        // Bound the downloaded conditional table to 1 MiB (or one byte-domain
+        // row), independent of source length and the number of M16 draws.
+        let tile_rows=(262_144/self.context.byte_classes.max(1)).clamp(1,4096);
         for field in 0..4 {
             let mut needed=std::collections::BTreeMap::<(usize,usize),Vec<usize>>::new();
             for draw in 0..draws {
@@ -544,15 +637,15 @@ impl TripletRound {
                 needed.entry((draw/TRIPLET_DRAWS,coordinates[draw*5+field+1] as usize)).or_default().push(draw);
             }
             let entries:Vec<_>=needed.into_iter().collect();
-            for tile in entries.chunks(256) {
+            for tile in entries.chunks(tile_rows) {
                 let n=tile.len();let owners=tile.iter().map(|((owner,_),_)|*owner as i32).collect();
                 let sources=tile.iter().map(|((owner,token),_)|((owner/queries)*(self.context.none+1)+token) as i32).collect();
                 let query=self.byte_queries[field].clone().inner().reshape([batch*queries,h]).select(0,int(owners,[n],&device));
-                let plain=self.context.without_autodiff();
                 let logits=crate::pointer::conditional_byte_logits_selected(query,&plain,int(sources,[n],&device));
                 let rows:Vec<_>=tile.iter().map(|((owner,token),_)|(*owner,*token)).collect();
-                let probability=log_softmax(log_softmax(logits,1)+self.byte_log_weights(field,&rows).inner(),1).exp()
-                    .to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
+                let probability=log_softmax(log_softmax(logits,1)+self.byte_log_weights(field,&rows).inner(),1).exp();
+                let probability=dre_core::profile::host_readback("triplet_conditional_bytes",||
+                    probability.to_data().try_to_vec::<f32>()).map_err(|e|format!("{e:?}"))?;
                 for (index,((owner,_),draws)) in tile.iter().enumerate() {
                     let document=self.context.slot_documents[owner/queries][owner%queries].ok_or("byte sample belongs to padding")?;
                     for &draw in draws {
@@ -725,13 +818,13 @@ impl TripletRound {
             .mask_fill(absent,f32::NEG_INFINITY).mask_fill(boolean(inactive,[count],&device),0.0)
     }
     pub fn raw_event_nll(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<1> {
-        self.circuit.prepared(&self.supplied).event_nll_with_log_factors(gold,&self.raw_log_factors(gold,byte_alternatives))
+        self.prepared().event_nll_with_log_factors(gold,&self.raw_log_factors(gold,byte_alternatives))
     }
     pub fn raw_event_nll_with_roundoff(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->(Tensor<1>,Tensor<1,Int>){
-        self.circuit.prepared(&self.supplied).event_nll_with_log_factors_and_roundoff(gold,&self.raw_log_factors(gold,byte_alternatives))
+        self.prepared().event_nll_with_log_factors_and_roundoff(gold,&self.raw_log_factors(gold,byte_alternatives))
     }
     pub fn document_raw_event_nll(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<2> {
-        self.circuit.joint_event_nll_with_log_factors(gold,&self.supplied,&self.raw_log_factors(gold,byte_alternatives))
+        self.prepared().joint_event_nll_with_log_factors(gold,&self.raw_log_factors(gold,byte_alternatives))
     }
     #[cfg(test)]
     fn byte_log_distribution(&self,owner:usize,field:usize,token:usize)->Tensor<2>{
@@ -754,6 +847,7 @@ impl TripletRound {
     fn positive_byte_marginals(&self,token_logs:&[Tensor<3>;4],span_logs:Option<&[Tensor<3>;2]>)->Tensor<4>{
         use burn::tensor::IndexingUpdateOp;
         let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let classes=self.context.byte_classes;let device=self.hidden.device();let width=self.context.none+1;
+        let _phase=dre_core::profile::phase("denoiser.byte_marginals",||device.clone());
         let h=self.hidden.dims()[2];let scale=(h as f64).sqrt();
         let source_logits=if self.supplied_spans.is_some()&&span_logs.is_some(){None}else{
             Some(self.context.values.clone().reshape([batch*width,h]).matmul(self.context.offset_features.clone().swap_dims(0,1))/scale)
@@ -810,6 +904,21 @@ fn stable_logsumexp<const D:usize>(values:Tensor<D>,axis:usize)->Tensor<D> {
     ((values-maximum.clone()).exp().sum_dim(axis).log()+maximum).mask_fill(absent,f32::NEG_INFINITY)
 }
 
+/// Pack integral sampler outputs into one download without changing their order
+/// or categorical values. Bool-to-int conversion supports native and U8 storage.
+fn read_draws(draws:&CircuitSamples)->Result<(Vec<i32>,Vec<bool>,Option<Vec<i32>>),String>{
+    let [batch,queries,samples,fields]=draws.values.dims();let count=batch*queries*samples;
+    let mut parts=vec![draws.values.clone().reshape([count*fields]),draws.valid.clone().int().reshape([count])];
+    if let Some(indices)=&draws.supplied_span_indices{parts.push(indices.clone().reshape([count*2]));}
+    let packed=Tensor::cat(parts,0);
+    let mut values=dre_core::profile::host_readback("triplet_joint_draws",||
+        packed.to_data().try_to_vec_as::<i32>()).map_err(|error|format!("{error:?}"))?;
+    let spans=draws.supplied_span_indices.as_ref().map(|_|values.split_off(count*(fields+1)));
+    let valid=values.split_off(count*fields).into_iter().map(|value|value!=0).collect();
+    Ok((values,valid,spans))
+}
+
+#[cfg(test)]
 fn draw_validity(data:&TensorData)->Result<Vec<bool>,String>{
     data.try_to_vec_as::<bool>().map_err(|error|format!("{error:?}"))
 }
@@ -819,6 +928,7 @@ fn keep_first_valid(chosen:&mut Option<TripletCandidate>,candidate:TripletCandid
 impl TripletDenoiser {
     /// One batched shared-root draw, then conditional legal bytes. No gold enters this method.
     pub fn advance(&self,round:&TripletRound,context:&SourcePointerContext,state:&mut TripletEpisode,seed:u64,round_index:usize)->Result<RoundFeedback,String>{
+        let _phase=dre_core::profile::phase("denoiser.advance",||round.hidden.device());
         let [batch,queries,_]=round.hidden.dims();
         if state.round!=round_index||round.no_relation!=state.no_relation{return Err("feedback round or relation identity mismatch".into());}
         let sampling=round.without_autodiff();let device=sampling.hidden.device();
@@ -830,11 +940,9 @@ impl TripletDenoiser {
                 for field in 0..5{uniforms[(row*queries+query)*5+field]=indexed_uniform(seed,state.document_keys[row][document],round_index,state.logical_ids[row*queries+query],0,field+1);}
             }}
         }
-        let prepared=sampling.circuit.prepared(&sampling.supplied);
+        let prepared=sampling.prepared();
         let draws=prepared.sample_stratified(&float(roots,[batch,documents],&device),&float(uniforms,[batch,queries,5],&device),TRIPLET_DRAWS);
-        let coordinates=draws.values.to_data().try_to_vec_as::<i32>().map_err(|e|format!("{e:?}"))?;
-        let valid=draw_validity(&draws.valid.to_data())?;
-        let supplied_indices=draws.supplied_span_indices.as_ref().map(|indices|indices.to_data().try_to_vec_as::<i32>().map_err(|e|format!("{e:?}"))).transpose()?;
+        let (coordinates,valid,supplied_indices)=read_draws(&draws)?;
         let sampled_bytes=sampling.sample_bytes(&coordinates,&valid,state,seed,round_index,&state.logical_ids)?;
         let mut chosen=vec![None;batch*queries];let mut report=RoundFeedback::default();
         for owner in 0..batch*queries{
@@ -888,8 +996,10 @@ impl TripletDenoiser {
         if !mapping.is_empty(){
             let gold=JointGoldEvents::from_host(event_owners,values,groups,known,mapping.len(),&device);
             let (nll,count)=prepared.event_nll_with_log_factors_and_roundoff(&gold,&sampling.raw_log_factors(&gold,&aliases));
-            report.probability_clamps+=count.to_data().try_to_vec_as::<i32>().map_err(|e|format!("{e:?}"))?[0] as usize;
-            let nll=nll.to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
+            report.probability_clamps+=dre_core::profile::host_readback("triplet_probability_clamps",||
+                count.to_data().try_to_vec_as::<i32>()).map_err(|e|format!("{e:?}"))?[0] as usize;
+            let nll=dre_core::profile::host_readback("triplet_candidate_nll",||
+                nll.to_data().try_to_vec::<f32>()).map_err(|e|format!("{e:?}"))?;
             for (owner,value) in mapping.into_iter().zip(nll){
                 let (probability,clamped)=probability_with_roundoff((-(value as f64)).exp())?;
                 report.probability_clamps+=usize::from(clamped);chosen[owner].as_mut().unwrap().probability=probability;
