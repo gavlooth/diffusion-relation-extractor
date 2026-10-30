@@ -317,6 +317,7 @@ struct Leaf {
     /// Sanitized potentials from this call only, before its evidence-gradient mask.
     /// Kept to restore the queried field for a self-excluded differentiable readout.
     neural_logits: Tensor<3>,
+    /// Base neural terms; value evidence stays separate until compensated addition.
     log_potential: Tensor<3>,
     table: LeafTable,
     /// Detached maximum and small shifted log-sum are kept separate until readout.
@@ -333,8 +334,13 @@ impl Leaf {
     // Detached callers also supply inner indices/masks: AD metadata would
     // otherwise re-wrap constant float computations and record no-op steps.
     fn unnormalized_emission(&self,value:Tensor<3,Int>,unused:Tensor<3,Bool>,detached:bool)->LogValue<3> {
-        LogValue::from_tensor(computation(&self.log_potential,detached).gather(2,value.clone()).mask_fill(unused.clone(),0.0))
-            + self.table.selected(value,detached).mask_fill(unused.clone().expand(self.log_normalizer.dims()),0.0)
+        let potential=LogValue::from_tensor(computation(&self.log_potential,detached).gather(2,value.clone())
+            .mask_fill(unused.clone(),0.0));
+        let potential=match &self.evidence_log_weights {
+            Some(weights)=>potential+computation(weights,detached).gather(2,value.clone()).mask_fill(unused.clone(),0.0),
+            None=>potential,
+        };
+        potential + self.table.selected(value,detached).mask_fill(unused.clone().expand(self.log_normalizer.dims()),0.0)
             - computation(&self.normalizer_maximum,detached).mask_fill(unused.expand(self.log_normalizer.dims()),0.0)
     }
 
@@ -347,7 +353,7 @@ impl Leaf {
         };
         let log_potential = logits;
         let (normalizer_maximum, log_normalizer, log_total_mass) =
-            local_normalizer(log_potential.clone(), self.table.log_weights.clone());
+            local_normalizer(LogValue::from_tensor(log_potential.clone()), self.table.log_weights.clone());
         let leaf=Self { neural_logits: self.neural_logits.clone(), log_potential, table: self.table.clone(),
             normalizer_maximum, log_normalizer, log_total_mass, coordinates: self.coordinates.clone(),evidence_log_weights:None };
         match &self.evidence_log_weights {Some(weights)=>leaf.weigh(weights.clone()),None=>leaf}
@@ -355,14 +361,14 @@ impl Leaf {
 
     fn weigh(&self,log_weights:Tensor<3>)->Self {
         assert_eq!(log_weights.dims(),self.log_potential.dims(),"evidence weights match the leaf axis");
-        let log_potential=self.log_potential.clone()+log_weights.clone();
         let weights=match &self.evidence_log_weights {Some(previous)=>previous.clone()+log_weights,None=>log_weights};
-        let (maximum,residual,empty)=local_normalizer(log_potential.clone(),self.table.log_weights.clone());
-        // Cancel split normalizer coordinates before collapsing to v10's tensor leaf mass.
+        let potential=LogValue::from_tensor(self.log_potential.clone())+weights.clone();
+        let (maximum,residual,empty)=local_normalizer(potential,self.table.log_weights.clone());
+        // Cancel the base coordinates before returning the weighted leaf mass.
         let log_total_mass=((LogValue::from_tensor(maximum)-self.normalizer_maximum.clone())
             +(LogValue::from_tensor(residual)-self.log_normalizer.clone())).value()
             .mask_fill(empty.equal_elem(f32::NEG_INFINITY),f32::NEG_INFINITY);
-        Self {log_potential,log_total_mass,evidence_log_weights:Some(weights),..self.clone()}
+        Self {log_total_mass,evidence_log_weights:Some(weights),..self.clone()}
     }
 }
 
@@ -814,7 +820,7 @@ impl JointCircuit {
             // legal differences before opposing large neural/base terms cancel.
             let log_potential = logits;
             let (normalizer_maximum, log_normalizer, log_total_mass) =
-                local_normalizer(log_potential.clone(), table.log_weights.clone());
+                local_normalizer(LogValue::from_tensor(log_potential.clone()), table.log_weights.clone());
             let coordinates=coordinates[field].clone();
             Leaf { neural_logits, log_potential, table, normalizer_maximum, log_normalizer, log_total_mass, coordinates,evidence_log_weights:None }
         });
@@ -976,10 +982,11 @@ impl CircuitCall {
         let mixture=normalized_mixture(weights.clone() - computation(&leaf.log_normalizer, detached),
             computation(&leaf.table.log_weights, detached), probability,
             computation(&leaf.normalizer_maximum, detached));
-        if leaf.evidence_log_weights.is_none() {return mixture;}
+        let Some(evidence)=&leaf.evidence_log_weights else {return mixture;};
         let mass=(weights+computation(&leaf.log_total_mass,detached)).logsumexp(2);
         let absent=mass.high.clone().equal_elem(f32::NEG_INFINITY);let dims=mixture.dims();
-        (mixture-mass.mask_fill(absent.clone(),0.0).value()).mask_fill(absent.expand(dims),f32::NEG_INFINITY)
+        (LogValue::from_tensor(mixture)+computation(evidence,detached)-mass.mask_fill(absent.clone(),0.0))
+            .value().mask_fill(absent.expand(dims),f32::NEG_INFINITY)
     }
 
 
@@ -1260,8 +1267,13 @@ impl CircuitCall {
             let classes = leaf.log_potential.dims()[2];
             let index=field;
             let field=&prepared.fields[field];
-            let probability=leaf.log_potential.clone().reshape([batch*queries,classes]).select(0,gold.query.clone())
-                .gather(1,field.value.clone()).mask_fill(field.unused.clone(),0.0);
+            let probability=LogValue::from_tensor(leaf.log_potential.clone().reshape([batch*queries,classes]).select(0,gold.query.clone())
+                .gather(1,field.value.clone()).mask_fill(field.unused.clone(),0.0));
+            let probability=match &leaf.evidence_log_weights {
+                Some(weights)=>probability+weights.clone().reshape([batch*queries,classes]).select(0,gold.query.clone())
+                    .gather(1,field.value.clone()).mask_fill(field.unused.clone(),0.0),
+                None=>probability,
+            };
             let [rows,positions,_]=leaf.table.log_weights.dims();
             let table=leaf.table.log_weights.clone().reshape([rows*positions,states]).select(0,field.table_index.clone())
                 .mask_fill(field.unused.clone().expand([count,states]),0.0);
@@ -1270,7 +1282,7 @@ impl CircuitCall {
             let maximum=leaf.normalizer_maximum.clone().reshape([batch*queries,states]).select(0,gold.query.clone())
                 .mask_fill(field.unused.clone().expand([count,states]),0.0);
             let total=leaf.log_total_mass.clone().reshape([batch*queries,states]).select(0,gold.query.clone());
-            let (selected, offset) = centered_scores(LogValue::from_tensor(probability)+table-maximum, 1);
+            let (selected, offset) = centered_scores(probability+table-maximum, 1);
             let conditioning_offset = conditioning_offsets[index].clone().reshape([batch*queries,1])
                 .select(0,gold.query.clone());
             event_offsets.push((offset - conditioning_offset).reshape([count]).detach());
@@ -1977,15 +1989,20 @@ impl PreparedSharedRoot {
                 };
                 // Unused (missing) rows remain masked before any FP arithmetic,
                 // including when their stored potentials/table entries are NaN.
-                let probability=leaf.log_potential.clone().reshape([batch*queries*classes]).select(0,point)
-                    .reshape([n,1]).mask_fill(unused.clone(),0.0);
+                let probability=LogValue::from_tensor(leaf.log_potential.clone().reshape([batch*queries*classes]).select(0,point.clone())
+                    .reshape([n,1]).mask_fill(unused.clone(),0.0));
+                let probability=match &leaf.evidence_log_weights {
+                    Some(weights)=>probability+weights.clone().reshape([batch*queries*classes]).select(0,point)
+                        .reshape([n,1]).mask_fill(unused.clone(),0.0),
+                    None=>probability,
+                };
                 let table=leaf.table.log_weights.clone().reshape([rows*positions,states])
                     .select(0,table_indices).mask_fill(unused.clone().expand([n,states]),0.0);
                 let maximum=leaf.normalizer_maximum.clone().reshape([batch*queries,states]).select(0,owners.clone())
                     .mask_fill(unused.clone().expand([n,states]),0.0);
                 let normalizer=leaf.log_normalizer.clone().reshape([batch*queries,states]).select(0,owners.clone())
                     .mask_fill(unused.expand([n,states]),0.0);
-                let raw=LogValue::from_tensor(probability)+table-maximum;
+                let raw=probability+table-maximum;
                 let offset=score_offset(&raw,1);
                 if self.root.supplied.is_some()&&field>0 {
                     // The inventory path subtracts the base normalizer before
@@ -2425,8 +2442,11 @@ impl PreparedSharedRoot {
             let table = leaf.table.log_weights.clone().inner().swap_dims(1, 2)
                 .reshape([rows * states, positions]).select(0, table_index)
                 .reshape([batch * queries, samples, classes]);
-            let scores = LogValue::from_tensor(leaf.log_potential.clone().inner().reshape([batch * queries, 1, classes]))
-                + table;
+            let scores = LogValue::from_tensor(leaf.log_potential.clone().inner().reshape([batch * queries, 1, classes])) + table;
+            let scores = match &leaf.evidence_log_weights {
+                Some(weights)=>scores+weights.clone().inner().reshape([batch * queries, 1, classes]),
+                None=>scores,
+            };
             let (value, value_valid) = categorical(&scores.normalized(2).value(), residual);
             let known = self.local.evidence.known.clone().inner()
                 .slice([0..batch, 0..queries, field..field + 1]).reshape([batch * queries, 1, 1])
@@ -2449,7 +2469,7 @@ impl PreparedSharedRoot {
             valid: valid.reshape([batch, queries, samples]), supplied_span_indices:None }
     }
 
-    fn leaf_scores(&self, call: &CircuitCall, field: usize, state: &Tensor<3, Int>, samples: usize) -> Tensor<3> {
+    fn leaf_scores(&self, call: &CircuitCall, field: usize, state: &Tensor<3, Int>, samples: usize) -> LogValue<3> {
         let (batch, queries, states) = call.shape();
         let leaf = &call.leaves[field];
         let classes = leaf.log_potential.dims()[2];
@@ -2464,12 +2484,16 @@ impl PreparedSharedRoot {
         let table = leaf.table.log_weights.clone().inner().swap_dims(1, 2).reshape([rows * states, positions])
             .select(0, index).reshape([batch * queries, samples, classes]);
         let scores = LogValue::from_tensor(leaf.log_potential.clone().inner().reshape([batch * queries, 1, classes])) + table;
+        let scores = match &leaf.evidence_log_weights {
+            Some(weights)=>scores+weights.clone().inner().reshape([batch * queries, 1, classes]),
+            None=>scores,
+        };
         let known = self.local.evidence.known.clone().inner().slice([0..batch, 0..queries, field..field + 1])
             .reshape([batch * queries, 1, 1]).expand([batch * queries, samples, classes]);
         let value = self.local.evidence.values.clone().inner().slice([0..batch, 0..queries, field..field + 1])
             .reshape([batch * queries, 1, 1]).expand([batch * queries, samples, classes]);
         let unequal = leaf.coordinates.clone().inner().expand([batch * queries, samples, classes]).equal(value).bool_not();
-        scores.mask_fill(known.bool_and(unequal), f32::NEG_INFINITY).value()
+        scores.mask_fill(known.bool_and(unequal), f32::NEG_INFINITY)
     }
 
     fn sample_branched(&self, rho: LogValue<3>, mut valid: Tensor<3, Bool>, uniforms: Tensor<3>,
@@ -2502,10 +2526,12 @@ impl PreparedSharedRoot {
         let relation_classes = call.leaves[0].log_potential.dims()[2];
         let nr_mask = call.leaves[0].coordinates.clone().inner().expand([rows, samples, relation_classes])
             .equal_elem(no_relation as i64);
-        let empty_backward = selected(&self.empty.backward[0], &state).value().expand([rows, samples, relation_classes]);
-        let positive_backward = selected(&positive_backward, &state).value().expand([rows, samples, relation_classes]);
-        let relation_scores = LogValue::from_tensor(self.leaf_scores(call, 0, &state, samples))
-            + positive_backward.mask_where(nr_mask, empty_backward);
+        let empty_backward = selected(&self.empty.backward[0], &state);
+        let positive_backward = selected(&positive_backward, &state);
+        let expand_backward = |message: LogValue<3>| LogValue::new(
+            message.high.expand([rows, samples, relation_classes]), message.low.expand([rows, samples, relation_classes]));
+        let relation_scores = self.leaf_scores(call, 0, &state, samples)
+            + expand_backward(positive_backward).mask_where(nr_mask, expand_backward(empty_backward));
         let (relation, relation_valid) = categorical(&relation_scores.normalized(2).value(), residual);
         valid = valid.bool_and(relation_valid);
         let positive = relation.clone().equal_elem(no_relation as i64).bool_not();
@@ -2521,7 +2547,7 @@ impl PreparedSharedRoot {
                 let positive_scores = self.leaf_scores(call, field, &next_state, samples);
                 let empty_scores = self.leaf_scores(empty_call, field, &next_state, samples);
                 let dims = positive_scores.dims();
-                let scores = LogValue::from_tensor(empty_scores.mask_where(positive.clone().expand(dims), positive_scores)).normalized(2).value();
+                let scores = empty_scores.mask_where(positive.clone().expand(dims), positive_scores).normalized(2).value();
                 let (value, supported) = categorical(&scores, residual);
                 valid = valid.bool_and(supported);
                 chosen.push(value);
@@ -2537,12 +2563,12 @@ impl PreparedSharedRoot {
             let prior = transition_row(start - 1, &state);
             let mut scores = Vec::new();
             for backward in &spans.option_backward[role] {
-                scores.push((prior.clone() + expand_message(backward)).logsumexp(2).value());
+                scores.push((prior.clone() + expand_message(backward)).logsumexp(2));
             }
             // Empty inventories have no positive mass. This excluded placeholder
             // keeps tensor axes nonzero without admitting a supplied span.
-            if scores.is_empty() { scores.push(Tensor::full([rows, samples, 1], f32::NEG_INFINITY, &device)); }
-            let scores = LogValue::from_tensor(Tensor::cat(scores, 2)).normalized(2).value();
+            if scores.is_empty() { scores.push(LogValue::from_tensor(Tensor::full([rows, samples, 1], f32::NEG_INFINITY, &device))); }
+            let scores = LogValue::cat(scores, 2).normalized(2).value();
             let (span, supported, span_residual) = categorical_residual(&scores, channel(start));
             valid = valid.bool_and(positive.clone().bool_not().bool_or(supported));
             span_indices.push(span.clone().mask_fill(positive.clone().bool_not(), -1));
@@ -2563,7 +2589,7 @@ impl PreparedSharedRoot {
             let start_uniform = channel(start).mask_where(positive.clone(), span_residual);
             let (start_state, supported, residual) = categorical_residual(&start_scores.normalized(2).value(), start_uniform);
             valid = valid.bool_and(supported);
-            let (empty_start, supported) = categorical(&LogValue::from_tensor(self.leaf_scores(empty_call, start, &start_state, samples)).normalized(2).value(), residual);
+            let (empty_start, supported) = categorical(&self.leaf_scores(empty_call, start, &start_state, samples).normalized(2).value(), residual);
             valid = valid.bool_and(positive.clone().bool_or(supported));
             let token = |side: usize| {
                 let mut tokens = spans.options[role].iter().map(|option| option.tokens[side].clone().inner().reshape([rows, 1, 1])).collect::<Vec<_>>();
@@ -2577,7 +2603,7 @@ impl PreparedSharedRoot {
             let end_scores = end_empty.mask_where(positive.clone().expand([rows, samples, states]), end_positive);
             let (end_state, supported, residual) = categorical_residual(&end_scores.normalized(2).value(), channel(start + 1));
             valid = valid.bool_and(supported);
-            let (empty_end, supported) = categorical(&LogValue::from_tensor(self.leaf_scores(empty_call, start + 1, &end_state, samples)).normalized(2).value(), residual);
+            let (empty_end, supported) = categorical(&self.leaf_scores(empty_call, start + 1, &end_state, samples).normalized(2).value(), residual);
             valid = valid.bool_and(positive.clone().bool_or(supported));
             chosen.push(empty_end.mask_where(positive.clone(), token(1)));
             state = end_state;
@@ -2657,8 +2683,7 @@ impl PreparedCircuit<'_> {
             if field < 4 {
                 let leaf = &self.call.leaves[field];
                 let safe = choice.clone().mask_fill(outside_axis(&choice, leaf.log_potential.dims()[2]), 0);
-                let selected = LogValue::from_tensor(leaf.log_potential.clone().inner().gather(2, safe.clone()))
-                    + leaf.table.selected(safe, true) - leaf.normalizer_maximum.clone().inner();
+                let selected = leaf.unnormalized_emission(safe, self.call.missing.clone().inner(), true);
                 let emission = centered_scores(selected, 2).0 - leaf.log_normalizer.clone().inner();
                 let emission = self.emissions[field].clone().inner()
                     .mask_where(active.expand([batch, queries, states]), emission);
@@ -4474,7 +4499,7 @@ mod tests {
                 let shift=(0..rows*positions*states).map(|index|
                     ((field+index*3)%11) as f64/9.0-0.5).collect::<Vec<_>>();
                 leaf.table.log_weights=leaf.table.log_weights.clone()+tensor(&shift,[rows,positions,states],&device).detach();
-                let (maximum,normalizer,mass)=local_normalizer(leaf.log_potential.clone(),leaf.table.log_weights.clone());
+                let (maximum,normalizer,mass)=local_normalizer(LogValue::from_tensor(leaf.log_potential.clone()),leaf.table.log_weights.clone());
                 leaf.normalizer_maximum=maximum;leaf.log_normalizer=normalizer;leaf.log_total_mass=mass;
             }
             let call=CircuitCall::cat_rows(&[base,padded]);
