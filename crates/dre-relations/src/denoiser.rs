@@ -114,6 +114,10 @@ pub struct AnnotationDenoiserConfig {
     /// top-k Codpula marginal values; `None` is off.
     #[config(default = "None")]
     pub soft_top_k_feedback: Option<usize>,
+    /// Hidden width of the MLP that sets learned soft evidence from Codpula's own previous
+    /// draw (`codpula_self_evidence.rs`); `None` is off.
+    #[config(default = "None")]
+    pub codpula_self_evidence_width: Option<usize>,
 }
 
 impl AnnotationDenoiserConfig {
@@ -186,6 +190,8 @@ impl AnnotationDenoiserConfig {
                 Param::from_tensor(Tensor::zeros([crate::joint_circuit::CIRCUIT_FIELDS], device))
             }),
             soft_top_k: self.soft_top_k_feedback.unwrap_or(0),
+            codpula_self_evidence: self.codpula_self_evidence_width
+                .map(|width| crate::codpula_self_evidence::CodpulaSelfEvidence::new(width, device)),
             source_query: embedding.init([h], device),
             source_query_position: LinearConfig::new(h, h).with_bias(false).init(device),
             hidden: h,
@@ -245,6 +251,7 @@ pub struct AnnotationDenoiser {
     /// Per-field gate of soft top-k feedback, zero at initialization.
     pub soft_top_k_gate: Option<Param<Tensor<1>>>,
     pub(crate) soft_top_k: usize,
+    pub codpula_self_evidence: Option<crate::codpula_self_evidence::CodpulaSelfEvidence>,
     pub source_query: Param<Tensor<1>>,
     pub source_query_position: Linear,
     hidden: usize,

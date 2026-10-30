@@ -546,3 +546,27 @@ fn soft_top_k_feedback_is_inert_when_closed_and_feeds_previous_marginals_when_op
     let gate=host(&with.soft_top_k_gate.as_ref().unwrap().val().grad(&gradients).unwrap());
     assert!(gate.iter().all(|value|value.is_finite())&&gate.iter().any(|value|value.abs()>1e-9),"the feedback gate trains");
 }
+
+/// Learned soft evidence from Codpula's own draws starts at zero strength (the model without it)
+/// and its MLP is trained through Codpula's gold likelihood under that evidence.
+#[test]
+fn codpula_self_evidence_starts_inert_and_trains_through_the_gold_likelihood_cpu() {
+    let device=Device::ndarray().autodiff();let f=fixture(&device);
+    let mut with=f.model.clone();
+    with.codpula_self_evidence=Some(crate::codpula_self_evidence::CodpulaSelfEvidence::new(8,&device));
+    let domains=RelationDomains::all(&f.plan,3,0,&device);
+    let run=|model:&AnnotationDenoiser|model.run_pointer_window_with_hooks(&f.plan,&f.pairs,&f.cache,&f.slots,&f.context,
+        &domains,None,&f.schedule,0,RefinementWindow::full(4),&uniforms(&device,4),&action_uniforms(&device,4),None,|_|{});
+    let (evidence,plain)=(run(&with),run(&f.model));
+    for (left,right) in evidence.rounds.iter().zip(&plain.rounds) {
+        assert_eq!(ints(&left.proposals),ints(&right.proposals),"zero strength changes no draw");
+        close(&host(&left.conditional_relation().clone()),&host(&right.conditional_relation().clone()),1e-5);
+    }
+    let gold=JointGoldEvents::from_host(vec![0,1],vec![1,0,0,1,1,2,2,3,2,3],vec![0,1],vec![true;10],2,&device);
+    let objective=evidence.rounds[1..].iter().map(|round|round.circuit.joint_nll_from_call(&gold,&round.supplied).0)
+        .reduce(|left,right|left+right).unwrap();
+    let gradients=objective.backward();
+    let module=with.codpula_self_evidence.as_ref().unwrap();
+    let grad=host(&module.strength.bias.as_ref().unwrap().val().grad(&gradients).unwrap());
+    assert!(grad.iter().all(|value|value.is_finite())&&grad.iter().any(|value|value.abs()>1e-9),"the strength learns from gold");
+}

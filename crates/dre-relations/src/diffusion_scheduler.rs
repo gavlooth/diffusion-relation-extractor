@@ -157,14 +157,15 @@ pub fn refinement_transition_window(annotations:&SoftState,pointers:&PointerStat
     let features=PointerStepFeatures {annotations:output.annotations,hidden:output.hidden,
         pointers:PointerFeatures {token:output.pointers.token,byte_queries:output.pointers.byte_queries}};
     refinement_transition_features(annotations,pointers,features,commit,context,domains,denoiser,tables,supplied,
-        schedule,no_relation,valid,valid,&annotations.relation,round,uniforms,action_uniforms,detach_between_steps,window,true)
+        schedule,no_relation,valid,valid,&annotations.relation,round,uniforms,action_uniforms,detach_between_steps,window,true,None)
 }
 
 #[allow(clippy::too_many_arguments)]
 fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,output:PointerStepFeatures,
     commit:&mut CommitState,context:&SourcePointerContext,domains:&RelationDomains,denoiser:&AnnotationDenoiser,tables:&EndpointTables,
     supplied:&CircuitEvidence,schedule:&DenoiseSchedule,no_relation:usize,valid:&Tensor<2>,active:&Tensor<2>,previous_relation:&Tensor<3>,round:usize,
-    uniforms:&Tensor<3>,action_uniforms:&Tensor<3>,detach_between_steps:bool,window:RefinementWindow,readouts:bool)->RefinementRound {
+    uniforms:&Tensor<3>,action_uniforms:&Tensor<3>,detach_between_steps:bool,window:RefinementWindow,readouts:bool,
+    self_evidence:Option<&[Option<Tensor<3>>;CIRCUIT_FIELDS]>)->RefinementRound {
     let [b,q,_]=output.hidden.dims();assert!(no_relation<output.annotations.relation.dims()[2]);
     assert_eq!(uniforms.dims(),[b,q,CIRCUIT_FIELDS]);
     let invalid=valid.clone().lower_elem(0.5).unsqueeze_dim(2);
@@ -172,6 +173,8 @@ fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,
     output.annotations.relation=domains.mask_logits(output.annotations.relation);
     let token=output.pointers.token.each_ref().map(|field|field.clone().mask_fill(context.outside.clone(),f32::NEG_INFINITY));
     let circuit=denoiser.joint_circuit.call(output.hidden.clone(),output.annotations.relation.clone(),&token,tables,valid,supplied);
+    // Learned soft evidence from the previous draw conditions sampling, readouts and the loss alike.
+    let circuit=match self_evidence {Some(weights)=>circuit.weighted(weights),None=>circuit};
     let commit_evidence=commit.evidence(supplied,valid);
     let active_fields=Tensor::<1,Bool>::from_data(
         if window.spans_only {[false,true,true,true,true]}else{[true;CIRCUIT_FIELDS]},&output.hidden.device())
@@ -181,8 +184,9 @@ fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,
     // Temperature is applied only to neural potentials, never to a circuit posterior or transition.
     let decision_circuit=if schedule.temperature==1.0 {circuit.clone()}else{
         let tokens=token.each_ref().map(|field|field.clone().div_scalar(schedule.temperature));
-        denoiser.joint_circuit.call(output.hidden.clone(),output.annotations.relation.clone().div_scalar(schedule.temperature),
-            &tokens,tables,valid,&commit_evidence)};
+        let call=denoiser.joint_circuit.call(output.hidden.clone(),output.annotations.relation.clone().div_scalar(schedule.temperature),
+            &tokens,tables,valid,&commit_evidence);
+        match self_evidence {Some(weights)=>call.weighted(weights),None=>call}};
     let prepared=decision_circuit.prepared_decisions(&commit_evidence);
     let sample=if pointers.all_endpoints_observed()&&!window.spans_only {
         prepared.sample_observed_endpoints(uniforms)
@@ -333,6 +337,8 @@ impl AnnotationDenoiser {
         let mut provisional=ProvisionalEvidence::masked(b,q,&device);
         provisional.top_k_sets=self.state_circuit.as_ref().is_some_and(|state|state.uses_top_k_sets());
         let mut repeats=Tensor::<3,Int>::zeros([b,q,CIRCUIT_FIELDS],&device);
+        // Codpula's own previous draws, the source of its learned soft evidence.
+        let mut previous_draws:Option<crate::codpula_self_evidence::PreviousDraws>=None;
         let mut rounds=Vec::with_capacity(window.len());let mut last:Option<PointerStepOutput>=None;let indices:Vec<_>=(0..b*q).collect();
         let mut active=slots.slot_valid.clone();
         let mut executed=vec![0usize;b*q];
@@ -400,9 +406,19 @@ impl AnnotationDenoiser {
                     output.pointers.byte_queries[field]=preserve(output.pointers.byte_queries[field].clone(),&previous.pointers.byte_queries[field]);
                 }
             }
+            let self_evidence=self.codpula_self_evidence.as_ref().zip(previous_draws.as_ref()).zip(rounds.last()).map(
+                |((module,draws),previous):((&crate::codpula_self_evidence::CodpulaSelfEvidence,_),&RefinementRound)| {
+                let progress=(round-window.first_round) as f32/window.len() as f32;
+                let features=draws.features(previous.conditional_relation(),previous.conditional_tokens(),progress);
+                draws.log_weights(&module.strength(features),[self.labels(),slots.tokens+1,slots.tokens+1,slots.tokens+1,slots.tokens+1])
+            });
             let mut readout=refinement_transition_features(&annotations,&pointers,output,&mut commit,context,domains,self,tables,&supplied,
                 schedule,no_relation,&slots.slot_valid,&active,&previous_relation,round,&uniforms[round-window.first_round],
-                &action_uniforms[round-window.first_round],detach_between_steps,window,readouts);
+                &action_uniforms[round-window.first_round],detach_between_steps,window,readouts,self_evidence.as_ref());
+            if self.codpula_self_evidence.is_some() {
+                let drawn=readout.candidates.clone().inner().bool_and(readout.proposal_valid.clone().inner().expand([b,q,CIRCUIT_FIELDS]));
+                previous_draws=Some(crate::codpula_self_evidence::PreviousDraws::next(previous_draws.as_ref(),readout.proposals.clone().inner(),drawn));
+            }
             readout.state=soft_state;readout.state_evidence=state_evidence;
             annotations=readout.annotations.clone();pointers=readout.pointers.clone();last=Some(readout.output.clone());
             if self.state_circuit.is_some() {

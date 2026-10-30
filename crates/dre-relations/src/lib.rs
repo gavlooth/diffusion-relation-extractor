@@ -41,6 +41,7 @@ pub mod pointer;
 pub mod read;
 pub mod refinement_action;
 pub mod commitment;
+pub mod codpula_self_evidence;
 pub mod same_entity;
 pub mod sparse_global_attention;
 pub mod state;

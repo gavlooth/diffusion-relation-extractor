@@ -1,6 +1,7 @@
 //! Small CPU comparison of refinement state inputs (PLAN §0.7): no state circuit (v9 hard
 //! MASK inputs), soft-masking feedback of the previous call's top-3 Codpula marginals with no
-//! extra circuit (Hersche et al., ICLR 2026), top-k allowed sets around earlier draws (state1), continuous provisional
+//! extra circuit (Hersche et al., ICLR 2026), learned soft evidence from Codpula's own previous
+//! draw with no extra circuit (strength from a small MLP), top-k allowed sets around earlier draws (state1), continuous provisional
 //! evidence, and continuous evidence with joint tuple samples (state2).
 //!
 //! A tiny plain transformer encoder (1–4 layers, no OHC) feeds the production denoiser, its
@@ -99,13 +100,13 @@ struct TinyExtractor {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Arm { Off, SoftTopK, TopK, Continuous, Tuples }
+enum Arm { Off, SoftTopK, CodpulaSoft, TopK, Continuous, Tuples }
 impl Arm {
     fn name(self) -> &'static str {
-        match self { Arm::Off => "off", Arm::SoftTopK => "softtopk", Arm::TopK => "topk", Arm::Continuous => "continuous", Arm::Tuples => "tuples" }
+        match self { Arm::Off => "off", Arm::SoftTopK => "softtopk", Arm::CodpulaSoft => "codpulasoft", Arm::TopK => "topk", Arm::Continuous => "continuous", Arm::Tuples => "tuples" }
     }
     fn parse(name: &str) -> Self {
-        match name { "off" => Arm::Off, "softtopk" => Arm::SoftTopK, "topk" => Arm::TopK, "continuous" => Arm::Continuous, "tuples" => Arm::Tuples,
+        match name { "off" => Arm::Off, "softtopk" => Arm::SoftTopK, "codpulasoft" => Arm::CodpulaSoft, "topk" => Arm::TopK, "continuous" => Arm::Continuous, "tuples" => Arm::Tuples,
             other => panic!("unknown arm {other}") }
     }
 }
@@ -114,8 +115,9 @@ fn model(arm: Arm, layers: usize, task: Task, device: &Device) -> TinyExtractor 
     let mut denoiser = AnnotationDenoiserConfig::new().with_hidden(HIDDEN).with_heads(4).with_head_dim(16).with_graph_hidden(HIDDEN)
         .with_labels(RELATIONS).with_refinement_steps(CALLS).with_max_refinement_steps(CALLS).with_slot_chunk(task.facts)
         .with_circuit_states(task.coupling_states)
-        .with_state_circuit_states((!matches!(arm, Arm::Off | Arm::SoftTopK)).then_some(task.state_states))
-        .with_state_circuit_tuples((!matches!(arm, Arm::Off | Arm::SoftTopK)).then_some(if arm == Arm::Tuples { 3 } else { 0 }))
+        .with_state_circuit_states((!matches!(arm, Arm::Off | Arm::SoftTopK | Arm::CodpulaSoft)).then_some(task.state_states))
+        .with_state_circuit_tuples((!matches!(arm, Arm::Off | Arm::SoftTopK | Arm::CodpulaSoft)).then_some(if arm == Arm::Tuples { 3 } else { 0 }))
+        .with_codpula_self_evidence_width((arm == Arm::CodpulaSoft).then_some(32))
         .with_soft_top_k_feedback((arm == Arm::SoftTopK).then_some(3))
         .init(device);
     if arm == Arm::TopK {
