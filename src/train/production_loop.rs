@@ -267,7 +267,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         drop(planning_phase);
         let mut retried=state.failed_batch.is_some();
         let (grads,norm,loss,rounds,tokens,slots)=loop{
-            let mut accumulated=GradientsAccumulator::<RelationExtractor>::new();let mut loss=0.0;let mut tokens=0;let mut slots=0;
+            let mut accumulated=GradientsParams::new();let mut loss=0.0;let mut tokens=0;let mut slots=0;
             let mut rounds=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
                 let _micro_context=profile::phase_scope(Some(micro),None);
@@ -290,7 +290,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                         }
                         if let Some(grads)=objective.gradients.take(){
                             let _phase=profile::phase("microbatch.finish_gradients",||device.clone());
-                            recovery.finish_microbatch(&model,&grads);accumulated.accumulate(&model,grads);
+                            recovery.accumulate_microbatch(&model,&mut accumulated,grads);
                         }else{recovery.leave();}
                     },
                     Err(error) if error.starts_with("non-finite triplet objective")=>{
@@ -308,8 +308,10 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 }
                 check_phase_log(&phase_log)?;
             }
-            let (grads,_,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
-                clip_and_split(&model,accumulated.grads(),&no_tables,config.train.optimizer.gradient_clip_norm)};
+            let (grads,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+                let (grads,_,norm)=clip_and_split(&model,accumulated,&no_tables,config.train.optimizer.gradient_clip_norm);
+                recovery.finish_gradient_clip(&model,&grads);
+                (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
                 for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
                     let rows=values[10].max(1.0);for value in &mut values[11..20]{*value/=rows;}

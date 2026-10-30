@@ -7,7 +7,7 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use dre_text::source::{sha256, sha256_hex};
-use crate::extract::{EntityMentions, Extraction, ExtractionMode, Extractor, SpanInput};
+use crate::extract::{EntityMentions,ExtractError,Extraction,ExtractionMode,Extractor,SpanInput};
 use crate::train::checkpoint_bundle::{TOKENIZER_CONFIG_FILE, WEIGHTS_FILE};
 use crate::train::production_data::{LoaderConfig, ProductionExample, fixed_native_validation};
 
@@ -339,6 +339,36 @@ pub(super) fn document_map<I: Sync, O: Send>(
     })
 }
 
+/// Invalid supplied entity inputs are counted diagnostic skips. Backend, numerical,
+/// and internal errors still fail either mode; proposed documents are never skipped.
+pub(super) fn mode_document_map<O:Send>(pool:&rayon::ThreadPool,examples:&[ProductionExample],
+    streams:usize,mode:ExtractionMode,evaluate:&(impl Fn(&ProductionExample)->Result<O,ExtractError>+Sync))
+    ->Result<(Vec<O>,Vec<Value>),String>{
+    let outcomes=document_map(pool,examples,streams,&|example|{
+        match evaluate(example){
+            Ok(document)=>Ok(Ok(document)),
+            Err(error) if mode==ExtractionMode::ProvidedEntities&&matches!(error,ExtractError::Entity(_))=>Ok(Err(json!({
+                "mode":mode,"id":example.record.id,"source":example.record.source,
+                "language":example.record.language,"split":example.record.split,"error":error.to_string()}))),
+            Err(error)=>Err(format!("{mode:?}/{}/{}/{}: {error}",example.record.source,example.record.language,example.record.id)),
+        }
+    })?;
+    let mut documents=Vec::with_capacity(outcomes.len());let mut failures=Vec::new();
+    for outcome in outcomes {match outcome {Ok(document)=>documents.push(document),Err(failure)=>failures.push(failure)}}
+    Ok((documents,failures))
+}
+
+pub(super) fn report_mode_coverage(report:&mut Value,evaluated:usize,failures:Vec<Value>){
+    let object=report.as_object_mut().expect("mode report");
+    let status=if failures.is_empty(){"complete"}else if evaluated==0{"failed"}else{"partial"};
+    object.insert("status".into(),status.into());
+    object.insert("documents_total".into(),(evaluated+failures.len()).into());
+    object.insert("documents_evaluated".into(),evaluated.into());
+    object.insert("documents_skipped".into(),failures.len().into());
+    object.insert("failures".into(),Value::Array(failures));
+    object.insert("metric_scope".into(),"successfully evaluated documents only; skips never count as zero-score documents".into());
+}
+
 pub fn evaluate(options:&Options)->Result<Value,String> {
     if !matches!(options.documents,54|216|1000)||options.bootstrap_samples<100||options.threads==0 {
         return Err("documents must be 54, 216 or 1000; bootstrap >=100; threads positive".into());
@@ -356,15 +386,14 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
         ("proposed_entities",ExtractionMode::ProposedEntities,false),
     ] {
         let mode_started=Instant::now();
-        let evaluate_document=|example:&ProductionExample|->Result<DocumentScore,String> {
+        let evaluate_document=|example:&ProductionExample|->Result<DocumentScore,ExtractError> {
             let entities:Vec<_>=if provided {example.record.entities.iter().map(|e|EntityMentions {
                 id:format!("e{}",e.id),mentions:e.mentions.iter().map(|m|SpanInput {start_byte:m.start,end_byte:m.end}).collect()
             }).collect()} else {Vec::new()};
             let facts=provided.then(||crate::guidance::record_facts(&example.record));
             let now=Instant::now();
             let mut extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
-                provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)
-                .map_err(|e|format!("{name}/{}/{}/{}: {e}",example.record.source,example.record.language,example.record.id))?;
+                provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)?;
             let seconds=now.elapsed().as_secs_f64();
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
             Ok(DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
@@ -373,10 +402,11 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
                 proposed_slot_diagnostics:super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction,&extractor.config),
                 refinement:extraction.refinement})
         };
-        let documents = document_map(&pool, &examples, options.threads, &evaluate_document)?;
+        let (documents,failures)=mode_document_map(&pool,&examples,options.threads,mode,&evaluate_document)?;
         let wall=mode_started.elapsed().as_secs_f64();
         let refs:Vec<_>=documents.iter().collect();
-        let overall=aggregate(&refs,options.bootstrap_samples,options.bootstrap_seed,Some(wall));
+        let mut overall=aggregate(&refs,options.bootstrap_samples,options.bootstrap_seed,Some(wall));
+        if documents.is_empty()&&!failures.is_empty(){overall["metrics"]=Value::Null;}
         eprintln!("{name}: {}",overall["metrics"]);
         let mut boundary_variants=BTreeMap::new();
         for name in ["iou_ge_0_5","containment","trim_punctuation_quotes_english_articles"] {
@@ -392,13 +422,15 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
         for missed in documents.iter().flat_map(|d|&d.missed_spans) {
             *missing_span_categories.entry(missed["category"].as_str().expect("category").into()).or_default()+=1;
         }
-        modes.insert(name.into(),json!({"overall":overall,
+        let mut report=json!({"overall":overall,
             "diagnostics":{"boundary_variants":boundary_variants,"missing_span_categories":missing_span_categories,
                 "warning":"NON-PRIMARY; permissive many-to-many endpoint matching is optimistic and can match broad spans to several gold entities; unknown pairs remain unscored",
                 "missing_span_category_precedence":"inside source token piece (now representable); same text at unannotated decoded occurrence; any overlapping decoded span; no overlap; flags retained; same string does not prove entity identity"},
             "by_source":slices(&documents,options.bootstrap_samples,options.bootstrap_seed,true),
             "by_language":slices(&documents,options.bootstrap_samples,options.bootstrap_seed,false),
-            "documents":documents}));
+            "documents":documents});
+        report_mode_coverage(&mut report,documents.len(),failures);
+        modes.insert(name.into(),report);
     }
     let manifest=extractor.manifest.as_ref().expect("loaded bundle manifest");
     Ok(json!({"version":3,"bundle":options.bundle,"manifest":manifest,
@@ -575,6 +607,38 @@ mod tests {
         assert_eq!(active.load(Ordering::SeqCst), 0);
         assert_eq!(document_map(&pool, &input, 4, &|_| Err::<(), _>("failed".into())).unwrap_err(), "failed");
         assert!(document_map(&pool, &input, 0, &|value| Ok(*value)).is_err());
+    }
+
+    #[test]
+    fn provided_document_errors_are_counted_and_proposed_documents_stay_strict_cpu(){
+        let (example,_,_)=rated_fixture("redfm",3);
+        let examples:Vec<_>=["good-a","bad-a","good-b","bad-b"].into_iter().map(|id|{
+            let mut example=example.clone();example.record.id=id.into();example
+        }).collect();
+        let evaluate=|example:&ProductionExample|if example.record.id.starts_with("bad"){
+            Err(ExtractError::Entity(format!("record-specific error: {}",example.record.id)))
+        }else{Ok(example.record.id.clone())};
+        let pool=rayon::ThreadPoolBuilder::new().num_threads(3).build().unwrap();
+        for workers in [1,3]{
+            let (documents,failures)=mode_document_map(&pool,&examples,workers,ExtractionMode::ProvidedEntities,&evaluate).unwrap();
+            assert_eq!(documents,vec!["good-a","good-b"]);
+            assert_eq!(failures.len(),2);
+            for (failure,id) in failures.iter().zip(["bad-a","bad-b"]){
+                assert_eq!(failure["mode"],"provided_entities");assert_eq!(failure["id"],id);
+                assert_eq!(failure["source"],example.record.source);assert_eq!(failure["language"],example.record.language);
+                assert_eq!(failure["split"],example.record.split);assert_eq!(failure["error"],format!("entity mentions: record-specific error: {id}"));
+            }
+            let mut report=json!({});report_mode_coverage(&mut report,documents.len(),failures);
+            assert_eq!(report["status"],"partial");assert_eq!(report["documents_total"],4);
+            assert_eq!(report["documents_evaluated"],2);assert_eq!(report["documents_skipped"],2);
+            assert!(mode_document_map(&pool,&examples,workers,ExtractionMode::ProposedEntities,&evaluate).unwrap_err()
+                .contains("record-specific error: bad-"));
+            for mode in [ExtractionMode::ProvidedEntities,ExtractionMode::ProposedEntities]{
+                let error=mode_document_map(&pool,&examples,workers,mode,&|_|Err::<String,_>(
+                    ExtractError::Output("nonfinite/internal extraction failure".into()))).unwrap_err();
+                assert!(error.contains("nonfinite/internal extraction failure"),"internal failures must not become diagnostic skips");
+            }
+        }
     }
     #[test]
     fn error_partition_preserves_bank_pointer_relation_order() {

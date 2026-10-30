@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::{RelationExtractor, RelationExtractorConfig};
 use crate::extract::{EntityMentions, ExtractionMode, Extractor, SpanInput};
 use crate::train::production_data::ProductionExample;
-use super::modes::{Counts, document_map, score};
+use super::modes::{Counts,mode_document_map,report_mode_coverage,score};
 
 pub const VALIDATION_DOCUMENT_WORKERS_ENV:&str="DRE_VALIDATION_DOCUMENT_WORKERS";
 fn parse_document_workers(value:Option<&str>)->Result<usize,String>{
@@ -53,7 +53,11 @@ fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfi
     extractor.record_round_readouts=round_readouts;
     let mut modes=Map::new();
     for (name,mode) in [("provided_entities",ExtractionMode::ProvidedEntities),("proposed_entities",ExtractionMode::ProposedEntities)] {
-        modes.insert(name.into(),evaluate_mode(&extractor,examples,mode,workers)?);
+        let report=evaluate_mode(&extractor,examples,mode,workers)?;
+        if mode==selection_mode&&report["documents_skipped"].as_u64()!=Some(0){
+            return Err(format!("selected {name} evaluation is incomplete: {}",report["failures"]));
+        }
+        modes.insert(name.into(),report);
     }
     Ok(assemble_report(modes,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation))
 }
@@ -66,7 +70,7 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
     let started=Instant::now();
     let provided=mode==ExtractionMode::ProvidedEntities;
     let profile=std::env::var("DRE_VALIDATION_PROFILE").is_ok_and(|value|value=="1");
-    let documents=document_map(dre_relations::factor_constraints::inference_cpu_pool(),examples,workers,&|example| {
+    let (documents,failures)=mode_document_map(dre_relations::factor_constraints::inference_cpu_pool(),examples,workers,mode,&|example| {
         if profile {eprintln!("{}",json!({"kind":"validation_document_begin","mode":mode,
             "id":example.record.id,"source":example.record.source,"language":example.record.language,
             "split":example.record.split,"tokens":example.tokenized.len(),
@@ -80,8 +84,7 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
         let facts=provided.then(||crate::guidance::record_facts(&example.record));
         let now=Instant::now();
         let mut extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
-            provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)
-            .map_err(|e|format!("{mode:?}/{}/{}/{}: {e}",example.record.source,example.record.language,example.record.id))?;
+            provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)?;
         let seconds=now.elapsed().as_secs_f64();
         if profile {eprintln!("{}",json!({"kind":"validation_document_profile","mode":mode,
             "id":example.record.id,"source":example.record.source,"language":example.record.language,
@@ -91,7 +94,11 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
             super::modes::round_counts(example,&extraction,&extractor.config),
             super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction,&extractor.config),extraction.refinement))
     })?;
-    Ok(aggregate_mode(documents,extractor.config.posterior_policy_sha256(),workers,started))
+    let evaluated=documents.len();
+    let mut report=aggregate_mode(documents,extractor.config.posterior_policy_sha256(),workers,started);
+    if evaluated==0&&!failures.is_empty(){report["f1"]=Value::Null;report["metrics"]=Value::Null;}
+    report_mode_coverage(&mut report,evaluated,failures);
+    Ok(report)
 }
 fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,started:Instant)->Value{
     let mut total=Counts::default();
@@ -137,6 +144,7 @@ fn assemble_report(modes:Map<String,Value>,selection_mode:ExtractionMode,documen
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::modes::document_map;
     fn round_document(counts:Counts,rounds:Vec<[u64;3]>)->ValidationDocument{
         (counts,"s/en/validation".into(),0.0,rounds,Default::default(),Default::default())
     }

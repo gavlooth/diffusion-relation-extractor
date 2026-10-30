@@ -28,6 +28,113 @@ fn raw_alternatives(context:&SourcePointerContext,subject:(usize,usize),object:(
     result.into_iter().collect()
 }
 
+fn compare_terminal_link_mentions(text:&str,covers:&[(usize,usize)],spans:[(usize,usize);2],expected:[(usize,usize);2]){
+    use dre_relations::same_entity::{LinkBatch,SameEntityLinkerConfig};
+    let device=Device::ndarray();device.seed(1609);
+    let (mut example,_)=super::super::exp004_tests::example();
+    example.record.text=text.into();example.record.entities.truncate(2);
+    for (entity,&(start,end)) in example.record.entities.iter_mut().zip(&spans){
+        entity.mentions.truncate(1);entity.mentions[0].start=start;entity.mentions[0].end=end;
+        entity.mentions[0].text=text[start..end].into();
+    }
+    let layout=DocumentLayout::one_document_per_row(&[covers.len()],covers.len());
+    let plan=SlotPlan::queries(&layout,&[vec![2]]).unwrap();
+    let source=Tensor::<3>::from_data(TensorData::new((0..covers.len()*4).map(|i|i as f32*0.17-0.5).collect::<Vec<_>>(),
+        [1,covers.len(),4]),&device);
+    let context=SourcePointerContext::new(&plan,source.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text,token_offsets:covers}],Tensor::zeros([4],&device)).unwrap();
+    let document=Document{example:0,row:0,document:0,first_token:0,queries:0..2};
+    let sampled=spans.into_iter().collect();
+    let (training,identities)=terminal_link_mentions(&example.record,&document,&context,sampled).unwrap();
+    let inference=crate::extract::final_link_mentions(&dre_text::SourceText::new(text),covers,&spans).unwrap();
+    assert_eq!(identities,vec![Some(0),Some(1)]);
+    for mentions in [&training,&inference]{
+        assert_eq!(mentions.iter().map(|mention|(mention.token_start,mention.token_end)).collect::<Vec<_>>(),expected);
+    }
+    assert_eq!(training,inference,"the same raw mentions must select identical source features");
+    let training=LinkBatch::within_documents(training).unwrap();let inference=LinkBatch::within_documents(inference).unwrap();
+    assert_eq!(training.host_features(0),inference.host_features(0));
+    let linker=SameEntityLinkerConfig::new().with_source_hidden(4).init(&device).valid();
+    assert_eq!(linker.forward(source.clone(),&training,None).to_data(),linker.forward(source,&inference,None).to_data());
+}
+
+#[test]
+fn terminal_link_mentions_match_on_adjacent_token_edges_cpu(){
+    compare_terminal_link_mentions("ab",&[(0,1),(1,2)],[(0,1),(1,2)],[(0,1),(1,2)]);
+}
+#[test]
+fn terminal_link_mentions_match_on_normalization_overlapping_covers_cpu(){
+    compare_terminal_link_mentions("e\u{301}x",&[(0,3),(0,3),(3,4)],[(0,3),(3,4)],[(0,2),(2,3)]);
+}
+#[test]
+fn terminal_link_mentions_match_on_byte_fallback_covers_cpu(){
+    compare_terminal_link_mentions("🙂x",&[(0,0),(0,0),(0,4),(4,5)],[(0,4),(4,5)],[(0,3),(3,4)]);
+}
+
+#[test]
+fn redfm_terminal_link_targets_use_canonical_entities_without_expanding_ratings_cpu(){
+    use dre_relations::same_entity::{LinkBatch,LinkTarget,link_targets};
+    let fixture:serde_json::Value=serde_json::from_str(include_str!("../../tests/fixtures/relation_native.json")).unwrap();
+    let native=&fixture["records"][0];
+    let record=crate::data::convert(&native["native"],"redfm","ar","validation",&Default::default()).unwrap();
+    assert_eq!(record.entities[1].source_id.as_deref(),Some("Q37156"));
+    assert_eq!(record.entities[3].source_id.as_deref(),Some("Q37156"));
+    let spans:Vec<_>=[1,3].map(|index|{let span=&record.entities[index].mentions[0];(span.start,span.end)}).into();
+    let device=Device::ndarray();let covers=[(0,record.text.len())];
+    let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[1],1),&[vec![2]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,1,4],&device),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:&record.text,token_offsets:&covers}],Tensor::zeros([4],&device)).unwrap();
+    let document=Document{example:0,row:0,document:0,first_token:0,queries:0..2};
+    let sampled=spans.iter().copied().collect();
+    let (mentions,identities)=terminal_link_mentions(&record,&document,&context,sampled).unwrap();
+    let links=LinkBatch::within_documents(mentions).unwrap();
+    assert_eq!(link_targets(&links,&identities),vec![LinkTarget::Same]);
+    assert_eq!(super::super::head_targets::entity_identity(&record,std::iter::once(spans[0])).known(),Some(1));
+    assert_eq!(super::super::head_targets::entity_identity(&record,std::iter::once(spans[1])).known(),Some(3));
+    assert_eq!(record.relation_judgement(0,1,"redfm:manufacturer"),Some(true));
+    assert_eq!(record.relation_judgement(0,3,"redfm:manufacturer"),None,"canonical aliases do not expand mention-level ratings");
+    assert_eq!(record.relation_judgement(3,0,"redfm:manufacturer"),None);
+}
+
+#[test]
+fn shared_span_dual_mode_validation_keeps_proposed_selection_cpu(){
+    use crate::extract::ExtractionMode;
+    let device=Device::ndarray();device.seed(1613);
+    let (mut example,config)=super::super::exp004_tests::example();
+    example.record.split="validation".into();
+    let mut alias=example.record.entities[0].clone();alias.id=example.record.entities.len();
+    example.record.entities.push(alias);example.entities.push(example.entities[0].clone());
+    example.record.validate().unwrap();
+    let mut model=tiny_model(&config,&device);
+    model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros([4,2],&device));
+    model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([80.0,-80.0],&device)));
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let report=crate::eval::production_validation::extraction_validation(&model,&config,&[example.clone()],
+        tokenizer,ExtractionMode::ProposedEntities,&device).expect("optional provided diagnostics must not abort proposed selection");
+    assert_eq!(report["selection_eligible"],true);
+    assert_eq!(report["selection_mode"],"proposed_entities");
+    assert_eq!(report["counts"],serde_json::json!([0,0,1]));
+    let provided=&report["modes"]["provided_entities"];
+    assert_eq!(provided["documents_evaluated"],0);assert_eq!(provided["documents_skipped"],1);
+    assert_eq!(provided["status"],"failed");assert!(provided["f1"].is_null(),"an empty diagnostic subset has no measured F1");
+    let failure=&provided["failures"][0];
+    assert_eq!(failure["mode"],"provided_entities");assert_eq!(failure["id"],example.record.id);
+    assert_eq!(failure["source"],example.record.source);assert_eq!(failure["language"],example.record.language);
+    assert_eq!(failure["split"],"validation");
+    assert!(failure["error"].as_str().unwrap().contains("provided mention belongs to multiple clusters"));
+    let proposed=&report["modes"]["proposed_entities"];
+    assert_eq!(proposed["status"],"complete");assert_eq!(proposed["documents_evaluated"],1);
+    assert_eq!(proposed["documents_skipped"],0);assert_eq!(proposed["failures"],serde_json::json!([]));
+    assert_eq!(proposed["per_round"].as_array().unwrap().len(),10);
+    assert_eq!(proposed["refinement"]["slots"],256);
+    assert_eq!(proposed["refinement"]["mean_executed_rounds"],10.0);
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let error=crate::eval::production_validation::extraction_validation(&model,&config,&[example],
+        tokenizer,ExtractionMode::ProvidedEntities,&device).unwrap_err();
+    assert!(error.contains("selected provided_entities evaluation is incomplete"));
+    assert!(error.contains("provided mention belongs to multiple clusters"));
+}
+
 #[test]
 fn complete_event_matching_is_global_multilabel_and_rejects_overflow_cpu(){
     assert_eq!(match_complete_costs(&[vec![1.0,2.0],vec![1.1,100.0]]).unwrap(),vec![1,0]);

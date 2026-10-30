@@ -237,7 +237,10 @@ fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts
             let bytes=ByteSpan::new(span.start_byte,span.end_byte).map_err(|e|ExtractError::Entity(e.to_string()))?;
             source.check_span(bytes).map_err(|e|ExtractError::Entity(e.to_string()))?;
             if bytes.start()==bytes.end(){return Err(ExtractError::Entity("empty provided mention".into()));}
-            if spans.insert((span.start_byte,span.end_byte),index).is_some_and(|previous|previous!=index){return Err(ExtractError::Entity("provided mention belongs to multiple clusters".into()));}
+            if let Some(previous)=spans.insert((span.start_byte,span.end_byte),index).filter(|&previous|previous!=index){
+                return Err(ExtractError::Entity(format!("provided mention belongs to multiple clusters: {}..{} in {} and {}; shared-span provided diagnostics are skipped",
+                    span.start_byte,span.end_byte,entities[previous].id,entity.id)));
+            }
         }
     }
     if let Some(facts)=facts {if facts.len()!=entities.len()||facts.iter().zip(entities).any(|(fact,entity)|fact.id!=entity.id){return Err(ExtractError::Entity("entity facts must match provided IDs and order".into()));}}
@@ -279,6 +282,12 @@ pub fn verify_grounding(output:&ExtractionOutput,source:&SourceText)->Result<(),
     }}Ok(())
 }
 
+pub(crate) fn final_link_mentions(source:&SourceText,offsets:&[(usize,usize)],spans:&[(usize,usize)])
+    ->Result<Vec<LinkMention>,ExtractError>{
+    spans.iter().map(|&span|LinkMention::from_raw_span(0,0,0,source.as_str(),offsets.iter().copied(),span)
+        .ok_or_else(||ExtractError::Output("endpoint has no overlapping source token or valid raw span".into()))).collect()
+}
+
 impl Extractor {
     fn link_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,inventory:&Inventory,
         supplied:Option<&[EntityMentions]>)->Result<(Vec<usize>,Vec<(usize,usize,f32)>),ExtractError>{
@@ -289,12 +298,7 @@ impl Extractor {
                 .ok_or_else(||ExtractError::Output("hard supplied evidence emitted an unsupplied endpoint".into()))).collect::<Result<_,_>>()?;
             return Ok((groups,Vec::new()));
         }
-        let mentions=inventory.mentions.iter().map(|&(start,end)|{
-            let first=offsets.iter().position(|&(a,b)|a<=start&&start<b).ok_or_else(||ExtractError::Output("endpoint start has no source token".into()))?;
-            let last=offsets.iter().rposition(|&(a,b)|a<end&&end<=b).ok_or_else(||ExtractError::Output("endpoint end has no source token".into()))?;
-            Ok(LinkMention{row:0,document:0,token_start:first,token_end:last+1,byte_start:start,byte_end:end,
-                text:source.as_str()[start..end].to_owned()})
-        }).collect::<Result<Vec<_>,ExtractError>>()?;
+        let mentions=final_link_mentions(source,offsets,&inventory.mentions)?;
         let batch=LinkBatch::within_documents(mentions).map_err(|e|ExtractError::Output(e.to_string()))?;
         let probabilities=burn::tensor::activation::sigmoid(self.model.same_entity_linker.forward(features.clone(),&batch,None))
             .to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;

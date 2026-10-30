@@ -484,3 +484,97 @@ shared detached decision-message reuse. A focused NdArray regression compares
 otherwise identical exposed/unexposed advances and checks strength gradients;
 the original implementation fails that regression.
 
+
+## Ordered linear token prefixes (19cdc0dc review)
+
+`SameEntityLinker::mention_vectors` previously masked and cumulatively summed the
+entire physical `[B, T, H]` tensor even when every selected mention had only one
+or two tokens. Those mentions have empty interiors: their upper/lower prefix
+indices are identical. The no-interior path now returns the same `[used, H]`
+positive zeros without constructing the source mask, masked tensor, prefix, or
+prefix selectors on the device. Endpoint selection and used-mention order are
+unchanged; unselected long mentions do not activate the scan.
+
+When an interior exists, the vendor Cube cumsum uses one thread per coordinate
+outside the scan axis (one `(batch, hidden)` coordinate for `[B, T, H]` token
+scans). That thread emits every prefix in increasing scan-coordinate order.
+This is an ordered serial scan within each lane, not a parallel tree reduction.
+Arbitrary scan axes, noncontiguous input strides and zero-stride expanded views
+retain their logical ordering; output storage remains contiguous. Empty tensors
+return their empty allocation without dispatch or division by a zero dimension.
+
+### Exactness argument and admissions
+
+The original vendor `cumulative_kernel<SumOp>` initialized **each** output to
+`+0`, then performed `result = result + input[i]` for `i = 0..=output_index`.
+The replacement initializes each lane to the same `+0` and performs those same
+additions in that same order, storing the accumulator after every addition.
+Induction on the scan coordinate gives the identical accumulator bits at every
+output, without reassociation, chunk totals, a changed first-element shortcut,
+or a changed dtype. This also preserves integer cumsum. Cumulative min, max and
+product retain their previous implementations.
+
+Burn's cumsum adjoint is `flip(cumsum(flip(cotangent)))`. Neither flip nor the
+adjoint formula changes, so the same induction applies to every backward prefix.
+For the no-interior pooling path the original mask selects **every** input to
+positive zero, both selected prefix values are positive zero, and subtraction
+and division by positive one give positive zero. The mask's source adjoint is
+identically zero; the remaining endpoint paths are unchanged.
+
+`same_entity::cumsum_tests` keeps the original quadratic FP32 Cube kernel as a
+test-only oracle, with its original reverse-cumsum adjoint. Its admissions compare
+`f32::to_bits`, not a tolerance, for forward outputs and full source gradients:
+
+- scans of length 0, 1, 2, 17, 33, 513 and 769, all three axes, transposed/sliced
+  and expanded inputs, signed zero and cancellation-sensitive FP32 sequences;
+- masked and unmasked quiet NaNs (including a payload), positive/negative
+  infinity, and zero non-scan dimensions;
+- original unconditional-prefix mention pooling against the replacement, with
+  one/two-token (zero-interior) and long mentions, unused long mentions,
+  overlapping/disjoint interiors, repeated/reordered selectors, empty selections,
+  poisoned unused tokens/rows, empty pair lists, and rejected zero-token spans;
+- integer cumsum on a transposed input, since integers share the vendor kernel.
+
+The ordinary pooling CPU admission selects `Device::ndarray().autodiff()`.
+The vendor-kernel admissions explicitly select `Device::cpu().autodiff()`, the
+existing circuit-message CubeCL/LLVM route; NdArray alone cannot exercise a
+vendor Cube change. The CUDA admission is feature-gated, ignored by default, and
+requires `DRE_TEST_GPU=1`. It must not be run while training occupies the GPU.
+
+Exercised locally for this change: the prescribed locked no-run library build
+for `diffusion-relation-extractor`, `dre-relations` and `dre-core` passed with
+`CARGO_BUILD_JOBS=2` and the shared build target. Then
+`cargo test --locked --lib -p dre-relations same_entity:: -- --test-threads=1 --nocapture`
+passed **11 tests** (144 filtered out). This includes both original-kernel
+CubeCL/LLVM admissions and the NdArray pooling admission, plus all eight existing
+SameEntity tests. Thus the vendor forward and reverse-prefix kernels actually
+executed on the CPU Cube route and matched the old kernel bit for bit on these
+fixtures. No CUDA, Vulkan, remote run, or GPU measurement was performed.
+
+### Static work estimates (estimated, not measured)
+
+For one full-source scan the original performs `B * H * T * (T + 1) / 2`
+additions and prefix reads. The replacement performs `B * H * T` additions and
+input reads, preserving even the first `+0` addition. Both store `B * H * T`
+output values. These are operation counts, **not** wall-time speedups:
+
+| Physical shape | Original additions/reads (estimated) | Linear additions/reads (estimated) | Work ratio (estimated) |
+|---|---:|---:|---:|
+| B4/T512/H512 | 268,959,744 | 1,048,576 | 256.5x |
+| B8/T768/H512 | 1,209,532,416 | 3,145,728 | 384.5x |
+
+When all used mentions lack an interior, scan additions and reads are zero.
+The skipped masked source and concatenated FP32 prefix alone account for
+4,194,304 + 4,202,496 bytes at B4/T512/H512, or 12,582,912 + 12,599,296 bytes
+at B8/T768/H512 (estimated logical tensor sizes, not measured peak savings).
+The output interior zeros and endpoint selections still exist. Calls remain
+per document, so counts multiply by the number of linker calls needing a scan;
+this change does not claim cross-document source-cache reuse.
+
+The caller search at this revision finds token-axis cumsum in SameEntity and
+`span_prior::document_prefix`. The shared vendor change also accelerates the
+latter without changing where packed-document prefixes restart. Pointer code
+has no cumsum call. Circuit categorical/reference CDFs use the class axis;
+their addition order and therefore boundary decisions remain unchanged too.
+No GPU timing or production throughput measurement is claimed.
+

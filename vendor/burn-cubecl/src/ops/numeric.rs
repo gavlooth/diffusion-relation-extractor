@@ -286,7 +286,6 @@ pub(crate) trait CumulativeOp<C: Numeric>: 'static + Send + Sync {
 }
 
 // Operation types
-struct SumOp;
 struct ProdOp;
 struct MaxOp;
 struct MinOp;
@@ -334,9 +333,6 @@ fn cumulative_min<N: Numeric>(lhs: N, rhs: N) -> N {
 }
 
 // Implement CumulativeOpFamily for each operation
-impl CumulativeOpFamily for SumOp {
-    type CumulativeOp<C: Numeric> = Self;
-}
 
 impl CumulativeOpFamily for ProdOp {
     type CumulativeOp<C: Numeric> = Self;
@@ -351,16 +347,6 @@ impl CumulativeOpFamily for MinOp {
 }
 
 // Implement CumulativeOp for each operation type
-#[cube]
-impl<N: Numeric> CumulativeOp<N> for SumOp {
-    fn execute(lhs: N, rhs: N) -> N {
-        lhs + rhs
-    }
-
-    fn init_value(_first_element: N) -> N {
-        N::zero()
-    }
-}
 
 #[cube]
 impl<N: Numeric> CumulativeOp<N> for ProdOp {
@@ -454,9 +440,73 @@ fn cumulative_kernel<C: Numeric, O: CumulativeOpFamily>(
     output.write(ABSOLUTE_POS, result);
 }
 
+/// One thread per non-scan coordinate. Each output keeps the original left-to-right
+/// `0 + x[0] + ... + x[t]` arithmetic, including its initial addition and rounding.
+/// Do not replace this with a tree scan: changing the addition order changes FP32 bits.
+#[cube(launch_unchecked, address_type = "dynamic")]
+fn cumulative_sum_kernel<C: Numeric>(
+    input: &Tensor<C>,
+    mut output: LinearViewMut<'_, C>,
+    shape: Sequence<FastDivmod<usize>>,
+    #[comptime] dim: usize,
+    #[define(C)] _dtype: ElemType,
+) {
+    let length = input.shape(dim);
+    if ABSOLUTE_POS >= output.shape() / length {
+        terminate!();
+    }
+    let rank = comptime![shape.len()];
+    let mut remainder = ABSOLUTE_POS;
+    let mut input_offset = 0;
+    let mut output_offset = 0;
+    let mut output_stride = 1;
+    let mut scan_stride = 0;
+    #[unroll]
+    for i in 0..shape.len() {
+        let i = comptime![rank - i - 1];
+        if comptime!(i == dim) {
+            scan_stride = output_stride;
+        } else {
+            let (rem, local_idx) = shape.index(i).div_mod(remainder);
+            remainder = rem;
+            input_offset += local_idx * input.stride(i);
+            output_offset += local_idx * output_stride;
+        }
+        output_stride *= input.shape(i);
+    }
+    let mut result = C::zero();
+    for i in 0..length {
+        result += input[input_offset + i * input.stride(dim)];
+        output.write(output_offset + i * scan_stride, result);
+    }
+}
+
 /// Compute the cumulative sum along a dimension
 pub fn cumsum(input: CubeTensor, dim: usize) -> CubeTensor {
-    cumulative_op::<SumOp>(input, dim)
+    let client = input.client.clone();
+    let output = empty_device_dtype(client.clone(), input.device.clone(), input.shape(), input.dtype);
+    let num_elems = output.meta.num_elements();
+    if num_elems == 0 {
+        return output;
+    }
+    let working_units = num_elems / input.meta.shape()[dim];
+    let cube_dim = CubeDim::new(&client, working_units);
+    let cube_count = calculate_cube_count_elemwise(&client, working_units, cube_dim);
+    let shape = shape_divmod(&input);
+    unsafe {
+        cumulative_sum_kernel::launch_unchecked(
+            &client,
+            cube_count,
+            cube_dim,
+            address_type!(input, output),
+            input.into_tensor_arg(),
+            output.clone().into_linear_view(),
+            shape,
+            dim,
+            dtype_to_storage_type(output.dtype),
+        );
+    }
+    output
 }
 
 /// Compute the cumulative product along a dimension

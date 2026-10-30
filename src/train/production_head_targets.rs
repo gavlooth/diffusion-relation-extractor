@@ -1,6 +1,6 @@
 //! Source-rated labels for jointly trained output heads. Exact aliases are never normalized or guessed.
 use crate::{RelationExtractorConfig,data::Record};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap,BTreeSet};
 
 pub(super) type RawSpan=(usize,usize);
 
@@ -13,6 +13,26 @@ impl EntityIdentity {
 pub(super) fn entity_identity(record:&Record,mentions:impl Clone+Iterator<Item=RawSpan>)->EntityIdentity {
     let matches=crate::eval::modes::exact_entity_matches(record,mentions);
     match matches.as_slice() {[]=>EntityIdentity::Missing,[entity]=>EntityIdentity::Known(*entity),_=>EntityIdentity::Ambiguous}
+}
+
+/// Linker equivalence is separate from relation annotation indices and rated pairs.
+/// REDFM/SREDFM release one entity entry per mention, with Wikidata identity in `source_id`.
+/// The other converters supply local clusters/roles and no canonical entity IDs.
+pub(super) fn linker_identities(record:&Record)->Vec<usize>{
+    let mut canonical=BTreeMap::new();
+    record.entities.iter().enumerate().map(|(index,entity)|{
+        let id=matches!(record.source.as_str(),"redfm"|"sredfm")
+            .then(||entity.source_id.as_deref().and_then(wikidata_entity)).flatten();
+        id.map_or(index,|id|*canonical.entry(id).or_insert(index))
+    }).collect()
+}
+
+fn wikidata_entity(id:&str)->Option<&str>{
+    let id=id.strip_prefix("http://www.wikidata.org/entity/")
+        .or_else(||id.strip_prefix("https://www.wikidata.org/entity/")).unwrap_or(id);
+    let number=id.strip_prefix('Q')?;
+    (number.as_bytes().first().is_some_and(|digit|matches!(digit,b'1'..=b'9'))
+        &&number.bytes().all(|digit|digit.is_ascii_digit())).then_some(id)
 }
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,PartialOrd,Ord)]
@@ -73,6 +93,33 @@ mod tests {
     }
     fn fact(record:&Record,config:&RelationExtractorConfig,label:usize)->FactTarget {
         fact_target(record,config,"redocred",label,Some((1,4)),Some((14,18)),None)
+    }
+
+    #[test]
+    fn linker_canonical_ids_are_source_specific_and_do_not_change_annotation_identities_cpu(){
+        let (mut record,_)=fixture();
+        for source in ["redfm","sredfm","webred","klue","redocred"]{
+            record.source=source.into();
+            for language in ["ar","en","ja"]{
+                record.language=language.into();
+                record.entities[0].source_id=Some("Q37156".into());
+                record.entities[1].source_id=Some("http://www.wikidata.org/entity/Q37156".into());
+                record.entities[2].source_id=Some("https://www.wikidata.org/entity/Q37156".into());
+                assert_eq!(linker_identities(&record),if matches!(source,"redfm"|"sredfm"){vec![0,0,0]}else{vec![0,1,2]});
+                assert_eq!(entity_identity(&record,std::iter::once((1,4))),EntityIdentity::Known(0));
+                assert_eq!(entity_identity(&record,std::iter::once((14,18))),EntityIdentity::Known(1));
+            }
+        }
+        record.source="redfm".into();
+        for id in [None,Some(""),Some("unknown"),Some("Q0"),Some("Q01"),Some("Q12x"),Some(" Q12"),
+            Some("1981-08-12T00:00:00Z^^http://www.w3.org/2001/XMLSchema#dateTime")]{
+            for entity in &mut record.entities{entity.source_id=id.map(str::to_owned);}
+            assert_eq!(linker_identities(&record),vec![0,1,2],"{id:?} is not a canonical entity ID");
+        }
+        for entity in &mut record.entities{entity.source_id=Some("Q37156".into());}
+        let mut alias=record.entities[0].clone();alias.id=3;record.entities.push(alias);
+        assert_eq!(entity_identity(&record,std::iter::once((1,4))),EntityIdentity::Ambiguous,
+            "canonical equivalence never resolves ambiguous relation endpoints");
     }
 
     fn webred_fixture(positive_votes:usize)->(Record,RelationExtractorConfig) {

@@ -681,13 +681,31 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
 
 
 type AuxiliaryLosses = (Tensor<1>, Tensor<1>, [usize; 2], [usize; 2]);
+fn terminal_link_mentions(record:&crate::data::Record,document:&Document,context:&SourcePointerContext,
+    mentions:BTreeSet<(usize,usize)>)
+    ->Result<(Vec<dre_relations::same_entity::LinkMention>,Vec<Option<usize>>),String>{
+    use dre_relations::same_entity::LinkMention;
+    let mut linked=Vec::with_capacity(mentions.len());let mut entity_ids=Vec::with_capacity(mentions.len());
+    if mentions.is_empty(){return Ok((linked,entity_ids));}
+    let identities=super::head_targets::linker_identities(record);
+    for span in mentions{
+        let Some(entity)=super::head_targets::entity_identity(record,std::iter::once(span)).known() else{continue;};
+        let covers=context.token_offsets[document.row].iter().flatten()
+            .filter(|token|token.document==document.document).map(|token|(token.start,token.end));
+        let mention=LinkMention::from_raw_span(document.row,document.document,document.first_token,&record.text,covers,span)
+            .ok_or_else(||format!("terminal mention {}..{} has no overlapping source token or valid raw span",span.0,span.1))?;
+        linked.push(mention);entity_ids.push(Some(identities[entity]));
+    }
+    Ok((linked,entity_ids))
+}
+
 
 /// Aliases and duplicate representatives are supervised after complete tuple prediction only.
 fn terminal_auxiliaries(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], documents: &[Document], context: &SourcePointerContext,
     round: &dre_relations::triplet_head::TripletRound,
     state: &dre_relations::triplet_head::TripletEpisode, known_documents: usize) -> Result<AuxiliaryLosses, String> {
-    use dre_relations::same_entity::{LinkBatch, LinkMention, link_targets};
+    use dre_relations::same_entity::{LinkBatch, link_targets};
     use dre_relations::duplicate_fact::{FactLocation, GoldTriple, duplicate_geometry, duplicate_targets, within_document_fact_pairs};
     use dre_relations::triplet::TripletValue;
     let device = context.h_final.device();
@@ -698,16 +716,15 @@ fn terminal_auxiliaries(model: &RelationExtractor, config: &RelationExtractorCon
     let relation_probabilities = duplicate_relation_probabilities(round);
     for document in documents {
         let example = &examples[document.example];
-        let mut mentions = BTreeMap::new();
+        let mut mentions = BTreeSet::new();
         let mut locations = Vec::new();
         let mut identities = Vec::new();
         let mut rows = Vec::new();
         for query in document.queries.clone() {
             let Some(candidate) = &state.chosen[document.row * slots + query] else { continue; };
             let TripletValue::Fact { subject, relation, object } = candidate.value else { continue; };
-            for (role, span) in [subject, object].into_iter().enumerate() {
-                mentions.entry((span.start, span.end))
-                    .or_insert((candidate.tokens[2 * role], candidate.tokens[2 * role + 1] + 1));
+            for span in [subject, object] {
+                mentions.insert((span.start, span.end));
             }
             let target = super::head_targets::fact_target(&example.record, config, &example.output_schema,
                 relation, Some((subject.start, subject.end)), Some((object.start, object.end)), None);
@@ -718,14 +735,7 @@ fn terminal_auxiliaries(model: &RelationExtractor, config: &RelationExtractorCon
                 relation, document_bytes: example.record.text.len(), source_index: query });
             rows.push((document.row, query, candidate.tokens));
         }
-        let (mentions, entity_ids): (Vec<_>, Vec<_>) = mentions.into_iter()
-            .filter_map(|((start, end), (token_start, token_end))| {
-                let entity = super::head_targets::entity_identity(&example.record,
-                    std::iter::once((start, end))).known()?;
-                Some((LinkMention { row: document.row, document: document.document,
-                    token_start, token_end, byte_start: start, byte_end: end,
-                    text: example.record.text[start..end].to_owned() }, Some(entity)))
-            }).unzip();
+        let (mentions,entity_ids)=terminal_link_mentions(&example.record,document,context,mentions)?;
         let links = LinkBatch::within_documents(mentions).map_err(|error| error.to_string())?;
         let targets = link_targets(&links, &entity_ids);
         let entity={let _phase=profile::phase("round.same_entity",||device.clone());

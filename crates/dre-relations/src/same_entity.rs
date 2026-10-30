@@ -56,6 +56,21 @@ pub struct LinkMention {
     pub text: String,
 }
 
+impl LinkMention {
+    /// Source-overlap features, independent of the pointer representation of a raw boundary.
+    /// Nonempty covers must overlap `[start,end)` strictly: a preceding token's end edge
+    /// is not mention content. Empty byte-fallback covers at `start <= byte < end`
+    /// belong to the character's token sequence, matching `raw_covers_to_tokens`.
+    /// `first_token` locates this document's covers in its packed encoder row.
+    pub fn from_raw_span(row:usize,document:usize,first_token:usize,text:&str,
+        covers:impl Iterator<Item=(usize,usize)>,span:(usize,usize))->Option<Self>{
+        let surface=text.get(span.0..span.1)?;
+        let tokens=crate::plan::raw_covers_to_tokens(covers,span.0,span.1)?;
+        Some(Self{row,document,token_start:first_token+tokens.start,token_end:first_token+tokens.end,
+            byte_start:span.0,byte_end:span.1,text:surface.to_owned()})
+    }
+}
+
 /// Invalid mention or pair input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkError {
@@ -418,8 +433,9 @@ impl SameEntityLinker {
     /// `a_m = [h_start; h_end; interior mean]` for the mentions `used`, `[used, 3h]`. The interior is the span without
     /// its first and last token, `[start + 1, end − 1)`; its mean is `(prefix[end − 1] − prefix[start + 1]) / (width − 2)`
     /// from one row prefix sum, and exactly 0 for mentions of 1 or 2 tokens (same prefix index on both sides).
-    /// Tokens outside the used interiors are selected to zero before the sum, so unrelated nonfinite source
-    /// positions cannot contaminate a valid mention. Memory is `O(B·T·h + used·h)` whatever the span lengths.
+    /// If every used interior is empty, no mask or prefix is needed. Otherwise tokens outside the used interiors
+    /// are selected to zero before the sum, so unrelated nonfinite source positions cannot contaminate a valid
+    /// mention. Memory is `O(B·T·h + used·h)` whatever the span lengths.
     fn mention_vectors(&self, source: Tensor<3>, all: &[LinkMention], used: &[usize]) -> Tensor<2> {
         let [rows, tokens, hidden] = source.dims();
         let device = source.device();
@@ -448,18 +464,24 @@ impl SameEntityLinker {
                 interiors.push((m.row, interior_start, interior_end));
             }
         }
-        let outside = crate::plan::source_union_missing(rows, tokens, interiors, &device);
-        let clean = source.clone().mask_fill(outside, 0.0);
-        let prefix = Tensor::cat(vec![Tensor::zeros([rows, 1, hidden], &device), clean.cumsum(1)], 1)
-            .reshape([rows * (tokens + 1), hidden]);
-        let flat = source.reshape([rows * tokens, hidden]);
         let int = |values: Vec<i32>, axis_rows: usize| {
             debug_assert_eq!(values.len(),count,"mention selector row count");
             debug_assert!(values.iter().all(|&index|index>=0&&(index as usize)<axis_rows),"mention source selector outside target rows");
             Tensor::<1, Int>::from_data(TensorData::new(values, [count]), &device)
         };
-        let widths = Tensor::<2>::from_data(TensorData::new(widths, [count, 1]), &device);
-        let interior = (prefix.clone().select(0, int(upper,rows*(tokens+1))) - prefix.select(0, int(lower,rows*(tokens+1)))) / widths;
+        let interior = if interiors.is_empty() {
+            // The original all-zero masked prefix subtracts identical +0 values and has zero source adjoint.
+            Tensor::zeros([count, hidden], &device)
+        } else {
+            let outside = crate::plan::source_union_missing(rows, tokens, interiors, &device);
+            let clean = source.clone().mask_fill(outside, 0.0);
+            let prefix = Tensor::cat(vec![Tensor::zeros([rows, 1, hidden], &device), clean.cumsum(1)], 1)
+                .reshape([rows * (tokens + 1), hidden]);
+            let widths = Tensor::<2>::from_data(TensorData::new(widths, [count, 1]), &device);
+            (prefix.clone().select(0, int(upper, rows * (tokens + 1)))
+                - prefix.select(0, int(lower, rows * (tokens + 1)))) / widths
+        };
+        let flat = source.reshape([rows * tokens, hidden]);
         let start = flat.clone().select(0, int(starts,rows*tokens));
         let end = flat.select(0, int(ends,rows*tokens));
         Tensor::cat(vec![start, end, interior], 1)
@@ -543,6 +565,28 @@ mod tests {
             byte_start: bytes.0,
             byte_end: bytes.1,
             text: text.into(),
+        }
+    }
+
+    #[test]
+    fn exp004_same_entity_raw_span_features_use_overlap_and_packed_positions_cpu(){
+        let device=Device::ndarray();
+        let linker=SameEntityLinkerConfig::new().with_source_hidden(1).init(&device);
+        for (text,covers,span,expected,features) in [
+            ("ab",vec![(0,1),(1,2)],(1,2),(3,4),[30.0,30.0,0.0]),
+            ("e\u{301}x",vec![(0,3),(0,3),(3,4)],(0,3),(2,4),[20.0,30.0,0.0]),
+            ("🙂x",vec![(0,0),(0,0),(0,4),(4,5)],(0,4),(2,5),[20.0,40.0,30.0]),
+        ]{
+            let mention=LinkMention::from_raw_span(1,1,2,text,covers.into_iter(),span).unwrap();
+            assert_eq!((mention.token_start,mention.token_end),expected);
+            assert_eq!((mention.row,mention.document,mention.byte_start,mention.byte_end),(1,1,span.0,span.1));
+            assert_eq!(mention.text,&text[span.0..span.1]);
+            let source=Tensor::<3>::from_data(TensorData::new(
+                vec![-1.0,-1.0,-1.0,-1.0,-1.0,-1.0,0.0,10.0,20.0,30.0,40.0,50.0],[2,6,1]),&device);
+            assert_eq!(linker.mention_vectors(source,&[mention],&[0]).to_data().try_to_vec::<f32>().unwrap(),features);
+        }
+        for span in [(0,0),(1,3),(4,5)]{
+            assert!(LinkMention::from_raw_span(0,0,0,"🙂",[(0,4)].into_iter(),span).is_none());
         }
     }
 
@@ -879,3 +923,7 @@ mod tests {
         assert_eq!(none.entities.len(), 6);
     }
 }
+
+#[cfg(test)]
+#[path = "cumsum_tests.rs"]
+mod cumsum_tests;
