@@ -66,24 +66,42 @@ struct RawEvents {
     known: Vec<bool>,
     bytes: Vec<Vec<[usize; 4]>>,
     group_count: usize,
+    byte_alias_count: usize,
+}
+
+#[derive(Clone)]
+struct CanonicalRawAlternative {
+    tokens: [usize; 5],
+    bytes: Vec<[usize; 4]>,
 }
 
 impl RawEvents {
-    fn push(&mut self, owner: usize, alternatives: &[RawAlternative], empty: bool) {
+    fn canonical_alternatives(alternatives: &[RawAlternative], empty: bool) -> impl Iterator<Item=CanonicalRawAlternative> {
         assert!(!alternatives.is_empty());
         let mut tokens = BTreeMap::<[usize; 5], BTreeSet<[usize; 4]>>::new();
         for alternative in alternatives {
             let key = if empty { [alternative.tokens[0], 0, 0, 0, 0] } else { alternative.tokens };
             tokens.entry(key).or_default().insert(if empty { [0; 4] } else { alternative.bytes });
         }
-        for (values, bytes) in tokens {
+        tokens.into_iter().map(move |(tokens, bytes)| CanonicalRawAlternative {
+            tokens, bytes: if empty { Vec::new() } else { bytes.into_iter().collect() },
+        })
+    }
+
+    fn push_canonical(&mut self, owner: usize, alternatives: impl IntoIterator<Item=CanonicalRawAlternative>, empty: bool) {
+        for alternative in alternatives {
             self.owners.push(owner as i64);
-            self.values.extend(values.map(|value| value as i64));
+            self.values.extend(alternative.tokens.map(|value| value as i64));
             self.groups.push(self.group_count as i64);
-            self.bytes.push(if empty { Vec::new() } else { bytes.into_iter().collect() });
+            self.byte_alias_count += alternative.bytes.len();
+            self.bytes.push(alternative.bytes);
         }
         self.known.extend(if empty { [true, false, false, false, false] } else { [true; 5] });
         self.group_count += 1;
+    }
+
+    fn push(&mut self, owner: usize, alternatives: &[RawAlternative], empty: bool) {
+        self.push_canonical(owner, Self::canonical_alternatives(alternatives, empty), empty);
     }
 
     fn tensors(&self, device: &Device) -> JointGoldEvents {
@@ -252,6 +270,23 @@ fn training_relation_labels(documents: &[Document], gold: &[Vec<GoldTriplet>],
     labels
 }
 
+fn matching_events(documents: &[Document], gold: &[Vec<GoldTriplet>], slots: usize) -> RawEvents {
+    let mut events = RawEvents::default();
+    for (document, targets) in documents.iter().zip(gold) {
+        if document.queries.is_empty() { continue; }
+        for target in targets {
+            // Every candidate slot receives the same canonical token/byte
+            // union. Sorting and deduplicating that union is target work, not
+            // target × query work; only the owner and group number vary.
+            let alternatives = RawEvents::canonical_alternatives(&target.alternatives, false).collect::<Vec<_>>();
+            for query in document.queries.clone() {
+                events.push_canonical(document.row * slots + query, alternatives.iter().cloned(), false);
+            }
+        }
+    }
+    events
+}
+
 fn matching(round: &dre_relations::triplet_head::TripletRound, documents: &[Document],
     gold: &[Vec<GoldTriplet>], slots: usize) -> Result<Vec<Vec<usize>>, String> {
     let round = round.without_autodiff();
@@ -259,14 +294,15 @@ fn matching(round: &dre_relations::triplet_head::TripletRound, documents: &[Docu
     // Candidate groups are independent even when they share an owner. Evaluate
     // every document cost matrix against one detached prepared circuit and
     // transfer the packed result once, outside all target/query/document loops.
-    let mut events = RawEvents::default();
-    for (document, targets) in documents.iter().zip(gold) {
-        for target in targets {
-            for query in document.queries.clone() {
-                events.push(document.row * slots + query, &target.alternatives, false);
-            }
-        }
-    }
+    let events = matching_events(documents, gold, slots);
+    let targets=documents.iter().zip(gold).filter(|(document,_)|!document.queries.is_empty())
+        .map(|(_,targets)|targets.len()).sum::<usize>();
+    dre_core::profile::phase_counts("round.matching_workload",&[
+        ("documents",documents.len() as u64),("targets",targets as u64),
+        ("groups",events.group_count as u64),("alternatives",events.owners.len() as u64),
+        ("byte_aliases",events.byte_alias_count as u64),
+        ("canonicalizations_before",events.group_count as u64),("canonicalizations_after",targets as u64),
+    ]);
     let values = if events.group_count == 0 { Vec::new() } else {
         host(round.raw_event_nll(&events.tensors(&matching_device), &events.bytes))
     };

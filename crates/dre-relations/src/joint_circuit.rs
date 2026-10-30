@@ -20,7 +20,7 @@
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
-use burn::tensor::{DType, IndexingUpdateOp, IntDType};
+use burn::tensor::{DType, IndexingUpdateOp, IntDType, TensorData};
 use crate::circuit_message::message_step_split;
 use crate::circuit_log::LogValue;
 use crate::circuit_leaf::{local_normalizer, normalized_mixture};
@@ -627,6 +627,19 @@ fn flat_row_indices(row: Tensor<1, Int>, coordinate: Tensor<1, Int>, rows: usize
     row.cast(dtype).mul_scalar(classes as i64) + coordinate.cast(dtype)
 }
 
+fn host_flat_indices(values: impl ExactSizeIterator<Item=usize>, rows: usize, classes: usize, device: &Device) -> Tensor<1, Int> {
+    let count=values.len();
+    if flat_index_dtype(rows,classes)==IntDType::I32 {
+        Tensor::from_data(TensorData::new(values.map(|value|i32::try_from(value)
+            .expect("flattened event index fits I32")).collect::<Vec<_>>(),[count]),(device,DType::I32))
+    } else {
+        // Select the dtype at construction; creating an I64 vector on a
+        // default-I32 device and casting afterwards has already lost bits.
+        Tensor::from_data(TensorData::new(values.map(|value|i64::try_from(value)
+            .expect("flattened event index fits I64")).collect::<Vec<_>>(),[count]),(device,DType::I64))
+    }
+}
+
 #[cfg(test)]
 mod flat_index_tests {
     use super::*;
@@ -645,6 +658,9 @@ mod flat_index_tests {
             let expected = 8192i64 * classes as i64 - 1;
             assert_eq!(actual.to_data().try_to_vec_as::<i64>().unwrap(), vec![0, expected]);
             assert_eq!(actual.dtype(), if expected > i32::MAX as i64 { DType::I64 } else { DType::I32 });
+            let from_host=host_flat_indices([0,expected as usize].into_iter(),8192,classes,&device);
+            assert_eq!(from_host.dtype(),actual.dtype());
+            assert_eq!(from_host.to_data().try_to_vec_as::<i64>().unwrap(),vec![0,expected]);
             // Supplied-inventory factors precompute the same widened row base
             // and add each rank as a scalar, rather than an index tensor.
             let ranked = row.cast(flat_index_dtype(8192, classes)).mul_scalar(classes as i64)
@@ -1144,8 +1160,8 @@ impl CircuitCall {
         self.joint_event_nll_prepared(&prepared,&self.loss_log_evidence(loss_evidence))
     }
 
-    pub fn prepare_events(&self,gold:&JointGoldEvents,loss_evidence:&CircuitEvidence)->PreparedJointGoldEvents {
-        let (batch,queries,_)=self.shape();let device=self.initial.device();
+    fn validate_event_coordinates(&self,gold:&JointGoldEvents) {
+        let (batch,queries,_)=self.shape();
         for (index, &owner) in gold.host_query.iter().enumerate() {
             let id = gold.host_group[index] as usize;
             assert!((owner as usize) < batch * queries,
@@ -1165,6 +1181,28 @@ impl CircuitCall {
                 }
             }
         }
+    }
+
+    // Complete targets override every supplied value. Their coordinates have
+    // already passed the same legal-domain guard as the generic preparation;
+    // unknown/outside are therefore false and unused is exactly missing.
+    fn complete_event_masks(&self,gold:&JointGoldEvents,loss_evidence:&CircuitEvidence)
+        ->(Tensor<2,Bool>,Tensor<2,Bool>) {
+        self.validate_event_coordinates(gold);
+        let (batch,queries,_)=self.shape();
+        let supplied=self.evidence(loss_evidence);
+        let known=supplied.known.reshape([batch*queries,CIRCUIT_FIELDS]).select(0,gold.query.clone());
+        let values=supplied.values.reshape([batch*queries,CIRCUIT_FIELDS]).select(0,gold.query.clone());
+        let compatible=values.equal(gold.values.clone()).bool_or(known.bool_not())
+            .int().sum_dim(1).equal_elem(CIRCUIT_FIELDS as i64);
+        let missing=self.missing.clone().reshape([batch*queries,1]).select(0,gold.query.clone());
+        let invalid=compatible.bool_not().bool_or(missing.clone());
+        (missing,invalid)
+    }
+
+    pub fn prepare_events(&self,gold:&JointGoldEvents,loss_evidence:&CircuitEvidence)->PreparedJointGoldEvents {
+        let (batch,queries,_)=self.shape();let device=self.initial.device();
+        self.validate_event_coordinates(gold);
         let count=gold.host_query.len();
         let supplied=self.evidence(loss_evidence);
         let row=int(gold.host_query.iter().map(|&query|(query as usize/queries) as i32).collect(),[count],&device);
@@ -1887,7 +1925,14 @@ impl PreparedSharedRoot {
         let count=gold.host_query.len();
         assert_eq!(log_factors.dims(),[count]);
         if gold.groups==0 {return LogValue::from_tensor(Tensor::zeros([0,states],&device));}
-        let validated=call.prepare_events(gold,&self.local.evidence);
+        let complete=gold.host_known.iter().all(|&known|known);
+        let (fields,complete_unused,invalid)=if complete {
+            let (unused,invalid)=call.complete_event_masks(gold,&self.local.evidence);
+            (None,Some(unused),invalid)
+        }else {
+            let prepared=call.prepare_events(gold,&self.local.evidence);
+            (Some(prepared.fields),None,prepared.invalid)
+        };
         let conditioning=call.conditioning_offsets(&self.local.evidence);
         let branched=self.root.supplied.is_some()||self.root.empty_call.is_some();
         let nr=self.root.no_relation.or_else(||self.root.supplied.as_ref().map(|s|s.no_relation));
@@ -1895,6 +1940,7 @@ impl PreparedSharedRoot {
             matrix:Option<&(LogValue<4>,LogValue<4>)>| {
             let n=indices.len();
             let selection=int(indices.iter().map(|&index|index as i32).collect(),[n],&device);
+            let tile_unused=complete_unused.as_ref().map(|unused|unused.clone().select(0,selection.clone()));
             let is_empty=indices.iter().map(|&index|branched&&gold.host_values[index*CIRCUIT_FIELDS] as usize==nr.unwrap()).collect::<Vec<_>>();
             let all_empty=is_empty.iter().all(|&value|value);
             let mut offsets=Vec::with_capacity(CIRCUIT_FIELDS);
@@ -1902,24 +1948,39 @@ impl PreparedSharedRoot {
             let mut emissions=Vec::with_capacity(if all_empty{1}else{CIRCUIT_FIELDS});
             for field in 0..if all_empty{1}else{CIRCUIT_FIELDS} {
                 let leaf=&call.leaves[field];
-                let all_unknown=indices.iter().all(|&index|!gold.host_known[gold.host_group[index] as usize*CIRCUIT_FIELDS+field]);
+                let all_unknown=!complete&&indices.iter().all(|&index|!gold.host_known[gold.host_group[index] as usize*CIRCUIT_FIELDS+field]);
                 if all_unknown {
                     offsets.push(conditioning[field].clone().reshape([batch*queries,1]).select(0,owners.clone()));
                     emissions.push(self.local.emissions[field].clone().reshape([batch*queries,states]).select(0,owners.clone()));
                     continue;
                 }
-                let selected=&validated.fields[field];
-                let value=selected.value.clone().select(0,selection.clone());
-                let unused=selected.unused.clone().select(0,selection.clone());
                 let classes=leaf.log_potential.dims()[2];
-                // Flatten query×value first: selecting full class rows here
-                // would allocate [alternative,classes] before gathering one value.
-                let point=flat_row_indices(owners.clone(),value.reshape([n]),batch*queries,classes);
+                let [rows,positions,_]=leaf.table.log_weights.dims();
+                let (point,table_indices,unused)=if let Some(fields)=&fields {
+                    let selected=&fields[field];
+                    let value=selected.value.clone().select(0,selection.clone());
+                    (flat_row_indices(owners.clone(),value.reshape([n]),batch*queries,classes),
+                        selected.table_index.clone().select(0,selection.clone()),
+                        selected.unused.clone().select(0,selection.clone()))
+                }else {
+                    // Full targets are host-known and domain-validated. Build
+                    // their flattened indices directly instead of queuing
+                    // value gathers and GPU multiply/adds for every field/tile.
+                    let coordinate=|index:usize|gold.host_values[index*CIRCUIT_FIELDS+field] as usize;
+                    let point=host_flat_indices(indices.iter().map(|&index|
+                        gold.host_query[index] as usize*classes+coordinate(index)),batch*queries,classes,&device);
+                    let table=host_flat_indices(indices.iter().map(|&index| {
+                        let row=if rows==1 {0}else{gold.host_query[index] as usize/queries};
+                        row*positions+coordinate(index)
+                    }),rows,positions,&device);
+                    (point,table,tile_unused.as_ref().unwrap().clone())
+                };
+                // Unused (missing) rows remain masked before any FP arithmetic,
+                // including when their stored potentials/table entries are NaN.
                 let probability=leaf.log_potential.clone().reshape([batch*queries*classes]).select(0,point)
                     .reshape([n,1]).mask_fill(unused.clone(),0.0);
-                let [rows,positions,_]=leaf.table.log_weights.dims();
                 let table=leaf.table.log_weights.clone().reshape([rows*positions,states])
-                    .select(0,selected.table_index.clone().select(0,selection.clone())).mask_fill(unused.clone().expand([n,states]),0.0);
+                    .select(0,table_indices).mask_fill(unused.clone().expand([n,states]),0.0);
                 let maximum=leaf.normalizer_maximum.clone().reshape([batch*queries,states]).select(0,owners.clone())
                     .mask_fill(unused.clone().expand([n,states]),0.0);
                 let normalizer=leaf.log_normalizer.clone().reshape([batch*queries,states]).select(0,owners.clone())
@@ -1932,11 +1993,14 @@ impl PreparedSharedRoot {
                     span_emissions.push(raw.clone()-normalizer.clone()-offset.clone());
                 }
                 let mut emission=(raw-offset.clone())-normalizer;
-                emission=emission.mask_fill(selected.outside.clone().select(0,selection.clone()).expand([n,states]),f32::NEG_INFINITY);
-                let all_known=indices.iter().all(|&index|gold.host_known[gold.host_group[index] as usize*CIRCUIT_FIELDS+field]);
-                if !all_known {
-                    emission=emission.mask_where(selected.unknown.clone().select(0,selection.clone()).expand([n,states]),
-                        self.local.emissions[field].clone().reshape([batch*queries,states]).select(0,owners.clone()));
+                if let Some(fields)=&fields {
+                    let selected=&fields[field];
+                    emission=emission.mask_fill(selected.outside.clone().select(0,selection.clone()).expand([n,states]),f32::NEG_INFINITY);
+                    let all_known=indices.iter().all(|&index|gold.host_known[gold.host_group[index] as usize*CIRCUIT_FIELDS+field]);
+                    if !all_known {
+                        emission=emission.mask_where(selected.unknown.clone().select(0,selection.clone()).expand([n,states]),
+                            self.local.emissions[field].clone().reshape([batch*queries,states]).select(0,owners.clone()));
+                    }
                 }
                 offsets.push(offset);emissions.push(emission);
             }
@@ -2001,12 +2065,14 @@ impl PreparedSharedRoot {
                 message=message+(offsets[field].clone()-source);
             }
             (message+log_factors.clone().select(0,selection.clone()).reshape([n,1]))
-                .mask_fill(validated.invalid.clone().select(0,selection).expand([n,states]),f32::NEG_INFINITY)
+                .mask_fill(invalid.clone().select(0,selection).expand([n,states]),f32::NEG_INFINITY)
         };
         let mut by_owner=vec![Vec::new();batch*queries];
         for (index,&owner) in gold.host_query.iter().enumerate() {by_owner[owner as usize].push(index);}
         let mut buckets=std::collections::BTreeMap::<(usize,bool),Vec<usize>>::new();
+        let mut distinct_owners=0usize;
         for (owner,indices) in by_owner.iter().enumerate().filter(|(_,indices)|!indices.is_empty()) {
+            distinct_owners+=1;
             let empty=branched&&indices.iter().all(|&index|gold.host_values[index*CIRCUIT_FIELDS] as usize==nr.unwrap());
             buckets.entry((indices.len(),empty)).or_default().push(owner);
         }
@@ -2049,6 +2115,11 @@ impl PreparedSharedRoot {
             }
         }
         debug_assert_eq!(assembled,count);
+        dre_core::profile::phase_counts("circuit.event_workload.direct",&[
+            ("groups",gold.groups as u64),("alternatives",count as u64),("owners",distinct_owners as u64),
+            ("row_limit",row_limit as u64),("tiles",pieces.len() as u64),("scored_rows",assembled as u64),
+            ("states",states as u64),("complete_targets",complete as u64),
+        ]);
         let scores=LogValue::cat(pieces,0).select(0,int(permutation,[count],&device));
         Self::reduce_event_scores(gold,scores)
     }
@@ -2067,6 +2138,7 @@ impl PreparedSharedRoot {
         let mut by_slot=vec![Vec::new();batch*queries];
         for (index,&owner) in gold.host_query.iter().enumerate() {by_slot[owner as usize].push(index);}
         let mut pieces=Vec::new();
+        let mut scored_rows=0u64;
         let mut permutation=vec![0;count];
         let mut assembled=0;
         for row in 0..batch {
@@ -2099,6 +2171,7 @@ impl PreparedSharedRoot {
                 for first_rank in (0..width).step_by(ranks_per_tile) {
                     let ranks=(width-first_rank).min(ranks_per_tile);
                     let rows=slots*ranks;
+                    scored_rows+=rows as u64;
                     let event_call=base.repeat_queries(ranks,false);
                     let empty_call=base_empty.as_ref().map(|empty|empty.repeat_queries(ranks,false));
                     let mut values=vec![0;rows*CIRCUIT_FIELDS];
@@ -2149,6 +2222,12 @@ impl PreparedSharedRoot {
             }
         }
         debug_assert_eq!(assembled,count);
+        dre_core::profile::phase_counts("circuit.event_workload.rank",&[
+            ("groups",gold.groups as u64),("alternatives",count as u64),
+            ("owners",by_slot.iter().filter(|values|!values.is_empty()).count() as u64),
+            ("row_limit",row_limit as u64),("tiles",pieces.len() as u64),("scored_rows",scored_rows),
+            ("states",states as u64),
+        ]);
         // One concatenation/permutation replaces one full count×K score update
         // per rank. Scatter/logsumexp inputs keep their original order.
         let scores=LogValue::cat(pieces,0).select(0,int(permutation,[count],&device));
@@ -4374,14 +4453,15 @@ mod tests {
         include!("joint_circuit_supplied_span_tests.rs");
         include!("joint_circuit_positive_evidence_tests.rs");
 
-        fn bounded_event_snapshot(mode:usize,partial:bool,rows:Option<usize>)
+        fn bounded_event_snapshot(device:&Device,mode:usize,event_case:usize,rows:Option<usize>)
             ->(Vec<f64>,Vec<Option<Vec<f64>>>,Vec<i64>) {
-            let device=Device::ndarray().autodiff();
+            let device=device.clone();
             let model=make_model(&parameters(),&device);
             let (base,context,inputs)=two_slots(&model,&device);
             let mut padded=base.clone();
             padded.missing=boolean(vec![false,true],[1,2,1],&device);
-            padded.query_documents=std::sync::Arc::new(vec![std::sync::Arc::new(vec![Some(0),None])]);
+            padded.query_documents=std::sync::Arc::new(vec![std::sync::Arc::new(
+                vec![Some(0),if event_case==2 {Some(0)}else{None}])]);
             let transition=padded.transitions[0].clone()
                 +tensor(&[0.3,-0.2,-0.1,0.4,-0.4,0.1,0.2,-0.3],[1,2,2,2],&device).detach();
             let normalizer=transition.clone().logsumexp(3);
@@ -4426,7 +4506,7 @@ mod tests {
             conditioning_values[1]=1;conditioning_known[1]=true;
             conditioning_values[11]=1;conditioning_known[11]=true;
             let conditioning=CircuitEvidence::from_host(conditioning_values,conditioning_known,2,2,&device);
-            let known=if partial {
+            let known=if event_case==2 {vec![true;6*CIRCUIT_FIELDS]}else if event_case==1 {
                 vec![true,true,true,true,true, true,false,false,false,false,
                     true,false,false,false,false, false,true,false,false,false,
                     false,false,false,false,true]
@@ -4434,12 +4514,18 @@ mod tests {
                 vec![true,true,true,true,true, true,true,true,true,true,
                     true,false,false,false,false, true,true,true,true,true, true,true,true,true,true]
             };
-            let gold=JointGoldEvents::from_host(vec![2,0,2,1,0,2,0],
-                vec![1,0,0,1,1, 1,0,0,1,1, 2,1,1,0,0, 0,0,0,0,0,
-                    1,2,2,2,2, 2,1,1,0,0, 2,1,1,0,0],
-                vec![0,1,0,2,3,4,1],known,5,&device);
-            let factors=tensor(&[0.8f64.ln(),0.6f64.ln(),0.7f64.ln(),0.0,0.9f64.ln(),0.5f64.ln(),0.4f64.ln()],
-                [7],&device);
+            let mut owners=vec![2,0,2,1,0,2,0];
+            let mut coordinates=vec![1,0,0,1,1, 1,0,0,1,1, 2,1,1,0,0, 0,0,0,0,0,
+                1,2,2,2,2, 2,1,1,0,0, 2,1,1,0,0];
+            let mut groups=vec![0,1,0,2,3,4,1];
+            let mut factor_values=vec![0.8f64.ln(),0.6f64.ln(),0.7f64.ln(),0.0,0.9f64.ln(),0.5f64.ln(),0.4f64.ln()];
+            if event_case==2 {
+                coordinates[3*CIRCUIT_FIELDS]=1; // Complete positive target, not canonical EMPTY.
+                owners.push(3);coordinates.extend([1,0,0,1,1]);groups.push(5);
+                factor_values.push(0.3f64.ln()); // Host-addressable but physically missing query.
+            }
+            let gold=JointGoldEvents::from_host(owners,coordinates,groups,known,if event_case==2 {6}else{5},&device);
+            let factors=tensor(&factor_values,[factor_values.len()],&device);
             let prepared=root.prepared(&conditioning);
             let message=match rows {
                 Some(rows)=>prepared.event_messages_tiled(&gold,&factors,rows),
@@ -4467,14 +4553,13 @@ mod tests {
             (values,adjoints,host_int(&clamps))
         }
 
-        #[test]
-        fn shared_root_bounded_event_rows_match_rank_reference_values_gradients_cpu() {
-            for mode in 0..3 {for partial in [false,true] {
-                let reference=bounded_event_snapshot(mode,partial,None);
+        fn check_bounded_event_rows(device:&Device,cases:&[usize]) {
+            for mode in 0..3 {for &event_case in cases {
+                let reference=bounded_event_snapshot(device,mode,event_case,None);
                 assert!(reference.0.iter().any(|value|value.is_infinite()),"fixture exercises impossible groups");
                 assert!(reference.0.iter().any(|value|value.is_finite()),"fixture exercises finite groups");
                 for rows in [1,3,8,2048] {
-                    let actual=bounded_event_snapshot(mode,partial,Some(rows));
+                    let actual=bounded_event_snapshot(device,mode,event_case,Some(rows));
                     assert_eq!(actual.0.len(),reference.0.len());
                     for (&actual,&expected) in actual.0.iter().zip(&reference.0) {
                         if expected.is_finite() {close(actual,expected,3e-6);}
@@ -4494,6 +4579,19 @@ mod tests {
                     assert_eq!(actual.2,reference.2,"roundoff-clamp policy unchanged");
                 }
             }}
+        }
+
+        #[test]
+        fn shared_root_bounded_event_rows_match_rank_reference_values_gradients_cpu() {
+            check_bounded_event_rows(&Device::ndarray().autodiff(),&[0,1]);
+        }
+
+        #[test]
+        fn shared_root_complete_event_host_indices_match_reference_values_gradients_fused_cpu() {
+            let device=Device::cpu().autodiff();
+            assert!(Tensor::<1>::zeros([1],&device).inner()
+                .try_into_primitive::<burn::backend::fusion::Fusion<burn::backend::wgpu::CubeBackend>>().is_ok());
+            check_bounded_event_rows(&device,&[2]);
         }
 
         #[test]

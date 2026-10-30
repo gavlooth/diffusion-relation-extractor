@@ -38,7 +38,7 @@ pub struct ProductionOptions {
     pub steps:usize,pub train_indefinitely:bool,pub training_tokens:u64,
     pub batch_documents:usize,pub batch_tokens:usize,pub accumulation:usize,pub workers:usize,
     pub row_tokens:usize,pub row_slots:usize,pub max_padded_tokens:usize,pub max_padded_slots:usize,
-    pub max_documents_per_microbatch:Option<usize>,pub slot_chunk:usize,
+    pub slot_chunk:usize,
     pub validation_per_shard:usize,pub checked_diagnostics:bool,pub eval_interval:usize,
     pub checkpoint_minutes:f64,pub checkpoint_steps:Option<usize>,pub seed:u64,pub precision:Precision,
     pub learning_rate:f64,pub warmup_steps:usize,pub memory_headroom_bytes:u64,
@@ -52,7 +52,7 @@ impl Default for ProductionOptions {
             tokenizer:PathBuf::from("models/tokenizer/tokenizer.json"),output:PathBuf::from("runs/triplet"),
             steps:10000,train_indefinitely:false,training_tokens:100_000_000,batch_documents:16,batch_tokens:0,accumulation:1,
             workers:4,row_tokens:512,row_slots:256,max_padded_tokens:2048,max_padded_slots:1024,
-            max_documents_per_microbatch:None,slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
+            slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
             eval_interval:150,checkpoint_minutes:30.0,checkpoint_steps:None,seed:20261029,precision:Precision::Fp32,
             learning_rate:2e-4,warmup_steps:500,memory_headroom_bytes:MINIMUM_RESERVE_BYTES,
             freeze_encoder:true,profile_phase_sync:false,
@@ -74,7 +74,7 @@ impl ProductionOptions {
     fn validate(&self)->Result<(),String> {
         if self.steps==0||self.batch_documents==0||self.accumulation==0||self.workers==0||self.validation_per_shard==0
             ||self.eval_interval==0||self.slot_chunk==0||self.row_tokens==0||self.row_slots<256||self.max_padded_tokens==0
-            ||self.max_padded_slots<256||self.checkpoint_steps==Some(0)||self.max_documents_per_microbatch==Some(0)
+            ||self.max_padded_slots<256||self.checkpoint_steps==Some(0)
             ||!self.learning_rate.is_finite()||self.learning_rate<=0.0||!self.checkpoint_minutes.is_finite()
             ||self.checkpoint_minutes<=0.0||self.memory_headroom_bytes<MINIMUM_RESERVE_BYTES
             ||self.throughput_only&&!self.trial {
@@ -262,7 +262,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let planning_phase=profile::phase("planning",||device.clone());
         let planned=triplet_plans(&examples,&limits)?;
         let plans=super::production_recovery::constrain_plans(planned,&examples,&limits,
-            recovery.journal().batches.get(&hash),options.max_documents_per_microbatch,
+            recovery.journal().batches.get(&hash),
             |index|triplet_slot_count(&examples[index]),plan_query_microbatches)?;
         drop(planning_phase);
         let mut retried=state.failed_batch.is_some();
@@ -474,6 +474,40 @@ use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,
 #[cfg(test)]
 mod phase_telemetry_tests {
     use super::*;
+
+    #[test]
+    fn removed_document_cap_is_rejected_and_both_packing_budgets_remain_resume_identity_cpu() {
+        let options=ProductionOptions::default();
+        let saved=serde_json::to_value(&options).unwrap();
+        for field in ["max_padded_tokens","max_padded_slots"] {
+            let mut changed=saved.clone();
+            changed[field]=json!(changed[field].as_u64().unwrap()+1);
+            assert!(!same_experiment_options(&changed,&options).unwrap(),"{field}");
+        }
+        let mut obsolete=saved;
+        obsolete["max_documents_per_microbatch"]=json!(8);
+        let error=serde_json::from_value::<ProductionOptions>(obsolete.clone()).unwrap_err();
+        assert!(error.to_string().contains("unknown field"));
+        assert!(!same_experiment_options(&obsolete,&options).unwrap(),"old policy cannot silently resume under new placement");
+    }
+
+    #[test]
+    fn active_option_examples_use_current_schema_and_packing_trial_uses_both_budgets_cpu() {
+        for source in [
+            include_str!("../../scripts/triplet-profile-options.json"),
+            include_str!("../../scripts/triplet-smoke-options.json"),
+            include_str!("../../scripts/triplet-warm-options.json"),
+            include_str!("../../scripts/triplet-packing-options.json"),
+        ] {
+            serde_json::from_str::<ProductionOptions>(source).unwrap().validate().unwrap();
+        }
+        let options:ProductionOptions=serde_json::from_str(include_str!("../../scripts/triplet-packing-options.json")).unwrap();
+        assert_eq!((options.max_padded_tokens,options.max_padded_slots),(4096,8192));
+        assert_eq!((options.row_tokens,options.row_slots),(512,2048));
+        assert_eq!((options.batch_documents,options.batch_tokens,options.accumulation),(128,8192,1));
+        assert_eq!((options.steps,options.warmup_steps),(10000,212));
+        assert_eq!(options.checkpoint_steps,Some(1));assert!(!options.profile_phase_sync);
+    }
 
     #[cfg(not(feature="cuda"))]
     #[test]

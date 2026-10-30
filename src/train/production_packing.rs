@@ -17,7 +17,9 @@ pub const PACKING_POLICY: &str = "triplet_source_rows_v1";
 pub struct MicrobatchLimits {
     pub row_tokens: usize,
     pub row_slots: usize,
+    /// Maximum B*T after execution-axis padding, including genuinely empty power-of-two rows.
     pub max_padded_tokens: usize,
+    /// Maximum B*Q after execution-axis padding. Both physical budgets must hold.
     pub max_padded_slots: usize,
     pub length_bucket: usize,
     /// Encoder capacity. Documents above this value are invalid input, not silently dropped.
@@ -26,7 +28,7 @@ pub struct MicrobatchLimits {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlannedMicrobatch {
-    /// `[physical row][document]`; phase-2 execution appends genuinely empty rows to a power-of-two B.
+    /// `[physical row][document]`; query execution appends genuinely empty rows to a power-of-two B.
     pub placement: Vec<Vec<usize>>,
     /// Padded token axis T, shared by every physical row.
     pub tokens: usize,
@@ -73,7 +75,9 @@ pub fn plan_microbatches(
     plan_with_axes(lengths,candidates,limits,false)
 }
 
-/// Source-query execution pads axes, then regroups whole rows across shape classes within both budgets.
+/// Source-query execution pads axes, then regroups whole rows within BOTH B*T and B*Q budgets.
+/// Document count is not an independent normal-path limit: short documents can share rows and
+/// physical batches until either padded budget is exhausted. Allocation replay may split further.
 pub fn plan_query_microbatches(lengths:&[usize],candidates:&[usize],limits:&MicrobatchLimits)->Result<Vec<PlannedMicrobatch>,String> {
     plan_with_axes(lengths,candidates,limits,true)
 }
@@ -248,4 +252,101 @@ fn query_group_cost(groups:&[PhysicalGroup])->(usize,u128,u128,u128) {
             tokens.saturating_add(rows*group.tokens as u128))
     });
     (groups.len(),volume,queries,tokens)
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn limits()->MicrobatchLimits {
+        MicrobatchLimits {row_tokens:512,row_slots:2048,max_padded_tokens:4096,max_padded_slots:8192,
+            length_bucket:32,max_document_tokens:4096}
+    }
+    fn plan(lengths:&[usize],limits:&MicrobatchLimits)->Vec<PlannedMicrobatch> {
+        let queries=lengths.iter().map(|&tokens|dre_relations::triplet_head::TripletDenoiserConfig::query_count(tokens))
+            .collect::<Vec<_>>();
+        let plans=plan_query_microbatches(lengths,&queries,limits).unwrap();
+        let mut documents=plans.iter().flat_map(|plan|plan.placement.iter().flatten().copied()).collect::<Vec<_>>();
+        documents.sort_unstable();
+        assert_eq!(documents,(0..lengths.len()).collect::<Vec<_>>(),"whole logical documents are retained exactly once");
+        for plan in &plans {
+            let rows=plan.placement.len();
+            assert!(rows.is_power_of_two());
+            assert!(rows*plan.tokens<=limits.max_padded_tokens,"padded token budget: {plan:?}");
+            assert!(rows*plan.slots_per_row<=limits.max_padded_slots,"padded query budget: {plan:?}");
+            for row in &plan.placement {
+                assert!(row.iter().map(|&index|lengths[index]).sum::<usize>()<=plan.tokens);
+                assert!(row.iter().map(|&index|queries[index]).sum::<usize>()<=plan.slots_per_row);
+            }
+        }
+        plans
+    }
+
+    #[test]
+    fn short_document_188_replay_uses_budgets_instead_of_eight_document_splits_cpu() {
+        let plans=plan(&[44;188],&limits());
+        assert!(plans.len()<=6,"188 short documents should need at most six physical batches, got {}",plans.len());
+        assert!(plans.iter().any(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()>8));
+        assert!(plans.iter().all(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()<=32));
+        assert_eq!(188usize.div_ceil(8),24,"previous independent eight-document split count");
+    }
+
+    #[test]
+    fn token_budget_checks_power_of_two_padding_even_when_query_budget_has_room_cpu() {
+        let plans=plan(&[600;5],&limits());
+        assert_eq!(plans.len(),2);
+        assert!(plans.iter().any(|plan|plan.placement.len()==4&&plan.tokens==768));
+        let padded_rows=8;
+        assert!(padded_rows*512<=limits().max_padded_slots);
+        assert!(padded_rows*768>limits().max_padded_tokens);
+        let padded=plan(&[600;3],&limits());
+        assert_eq!(padded.len(),1);assert_eq!(padded[0].placement.len(),4);
+        assert_eq!(padded[0].placement.iter().filter(|row|row.is_empty()).count(),1);
+    }
+
+    #[test]
+    fn query_budget_splits_short_documents_even_when_token_budget_has_room_cpu() {
+        let plans=plan(&[44;33],&limits());
+        assert_eq!(plans.len(),2);
+        assert!(plans.iter().any(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()==32));
+        assert!(8*512<=limits().max_padded_tokens);
+        assert!(8*2048>limits().max_padded_slots);
+    }
+
+    #[test]
+    fn native_long_document_keeps_all_tokens_queries_and_fits_both_budgets_cpu() {
+        let plans=plan(&[4096],&limits());
+        assert_eq!(plans.len(),1);
+        assert_eq!(plans[0].placement,vec![vec![0]]);
+        assert_eq!((plans[0].tokens,plans[0].slots_per_row),(4096,2048));
+        assert!(plans[0].oversized_document,"row target exceptions remain whole documents");
+        // Conservative planning estimate, not a measured memory guarantee: the largest
+        // native singleton rectangle is 8/3 of the measured B8/T768/Q512 rectangle.
+        assert_eq!(plans[0].tokens*plans[0].slots_per_row*3,8*768*512*8);
+    }
+
+    #[test]
+    fn interaction_ceiling_excludes_two_long_rows_that_fit_a_larger_token_budget_cpu() {
+        let native=plan(&[3072,3072],&limits());
+        assert_eq!(native.len(),2);
+        assert!(native.iter().all(|plan|plan.placement.len()*plan.tokens*plan.slots_per_row<=4096*2048));
+        let larger=MicrobatchLimits {max_padded_tokens:6144,..limits()};
+        let unsafe_estimate=plan_query_microbatches(&[3072,3072],&[2048,2048],&larger).unwrap();
+        assert_eq!(unsafe_estimate.len(),1);
+        let shape=&unsafe_estimate[0];
+        assert_eq!(shape.placement.len()*shape.tokens*shape.slots_per_row,4*(8*768*512));
+    }
+
+    #[test]
+    fn serialized_budget_replay_preserves_placement_and_seed_partition_cpu() {
+        let lengths=[4096,3073,2048,1537,1024,768,600,513,512,256,128,44,44,44,44];
+        let limits=limits();
+        let original=plan(&lengths,&limits);
+        let restored=serde_json::from_slice(&serde_json::to_vec(&limits).unwrap()).unwrap();
+        let replay=plan(&lengths,&restored);
+        assert_eq!(original,replay);
+        let seeds=|plans:&[PlannedMicrobatch]|plans.iter().enumerate().map(|(micro,plan)|
+            (plan.placement.clone(),super::super::production_loop::seed(20261015,7,micro))).collect::<Vec<_>>();
+        assert_eq!(seeds(&original),seeds(&replay));
+    }
 }

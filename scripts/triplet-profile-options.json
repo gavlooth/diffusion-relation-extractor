@@ -14,7 +14,6 @@
   "row_slots": 512,
   "max_padded_tokens": 3072,
   "max_padded_slots": 2048,
-  "max_documents_per_microbatch": 4,
   "slot_chunk": 2048,
   "validation_per_shard": 2,
   "checked_diagnostics": false,

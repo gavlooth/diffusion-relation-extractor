@@ -179,7 +179,7 @@ impl RecoveryJournal {
             self.batches.insert(active.hash.clone(), BatchRecovery {step:active.step,max_documents:limit,reason:reason.into()});
             serde_json::json!({"kind":"oom_recovery","action":"split_logical_batch_on_replay",
                 "step":active.step,"batch_hash":active.hash,"failed_microbatch_documents":active.documents,
-                "max_documents_per_microbatch":limit,"reason":reason})
+                "recovery_max_documents":limit,"reason":reason})
         }
     }
 }
@@ -245,19 +245,18 @@ fn remap_replanned_microbatch(mut plan:PlannedMicrobatch,documents:&[usize],leng
     Ok(plan)
 }
 
+/// Apply only a durable allocation-refusal split. Normal placement is controlled by
+/// padded token AND query budgets; there is no independent configured document cap.
 pub fn constrain_plans(plans: Vec<PlannedMicrobatch>, examples: &[ProductionExample], limits: &MicrobatchLimits,
-    recovery:Option<&BatchRecovery>,configured_limit:Option<usize>,slot_count:impl Fn(usize)->usize,
+    recovery:Option<&BatchRecovery>,slot_count:impl Fn(usize)->usize,
     planner:fn(&[usize],&[usize],&MicrobatchLimits)->Result<Vec<PlannedMicrobatch>,String>)->Result<Vec<PlannedMicrobatch>,String> {
     debug_assert!(plans.iter().flat_map(|plan|plan.placement.iter().flatten()).all(|&index|index<examples.len()),
         "physical plan document index is outside the logical batch");
-    if configured_limit==Some(0)||recovery.is_some_and(|entry|entry.max_documents==0) {
-        return Err("physical microbatch document limit must be positive".into());
+    let Some(recovery)=recovery else {return Ok(plans);};
+    let limit=recovery.max_documents;
+    if limit==0 {
+        return Err("allocation recovery document limit must be positive".into());
     }
-    let limit=match (configured_limit,recovery.map(|entry|entry.max_documents)) {
-        (Some(configured),Some(recovered))=>configured.min(recovered),
-        (Some(limit),None)|(None,Some(limit))=>limit,
-        (None,None)=>return Ok(plans),
-    };
     let mut result = Vec::new();
     for plan in plans {
         if plan.placement.iter().map(Vec::len).sum::<usize>() <= limit {

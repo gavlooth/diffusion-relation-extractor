@@ -40,21 +40,64 @@ fn recovery_rebuilds_unequal_document_plans_and_seeds_from_durable_journal_cpu()
     let mut previous=original();
     for limit in [8,4,2] {
         journal.batches.insert(hash.clone(),BatchRecovery {step:7,max_documents:limit,reason:"injected refusal".into()});
-        let replanned=constrain_plans(original(),&examples,&limits,journal.batches.get(&hash),None,
+        let replanned=constrain_plans(original(),&examples,&limits,journal.batches.get(&hash),
             |_|1,super::super::production_packing::plan_query_microbatches).unwrap();
         let restored:RecoveryJournal=serde_json::from_slice(&serde_json::to_vec(&journal).unwrap()).unwrap();
-        let fresh=constrain_plans(original(),&examples,&limits,restored.batches.get(&hash),None,
+        let fresh=constrain_plans(original(),&examples,&limits,restored.batches.get(&hash),
             |_|1,super::super::production_packing::plan_query_microbatches).unwrap();
         assert_eq!(replanned,fresh,"every replay must start from the original placement at limit {limit}");
         let seeds=|plans:&[PlannedMicrobatch]|plans.iter().enumerate().map(|(micro,plan)|
             (plan.placement.clone(),super::super::production_loop::seed(77,7,micro))).collect::<Vec<_>>();
         assert_eq!(seeds(&replanned),seeds(&fresh));
         if limit==2 {
-            let history_dependent=constrain_plans(previous,&examples,&limits,restored.batches.get(&hash),None,
+            let history_dependent=constrain_plans(previous,&examples,&limits,restored.batches.get(&hash),
                 |_|1,super::super::production_packing::plan_query_microbatches).unwrap();
             assert_ne!(history_dependent,fresh,"unequal-document fixture must expose the old split-history bug");
         }
         previous=replanned;
+    }
+}
+
+#[test]
+fn budget_placement_and_refusal_replay_keep_documents_normalized_gradients_and_seeds_cpu() {
+    let fixtures=examples();
+    let examples=(0..32).map(|index|fixtures[index%fixtures.len()].clone()).collect::<Vec<_>>();
+    let lengths=examples.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>();
+    let limits=MicrobatchLimits {row_tokens:512,row_slots:2048,max_padded_tokens:4096,max_padded_slots:8192,
+        length_bucket:32,max_document_tokens:4096};
+    let original=super::super::production_packing::plan_query_microbatches(&lengths,&[256;32],&limits).unwrap();
+    assert!(original.iter().any(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()>8));
+    assert_eq!(constrain_plans(original.clone(),&examples,&limits,None,|_|256,
+        super::super::production_packing::plan_query_microbatches).unwrap(),original);
+    let device=Device::ndarray().autodiff();
+    let model=LinearConfig::new(1,1).with_bias(false).with_initializer(Initializer::Constant {value:0.25}).init(&device);
+    let normalized_loss=|documents|model.forward(Tensor::<2>::ones([documents,1],&device)).square().sum()/32.0;
+    let reference=GradientsParams::from_grads(normalized_loss(32).backward(),&model);
+    let expected=reference.get::<2>(model.weight.id).unwrap().to_data().to_vec::<f32>().unwrap();
+    for limit in [16,8,4,1] {
+        let refusal=BatchRecovery {step:7,max_documents:limit,reason:"actual refusal fixture".into()};
+        let saved=serde_json::to_vec(&refusal).unwrap();
+        let restored=serde_json::from_slice(&saved).unwrap();
+        let plans=constrain_plans(original.clone(),&examples,&limits,Some(&refusal),|_|256,
+            super::super::production_packing::plan_query_microbatches).unwrap();
+        let replay=constrain_plans(original.clone(),&examples,&limits,Some(&restored),|_|256,
+            super::super::production_packing::plan_query_microbatches).unwrap();
+        assert_eq!(plans,replay);
+        let mut documents=plans.iter().flat_map(|plan|plan.placement.iter().flatten().copied()).collect::<Vec<_>>();
+        documents.sort_unstable();assert_eq!(documents,(0..32).collect::<Vec<_>>());
+        let mut accumulated=GradientsAccumulator::new();let mut loss=0.0f32;
+        for (micro,physical) in plans.iter().enumerate() {
+            let count=physical.placement.iter().map(Vec::len).sum::<usize>();
+            assert!(count<=limit);
+            assert!(physical.placement.len()*physical.tokens<=limits.max_padded_tokens);
+            assert!(physical.placement.len()*physical.slots_per_row<=limits.max_padded_slots);
+            assert_eq!(super::super::production_loop::seed(77,7,micro),
+                super::super::production_loop::seed(77,7,replay.iter().position(|plan|plan==physical).unwrap()));
+            let value=normalized_loss(count);loss+=value.clone().into_scalar::<f32>();
+            accumulated.accumulate(&model,GradientsParams::from_grads(value.backward(),&model));
+        }
+        assert_eq!(loss,0.0625,"normalization is by all 32 logical documents, never physical split size");
+        assert_eq!(accumulated.grads().get::<2>(model.weight.id).unwrap().to_data().to_vec::<f32>().unwrap(),expected);
     }
 }
 
@@ -74,7 +117,7 @@ fn fresh_process_allocation_child() {
         slots_per_row:64,oversized_document:false}];
     let limits=MicrobatchLimits {row_tokens:128,row_slots:64,max_padded_tokens:1024,max_padded_slots:1024,
         length_bucket:32,max_document_tokens:4096};
-    let plans=constrain_plans(original,&examples,&limits,recovery.journal().batches.get(&hash),None,
+    let plans=constrain_plans(original,&examples,&limits,recovery.journal().batches.get(&hash),
         |_|1,super::super::production_packing::plan_query_microbatches).unwrap();
     let counts=plans.iter().map(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()).collect::<Vec<_>>();
     fs::write(root.join(format!("attempt-{}.json",std::process::id())),serde_json::to_vec(&counts).unwrap()).unwrap();

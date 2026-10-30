@@ -33,6 +33,8 @@ pub struct PhaseRecord<'a> {
     pub total_readback_calls:u64,pub total_readback_seconds:f64,
     #[serde(skip_serializing_if="Option::is_none")]
     pub values:Option<&'a [f32]>,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub counts:Option<&'a [(&'a str,u64)]>,
 }
 
 pub type PhaseSink=Arc<dyn for<'a> Fn(&PhaseRecord<'a>)+Send+Sync>;
@@ -84,20 +86,29 @@ impl Drop for PhaseScope {
 }
 
 fn emit(session:&ActivePhaseSession,kind:&'static str,phase:&str,id:u64,measurement:Option<PhaseMeasurement>,
-    start_sync_seconds:f64,sync_error:Option<&str>,values:Option<&[f32]>) {
+    start_sync_seconds:f64,sync_error:Option<&str>,values:Option<&[f32]>,workload:Option<&[(&str,u64)]>) {
     let total=host_readback_counts();let counts=measurement.map_or(ReadbackCounts::default(),|value|value.readbacks);
     (session.sink)(&PhaseRecord{kind,phase,id,session_id:session.id,process_id:session.process_id,context:session.context,
         unix_time:unix_time(),wall_seconds:measurement.map(|value|value.wall_seconds),start_sync_seconds,
         synchronized:session.synchronize,panicking:std::thread::panicking(),sync_error,
         readback_calls:counts.calls,readback_seconds:counts.seconds,total_readback_calls:total.calls,
-        total_readback_seconds:total.seconds,values});
+        total_readback_seconds:total.seconds,values,counts:workload});
 }
 
 /// Emit already-computed host metrics immediately, without allocating or downloading tensors.
 pub fn phase_values(name:&str,values:&[f32]) {
     let session=PHASE_SESSION.with(|slot|slot.borrow().clone());
     if let Some(session)=session {
-        emit(&session,"phase_values",name,PHASE_ID.fetch_add(1,Ordering::Relaxed),None,0.0,None,Some(values));
+        emit(&session,"phase_values",name,PHASE_ID.fetch_add(1,Ordering::Relaxed),None,0.0,None,Some(values),None);
+    }
+}
+
+/// Emit exact named host workload counts through the existing phase sink.
+/// The borrowed pairs need no tensor download, device resolution or map allocation.
+pub fn phase_counts(name:&str,counts:&[(&str,u64)]) {
+    let session=PHASE_SESSION.with(|slot|slot.borrow().clone());
+    if let Some(session)=session {
+        emit(&session,"phase_counts",name,PHASE_ID.fetch_add(1,Ordering::Relaxed),None,0.0,None,None,Some(counts));
     }
 }
 
@@ -117,7 +128,7 @@ pub fn phase(name:&'static str,device:impl FnOnce()->Device)->Option<PhaseTimer>
     let id=PHASE_ID.fetch_add(1,Ordering::Relaxed);
     let mut timer=PhaseTimer{device:session.synchronize.then(device),session,name,id,started:Instant::now(),
         readbacks:host_readback_counts(),start_sync_seconds:0.0,sync_error:None,finished:false,_thread:std::marker::PhantomData};
-    emit(&timer.session,"phase_begin",name,id,None,0.0,None,None);
+    emit(&timer.session,"phase_begin",name,id,None,0.0,None,None,None);
     if let Some(device)=&timer.device {
         let started=Instant::now();let result=device.sync();timer.start_sync_seconds=started.elapsed().as_secs_f64();
         if let Err(error)=result {
@@ -139,7 +150,7 @@ impl PhaseTimer {
         let measurement=PhaseMeasurement{wall_seconds:self.started.elapsed().as_secs_f64(),
             readbacks:host_readback_counts().since(self.readbacks)};
         emit(&self.session,"phase_end",self.name,self.id,Some(measurement),self.start_sync_seconds,
-            self.sync_error.as_deref(),None);
+            self.sync_error.as_deref(),None,None);
         if !std::thread::panicking() {
             if let Some(error)=&self.sync_error {panic!("phase {} end synchronization failed: {error}",self.name);}
         }
@@ -387,12 +398,13 @@ mod production_phase_tests {
     use super::*;
     use std::sync::Mutex;
     #[derive(Debug)]
-    struct Captured {kind:&'static str,name:String,context:PhaseContext,readbacks:u64,seconds:Option<f64>,values:Option<Vec<f32>>}
+    struct Captured {kind:&'static str,name:String,context:PhaseContext,readbacks:u64,seconds:Option<f64>,values:Option<Vec<f32>>,counts:Option<Vec<(String,u64)>>}
     fn recorder()->(PhaseSink,Arc<Mutex<Vec<Captured>>>){
         let records=Arc::new(Mutex::new(Vec::new()));let output=Arc::clone(&records);
         let sink:PhaseSink=Arc::new(move |record|{
             output.lock().unwrap().push(Captured{kind:record.kind,name:record.phase.to_owned(),context:record.context,
-                readbacks:record.readback_calls,seconds:record.wall_seconds,values:record.values.map(<[f32]>::to_vec)});
+                readbacks:record.readback_calls,seconds:record.wall_seconds,values:record.values.map(<[f32]>::to_vec),
+                counts:record.counts.map(|counts|counts.iter().map(|&(name,value)|(name.to_owned(),value)).collect())});
         });
         (sink,records)
     }
@@ -420,6 +432,19 @@ mod production_phase_tests {
         let end=records.iter().find(|record|record.kind=="phase_end"&&record.name=="round").unwrap();
         assert_eq!(end.readbacks,1);assert!(end.seconds.unwrap()>=0.0);
         assert!(records.iter().filter(|record|record.name=="after_round").all(|record|record.context.round.is_none()));
+    }
+    #[test]
+    fn workload_counts_preserve_u64_without_reads_or_device_resolution_cpu(){
+        let (sink,records)=recorder();let before=host_readback_counts();
+        let _session=phase_session(PhaseContext{step:Some(7),microbatch:Some(2),round:Some(1)},false,sink);
+        phase_counts("matching_workload",&[("groups",(1u64<<53)+17),("alternatives",u64::MAX)]);
+        assert_eq!(host_readback_counts(),before);
+        let records=records.lock().unwrap();
+        assert_eq!(records.len(),1);
+        assert_eq!(records[0].kind,"phase_counts");assert_eq!(records[0].name,"matching_workload");
+        assert_eq!(records[0].context,PhaseContext{step:Some(7),microbatch:Some(2),round:Some(1)});
+        assert_eq!(records[0].counts,Some(vec![("groups".into(),(1u64<<53)+17),("alternatives".into(),u64::MAX)]));
+        assert_eq!(records[0].readbacks,0);assert!(records[0].seconds.is_none());assert!(records[0].values.is_none());
     }
     #[test]
     fn synchronized_phase_requests_device_only_when_explicitly_enabled_cpu(){

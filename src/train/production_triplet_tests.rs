@@ -92,6 +92,34 @@ fn batched_matching_costs_equal_per_candidate_reference_cpu() {
 }
 
 #[test]
+fn matching_target_canonicalization_reuse_preserves_event_rows_cpu() {
+    let aliases=vec![
+        alternative([1,2,3,3,4],[10,13,20,23]),
+        alternative([1,1,2,3,4],[11,13,21,23]),
+        alternative([1,1,2,3,4],[10,12,20,22]),
+        alternative([1,1,2,3,4],[11,13,21,23]),
+    ];
+    let target=GoldTriplet {label:1,alternatives:aliases,evidence:vec![]};
+    let mut reversed=target.clone();reversed.alternatives.reverse();
+    let mut unused=target.clone();unused.alternatives.clear();
+    let document=|row,queries|Document {example:row,row,document:0,first_token:0,queries};
+    let documents=vec![document(0,2..6),document(1,1..4),document(2,0..0)];
+    let gold=vec![vec![target.clone(),reversed],vec![target],vec![unused]];
+    let mut old=RawEvents::default();
+    for (document,targets) in documents.iter().zip(&gold) {for target in targets {
+        for query in document.queries.clone() {old.push(document.row*8+query,&target.alternatives,false);}
+    }}
+    let reused=matching_events(&documents,&gold,8);
+    assert_eq!(reused.owners,old.owners);assert_eq!(reused.values,old.values);
+    assert_eq!(reused.groups,old.groups);assert_eq!(reused.known,old.known);
+    assert_eq!(reused.bytes,old.bytes);assert_eq!(reused.group_count,old.group_count);
+    assert_eq!(reused.byte_alias_count,old.byte_alias_count);
+    assert_eq!(reused.group_count,11);assert_eq!(reused.owners.len(),22);
+    assert_eq!(reused.byte_alias_count,33);
+    assert_eq!(reused.bytes[0],vec![[10,12,20,22],[11,13,21,23]]);
+}
+
+#[test]
 fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
     let device = Device::ndarray();
     let (head, plan, layout, context) = fixture(&device, 2);

@@ -477,7 +477,7 @@ fn allocation_recovery_restores_pending_accounting_and_preserves_full_batch_cove
     let lengths: Vec<_> = first.iter().map(|example| example.tokenized.len()).collect();
     let candidates: Vec<_> = first.iter().map(|example| example.candidate_pairs.len()).collect();
     let plans = plan_microbatches(&lengths, &candidates, &limits).unwrap();
-    let split = constrain_plans(plans, &first, &limits, Some(&BatchRecovery {step:7,max_documents:1,reason:"fixture".into()}),None,
+    let split = constrain_plans(plans, &first, &limits, Some(&BatchRecovery {step:7,max_documents:1,reason:"fixture".into()}),
         |index|first[index].candidate_pairs.len(),plan_microbatches).unwrap();
     assert_eq!(split.len(), first.len());
     let mut emitted: Vec<_> = split.iter().flat_map(|plan| plan.placement.iter().flatten().copied()).collect();

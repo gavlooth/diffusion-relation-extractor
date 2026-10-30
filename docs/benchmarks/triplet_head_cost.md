@@ -187,3 +187,40 @@ The consolidated CPU build above succeeded. The first attempt exposed four helpe
 Build logs, exact selected names, backend choices, stdout, CPU-test elapsed times and the corrected oracle failure are retained in **`local://triplet-rank-cpu-results.json`**. CPU JIT/admission elapsed times are not GPU timing estimates. Current-candidate CUDA admission and throughput remain unmeasured.
 
 The updated [warm GPU plan](triplet_warm_gpu_plan.md) supersedes the earlier single-byte-first sequence. It uses fresh **`/home/christos/dre-scratch/triplet-runs/warm-rank-fix-20261030/`** output and requires **both byte and categorical admissions first**, with actual named one-test passes inspected before a separate invocation may launch shared-root admission, imports, profiles or training. Its complete stop-to-restart bound remains 20 minutes: minute 14 ends GPU work, with six minutes reserved for cleanup/guarded v10 restart. The original B1/B2/B4 profile commands remain in [the initial profile plan](triplet_gpu_profile.md); the later warm plan measures B8/B16 and real saved updates only after admission.
+
+## Real-update baseline at `bbf0e799`
+
+The subsequent authorized window completed four real, saved triplet optimizer updates. Source evidence is `/home/christos/dre-scratch/triplet-runs/train-rate-20261030/{metrics.jsonl,phases.jsonl,training-summary.json}` and `local://gpu-window-train-rate-20261030.md`. The CPU-only follow-on copied these files read-only for analysis; it did not operate a GPU or live service.
+
+| Update | Actual documents / valid tokens | Physical microbatches | Measured seconds/update | First-round mean wall s | Later-round mean wall s | Matching total wall s |
+|---|---|---:|---:|---:|---:|---:|
+| 1, priming | 15 / 8128 | 2 | 209.429297 | 33.114117 | 6.963731 | 38.795462 |
+| 2 | 29 / 8170 | 4 | 143.777692 | 10.109390 | 2.577750 | 10.457834 |
+| 3 | 29 / 8105 | 4 | 252.494211 | 30.288547 | 3.472501 | 89.751686 |
+| 4 | 188 / 8188 | 24 | 600.551745 | 4.375531 | 2.226216 | 22.003444 |
+
+These are token-capped updates, not fixed-128-document measurements. The 188-document update is genuine and must not be relabeled 128 documents. The allocator's **15,871,384,576-byte** committed/reserved high-water mark was sampled after updates and persisted across them; it is a process-lifetime maximum, not a separate reset peak for each physical shape. No nonfinite retry occurred.
+
+### First-round attribution and the long event call
+
+Matching runs only in round one because it fixes the gold-to-slot assignment reused in later rounds. Matching itself is required model work, not a redundant round that can be removed. Its measured wall time accounts for **58.6%, 25.9%, 74.1% and 21.0%** of the four updates' first-round totals respectively. The first-round excess is therefore strongly workload-dependent, not a universal fixed multiplier for every microbatch.
+
+The six slowest `circuit.event_messages` records were **16.551355, 15.595788, 14.833657, 14.066132, 10.511090 and 5.627299 seconds**. Every one is nested inside `round.matching` in round one. Each records **zero wrapped host readbacks**. Thus the reported 14-second event call is matching event scoring, not advance/sampling and not a recorded per-slot host download. This does **not** prove 14 seconds of GPU kernel execution: `profile_phase_sync=false`, so durations include host graph construction, submission, any backend-internal waits/compilation/allocation, and do not independently isolate device work.
+
+The existing trace did not record event-group counts, alternative counts or evaluation routes. It cannot retrospectively distinguish their contribution from backend shape specialization or implicit waits. Different examples also activate different alias/auxiliary workloads: update 3 spent **51.000703 s** in nested same-entity phases versus **0.676112 s** in update 2, despite both containing 29 documents. These phase sums overlap their parents and must not be added to update durations. A cache being warm for one shape is not evidence that every event/alias shape is compiled. The follow-on diagnostics and bounded GPU plan explicitly retain this attribution uncertainty rather than labeling the full variance a measured kernel regression.
+
+### Token-and-query-budget packing
+
+Normal execution now uses the planner's existing **conjunction of padded token and query-slot budgets**, without a separate configured documents-per-microbatch cap. The obsolete option and configured-cap replanning path are removed from active callers and option examples. The planner's ordering, padding, keyed RNG partition and packing-policy identity are unchanged. Strict option decoding rejects the removed key; changing either budget remains a resume-identity change. A genuine recorded allocation refusal still applies the existing durable, progressively smaller document split—this is failure recovery, not an unconditional packing cap.
+
+The new trial options are `scripts/triplet-packing-options.json`: **`max_padded_tokens:4096`, `max_padded_slots:8192`**, row targets 512 tokens / 2048 queries, logical 8192-token batch policy, 10,000-step horizon, 212-step warmup, normal learning rate and checkpoint-every-update unchanged. Both budgets include padded power-of-two physical B; valid-token sums alone do not admit a plan.
+
+Memory derivation is an **estimate conditioned on comparable byte/alias inventories**, not a static upper bound:
+
+- Measured reference rectangle: B8/T768/Q512, `BTQ=3,145,728`, process-lifetime committed maximum **15.871384576 GB**.
+- Under the new token budget and native maximum Q2048, `BTQ <= 4096×2048 = 8,388,608`, at most **8/3** of that rectangle. BQ is at most8192 versus reference4096; BT at most4096 versus reference6144.
+- Scaling the **entire** measured high-water mark by8/3, including fixed model/optimizer state, gives **42.323692203 GB**. Adding the configured27GB reserve gives **69.323692203 GB**, below80GB. This deliberately coarse proxy is not a measurement or fit guarantee.
+- Representative short-document shape B4/T512/Q2048 has4/3 of the reference BTQ, giving a similarly conditional **21.161846101 GB** whole-peak proxy. It can carry32 minimum-256-query documents, rather than eight. The synthetic188-document length44 replay needs six microbatches instead of24 under the removed cap; actual placements depend on real lengths and gold query counts.
+- A token budget6144 was rejected: B2/T3072/Q2048 or B4/T1536/Q2048 obeys both6144/8192 budgets but has **4×** reference BTQ, yielding63.485538304GB plus27GB reserve—over80GB. Considering only a B1/T4096/Q2048 singleton would miss that counterexample.
+
+Byte classes are selected from raw token widths, not fixed32; full event/alias score banks also remain data-dependent beyond an individual2048-row work tile. Terminal same-entity/duplicate features can grow with within-document mention/fact pairs, approximately quadratically in document query count; pair tiling bounds one work tile, not all logits/MLP autodiff ancestry retained until backward. These terms are not bounded by scaling BTQ alone. Consequently the runtime allocator budget, reserve and durable refusal/replay remain authoritative. The new plan measures these workloads and actual peaks rather than treating the rectangle proxy as admission evidence. Fewer microbatches remove repeated round/graph setup, but do not remove required per-token/per-query arithmetic; six versus24 is **not a predicted4× training speedup**.

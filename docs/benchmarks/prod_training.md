@@ -6,6 +6,11 @@
 > [the current plan](../../PLAN.md). The live training service and its immutable
 > source checkpoints are not changed by these documentation corrections.
 
+Physical document-cap settings below are historical v10 policies, not the current
+triplet token/slot-packing contract. For triplet GPU work, use only the fresh
+options and six-saved-update procedure in
+[`triplet_packing_gpu_plan.md`](triplet_packing_gpu_plan.md).
+
 # Production training on DGX Spark
 
 ## Selective CUDA work publication, 25 October 2026
