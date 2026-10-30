@@ -379,12 +379,12 @@ At C64 the listed maximum CDF work doubles. GB10 FP64 cost is unmeasured.
 
 ### Exercised preflight and measurement contract
 
-One consolidated targeted CPU build succeeded after four Cube macro
-typing/borrow corrections. **88 selected CPU cases passed**, comprising the
-previous83 and five new exact-message/byte/feedback cases. They include actual
-CPU CubeCL/Fusion execution, FP64 values/VJPs, requested-gradient subsets,
-discarded/live outputs, masked/nonfinite/strided/empty domains, CDF boundary
-neighbors, I32/I64 indices, keyed draws, detached adjoints and readback counts.
+One consolidated targeted local build succeeded after four Cube macro
+typing/borrow corrections. **88 selected checks passed**, comprising the
+previous83 and five new exact-message/byte/feedback cases. They include CPU
+references and local Vulkan CubeCL/Fusion execution, FP64 values/VJPs,
+requested-gradient subsets, discarded/live outputs, masked/nonfinite/strided/
+empty domains, CDF boundaries, I32/I64 indices, keyed draws and readback counts.
 No full-model CPU run or full suite was used.
 
 The four current CUDA admissions passed: cached-message full VJP, FP64 byte
@@ -398,7 +398,7 @@ small model: B1/T11/Q32, hidden64, K8, Z16, M16, two labels, frozen cached sourc
 It includes backward and a materialized global gradient norm, but no encoder
 forward or optimizer step. Both arms use two warmups and three measured runs.
 Initial local execution passed on baseline `32e5c86e` and optimized `055c9f3e`:
-882,848 initial parameter values, 252,456 final gradient values, all losses,
+882,367 initial parameter values, 252,246 final gradient values, all losses,
 and 1,550 round-metric values matched exactly. Loss was 39.22658920288086 and
 gradient norm 114.72105690952075 in every run. The harness initially labeled
 these results CPU, but called `gpu_device()`, which explicitly selects Vulkan
@@ -406,11 +406,53 @@ in this build and ignores `BURN_DEVICE=cpu`. Those CPU labels are invalid.
 The corrected harness selects NdArray explicitly for CPU, asserts the actual
 device type for both arms, and records runtime device identity.
 
-This is parity evidence, not production throughput evidence. Initial JIT
-cost differed substantially between arms; local wall times do not predict GB10
-performance or costs at K64/Q2048. A matched small-model CUDA comparison is
-still required before reporting GPU speed. Its result will not establish a
-complete production update time, memory fit, or model quality.
+The corrected pair then passed with both actual devices reported as
+`NdArray(Cpu)` and GPU use false. All 882,367 initial values, 252,246 gradient
+values, 1,550 round metrics, and every loss/norm matched exactly. CPU-reference
+loss was39.144466400146484 and gradient norm106.9093968770987 in all five runs.
+This checks the CPU reference path, not Cube kernel execution or GPU speed.
+
+These are parity results, not production throughput evidence. The numeric
+comparison JSONs also count tensor shape dimensions:481 initial dimensions
+and210 gradient dimensions. The value counts above exclude those dimensions.
+
+### Small CUDA comparison
+
+Both pinned arms completed on actual `Cube(Cuda(Cuda(0)))`. Source revisions
+and model shape are the same as above; the newer source-review fixes below
+are excluded. Two warmups precede three measured rollouts in each process.
+
+| Observation | Before `32e5c86e` | After `055c9f3e` |
+|---|---:|---:|
+| Measured rollout median | 1.663557s | 1.531385s |
+| Measured rollout range | 1.509705–1.905548s | 1.495758–1.584126s |
+| Sum of ten backward regions, median | 0.388735s | 0.354712s |
+| Sum of ten advance regions, median | 0.527760s | 0.479748s |
+| Tracked readbacks inside ten rounds | 101 | 71 |
+| First warmup including cold JIT/autotune | 70.950371s | 48.465541s |
+
+The observed median is7.95% lower, but the baseline continued warming and
+the ranges overlap. Fixed before-then-after order and the shared driver cache
+prevent a robust steady-state or cold-start speed conclusion from this pair.
+Phase walls include host dispatch and device synchronization, not pure kernel
+latency; the backward and advance rows are separate regions, not nested totals.
+
+All882,367 initial values, all1,550 round metrics, five losses and five gradient
+norms matched exactly between CUDA arms. Of252,246 gradient values, one differed
+by9.5367431640625e-7; none exceeded the unchanged
+`5e-5 * (1 + abs(reference))` tolerance. Shapes, missing-gradient positions and
+recorded discrete/work counts matched. Direct tuple identities were not logged.
+No GPU-versus-NdArray equality is asserted: their initial RNG outputs differ.
+
+Native v10 resumed from9827; its first new checkpoint9828 was observed within
+597seconds of the conservative pre-stop clock. Both native processes matched
+the refusal-fix executable. A later ownership check found only the native child
+on the GPU and all comparison units inactive.
+
+Recommendation: retain the exact-work reductions and lower readback count,
+but keep native v10 in production. This tiny frozen-source rollout does not
+establish production optimizer throughput, full-size memory fit, or extraction
+quality. No further GPU experiment is authorized by this result.
 
 
 ### Separate source-review corrections
