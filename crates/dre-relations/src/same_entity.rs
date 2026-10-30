@@ -418,8 +418,9 @@ impl SameEntityLinker {
     /// `a_m = [h_start; h_end; interior mean]` for the mentions `used`, `[used, 3h]`. The interior is the span without
     /// its first and last token, `[start + 1, end − 1)`; its mean is `(prefix[end − 1] − prefix[start + 1]) / (width − 2)`
     /// from one row prefix sum, and exactly 0 for mentions of 1 or 2 tokens (same prefix index on both sides).
-    /// Tokens outside the used interiors are selected to zero before the sum, so unrelated nonfinite source
-    /// positions cannot contaminate a valid mention. Memory is `O(B·T·h + used·h)` whatever the span lengths.
+    /// If every used interior is empty, no mask or prefix is needed. Otherwise tokens outside the used interiors
+    /// are selected to zero before the sum, so unrelated nonfinite source positions cannot contaminate a valid
+    /// mention. Memory is `O(B·T·h + used·h)` whatever the span lengths.
     fn mention_vectors(&self, source: Tensor<3>, all: &[LinkMention], used: &[usize]) -> Tensor<2> {
         let [rows, tokens, hidden] = source.dims();
         let device = source.device();
@@ -448,18 +449,24 @@ impl SameEntityLinker {
                 interiors.push((m.row, interior_start, interior_end));
             }
         }
-        let outside = crate::plan::source_union_missing(rows, tokens, interiors, &device);
-        let clean = source.clone().mask_fill(outside, 0.0);
-        let prefix = Tensor::cat(vec![Tensor::zeros([rows, 1, hidden], &device), clean.cumsum(1)], 1)
-            .reshape([rows * (tokens + 1), hidden]);
-        let flat = source.reshape([rows * tokens, hidden]);
         let int = |values: Vec<i32>, axis_rows: usize| {
             debug_assert_eq!(values.len(),count,"mention selector row count");
             debug_assert!(values.iter().all(|&index|index>=0&&(index as usize)<axis_rows),"mention source selector outside target rows");
             Tensor::<1, Int>::from_data(TensorData::new(values, [count]), &device)
         };
-        let widths = Tensor::<2>::from_data(TensorData::new(widths, [count, 1]), &device);
-        let interior = (prefix.clone().select(0, int(upper,rows*(tokens+1))) - prefix.select(0, int(lower,rows*(tokens+1)))) / widths;
+        let interior = if interiors.is_empty() {
+            // The original all-zero masked prefix subtracts identical +0 values and has zero source adjoint.
+            Tensor::zeros([count, hidden], &device)
+        } else {
+            let outside = crate::plan::source_union_missing(rows, tokens, interiors, &device);
+            let clean = source.clone().mask_fill(outside, 0.0);
+            let prefix = Tensor::cat(vec![Tensor::zeros([rows, 1, hidden], &device), clean.cumsum(1)], 1)
+                .reshape([rows * (tokens + 1), hidden]);
+            let widths = Tensor::<2>::from_data(TensorData::new(widths, [count, 1]), &device);
+            (prefix.clone().select(0, int(upper, rows * (tokens + 1)))
+                - prefix.select(0, int(lower, rows * (tokens + 1)))) / widths
+        };
+        let flat = source.reshape([rows * tokens, hidden]);
         let start = flat.clone().select(0, int(starts,rows*tokens));
         let end = flat.select(0, int(ends,rows*tokens));
         Tensor::cat(vec![start, end, interior], 1)
@@ -879,3 +886,7 @@ mod tests {
         assert_eq!(none.entities.len(), 6);
     }
 }
+
+#[cfg(test)]
+#[path = "cumsum_tests.rs"]
+mod cumsum_tests;
