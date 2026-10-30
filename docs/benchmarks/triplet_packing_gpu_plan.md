@@ -1,6 +1,6 @@
 # Triplet token/slot packing GPU window — six saved optimizer updates
 
-**Future, separately authorized GPU work only.** The combined candidate was built and tested CPU-side; no GPU admission or training run is claimed for it. Use the committed coordinated source/options revision and its ordinary production training path. This is a throughput/packing experiment, not a profile-only substitute for optimizer updates.
+**Executed once; six-update target missed. Do not rerun this output or treat this record as a new GPU authorization.** Candidate `32e5c86e` passed all three CUDA admissions and saved three finite optimizer updates before the minute-24 deadline stopped an incomplete fourth. v10 resumed and saved checkpoint9787 inside the30-minute total limit. Evidence: `/home/christos/dre-scratch/triplet-runs/packing-20261030/`; [result and remaining costs](triplet_head_cost.md#combined-candidate-gpu-result-at-32e5c86e). Commands below preserve the tested protocol for that completed experiment.
 
 ## Hard stop and success criteria
 

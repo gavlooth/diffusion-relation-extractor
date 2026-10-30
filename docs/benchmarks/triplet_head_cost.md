@@ -269,8 +269,61 @@ The first command named nonexistent `production_data`/`production_packing` targe
 
 Exact selectors, outputs, backend choices, elapsed CPU-test times and build provenance are retained in **`local://triplet-packing-cpu-results.json`**; measured raw-trace attribution and conditional memory arithmetic are in **`local://triplet-packing-analysis.json`**. These are targeted tests, not a full suite or full-model CPU training run.
 
-The next separately authorized measurement uses [the six-update packing plan](triplet_packing_gpu_plan.md), fresh `/home/christos/dre-scratch/triplet-runs/packing-20261030/` output, and the combined candidate. The complete stop-to-active bound is30minutes, with triplet work ended by minute24 and six minutes reserved for guarded v10 restart. Byte and categorical admissions precede shared-root admission and six real saved updates; old timing/speedup claims are not substituted for observed completion.
+The subsequently authorized measurement used [the six-update packing plan](triplet_packing_gpu_plan.md), `/home/christos/dre-scratch/triplet-runs/packing-20261030/`, and exact combined candidate `32e5c86e`. Its result follows below; that output is no longer fresh and must not be reused.
 
 The operational plan was also checked CPU-side: assembled remote shell blocks pass `bash -n`, the observer and eight embedded Bun snippets parse, **eight checkpoint-observation fixtures** cover stable clocks, directory exchanges, exchange-time missing files and stable corruption, and **five cleanup-trap fixtures** verify one callback on success/failure/termination and refusal propagation. Those fixtures use controlled file responses/cleanup callbacks; they do not run any service/GPU command or prove a live restart. Evidence is `local://triplet-packing-plan-tests.json`. Archived native step4, optimizer clock4, finite metric steps1–4 and the manifest's `files:[{file,sha256}]` schema were checked against the real saved train-rate output. The plan hashes only the final stopped triplet bundle, avoiding a race across live `latest` directory exchanges.
 
 For analysis, circuit workload records are attributed to matching by the enclosing `round.matching` time interval, not merely round1 context. `byte_aliases` means deduplicated coherent byte alternatives replicated across candidate groups, not globally unique byte points. Zero-group event calls return without a circuit-workload row; matching still emits its zero-group counter row.
+
+## Combined candidate GPU result at `32e5c86e`
+
+**Throughput target missed: three of six requested optimizer updates saved.**
+Byte, categorical and shared-root CUDA admissions each passed their exact named
+test. Import transferred628 tensors exactly, initialized38 and dropped91.
+No saved loss, gradient norm or LR was nonfinite; no nonfinite retry or recorded
+OOM/refusal/recovery occurred. Update4 was interrupted by the fixed runtime limit,
+not a numerical failure. The stopped native bundle has checksum-valid optimizer
+clock3. Source-rated quality remains unmeasured.
+
+| Saved update | Actual docs / valid tokens | Physical microbatches | Seconds/update | Tokens/s |
+|---|---|---:|---:|---:|
+| 1, priming | 15 / 8128 | 4 | 317.971218 | 25.562 |
+| 2 | 29 / 8170 | 4 | 133.044819 | 61.408 |
+| 3 | 29 / 8105 | 4 | 237.166173 | 34.174 |
+
+The4096 padded-token budget split the first update into four B4/T768/Q512
+microbatches, versus two B8 rectangles previously. Updates2–3 retained four
+B8/T512/Q256 microbatches and took7.46%/6.07% less wall time than the historical
+run. Signed-strength weights also changed, and exact historical per-step batch
+hashes are unavailable: this is not a causal packing-only comparison or a stable
+throughput improvement. Sampled process-lifetime committed/reserved high-water
+after saved updates was9,584,855,040B; partial4 later logged13,382,054,912B
+committed, so the saved value is not the whole-window peak.
+
+Short-document update4 reached B4/T512/Q2048,32 logical documents per objective.
+Three complete objectives covered96 documents/5233tokens in139.370,102.028 and
+110.914seconds; a fourth was interrupted. Do not count it as a completed
+188-document update. In the partial update, completed sibling regions attributed
+167.085seconds to backward and101.984seconds to advance, against23.000seconds
+to matching. These are unsynchronized host-wall/readback intervals, not isolated
+GPU kernel times. Fewer physical microbatches did not establish lower update time.
+
+The24-minute allowance included223.376seconds draining v10,
+100.577seconds of CUDA gates,9.087seconds importing,
+688.182seconds at three saved-update boundaries and380.068seconds in unsaved4.
+Triplet processes were stopped before minute24. Guarded restoration reused the
+native9786 checkpoint with the installed previous pin9778; both v10 processes
+matched the refusal-fix executable. First new checkpoint9787 was observed
+1628.157seconds after the conservative pre-stop clock, inside1800seconds.
+
+Recommendation: keep v10 training; do not switch production based on this run.
+The next speed investigation must separate backward/advance device work from
+submission/readback costs at the recorded short-document shape before another
+packing increase. Matching still matters on annotation-heavy documents but is
+not the dominant recorded region of partial4. No new GPU experiment is authorized
+by this result.
+
+Exact metrics, phase/count records, source/binary checksums and restoration logs:
+`/home/christos/dre-scratch/triplet-runs/packing-20261030/`, including
+`results.md`, `workload-summary.json`, and `train/phases.jsonl`.
+
