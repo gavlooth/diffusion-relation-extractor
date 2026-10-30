@@ -1,4 +1,4 @@
-//! Explicit v6-to-v9 and v9-to-state-circuit parameter/optimizer imports; ordinary loading accepts only current policies.
+//! Explicit v6-to-v9 parameter/optimizer import; ordinary loading accepts only current policies.
 use std::collections::{BTreeMap,BTreeSet};
 use std::path::{Path,PathBuf};
 use std::sync::atomic::{AtomicU64,Ordering};
@@ -170,19 +170,17 @@ fn v6_import_config(mut value:Value,manifest:&super::checkpoint_bundle::BundleMa
     Ok(config)
 }
 
-type ImportSource=(PathBuf,PathBuf,super::checkpoint_bundle::BundleManifest,super::production_checkpoint::ResumeState);
-
-/// A checksummed phase-2 source with optimizer and resume records, and a new output outside it.
-fn verified_import_source(source:&Path,output:&Path,label:&str)->Result<ImportSource,BundleError> {
+/// Copies compatible values and IDs without running the historical decoder or mutating its bundle.
+pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<SelectionImportReport,BundleError> {
     let source=std::fs::canonicalize(source).map_err(|error|BundleError::Io(source.to_owned(),error.to_string()))?;
     let parent=output.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let parent=std::fs::canonicalize(parent).map_err(|error|BundleError::Io(parent.to_owned(),error.to_string()))?;
-    let output=parent.join(output.file_name().ok_or_else(||BundleError::Format(format!("{label} import needs a new output directory name")))?);
-    if output.exists()||output.starts_with(&source) {return Err(BundleError::Format(format!("{label} import needs a new directory outside its immutable source")));}
+    let output=parent.join(output.file_name().ok_or_else(||BundleError::Format("v6 import needs a new output directory name".into()))?);
+    if output.exists()||output.starts_with(&source) {return Err(BundleError::Format("v6 import needs a new directory outside its immutable source".into()));}
     let manifest=verified_bundle_manifest(&source)?;
     let members:BTreeSet<_>=manifest.files.iter().map(|entry|entry.file.as_str()).collect();
     if !members.contains(OPTIMIZER_FILE)||!members.contains(RESUME_FILE) {
-        return Err(BundleError::Format(format!("{label} import requires checksummed optimizer and resume records")));
+        return Err(BundleError::Format("v6 import requires checksummed optimizer and resume records".into()));
     }
     for entry in std::fs::read_dir(&source).map_err(|error|BundleError::Io(source.clone(),error.to_string()))? {
         let entry=entry.map_err(|error|BundleError::Io(source.clone(),error.to_string()))?;
@@ -193,17 +191,11 @@ fn verified_import_source(source:&Path,output:&Path,label:&str)->Result<ImportSo
             return Err(BundleError::Format(format!("source member is not a checksummed regular file: {name}")));
         }
     }
-    let resume=read_resume(&source)?;
-    if resume.nonfinite_gradient_batch.is_some() {return Err(BundleError::Format(format!("{label} import refuses pending nonfinite recovery")));}
+    let mut resume=read_resume(&source)?;
+    if resume.nonfinite_gradient_batch.is_some() {return Err(BundleError::Format("v6 import refuses pending nonfinite recovery".into()));}
     if manifest.phase!=2||resume.phase()!=2||manifest.optimizer_steps!=resume.next_step {
-        return Err(BundleError::Format(format!("{label} import requires consistent phase-2 optimizer/resume counters")));
+        return Err(BundleError::Format("v6 import requires consistent phase-2 optimizer/resume counters".into()));
     }
-    Ok((source,output,manifest,resume))
-}
-
-/// Copies compatible values and IDs without running the historical decoder or mutating its bundle.
-pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<SelectionImportReport,BundleError> {
-    let (source,output,manifest,mut resume)=verified_import_source(source,output,"v6")?;
     let path=source.join(CONFIG_FILE);
     let value:Value=serde_json::from_slice(&std::fs::read(&path).map_err(|error|BundleError::Io(path.clone(),error.to_string()))?)
         .map_err(|error|BundleError::Json(path,error.to_string()))?;
@@ -288,89 +280,6 @@ pub fn import_v6_bundle(source:&Path,output:&Path,device:&Device)->Result<Select
             next_step:resume.next_step,consumed_tokens:resume.consumed_tokens,calibration_reused:false,previous_validation_reused:false,
             posterior_policy_sha256:crate::eval::calibration::posterior_policy_sha256(&config),parameter_inventory:model.parameter_inventory()};
         let path=output.join("selection_import.json");
-        std::fs::write(&path,serde_json::to_vec_pretty(&report).map_err(|error|BundleError::Json(path.clone(),error.to_string()))?)
-            .map_err(|error|BundleError::Io(path,error.to_string()))?;
-        Ok(report)
-    })();
-    if result.is_err() {let _=std::fs::remove_dir_all(&output);}
-    result
-}
-
-fn state_circuit_parameter(name:&str)->bool {
-    name.starts_with("denoiser.state_circuit.")
-}
-
-/// Adds the state circuit (PLAN §0.7) to a native v9 bundle: every v9 value, ID and Adam moment is kept;
-/// only the state circuit and its controller are new. Validation scores are cleared because the policy changed.
-pub fn import_state_circuit(source:&Path,output:&Path,device:&Device)->Result<SelectionImportReport,BundleError> {
-    use crate::config::{LEARNED_OUTPUT_POLICY,STATE_CIRCUIT_POLICY,STATE_CIRCUIT_STATES,STATE_CIRCUIT_TUPLES};
-    let (source,output,manifest,mut resume)=verified_import_source(source,output,"state circuit")?;
-    let path=source.join(CONFIG_FILE);
-    let text=std::fs::read_to_string(&path).map_err(|error|BundleError::Io(path.clone(),error.to_string()))?;
-    let mut config=RelationExtractorConfig::from_bundle_json(&text).map_err(|error|BundleError::Json(path.clone(),error))?;
-    config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
-    if !config.is_a5()||config.learned_output_policy!=LEARNED_OUTPUT_POLICY
-        ||manifest.ablation_switches.get("learned_output_policy").map(String::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Config("state circuit import requires a native A5 v9 source".into()));
-    }
-    for (key,expected) in super::checkpoint_bundle::ablation_switches(&config) {
-        if manifest.ablation_switches.get(&key)!=Some(&expected) {
-            return Err(BundleError::Format(format!("state circuit import source policy differs: {key}")));
-        }
-    }
-    config.denoiser.state_circuit_states=Some(STATE_CIRCUIT_STATES);
-    config.denoiser.state_circuit_tuples=Some(STATE_CIRCUIT_TUPLES);
-    config.learned_output_policy=STATE_CIRCUIT_POLICY.into();
-    config.validate().map_err(|error|BundleError::Config(error.to_string()))?;
-    resume.validate_a5_learning_rate(&config).map_err(BundleError::Config)?;
-    let (tokenizer_files,_)=load_bundle_tokenizer(&source,&config,&manifest)?;
-    device.seed(super::production_loop::seed(resume.rng_seed,resume.next_step,usize::MAX-2));
-    let mut model=config.init(device).map_err(|error|BundleError::Config(error.to_string()))?;
-    let tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).and_then(Reader::into_tensors)
-        .map_err(|error|BundleError::Weights(error.to_string()))?;
-    let mut source_parameters=BTreeMap::new();let mut source_headers=BTreeMap::new();let mut retained_parameters=Vec::new();
-    for tensor in &tensors {
-        let id=tensor.param_id.ok_or_else(||BundleError::Weights(format!("source parameter lacks ID: {}",tensor.name)))?;
-        if state_circuit_parameter(&tensor.name)||source_headers.insert(id,(tensor.name.clone(),tensor.shape.clone())).is_some()
-            ||source_parameters.insert(tensor.name.clone(),id).is_some() {
-            return Err(BundleError::Weights(format!("unexpected v9 parameter name or ID: {}",tensor.name)));
-        }
-        retained_parameters.push(tensor_info(tensor)?);
-    }
-    let applied=model.apply(tensors,None,None,false);
-    if !applied.errors.is_empty()||!applied.skipped.is_empty()||!applied.unused.is_empty()
-        ||applied.missing.iter().any(|(name,_)|!state_circuit_parameter(name)) {
-        return Err(BundleError::Weights(format!("v9 parameter import failed: {applied}")));
-    }
-    let mut initialized_parameters=Vec::new();let mut destination_ids=BTreeSet::new();
-    for tensor in &model.collect(None,None,false) {
-        let id=tensor.param_id.expect("module parameters have IDs");
-        if !destination_ids.insert(id) {return Err(BundleError::Weights("import produced duplicate parameter IDs".into()));}
-        match source_parameters.get(&tensor.name) {
-            Some(&expected) if expected==id && tensor.shape==source_headers[&id].1 =>{}
-            None if state_circuit_parameter(&tensor.name)&&!source_headers.contains_key(&id)=>initialized_parameters.push(tensor_info(tensor)?),
-            _=>return Err(BundleError::Weights(format!("import changed a retained parameter or added an undeclared one: {}",tensor.name))),
-        }
-    }
-    if initialized_parameters.is_empty() {return Err(BundleError::Weights("state circuit import initialized no parameters".into()));}
-    let adam=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(|error|BundleError::Weights(error.to_string()))?;
-    let metadata=adam.metadata().clone();let scalars=adam.scalars().clone();
-    let moments=adam.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
-    verify_adam_headers(&metadata,&scalars,&moments,&source_headers).map_err(BundleError::Weights)?;
-    resume.best_f1=None;resume.latest_f1=None;resume.baseline_best_f1=None;resume.selection_phase=None;
-    let source_manifest_sha256=super::checkpoint_bundle::checksum(&source.join(MANIFEST_FILE))?;
-    std::fs::create_dir(&output).map_err(|error|BundleError::Io(output.clone(),error.to_string()))?;
-    let result=(|| {
-        let (optimizer,event)=load_optimizer_in(&source.join(OPTIMIZER_FILE),&model,&config.train.optimizer,&output,None)
-            .map_err(BundleError::Weights)?;
-        if !event.removed_param_ids.is_empty() {return Err(BundleError::Weights("state circuit import removed v9 Adam state".into()));}
-        save_production_bundle(&output,"latest",&model,&config,&tokenizer_files,&optimizer,&resume,None)?;
-        let report=SelectionImportReport {source,output:output.clone(),source_manifest_sha256,source_policy:LEARNED_OUTPUT_POLICY,
-            policy:STATE_CIRCUIT_POLICY,retained_parameters,initialized_parameters,remapped_parameters:Vec::new(),
-            discarded_source_parameters:Vec::new(),optimizer:event,
-            next_step:resume.next_step,consumed_tokens:resume.consumed_tokens,calibration_reused:false,previous_validation_reused:false,
-            posterior_policy_sha256:crate::eval::calibration::posterior_policy_sha256(&config),parameter_inventory:model.parameter_inventory()};
-        let path=output.join("state_circuit_import.json");
         std::fs::write(&path,serde_json::to_vec_pretty(&report).map_err(|error|BundleError::Json(path.clone(),error.to_string()))?)
             .map_err(|error|BundleError::Io(path,error.to_string()))?;
         Ok(report)
@@ -693,7 +602,3 @@ fn selection_policy_import_cuda() {
     for member in &before.files {assert_eq!(checksum(&source.join(&member.file)).unwrap(),member.sha256);}
     eprintln!("{}",serde_json::to_string(&report).unwrap());
 }
-
-#[cfg(test)]
-#[path="production_state_import_tests.rs"]
-mod state_import_tests;

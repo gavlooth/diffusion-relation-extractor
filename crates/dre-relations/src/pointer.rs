@@ -65,16 +65,6 @@ pub struct SourcePointerContext {
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
 }
 
-impl SourcePointerContext {
-    /// Source values `[B,N,H]` at per-row token positions `tokens: [B,N]`; NONE is position `none`.
-    pub(crate) fn values_at(&self, tokens: Tensor<2, Int>) -> Tensor<3> {
-        let [batch, count] = tokens.dims();
-        let hidden = self.values.dims()[2];
-        self.values.clone().reshape([batch * (self.none + 1), hidden])
-            .select(0, (tokens + self.row_offsets.clone()).reshape([batch * count])).reshape([batch, count, hidden])
-    }
-}
-
 /// Deterministic position features have no learned table length and impose no query or byte-offset cap.
 pub(crate) fn position_features(position: usize, hidden: usize) -> impl Iterator<Item = f32> {
     (0..hidden).map(move |channel| {
@@ -458,14 +448,6 @@ impl PointerHead {
     /// Exact ordinary value/mask embeddings for hard-visible circuit fields.
     pub fn fields_committed(&self,state:&PointerState,context:&SourcePointerContext,commit:&crate::commitment::CommitState)
         ->(Tensor<3>,Tensor<3>) {
-        self.fields_committed_soft(state,context,commit,None)
-    }
-
-    /// As `fields_committed`; with state-circuit log marginals `[B,M,V]` per endpoint, an
-    /// unresolved field adds its expected source value to the MASK embedding, so MASK still
-    /// marks "not committed" while the expectation carries the joint soft state.
-    pub fn fields_committed_soft(&self,state:&PointerState,context:&SourcePointerContext,
-        commit:&crate::commitment::CommitState,soft:Option<&crate::state_circuit::StateReadout>)->(Tensor<3>,Tensor<3>) {
         if let Some([subject,object])=&state.fixed_fields {return (subject.clone(),object.clone());}
         let [b,m,_]=state.visibility.dims();let h=context.values.dims()[2];
         let fields:[Tensor<3>;4]=std::array::from_fn(|field| {
@@ -482,14 +464,8 @@ impl PointerHead {
             let value=context.values.clone().reshape([b*(context.none+1),h]).select(0,tokens.reshape([b*m])).reshape([b,m,h])
                 .mask_fill(hidden.clone(),0.0)
                 +context.offset_features.clone().select(0,offsets).reshape([b,m,h]).mask_fill(hidden,0.0);
-            let mask=match soft {
-                Some(soft)=> {
-                    let expected=soft.tokens[field].clone().exp().matmul(context.values.clone());
-                    self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h])+soft.field_gate(field+1,&expected)*expected
-                },
-                None=>self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h]),
-            };
-            mask.mask_where(visible.expand([b,m,h]),value).mask_fill(context.query_missing.clone(),0.0)
+            self.masks.val().slice([field..field+1]).reshape([1,1,h]).expand([b,m,h])
+                .mask_where(visible.expand([b,m,h]),value).mask_fill(context.query_missing.clone(),0.0)
         });
         ((fields[0].clone()+fields[1].clone())*0.5,(fields[2].clone()+fields[3].clone())*0.5)
     }

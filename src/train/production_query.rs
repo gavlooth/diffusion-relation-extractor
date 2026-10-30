@@ -48,8 +48,6 @@ pub(crate) struct JointObjective {
     pub mention:Tensor<1>,pub energy:Tensor<1>,
     pub boundary_pair:Tensor<1>,pub fact_output:Tensor<1>,pub duplicate_fact:Tensor<1>,pub same_entity:Tensor<1>,
     pub joint_nll:Tensor<1>,pub joint_known_queries:usize,
-    /// Direct gold-event NLL of the state circuit (PLAN §0.7); zero when it is off.
-    pub state_nll:Tensor<1>,
     pub joint_round_metrics:Tensor<2>,
     pub refinement_action:Tensor<1>,pub refinement_baseline:Tensor<1>,pub refinement_compute:f64,
     pub refinement_returns:Vec<dre_relations::refinement_action::ReturnComponents>,
@@ -73,7 +71,7 @@ impl JointObjective {
         let zero=||Tensor::zeros([1],device);
         Self {total:zero(),baseline:zero(),evidence:zero(),pointer:zero(),mention:zero(),energy:zero(),
             boundary_pair:zero(),fact_output:zero(),duplicate_fact:zero(),same_entity:zero(),
-            joint_nll:zero(),joint_known_queries:0,state_nll:zero(),fact_output_soft_f1:zero(),
+            joint_nll:zero(),joint_known_queries:0,fact_output_soft_f1:zero(),
             joint_round_metrics:Tensor::zeros([JOINT_METRIC_ROUNDS,JOINT_METRIC_WIDTH],device),
             refinement_action:zero(),refinement_baseline:zero(),refinement_compute:0.0,
             refinement_returns:Vec::new(),refinement_return_documents:Vec::new(),
@@ -254,18 +252,10 @@ fn add_joint_rounds(result:&mut JointObjective,refinement:&dre_relations::traini
     let mut owners=vec![0i32;groups];
     for (&owner,&group) in host.owners.iter().zip(&host.group) {owners[group as usize]=owner as i32;}
     let owners=Tensor::<1,Int>::from_data(TensorData::new(owners,[groups]),&result.total.device());
-    let events=(groups>0).then(||joint_events(host,&result.total.device()));
-    let gold=events.as_ref().map(|events|refinement.rounds[0].circuit.prepare_events(events,&refinement.rounds[0].supplied));
+    let gold=(groups>0).then(||refinement.rounds[0].circuit.prepare_events(
+        &joint_events(host,&result.total.device()),&refinement.rounds[0].supplied));
     assert!(first_round+refinement.rounds.len()<=JOINT_METRIC_ROUNDS);
     for (index,round) in refinement.rounds.iter().enumerate() {
-        // The state circuit's own likelihood of gold at each executed call, under the provisional
-        // evidence that call read (built after Hungarian matching for span windows).
-        if let (Some(events),Some(potentials),Some(evidence))=(&events,&refinement.state_potentials,&round.state_evidence) {
-            let active=round.active.clone().flatten::<1>(0,1).select(0,owners.clone());
-            let nll=dre_relations::StateCircuit::gold_event_nll(potentials,Some(evidence),events,&round.supplied);
-            result.state_nll=result.state_nll.clone()
-                +(nll*events.group_weight.clone()*active).sum()/(round_divisor*logical_documents.max(1)) as f64;
-        }
         let contribution=if let Some(gold)=&gold {
             let active=round.active.clone().flatten::<1>(0,1).select(0,owners.clone());
             let nll=gold.weighted_sum(round.joint_event_nll(gold)*active);
@@ -469,15 +459,12 @@ pub(crate) fn phase2_objective(model:&RelationExtractor,config:&RelationExtracto
                 return Err(format!("refinement input non-finite at step {step}, {} queries: {nonfinite:?}",if provided {"provided"}else{"proposed"}));
             }
         }
-        if model.denoiser.state_circuit.is_some() {
-            return Err("the state circuit is wired for A5 training only (PLAN §0.7 step 5)".into());
-        }
         let chain_profile=profile::begin("refinement_chain_forward",mode_context);
         let schemas=documents.iter().filter(|document|document.provided==provided)
             .map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
         let domains=crate::schema_domain::relation_domains(config,plan,&schemas,device)?;
         let refinement=model.denoiser.joint_query_forward(QueryForwardInputs {plan,slots:&slots,pairs:&pairs,
-            cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms,state_schedule:None},&config.schedule(),&config.train.denoiser,
+            cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
             config.no_relation_label())?;
         profile::finish(chain_profile,|buffers| {
             for round in &refinement.rounds {

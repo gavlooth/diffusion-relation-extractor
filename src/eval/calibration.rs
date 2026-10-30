@@ -16,13 +16,11 @@ pub const CALIBRATION_FORMAT_VERSION:u32=5;
 pub fn posterior_policy_sha256(config:&crate::RelationExtractorConfig)->String {
     sha256_hex(&sha256(&serde_json::to_vec(&posterior_policy(config)).expect("posterior policy serializes")))
 }
-/// The optional state circuit is omitted while off, so existing v9 policy hashes are unchanged.
+/// Codpula soft evidence is omitted while off, so existing v9 policy hashes are unchanged.
 fn policy_config(config:&crate::RelationExtractorConfig)->serde_json::Value {
     let mut value=serde_json::to_value(config).expect("config serializes");
-    for key in ["state_circuit_states","state_circuit_tuples","soft_top_k_feedback","codpula_self_evidence_width"] {
-        if value["denoiser"][key].is_null()
-            && let Some(denoiser)=value["denoiser"].as_object_mut() {denoiser.remove(key);}
-    }
+    if value["denoiser"]["codpula_self_evidence_width"].is_null()
+        && let Some(denoiser)=value["denoiser"].as_object_mut() {denoiser.remove("codpula_self_evidence_width");}
     value
 }
 fn posterior_policy(config:&crate::RelationExtractorConfig)->serde_json::Value {

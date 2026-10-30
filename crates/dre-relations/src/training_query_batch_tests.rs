@@ -29,7 +29,7 @@ fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,mode
         let (conditional_relation,conditional_tokens)=circuit.conditional_log_marginals(&supplied,true);
         RefinementRound {
             output,circuit,supplied:supplied.clone(),commit_evidence:supplied.clone(),
-            policy_relation:conditional_relation.clone().exp(),
+            policy_relation:conditional_relation.clone().exp(),proposal_valid:Tensor::<3>::ones([batch,slots,1],&device).equal_elem(1.0),
             actions:crate::refinement_action::ActionRecord {
                 log_probability:Tensor::zeros([0],&device),baseline:Tensor::zeros([0],&device),
                 owners:Vec::new(),queries:Vec::new(),selected:Vec::new(),forced:Vec::new(),eligible:Vec::new(),
@@ -44,11 +44,9 @@ fn synthetic_refinement(outputs:Vec<PointerStepOutput>,initial:PointerState,mode
             dependence:Tensor::zeros([batch,slots,5],&device),
             committed:Tensor::<3,Bool>::from_data(TensorData::new(vec![false;batch*slots*5],[batch,slots,5]),&device),
             commit:commit.clone(),
-            proposal_valid:Tensor::<3,Bool>::from_data(TensorData::new(vec![false;batch*slots],[batch,slots,1]),&device),
-            state:None,state_evidence:None,
         }
     }).collect();
-    QueryRefinement {rounds,initial_pointers:initial,commit,state_potentials:None}
+    QueryRefinement {rounds,initial_pointers:initial,commit}
 }
 type Fixture=(SourcePointerContext,RelationTargets,Vec<QueryLossDocument>,Vec<[Option<PointerEndpoint>;4]>,Tensor<3>,SlotPlan);
 fn fixture_with_batch_padding(model:&AnnotationDenoiser,device:&Device,padded_rows:usize)->Fixture {

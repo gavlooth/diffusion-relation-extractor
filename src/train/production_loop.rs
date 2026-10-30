@@ -1146,7 +1146,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let mut selection_gradients=[false;3];
         let mut predicted_bank_counts=[0usize;8];
         let mut energy_value=0.0;
-        let mut joint_nll_value=0.0;let mut joint_known_queries=0usize;let mut state_nll_value=0.0;
+        let mut joint_nll_value=0.0;let mut joint_known_queries=0usize;
         let mut joint_round_values=[0.0;JOINT_METRIC_VALUES];
         let mut learned_losses=[0.0f64;4];let mut head_known=[0usize;4];let mut head_positive=[0usize;4];
         let mut fact_soft_f1_value=0.0f64;
@@ -1172,7 +1172,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             action_losses=[0.0;2];refinement_compute=0.0;selection_gradients=[false;3];
             action_return_components.clear();action_return_observations.clear();unavailable_gold_causes=[0;3];
             predicted_bank_counts=[0;8];
-            joint_nll_value=0.0;joint_known_queries=0;state_nll_value=0.0;
+            joint_nll_value=0.0;joint_known_queries=0;
             joint_round_values=[0.0;JOINT_METRIC_VALUES];
             learned_losses=[0.0;4];head_known=[0;4];head_positive=[0;4];head_gradients=[false;4];
             fact_soft_f1_value=0.0;
@@ -1219,7 +1219,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 objective.boundary_pair.inner(),objective.fact_output.inner(),objective.duplicate_fact.inner(),objective.same_entity.inner(),
                 objective.joint_nll.inner(),objective.refinement_action.inner(),objective.refinement_baseline.inner(),
                 objective.fact_output_soft_f1.inner(),objective.mention_head_bce.inner(),objective.mention_head_byte.inner(),
-                objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]),objective.state_nll.clone().inner()],0));
+                objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES])],0));
             profile::finish_host(readback_profile);
             if values.iter().any(|value|!value.is_finite()) {
                 if phase==1&&!options.retry_nonfinite_gradient_once {
@@ -1251,7 +1251,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             evidence_value+=f64::from(values[2]);pointer_value+=f64::from(values[3]);
             mention_value+=f64::from(values[4]);energy_value+=f64::from(values[5]);
             joint_nll_value+=f64::from(values[10]);joint_known_queries+=objective.joint_known_queries;
-            state_nll_value+=f64::from(values[16+JOINT_METRIC_VALUES]);
             for (sum,value) in joint_round_values.iter_mut().zip(&values[16..]) {*sum+=f64::from(*value);}
             action_losses[0]+=f64::from(values[11]);action_losses[1]+=f64::from(values[12]);
             refinement_compute+=objective.refinement_compute;
@@ -1462,7 +1461,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "slots":slots,"logical_batches":logical_batches,"logical_batch_identity":logical_batch_identity,
             "physical_microbatches":plans.len(),"physical_shapes":shapes,"loader_wait_seconds":loader_wait_seconds,
             "optimizer_and_pending_backward_seconds":optimizer_seconds,"data_mix":loader.realized_mix()});
-        if config.denoiser.state_circuit_states.is_some() {step_metrics["state_nll"]=json!(state_nll_value);}
         step_metrics["refinement_action_loss"]=json!(action_losses[0]);
         step_metrics["refinement_baseline_loss"]=json!(action_losses[1]);
         step_metrics["refinement_measured_seconds"]=json!(refinement_compute);

@@ -167,20 +167,6 @@ changes; stopped queries retain their last actually executed features while thei
 neighbors may continue. The global horizon remains a hard resource cap, not a
 learned schedule. No cached later-call counterfactual supplies the action return.
 
-### Optional state circuit with provisional evidence
-
-Under `learned_output_heads_v9_state2`, unresolved fields enter each call as state
-marginals plus a few coherent tuple samples rather than bare `MASK` (see the
-[circuit reference](joint_circuit.md#weighted-value-evidence-and-the-optional-state-circuit)).
-Earlier draws are provisional evidence, never conditions: in A5 a commit is the stop
-decision itself, written all-or-nothing for the query (pair windows) or the document's
-queries (span windows) at the call whose learned action stops it, or at the cap. Values,
-bytes, statistics and the writing call are stored together once; the query receives no
-later call, and output, Fact, energy and rules read that commit. Active queries are
-resampled every call from supplied evidence only. Span windows center on draws; pair
-windows center R on gold in half the episodes. The state's own per-call gold likelihood
-is added to the objective. There is no state controller and no extra action record.
-
 ## Objective, evidence and time weighting
 
 Likelihood evidence is supplied-only `E_loss=E_sup`; proposals use `E_commit=E_sup + prior commitments`. Generated values can affect recurrent hidden context but never become gold observations. The exact partial-event NLL is `log Z(E_sup)-log Σ_alternatives Z(E_sup ∧ supervised coordinates)`. Alternatives share one known mask and deduplicate on those coordinates. Unknown fields sum out; the joint likelihood adds no raw relation CE or independent token-endpoint CE. The separate discrete-action objective is defined below.

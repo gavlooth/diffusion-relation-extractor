@@ -453,29 +453,24 @@ gate; do not rescue the result with hand-tuned thresholds or relaxed scoring.
 
 ### 0.7 Proposed: circuit-based progressive soft masking (state circuit) — 29 October 2026
 
-**Status:** implemented on CPU as policy `learned_output_heads_v9_state2` (step 9
-supersedes the allowed sets of steps 3 and 5 and the controller of step 6); no CUDA run,
-training or quality measurement. Nothing here changes v7/v9, launches training or
-replaces a deployed bundle without explicit user approval.
+**Status:** research proposal, not implemented. Nothing here changes v7/v9, launches
+training or replaces a deployed bundle without explicit user approval.
 
 #### Problem
 
-In the production joint-query loop (`diffusion_scheduler.rs`,
-`advance_committed_state`, `PointerHead::fields_committed`) the denoiser reads
-**hard** inputs: an exact value embedding for supplied/committed fields and a
-learned MASK embedding otherwise. Soft `Z`/`rho` updates remain only for the
-evidence span and annotation-only experiments. The coupling circuit's
-self-excluded marginals feed the refinement-action policy and auxiliary heads,
-not the denoiser input. Limits:
+The denoising state is per-field: soft `Z` distributions with visibility `rho`
+(`state.rs`) plus, in production joint queries, the coupling circuit's
+self-excluded conditional marginals fed back as relation/token input. That has
+three limits:
 
-1. An unresolved field carries no information to the denoiser: it is MASK until
-   committed, so partial certainty and joint uncertainty (subject ⇔ relation ⇔
-   object) never reach the next call.
-2. Commitments are absorbing (`commitment.rs`); there is no partial reveal and no
+1. The soft state is factorized; joint uncertainty (subject ⇔ relation ⇔ object)
+   reaches the denoiser only through the coupling circuit's own posterior.
+2. Feeding that posterior back makes the coupling circuit double as state and
+   proposal model: denoiser losses and its NLL share parameters, and its belief
+   re-enters its own leaves through ψ on the next call (confidence amplification
+   is avoided only by self-exclusion and unrolled training).
+3. Commitments are absorbing (`commitment.rs`); there is no partial reveal and no
    remasking.
-3. Feeding the coupling posterior in instead would make the coupling circuit
-   double as state and proposal model: shared parameters across objectives, and
-   its belief re-entering its own leaves through ψ on the next call.
 
 #### Design: two circuits, separate jobs
 
@@ -485,11 +480,9 @@ not the denoiser input. Limits:
 | Output | marginals `P_s(x_f | S)`: the soft state the denoiser reads | exact joint proposals, joint NLL, confidence, dependence |
 | Training | denoiser losses end-to-end (+ optional own NLL auxiliary) | its existing joint NLL only |
 
-Evidence `S` per field `f ∈ {R, SS, SE, OS, OE}` is an allowed set, stored as a
-`[B,Q,V_f]` Boolean mask on the call (`CircuitCall::restricted`). Leaf potentials
-are already dense `[B,Q,V_f]`, so the mask is the same order as existing per-call
-tensors; an index list would save memory only if potentials became sparse.
-`|S|=V` is fully masked, `|S|=1` is today's hard commitment,
+Evidence `S` per field `f ∈ {R, SS, SE, OS, OE}` is an allowed set, stored as
+`[B,Q,F,m]` indices plus counts (`m ≤ 16`), not a `[B,Q,V]` mask (~0.5 GB at
+Q=992, V=1024). `|S|=V` is fully masked, `|S|=1` is today's hard commitment,
 widening `S` is remasking. The state circuit's emission for field f is
 `log Σ_{v∈S_f} g_{f,z}(v)`, computed with the existing compensated high/residual
 arithmetic. Its output is soft: the denoiser reads
@@ -513,136 +506,29 @@ denoiser joint out) with joint-aware soft masking.
 
 #### Steps
 
-1. **Set evidence in the circuit math.** `CircuitCall::restricted` masks leaf
-   potentials outside S, keeps the full local normalizer, stores per-state
-   `log g_z(S)` as paired coordinates, and renormalizes conditional marginals
-   over S. Hard `CircuitEvidence` is unchanged and composes with S. Oracles:
-   exhaustive FP64 and finite-difference parity; singleton S equals hard
-   evidence, full S equals unrestricted; nested restrictions intersect;
-   zero-mass and impossible-evidence `-∞` semantics retained.
-2. **State circuit module** (`state_circuit.rs`, done). A second `JointCircuit`
-   (default K32) plus encoder-only potentials: a relation prior and four
-   source-token bilinear scores from the query vector. Potentials are built once
-   per batch; each call only restricts and reads (`StateCircuit::read`). Own
-   endpoint tables. ≈1.78 M parameters at H=512, R=942, K=32 (endpoint queries
-   1.05 M, relation prior 0.48 M, circuit 0.24 M), ≈1.8 % of the model.
-   Caveat: source-query pair features are position-only, so before S narrows the
-   state is a positional prior; query content then enters only through S.
-   Ablations: K16/32/64, low-rank endpoint queries, one encoder-bank read for the
-   query vector.
-3. **Forward corruption for training** (`StateCircuit::corrupt`/`allowed_around`,
-   done). Per field, one uniform u: with probability p the field is fully masked
-   (covers the first inference call, which a continuous schedule almost never
-   samples); otherwise `t=(u−p)/(1−p)` and S = gold ∪ the `round(n^t)−1` legal
-   values ranked highest by the state circuit's own detached full-support prior
-   (n legal values; geometric from singleton to full). Inference uses the same
-   kernel around a sampled center. Deterministic hard-negative ranking keeps the
-   kernel replayable from one variate per field; Gumbel-perturbed ranking is an
-   ablation. p is an engineering default to tune, not measured. The replayable
-   variates use a new stream (10) in `production_refinement_rng.rs`, added when
-   the training loop consumes it (step 4). Unknown gold stays fully masked.
-4. **Denoiser input** (done, flag-gated). `AnnotationDenoiserConfig::state_circuit_states`
-   defaults to `None`: model, checkpoint tensors and the posterior-policy hash are
-   unchanged (the null key is omitted from the hash), and native validation rejects
-   `Some` until step 7 defines its policy. When on, `refinement_rollout_window`
-   builds state potentials once per batch from `pairs.pairs` and reads the state
-   every call given supplied/committed hard evidence; S stays full until step 5.
-   An unresolved relation or endpoint input is MASK + its expected embedding under
-   the state; committed and supplied fields stay exact. Training and extraction
-   share this path. The state circuit trains end-to-end through denoiser losses
-   only. `|S|` and "still allowed" input features are deferred until S can narrow.
-5. **S across calls** (done). Each call rebuilds S per unresolved field around a
-   center with the step-3 kernel; supplied/committed fields stay unrestricted (hard
-   evidence). The coupling circuit still samples given only hard evidence, so a draw
-   can leave S: S is soft guidance, rebuilt every call, never absorbing.
-   - Call 0 is fully masked; call i centers on call i−1's exact draw (candidate fields
-     with a defined draw) at that field's level. Step 5 used a fixed schedule
-     `t = 1 − i/(calls−1)`; step 6 makes the level a learned action.
-   - Training (A5): a per-document 1:1
-     gold/sample bit (`state_gold_episode`, alternating per update, keyed apart from
-     the bank mix). Gold centers exist only where targets precede the rollout: R in
-     pair windows (first label of the union set). Source spans are matched after the
-     rollout, so span windows always center on draws. The exp004 non-A5 path rejects
-     the state circuit. The coupling likelihood never conditions on S.
-   - Each `RefinementRound` keeps the state it fed the denoiser (`state`) and its draw
-     validity (`proposal_valid`).
-   - Caveat found while testing: CPU objective replay is not bit-exact on the base
-     revision either (`exp004_a5_training_updates_…` fails there by ~1e-5 relative);
-     the level stream itself replays exactly.
-6. **Controller** (done). Hard commitment stays the absorbing stop action (it ends a
-   query's compute and fixes its output, so Fact, energy and hard rules read final
-   commits unchanged). S is the reversible provisional layer: each field has a level
-   `t ∈ [0,1]` (1 = fully masked) and `StateActions` chooses, per unresolved field of a
-   continuing query, shrink (`t − 1/(calls−1)`), hold, or remask (`t = 1`). It lives in
-   the optional `StateCircuit`, reads detached features (denoiser hidden, per-field
-   level, state entropy/top probability, the draw's state log probability, centered
-   flag, call progress) and starts with a shrink bias, so the untrained argmax
-   reproduces the step-5 narrowing schedule. Training samples actions on-policy with
-   stream 10 (repurposed from random levels); inference takes the argmax. Its records
-   join the existing `loss_with_returns` (same detached return, compute cost, baseline,
-   fixed reference scale) but are kept apart from the layout records that the span
-   loop indexes by call. Remask resets to full support; partial widening is an
-   ablation. With the controller, training no longer draws random levels: S
-   diversity comes from the policy's own exploration.
-7. **Contract and import.** *Done.* Policy `learned_output_heads_v9_state1`
-   (not v10: that name and `--import-v9` belong to the Kron/HOLA line), A5 and
-   K32 only; v9 configs that enable the state circuit are rejected. Manifest
-   switch `state_circuit_schedule_policy` appears only when enabled, so v9 bundles
-   load unchanged. `prod_train --add-state-circuit V9_BUNDLE NEW_OUTPUT` keeps every
-   v9 value, ID and Adam moment, initializes only `denoiser.state_circuit.*` and
-   clears validation scores; CPU round-trip test. README, `joint_circuit.md` and
-   `a5_mentions_first.md` describe the policy; absorbing commits are unchanged.
-   Still A5 training only (`production_query` refuses it).
-8. **Review fixes.** *Done.* (a) Per-field soft-input gate initialized to zero: the
-   imported model reproduces v9 exactly (CPU test against the model without the
-   state circuit). (b) Direct gold-event NLL for the state circuit, once per window,
-   weighted by executed calls / horizon / logical documents, added to the total and
-   logged as `state_nll`; it trains the ranking prior and potentials while the gate is
-   closed. Supplied endpoints get no gradient (gold-bank episodes train R only).
-
-9. **Continuous evidence, provisional choices, tuples (state2).** *Done on CPU.*
-   - **Finding that shaped it.** In A5 a commit is the stop decision: `select_commitments`
-     writes all candidate fields of a query (pair windows) or of a document's queries
-     (span windows) at the call whose learned action stops them, or at the cap, and the
-     query receives no later call. Active queries are resampled every call from
-     `E_sup` alone, so the coupling circuit never conditioned on a model choice it could
-     not revise. The only exclusion of candidates was the state1 allowed set. Measured
-     in the one-update CUDA log `head-circuit-one-update` (step 9132, 7 microbatches of
-     4×512 tokens, 256 slots per row): 13,332 span query-calls all formed banks at call 1
-     and 36,920 pair queries committed at their first pair call; no query took a second
-     call. Under that action policy provisional evidence never acts; only the call-0
-     marginals and tuples would.
-   - **Evidence.** `CircuitCall::weighted` (log evidence, FP64-enumerated). One center
-     per field, `log L = -level·(9 + ln(n-1))` off-center, floor at level 1, recomputed
-     each call from the unchanged encoder potentials. Levels: `min(repeats,3)/3` over
-     consecutive equal draws, the same rule in inference and training sample episodes;
-     gold-centered training fields (pair-window R, 1:1 episodes) draw levels from stream
-     10 (repurposed from the controller), 0.25 fully masked.
-   - **Finalization.** Unchanged and now tested: values, bytes, statistics and the
-     writing call come from the stopping call; no later call or draw touches them.
-   - **Tuples.** `M` (2–4, default 3) exact joint draws per call with proposal variates
-     rotated by `m/M`; the denoiser attends to their role-preserving embeddings in the
-     same call through gated attention (width 64). Marginal expectations stay.
-   - **Training.** Per-call state gold NLL under that call's evidence, after matching for
-     span windows; denoiser objectives unchanged. Both gates start at zero; at zero only
-     the gates get gradient, the tuple projections after the first update. The state
-     controller and its REINFORCE records are removed: their only effect was choosing
-     levels, which the repeat rule now sets without terminal-return variance.
-   - **Contract.** `learned_output_heads_v9_state2`, `state_circuit_tuples = 2..4`
-     required with the state circuit, schedule switch
-     `previous_draw_centered_repeat_ramp_3_cap_9_nats_…_v1`. state1 is not loadable; it
-     never left this workspace.
-
-   | Candidate | What it keeps | Cost per call (CPU, release, ndarray, 4×512 tokens, 256 queries/row, H512, R942) | Verdict |
-   |---|---|---|---|
-   | Marginal feedback only (existing gate, unweighted or set evidence) | soft per-field input; no joint coupling in the input, no revision of excluded values with sets | state marginals 3.5 s (measured), on top of the K64 coupling decision work 11.1 s (measured) | cheapest; loses joint consistency in the input |
-   | **Continuous evidence + revisable provisional choices + 3 tuples (chosen)** | candidate survival, joint tuples, revision by later cross-field evidence | inference read 10.8 s (measured: marginals 3.5 s + tuples ≈7.3 s); training call 25.7 s and 10.4 GB peak RSS vs 25.1 s and 6.8 GB for one supervised K64 coupling call (measured) | best expected return; tuples dominate its cost, so M=2 is the first cost lever |
-   | Separate denoiser rollout per hypothesis | full hypothesis-specific denoising | ≈(M-1) extra denoiser and coupling calls per query-call (estimated from structure; the denoiser's per-call share of the 208.7 s update was not separately logged) | rejected: multiplies the dominant cost |
-
-   CPU numbers are not GPU numbers: the CPU oracle path may materialize intermediates the
-   fused GPU kernels avoid, and autodiff graphs of every executed call stay alive until
-   backward, so per-call memory adds across calls for both circuits. GPU cost, peak
-   memory and active query-calls under a policy that continues must be measured on CUDA.
+1. **Set evidence in the circuit math.** Generalize `CircuitEvidence` with
+   `candidates`/`count`; `known` evidence becomes `m=1`. Oracles: exhaustive FP64
+   and finite-difference parity; `m=1` equals current gather, full `S` equals
+   unknown; zero-mass and impossible-evidence `-∞` semantics retained.
+2. **State circuit module.** Same five-field chain and stable kernels as
+   `joint_circuit.rs`, own parameters, leaves from encoder/source features only.
+   Separate endpoint tables initially. K is an ablation (16/32/64).
+3. **Forward corruption for training.** Sample step t; per field build `S` as the
+   gold value plus ≈`(1−α_t)(m−1)` legal distractors drawn from the neural prior.
+   Separate replayable RNG stream keyed like `production_refinement_rng.rs`.
+   Unknown gold stays fully masked with zero loss.
+4. **Denoiser input.** Replace `Z`/`rho` and coupling-marginal feedback with state
+   circuit expectations plus per-field `|S|` and an endpoint-token
+   "still allowed" bit. Keep the expectation path differentiable; `S` detached.
+5. **Inference loop (≤10 calls, pair-evaluation reserve unchanged).** Each call:
+   coupling circuit draws an exact joint sample given `S`; the controller shrinks,
+   holds or widens each field's `S` around that sample using the training kernel.
+6. **Controller.** Replace absorbing commit with learned shrink/hold/remask per
+   field, reusing `refinement_action` policy loss, baseline and compute cost.
+   Output readout uses the final coupling conditional as now.
+7. **Contract and import.** New policy version (v10); explicit `--import-v9`
+   initializing the state circuit and controller heads; no implicit loading.
+   Update README, `joint_circuit.md` and `a5_mentions_first.md` absorbing-commit text.
 
 #### Ablations (after A passes its gate)
 
@@ -662,6 +548,30 @@ denoiser joint out) with joint-aware soft masking.
 - **Completion:** A beats v9 on held-out native validation without precision or
   cost regressions; otherwise keep v9 and report the failed gate.
 
+
+### 0.7 Codpula soft evidence across calls (experimental, 30 October 2026)
+
+**Status:** optional, off by default, not a native policy; no CUDA run or training.
+
+Between calls, Codpula conditions on soft evidence from its own previous draw
+(`codpula_self_evidence.rs`, `CircuitCall::weighted`, see the
+[circuit reference](docs/references/joint_circuit.md#weighted-value-evidence-and-codpula-soft-evidence-optional)).
+A small MLP sets the strength per field; it starts at zero (exact v9) and learns from
+Codpula's gold likelihood. No value is removed, the draw stays joint, and lower strength
+remasks.
+
+Small CPU comparison (2-layer plain encoder, H 64, production denoiser and Codpula with
+2 states, generated documents with 5 facts where any query may target any fact, 500 steps,
+exact five-field match, seeds 1/2/3): v9 0.934/0.594/0.809; soft top-k feedback of the
+previous marginals (Hersche et al., ICLR 2026) 0.980/0.837/0.875; Codpula soft evidence
+0.995/0.688/0.981, the only arm whose accuracy rises across calls (+6 to +14 points from
+call 0 to 10). Soft top-k gains appear at call 0 and stay flat. A second encoder-only state
+circuit with allowed-set or continuous evidence and tuple attention matched soft top-k at
+2.5–3× its cost and was removed. Seed variance is large and runs are unconverged; all
+removed variants and the comparison program remain in history (commits through 24adf0b4).
+
+Next, with approval: a native policy and a CUDA comparison against v9 at equal call budget,
+after the action policy is shown to use more than one call per query.
 
 ## 1. Target platform (measured on this machine, 2026-10-13)
 

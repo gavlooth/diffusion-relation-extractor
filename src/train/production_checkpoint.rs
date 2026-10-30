@@ -599,4 +599,4 @@ pub fn save_production_bundle(
 
 #[cfg(test)]
 #[path="production_a5_learning_rate_tests.rs"]
-pub(crate) mod a5_learning_rate_tests;
+mod a5_learning_rate_tests;

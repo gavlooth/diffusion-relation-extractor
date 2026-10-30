@@ -6,7 +6,7 @@ use burn::nn::{Linear,LinearConfig};
 use burn::optim::{AdamWConfig,GradientsParams};
 use serde_json::{Value,json};
 
-pub(crate) fn fixture()->(ResumeState,RelationExtractorConfig) {
+fn fixture()->(ResumeState,RelationExtractorConfig) {
     let config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("fixture.model".into(),"0".repeat(64),32),crate::OntologyConfig::synthetic());
     let mut state=ResumeState {version:5,next_step:120,total_steps:130,phase1_steps:3,phase1_finished_at:Some(3),
         elapsed_seconds:12.0,consumed_tokens:112_200_000,rng_seed:17,accumulation:1,batch_documents:2,

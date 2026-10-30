@@ -130,7 +130,7 @@ fn head_fixture(provided:bool)->Fixture {
         RefinementWindow {first_round:0,end_round:DIAGNOSTIC_STEPS,spans_only:false});
     annotations=frame.annotations.clone();pointers=frame.pointers.clone();rounds.push(frame);
     }
-    let refinement=QueryRefinement {rounds,initial_pointers,commit,state_potentials:None};
+    let refinement=QueryRefinement {rounds,initial_pointers,commit};
     let mut gold=BoundaryGoldSpans::new();
     for (query,object) in [(14,18),(20,23)].into_iter().enumerate() {
         gold.insert((0,query,0),vec![(1,4)]);gold.insert((0,query,1),vec![object]);

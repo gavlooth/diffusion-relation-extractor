@@ -116,7 +116,7 @@ pub struct BundleState {
     pub optimizer_steps: usize,
 }
 
-pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, String> {
+fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, String> {
     let packing = if config.train.pack_documents {
         format!("packed rows of {} tokens", config.train.packed_row_tokens)
     } else {
@@ -150,8 +150,6 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
         ("circuit_policy".to_string(),crate::config::CIRCUIT_POLICY.to_string()),
         ("posterior_policy_sha256".to_string(),crate::eval::calibration::posterior_policy_sha256(config)),
     ])
-    .chain(config.denoiser.state_circuit_states.map(|_|
-        ("state_circuit_schedule_policy".to_string(),crate::config::STATE_CIRCUIT_SCHEDULE_POLICY.to_string())))
     .collect()
 }
 
@@ -290,7 +288,7 @@ pub(crate) fn load_bundle_tokenizer(dir: &Path, config: &RelationExtractorConfig
 pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
-    if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY)&&policy!=Some(crate::config::STATE_CIRCUIT_POLICY) {
+    if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
         return Err(BundleError::Format("native checkpoint requires current learned output heads; use prod_train --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT for explicit migration".into()));
     }
     let config_path = dir.join(CONFIG_FILE);

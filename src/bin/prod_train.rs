@@ -148,19 +148,8 @@ fn main() -> ExitCode {
             Err(error)=>{eprintln!("v6 to learned-selection v9 import failed: {error}");ExitCode::FAILURE}
         };
     }
-    if args.first().is_some_and(|arg|arg=="--add-state-circuit") {
-        if args.len()!=3 {
-            eprintln!("usage: prod_train --add-state-circuit IMMUTABLE_V9_BUNDLE NEW_OUTPUT");
-            return ExitCode::from(2);
-        }
-        return match diffusion_relation_extractor::train::production_import::import_state_circuit(
-            Path::new(&args[1]),Path::new(&args[2]),&burn::prelude::Device::default().autodiff()) {
-            Ok(report)=>{println!("{}",serde_json::to_string_pretty(&report).expect("import report serializes"));ExitCode::SUCCESS}
-            Err(error)=>{eprintln!("v9 to state-circuit import failed: {error}");ExitCode::FAILURE}
-        };
-    }
     if args.len() != 2 || (args[0] != "--config" && args[0] != "--prepare-data") {
-        eprintln!("usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json | --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT | --add-state-circuit IMMUTABLE_V9_BUNDLE NEW_OUTPUT");
+        eprintln!("usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json | --import-v6 IMMUTABLE_V6_BUNDLE NEW_OUTPUT");
         return ExitCode::from(2);
     }
     let path = PathBuf::from(&args[1]);

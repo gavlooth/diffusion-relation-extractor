@@ -255,7 +255,7 @@ fn pair_rows_case(replay:bool) {
             let schemas=docs.iter().map(|document|(document.row,document.document,examples[document.example].output_schema.as_str())).collect::<Vec<_>>();
             let domains=crate::schema_domain::relation_domains(&config,&plan,&schemas,&device).unwrap();
             let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,
-                context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms,state_schedule:None},&config.schedule(),&config.train.denoiser,
+                context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
                 config.no_relation_label(),RefinementWindow {first_round:3,end_round:10,spans_only:false},None).unwrap();
             calls+=refinement.rounds.len();
             for (row,&original) in rows.iter().enumerate() {
@@ -620,7 +620,7 @@ fn uniform_training_rounds(model:&dre_relations::AnnotationDenoiser,plan:&SlotPl
         annotations=output.annotations.clone();pointers=output.pointers.clone();rounds.push(output);
         relations.push(relation);tokens.push(token);
     }
-    (QueryRefinement {rounds,initial_pointers,commit,state_potentials:None},relations,tokens)
+    (QueryRefinement {rounds,initial_pointers,commit},relations,tokens)
 }
 
 #[test]
@@ -983,44 +983,4 @@ fn reward_only_forward_preserves_sampled_training_without_parameter_graphs_cpu()
             assert!((actual-expected).abs()<=1e-6*expected.abs().max(1.0));
         }
     }
-}
-
-/// PLAN §0.7 steps 5-6: with the state circuit on, A5 span and pair windows train it end to end
-/// on both 1:1 centering modes, and the replayable level stream reproduces the objective.
-#[test]
-fn a5_state_circuit_objective_is_finite_replays_and_trains_the_state_circuit_cpu() {
-    let device=Device::ndarray().autodiff();let (example,mut config,mut model,physical)=full_fixture(&device);
-    config.denoiser.state_circuit_states=Some(2);config.denoiser.state_circuit_tuples=Some(3);
-    model.denoiser.state_circuit=Some(dre_relations::StateCircuitConfig::new(config.denoiser.hidden,config.denoiser.labels)
-        .with_states(2).init(&device));
-    model.visit(&mut InitializeParameters);
-    let modes=(0..2).map(|step|refinement_rng::state_gold_episode(&example,step,17)).collect::<Vec<_>>();
-    assert_ne!(modes[0],modes[1],"consecutive updates alternate gold and sample centering");
-    let mut endpoint_gradients=false;
-    for step in 0..2 {
-        let objective=forward(&model,&config,&example,&physical,step,0,&device);
-        assert!(host(objective.total.clone()).iter().all(|value|value.is_finite()));
-        // CPU objective replay is not bit-exact on the base revision either (see the
-        // exp004_a5_training_updates test); the evidence-level stream is checked exactly in refinement_rng.
-        let (first,replay)=(host(objective.total.clone())[0],host(forward(&model,&config,&example,&physical,step,0,&device).total)[0]);
-        assert!((first-replay).abs()<=1e-4*(1.0+first.abs()),"{first} vs {replay}");
-        let state_nll=host(objective.state_nll.clone())[0];
-        assert!(state_nll.is_finite()&&state_nll>0.0,"the state circuit has its own gold likelihood: {state_nll}");
-        let gradients=GradientsParams::from_grads(objective.total.backward(),&model);
-        let state=model.denoiser.state_circuit.as_ref().unwrap();
-        assert!(host(state.input_gate.val().inner()).iter().all(|&gate|gate==0.0),"the soft input starts closed");
-        // With the gate closed, the denoiser path carries no gradient into the potentials:
-        // these updates come from the direct likelihood alone.
-        assert!(any_gradient(&state.relation_prior,&gradients)&&any_gradient(&state.circuit,&gradients),
-            "step {step} trains the state circuit directly");
-        // Endpoints are supervised only where they are not supplied (predicted-bank span windows).
-        endpoint_gradients|=any_gradient(&state.endpoint_queries[0],&gradients);
-        assert!(any_gradient(state,&gradients),"step {step} trains the state circuit");
-        // Closed gates are themselves trained from the first update; the tuple projections
-        // behind the zero gate wait until it opens.
-        assert!(any_gradient(&state.input_gate,&gradients)&&any_gradient(&state.tuple_attention.gate,&gradients),
-            "step {step}: closed gates receive gradient");
-        assert!(!any_gradient(&state.tuple_attention.query,&gradients),"step {step}: no gradient behind a zero gate");
-    }
-    assert!(endpoint_gradients,"unsupplied endpoints train the state circuit's endpoint potentials");
 }

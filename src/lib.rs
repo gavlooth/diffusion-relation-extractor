@@ -34,4 +34,4 @@ pub use extract::{EntityMentions, EntityMentionsFile, ExtractError, Extraction, 
 pub use model::RelationExtractor;
 pub use train::checkpoint_bundle::{Bundle, BundleManifest, TokenizerFiles, load_bundle, save_bundle};
 pub use train::training_loop::{Phase, TrainOptions, TrainReport, fixture_tokenizer_config, train};
-pub use train::production_import::{SelectionImportReport, import_state_circuit, import_v6_bundle};
+pub use train::production_import::{SelectionImportReport, import_v6_bundle};

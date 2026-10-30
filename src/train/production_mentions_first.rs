@@ -91,8 +91,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         "positive_intervals":result.mention_head_positive,"negative_intervals":result.mention_head_negative}));
     profile::finish_host(decode_profile);
     let mut action_records=Vec::new();let mut form_calls=BTreeMap::new();
-    // State-controller decisions train with the same returns; kept apart because span
-    // layout decisions are indexed by call in `action_records`.
     let mut trajectory_returns=documents.iter().filter(|document| {
         let example=&examples[document.example];example.record.source=="redocred"||!example.record.relations.is_empty()
     }).map(|document| {
@@ -118,9 +116,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     let uniforms=refinement_rng::proposal_uniforms(examples,&documents,&source_plan,None,rng_seed,step,occurrence_offset,0,horizon-1,None,device);
     let action_uniforms=refinement_rng::action_uniforms(examples,&documents,&source_plan,None,rng_seed,step,occurrence_offset,0,horizon-1,None,device);
     let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&source_plan,slots:&slots,pairs:&pairs,
-        cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms,
-        state_schedule:state_schedule(model,examples,&documents,&source_plan,rng_seed,step,occurrence_offset,0,horizon-1,None,None,device).as_ref()},
-        &config.schedule(),&config.train.denoiser,
+        cache:&cache,context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
         config.no_relation_label(),RefinementWindow {first_round:0,end_round:horizon-1,spans_only:true},Some(&priors))?;
     check_rollout(&refinement,step,"spans")?;
     action_records.extend(refinement.rounds.iter().map(|round|round.actions.clone()));
@@ -281,11 +277,8 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
         let document_seconds=transition_timer.finish(device)/documents.len() as f64;
         for document in &documents {*overhead_seconds.entry((rows[document.row],document.document)).or_default()+=document_seconds;}
         let targets=pair_targets(config,examples,&documents,&plan,&supplied,&mut result);
-        let state_schedule=state_schedule(model,examples,&documents,&plan,rng_seed,step,occurrence_offset,first_round,horizon,
-            Some((&context,&observed)),Some(&targets),device);
         let refinement=model.denoiser.joint_query_forward_window(QueryForwardInputs {plan:&plan,slots:&slots,pairs:&pairs,cache:&cache,
-            context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms,
-            state_schedule:state_schedule.as_ref()},&config.schedule(),&config.train.denoiser,
+            context:&context,relation_domains:&domains,observed:&observed,proposal_uniforms:&uniforms,action_uniforms:&action_uniforms},&config.schedule(),&config.train.denoiser,
             config.no_relation_label(),RefinementWindow {first_round,end_round:horizon,spans_only:false},None)?;
         let return_documents=documents.iter().collect::<Vec<_>>();
         for ((row,document),value) in source_trajectory_returns(config,examples,&return_documents,&plan,&context,&observed,&refinement.commit) {
@@ -329,7 +322,7 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
     result.refinement_baseline=actions.baseline*(document_weight*config.train.refinement_action_loss_weight);
     result.refinement_compute=actions.compute;
     result.refinement_returns=actions.return_components;
-    result.total=result.joint_nll.clone()+result.state_nll.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
+    result.total=result.joint_nll.clone()+result.evidence.clone()+result.pointer.clone()+result.mention.clone()+result.energy.clone()
         +result.boundary_pair.clone()+result.fact_output.clone()+result.duplicate_fact.clone()+result.same_entity.clone()
         +result.refinement_action.clone()+result.refinement_baseline.clone();
     phase("a5_objective_total",device,||serde_json::json!({"slots":result.slots}));
@@ -338,39 +331,6 @@ pub(super) fn objective(model:&RelationExtractor,config:&RelationExtractorConfig
 
 
 /// Allocation is diagnostic only: every policy return is charged the common physical-trajectory total.
-/// PLAN §0.7 steps 5-6: replayable state-action draws and the 1:1 gold/sample centering mix. Only
-/// relation targets exist before the rollout (source spans are matched afterwards), so gold
-/// centers cover R in pair windows; span windows and unsupervised pairs center on draws.
-#[allow(clippy::too_many_arguments)]
-fn state_schedule(model:&RelationExtractor,examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
-    seed:u64,step:usize,occurrence_offset:usize,first_round:usize,end_round:usize,
-    identity:Option<(&SourcePointerContext,&[[Option<dre_relations::pointer::PointerEndpoint>;4]])>,
-    relations:Option<&RelationTargets>,device:&Device)->Option<dre_relations::state_circuit::StateSchedule> {
-    use dre_relations::joint_circuit::{CircuitEvidence,CIRCUIT_FIELDS};
-    model.denoiser.state_circuit.as_ref()?;
-    let draws=refinement_rng::state_evidence_uniforms(examples,documents,plan,None,seed,step,occurrence_offset,
-        first_round,end_round,identity,device);
-    let gold=relations.map(|targets| {
-        let (batch,slots)=(plan.batch(),plan.slots_per_row());
-        let mut values=vec![0i64;batch*slots*CIRCUIT_FIELDS];let mut known=vec![false;batch*slots*CIRCUIT_FIELDS];
-        let mut mode=vec![false;batch*slots];
-        for document in documents {
-            let gold_mode=refinement_rng::state_gold_episode(&examples[document.example],step,seed);
-            for query in document.queries.clone() {
-                let flat=document.row*slots+query;mode[flat]=gold_mode;
-                // A label set is a union target; its first label is the deterministic center.
-                if targets.relation_weight(flat)>0.0&&let Some(&label)=targets.labels(flat).first() {
-                    values[flat*CIRCUIT_FIELDS]=label as i64;known[flat*CIRCUIT_FIELDS]=true;
-                }
-            }
-        }
-        (CircuitEvidence::from_host(values,known,batch,slots,device),
-            Tensor::<2,Bool>::from_data(TensorData::new(mode,[batch,slots]),device))
-    });
-    Some(dre_relations::state_circuit::StateSchedule {evidence_uniforms:Some(draws),gold,
-        full_probability:dre_relations::state_circuit::STATE_FULL_MASK_PROBABILITY})
-}
-
 fn add_document_overhead(costs:&mut BTreeMap<(usize,usize),f64>,documents:&[PackedDocument],provided_only:bool,seconds:f64) {
     let provided_count=if provided_only {documents.iter().filter(|document|document.provided).count()}else{0};
     let provided=provided_count>0;

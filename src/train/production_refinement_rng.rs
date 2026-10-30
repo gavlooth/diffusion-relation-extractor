@@ -76,22 +76,6 @@ pub(super) fn action_uniforms(examples:&[ProductionExample],documents:&[PackedDo
     indexed_uniforms(examples,documents,plan,provided,seed,update,occurrence_offset,first_round,end_round,identity,device,2,9)
 }
 
-/// State-circuit evidence levels of gold-centered fields: one variate per logical
-/// query/global call/field (stream 10).
-#[allow(clippy::too_many_arguments)]
-pub(super) fn state_evidence_uniforms(examples:&[ProductionExample],documents:&[PackedDocument],plan:&SlotPlan,
-    provided:Option<bool>,seed:u64,update:usize,occurrence_offset:usize,first_round:usize,end_round:usize,
-    identity:Option<(&SourcePointerContext,&[[Option<dre_relations::pointer::PointerEndpoint>;4]])>,
-    device:&Device)->Vec<Tensor<3>> {
-    indexed_uniforms(examples,documents,plan,provided,seed,update,occurrence_offset,first_round,end_round,identity,device,5,10)
-}
-
-/// 1:1 gold/sample state centering per logical document, alternating on consecutive updates.
-/// Keyed apart from the bank mix so the two mixes are not confounded.
-pub(super) fn state_gold_episode(example:&ProductionExample,update:usize,seed:u64)->bool {
-    (mix(document_key(example)^mix(seed^0x5354_4154_4547_4F4C))^update as u64)&1==0
-}
-
 pub(super) fn stream_seed(seed:u64,update:usize,occurrence:usize,example:&ProductionExample,stream:u64)->u64 {
     extend_key(example_key(seed,update,occurrence,document_key(example)),stream)
 }
@@ -135,15 +119,5 @@ mod tests {
         assert_ne!(host(&draws[0]),host(&draws[1]));
         assert_ne!(host(&draws[0].clone().slice([0..1,0..2,0..5])),host(&draws[0].clone().slice([0..1,3..5,0..5])));
         assert_ne!(host(&actions[0]),host(&draws[0].clone().slice([0..1,0..5,0..2])));
-        let levels=state_evidence_uniforms(&examples,&packed_docs,&packed,None,4,18,0,0,10,None,&device);
-        let replay_levels=state_evidence_uniforms(&examples,&unpacked_docs,&unpacked,None,4,18,0,0,10,None,&device);
-        for round in 0..10 {for (packed_queries,row,queries) in [(0..3,1,0..3),(3..5,0,0..2)] {
-            assert_eq!(host(&levels[round].clone().slice([0..1,packed_queries.clone(),0..5])),
-                host(&replay_levels[round].clone().slice([row..row+1,queries.clone(),0..5])));
-        }}
-        assert_ne!(host(&levels[0]),host(&draws[0]),"state levels are a separate stream");
-        let example=&examples[0];
-        assert_eq!(state_gold_episode(example,5,4),state_gold_episode(&example.clone(),5,4));
-        assert_ne!(state_gold_episode(example,5,4),state_gold_episode(example,6,4),"modes alternate across updates");
     }
 }

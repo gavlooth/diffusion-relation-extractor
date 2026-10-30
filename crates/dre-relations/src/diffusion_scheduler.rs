@@ -6,7 +6,6 @@ use crate::pointer::{SourcePointerContext, PointerDenoiseOutput, PointerFeatures
 use crate::denoiser::PointerStepFeatures;
 use crate::commitment::{CommitState, select_commitments, writing_statistics};
 use crate::state::{DenoiseSchedule, EVIDENCE, FIELDS, MASKED_FIELDS, RELATION, SoftState, StepOutput};
-use crate::state_circuit::{ProvisionalEvidence,StateReadout,StateSchedule,STATE_FULL_MASK_PROBABILITY,gold_evidence_levels,next_provisional_evidence};
 use crate::joint_circuit::{CircuitCall, CircuitEvidence, EndpointTables, PreparedJointGoldEvents, RelationDomains, CIRCUIT_FIELDS};
 
 /// Half-open global call indices. Span calls leave one relation call available.
@@ -62,13 +61,8 @@ pub struct RefinementRound {
     pub actions:crate::refinement_action::ActionRecord,
     pub forced:Tensor<3,Bool>,
     pub policy_relation:Tensor<3>,
-    /// `[B,Q,1]`: the exact draw was defined; invalid placeholder proposals are never state centers.
+    /// `[B,Q,1]`: the exact draw was defined; invalid placeholder draws never become evidence.
     pub proposal_valid:Tensor<3,Bool>,
-    /// State-circuit soft state this call's denoiser read; `None` when the state circuit is off.
-    pub state:Option<StateReadout>,
-    /// Shrink/hold/remask decisions after this call; `None` when off or at the window's last call.
-    /// Provisional evidence the state read this call, kept for its per-call gold likelihood.
-    pub state_evidence:Option<ProvisionalEvidence>,
 }
 impl RefinementRound {
     pub fn conditional_relation(&self)->&Tensor<3> {self.conditional_relation.as_ref().expect("conditional readouts requested")}
@@ -92,22 +86,8 @@ impl RefinementRound {
             candidates:self.candidates.clone().slice([row..row+1,slots.clone()]),dependence:view(&self.dependence),
             committed:self.committed.clone().slice([row..row+1,slots.clone()]),commit:self.commit.slot_view(row,slots.clone()),
             actions:self.actions.slot_view(row,slots.clone()),forced:self.forced.clone().slice([row..row+1,slots.clone()]),
-            policy_relation:view(&self.policy_relation),proposal_valid:self.proposal_valid.clone().slice([row..row+1,slots.clone()]),
-            state:self.state.as_ref().map(|state|state.slot_view(row,slots.clone())),
-            state_evidence:self.state_evidence.as_ref().map(|evidence|evidence.slot_view(row,slots.clone()))}
+            policy_relation:view(&self.policy_relation),proposal_valid:self.proposal_valid.clone().slice([row..row+1,slots.clone()])}
     }
-}
-
-/// `log p` restricted to its `k` largest values per row and renormalized; ties at the k-th
-/// value enter together, and fewer than `k` finite values keep all of them.
-pub fn top_k_log_marginal(log:Tensor<3>,k:usize)->Tensor<3> {
-    let [b,q,width]=log.dims();
-    let k=k.min(width);
-    let threshold=log.clone().sort_descending(2).slice([0..b,0..q,k-1..k]);
-    let kept=log.clone().mask_fill(log.lower(threshold.expand([b,q,width])),f32::NEG_INFINITY);
-    let total=kept.clone().exp().sum_dim(2).log();
-    let absent=total.clone().equal_elem(f32::NEG_INFINITY);
-    (kept-total.mask_fill(absent.clone(),0.0)).mask_fill(absent.expand([b,q,width]),f32::NEG_INFINITY)
 }
 
 /// Only uncoupled evidence uses eta/visibility increments. Circuit inputs are exact values or masks.
@@ -253,16 +233,14 @@ fn refinement_transition_features(annotations:&SoftState,pointers:&PointerState,
     }else{advance_committed_state(annotations,pointers,&output,commit,supplied,&feedback_schedule,valid,active,window.spans_only)};
     RefinementRound {output,circuit,supplied:supplied.clone(),commit_evidence,conditional_relation,conditional_tokens,
         annotations,pointers,active:active.clone(),proposals:sample.values,candidates,dependence,committed,commit:commit.clone(),
-        actions,forced,policy_relation:proposal_relation.exp(),proposal_valid:sample.valid,state:None,state_evidence:None,loss_denominator:std::sync::OnceLock::new()}
+        actions,forced,policy_relation:proposal_relation.exp(),proposal_valid:sample.valid,loss_denominator:std::sync::OnceLock::new()}
 }
 
 #[derive(Debug,Clone)]
 pub struct ScheduledOutput {pub output:DenoiseOutput,pub slot_steps:Vec<usize>,pub average_steps:f64}
 #[derive(Debug,Clone)]
 pub struct ScheduledPointerOutput {pub output:PointerDenoiseOutput,pub rounds:Vec<RefinementRound>,pub commit:CommitState,
-    pub slot_steps:Vec<usize>,pub average_steps:f64,
-    /// Unrestricted state-circuit call of this window, for its direct gold likelihood.
-    pub state_potentials:Option<CircuitCall>}
+    pub slot_steps:Vec<usize>,pub average_steps:f64}
 fn valid_slots(plan:&SlotPlan,slots:&SlotTensors)->Vec<bool> {
     let mut valid=vec![false;slots.batch*slots.slots_per_row];
     for (row,entries) in plan.rows().iter().enumerate() {valid[row*slots.slots_per_row..row*slots.slots_per_row+entries.len()].fill(true);}
@@ -294,7 +272,7 @@ impl AnnotationDenoiser {
         no_relation:usize,window:RefinementWindow,uniforms:&[Tensor<3>],action_uniforms:&[Tensor<3>],prior:Option<&[Tensor<2>;2]>,observe:impl FnMut(usize))->ScheduledPointerOutput {
         let initial=initial_pointers.cloned().unwrap_or_else(||PointerState::masked(context));
         self.refinement_rollout_window(plan,pairs,cache,slots,context,domains,initial,schedule,None,no_relation,uniforms,action_uniforms,false,
-            window,prior,None,true,None,|_,output,_|output,observe)
+            window,prior,None,true,|_,output,_|output,observe)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn run_pointer_with_hooks(&self,plan:&SlotPlan,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,
@@ -303,13 +281,13 @@ impl AnnotationDenoiser {
         observe:impl FnMut(usize))->ScheduledPointerOutput {
         let initial=initial_pointers.cloned().unwrap_or_else(||PointerState::masked(context));
         self.refinement_rollout_window(plan,pairs,cache,slots,context,domains,initial,schedule,relation_prior,no_relation,uniforms,action_uniforms,false,
-            RefinementWindow::full(schedule.steps),None,None,true,None,transform,observe)
+            RefinementWindow::full(schedule.steps),None,None,true,transform,observe)
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn refinement_rollout_window(&self,plan:&SlotPlan,pairs:&PairFeatures,cache:&DocumentCache,slots:&SlotTensors,
         context:&SourcePointerContext,domains:&RelationDomains,initial_pointers:PointerState,schedule:&DenoiseSchedule,relation_prior:Option<&[f32]>,
         no_relation:usize,uniforms:&[Tensor<3>],action_uniforms:&[Tensor<3>],detach_between_steps:bool,window:RefinementWindow,prior:Option<&[Tensor<2>;2]>,
-        tables:Option<&EndpointTables>,readouts:bool,state_schedule:Option<&StateSchedule>,
+        tables:Option<&EndpointTables>,readouts:bool,
         mut transform:impl FnMut(&SoftState,StepOutput,&[usize])->StepOutput,mut observe:impl FnMut(usize))->ScheduledPointerOutput {
         self.check_schedule(schedule);window.validate(schedule.steps);assert_eq!(uniforms.len(),window.len());
         assert_eq!(action_uniforms.len(),window.len());
@@ -328,15 +306,6 @@ impl AnnotationDenoiser {
         let tables=if let Some(tables)=tables {tables}else{local_tables=self.joint_circuit.endpoint_tables(context);&local_tables};
         let supplied=pointers.host_circuit_evidence(context).unwrap_or_else(||pointers.circuit_evidence(&slots.slot_valid));
         let prepared=self.prepare_refinement(pairs,slots,&pointers,schedule.slot_chunk);
-        // Encoder-only state circuit: potentials once per batch, one soft readout per call.
-        let state_potentials=self.state_circuit.as_ref()
-            .map(|state|state.potentials(pairs.pairs.clone(),context,domains,&slots.slot_valid));
-        let full_probability=state_schedule.map_or(STATE_FULL_MASK_PROBABILITY,|schedule|schedule.full_probability);
-        if let Some(draws)=state_schedule.and_then(|schedule|schedule.evidence_uniforms.as_ref()) {assert_eq!(draws.len(),window.len());}
-        // Provisional evidence from earlier draws: one center per field and a level (PLAN §0.7).
-        let mut provisional=ProvisionalEvidence::masked(b,q,&device);
-        provisional.top_k_sets=self.state_circuit.as_ref().is_some_and(|state|state.uses_top_k_sets());
-        let mut repeats=Tensor::<3,Int>::zeros([b,q,CIRCUIT_FIELDS],&device);
         // Codpula's own previous draws, the source of its learned soft evidence.
         let mut previous_draws:Option<crate::codpula_self_evidence::PreviousDraws>=None;
         let mut rounds=Vec::with_capacity(window.len());let mut last:Option<PointerStepOutput>=None;let indices:Vec<_>=(0..b*q).collect();
@@ -348,38 +317,7 @@ impl AnnotationDenoiser {
             if !active_host.iter().any(|&value|value>0.5) {break;}
             for (index,&value) in active_host.iter().enumerate() {executed[index]+=usize::from(value>0.5);}
             let execution_timer=device.is_autodiff().then(||crate::refinement_action::ExecutionTimer::start(&device));
-            let call_uniforms=&uniforms[round-window.first_round];
-            let state_read=state_potentials.as_ref().map(|potentials| {
-                let mut evidence=provisional.clone();
-                if let Some((gold,mode))=state_schedule.and_then(|schedule|schedule.gold.as_ref()) {
-                    // Training gold episodes center known gold fields at replayable levels.
-                    let gold_fields=mode.clone().unsqueeze_dim::<3>(2).expand([b,q,CIRCUIT_FIELDS]).bool_and(gold.known.clone());
-                    let draws=state_schedule.and_then(|schedule|schedule.evidence_uniforms.as_ref())
-                        .expect("gold episodes need evidence level draws");
-                    let levels=gold_evidence_levels(&draws[round-window.first_round],full_probability);
-                    evidence.centers=CircuitEvidence {values:evidence.centers.values.mask_where(gold_fields.clone(),gold.values.clone()),
-                        known:evidence.centers.known.bool_or(gold_fields.clone())};
-                    evidence.level=evidence.level.mask_where(gold_fields,levels);
-                }
-                // Supplied facts and finalized queries are exact evidence, never provisional.
-                let exact=commit.evidence(&supplied,&slots.slot_valid);
-                evidence.level=evidence.level.mask_fill(exact.known.clone(),0.0);
-                let state=self.state_circuit.as_ref().expect("state potentials need the state circuit")
-                    .read(potentials,&evidence,&exact,call_uniforms);
-                (state,evidence)
-            });
-            let (soft_state,state_evidence)=match state_read {Some((state,evidence))=>(Some(state),Some(evidence)),None=>(None,None)};
-            // Soft top-k feedback: the previous call's Codpula marginals, cut to their top k and
-            // renormalized, detached. Call 0 has none and reads plain MASK.
-            let soft_state=soft_state.or_else(|| {
-                let gate=self.soft_top_k_gate.as_ref()?;let previous:&RefinementRound=rounds.last()?;
-                let detach=|log:&Tensor<3>|{let value=top_k_log_marginal(log.clone().inner(),self.soft_top_k());
-                    if device.is_autodiff(){value.autodiff()}else{value}};
-                Some(StateReadout {relation:detach(previous.conditional_relation()),
-                    tokens:previous.conditional_tokens().each_ref().map(detach),gate:gate.val(),tuples:None})
-            });
-            let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,
-                &prepared,soft_state.as_ref());
+            let mut output=self.step_pointer_features(pairs,cache,slots,&annotations,&pointers,context,&commit,schedule.slot_chunk,&prepared);
             if let Some(prior)=prior {for field in 0..4 {
                 let value=prior[field%2].clone().unsqueeze_dim::<3>(1).expand([b,q,slots.tokens+1]);
                 output.pointers.token[field]=(output.pointers.token[field].clone()+value).mask_fill(context.outside.clone(),f32::NEG_INFINITY);
@@ -419,13 +357,7 @@ impl AnnotationDenoiser {
                 let drawn=readout.candidates.clone().inner().bool_and(readout.proposal_valid.clone().inner().expand([b,q,CIRCUIT_FIELDS]));
                 previous_draws=Some(crate::codpula_self_evidence::PreviousDraws::next(previous_draws.as_ref(),readout.proposals.clone().inner(),drawn));
             }
-            readout.state=soft_state;readout.state_evidence=state_evidence;
             annotations=readout.annotations.clone();pointers=readout.pointers.clone();last=Some(readout.output.clone());
-            if self.state_circuit.is_some() {
-                // Next call's evidence: this call's exact draws on its candidate fields.
-                let drawn=readout.candidates.clone().inner().bool_and(readout.proposal_valid.clone().inner().expand([b,q,CIRCUIT_FIELDS]));
-                (provisional,repeats)=next_provisional_evidence(&provisional,&repeats,&readout.proposals.clone().inner(),&drawn);
-            }
             previous_relation=if device.is_autodiff(){readout.policy_relation.clone().inner().autodiff()}else{readout.policy_relation.clone()};
             if window.spans_only {
                 let finished=readout.actions.owners.iter().enumerate().filter_map(|(index,&owner)|
@@ -447,7 +379,7 @@ impl AnnotationDenoiser {
         let steps=rounds.len();let valid=valid_slots(plan,slots);
         let sum=executed.iter().sum::<usize>();let count=valid.iter().filter(|&&real|real).count();
         ScheduledPointerOutput {output:PointerDenoiseOutput {annotations,pointers,last,steps},rounds,commit,
-            slot_steps:executed,average_steps:if count>0 {sum as f64/count as f64}else{0.0},state_potentials}
+            slot_steps:executed,average_steps:if count>0 {sum as f64/count as f64}else{0.0}}
     }
 }
 #[cfg(test)]
