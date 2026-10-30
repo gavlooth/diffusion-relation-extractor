@@ -218,6 +218,9 @@ fn cumulative_gradient_allocation_child() {
             if injection=="addition"&&value==0.5 {
                 panic!("backward/accumulated gradient buffers: out of device memory allocating 65536 bytes");
             }
+            if injection=="clip"&&checked.len()==3 {
+                panic!("clipped gradient buffers: out of device memory allocating 65536 bytes");
+            }
         },
         BufferCheck::Parameters=>panic!("updated optimizer parameter buffers: out of device memory allocating 65536 bytes"),
     }));
@@ -235,6 +238,16 @@ fn cumulative_gradient_allocation_child() {
         panic!("gradient norm materialization: out of device memory allocating 65536 bytes");
     }
     assert_eq!(*checked.lock(),vec![0.25,0.5],"check cumulative gradients, not just the incoming microbatch");
+    if matches!(kind.as_str(),"complete"|"clip") {
+        let physical=PlannedMicrobatch {placement:vec![vec![0]],tokens:128,slots_per_row:64,oversized_document:false};
+        if kind=="clip" {recovery.enter(&hash,7,&physical,&examples);}
+        let gradient=accumulated.remove::<2>(weight).unwrap().mul_scalar(0.5);
+        accumulated.register(weight,gradient);
+        recovery.finish_gradient_clip(&model,&accumulated);
+        assert_eq!(accumulated.get::<2>(weight).unwrap().into_scalar::<f32>(),0.25);
+        assert_eq!(*checked.lock(),vec![0.25,0.5,0.25]);
+        assert!(recovery.context.active.lock().is_none());
+    }
     if kind=="optimizer" {
         // A stale document attribution must not turn optimizer pressure into an input exclusion.
         let physical=PlannedMicrobatch {placement:vec![vec![0]],tokens:128,slots_per_row:64,oversized_document:false};
@@ -264,10 +277,10 @@ fn cumulative_gradient_refusal_keeps_microbatch_attribution_cpu() {
 }
 
 #[test]
-fn cumulative_gradient_checks_keep_values_and_optimizer_refusals_do_not_split_documents_cpu() {
+fn cumulative_gradient_checks_keep_values_and_optimizer_and_clip_refusals_do_not_split_documents_cpu() {
     let root=std::env::temp_dir().join(format!("dre-cumulative-values-{}",burn::module::ParamId::new().val()));
     fs::create_dir(&root).unwrap();
-    for kind in ["complete","optimizer"] {
+    for kind in ["complete","optimizer","clip"] {
         let output=root.join(kind);fs::create_dir(&output).unwrap();
         let child=std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact","train::production_recovery::allocation_retry_tests::cumulative_gradient_allocation_child","--nocapture"])
@@ -279,4 +292,28 @@ fn cumulative_gradient_checks_keep_values_and_optimizer_refusals_do_not_split_do
         assert_eq!(RecoveryJournal::read(Some(&output.join(JOURNAL_FILE))).unwrap(),RecoveryJournal::default());
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn cumulative_gradient_sum_matches_burn_for_missing_parameter_gradients_cpu() {
+    let device=Device::ndarray();
+    let model=LinearConfig::new(1,1).init(&device);
+    let bias=model.bias.as_ref().unwrap().id;
+    let mut expected=GradientsAccumulator::new();let mut actual=GradientsParams::new();
+    for round in 0..3 {
+        let gradients=|| {
+            let mut gradients=GradientsParams::new();
+            if round!=1 {gradients.register(model.weight.id,Tensor::<2>::full([1,1],(round+1) as f32,&device));}
+            if round!=2 {gradients.register(bias,Tensor::<1>::full([1],(round+2) as f32,&device));}
+            gradients
+        };
+        expected.accumulate(&model,gradients());
+        model.visit(&mut GradientSum {accumulated:&mut actual,incoming:gradients()});
+    }
+    let expected=expected.grads();
+    assert_eq!(actual.len(),expected.len());
+    assert_eq!(actual.get::<2>(model.weight.id).unwrap().into_scalar::<f32>(),
+        expected.get::<2>(model.weight.id).unwrap().into_scalar::<f32>());
+    assert_eq!(actual.get::<1>(bias).unwrap().into_scalar::<f32>(),
+        expected.get::<1>(bias).unwrap().into_scalar::<f32>());
 }

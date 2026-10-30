@@ -22,6 +22,21 @@ fn assert_gradient_shape<const D:usize>(parameter:&Param<Tensor<D>>,gradient:&Te
     let _=(parameter,gradient);
 }
 
+// Burn's accumulator only exposes gradients by draining them. Keep the same addition rule
+// locally so the cumulative outputs can be checked without draining and reinserting tensors.
+struct GradientSum<'a> { accumulated:&'a mut GradientsParams,incoming:GradientsParams }
+impl ModuleVisitor for GradientSum<'_> {
+    fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+        let Some(incoming)=self.incoming.remove::<D>(param.id) else {return;};
+        assert_gradient_shape(param,&incoming);
+        let total=match self.accumulated.remove::<D>(param.id) {
+            Some(previous)=>{assert_gradient_shape(param,&previous);previous.add(incoming)},
+            None=>incoming,
+        };
+        self.accumulated.register(param.id,total);
+    }
+}
+
 
 // Production uses one fused Cube backend (CUDA or Vulkan). Resolve gradient IR without copying
 // values to the host, then check the actual output handles: device synchronization alone cannot report
@@ -378,12 +393,10 @@ impl AllocationRecovery {
 
     pub fn leave(&self) { *self.context.active.lock() = None; }
 
-    pub fn accumulate_microbatch<M:Module>(&self,model:&M,accumulated:&mut GradientsParams,grads:GradientsParams) {
-        self.finish_microbatch(model,&grads);
-        let mut accumulator=burn::optim::GradientsAccumulator::new();
-        accumulator.accumulate(model,std::mem::take(accumulated));
-        accumulator.accumulate(model,grads);
-        *accumulated=accumulator.grads();
+    /// Add this microbatch, then resolve/check cumulative outputs before releasing its identity.
+    pub fn accumulate_microbatch(&self,model:&impl Module,accumulated:&mut GradientsParams,grads:GradientsParams) {
+        model.visit(&mut GradientSum {accumulated,incoming:grads});
+        self.finish_microbatch(model,accumulated);
     }
 
     #[cfg(test)]
@@ -391,18 +404,29 @@ impl AllocationRecovery {
         if let Some(check)=self.context.buffer_check.lock().as_ref() {check(buffers);true}else{false}
     }
 
-    /// Finish all backward/accumulation work before releasing physical-batch attribution.
-    /// This checks handles without reading gradient values or allocating device buffers.
-    pub fn finish_microbatch(&self,model:&impl Module,grads:&GradientsParams) {
+    fn check_gradient_buffers(&self,model:&impl Module,grads:&GradientsParams,operation:&str) {
         #[cfg(test)]
-        if self.check_test_buffers(BufferCheck::Gradients(grads)) {self.leave();return;}
+        if self.check_test_buffers(BufferCheck::Gradients(grads)) {return;}
         let mut buffers=GradientBuffers {grads,tensors:Vec::with_capacity(grads.len())};
         model.visit(&mut buffers);
         if let Some(first)=buffers.tensors.first() {
             burn::cubecl::future::block_on(first.client.sync_buffers(buffers.tensors.iter().map(|tensor|&tensor.handle)))
-                .unwrap_or_else(|error|panic!("backward/accumulated gradient buffers: {error}"));
+                .unwrap_or_else(|error|panic!("{operation}: {error}"));
         }
+    }
+
+    /// Finish all backward/addition work on the cumulative gradients before releasing attribution.
+    /// This checks handles without reading gradient values or allocating device buffers.
+    pub fn finish_microbatch(&self,model:&impl Module,grads:&GradientsParams) {
+        self.check_gradient_buffers(model,grads,"backward/accumulated gradient buffers");
         self.leave();
+    }
+
+    /// Norm/clipping operates on the full update, not a document. Resolve newly scaled outputs
+    /// before the optimizer can consume them, without attributing a refusal to a microbatch.
+    pub fn finish_gradient_clip(&self,model:&impl Module,grads:&GradientsParams) {
+        self.leave();
+        self.check_gradient_buffers(model,grads,"clipped gradient buffers");
     }
 
     /// AdamW's updated parameters depend on both newly computed moments (and weight decay

@@ -1808,10 +1808,27 @@ retries stop with status78, which systemd does not automatically restart. The ex
 limit remains unchanged; valid in-service recovery does not consume it.
 
 On exact replay from `latest/`, the batch is rebuilt as more physical microbatches. Full-logical-batch
-relation, evidence, subject, object, span and document-energy denominators remain unchanged. A
-per-microbatch barrier drains lazy backward/accumulation while its recovery context is still active.
-Physical splitting changes the existing indexed physical-RNG partition; it does not remove candidates,
-introduce negatives, truncate annotations, or cheapen the objective.
+relation, evidence, subject, object, span and document-energy denominators remain unchanged. Each
+microbatch adds its gradients to the cumulative parameter gradients before resolving and checking
+those cumulative buffers, while that microbatch's recovery context is still active. Checking only
+the incoming gradients misses deferred allocation refusals in the additions themselves; a device
+barrier alone also cannot detect failed output handles. The accumulator keeps `GradientsParams`
+directly and uses Burn's per-parameter addition rule, avoiding a drain/reinsert traversal just to
+borrow its cumulative outputs. Physical splitting changes the existing indexed physical-RNG
+partition; it does not remove candidates, introduce negatives, truncate annotations, or cheapen
+the objective.
+
+After all microbatches, gradient norm/clipping is no longer attributable to a document. The clipped
+gradient buffers are resolved and checked before the optimizer consumes them. Optimizer completion
+likewise resolves and checks the updated parameter handles, which depend on AdamW's moments.
+Allocation refusals in norm/clipping or the optimizer stop with status78 without splitting a batch
+or excluding a document; they must not reuse the most recent microbatch's identity.
+
+The CPU regression injects a refusal at the production buffer-check callback and verifies the
+cumulative-gradient ordering, durable smaller plan, and non-document optimizer/clip failures.
+Ndarray performs additions eagerly: this is an attribution/order test, not evidence of a real
+deferred GPU allocator refusal. The guarded, ignored CUDA regressions remain the device-level
+checks for backward and optimizer buffer failures.
 
 **User-approved exception:** if a document fails in a one-document microbatch, its full-record SHA-256
 (including annotation geometry and labels) is excluded on subsequent training reads. Its hash and

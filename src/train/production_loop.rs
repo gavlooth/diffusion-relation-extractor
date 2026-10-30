@@ -308,8 +308,10 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 }
                 check_phase_log(&phase_log)?;
             }
-            let (grads,_,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
-                clip_and_split(&model,accumulated,&no_tables,config.train.optimizer.gradient_clip_norm)};
+            let (grads,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+                let (grads,_,norm)=clip_and_split(&model,accumulated,&no_tables,config.train.optimizer.gradient_clip_norm);
+                recovery.finish_gradient_clip(&model,&grads);
+                (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
                 for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
                     let rows=values[10].max(1.0);for value in &mut values[11..20]{*value/=rows;}
