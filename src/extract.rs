@@ -279,6 +279,16 @@ pub fn verify_grounding(output:&ExtractionOutput,source:&SourceText)->Result<(),
     }}Ok(())
 }
 
+pub(crate) fn final_link_mentions(source:&SourceText,offsets:&[(usize,usize)],spans:&[(usize,usize)])
+    ->Result<Vec<LinkMention>,ExtractError>{
+    spans.iter().map(|&(start,end)|{
+        let first=offsets.iter().position(|&(a,b)|a<=start&&start<b).ok_or_else(||ExtractError::Output("endpoint start has no source token".into()))?;
+        let last=offsets.iter().rposition(|&(a,b)|a<end&&end<=b).ok_or_else(||ExtractError::Output("endpoint end has no source token".into()))?;
+        Ok(LinkMention{row:0,document:0,token_start:first,token_end:last+1,byte_start:start,byte_end:end,
+            text:source.as_str()[start..end].to_owned()})
+    }).collect()
+}
+
 impl Extractor {
     fn link_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,inventory:&Inventory,
         supplied:Option<&[EntityMentions]>)->Result<(Vec<usize>,Vec<(usize,usize,f32)>),ExtractError>{
@@ -289,12 +299,7 @@ impl Extractor {
                 .ok_or_else(||ExtractError::Output("hard supplied evidence emitted an unsupplied endpoint".into()))).collect::<Result<_,_>>()?;
             return Ok((groups,Vec::new()));
         }
-        let mentions=inventory.mentions.iter().map(|&(start,end)|{
-            let first=offsets.iter().position(|&(a,b)|a<=start&&start<b).ok_or_else(||ExtractError::Output("endpoint start has no source token".into()))?;
-            let last=offsets.iter().rposition(|&(a,b)|a<end&&end<=b).ok_or_else(||ExtractError::Output("endpoint end has no source token".into()))?;
-            Ok(LinkMention{row:0,document:0,token_start:first,token_end:last+1,byte_start:start,byte_end:end,
-                text:source.as_str()[start..end].to_owned()})
-        }).collect::<Result<Vec<_>,ExtractError>>()?;
+        let mentions=final_link_mentions(source,offsets,&inventory.mentions)?;
         let batch=LinkBatch::within_documents(mentions).map_err(|e|ExtractError::Output(e.to_string()))?;
         let probabilities=burn::tensor::activation::sigmoid(self.model.same_entity_linker.forward(features.clone(),&batch,None))
             .to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;

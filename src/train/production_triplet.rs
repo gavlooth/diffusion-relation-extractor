@@ -681,13 +681,24 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
 
 
 type AuxiliaryLosses = (Tensor<1>, Tensor<1>, [usize; 2], [usize; 2]);
+fn terminal_link_mentions(record:&crate::data::Record,document:&Document,_context:&SourcePointerContext,
+    mentions:BTreeMap<(usize,usize),(usize,usize)>)
+    ->Result<(Vec<dre_relations::same_entity::LinkMention>,Vec<Option<usize>>),String>{
+    use dre_relations::same_entity::LinkMention;
+    Ok(mentions.into_iter().filter_map(|((start,end),(token_start,token_end))|{
+        let entity=super::head_targets::entity_identity(record,std::iter::once((start,end))).known()?;
+        Some((LinkMention{row:document.row,document:document.document,token_start,token_end,
+            byte_start:start,byte_end:end,text:record.text[start..end].to_owned()},Some(entity)))
+    }).unzip())
+}
+
 
 /// Aliases and duplicate representatives are supervised after complete tuple prediction only.
 fn terminal_auxiliaries(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], documents: &[Document], context: &SourcePointerContext,
     round: &dre_relations::triplet_head::TripletRound,
     state: &dre_relations::triplet_head::TripletEpisode, known_documents: usize) -> Result<AuxiliaryLosses, String> {
-    use dre_relations::same_entity::{LinkBatch, LinkMention, link_targets};
+    use dre_relations::same_entity::{LinkBatch, link_targets};
     use dre_relations::duplicate_fact::{FactLocation, GoldTriple, duplicate_geometry, duplicate_targets, within_document_fact_pairs};
     use dre_relations::triplet::TripletValue;
     let device = context.h_final.device();
@@ -718,14 +729,7 @@ fn terminal_auxiliaries(model: &RelationExtractor, config: &RelationExtractorCon
                 relation, document_bytes: example.record.text.len(), source_index: query });
             rows.push((document.row, query, candidate.tokens));
         }
-        let (mentions, entity_ids): (Vec<_>, Vec<_>) = mentions.into_iter()
-            .filter_map(|((start, end), (token_start, token_end))| {
-                let entity = super::head_targets::entity_identity(&example.record,
-                    std::iter::once((start, end))).known()?;
-                Some((LinkMention { row: document.row, document: document.document,
-                    token_start, token_end, byte_start: start, byte_end: end,
-                    text: example.record.text[start..end].to_owned() }, Some(entity)))
-            }).unzip();
+        let (mentions,entity_ids)=terminal_link_mentions(&example.record,document,context,mentions)?;
         let links = LinkBatch::within_documents(mentions).map_err(|error| error.to_string())?;
         let targets = link_targets(&links, &entity_ids);
         let entity={let _phase=profile::phase("round.same_entity",||device.clone());
