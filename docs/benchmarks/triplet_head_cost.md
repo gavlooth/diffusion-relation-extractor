@@ -115,4 +115,53 @@ The final source was built with the same consolidated CPU command above, then42 
 - Batched ranking and coverage versus the previous per-document/per-target code: losses within2e-5, all parameter adjoints within3e-5 relative, identical gradient presence, empty documents, duplicate owners and alias unions. Coverage's independent reductions are the only intended new FP32 regrouping.
 - B8/B16 CLI/helper admission reached the CUDA-feature guard without initializing any device; standard phase/resume/RNG invariants remained covered.
 
-The final build and raw outputs are preserved in`local://triplet-warm-cpu-results.json`. Three opt-in CUDA gates are committed for the future window; they have **not** been executed for this source.
+That CPU build and raw outputs are preserved in`local://triplet-warm-cpu-results.json`. The subsequent CUDA admission of`66c280f8` failed at the raw-coordinate constructor as detailed below; it did not reach the later gates or throughput measurements.
+
+## Index-width admission fix after `66c280f8`
+
+The first CUDA byte-admission test panicked converting I64 raw coordinate`2147483665` to the device's default I32 at`proposed_byte_marginals`. This value came from the existing shifted-raw-coordinate fixture, **not a flattened B16 tensor offset**. `Tensor::from_data` resolves the device's default integer dtype and converts data during construction; a`Vec<i64>` alone does not request an I64 tensor. CPU NdArray's default I64 had hidden the defect.
+
+The three raw metadata tensors (centers, token raw starts, document bounds) now request`(&device, DType::I64)` **at construction**, before any narrowing, and the private byte operation asserts that contract. No global device defaults, raw coordinates, or probabilities are clipped or changed.
+
+### New-kernel and index-tensor audit
+
+Raw integer **values**, integer **indices**, and unsigned GPU **address arithmetic** are separate contracts. All new byte/CDF/message/compensated-add launches now select dynamic address width through one shared selector. It includes actual backing-buffer requirements, raw dimensions/strides and checked logical products; normal buffers retain U32, large views use U64. Large metadata never silently wraps. Unchanged leaf kernels' domains fit the audited B16 bounds below.
+
+For B16/T768/Q512/M16/K64/L942, let`N=8192`, `V=769`, `F=4`, byte classes`C=32`:
+
+| Domain | Maximum contiguous element offset |
+|---|---:|
+| Byte query`F×N×C` | 1,048,575 |
+| Byte source/mask`B×V×C` | 393,727 |
+| Token mass/penalty`F×N×V` | 25,198,591 |
+| Byte partial`F×N×ceil(V/64)×C` | 13,631,487 |
+| Centers / raw starts / bounds | 32,767 / 12,303 / 16,383 |
+| Relation sampling`N×M×L` | 123,469,823 |
+| Endpoint sampling`N×M×V` | 100,794,367 |
+| Latent sampling`N×M×K` | 8,388,607 |
+| Message transition/VJP`N×K×K` | 33,554,431 |
+| Packed message/input VJP / backward statistics | 1,048,575 / 1,572,863 |
+| Event transition tile`2048×K×K` | 8,388,607 |
+| Direct relation / endpoint potential | 7,716,863 / 6,299,647 |
+| Endpoint table`B×V×K` | 787,455 |
+| Leaf mixture statistics | 15,433,727 |
+
+These normal contiguous domains fit signed I32 and unsigned U32. Actual pitched/strided layouts are selected from their backing buffers and metadata, not assumed contiguous.
+
+- Categorical output values stay I32: they are class IDs below942, not addresses. Valid flags remain0/1.
+- New coverage owner gathers and matching/ranking event owners are at most8191. Complete matching cost-group count is at most`16×512×512=4,194,304`; those IDs also fit I32.
+- For a variable field/inventory width`U`, flattened event potential indices reach`8192×U−1`. At`U=262144` the largest index is I32's maximum; at`U=262145` it is`2147491839`. Direct potential/shared-table and supplied-factor indices now widen the **operands before multiplication/addition** when that domain or its scalar width requires I64. Normal widths retain I32.
+- Byte raw coordinates can exceed I32 even for tiny tensors, hence their explicit I64 contract regardless of these address bounds.
+
+### Exercised CPU regressions and next admission
+
+One consolidated CPU build succeeded. **46 selected CPU tests passed**, including the previous42 plus:
+
+1. An isolated process configures the CPU device's default integer dtype to I32 before creating any tensor, then runs the actual head path with raw coordinates beyond2^31. This reproduces the CUDA constructor precondition without touching process-global defaults in other tests.
+2. Byte address bounds and large strides exercise the shared production selector without allocating large tensors.
+3. Small logical shapes with strides`2^31+17` and`2^32+17`, a broadcast logical product of2^32, huge unused dimensions and checked-product overflow exercise the same selector.
+4. Two-element coordinate tensors exercise the real flattening helper across the I32 boundary, without a giant source allocation.
+
+Raw results and the build command are retained in`local://triplet-index-cpu-results.json`. No GPU test was rerun in this CPU-only fix. The existing failed CUDA byte gate now also checks an actual eight-float view with an unused-axis stride`2^32+17`, forcing U64 kernel metadata without a giant allocation.
+
+The revised[GPU plan](triplet_warm_gpu_plan.md) uses fresh`warm-index-fix-20261030` output. It first invokes **only the previously failed byte admission**, requires inspection of an actual passing test result, then permits the CDF/shared-root admissions and remaining profiling/training. The earlier failed-window evidence stays untouched; CUDA success and throughput remain unclaimed.

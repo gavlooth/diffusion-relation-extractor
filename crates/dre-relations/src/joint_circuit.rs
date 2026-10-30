@@ -20,7 +20,7 @@
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
-use burn::tensor::{DType, IndexingUpdateOp};
+use burn::tensor::{DType, IndexingUpdateOp, IntDType};
 use crate::circuit_message::message_step_split;
 use crate::circuit_log::LogValue;
 use crate::circuit_leaf::{local_normalizer, normalized_mixture};
@@ -613,6 +613,47 @@ fn outside_axis<const D: usize>(indices: &Tensor<D, Int>, length: usize) -> Tens
     indices.clone().lower_elem(0).bool_or(indices.clone().greater_equal_elem(length as i64))
 }
 
+// The row and coordinate may each fit I32 while their flattened offset does
+// not. Keep the usual small tensors I32; widen before multiplication/addition
+// whenever any legal index in the source row×class domain needs I64.
+fn flat_index_dtype(rows: usize, classes: usize) -> IntDType {
+    if classes > i32::MAX as usize || rows.saturating_mul(classes) > i32::MAX as usize + 1 {
+        IntDType::I64
+    } else { IntDType::I32 }
+}
+
+fn flat_row_indices(row: Tensor<1, Int>, coordinate: Tensor<1, Int>, rows: usize, classes: usize) -> Tensor<1, Int> {
+    let dtype = flat_index_dtype(rows, classes);
+    row.cast(dtype).mul_scalar(classes as i64) + coordinate.cast(dtype)
+}
+
+#[cfg(test)]
+mod flat_index_tests {
+    use super::*;
+
+    #[test]
+    fn joint_circuit_flat_event_indices_cross_i32_without_large_allocation_cpu() {
+        let device = Device::ndarray();
+        // These are two-element coordinate tensors, not the giant logical
+        // source domains they address. Both unflattened coordinates fit I32.
+        for classes in [769usize, 942, 262_144, 262_145, i32::MAX as usize + 1] {
+            let row = int(vec![0, 8191], [2], &device).cast(IntDType::I32);
+            let coordinate = int(vec![0, (classes - 1) as i32], [2], &device).cast(IntDType::I32);
+            assert_eq!(row.dtype(), DType::I32);
+            assert_eq!(coordinate.dtype(), DType::I32);
+            let actual = flat_row_indices(row.clone(), coordinate, 8192, classes);
+            let expected = 8192i64 * classes as i64 - 1;
+            assert_eq!(actual.to_data().try_to_vec_as::<i64>().unwrap(), vec![0, expected]);
+            assert_eq!(actual.dtype(), if expected > i32::MAX as i64 { DType::I64 } else { DType::I32 });
+            // Supplied-inventory factors precompute the same widened row base
+            // and add each rank as a scalar, rather than an index tensor.
+            let ranked = row.cast(flat_index_dtype(8192, classes)).mul_scalar(classes as i64)
+                .add_scalar((classes - 1) as i64);
+            assert_eq!(ranked.to_data().try_to_vec_as::<i64>().unwrap(), vec![(classes - 1) as i64, expected]);
+        }
+    }
+}
+
 
 /// The coordinate offset has no adjoint. Compute its complete statistic on the
 /// inner backend instead of recording a max/mask graph and detaching it later.
@@ -1144,7 +1185,7 @@ impl CircuitCall {
             let value=value.mask_fill(unused.clone(),0);
             let [rows,positions,_]=self.leaves[field].table.log_weights.dims();
             let table_index=if rows==1 {value.clone().reshape([count])}
-                else{row.clone().mul_scalar(positions as i32)+value.clone().reshape([count])};
+                else{flat_row_indices(row.clone(),value.clone().reshape([count]),rows,positions)};
             PreparedEventField {value,table_index,unused,
                 outside:outside.bool_and(unknown.clone().bool_not()),unknown}
         });
@@ -1873,7 +1914,7 @@ impl PreparedSharedRoot {
                 let classes=leaf.log_potential.dims()[2];
                 // Flatten query×value first: selecting full class rows here
                 // would allocate [alternative,classes] before gathering one value.
-                let point=owners.clone().mul_scalar(classes as i32)+value.reshape([n]);
+                let point=flat_row_indices(owners.clone(),value.reshape([n]),batch*queries,classes);
                 let probability=leaf.log_potential.clone().reshape([batch*queries*classes]).select(0,point)
                     .reshape([n,1]).mask_fill(unused.clone(),0.0);
                 let [rows,positions,_]=leaf.table.log_weights.dims();
@@ -1921,7 +1962,7 @@ impl PreparedSharedRoot {
                     for role in (0..2).rev() {
                         if role==0 {suffix[0]=step(blocks[1].clone(),zero());}
                         let start=1+role*2;
-                        let factor_rows=owners.clone().mul_scalar(width as i32);
+                        let factor_rows=owners.clone().cast(flat_index_dtype(batch*queries,width)).mul_scalar(width as i64);
                         let factors=supplied.role_log_factors[role].clone().reshape([batch*queries*width]);
                         for rank in 0..width {
                             let mut matches=[Vec::with_capacity(n),Vec::with_capacity(n)];
@@ -1936,7 +1977,7 @@ impl PreparedSharedRoot {
                             let [start_match,end_match]=matches.map(|value|boolean(value,[n,1],&device).bool_not().expand([n,states]));
                             let start_score=span_emissions[role*2].clone().mask_fill(start_match,f32::NEG_INFINITY);
                             let end_score=span_emissions[role*2+1].clone().mask_fill(end_match,f32::NEG_INFINITY);
-                            let weight=factors.clone().select(0,factor_rows.clone().add_scalar(rank as i32)).reshape([n,1]);
+                            let weight=factors.clone().select(0,factor_rows.clone().add_scalar(rank as i64)).reshape([n,1]);
                             let option=start_score+step(suffix[role].clone(),end_score)+weight;
                             blocks[role]=log_add_rows(blocks[role].clone(),option);
                         }

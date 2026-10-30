@@ -1,4 +1,4 @@
-# Warm triplet optimizer window: B8/B16 screening and real updates
+# Index-fix warm triplet window: byte admission, B8/B16 and real updates
 
 **Future, separately authorized GPU work only.** This plan and its options were
 prepared CPU-side; they are not evidence of a build, a B8/B16 GPU run, a speedup,
@@ -7,6 +7,44 @@ preparing the candidate. The entire future stop-to-restart interval is limited t
 20 minutes, with profiling/training cut off at minute 14 and the final six minutes
 reserved for cleanup and guarded restart. Missing the update target is a failed
 measurement, not permission to extend the lease or report partial work as success.
+
+## Previous warm attempt and index-fix prerequisite
+
+`local://gpu-window-warm-20261030.md` records the failed attempt at source
+`66c280f83dbdeb8ce0a6fdde928e5e6a771002a8`. Its first required test,
+`triplet_head::tests::fused_positive_byte_marginals_match_tiled_reference_gpu`,
+failed with exit 101 after 22.46 s:
+
+```text
+Element cannot be represented in the target type: "i64"(2147483665) => "i32"
+```
+
+The historical backtrace points to `src/triplet_head.rs:872:55` in
+`proposed_byte_marginals` and the byte-gate helper. The offending value belongs to
+the **raw-coordinate tensor constructor, not a flattened tensor/device address**.
+This is an integer creation/conversion failure, **not a custom-kernel numerical mismatch**.
+No CDF gate, shared-root gate, import, B8/B16 profile or triplet training ran;
+zero triplet optimizer updates were measured or saved. v10 was restored on the
+same refusal-fix binary and saved checkpoint 9740; its installed guard advanced
+to 9739. Those are historical observations, not constants for the next window.
+
+Preserve the entire failed `/home/christos/dre-scratch/triplet-runs/warm-20261030/`
+tree. The next separately authorized attempt uses a fresh
+`/home/christos/dre-scratch/triplet-runs/warm-index-fix-20261030/` tree and new unit
+names. Do not reuse old successful summaries as admission evidence.
+
+The corrective candidate must create the affected large raw-coordinate index
+tensors with explicit `TensorCreationOptions` I64, rather than allowing i64 host
+values to inherit I32 creation. Keep the >2 GiB coordinates in the gate; do not
+weaken it, clamp the values or special-case the fixture. Require the coordinator's
+package-wide custom-kernel index-width audit and CPU regression evidence before
+the next lease. These requirements are not a claim that CUDA admission passed.
+No failed GPU test is rerun while preparing this documentation.
+
+In the future window, run **only the previously failed exact byte gate first**,
+finish that invocation and inspect its actual passing result. Only after that
+observed pass may a separate invocation run the CDF/shared-root gates and remaining
+work. Do not submit all gates/profiles as a batch before inspecting the byte gate.
 
 ## Measured baseline and feasibility
 
@@ -143,11 +181,12 @@ then B16 once each; their first rounds are not interchangeable warm repeats.
 Run on DGX in one operator shell. A pre-existing output root is prior evidence:
 abort and return GPU ownership rather than overwrite it. Start the wall clock
 before stopping v10. The current installed guard step must be read dynamically;
-9725 was the last recorded installed step in the baseline report, not a constant
-for the next restart.
+9739 was the last recorded installed pin after the failed warm attempt, and 9740
+was the first observed resumed checkpoint. Read the actual current pin and latest
+step; neither historical value is a constant for the next restart.
 
 ```sh
-export W=/home/christos/dre-scratch/triplet-runs/warm-20261030
+export W=/home/christos/dre-scratch/triplet-runs/warm-index-fix-20261030
 export WORK=/home/christos/dre-scratch/dre-triplet-head
 export BIN=/home/christos/dre-scratch/target-fused/release
 export BUN=/home/christos/.bun/bin/bun
@@ -165,8 +204,11 @@ nvidia-smi
 # Continue only with inactive v10 and no remaining prod_train/GPU process.
 FRESH_OUTPUT=0
 test ! -e "$W" && mkdir -p "$W" &&
-  cp "$WORK/scripts/triplet-warm-options.json" "$W/train-b8-options.json" &&
-  FRESH_OUTPUT=1
+  "$BUN" -e '
+    const o=await Bun.file(process.argv[1]).json(),w=process.argv[2];
+    o.output=w+"/train-b8";
+    await Bun.write(w+"/train-b8-options.json",JSON.stringify(o,null,2)+"\n");
+  ' "$WORK/scripts/triplet-warm-options.json" "$W" && FRESH_OUTPUT=1
 
 test "$FRESH_OUTPUT" = 1 && "$BUN" -e '
   const p=process.argv[1], w=process.argv[2];
@@ -176,7 +218,9 @@ test "$FRESH_OUTPUT" = 1 && "$BUN" -e '
 ' "$W/train-b8-options.json" "$W"
 ```
 
-The copied B8 training options retain the 128-document/8192-token policy, nominal
+The template defaults to the fresh index-fix root. Its derived B8 training options
+explicitly bind the output path to this window's `W`; all other training fields
+are unchanged. They retain the 128-document/8192-token policy, nominal
 10,000-step schedule, seed, packing and configured `workers:6`. The derived
 **read-only profile** options set `profile_phase_sync:true` and `workers:1` for
 deterministic cohort selection, keeping the same imported output path. This is
@@ -204,7 +248,7 @@ launch_unit() {
   local label=$1 cap=$2 mode=$3
   shift 3
   test $(( $(date +%s) + cap + 5 )) -lt "$GPU_DEADLINE" || return 1
-  local unit="dre-triplet-warm-20261030-$label"
+  local unit="dre-triplet-warm-index-fix-20261030-$label"
   UNITS+=("$unit.service")
   local wait_args=()
   test "$mode" != wait || wait_args=(--wait)
@@ -247,13 +291,41 @@ memory. Preserve each exact gate name and `test result` line in `byte-gate.log`,
 time reduces the remaining training budget; it does not move the minute-14 cutoff
 or six-minute restart reserve.
 
+### First invocation: byte gate only, then inspect its actual result
+
+```sh
+BYTE_GATE_PASSED=0
+launch_unit byte-gate 60 wait /usr/bin/env DRE_TEST_GPU=1 \
+  CARGO_TARGET_DIR=/home/christos/dre-scratch/target-fused \
+  /home/christos/.cargo/bin/cargo test --features cuda -p dre-relations --lib \
+  triplet_head::tests::fused_positive_byte_marginals_match_tiled_reference_gpu \
+  -- --ignored --exact --nocapture
+BYTE_GATE_STATUS=$?
+test "$BYTE_GATE_STATUS" -eq 0 && "$BUN" -e '
+  const w=process.argv[1];
+  const name="triplet_head::tests::fused_positive_byte_marginals_match_tiled_reference_gpu";
+  const text=await Bun.file(w+"/byte-gate.log").text();
+  const lines=text.split("\n").filter(l=>l.startsWith("test "+name)||l.startsWith("test result:"));
+  console.log(lines.join("\n"));
+  const summary=lines.find(l=>/^test result: ok\. 1 passed; 0 failed;/.test(l));
+  if(!text.includes(name)||!summary)throw Error("byte gate has no observed named one-test pass");
+  await Bun.write(w+"/byte-admission.json",JSON.stringify({
+    test:name,passed:true,exit_code:0,summary,observed_at:new Date().toISOString()
+  },null,2)+"\n");
+' "$W" && BYTE_GATE_PASSED=1
+```
+
+**Stop at this boundary and inspect the emitted result and `byte-admission.json`.**
+A conversion panic, assertion failure, timeout, zero matching tests or missing
+pass is failed admission: skip every later gate/import/profile/update and proceed
+to cleanup/restart. Do not retry the failed gate in this window. Do not prelaunch
+the following commands while the byte-gate result is unknown.
+
+### Separate invocation after the observed byte pass
+
 ```sh
 screen() {
-  launch_unit byte-gate 60 wait /usr/bin/env DRE_TEST_GPU=1 \
-    CARGO_TARGET_DIR=/home/christos/dre-scratch/target-fused \
-    /home/christos/.cargo/bin/cargo test --features cuda -p dre-relations --lib \
-    triplet_head::tests::fused_positive_byte_marginals_match_tiled_reference_gpu \
-    -- --ignored --exact --nocapture &&
+  test "$BYTE_GATE_PASSED" = 1 || return 1
   launch_unit cdf-gate 60 wait /usr/bin/env DRE_TEST_GPU=1 \
     CARGO_TARGET_DIR=/home/christos/dre-scratch/target-fused \
     /home/christos/.cargo/bin/cargo test --features cuda -p dre-relations --lib \
@@ -411,7 +483,7 @@ export TRAIN_CAP=$((GPU_DEADLINE - $(date +%s) - 15))
 test "$CLOCK_STATUS" -eq 0 && test "$TRAIN_CAP" -ge 60 &&
   launch_unit training "$TRAIN_CAP" async "$BIN/prod_train" \
     --config "$W/selected-options.json" && TRAIN_LAUNCHED=1
-export TRAIN_UNIT=dre-triplet-warm-20261030-training.service
+export TRAIN_UNIT=dre-triplet-warm-index-fix-20261030-training.service
 
 test "$TRAIN_LAUNCHED" = 1 && "$BUN" -e '
   const w=process.argv[1],unit=process.argv[2],deadline=Number(process.argv[3])*1000;
@@ -556,5 +628,5 @@ clock), or target not achieved with the limiting profile/phase/update/admission
 reason. No optimizer result may be substituted by a profile result, no token-first
 batch may be relabeled as 128 actual documents, and no estimate may be reported as
 measured speedup. Include all artifact paths under
-`/home/christos/dre-scratch/triplet-runs/warm-20261030/`, triplet cleanup evidence,
+`/home/christos/dre-scratch/triplet-runs/warm-index-fix-20261030/`, triplet cleanup evidence,
 v10 guard result, final active state and first new checkpoint.

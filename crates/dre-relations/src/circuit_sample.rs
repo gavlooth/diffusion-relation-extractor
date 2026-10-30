@@ -11,6 +11,7 @@ use burn::cubecl::prelude::*;
 use burn::prelude::{Bool, Int, Shape, Tensor};
 use burn::tensor::DType;
 use cubecl::frontend::Tensor as View;
+use crate::circuit_log_fused::circuit_address_type;
 
 fn output_meta(probability: &TensorSpec, _uniform: &TensorSpec, residual: &bool)
     -> (TensorSpec, TensorSpec, TensorSpec) {
@@ -27,7 +28,7 @@ pub(crate) trait CategoricalOps: Backend {
         -> (IntTensor<Self>, IntTensor<Self>, FloatTensor<Self>);
 }
 
-#[cube(launch)]
+#[cube(launch, address_type = "dynamic")]
 fn scan_kernel(probability: &View<f32>, uniform: &View<f32>, choice: &mut View<i32>,
     valid: &mut View<i32>, residual: &mut View<f32>, #[comptime] with_residual: bool) {
     let index = ABSOLUTE_POS as usize;
@@ -104,6 +105,7 @@ impl CategoricalOps for CubeBackend {
         if elements > 0 {
             let client = probability.client.clone();
             scan_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                circuit_address_type([&probability, &uniform, &choice, &valid, &remainder]),
                 probability.into_tensor_arg(), uniform.into_tensor_arg(), choice.clone().into_tensor_arg(),
                 valid.clone().into_tensor_arg(), remainder.clone().into_tensor_arg(), residual);
         }

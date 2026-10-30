@@ -12,6 +12,7 @@ use burn::tensor::DType;
 use cubecl::frontend::Tensor as View;
 use crate::circuit_log::LogValue;
 use crate::circuit_log::scalar::{LogPair,add_pair};
+use crate::circuit_log_fused::circuit_address_type;
 
 fn forward_meta(message: &TensorSpec, _emission: &TensorSpec, _transition: &TensorSpec, _transition_low: &TensorSpec,
     _normalizer_high: &TensorSpec, _normalizer_low: &TensorSpec, _reverse: &bool) -> TensorSpec { message.clone() }
@@ -82,7 +83,7 @@ fn statistics(message: &View<f32>, emission: &View<f32>, transition: &View<f32>,
     }
     Statistics { high, low, sum }
 }
-#[cube(launch)]
+#[cube(launch, address_type = "dynamic")]
 fn forward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
     normalizer_high: &View<f32>, normalizer_low: &View<f32>, output: &mut View<f32>, #[comptime] reverse: bool) {
     let index = ABSOLUTE_POS as usize;
@@ -105,7 +106,7 @@ fn forward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f
     output[destination] = high;
     output[residual] = low;
 }
-#[cube(launch)]
+#[cube(launch, address_type = "dynamic")]
 fn normalization_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
     normalizer_high: &View<f32>, normalizer_low: &View<f32>, output: &mut View<f32>, #[comptime] reverse: bool) {
     let index = ABSOLUTE_POS as usize;
@@ -143,7 +144,7 @@ fn adjoint(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, tr
     }
     result
 }
-#[cube(launch)]
+#[cube(launch, address_type = "dynamic")]
 fn backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
     normalizer_high: &View<f32>, normalizer_low: &View<f32>, stats: &View<f32>, grad: &View<f32>,
     input_gradient: &mut View<f32>, transition_gradient: &mut View<f32>, normalizer_gradient: &mut View<f32>,
@@ -185,7 +186,7 @@ fn backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<
         normalizer_gradient[destination] = normalizer_total;
     }
 }
-#[cube(launch)]
+#[cube(launch, address_type = "dynamic")]
 fn normalizer_backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
     normalizer_high: &View<f32>, normalizer_low: &View<f32>, stats: &View<f32>, grad: &View<f32>,
     output: &mut View<f32>, #[comptime] reverse: bool) {
@@ -210,7 +211,7 @@ fn normalizer_backward_kernel(message: &View<f32>, emission: &View<f32>, transit
 // the normalizer's row/column orientation. Reuse it when requested rather than
 // evaluating the compensated score and exponential for a second time. Keep the
 // original ascending-column subtraction, including its signed-zero behavior.
-#[cube(launch)]
+#[cube(launch, address_type = "dynamic")]
 fn normalizer_from_transition_kernel(transition_gradient: &View<f32>, output: &mut View<f32>) {
     let index = ABSOLUTE_POS as usize;
     let states = transition_gradient.shape(2);
@@ -245,6 +246,7 @@ impl CircuitMessageOps for CubeBackend {
         if elements > 0 {
             let client = message.client.clone();
             forward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                circuit_address_type([&message, &emission, &transition, &transition_low, &normalizer_high, &normalizer_low, &output]),
                 message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(), transition_low.into_tensor_arg(),
                 normalizer_high.into_tensor_arg(), normalizer_low.into_tensor_arg(), output.clone().into_tensor_arg(), reverse);
         }
@@ -262,10 +264,13 @@ impl CircuitMessageOps for CubeBackend {
             let shape = message.shape();
             let stats = Self::float_empty(Shape::new([shape[0],shape[1],shape[2],3]), &message.device, DType::F32.into());
             normalization_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                circuit_address_type([&message, &emission, &transition, &transition_low, &normalizer_high, &normalizer_low, &stats]),
                 message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
                 normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(), reverse);
             if input_grad || transition_grad || (normalizer_grad && !reverse) {
                 backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                    circuit_address_type([&message, &emission, &transition, &transition_low, &normalizer_high, &normalizer_low,
+                        &stats, &grad, &dx, &dt, &dn]),
                     message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
                     normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(),
                     grad.clone().into_tensor_arg(), dx.clone().into_tensor_arg(), dt.clone().into_tensor_arg(),
@@ -277,9 +282,12 @@ impl CircuitMessageOps for CubeBackend {
             if normalizer_grad && reverse {
                 if transition_grad {
                     normalizer_from_transition_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                        circuit_address_type([&dt, &dn]),
                         dt.clone().into_tensor_arg(), dn.clone().into_tensor_arg());
                 } else {
                     normalizer_backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                        circuit_address_type([&message, &emission, &transition, &transition_low, &normalizer_high, &normalizer_low,
+                            &stats, &grad, &dn]),
                         message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(), transition_low.into_tensor_arg(),
                         normalizer_high.into_tensor_arg(), normalizer_low.into_tensor_arg(), stats.into_tensor_arg(),
                         grad.into_tensor_arg(), dn.clone().into_tensor_arg(), reverse);

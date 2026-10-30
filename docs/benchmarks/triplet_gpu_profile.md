@@ -1,13 +1,29 @@
 # Bounded triplet production-objective profiling
 
-This is an **unexecuted procedure for a separately authorized GPU window**, not a
-benchmark result or permission to interrupt v10. Preparing these files used no
-GPU, build, test, or live-service command. Do not run this procedure concurrently
-with live training. The previous exclusive window passed CUDA gates, but did not
-complete a triplet optimizer update: the eight-document attempt took about
-39m51s to its replay event, and the four-document replay still had no completed
-update after another 46m29s. Those observations motivate bounded phase profiling,
-not another full logical batch or an architecture-quality comparison.
+**Historical B1/B2/B4 procedure, not the next retry's launch instructions.**
+The original measured profile window is recorded in
+`local://gpu-window-20261030.md`; it completed physical objectives/backward but
+loaded no optimizer. The later warm attempt at source `66c280f8` failed its first
+byte-kernel gate with `i64(2147483665) => i32` conversion in historical
+`proposed_byte_marginals` line 872 at the raw-coordinate tensor constructor, not
+a flattened kernel address. This was not a numerical mismatch. No later
+CDF/shared-root gate, import, profile or triplet optimizer update ran. v10 was
+restored and saved checkpoint 9740 with installed guard pin 9739; future restarts
+must still read their current pin/latest dynamically.
+
+Preserve both `/home/christos/dre-scratch/triplet-runs/profile-20261030/` and the
+failed `/home/christos/dre-scratch/triplet-runs/warm-20261030/` evidence. For the
+next separately authorized attempt, use [the index-fix warm plan](triplet_warm_gpu_plan.md)
+and its fresh `warm-index-fix-20261030` output/unit names. Require explicit I64
+creation at the affected raw-coordinate tensors, the package-wide kernel-index
+audit and CPU regression evidence; no CUDA pass is claimed by this document.
+
+The next window must run **only the previously failed exact byte gate first** and
+inspect its actual pass before separately launching CDF/shared-root gates or any
+profiles/training. Do not run the legacy blocks below as the current retry, batch
+all gates ahead of that observation, or rerun a failed GPU test during CPU-side
+preparation. The current retry retains the hard 20-minute lease: work stops by
+minute 14 with six minutes reserved for cleanup and guarded restart.
 
 ## Scope and acceptance
 

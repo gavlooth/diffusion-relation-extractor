@@ -883,6 +883,28 @@ fn fused_positive_byte_marginals_match_tiled_reference_cpu(){
     for classes in [4,33]{fused_byte_contraction_reference_case(&device,classes);}
 }
 
+#[test]
+fn wide_raw_byte_metadata_keeps_i64_with_i32_device_default_cpu(){
+    const CHILD:&str="DRE_TEST_BYTE_METADATA_I32_CHILD";
+    const NAME:&str="triplet_head::tests::wide_raw_byte_metadata_keeps_i64_with_i32_device_default_cpu";
+    if std::env::var(CHILD).as_deref()!=Ok("1"){
+        // Device defaults lock at first tensor creation. Isolate configuration
+        // from every other CPU test rather than mutating process-global state.
+        let output=std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact",NAME,"--nocapture","--test-threads=1"])
+            .env(CHILD,"1").env("BURN_DEVICE","ndarray").output().unwrap();
+        assert!(output.status.success(),"isolated I32-default byte fixture failed:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),String::from_utf8_lossy(&output.stderr));
+        return;
+    }
+    let mut device=Device::ndarray();
+    device.configure(burn::tensor::IntDType::I32).expect("configure I32 before the first CPU tensor");
+    assert_eq!(device.settings().int_dtype,burn::tensor::IntDType::I32);
+    // Calls the actual proposed head path, including the >i32::MAX raw-byte
+    // shift. Casting after from_data would already have lost these coordinates.
+    fused_byte_contraction_reference_case(&device,4);
+}
+
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="CUDA GPU window required; DRE_TEST_GPU=1"]
@@ -890,4 +912,5 @@ fn fused_positive_byte_marginals_match_tiled_reference_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device();
     for classes in [32,33,64]{fused_byte_contraction_reference_case(&device,classes);}
+    crate::byte_contraction::tests::large_stride_gpu_case(&device);
 }

@@ -869,7 +869,7 @@ impl TripletRound {
         let log_other=float(log_other,[1,batch,1,width],&device).log().expand([4,batch,queries,width]).reshape([4,owners,width]);
         let penalty=calibrated_strength(offsets,log_other)*levels;
         // Raw source bytes stay 64-bit; this contraction adds no 2 GiB text cap.
-        let integers=|values:Vec<i64>,shape:[usize;2]|Tensor::<2,Int>::from_data(TensorData::new(values,shape),&device);
+        let integers=|values:Vec<i64>,shape:[usize;2]|Tensor::<2,Int>::from_data(TensorData::new(values,shape),(&device,burn::tensor::DType::I64));
         crate::byte_contraction::contract(query,source,token_mass,penalty,self.context.byte_outside.clone().float(),
             integers(centers,[4,owners]),integers(starts,[batch,width]),integers(bounds,[owners,2]))
             .sum_dim(2).reshape([4,batch,queries,classes]).permute([1,2,0,3])

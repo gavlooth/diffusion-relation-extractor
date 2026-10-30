@@ -12,6 +12,7 @@ use cubecl::{features::Plane as PlaneFeature,frontend::{Array,Tensor as View}};
 
 // Execution partition only; all source tokens, including NONE, are contracted.
 const TOKENS_PER_PART:usize=64;
+
 fn output_meta(query:&TensorSpec,source:&TensorSpec,_token_mass:&TensorSpec,_penalty:&TensorSpec,
     _outside:&TensorSpec,_centers:&TensorSpec,_starts:&TensorSpec,_bounds:&TensorSpec)->TensorSpec{
     TensorSpec::new(Shape::new([query.shape[0],query.shape[1],source.shape[1].div_ceil(TOKENS_PER_PART),query.shape[2]]),DType::F32)
@@ -23,7 +24,7 @@ trait ByteContractionOps:Backend{
         outside:FloatTensor<Self>,centers:IntTensor<Self>,starts:IntTensor<Self>,bounds:IntTensor<Self>)->FloatTensor<Self>;
 }
 
-#[cube(launch)]
+#[cube(launch,address_type="dynamic")]
 fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f32>,penalty:&View<f32>,outside:&View<f32>,
     centers:&View<I>,starts:&View<I>,bounds:&View<I>,output:&mut View<f32>,
     #[comptime] classes:usize,#[comptime] lane_width:usize,#[comptime] part_tokens:usize,#[define(I)] _types:ElemType){
@@ -118,7 +119,9 @@ impl ByteContractionOps for CubeBackend{
             let x=groups.min(max_x.min(u16::MAX as u32) as usize);let y=groups.div_ceil(x);
             assert!(y<=max_y as usize,"byte contraction dispatch exceeds device workgroup limits");
             let types=dtype_to_storage_type(centers.dtype);
-            contract_kernel::launch(&client,CubeCount::Static(x as u32,y as u32,1),cube_dim,
+            let address_type=crate::circuit_log_fused::circuit_address_type(
+                [&query,&source,&token_mass,&penalty,&outside,&centers,&starts,&bounds,&output]);
+            contract_kernel::launch(&client,CubeCount::Static(x as u32,y as u32,1),cube_dim,address_type,
                 query.into_tensor_arg(),source.into_tensor_arg(),token_mass.into_tensor_arg(),penalty.into_tensor_arg(),outside.into_tensor_arg(),
                 centers.into_tensor_arg(),starts.into_tensor_arg(),bounds.into_tensor_arg(),output.clone().into_tensor_arg(),classes,lane_width,TOKENS_PER_PART,types);
         }
@@ -143,7 +146,7 @@ pub(crate) fn contract(query:Tensor<3>,source:Tensor<3>,token_mass:Tensor<3>,pen
     assert!(classes>0&&batch>0&&tokens>0);assert_eq!(source_classes,classes);assert_eq!(owners%batch,0);
     assert_eq!(token_mass.dims(),[fields,owners,tokens]);assert_eq!(penalty.dims(),token_mass.dims());assert_eq!(outside.dims(),source.dims());
     assert_eq!(centers.dims(),[fields,owners]);assert_eq!(starts.dims(),[batch,tokens]);assert_eq!(bounds.dims(),[owners,2]);
-    assert_eq!(centers.dtype(),starts.dtype());assert_eq!(centers.dtype(),bounds.dtype());
+    for tensor in [&centers,&starts,&bounds]{assert_eq!(tensor.dtype(),DType::I64,"raw byte metadata requires explicit I64 creation");}
     for tensor in [&query,&source,&token_mass,&penalty,&outside]{assert_eq!(tensor.dtype(),DType::F32);}
     #[cfg(any(test,feature="cpu-oracle"))]
     if query.device()==burn::tensor::Device::ndarray(){
@@ -187,4 +190,68 @@ fn scalar_contract(query:&[f32],source:&[f32],token_mass:&[f32],penalty:&[f32],o
         }
     }}
     output
+}
+
+#[cfg(test)]
+pub(crate) mod tests{
+    use super::*;
+
+    #[test]
+    fn byte_address_width_separates_raw_values_from_offsets_and_large_strides_cpu(){
+        use cubecl::ir::AddressType;
+        use crate::circuit_log_fused::metadata_address_type;
+        // B16/Q512/T768/C32: element offsets remain below 2^31. The failed
+        // 2147483665 value was a raw source coordinate, not any of these offsets.
+        let (fields,owners,tokens,classes)=(4usize,16*512,769usize,32usize);
+        let packed=fields*owners*tokens;
+        let partial=fields*owners*tokens.div_ceil(TOKENS_PER_PART)*classes;
+        assert_eq!(packed,25_198_592);assert_eq!(partial,13_631_488);
+        assert_eq!(metadata_address_type(&[fields,owners,tokens],&[owners*tokens,tokens,1],AddressType::U32),AddressType::U32);
+        assert_eq!(metadata_address_type(&[fields,owners,13,classes],&[owners*13*classes,13*classes,classes,1],AddressType::U32),AddressType::U32);
+        assert_eq!(metadata_address_type(&[(1usize<<31)+17],&[1],AddressType::U32),AddressType::U32);
+        // Even a unit axis on a tiny allocation can carry wide metadata.
+        assert_eq!(metadata_address_type(&[1,2,4],&[(1usize<<32)+17,4,1],AddressType::U32),AddressType::U64);
+    }
+
+    fn wide_meta(source:&TensorSpec)->TensorSpec{source.clone()}
+    #[backend_extension(Cube,Autodiff,Fusion)]
+    trait WideByteViewOps:Backend{
+        #[fusion(meta=wide_meta)]
+        fn wide_byte_view(source:FloatTensor<Self>)->FloatTensor<Self>;
+    }
+    impl WideByteViewOps for CubeBackend{
+        fn wide_byte_view(mut source:CubeTensor)->CubeTensor{
+            assert_eq!(source.shape()[0],1,"the large-stride fixture never accesses that unit axis");
+            source.meta.strides_mut()[0]=(1usize<<32)+17;
+            assert_eq!(crate::circuit_log_fused::circuit_address_type([&source]),cubecl::ir::AddressType::U64);
+            source
+        }
+    }
+    impl<B:Backend+WideByteViewOps,C:CheckpointStrategy> WideByteViewOps for Autodiff<B,C>{
+        fn wide_byte_view(source:FloatTensor<Self>)->FloatTensor<Self>{
+            Self::from_inner(B::wide_byte_view(Self::inner(source)))
+        }
+    }
+    /// Called by the opt-in byte GPU gate. This exercises actual U64 kernel
+    /// metadata on an eight-float allocation, not a multi-gigabyte allocation.
+    pub(crate) fn large_stride_gpu_case(device:&burn::tensor::Device){
+        use burn::tensor::TensorData;
+        let source=Tensor::<3>::from_data(TensorData::new(vec![0.1f32,0.3,-0.2,0.0,0.0,0.0,0.0,0.0],[1,2,4]),device);
+        let wide=Tensor::from_dispatch(<burn::backend::Dispatch as WideByteViewOps>::wide_byte_view(source.clone().into_dispatch()));
+        let run=|source:Tensor<3>|{
+            let query=Tensor::from_data(TensorData::new(vec![0.2f32,-0.3,0.7,0.0],[1,1,4]),device);
+            let mass=Tensor::from_data(TensorData::new(vec![0.25f32,0.5],[1,1,2]),device);
+            let penalty=Tensor::full([1,1,2],9.0,device);
+            let outside=Tensor::from_data(TensorData::new(vec![0.0f32,0.0,0.0,1.0,0.0,1.0,1.0,1.0],[1,2,4]),device);
+            let integer=|values:Vec<i64>,shape:[usize;2]|Tensor::<2,IntKind>::from_data(TensorData::new(values,shape),(device,DType::I64));
+            contract(query,source,mass,penalty,outside,integer(vec![(1i64<<31)+1],[1,1]),
+                integer(vec![1i64<<31,-2],[1,2]),integer(vec![0,0],[1,2]))
+                .to_data().try_to_vec_as::<f32>().unwrap()
+        };
+        let expected=run(source);let actual=run(wide);
+        assert_eq!(actual.len(),expected.len());
+        for (actual,expected) in actual.into_iter().zip(expected){
+            assert!((actual-expected).abs()<=5e-6*(1.0+expected.abs()),"wide-stride byte contraction {actual} != {expected}");
+        }
+    }
 }
