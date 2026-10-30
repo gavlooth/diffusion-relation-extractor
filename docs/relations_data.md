@@ -42,7 +42,7 @@ Training preparation drops exact NFC-text matches, shared QID/page/URL/title ide
 
 Some WebRED heldouts come from Wikipedia rather than general web pages. Wikipedia URLs are decoded into language/title family keys; QID links and stable numeric translated-page references additionally exclude their SREDFM translations and renamed pages. The full driver requires `--family-links` and snapshots the checksum-verified JSONL and companion manifest under `/relations/family_snapshots/` before processing any training shard. `expand_eval_wikipedia_links.py` reads pinned **20261001 Wikimedia page_props/page/redirect SQL dumps** (never executes SQL), resolves genuine released titles/numeric page IDs, hashes all downloads and records unresolved URLs. Live SPARQL was abandoned after HTTP 429 persisted through three advertised cooldowns. Metadata licences are recorded separately: Wikipedia metadata CC BY-SA/GFDL and Wikidata QID facts CC0, without relicensing relation text. The final frozen supplement is SHA-256 `c6c3e9e646ed6f78e2497c3171cc03133e5f8f71cdd629452a3962c0a2dc1008`, with 2,583 source URLs and 68 explicitly unresolved URLs after exhausting authoritative available metadata. No guessed QIDs are assigned; unresolved sources still receive direct same-language title/URL exclusion.
 
-Unannotated SREDFM pairs remain unknown. REDFM's publisher describes human-filtered candidate triples, **not exhaustive document annotation**, so unannotated REDFM pairs also remain unknown unless a separately reviewed exhaustive subset is identified. Re-DocRED's revised document annotation supports the training caller's document-level absent-relation negatives; WebRED negatives are only for each human-rated candidate assertion, and KLUE negatives are only the released labelled entity pair.
+Unannotated SREDFM assertions remain unknown, including other labels on an annotated pair: the confidence/inventory filter does not judge them false. REDFM's publisher describes human-filtered candidate triples, **not exhaustive document annotation**, so other labels and unannotated pairs also remain unknown unless separately judged. Re-DocRED's revised document annotation supports document-level absent-relation negatives. WebRED negatives apply only to the exact human-rated candidate label on its directed pair, even when another label could also be true. KLUE's single-label annotation judges wrong labels negative only on the released labelled entity pair.
 
 The preparation driver selects the 200 smallest SHA-256 ranks for each language from accepted SREDFM test records. The rank input is `dre-llm-eval-2026-10-14:LANGUAGE:DOCID`; ranking is deterministic and independent of source file order. Candidate files are `/llm_eval/LANGUAGE.candidates.jsonl`.
 
@@ -81,13 +81,15 @@ Full small statistics/provenance report: [`data/llm_eval/report.json`](../data/l
 
 Candidate semantics are deliberately source-specific:
 
-- **SREDFM / REDFM:** only released annotated pairs. No inverse pair, entity Cartesian product, or unknown-pair negative is added. Empty filtered-silver records have no candidates and are counted/skipped during training.
-- **WebRED:** only the released human-rated assertion's directed pair; `NO_RELATION` applies to that rated candidate, not every entity/predicate combination. The candidate predicate and votes remain in the record metadata.
-- **KLUE:** only the released labelled subject/object pair, including its explicit native negative.
+- **SREDFM / REDFM:** only released annotated pairs. Their retained labels are positive; other labels on those same pairs remain unknown. No inverse pair, entity Cartesian product, or unknown assertion negative is added. Empty filtered-silver records have no candidates and are counted/skipped during training.
+- **WebRED:** only the released human-rated assertion's directed pair. `metadata.candidate_label` already contains the exact namespaced label, for example `webred:P17`; consumers must not add a second namespace. `NO_RELATION` judges only that candidate false. A positive candidate does not judge other labels false. Candidate predicate and votes remain in relation metadata.
+- **KLUE:** only the released labelled subject/object pair, including its explicit native negative. Its single-label annotation also judges other labels on that pair false; reverse and unrelated pairs remain unknown.
 - **Re-DocRED:** all ordered distinct entity pairs. A pair without a released label receives explicit `NO_RELATION`; multiple positive labels on a pair are all retained. Existing annotated pairs are never overwritten by an absent-relation negative.
 - **LLM-checked silver:** the same annotated-only rule as SREDFM, including zero-candidate documents. Checking does not make annotation exhaustive.
 
 Every gold label is retained; separate annotated evidence spans remain separate gold annotations rather than becoming an invented contiguous evidence range. The training caller must group gold by pair and label, so multiple evidence spans do not overweight a label and co-labels are not negatives.
+
+`Record::relation_judgement` shares these label-level rules between training fact targets and final, per-round, raw-slot and relaxed-boundary extraction scoring. An emitted unrated label is unscored, not a false positive, even when its directed pair has a different annotated label. Known positive labels remain true positives; missed positives remain false negatives. Training still excludes omitted gold triples and does not derive a negative from a pair whose only annotation was omitted; ambiguous entity aliases remain unknown.
 
 Training phase 1 automatically advances from the unique SREDFM warm-start (at most 3M documents and the configured warm-start token budget) to consolidation; phase 2 starts consolidation on the same prepared records. Required `LoaderConfig` fields `warm_start_tokens`, `phase1_consolidation_tokens` and `phase2_consolidation_tokens` independently set these token caps. The full-scale caller defaults are **500M / 100M / 100M**; measured shorter runs can scale phase-1 warm-start/consolidation together at **5:1** so the baseline sees gold sources before freezing, without consuming phase 2's separate budget. A zero budget explicitly skips its stage. Budget fields are saved in loader checkpoints and compared exactly on restore; missing fields never silently choose new caps.
 
@@ -101,7 +103,7 @@ Ontology and counts are cached under `$XDG_CACHE_HOME/dre/production-data/` (oth
 
 `fixed_validation(config, ontology, per_shard)` returns `ValidationSet { examples, skipped }` and takes the lowest deterministic seeded identity-hash ranks independently from each native validation and checked-language shard. It never opens native test shards; the explicitly approved LLM-checked diagnostics retain their original `split: test` provenance. Selection is independent of JSONL order and training RNG; checked empty-relation documents remain present. The size parameter is an upper bound per shard. Selected documents over encoder capacity are omitted, never truncated, and counted under `skipped["over_encoder_max_tokens"]`. CPU-only fixture coverage is in `tests/production_data.rs` (span/NFC mapping, exact serialized resume with a nonempty pool through a stage boundary, token/language mixture tolerance, source-specific negative semantics, checked/native validation isolation, training/validation overlength accounting, 20-pass exhaustion, checksum-cache invalidation and multi-label preservation).
 
-The returned collection contains two reporting strata, not a combined checkpoint-selection score: the training loop uses only native `split: validation` records to select checkpoints. The TEST-derived LLM-checked records are diagnostic-only and are evaluated when a new native-validation best checkpoint is saved. They do not influence stopping, thresholds, hyperparameters or model selection and are not described as an untouched independent test.
+The returned collection contains two reporting strata, not a combined checkpoint-selection score: the training loop uses only native `split: validation` records to select checkpoints. When enabled, the whole-triplet loop evaluates TEST-derived LLM-checked records separately at each validation interval through `extraction_diagnostics`, which accepts their original provenance but disables selection eligibility and per-round gold curves. These records do not influence stopping, thresholds, hyperparameters or model selection and are not described as an untouched independent test.
 
 The separate final-report evaluator can explicitly open native test shards through `eval_modes --split test`; this never changes `fixed_validation`, `fixed_native_validation`, ontology discovery, or training selection. Its canonical-hash sample, timing-only size rule, diagnostic overlap disclosure, once-only execution and the cap96 proposed-mode policy of that pre-EXP-004 run are recorded in [`benchmarks/final_test.md`](benchmarks/final_test.md); after EXP-004 the proposed mode uses the source-boundary pointers and has no candidate cap. CPU fixtures cover test-only path isolation, hash-order invariance, split metadata rejection, and overlength exclusions without replacements.
 
@@ -165,8 +167,8 @@ Accepted document counts by source/language/split (a dash means the publisher ha
 ## Production supervision and multi-label pairs
 
 The streaming training loader preserves source-native label names, every retained record's licence, and all
-released relation/evidence annotations. Unannotated SREDFM/REDFM and LLM-checked candidate pairs are unknown,
-not `NO_RELATION`; WebRED negatives are only the released human-rated candidates. Re-DocRED supplies
+released relation/evidence annotations. Unannotated SREDFM/REDFM and LLM-checked assertions, including other labels on annotated pairs, are unknown,
+not `NO_RELATION`; WebRED negatives are only the exact released human-rated candidate labels. Re-DocRED supplies
 exhaustive directed entity-pair negatives. Provided entities are used; no entity strings are generated.
 
 Several native relations can label the same directed pair. The categorical baseline/denoiser keeps one slot
@@ -180,8 +182,8 @@ immutable record retains every original raw-byte evidence annotation.
 Checkpoint pending entries store source positions rather than mapped gold annotations; restore rereads
 the immutable records through the same preparation path, including this coalescing step.
 At validation a single predicted gold label is one true positive; other gold positive labels for that pair
-remain false negatives. A wrong positive contributes one false positive and all gold labels remain false
-negatives. This does not turn the model into the spec's optional Bernoulli multi-label architecture.
+remain false negatives. A source-judged wrong positive contributes one false positive and all gold labels remain false
+negatives; unrated labels remain unscored. This does not turn the model into the spec's optional Bernoulli multi-label architecture.
 
 Production metrics expose, for each phase/stage/source/language, `candidate_pairs`, `multilabel_pairs`,
 `documents` and `multilabel_documents` in `data_mix.strata`; the measured multi-label pair fraction is

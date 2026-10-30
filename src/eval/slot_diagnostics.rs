@@ -37,7 +37,7 @@ impl SlotDiagnostics {
             let (subjects,objects)=native_slot_matches(example,slot,false,&bank);
             let mut scored=false;
             for &subject in subjects.iter(){for &object in objects.iter(){
-                if rated.contains(&(subject,object)){
+                if rated.contains(&(subject,object))&&example.record.relation_judgement(subject,object,&slot.predicate_id).is_some(){
                     scored=true;predicted.insert((subject,object,label));
                 }
             }}
@@ -72,7 +72,7 @@ impl SlotDiagnostics {
                 "f1":ratio(2*tp,2*tp+fp+fn_),"total_slots":self.total_slots,"eligible_slots":self.eligible_slots,
                 "raw_kept_slots":self.raw_kept_slots,"unscored_slots":self.unscored_slots,"retained_no_relation":self.retained_no_relation,
                 "rule":"final selected joint tuple before duplicate/hard projection; EMPTY has no endpoint record; no independent marginal argmax",
-                "scoring":"strict selected-byte aliases; rated pairs only; unknown outputs unscored, never false positives; triples deduplicated"},
+                "scoring":"strict selected-byte aliases; source-rated labels only; unknown outputs unscored, never false positives; triples deduplicated"},
             "scope":"complete raw-tuple event mass, not calibrated fact correctness; no additional forwards or device readbacks"})
     }
 }

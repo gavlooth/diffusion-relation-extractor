@@ -42,14 +42,11 @@ pub(super) fn fact_target_for_identities(record:&Record,config:&RelationExtracto
         let selected=GoldTriple {subject,object,label};
         if omitted.is_some_and(|targets|targets.contains(&selected)) {return result;}
         let omitted_pair=omitted.is_some_and(|targets|targets.iter().any(|target|target.subject==subject&&target.object==object));
-        let rated=record.relations.iter().any(|relation|relation.subject==subject&&relation.object==object
+        if omitted_pair&&!record.relations.iter().any(|relation|relation.subject==subject&&relation.object==object
             &&!omitted.is_some_and(|targets|targets.iter().any(|target|target.subject==subject&&target.object==object
-                &&config.ontology.labels[target.label]==relation.label)));
-        let positive=label!=config.no_relation_label()&&record.relations.iter().any(|relation|
-            relation.subject==subject&&relation.object==object&&relation.label==config.ontology.labels[label]);
-        if positive {
-            result.value=Some(true);result.gold=Some(GoldTriple {subject,object,label});
-        } else if rated||(record.source=="redocred"&&!omitted_pair) {result.value=Some(false);}
+                &&config.ontology.labels[target.label]==relation.label))) {return result;}
+        result.value=record.relation_judgement(subject,object,&config.ontology.labels[label]);
+        if result.value==Some(true) {result.gold=Some(selected);}
     } else if record.source=="redocred" {
         // Only an exhaustive source can establish that an unmatched decoded output is not a gold fact.
         result.value=Some(false);
@@ -76,6 +73,56 @@ mod tests {
     }
     fn fact(record:&Record,config:&RelationExtractorConfig,label:usize)->FactTarget {
         fact_target(record,config,"redocred",label,Some((1,4)),Some((14,18)),None)
+    }
+
+    fn webred_fixture(positive_votes:usize)->(Record,RelationExtractorConfig) {
+        let (_,mut config)=fixture();
+        config.ontology.labels=vec!["NO_RELATION".into(),"webred:P1".into(),"webred:P2".into()];
+        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+        let record=crate::data::convert(&serde_json::json!({
+            "id":"tiny","sentence":"ASUBJ{lic}e founded OBJ{Acme}. Bob.","relation_id":"P1",
+            "num_pos_raters":positive_votes,"num_raters":3,
+        }),"webred","en","train",&Default::default()).unwrap();
+        (record,config)
+    }
+
+    #[test]
+    fn webred_fact_targets_judge_only_the_converted_candidate_cpu() {
+        for votes in [0,1,2,3] {
+            let (record,config)=webred_fixture(votes);
+            let target=|label|fact_target(&record,&config,"webred",label,Some((1,4)),Some((14,18)),None);
+            assert_eq!(record.relations[0].metadata["candidate_label"],"webred:P1");
+            assert_eq!(target(1).value,Some(votes>=2));
+            assert_eq!(target(1).gold.is_some(),votes>=2);
+            assert_eq!(target(2).value,None,"another possibly true label was never rated");
+            assert_eq!(target(2).gold,None);
+            assert_eq!(fact_target(&record,&config,"webred",1,Some((14,18)),Some((1,4)),None).value,None);
+        }
+    }
+
+    #[test]
+    fn partial_source_colabels_stay_unknown_and_omitted_gold_never_creates_negatives_cpu() {
+        for source in ["webred","redfm","sredfm","klue","redocred"] {
+            let (mut record,mut config)=webred_fixture(3);
+            record.source=source.into();
+            config.ontology.labels[1]=format!("{source}:P1");
+            config.ontology.labels[2]=format!("{source}:P2");
+            config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+            record.relations[0].label=config.ontology.labels[1].clone();
+            let target=|record:&Record,label,omitted:Option<&BTreeSet<GoldTriple>>|
+                fact_target(record,&config,source,label,Some((1,4)),Some((14,18)),omitted);
+            assert_eq!(target(&record,1,None).value,Some(true));
+            assert_eq!(target(&record,2,None).value,
+                matches!(source,"klue"|"redocred").then_some(false),"{source}");
+            let omitted=BTreeSet::from([GoldTriple{subject:0,object:1,label:1}]);
+            assert_eq!(target(&record,1,Some(&omitted)).value,None,"{source}");
+            assert_eq!(target(&record,2,Some(&omitted)).value,None,"{source}");
+            if matches!(source,"redfm"|"sredfm"|"redocred") {
+                let mut other=record.relations[0].clone();other.label=config.ontology.labels[2].clone();
+                record.relations.push(other);
+                assert_eq!(target(&record,2,Some(&omitted)).value,Some(true),"{source}");
+            }
+        }
     }
 
     #[test]

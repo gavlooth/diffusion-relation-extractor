@@ -296,11 +296,11 @@ fn product(left:LogValue<3>,right:Tensor<3>,potential:Tensor<3>,local_maximum:Te
 
 /// Split local normalizer. The small residual carries the full denominator
 /// adjoint; the large coordinate is detached and never prematurely subtracted.
-pub(crate) fn local_normalizer(potential:Tensor<3>,table:Tensor<3>)->(Tensor<3>,Tensor<3>,Tensor<3>) {
+pub(crate) fn local_normalizer(potential:LogValue<3>,table:Tensor<3>)->(Tensor<3>,Tensor<3>,Tensor<3>) {
     let autodiff=potential.device().is_autodiff();
     let restore=|value:Tensor<3>|if autodiff{value.autodiff()}else{value};
-    let unused=potential.clone().detach();
-    let (total,maximum,stats)=product(LogValue::from_tensor(potential),table,unused.clone(),unused,false);
+    let unused=potential.high.clone().detach();
+    let (total,maximum,stats)=product(potential,table,unused.clone(),unused,false);
     let [batch,queries,states,_]=stats.dims();
     // Values returned as forward statistics have no adjoint. Their slices,
     // masks and log belong on the inner backend, not on an unreachable tape.

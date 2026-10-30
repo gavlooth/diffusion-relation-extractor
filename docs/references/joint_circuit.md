@@ -14,6 +14,8 @@ New tuple-input and document-coupling residual outputs initialize at zero. Disti
 
 A retained tuple list produces strictly positive likelihoods `0.05 + 0.95 * min(1,p/max p)`. It never creates hard support or a candidate inventory. EMPTY affects only the relation leaf. Hard supplied observations and unknown schema labels remain separate masks.
 
+Value evidence remains separate from the immutable neural logits and the unweighted leaf normalizers. Its addition uses compensated log coordinates before reducing weighted leaf masses, so a common neural offset of `1e8` cannot erase a small likelihood difference such as `[0,-3]`. Learned/neural energies are not independently centred: their large opposing terms must cancel on the actual legal support first. Relation and endpoint draws, branch backward messages, and supplied-span option masses retain both coordinates until categorical normalization; the same indexed uniforms therefore select the same values after removing a common score offset.
+
 For a weighted byte coordinate, each token leaf receives the conditional byte likelihood expectation. Bytes are then drawn from the original conditional byte distribution times that likelihood, normalized by its same expectation. Sparse selected token/byte rows are processed in bounded tiles; the implementation does not construct token × byte × state grids.
 
 ## Events and likelihood

@@ -397,14 +397,36 @@ The replacement comparison uses the same production ten-round rollout on a
 small model: B1/T11/Q32, hidden64, K8, Z16, M16, two labels, frozen cached source.
 It includes backward and a materialized global gradient norm, but no encoder
 forward or optimizer step. Both arms use two warmups and three measured runs.
-CPU CubeCL/LLVM Fusion execution passed on baseline `32e5c86e` and optimized
-`055c9f3e`: 882,848 initial parameter values, 252,456 final gradient values,
-all losses, and 1,550 round-metric values matched exactly. Loss was
-39.22658920288086 and gradient norm 114.72105690952075 in every run.
+Initial local execution passed on baseline `32e5c86e` and optimized `055c9f3e`:
+882,848 initial parameter values, 252,456 final gradient values, all losses,
+and 1,550 round-metric values matched exactly. Loss was 39.22658920288086 and
+gradient norm 114.72105690952075 in every run. The harness initially labeled
+these results CPU, but called `gpu_device()`, which explicitly selects Vulkan
+in this build and ignores `BURN_DEVICE=cpu`. Those CPU labels are invalid.
+The corrected harness selects NdArray explicitly for CPU, asserts the actual
+device type for both arms, and records runtime device identity.
 
-This is correctness evidence, not production throughput evidence. Initial JIT
-cost differed substantially between arms; CPU wall times do not predict GB10
+This is parity evidence, not production throughput evidence. Initial JIT
+cost differed substantially between arms; local wall times do not predict GB10
 performance or costs at K64/Q2048. A matched small-model CUDA comparison is
 still required before reporting GPU speed. Its result will not establish a
 complete production update time, memory fit, or model quality.
+
+
+### Separate source-review corrections
+
+Subsequent fixes are not part of the pinned `055c9f3e` speed comparison:
+
+- Feedback still checks all M16 draws for validity, but only canonicalizes
+  endpoints for the first valid draw. Subject/object alias lists for that
+  chosen fact are each computed once when assembling its probability event.
+- Training creates SameEntity pairs only for mentions with known entity IDs
+  and duplicate pairs only for facts with known gold identities. The previous
+  heads already discarded the other pairs; filtering before host features
+  avoids work without turning unknown predictions into negative targets.
+- Source-specific label judgement and compensated evidence/sampling fixes
+  are documented in the source-data and joint-circuit references. Six focused
+  cases failed against the original implementation and passed after correction;
+  twelve additional related preservation cases passed. These checks do not
+  establish CUDA performance or extraction quality.
 

@@ -68,7 +68,9 @@ fn relaxed(example:&ProductionExample,extraction:&Extraction,config:&RelationExt
             entity.mentions.iter().any(|mention|matches(text,(mention.start,mention.end),span,rule)))
             .map(|(index,_)|index).collect::<Vec<_>>());
         for &subject in &mapped[0]{for &object in &mapped[1]{
-            if rated.contains(&(subject,object)){predicted.insert((subject,object,label));}
+            if rated.contains(&(subject,object))&&example.record.relation_judgement(subject,object,&slot.predicate_id).is_some(){
+                predicted.insert((subject,object,label));
+            }
         }}
     }
     let tp=predicted.intersection(&gold).count() as u64;

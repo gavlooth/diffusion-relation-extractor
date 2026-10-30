@@ -197,3 +197,161 @@ fn signed_strength_bounds_mixed_slots_fp64_cavity_and_sampler_cpu(){
         close(raw_a,raw_b,3e-6);
     }
 }
+
+fn binary_leaf_call(neural: [[f64; 2]; 5], learned: [f64; 5], device: &Device)
+    -> (JointCircuit, CircuitCall, Inputs) {
+    let mut model=JointCircuitConfig::new(2,2).with_states(1).init(device);
+    model.relation_table=Param::from_tensor(tensor(&[learned[0];2],[2,1],device));
+    for (field,endpoint) in model.endpoints.iter_mut().enumerate() {
+        endpoint.weight=Param::from_tensor(tensor(&[learned[field+1];2],[2,1],device));
+    }
+    let plan=SlotPlan::queries(&DocumentLayout::packed(vec![vec![2]],2),&[vec![1]]).unwrap();
+    let context=SourcePointerContext::new(&plan,tensor(&[1.0,0.0,0.0,1.0],[1,2,2],device),
+        &[SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],
+        tensor(&[0.0;2],[2],device)).unwrap();
+    let inputs=Inputs {
+        hidden:tensor(&[0.0;2],[1,1,2],device),
+        relation:tensor(&neural[0],[1,1,2],device),
+        tokens:std::array::from_fn(|field|tensor(&[neural[field+1][0],neural[field+1][1],f64::NEG_INFINITY],[1,1,3],device)),
+    };
+    let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,
+        &model.endpoint_tables(&context),&Tensor::ones([1,1],device),&CircuitEvidence::empty(1,1,device));
+    (model,call,inputs)
+}
+
+fn binary_document(call: &CircuitCall, device: &Device) -> SharedRootCircuit {
+    call.with_document_root(Tensor::zeros([1,1,1],device),Tensor::zeros([1,1,1,1],device))
+}
+
+#[test]
+fn shared_root_large_neural_offset_soft_evidence_probability_nll_gradients_cpu() {
+    let device=Device::ndarray().autodiff();
+    let first=1.0/(1.0+(-3.0f64).exp());
+    let second=1.0-first;
+    for field in 0..5 {for offset in [0.0,1.0e8] {for repeated in [false,true] {
+        let mut neural=[[0.0;2];5];neural[field]=[offset;2];
+        let (model,call,inputs)=binary_leaf_call(neural,[0.0;5],&device);
+        let weights=tensor(if field==0 {&[0.0,-3.0]} else {&[0.0,-3.0,0.0]},
+            [1,1,if field==0 {2}else{3}],&device);
+        let factors=std::array::from_fn(|index|(index==field).then(||weights.clone()));
+        let root=if repeated {
+            let half=std::array::from_fn(|index|factors[index].as_ref().map(|value|value.clone()*0.5));
+            binary_document(&call,&device).weighted(&half,0).weighted(&half,0)
+        }else{binary_document(&call,&device).weighted(&factors,0)};
+        let conditioning=if field==0 {CircuitEvidence::empty(1,1,&device)}
+            else{evidence([1,0,0,0,0],[true,false,false,false,false],&device)};
+        let prepared=root.prepared(&conditioning);
+        let (relation,tokens)=prepared.conditional_log_marginals(false);
+        let actual=if field==0 {host(&relation)}else{host(&tokens[field-1])};
+        close(actual[0].exp(),first,2e-6);close(actual[1].exp(),second,2e-6);
+        if field>0 {assert_eq!(actual[2],f64::NEG_INFINITY);}
+        let mass=(1.0+(-3.0f64).exp())/if field==0 {2.0}else{4.0};
+        close(host(&prepared.log_evidence())[0],mass.ln(),2e-6);
+        let mut values=[0i64;5];values[field]=1;
+        let known=(0..5).map(|index|index==field).collect();
+        let gold=JointGoldEvents::from_host(vec![0],values.to_vec(),vec![0],known,1,&device);
+        let loss=prepared.event_nll(&gold);
+        close(host(&loss)[0],-second.ln(),2e-6);
+        close(host(&prepared.joint_event_nll(&gold))[0],-second.ln(),2e-6);
+        // The local prepared-event path selects value evidence independently
+        // from neural terms, just like the document event path.
+        close(host(&root.call.joint_event_nll(&gold,&conditioning))[0],-second.ln(),2e-6);
+        if field>0 {
+            values[0]=1;
+            let complete=JointGoldEvents::from_host(vec![0],values.to_vec(),vec![0],vec![true;5],1,&device);
+            close(host(&prepared.event_nll(&complete))[0],-second.ln()+3.0*2.0f64.ln(),2e-6);
+        }
+        let gradients=loss.sum().backward();
+        let neural=if field==0 {&inputs.relation}else{&inputs.tokens[field-1]};
+        for input in [&weights,neural] {
+            let actual=host(&input.grad(&gradients).unwrap());
+            close(actual[0],first,3e-6);close(actual[1],-first,3e-6);
+            if field>0 {close(actual[2],0.0,3e-6);}
+        }
+        let table=if field==0 {model.relation_table.val()}else{model.endpoints[field-1].weight.val()};
+        let actual=host(&table.grad(&gradients).unwrap());
+        close(actual[0],first,3e-6);close(actual[1],-first,3e-6);
+    }}}
+}
+
+#[test]
+fn shared_root_large_table_offset_fixed_uniform_relation_endpoints_cpu() {
+    let device=Device::ndarray().autodiff();
+    let neural=[[4.0f64.ln(),0.0];5];
+    for supplied in [false,true] {for relation in [None,Some(0),Some(1)] {
+        // A neutral endpoint likelihood selects the separate EMPTY/positive
+        // sampler even though it does not change the distribution.
+        let mut draws=Vec::new();
+        for offset in [0.0,1.0e8] {
+            let (_,call,_)=binary_leaf_call(neural,[offset;5],&device);
+            let factors=[None,Some(Tensor::zeros([1,1,3],&device)),None,None,None];
+            let mut root=binary_document(&call,&device).weighted(&factors,0);
+            if supplied {
+                root=root.with_supplied_spans(Some(SuppliedSpans {
+                    spans:vec![vec![supplied_inventory()]],no_relation:0,
+                    role_log_factors:std::array::from_fn(|_|Tensor::zeros([1,1,2],&device)),
+                }));
+            }
+            let conditioning=match relation {
+                Some(value)=>evidence([value,0,0,0,0],[true,false,false,false,false],&device),
+                None=>CircuitEvidence::empty(1,1,&device),
+            };
+            let draw=root.prepared(&conditioning).sample_stratified(&tensor(&[0.37],[1,1],&device),
+                &tensor(&[0.7;5],[1,1,5],&device),1);
+            assert_eq!(draw.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![true]);
+            let values=host_int(&draw.values);
+            assert_eq!(values,vec![relation.unwrap_or(0) as i64,0,0,0,0]);
+            draws.push(values);
+        }
+        assert_eq!(draws[0],draws[1]);
+    }}
+}
+
+#[test]
+fn shared_root_supplied_span_large_factor_offset_fixed_uniform_cpu() {
+    let device=Device::ndarray().autodiff();
+    let neural=[[0.0;2],[4.0f64.ln(),0.0],[0.0;2],[4.0f64.ln(),0.0],[0.0;2]];
+    let mut draws=Vec::new();
+    for offset in [0.0,1.0e8] {
+        let (_,call,_)=binary_leaf_call(neural,[0.0;5],&device);
+        let root=binary_document(&call,&device).with_supplied_spans(Some(SuppliedSpans {
+            spans:vec![vec![supplied_inventory()]],no_relation:0,
+            role_log_factors:std::array::from_fn(|_|tensor(&[offset;2],[1,1,2],&device)),
+        }));
+        let conditioning=evidence([1,0,0,0,0],[true,false,false,false,false],&device);
+        let draw=root.prepared(&conditioning).sample_stratified(&tensor(&[0.37],[1,1],&device),
+            &tensor(&[0.7;5],[1,1,5],&device),1);
+        assert_eq!(draw.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![true]);
+        let indices=host_int(&draw.supplied_span_indices.unwrap());
+        assert_eq!(indices,vec![0,0]);
+        let values=host_int(&draw.values);assert_eq!(values,vec![1,0,0,0,0]);
+        draws.push((values,indices));
+    }
+    assert_eq!(draws[0],draws[1]);
+}
+
+#[test]
+fn shared_root_supplied_span_backward_offset_fixed_uniform_relation_cpu() {
+    let device=Device::ndarray().autodiff();
+    // Two diagonal spans have mass 1/2 per role. The positive branch has
+    // mass exp(-offset)/4 and EMPTY has mass exp(-offset): odds stay 4:1.
+    for uniform in [0.7,0.9] {
+        let mut draws=Vec::new();
+        for offset in [0.0,1.0e8] {
+            let mut neural=[[0.0;2];5];neural[0]=[-offset,0.0];
+            let (_,call,_)=binary_leaf_call(neural,[0.0;5],&device);
+            let root=binary_document(&call,&device).with_supplied_spans(Some(SuppliedSpans {
+                spans:vec![vec![supplied_inventory()]],no_relation:0,
+                role_log_factors:[tensor(&[-offset;2],[1,1,2],&device),Tensor::zeros([1,1,2],&device)],
+            }));
+            let prepared=root.prepared(&CircuitEvidence::empty(1,1,&device));
+            let draw=prepared.sample_stratified(&tensor(&[0.37],[1,1],&device),
+                &tensor(&[uniform,0.3,0.4,0.3,0.4],[1,1,5],&device),1);
+            assert_eq!(draw.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![true]);
+            let values=host_int(&draw.values);
+            assert_eq!(values[0],if uniform<0.8 {0}else{1});
+            draws.push((values,host_int(&draw.supplied_span_indices.unwrap())));
+        }
+        assert_eq!(draws[0],draws[1]);
+    }
+}
