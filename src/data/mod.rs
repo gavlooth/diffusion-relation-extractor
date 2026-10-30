@@ -61,6 +61,22 @@ fn relation(subject: usize, object: usize, label: String) -> Relation {
     Relation { subject, object, label, evidence: vec![], evidence_granularity: None, metadata: Value::Null }
 }
 impl Record {
+    /// Judge one directed positive assertion, not every label on an annotated pair.
+    /// WebRED stores the already-namespaced rated predicate in `candidate_label`.
+    pub(crate) fn relation_judgement(&self, subject: usize, object: usize, label: &str) -> Option<bool> {
+        let mut negative = self.source == "redocred";
+        for relation in self.relations.iter().filter(|relation| relation.subject == subject && relation.object == object) {
+            if label != "NO_RELATION" && relation.label == label { return Some(true); }
+            negative |= match self.source.as_str() {
+                "klue" => true,
+                "webred" => relation.label == "NO_RELATION"
+                    && relation.metadata.get("candidate_label").and_then(Value::as_str) == Some(label),
+                _ => false,
+            };
+        }
+        negative.then_some(false)
+    }
+
     /// Check all offsets and entity references against the authoritative source.
     pub fn validate(&self) -> Result<()> {
         for (i, entity) in self.entities.iter().enumerate() {

@@ -196,7 +196,9 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
         let mut scored=false;
         for &s in subjects.iter(){for &o in objects.iter(){
             endpoints.insert((s,o));
-            if rated.contains(&(s,o)){scored=true;if slot.emitted&&label!=nr{predicted.insert((s,o,label));}}
+            if rated.contains(&(s,o))&&example.record.relation_judgement(s,o,&slot.predicate_id).is_some(){
+                scored=true;if slot.emitted&&label!=nr{predicted.insert((s,o,label));}
+            }
         }}
         if slot.emitted&&label!=nr{c.emitted_positive_slots+=1;if !scored{c.unscored_positive_slots+=1;}}
     }
@@ -228,7 +230,11 @@ pub(super) fn round_counts(example:&ProductionExample,extraction:&Extraction,con
             let label=labels[fact.predicate_id.as_str()];if label==nr{continue;}
             let subjects=exact_entity_matches(&example.record,std::iter::once((subject.start(),subject.end())));
             let objects=exact_entity_matches(&example.record,std::iter::once((object.start(),object.end())));
-            for &subject in &subjects{for &object in &objects{if rated.contains(&(subject,object)){predicted.insert((subject,object,label));}}}
+            for &subject in &subjects{for &object in &objects{
+                if rated.contains(&(subject,object))&&example.record.relation_judgement(subject,object,&fact.predicate_id).is_some(){
+                    predicted.insert((subject,object,label));
+                }
+            }}
         }
         [predicted.intersection(&gold).count() as u64,predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64]
     }).collect()
@@ -424,6 +430,89 @@ pub fn write_report(path:&Path,report:&Value)->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn rated_fixture(source:&str,votes:usize)->(ProductionExample,Extraction,crate::RelationExtractorConfig){
+        use crate::{OntologyConfig,TextConfig,RelationExtractorConfig,fixture_tokenizer_config};
+        use crate::extract::{SlotReport,OutputDiagnostics,RoundReadout,RoundFact};
+        use dre_text::{ByteSpan,EntityOutput,ExtractionOutput,SentencePieceTokenizer};
+        let (tokenizer,_)=SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
+        let config=RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("fixture.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
+            OntologyConfig::new(vec!["NO_RELATION".into(),format!("{source}:P3373"),format!("{source}:P1038")],"NO_RELATION".into()));
+        let mut record=crate::data::convert(&json!({
+            "id":"tiny","sentence":"SUBJ{Alice} met OBJ{Bob}, her brother.","relation_id":"P3373",
+            "num_pos_raters":votes,"num_raters":3,
+        }),"webred","en","validation",&Default::default()).unwrap();
+        record.source=source.into();
+        if votes>=2{record.relations[0].label=config.ontology.labels[1].clone();}
+        let labels=config.ontology.labels.iter().cloned().enumerate().map(|(i,label)|(label,i)).collect();
+        let example=crate::train::production_data::prepare_example(record,&tokenizer,&labels,4096).unwrap().unwrap();
+        let spans=[ByteSpan::new(0,5).unwrap(),ByteSpan::new(10,13).unwrap()];
+        let entities=spans.iter().enumerate().map(|(i,&span)|EntityOutput{
+            id:format!("e{i}"),span,mentions:None,confidence:None,raw_score:None,
+        }).collect();
+        let slots:Vec<_>=[(0,1,1),(0,1,2),(1,0,1)].into_iter().map(|(s,o,label)|SlotReport{
+            subject_entity_id:format!("e{s}"),object_entity_id:format!("e{o}"),
+            subject_span:spans[s],object_span:spans[o],predicate_id:config.ontology.labels[label].clone(),
+            emitted:true,fact_probability:0.9,duplicate_representative:None,hard_constraint_repair:false,
+            raw_score:0.5,distribution:vec![0.1,0.8,0.1],byte_offsets:[0;4],
+        }).collect();
+        let round=RoundReadout{round:1,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|RoundFact{
+            query,subject_span:Some(slot.subject_span),object_span:Some(slot.object_span),
+            predicate_id:slot.predicate_id.clone(),emitted:true,
+        }).collect()};
+        let extraction=Extraction{
+            output:ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
+                entities,relations:Vec::new(),constraints:Vec::new()},
+            step_checks:Vec::new(),slots,input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
+            average_refinement_steps:1.0,slot_steps:Vec::new(),
+            output_diagnostics:OutputDiagnostics{queries:3,..Default::default()},diagnostics:None,
+            refinement:Default::default(),round_readouts:vec![round],terminal_fact_probabilities:Vec::new(),
+        };
+        (example,extraction,config)
+    }
+
+    fn assert_rated_scores(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig,
+        expected:[u64;3],unscored:u64){
+        let counts=score(example,extraction,config,false);
+        assert_eq!([counts.tp,counts.fp,counts.fn_],expected);
+        assert_eq!((counts.emitted_positive_slots,counts.unscored_positive_slots),(3,unscored));
+        assert_eq!(extraction_counts(example,extraction,config),expected);
+        assert_eq!(round_counts(example,extraction,config),vec![expected]);
+        let mut provided=extraction.clone();provided.mode=ExtractionMode::ProvidedEntities;
+        assert_eq!(extraction_counts(example,&provided,config),expected);
+        let (variants,_)=super::super::boundaries::diagnostics(example,extraction,config);
+        for counts in variants.values(){assert_eq!([counts.tp,counts.fp,counts.fn_],expected);}
+        let raw=super::super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction.clone(),config);
+        assert_eq!(raw.raw_counts,expected);
+        assert_eq!(raw.unscored_slots,unscored);
+    }
+
+    #[test]
+    fn webred_final_round_and_diagnostic_scores_judge_only_the_converted_candidate_cpu(){
+        for votes in [0,1,2,3]{
+            let (example,mut extraction,config)=rated_fixture("webred",votes);
+            assert_eq!(example.record.relations[0].metadata["candidate_label"],"webred:P3373");
+            assert_rated_scores(&example,&extraction,&config,if votes>=2{[1,0,0]}else{[0,1,0]},2);
+            // Both sibling and relative fit the text, but only the sibling assertion was rated.
+            extraction.slots[0].emitted=false;extraction.round_readouts[0].facts[0].emitted=false;
+            let expected=[0,0,u64::from(votes>=2)];
+            assert_eq!(extraction_counts(&example,&extraction,&config),expected);
+            assert_eq!(round_counts(&example,&extraction,&config),vec![expected]);
+        }
+    }
+
+    #[test]
+    fn source_label_scores_preserve_partial_silver_klue_and_exhaustive_redocred_cpu(){
+        for (source,expected,unscored) in [
+            ("redfm",[1,0,0],2),("sredfm",[1,0,0],2),("klue",[1,1,0],1),("redocred",[1,2,0],0),
+        ]{
+            let (example,extraction,config)=rated_fixture(source,3);
+            assert_rated_scores(&example,&extraction,&config,expected,unscored);
+        }
+        let (example,extraction,config)=rated_fixture("klue",0);
+        assert_rated_scores(&example,&extraction,&config,[0,2,0],1);
+    }
+
     fn round_document(id:&str,counts:Counts,round_counts:Vec<[u64;3]>)->DocumentScore{
         DocumentScore{id:id.into(),source:"s".into(),language:"en".into(),record_sha256:id.into(),
             counts,seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts,
@@ -593,6 +682,8 @@ mod tests {
         aliased.entities.push(aliased.entities[1].clone());
         let mut alias_gold=aliased.gold[0].clone();alias_gold.object=2;
         aliased.gold.push(alias_gold);aliased.candidate_pairs.push((0,2));
+        let mut alias_relation=aliased.record.relations[0].clone();alias_relation.object=2;
+        aliased.record.relations.push(alias_relation);
         extraction.output.entities[0].id="e0".into();
         extraction.output.entities[1].id="e1".into();
         extraction.output.entities[1].span=ByteSpan::new(9,12).unwrap();

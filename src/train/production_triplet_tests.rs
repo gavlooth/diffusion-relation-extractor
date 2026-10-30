@@ -572,18 +572,24 @@ fn actual_production_rollout_trains_four_source_priors_with_frozen_encoder_cpu()
 
 #[test]
 fn partial_source_rated_negative_excludes_only_exact_tuple_and_unrated_remains_unknown_cpu(){
-    let device=Device::ndarray();let (mut example,config)=super::super::exp004_tests::example();
-    example.record.source="webred".into();
+    let device=Device::ndarray();let (mut example,mut config)=super::super::exp004_tests::example();
+    device.seed(5031);
+    example.record.source="webred".into();example.output_schema="webred".into();
+    config.ontology.labels[1]="webred:P1".into();
+    config.ontology.labels.push("webred:P2".into());
+    config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+    example.record.relations[0].label="webred:P1".into();
+    example.record.relations[0].metadata=serde_json::json!({"candidate_label":"webred:P1"});
     let tokens=example.tokenized.len();let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
     let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-        .with_graph_hidden(4).with_labels(2).with_circuit_states(2).with_slot_chunk(2).init(&device);
+        .with_graph_hidden(4).with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(&device);
     let source=Tensor::<3>::full([1,tokens,4],0.2,&device);
     let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
     let context=SourcePointerContext::new(&plan,source.clone(),&[SourcePointerDocument{row:0,document:0,first_token:0,
         text:&example.record.text,token_offsets:&offsets}],head.pointer_head.none.val()).unwrap();
     let cache=head.prepare(source.clone(),source,&layout);
-    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
     let mut state=head.initial_state(&plan,0);
     let subject=example.record.entities[1].mentions[0].clone();let object=example.record.entities[0].mentions[0].clone();
     let alternatives=raw_alternatives(&context,(subject.start,subject.end),(object.start,object.end),1);
@@ -603,6 +609,11 @@ fn partial_source_rated_negative_excludes_only_exact_tuple_and_unrated_remains_u
     let expected=host(tuple_complement_nll(round.raw_event_nll(&event.tensors(&device),&event.bytes)))[0]*ROUND_WEIGHT as f32;
     assert!(actual.is_finite()&&actual>0.0);assert!((actual-expected).abs()<1e-5*expected+1e-12);
     assert_eq!(host(loss(&[example.clone()],1))[0],0.0,"matched positives do not acquire a second negative target");
+    let mut other=state.clone();
+    other.chosen[1].as_mut().unwrap().value=TripletValue::Fact{
+        subject:RawSpan{start:subject.start,end:subject.end},relation:2,object:RawSpan{start:object.start,end:object.end}};
+    assert_eq!(host(partial_negative_tuple_loss(&round,&other,&context,&documents,&[vec![0]],&[1],
+        &[example.clone()],&config,2,1))[0],0.0,"a rated negative for P1 does not supervise P2");
     example.record.source="redocred".into();
     assert_eq!(host(loss(&[example],0))[0],0.0,"exhaustive EMPTY targets are already in the document event");
 }
