@@ -129,7 +129,13 @@ fn shared_span_dual_mode_validation_keeps_proposed_selection_cpu(){
     assert_eq!(proposed["status"],"complete");assert_eq!(proposed["documents_evaluated"],1);
     assert_eq!(proposed["documents_skipped"],0);assert_eq!(proposed["failures"],serde_json::json!([]));
     assert_eq!(proposed["per_round"].as_array().unwrap().len(),10);
-    assert_eq!(proposed["refinement"]["executed_round_sum"],2560);
+    assert_eq!(proposed["refinement"]["slots"],256);
+    assert_eq!(proposed["refinement"]["mean_executed_rounds"],10.0);
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let error=crate::eval::production_validation::extraction_validation(&model,&config,&[example],
+        tokenizer,ExtractionMode::ProvidedEntities,&device).unwrap_err();
+    assert!(error.contains("selected provided_entities evaluation is incomplete"));
+    assert!(error.contains("provided mention belongs to multiple clusters"));
 }
 
 #[test]
