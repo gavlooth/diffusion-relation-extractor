@@ -224,3 +224,53 @@ Memory derivation is an **estimate conditioned on comparable byte/alias inventor
 - A token budget6144 was rejected: B2/T3072/Q2048 or B4/T1536/Q2048 obeys both6144/8192 budgets but has **4×** reference BTQ, yielding63.485538304GB plus27GB reserve—over80GB. Considering only a B1/T4096/Q2048 singleton would miss that counterexample.
 
 Byte classes are selected from raw token widths, not fixed32; full event/alias score banks also remain data-dependent beyond an individual2048-row work tile. Terminal same-entity/duplicate features can grow with within-document mention/fact pairs, approximately quadratically in document query count; pair tiling bounds one work tile, not all logits/MLP autodiff ancestry retained until backward. These terms are not bounded by scaling BTQ alone. Consequently the runtime allocator budget, reserve and durable refusal/replay remain authoritative. The new plan measures these workloads and actual peaks rather than treating the rectangle proxy as admission evidence. Fewer microbatches remove repeated round/graph setup, but do not remove required per-token/per-query arithmetic; six versus24 is **not a predicted4× training speedup**.
+
+### Removing first-round matching setup waste
+
+Two unchanged-output redundancies are removed; matching, all gold alternatives and the Hungarian assignment remain:
+
+1. **Canonicalize target aliases once, not once per candidate slot.** Previously each target×query `RawEvents::push` rebuilt the same ordered token-tuple `BTreeMap` and byte-alias `BTreeSet`. Matching now canonicalizes each target once and copies the already-canonical rows in the same target/query order. For a document with Q candidate slots, ordered-set construction falls from Q times per target to one. The necessary G candidate groups and A alternative rows are unchanged; no alias is clipped or discarded.
+2. **Use host-known complete-event indices directly.** Matching supplies complete positive token tuples. The circuit already validates their host coordinates. For this fully-known path, unknown/outside masks are identically false and the unused-field mask is exactly the existing missing-query mask. It now builds flat potential/table indices from those validated host coordinates instead of constructing generic value/unknown/outside tensors and gathering them repeatedly per field/tile. Conditioning compatibility, missing queries, original compensated FP operations, union/reduction order, invalid-event behavior, partial-event fallback and wide-index handling remain. The transition work, full `[A,K]` score bank and required circuit mathematics are not claimed eliminated.
+
+These changes reduce provable host construction and tiny index/mask work. Their CUDA latency benefit is **not yet measured**; neither one proves the historical14-second duration consisted entirely of this removable work.
+
+Exact U64 workload counters now use the existing phase sink as `kind:"phase_counts"` records, without new tensor downloads or device resolution:
+
+- `round.matching_workload`: documents, targets, groups, alternatives, byte aliases, canonicalizations before/after.
+- `circuit.event_workload.direct`: groups, alternatives, distinct owners, row limit, tiles, scored rows, states and complete-target fast-path flag.
+- `circuit.event_workload.rank`: groups, alternatives, distinct owners, row limit, tiles, scored rows and states.
+
+The next window can correlate matching/event wall time with these counts and route rather than guessing event sizes from padded B/T/Q. Existing readback counters and optional default-off synchronization are unchanged.
+
+### Combined signed-strength candidate
+
+The packing/matching change is integrated on top of signed-strength revision `e20e603e4bb7707fe3c37ea6e7637b6b87eacf69`. That separately directed model change uses **`s=6*softsign(z−1)+3`**, SiLU strength networks with zero-initialized outputs, and38 fresh import tensors; it removes the scalar arm and `contextual_feedback` option. The new packing options also omit that retired option. Packing/matching equivalence is distinct from this intentional model update: subsequent GPU results compare a **combined candidate** against historical `bbf0e799`, so a measured change cannot be attributed exclusively to packing.
+
+### Combined CPU verification and next measurement
+
+The signed-strength parent and packing/matching changes were combined before compilation. One consolidated compile batch succeeded with:
+
+```sh
+CARGO_TARGET_DIR=/home/heefoo/build-targets/diffusion-relation-extractor \
+CARGO_BUILD_JOBS=2 cargo test --locked --no-run --lib --bin prod_train \
+  --test integration -p diffusion-relation-extractor -p dre-relations \
+  -p dre-core --message-format=short
+```
+
+The first command named nonexistent `production_data`/`production_packing` targets and was rejected before compilation; this repository declares one named `integration` target, used by the corrected command. No parallel build was started.
+
+**83 distinct, enumerated, exact CPU tests passed; zero failures:** 47 relations,29 root library,3 core,1 CLI and3 selected integration cases. This includes all previous49 tests (the signed-strength metric oracle is intentionally renamed from four downloads to three), **all19 signed-strength tests**, the six new packing budget cases, strict schema/resume identity, allocation-refusal replay/normalization/RNG preservation, matching canonical rows, complete-event fast-path values/all adjoints and integer workload telemetry. Overlapping selections ran once.
+
+- Canonical matching rows, byte-alias sets and their ordering compare exactly with per-query canonicalization.
+- Fully known host-index events run on actual CPU CubeCL/LLVM Fusion against the retained rank reference: plain/weighted/supplied modes, row limits1/3/8/2048, repeated owners/aliases, conditioning clashes, impossible groups and physically missing queries. Finite values and every available parameter/input adjoint agree within3e-6, the established compensated rank-vs-tiled FP32 tolerance; impossible values, gradient presence and clamp counts agree exactly. Invalid-coordinate and wrong-packed-document panic contracts also passed.
+- All three complete CUDA-admission bodies ran through their actual CPU Fusion execution path, retaining categorical sparse/empty/liveness coverage and executed custom-IR checks.
+- The188×length44 packing replay uses at most six physical microbatches with complete, untruncated inventories; padding-only token/query limits, native4096-token singleton and the rejected6144-budget counterexample passed. Durable refusal replay preserves the same documents, normalized gradients and keyed seeds.
+- Exact U64 counters beyond FP32/FP64 integer precision require no device resolution or extra host readbacks.
+
+Exact selectors, outputs, backend choices, elapsed CPU-test times and build provenance are retained in **`local://triplet-packing-cpu-results.json`**; measured raw-trace attribution and conditional memory arithmetic are in **`local://triplet-packing-analysis.json`**. These are targeted tests, not a full suite or full-model CPU training run.
+
+The next separately authorized measurement uses [the six-update packing plan](triplet_packing_gpu_plan.md), fresh `/home/christos/dre-scratch/triplet-runs/packing-20261030/` output, and the combined candidate. The complete stop-to-active bound is30minutes, with triplet work ended by minute24 and six minutes reserved for guarded v10 restart. Byte and categorical admissions precede shared-root admission and six real saved updates; old timing/speedup claims are not substituted for observed completion.
+
+The operational plan was also checked CPU-side: assembled remote shell blocks pass `bash -n`, the observer and eight embedded Bun snippets parse, **eight checkpoint-observation fixtures** cover stable clocks, directory exchanges, exchange-time missing files and stable corruption, and **five cleanup-trap fixtures** verify one callback on success/failure/termination and refusal propagation. Those fixtures use controlled file responses/cleanup callbacks; they do not run any service/GPU command or prove a live restart. Evidence is `local://triplet-packing-plan-tests.json`. Archived native step4, optimizer clock4, finite metric steps1–4 and the manifest's `files:[{file,sha256}]` schema were checked against the real saved train-rate output. The plan hashes only the final stopped triplet bundle, avoiding a race across live `latest` directory exchanges.
+
+For analysis, circuit workload records are attributed to matching by the enclosing `round.matching` time interval, not merely round1 context. `byte_aliases` means deduplicated coherent byte alternatives replicated across candidate groups, not globally unique byte points. Zero-group event calls return without a circuit-workload row; matching still emits its zero-group counter row.
