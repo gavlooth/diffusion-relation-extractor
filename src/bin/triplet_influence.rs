@@ -11,14 +11,18 @@ use dre_text::SourceText;
 
 fn run(args:&[String])->Result<bool,String> {
     let mut bundle=None;let mut input=None;let mut schema=None;let mut floor=MINIMUM_INFLUENCE;let mut source_slot=None;
+    let mut intervention_strength=None;
     if args.len()%2!=0{return Err("every option needs a value".into());}
     for pair in args.chunks_exact(2) {match pair[0].as_str(){
         "--bundle"=>bundle=Some(PathBuf::from(&pair[1])),"--input"=>input=Some(PathBuf::from(&pair[1])),
         "--schema"=>schema=Some(pair[1].clone()),"--floor"=>floor=pair[1].parse::<f64>().map_err(|e|e.to_string())?,
         "--source-slot"=>source_slot=Some(pair[1].parse::<usize>().map_err(|e|e.to_string())?),
+        "--strength-nats"=>intervention_strength=Some(pair[1].parse::<f32>().map_err(|e|e.to_string())?),
         flag=>return Err(format!("unknown option {flag}")),
     }}
     if !floor.is_finite()||floor<MINIMUM_INFLUENCE{return Err(format!("predeclared floor must be at least {MINIMUM_INFLUENCE}"));}
+    let intervention_strength=intervention_strength.ok_or("--strength-nats is required")?;
+    if !intervention_strength.is_finite()||intervention_strength<=0.0{return Err("--strength-nats must be finite and positive".into());}
     let input=input.ok_or("--input is required")?;
     let source_id=input.file_stem().and_then(|s|s.to_str()).unwrap_or("stdin");
     let raw=std::fs::read(&input).map_err(|e|e.to_string())?;
@@ -59,8 +63,8 @@ fn run(args:&[String])->Result<bool,String> {
     let target=(0..tokens).filter(|&token|logs[begin+token].is_finite())
         .max_by(|&a,&b|logs[begin+a].total_cmp(&logs[begin+b])).ok_or("no source-valid intervention token")?;
     let mut weights=vec![0.0f32;queries*(tokens+1)];
-    let strength=round.feedback_strengths.clone().inner().to_data().try_to_vec_as::<f32>().map_err(|e|format!("{e:?}"))?[source_slot*9+1];
-    let penalty=-strength;
+    let model_feedback_strength=round.feedback_strengths.clone().inner().to_data().try_to_vec_as::<f32>().map_err(|e|format!("{e:?}"))?[source_slot*9+1];
+    let penalty=-intervention_strength;
     for token in 0..=tokens {if logs[begin+token].is_finite(){weights[begin+token]=if token==target{0.0}else{penalty};}}
     let mut intervention:[Option<Tensor<3>>;5]=std::array::from_fn(|_|None);
     intervention[1]=Some(Tensor::from_data(TensorData::new(weights,[1,queries,tokens+1]),&device));
@@ -68,7 +72,7 @@ fn run(args:&[String])->Result<bool,String> {
     let distance:Vec<_>=report.slots.iter().map(|slot|serde_json::json!({"document":slot.document,"source_slot":slot.source_slot,
         "affected_slot":slot.affected_slot,"slot_distance":slot.source_slot.abs_diff(slot.affected_slot),"tv":slot.relation_tv,"kl":slot.relation_kl})).collect();
     println!("{}",serde_json::to_string_pretty(&serde_json::json!({"model":bundle.config.model,"source_sha256":dre_text::source::sha256_hex(&identity),
-        "rounds":TRIPLET_ROUNDS,"intervention":{"field":"subject_start","source_slot":source_slot,"source_token":target,"learned_strength":strength,"other_log_likelihood":penalty},
+        "rounds":TRIPLET_ROUNDS,"intervention":{"field":"subject_start","source_slot":source_slot,"source_token":target,"intervention_strength_nats":intervention_strength,"model_feedback_strength":model_feedback_strength,"other_log_likelihood":penalty},
         "source_and_neural_features_frozen":true,"gate":report,"by_slot_distance":distance,
         "quality_likelihood_tradeoff":"not measured by this source-only command; run source-rated native evaluation separately"})).map_err(|e|e.to_string())?);
     Ok(report.passed)
@@ -76,5 +80,5 @@ fn run(args:&[String])->Result<bool,String> {
 fn main()->ExitCode {
     let args:Vec<_>=std::env::args().skip(1).collect();
     match run(&args) {Ok(true)=>ExitCode::SUCCESS,Ok(false)=>ExitCode::FAILURE,Err(error)=>{
-        eprintln!("triplet influence gate: {error}\nusage: triplet_influence --bundle DIR --input SOURCE.txt [--schema NAME] [--source-slot N] [--floor 0.00001]");ExitCode::from(2)}}
+        eprintln!("triplet influence gate: {error}\nusage: triplet_influence --bundle DIR --input SOURCE.txt --strength-nats POSITIVE [--schema NAME] [--source-slot N] [--floor 0.00001]");ExitCode::from(2)}}
 }

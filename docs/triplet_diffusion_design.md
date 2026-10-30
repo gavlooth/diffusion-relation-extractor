@@ -735,7 +735,7 @@ per-step peak reset. No current-head GPU peak is asserted before a real run.
 | `R/same_entity.rs`, `src/extract/terminal.rs` | Link/duplicate probability threshold0.5 | BCE-calibrated binary decisions. Connected-component closure lowers the effective pairwise threshold; report transitive merges. |
 | `src/extract.rs` | Terminal duplicate pair tiles256; source-grounded evidence/output validity | Execution memory and public-output legality, not admission confidence. |
 | `src/config.rs::GuidanceConfig`, `src/extract.rs` | Component slots10; assignments65,536 per component/document | Solver work budget. Approximate/fallback status and dropped facts are reported. |
-| `src/bin/triplet_influence.rs`, `R/triplet_influence.rs` | Influence floor at least1e-5 | Predeclared gate above numerical noise; intervention uses the current learned total-strength law, not deleted epsilon0.05. |
+| `src/bin/triplet_influence.rs`, `R/triplet_influence.rs` | Influence floor at least1e-5; explicit positive `--strength-nats` | Predeclared evaluation settings above numerical noise, not model parameters. A fixed intervention remains meaningful when learned feedback starts at zero or becomes negative; the command reports both strengths separately. |
 | `src/eval/boundaries.rs`, `src/eval/final_test.rs` | Relaxed-IoU0.5, bootstrap confidence0.95, configured sample counts/seeds/deadlines | Evaluation definitions; they must not be fitted to the referee outcomes. Strict raw-span scoring remains separate. |
 | `scripts/triplet-smoke-options.json` |50steps, maximum4documents, checkpoint every1step, validation every25steps; allocator80GB/reserve27GB | Reproducible execution/recovery protocol, not a measured fit or quality optimum. Actual padded shapes must be logged. |
 

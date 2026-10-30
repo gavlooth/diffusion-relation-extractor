@@ -79,10 +79,10 @@ After the coordinator opens an exclusive DGX window, the current exact gates are
 
 ```sh
 DRE_GPU_WINDOW=1 DRE_V10_BUNDLE=/home/christos/.cache/dre-triplet-diffusion/checkpoint bash scripts/cuda_gates.sh
-cargo run --release --features cuda --bin triplet_influence -- --bundle runs/triplet/latest --input gate-source.txt --schema redfm --floor 0.00001
+cargo run --release --features cuda --bin triplet_influence -- --bundle runs/triplet/latest --input gate-source.txt --schema redfm --strength-nats 1 --floor 0.00001
 ```
 
-The real-checkpoint gate is ignored by default and refuses a full-model CPU fallback. The influence command reports per-slot distance, TV/KL, root change and zero-coupling controls, exiting unsuccessfully below the floor. Source-rated quality/likelihood tradeoffs require a separate native evaluation; this source-only command does not invent them.
+The real-checkpoint gate is ignored by default and refuses a full-model CPU fallback. The influence command requires a positive, finite intervention strength in nats, independent of the model's signed feedback strength; both values are reported. It reports per-slot distance, TV/KL, root change and zero-coupling comparisons, exiting unsuccessfully below the floor. Source-rated quality/likelihood tradeoffs require a separate native evaluation; this source-only command does not invent them.
 
 GPU correctness, trained quality, latency and peak memory are separate gates. Do not run beside live training. The next exclusive DGX window must reproduce the archived eight-document OOM, retry four documents in a **new process**, complete an update, save, then resume the next update. The archived replay shape was B4/T768/Q512, not T512. Details and the independent CUDA Bool(Native)/Bool(U8) readback failure are recorded in [the design](docs/triplet_diffusion_design.md#reported-smoke-failure-not-a-new-performance-result).
 
