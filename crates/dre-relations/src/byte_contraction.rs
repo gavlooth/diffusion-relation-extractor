@@ -1,10 +1,11 @@
 //! Detached FP32 contraction of conditional byte probabilities with positive token mass.
 //! A plane handles one (field,slot,token-part), with byte channels distributed
 //! across lanes. Both log-softmax operations remain explicit; no BQTC table or
-//! host-selected tile graph is constructed. Sampling and event scoring do not use this op.
+//! host-selected tile graph is constructed. The separate selected-byte scan below
+//! leaves sampling logits/normalization untouched and compacts only their draws.
 use burn::backend::{Backend,AutodiffBackend,TensorMetadata,backend_extension,
     autodiff::{Autodiff,checkpoint::strategy::CheckpointStrategy},cubecl::dtype_to_storage_type,
-    fusion::custom::TensorSpec,ops::FloatTensorOps,tensor::{FloatTensor,IntTensor},wgpu::{CubeBackend,CubeTensor}};
+    fusion::custom::TensorSpec,ops::{FloatTensorOps,IntTensorOps},tensor::{FloatTensor,IntTensor},wgpu::{CubeBackend,CubeTensor}};
 use burn::cubecl::prelude::*;
 use burn::prelude::{Shape,Tensor};
 use burn::tensor::{DType,Int as IntKind};
@@ -192,8 +193,175 @@ fn scalar_contract(query:&[f32],source:&[f32],token_mass:&[f32],penalty:&[f32],o
     output
 }
 
+fn choice_meta(_probability:&TensorSpec,uniform:&TensorSpec,_rows:&TensorSpec)->TensorSpec{
+    TensorSpec::new(uniform.shape.clone(),DType::I32)
+}
+#[backend_extension(Cube,Fusion)]
+trait ByteChoiceOps:Backend{
+    #[fusion(meta=choice_meta)]
+    fn byte_choices(probability:FloatTensor<Self>,uniform:FloatTensor<Self>,rows:IntTensor<Self>)->IntTensor<Self>;
+}
+
+#[cube(launch,address_type="dynamic")]
+fn choice_kernel<I:Int>(probability:&View<f32>,uniform:&View<f32>,rows:&View<I>,output:&mut View<i32>,
+    #[define(I)] _types:ElemType){
+    let draw=ABSOLUTE_POS as usize;
+    if draw>=uniform.shape(0){terminate!();}
+    let row=usize::cast_from(rows[draw*rows.stride(0)]);
+    let u=f64::cast_from(uniform[draw*uniform.stride(0)]);
+    let mut total=0.0f64;
+    let mut selected=0i32;
+    let mut supported=false;
+    // Match the host sampler, not the circuit's FP32 categorical scan. Skip
+    // nonpositive/NaN mass, add positive FP32 values in ascending FP64 order,
+    // and retain the last positive coordinate if roundoff leaves no crossing.
+    for byte in 0..probability.shape(1){
+        let p=f64::cast_from(probability[row*probability.stride(0)+byte*probability.stride(1)]);
+        if p>0.0f64{
+            selected=i32::cast_from(byte);
+            supported=true;
+            total+=p;
+            if u<total{break;}
+        }
+    }
+    if !supported { selected=0i32-1i32; }
+    let at=draw*output.stride(0);
+    output[at]=selected;
+}
+impl ByteChoiceOps for CubeBackend{
+    fn byte_choices(probability:CubeTensor,uniform:CubeTensor,rows:CubeTensor)->CubeTensor{
+        let draws=uniform.shape()[0];
+        let output=Self::int_empty(Shape::new([draws]),&probability.device,DType::I32.into());
+        if draws>0{
+            let client=probability.client.clone();let groups=draws.div_ceil(128);
+            let (max_x,max_y,_)=client.properties().hardware.max_cube_count;
+            let x=groups.min(max_x.min(u16::MAX as u32) as usize);let y=groups.div_ceil(x);
+            assert!(y<=max_y as usize,"byte choice dispatch exceeds device workgroup limits");
+            let types=dtype_to_storage_type(rows.dtype);
+            let address_type=crate::circuit_log_fused::circuit_address_type([&probability,&uniform,&rows,&output]);
+            choice_kernel::launch(&client,CubeCount::Static(x as u32,y as u32,1),CubeDim::new_1d(128),address_type,
+                probability.into_tensor_arg(),uniform.into_tensor_arg(),rows.into_tensor_arg(),output.clone().into_tensor_arg(),types);
+        }
+        output
+    }
+}
+
+/// One exact host-compatible byte draw per indexed row. All probability
+/// arithmetic remains in the caller; only compact choices need leave the device.
+/// A negative choice denotes the same zero-legal-mass error as the host loop.
+pub(crate) fn selected_byte_choices(probability:Tensor<2>,uniform:Tensor<1>,rows:Tensor<1,IntKind>)->Tensor<1,IntKind>{
+    assert!(!probability.device().is_autodiff(),"byte draws must be detached");
+    assert!(!uniform.device().is_autodiff(),"byte uniforms must be detached");
+    assert_eq!(probability.dtype(),DType::F32);assert_eq!(uniform.dtype(),DType::F32);
+    assert!(probability.dims()[1]>0&&probability.dims()[1]<=i32::MAX as usize);
+    assert_eq!(uniform.dims(),rows.dims());
+    #[cfg(any(test,feature="cpu-oracle"))]
+    if probability.device()==burn::tensor::Device::ndarray(){
+        let classes=probability.dims()[1];
+        let probability=dre_core::profile::host_readback("cpu_byte_choice_probability",||probability.to_data().try_to_vec::<f32>().unwrap());
+        let uniform=dre_core::profile::host_readback("cpu_byte_choice_uniform",||uniform.to_data().try_to_vec::<f32>().unwrap());
+        let rows=dre_core::profile::host_readback("cpu_byte_choice_rows",||rows.to_data().try_to_vec_as::<i32>().unwrap());
+        let choices:Vec<i32>=rows.into_iter().zip(uniform).map(|(row,u)|{
+            let mut total=0.0f64;let mut selected=-1;
+            for (byte,&p) in probability[row as usize*classes..(row as usize+1)*classes].iter().enumerate(){
+                if p>0.0{selected=byte as i32;total+=p as f64;if (u as f64)<total{break;}}
+            }
+            selected
+        }).collect();
+        let draws=choices.len();
+        return Tensor::from_data(burn::tensor::TensorData::new(choices,[draws]),
+            (&burn::tensor::Device::ndarray(),DType::I32));
+    }
+    Tensor::from_dispatch(<burn::backend::Dispatch as ByteChoiceOps>::byte_choices(
+        probability.into_dispatch(),uniform.into_dispatch(),rows.into_dispatch()))
+}
+
 #[cfg(test)]
 pub(crate) mod tests{
+    fn reference_choice(probability:&[f32],uniform:f32)->i32{
+        let mut total=0.0f64;let mut last=-1;
+        for (byte,&p) in probability.iter().enumerate(){
+            if p>0.0{
+                last=byte as i32;total+=p as f64;
+                if (uniform as f64)<total{return last;}
+            }
+        }
+        last
+    }
+
+    fn byte_choice_admission_body(device:&burn::tensor::Device){
+        use burn::backend::fusion::{Fusion,custom::OperationIr,inspect::FusionInspector};
+        use burn::tensor::{StreamId,TensorData};
+        let inspector=FusionInspector::install(StreamId::current());
+        for classes in [32,33,64]{
+            let mut probabilities=vec![0.0f32;7*classes];
+            probabilities[classes]=0.5;
+            probabilities[classes+1]=2.0f32.powi(-26);
+            probabilities[classes+2]=0.5;
+            probabilities[2*classes]=0.25;probabilities[2*classes+2]=0.75;
+            probabilities[3*classes]=0.1;probabilities[3*classes+1]=0.2;
+            probabilities[4*classes]=f32::NAN;probabilities[4*classes+1]=-1.0;
+            probabilities[5*classes-1]=0.25;
+            probabilities[5*classes]=f32::from_bits(1);probabilities[6*classes-1]=0.5;
+            probabilities[6*classes]=0.5;probabilities[6*classes+classes/2]=0.5;
+            let mut rows=Vec::new();let mut uniforms=Vec::new();
+            for row in (0..7).rev(){
+                for uniform in [-0.1f32,0.0,0.25,f32::from_bits(0.5f32.to_bits()-1),0.5,
+                    f32::from_bits(0.5f32.to_bits()+1),0.75,f32::from_bits(1.0f32.to_bits()-1),
+                    1.0,f32::NAN,f32::INFINITY]{
+                    rows.push(row as i32);uniforms.push(uniform);
+                }
+            }
+            let expected:Vec<_>=rows.iter().zip(&uniforms)
+                .map(|(&row,&u)|reference_choice(&probabilities[row as usize*classes..(row as usize+1)*classes],u)).collect();
+            // The mass after 0.5 is invisible to FP32 accumulation: using the
+            // circuit sampler here would choose byte 2 instead of byte 1.
+            assert_eq!(reference_choice(&probabilities[classes..2*classes],0.5),1);
+            for strided in [false,true]{
+                let probability=if strided{
+                    let transposed:Vec<_>=(0..classes).flat_map(|byte|(0..7).map({
+                        let probabilities=&probabilities;move |row|probabilities[row*classes+byte]
+                    })).collect();
+                    Tensor::from_data(TensorData::new(transposed,[classes,7]),device).transpose()
+                }else{Tensor::from_data(TensorData::new(probabilities.clone(),[7,classes]),device)};
+                assert!(probability.clone().try_into_primitive::<Fusion<CubeBackend>>().is_ok());
+                let draws=uniforms.len();
+                let uniforms=Tensor::from_data(TensorData::new(uniforms.clone(),[draws]),device);
+                let rows=Tensor::from_data(TensorData::new(rows.clone(),[draws]),(device,if strided{DType::I64}else{DType::I32}));
+                let actual=selected_byte_choices(probability,uniforms,rows);
+                assert!(!actual.device().is_autodiff());
+                assert_eq!(actual.dtype(),DType::I32);
+                assert_eq!(actual.to_data().try_to_vec::<i32>().unwrap(),expected,"classes={classes}, strided={strided}");
+                device.sync().unwrap();
+                let executed=inspector.drain().into_iter().flat_map(|report|report.blocks)
+                    .flat_map(|block|block.operations)
+                    .any(|operation|matches!(operation,OperationIr::Custom(op) if op.id=="byte_choices"));
+                assert!(executed,"byte choices must execute production Fusion custom IR");
+            }
+        }
+    }
+
+    #[test]
+    fn byte_choices_fp64_boundaries_and_strides_cuda_admission_body_cpu(){
+        byte_choice_admission_body(&burn::tensor::Device::cpu());
+    }
+
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="CUDA GPU window required; DRE_TEST_GPU=1"]
+    fn byte_choices_fp64_boundaries_and_strides_gpu(){
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        byte_choice_admission_body(&dre_core::gpu_device());
+    }
+
+    #[test]
+    #[should_panic(expected="byte draws must be detached")]
+    fn byte_choices_reject_attached_probabilities_cpu(){
+        let device=burn::tensor::Device::ndarray().autodiff();
+        selected_byte_choices(Tensor::ones([1,32],&device),Tensor::zeros([1],&device),
+            Tensor::from_data(burn::tensor::TensorData::new(vec![0i32],[1]),&device));
+    }
+
     use super::*;
 
     #[test]

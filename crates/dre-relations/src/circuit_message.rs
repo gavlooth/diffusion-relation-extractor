@@ -121,11 +121,12 @@ fn forward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f
         // These are precisely the coordinates used by the VJP, not a rounded
         // reconstruction from the log-sum output. Reuse both ascending scans.
         let at = b * saved_stats.stride(0) + q * saved_stats.stride(1) + state * saved_stats.stride(2);
+        let stride=saved_stats.stride(3);
         let mut inverse = 0.0f32;
         if stats.high != f32::NEG_INFINITY { inverse = 1.0f32 / stats.sum; }
         saved_stats[at] = stats.high;
-        saved_stats[at + saved_stats.stride(3)] = stats.low;
-        saved_stats[at + 2 * saved_stats.stride(3)] = inverse;
+        saved_stats[at + stride] = stats.low;
+        saved_stats[at + 2 * stride] = inverse;
     }
 }
 #[cube]

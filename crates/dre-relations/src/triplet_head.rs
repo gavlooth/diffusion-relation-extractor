@@ -639,9 +639,10 @@ impl TripletRound {
         let mut bytes=vec![[0usize;4];draws];
         if self.supplied_spans.is_some(){return Ok(bytes);}
         let plain=self.context.without_autodiff();
-        // Bound the downloaded conditional table to 1 MiB (or one byte-domain
-        // row), independent of source length and the number of M16 draws.
+        // Bound each conditional table to 1 MiB (or one byte-domain row).
+        // Keep those FP32 tables on device; only exact FP64-CDF choices leave.
         let tile_rows=(262_144/self.context.byte_classes.max(1)).clamp(1,4096);
+        let mut choices=Vec::new();let mut destinations=Vec::new();
         for field in 0..4 {
             let mut needed=std::collections::BTreeMap::<(usize,usize),Vec<usize>>::new();
             for draw in 0..draws {
@@ -656,19 +657,25 @@ impl TripletRound {
                 let logits=crate::pointer::conditional_byte_logits_selected(query,&plain,int(sources,[n],&device));
                 let rows:Vec<_>=tile.iter().map(|((owner,token),_)|(*owner,*token)).collect();
                 let probability=log_softmax(log_softmax(logits,1)+self.byte_log_weights(field,&rows).inner(),1).exp();
-                let probability=dre_core::profile::host_readback("triplet_conditional_bytes",||
-                    probability.to_data().try_to_vec::<f32>()).map_err(|e|format!("{e:?}"))?;
+                let count:usize=tile.iter().map(|(_,draws)|draws.len()).sum();
+                let mut selected_rows=Vec::with_capacity(count);let mut uniforms=Vec::with_capacity(count);
                 for (index,((owner,_),draws)) in tile.iter().enumerate() {
                     let document=self.context.slot_documents[owner/queries][owner%queries].ok_or("byte sample belongs to padding")?;
                     for &draw in draws {
-                        let uniform=indexed_uniform(seed,state.document_keys[owner/queries][document],round,logical_ids[*owner],draw%TRIPLET_DRAWS,field+8) as f64;
-                        let mut total=0.0;let mut selected=None;let mut last=None;
-                        for (byte,&p) in probability[index*self.context.byte_classes..(index+1)*self.context.byte_classes].iter().enumerate() {
-                            if p>0.0 {last=Some(byte);total+=p as f64;if uniform<total{selected=Some(byte);break;}}
-                        }
-                        bytes[draw][field]=selected.or(last).ok_or("conditional byte draw has zero legal mass")?;
+                        selected_rows.push(index as i32);
+                        uniforms.push(indexed_uniform(seed,state.document_keys[owner/queries][document],round,logical_ids[*owner],draw%TRIPLET_DRAWS,field+8));
+                        destinations.push(draw*4+field);
                     }
                 }
+                choices.push(crate::byte_contraction::selected_byte_choices(probability,float(uniforms,[count],&device),int(selected_rows,[count],&device)));
+            }
+        }
+        if !choices.is_empty(){
+            let selected=dre_core::profile::host_readback("triplet_conditional_byte_choices",||
+                Tensor::cat(choices,0).to_data().try_to_vec_as::<i32>()).map_err(|e|format!("{e:?}"))?;
+            for (destination,byte) in destinations.into_iter().zip(selected){
+                if byte<0{return Err("conditional byte draw has zero legal mass".into());}
+                bytes[destination/4][destination%4]=byte as usize;
             }
         }
         Ok(bytes)

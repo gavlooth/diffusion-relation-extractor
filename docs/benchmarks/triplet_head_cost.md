@@ -327,3 +327,71 @@ Exact metrics, phase/count records, source/binary checksums and restoration logs
 `/home/christos/dre-scratch/triplet-runs/packing-20261030/`, including
 `results.md`, `workload-summary.json`, and `train/phases.jsonl`.
 
+## Exact backward and byte-feedback reductions
+
+Follow-on source merges `d108f396` and `9d6dd438`. It retains the same model,
+losses, packing, keyed M16 draws, ten rounds and progressive signed evidence.
+All figures below are static estimates unless explicitly called measured.
+
+### Candidate choice
+
+| Candidate | Expected gain / evidence | Cost and effort | Decision |
+|---|---|---|---|
+| Reuse forward message normalization statistics | Removes two identical ordered score scans and one launch from each tracked backward message | Three FP32 scalars/state live from forward to backward; localized operator change | Selected; exact reused values, no changed reduction |
+| Larger parallel message/VJP reduction | Potentially more parallel transition work; not measured | More scheduling code and cross-axis reduction-order risk | Not selected without a trace establishing sufficient return |
+| Materialize leaf adjoints | Could avoid repeated leaf scalar calculations | Dense five-leaf BQVK storage about5.85GiB at B4/Q2048/T512 and3.92GiB at B8/Q512/T768 | Rejected memory cost |
+| Split byte query/source projections | Selected-projection MACs could fall8.59B→0.570B at B4/Q2048 | Changes FP32 addition/reduction order and can change keyed draws | Rejected semantic risk |
+| Download all byte probability tiles together | Removes repeated waits without changing the host CDF | Retains up to64MiB of probabilities at B4/Q2048 and keeps host sampling | Not selected |
+| Compact on-device byte choices | Same FP32 probabilities and ascending FP64 CDF; one compact download | One scan launch per existing probability tile; small index/uniform uploads | Selected; exact draws and smaller transfers |
+
+### Production-shape cost
+
+K64, byte C32, M16. Message counts are **per tracked invocation**, with all
+adjoints requested and finite support. Different event owner/rank dimensions
+use their actual dimensions, not an extra Z16 or M16 multiplier.
+
+| Work / storage | B4/T512/Q2048 | B8/T768/Q512 |
+|---|---:|---:|
+| Message quadratic domain N=BQK², unchanged | 33,554,432 | 16,777,216 |
+| Message score evaluations, forward+backward, 5N→3N | 167,772,160→100,663,296 | 83,886,080→50,331,648 |
+| Message exponential evaluations, 3N→2N | 100,663,296→67,108,864 | 50,331,648→33,554,432 |
+| Extra retained forward statistics/message, 3BQK FP32 | 6MiB | 3MiB |
+| Transition-VJP writes, unchanged BQK² FP32 | 128MiB | 64MiB |
+| Conditional probability downloads before, depending on repeated tokens | 4–64MiB /8–128 calls | 2–32MiB /4–64 calls |
+| Compact choices after, maximum / calls | 2MiB /1 call | 1MiB /1 call |
+| New row-index/uniform uploads, maximum | 4MiB | 2MiB |
+| New FP64 CDF additions, maximum C32 | 16,777,216 | 8,388,608 |
+
+Forward-direction message launches change3→2; reverse/all-adjoint launches4→3.
+Reverse normalizer reduction still reads N transition adjoints in the original
+subtraction order. With requested input/transition/normalizer flags, let
+`a=input || transition || (normalizer && !reverse)` and
+`b=reverse && normalizer && !transition`; backward score work changes
+`(2+a+b)N→(a+b)N`. Reverse input+normalizer without transition retains its
+extra scalar-adjoint scan. No quadratic term is removed from the model.
+
+Detached messages do not save statistics. Additional live tracked calls add
+their statistics storage;6MiB is not a whole-round memory increase estimate.
+The byte kernel adds no host synchronization except its single final download;
+each existing probability tile gains one scan launch. It preserves strict
+CDF crossing, last-positive fallback, subnormals and zero-mass errors.
+At C64 the listed maximum CDF work doubles. GB10 FP64 cost is unmeasured.
+
+### Exercised preflight and measurement contract
+
+One consolidated targeted CPU build succeeded after four Cube macro
+typing/borrow corrections. **88 selected CPU cases passed**, comprising the
+previous83 and five new exact-message/byte/feedback cases. They include actual
+CPU CubeCL/Fusion execution, FP64 values/VJPs, requested-gradient subsets,
+discarded/live outputs, masked/nonfinite/strided/empty domains, CDF boundary
+neighbors, I32/I64 indices, keyed draws, detached adjoints and readback counts.
+No full-model CPU run or full suite was used.
+
+Before a speed decision, the new CUDA admissions must pass and the old/new
+ordinary training paths must be compared on saved3's next physical microbatch:
+B4/T512/Q2048,32 real short documents,1936 valid tokens,8192 slots.
+The fixed513..768-token profiling cohort is not a substitute for that workload.
+Synchronized phase wall times and Nsight kernel/copy/launch records must be
+reported separately. A completed physical objective is not a saved optimizer
+update or proof of a finite whole-update gradient norm.
+

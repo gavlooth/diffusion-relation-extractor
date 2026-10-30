@@ -756,6 +756,142 @@ fn tiled_conditional_byte_sampling_matches_scalar_probabilities_and_keyed_draws_
     }}
 }
 
+// The previous production path, including its table tiling and one download per
+// tile. Keep FP32 logits/normalizers identical before the ascending host FP64 CDF.
+fn sample_bytes_host_reference(round:&TripletRound,coordinates:&[i32],valid:&[bool],
+    state:&TripletEpisode,seed:u64,round_index:usize)->Vec<[usize;4]>{
+    let [batch,queries,h]=round.hidden.dims();let device=round.hidden.device();
+    let classes=round.context.byte_classes;let width=round.context.none+1;
+    let tile_rows=(262_144/classes.max(1)).clamp(1,4096);
+    let mut bytes=vec![[0usize;4];batch*queries*TRIPLET_DRAWS];
+    for field in 0..4{
+        let mut needed=std::collections::BTreeMap::<(usize,usize),Vec<usize>>::new();
+        for draw in 0..bytes.len(){
+            if !valid[draw]||coordinates[draw*5] as usize==state.no_relation{continue;}
+            needed.entry((draw/TRIPLET_DRAWS,coordinates[draw*5+field+1] as usize)).or_default().push(draw);
+        }
+        let entries:Vec<_>=needed.into_iter().collect();
+        for tile in entries.chunks(tile_rows){
+            let n=tile.len();
+            let owners=int(tile.iter().map(|((owner,_),_)|*owner as i32).collect(),[n],&device);
+            let sources=int(tile.iter().map(|((owner,token),_)|((owner/queries)*width+token) as i32).collect(),[n],&device);
+            let query=round.byte_queries[field].clone().reshape([batch*queries,h]).select(0,owners);
+            let logits=crate::pointer::conditional_byte_logits_selected(query,&round.context,sources);
+            let rows:Vec<_>=tile.iter().map(|((owner,token),_)|(*owner,*token)).collect();
+            let probability=log_softmax(log_softmax(logits,1)+round.byte_log_weights(field,&rows),1).exp();
+            let probability=dre_core::profile::host_readback("reference_conditional_bytes",||host(&probability));
+            for (index,((owner,_),draws)) in tile.iter().enumerate(){
+                let document=round.context.slot_documents[owner/queries][owner%queries].unwrap();
+                for &draw in draws{
+                    let u=indexed_uniform(seed,state.document_keys[owner/queries][document],round_index,
+                        state.logical_ids[*owner],draw%TRIPLET_DRAWS,field+8) as f64;
+                    let mut total=0.0f64;let mut selected=None;let mut last=None;
+                    for (byte,&p) in probability[index*classes..(index+1)*classes].iter().enumerate(){
+                        if p>0.0{last=Some(byte);total+=p as f64;if u<total{selected=Some(byte);break;}}
+                    }
+                    bytes[draw][field]=selected.or(last).expect("reference has legal byte mass");
+                }
+            }
+        }
+    }
+    bytes
+}
+
+fn compact_byte_sampling_admission_body(device:&Device){
+    use dre_core::profile::host_readback_counts;
+    device.seed(1217);let head=tiny_head(device);
+    let (base_layout,base_plan)=layout(device);let (cache,context)=source(&head,&base_layout,&base_plan,device);
+    let mut round=head.round(&base_plan,&base_plan.tensors(device),&cache,&context,
+        &RelationDomains::all(&base_plan,3,2,device),&head.initial_state(&base_plan,2),None).unwrap();
+    // Isolate the real sampler over enough distinct (owner,token) rows to cross
+    // a tile boundary. It never reads the circuit or the other round features.
+    let queries=259;let tokens=16;
+    let host_layout=DocumentLayout::one_document_per_row(&[tokens],tokens);
+    let plan=SlotPlan::queries(&host_layout,&[vec![queries]]).unwrap();
+    let text="aé".repeat(tokens);let offsets:Vec<_>=(0..tokens).map(|token|(token*3,token*3+3)).collect();
+    let values=float((0..tokens*2).map(|index|(index as f32*0.17).sin()).collect(),[1,tokens,2],device);
+    round.hidden=Tensor::zeros([1,queries,2],device);
+    round.byte_queries=std::array::from_fn(|field|float((0..queries*2)
+        .map(|index|(index as f32*0.07+field as f32).cos()).collect(),[1,queries,2],device));
+    round.feedback_strengths=float((0..queries*9).map(|index|((index%7) as f32-3.0)*0.2).collect(),[1,queries,9],device);
+    round.byte_evidence=(0..queries).map(|owner|std::array::from_fn(|field|{
+        let mut evidence=ByteEvidence::default();
+        if owner%3==0{evidence.centers.entry((owner+field)%tokens).or_default().insert(1);}
+        evidence
+    })).collect();
+    let mut state=head.initial_state(&plan,2);state.document_keys=vec![vec![712]];
+    state.logical_ids=(0..queries).map(|owner|owner*37+3).collect();
+    let mut coordinates=Vec::new();let mut valid=Vec::new();
+    for owner in 0..queries{for sample in 0..TRIPLET_DRAWS{
+        coordinates.push(if owner==0{2}else{1});
+        coordinates.extend((0..4).map(|field|if owner<2{999}else{((sample+field)%tokens) as i32}));
+        valid.push(owner!=1);
+    }}
+    for classes in [32,33,64]{
+        round.context=SourcePointerContext::new_padded(&plan,values.clone(),&[
+            crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:&text,token_offsets:&offsets}
+        ],head.pointer_head.none.val(),classes).unwrap();
+        let before=host_readback_counts();
+        let expected=sample_bytes_host_reference(&round,&coordinates,&valid,&state,17,3);
+        assert_eq!(host_readback_counts().since(before).calls,8,"two old tiles per field");
+        let before=host_readback_counts();
+        let actual=round.sample_bytes(&coordinates,&valid,&state,17,3,&state.logical_ids).unwrap();
+        assert_eq!(host_readback_counts().since(before).calls,1,"all fields/tiles use one compact download");
+        assert_eq!(actual,expected,"classes={classes}: keyed draws and FP32 normalization are unchanged");
+        assert!(actual[..2*TRIPLET_DRAWS].iter().all(|bytes|*bytes==[0;4]),"EMPTY and invalid rows are skipped");
+    }
+    let all_invalid=vec![false;valid.len()];let before=host_readback_counts();
+    assert!(round.sample_bytes(&coordinates,&all_invalid,&state,17,3,&state.logical_ids).unwrap().iter().all(|bytes|*bytes==[0;4]));
+    assert_eq!(host_readback_counts().since(before).calls,0,"an empty selection needs no download");
+    round.context.byte_outside=boolean(vec![true;(tokens+1)*64],[1,tokens+1,64],device);
+    let before=host_readback_counts();
+    assert_eq!(round.sample_bytes(&coordinates,&valid,&state,17,3,&state.logical_ids).unwrap_err(),
+        "conditional byte draw has zero legal mass");
+    assert_eq!(host_readback_counts().since(before).calls,1,"zero-mass errors use the compact sentinel download");
+}
+
+#[test]
+fn compact_byte_sampling_matches_host_reference_one_readback_cuda_admission_body_cpu(){
+    compact_byte_sampling_admission_body(&Device::cpu());
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="CUDA GPU window required; DRE_TEST_GPU=1"]
+fn compact_byte_sampling_matches_host_reference_one_readback_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    compact_byte_sampling_admission_body(&dre_core::gpu_device());
+}
+
+#[test]
+fn compact_feedback_draws_and_persisted_marginals_are_detached_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(1227);let head=tiny_head(&device);
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let mut state=head.initial_state(&plan,2);observe(&mut state,0,draw(1,1,0.7),2);
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,
+        &RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
+    let detached=round.without_autodiff();
+    for value in [&detached.hidden,&detached.feedback_strengths,&detached.context.values]{
+        assert!(!value.device().is_autodiff());
+    }
+    assert!(detached.byte_queries.iter().all(|query|!query.device().is_autodiff()));
+    let coordinates:Vec<_>=(0..2*TRIPLET_DRAWS).flat_map(|draw|[1,(draw%2) as i32,0,1,1]).collect();
+    let valid=vec![true;2*TRIPLET_DRAWS];
+    let expected=sample_bytes_host_reference(&detached,&coordinates,&valid,&state,17,0);
+    assert_eq!(detached.sample_bytes(&coordinates,&valid,&state,17,0,&state.logical_ids).unwrap(),expected);
+    let report=head.advance(&round,&context,&mut state,17,0).unwrap();
+    assert_eq!(report.total_draws,2*TRIPLET_DRAWS,"all M16 draws remain reported");
+    let probe=Tensor::<1>::ones([1],&device).require_grad();
+    let (fields,bytes)=state.previous_marginals.as_ref().unwrap();
+    let mut loss=probe.clone().sum()+bytes.clone().sum()+state.previous_hidden.as_ref().unwrap().clone().sum();
+    for field in fields{loss=loss+field.clone().sum();}
+    let gradients=loss.backward();
+    assert_eq!(host(&probe.grad(&gradients).unwrap()),vec![1.0]);
+    assert!(head.pointer_head.subject_start_byte_query.weight.val().grad(&gradients).is_none());
+    assert!(head.byte_strength.output.weight.val().grad(&gradients).is_none());
+    assert!(head.joint_circuit.relation_table.val().grad(&gradients).is_none());
+}
+
 #[test]
 fn all_empty_tuple_batch_keeps_explicit_zero_span_parameter_adjoints_cpu(){
     let device=Device::ndarray().autodiff();let head=tiny_head(&device);
