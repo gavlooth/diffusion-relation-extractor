@@ -215,6 +215,9 @@ pub struct TripletRound {
     context:SourcePointerContext,byte_evidence:Vec<[ByteEvidence;4]>,
     supplied_spans:Option<SuppliedSpans>,
     no_relation:usize,
+    /// Detached circuit weighted only by the model's own draws. Present when gold relation
+    /// exposure changed `circuit`; draws, persisted history and decisions never see gold.
+    own_circuit:Option<SharedRootCircuit>,
     prepared:OnceLock<Arc<PreparedSharedRoot>>,
     decisions:OnceLock<Arc<PreparedSharedRoot>>,
 }
@@ -228,6 +231,7 @@ impl Clone for TripletRound{
             feedback_strengths:self.feedback_strengths.clone(),
             field_gates:self.field_gates.clone(),chosen_gate:self.chosen_gate.clone(),context:self.context.clone(),
             byte_evidence:self.byte_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
+            own_circuit:self.own_circuit.clone(),
             prepared:OnceLock::new(),decisions:OnceLock::new()}
     }
 }
@@ -247,10 +251,10 @@ impl TripletDenoiser {
                     state.field_maximum[owner][field] as f32,state.field_entropy[owner][field] as f32,
                     state.chosen[owner].map_or(0.0,|chosen|chosen.probability as f32),
                     state.root_summary[owner][0] as f32,state.root_summary[owner][1] as f32]);
-                // Training-only relation-center exposure stays separate from learned repeat features.
-                let teacher=if field==0{state.relation_gold[owner].map(|(_,level)|level)}else{None};
-                let active=teacher.unwrap_or(evidence.centers[field].is_some() as u8 as f32);
-                enabled.push(if evidence.exact_known[field]{0.0}else{active});
+                // Gold exposure levels belong only to supervised relation weights,
+                // never to the strength used for the model's own draws.
+                let active=evidence.centers[field].is_some()||(field==0&&state.relation_gold[owner].is_some());
+                enabled.push((!evidence.exact_known[field]&&active) as u8 as f32);
             }}
             let metadata=Tensor::cat(vec![float(metadata,[batch*queries,fields,7],&device),
                 log_domains.clone().slice([0..batch,0..queries,range]).reshape([batch*queries,fields,1])],2);
@@ -517,12 +521,19 @@ impl TripletDenoiser {
         let feedback_strengths=self.strengths_for_state(hidden.clone(),state,log_domains);
         let mut round=TripletRound{circuit,supplied,hidden,relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
             feedback_strengths,field_gates:gates,chosen_gate:chosen_strength,context:context.clone(),byte_evidence:vec![std::array::from_fn(|_|ByteEvidence::default());batch*queries],
-            supplied_spans:None,no_relation:state.no_relation,prepared:OnceLock::new(),decisions:OnceLock::new()};
+            supplied_spans:None,no_relation:state.no_relation,own_circuit:None,prepared:OnceLock::new(),decisions:OnceLock::new()};
+        let base=round.circuit.clone();
         let weights=round.feedback_weights(state,self.labels)?;
-        round.circuit=round.circuit.weighted(&weights,state.no_relation);
+        round.circuit=base.weighted(&weights,state.no_relation);
+        if state.relation_gold.iter().any(Option::is_some) {
+            let mut own=weights.map(|weight|weight.map(|weight|weight.detach()));
+            own[0]=round.relation_weights(state,self.labels,false)?.map(|weight|weight.detach());
+            round.own_circuit=Some(base.detach().weighted(&own,state.no_relation));
+        }
         if let Some(spans)=supplied_spans {
             let supplied=round.prepare_supplied_spans(spans,state.no_relation)?;
             round.circuit=round.circuit.with_supplied_spans(Some(supplied.clone()));
+            round.own_circuit=round.own_circuit.map(|own|own.with_supplied_spans(Some(supplied.clone())));
             round.supplied_spans=Some(supplied);
         }
         Ok(round)
@@ -539,9 +550,9 @@ impl TripletRound {
     pub fn prepared(&self)->&PreparedSharedRoot{self.prepared_arc().as_ref()}
     fn decisions_arc(&self)->&Arc<PreparedSharedRoot>{
         self.decisions.get_or_init(||{
-            if !self.hidden.device().is_autodiff(){return self.prepared_arc().clone();}
+            if !self.hidden.device().is_autodiff()&&self.own_circuit.is_none(){return self.prepared_arc().clone();}
             let evidence=CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()};
-            Arc::new(self.circuit.detach().prepared(&evidence))
+            Arc::new(self.own_circuit.as_ref().unwrap_or(&self.circuit).detach().prepared(&evidence))
         })
     }
     /// Matching, advance and duplicate decisions share one non-autodiff message
@@ -549,13 +560,13 @@ impl TripletRound {
     pub fn prepared_decisions(&self)->&PreparedSharedRoot{self.decisions_arc().as_ref()}
     pub fn without_autodiff(&self)->Self{
         let decisions=self.decisions_arc().clone();
-        Self{circuit:self.circuit.detach(),supplied:CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()},
+        Self{circuit:self.own_circuit.as_ref().unwrap_or(&self.circuit).detach(),supplied:CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()},
             hidden:self.hidden.clone().inner(),relation_logits:self.relation_logits.clone().inner(),token_logits:self.token_logits.clone().map(Tensor::inner),
             byte_queries:self.byte_queries.clone().map(Tensor::inner),feedback_strengths:self.feedback_strengths.clone().inner(),
             field_gates:self.field_gates.clone().inner(),chosen_gate:self.chosen_gate.clone().inner(),
             context:self.context.without_autodiff(),byte_evidence:self.byte_evidence.clone(),
             supplied_spans:self.supplied_spans.as_ref().map(|spans|SuppliedSpans{spans:spans.spans.clone(),role_log_factors:spans.role_log_factors.clone().map(Tensor::inner),no_relation:spans.no_relation}),
-            no_relation:self.no_relation,prepared:OnceLock::from(decisions.clone()),decisions:OnceLock::from(decisions)}
+            no_relation:self.no_relation,own_circuit:None,prepared:OnceLock::from(decisions.clone()),decisions:OnceLock::from(decisions)}
     }
     fn byte_log_weights(&self,field:usize,rows:&[(usize,usize)])->Tensor<2>{
         let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();let classes=self.context.byte_classes;
@@ -567,29 +578,52 @@ impl TripletRound {
         let penalty=self.feedback_strengths.clone().slice([0..batch,0..queries,field+5..field+6]).reshape([batch*queries]).select(0,owners);
         penalty.neg().reshape([n,1]).expand([n,classes]).mask_fill(boolean(center,[n,classes],&device),0.0)
     }
+    /// Relation-field evidence weights. With `include_gold`, training-only gold centers replace own
+    /// centers on exposed slots; their strength is detached so learned strength is trained only by
+    /// the model's own draws, which is the evidence it receives at inference.
+    fn relation_weights(&self,state:&TripletEpisode,relations:usize,include_gold:bool)->Result<Option<Tensor<3>>,String>{
+        let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let device=self.hidden.device();
+        let gold=|owner:usize|if include_gold{state.relation_gold[owner]}else{None};
+        let active=|owner:usize|{
+            let evidence=&state.continuous[owner];
+            if evidence.exact_known[0]{return false;}
+            if let Some((_,level))=gold(owner){return level>0.0;}
+            evidence.centers[0].is_some()&&evidence.repeats[0]>0
+        };
+        if !(0..owners).any(active){return Ok(None);}
+        let has_gold=state.relation_gold.iter().any(Option::is_some);
+        let mut centers=Vec::with_capacity(owners);let mut levels=if has_gold{Vec::with_capacity(owners)}else{Vec::new()};
+        for owner in 0..owners{
+            let center=gold(owner).map(|(label,_)|label).or_else(||match state.continuous[owner].centers[0]{Some(FieldCenter::Relation(label))=>Some(label),_=>None});
+            if center.is_some_and(|label|label>=relations){return Err("continuous relation center outside label domain".into());}
+            centers.push(center.unwrap_or(0) as i32);
+            if has_gold{levels.push(if active(owner){gold(owner).map_or(1.0,|(_,level)|level)}else{0.0});}
+        }
+        let known_center=Tensor::<1,Int>::arange(0..relations as i64,&device).reshape([1,1,relations]).equal(int(centers,[batch,queries,1],&device));
+        let mut strength=self.feedback_strengths.clone().slice([0..batch,0..queries,0..1]);
+        if has_gold{
+            strength=strength*float(levels,[batch,queries,1],&device);
+        }
+        if include_gold&&has_gold{
+            if state.relation_gold.iter().all(Option::is_some){
+                strength=strength.detach();
+            }else{
+                let exposed=state.relation_gold.iter().map(Option::is_some).collect();
+                strength=strength.clone().mask_where(boolean(exposed,[batch,queries,1],&device),strength.detach());
+            }
+        }
+        Ok(Some(strength.neg().expand([batch,queries,relations]).mask_fill(known_center,0.0)))
+    }
     fn feedback_weights(&mut self,state:&TripletEpisode,relations:usize)->Result<[Option<Tensor<3>>;5],String>{
         use burn::tensor::IndexingUpdateOp;
         let [batch,queries,h]=self.hidden.dims();let owners=batch*queries;let width=self.context.none+1;let device=self.hidden.device();
         let active=|owner:usize,field:usize|{
             let evidence=&state.continuous[owner];
             if evidence.exact_known[field]{return false;}
-            if field==0{if let Some((_,level))=state.relation_gold[owner]{return level>0.0;}}
             evidence.centers[field].is_some()&&evidence.repeats[field]>0
         };
         let mut result=std::array::from_fn(|_|None);
-        if (0..owners).any(|owner|active(owner,0)){
-            let mut centers=Vec::with_capacity(owners);
-            for owner in 0..owners{
-                let center=state.relation_gold[owner].map(|(label,_)|label).or_else(||match state.continuous[owner].centers[0]{Some(FieldCenter::Relation(label))=>Some(label),_=>None});
-                if center.is_some_and(|label|label>=relations){return Err("continuous relation center outside label domain".into());}
-                centers.push(center.unwrap_or(0) as i32);
-            }
-            let center=int(centers,[batch,queries,1],&device);
-            let values=Tensor::<1,Int>::arange(0..relations as i64,&device).reshape([1,1,relations]);
-            let known_center=values.equal(center);
-            let strength=self.feedback_strengths.clone().slice([0..batch,0..queries,0..1]);
-            result[0]=Some(strength.neg().expand([batch,queries,relations]).mask_fill(known_center,0.0));
-        }
+        result[0]=self.relation_weights(state,relations,true)?;
         if !(0..owners).any(|owner|(1..CONTINUOUS_FIELDS).any(|field|active(owner,field))){return Ok(result);}
         for field in 0..4{
             let token_active=(0..owners).any(|owner|active(owner,field+1));

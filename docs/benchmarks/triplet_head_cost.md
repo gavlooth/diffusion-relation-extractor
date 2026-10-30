@@ -472,3 +472,15 @@ Subsequent fixes are not part of the pinned `055c9f3e` speed comparison:
   twelve additional related preservation cases passed. These checks do not
   establish CUDA performance or extraction quality.
 
+### Gold relation exposure isolation
+
+Training-only gold relation centers still condition the supervised circuit, but
+draws, decision-only matching, persisted marginals, entropy and root history use
+a separate detached circuit weighted only by the model's own evidence. Exposed
+relation slots also detach their learned evidence strength: gold-centered rounds
+must not teach the strength network to trust a signal unavailable at inference.
+Ordinary own-draw rounds retain their strength gradients, signed evidence and
+shared detached decision-message reuse. A focused NdArray regression compares
+otherwise identical exposed/unexposed advances and checks strength gradients;
+the original implementation fails that regression.
+

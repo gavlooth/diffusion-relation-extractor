@@ -582,6 +582,82 @@ fn actual_advance_uses_later_empty_when_first_stratum_is_incoherent_cpu(){
 }
 
 #[test]
+fn gold_relation_exposure_never_reaches_draws_history_or_strength_training_cpu(){
+    let device=Device::ndarray().autodiff();let mut head=tiny_head(&device);set_strength_bias(&mut head,1.0,&device);
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let domains=RelationDomains::all(&plan,3,2,&device);
+    let mut plain=head.initial_state(&plan,2);plain.document_keys=vec![vec![772]];
+    let mut exposed=plain.clone();
+    let seed=(1..256).find(|&seed|{
+        let mut probe=exposed.clone();probe.set_relation_gold(&[Some(1),Some(0)],seed).unwrap();
+        probe.relation_gold.iter().all(|gold|gold.is_some_and(|(_,level)|level>0.0))
+    }).expect("fixture exposes both slots to gold");
+    exposed.set_relation_gold(&[Some(1),Some(0)],seed).unwrap();
+    let round_plain=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&plain,None).unwrap();
+    let mut round_exposed=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&exposed,None).unwrap();
+    let gold_evidence=host(&round_exposed.prepared().log_evidence());let own_evidence=host(&round_plain.prepared().log_evidence());
+    assert_ne!(gold_evidence,own_evidence,"gold exposure still changes the supervised circuit");
+    head.advance(&round_plain,&context,&mut plain,41,0).unwrap();
+    head.advance(&round_exposed,&context,&mut exposed,41,0).unwrap();
+    assert_eq!(plain.chosen,exposed.chosen,"draws come from the model's own evidence");
+    assert_eq!(plain.field_maximum,exposed.field_maximum);assert_eq!(plain.field_entropy,exposed.field_entropy);
+    assert_eq!(plain.root_summary,exposed.root_summary);
+    let (a,b)=(plain.previous_marginals.as_ref().unwrap(),exposed.previous_marginals.as_ref().unwrap());
+    for (x,y) in a.0.iter().zip(&b.0){assert_eq!(host(x),host(y));}
+    assert_eq!(host(&a.1),host(&b.1));
+    let weights=round_exposed.feedback_weights(&exposed_for_weights(&head,&plan,seed),3).unwrap()[0].clone().unwrap();
+    assert!(host(&weights).iter().any(|value|*value<0.0),"exposed slots still receive gold evidence");
+    let probe=Tensor::<1>::ones([1],&device).require_grad();
+    let gradients=burn::optim::GradientsParams::from_grads((weights.sum()+probe).backward(),&head.relation_strength);
+    assert!(gradients.is_empty(),"gold-centered rounds must not train relation strength");
+}
+fn exposed_for_weights(head:&TripletDenoiser,plan:&SlotPlan,seed:u64)->TripletEpisode{
+    let mut state=head.initial_state(plan,2);state.document_keys=vec![vec![772]];
+    state.set_relation_gold(&[Some(1),Some(0)],seed).unwrap();state
+}
+
+#[test]
+fn gold_relation_levels_do_not_change_existing_own_evidence_cpu(){
+    let device=Device::ndarray();let mut head=tiny_head(&device);set_strength_bias(&mut head,1.0,&device);
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let domains=RelationDomains::all(&plan,3,2,&device);
+    for level in [0.0,0.2,1.0]{
+        let mut plain=head.initial_state(&plan,2);plain.document_keys=vec![vec![772]];
+        observe(&mut plain,0,draw(0,0,0.7),2);observe(&mut plain,1,draw(1,1,0.4),1);
+        plain.round=1;
+        let mut exposed=plain.clone();exposed.relation_gold=vec![Some((1,level)),Some((0,level))];
+        let a=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&plain,None).unwrap();
+        let b=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&exposed,None).unwrap();
+        assert_eq!(host(&a.prepared_decisions().log_evidence()),host(&b.prepared_decisions().log_evidence()));
+        head.advance(&a,&context,&mut plain,41,1).unwrap();head.advance(&b,&context,&mut exposed,41,1).unwrap();
+        assert_eq!(plain.chosen,exposed.chosen);assert_eq!(plain.continuous,exposed.continuous);
+        assert_eq!(plain.field_maximum,exposed.field_maximum);assert_eq!(plain.field_entropy,exposed.field_entropy);
+        assert_eq!(plain.root_summary,exposed.root_summary);
+        let (a,b)=(plain.previous_marginals.as_ref().unwrap(),exposed.previous_marginals.as_ref().unwrap());
+        for (x,y) in a.0.iter().zip(&b.0){assert_eq!(host(x),host(y));}assert_eq!(host(&a.1),host(&b.1));
+    }
+}
+
+#[test]
+fn gold_relation_strength_detaches_only_exposed_slots_cpu(){
+    let device=Device::ndarray().autodiff();let mut head=tiny_head(&device);set_strength_bias(&mut head,1.0,&device);
+    let (layout,plan)=layout(&device);
+    for owner in 0..2{
+        let (cache,context)=source(&head,&layout,&plan,&device);
+        let mut state=head.initial_state(&plan,2);
+        observe(&mut state,0,draw(0,0,0.7),2);observe(&mut state,1,draw(1,1,0.4),1);
+        state.relation_gold=vec![Some((1,0.7)),None];
+        let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
+        let weights=round.feedback_weights(&state,3).unwrap()[0].clone().unwrap();
+        let probe=Tensor::<1>::ones([1],&device).require_grad();
+        let gradients=(weights.slice([0..1,owner..owner+1]).sum()+probe).backward();
+        let derivative=head.relation_strength.output.bias.as_ref().unwrap().val().grad(&gradients).map(|value|host(&value)[0]).unwrap_or(0.0);
+        if owner==0{assert_eq!(derivative,0.0,"gold-centered slots contribute no strength gradient");}
+        else{assert!(derivative.abs()>1e-6,"own-draw slots retain strength training");}
+    }
+}
+
+#[test]
 fn packed_sampler_download_preserves_coordinates_validity_and_supplied_indices_cpu(){
     let device=Device::ndarray();
     for supplied in [false,true]{
