@@ -42,7 +42,7 @@ pub struct ProductionOptions {
     pub validation_per_shard:usize,pub checked_diagnostics:bool,pub eval_interval:usize,
     pub checkpoint_minutes:f64,pub checkpoint_steps:Option<usize>,pub seed:u64,pub precision:Precision,
     pub learning_rate:f64,pub warmup_steps:usize,pub memory_headroom_bytes:u64,
-    pub freeze_encoder:bool,pub contextual_feedback:bool,
+    pub freeze_encoder:bool,
     pub profile_phase_sync:bool,
     pub trial:bool,pub throughput_only:bool,pub retry_nonfinite_gradient_once:bool,
 }
@@ -55,7 +55,7 @@ impl Default for ProductionOptions {
             max_documents_per_microbatch:None,slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
             eval_interval:150,checkpoint_minutes:30.0,checkpoint_steps:None,seed:20261029,precision:Precision::Fp32,
             learning_rate:2e-4,warmup_steps:500,memory_headroom_bytes:MINIMUM_RESERVE_BYTES,
-            freeze_encoder:true,contextual_feedback:true,profile_phase_sync:false,
+            freeze_encoder:true,profile_phase_sync:false,
             trial:false,throughput_only:false,retry_nonfinite_gradient_once:false}
     }
 }
@@ -191,9 +191,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         if !same_experiment_options(&state.recorded_options,options)? {
             return Err("native triplet resume options differ from saved experiment; import into a separate output to change policy".into());
         }
-        if bundle.config.denoiser.contextual_feedback!=options.contextual_feedback {
-            return Err("native feedback context policy differs from recorded production options".into());
-        }
         loader_config.tokenizer_config=latest.join(TOKENIZER_CONFIG_FILE);
         if !state.loader.is_null(){let mut saved:LoaderState=serde_json::from_value(state.loader).map_err(|e|e.to_string())?;
             saved.config.tokenizer_config=loader_config.tokenizer_config.clone();state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
@@ -206,7 +203,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let mut config=RelationExtractorConfig::for_tokenizer(text,ontology);
         config.encoder=config.encoder.with_precision(options.precision);
         config.denoiser.slot_chunk=options.slot_chunk;config.train.optimizer.learning_rate=options.learning_rate;
-        config.denoiser.contextual_feedback=options.contextual_feedback;
         config.train.optimizer.warmup_steps=options.warmup_steps;config.train.freeze_encoder=options.freeze_encoder;
         config.train.max_document_tokens=config.encoder.max_tokens;
         config.train.sampling_seed=options.seed;device.seed(options.seed);
@@ -288,9 +284,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                         let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
                         for (sum,values) in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
                             for index in 0..11 {sum[index]+=f64::from(values[index]);}
-                            for index in 11..29 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
-                            sum[29]+=f64::from(values[29]);
-                            for index in 30..40 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
+                            for index in 11..20 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
+                            sum[20]+=f64::from(values[20]);
+                            for index in 21..31 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
                         }
                         if let Some(grads)=objective.gradients.take(){
                             let _phase=profile::phase("microbatch.finish_gradients",||device.clone());
@@ -316,8 +312,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 clip_and_split(&model,accumulated.grads(),&no_tables,config.train.optimizer.gradient_clip_norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
                 for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
-                    let rows=values[10].max(1.0);for value in &mut values[11..29]{*value/=rows;}
-                    for value in &mut values[30..40]{*value/=rows;}
+                    let rows=values[10].max(1.0);for value in &mut values[11..20]{*value/=rows;}
+                    for value in &mut values[21..31]{*value/=rows;}
                 }
                 break(grads,norm,loss,rounds,tokens,slots);
             }
@@ -343,8 +339,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "rounds":joint_round_report(&rounds),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
-            "feedback_offsets":host(model.denoiser.feedback_offsets().inner()),
-            "repeat_levels":host(model.denoiser.repeat_levels().inner().reshape([27])),
             "feedback_field_gates":host(model.denoiser.field_gates.val().inner()),
             "feedback_chosen_gate":host(model.denoiser.chosen_gate.val().inner()),
             "phase_timing":update_timing,
@@ -401,9 +395,6 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             load_bundle(&latest,&device).map_err(|error|error.to_string())?};
         let config=bundle.config;let mut model=bundle.model;
         if !config.train.freeze_encoder{return Err("profiling checkpoint must declare a frozen encoder".into());}
-        if config.denoiser.contextual_feedback!=options.contextual_feedback {
-            return Err("profiling feedback mode differs from the loaded checkpoint".into());
-        }
         model.encoder=model.encoder.set_require_grad(false);
         let pad=bundle.tokenizer.special_id("<pad>").ok_or("profiling tokenizer has no <pad>")?;
         let examples={
@@ -455,7 +446,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         let report=json!({"kind":"microbatch_profile_complete","session_id":session_id,"batch":batch,
             "shape":{"batch":batch,"tokens":768,"queries":512,"byte_classes":objective.byte_classes},
             "documents":identities,"checkpoint":latest.canonicalize().map_err(|error|error.to_string())?,
-            "phase_file":phase_path,"profile_phase_sync":options.profile_phase_sync,"contextual_feedback":config.denoiser.contextual_feedback,
+            "phase_file":phase_path,"profile_phase_sync":options.profile_phase_sync,
             "timing":measured,"objective_timing":objective.timing,"round_wall_seconds":objective.round_wall_seconds,
             "loss":loss,"gradient_norm":gradient_norm,"finite":finite,"valid_tokens":objective.tokens,"slots":objective.slots,
             "rounds":joint_round_report(&round_values),"cuda_memory":super::production_memory::cuda_memory_snapshot(),
@@ -546,7 +537,7 @@ mod phase_telemetry_tests {
         assert_eq!(records.len(),2);
         assert_eq!(records[1]["kind"],"phase_values");
         assert_eq!(records[1]["metrics"]["known_targets"],1);
-        assert_eq!(records[1]["metrics"]["feedback_chosen_gate"],39.0);
+        assert_eq!(records[1]["metrics"]["feedback_chosen_gate"],30.0);
         assert_eq!(records[1]["metrics"]["feedback_strengths"].as_array().unwrap().len(),9);
         assert_eq!(records[1]["session_id"],begin["session_id"]);
         let measurement=timer.finish();

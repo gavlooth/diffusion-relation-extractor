@@ -202,9 +202,8 @@ fn document_weights(documents: &[Document], known: &[usize], batch: usize, capac
 
 fn feedback_metric_means(round: &dre_relations::triplet_head::TripletRound,
     valid: Tensor<3>, slot_count: usize) -> Vec<f32> {
-    let mut means = Vec::with_capacity(4);
-    for tensor in [round.feedback_strengths.clone(), round.feedback_levels.clone(),
-        round.field_gates.clone(), round.chosen_gate.clone()] {
+    let mut means = Vec::with_capacity(3);
+    for tensor in [round.feedback_strengths.clone(),round.field_gates.clone(), round.chosen_gate.clone()] {
         let fields = tensor.dims()[2];
         means.push((tensor.inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([fields])
             / slot_count.max(1) as f64);
@@ -544,10 +543,10 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let valid = slots.slot_valid.clone().inner().unsqueeze_dim::<3>(2);
         let means=feedback_metric_means(&round,valid,plan.slot_count());
         let mut first=0;
-        for (offset,fields) in [(11,9),(20,9),(30,9),(39,1)] {
+        for (offset,fields) in [(11,9),(21,9),(30,1)] {
             metric[offset..offset+fields].copy_from_slice(&means[first..first+fields]);first+=fields;
         }
-        metric[29] = draws.probability_clamps as f32;
+        metric[20] = draws.probability_clamps as f32;
         drop(metrics_phase);
         if device.is_autodiff() && supervised && loss.is_tracked() && !streaming {
             retained_loss = Some(match retained_loss.take() { Some(previous) => previous + loss, None => loss });

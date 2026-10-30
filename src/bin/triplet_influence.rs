@@ -68,7 +68,7 @@ fn run(args:&[String])->Result<bool,String> {
     let distance:Vec<_>=report.slots.iter().map(|slot|serde_json::json!({"document":slot.document,"source_slot":slot.source_slot,
         "affected_slot":slot.affected_slot,"slot_distance":slot.source_slot.abs_diff(slot.affected_slot),"tv":slot.relation_tv,"kl":slot.relation_kl})).collect();
     println!("{}",serde_json::to_string_pretty(&serde_json::json!({"model":bundle.config.model,"source_sha256":dre_text::source::sha256_hex(&identity),
-        "rounds":TRIPLET_ROUNDS,"intervention":{"field":"subject_start","source_slot":source_slot,"source_token":target,"learned_strength":strength,"level":1.0,"other_log_likelihood":penalty},
+        "rounds":TRIPLET_ROUNDS,"intervention":{"field":"subject_start","source_slot":source_slot,"source_token":target,"learned_strength":strength,"other_log_likelihood":penalty},
         "source_and_neural_features_frozen":true,"gate":report,"by_slot_distance":distance,
         "quality_likelihood_tradeoff":"not measured by this source-only command; run source-rated native evaluation separately"})).map_err(|e|e.to_string())?);
     Ok(report.passed)

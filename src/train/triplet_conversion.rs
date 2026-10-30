@@ -31,7 +31,6 @@ pub fn config_from_v10(value:&Value,options:&ProductionOptions)->Result<Relation
     config.denoiser.hidden=integer("hidden")?;config.denoiser.heads=integer("heads")?;config.denoiser.head_dim=integer("head_dim")?;
     config.denoiser.graph_hidden=integer("graph_hidden")?;config.denoiser.labels=integer("labels")?;config.denoiser.circuit_states=integer("circuit_states")?;
     config.denoiser.slot_chunk=options.slot_chunk;
-    config.denoiser.contextual_feedback=options.contextual_feedback;
     config.train.optimizer=serde_json::from_value::<OptimizerConfig>(value["train"]["optimizer"].clone()).map_err(|e|e.to_string())?;
     if options.learning_rate!=config.train.optimizer.learning_rate||options.warmup_steps!=config.train.optimizer.warmup_steps {
         return Err("one-time import options must retain the exact source optimizer profile".into());

@@ -254,7 +254,7 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_cpu() {
     }
 }
 #[test]
-fn packed_feedback_metric_means_match_four_downloads_exactly_cpu() {
+fn packed_feedback_metric_means_match_three_downloads_exactly_cpu() {
     let device = Device::ndarray();
     let (head, plan, layout, context) = fixture(&device, 2);
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
@@ -264,18 +264,16 @@ fn packed_feedback_metric_means_match_four_downloads_exactly_cpu() {
     let values = |shift| Tensor::from_data(TensorData::new(
         (0..18).map(|index| (index as f32 - shift) / 7.0).collect::<Vec<_>>(), [1, 2, 9]), &device);
     round.feedback_strengths = values(3.0);
-    round.feedback_levels = values(8.0);
     round.field_gates = values(-1.0);
     round.chosen_gate = Tensor::from_data(TensorData::new(vec![0.7f32, -0.4], [1, 2, 1]), &device);
     let valid = Tensor::from_data(TensorData::new(vec![1.0f32, 0.0], [1, 2, 1]), &device);
     let before = dre_core::profile::host_readback_counts();
     let mut expected = Vec::new();
-    for tensor in [round.feedback_strengths.clone(), round.feedback_levels.clone(),
-        round.field_gates.clone(), round.chosen_gate.clone()] {
+    for tensor in [round.feedback_strengths.clone(),round.field_gates.clone(), round.chosen_gate.clone()] {
         let fields = tensor.dims()[2];
         expected.extend(host((tensor.inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([fields])));
     }
-    assert_eq!(dre_core::profile::host_readback_counts().since(before).calls, 4);
+    assert_eq!(dre_core::profile::host_readback_counts().since(before).calls, 3);
     let before = dre_core::profile::host_readback_counts();
     let actual = feedback_metric_means(&round, valid, 1);
     assert_eq!(dre_core::profile::host_readback_counts().since(before).calls, 1);
@@ -397,12 +395,10 @@ impl ModuleMapper for ZeroParameters{
     }
 }
 // Independent FP64 enumeration of the tiny K1 joint distribution. The source is genuinely nonzero.
-fn point_mass(state:&ContinuousSlotEvidence,levels:&[f32],offsets:&[f32],target:&RawAlternative)->f64{
-    let factor=|field:usize,matches:bool,others:usize|{
+fn point_mass(state:&ContinuousSlotEvidence,strengths:&[f32],target:&RawAlternative)->f64{
+    let factor=|field:usize,matches:bool,_others:usize|{
         if state.centers[field].is_none()||state.exact_known[field]||matches{return 1.0;}
-        let base=9.0+(others.max(1) as f64).ln();
-        let strength=(base.exp_m1().ln()+f64::from(offsets[field])).exp().ln_1p();
-        (-f64::from(levels[field])*strength).exp()
+        (-f64::from(strengths[field])).exp()
     };
     let relation=|label:usize|0.5*factor(0,state.centers[0]==Some(FieldCenter::Relation(label)),1);
     let byte_logits:[f64;2]=std::array::from_fn(|byte|{let x=byte as f64;
@@ -434,13 +430,12 @@ fn ten_own_evidence_round_document_losses_match_fp64_alias_and_empty_reference_c
     let target=GoldTriplet{label:1,alternatives:aliases.clone(),evidence:vec![]};let (example,_)=super::super::exp004_tests::example();
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
     let targets=assigned_events(&documents,&[vec![target]],&[vec![0]],&[example],2,0);
-    let offsets=host(head.feedback_offsets());
     for index in 0..ROUNDS{
         let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
         let round=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
-        let levels=host(round.feedback_levels.clone());
-        let positive=aliases.iter().map(|value|point_mass(&state.continuous[0],&levels[..9],&offsets,value)).sum::<f64>();
-        let empty=point_mass(&state.continuous[1],&levels[9..18],&offsets,&empty);
+        let strengths=host(round.feedback_strengths.clone());
+        let positive=aliases.iter().map(|value|point_mass(&state.continuous[0],&strengths[..9],value)).sum::<f64>();
+        let empty=point_mass(&state.continuous[1],&strengths[9..18],&empty);
         for weight in [0.0,0.25,1.0]{
             let expected=(-positive.ln()-weight*empty.ln())*ROUND_WEIGHT;
             let actual=f64::from(host(document_event_loss(&round,&targets,&documents,1,1.0,weight))[0]);

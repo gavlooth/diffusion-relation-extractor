@@ -27,7 +27,6 @@
   "warmup_steps": 212,
   "memory_headroom_bytes": 27000000000,
   "freeze_encoder": true,
-  "contextual_feedback": true,
   "trial": false,
   "throughput_only": false,
   "retry_nonfinite_gradient_once": true

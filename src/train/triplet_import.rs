@@ -149,20 +149,24 @@ fn fresh_parameters(hidden: usize, states: usize, relations: usize) -> BTreeMap<
         ("root_prior", hidden, 16, true),
         ("span_input", 3 * hidden + 8, hidden, false),
         ("feedback_context_input", hidden + 40, 32, false),
-        ("feedback_context_output", 32, 19, true),
+        ("feedback_context_output", 32, 10, true),
     ] {
         fields.insert(format!("denoiser.{field}.weight"), (vec![input, output], zero));
         fields.insert(format!("denoiser.{field}.bias"), (vec![output], zero));
     }
     for (name, shape, zero) in [
-        ("denoiser.feedback_strength_offset", vec![9], true),
         ("denoiser.field_gates", vec![9], true),
-        ("denoiser.repeat_increments_raw", vec![9, 3], false),
         ("denoiser.chosen_gate", vec![1], false),
         ("mention_head.object_start_prior_strength", vec![1], false),
         ("mention_head.object_end_prior_strength", vec![1], false),
     ] {
         fields.insert(name.into(), (shape, zero));
+    }
+    for family in ["relation_strength", "token_strength", "byte_strength"] {
+        for (layer,input,output,zero) in [("input",hidden+8,32,false),("output",32,1,true)] {
+            fields.insert(format!("denoiser.{family}.{layer}.weight"),(vec![input,output],zero));
+            fields.insert(format!("denoiser.{family}.{layer}.bias"),(vec![output],zero));
+        }
     }
     // The tuple feature contract changed. No old duplicate detector weight or moment survives.
     for (name, shape, zero) in [

@@ -138,3 +138,62 @@ fn shared_root_event_probability_roundoff_window_is_counted_not_hidden_cpu(){
     assert!(actual[2].is_nan());assert_eq!(actual[3],0.0);close(actual[4],0.3,1e-7);assert_eq!(actual[5],f64::INFINITY);
     assert_eq!(host_int(&count),vec![2]);
 }
+
+#[test]
+fn signed_strength_bounds_mixed_slots_fp64_cavity_and_sampler_cpu(){
+    let device=Device::ndarray().autodiff();
+    for strength in [-3.0f64,9.0]{
+        let theta=parameters();let model=make_model(&theta,&device);
+        let (call,_,_)=two_slots(&model,&device);
+        let base=call.with_document_root(tensor(&PI,[1,1,3],&device),tensor(&DELTA,[1,2,3,2],&device));
+        let oracle=RootOracle::new(&theta,&DELTA,&PI);
+        let mut weights=[[[1.0;3];5];2];
+        // Slot zero: EMPTY draw, relation evidence only. Slot one: endpoints only.
+        for value in 1..3{weights[0][0][value]=(-strength).exp();}
+        for field in 1..5{for value in 0..3{if value!=field%3{weights[1][field][value]=(-strength).exp();}}}
+        assert!(weights.iter().flatten().flatten().all(|&w|w>0.0&&w.is_finite()));
+        if strength<0.0{close(1.0/weights[0][0][1],(-3.0f64).exp(),1e-12);}
+        let tensors=branch_weights(&weights,&device);let root=base.weighted(&tensors,0);
+        let none=CircuitEvidence::empty(1,2,&device);let prepared=root.prepared(&none);
+        let denominator=branch_mass(&oracle,&[vec![],vec![]],&weights,[None,None],false);
+        close(host(&prepared.log_evidence())[0],denominator.ln(),3e-5);
+        let fields=prepared.conditional_log_marginals(false);
+        for (field,actual) in std::iter::once(fields.0).chain(fields.1).enumerate(){
+            for owner in 0..2{for value in 0..3{
+                let mut events=[vec![],vec![]];let mut values=[0;5];values[field]=value;
+                let mut known=[false;5];known[field]=true;events[owner].push((values,known));
+                close(host(&actual)[owner*3+value].exp(),branch_mass(&oracle,&events,&weights,[None,None],false)/denominator,3e-5);
+            }}
+        }
+        let events=[vec![([1,0,0,0,0],[true,false,false,false,false])],
+            vec![([1,0,0,1,1],[true;5]),([2,1,1,0,0],[true;5])]];
+        let loss=root.joint_event_nll(&branch_gold(&device),&none);
+        close(host(&loss)[0],(denominator/branch_mass(&oracle,&events,&weights,[None,None],false)).ln(),3e-5);
+        let gradients=loss.sum().backward();
+        for tensor in tensors.iter().flatten(){
+            assert!(host(&tensor.grad(&gradients).unwrap()).iter().all(|x|x.is_finite()));
+        }
+        assert!(host(&model.relation_table.val().grad(&gradients).unwrap()).iter().all(|x|x.is_finite()));
+        // Fix slot one's R=NO_RELATION. Its endpoint factors must disappear
+        // from raw document mass, root posterior, slot-zero cavity and draws.
+        let evidence=CircuitEvidence::from_host(vec![0;10],vec![false,false,false,false,false,true,false,false,false,false],1,2,&device);
+        let relation_only=base.weighted(&[tensors[0].clone(),None,None,None,None],0);
+        let a=root.prepared(&evidence);let b=relation_only.prepared(&evidence);
+        for (x,y) in host(&a.log_evidence()).into_iter().zip(host(&b.log_evidence())){close(x,y,3e-6);}
+        for (x,y) in host(&a.root_log_posterior()).into_iter().zip(host(&b.root_log_posterior())){close(x,y,3e-6);}
+        let (ar,at)=a.conditional_log_marginals(false);let (br,bt)=b.conditional_log_marginals(false);
+        for (x,y) in std::iter::once(ar).chain(at).zip(std::iter::once(br).chain(bt)){
+            for (x,y) in host(&x).into_iter().zip(host(&y)){close(x,y,3e-6);}
+        }
+        let du=tensor(&[0.37],[1,1],&device);
+        let u=tensor(&[0.17,0.29,0.41,0.53,0.67,0.23,0.31,0.47,0.59,0.71],[1,2,5],&device);
+        let x=a.sample_stratified(&du,&u,512);let y=b.sample_stratified(&du,&u,512);
+        assert_eq!(host_int(&x.values),host_int(&y.values));
+        assert_eq!(x.valid.to_data().try_to_vec_as::<bool>().unwrap(),y.valid.to_data().try_to_vec_as::<bool>().unwrap());
+        let empty_event=JointGoldEvents::from_host(vec![1],vec![0;5],vec![0],vec![true,false,false,false,false],1,&device);
+        let raw_a=host(&prepared.log_evidence())[0]-host(&prepared.event_nll(&empty_event))[0];
+        let b=relation_only.prepared(&none);
+        let raw_b=host(&b.log_evidence())[0]-host(&b.event_nll(&empty_event))[0];
+        close(raw_a,raw_b,3e-6);
+    }
+}

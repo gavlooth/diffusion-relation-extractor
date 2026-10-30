@@ -116,61 +116,112 @@ fn initial_openable_paths_receive_projection_and_gate_gradients_cpu() {
 }
 
 #[test]
-fn learned_repeat_levels_start_at_thirds_are_monotone_and_third_can_decrease_cpu() {
-    let device=Device::ndarray().autodiff();let mut head=tiny_head(&device);
-    let initial=host(&head.repeat_levels());
-    for values in initial.chunks_exact(3) {close(values,&[1.0/3.0,2.0/3.0,1.0],1e-6);}
-    let raw=head.repeat_increments_raw.val();
-    let gradients=head.repeat_levels().slice([0..1,2..3]).sum().backward();
-    let derivative=raw.grad(&gradients).expect("third level has left derivative at one");
-    assert!(host(&derivative)[..3].iter().all(|value|*value>0.0));
-    head.repeat_increments_raw=Param::from_tensor((raw-derivative*0.2).detach().require_grad());
-    let learned=host(&head.repeat_levels());
-    assert!(learned[2]<0.999&&learned[2]>=learned[1]&&learned[1]>=learned[0]&&learned[0]>0.0);
-    let (_,plan)=layout(&device);let mut state=head.initial_state(&plan,2);
-    let a=draw(0,0,0.5);observe(&mut state,0,a,8);
-    let levels=host(&head.levels_for_state(&state,1,2,&device));assert!((levels[0]-learned[2]).abs()<1e-6);
-    state.continuous[0].observe(Some(&draw(0,1,0.5)),2);
-    assert_eq!(state.continuous[0].repeats[0],1);
-    assert_eq!(state.continuous[0].repeats[5],9); // Same raw endpoint did not reset.
-    state.continuous[0].observe(Some(&draw(1,1,0.5)),2);
-    assert_eq!(state.continuous[0].repeats[1],1);assert_eq!(state.continuous[0].repeats[5],1);
+fn signed_strength_zero_init_matches_no_evidence_head_cpu() {
+    let device=Device::ndarray();device.seed(301);
+    let head=tiny_head(&device);let (layout,plan)=layout(&device);
+    let (cache,context)=source(&head,&layout,&plan,&device);
+    let initial=head.initial_state(&plan,2);let mut state=initial.clone();
+    observe(&mut state,0,draw(1,1,0.7),5);
+    observe(&mut state,1,TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:0.3},2);
+    state.field_maximum.fill([0.9;9]);state.field_entropy.fill([0.3;9]);
+    let domains=RelationDomains::all(&plan,3,2,&device);let slots=plan.tensors(&device);
+    let base=head.round(&plan,&slots,&cache,&context,&domains,&initial,None).unwrap();
+    let weighted=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+    assert!(host(&weighted.feedback_strengths).iter().all(|&value|value==0.0));
+    for network in [&head.relation_strength,&head.token_strength,&head.byte_strength] {
+        assert!(host(&network.output.weight.val()).iter().all(|&value|value==0.0));
+        assert!(host(&network.output.bias.as_ref().unwrap().val()).iter().all(|&value|value==0.0));
+    }
+    // FP32 byte integration can differ from exact identity by one reduction ulp.
+    close(&host(&weighted.prepared().log_evidence()),&host(&base.prepared().log_evidence()),2e-6);
+    let (a,at)=weighted.prepared().conditional_log_marginals(false);
+    let (b,bt)=base.prepared().conditional_log_marginals(false);
+    for (a,b) in std::iter::once(a).chain(at).zip(std::iter::once(b).chain(bt)){close(&host(&a),&host(&b),2e-6);}
+    let (gold,aliases)=correction_gold(&device);
+    close(&host(&weighted.raw_event_nll(&gold,&aliases)),&host(&base.raw_event_nll(&gold,&aliases)),2e-6);
+    let du=float(vec![0.37],[1,1],&device);let u=float(vec![0.17,0.29,0.41,0.53,0.67,0.23,0.31,0.47,0.59,0.71],[1,2,5],&device);
+    let a=weighted.prepared().sample_stratified(&du,&u,512);let b=base.prepared().sample_stratified(&du,&u,512);
+    assert_eq!(a.values.to_data().try_to_vec_as::<i32>().unwrap(),b.values.to_data().try_to_vec_as::<i32>().unwrap());
+    assert_eq!(a.valid.to_data().try_to_vec_as::<bool>().unwrap(),b.valid.to_data().try_to_vec_as::<bool>().unwrap());
+    // Real head byte sampler uses M16; compare the complete recurrent draw path.
+    let mut left=initial.clone();let mut right=initial.clone();
+    head.advance(&weighted,&context,&mut left,19,0).unwrap();head.advance(&base,&context,&mut right,19,0).unwrap();
+    for (a,b) in left.chosen.iter().zip(&right.chosen){
+        let (a,b)=(a.unwrap(),b.unwrap());assert_eq!((a.value,a.tokens,a.byte_offsets),(b.value,b.tokens,b.byte_offsets));
+        assert!((a.probability-b.probability).abs()<2e-6);
+    }
 }
 
 #[test]
-fn exact_known_fields_have_zero_predicted_level_and_no_extra_weight_cpu() {
+fn exact_known_fields_have_zero_predicted_strength_and_no_extra_weight_cpu() {
     let device=Device::ndarray();let head=tiny_head(&device);let (layout,plan)=layout(&device);
     let (cache,context)=source(&head,&layout,&plan,&device);let mut state=head.initial_state(&plan,2);
     observe(&mut state,0,draw(1,1,0.7),3);state.continuous[0].exact_known.fill(true);
     let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
-    assert!(host(&round.feedback_levels).iter().all(|value|*value==0.0));
+    assert!(host(&round.feedback_strengths).iter().all(|value|*value==0.0));
     assert!(round.feedback_weights(&state,3).unwrap().iter().all(Option::is_none));
     for field in 0..4 {assert!(host(&round.byte_log_weights(field,&[(0,0),(0,1)])).iter().all(|value|*value==0.0));}
 }
 
-#[test]
-fn negative_unbounded_offsets_switch_off_likelihoods_without_removing_support_cpu() {
-    let device=Device::ndarray();let mut head=tiny_head(&device);
-    head.feedback_strength_offset=Param::from_tensor(Tensor::full([9],-80.0,&device));
-    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
-    let mut state=head.initial_state(&plan,2);observe(&mut state,0,draw(1,1,0.7),3);
-    let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
-    for field in round.feedback_weights(&state,3).unwrap().iter().flatten() {
-        assert!(host(field).iter().all(|value|value.is_finite()&&value.abs()<2e-6));
+fn set_strength_bias(head:&mut TripletDenoiser,value:f32,device:&Device){
+    for network in [&mut head.relation_strength,&mut head.token_strength,&mut head.byte_strength] {
+        network.output.bias=Some(Param::from_tensor(Tensor::full([1],value,device)));
     }
-    for field in 0..4 {for token in 0..2 {
-        assert!(host(&round.byte_log_weights(field,&[(0,token)])).iter().all(|value|value.abs()<2e-6));
-        let values=host(&round.byte_log_distribution(0,field,token));
-        for (offset,value) in values.into_iter().enumerate() {
-            if context.token_offsets[0][token].as_ref().unwrap().valid_offsets.contains(&offset){assert!(value.is_finite());}
-            else{assert_eq!(value,f32::NEG_INFINITY);}
+}
+
+#[test]
+fn signed_strength_zero_and_continuous_derivative_cpu(){
+    let device=Device::ndarray().autodiff();let mut network=EvidenceStrength::new(2,&device);
+    for z in [-0.0001f64,0.0,0.0001,0.9999,1.0,1.0001]{
+        network.output.bias=Some(Param::from_tensor(Tensor::full([1],z,&device)));
+        let s=network.forward(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,8],&device));
+        let value=host(&s)[0];if z==0.0{assert_eq!(value,0.0);}
+        let gradients=s.sum().backward();
+        let slope=host(&network.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap())[0];
+        let expected=6.0f32/(1.0+(z as f32-1.0).abs()).powi(2);
+        assert!((slope-expected).abs()<3e-6);
+        if z.abs()<0.001{assert!((slope-1.5).abs()<0.0002);}
+        else{assert!((slope-6.0).abs()<0.0013);}
+    }
+}
+
+#[test]
+fn signed_strength_asymmetric_bounds_and_relative_support_cpu(){
+    let device=Device::ndarray().autodiff();let mut head=tiny_head(&device);
+    let (layout,plan)=layout(&device);
+    let mut state=head.initial_state(&plan,2);observe(&mut state,0,draw(1,1,0.7),3);
+    for (z,expected) in [(-10000.0,-3.0),(10000.0,9.0)] {
+        set_strength_bias(&mut head,z,&device);
+        let (cache,context)=source(&head,&layout,&plan,&device);
+        let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
+        let s=host(&round.feedback_strengths)[0];
+        assert!(s> -3.0&&s<9.0);assert!((s-expected).abs()<0.001);
+        for weights in round.feedback_weights(&state,3).unwrap().iter().flatten(){
+            assert!(host(weights).iter().all(|value|value.is_finite()&&value.exp()>0.0));
         }
-    }}
+        let weights=host(round.feedback_weights(&state,3).unwrap()[0].as_ref().unwrap());
+        assert_eq!(weights[1],0.0);assert!(((weights[1]-weights[0]).exp()-s.exp()).abs()<0.002*s.exp().max(1.0));
+        if z<0.0{assert!(((weights[1]-weights[0]).exp()-(-3.0f32).exp()).abs()<4e-5);}
+        for field in 0..4{for token in 0..2{
+            let values=host(&round.byte_log_distribution(0,field,token));
+            for (offset,value) in values.into_iter().enumerate(){
+                if context.token_offsets[0][token].as_ref().unwrap().valid_offsets.contains(&offset){assert!(value.is_finite()&&value.exp()>0.0);}
+                else{assert_eq!(value,f32::NEG_INFINITY);}
+            }
+        }}
+        let (gold,aliases)=correction_gold(&device);
+        let loss=round.raw_event_nll(&gold,&aliases).mean();assert!(host(&loss)[0].is_finite());
+        let gradients=loss.backward();
+        for network in [&head.relation_strength,&head.token_strength,&head.byte_strength]{
+            let derivative=network.output.weight.val().grad(&gradients).unwrap();
+            assert!(host(&derivative).iter().all(|value|value.is_finite()));
+        }
+    }
 }
 
 #[test]
 fn raw_boundary_centers_cover_all_equivalent_token_encodings_cpu() {
-    let device=Device::ndarray();let head=tiny_head(&device);let (layout,plan)=layout(&device);
+    let device=Device::ndarray();let mut head=tiny_head(&device);set_strength_bias(&mut head,1.0,&device);let (layout,plan)=layout(&device);
     let (cache,context)=source(&head,&layout,&plan,&device);let mut a=head.initial_state(&plan,2);
     let first=draw(1,1,0.5);let mut alternate=first;alternate.tokens[1]=1;alternate.byte_offsets[1]=0;
     observe(&mut a,0,first,2);let mut b=head.initial_state(&plan,2);observe(&mut b,0,alternate,2);
@@ -222,7 +273,7 @@ fn all_nine_neural_gates_use_full_joint_field_and_byte_marginals_cpu(){
 
 #[test]
 fn continuous_byte_factorization_matches_fp64_raw_token_times_offset_oracle_cpu(){
-    let device=Device::ndarray();device.seed(8812);let head=tiny_head(&device);
+    let device=Device::ndarray();device.seed(8812);let mut head=tiny_head(&device);set_strength_bias(&mut head,1.0,&device);
     let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);let slots=plan.tensors(&device);
     let domains=RelationDomains::all(&plan,3,2,&device);let initial=head.initial_state(&plan,2);
     let base=head.round(&plan,&slots,&cache,&context,&domains,&initial,None).unwrap();
@@ -253,50 +304,30 @@ fn continuous_byte_factorization_matches_fp64_raw_token_times_offset_oracle_cpu(
     }
 }
 
-fn configure_context(head:&mut TripletDenoiser,input:usize,device:&Device){
-    let mut first=vec![0.0;42*32];first[input*32]=1.0;
-    head.feedback_context_input.weight=Param::from_tensor(matrix(&first,42,32,device));
-    head.feedback_context_input.bias=Some(Param::from_tensor(Tensor::zeros([32],device)));
-    let mut output=vec![0.0;32*19];output[0]=12.0;
-    head.feedback_context_output.weight=Param::from_tensor(matrix(&output,32,19,device));
-    head.feedback_context_output.bias=Some(Param::from_tensor(Tensor::zeros([19],device)));
-}
-fn contextual_round(head:&TripletDenoiser,base:&TripletRound,state:&TripletEpisode,hidden:Tensor<3>,domains:&RelationDomains)->TripletRound{
-    let device=hidden.device();let log_domains=head.feedback_log_domains(state,&base.context,domains);
-    let mut result=base.clone();
-    result.feedback_offsets=head.feedback_strength_offset.val().reshape([1,1,9])
-        +head.feedback_context(hidden,state,log_domains.clone()).slice([0..1,0..2,0..9]);
-    result.feedback_strengths=calibrated_strength(result.feedback_offsets.clone(),log_domains);
-    result.feedback_levels=head.levels_for_state(state,1,2,&device);
-    let weights=result.feedback_weights(state,3).unwrap();result.circuit=base.circuit.weighted(&weights,state.no_relation);result
+fn configure_strength(head:&mut TripletDenoiser,input:usize,device:&Device){
+    let mut first=vec![0.0;10*32];first[input*32]=1.0;
+    head.relation_strength.input.weight=Param::from_tensor(matrix(&first,10,32,device));
+    head.relation_strength.input.bias=Some(Param::from_tensor(Tensor::zeros([32],device)));
+    let mut output=vec![0.0;32];output[0]=0.5;
+    head.relation_strength.output.weight=Param::from_tensor(matrix(&output,32,1,device));
 }
 
 #[test]
-fn opened_context_maps_repeat_confidence_and_hidden_to_weights_marginals_and_draws_cpu(){
+fn signed_strength_repeat_and_confidence_move_real_head_marginals_and_draws_cpu(){
     let device=Device::ndarray();device.seed(310);
-    for (kind,input) in [(0,2),(1,11),(2,0)]{ // repeat0, maximum0, hidden0.
-        let mut head=tiny_head(&device);configure_context(&mut head,input,&device);
+    for (kind,input) in [(0,2),(1,4)]{ // Current slot hidden precedes repeat/max metadata.
+        let mut head=tiny_head(&device);configure_strength(&mut head,input,&device);
         head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
         head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
         head.relation_head.bias=Some(Param::from_tensor(Tensor::zeros([3],&device)));
         let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
-        let domains=RelationDomains::all(&plan,3,2,&device);let initial=head.initial_state(&plan,2);
-        let base=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&initial,None).unwrap();
-        let mut low=initial.clone();low.continuous[0].centers[0]=Some(FieldCenter::Relation(0));low.continuous[0].repeats[0]=1;
-        let mut high=low.clone();let left_hidden=Tensor::zeros([1,2,2],&device);let mut right_hidden=left_hidden.clone();
-        match kind{0=>high.continuous[0].repeats[0]=3,1=>high.field_maximum[0][0]=1.0,
-            _=>right_hidden=float(vec![1.0,0.0,0.0,0.0],[1,2,2],&device)};
-        let (a,b)=if kind<2{
-            // Actual round wiring for history metadata interventions.
-            (head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&low,None).unwrap(),
-             head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&high,None).unwrap())
-        }else{
-            // A causal intervention only on the learned context's current-hidden
-            // input: freeze neural logits/root and reuse the live weighting path.
-            (contextual_round(&head,&base,&low,left_hidden,&domains),
-             contextual_round(&head,&base,&high,right_hidden,&domains))
-        };
-        assert!(host(&b.feedback_offsets)[0]>host(&a.feedback_offsets)[0]+0.1);
+        let domains=RelationDomains::all(&plan,3,2,&device);let mut low=head.initial_state(&plan,2);
+        low.continuous[0].centers[0]=Some(FieldCenter::Relation(0));low.continuous[0].repeats[0]=1;
+        let mut high=low.clone();
+        if kind==0{high.continuous[0].repeats[0]=3;}else{high.field_maximum[0][0]=1.0;}
+        let a=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&low,None).unwrap();
+        let b=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&high,None).unwrap();
+        assert!(host(&b.feedback_strengths)[0]>host(&a.feedback_strengths)[0]+0.1);
         assert!(relation_probability(&b,0,0)>relation_probability(&a,0,0)+0.01);
         assert!(draws_with_label(&b,0)>draws_with_label(&a,0));
     }
@@ -307,33 +338,52 @@ fn correction_gold(device:&Device)->(JointGoldEvents,Vec<Vec<[usize;4]>>){
         vec![vec![[1,3,0,1]],vec![[1,0,0,1]]])
 }
 #[test]
-fn wrong_positive_centers_are_corrected_by_actual_gold_loss_sgd_cpu(){
-    let device=Device::ndarray().autodiff();device.seed(411);let mut head=tiny_head(&device);
+fn signed_strength_zero_output_gets_gold_likelihood_gradient_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(411);let head=tiny_head(&device);
+    let (layout,plan)=layout(&device);let mut state=head.initial_state(&plan,2);
+    observe(&mut state,0,draw(0,0,0.9),3);
+    let (cache,context)=source(&head,&layout,&plan,&device);
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
+    let (gold,aliases)=correction_gold(&device);
+    let loss=round.raw_event_nll(&gold,&aliases).mean();
+    assert!(host(&loss).iter().all(|x|x.is_finite()));
+    let gradients=loss.backward();
+    for network in [&head.relation_strength,&head.token_strength,&head.byte_strength]{
+        let derivative=host(&network.output.weight.val().grad(&gradients).expect("zero output has live likelihood derivative"));
+        assert!(derivative.iter().all(|x|x.is_finite()));
+        assert!(derivative.iter().any(|x|x.abs()>1e-8),"SiLU hidden features open output weights on the first update");
+    }
+}
+
+#[test]
+fn signed_strength_negative_push_is_recoverable_by_gold_likelihood_cpu(){
+    let device=Device::ndarray().autodiff();let mut head=tiny_head(&device);
     head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
     head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
-    head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,3.0,-7.0],&device)));
-    let (layout,plan)=layout(&device);let mut state=head.initial_state(&plan,2);observe(&mut state,0,draw(0,0,0.9),3);
-    let slots=plan.tensors(&device);let domains=RelationDomains::all(&plan,3,2,&device);let (gold,aliases)=correction_gold(&device);
+    head.relation_head.bias=Some(Param::from_tensor(Tensor::zeros([3],&device)));
+    let (layout,plan)=layout(&device);let mut state=head.initial_state(&plan,2);
+    state.continuous[0].centers[0]=Some(FieldCenter::Relation(0));state.continuous[0].repeats[0]=1;
+    let domains=RelationDomains::all(&plan,3,2,&device);let slots=plan.tensors(&device);
     let (cache,context)=source(&head,&layout,&plan,&device);
+    let base=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+    set_strength_bias(&mut head,-1.0,&device);
     let before=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
-    let before_nll:f32=before.raw_event_nll(&gold,&aliases).mean().inner().into_scalar();
-    let before_relation=relation_probability(&before,0,1);let before_byte=host(&before.byte_log_distribution(0,0,0))[1].exp();
-    for _ in 0..24{
+    assert!(relation_probability(&before,0,0)<relation_probability(&base,0,0));
+    assert!(draws_with_label(&before.without_autodiff(),0)<draws_with_label(&base.without_autodiff(),0));
+    let gold=JointGoldEvents::from_host(vec![0],vec![0;5],vec![0],vec![true,false,false,false,false],1,&device);
+    for _ in 0..12{
         let (cache,context)=source(&head,&layout,&plan,&device);
         let round=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
-        let gradients=round.raw_event_nll(&gold,&aliases).mean().backward();
-        let parameter=head.feedback_strength_offset.val();let derivative=parameter.grad(&gradients).expect("full-domain gold reaches evidence strength");
-        assert!(host(&derivative).iter().all(|value|value.is_finite()));
-        head.feedback_strength_offset=Param::from_tensor((parameter-derivative*0.75).detach().require_grad());
+        let gradients=round.prepared().event_nll(&gold).mean().backward();
+        let bias=head.relation_strength.output.bias.as_ref().unwrap().val();
+        let gradient=bias.grad(&gradients).unwrap();assert!(host(&gradient).iter().all(|x|x.is_finite()));
+        head.relation_strength.output.bias=Some(Param::from_tensor((bias-gradient*0.2).detach().require_grad()));
     }
     let (cache,context)=source(&head,&layout,&plan,&device);
     let after=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
-    let after_nll:f32=after.raw_event_nll(&gold,&aliases).mean().inner().into_scalar();
-    assert!(after_nll<before_nll-2.0);assert!(relation_probability(&after,0,1)>0.5);
-    assert!(relation_probability(&after,0,1)>before_relation+0.25);
-    assert!(host(&after.byte_log_distribution(0,0,0))[1].exp()>before_byte*2.0);
-    assert_eq!(state.continuous[0].centers[0],Some(FieldCenter::Relation(0)),"the bad center was not manually overwritten");
-    assert!(draws_with_label(&after.without_autodiff(),1)>draws_with_label(&before.without_autodiff(),1));
+    assert!(host(&after.feedback_strengths)[0]>0.0);
+    assert!(relation_probability(&after,0,0)>relation_probability(&base,0,0));
+    assert!(draws_with_label(&after.without_autodiff(),0)>draws_with_label(&before.without_autodiff(),0));
 }
 
 #[test]
@@ -441,7 +491,7 @@ fn physical_permutation_preserves_continuous_history_and_keyed_joint_draws_cpu()
     let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
     let changed=head.round(&permuted,&permuted.tensors(&device),&other_cache,&other_context,&RelationDomains::all(&permuted,3,2,&device),&other,None).unwrap();
     for (a,b) in [(&round.hidden,&changed.hidden),(&round.relation_logits,&changed.relation_logits),
-        (&round.feedback_levels,&changed.feedback_levels),(&round.feedback_offsets,&changed.feedback_offsets)]{
+        (&round.feedback_strengths,&changed.feedback_strengths)]{
         let width=a.dims()[2];let original=host(a);let reordered=host(b);
         close(&reordered[..width],&original[width..],5e-5);close(&reordered[width..],&original[..width],5e-5);
     }
@@ -483,7 +533,7 @@ fn roundoff_tolerance_preserves_small_positive_probability_cpu(){
 
 #[test]
 fn empty_feedback_weights_only_the_no_relation_event_cpu(){
-    let device=Device::ndarray();let head=tiny_head(&device);let (layout,plan)=layout(&device);
+    let device=Device::ndarray();let mut head=tiny_head(&device);set_strength_bias(&mut head,1.0,&device);let (layout,plan)=layout(&device);
     let (cache,context)=source(&head,&layout,&plan,&device);let mut state=head.initial_state(&plan,2);
     let empty=TripletCandidate{value:TripletValue::Empty,tokens:[999;4],byte_offsets:[999;4],probability:0.9};
     observe(&mut state,0,empty,2);
@@ -807,7 +857,7 @@ fn gathered_root_slot_summaries_match_per_slot_slices_and_source_adjoints_for_pa
 
 fn byte_contraction_fixture(device:&Device,classes:usize)->(TripletRound,[Tensor<3>;4]){
     let mut head=tiny_head(device);
-    head.feedback_strength_offset=Param::from_tensor(float(vec![0.0,0.0,0.0,0.0,0.0,-40.0,0.0,50.0,12.0],[9],device));
+    set_strength_bias(&mut head,-1.0,device);
     let host_layout=DocumentLayout::packed(vec![vec![65,3],vec![2]],70);
     let plan=SlotPlan::queries(&host_layout,&[vec![2,1],vec![1]]).unwrap().with_slot_padding(4);
     let layout=BatchLayout::new(host_layout,device);

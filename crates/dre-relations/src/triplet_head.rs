@@ -3,7 +3,7 @@ use std::sync::{Arc,OnceLock};
 use burn::module::Param;
 use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use burn::tensor::activation::{silu,softplus,log_softmax};
+use burn::tensor::activation::{silu,log_softmax};
 use dre_core::{BatchLayout,Precision,project};
 use crate::read::mixed_matmul;
 use crate::graph::{GraphMixer, GraphMixerConfig};
@@ -16,6 +16,38 @@ use crate::triplet::{TripletCandidate,TripletValue,RawSpan,ContinuousSlotEvidenc
 pub const TRIPLET_ROUNDS: usize = 10;
 pub const TRIPLET_DRAWS: usize = 16;
 pub const DOCUMENT_STATES: usize = 16;
+/// Fixed signed log-likelihood bounds: exploration must not become exclusion.
+pub const EVIDENCE_POSITIVE_CAP: f64 = 9.0;
+pub const EVIDENCE_NEGATIVE_CAP: f64 = 3.0;
+
+#[derive(Module, Debug)]
+pub struct EvidenceStrength {
+    pub input: Linear,
+    pub output: Linear,
+}
+impl EvidenceStrength {
+    fn new(hidden: usize, device: &Device) -> Self {
+        Self { input: LinearConfig::new(hidden + 8, 32).init(device),
+            output: LinearConfig::new(32, 1).with_initializer(Initializer::Zeros).init(device) }
+    }
+    fn forward(&self, hidden: Tensor<3>, metadata: Tensor<3>) -> Tensor<3> {
+        let [batch,queries,h]=hidden.dims();let [owners,fields,_]=metadata.dims();
+        debug_assert_eq!(owners,batch*queries);
+        let weight=self.input.weight.val();
+        // Project the slot hidden once per family, not once per endpoint field.
+        let mut base=hidden.reshape([owners,h]).matmul(weight.clone().slice([0..h,0..32]));
+        if let Some(bias)=&self.input.bias{base=base+bias.val().reshape([1,32]);}
+        let features=metadata.reshape([owners*fields,8])
+            .matmul(weight.slice([h..h+8,0..32])).reshape([owners,fields,32]);
+        let features=silu(base.reshape([owners,1,32])+features).reshape([owners*fields,32]);
+        let z=self.output.forward(features);
+        // Shifted softsign: (-3,9), exactly zero at z=0, continuous derivative.
+        let shifted=z-1.0;
+        let radius=(EVIDENCE_POSITIVE_CAP+EVIDENCE_NEGATIVE_CAP)*0.5;
+        let midpoint=(EVIDENCE_POSITIVE_CAP-EVIDENCE_NEGATIVE_CAP)*0.5;
+        (shifted.clone() / (shifted.abs() + 1.0) * radius + midpoint).reshape([batch,queries,fields])
+    }
+}
 
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
@@ -27,8 +59,6 @@ pub struct TripletDenoiserConfig {
     #[config(default = 942)] pub labels: usize,
     #[config(default = 64)] pub circuit_states: usize,
     #[config(default = 64)] pub slot_chunk: usize,
-    /// Temporary equal-work GPU comparison; both choices have the same tensor inventory.
-    #[config(default = true)] pub contextual_feedback:bool,
 }
 impl TripletDenoiserConfig {
     pub fn query_count(tokens:usize)->usize {256usize.max(tokens.div_ceil(2)).next_power_of_two()}
@@ -54,16 +84,17 @@ impl TripletDenoiserConfig {
             span_input:LinearConfig::new(3*h+8,h).init(device),
             tuple_input:LinearConfig::new(5*h+8,h).init(device),
             tuple_output:LinearConfig::new(h,h).with_initializer(Initializer::Zeros).init(device),
-            feedback_strength_offset:Initializer::Zeros.init([CONTINUOUS_FIELDS],device),
             field_gates:Initializer::Zeros.init([CONTINUOUS_FIELDS],device),
-            repeat_increments_raw:Initializer::Constant{value:(1.0f64/3.0).exp_m1().ln()}.init([CONTINUOUS_FIELDS,3],device),
             chosen_gate:Initializer::Constant{value:1.0}.init([1],device),
             feedback_context_input:LinearConfig::new(h+40,32).init(device),
-            feedback_context_output:LinearConfig::new(32,19).with_initializer(Initializer::Zeros).init(device),
+            feedback_context_output:LinearConfig::new(32,10).with_initializer(Initializer::Zeros).init(device),
+            relation_strength:EvidenceStrength::new(h,device),
+            token_strength:EvidenceStrength::new(h,device),
+            byte_strength:EvidenceStrength::new(h,device),
             root_input:LinearConfig::new(2*h+DOCUMENT_STATES,h).init(device),
             root_output:LinearConfig::new(h,self.circuit_states).with_initializer(Initializer::Zeros).init(device),
             root_prior:LinearConfig::new(h,DOCUMENT_STATES).with_initializer(Initializer::Zeros).init(device),
-            hidden:h,labels:self.labels,states:self.circuit_states,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,contextual_feedback:self.contextual_feedback,
+            hidden:h,labels:self.labels,states:self.circuit_states,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         }
     }
 }
@@ -82,10 +113,10 @@ pub struct TripletDenoiser {
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
     pub span_input:Linear,pub tuple_input:Linear,pub tuple_output:Linear,
     pub root_input:Linear,pub root_output:Linear,pub root_prior:Linear,
-    pub feedback_strength_offset:Param<Tensor<1>>,pub field_gates:Param<Tensor<1>>,
-    pub repeat_increments_raw:Param<Tensor<2>>,pub chosen_gate:Param<Tensor<1>>,
+    pub field_gates:Param<Tensor<1>>,pub chosen_gate:Param<Tensor<1>>,
     pub feedback_context_input:Linear,pub feedback_context_output:Linear,
-    hidden:usize,labels:usize,states:usize,slot_chunk:usize,mixed:bool,contextual_feedback:bool,
+    pub relation_strength:EvidenceStrength,pub token_strength:EvidenceStrength,pub byte_strength:EvidenceStrength,
+    hidden:usize,labels:usize,states:usize,slot_chunk:usize,mixed:bool,
 }
 
 #[derive(Debug,Clone)]
@@ -179,7 +210,7 @@ struct ByteEvidence{centers:std::collections::BTreeMap<usize,std::collections::B
 pub struct TripletRound {
     pub circuit:SharedRootCircuit,pub supplied:CircuitEvidence,
     pub hidden:Tensor<3>,pub relation_logits:Tensor<3>,pub token_logits:[Tensor<3>;4],pub byte_queries:[Tensor<3>;4],
-    pub feedback_strengths:Tensor<3>,pub feedback_offsets:Tensor<3>,pub feedback_levels:Tensor<3>,
+    pub feedback_strengths:Tensor<3>,
     pub field_gates:Tensor<3>,pub chosen_gate:Tensor<3>,
     context:SourcePointerContext,byte_evidence:Vec<[ByteEvidence;4]>,
     supplied_spans:Option<SuppliedSpans>,
@@ -194,7 +225,7 @@ impl Clone for TripletRound{
         // Never carry the original round's prepared messages into that clone.
         Self{circuit:self.circuit.clone(),supplied:self.supplied.clone(),hidden:self.hidden.clone(),
             relation_logits:self.relation_logits.clone(),token_logits:self.token_logits.clone(),byte_queries:self.byte_queries.clone(),
-            feedback_strengths:self.feedback_strengths.clone(),feedback_offsets:self.feedback_offsets.clone(),feedback_levels:self.feedback_levels.clone(),
+            feedback_strengths:self.feedback_strengths.clone(),
             field_gates:self.field_gates.clone(),chosen_gate:self.chosen_gate.clone(),context:self.context.clone(),
             byte_evidence:self.byte_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
             prepared:OnceLock::new(),decisions:OnceLock::new()}
@@ -203,37 +234,33 @@ impl Clone for TripletRound{
 
 impl TripletDenoiser {
     pub fn labels(&self)->usize {self.labels}
-    pub fn feedback_offsets(&self)->Tensor<1>{self.feedback_strength_offset.val()}
-    pub fn repeat_levels(&self)->Tensor<2>{
-        let raw=self.repeat_increments_raw.val();let device=raw.device();
-        let reference=softplus(Tensor::<2>::full([CONTINUOUS_FIELDS,3],(1.0f64/3.0).exp_m1().ln(),&device),1.0);
-        let increments=softplus(raw,1.0)/reference*(1.0/3.0);
-        let first=increments.clone().slice([0..CONTINUOUS_FIELDS,0..1]);
-        let second=first.clone()+increments.clone().slice([0..CONTINUOUS_FIELDS,1..2]);
-        let third=second.clone()+increments.slice([0..CONTINUOUS_FIELDS,2..3]);
-        let cumulative=Tensor::cat(vec![first,second,third],1);
-        // The exact upper-bound value uses the left subgradient, so level >=3 can learn downwards.
-        let value=cumulative.clone().detach();
-        value.clone().clamp_max(1.0)+(cumulative-value.clone())*value.lower_equal_elem(1.0).float()
-    }
-    fn levels_for_state(&self,state:&TripletEpisode,batch:usize,queries:usize,device:&Device)->Tensor<3>{
-        let mut index=Vec::with_capacity(batch*queries*CONTINUOUS_FIELDS);
-        let mut enabled=Vec::with_capacity(index.capacity());let mut gold=Vec::with_capacity(index.capacity());let mut gold_mask=Vec::with_capacity(index.capacity());
-        for owner in 0..batch*queries{for field in 0..CONTINUOUS_FIELDS{
-            let evidence=&state.continuous[owner];let repeats=evidence.repeats[field];
-            index.push((field*3+repeats.saturating_sub(1).min(2) as usize) as i32);
-            enabled.push((evidence.centers[field].is_some()&&!evidence.exact_known[field]) as u8 as f32);
-            let teacher=if field==0&&!evidence.exact_known[field]{state.relation_gold[owner]}else{None};
-            gold.push(teacher.map_or(0.0,|(_,level)|level));gold_mask.push(teacher.is_some());
-        }}
-        let n=index.len();
-        let levels=self.repeat_levels().reshape([CONTINUOUS_FIELDS*3]).select(0,int(index,[n],device))
-            *float(enabled,[n],device);
-        levels.mask_where(boolean(gold_mask,[n],device),float(gold,[n],device)).reshape([batch,queries,CONTINUOUS_FIELDS])
+    fn strengths_for_state(&self,hidden:Tensor<3>,state:&TripletEpisode,log_domains:Tensor<3>)->Tensor<3>{
+        let [batch,queries,_]=hidden.dims();let device=hidden.device();
+        let mut strengths=Vec::with_capacity(3);
+        for (range,network) in [(0..1,&self.relation_strength),(1..5,&self.token_strength),(5..9,&self.byte_strength)]{
+            let fields=range.len();
+            let mut metadata=Vec::with_capacity(batch*queries*fields*7);
+            let mut enabled=Vec::with_capacity(batch*queries*fields);
+            for owner in 0..batch*queries {for field in range.clone() {
+                let evidence=&state.continuous[owner];
+                metadata.extend([evidence.repeats[field] as f32,state.round as f32,
+                    state.field_maximum[owner][field] as f32,state.field_entropy[owner][field] as f32,
+                    state.chosen[owner].map_or(0.0,|chosen|chosen.probability as f32),
+                    state.root_summary[owner][0] as f32,state.root_summary[owner][1] as f32]);
+                // Training-only relation-center exposure stays separate from learned repeat features.
+                let teacher=if field==0{state.relation_gold[owner].map(|(_,level)|level)}else{None};
+                let active=teacher.unwrap_or(evidence.centers[field].is_some() as u8 as f32);
+                enabled.push(if evidence.exact_known[field]{0.0}else{active});
+            }}
+            let metadata=Tensor::cat(vec![float(metadata,[batch*queries,fields,7],&device),
+                log_domains.clone().slice([0..batch,0..queries,range]).reshape([batch*queries,fields,1])],2);
+            strengths.push(network.forward(hidden.clone(),metadata)
+                *float(enabled,[batch,queries,fields],&device));
+        }
+        Tensor::cat(strengths,2)
     }
     fn feedback_context(&self,hidden:Tensor<3>,state:&TripletEpisode,log_domains:Tensor<3>)->Tensor<3>{
         let [batch,queries,_]=hidden.dims();let device=hidden.device();
-        if !self.contextual_feedback{return Tensor::zeros([batch,queries,19],&device);}
         let mut metadata=Vec::with_capacity(batch*queries*31);
         for owner in 0..batch*queries{
             metadata.extend(state.continuous[owner].repeats.iter().map(|&count|count.min(3) as f32/3.0));
@@ -437,7 +464,7 @@ impl TripletDenoiser {
         let log_domains=self.feedback_log_domains(state,context,domains);
         let conditioning=self.feedback_context(state.previous_hidden.clone().unwrap_or_else(||identity.clone()),state,log_domains.clone());
         let gates=self.field_gates.val().reshape([1,1,CONTINUOUS_FIELDS])
-            +conditioning.clone().slice([0..batch,0..queries,9..18]);
+            +conditioning.clone().slice([0..batch,0..queries,0..9]);
         let mut neural=Tensor::zeros([batch,queries,h],&device);
         if let Some((fields,bytes))=&state.previous_marginals{
             neural=neural+fields[0].clone().matmul(self.relation_labels.val().unsqueeze_dim::<3>(0))
@@ -456,7 +483,7 @@ impl TripletDenoiser {
             tuple=tuple.select_assign(0,int(tile.iter().map(|(owner,_)|*owner as i32).collect(),[n],&device),
                 self.tuple_embeddings(cache,context,&identity,tile,state.no_relation),IndexingUpdateOp::Assign);
         }
-        let chosen_strength=self.chosen_gate.val().reshape([1,1,1])+conditioning.slice([0..batch,0..queries,18..19]);
+        let chosen_strength=self.chosen_gate.val().reshape([1,1,1])+conditioning.slice([0..batch,0..queries,9..10]);
         let chosen_present=float(state.chosen.iter().map(|candidate|candidate.is_some() as u8 as f32).collect(),[batch,queries,1],&device);
         let tuple_input=self.tuple_output.forward(tuple).reshape([batch,queries,h])*chosen_strength.clone()*chosen_present;
         // Original masked query assembly is retained exactly at zero new-input residual.
@@ -487,12 +514,9 @@ impl TripletDenoiser {
         let delta=self.root_delta(hidden.clone(),slot_summary);
         debug_assert_eq!(delta.dims(),[batch,queries,DOCUMENT_STATES,self.states]);
         let circuit=call.with_document_root(self.root_prior.forward(summary),delta);
-        let feedback_offsets=self.feedback_strength_offset.val().reshape([1,1,CONTINUOUS_FIELDS])
-            +self.feedback_context(hidden.clone(),state,log_domains.clone()).slice([0..batch,0..queries,0..9]);
-        let feedback_strengths=calibrated_strength(feedback_offsets.clone(),log_domains);
-        let feedback_levels=self.levels_for_state(state,batch,queries,&device);
+        let feedback_strengths=self.strengths_for_state(hidden.clone(),state,log_domains);
         let mut round=TripletRound{circuit,supplied,hidden,relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
-            feedback_strengths,feedback_offsets,feedback_levels,field_gates:gates,chosen_gate:chosen_strength,context:context.clone(),byte_evidence:vec![std::array::from_fn(|_|ByteEvidence::default());batch*queries],
+            feedback_strengths,field_gates:gates,chosen_gate:chosen_strength,context:context.clone(),byte_evidence:vec![std::array::from_fn(|_|ByteEvidence::default());batch*queries],
             supplied_spans:None,no_relation:state.no_relation,prepared:OnceLock::new(),decisions:OnceLock::new()};
         let weights=round.feedback_weights(state,self.labels)?;
         round.circuit=round.circuit.weighted(&weights,state.no_relation);
@@ -527,7 +551,7 @@ impl TripletRound {
         let decisions=self.decisions_arc().clone();
         Self{circuit:self.circuit.detach(),supplied:CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()},
             hidden:self.hidden.clone().inner(),relation_logits:self.relation_logits.clone().inner(),token_logits:self.token_logits.clone().map(Tensor::inner),
-            byte_queries:self.byte_queries.clone().map(Tensor::inner),feedback_strengths:self.feedback_strengths.clone().inner(),feedback_offsets:self.feedback_offsets.clone().inner(),feedback_levels:self.feedback_levels.clone().inner(),
+            byte_queries:self.byte_queries.clone().map(Tensor::inner),feedback_strengths:self.feedback_strengths.clone().inner(),
             field_gates:self.field_gates.clone().inner(),chosen_gate:self.chosen_gate.clone().inner(),
             context:self.context.without_autodiff(),byte_evidence:self.byte_evidence.clone(),
             supplied_spans:self.supplied_spans.as_ref().map(|spans|SuppliedSpans{spans:spans.spans.clone(),role_log_factors:spans.role_log_factors.clone().map(Tensor::inner),no_relation:spans.no_relation}),
@@ -535,16 +559,12 @@ impl TripletRound {
     }
     fn byte_log_weights(&self,field:usize,rows:&[(usize,usize)])->Tensor<2>{
         let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();let classes=self.context.byte_classes;
-        let n=rows.len();let mut log_other=Vec::with_capacity(n);let mut center=Vec::with_capacity(n*classes);
+        let n=rows.len();let mut center=Vec::with_capacity(n*classes);
         for &(owner,token) in rows{
-            let count=self.context.token_offsets[owner/queries].get(token).and_then(Option::as_ref).map_or(1,|metadata|metadata.valid_offsets.len());
-            log_other.push(count.saturating_sub(1).max(1) as f32);
             center.extend((0..classes).map(|byte|self.byte_evidence[owner][field].centers.get(&token).is_some_and(|offsets|offsets.contains(&byte))));
         }
         let owners=int(rows.iter().map(|&(owner,_)|owner as i32).collect(),[n],&device);
-        let offset=self.feedback_offsets.clone().slice([0..batch,0..queries,field+5..field+6]).reshape([batch*queries]).select(0,owners.clone());
-        let level=self.feedback_levels.clone().slice([0..batch,0..queries,field+5..field+6]).reshape([batch*queries]).select(0,owners);
-        let penalty=calibrated_strength(offset,float(log_other,[n],&device).log())*level;
+        let penalty=self.feedback_strengths.clone().slice([0..batch,0..queries,field+5..field+6]).reshape([batch*queries]).select(0,owners);
         penalty.neg().reshape([n,1]).expand([n,classes]).mask_fill(boolean(center,[n,classes],&device),0.0)
     }
     fn feedback_weights(&mut self,state:&TripletEpisode,relations:usize)->Result<[Option<Tensor<3>>;5],String>{
@@ -568,15 +588,9 @@ impl TripletRound {
             let values=Tensor::<1,Int>::arange(0..relations as i64,&device).reshape([1,1,relations]);
             let known_center=values.equal(center);
             let strength=self.feedback_strengths.clone().slice([0..batch,0..queries,0..1]);
-            let level=self.feedback_levels.clone().slice([0..batch,0..queries,0..1]);
-            result[0]=Some((strength*level).neg().expand([batch,queries,relations]).mask_fill(known_center,0.0));
+            result[0]=Some(strength.neg().expand([batch,queries,relations]).mask_fill(known_center,0.0));
         }
         if !(0..owners).any(|owner|(1..CONTINUOUS_FIELDS).any(|field|active(owner,field))){return Ok(result);}
-        let source_metadata=&self.context.token_offsets;
-        let source_byte_others:Vec<f32>=(0..batch).flat_map(|row|(0..width).map(move |token|{
-            source_metadata[row].get(token).and_then(Option::as_ref).map_or(1,|metadata|metadata.valid_offsets.len()).saturating_sub(1).max(1) as f32
-        })).collect();
-        let source_byte_log=float(source_byte_others,[batch,1,width],&device).log();
         for field in 0..4{
             let token_active=(0..owners).any(|owner|active(owner,field+1));
             let byte_active=(0..owners).any(|owner|active(owner,field+5));
@@ -597,13 +611,11 @@ impl TripletRound {
                 let center=Tensor::<1>::zeros([owners*width],&device).select_assign(0,int(center_tokens,[n],&device),Tensor::<1>::ones([n],&device),IndexingUpdateOp::Assign)
                     .reshape([batch,queries,width]).equal_elem(1.0);
                 let strength=self.feedback_strengths.clone().slice([0..batch,0..queries,field+1..field+2]);
-                let level=self.feedback_levels.clone().slice([0..batch,0..queries,field+1..field+2]);
-                (strength*level).neg().expand([batch,queries,width]).mask_fill(center,0.0)
+                strength.neg().expand([batch,queries,width]).mask_fill(center,0.0)
             }else{Tensor::zeros([batch,queries,width],&device)};
             let mut effective=if byte_active{
-                let offset=self.feedback_offsets.clone().slice([0..batch,0..queries,field+5..field+6]);
-                let level=self.feedback_levels.clone().slice([0..batch,0..queries,field+5..field+6]);
-                (calibrated_strength(offset,source_byte_log.clone())*level).neg().reshape([owners*width])
+                self.feedback_strengths.clone().slice([0..batch,0..queries,field+5..field+6])
+                    .neg().expand([batch,queries,width]).reshape([owners*width])
             }else{Tensor::zeros([owners*width],&device)};
             if byte_active{
                 let evidence=&self.byte_evidence;
@@ -842,11 +854,10 @@ impl TripletRound {
         let source=self.context.values.clone().reshape([batch*width,h])
             .matmul(self.context.offset_features.clone().swap_dims(0,1)).div_scalar(scale).reshape([batch,width,classes]);
         let token_mass=Tensor::cat(token_logs.to_vec(),0).reshape([4,owners,width]).exp();
-        let mut starts=vec![-2i64;batch*width];let mut log_other=vec![1.0f32;batch*width];
+        let mut starts=vec![-2i64;batch*width];
         for row in 0..batch{for (token,metadata) in self.context.token_offsets[row].iter().enumerate(){
             if let Some(metadata)=metadata{
                 starts[row*width+token]=metadata.start as i64;
-                log_other[row*width+token]=metadata.valid_offsets.len().saturating_sub(1).max(1) as f32;
             }
         }}
         let mut bounds=Vec::with_capacity(owners*2);let mut centers=vec![-1i64;4*owners];
@@ -864,10 +875,8 @@ impl TripletRound {
                 }
             }}
         }
-        let offsets=self.feedback_offsets.clone().slice([0..batch,0..queries,5..9]).permute([2,0,1]).reshape([4,owners,1]);
-        let levels=self.feedback_levels.clone().slice([0..batch,0..queries,5..9]).permute([2,0,1]).reshape([4,owners,1]);
-        let log_other=float(log_other,[1,batch,1,width],&device).log().expand([4,batch,queries,width]).reshape([4,owners,width]);
-        let penalty=calibrated_strength(offsets,log_other)*levels;
+        let penalty=self.feedback_strengths.clone().slice([0..batch,0..queries,5..9])
+            .permute([2,0,1]).reshape([4,owners,1]).expand([4,owners,width]);
         // Raw source bytes stay 64-bit; this contraction adds no 2 GiB text cap.
         let integers=|values:Vec<i64>,shape:[usize;2]|Tensor::<2,Int>::from_data(TensorData::new(values,shape),(&device,burn::tensor::DType::I64));
         crate::byte_contraction::contract(query,source,token_mass,penalty,self.context.byte_outside.clone().float(),
@@ -961,10 +970,6 @@ impl TripletRound {
     }
 }
 
-/// Domain calibration is inside softplus: an arbitrarily negative learned offset switches evidence off.
-fn calibrated_strength<const D:usize>(offset:Tensor<D>,log_other:Tensor<D>)->Tensor<D>{
-    softplus(((log_other+9.0).exp()-1.0).log()+offset,1.0)
-}
 
 fn stable_logsumexp<const D:usize>(values:Tensor<D>,axis:usize)->Tensor<D> {
     let maximum=values.clone().detach().max_dim(axis);

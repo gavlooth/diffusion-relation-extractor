@@ -2,7 +2,7 @@
 
 ## Decision
 
-The production extraction head is **whole-triplet diffusion** with the retained source encoder. Every slot predicts a complete `(subject raw span, relation, object raw span)` or EMPTY throughout ten revisable rounds. Recurrence uses **continuous evidence**: a center and repeat-derived learned level for each of nine fields, the preceding weighted circuit's exact field marginals, and one source-valid chosen tuple. There is one weighted Codpula with a shared document latent, not a second state circuit.
+The production extraction head is **whole-triplet diffusion** with the retained source encoder. Every slot predicts a complete `(subject raw span, relation, object raw span)` or EMPTY throughout ten revisable rounds. Recurrence uses **continuous evidence**: a raw center and learned signed strength for each of nine fields, the preceding weighted circuit's exact field marginals, and one source-valid chosen tuple. There is one weighted Codpula with a shared document latent, not a second state circuit.
 
 There is **no pre-decision mention top-K, entity inventory, 32-entity cap, all-ordered-pair expansion, separate relation-only phase, top-eight feedback list, probability-floor evidence formula or SLERP input**. Remasking is removed entirely: no energy head, subset sampler, ranking/comparison forks, warmup, exploration, cosine counts or visible/hidden tuple input. Positive evidence and all-round own-evidence gold likelihood provide the recovery path.
 
@@ -102,7 +102,7 @@ Native-only record identity: `efe25b6f76f41ab3b696ecf4b56e6ba970bf87433524b2d7e4
 Each logical slot stores its chosen whole raw tuple or EMPTY; nine field
 centers (relation, four endpoint tokens, four conditional byte offsets);
 consecutive same-center repeat counts; and the latest detached exact weighted
-field marginals needed by neural feedback. A missing center has level zero.
+field marginals needed by neural feedback. A missing center has zero strength.
 There is no hard-visible flag or retained candidate list. The source bytes,
 token IDs, schema, supplied observations and document boundaries are immutable.
 Padding contributes no likelihood, loss, document latent or random identity.
@@ -124,8 +124,8 @@ reported as an error rather than silently dropping a positive.
 2. Score every schema relation and all four whole-source endpoint token
    domains, with conditional legal UTF-8 byte offsets. The retained H2 span
    encoder supplies all-source priors/features, not mention admission.
-3. Build positive continuous-evidence weights from previous centers and learned
-   levels, preserving unweighted leaf normalizers. Recompute the current
+3. Build strictly positive continuous-evidence weights from previous centers and
+   learned signed strengths, preserving unweighted leaf normalizers. Recompute the current
    weighted circuit from current neural potentials and those weights only;
    do not multiply the previous posterior into the circuit again.
 4. Draw M16 joint document assignments: one document Z per draw, then local
@@ -167,40 +167,47 @@ Add log L to leaf potentials, preserve the **unweighted normalizer**, and recomp
 
 ### Continuous evidence and neural feedback
 
-For each of nine fields f, let n_f be its legal-domain count, lambda_f its
-learned repeat level, and C_f every encoding of the same raw center. Token
-domains include NONE; byte counts use legal UTF-8 offsets conditional on the
-token. Equivalent raw boundaries receive identical evidence.
+For each of nine fields f, let C_f contain every encoding of the same raw
+center. Token domains include NONE; byte domains contain legal UTF-8 offsets.
+Equivalent raw boundaries receive identical evidence.
 
-`base_f(n)=inverse_softplus(9+max(0,ln(n_f-1)))`
-
-`strength_f=softplus(base_f(n)+learned_offset_f+context_delta_f)`
+`s_f = 6*softsign(z_f-1)+3 = 6*(z_f-1)/(1+|z_f-1|)+3`
 
 `log L_f(v in C_f)=0`
 
-`log L_f(v not in C_f)=-lambda_f*strength_f`.
+`log L_f(v not in C_f)=-s_f`.
 
-No center, zero level or an already exact supplied field gives all-one
-predicted evidence. Singleton domains need no alternatives penalty. Illegal
-values remain impossible through domain masks, not evidence zeros.
-The learned offset and contextual output start zero, so **total** initial
-strength is `9+max(0,ln(n_f-1))`, reproducing the initial odds of the earlier
-9-nat/domain-adjusted rule. With one center encoding and uniform prior over
-n_f>1 legal values, level1 starts at exp(9):1 odds against all alternatives.
-Multiple encodings remain one raw-value center, not independent observations.
+The bounds **-3 and +9 nats are fixed constants**, not parameters. The shifted
+softsign has range (-3,9), s(0)=0 exactly, derivative 1.5 at zero and a continuous
+first derivative everywhere (including z=1). Positive s favours the previous
+draw; negative s pushes away. At the negative limit the previous value retains
+exp(-3), about 1/20, of an alternative's likelihood: pushing away is exploration,
+not exclusion. Every legal value retains positive weight, including at the
+limiting bounds; domain masks alone make illegal values impossible.
 
-Crucially, the **entire** penalty is now learned: as total strength approaches
-zero, all predicted weights approach one, irrespective of domain size.
-Strength0, level0 or no center gives all-one evidence. There is **no additive
-domain-size penalty outside softplus**; the former cap0-but-still-biased rule
-is superseded. Feed log-domain cardinality into the context network.
-Every legal alternative retains positive mathematical likelihood.
+Three small per-family networks (relation, four endpoint tokens, four bytes)
+share parameters within a family: `(H+8)→32→1`, **SiLU** hidden activation,
+exactly zero output weights and bias. The eight detached confidence inputs are
+the field's uncapped consecutive same-raw-value repeat count, current round,
+previous weighted-marginal maximum and entropy, chosen tuple probability,
+previous root-posterior entropy and maximum, and ln(max(1,n_f-1)).
+Current slot hidden is attached. A split affine projection evaluates the
+H-dimensional hidden once per family, not four times for its endpoint fields.
+At initialization every s is exactly zero, even with previous centers, so the
+head starts as the no-circuit-evidence head. Gold likelihood gives the zero
+output weights a live derivative through nonzero SiLU hidden features.
 
-Use separate learned monotone levels for repeat1, repeat2 and repeat>=3,
-initialized to **1/3, 2/3, 1**. Repeats refer to consecutive equal **raw**
-values, not arbitrary token encodings. A changed center returns to the learned
-first level; agreement strengthens evidence without an immutable commitment.
-Total strengths and levels train through weighted gold NLL and are logged.
+There is **no additive ln(n_f-1) penalty**, no softplus base/offset, no learned
+repeat-level ramp and no scalar/context experiment switch. Domain-size-dependent
+odds are intentional; cardinality is an input feature only. Byte-domain context
+uses the mean log count over equivalent raw-center encodings (document maximum
+without a center); the resulting signed strength is the same across legal
+values, not recalibrated per token. Repeats count consecutive equal raw values,
+reset on a changed center, and do not impose a separate monotonic trust rule.
+No center or an exact supplied field disables predicted evidence. Training-only
+relation-center exposure/corruption remains separate; supplied hard evidence is
+unchanged. EMPTY centers R only. Endpoint/byte factors remain confined to the
+positive-relation branch in every circuit path.
 
 Neural feedback reads the **preceding weighted circuit's exact marginals**,
 not sample frequencies, independent unweighted logits, a top-k approximation
@@ -222,7 +229,7 @@ entropy/maximum includes a conceptual absent value with mass P(NO_RELATION),
 so its uncertainty is not measured on a spuriously normalized positive slice.
 
 Persistent marginals, centers and discrete samples are detached between
-rounds. Reconstruct attached current-round embedding/gate/cap/level operations
+rounds. Reconstruct attached current-round embedding/gate/strength operations
 where consumed; do not claim gradients through IDs, repeat decisions or old
 posterior graphs. At call0 there are no predicted centers or posterior input.
 Every later loss sees the model's own preceding evidence, including wrong
@@ -344,15 +351,15 @@ feature semantics require fresh detector tensors, not an exact old transfer.
 Gold-mode relation corruption is a training noise distribution, not an
 inference controller. Alternate its half-document selection across updates,
 using a dedicated replayable RNG channel. On matched relation fields, center
-the first gold label; level is zero with probability0.25, otherwise
-`(u-0.25)/0.75`. Endpoint/byte centers remain the model's own draws.
-Sample-mode episodes use repeat-derived learned levels. Log the mode rather
-than representing gold corruption as an inference feature.
+the first gold label; its exposure multiplier is zero with probability0.25,
+otherwise `(u-0.25)/0.75`. Endpoint/byte centers remain the model's own draws.
+Sample-mode episodes use learned signed strengths directly. Log the mode
+rather than representing gold corruption as an inference confidence feature.
 
 ### No remasking
 
-Recovery is solely positive continuous evidence, center-change level resets
-and own-evidence supervision. Delete the energy module, unary DP, subset
+Recovery uses signed continuous evidence with positive support, revisable
+centers and own-evidence supervision. Delete the energy module, unary DP, subset
 sampling, ranking/comparison branches, exploration, warmup, cosine counts and
 hard-visible tuple path with their configs, metrics and tests. There is no
 optional runtime restoration. A repeated wrong center can still be sticky;
@@ -431,7 +438,7 @@ graph is built once, not ten times for ten rounds. Matching's host-consumed
 costs run without an autodiff graph; no quantified peak saving follows from
 that change alone.
 
-Repeats, levels, validity and previous weighted marginals add real storage;
+Repeats, signed strengths, validity and previous weighted marginals add real storage;
 do not quote center coordinates alone as total feedback memory. Exact byte
 marginal expectations must be tiled. Do not replicate transitions per M16
 candidate or allocate source×byte×state features. A copied K64² transition at
@@ -513,7 +520,7 @@ Delete `src/mentions_first.rs`, `src/mention_selection.rs`, `src/train/productio
 - **Encoder kept exactly:** tokenizer/ontology/schema IDs and every encoder tensor, including Kron/Hola/Lngram. The real-checkpoint gate compares fixed-source encoder output against an independently loaded source encoder; a changed width cannot partial-load.
 - **Warm-start unchanged meanings/shapes:** source query/position/round embeddings, document reads/graph mixer, token/byte pointer parameters, relation embeddings/projection, and the local five-field circuit. These weights are initialization, not evidence that continuous recurrent denoising is already learned.
 - **Consumed source features:** retain H2 all-source span scoring, attention/interior/width features, `mention_head.span_to_byte`, the original subject start/end prior strengths, and the unchanged SameEntity module. No mention decoder, inventory top-K, admission threshold or bank state survives.
-- **New current-model parameters:** tuple/span transforms, continuous field cap/gate/repeat parameters, optional contextual cap/gate residuals, shared-root residual/prior, the two additional object-role prior strengths, and a newly trained duplicate detector. There is no SLERP-confidence tensor or remask energy.
+- **New current-model parameters:** tuple/span transforms, three signed-strength family networks, continuous field/chosen gates and their contextual residuals, shared-root residual/prior, the two additional object-role prior strengths, and a newly trained duplicate detector. There is no SLERP-confidence tensor or remask energy.
 - **Drop:** all old pair/baseline, bank/component/alias-selection, stop/commit/baseline, unused energy/output-selection branches, and both old mention byte queries. The complete old duplicate module also drops: its feature contract changed, so neither old weights nor old moments transfer.
 
 The explicit Rust API is
@@ -525,27 +532,24 @@ of the old training run.
 
 The closed `src/train/v10_tensor_inventory.json` lists every one of the source's
 **719 named, shaped, typed tensors exactly once: 628 exact transfers and 91
-drops**. The target has **28 newly initialized tensors**:
+drops**. The target has **38 newly initialized tensors**:
 
 | Component | Exact fresh parameter paths/count | Initialization |
 |---|---|---|
 | tuple/root/span | weight+bias for `denoiser.{tuple_input,tuple_output,root_input,root_output,root_prior,span_input}`: 12 | current constructors; `tuple_output`, `root_output`, `root_prior` outputs zero |
-| contextual residual | `denoiser.feedback_context_input` weight `[H+40,32]` and bias `[32]`; `feedback_context_output` weight `[32,19]` and bias `[19]`: 4 | input ordinary; output zero; context includes nine legal-domain cardinality features |
-| continuous global controls | `denoiser.feedback_strength_offset[9]`, `field_gates[9]`, `repeat_increments_raw[9,3]`, `chosen_gate[1]`: 4 | zero, zero, inverse-softplus(1/3), one respectively |
+| contextual neural-input gates | `denoiser.feedback_context_input` weight `[H+40,32]` and bias `[32]`; `feedback_context_output` weight `[32,10]` and bias `[10]`: 4 | unchanged SiLU gate path; input ordinary, output zero |
+| signed evidence networks | weight+bias for `denoiser.{relation_strength,token_strength,byte_strength}.{input,output}`: 12 | input `[H+8,32]` ordinary; output `[32,1]` weight and `[1]` bias exactly zero; no old strength tensors/moments transfer |
+| continuous global gates | `denoiser.field_gates[9]`, `chosen_gate[1]`: 2 | zero and one respectively |
 | object H2 strengths | `mention_head.object_start_prior_strength[1]`, `object_end_prior_strength[1]`: 2 | byte-exact values from imported `start_prior_strength` / `end_prior_strength`, but fresh IDs/state |
 | duplicate detector | weight+bias for `duplicate_fact_detector.{unary,pair,output}`: 6 | `[3H+R,64]` unary, `[197,128]` pair; zero `[128,1]` output and bias |
 
-The learned global strength offset starts at zero. For legal domain size
-`n > 1`, total strength is
-`softplus(inverse_softplus(9 + ln(n-1)) + learned_offset + contextual_delta)`;
-the offset tensor is not an old inverse-softplus(9) raw cap. The zero-offset,
-zero-context constructor preserves this cardinality-calibrated base strength.
-As the total strength approaches zero, the evidence factor is all-one.
-
-The scalar/contextual experiment switch uses the same tensor inventory. The
-zero contextual output preserves scalar initialization; the chosen residual
-uses a nonzero chosen gate with a zero tuple output, not a dead product of two
-zero gates. The original two H2 strengths remain the actual subject scalars;
+The three new strength networks start fresh with exactly zero output layers.
+The fixed bounds do not enter the parameter/optimizer inventory. The neural
+field/chosen gate computations are retained, including their contextual inputs;
+only obsolete strength outputs are removed from that context network.
+The chosen residual uses a nonzero chosen gate with a zero tuple output,
+not a dead product of two zero gates. The original two H2 strengths remain
+the actual subject scalars;
 the two object scalars copy their **trained source values**, not a hardcoded
 default. This preserves the original four endpoint token priors initially.
 
@@ -585,7 +589,7 @@ round and the next `advance`; writing that gate is not evidence it has run.
 
 Train the replacement initially with a frozen encoder, full-domain gold likelihood, source-known EMPTY/unknown semantics and actual ten-round continuous feedback. Verify wrong-center recovery and cross-slot influence; unfreeze the encoder only after gradient/memory checks. Native validation is a referee, not training data. Substantial head retraining is necessary; frozen old-head measurements establish no numerical gain for this model.
 
-Remove obsolete head/inventory/pair and remasking code/configs/tests/metrics, retaining provenance in jj history rather than dormant runtime branches. The sole temporary experiment switch is `contextual_feedback`: compare scalar versus small contextual cap/gate residuals in the next exclusive window using identical steps, random inputs and native validation; report costs and outcomes, then delete the losing path and the switch. It is not a permanent second model. No other obsolete runtime path is retained.
+Remove obsolete head/inventory/pair and remasking code/configs/tests/metrics, retaining provenance in jj history rather than dormant runtime branches. There is one signed-strength model: no scalar-offset arm, learned repeat-level ramp, or contextual-feedback switch remains.
 
 ## 8. Acceptance gates
 
@@ -647,27 +651,24 @@ gradient is not a learned replacement.
 
 | File | Learned value | Initialization / consuming signal |
 |---|---|---|
-| `R/triplet_head.rs` | `feedback_strength_offset[9]` plus contextual residuals | Offsets/context outputs zero; runtime base `inverse_softplus(9+max(0,ln(n-1)))` gives initial total strength9+domain term. Weighted NLL can reduce the **entire** strength toward zero/all-one evidence. |
-| `R/triplet_head.rs` | `repeat_increments_raw[9,3]` | Each increment starts at `inverse_softplus(1/3)`; cumulative softplus sums clipped to1 give per-field levels1/3,2/3,1. Weighted NLL trains the monotone level map. |
+| `R/triplet_head.rs` | Three `EvidenceStrength` family MLPs | `(H+8)→32→1`, SiLU; output weights/bias exactly zero give s=0. Weighted gold NLL trains signed trust from detached confidence features and attached slot hidden. |
 | `R/triplet_head.rs` | Nine field gates plus contextual residuals | Global gates and context output start zero. The next-round NLL trains exact previous weighted marginal embedding input. |
 | `R/triplet_head.rs` | `chosen_gate[1]` and chosen-tuple residual | Scalar starts1, contextual residual0, `tuple_output` weights/bias zero. The whole path starts zero without a dead zero×zero product; the next-round NLL trains it. |
-| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→19`, SiLU, final output zero. Nine raw-strength deltas, nine field-gate deltas and one chosen-gate delta; attached actual uses train the network. |
+| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→10`, SiLU, final output zero. Nine field-gate deltas and one chosen-gate delta; the denoiser soft-input path and its gates are unchanged. |
 | `R/span_prior.rs`, `src/model.rs` | Four positive H2 prior strengths: subject/object × start/end | Fresh-model softplus strengths start0.1. Subject start/end keep imported strengths; object start/end are fresh parameters initialized from the corresponding imported value, not fresh0.1 over trained weights. Endpoint likelihood/coverage trains all four. |
 | `R/triplet_head.rs` | Nonlinear chosen-tuple encoder and separate public-evidence transform | Existing span/tuple feature projections are trainable; zero chosen-output residual preserves closed-input parity. Public evidence loss must not share the recurrent zero-output gate. |
 | `R/triplet_head.rs` | Shared-root contextual coupling and document prior | Distinct fixed latent codes with zero root-output/prior projections preserve initial imported distribution. NLL trains contextual coupling; test K>1 nonzero coupling gradients. |
 | `R/duplicate_fact.rs` | Fresh unary/pair/output duplicate MLP | Grounded-span/weighted-relation/geometry features; unary64, pair128, zero output weights/bias give initial probability0.5. Source-known BCE trains it; no old detector final layers transfer. |
 
-The 40 contextual metadata values are nine normalized repeat counts, nine
-previous field maxima, nine previous field entropies, nine log-domain counts,
-normalized round, chosen-event probability, previous root entropy and previous
-root maximum. Input feedback uses previous hidden state; evidence strength
-uses current hidden state. For byte fields, context uses mean log-count over
-raw-center-equivalent token encodings (document maximum when absent), while
-the actual byte likelihood recalibrates n for each token's legal offsets.
-No byte center gives level0. Neither input reads gold outcomes as context.
-Round metrics include `feedback_strengths` and `feedback_levels`; the global
-getter `feedback_offsets` exposes learned offsets. Report effective field/
-chosen gates and H2 strengths too, not only unconstrained parameters.
+Neural-gate context retains its 40 metadata values: nine normalized repeat
+counts, nine previous maxima, nine previous entropies, nine log-domain counts,
+normalized round, chosen-event probability and previous root entropy/maximum.
+Input feedback uses previous hidden state. Signed-strength networks use current
+hidden and eight per-field metadata values described in §3; their repeat/round
+inputs are raw counts, not a clipped level schedule. Confidence features are
+detached; neither input uses gold outcomes as confidence context.
+Round metrics report effective signed `feedback_strengths`, field/chosen gates
+and H2 strengths, not obsolete levels or offsets.
 
 ### Metric semantics
 
@@ -676,26 +677,21 @@ SE_byte, OS_byte, OE_byte. Per-round records include `joint_nll`,
 `known_targets`, `invalid_draws`, `total_draws`, `coverage_loss`,
 `tuple_ranking_loss`, `negative_tuple_complement_loss`, `same_entity_loss`,
 `duplicate_loss`, `evidence_loss`, `executed_query_rows`,
-`feedback_strengths[9]`, `feedback_levels[9]`, `feedback_field_gates[9]`,
+`feedback_strengths[9]`, `feedback_field_gates[9]`,
 scalar `feedback_chosen_gate` and `draw_probability_roundoff_clamps`.
-Strength, level and effective gate summaries use actual executed query-row
+Signed strength and effective gate summaries use actual executed query-row
 weights across physical microbatches, not an unweighted mean of differently
 sized microbatch means.
 
-In `feedback_strengths`, relation/token entries summarize actual total
-strengths. Byte entries use the representative current raw-center-token
-domain for context/diagnostics, **not one universal strength for every
-source token**. Actual byte evidence recomputes the total strength for each
-token's legal offset count using the logged offset, repeat level and stated
-law. An absent center has level0 and therefore all-one evidence even when
-its diagnostic strength is positive.
+`feedback_strengths` records the actual applied signed strength, including
+zero for absent centers and exact supplied fields. Byte strengths are shared
+across the field's legal values; there is no token-dependent base correction.
+The packed per-round metric width is 31 after removing nine level summaries.
 
-Step records expose global `feedback_offsets[9]`, field-major
-`repeat_levels[27]` (9×3), `feedback_field_gates[9]`,
-`feedback_chosen_gate[1]` and `h2_endpoint_prior_strengths[4]` in
-SS/SE/OS/OE order. These global parameters differ from applied per-round
-contextual gate/strength means; contextual MLP weights remain ordinary model
-parameters rather than being dumped individually.
+Step records expose global `feedback_field_gates[9]`,
+`feedback_chosen_gate[1]` and `h2_endpoint_prior_strengths[4]` in SS/SE/OS/OE
+order. These parameters differ from applied contextual gate/strength means;
+MLP weights remain ordinary model parameters rather than individual metrics.
 `seconds` is read after `finish_optimizer` synchronization.
 `cuda_memory.{committed,peak_committed,reserved,peak_reserved}_bytes` comes
 from atomic allocator counters without an additional GPU barrier; host RSS
@@ -710,11 +706,12 @@ per-step peak reset. No current-head GPU peak is asserted before a real run.
 |---|---|---|
 | `R/triplet_head.rs::query_count` | `next_power_of_two(max(256,ceil(T/2)))` | Source-derived compute/capacity contract; gold overflow is explicit. |
 | `R/triplet_head.rs` | Ten rounds, M16 draws, Z16 document states; default K64 | Execution budget and latent capacity, not differentiable value scales. |
-| `R/triplet_head.rs` | Nine fields; three repeat categories (1,2,>=3) | Coordinate/state representation; category strengths themselves are learned. |
+| `R/triplet_head.rs` | Nine fields; raw consecutive repeat counts | Coordinate/state representation and detached confidence features, not a learned or fixed repeat-level ramp. |
 | `R/triplet_head.rs` | Default H512, eight heads ×64, graph width512, slot chunks64 | Model dimensions and execution tiling; imported shapes/config identify them. |
 | `R/triplet_head.rs` | Byte owner blocks64; rows `clamp(262144/byte_classes,1,4096)` | Execution-memory target1MiB per FP32table, not a hard domain cap. A single legal row larger than262,144classes exceeds the target without truncation; total peak remains separate. |
-| `R/triplet_head.rs` | Context width32, metadata width40, output width19 | Explicit small-MLP compute budget and feature/output schema; §11 compares richer alternatives. |
-| `R/triplet_head.rs` | Normalize round by `TRIPLET_ROUNDS-1`; repeats saturate at category3 | Unit normalization and finite state indexing, not an evidence-strength constant. |
+| `R/triplet_head.rs` | Strength family hidden width32, eight metadata inputs, one output; gate context width32, metadata40, output10 | Small explicit MLP budgets and feature schemas, not a second model arm. |
+| `R/triplet_head.rs` | Positive cap9 nats, negative cap3 nats; `s=6*softsign(z-1)+3` | Fixed bounds provide positive support and exact zero initialization. Favour a stable draw by at most exp(9); pushing away is exploration, not exclusion, retaining exp(-3) relative weight. The shifted map avoids a slope jump at zero. |
+| `R/triplet_head.rs` | Gate-context round normalization and repeat saturation3 | Retained neural soft-input feature normalization only; strength networks receive uncapped repeat/round counts. |
 | `R/triplet_head.rs` | Latent code `one_hot(z)*(1+z/Z)` | Fixed distinct symmetry-breaking inputs; the consuming projection is learned. |
 | `R/triplet_head.rs`, `R/pointer.rs` | Raw geometry/normalized positions; embedding initialization std0.02 where retained | Features and initialization conventions, not frozen decision scales; learned projections/embeddings consume them. |
 | `R/triplet_head.rs`, `R/joint_circuit.rs` | Exact posterior sampling temperature1, stratified shift m/M | Preserve the trained normalized posterior. NLL cannot identify a separate sampling temperature. |
@@ -746,7 +743,7 @@ Removed audit items have **no learned or scheduled replacement**: epsilon0.05,
 the p/max exponent, top-eight aggregate temperature, SLERP caps and numerical
 branches, retained-list confidence, remask energy, exploration0.1, warmup100,
 cosine counts, DP, rotated comparison masks, remask-rank weight and branch
-tie threshold. The evidence cap/levels now replace the old feedback-strength
+tie threshold. Signed evidence strengths replace the old strength/level
 mechanism; remasking itself is deleted.
 
 ## 11. Learned-component return versus cost
@@ -760,26 +757,49 @@ work cancels only within a row's alternatives, not across components.
 
 | Component | Real candidates | Choice, expected return and analytical cost |
 |---|---|---|
-| Evidence strengths | Nine global offsets; shared small contextual MLP; contextual all-slot attention | Retain scalar and context32 only for the temporary equal-step GPU comparison. Context can condition total evidence trust on current hidden state, domain cardinality and prior uncertainty, unlike a global offset; that quality benefit is **assumed**. Shared `(552→32→19)` has18,323parameters and187.11M MAC for one evaluation per slot per round over all ten rounds, at most374.21M for previous-input and current-strength evaluations. Attention adds Q² work and a new neural-communication contract without evidence of return; reject it for this repair. |
-| Neural field/chosen gates | Scalar gates; same shared context32 outputs; per-field H-dimensional vector gates | Scalars are the cheapest control. Context shares18,323parameters with strength adaptation, not a second network. Output9H+10instead of19 (including nine strength deltas) costs about3.39G MAC for two evaluations/ten rounds, versus0.374G for scalar outputs. Extra per-channel flexibility has no measured benefit; reject vector gates. All input paths start with zero effective residual. |
-| Repeat levels | One shared3increment map; nine independent3increment maps; contextual27increment outputs | Choose27global learned increments. They permit per-field uncertainty at negligible storage/elementwise cost while preserving monotonicity and init thirds. Shared3cannot distinguish relation/token/byte stability; contextual levels duplicate cap adaptation and add unsupported complexity. Evidence of quality gain is **assumed**, not measured. |
+| Evidence strengths | Three small family MLPs; all-slot neural attention | Choose three `(H+8)→32→1` SiLU networks, zero output layers and fixed smooth (-3,9) map. Confidence-dependent signed evidence can reverse an unreliable draw without excluding it. At B8/T768/Q512/H512: 50,115 parameters, 423,886,848 GEMM FLOPs per round; see accounting below. Attention adds Q² work and a new communication contract without evidence of return. Quality return is unmeasured. |
+| Neural field/chosen gates | Retained scalar gates with context32; H-wide vector gates | Keep existing gate inputs/semantics. Removing obsolete strength outputs changes the context output from19 to10, evaluated once for neural input; no scalar comparison arm survives. Vector gates have no measured justification. |
 | H2 strengths | Two shared start/end scalars; four independent endpoint scalars; per-slot512→32→4strength network | Choose four positive scalars: only two extra scalar parameters, initialized from corresponding imported strengths. A contextual network adds about169.08M MAC/ten rounds before common endpoint-prior work; no evidence justifies it. The four roles have different boundary statistics, an **assumed** reason to avoid sharing. |
 | Duplicate detector | Fresh old7439→512→512→1pair MLP; selected cached2478→64unary plus197→128→1pair MLP; richer unary128/pair256 | Choose unary64/pair128, six fresh tensors,184,129parameters and zero output init. Symmetric pair features are192unary values plus5geometry values. At130,560within-document pairs/round, estimates are34.71G MAC/ten rounds selected,5.316T old,133.60G richer. Cached unary work is included; source/model work is not. The selected nonlinear capacity is **assumed** sufficient; richer quality is unmeasured. Tile pairs instead of allocating dense all-pair features. |
 | Chosen-tuple encoding | Linear/additive field sum; retained nonlinear whole-tuple MLP; tuple attention | Retain the nonlinear MLP: additive marginal sums provably cannot distinguish tuples with the same field marginals, while the chosen tuple carries correlation. The512-wide `(5H+8)→H→H` path is about16.15G MAC/ten rounds with one tuple/slot, excluding span encoding. Tuple attention adds machinery without measured return and is not needed to preserve whole-tuple identity. Zero output gives imported input parity. |
 | Document coupling | Independent slots/no coupling; shared Z16root; Q-long chain or slot attention | Keep the previously approved exact shared root, not an architecture rewrite. Independent slots fail the required cross-slot distribution; a Q-long chain changes order/depth, and neural slot attention is not equivalent to exact document coupling. Root message reduction is O(BQZK), but its retained1040→512→64neural context runs for each Z and costs about92.61G MAC/ten rounds: do not mislabel it as just5.79G by omitting Z16. A narrower32hidden root would be about5.79G but has unmeasured capacity/quality and is outside this repair. Existing correctness motivates retention, not a proved speed optimum. |
 
-The sole temporary switch, `contextual_feedback`, bypasses the contextual
-network for the scalar comparison while keeping the same tensor inventory.
-Default context selection is an engineering hypothesis, **not a benchmark
-winner**. First pass the real training/recovery/save/resume gates. Only then
-compare equal steps, common data/random identities and the same native
-validation cohort; report quality/likelihood **and measured seconds/update
-and peak memory for each**. Select quality per measured cost, not highest F1
-alone; delete the loser and temporary switch afterward.
+### Signed-strength round cost
+
+Analytical forward cost at **B8/T768/Q512, H512, K64, Z16**, counting a MAC
+as two FLOPs: `2*4096*(3*512*32 + 9*8*32 + 9*32)` =
+**423,886,848 GEMM FLOPs**, plus fewer than 8 million scalar operations.
+The split hidden projection avoids redundant per-endpoint H-wide work.
+The unchanged neural-gate path now costs 147,324,928 GEMM FLOPs; the former
+two context evaluations cost 299,368,448, so the net replacement adds
+**271,843,328 GEMM FLOPs/round**, not two full strength evaluations.
+
+New parameters occupy **200,460 FP32 bytes**. Confidence/enabling uploads total
+**1,179,648 bytes/round** (seven host features plus enable per field); cardinality
+already exists on device. Three hidden projections read **25,165,824 bytes**.
+Explicit family-base buffers total 1,572,864 bytes and each complete
+field-hidden stage 4,718,592 bytes. An analytical allowance of **32 MiB** for
+new forward intermediates and **192 MiB** of traffic covers the unfused
+source-level graph; these are estimates, not allocator/DRAM measurements.
+Existing slot hidden, circuit evidence tables and backend workspace are excluded.
+The graph has **9 GEMMs**, plus at most **55 pointwise/copy launch groups**
+and six small host uploads in an unfused lowering; fusion can reduce that
+number. This is a source-level analytical launch bound, **not a measured GPU
+kernel count**; views/allocator operations are backend-dependent.
+
+For scale, just the current circuit group/root projections cost
+**13,153,337,344 FLOPs/round**, before leaf reductions, weighted events,
+marginals or sampling. The net added GEMM work is **2.07% of that lower bound**
+(the strength network alone is3.22%). A single FP32 `[BQ,K,R+4*(T+1)]`
+leaf plane is **4,213,178,368 bytes**, versus the32MiB intermediate allowance
+(0.80%). Thus this is negligible next to the full circuit's compute/storage,
+not a throughput measurement or evidence of production fit.
+Quality, seconds/update and allocator peaks still require real training and
+native evaluation; no GPU performance or quality gain is claimed here.
 
 ## 12. Exercised continuous-evidence CPU acceptance
 
-The integrated CUDA-feature library and binary test targets built successfully
+Historical pre-signed-strength acceptance: the integrated CUDA-feature library and binary test targets built successfully
 with `CARGO_TARGET_DIR=/home/heefoo/build-targets/diffusion-relation-extractor`.
 Execution used `BURN_DEVICE=ndarray`, serialized tests and tiny source/model
 fixtures only: **80 distinct CPU tests passed, zero failed; four CUDA gates
@@ -802,7 +822,7 @@ These checks exercise actual `advance` near an FP64-implied
 `P(EMPTY)=1-1e-8`, real Bool(U8) host data (including proof that the former
 strict bool decoder fails), an incoherent first stratum followed by a valid
 EMPTY choice, all-one endpoint/byte likelihoods after EMPTY, boundary aliases,
-learned repeat/strength/gate behavior, conditioned feature interventions through
+the then-current repeat/strength/gate behavior, conditioned interventions through
 weights/marginals/draws, and gold-supervised correction of wrong positive centers.
 The actual production rollout matches its retained full-objective/source-gradient
 reference and trains four source-prior strengths with a frozen encoder. K>1
@@ -812,6 +832,29 @@ positive-only endpoint evidence and unchanged raw EMPTY branch mass.
 The tiny CPU trained-root intervention measured cross-slot TV about0.364825,
 with zero-coupling TV0. This is a toy correctness/learned-use check, **not**
 evidence of trained production quality or real-checkpoint influence. Real CUDA
-training/recovery, checkpoint save/native resume, throughput, peak memory and
-the scalar/context comparison remain the exclusive GPU-window gates above.
+training/recovery, checkpoint save/native resume, throughput and peak memory
+remain the exclusive GPU-window gates above. These historical counts do not
+certify the replacement signed-strength tests.
+
+
+### Signed-strength replacement acceptance
+
+**19 distinct targeted CPU tests passed, zero failed.** Execution used
+`BURN_DEVICE=ndarray`, serialized tiny head/circuit fixtures and the shared
+Cargo target directory. The `signed_strength`
+selection covers exact zero initialization, partition/marginal/event parity
+(FP32 tolerance2e-6), identical keyed draws, the smooth map and derivative,
+nonzero first-update output-weight gradients, finite near-bound gold gradients,
+repeat/confidence interventions through actual head weights→marginals→draws,
+and recovery from a negative strength using the real gold likelihood.
+The mixed-slot FP64 oracle exercises the exact -3/+9 limiting weights
+(mass/log-loss/marginal tolerance3e-5), raw EMPTY mass, shared-root cavities
+and conditioned sampler identity. Legal values retain positive weight.
+
+The focused regression selection also covers neural gate parity/gradients,
+supplied exact fields, raw-boundary equivalent encodings, nonzero byte-factor
+FP64 decomposition, EMPTY-only relation centering, physical permutation,
+the signed fused-byte contraction reference, packed metric readbacks,
+ten-round document loss against FP64, the38-fresh-tensor manifest and
+phase-metric serialization. No GPU, full-model CPU run or full suite is used.
 

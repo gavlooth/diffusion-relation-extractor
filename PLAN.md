@@ -59,12 +59,6 @@ Record the current revision, command, environment, exit status and artifacts. Th
 
 Then measure cold/warm B4/T512/Q256/K64/M16/Z16 ten-round inference and training, actual live/backing/reserved memory, longer shapes and2Q-endpoint terminal stress. Report startup/JIT, encoder, head, matching, event scoring, transfers/checks and save/load costs separately where observed. No warm latency or fit guarantee is inferred from the old forced-round experiment.
 
-The only temporary comparison switch is `contextual_feedback`, for scalar
-versus small-context cap/gate residuals. Compare equal training steps, common
-data/random inputs and the same native validation cohort in the exclusive
-window. Record quality/likelihood, latency and memory; remove the loser and
-the switch afterward. This exception does not restore remasking or create a
-permanent family of model variants.
 
 ## 6. Quality and publication
 
