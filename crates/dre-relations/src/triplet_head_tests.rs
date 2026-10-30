@@ -905,12 +905,38 @@ fn wide_raw_byte_metadata_keeps_i64_with_i32_device_default_cpu(){
     fused_byte_contraction_reference_case(&device,4);
 }
 
+fn fused_positive_byte_marginals_admission_body(device:&Device){
+    use burn::backend::fusion::{custom::OperationIr,inspect::FusionInspector};
+    use burn::tensor::StreamId;
+    let inspector=FusionInspector::install(StreamId::current());
+    for classes in [32,33,64]{
+        fused_byte_contraction_reference_case(device,classes);
+        device.sync().unwrap();
+        let executed=inspector.drain().into_iter().flat_map(|report|report.blocks)
+            .flat_map(|block|block.operations)
+            .any(|operation|matches!(operation,OperationIr::Custom(op) if op.id=="byte_contract"));
+        assert!(executed,"byte admission must execute production Fusion custom IR, classes={classes}");
+    }
+    crate::byte_contraction::tests::large_stride_case(device);
+    device.sync().unwrap();
+    let operations=inspector.drain().into_iter().flat_map(|report|report.blocks)
+        .flat_map(|block|block.operations).filter_map(|operation|match operation{
+            OperationIr::Custom(op)=>Some(op.id),_=>None}).collect::<Vec<_>>();
+    assert!(operations.iter().any(|id|id=="byte_contract"),"wide-stride admission must execute the contraction");
+    assert!(operations.iter().any(|id|id=="wide_byte_view"),"wide-stride admission must execute the actual metadata view");
+}
+
+#[test]
+fn fused_positive_byte_marginals_cuda_admission_body_cpu(){
+    // The LLVM CPU device executes the same CubeBackend custom operator and
+    // strided metadata view as CUDA, not the NdArray scalar reference branch.
+    fused_positive_byte_marginals_admission_body(&Device::cpu());
+}
+
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="CUDA GPU window required; DRE_TEST_GPU=1"]
 fn fused_positive_byte_marginals_match_tiled_reference_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device();
-    for classes in [32,33,64]{fused_byte_contraction_reference_case(&device,classes);}
-    crate::byte_contraction::tests::large_stride_gpu_case(&device);
+    fused_positive_byte_marginals_admission_body(&dre_core::gpu_device());
 }

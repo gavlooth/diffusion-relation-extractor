@@ -17,8 +17,8 @@ fn output_meta(probability: &TensorSpec, _uniform: &TensorSpec, residual: &bool)
     -> (TensorSpec, TensorSpec, TensorSpec) {
     let shape = Shape::new([probability.shape[0], probability.shape[1], 1]);
     (TensorSpec::new(shape.clone(), DType::I32),
-        TensorSpec::new(shape.clone(), DType::I32),
-        TensorSpec::new(if *residual { shape } else { Shape::new([0]) }, DType::F32))
+        TensorSpec::new(shape, DType::I32),
+        TensorSpec::new(Shape::new([probability.shape[0], probability.shape[1], if *residual { 1 } else { 0 }]), DType::F32))
 }
 
 #[backend_extension(Cube, Fusion)]
@@ -98,8 +98,8 @@ impl CategoricalOps for CubeBackend {
         -> (CubeTensor, CubeTensor, CubeTensor) {
         let shape = Shape::new([probability.shape()[0], probability.shape()[1], 1]);
         let choice = Self::int_empty(shape.clone(), &probability.device, DType::I32.into());
-        let valid = Self::int_empty(shape.clone(), &probability.device, DType::I32.into());
-        let remainder = Self::float_empty(if residual { shape } else { Shape::new([0]) },
+        let valid = Self::int_empty(shape, &probability.device, DType::I32.into());
+        let remainder = Self::float_empty(Shape::new([probability.shape()[0], probability.shape()[1], if residual { 1 } else { 0 }]),
             &probability.device, DType::F32.into());
         let elements = probability.shape()[0] * probability.shape()[1];
         if elements > 0 {
@@ -124,8 +124,9 @@ pub(crate) fn categorical(probability: Tensor<3>, uniform: Tensor<3>, residual: 
     assert_eq!(uniform.dtype(), DType::F32);
     let (choice, valid, remainder) = <burn::backend::Dispatch as CategoricalOps>::categorical_scan(
         probability.into_dispatch(), uniform.into_dispatch(), residual);
-    let remainder = if residual { Tensor::<3>::from_dispatch(remainder) }
-        else { Tensor::<1>::from_dispatch(remainder).reshape([batch, queries, 0]) };
+    // Keep the unrequested residual rank-three in both fusion metadata and the
+    // executed backend output; a rank-changing zero reshape is not portable.
+    let remainder = Tensor::<3>::from_dispatch(remainder);
     // Boolean binary kernels do not promote U8/U32 storage. This comparison
     // produces the device's configured bool dtype, matching the old tensor
     // comparisons and the masks with which sampling combines validity.
@@ -136,7 +137,9 @@ pub(crate) fn categorical(probability: Tensor<3>, uniform: Tensor<3>, residual: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burn::tensor::TensorData;
+    use burn::backend::fusion::{Fusion, custom::OperationIr, inspect::FusionInspector};
+    use burn::prelude::Device;
+    use burn::tensor::{StreamId, TensorData};
 
     fn scalar_scan(probability: &[f32], uniform: f32) -> (i32, bool, f32) {
         let (mut cumulative, mut selected, mut mass, mut selected_cdf) = (0.0f32, 0i32, 0.0f32, 0.0f32);
@@ -210,6 +213,18 @@ mod tests {
     fn tensor_reference(probability: Tensor<3>, uniform: Tensor<3>)
         -> (Tensor<3, Int>, Tensor<3, Bool>, Tensor<3>) {
         let [batch, queries, classes] = probability.dims();
+        if batch == 0 || queries == 0 {
+            // The frozen prefix oracle's expand API rejects zero extents.
+            // Its empty-domain result has no numeric entries; the production
+            // custom operation above still executes/materializes independently.
+            let device = probability.device();
+            let shape = [batch, queries, 1];
+            return (
+                Tensor::from_data(TensorData::new(Vec::<i32>::new(), shape), (&device, DType::I32)),
+                Tensor::from_data(TensorData::new(Vec::<bool>::new(), shape), &device),
+                Tensor::from_data(TensorData::new(Vec::<f32>::new(), shape), (&device, DType::F32)),
+            );
+        }
         let positive = probability.clone().greater_elem(0.0);
         let coordinates = Tensor::<3, Int>::from_data(TensorData::new((0..classes as i32).collect::<Vec<_>>(),
             [1, 1, classes]), &probability.device()).expand([batch, queries, classes]);
@@ -226,11 +241,51 @@ mod tests {
         (choice, valid, residual)
     }
 
-    #[test]
-    #[ignore = "GPU backend; requires DRE_TEST_GPU=1"]
-    fn circuit_categorical_scan_matches_tensor_prefix_bits_gpu() {
-        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-        let device = dre_core::gpu_device();
+    // Fetch every live output before inspecting shape/dtype/value. Ordinary
+    // cases retain all outputs; liveness cases drop selected outputs before
+    // any fetch, just as production plain categorical drops its remainder.
+    fn execute_fused_case(probability: Tensor<3>, uniform: Tensor<3>, residual: bool, live: u8, context: &str) {
+        let inspector = FusionInspector::install(StreamId::current());
+        assert!(probability.clone().try_into_primitive::<Fusion<CubeBackend>>().is_ok(),
+            "admission requires the actual fused Cube backend");
+        let [batch, queries, _] = probability.dims();
+        let (choice, valid, remainder) = categorical(probability.clone(), uniform.clone(), residual);
+        let choice = if live & 1 != 0 { Some(choice) } else { drop(choice); None };
+        let valid = if live & 2 != 0 { Some(valid) } else { drop(valid); None };
+        let remainder = if live & 4 != 0 { Some(remainder) } else { drop(remainder); None };
+        let actual_choice = choice.map(|value| value.to_data());
+        let actual_valid = valid.map(|value| value.to_data());
+        let actual_remainder = remainder.map(|value| value.to_data());
+        probability.device().sync().unwrap();
+        let executed_scan = inspector.drain().into_iter().flat_map(|report| report.blocks)
+            .flat_map(|block| block.operations)
+            .any(|operation| matches!(operation, OperationIr::Custom(op) if op.id == "categorical_scan"));
+        if batch > 0 && queries > 0 && (live & 3 != 0 || (residual && live & 4 != 0)) {
+            assert!(executed_scan, "production categorical_scan custom IR must execute: {context}");
+        }
+        drop(inspector);
+        let expected = tensor_reference(probability, uniform);
+        if let Some(actual) = actual_choice {
+            assert_eq!(actual.shape().as_slice(), &[batch, queries, 1], "{context}");
+            assert_eq!(actual.dtype(), DType::I32, "{context}");
+            assert_eq!(actual.try_to_vec_as::<i32>().unwrap(), expected.0.to_data().try_to_vec_as::<i32>().unwrap(), "{context}");
+        }
+        if let Some(actual) = actual_valid {
+            let expected = expected.1.to_data();
+            assert_eq!(actual.shape().as_slice(), &[batch, queries, 1], "{context}");
+            assert_eq!(actual.dtype(), expected.dtype(), "validity must use the device boolean store: {context}");
+            assert_eq!(actual.try_to_vec_as::<bool>().unwrap(), expected.try_to_vec_as::<bool>().unwrap(), "{context}");
+        }
+        if let Some(actual) = actual_remainder {
+            assert_eq!(actual.shape().as_slice(), &[batch, queries, if residual { 1 } else { 0 }], "{context}");
+            assert_eq!(actual.dtype(), DType::F32, "{context}");
+            let values = |data: &TensorData| data.try_to_vec_as::<f32>().unwrap().into_iter().map(bits).collect::<Vec<_>>();
+            if residual { assert_eq!(values(&actual), values(&expected.2.to_data()), "{context}"); }
+            else { assert!(values(&actual).is_empty(), "{context}"); }
+        }
+    }
+
+    fn categorical_admission_body(device: &Device) {
         for classes in [1, 3, 64, 769, 942] { for layout in 0..3 {
             // Batch the edge cases so the opt-in gate remains a small fixture.
             let shape = [7, 6, classes];
@@ -252,12 +307,12 @@ mod tests {
                     for b in 0..7 { for q in 0..6 { for column in 0..classes {
                         padded[(column * 7 + q) * 7 + b] = probabilities[(b * 6 + q) * classes + column];
                     }}}
-                    Tensor::<3>::from_data(TensorData::new(padded, [classes, 7, 7]), &device)
+                    Tensor::<3>::from_data(TensorData::new(padded, [classes, 7, 7]), device)
                         .swap_dims(0, 2).slice([0..7, 0..6])
                 }
-                2 => Tensor::<3>::from_data(TensorData::new(probabilities, shape), &device)
+                2 => Tensor::<3>::from_data(TensorData::new(probabilities, shape), device)
                     .slice([0..7, 0..1]).expand(shape),
-                _ => Tensor::<3>::from_data(TensorData::new(probabilities, shape), &device),
+                _ => Tensor::<3>::from_data(TensorData::new(probabilities, shape), device),
             };
             for variant in 0..3 {
                 let uniform = if variant == 2 { probability.clone().slice([0..7, 0..6, 0..1]) }
@@ -266,21 +321,51 @@ mod tests {
                             else { [-f32::from_bits(1), f32::from_bits(1.0f32.to_bits() + 1),
                                 f32::NEG_INFINITY, f32::from_bits(1), f32::MAX, f32::from_bits(1.0f32.to_bits() - 1)] };
                         Tensor::<3>::from_data(TensorData::new((0..42).map(|index| choices[index % 6]).collect::<Vec<_>>(),
-                            [7, 6, 1]), &device)
+                            [7, 6, 1]), device)
                     };
-                let expected = tensor_reference(probability.clone(), uniform.clone());
                 for residual in [false, true] {
-                    let actual = categorical(probability.clone(), uniform.clone(), residual);
-                    assert_eq!(actual.0.to_data().try_to_vec_as::<i32>().unwrap(), expected.0.to_data().try_to_vec_as::<i32>().unwrap(),
-                        "classes={classes}, layout={layout}, variant={variant}");
-                    assert_eq!(actual.1.dtype(), expected.1.dtype(), "validity must use the device boolean store");
-                    assert_eq!(actual.1.to_data().try_to_vec_as::<bool>().unwrap(), expected.1.to_data().try_to_vec_as::<bool>().unwrap());
-                    if residual {
-                        let values = |tensor: &Tensor<3>| tensor.to_data().try_to_vec_as::<f32>().unwrap().into_iter().map(bits).collect::<Vec<_>>();
-                        assert_eq!(values(&actual.2), values(&expected.2), "classes={classes}, layout={layout}, variant={variant}");
-                    } else { assert_eq!(actual.2.dims(), [7, 6, 0]); }
+                    execute_fused_case(probability.clone(), uniform.clone(), residual, 7,
+                        &format!("classes={classes}, layout={layout}, variant={variant}, residual={residual}"));
                 }
             }
         }}
+        // The custom operation still runs through Fusion when its dispatch is
+        // empty; materialize all three outputs to check the backend rank too.
+        for shape in [[2, 0, 3], [0, 2, 3]] { for residual in [false, true] {
+            execute_fused_case(Tensor::zeros(shape, device), Tensor::zeros([shape[0], shape[1], 1], device),
+                residual, 7, &format!("empty={shape:?}, residual={residual}"));
+        }}
+        // Keep mask/scale producers lazy until the production custom op is
+        // consumed. This admits all-masked and sparse-support fusion graphs,
+        // not only host-uploaded zero/sparse probability arrays.
+        for masked_all in [false, true] { for residual in [false, true] {
+            let shape = [2, 3, 3];
+            let mask = Tensor::<3, Bool>::from_data(TensorData::new((0..18).map(|index|
+                masked_all || index % 3 != 1).collect::<Vec<_>>(), shape), device);
+            let probability = Tensor::<3>::ones(shape, device).mul_scalar(0.5).mask_fill(mask, 0.0);
+            let uniform = Tensor::<3>::from_data(TensorData::new(
+                vec![0.0f32, 0.25, 0.5, 0.75, f32::NAN, 1.0], [2, 3, 1]), device);
+            execute_fused_case(probability, uniform, residual, 7,
+                &format!("masked_all={masked_all}, residual={residual}"));
+        }}
+        for residual in [false, true] { for live in [1u8, 2, 3, 4, 5, 6] {
+            let probability = Tensor::<3>::from_data(TensorData::new(
+                vec![0.25f32, 0.0, 0.75, 0.0, 0.0, 0.0], [1, 2, 3]), device);
+            let uniform = Tensor::<3>::from_data(TensorData::new(vec![0.25f32, 0.95], [1, 2, 1]), device);
+            execute_fused_case(probability, uniform, residual, live,
+                &format!("live_outputs={live}, residual={residual}"));
+        }}
+    }
+
+    #[test]
+    fn circuit_categorical_scan_cuda_admission_body_cpu() {
+        categorical_admission_body(&Device::cpu());
+    }
+
+    #[test]
+    #[ignore = "GPU backend; requires DRE_TEST_GPU=1"]
+    fn circuit_categorical_scan_matches_tensor_prefix_bits_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        categorical_admission_body(&dre_core::gpu_device());
     }
 }

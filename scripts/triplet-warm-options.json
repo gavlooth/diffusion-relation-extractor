@@ -2,7 +2,7 @@
   "prepared_root": "/home/christos/data/dre/relations/prepared",
   "checked_root": "/home/christos/data/dre/relations/llm_eval/checked",
   "tokenizer": "/home/christos/.cache/dre-triplet-diffusion/checkpoint/tokenizer.json",
-  "output": "/home/christos/dre-scratch/triplet-runs/warm-index-fix-20261030/train-b8",
+  "output": "/home/christos/dre-scratch/triplet-runs/warm-rank-fix-20261030/train-b8",
   "steps": 10000,
   "train_indefinitely": true,
   "training_tokens": 100000000,

@@ -232,9 +232,9 @@ pub(crate) mod tests{
             Self::from_inner(B::wide_byte_view(Self::inner(source)))
         }
     }
-    /// Called by the opt-in byte GPU gate. This exercises actual U64 kernel
-    /// metadata on an eight-float allocation, not a multi-gigabyte allocation.
-    pub(crate) fn large_stride_gpu_case(device:&burn::tensor::Device){
+    /// Called by the identical Cube CPU and opt-in CUDA admission bodies. This
+    /// exercises actual U64 metadata on eight floats, not a multi-gigabyte allocation.
+    pub(crate) fn large_stride_case(device:&burn::tensor::Device){
         use burn::tensor::TensorData;
         let source=Tensor::<3>::from_data(TensorData::new(vec![0.1f32,0.3,-0.2,0.0,0.0,0.0,0.0,0.0],[1,2,4]),device);
         let wide=Tensor::from_dispatch(<burn::backend::Dispatch as WideByteViewOps>::wide_byte_view(source.clone().into_dispatch()));

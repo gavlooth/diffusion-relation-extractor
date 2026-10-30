@@ -157,9 +157,8 @@ fn shared_root_zero_residual_none_parity_and_gradients_cpu() {
     }
 }
 
-#[test]
-fn shared_root_slot_permutation_padding_empty_and_impossible_cpu() {
-    let device = Device::ndarray().autodiff(); let model = make_model(&parameters(), &device);
+fn root_layout_case(device: &Device) {
+    let device = device.clone(); let model = make_model(&parameters(), &device);
     let (call, _, _) = two_slots(&model, &device);
     let call = call.weighted(&root_weights(&device));
     let delta = tensor(&DELTA, [1, 2, 3, 2], &device); let pi = tensor(&PI, [1, 1, 3], &device);
@@ -190,17 +189,47 @@ fn shared_root_slot_permutation_padding_empty_and_impossible_cpu() {
     let prepared=empty.prepared(&CircuitEvidence::empty(1,0,&device));
     assert_eq!(host(&prepared.log_evidence()),vec![0.0]);
     assert!(host(&prepared.root_log_posterior()).iter().all(|x|*x==f64::NEG_INFINITY));
-    assert_eq!(prepared.sample_stratified(&du,&Tensor::zeros([1,0,5],&device),16).values.dims(),[1,0,16,5]);
+    let empty_draws=prepared.sample_stratified(&du,&Tensor::zeros([1,0,5],&device),16);
+    assert_eq!(empty_draws.values.to_data().shape().as_slice(),&[1,0,16,5]);
+    assert_eq!(empty_draws.valid.to_data().shape().as_slice(),&[1,0,16]);
     let impossible=root.weighted(&[Some(Tensor::full([1,2,3],f32::NEG_INFINITY,&device)),None,None,None,None],0);
     assert!(host(&impossible.prepared(&evidence).log_evidence())[0].is_infinite());
     assert!(impossible.prepared(&evidence).sample_stratified(&du,&u,16).valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|x|!*x));
 }
 
 #[test]
+fn shared_root_slot_permutation_padding_empty_and_impossible_cpu() {
+    root_layout_case(&Device::ndarray().autodiff());
+}
+
+fn shared_root_admission_body(device: &Device) {
+    use burn::backend::fusion::{custom::OperationIr, inspect::FusionInspector};
+    let inspector=FusionInspector::install(burn::tensor::StreamId::current());
+    assert!(Tensor::<1>::zeros([1],device).inner()
+        .try_into_primitive::<burn::backend::fusion::Fusion<burn::backend::wgpu::CubeBackend>>().is_ok(),
+        "admission requires the actual fused Cube backend");
+    root_oracle_case(device);
+    root_layout_case(device);
+    device.sync().unwrap();
+    let executed:std::collections::HashSet<_>=inspector.drain().into_iter().flat_map(|report|report.blocks)
+        .flat_map(|block|block.operations).filter_map(|operation|match operation {
+            OperationIr::Custom(op)=>Some(op.id),_=>None,
+        }).collect();
+    for id in ["circuit_leaf","circuit_message","categorical_scan"] {
+        assert!(executed.contains(id),"shared-root admission must execute production custom IR {id}");
+    }
+}
+
+#[test]
+fn shared_root_cuda_admission_body_cpu() {
+    shared_root_admission_body(&Device::cpu().autodiff());
+}
+
+#[test]
 #[ignore = "CUDA GPU window required; DRE_TEST_GPU=1"]
 fn shared_root_fp64_oracle_gpu() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    root_oracle_case(&dre_core::gpu_device().autodiff());
+    shared_root_admission_body(&dre_core::gpu_device().autodiff());
 }
 
 #[test]

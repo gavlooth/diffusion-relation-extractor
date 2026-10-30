@@ -32,7 +32,8 @@ libc = "=0.2.190"
 caseless = "=0.2.2"
 
 [dev-dependencies]
-burn = { workspace = true, features = ["ndarray"] }
+burn = { workspace = true, features = ["ndarray", "cpu"] }
+burn-fusion = { version = "=0.22.1", features = ["test-util"] }
 dre-attention = { workspace = true, features = ["cpu-oracle"] }
 # Fixture tokenizer for `byte_fallback_offsets`.
 dre-text.workspace = true

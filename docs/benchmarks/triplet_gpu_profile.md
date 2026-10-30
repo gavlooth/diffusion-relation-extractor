@@ -1,29 +1,39 @@
 # Bounded triplet production-objective profiling
 
 **Historical B1/B2/B4 procedure, not the next retry's launch instructions.**
-The original measured profile window is recorded in
-`local://gpu-window-20261030.md`; it completed physical objectives/backward but
-loaded no optimizer. The later warm attempt at source `66c280f8` failed its first
-byte-kernel gate with `i64(2147483665) => i32` conversion in historical
-`proposed_byte_marginals` line 872 at the raw-coordinate tensor constructor, not
-a flattened kernel address. This was not a numerical mismatch. No later
-CDF/shared-root gate, import, profile or triplet optimizer update ran. v10 was
-restored and saved checkpoint 9740 with installed guard pin 9739; future restarts
-must still read their current pin/latest dynamically.
+The original measured profile window is `local://gpu-window-20261030.md`.
+The later warm attempt at `66c280f8` failed i64-to-I32 conversion at a
+raw-coordinate constructor, not a flattened kernel address. The subsequent index
+fix at `7b0f2cc9` passed the byte gate in 6.90 s, but its categorical-CDF gate
+panicked in a zero-rank/reshape contract path after 0.62 s. That was not a
+numerical mismatch. Shared-root, imports, profiles and triplet training did not
+run; zero optimizer updates exist. Full evidence is
+`local://gpu-window-warm2-20261030.md`. v10 was restored and saved checkpoint
+9748 with installed guard pin 9747; future restarts read both dynamically.
 
-Preserve both `/home/christos/dre-scratch/triplet-runs/profile-20261030/` and the
-failed `/home/christos/dre-scratch/triplet-runs/warm-20261030/` evidence. For the
-next separately authorized attempt, use [the index-fix warm plan](triplet_warm_gpu_plan.md)
-and its fresh `warm-index-fix-20261030` output/unit names. Require explicit I64
-creation at the affected raw-coordinate tensors, the package-wide kernel-index
-audit and CPU regression evidence; no CUDA pass is claimed by this document.
+Preserve all prior `profile-20261030/`, `warm-20261030/` and
+`warm-index-fix-20261030/` evidence, including `attempt2/`. Use
+[the rank-fix warm plan](triplet_warm_gpu_plan.md) and fresh
+`warm-rank-fix-20261030` output/unit names next time. Its CPU prerequisites include
+native rank-three `[B,Q,0]` / `[B,Q,1]` residual contracts across metadata, backend
+and wrapper, plus all three shared CUDA-admission bodies (byte/CDF/shared-root)
+executed on actual CPU CubeCL/LLVM Fusion with identical fixtures. Require
+executed Custom IR inspection, including guarded sparse/empty CDF paths and
+buffer liveness; smaller helper-only or graph-construction tests do not replace
+that evidence. Retain I64 raw-coordinate/package-wide index regressions.
+No new CUDA pass is claimed.
 
-The next window must run **only the previously failed exact byte gate first** and
-inspect its actual pass before separately launching CDF/shared-root gates or any
-profiles/training. Do not run the legacy blocks below as the current retry, batch
-all gates ahead of that observation, or rerun a failed GPU test during CPU-side
-preparation. The current retry retains the hard 20-minute lease: work stops by
-minute 14 with six minutes reserved for cleanup and guarded restart.
+The next window must run **both byte and categorical admissions first** and
+inspect both actual named passes before separately launching shared-root or any
+imports/profiles/training. A byte pass alone is insufficient. Do not run the
+legacy blocks below as the retry, prelaunch larger work, or rerun failed GPU
+tests during CPU preparation. Preserve the hard 20-minute lease: work stops by
+minute 14 with six minutes for cleanup and guarded restart.
+
+A stopped `failed` unit may release ownership only when MainPID is 0, no trainer
+process remains and a successful GPU compute-process query is empty. The current
+plan records those proofs, resets failed state, and verifies inactive before GPU
+work; active/deactivating or unknown ownership is never admitted.
 
 ## Scope and acceptance
 

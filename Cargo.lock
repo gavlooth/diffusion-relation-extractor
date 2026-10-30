@@ -2756,6 +2756,7 @@ name = "dre-relations"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "burn-fusion",
  "caseless",
  "cubecl",
  "dre-attention",
