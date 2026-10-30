@@ -144,6 +144,7 @@ fn fresh_parameters(hidden: usize, states: usize, relations: usize) -> BTreeMap<
     for (field, input, output, zero) in [
         ("tuple_input", 5 * hidden + 8, hidden, false),
         ("tuple_output", hidden, hidden, true),
+        ("evidence_output", hidden, hidden, true),
         ("root_input", 2 * hidden + 16, hidden, false),
         ("root_output", hidden, states, true),
         ("root_prior", hidden, 16, true),

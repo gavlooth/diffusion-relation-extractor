@@ -688,9 +688,11 @@ fn scalar_span_reference(head:&TripletDenoiser,cache:&TripletSourceCache,context
             }else{Tensor::zeros([1,h],&device)}
         }else if lo<context.none{context.h_final.clone().slice([row..row+1,lo..hi+1]).mean_dim(1).reshape([1,h])}
             else{Tensor::zeros([1,h],&device)};
-        let geometry=vec![(end as f32-start as f32)/context.none.max(1) as f32,start_byte as f32,end_byte as f32,
-            end_byte as f32-start_byte as f32,start as f32/context.none.max(1) as f32,end as f32/context.none.max(1) as f32,
-            (start==end) as u8 as f32,1.0];
+        let document=context.slot_documents[row][query].unwrap();
+        let (first,last)=context.document_ranges[row][document];
+        let position=|token|if token==context.none{1.0}else{(token-first) as f32/(last-first+1) as f32};
+        let geometry=vec![position(end)-position(start),start_byte as f32,end_byte as f32,
+            end_byte as f32-start_byte as f32,position(start),position(end),(start==end) as u8 as f32,1.0];
         features.push(Tensor::cat(vec![a,b,interior,float(geometry,[1,8],&device)],1));
     }
     silu(head.span_input.forward(Tensor::cat(features,0)))
@@ -795,8 +797,14 @@ fn skipped_empty_span_work_preserves_tuple_values_and_span_adjoints_cpu(){
             let subject=span.clone().slice([0..2,0..1]).reshape([2,2]);let object=span.slice([0..2,1..2]).reshape([2,2]);
             let relation=head.relation_labels.val().select(0,int(vec![0,2],[2],&device));
             let source=cache.document_values.clone().select(0,int(vec![0,0],[2],&device));
-            let geometry=records.iter().flat_map(|(_,candidate)|candidate.tokens.iter().map(|&token|token as f32/2.0)
-                .chain(candidate.byte_offsets.iter().map(|&byte|byte as f32))).collect();
+            let geometry=records.iter().flat_map(|(owner,candidate)|{
+                if candidate.value==TripletValue::Empty{return [0.0;8];}
+                let row=owner/2;let query=owner%2;let document=context.slot_documents[row][query].unwrap();
+                let (first,last)=context.document_ranges[row][document];
+                std::array::from_fn(|field|if field<4{
+                    let token=candidate.tokens[field];if token==context.none{1.0}else{(token-first) as f32/(last-first+1) as f32}
+                }else{candidate.byte_offsets[field-4] as f32})
+            }).collect();
             silu(head.tuple_input.forward(Tensor::cat(vec![subject,relation,object,slots.reshape([2,2]),source,float(geometry,[2,8],&device)],1)))
         }else{head.tuple_embeddings(&cache,&context,&slots,&records,2)};
         outputs.push(host(&result));let gradients=result.square().sum().backward();
@@ -1201,4 +1209,105 @@ fn fused_positive_byte_marginals_cuda_admission_body_cpu(){
 fn fused_positive_byte_marginals_match_tiled_reference_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     fused_positive_byte_marginals_admission_body(&dre_core::gpu_device());
+}
+
+fn evidence_only_update(head:TripletDenoiser,device:&Device)->(TripletDenoiser,Option<Vec<f32>>){
+    use burn::module::{Module,ModuleMapper};
+    use burn::optim::GradientsParams;
+    let (layout,plan)=layout(device);let (cache,context)=source(&head,&layout,&plan,device);
+    let mut round=head.round(&plan,&plan.tensors(device),&cache,&context,&RelationDomains::all(&plan,3,2,device),
+        &head.initial_state(&plan,2),None).unwrap();
+    // Isolate the public tuple branch from the ordinary shared hidden-state loss.
+    round.hidden=round.hidden.detach();
+    let (start,end)=head.evidence_for_candidates(&cache,&context,&round,&[Some(draw(0,0,0.5)),Some(draw(2,1,0.5))],2);
+    let loss=(log_softmax(start,2).slice([0..1,0..2,0..1]).mean()
+        +log_softmax(end,2).slice([0..1,0..2,1..2]).mean()).neg()*0.1;
+    let gradients=loss.backward();
+    let recurrent=head.tuple_output.weight.val().grad(&gradients).map(|value|host(&value));
+    let evidence=head.evidence_output.weight.val().grad(&gradients).expect("public evidence output has a live derivative");
+    assert!(host(&evidence).iter().any(|value|value.abs()>1e-10));
+    assert!(head.tuple_output.bias.as_ref().unwrap().val().grad(&gradients)
+        .is_none_or(|value|host(&value).iter().all(|&value|value==0.0)));
+    struct Step{gradients:GradientsParams}
+    impl ModuleMapper for Step{
+        fn map_float<const D:usize>(&mut self,param:Param<Tensor<D>>)->Param<Tensor<D>>{
+            let gradient=self.gradients.get::<D>(param.id);
+            param.map(|value|match gradient{Some(gradient)=>(value-gradient*0.2).detach().require_grad(),None=>value})
+        }
+    }
+    let gradients=GradientsParams::from_grads(gradients,&head);
+    (head.map(&mut Step{gradients}),recurrent)
+}
+
+#[test]
+fn evidence_only_loss_does_not_train_recurrent_tuple_projection_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(883);
+    let (_,gradient)=evidence_only_update(tiny_head(&device),&device);
+    assert!(gradient.is_none_or(|values|values.iter().all(|&value|value==0.0)),
+        "public evidence loss must not train the recurrent chosen-tuple output");
+}
+
+#[test]
+fn evidence_only_update_preserves_closed_recurrent_input_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(883);
+    let (head,_)=evidence_only_update(tiny_head(&device),&device);
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let slots=plan.tensors(&device);let domains=RelationDomains::all(&plan,3,2,&device);
+    let initial=head.initial_state(&plan,2);let mut chosen=initial.clone();
+    chosen.chosen=vec![Some(draw(0,0,0.5)),Some(draw(2,1,0.5))];
+    let plain=head.round(&plan,&slots,&cache,&context,&domains,&initial,None).unwrap();
+    let feedback=head.round(&plan,&slots,&cache,&context,&domains,&chosen,None).unwrap();
+    close(&host(&feedback.hidden),&host(&plain.hidden),1e-7);
+    close(&host(&feedback.relation_logits),&host(&plain.relation_logits),1e-7);
+    for field in 0..4{close(&host(&feedback.token_logits[field]),&host(&plain.token_logits[field]),1e-7);}
+}
+
+#[test]
+fn document_local_span_and_tuple_values_and_gradients_ignore_padding_and_packing_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(428);
+    let mut head=tiny_head(&device);
+    head.span_input.weight=Param::from_tensor(float((0..28).map(|i|(i as f32-9.0)*0.017).collect(),[14,2],&device));
+    head.tuple_input.weight=Param::from_tensor(float((0..36).map(|i|(i as f32-15.0)*0.023).collect(),[18,2],&device));
+    head.tuple_output.weight=Param::from_tensor(matrix(&[0.2,-0.1,0.3,0.4],2,2,&device));
+    let encoder=crate::span_prior::SpanPriorConfig::new(2).with_source_hidden(2).with_scorer_width(4).with_width_embedding(2)
+        .with_heads(1).with_head_dim(2).with_feedforward_hidden(4).init(&device);
+    for h2 in [false,true]{
+        let mut outputs=Vec::new();let mut derivatives=Vec::new();
+        for (tokens,first) in [(2,0),(256,0),(256,3)]{
+            let document=usize::from(first>0);
+            let lengths=if first==0{vec![2]}else{vec![first,2]};
+            let queries=if first==0{vec![1]}else{vec![0,1]};
+            let layout=BatchLayout::new(DocumentLayout::packed(vec![lengths],tokens),&device);
+            let plan=SlotPlan::queries(&layout.host,&[queries]).unwrap();
+            let mut data=vec![0.0;tokens*2];data[first*2..(first+2)*2].copy_from_slice(&[-1.0,0.2,1.0,-0.3]);
+            data[..first*2].fill(7.0);
+            let features=float(data,[1,tokens,2],&device).require_grad();
+            let mut documents=Vec::new();let preceding=vec![(0,1);first];
+            if first>0{documents.push(crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"z",token_offsets:&preceding});}
+            documents.push(crate::pointer::SourcePointerDocument{row:0,document,first_token:first,text:"aéx",token_offsets:&[(0,3),(3,4)]});
+            let context=SourcePointerContext::new(&plan,features.clone(),&documents,head.pointer_head.none.val()).unwrap();
+            let mut cache=head.prepare(features.clone(),features.clone(),&layout);
+            if h2{cache.span_prior=Some((encoder.clone(),crate::span_prior::SpanPriorCache::from_source(context.h_final.clone(),&layout)));}
+            let spans=[[0,0,first,first+1,1,1],[0,0,tokens,tokens,0,0]];
+            assert_eq!(TripletDenoiser::token_coordinates(&context,0,0,[first,first+1,tokens]),[0.0,0.5,1.0]);
+            let span=head.span_representations(&cache,&context,&spans);
+            let mut candidate=draw(0,0,0.5);candidate.tokens=candidate.tokens.map(|token|token+first);
+            // EMPTY ignores its unused addresses, including the physical NONE index.
+            let empty=TripletCandidate{value:TripletValue::Empty,tokens:[tokens;4],byte_offsets:[0;4],probability:0.5};
+            let slots=float(vec![0.2,-0.4],[1,1,2],&device).require_grad();
+            let tuple=head.tuple_embeddings(&cache,&context,&slots,&[(0,candidate),(0,empty)],2);
+            let projected=head.tuple_output.forward(tuple.clone());
+            outputs.push([host(&span),host(&tuple),host(&projected)]);
+            let gradients=(span.square().sum()+tuple.square().sum()+projected.square().sum()).backward();
+            let source_gradient=host(&features.grad(&gradients).unwrap());
+            assert!(source_gradient[..first*2].iter().chain(&source_gradient[(first+2)*2..]).all(|&value|value==0.0));
+            derivatives.push(vec![source_gradient[first*2..(first+2)*2].to_vec(),host(&slots.grad(&gradients).unwrap()),
+                host(&head.span_input.weight.val().grad(&gradients).unwrap()),host(&head.tuple_input.weight.val().grad(&gradients).unwrap()),
+                host(&head.tuple_output.weight.val().grad(&gradients).unwrap())]);
+        }
+        for index in 1..3{
+            for (actual,expected) in outputs[index].iter().zip(&outputs[0]){close(actual,expected,2e-5);}
+            for (actual,expected) in derivatives[index].iter().zip(&derivatives[0]){close(actual,expected,3e-5);}
+        }
+    }
 }

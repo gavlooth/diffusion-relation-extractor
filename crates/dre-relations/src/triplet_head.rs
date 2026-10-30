@@ -84,6 +84,7 @@ impl TripletDenoiserConfig {
             span_input:LinearConfig::new(3*h+8,h).init(device),
             tuple_input:LinearConfig::new(5*h+8,h).init(device),
             tuple_output:LinearConfig::new(h,h).with_initializer(Initializer::Zeros).init(device),
+            evidence_output:LinearConfig::new(h,h).with_initializer(Initializer::Zeros).init(device),
             field_gates:Initializer::Zeros.init([CONTINUOUS_FIELDS],device),
             chosen_gate:Initializer::Constant{value:1.0}.init([1],device),
             feedback_context_input:LinearConfig::new(h+40,32).init(device),
@@ -111,7 +112,7 @@ pub struct TripletDenoiser {
     pub head_norm:RmsNorm,pub relation_head:Linear,pub evidence_start_query:Linear,pub evidence_end_query:Linear,
     pub pointer_head:PointerHead,pub joint_circuit:JointCircuit,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
-    pub span_input:Linear,pub tuple_input:Linear,pub tuple_output:Linear,
+    pub span_input:Linear,pub tuple_input:Linear,pub tuple_output:Linear,pub evidence_output:Linear,
     pub root_input:Linear,pub root_output:Linear,pub root_prior:Linear,
     pub field_gates:Param<Tensor<1>>,pub chosen_gate:Param<Tensor<1>>,
     pub feedback_context_input:Linear,pub feedback_context_output:Linear,
@@ -331,6 +332,14 @@ impl TripletDenoiser {
             previous_marginals:None,previous_hidden:None,relation_gold:vec![None;count],
             slot_documents:(0..count).map(|owner|plan.slot(owner/plan.slots_per_row(),owner%plan.slots_per_row()).map(|slot|slot.document)).collect(),queries:plan.slots_per_row()}
     }
+    /// Real tokens use owning-document coordinates; NONE is the fixed coordinate 1.
+    fn token_coordinates<const N:usize>(context:&SourcePointerContext,row:usize,query:usize,tokens:[usize;N])->[f32;N]{
+        let range=context.slot_documents[row][query].map(|document|context.document_ranges[row][document]);
+        tokens.map(|token|if token==context.none{1.0}else{
+            let (first,last)=range.expect("real token belongs to a source document");
+            (token-first) as f32/(last-first+1) as f32
+        })
+    }
     /// Features are source-grounded and evaluated only for requested spans; no span Cartesian grid.
     pub fn span_representations(&self,cache:&TripletSourceCache,context:&SourcePointerContext,spans:&[[usize;6]])->Tensor<2> {
         let h=self.hidden;let device=context.values.device();
@@ -363,10 +372,10 @@ impl TripletDenoiser {
             Tensor::cat(pooled,0)
         });
         let mut geometry=Vec::with_capacity(count*8);
-        for &[_,_,start,end,start_byte,end_byte] in spans{
-            geometry.extend([(end as f32-start as f32)/(context.none.max(1) as f32),start_byte as f32,end_byte as f32,
-                end_byte as f32-start_byte as f32,start as f32/context.none.max(1) as f32,end as f32/context.none.max(1) as f32,
-                (start==end) as u8 as f32,1.0]);
+        for &[row,query,start,end,start_byte,end_byte] in spans{
+            let [start_position,end_position]=Self::token_coordinates(context,row,query,[start,end]);
+            geometry.extend([end_position-start_position,start_byte as f32,end_byte as f32,
+                end_byte as f32-start_byte as f32,start_position,end_position,(start==end) as u8 as f32,1.0]);
         }
         silu(self.span_input.forward(Tensor::cat(vec![a,b,interior,float(geometry,[count,8],&device)],1)))
     }
@@ -399,7 +408,10 @@ impl TripletDenoiser {
                 }
             }
             relations.push(relation as i32);source_indices.push((cache.document_offsets[row]+document) as i32);owners.push(owner as i32);
-            geometry.extend(candidate.tokens.iter().map(|&x|x as f32/context.none.max(1) as f32).chain(candidate.byte_offsets.iter().map(|&x|x as f32)));
+            if raw.is_some(){
+                geometry.extend(Self::token_coordinates(context,row,query,candidate.tokens));
+                geometry.extend(candidate.byte_offsets.map(|byte|byte as f32));
+            }else{geometry.extend([0.0;8]);}
         }
         let span=if spans.is_empty(){
             // Keep the original explicit zero adjoint (and optimizer clock)
@@ -1146,7 +1158,7 @@ impl TripletDenoiser {
             tuple=tuple.select_assign(0,int(tile.iter().map(|(owner,_)|*owner as i32).collect(),[n],&device),
                 self.tuple_embeddings(cache,context,&round.hidden,tile,no_relation),IndexingUpdateOp::Assign);
         }
-        let feature=round.hidden.clone()+self.tuple_output.forward(tuple).reshape([batch,queries,h]);
+        let feature=round.hidden.clone()+self.evidence_output.forward(tuple).reshape([batch,queries,h]);
         let outside=context.outside.clone().slice([0..batch,0..queries,0..context.none]);
         let start=(mixed_matmul(project(&self.evidence_start_query,feature.clone(),self.mixed),cache.evidence_start_keys.clone().swap_dims(1,2),self.mixed)/(h as f64).sqrt()).mask_fill(outside.clone(),f32::NEG_INFINITY);
         let end=(mixed_matmul(project(&self.evidence_end_query,feature,self.mixed),cache.evidence_end_keys.clone().swap_dims(1,2),self.mixed)/(h as f64).sqrt()).mask_fill(outside,f32::NEG_INFINITY);

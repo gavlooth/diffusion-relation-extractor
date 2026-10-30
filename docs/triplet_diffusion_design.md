@@ -218,6 +218,22 @@ A nonlinear tuple representation keeps joint
 identity information that marginal expectations alone cannot distinguish.
 Its denoising residual is separate from the public evidence representation:
 training public evidence must not silently open the recurrent-input gate.
+Public evidence now uses its own zero-initialized `evidence_output` weight
+`[H,H]` and bias `[H]`; only recurrent feedback uses `tuple_output`. The
+span/tuple encoder and ordinary slot hidden remain shared trainable features:
+this separates the output transforms, not every evidence-loss gradient from
+the backbone. An evidence-only update cannot open a still-zero recurrent output.
+
+Span and tuple token geometry is document-local: subtract the owning document's
+first physical token and divide by its actual token count, excluding padding
+and preceding packed documents. Span width is the difference between those
+local coordinates. Byte offsets retain their exact in-token byte units. NONE
+uses the fixed token coordinate 1, independent of the physical NONE index;
+its span width is zero when both endpoints are NONE. EMPTY tuple geometry is
+eight zeros regardless of its unused token/byte addresses, and its span vectors
+remain zero. H2 interval features already use document-reset prefix sums and
+actual interval widths, not physical-axis normalization; that arithmetic stays
+unchanged. Equality across layouts assumes identical source/slot features.
 No SLERP or retained-mass confidence cap remains.
 
 Relation input uses its full weighted marginal, including NO_RELATION.
@@ -532,11 +548,11 @@ of the old training run.
 
 The closed `src/train/v10_tensor_inventory.json` lists every one of the source's
 **719 named, shaped, typed tensors exactly once: 628 exact transfers and 91
-drops**. The target has **38 newly initialized tensors**:
+drops**. The target has **40 newly initialized tensors**:
 
 | Component | Exact fresh parameter paths/count | Initialization |
 |---|---|---|
-| tuple/root/span | weight+bias for `denoiser.{tuple_input,tuple_output,root_input,root_output,root_prior,span_input}`: 12 | current constructors; `tuple_output`, `root_output`, `root_prior` outputs zero |
+| tuple/root/span/public evidence | weight+bias for `denoiser.{tuple_input,tuple_output,evidence_output,root_input,root_output,root_prior,span_input}`: 14 | current constructors; `tuple_output`, `evidence_output`, `root_output`, `root_prior` outputs zero |
 | contextual neural-input gates | `denoiser.feedback_context_input` weight `[H+40,32]` and bias `[32]`; `feedback_context_output` weight `[32,10]` and bias `[10]`: 4 | unchanged SiLU gate path; input ordinary, output zero |
 | signed evidence networks | weight+bias for `denoiser.{relation_strength,token_strength,byte_strength}.{input,output}`: 12 | input `[H+8,32]` ordinary; output `[32,1]` weight and `[1]` bias exactly zero; no old strength tensors/moments transfer |
 | continuous global gates | `denoiser.field_gates[9]`, `chosen_gate[1]`: 2 | zero and one respectively |
@@ -573,6 +589,19 @@ The current native envelope is `dre-triplet-checkpoint-bundle-1`; historical
 `dre-checkpoint-bundle-1` bundles are accepted only by the explicit v10 importer.
 Native metadata records continuous feedback, not a top-k budget, noise schedule,
 or nonexistent `train.precision` field.
+
+Native triplet checkpoints written before the separate public-evidence output
+can resume mid-training. Loading accepts either the complete current inventory
+or exactly the missing pair `denoiser.evidence_output.{weight,bias}`; any other
+missing/extra tensor, shape or dtype mismatch still rejects. The missing pair
+starts deterministically at zero with fresh IDs and lazy Adam state; every
+saved tensor/ID, existing Adam moment/local clock, loader state and global
+training counter is retained. Subsequent saves contain both new tensors.
+This is an intentional model update, not bit-exact continuation: document-local
+geometry changes the old physical-axis features, and public evidence no longer
+borrows a trained recurrent output. Previously learned recurrent weights are
+retained rather than retroactively disentangled. Re-evaluate extraction and
+calibration after resume; CPU compatibility tests do not establish GPU quality.
 
 The original read-only live-header check on 2026-10-29 covered all 719 source
 names/shapes/dtypes without extras or omissions at
@@ -656,7 +685,7 @@ gradient is not a learned replacement.
 | `R/triplet_head.rs` | `chosen_gate[1]` and chosen-tuple residual | Scalar starts1, contextual residual0, `tuple_output` weights/bias zero. The whole path starts zero without a dead zero×zero product; the next-round NLL trains it. |
 | `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→10`, SiLU, final output zero. Nine field-gate deltas and one chosen-gate delta; the denoiser soft-input path and its gates are unchanged. |
 | `R/span_prior.rs`, `src/model.rs` | Four positive H2 prior strengths: subject/object × start/end | Fresh-model softplus strengths start0.1. Subject start/end keep imported strengths; object start/end are fresh parameters initialized from the corresponding imported value, not fresh0.1 over trained weights. Endpoint likelihood/coverage trains all four. |
-| `R/triplet_head.rs` | Nonlinear chosen-tuple encoder and separate public-evidence transform | Existing span/tuple feature projections are trainable; zero chosen-output residual preserves closed-input parity. Public evidence loss must not share the recurrent zero-output gate. |
+| `R/triplet_head.rs` | Nonlinear chosen-tuple encoder and separate public-evidence transform | Existing span/tuple feature projections are trainable; zero `tuple_output` preserves closed-input parity. Independent zero-initialized `evidence_output` consumes public evidence loss without training the recurrent output directly. |
 | `R/triplet_head.rs` | Shared-root contextual coupling and document prior | Distinct fixed latent codes with zero root-output/prior projections preserve initial imported distribution. NLL trains contextual coupling; test K>1 nonzero coupling gradients. |
 | `R/duplicate_fact.rs` | Fresh unary/pair/output duplicate MLP | Grounded-span/weighted-relation/geometry features; unary64, pair128, zero output weights/bias give initial probability0.5. Source-known BCE trains it; no old detector final layers transfer. |
 
@@ -858,3 +887,46 @@ the signed fused-byte contraction reference, packed metric readbacks,
 ten-round document loss against FP64, the38-fresh-tensor manifest and
 phase-metric serialization. No GPU, full-model CPU run or full suite is used.
 
+### Public evidence separation and document geometry acceptance
+
+Three new NdArray regressions were first run against the original `19cdc0dc`
+head arithmetic and failed: `evidence_only_loss_does_not_train_recurrent_tuple_projection_cpu`,
+`evidence_only_update_preserves_closed_recurrent_input_cpu`, and
+`document_local_span_and_tuple_values_and_gradients_ignore_padding_and_packing_cpu`.
+The first found a recurrent-output gradient from evidence-only cross-entropy;
+the second observed hidden values `0.33712426` versus `0.33287007` after that
+update; the third observed span values `0.4806727` versus `0.5960064` when
+physical padding changed.
+
+After the repair, **77 distinct targeted CPU tests passed, zero failed**:
+
+| Binary/package | Selector | Passed |
+|---|---|---:|
+| `dre-relations` | `triplet_head::tests::`, skipping `cuda_admission_body_cpu` | 39 |
+| `dre-relations` | `span_prior::tests::` | 5 |
+| root library | `train::production_loop::source_training::triplet::tests::` | 19 |
+| root library | `train::triplet_import::tests::` | 7 |
+| root library | `train::triplet_conversion::tests::` | 2 |
+| root library | `train::checkpoint_bundle::triplet_identity_tests::` | 4 |
+| root library | `train::production_checkpoint::tests::` | 1 |
+
+All selections ran serialized (`--test-threads=1`), using explicit
+`Device::ndarray()` fixtures. The conversion selector left its real-checkpoint
+CUDA test ignored, and the head selector excluded its two LLVM custom-kernel
+admission tests. An initial, incorrect root selector
+`train::production_triplet::tests::` selected zero tests and is not counted.
+The successful production selector includes streaming-versus-retained rollout
+objective/source/parameter-gradient equality; head tests include actual
+`advance`. The new geometry test uses nonzero span/tuple/output weights,
+compares standalone, T256-padded and second-packed-document values and
+adjoints, and exercises both direct pooling and H2 spans plus NONE/EMPTY.
+The H2 regression separately checks interval logits, wide span representations
+and source/projection gradients across those layouts.
+
+The native-weight upgrade test checks the missing pair, zero initialization,
+retained parameter IDs and byte-equal Adam moments/local clocks after the next
+update, current-weight roundtrip, and rejection of half-present/unrelated
+missing/extra tensors. The existing resume-state test checks counters and
+transfer metadata. These tiny CPU tests do not establish real-checkpoint CUDA
+resume, throughput, extraction quality or calibration equivalence. The current
+fresh import count is 40, superseding the historical 38-tensor measurements.

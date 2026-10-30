@@ -342,4 +342,39 @@ mod tests {
         assert!(head.span_representations(&output.cache, &[SpanInterval { row: 0, document: 0, token_start: 1, token_end: 3 }]).is_err());
         assert!(head.span_representations(&output.cache, &[SpanInterval { row: 0, document: 1, token_start: 2, token_end: 3 }]).is_ok());
     }
+
+    #[test]
+    fn document_span_values_and_gradients_ignore_padding_and_preceding_documents_cpu() {
+        let device=Device::ndarray().autodiff();device.seed(927);let head=tiny(&device);
+        let mut outputs=Vec::new();let mut derivatives=Vec::new();
+        for (tokens,first) in [(5,0),(256,0),(256,3)]{
+            let document=usize::from(first>0);
+            let lengths=if first==0{vec![5]}else{vec![first,5]};
+            let layout=BatchLayout::new(DocumentLayout::packed(vec![lengths],tokens),&device);
+            let mut data=vec![0.0;tokens*4];data[..first*4].fill(1000.0);
+            for index in 0..20{data[first*4+index]=(index as f32*0.17).sin();}
+            let source=float(data,[1,tokens,4],&device).require_grad();
+            let output=head.forward(source.clone(),&layout);
+            let indices=output.spans.iter().enumerate().filter_map(|(index,span)|(span.document==document).then_some(index as i32)).collect::<Vec<_>>();
+            let count=indices.len();let logits=output.logits.select(0,int(indices,[count],&device));
+            let span=head.span_representations(&output.cache,&[SpanInterval{row:0,document,token_start:first,token_end:first+5}]).unwrap();
+            outputs.push((logits.to_data(),span.to_data()));
+            let gradients=(logits.square().sum()+span.square().sum()).backward();
+            let source_gradient=source.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+            assert!(source_gradient[..first*4].iter().chain(&source_gradient[(first+5)*4..]).all(|&value|value==0.0));
+            derivatives.push(vec![source_gradient[first*4..(first+5)*4].to_vec(),
+                head.first.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap(),
+                head.span_to_byte.weight.val().grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()]);
+        }
+        for index in 1..3{
+            for (actual,expected) in [(&outputs[index].0,&outputs[0].0),(&outputs[index].1,&outputs[0].1)]{
+                for (a,b) in actual.try_to_vec_as::<f32>().unwrap().iter().zip(expected.try_to_vec_as::<f32>().unwrap()){
+                    assert!((a-b).abs()<3e-5*(1.0+b.abs()),"{a} != {b}");
+                }
+            }
+            for (actual,expected) in derivatives[index].iter().zip(&derivatives[0]){
+                for (a,b) in actual.iter().zip(expected){assert!((a-b).abs()<5e-5*(1.0+b.abs()),"{a} != {b}");}
+            }
+        }
+    }
 }
