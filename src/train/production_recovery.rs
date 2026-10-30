@@ -282,12 +282,20 @@ struct ActiveBatch {
     single_document: Option<String>,
 }
 
+#[cfg(test)]
+enum BufferCheck<'a> {
+    Gradients(&'a GradientsParams),
+    Parameters,
+}
+
 struct RecoveryContext {
     path: PathBuf,
     current_batch:PathBuf,
     current_batch_temp:PathBuf,
     journal: Mutex<RecoveryJournal>,
     active: Mutex<Option<ActiveBatch>>,
+    #[cfg(test)]
+    buffer_check:Mutex<Option<Box<dyn Fn(BufferCheck<'_>)+Send>>>,
 }
 
 
@@ -340,7 +348,7 @@ impl AllocationRecovery {
         let current_batch=path.with_file_name(CURRENT_BATCH_FILE);
         let current_batch_temp=current_batch.with_extension("json.tmp");
         let context = Arc::new(RecoveryContext {path,current_batch,current_batch_temp,journal:Mutex::new(journal),
-            active:Mutex::new(None)});
+            active:Mutex::new(None),#[cfg(test)] buffer_check:Mutex::new(None)});
         *CURRENT_RECOVERY.lock() = Some(Arc::clone(&context));
         std::sync::LazyLock::force(&RECOVERY_HOOK);
         Self { context }
@@ -370,9 +378,24 @@ impl AllocationRecovery {
 
     pub fn leave(&self) { *self.context.active.lock() = None; }
 
+    pub fn accumulate_microbatch<M:Module>(&self,model:&M,accumulated:&mut GradientsParams,grads:GradientsParams) {
+        self.finish_microbatch(model,&grads);
+        let mut accumulator=burn::optim::GradientsAccumulator::new();
+        accumulator.accumulate(model,std::mem::take(accumulated));
+        accumulator.accumulate(model,grads);
+        *accumulated=accumulator.grads();
+    }
+
+    #[cfg(test)]
+    fn check_test_buffers(&self,buffers:BufferCheck<'_>)->bool {
+        if let Some(check)=self.context.buffer_check.lock().as_ref() {check(buffers);true}else{false}
+    }
+
     /// Finish all backward/accumulation work before releasing physical-batch attribution.
     /// This checks handles without reading gradient values or allocating device buffers.
     pub fn finish_microbatch(&self,model:&impl Module,grads:&GradientsParams) {
+        #[cfg(test)]
+        if self.check_test_buffers(BufferCheck::Gradients(grads)) {self.leave();return;}
         let mut buffers=GradientBuffers {grads,tensors:Vec::with_capacity(grads.len())};
         model.visit(&mut buffers);
         if let Some(first)=buffers.tensors.first() {
@@ -387,6 +410,8 @@ impl AllocationRecovery {
     /// An optimizer failure is not attributable to a document and must not exclude one.
     pub fn finish_optimizer(&self,model:&impl Module) {
         self.leave();
+        #[cfg(test)]
+        if self.check_test_buffers(BufferCheck::Parameters) {return;}
         let mut buffers=ParameterBuffers(Vec::new());
         model.visit(&mut buffers);
         if let Some(first)=buffers.0.first() {
