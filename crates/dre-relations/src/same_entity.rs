@@ -56,6 +56,21 @@ pub struct LinkMention {
     pub text: String,
 }
 
+impl LinkMention {
+    /// Source-overlap features, independent of the pointer representation of a raw boundary.
+    /// Nonempty covers must overlap `[start,end)` strictly: a preceding token's end edge
+    /// is not mention content. Empty byte-fallback covers at `start <= byte < end`
+    /// belong to the character's token sequence, matching `raw_covers_to_tokens`.
+    /// `first_token` locates this document's covers in its packed encoder row.
+    pub fn from_raw_span(row:usize,document:usize,first_token:usize,text:&str,
+        covers:impl Iterator<Item=(usize,usize)>,span:(usize,usize))->Option<Self>{
+        let surface=text.get(span.0..span.1)?;
+        let tokens=crate::plan::raw_covers_to_tokens(covers,span.0,span.1)?;
+        Some(Self{row,document,token_start:first_token+tokens.start,token_end:first_token+tokens.end,
+            byte_start:span.0,byte_end:span.1,text:surface.to_owned()})
+    }
+}
+
 /// Invalid mention or pair input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkError {
@@ -543,6 +558,28 @@ mod tests {
             byte_start: bytes.0,
             byte_end: bytes.1,
             text: text.into(),
+        }
+    }
+
+    #[test]
+    fn exp004_same_entity_raw_span_features_use_overlap_and_packed_positions_cpu(){
+        let device=Device::ndarray();
+        let linker=SameEntityLinkerConfig::new().with_source_hidden(1).init(&device);
+        for (text,covers,span,expected,features) in [
+            ("ab",vec![(0,1),(1,2)],(1,2),(3,4),[30.0,30.0,0.0]),
+            ("e\u{301}x",vec![(0,3),(0,3),(3,4)],(0,3),(2,4),[20.0,30.0,0.0]),
+            ("🙂x",vec![(0,0),(0,0),(0,4),(4,5)],(0,4),(2,5),[20.0,40.0,30.0]),
+        ]{
+            let mention=LinkMention::from_raw_span(1,1,2,text,covers.into_iter(),span).unwrap();
+            assert_eq!((mention.token_start,mention.token_end),expected);
+            assert_eq!((mention.row,mention.document,mention.byte_start,mention.byte_end),(1,1,span.0,span.1));
+            assert_eq!(mention.text,&text[span.0..span.1]);
+            let source=Tensor::<3>::from_data(TensorData::new(
+                vec![-1.0,-1.0,-1.0,-1.0,-1.0,-1.0,0.0,10.0,20.0,30.0,40.0,50.0],[2,6,1]),&device);
+            assert_eq!(linker.mention_vectors(source,&[mention],&[0]).to_data().try_to_vec::<f32>().unwrap(),features);
+        }
+        for span in [(0,0),(1,3),(4,5)]{
+            assert!(LinkMention::from_raw_span(0,0,0,"🙂",[(0,4)].into_iter(),span).is_none());
         }
     }
 

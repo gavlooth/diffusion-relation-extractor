@@ -44,10 +44,7 @@ fn compare_terminal_link_mentions(text:&str,covers:&[(usize,usize)],spans:[(usiz
     let context=SourcePointerContext::new(&plan,source.clone(),&[SourcePointerDocument{
         row:0,document:0,first_token:0,text,token_offsets:covers}],Tensor::zeros([4],&device)).unwrap();
     let document=Document{example:0,row:0,document:0,first_token:0,queries:0..2};
-    let sampled=spans.into_iter().map(|(start,end)|{
-        let endpoints=context.span_endpoints(0,0,start,end)[0];
-        ((start,end),(endpoints[0].token,endpoints[1].token+1))
-    }).collect();
+    let sampled=spans.into_iter().collect();
     let (training,identities)=terminal_link_mentions(&example.record,&document,&context,sampled).unwrap();
     let inference=crate::extract::final_link_mentions(&dre_text::SourceText::new(text),covers,&spans).unwrap();
     assert_eq!(identities,vec![Some(0),Some(1)]);
@@ -88,7 +85,7 @@ fn redfm_terminal_link_targets_use_canonical_entities_without_expanding_ratings_
     let context=SourcePointerContext::new(&plan,Tensor::zeros([1,1,4],&device),&[SourcePointerDocument{
         row:0,document:0,first_token:0,text:&record.text,token_offsets:&covers}],Tensor::zeros([4],&device)).unwrap();
     let document=Document{example:0,row:0,document:0,first_token:0,queries:0..2};
-    let sampled=spans.iter().map(|&span|(span,(0,1))).collect();
+    let sampled=spans.iter().copied().collect();
     let (mentions,identities)=terminal_link_mentions(&record,&document,&context,sampled).unwrap();
     let links=LinkBatch::within_documents(mentions).unwrap();
     assert_eq!(link_targets(&links,&identities),vec![LinkTarget::Same]);

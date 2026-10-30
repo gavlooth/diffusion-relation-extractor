@@ -681,15 +681,22 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
 
 
 type AuxiliaryLosses = (Tensor<1>, Tensor<1>, [usize; 2], [usize; 2]);
-fn terminal_link_mentions(record:&crate::data::Record,document:&Document,_context:&SourcePointerContext,
-    mentions:BTreeMap<(usize,usize),(usize,usize)>)
+fn terminal_link_mentions(record:&crate::data::Record,document:&Document,context:&SourcePointerContext,
+    mentions:BTreeSet<(usize,usize)>)
     ->Result<(Vec<dre_relations::same_entity::LinkMention>,Vec<Option<usize>>),String>{
     use dre_relations::same_entity::LinkMention;
-    Ok(mentions.into_iter().filter_map(|((start,end),(token_start,token_end))|{
-        let entity=super::head_targets::entity_identity(record,std::iter::once((start,end))).known()?;
-        Some((LinkMention{row:document.row,document:document.document,token_start,token_end,
-            byte_start:start,byte_end:end,text:record.text[start..end].to_owned()},Some(entity)))
-    }).unzip())
+    let mut linked=Vec::with_capacity(mentions.len());let mut entity_ids=Vec::with_capacity(mentions.len());
+    if mentions.is_empty(){return Ok((linked,entity_ids));}
+    let identities=super::head_targets::linker_identities(record);
+    for span in mentions{
+        let Some(entity)=super::head_targets::entity_identity(record,std::iter::once(span)).known() else{continue;};
+        let covers=context.token_offsets[document.row].iter().flatten()
+            .filter(|token|token.document==document.document).map(|token|(token.start,token.end));
+        let mention=LinkMention::from_raw_span(document.row,document.document,document.first_token,&record.text,covers,span)
+            .ok_or_else(||format!("terminal mention {}..{} has no overlapping source token or valid raw span",span.0,span.1))?;
+        linked.push(mention);entity_ids.push(Some(identities[entity]));
+    }
+    Ok((linked,entity_ids))
 }
 
 
@@ -709,16 +716,15 @@ fn terminal_auxiliaries(model: &RelationExtractor, config: &RelationExtractorCon
     let relation_probabilities = duplicate_relation_probabilities(round);
     for document in documents {
         let example = &examples[document.example];
-        let mut mentions = BTreeMap::new();
+        let mut mentions = BTreeSet::new();
         let mut locations = Vec::new();
         let mut identities = Vec::new();
         let mut rows = Vec::new();
         for query in document.queries.clone() {
             let Some(candidate) = &state.chosen[document.row * slots + query] else { continue; };
             let TripletValue::Fact { subject, relation, object } = candidate.value else { continue; };
-            for (role, span) in [subject, object].into_iter().enumerate() {
-                mentions.entry((span.start, span.end))
-                    .or_insert((candidate.tokens[2 * role], candidate.tokens[2 * role + 1] + 1));
+            for span in [subject, object] {
+                mentions.insert((span.start, span.end));
             }
             let target = super::head_targets::fact_target(&example.record, config, &example.output_schema,
                 relation, Some((subject.start, subject.end)), Some((object.start, object.end)), None);
