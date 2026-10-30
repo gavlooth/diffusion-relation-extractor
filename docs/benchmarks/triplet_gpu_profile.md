@@ -25,8 +25,10 @@ prod_train --profile-microbatch 2 --config OPTIONS.json
 prod_train --profile-microbatch 4 --config OPTIONS.json
 ```
 
-`--profile-microbatch` accepts only 1, 2 or 4 and executes directly, without the
-normal production supervisor. It reads `OPTIONS.output/latest`; run the explicit
+`--profile-microbatch` accepts 1, 2, 4, 8 or 16 and executes directly, without the
+normal production supervisor. This procedure uses B1/B2/B4; the larger-case and
+real optimizer experiment is in [the warm GPU plan](triplet_warm_gpu_plan.md).
+It reads `OPTIONS.output/latest`; run the explicit
 one-time importer first. The helper selects actual prepared documents with
 513–768 tokenized tokens **and at least one annotated non-`NO_RELATION` relation**
 per document, so every row exercises positive-gold matching and backward rather
@@ -253,8 +255,18 @@ export PREVIOUS_STEP=$($BUN -e '
   if(!m)throw Error("installed guard step missing"); console.log(m[1]);')
 export S=$($BUN -e 'console.log((await Bun.file(process.argv[1]+"/latest/resume.json").json()).next_step)' "$V10")
 
-"$BUN" /home/christos/dre-scratch/prepare-v10-resume.mjs "$PREVIOUS_STEP" &&
-systemctl --user daemon-reload &&
+RESTART_ADMITTED=0
+if test "$S" -gt "$PREVIOUS_STEP"; then
+  "$BUN" /home/christos/dre-scratch/prepare-v10-resume.mjs "$PREVIOUS_STEP" &&
+    systemctl --user daemon-reload && RESTART_ADMITTED=1
+elif test "$S" -eq "$PREVIOUS_STEP"; then
+  # Reuse the existing pinned guard/config and unchanged installed unit.
+  RESTART_ADMITTED=1
+else
+  printf 'Guarded recovery required: latest S=%s is below installed pin=%s\n' \
+    "$S" "$PREVIOUS_STEP" >&2
+fi
+test "$RESTART_ADMITTED" = 1 &&
 (
   cd /home/christos/dre-scratch/burn0221-run &&
   "$BUN" "$D/guard-native-v10-$S-continue.mjs" \
@@ -265,12 +277,16 @@ systemctl --user start --no-block "$LIVE" &&
 systemctl --user show "$LIVE" -p ActiveState -p SubState -p MainPID
 ```
 
-If preparation refuses because `S` has not advanced beyond the installed pinned
-step, or because generated artifacts already exist, report the refusal; do not
-edit guard logic or try a sequence of guessed previous steps. Confirm v10 is
-active, then observe a new `kind:"checkpoint"` step beyond `S` in its
-`metrics.jsonl` and matching `latest/resume.json`. On the known fatal replay error,
-stop once and report the failing batch; do not loop service restarts.
+If `S` advanced, the helper prepares from the currently installed unit/config,
+preserving its binary. If `S` equals the installed pin, skip preparation and
+rerun the existing pinned guard/unit unchanged; the helper requires strict
+advancement. If `S` is below the pin, refuse automatic preparation/start and report
+both values and artifact paths for coordinator-led guarded recovery, with no
+checkpoint rollback or file edits. Report any preparation/guard refusal verbatim;
+never try guessed previous steps or bypass a guard. Confirm active v10, then
+observe a new `kind:"checkpoint"` step beyond `S` in `metrics.jsonl` and matching
+`latest/resume.json`. On the known fatal replay error, stop once and report the
+failing batch; do not loop service restarts.
 
 ## Reporting
 

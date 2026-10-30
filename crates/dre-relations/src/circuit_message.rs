@@ -206,6 +206,29 @@ fn normalizer_backward_kernel(message: &View<f32>, emission: &View<f32>, transit
     output[destination] = total;
 }
 
+// A reverse message's transition VJP already contains every scalar adjoint in
+// the normalizer's row/column orientation. Reuse it when requested rather than
+// evaluating the compensated score and exponential for a second time. Keep the
+// original ascending-column subtraction, including its signed-zero behavior.
+#[cube(launch)]
+fn normalizer_from_transition_kernel(transition_gradient: &View<f32>, output: &mut View<f32>) {
+    let index = ABSOLUTE_POS as usize;
+    let states = transition_gradient.shape(2);
+    let queries = transition_gradient.shape(1);
+    if index >= transition_gradient.shape(0) * queries * states { terminate!(); }
+    let row = index % states;
+    let q = (index / states) % queries;
+    let b = index / (states * queries);
+    let source = b * transition_gradient.stride(0) + q * transition_gradient.stride(1)
+        + row * transition_gradient.stride(2);
+    let mut total = 0.0f32;
+    for column in 0..states {
+        total -= transition_gradient[source + column * transition_gradient.stride(3)];
+    }
+    let destination = b * output.stride(0) + q * output.stride(1) + row * output.stride(2);
+    output[destination] = total;
+}
+
 fn dispatch(client: &Client, elements: usize) -> CubeCount {
     let groups = elements.div_ceil(128);
     let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
@@ -248,13 +271,19 @@ impl CircuitMessageOps for CubeBackend {
                     grad.clone().into_tensor_arg(), dx.clone().into_tensor_arg(), dt.clone().into_tensor_arg(),
                     dn.clone().into_tensor_arg(), reverse, input_grad, transition_grad, normalizer_grad && !reverse);
             }
-            // Reverse messages reduce the normalizer along a different axis;
-            // retaining that kernel also retains its exact reduction order.
+            // Reverse messages reduce along a different axis. Their requested
+            // transition VJP is already materialized; otherwise recompute the
+            // adjoints without allocating an unrequested transition gradient.
             if normalizer_grad && reverse {
-                normalizer_backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
-                    message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(), transition_low.into_tensor_arg(),
-                    normalizer_high.into_tensor_arg(), normalizer_low.into_tensor_arg(), stats.into_tensor_arg(),
-                    grad.into_tensor_arg(), dn.clone().into_tensor_arg(), reverse);
+                if transition_grad {
+                    normalizer_from_transition_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                        dt.clone().into_tensor_arg(), dn.clone().into_tensor_arg());
+                } else {
+                    normalizer_backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                        message.into_tensor_arg(), emission.into_tensor_arg(), transition.into_tensor_arg(), transition_low.into_tensor_arg(),
+                        normalizer_high.into_tensor_arg(), normalizer_low.into_tensor_arg(), stats.into_tensor_arg(),
+                        grad.into_tensor_arg(), dn.clone().into_tensor_arg(), reverse);
+                }
             }
         }
         (dx, dt, dn)
@@ -409,6 +438,58 @@ mod tests {
         }}
         (output, dx, dt)
     }
+    /// Scalar FP32 old/new oracle for reverse normalizer reuse. The producer
+    /// traverses input-major; the consumer must still subtract column-major.
+    /// Include absent support, signed-zero cotangents and nonfinite propagation.
+    #[test]
+    fn circuit_message_reverse_normalizer_reuse_preserves_fp32_bits_cpu() {
+        for states in [1, 3, 32, 64] {
+            let rows = 6 * states;
+            let scores: Vec<_> = (0..rows * states).map(|index| {
+                let row = index / states;
+                let high = if row % 7 == 1 { f32::NEG_INFINITY }
+                    else if row % 7 == 2 && index % states == 0 { f32::NAN }
+                    else { 1.0e8f32 };
+                (high, ((index * 17 % 101) as f32 - 50.0) / 13.0)
+            }).collect();
+            let stats: Vec<_> = scores.chunks_exact(states).map(|values| {
+                let (mut high, mut low) = (f32::NEG_INFINITY, 0.0f32);
+                for &(h, l) in values {
+                    if h.is_nan() || l.is_nan() || h > high || (h == high && l > low) {
+                        high = if l.is_nan() { l } else { h };
+                        low = l;
+                    }
+                }
+                let mut sum = 0.0f32;
+                if high != f32::NEG_INFINITY {
+                    for &(h, l) in values { sum += ((h - high) + (l - low)).exp(); }
+                }
+                (high, low, if high == f32::NEG_INFINITY { 0.0 } else { 1.0 / sum })
+            }).collect();
+            let upstream = [0.0f32, -0.0, -1.75, 2.25, f32::INFINITY, f32::NAN];
+            let adjoint = |row: usize, column: usize| {
+                let (high, low, inverse) = stats[row];
+                if high == f32::NEG_INFINITY { return 0.0f32; }
+                let (h, l) = scores[row * states + column];
+                ((h - high) + (l - low)).exp() * inverse * upstream[row % upstream.len()]
+            };
+            let mut transition = vec![0.0f32; rows * states];
+            for owner in 0..6 { for column in 0..states { for state in 0..states {
+                let row = owner * states + state;
+                transition[row * states + column] = adjoint(row, column);
+            }}}
+            for row in 0..rows {
+                let (mut old, mut reused) = (0.0f32, 0.0f32);
+                for column in 0..states {
+                    old -= adjoint(row, column);
+                    reused -= transition[row * states + column];
+                }
+                if old.is_nan() { assert!(reused.is_nan(), "states={states}, row={row}"); }
+                else { assert_eq!(reused.to_bits(), old.to_bits(), "states={states}, row={row}"); }
+            }
+        }
+    }
+
     fn fixture(states: usize, queries: usize, layout: usize, reverse: bool, tracked: usize, device: &Device) {
         let shape = [2, queries, states];
         let count = 2 * queries * states;
@@ -448,6 +529,7 @@ mod tests {
             let zero=Tensor::<4>::zeros([1,1,1,1],device);
             let norm=zero.clone().expand([batch,queries,states,1]);
             let grad=cotangent.clone().inner().unsqueeze_dim::<4>(3).expand([batch,queries,states,2]);
+            let mut normalizer_bits = None;
             for (input_grad, transition_grad, normalizer_grad) in [(true, true, false), (true, false, false),
                 (false, true, false), (true, true, true), (true, false, true), (false, true, true), (false, false, true)] {
                 let (actual_dx, actual_dt, actual_dn) = <burn::backend::Dispatch as CircuitMessageOps>::circuit_message_backward(
@@ -468,7 +550,15 @@ mod tests {
                         for column in 0..states {total-=dt[index*states+column];}
                         total
                     }).collect::<Vec<_>>();
-                    close(&host(&Tensor::<4>::from_dispatch(actual_dn)),&dn);
+                    let actual_dn = Tensor::<4>::from_dispatch(actual_dn);
+                    close(&host(&actual_dn),&dn);
+                    // A requested transition VJP exercises the reuse kernel;
+                    // otherwise this exercises the recomputing kernel. Both
+                    // must retain identical FP32 reduction bits on the device.
+                    let bits: Vec<_> = actual_dn.to_data().try_to_vec_as::<f32>().unwrap().into_iter()
+                        .map(|value| if value.is_nan() { f32::NAN.to_bits() } else { value.to_bits() }).collect();
+                    if let Some(expected) = &normalizer_bits { assert_eq!(&bits, expected); }
+                    else { normalizer_bits = Some(bits); }
                 } else {assert_eq!(actual_dn.shape().num_elements(),0);}
             }
         }

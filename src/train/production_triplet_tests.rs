@@ -114,6 +114,146 @@ fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
 }
 
 #[test]
+fn batched_tuple_ranking_matches_per_document_values_and_all_parameter_adjoints_cpu() {
+    use burn::tensor::activation::softplus;
+    struct Collect<'a> { gradients: &'a GradientsParams, values: Vec<Option<Vec<f32>>> }
+    impl ModuleVisitor for Collect<'_> {
+        fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+            self.values.push(self.gradients.get::<D>(param.id).map(host));
+        }
+    }
+    let device = Device::ndarray().autodiff();
+    let mut outputs = Vec::new();
+    let mut adjoints = Vec::new();
+    for previous in [true, false] {
+        let (head, plan, layout, context) = fixture(&device, 2);
+        let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
+        let round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+            &dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device),
+            &head.initial_state(&plan, 0), None).unwrap();
+        let document = |first, last| Document {
+            example: 0, row: 0, document: 0, first_token: 0, queries: first..last,
+        };
+        let documents = [document(0, 1), document(0, 0), document(1, 2)];
+        let target = |subject, object| GoldTriplet { label: 1,
+            alternatives: raw_alternatives(&context, subject, object, 1), evidence: vec![] };
+        let gold = [vec![target((0, 1), (1, 2))], vec![], vec![target((1, 2), (0, 1))]];
+        let assignments = [vec![0], vec![], vec![0]];
+        let loss = if previous {
+            let mut loss = Tensor::zeros([1], &device);
+            for ((document, targets), queries) in documents.iter().zip(&gold).zip(&assignments) {
+                if targets.is_empty() { continue; }
+                let mut positive = RawEvents::default();
+                let mut empty = RawEvents::default();
+                for (target, &query) in targets.iter().zip(queries) {
+                    let owner = document.row * 2 + document.queries.start + query;
+                    positive.push(owner, &target.alternatives, false);
+                    empty.push(owner, &[RawAlternative { tokens: [0; 5], bytes: [0; 4] }], true);
+                }
+                let positive_nll = round.raw_event_nll(&positive.tensors(&device), &positive.bytes);
+                let empty_nll = round.raw_event_nll(&empty.tensors(&device), &empty.bytes);
+                loss = loss + softplus(positive_nll - empty_nll, 1.0).sum()
+                    * (ROUND_WEIGHT / (targets.len() * 3) as f64);
+            }
+            loss
+        } else {
+            tuple_ranking_loss(&round, &documents, &gold, &assignments, 2, 0, 3)
+        };
+        outputs.push(host(loss.clone().inner()));
+        let gradients = GradientsParams::from_grads(loss.backward(), &head);
+        let mut collect = Collect { gradients: &gradients, values: Vec::new() };
+        head.visit(&mut collect);
+        adjoints.push(collect.values);
+        assert_eq!(host(tuple_ranking_loss(&round, &documents, &[vec![], vec![], vec![]],
+            &[vec![], vec![], vec![]], 2, 0, 3).inner()), vec![0.0]);
+    }
+    assert!((outputs[0][0] - outputs[1][0]).abs() < 2e-5);
+    for (previous, batched) in adjoints[0].iter().zip(&adjoints[1]) {
+        match (previous, batched) {
+            (None, None) => {},
+            (Some(previous), Some(batched)) => for (&a, &b) in previous.iter().zip(batched) {
+                assert!(a.is_finite() && b.is_finite());
+                assert!((a - b).abs() < 3e-5 * (1.0 + a.abs()), "{a} != {b}");
+            },
+            _ => panic!("tuple-ranking parameter gradient presence changed"),
+        }
+    }
+}
+
+
+#[test]
+fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_cpu() {
+    use burn::tensor::activation::log_softmax;
+    struct Collect<'a> { gradients: &'a GradientsParams, values: Vec<Option<Vec<f32>>> }
+    impl ModuleVisitor for Collect<'_> {
+        fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+            self.values.push(self.gradients.get::<D>(param.id).map(host));
+        }
+    }
+    let device = Device::ndarray().autodiff();
+    let mut outputs = Vec::new();
+    let mut adjoints = Vec::new();
+    for previous in [true, false] {
+        let (head, plan, layout, context) = fixture(&device, 2);
+        let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
+        let round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+            &dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device),
+            &head.initial_state(&plan, 0), None).unwrap();
+        let document = |first, last| Document {
+            example: 0, row: 0, document: 0, first_token: 0, queries: first..last,
+        };
+        let documents = [document(0, 2), document(0, 0), document(0, 1)];
+        let target = |subject, object| GoldTriplet { label: 1,
+            alternatives: raw_alternatives(&context, subject, object, 1), evidence: vec![] };
+        let gold = [vec![target((0, 1), (1, 2)), target((1, 2), (0, 1))], vec![],
+            vec![target((0, 1), (1, 2))]];
+        let assignments = [vec![0, 1], vec![], vec![0]];
+        let loss = if previous {
+            let mut loss = Tensor::zeros([1], &device);
+            for ((document, targets), queries) in documents.iter().zip(&gold).zip(&assignments) {
+                if targets.is_empty() { continue; }
+                let mut value = Tensor::zeros([1], &device);
+                for (target, &query) in targets.iter().zip(queries) {
+                    for field in 0..4 {
+                        let values = target.alternatives.iter().map(|event| event.tokens[field + 1] as i32)
+                            .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+                        let count = values.len();
+                        let indices = Tensor::<1, Int>::from_data(TensorData::new(values, [count]), &device);
+                        let logits = round.token_logits[field].clone()
+                            .slice([document.row..document.row + 1,
+                                document.queries.start + query..document.queries.start + query + 1]);
+                        value = value - log_union(log_softmax(logits, 2).select(2, indices).flatten::<1>(0, 2));
+                    }
+                }
+                loss = loss + value * (ROUND_WEIGHT / (4 * targets.len() * 3) as f64);
+            }
+            loss
+        } else {
+            coverage_loss(&round, &documents, &gold, &assignments, 3)
+        };
+        outputs.push(host(loss.clone().inner()));
+        let gradients = GradientsParams::from_grads(loss.backward(), &head);
+        let mut collect = Collect { gradients: &gradients, values: Vec::new() };
+        head.visit(&mut collect);
+        adjoints.push(collect.values);
+        assert_eq!(host(coverage_loss(&round, &documents, &[vec![], vec![], vec![]],
+            &[vec![], vec![], vec![]], 3).inner()), vec![0.0]);
+    }
+    // Only independent target/field sums and zero-padded alias reductions are
+    // regrouped; finite FP32 reduction order can differ by a few ulps.
+    assert!((outputs[0][0] - outputs[1][0]).abs() < 2e-5);
+    for (previous, batched) in adjoints[0].iter().zip(&adjoints[1]) {
+        match (previous, batched) {
+            (None, None) => {},
+            (Some(previous), Some(batched)) => for (&a, &b) in previous.iter().zip(batched) {
+                assert!(a.is_finite() && b.is_finite());
+                assert!((a - b).abs() < 3e-5 * (1.0 + a.abs()), "{a} != {b}");
+            },
+            _ => panic!("coverage parameter gradient presence changed"),
+        }
+    }
+}
+#[test]
 fn packed_feedback_metric_means_match_four_downloads_exactly_cpu() {
     let device = Device::ndarray();
     let (head, plan, layout, context) = fixture(&device, 2);

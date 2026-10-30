@@ -281,7 +281,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"round_wall_seconds":objective.round_wall_seconds,
-                            "tokens":objective.tokens,"slots":objective.slots,"byte_classes":objective.byte_classes}))?;
+                            "tokens":objective.tokens,"slots":objective.slots,"byte_classes":objective.byte_classes,
+                            "logical_documents":physical.placement.iter().map(Vec::len).sum::<usize>(),
+                            "shape":{"batch":physical.placement.len(),"tokens":physical.tokens,"queries":physical.slots_per_row}}))?;
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
                         let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
                         for (sum,values) in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
@@ -337,6 +339,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let cuda_memory=super::production_memory::cuda_memory_snapshot();
         log(&mut metrics,json!({"kind":"step","step":state.next_step,"loss":loss,"gradient_norm":norm,"learning_rate":rate,
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
+            "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
+            "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
+            "timing_boundary":"loader through completed optimizer parameter buffers and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "rounds":joint_round_report(&rounds),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
             "feedback_offsets":host(model.denoiser.feedback_offsets().inner()),
             "repeat_levels":host(model.denoiser.repeat_levels().inner().reshape([27])),
@@ -377,7 +382,7 @@ fn profile_cohort_eligible<'a>(tokens:usize,mut relation_labels:impl Iterator<It
 /// One read-only, real-data production objective/backward for an admitted CUDA profiling process.
 /// No optimizer state, validation, training continuation, checkpoint writes, or failure replay is used.
 pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,String>{
-    if !matches!(batch,1|2|4){return Err("profile microbatch size must be 1, 2, or 4".into());}
+    if !matches!(batch,1|2|4|8|16){return Err("profile microbatch size must be 1, 2, 4, 8, or 16".into());}
     if !cfg!(feature="cuda"){return Err("profile-microbatch requires a CUDA-enabled binary".into());}
     options.validate()?;
     if !options.freeze_encoder{return Err("isolated microbatch profiling requires freeze_encoder=true".into());}
@@ -478,6 +483,18 @@ use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,
 #[cfg(test)]
 mod phase_telemetry_tests {
     use super::*;
+
+    #[cfg(not(feature="cuda"))]
+    #[test]
+    fn profile_batch_admission_includes_eight_and_sixteen_without_running_a_device() {
+        let options=ProductionOptions::default();
+        for batch in [1,2,4,8,16] {
+            assert_eq!(profile_microbatch(&options,batch).unwrap_err(),"profile-microbatch requires a CUDA-enabled binary");
+        }
+        for batch in [0,3,32] {
+            assert_eq!(profile_microbatch(&options,batch).unwrap_err(),"profile microbatch size must be 1, 2, 4, 8, or 16");
+        }
+    }
 
     #[test]
     fn profiling_cohort_requires_length_and_annotated_positive_relation() {

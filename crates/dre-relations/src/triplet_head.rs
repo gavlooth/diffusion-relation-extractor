@@ -831,6 +831,74 @@ impl TripletRound {
         let points:Vec<_>=(0..self.context.byte_classes).map(|byte|[field,owner,token,byte]).collect();
         self.raw_byte_point_log_probs(&points).reshape([1,self.context.byte_classes])
     }
+    fn proposed_byte_marginals(&self,token_logs:&[Tensor<3>;4])->Tensor<4>{
+        let [batch,queries,h]=self.hidden.dims();let owners=batch*queries;
+        let classes=self.context.byte_classes;let width=self.context.none+1;let device=self.hidden.device();
+        let scale=(h as f64).sqrt();
+        // Keep the original per-field matmuls and concatenate only their C-wide
+        // outputs, not four H-wide copies of every query.
+        let query=Tensor::cat(self.byte_queries.iter().map(|query|query.clone().reshape([owners,h])
+            .matmul(self.context.offset_features.clone().swap_dims(0,1)).div_scalar(scale)).collect(),0).reshape([4,owners,classes]);
+        let source=self.context.values.clone().reshape([batch*width,h])
+            .matmul(self.context.offset_features.clone().swap_dims(0,1)).div_scalar(scale).reshape([batch,width,classes]);
+        let token_mass=Tensor::cat(token_logs.to_vec(),0).reshape([4,owners,width]).exp();
+        let mut starts=vec![-2i64;batch*width];let mut log_other=vec![1.0f32;batch*width];
+        for row in 0..batch{for (token,metadata) in self.context.token_offsets[row].iter().enumerate(){
+            if let Some(metadata)=metadata{
+                starts[row*width+token]=metadata.start as i64;
+                log_other[row*width+token]=metadata.valid_offsets.len().saturating_sub(1).max(1) as f32;
+            }
+        }}
+        let mut bounds=Vec::with_capacity(owners*2);let mut centers=vec![-1i64;4*owners];
+        for owner in 0..owners{
+            let row=owner/queries;let query=owner%queries;
+            if let Some(document)=self.context.slot_documents[row][query]{
+                let (first,last)=self.context.document_ranges[row][document];bounds.extend([first as i64,last as i64]);
+            }else{bounds.extend([0,-1]);}
+            for field in 0..4{for (&token,offsets) in &self.byte_evidence[owner][field].centers{
+                let metadata=self.context.token_offsets[row][token].as_ref().expect("predicted center in source");
+                for &byte in offsets{
+                    let raw=(metadata.start+byte) as i64;
+                    debug_assert!(centers[field*owners+owner]<0||centers[field*owners+owner]==raw,"one raw boundary per field");
+                    centers[field*owners+owner]=raw;
+                }
+            }}
+        }
+        let offsets=self.feedback_offsets.clone().slice([0..batch,0..queries,5..9]).permute([2,0,1]).reshape([4,owners,1]);
+        let levels=self.feedback_levels.clone().slice([0..batch,0..queries,5..9]).permute([2,0,1]).reshape([4,owners,1]);
+        let log_other=float(log_other,[1,batch,1,width],&device).log().expand([4,batch,queries,width]).reshape([4,owners,width]);
+        let penalty=calibrated_strength(offsets,log_other)*levels;
+        // Raw source bytes stay 64-bit; this contraction adds no 2 GiB text cap.
+        let integers=|values:Vec<i64>,shape:[usize;2]|Tensor::<2,Int>::from_data(TensorData::new(values,shape),&device);
+        crate::byte_contraction::contract(query,source,token_mass,penalty,self.context.byte_outside.clone().float(),
+            integers(centers,[4,owners]),integers(starts,[batch,width]),integers(bounds,[owners,2]))
+            .sum_dim(2).reshape([4,batch,queries,classes]).permute([1,2,0,3])
+    }
+    /// Positive joint mass is contracted directly, never renormalized to one.
+    /// Supplied spans retain their exact sparse inventory reduction.
+    fn positive_byte_marginals(&self,token_logs:&[Tensor<3>;4],span_logs:Option<&[Tensor<3>;2]>)->Tensor<4>{
+        use burn::tensor::IndexingUpdateOp;
+        let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let classes=self.context.byte_classes;let device=self.hidden.device();
+        let _phase=dre_core::profile::phase("denoiser.byte_marginals",||device.clone());
+        let (Some(supplied),Some(span_logs))=(&self.supplied_spans,span_logs)else{return self.proposed_byte_marginals(token_logs)};
+        let mut fields=Vec::with_capacity(4);
+        for field in 0..4{
+            let role=field/2;let maximum=span_logs[role].dims()[2];let mut source=Vec::new();let mut destination=Vec::new();
+            for owner in 0..owners{let row=owner/queries;let query=owner%queries;let Some(document)=self.context.slot_documents[row][query]else{continue};
+                for (index,span) in supplied.spans[row][document].iter().enumerate(){
+                    source.push((owner*maximum+index) as i32);destination.push((owner*classes+span[2+field%2]) as i32);
+                }
+            }
+            let n=source.len();
+            let probability=if n==0{Tensor::zeros([owners,classes],&device)}else{
+                let values=span_logs[role].clone().exp().reshape([owners*maximum]).select(0,int(source,[n],&device));
+                Tensor::zeros([owners*classes],&device).scatter(0,int(destination,[n],&device),values,IndexingUpdateOp::Add).reshape([owners,classes])
+            };
+            fields.push(probability.reshape([batch,queries,1,classes]));
+        }
+        Tensor::cat(fields,2)
+    }
+    #[cfg(test)]
     fn byte_mass_tile(&self,field:usize,rows:&[(usize,usize)],token_mass:&Tensor<1>,query_logits:&Tensor<2>,source_logits:&Tensor<2>,first_owner:usize,owner_count:usize)->Tensor<2>{
         use burn::tensor::IndexingUpdateOp;
         let batch=self.hidden.dims()[0];let queries=self.hidden.dims()[1];let device=self.hidden.device();let n=rows.len();let classes=self.context.byte_classes;let width=self.context.none+1;
@@ -844,7 +912,8 @@ impl TripletRound {
         Tensor::zeros([owner_count,classes],&device).scatter(0,index,probability*mass,IndexingUpdateOp::Add)
     }
     /// Exact positive-joint byte marginals; EMPTY has no endpoint value.
-    fn positive_byte_marginals(&self,token_logs:&[Tensor<3>;4],span_logs:Option<&[Tensor<3>;2]>)->Tensor<4>{
+    #[cfg(test)]
+    fn positive_byte_marginals_reference(&self,token_logs:&[Tensor<3>;4],span_logs:Option<&[Tensor<3>;2]>)->Tensor<4>{
         use burn::tensor::IndexingUpdateOp;
         let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let classes=self.context.byte_classes;let device=self.hidden.device();let width=self.context.none+1;
         let _phase=dre_core::profile::phase("denoiser.byte_marginals",||device.clone());

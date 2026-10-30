@@ -24,6 +24,8 @@ All costs below are **static estimates**, not GPU timings. A multiply-add counts
 
 For an explicit scalar-FLOP proxy, the finite-path compensated`two_sum` has6 add/sub operations and`add_pair` has14. The leaf-normalizer kernel evaluates one compensated score twice: about**32 add/sub FLOPs + one exp per NKW lane**. A normalized field readout or transition score has three compensated adds and two scans: about**88 add/sub FLOPs + one exp per lane**, plus output logs/reductions. Infinities/masks shorten paths; comparisons/address arithmetic are excluded. Tracked transition forward statistics can recompute a second score scan for backward. These are dense finite-path upper estimates, not hardware-instruction counts or throughput predictions.
 
+The table below records the original baseline and first cutover`01c83d90`. The later measured warm breakdown and follow-on byte/sampling/backward replacements are described separately below; in particular, the original byte-tile launch counts are not counts for the new fused contraction.
+
 | Part | One-round arithmetic, B4 / B8 | Named payload / peak intermediate, B4 / B8 | Kernel launch work estimate | Host downloads, baseline |
 |---|---|---|---|---|
 | Cached source prior (once/microbatch, not perround) | imported width28/source512/scorer1024: `I=B(28T−378)`=84,504/169,008 intervals at fullT; scoring `2I[(3H+32)1024+1024²+1024]`=448.76/897.51 GF plus H2 source attention/FF | one1024-wide retained interval activation346.13/692.26 MB over all tiles; scorer tile4096×1024=16.78 MB; two scorer stages and their backward tape remain live until final surrogate | 3 GEMMs perceil(I/4096) score tiles plus H2 attention/FF; once-only prior backward traverses this graph | 0 intrinsically |
@@ -56,7 +58,7 @@ Duplicate relation rows now use one indexed gather instead of a per-candidate GP
 
 See [the bounded GPU profiling plan](triplet_gpu_profile.md) for B1/B2/B4 shape-pinned real objective runs. Production phase timestamps are wall time (asynchronous submission plus any existing waits) unless `profile_phase_sync=true`; only synchronized profiling rows may be interpreted as isolated device-inclusive phase latency. Nested phases must not be added to their parents.
 
-## Exercised CPU verification
+## Original CPU verification (`01c83d90`)
 
 The consolidated CPU test binaries were built with:
 
@@ -74,4 +76,43 @@ Then a Bun driver listed those binaries and ran only34 explicitly selected tests
 - Existing FP64 shared-root masses/marginals/events, root gradients, supplied spans, positive-only mixed evidence, ten-round raw-event loss, streamed-vs-retained production gradients/source adjoints, frozen encoder/four source priors, duplicate detach and keyed physical permutation/first-valid-draw regressions all passed.
 - Phase/session tests exercised default-off synchronization, explicit CPU barriers, logical readback counting, immediately flushed partial JSONL rows, strict model/RNG resume options with a diagnostic-only sync toggle, and deterministic positive profiling-cohort eligibility. CLI parsing was exercised without initializing a GPU.
 
-Exact selected names, stdout, elapsed CPU-test times and the corrected fixture failure are retained in`local://triplet-speed-cpu-results.json` for this delivery. CUDA compilation/gates, real objective memory peaks and new GPU phase latencies remain unexercised.
+Exact selected names, stdout, elapsed CPU-test times and the corrected fixture failure are retained in`local://triplet-speed-cpu-results.json`. At that CPU handoff CUDA compilation/gates and GPU phase latencies had not yet been exercised; the subsequent authorized window below closes those baseline measurements.
+
+## Follow-on: measured warm bottlenecks and CPU-only cutover
+
+The subsequent authorized GPU window tested **`01c83d90`**, not the newer changes described here. All four prescribed CUDA gates passed. B1/B2/B4 completed all ten rounds and backward at T768/Q512 with finite loss and gradient norm; objective times were85.1847/44.3935/61.4607s and allocator peaks1.804/3.022/5.457GB. These were synchronized single objectives **without optimizer load or step**, not 128-document training updates. Sequential cases include cold compilation/loading and cannot establish a scaling curve.
+
+A separate same-document B1 Nsight repeat measured **13.7540s** objective, versus85.1847s in the earlier B1 process (same reported loss). This is6.19× process/cache sensitivity, **not a change-to-change speedup**. Offline CPU analysis of its trace attributed:
+
+| Synchronized warm B1 region | Wall s | Kernel count | GPU kernel s |
+|---|---:|---:|---:|
+| Objective/backward | 13.7540 | 156,093 | 6.0980 |
+| Advance, inclusive | 5.9447 | 73,316 | 2.3707 |
+| Byte feedback, within advance | 2.6781 | 46,673 | 0.5019 |
+| Circuit sampling, within advance | 1.3076 | 5,866 | 1.1721 |
+| Round backward | 2.6676 | 30,210 | 1.7809 |
+
+Nested rows overlap. The byte region had zero D2H copies: it is dominated by many tiny tensor launches/host graph construction, **not byte-table readbacks**. Advance's84 D2H operations are elsewhere. Overall74.5% of kernels were shorter than10µs. The complete trace contains8.0658s of inter-kernel gaps (3.6305s in gaps≥1ms); these gaps are not all independently attributable to launches. Full raw provenance and CPU trace queries are in[the warm analysis](triplet_warm_analysis.md).
+
+### New proven changes, not yet measured on a GPU
+
+- **Byte feedback:** replace thousands of host-selected conditional-table/scatter graphs with one plane contraction over64-token execution parts and one FP32 part reduction. Both log-softmax stages, masks, calibration and all source tokens/NONE remain; supplied-span feedback and keyed byte sampling are unchanged. At B4/T768/Q512/C32, the partial result is13MiB, materialized token mass24.03MiB and penalties24.03MiB. Token mass uses one old-style FP32 exponentiation before the custom op, not the same exponentiation in every byte lane. The full769MiB field×slot×token×byte table is never materialized; the old implementation also tiled that table, so769MiB is not a measured memory saving. Host metadata scales as`O(BV+FN)` instead of traversing field×slot×token×byte evidence masks. A tiny opt-in CUDA oracle is added, but not executed in this CPU-only work.
+- **Categorical sampling:** the existing vendor cumulative kernel assigns a lane to each output class and re-adds every prefix, which is quadratic in class count. One draw lane now adds materialized FP32 probabilities in the **same ascending order**, preserving first strict CDF crossing, positive support, last-positive fallback and the established residual origin`CDF_at_choice−p_at_choice`. It stops once that first crossing fixes every output; otherwise it scans all classes for the fallback. The caller's existing FP32 exponentiation remains materialized. Measured large-class CDFs consumed457.287ms GPU in50 calls; their analytic prefix additions fall from133,399,592,960 to at most329,154,560 (at least405.28× fewer additions, **not** a measured latency gain). Latent-state residuals also share their scan instead of recomputing it. Device-configured boolean output is produced from an I32 valid flag, avoiding an unsafe U32/U8 storage assumption.
+- **Reverse-message backward:** when transition VJP is already requested, its values supply the normalizer's original ascending column subtraction. This avoids recomputing those scores and exponentials, without another saved tensor or changed reduction order. The old trace's280 relevant normalizer kernels totaled72.499ms; eligibility was not recorded, so that is a replaceable-work budget, not a guaranteed saving.
+- **Tuple ranking:** two event passes per physical microbatch replace two per nonempty document. Positive and canonical EMPTY remain separate so the cached EMPTY shortcut is preserved; document sums/normalization stay in original order.
+- **Coverage backward:** four indexed owner gathers/softmaxes replace four per-target slices/softmaxes. This removes repeated full-source-shaped slice adjoints. Boundary aliases remain a set; only independent target/field and zero-padded alias reductions are regrouped, with an explicit FP32 tolerance.
+- **Real-step reporting:** logical documents, physical microbatch count and B/T/Q shapes, valid tokens/s, documents/s, completed optimizer-step flag and timing boundary are now reported by the standard production loop. No alternate same-weights profile is presented as training throughput.
+
+The new byte contraction and sampling kernels require their explicit CUDA equivalence gates before larger work. No GPU run, live-v10 operation or new speedup measurement was performed for this follow-on cutover. The next authorized procedure is[the bounded warm real-training plan](triplet_warm_gpu_plan.md), with B8/B16 profiles and **four** genuinely completed, saved optimizer updates: one priming update plus three post-priming warm observations. Partial or time-limited work is not reported as that result.
+
+### Follow-on CPU verification
+
+The final source was built with the same consolidated CPU command above, then42 specifically selected tests were run serially with`--exact NAME --test-threads=1`:15 root training/profile,24 relation circuit/head,2 core telemetry and1 CLI. **All42 passed; zero failures.** This includes the previous34 focused cases, six new regressions/admission cases and two existing message-VJP oracles. No full suite, full-model CPU training or GPU operation was run.
+
+- Fused byte feedback versus the retained tiled reference: tolerance5e-6, exact zero/positive support, mass, NONE/padding/UTF-8/center masks and raw coordinates beyond i32 range.
+- Categorical scan versus the frozen quadratic-prefix arithmetic: exact choice/validity/residual bits across thresholds, fallback, missing support and nonfinite cases, including a NaN after an already selected prefix.
+- Reverse normalizer reuse: exact FP32 column-subtraction bits; existing FP64 full-VJP/strides/support/empty and large-common-score CPU oracles also passed.
+- Batched ranking and coverage versus the previous per-document/per-target code: losses within2e-5, all parameter adjoints within3e-5 relative, identical gradient presence, empty documents, duplicate owners and alias unions. Coverage's independent reductions are the only intended new FP32 regrouping.
+- B8/B16 CLI/helper admission reached the CUDA-feature guard without initializing any device; standard phase/resume/RNG invariants remained covered.
+
+The final build and raw outputs are preserved in`local://triplet-warm-cpu-results.json`. Three opt-in CUDA gates are committed for the future window; they have **not** been executed for this source.

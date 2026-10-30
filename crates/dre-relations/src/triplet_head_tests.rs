@@ -804,3 +804,90 @@ fn gathered_root_slot_summaries_match_per_slot_slices_and_source_adjoints_for_pa
     assert!(adjoints[1][(queries+1)*h..2*queries*h].iter().all(|&value|value==0.0),
         "padded slots are never included in document means");
 }
+
+fn byte_contraction_fixture(device:&Device,classes:usize)->(TripletRound,[Tensor<3>;4]){
+    let mut head=tiny_head(device);
+    head.feedback_strength_offset=Param::from_tensor(float(vec![0.0,0.0,0.0,0.0,0.0,-40.0,0.0,50.0,12.0],[9],device));
+    let host_layout=DocumentLayout::packed(vec![vec![65,3],vec![2]],70);
+    let plan=SlotPlan::queries(&host_layout,&[vec![2,1],vec![1]]).unwrap().with_slot_padding(4);
+    let layout=BatchLayout::new(host_layout,device);
+    let source=float((0..2*70*2).map(|index|(index as f32*0.37).sin()).collect(),[2,70,2],device);
+    let first_text="x".repeat(65);let first_offsets=(0..65).map(|index|(index,index+1)).collect::<Vec<_>>();
+    let documents=[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:&first_text,token_offsets:&first_offsets},
+        crate::pointer::SourcePointerDocument{row:0,document:1,first_token:65,text:"éx",token_offsets:&[(0,2),(0,2),(2,3)]},
+        crate::pointer::SourcePointerDocument{row:1,document:0,first_token:0,text:"yz",token_offsets:&[(0,1),(1,2)]},
+    ];
+    let mut context=SourcePointerContext::new_padded(&plan,source.clone(),&documents,head.pointer_head.none.val(),classes).unwrap();
+    // A legal domain with byte zero removed still has byte one. This catches
+    // kernels that assume every real token's first byte is always legal.
+    let mut removed=vec![false;2*71*classes];removed[0]=true;
+    context.byte_outside=context.byte_outside.bool_or(boolean(removed,[2,71,classes],device));
+    let cache=head.prepare(source.clone(),source,&layout);
+    let mut state=head.initial_state(&plan,2);
+    for field in 0..4{
+        state.continuous[0].centers[field+5]=Some(FieldCenter::Boundary(1));
+        state.continuous[0].repeats[field+5]=3;
+        // UTF-8 raw boundary two has three equivalent token encodings.
+        state.continuous[2].centers[field+5]=Some(FieldCenter::Boundary(2));
+        state.continuous[2].repeats[field+5]=2;
+    }
+    state.continuous[0].exact_known[5]=true;
+    let round=head.round(&plan,&plan.tensors(device),&cache,&context,&RelationDomains::all(&plan,3,2,device),&state,None).unwrap();
+    let token_logs=std::array::from_fn(|field|{
+        let mut masses=vec![0.0f32;2*4*71];
+        for owner in 0..8{
+            let row=owner/4;let query=owner%4;
+            let Some(document)=context.slot_documents[row][query]else{continue};
+            // One full absent field/slot remains an exact all-zero contraction.
+            if owner==1&&field==3{continue;}
+            let (first,last)=context.document_ranges[row][document];
+            let mass=0.2+0.1*(owner+field) as f32;
+            let count=last-first+2;
+            for token in (first..=last).chain(std::iter::once(context.none)){masses[owner*71+token]=mass/count as f32;}
+        }
+        float(masses,[2,4,71],device).log()
+    });
+    (round,token_logs)
+}
+
+fn fused_byte_contraction_reference_case(device:&Device,classes:usize){
+    let (round,logs)=byte_contraction_fixture(device,classes);
+    let actual=host(&round.positive_byte_marginals(&logs,None));
+    let expected=host(&round.positive_byte_marginals_reference(&logs,None));
+    // FP32 plane/tree sums change the source accumulation order, not the two
+    // normalization stages. Absolute/relative tolerance is 5e-6.
+    close(&actual,&expected,5e-6);
+    for (index,(&value,&reference)) in actual.iter().zip(&expected).enumerate(){
+        assert!(value.is_finite()&&value>=0.0,"finite nonnegative byte mass {index}");
+        if reference==0.0{assert_eq!(value,0.0,"masked/padded/absent support {index}");}
+        else{assert!(value>0.0,"positive FP32 support {index}");}
+    }
+    let mut shifted=round.clone();
+    for row in Arc::make_mut(&mut shifted.context.token_offsets){
+        for metadata in Arc::make_mut(row).iter_mut().flatten(){
+            metadata.start+=i32::MAX as usize+17;metadata.end+=i32::MAX as usize+17;
+        }
+    }
+    close(&host(&shifted.positive_byte_marginals(&logs,None)),&actual,5e-6);
+    for owner in 0..8{for field in 0..4{
+        let mass=actual[(owner*4+field)*classes..(owner*4+field+1)*classes].iter().sum::<f32>();
+        let token_mass=host(&logs[field].clone().exp().reshape([8,71]).slice([owner..owner+1])).iter().sum::<f32>();
+        assert!((mass-token_mass).abs()<5e-6,"positive joint mass is not conditionally renormalized: {owner}/{field}");
+    }}
+}
+
+#[test]
+fn fused_positive_byte_marginals_match_tiled_reference_cpu(){
+    let device=Device::ndarray();
+    for classes in [4,33]{fused_byte_contraction_reference_case(&device,classes);}
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="CUDA GPU window required; DRE_TEST_GPU=1"]
+fn fused_positive_byte_marginals_match_tiled_reference_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    for classes in [32,33,64]{fused_byte_contraction_reference_case(&device,classes);}
+}

@@ -646,12 +646,24 @@ fn log_add_rows(left:LogValue<2>,right:LogValue<2>)->LogValue<2> {
 /// Inverse CDF in ascending legal coordinate order. The last positive class handles
 /// cumulative floating-point roundoff; it is not an argmax or a zero-support fallback.
 fn categorical(scores: &Tensor<3>, uniform: Tensor<3>) -> (Tensor<3, Int>, Tensor<3, Bool>) {
-    let [batch, queries, classes] = scores.dims();
     let probability = scores.clone().exp();
+    #[cfg(any(test, feature = "cpu-oracle"))]
+    if probability.clone().inner().device() == Device::ndarray() {
+        let cumulative = probability.clone().cumsum(2);
+        return categorical_from_cdf(&probability, cumulative, uniform);
+    }
+    let (choice, valid, _) = crate::circuit_sample::categorical(probability.inner(), uniform.inner(), false);
+    (choice, valid)
+}
+
+#[cfg(any(test, feature = "cpu-oracle"))]
+fn categorical_from_cdf(probability: &Tensor<3>, cumulative: Tensor<3>, uniform: Tensor<3>)
+    -> (Tensor<3, Int>, Tensor<3, Bool>) {
+    let [batch, queries, classes] = probability.dims();
     let positive = probability.clone().greater_elem(0.0);
     let coordinates = int((0..classes).map(|value| value as i32).collect(),
-        [1, 1, classes], &scores.device()).expand([batch, queries, classes]);
-    let after = probability.cumsum(2).greater(uniform.clone().expand([batch, queries, classes]))
+        [1, 1, classes], &probability.device()).expand([batch, queries, classes]);
+    let after = cumulative.greater(uniform.clone().expand([batch, queries, classes]))
         .bool_and(positive.clone());
     let first = coordinates.clone().mask_fill(after.bool_not(), classes as i64).min_dim(2);
     let last = coordinates.mask_fill(positive.clone().bool_not(), 0).max_dim(2);
@@ -666,13 +678,18 @@ fn categorical(scores: &Tensor<3>, uniform: Tensor<3>) -> (Tensor<3, Int>, Tenso
 /// exact hierarchical state/value draw from a single indexed field variate.
 fn categorical_residual(scores: &Tensor<3>, uniform: Tensor<3>)
     -> (Tensor<3, Int>, Tensor<3, Bool>, Tensor<3>) {
-    let (choice, valid) = categorical(scores, uniform.clone());
     let probability = scores.clone().exp();
-    let mass = probability.clone().gather(2, choice.clone());
-    let before = (probability.clone().cumsum(2) - probability).gather(2, choice.clone());
-    let residual = ((uniform - before) / mass.mask_fill(valid.clone().bool_not(), 1.0))
-        .clamp(0.0, 1.0 - f32::EPSILON);
-    (choice, valid, residual)
+    #[cfg(any(test, feature = "cpu-oracle"))]
+    if probability.clone().inner().device() == Device::ndarray() {
+        let cumulative = probability.clone().cumsum(2);
+        let (choice, valid) = categorical_from_cdf(&probability, cumulative.clone(), uniform.clone());
+        let mass = probability.clone().gather(2, choice.clone());
+        let before = (cumulative - probability).gather(2, choice.clone());
+        let residual = ((uniform - before) / mass.mask_fill(valid.clone().bool_not(), 1.0))
+            .clamp(0.0, 1.0 - f32::EPSILON);
+        return (choice, valid, residual);
+    }
+    crate::circuit_sample::categorical(probability.inner(), uniform.inner(), true)
 }
 
 impl JointCircuit {

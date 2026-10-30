@@ -3,6 +3,7 @@
 //! Assignment is computed once from complete raw-event likelihoods. Partial-source negatives
 //! exclude only their exact raw tuple; exhaustive spare slots alone receive EMPTY supervision.
 use super::*;
+use burn::tensor::Bool;
 use std::collections::{BTreeMap, BTreeSet};
 use dre_relations::joint_circuit::JointGoldEvents;
 use dre_relations::pointer::{SourcePointerContext, SourcePointerDocument};
@@ -302,22 +303,46 @@ fn coverage_loss(round: &dre_relations::triplet_head::TripletRound, documents: &
     gold: &[Vec<GoldTriplet>], assignment: &[Vec<usize>], known_documents: usize) -> Tensor<1> {
     use burn::tensor::activation::log_softmax;
     let device = round.hidden.device();
+    let [batch, slots, classes] = round.token_logits[0].dims();
+    let mut owners = Vec::new();
+    let mut targets = Vec::new();
+    let mut ranges = Vec::new();
+    for ((document, document_targets), queries) in documents.iter().zip(gold).zip(assignment) {
+        if document_targets.is_empty() { continue; }
+        let first = targets.len();
+        for (target, &query) in document_targets.iter().zip(queries) {
+            owners.push((document.row * slots + document.queries.start + query) as i32);
+            targets.push(target);
+        }
+        ranges.push((first..targets.len(), document_targets.len()));
+    }
     let mut loss = Tensor::zeros([1], &device);
-    for ((document, targets), queries) in documents.iter().zip(gold).zip(assignment) {
-        if targets.is_empty() { continue; }
-        let mut value = Tensor::zeros([1], &device);
-        for (target, &query) in targets.iter().zip(queries) {
-            for field in 0..4 {
-                let values = target.alternatives.iter().map(|event| event.tokens[field + 1] as i32)
-                    .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-                let count = values.len();
-                let indices = Tensor::<1, Int>::from_data(TensorData::new(values, [count]), &device);
-                let logits = round.token_logits[field].clone()
-                    .slice([document.row..document.row + 1, document.queries.start + query..document.queries.start + query + 1]);
-                value = value - log_union(log_softmax(logits, 2).select(2, indices).flatten::<1>(0, 2));
+    if targets.is_empty() { return loss; }
+    let count = targets.len();
+    let indices = Tensor::<1, Int>::from_data(TensorData::new(owners, [count]), &device);
+    let mut fields = Vec::with_capacity(4);
+    for field in 0..4 {
+        let mut excluded = vec![true; count * classes];
+        for (index, target) in targets.iter().enumerate() {
+            for alternative in &target.alternatives {
+                excluded[index * classes + alternative.tokens[field + 1]] = false;
             }
         }
-        loss = loss + value * (ROUND_WEIGHT / (4 * targets.len() * known_documents.max(1)) as f64);
+        // Gathering once avoids one full source-shaped slice adjoint per gold
+        // tuple. Repeated boundary aliases still count only once, as before.
+        let logits = round.token_logits[field].clone()
+            .reshape([batch * slots, classes]).select(0, indices.clone());
+        let values = log_softmax(logits, 1).mask_fill(Tensor::<2, Bool>::from_data(
+            TensorData::new(excluded, [count, classes]), &device), f32::NEG_INFINITY);
+        let maximum = values.clone().detach().max_dim(1);
+        fields.push((values - maximum.clone()).exp().sum_dim(1).log() + maximum);
+    }
+    let values = Tensor::cat(fields, 1);
+    for (range, targets) in ranges {
+        // FP32 regrouping is limited to independent target/field scalar sums;
+        // softmax and each boundary-alias union retain the same mathematical loss.
+        loss = loss - values.clone().slice([range]).sum()
+            * (ROUND_WEIGHT / (4 * targets * known_documents.max(1)) as f64);
     }
     loss
 }
@@ -327,20 +352,30 @@ fn tuple_ranking_loss(round: &dre_relations::triplet_head::TripletRound, documen
     known_documents: usize) -> Tensor<1> {
     use burn::tensor::activation::softplus;
     let device = round.hidden.device();
-    let mut loss = Tensor::zeros([1], &device);
+    let mut positive = RawEvents::default();
+    let mut empty = RawEvents::default();
+    let mut ranges = Vec::new();
     for ((document, targets), queries) in documents.iter().zip(gold).zip(assignment) {
         if targets.is_empty() { continue; }
-        let mut positive = RawEvents::default();
-        let mut empty = RawEvents::default();
+        let first = positive.group_count;
         for (target, &query) in targets.iter().zip(queries) {
             let owner = document.row * slots + document.queries.start + query;
             positive.push(owner, &target.alternatives, false);
             empty.push(owner, &[RawAlternative { tokens: [no_relation, 0, 0, 0, 0], bytes: [0; 4] }], true);
         }
-        let positive_nll = round.raw_event_nll(&positive.tensors(&device), &positive.bytes);
-        let empty_nll = round.raw_event_nll(&empty.tensors(&device), &empty.bytes);
-        loss = loss + softplus(positive_nll - empty_nll, 1.0).sum()
-            * (ROUND_WEIGHT / (targets.len() * known_documents.max(1)) as f64);
+        ranges.push((first..positive.group_count, targets.len()));
+    }
+    let mut loss = Tensor::zeros([1], &device);
+    if ranges.is_empty() { return loss; }
+    // Keep canonical EMPTY separate so its cached-message shortcut remains
+    // available. Independent documents share the two event passes, while their
+    // sums and normalization retain the original document order.
+    let positive_nll = round.raw_event_nll(&positive.tensors(&device), &positive.bytes);
+    let empty_nll = round.raw_event_nll(&empty.tensors(&device), &empty.bytes);
+    let values = softplus(positive_nll - empty_nll, 1.0);
+    for (range, targets) in ranges {
+        loss = loss + values.clone().slice([range]).sum()
+            * (ROUND_WEIGHT / (targets * known_documents.max(1)) as f64);
     }
     loss
 }

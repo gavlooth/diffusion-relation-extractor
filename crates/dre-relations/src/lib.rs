@@ -1,8 +1,10 @@
 //! Whole-source triplet diffusion and its single exact weighted joint circuit.
+mod byte_contraction;
 mod circuit_leaf;
 mod circuit_log;
 mod circuit_log_fused;
 mod circuit_message;
+mod circuit_sample;
 pub mod duplicate_fact;
 pub mod factor_constraints;
 pub mod graph;

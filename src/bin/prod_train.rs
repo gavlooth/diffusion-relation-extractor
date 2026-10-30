@@ -135,7 +135,7 @@ fn training_failure_exit(error:&str)->u8 {
     } else {1}
 }
 
-const USAGE: &str = "usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4 --config OPTIONS.json";
+const USAGE: &str = "usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4|8|16 --config OPTIONS.json";
 
 #[derive(Debug, PartialEq, Eq)]
 enum TrainingCommand {
@@ -150,8 +150,8 @@ fn parse_command_line(args: &[std::ffi::OsString]) -> Result<(&Path, TrainingCom
         [flag, path] if flag == "--prepare-data" => Ok((Path::new(path), TrainingCommand::PrepareData)),
         [flag, documents, config, path] if flag == "--profile-microbatch" && config == "--config" => {
             match documents.to_str().and_then(|value| value.parse::<usize>().ok()) {
-                Some(documents @ (1 | 2 | 4)) => Ok((Path::new(path), TrainingCommand::ProfileMicrobatch(documents))),
-                _ => Err("profile microbatch documents must be 1, 2, or 4"),
+                Some(documents @ (1 | 2 | 4 | 8 | 16)) => Ok((Path::new(path), TrainingCommand::ProfileMicrobatch(documents))),
+                _ => Err("profile microbatch documents must be 1, 2, 4, 8, or 16"),
             }
         }
         _ => Err(USAGE),
@@ -210,12 +210,12 @@ mod tests {
 
     #[test]
     fn profile_cli_accepts_only_explicit_supported_physical_batches() {
-        for documents in ["1", "2", "4"] {
+        for documents in ["1", "2", "4", "8", "16"] {
             let args = ["--profile-microbatch", documents, "--config", "profile.json"].map(Into::into);
             assert_eq!(parse_command_line(&args), Ok((Path::new("profile.json"),
                 TrainingCommand::ProfileMicrobatch(documents.parse().unwrap()))));
         }
-        for documents in ["0", "3", "8", "-1", "not-a-number", "999999999999999999999999"] {
+        for documents in ["0", "3", "5", "32", "-1", "not-a-number", "999999999999999999999999"] {
             let args = ["--profile-microbatch", documents, "--config", "profile.json"].map(Into::into);
             assert!(parse_command_line(&args).is_err());
         }
