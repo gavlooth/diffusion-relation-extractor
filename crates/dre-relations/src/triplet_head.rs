@@ -1046,6 +1046,7 @@ impl TripletDenoiser {
                         .map(|(s,o)|TripletValue::Fact{subject:RawSpan{start:s.0,end:s.1},relation,object:RawSpan{start:o.0,end:o.1}})
                 };
                 let Some(value)=value else{report.invalid_draws+=1;continue};
+                if chosen[owner].is_some(){continue;}
                 let (tokens,byte_offsets)=match value{
                     TripletValue::Empty=>([0;4],[0;4]),
                     TripletValue::Fact{subject,object,..}=>{
@@ -1066,7 +1067,9 @@ impl TripletDenoiser {
                 TripletValue::Empty=>{addressed.insert([relation as i64,0,0,0,0],Default::default());}
                 TripletValue::Fact{subject,object,..}=>{
                     let row=owner/queries;let document=context.slot_documents[row][owner%queries].unwrap();
-                    for s in context.span_endpoints(row,document,subject.start,subject.end){for o in context.span_endpoints(row,document,object.start,object.end){
+                    let subjects=context.span_endpoints(row,document,subject.start,subject.end);
+                    let objects=context.span_endpoints(row,document,object.start,object.end);
+                    for s in subjects{for o in &objects{
                         addressed.entry([relation as i64,s[0].token as i64,s[1].token as i64,o[0].token as i64,o[1].token as i64]).or_default()
                             .insert([s[0].byte_offset,s[1].byte_offset,o[0].byte_offset,o[1].byte_offset]);
                     }}

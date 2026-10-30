@@ -387,11 +387,24 @@ discarded/live outputs, masked/nonfinite/strided/empty domains, CDF boundary
 neighbors, I32/I64 indices, keyed draws, detached adjoints and readback counts.
 No full-model CPU run or full suite was used.
 
-Before a speed decision, the new CUDA admissions must pass and the old/new
-ordinary training paths must be compared on saved3's next physical microbatch:
-B4/T512/Q2048,32 real short documents,1936 valid tokens,8192 slots.
-The fixed513..768-token profiling cohort is not a substitute for that workload.
-Synchronized phase wall times and Nsight kernel/copy/launch records must be
-reported separately. A completed physical objective is not a saved optimizer
-update or proof of a finite whole-update gradient norm.
+The four current CUDA admissions passed: cached-message full VJP, FP64 byte
+choices, compact byte sampling, and shared-root execution. Two subsequent
+full-size measurement attempts did not produce an old/new pair: one observer
+failed to parse; the other stalled during Nsight report shutdown. Neither
+establishes a speed result. Nsight and the full-size comparison were dropped.
+
+The replacement comparison uses the same production ten-round rollout on a
+small model: B1/T11/Q32, hidden64, K8, Z16, M16, two labels, frozen cached source.
+It includes backward and a materialized global gradient norm, but no encoder
+forward or optimizer step. Both arms use two warmups and three measured runs.
+CPU CubeCL/LLVM Fusion execution passed on baseline `32e5c86e` and optimized
+`055c9f3e`: 882,848 initial parameter values, 252,456 final gradient values,
+all losses, and 1,550 round-metric values matched exactly. Loss was
+39.22658920288086 and gradient norm 114.72105690952075 in every run.
+
+This is correctness evidence, not production throughput evidence. Initial JIT
+cost differed substantially between arms; CPU wall times do not predict GB10
+performance or costs at K64/Q2048. A matched small-model CUDA comparison is
+still required before reporting GPU speed. Its result will not establish a
+complete production update time, memory fit, or model quality.
 

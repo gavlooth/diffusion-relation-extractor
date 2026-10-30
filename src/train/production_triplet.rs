@@ -706,24 +706,26 @@ fn terminal_auxiliaries(model: &RelationExtractor, config: &RelationExtractorCon
             let Some(candidate) = &state.chosen[document.row * slots + query] else { continue; };
             let TripletValue::Fact { subject, relation, object } = candidate.value else { continue; };
             for (role, span) in [subject, object].into_iter().enumerate() {
-                mentions.entry((span.start, span.end)).or_insert_with(|| LinkMention {
-                    row: document.row, document: document.document,
-                    token_start: candidate.tokens[2 * role], token_end: candidate.tokens[2 * role + 1] + 1,
-                    byte_start: span.start, byte_end: span.end,
-                    text: example.record.text[span.start..span.end].to_owned(),
-                });
+                mentions.entry((span.start, span.end))
+                    .or_insert((candidate.tokens[2 * role], candidate.tokens[2 * role + 1] + 1));
             }
             let target = super::head_targets::fact_target(&example.record, config, &example.output_schema,
                 relation, Some((subject.start, subject.end)), Some((object.start, object.end)), None);
-            identities.push(target.gold.map(|gold| GoldTriple { document: 0, subject: gold.subject,
+            let Some(gold) = target.gold else { continue; };
+            identities.push(Some(GoldTriple { document: 0, subject: gold.subject,
                 object: gold.object, relation: gold.label }));
             locations.push(FactLocation { document: 0, subject: (subject.start, subject.end), object: (object.start, object.end),
                 relation, document_bytes: example.record.text.len(), source_index: query });
             rows.push((document.row, query, candidate.tokens));
         }
-        let mentions = mentions.into_values().collect::<Vec<_>>();
-        let entity_ids = mentions.iter().map(|mention| super::head_targets::entity_identity(&example.record,
-            std::iter::once((mention.byte_start, mention.byte_end))).known()).collect::<Vec<_>>();
+        let (mentions, entity_ids): (Vec<_>, Vec<_>) = mentions.into_iter()
+            .filter_map(|((start, end), (token_start, token_end))| {
+                let entity = super::head_targets::entity_identity(&example.record,
+                    std::iter::once((start, end))).known()?;
+                Some((LinkMention { row: document.row, document: document.document,
+                    token_start, token_end, byte_start: start, byte_end: end,
+                    text: example.record.text[start..end].to_owned() }, Some(entity)))
+            }).unzip();
         let links = LinkBatch::within_documents(mentions).map_err(|error| error.to_string())?;
         let targets = link_targets(&links, &entity_ids);
         let entity={let _phase=profile::phase("round.same_entity",||device.clone());

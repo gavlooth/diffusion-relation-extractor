@@ -351,8 +351,12 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain)?;
             let f1=report["f1"].as_f64().or_else(||report["metrics"]["f1"].as_f64()).ok_or("validation report lacks numeric f1")?;
             let best=state.record_selection(f1);log(&mut metrics,json!({"kind":"validation","step":state.next_step,"report":report}))?;
-            if options.checked_diagnostics&&!checked.is_empty(){let report=validation(&model.valid(),&config,&checked,&tokenizer_files,&plain)?;
-                log(&mut metrics,json!({"kind":"checked_diagnostics","step":state.next_step,"report":report}))?;}
+            if options.checked_diagnostics&&!checked.is_empty(){
+                let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer_files.model_bytes).map_err(|error|error.to_string())?;
+                let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&checked,
+                    tokenizer,crate::extract::ExtractionMode::ProposedEntities,&plain)?;
+                log(&mut metrics,json!({"kind":"checked_diagnostics","step":state.next_step,"report":report}))?;
+            }
             if best{save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;}
         }
         if last||checkpoint.elapsed().as_secs_f64()>=options.checkpoint_minutes*60.0
