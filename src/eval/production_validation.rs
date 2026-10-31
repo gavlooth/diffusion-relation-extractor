@@ -32,9 +32,9 @@ fn round_readouts_for_scope<'a>(native_validation:bool,mut splits:impl Iterator<
 }
 
 pub fn extraction_validation(model:&RelationExtractor, config:&RelationExtractorConfig,
-    examples:&[ProductionExample], tokenizer:SentencePieceTokenizer, selection_mode:ExtractionMode,
+    examples:&[ProductionExample], tokenizer:SentencePieceTokenizer,
     device:&Device) -> Result<Value,String> {
-    extraction_evaluation(model,config,examples,tokenizer,selection_mode,device,true)
+    extraction_evaluation(model,config,examples,tokenizer,ExtractionMode::ProposedEntities,device,true)
 }
 /// Preselected checked side reports can have non-validation provenance. They never produce
 /// per-round gold curves or selection-eligible metrics, and use the same document worker control.
@@ -51,15 +51,8 @@ fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfi
     let workers=validation_document_workers()?;
     let mut extractor=Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).map_err(|e|e.to_string())?;
     extractor.record_round_readouts=round_readouts;
-    let mut modes=Map::new();
-    for (name,mode) in [("provided_entities",ExtractionMode::ProvidedEntities),("proposed_entities",ExtractionMode::ProposedEntities)] {
-        let report=evaluate_mode(&extractor,examples,mode,workers)?;
-        if mode==selection_mode&&report["documents_skipped"].as_u64()!=Some(0){
-            return Err(format!("selected {name} evaluation is incomplete: {}",report["failures"]));
-        }
-        modes.insert(name.into(),report);
-    }
-    Ok(assemble_report(modes,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation))
+    let report=evaluate_mode(&extractor,examples,selection_mode,workers)?;
+    assemble_report(report,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation)
 }
 fn metrics(counts:&Counts)->Value {
     let values=counts.metrics();
@@ -129,16 +122,24 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
             "tokens_per_wall_second":(seconds>0.0).then(||total.tokens as f64/seconds),
             "scope":"source tokens once; includes per-document postprocessing of cached executed-round readouts; no extra encoder or denoiser passes"}})
 }
-fn assemble_report(modes:Map<String,Value>,selection_mode:ExtractionMode,documents:usize,policy:String,seconds:f64,workers:usize,native_validation:bool)->Value {
+fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,policy:String,seconds:f64,workers:usize,native_validation:bool)->Result<Value,String> {
     let selected=match selection_mode {ExtractionMode::ProvidedEntities=>"provided_entities",ExtractionMode::ProposedEntities=>"proposed_entities"};
-    let primary=&modes[selected];
-    json!({"f1":primary["f1"],"counts":primary["counts"],"selection_phase":native_validation.then_some(2),"selection_mode":selection_mode,
+    if primary["documents_skipped"].as_u64()!=Some(0){
+        return Err(format!("selected {selected} evaluation is incomplete: {}",primary["failures"]));
+    }
+    let mut report=json!({"f1":primary["f1"],"counts":primary["counts"],"selection_phase":native_validation.then_some(2),"selection_mode":selection_mode,
         "selection_eligible":native_validation,"evaluation_role":if native_validation{"native_validation"}else{"checked_diagnostic"},
-        "modes":modes,"documents":documents,"seconds":seconds,"evaluation_streams":workers,
+        "documents":documents,"seconds":seconds,"evaluation_streams":workers,
         "document_worker_control":VALIDATION_DOCUMENT_WORKERS_ENV,
         "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
         "selected_posterior_policy_sha256":policy,
-        "semantics":"whole_triplet_diffusion_ten_rounds; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"})
+        "terminal_decision_policy":crate::config::TERMINAL_DECISION_POLICY,
+        "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
+        "semantics":"whole_triplet_diffusion_ten_rounds; intermediate_own_history_sampling; terminal_valid_positive_mass_vs_empty_then_exact_positive_raw_tuple_marginal_map; all_latent_states_summed; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
+    let mut modes=Map::new();
+    modes.insert(selected.into(),primary);
+    report["modes"]=Value::Object(modes);
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -192,15 +193,13 @@ mod tests {
             std::thread::yield_now();active.fetch_sub(1,Ordering::SeqCst);Ok(*row)
         }).unwrap();
         assert_eq!(actual,rows);assert_eq!(peak.load(Ordering::SeqCst),1);
-        let modes=[("provided_entities".into(),json!({"f1":0.0,"counts":[0,0,1]})),
-            ("proposed_entities".into(),json!({"f1":0.0,"counts":[0,0,1]}))].into_iter().collect();
-        let report=assemble_report(modes,ExtractionMode::ProposedEntities,12,"policy".into(),3.0,workers,true);
+        let primary=json!({"f1":0.0,"counts":[0,0,1],"documents_skipped":0});
+        let report=assemble_report(primary,ExtractionMode::ProposedEntities,12,"policy".into(),3.0,workers,true).unwrap();
         assert_eq!(report["evaluation_streams"],1);assert_eq!(report["seconds"],3.0);
         assert_eq!(report["document_execution"],"inline_caller_thread");
         assert_eq!(report["document_worker_control"],VALIDATION_DOCUMENT_WORKERS_ENV);
-        let modes=[("provided_entities".into(),json!({"f1":0.0,"counts":[0,0,1],"per_round":[]})),
-            ("proposed_entities".into(),json!({"f1":0.0,"counts":[0,0,1],"per_round":[]}))].into_iter().collect();
-        let diagnostics=assemble_report(modes,ExtractionMode::ProposedEntities,12,"policy".into(),4.0,workers,false);
+        let primary=json!({"f1":0.0,"counts":[0,0,1],"per_round":[],"documents_skipped":0});
+        let diagnostics=assemble_report(primary,ExtractionMode::ProposedEntities,12,"policy".into(),4.0,workers,false).unwrap();
         assert_eq!(diagnostics["evaluation_streams"],1);
         assert_eq!(diagnostics["document_execution"],"inline_caller_thread");
         assert_eq!(diagnostics["evaluation_role"],"checked_diagnostic");
@@ -212,26 +211,35 @@ mod tests {
         assert!(round_readouts_for_scope(true,["checked_diagnostic"].into_iter()).is_err());
         assert_eq!(round_readouts_for_scope(true,["validation"].into_iter()).unwrap(),true);
         assert_eq!(round_readouts_for_scope(false,["test","checked_diagnostic"].into_iter()).unwrap(),false);
-        let modes=[("provided_entities".into(),json!({"f1":0.0,"counts":[0,0,1],"per_round":[]})),
-            ("proposed_entities".into(),json!({"f1":0.0,"counts":[0,0,1],"per_round":[]}))].into_iter().collect();
-        let report=assemble_report(modes,ExtractionMode::ProposedEntities,2,"policy".into(),1.0,1,false);
+        let primary=json!({"f1":0.0,"counts":[0,0,1],"per_round":[],"documents_skipped":0});
+        let report=assemble_report(primary,ExtractionMode::ProposedEntities,2,"policy".into(),1.0,1,false).unwrap();
         assert_eq!(report["selection_eligible"],false);assert!(report["selection_phase"].is_null());
         assert_eq!(report["evaluation_role"],"checked_diagnostic");
         assert!(report["modes"]["proposed_entities"]["per_round"].as_array().unwrap().is_empty());
         assert_eq!(report["evaluation_streams"],1);assert_eq!(report["document_execution"],"inline_caller_thread");
     }
     #[test]
-    fn selected_proposed_metric_is_not_replaced_by_better_provided_metric() {
-        let provided=json!({"f1":0.9,"counts":[9,1,1]});
-        let proposed=json!({"f1":0.2,"counts":[2,8,8]});
-        let modes=[("provided_entities".into(),provided.clone()),("proposed_entities".into(),proposed.clone())].into_iter().collect();
-        let report=assemble_report(modes,ExtractionMode::ProposedEntities,216,"policy".into(),3.0,1,true);
-        assert_eq!(report["f1"],0.2);
-        assert_eq!(report["counts"],proposed["counts"]);
-        assert_eq!(report["modes"]["provided_entities"],provided);
-        assert_eq!(report["modes"]["proposed_entities"],proposed);
-        assert_eq!(report["selected_posterior_policy_sha256"],"policy");
-        assert_eq!(report["modes"].as_object().unwrap().len(),2);
+    fn selected_report_contains_only_the_executed_mode_and_rejects_incomplete_evaluations() {
+        for (mode,name,other) in [
+            (ExtractionMode::ProposedEntities,"proposed_entities","provided_entities"),
+            (ExtractionMode::ProvidedEntities,"provided_entities","proposed_entities"),
+        ] {
+            let primary=json!({"f1":0.2,"counts":[2,8,8],"documents_skipped":0});
+            let report=assemble_report(primary.clone(),mode,54,"policy".into(),3.0,1,false).unwrap();
+            assert_eq!(report["f1"],0.2);
+            assert_eq!(report["counts"],primary["counts"]);
+            assert_eq!(report["documents"],54);
+            assert_eq!(report["modes"][name],primary);
+            assert!(report["modes"].get(other).is_none());
+            assert_eq!(report["selected_posterior_policy_sha256"],"policy");
+            assert_eq!(report["modes"].as_object().unwrap().len(),1);
+            for native in [false,true] {
+                let incomplete=json!({"documents_skipped":1,"failures":[{"id":"missing"}]});
+                let error=assemble_report(incomplete,mode,54,"policy".into(),3.0,1,native).unwrap_err();
+                assert!(error.contains(&format!("selected {name} evaluation is incomplete")));
+                assert!(error.contains("missing"));
+            }
+        }
     }
     #[test]
     fn aggregate_metrics_score_triples_not_average_document_f1() {

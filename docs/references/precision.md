@@ -137,6 +137,8 @@ before GPU execution; those failures are not numerical gate failures.
 
 ### Local-attention storage fallback
 
+The attention measurements below and the earlier encoder timing table are historical radius128 results. Current local, hybrid source-local and span-prior attention is fixed at radius24. The precision boundaries described here are retained, but smaller support changes pretrained outputs; radius24 correctness, quality, latency and memory require their own admission/measurement rather than reusing these numbers as new evidence.
+
 The original sinusoidal f64 fixture rejected BF16 pure-local kernel storage at T=100. Output index 3
 was `-0.0065307617` against `-0.006149769683921168`; the absolute error was about `3.810e-4`,
 or 1.303 times the declared BF16 tolerance. This fixture has cancellation near zero. Its FP32

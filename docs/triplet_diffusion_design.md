@@ -8,9 +8,16 @@ There is **no pre-decision mention top-K, entity inventory, 32-entity cap, all-o
 
 The sections below specify this replacement contract and its required checks. Historical frozen continuation measurements in §1 describe old weights, not the current head. New-head quality, production latency and peak memory are **unmeasured**; only the integrator's executed gates can establish implementation acceptance.
 
+The retained source architecture now has one forced local policy: `dre_attention::LOCAL_ATTENTION_RADIUS=24`, used by pure local attention, hybrid relay-local reads and the H2 span prior. A source query has at most49 same-document local keys; hybrid queries additionally normalize over all16 own-document relay keys. Tile32 halo overfetch does not enlarge that support: forward and all Q/K/V adjoints enforce exact per-query distance/document masks. Padding outputs and gradients remain zero with nonfinite physical padding.
+
+Q/K/V/O projections, tensor shapes/IDs, eight heads of width64, rotary4096, mixed-precision boundaries, Kron/HOLA, schedule and tokenizer are unchanged. Radius24 nevertheless changes pretrained encoder/prior outputs: it is not an output-equivalent optimization. Historical radius128 checkpoint bundles require explicit native metadata conversion into preserved copies without resetting weights, optimizer, RNG, loader or training schedule. Rescoring after the terminal-decoder and radius changes is a combined changed-model evaluation; no measured quality or performance gain is claimed here.
+
 ## 1. Evidence, provenance and measurement semantics
 
 The historical baseline source is `5a30a23b781812367a0455308e1bed3064832029`. Its provisional-inventory recommendation is superseded. That baseline's inventory decision removed every source query of a document from the active set; pair refinement subsequently had fixed endpoints. Continuing a source query advanced its round embedding but **did not feed deferred sampled endpoints/relation into the next call** (`diffusion_scheduler.rs:92–127,338–348` in the historical baseline). The experiment below therefore tests later calls with those weights and transitions, not trained continuous-evidence recurrence.
+
+The frozen encoder/prior measurements in this historical section used radius128, not the current fixed24 policy; their reported values are unchanged and do not admit the new policy.
+
 
 Historical live step-9600 native-54, supplied by the parent/ranking audit, is TP/FP/FN **14/8/273**, gold mentions **166/734**, ordered gold pairs **66/282**, with FN buckets **218 missing endpoint, 30 wrong boundary/NONE, 25 wrong relation/output**. Provided-entity output is **60/44/227**. The 60-versus-14 gap is an availability diagnostic, **not evidence that the proposed head recovers 46 facts**, and not a universal quality ceiling.
 
@@ -128,7 +135,7 @@ reported as an error rather than silently dropping a positive.
    learned signed strengths, preserving unweighted leaf normalizers. Recompute the current
    weighted circuit from current neural potentials and those weights only;
    do not multiply the previous posterior into the circuit again.
-4. Draw M16 joint document assignments: one document Z per draw, then local
+4. During training and inference rounds one through nine, draw M16 joint document assignments: one document Z per draw, then local
    paths/fields conditional on that Z. Use indexed stratified uniforms
    `frac(u+m/M)` with replayable document/round/slot/channel identities.
    Share prepared transitions; do not recompute complete marginals per draw.
@@ -141,6 +148,9 @@ reported as an error rather than silently dropping a positive.
    reset to one on a changed draw and to zero without a center. Cache the
    current weighted marginals detached for the next neural input. Continue all
    slots for ten rounds; none retires early.
+
+Final inference replaces steps 4–6 with the terminal decision in §5. It neither
+samples sixteen assignments nor persists unused next-round marginal feedback.
 
 **EMPTY is the union R=NO_RELATION with all endpoints and bytes marginalized.**
 It has no invented endpoints. Endpoint/token-byte evidence applies only when
@@ -338,12 +348,15 @@ through the episode. This is a set-matching surrogate, not an exact sum over
 every set permutation. Gold never enters inference features or sampled centers.
 
 Every round trains full-domain document gold-event NLL under the model's own
-previous continuous evidence. Normalize each document by
-`max(1,positive_gold_count)`, then average logical documents and the ten
-rounds, not emitted/surviving slots. The positive shared-Z joint NLL has
-coefficient1. Exhaustive spare slots add conditional EMPTY event NLL with
-explicit `empty_loss_weight` initialized1; derive this from the full joint
-minus positive-only joint likelihood, not independent slot CEs.
+previous continuous evidence. Let P constrain matched positives, E constrain
+source-known spare EMPTY slots, G be the positive count and U the supervised
+spare count. The document contribution before averaging documents and ten rounds is
+`NLL(P)/max(1,G) + empty_loss_weight*(NLL(P ∩ E)-NLL(P))/U` when U>0;
+omit the second term when U=0. Both NLLs are coupled shared-Z document events,
+not independent slot cross-entropies. Only ReDocRED supplies spare EMPTY targets.
+Zero-positive exhaustive documents still learn the all-EMPTY event divided by U.
+The positive and conditional-EMPTY terms retain their separate denominators;
+adding independent spare slots does not multiply the EMPTY penalty by capacity.
 
 Partial sources do **not** make every unmatched slot EMPTY. For an explicitly
 rated-negative sampled raw tuple, train the complement `-log(1-P(tuple))`,
@@ -396,15 +409,52 @@ repeat changes and entity grouping have no assumed gradient.
 
 ## 5. Final triplets produce entities and aliases
 
-After round ten, each slot contributes its first source-valid tuple in M16 stratum order. Drop EMPTY/invalid states, deterministically deduplicate exact `(document,subject raw span,relation,object raw span)` keys, then derive the mention/entity inventory from surviving endpoints. There is no best-of-M score search. Exact source offsets identify mentions; learned SameEntity grouping derives aliases afterward and cannot rewrite a relation's selected spans.
+After round ten, compare each slot's marginalized EMPTY probability with the sum of all coherent positive raw-tuple probabilities under the current shared-document posterior. A tie chooses EMPTY. When positive wins, select the exact positive raw-tuple marginal mode: sum every latent explanation and equivalent token/byte representation rather than maximizing over components or samples. Other slots remain integrated through the shared-root cavity; these are per-slot decisions, not a joint document MAP assignment.
 
-Reuse Duplicate representations only to choose representatives of semantically equivalent grounded final tuples; exact identical keys do not need a learned decision. Grouping/representative selection cannot invent endpoints/labels or launch new all-pairs relation queries. Preserve existing explicit schema/hard-constraint repair reporting and public evidence-output requirements where applicable. Stream linker/duplicate scoring in bounded tiles: at most 2Q distinct endpoint mentions per document before aliases, **not 32**. No `[mentions,mentions,H]` or `[Q,Q,k,k,H]` dense features, alias Cartesian expansion or second relation pass.
+The coherent-positive partition uses sum-product contractions through legal subject and object span pairs. Proposed spans use raw-boundary ordering and token-prefix sums; supplied spans use their canonicalized exact representation inventory. This avoids enumerating a subject-by-object tuple inventory. The positive-mode search uses statewise upper envelopes and deterministic raw-coordinate ties, with no top-k, deadline-based approximation or best-of-M fallback. Scaled FP64 probability contractions use log-space evaluation when finite dynamic range requires it. NaN or positive-infinite active probabilities are errors, not EMPTY evidence. Worst-case positive search remains combinatorial; exactness alone does not imply low latency.
+
+Compensated factor export keeps neural potentials, learned tables, evidence weights and normalization offsets separate until common shifts cancel. Fixed-size error-free scalar summation preserves small evidence/table differences under large common log-score shifts without materializing query-by-token-by-state emissions.
+
+Drop EMPTY/invalid states, deduplicate exact `(document,subject raw span,relation,object raw span)` keys, and derive the mention/entity inventory from surviving endpoints. Retain the highest-probability occurrence of an exact key, breaking equal-score ties by query ID. Exact source offsets identify mentions; learned SameEntity grouping derives aliases afterward and cannot rewrite a relation's selected spans.
+
+
+Reuse Duplicate representations only to choose representatives of semantically equivalent grounded final tuples; exact identical keys do not need a learned decision. Grouping/representative selection cannot invent endpoints/labels or launch new all-pairs relation queries. Preserve schema/hard-constraint repair reporting and public evidence-output requirements. Stream linker/duplicate scoring in tiles: at most 2Q distinct endpoint mentions per document before aliases, **not 32**. No `[mentions,mentions,H]` or `[Q,Q,k,k,H]` dense features, alias Cartesian expansion or second relation pass.
 
 Isolated entities with no final relation are not emitted by this head. Distinguish all-gold-mention recall from coverage of relation-participating endpoints; improving relation recall does not imply recovering every isolated mention.
 
-The terminal serializer uses that first-valid rule, never a relation-marginal argmax or highest-scoring draw. `raw_score` is the complete raw-tuple union-event probability, not calibrated correctness; public `fact_probability` and calibrated `confidence` remain omitted. Exact tuple-key ties choose the lowest logical query ID. Learned duplicate components use complete-event probability, then source-byte key and query ID, only among equal selected relations and equal learned endpoint groups. Hard constraints may discard a representative but cannot substitute a predicate or span. JSON evidence and native scoring retain each fact's own exact grounding.
+`raw_score` remains the complete raw-tuple union-event probability, not branch probability or calibrated correctness; public `fact_probability` and calibrated `confidence` remain omitted. Learned duplicate components use complete-event probability, then source-byte key and query ID, only among equal selected relations and equal learned endpoint groups. Hard constraints may discard a representative but cannot substitute a predicate or span. JSON evidence and native scoring retain each fact's own exact grounding.
 
 Extraction prepares the retained H2 all-source token priors and span-feature cache once from the immutable encoder output and reuses them across the ten rounds. These priors do not decode or admit mentions, restrict tuple support, or construct an entity inventory.
+
+### Validation and checkpoint selection
+
+Routine production validation executes proposed mode only, with a default interval
+of 24 optimizer updates and the unchanged complete native selection. Standalone
+provided diagnostics remain available but are not implicitly run during training.
+Native resume accepts a cadence change while preserving optimizer, schedule, RNG
+and loader state. It records accepted options through native serialization.
+Manifests and reports identify `terminal_valid_positive_branch_then_raw_map_v1`.
+When the saved terminal policy differs or is absent, clear only best/latest F1 and
+log the previous scores: new-policy validation must establish comparable selection
+scores. Preserve historical best checkpoint weights separately before cutover.
+
+### Remaining decision mismatches found by architectural review
+
+- Matching uses individual positive-event Hungarian costs, while training uses a
+  coupled document objective that also includes conditional EMPTY events. Keeping
+  slot identity fixed across rounds does not make that initial assignment optimal
+  for the trained objective. Objective-aware assignment refinement is a separate
+  training change, not part of this terminal decoder.
+- Partial-source negative supervision excludes one sampled false raw event. It
+  does not yet exclude the union of every assertion the source proves false.
+  Diffuse false mass can therefore receive weaker supervision than the full
+  annotated negative event would provide; unknown assertions must remain unknown.
+- Terminal coherent-positive support includes source/schema/span legality, not all
+  trusted unary ontology restrictions. A later hard repair can delete its winner
+  without reconsidering a legal runner-up. Including those restrictions before
+  the branch partition would change both its mass and search, not merely output
+  filtering. Cross-slot constraints still require document-level projection.
+
 
 
 ## 6. Production-shape budget and cost
@@ -638,10 +688,12 @@ Remove obsolete head/inventory/pair and remasking code/configs/tests/metrics, re
    slot's evidence, report meaningful TV/KL/root-posterior change against
    zero-coupling control and source-rated quality/likelihood tradeoffs.
 5. **Continuous feedback:** repeat agreement/reset/missing-center transitions,
-   learned monotone level/cap gradients, exact previous weighted token/byte/
-   relation expectations, zero-gate parity, raw token-boundary aliases,
-   correlation-distinguishing chosen-tuple input, first-valid M16 and no
-   best-of-M. Demonstrate recovery from wrong centers without gold injection.
+   signed-strength gradients, exact previous weighted token/byte/relation
+   expectations, zero-gate parity, raw token-boundary aliases,
+   correlation-distinguishing chosen-tuple input and intermediate first-valid M16.
+   Terminal branch masses and positive modes must match exhaustive raw-event
+   oracles, including mixture winners, incoherent mass, aliases, ties and padding.
+   Demonstrate recovery from wrong centers without gold injection.
 6. **Supervision:** actual `objective()` streamed-versus-retained gradient
    equivalence including auxiliaries; finite full-domain gradients for missed
    positives; exact partial-negative complements; explicit EMPTY weighting;
@@ -744,29 +796,29 @@ per-step peak reset. No current-head GPU peak is asserted before a real run.
 | `R/triplet_head.rs` | Latent code `one_hot(z)*(1+z/Z)` | Fixed distinct symmetry-breaking inputs; the consuming projection is learned. |
 | `R/triplet_head.rs`, `R/pointer.rs` | Raw geometry/normalized positions; embedding initialization std0.02 where retained | Features and initialization conventions, not frozen decision scales; learned projections/embeddings consume them. |
 | `R/triplet_head.rs`, `R/joint_circuit.rs` | Exact posterior sampling temperature1, stratified shift m/M | Preserve the trained normalized posterior. NLL cannot identify a separate sampling temperature. |
-| `R/triplet_head.rs` | First valid M16 draw in stratum order | Declared sampling/output rule; no probability threshold or best-of-M optimization. |
+| `R/triplet_head.rs`, `R/terminal_decode.rs` | Intermediate first-valid M16; terminal coherent-positive mass versus EMPTY, then exact positive raw mode | No best-of-M selection. The branch rule compares event categories; latent states are summed. It is not a claim of optimal F1 or document MAP. |
 | `R/joint_circuit.rs` | `EVENT_NLL_ROUNDOFF_TOLERANCE=1e-5` | Only tolerance-sized negative NLLs may map to probability1; count corrections and reject larger errors. This is numerical error handling, not fitted confidence. |
 | `R/joint_circuit.rs` | Residual uniforms clipped to `[0,1-f32::EPSILON]` | Keeps inverse-CDF sampling inside its finite-precision domain. |
 | `R/joint_circuit.rs`, `R/circuit_leaf.rs` | Five circuit fields; gate grouping width2; impossible values `-infinity`; 0/1 validity masks | Circuit factorization, parameter layout and exact domain semantics, not tunable extraction thresholds. Existing numerical-reference tolerances are unchanged. |
-| `R/span_prior.rs` | Prior max width28, scorer1024, width embedding32, span chunks4096, attention radius128, feedforward1024 | Imported feature/compute geometry; width clamping is not an endpoint-admission limit. |
+| `R/span_prior.rs`, `dre-attention` | Prior max width28, scorer1024, width embedding32, span chunks4096, fixed attention radius24, feedforward1024 | Prior geometry is retained except the explicit shared radius24 policy (at most49 local keys); width clamping is not an endpoint-admission limit. Radius128 is historical, not a runtime option. |
 | `src/train/production_triplet.rs` | Match once at round0; matching/event chunks64 | Stable episode target assignment and execution memory, not a learned output decision. |
 | `src/train/production_triplet.rs` | First gold label for training relation corruption | Defined corruption target in matched training slots only; no inference gold injection. |
 | `src/train/production_triplet.rs` | Alternate half-document gold mode; full-mask probability0.25; otherwise `(u-.25)/.75` | Training noise distribution and replay protocol, not differentiable model parameters. |
 | `src/train/production_triplet.rs` | Equal round weights1/10; positive NLL and negative-complement coefficient1 | Defines the objective and workload; minimizing the same loss over its weights would collapse them to zero. |
 | `src/config.rs::TrainConfig` | `empty_loss_weight=1`, pointer weight1; evidence/coverage/tuple-ranking/alias/duplicate weights0.1 | Explicit objective tradeoffs. Do not learn same-loss multipliers that can mute supervision. |
-| `src/train/production_triplet.rs` | Gold-ranking softplus margin0/scale1; `max(1,positive_gold_count)` normalization | Loss definition and empty-document arithmetic, not sampled confidence. |
+| `src/train/production_triplet.rs` | Gold-ranking softplus margin0/scale1; positive NLL divided by `max(1,G)`, conditional EMPTY NLL by supervised spare count U | Separate event-size normalization; omit the EMPTY term when U=0 and retain EMPTY learning when G=0. |
 | `src/train/production_triplet.rs::tuple_complement_nll` | Numerical split at `ln(2)`; factors2 and1 in `tanh(x/2)` / `2t/(1+t)` | Derived stable identity for `1-exp(-x)`, not an extraction threshold or learned scale. Use `-log1p(-exp(-x))` on the large-x branch and mask inactive branches; no epsilon floor changes the complement objective. |
 | `src/train/production_triplet.rs` | Exhaustive EMPTY semantics for `redocred`; unknowns marginalized elsewhere | Annotation semantics; a source rating is not a learnable truth label. |
 | `src/config.rs::OptimizerConfig` | LR2e-4, warmup100, final fraction0.1, Adam betas0.9/0.999, epsilon1e-8, weight decay0.05, clip1 | Optimizer protocol. Explicit smoke options override warmup to212; these are recorded run settings, not value-scaling components of the posterior. |
 | `src/config.rs` | Lngram table LR multiplier5, table weight decay0 | Retained optimizer/reference rule, not a triplet inference scale. |
 | `src/config.rs`, `src/train/production_triplet.rs` | Sampling seed3 by default; smoke loader seed20261015; dedicated corruption channel | Replay identity; seeds/stream keys cannot be learned from NLL. |
-| `src/extract/terminal.rs` | Exact-key tie: lowest logical query; representative score then raw-key/query tie | Deterministic set projection. Report learned duplicate effects rather than assume no lost true positive. |
+| `src/extract/terminal.rs` | Exact duplicates: highest raw-event probability, then lowest query ID; learned representatives: probability, then raw key/query | Consistent representative ranking before hard projection. Report learned duplicate effects rather than assume no lost true positive. |
 | `R/same_entity.rs`, `src/extract/terminal.rs` | Link/duplicate probability threshold0.5 | BCE-calibrated binary decisions. Connected-component closure lowers the effective pairwise threshold; report transitive merges. |
 | `src/extract.rs` | Terminal duplicate pair tiles256; source-grounded evidence/output validity | Execution memory and public-output legality, not admission confidence. |
 | `src/config.rs::GuidanceConfig`, `src/extract.rs` | Component slots10; assignments65,536 per component/document | Solver work budget. Approximate/fallback status and dropped facts are reported. |
 | `src/bin/triplet_influence.rs`, `R/triplet_influence.rs` | Influence floor at least1e-5; explicit positive `--strength-nats` | Predeclared evaluation settings above numerical noise, not model parameters. A fixed intervention remains meaningful when learned feedback starts at zero or becomes negative; the command reports both strengths separately. |
 | `src/eval/boundaries.rs`, `src/eval/final_test.rs` | Relaxed-IoU0.5, bootstrap confidence0.95, configured sample counts/seeds/deadlines | Evaluation definitions; they must not be fitted to the referee outcomes. Strict raw-span scoring remains separate. |
-| `scripts/triplet-smoke-options.json` |50steps, maximum4documents, checkpoint every1step, validation every25steps; allocator80GB/reserve27GB | Reproducible execution/recovery protocol, not a measured fit or quality optimum. Actual padded shapes must be logged. |
+| `scripts/triplet-smoke-options.json` | 50steps, maximum4documents, checkpoint every1step, proposed-only validation every24steps; allocator80GB/reserve27GB | Execution/recovery protocol, not a measured fit or quality optimum. Actual padded shapes must be logged. |
 
 Removed audit items have **no learned or scheduled replacement**: epsilon0.05,
 the p/max exponent, top-eight aggregate temperature, SLERP caps and numerical

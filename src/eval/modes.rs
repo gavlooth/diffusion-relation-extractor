@@ -437,6 +437,8 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
         "evaluator_sha256":evaluator_sha256,
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
+        "terminal_decision_policy":crate::config::TERMINAL_DECISION_POLICY,
+        "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "query_policy":{"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","rounds":10},"cohort":cohort,"modes":modes,
         "provided_inference":{"kind":"same_triplet_rollout_with_hard_supplied_endpoint_evidence","steps":10,"calibration":"not applied"},
         "bootstrap":{"unit":"canonical record hash clusters preserving repeated referee row exposures","samples":options.bootstrap_samples,"seed":options.bootstrap_seed,
@@ -449,7 +451,7 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             "precision_limit":"unscored_positive_slots counts outputs on unknown/unmapped endpoints, NOT false positives; annotation-complete precision is not established",
             "pair_coverage":"unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",
             "error_buckets":"false-negative triples partition: missing decoded span; endpoints in inventory but not selected together by any final tuple; otherwise wrong relation or terminal duplicate/hard projection",
-            "output_counters":"actual final EMPTY, invalid draw, exact/learned duplicate and hard repair decisions; no Fact threshold or pair phase",
+            "output_counters":"valid-positive mass versus EMPTY, then exact positive tuple marginal mode; exact/learned duplicate and hard repair decisions; no Fact threshold or pair phase",
             "span_recall":"unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every query; provided inputs are diagnostic only",
             "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}}))
 }

@@ -840,6 +840,14 @@ pub struct ValidationSet {
     pub skipped: BTreeMap<String, u64>,
 }
 
+/// Exact ordered record identity used by native training resume. Callers choose
+/// the cohort/order explicitly; checked rows may identify a run without being evaluated.
+pub fn validation_identity<'a>(examples:impl IntoIterator<Item=&'a ProductionExample>)->Result<String> {
+    let records=examples.into_iter().map(|example|&example.record).collect::<Vec<_>>();
+    Ok(dre_text::source::sha256_hex(&dre_text::source::sha256(
+        &serde_json::to_vec(&records).map_err(|error|error.to_string())?)))
+}
+
 /// Fixed bottom-hash subset *per native validation or checked-language shard*, independent of
 /// line ordering and training RNG. Tests are deliberately never opened. `per_shard == 0` is empty.
 pub fn fixed_validation(config: &LoaderConfig, ontology: &OntologyConfig, per_shard: usize) -> Result<ValidationSet> {

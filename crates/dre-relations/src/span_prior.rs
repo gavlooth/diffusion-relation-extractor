@@ -22,7 +22,6 @@ pub struct SpanPriorConfig {
     #[config(default = 32)] pub width_embedding: usize,
     #[config(default = 8)] pub heads: usize,
     #[config(default = 64)] pub head_dim: usize,
-    #[config(default = 128)] pub radius: usize,
     #[config(default = 1024)] pub feedforward_hidden: usize,
     #[config(default = 4096)] pub span_chunk: usize,
 }
@@ -34,8 +33,7 @@ impl SpanPriorConfig {
         let h = self.source_hidden;
         SpanPrior {
             attention_norm: RmsNormConfig::new(h).init(device),
-            attention: LocalAttentionConfig::new().with_d(h).with_heads(self.heads).with_head_dim(self.head_dim)
-                .with_radius(self.radius).init(device),
+            attention: LocalAttentionConfig::new().with_d(h).with_heads(self.heads).with_head_dim(self.head_dim).init(device),
             feedforward_norm: RmsNormConfig::new(h).init(device),
             feedforward: SwiGluStageConfig::new().with_d_model(h).with_d_ff(self.feedforward_hidden).init(device),
             width_embedding: EmbeddingConfig::new(self.max_width, self.width_embedding).init(device),
@@ -269,7 +267,7 @@ mod tests {
     use super::*;
     fn tiny(device: &Device) -> SpanPrior {
         SpanPriorConfig::new(2).with_source_hidden(4).with_scorer_width(8).with_width_embedding(3)
-            .with_heads(1).with_head_dim(4).with_radius(4).with_feedforward_hidden(8).with_span_chunk(3).init(device)
+            .with_heads(1).with_head_dim(4).with_feedforward_hidden(8).with_span_chunk(3).init(device)
     }
 
     #[test]

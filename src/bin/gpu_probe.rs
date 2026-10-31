@@ -1,8 +1,8 @@
 //! Checks that Burn runs forward and backward passes on this machine's Vulkan GPU and reports
 //! which float types the device can use. Run with `cargo run --release --bin gpu_probe`.
 //!
-//! The workload mirrors the encoder's local attention shape from `docs/SPEC.md` §3.1
-//! (8 heads × 64 dims, radius 128 each side) and one SwiGLU-sized matmul (§3.5).
+//! The workload mirrors the encoder's local attention shape
+//! (8 heads × 64 dims, fixed radius 24 each side) and one SwiGLU-sized matmul.
 
 use std::time::Instant;
 
@@ -11,10 +11,10 @@ use burn::prelude::*;
 use burn::tensor::module::attention;
 use burn::tensor::ops::AttentionModuleOptions;
 use burn::tensor::{DeviceKind, Distribution, TensorData};
+use dre_attention::LOCAL_ATTENTION_RADIUS;
 
 const HEADS: usize = 8;
 const HEAD_DIM: usize = 64;
-const LOCAL_RADIUS: usize = 128;
 const TOKENS: usize = 1024;
 const MODEL_DIM: usize = 512;
 const SWIGLU_DIM: usize = 1024;
@@ -38,9 +38,9 @@ fn main() {
     let key = random([1, HEADS, TOKENS, HEAD_DIM]);
     let value = random([1, HEADS, TOKENS, HEAD_DIM]);
 
-    // `true` hides a key: everything farther than LOCAL_RADIUS from the query position.
+    // `true` hides a key: everything farther than the fixed source radius.
     let outside_window: Vec<bool> = (0..TOKENS * TOKENS)
-        .map(|index| (index / TOKENS).abs_diff(index % TOKENS) > LOCAL_RADIUS)
+        .map(|index| (index / TOKENS).abs_diff(index % TOKENS) > LOCAL_ATTENTION_RADIUS)
         .collect();
     let mask = Tensor::<2, Bool>::from_data(TensorData::new(outside_window, [TOKENS, TOKENS]), &device)
         .reshape([1, 1, TOKENS, TOKENS])

@@ -3,6 +3,7 @@ use burn::backend::TensorMetadata;
 use burn::cubecl::prelude::*;
 use burn::prelude::Shape;
 use cubecl::frontend::{Array, Shared, Tensor as CubeTensorView};
+use crate::LOCAL_ATTENTION_RADIUS;
 
 fn attention_cube_count_with_limits(cubes: usize, max_x: u32, max_y: u32) -> CubeCount {
     let x = cubes.min(max_x.min(u16::MAX as u32) as usize);
@@ -132,9 +133,9 @@ fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>
     }
     let mut shared_k = Shared::<[f32]>::new_slice(32usize * 64usize);
     let mut shared_v = Shared::<[f32]>::new_slice(32usize * 64usize);
-    let window_lo = if query_base > 128usize { query_base - 128usize } else { 0usize };
+    let window_lo = if query_base > LOCAL_ATTENTION_RADIUS { query_base - LOCAL_ATTENTION_RADIUS } else { 0usize };
     let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
-    let window_hi = if last_query + 128usize < tokens { last_query + 128usize } else { tokens - 1usize };
+    let window_hi = if last_query + LOCAL_ATTENTION_RADIUS < tokens { last_query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
     let mut acc = Array::<f32>::new(64usize);
     let mut dim = 0usize;
     while dim < 64usize { acc[dim] = f32::cast_from(0.0_f32); dim += 1usize; }
@@ -162,7 +163,7 @@ fn forward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>
         let mut tile_key = 0usize;
         while tile_key < 32usize {
             let key = key_base + tile_key;
-            if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + 128usize >= query && query + 128usize >= key {
+            if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= key {
                 let query_offset = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
                 let mut dot = f32::cast_from(0.0_f32);
                 dim = 0usize;
@@ -229,9 +230,9 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
     if query_valid {
         while dim < 64usize { correction += f32::cast_from(grad[go + dim * grad.stride(3)]) * f32::cast_from(o[oo + dim]); dim += 1usize; }
     }
-    let window_lo = if query_base > 128usize { query_base - 128usize } else { 0usize };
+    let window_lo = if query_base > LOCAL_ATTENTION_RADIUS { query_base - LOCAL_ATTENTION_RADIUS } else { 0usize };
     let last_query = if query_base + 31usize < tokens { query_base + 31usize } else { tokens - 1usize };
-    let window_hi = if last_query + 128usize < tokens { last_query + 128usize } else { tokens - 1usize };
+    let window_hi = if last_query + LOCAL_ATTENTION_RADIUS < tokens { last_query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
     let mut accum = Array::<f32>::new(64usize);
     dim = 0usize; while dim < 64usize { accum[dim] = f32::cast_from(0.0_f32); dim += 1usize; }
     let mut key_base = window_lo;
@@ -250,7 +251,7 @@ fn query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensor
         let mut tile_key = 0usize;
         while tile_key < 32usize {
             let key = key_base + tile_key;
-            if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + 128usize >= query && query + 128usize >= key {
+            if query_valid && end >= start && key < tokens && I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end && key + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= key {
                 let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
                 let mut dot = f32::cast_from(0.0_f32); dim = 0usize;
                 while dim < 64usize { dot += f32::cast_from(q[qo + dim * q.stride(3)]) * shared_k[tile_key * 64usize + dim]; dim += 1usize; }
@@ -303,9 +304,9 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
     let mut accum_v = Array::<f32>::new(64usize);
     dim = 0usize;
     while dim < 64usize { accum_k[dim] = f32::cast_from(0.0_f32); accum_v[dim] = f32::cast_from(0.0_f32); dim += 1usize; }
-    let query_lo = if key_base > 128usize { key_base - 128usize } else { 0usize };
+    let query_lo = if key_base > LOCAL_ATTENTION_RADIUS { key_base - LOCAL_ATTENTION_RADIUS } else { 0usize };
     let last_key = if key_base + 31usize < tokens { key_base + 31usize } else { tokens - 1usize };
-    let query_hi = if last_key + 128usize < tokens { last_key + 128usize } else { tokens - 1usize };
+    let query_hi = if last_key + LOCAL_ATTENTION_RADIUS < tokens { last_key + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
     let mut query_base = query_lo;
     while query_base <= query_hi {
         let mut load = UNIT_POS_X as usize;
@@ -330,7 +331,7 @@ pub(super) fn key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &C
         let mut query_lane = 0usize;
         while query_lane < 32usize {
             let query = query_base + query_lane;
-            if key_valid && query < tokens && token + 128usize >= query && query + 128usize >= token && I::cast_from(token as u32) >= I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]) && I::cast_from(token as u32) <= I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]) {
+            if key_valid && query < tokens && token + LOCAL_ATTENTION_RADIUS >= query && query + LOCAL_ATTENTION_RADIUS >= token && I::cast_from(token as u32) >= I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]) && I::cast_from(token as u32) <= I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]) {
                 let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
                 let mut dot = f32::cast_from(0.0_f32);
                 let mut correction = f32::cast_from(0.0_f32);
@@ -423,8 +424,7 @@ impl<B: Backend + AttentionKernelOps, C: CheckpointStrategy> AttentionKernelOps 
 }
 
 /// Returns output and FP32 `[row maximum, sum(exp(score - maximum))]` per query.
-pub(crate) fn run_attention(q: burn::Tensor<4>, k: burn::Tensor<4>, v: burn::Tensor<4>, layout: &dre_core::BatchLayout, radius: usize) -> (burn::Tensor<4>, burn::Tensor<4>) {
-    assert_eq!(radius, 128, "the local attention kernel uses radius 128");
+pub(crate) fn run_attention(q: burn::Tensor<4>, k: burn::Tensor<4>, v: burn::Tensor<4>, layout: &dre_core::BatchLayout) -> (burn::Tensor<4>, burn::Tensor<4>) {
     let (output, normalization) = <burn::backend::Dispatch as AttentionKernelOps>::attention_forward(q.into_dispatch(), k.into_dispatch(), v.into_dispatch(), layout.doc_start.clone().into_dispatch(), layout.doc_end.clone().into_dispatch());
     (burn::Tensor::from_dispatch(output), burn::Tensor::from_dispatch(normalization))
 }

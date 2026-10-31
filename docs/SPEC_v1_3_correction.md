@@ -2,13 +2,13 @@
 
 **Applies to:** `multilingual_diffusion_relation_extractor_spec.md` (v1.2, 14 October 2026)  
 **Component:** small, non-generative, multilingual, source-anchored diffusion relation extractor  
-**Status:** historical relay-attention amendment; its mathematical attention contract remains applicable, not an alternative native runtime architecture.
+**Status:** historical relay-attention amendment; single-softmax/separate-projection semantics remain applicable, but its radius128 settings and dated stage examples are historical, not an alternative native runtime architecture.
 **Native precedence:** [SPEC.md](SPEC.md) and [the whole-triplet design](triplet_diffusion_design.md) define the current production model; [Kron/HOLA](references/kron_hola.md) defines retained source-mixer mathematics and historical donor provenance. This relay amendment is not an active inventory/commit/pair-phase plan.
 **Reference foundations:** Longformer [22], ETC [23], Longformer implementation [24], BigBird [25].  
 **Design provenance:** the particular learned-relay, two-stage, oHC-wrapped arrangement below is **our proposed adaptation**, not a faithful reproduction of any single cited architecture.
 
 > ## Precedence
-> The original correction introduced global relay attention without adding encoder stages. Its dated stage6→11 examples below retain that attention provenance only. Native A5 uses the approved twenty-stage schedule and terminal source-only relay consumer; do not reconstruct a historical source mixer, schedule or configuration from this note.
+> The original correction introduced global relay attention without adding encoder stages. Its dated stage6→11 examples, radius128 equations and complexity figures below retain historical provenance only. Native A5 uses the approved twenty-stage schedule and terminal source-only relay consumer. Current local attention is fixed at `dre_attention::LOCAL_ATTENTION_RADIUS=24` (at most49 same-document source keys plus16 own-document relays for hybrid queries), including the span prior, with no runtime radius128 branch. Changing support changes pretrained outputs despite unchanged projection tensors/IDs, heads and rotary4096; old checkpoint execution requires explicit native metadata conversion into a preserved copy. Do not reconstruct a historical source mixer, schedule or configuration from this note.
 
 ---
 
@@ -32,7 +32,7 @@ boundaries and reported16+1 CPU mechanism evidence. These are not CUDA/F1 result
 
 ---
 
-## 2. Required attention pattern (stages 6 and 11)
+## 2. Historical attention pattern (stages 6 and 11, radius128)
 
 Use the **ETC / Longformer global-local principle** [22–24], with **16 added learned relay tokens**, rather than designating 16 source tokens as global. Their purpose is to exchange document-wide context. Added relays have **no source offsets** and can **never** be selected as entity spans, evidence, or relation-output pointers.
 
@@ -106,13 +106,13 @@ Use each computed `Y` as the output of **one sequence-mixer operation** in the e
 - Source padding masks must be applied to all source-key portions of both attention patterns. Relay slots are always valid.
 - There must be **no cross-document attention** when batching examples.
 - The local-source and global-relay logits must share one normalization per query. Independent softmaxes followed by addition change the mechanism and are **not** the baseline.
-- Preserve `radius_each_side=128` from v1.2 (**up to 257 local source positions**), not “window width 128” or radius 64; the latter would be a separate experiment.
+- The original v1.3 amendment used `radius_each_side=128` (**up to257 local source positions**). That setting is historical. Current native code requires fixed radius24 (**up to49 local source positions**) everywhere, without a compatibility mode.
 - Include self/source positions and relay–relay positions as specified; document any relative-position-bias convention separately.
 - Build block-sparse/windowed score tensors; **never allocate** `[B,heads,T,T]` for the encoder in production. A dense masked reference is acceptable only for short correctness tests.
 
 ---
 
-## 3. Dimensions and complexity
+## 3. Historical dimensions and complexity (radius128, not current admission)
 
 | Quantity | Required value |
 |---|---:|
@@ -191,7 +191,9 @@ extra runtime compatibility branch.
 
 ---
 
-## 6. Mandatory numerical and functional tests
+## 6. Historical numerical and functional test plan
+
+The dated stage/radius assertions below describe the original amendment, not the current native schedule or executable defaults. Current local and relay-local acceptance uses fixed24, exact per-query Q/K/V masks and the fixed-radius CPU/CUDA admission suite documented in [local_attention.md](references/local_attention.md); historical radius128 results must not be reported as its acceptance.
 
 **Build a simple dense *masked-reference implementation for short sequences* and compare a production sparse implementation against it** (forward and backward, with padding) before performance optimization.
 
@@ -264,7 +266,7 @@ assert not model.has_text_generation_head
 - [ ] Native A5 has exactly20 stages, no hidden extra FFNs; use the active A5 schedule.
 - [ ] First L is local-only; nonterminal H updates source/relays synchronously, terminal H is source-only with relay K/V.
 - [ ] Exactly **16 persistent, learned global relays**, separate from original UTF-8 text.
-- [ ] Local radius **128 each side**, not total window 128.
+- [ ] Native local radius is fixed **24 each side**, at most49 same-document source keys, shared by local, hybrid source and span-prior paths; no radius128 runtime alternative.
 - [ ] Relays use oHC streams and pass unchanged through wavelet, Lngram and Kron/HOLA source stages.
 - [ ] Exactly3 Lngrams and4 SwiGLUs (original three1024, final2048).
 - [ ] **Two dedicated relation-to-all-source sparse reads** remain inside every diffusion iteration.

@@ -1,8 +1,8 @@
 //! Source-anchored whole-triplet extraction.
 //!
 //! Encode immutable source bytes once, execute ten continuous-evidence rounds,
-//! and use each slot's first valid final-round draw in M16 stratum order, never best-of-M.
-//! The assembled output is not claimed to be one sampled joint document assignment.
+//! and compare each slot's coherent-positive union mass with marginalized EMPTY.
+//! A positive branch uses its exact RAW-tuple marginal mode, not document MAP.
 //! Entities exist only after tuple decisions; there
 //! is no mention bank, entity cap, ordered-pair expansion or relation-only phase.
 //! Alias grouping and duplicate scoring operate on final endpoints in bounded
@@ -23,7 +23,7 @@ use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 mod rounds;
 mod terminal;
 pub use rounds::{RefinementDiagnostics,RoundReadout,RoundFact,RoundStatistics};
-use terminal::{FinalDraw,FinalFact,Inventory};
+use terminal::{FinalDecision,FinalFact,Inventory};
 #[cfg(test)] mod tests;
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
@@ -171,7 +171,11 @@ impl Extractor {
         let mut terminal=None;
         for round in 0..TRIPLET_ROUNDS {
             let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
-            let feedback=self.model.denoiser.advance(&frame,&context,&mut episode,self.config.train.sampling_seed,round).map_err(ExtractError::Output)?;
+            let feedback=if round+1==TRIPLET_ROUNDS {
+                self.model.denoiser.finish(&frame,&context,&mut episode)
+            }else {
+                self.model.denoiser.advance(&frame,&context,&mut episode,self.config.train.sampling_seed,round)
+            }.map_err(ExtractError::Output)?;
             let check=StepCheck{step:round+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                 input_ids_unchanged:input_ids.to_data().iter::<i32>().map(|id|id as u32).eq(frozen_ids.iter().copied())&&tokenized.ids()==frozen_ids.as_slice()};
             if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:round+1,check});}
@@ -190,19 +194,19 @@ impl Extractor {
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let labels=&self.config.ontology.labels;let r=labels.len();
-        let draws=episode.chosen.iter().enumerate().map(|(query,chosen)|match chosen {
-            None=>FinalDraw::Invalid,Some(candidate)=>match candidate.value {
-                TripletValue::Empty=>FinalDraw::Empty,
+        let decisions=episode.chosen.iter().enumerate().map(|(query,chosen)|match chosen {
+            None=>FinalDecision::Invalid,Some(candidate)=>match candidate.value {
+                TripletValue::Empty=>FinalDecision::Empty,
                 TripletValue::Fact{subject,relation:label,object}=>{
                     let evidence=if starts[query]>=0&&ends[query]>=starts[query]&&(ends[query] as usize)<t {
                         ByteSpan::new(offsets[starts[query] as usize].0,offsets[ends[query] as usize].1).ok().into_iter().collect()
                     }else{Vec::new()};
-                    FinalDraw::Fact(FinalFact{query,subject:(subject.start,subject.end),object:(object.start,object.end),relation:label,
+                    FinalDecision::Fact(FinalFact{query,subject:(subject.start,subject.end),object:(object.start,object.end),relation:label,
                         probability:candidate.probability as f32,distribution:relation[query*r..(query+1)*r].to_vec(),evidence,byte_offsets:candidate.byte_offsets})
                 }
             }
         }).collect();
-        let inventory=terminal::inventory(&source,draws,labels,schema.labels(),self.config.no_relation_label());
+        let inventory=terminal::inventory(&source,decisions,labels,schema.labels(),self.config.no_relation_label());
         let (groups,same_entity_links)=self.link_final(&source,&offsets,&encoded.h_final,&inventory,provided)?;
         let duplicate_links=self.duplicate_final(&encoded.h_final,&frame,&episode.chosen,&inventory,&groups,raw.len())?;
         let representatives=terminal::representatives(&inventory,&groups,&duplicate_links);

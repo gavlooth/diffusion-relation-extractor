@@ -83,7 +83,7 @@ fn check(include_relays: bool) {
     let (actual, normalization) = if include_relays {
         super::relay_attention_kernel::run_relay_windowed_attention(inputs[0].clone().cast(DType::BF16), inputs[1].clone().cast(DType::BF16), inputs[2].clone().cast(DType::BF16), inputs[3].clone().cast(DType::BF16), inputs[4].clone().cast(DType::BF16), &layout)
     } else {
-        super::attention_kernel::run_attention(inputs[0].clone().cast(DType::BF16), inputs[1].clone().cast(DType::BF16), inputs[2].clone().cast(DType::BF16), &layout, 128)
+        super::attention_kernel::run_attention(inputs[0].clone().cast(DType::BF16), inputs[1].clone().cast(DType::BF16), inputs[2].clone().cast(DType::BF16), &layout)
     };
     assert_eq!(normalization.dtype(), DType::F32);
     compare("output", actual.clone(), &output);

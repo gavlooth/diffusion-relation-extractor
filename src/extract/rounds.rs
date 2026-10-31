@@ -34,7 +34,7 @@ impl RefinementDiagnostics {
         json!({"slots":self.slots,"mean_executed_rounds":(self.slots>0).then(||self.executed_round_sum as f64/self.slots as f64),
             "rounds":self.rounds,"semantics":"ten_actual_complete_triplet_rounds;continuous_positive_evidence;all_slots_revisable",
             "probability_clamps":self.rounds.iter().map(|round|round.probability_clamps).sum::<u64>(),
-            "terminal_selection":"first_valid_m16_draw_per_slot_in_stratum_order;not_one_joint_document_sample_or_best_of_m",
+            "terminal_selection":crate::config::TERMINAL_DECISION_POLICY,
             "relation_confidence":"complete_raw_tuple_event_probability;uncalibrated;not_fact_correctness"})
     }
 }

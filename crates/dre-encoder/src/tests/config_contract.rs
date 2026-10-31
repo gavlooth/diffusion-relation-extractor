@@ -37,14 +37,12 @@ fn config_contract_defaults_are_spec_values() {
     assert_eq!(backbone.ohc.d_model, 512);
     assert_eq!(backbone.readout.d_model, 512);
 
-    // local_attention: {heads: 8, head_dim: 64, radius_each_side: 128}
+    // Attention projection dimensions; the local radius is fixed by dre-attention, not configured.
     assert_eq!(backbone.local_attention.heads, 8);
     assert_eq!(backbone.local_attention.head_dim, 64);
-    assert_eq!(backbone.local_attention.radius, 128);
     assert_eq!(backbone.local_attention.d, 512);
     assert_eq!(backbone.relay_attention.heads, 8);
     assert_eq!(backbone.relay_attention.head_dim, 64);
-    assert_eq!(backbone.relay_attention.radius, 128);
     assert_eq!(backbone.relay_attention.d, 512);
     assert_eq!(backbone.relay_init.relay_slots, 16);
     assert_eq!(backbone.relay_init.d_model, 512);

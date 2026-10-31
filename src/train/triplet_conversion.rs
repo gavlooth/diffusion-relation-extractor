@@ -11,13 +11,19 @@ pub fn config_from_v10(value:&Value,options:&ProductionOptions)->Result<Relation
     let text:TextConfig=serde_json::from_value(field("text")?).map_err(|e|e.to_string())?;
     let ontology:OntologyConfig=serde_json::from_value(field("ontology")?).map_err(|e|e.to_string())?;
     let mut config=RelationExtractorConfig::for_tokenizer(text,ontology);
-    config.encoder=serde_json::from_value(field("encoder")?).map_err(|e|e.to_string())?;
+    let mut encoder=field("encoder")?;
+    // This import deliberately changes attention behavior; tensor shapes and ParamIds are unchanged.
+    super::radius24_conversion::remove_radius128_encoder_fields(&mut encoder)?;
+    config.encoder=serde_json::from_value(encoder).map_err(|e|e.to_string())?;
     config.output_schemas=serde_json::from_value(field("output_schemas")?).map_err(|e|e.to_string())?;
     config.default_output_schema=serde_json::from_value(field("default_output_schema")?).map_err(|e|e.to_string())?;
     config.schema_policy=field("schema_policy")?.as_str().ok_or("source schema policy must be a string")?.to_owned();
     let mut prior=field("mention_head")?;
     let prior_fields=prior.as_object_mut().ok_or("source H2 prior config must be present")?;
     for retired in ["byte_alternatives","rho","score_threshold"] {prior_fields.remove(retired);}
+    if prior_fields.remove("radius").and_then(|radius|radius.as_u64())!=Some(128) {
+        return Err("v10 import requires the declared source radius128 span prior".into());
+    }
     config.span_prior=serde_json::from_value(prior).map_err(|e|e.to_string())?;
     let guidance=&value["guidance"];
     config.guidance.constraint_specs=serde_json::from_value(guidance["constraint_specs"].clone()).map_err(|e|e.to_string())?;

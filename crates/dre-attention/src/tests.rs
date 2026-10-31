@@ -2,6 +2,7 @@ use burn::prelude::*;
 use burn::tensor::Int;
 use dre_core::gpu_device;
 use crate::spike::spike;
+use crate::LOCAL_ATTENTION_RADIUS;
 
 #[test]
 #[ignore = "Spark CUDA; requires DRE_TEST_GPU=1"]
@@ -62,9 +63,9 @@ fn attention_extreme_negative_single_key_is_exact() {
         let k = Tensor::<4>::full([1, 1, 2, 64], -1e16, &device).require_grad();
         let v = Tensor::<4>::from_data(TensorData::new(values.clone(), [1, 1, 2, 64]), &device).require_grad();
         let output = if oracle {
-            crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128)
+            crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout)
         } else {
-            let (output, normalization) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+            let (output, normalization) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout);
             let normalization = normalization.into_data().try_to_vec::<f32>().unwrap();
             assert!(normalization[0].is_finite() && normalization[0] < -1e30);
             assert_eq!(normalization[1], 1.0);
@@ -105,9 +106,9 @@ fn attention_extreme_negative_equal_keys_preserve_backward_normalizer() {
         let k = Tensor::<4>::full([1, 1, 3, 64], -1e16, &device).require_grad();
         let v = Tensor::<4>::zeros([1, 1, 3, 64], &device).require_grad();
         let output = if oracle {
-            crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128)
+            crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout)
         } else {
-            let (output, normalization) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+            let (output, normalization) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout);
             let normalization = normalization.into_data().try_to_vec::<f32>().unwrap();
             for row in normalization[..4].chunks_exact(2) {
                 assert!(row[0].is_finite() && row[0] < -1e30);
@@ -156,8 +157,8 @@ fn attention_backward_tiny() {
     let upstream = Tensor::<4>::from_data(
         TensorData::new(make(17), [1, tokens, 1, 64]), &device,
     ).swap_dims(1, 2);
-    let actual = windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
-    let expected = crate::oracle::oracle_windowed_attention(q_ref.clone(), k_ref.clone(), v_ref.clone(), &layout, 128);
+    let actual = windowed_attention(q.clone(), k.clone(), v.clone(), &layout);
+    let expected = crate::oracle::oracle_windowed_attention(q_ref.clone(), k_ref.clone(), v_ref.clone(), &layout);
     let actual_grads = (actual * upstream.clone()).sum().backward();
     let expected_grads = (expected * upstream).sum().backward();
     device.sync().unwrap();
@@ -193,19 +194,19 @@ fn attention_kernel() {
         let tk = Tensor::<4>::from_data(TensorData::new(k.clone(), [1, 1, tokens, 64]), &device);
         let tv = Tensor::<4>::from_data(TensorData::new(v.clone(), [1, 1, tokens, 64]), &device);
         let started = std::time::Instant::now();
-        let (output, normalization) = crate::attention_kernel::run_attention(tq.clone().cast(dtype), tk.clone().cast(dtype), tv.clone().cast(dtype), &layout, 128);
+        let (output, normalization) = crate::attention_kernel::run_attention(tq.clone().cast(dtype), tk.clone().cast(dtype), tv.clone().cast(dtype), &layout);
         device.sync().unwrap();
         println!("attention forward T={tokens}: {:?}", started.elapsed());
         let got = output.cast(burn::tensor::DType::F32).into_data().try_to_vec::<f32>().unwrap();
         let got_normalization = normalization.into_data().try_to_vec::<f32>().unwrap();
         if tokens == 100 {
-            let oracle = crate::oracle::oracle_windowed_attention(tq, tk, tv, &layout, 128).into_data().try_to_vec::<f32>().unwrap();
+            let oracle = crate::oracle::oracle_windowed_attention(tq, tk, tv, &layout).into_data().try_to_vec::<f32>().unwrap();
             let _oracle_first_value = oracle[0];
         }
         let mut expected = vec![0.0f64; tokens * 64];
         for query in 0..tokens {
-            let lo = query.saturating_sub(128);
-            let hi = (query + 128).min(tokens - 1);
+            let lo = query.saturating_sub(LOCAL_ATTENTION_RADIUS);
+            let hi = (query + LOCAL_ATTENTION_RADIUS).min(tokens - 1);
             let mut scores = Vec::with_capacity(hi - lo + 1);
             for key in lo..=hi {
                 let dot: f64 = (0..64).map(|d| q[query * 64 + d] as f64 * k[key * 64 + d] as f64).sum();
@@ -251,7 +252,7 @@ fn attention_kernel() {
     let k = Tensor::<4>::from_data(TensorData::new(data.clone(), [1, 1, tokens, 64]), &device).require_grad();
     let v = Tensor::<4>::from_data(TensorData::new(data, [1, 1, tokens, 64]), &device).require_grad();
     let started = std::time::Instant::now();
-    let output = windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+    let output = windowed_attention(q.clone(), k.clone(), v.clone(), &layout);
     device.sync().unwrap();
     println!("attention autodiff forward T={tokens}: {:?}", started.elapsed());
     let started = std::time::Instant::now();
@@ -268,8 +269,8 @@ fn attention_kernel() {
     let mut ref_dk = vec![0.0f64; tokens * 64];
     let mut ref_dv = vec![0.0f64; tokens * 64];
     for query in 0..tokens {
-        let lo = query.saturating_sub(128);
-        let hi = (query + 128).min(tokens - 1);
+        let lo = query.saturating_sub(LOCAL_ATTENTION_RADIUS);
+        let hi = (query + LOCAL_ATTENTION_RADIUS).min(tokens - 1);
         let mut scores = Vec::with_capacity(hi - lo + 1);
         for key in lo..=hi {
             let dot: f64 = (0..64).map(|d| oracle_data[query * 64 + d] as f64 * oracle_data[key * 64 + d] as f64).sum();
@@ -312,11 +313,11 @@ fn attention_batch_dispatch() {
     let q = Tensor::<4>::from_data(TensorData::new(data.clone(), [batch, 1, tokens, 64]), &device).require_grad();
     let k = Tensor::<4>::from_data(TensorData::new(data.clone(), [batch, 1, tokens, 64]), &device).require_grad();
     let v = Tensor::<4>::from_data(TensorData::new(data.clone(), [batch, 1, tokens, 64]), &device).require_grad();
-    let output = crate::kernel::windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+    let output = crate::kernel::windowed_attention(q.clone(), k.clone(), v.clone(), &layout);
     let gradients = output.clone().sum().backward();
     device.sync().unwrap();
     let actual = output.into_data().try_to_vec::<f32>().unwrap();
-    let oracle = crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128)
+    let oracle = crate::oracle::oracle_windowed_attention(q.clone(), k.clone(), v.clone(), &layout)
         .into_data().try_to_vec::<f32>().unwrap();
     for tensor in [q.grad(&gradients).unwrap(), k.grad(&gradients).unwrap(), v.grad(&gradients).unwrap()] {
         let values = tensor.into_data().try_to_vec::<f32>().unwrap();
@@ -329,8 +330,8 @@ fn attention_batch_dispatch() {
         }
     }
     for (b, query) in [(0usize, 0usize), (1, 1024), (3, 2047)] {
-        let lo = query.saturating_sub(128);
-        let hi = (query + 128).min(tokens - 1);
+        let lo = query.saturating_sub(LOCAL_ATTENTION_RADIUS);
+        let hi = (query + LOCAL_ATTENTION_RADIUS).min(tokens - 1);
         let mut scores = Vec::new();
         for key in lo..=hi {
             let offset_q = (b * tokens + query) * 64;
@@ -406,7 +407,7 @@ fn m0b_attention_timing() {
         let k = Tensor::<4>::from_data(TensorData::new(data.clone(), [batch, 8, tokens, 64]), device).require_grad();
         let v = Tensor::<4>::from_data(TensorData::new(data, [batch, 8, tokens, 64]), device).require_grad();
         let start = Instant::now();
-        let output = crate::kernel::windowed_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+        let output = crate::kernel::windowed_attention(q.clone(), k.clone(), v.clone(), &layout);
         let grads = output.sum().backward();
         device.sync().unwrap();
         std::hint::black_box((q.grad(&grads), k.grad(&grads), v.grad(&grads)));
@@ -431,7 +432,7 @@ fn m0b_attention_timing() {
     fn dense_run(batch: usize, tokens: usize, device: &burn::tensor::Device) -> std::time::Duration {
         let shape = [batch, 8, tokens, 64];
         let data = values(batch * 8 * tokens);
-        let outside: Vec<bool> = (0..tokens).flat_map(|query| (0..tokens).map(move |key| query.abs_diff(key) > 128)).collect();
+        let outside: Vec<bool> = (0..tokens).flat_map(|query| (0..tokens).map(move |key| query.abs_diff(key) > LOCAL_ATTENTION_RADIUS)).collect();
         let mask = crate::relay::materialized_attention_mask(
             Tensor::<4, Bool>::from_data(TensorData::new(outside, [1, 1, tokens, tokens]), device),
             [batch,8,tokens,tokens]);
@@ -484,9 +485,9 @@ fn local_source_attention_forced_split_matches_forward_and_backward_oracle() {
         TensorData::new(values(17), [1, heads, tokens, 64]),
         &device,
     );
-    let expected = crate::oracle::oracle_windowed_attention(q_ref.clone(), k_ref.clone(), v_ref.clone(), &layout, 128);
+    let expected = crate::oracle::oracle_windowed_attention(q_ref.clone(), k_ref.clone(), v_ref.clone(), &layout);
     let dispatch = crate::attention_kernel::TestDispatchLimitGuard::new(2);
-    let (actual, _) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout, 128);
+    let (actual, _) = crate::attention_kernel::run_attention(q.clone(), k.clone(), v.clone(), &layout);
     let actual_grads = (actual.clone() * upstream.clone()).sum().backward();
     let expected_grads = (expected.clone() * upstream).sum().backward();
     device.sync().unwrap();

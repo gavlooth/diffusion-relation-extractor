@@ -53,7 +53,7 @@ impl Default for ProductionOptions {
             steps:10000,train_indefinitely:false,training_tokens:100_000_000,batch_documents:16,batch_tokens:0,accumulation:1,
             workers:4,row_tokens:512,row_slots:256,max_padded_tokens:2048,max_padded_slots:1024,
             slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
-            eval_interval:150,checkpoint_minutes:30.0,checkpoint_steps:None,seed:20261029,precision:Precision::Fp32,
+            eval_interval:24,checkpoint_minutes:30.0,checkpoint_steps:None,seed:20261029,precision:Precision::Fp32,
             learning_rate:2e-4,warmup_steps:500,memory_headroom_bytes:MINIMUM_RESERVE_BYTES,
             freeze_encoder:true,profile_phase_sync:false,
             trial:false,throughput_only:false,retry_nonfinite_gradient_once:false}
@@ -156,11 +156,26 @@ fn write_phase_value(state:&SharedPhaseLog,value:impl Serialize)->Result<(),Stri
 }
 fn same_experiment_options(saved:&Value,options:&ProductionOptions)->Result<bool,String>{
     let mut saved=saved.clone();let mut requested=serde_json::to_value(options).map_err(|error|error.to_string())?;
-    // Synchronization is diagnostic, not model/data/RNG policy; old snapshots omitted this default.
+    // Runtime diagnostics and validation cadence do not change the model/data/RNG or LR schedule.
     for value in [&mut saved,&mut requested]{
-        if let Some(object)=value.as_object_mut(){object.remove("profile_phase_sync");}
+        if let Some(object)=value.as_object_mut(){object.remove("profile_phase_sync");object.remove("eval_interval");}
     }
     Ok(saved==requested)
+}
+fn apply_resume_options(state:&mut ResumeState,options:&ProductionOptions)->Result<(),String>{
+    if !same_experiment_options(&state.recorded_options,options)? {
+        return Err("native triplet resume options differ from saved experiment; import into a separate output to change policy".into());
+    }
+    // Re-record runtime changes with native serde; every schedule, loader and selection field stays intact.
+    state.recorded_options=serde_json::to_value(options).map_err(|error|error.to_string())?;
+    Ok(())
+}
+fn reset_selection_for_policy(state:&mut ResumeState,previous_policy:Option<&str>,previous_attention_policy:Option<&str>)->Option<Value>{
+    if previous_policy==Some(crate::config::TERMINAL_DECISION_POLICY)
+        &&previous_attention_policy==Some(crate::config::LOCAL_ATTENTION_POLICY){return None;}
+    Some(json!({"previous_policy":previous_policy,"current_policy":crate::config::TERMINAL_DECISION_POLICY,
+        "previous_attention_policy":previous_attention_policy,"current_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
+        "previous_best_f1":state.best_f1.take(),"previous_latest_f1":state.latest_f1.take(),"selection_reset":true}))
 }
 fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
     let mut snapshot=loader.snapshot();snapshot.config.tokenizer_config=path.to_owned();serde_json::to_value(snapshot).map_err(|e|e.to_string())
@@ -168,7 +183,7 @@ fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
 fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     tokenizer:&TokenizerFiles,device:&Device)->Result<Value,String> {
     let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer.model_bytes).map_err(|e|e.to_string())?;
-    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,crate::extract::ExtractionMode::ProposedEntities,device)
+    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device)
 }
 pub fn production_train(options:&ProductionOptions)->Result<(),String>{production_train_with_device(options,gpu_device)}
 
@@ -185,12 +200,14 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let latest=options.output.join("latest");
     let mut loader_config=options.loader_config();
     let load_phase=profile::phase("load_bundle",||device.clone());
+    let mut selection_policy_transition=None;
     let (config,mut model,tokenizer_files,tokenizer,mut state)=if latest.exists(){
         let bundle=load_bundle(&latest,&device).map_err(|e|e.to_string())?;
         let mut state=read_resume(&latest).map_err(|e|e.to_string())?;
-        if !same_experiment_options(&state.recorded_options,options)? {
-            return Err("native triplet resume options differ from saved experiment; import into a separate output to change policy".into());
-        }
+        apply_resume_options(&mut state,options)?;
+        selection_policy_transition=reset_selection_for_policy(&mut state,
+            bundle.manifest.ablation_switches.get("terminal_decision_policy").map(String::as_str),
+            bundle.manifest.ablation_switches.get("selection_local_attention_policy").map(String::as_str));
         loader_config.tokenizer_config=latest.join(TOKENIZER_CONFIG_FILE);
         if !state.loader.is_null(){let mut saved:LoaderState=serde_json::from_value(state.loader).map_err(|e|e.to_string())?;
             saved.config.tokenizer_config=loader_config.tokenizer_config.clone();state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
@@ -227,8 +244,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let (mut heldout,checked):(Vec<_>,Vec<_>)=validation_set.examples.into_iter().partition(|example|example.record.split=="validation");
     heldout.sort_by_key(|example|(example.tokenized.len()/32,triplet_slot_count(example)));
     if heldout.is_empty(){return Err("no native validation documents".into());}
-    let identity=dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&heldout.iter().chain(&checked)
-        .map(|example|&example.record).collect::<Vec<_>>()).map_err(|e|e.to_string())?));
+    let identity=super::production_data::validation_identity(heldout.iter().chain(&checked))?;
     if !state.validation_identity.is_empty()&&state.validation_identity!=identity{return Err("fixed validation subset changed since checkpoint".into());}
     state.validation_identity=identity;
     drop(data_phase);
@@ -243,6 +259,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;}
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
         "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
+        "terminal_decision_policy":crate::config::TERMINAL_DECISION_POLICY,
+        "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
+        "selection_policy_transition":selection_policy_transition,
         "rounds":10,"feedback":"continuous_joint_raw_event","draws":16,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
@@ -507,6 +526,9 @@ mod phase_telemetry_tests {
         ] {
             serde_json::from_str::<ProductionOptions>(source).unwrap().validate().unwrap();
         }
+        assert_eq!(ProductionOptions::default().eval_interval,24);
+        let smoke:ProductionOptions=serde_json::from_str(include_str!("../../scripts/triplet-smoke-options.json")).unwrap();
+        assert_eq!(smoke.eval_interval,24);
         let options:ProductionOptions=serde_json::from_str(include_str!("../../scripts/triplet-packing-options.json")).unwrap();
         assert_eq!((options.max_padded_tokens,options.max_padded_slots),(4096,8192));
         assert_eq!((options.row_tokens,options.row_slots),(512,2048));
@@ -551,6 +573,84 @@ mod phase_telemetry_tests {
         assert!(!same_experiment_options(&saved,&options).unwrap());
         options.seed-=1;options.learning_rate*=2.0;
         assert!(!same_experiment_options(&saved,&options).unwrap());
+    }
+
+    fn resume_fixture(options:&ProductionOptions)->ResumeState{
+        ResumeState {version:1,next_step:18,total_steps:10000,elapsed_seconds:1234.5,consumed_tokens:123456,
+            rng_seed:options.seed,accumulation:1,batch_documents:16,batch_tokens:0,
+            packing:MicrobatchLimits {row_tokens:512,row_slots:256,max_padded_tokens:2048,max_padded_slots:1024,
+                length_bucket:32,max_document_tokens:4096},
+            packing_policy:PACKING_POLICY.into(),best_f1:Some(0.25),latest_f1:Some(0.125),
+            loader:json!({"pending_seed":u64::MAX,"draw":47}),validation_identity:"full-native-cohort".into(),
+            validation_per_shard:2,recorded_options:serde_json::to_value(&options).unwrap(),tensor_transfer:None,
+            nonfinite_gradient_retries:1,nonfinite_gradient_failures:0,failed_batch:Some("pending-batch".into())}
+    }
+    #[test]
+    fn validation_interval_resume_preserves_training_and_selection_state_cpu() {
+        let mut options=ProductionOptions::default();
+        options.seed=9_007_199_254_740_993;
+        options.eval_interval=6;
+        let mut state=resume_fixture(&options);
+        let mut preserved=serde_json::to_value(&state).unwrap();
+        preserved.as_object_mut().unwrap().remove("recorded_options");
+        let optimizer=crate::config::OptimizerConfig::new();
+        let rate=state.learning_rate(&optimizer,state.next_step);
+        options.eval_interval=24;
+        apply_resume_options(&mut state,&options).unwrap();
+        assert_eq!(state.recorded_options["eval_interval"],24);
+        assert_eq!(state.recorded_options["seed"].as_u64(),Some(options.seed));
+        assert_eq!(state.learning_rate(&optimizer,state.next_step),rate);
+        let mut actual=serde_json::to_value(&state).unwrap();
+        actual.as_object_mut().unwrap().remove("recorded_options");
+        assert_eq!(actual,preserved,"cadence must not reset training, loader, or selection");
+        apply_resume_options(&mut state,&options).unwrap();
+        for field in ["steps","warmup_steps","validation_per_shard","seed","training_tokens"] {
+            let mut changed=state.recorded_options.clone();
+            changed[field]=json!(changed[field].as_u64().unwrap()+1);
+            assert!(!same_experiment_options(&changed,&options).unwrap(),"{field} must stay strict");
+        }
+        let recorded=state.recorded_options.clone();
+        options.learning_rate*=2.0;
+        assert!(apply_resume_options(&mut state,&options).is_err());
+        assert_eq!(state.recorded_options,recorded,"rejected changes must not update the checkpoint policy");
+    }
+
+    #[test]
+    fn terminal_policy_transition_resets_only_incomparable_selection_scores_cpu(){
+        for previous_policy in [None,Some("first_valid_sample_v1")] {
+            let mut state=resume_fixture(&ProductionOptions::default());
+            let mut expected=state.clone();
+            expected.best_f1=None;expected.latest_f1=None;
+            let transition=reset_selection_for_policy(&mut state,previous_policy,Some(crate::config::LOCAL_ATTENTION_POLICY)).unwrap();
+            assert_eq!(transition,json!({"previous_policy":previous_policy,
+                "current_policy":crate::config::TERMINAL_DECISION_POLICY,
+                "previous_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,"current_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
+                "previous_best_f1":0.25,"previous_latest_f1":0.125,"selection_reset":true}));
+            assert_eq!(serde_json::to_value(&state).unwrap(),serde_json::to_value(&expected).unwrap(),
+                "policy migration must preserve optimizer clocks, schedule, RNG, loader, and all other resume state");
+            assert!(state.record_selection(0.1),"first exact-policy validation must select even below the historical best");
+            let selected=serde_json::to_value(&state).unwrap();
+            assert!(reset_selection_for_policy(&mut state,Some(crate::config::TERMINAL_DECISION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
+            assert_eq!(serde_json::to_value(&state).unwrap(),selected,"same-policy resumes must preserve their selected best");
+        }
+        let mut state=resume_fixture(&ProductionOptions::default());
+        let original=serde_json::to_value(&state).unwrap();
+        assert!(reset_selection_for_policy(&mut state,Some(crate::config::TERMINAL_DECISION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
+        assert_eq!(serde_json::to_value(&state).unwrap(),original);
+    }
+
+    #[test]
+    fn attention_policy_transition_resets_only_selection_scores_cpu(){
+        let mut state=resume_fixture(&ProductionOptions::default());
+        let mut expected=state.clone();expected.best_f1=None;expected.latest_f1=None;
+        let transition=reset_selection_for_policy(&mut state,Some(crate::config::TERMINAL_DECISION_POLICY),
+            Some(super::super::radius24_conversion::LEGACY_ATTENTION_POLICY)).unwrap();
+        assert_eq!(transition["selection_reset"],true);
+        assert_eq!(serde_json::to_value(&state).unwrap(),serde_json::to_value(&expected).unwrap());
+        state.record_selection(0.1);
+        let selected=serde_json::to_value(&state).unwrap();
+        assert!(reset_selection_for_policy(&mut state,Some(crate::config::TERMINAL_DECISION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
+        assert_eq!(serde_json::to_value(&state).unwrap(),selected);
     }
 
     #[test]

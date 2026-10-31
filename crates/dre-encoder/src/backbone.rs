@@ -85,8 +85,7 @@ impl BlockOperatorConfig {
             Self::LocalGlobalRelaySparse(config) => {
                 dimension("d_model", config.d, 512)?;
                 dimension("heads", config.heads, 8)?;
-                dimension("head_dim", config.head_dim, 64)?;
-                dimension("radius", config.radius, 128)
+                dimension("head_dim", config.head_dim, 64)
             }
             Self::Wavelet(config) => dimension("d_model", config.d_model, 512),
             Self::Lngram(config) => dimension("d_model", config.d_model, 512),
@@ -161,9 +160,6 @@ impl Backbone15Config {
         check_widths(&[("backbone", self.d_model)], 512)?;
         if self.relay_init.relay_slots != 16 {
             return Err(EncoderConfigError::RelaySlots(self.relay_init.relay_slots));
-        }
-        if self.relay_attention.radius != 128 {
-            return Err(EncoderConfigError::RelayRadius(self.relay_attention.radius));
         }
         let blocks = self.operator_configs()?;
         let a5 = self.schedule.len() == A5_BLOCK_COUNT;

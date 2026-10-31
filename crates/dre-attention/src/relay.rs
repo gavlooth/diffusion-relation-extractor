@@ -14,8 +14,6 @@ pub struct LocalGlobalRelayAttentionConfig {
     pub heads: usize,
     #[config(default = 64)]
     pub head_dim: usize,
-    #[config(default = 128)]
-    pub radius: usize,
     #[config(default = 512)]
     pub d: usize,
 }
@@ -45,7 +43,6 @@ impl LocalGlobalRelayAttentionConfig {
             rotary: RotaryEncodingConfig::new(crate::layer::ROTARY_MAX_TOKENS, self.head_dim).init(device),
             heads: self.heads,
             head_dim: self.head_dim,
-            radius: self.radius,
             d: self.d,
         }
     }
@@ -67,7 +64,6 @@ pub struct LocalGlobalRelayAttention {
     rotary: RotaryEncoding,
     heads: usize,
     head_dim: usize,
-    radius: usize,
     d: usize,
 }
 
@@ -122,7 +118,6 @@ impl LocalGlobalRelayAttention {
         let relay_v = dre_core::project(&self.relay_value, relays.clone(), self.mixed)
             .mask_fill(relay_invalid.clone(),0.0).reshape(relay_shape).swap_dims(1, 2);
 
-        assert_eq!(self.radius, 128);
         let dtype = if self.mixed { burn::tensor::DType::BF16 } else { burn::tensor::DType::F32 };
         let source_outputs = source_windowed_attention(
             source_q.cast(dtype),source_k.clone().cast(dtype),source_v.clone().cast(dtype),

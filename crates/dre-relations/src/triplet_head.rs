@@ -12,6 +12,8 @@ use crate::plan::{SlotPlan, SlotTensors, float, int, boolean};
 use crate::pointer::{PointerEndpoint, PointerHead, SourcePointerContext, position_features};
 use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig};
 use crate::triplet::{TripletCandidate,TripletValue,RawSpan,ContinuousSlotEvidence,FieldCenter,CONTINUOUS_FIELDS,indexed_uniform,probability_with_roundoff};
+#[path = "terminal_decode.rs"]
+mod terminal_decode;
 
 pub const TRIPLET_ROUNDS: usize = 10;
 pub const TRIPLET_DRAWS: usize = 16;
@@ -730,6 +732,8 @@ impl TripletRound {
         use burn::tensor::IndexingUpdateOp;
         let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();
         if spans.len()!=batch{return Err("supplied span rows differ from source".into());}
+        let mut spans=spans.to_vec();
+        for documents in &mut spans {for inventory in documents {inventory.sort_unstable();inventory.dedup();}}
         let maximum=spans.iter().flat_map(|row|row.iter().map(Vec::len)).max().unwrap_or(0).max(1);
         let mut points=std::collections::BTreeSet::new();let mut slots=Vec::new();
         for row in 0..batch{
@@ -755,7 +759,7 @@ impl TripletRound {
             result.select_assign(0,int(selected.iter().map(|(_,index,_,_)|*index as i32).collect(),[n],&device),
                 probabilities.clone().select(0,a)+probabilities.clone().select(0,b),IndexingUpdateOp::Assign).reshape([batch,queries,maximum])
         });
-        Ok(SuppliedSpans{spans:spans.to_vec(),role_log_factors:roles,no_relation})
+        Ok(SuppliedSpans{spans,role_log_factors:roles,no_relation})
     }
     /// Selected raw point probabilities share each (owner,field,token) byte
     /// distribution. Rows are tiled; only requested offsets leave the tile.
@@ -1103,11 +1107,24 @@ impl TripletDenoiser {
                 keep_first_valid(&mut chosen[owner],TripletCandidate{value,tokens,byte_offsets,probability:0.0});
             }
         }
+        report.probability_clamps+=sampling.score_candidates(context,&mut chosen)?;
+        let (relation_log,_)=prepared.conditional_log_marginals(false);
+        let (positive_log,_)=prepared.conditional_branch_token_log_marginals();
+        let span_log=prepared.supplied_positive_span_log_marginals();
+        let bytes=sampling.positive_byte_marginals(&positive_log,span_log.as_ref());
+        state.persist_marginals(round,relation_log.exp(),positive_log.map(|log|log.exp()),bytes,prepared.root_log_posterior(),chosen)?;
+        Ok(report)
+    }
+}
+
+impl TripletRound {
+    fn score_candidates(&self,context:&SourcePointerContext,chosen:&mut [Option<TripletCandidate>])->Result<usize,String> {
+        let [_,queries,_]=self.hidden.dims();let device=self.hidden.device();
         let mut event_owners=Vec::new();let mut values=Vec::new();let mut groups=Vec::new();let mut known=Vec::new();let mut aliases=Vec::new();let mut mapping=Vec::new();
         for (owner,candidate) in chosen.iter().enumerate(){let Some(candidate)=candidate else{continue};
             let group=mapping.len();mapping.push(owner);
-            let relation=match candidate.value{TripletValue::Empty=>state.no_relation,TripletValue::Fact{relation,..}=>relation};
-            known.extend([true,relation!=state.no_relation,relation!=state.no_relation,relation!=state.no_relation,relation!=state.no_relation]);
+            let relation=match candidate.value{TripletValue::Empty=>self.no_relation,TripletValue::Fact{relation,..}=>relation};
+            known.extend([true,relation!=self.no_relation,relation!=self.no_relation,relation!=self.no_relation,relation!=self.no_relation]);
             let mut addressed=std::collections::BTreeMap::<[i64;5],std::collections::BTreeSet<[usize;4]>>::new();
             match candidate.value{
                 TripletValue::Empty=>{addressed.insert([relation as i64,0,0,0,0],Default::default());}
@@ -1123,24 +1140,34 @@ impl TripletDenoiser {
             }
             for (tokens,bytes) in addressed{event_owners.push(owner as i64);groups.push(group as i64);values.extend(tokens);aliases.push(bytes.into_iter().collect());}
         }
-        if !mapping.is_empty(){
-            let gold=JointGoldEvents::from_host(event_owners,values,groups,known,mapping.len(),&device);
-            let (nll,count)=prepared.event_nll_with_log_factors_and_roundoff(&gold,&sampling.raw_log_factors(&gold,&aliases));
-            report.probability_clamps+=dre_core::profile::host_readback("triplet_probability_clamps",||
-                count.to_data().try_to_vec_as::<i32>()).map_err(|e|format!("{e:?}"))?[0] as usize;
-            let nll=dre_core::profile::host_readback("triplet_candidate_nll",||
-                nll.to_data().try_to_vec::<f32>()).map_err(|e|format!("{e:?}"))?;
-            for (owner,value) in mapping.into_iter().zip(nll){
-                let (probability,clamped)=probability_with_roundoff((-(value as f64)).exp())?;
-                report.probability_clamps+=usize::from(clamped);chosen[owner].as_mut().unwrap().probability=probability;
-            }
+        if mapping.is_empty(){return Ok(0);}
+        let gold=JointGoldEvents::from_host(event_owners,values,groups,known,mapping.len(),&device);
+        let (nll,count)=self.prepared_decisions().event_nll_with_log_factors_and_roundoff(&gold,&self.raw_log_factors(&gold,&aliases));
+        let mut clamps=dre_core::profile::host_readback("triplet_probability_clamps",||
+            count.to_data().try_to_vec_as::<i32>()).map_err(|e|format!("{e:?}"))?[0] as usize;
+        let nll=dre_core::profile::host_readback("triplet_candidate_nll",||
+            nll.to_data().try_to_vec::<f32>()).map_err(|e|format!("{e:?}"))?;
+        for (owner,value) in mapping.into_iter().zip(nll){
+            let (probability,clamped)=probability_with_roundoff((-(value as f64)).exp())?;
+            clamps+=usize::from(clamped);chosen[owner].as_mut().unwrap().probability=probability;
         }
-        let (relation_log,_)=prepared.conditional_log_marginals(false);
-        let (positive_log,_)=prepared.conditional_branch_token_log_marginals();
-        let span_log=prepared.supplied_positive_span_log_marginals();
-        let bytes=sampling.positive_byte_marginals(&positive_log,span_log.as_ref());
-        state.persist_marginals(round,relation_log.exp(),positive_log.map(|log|log.exp()),bytes,prepared.root_log_posterior(),chosen)?;
-        Ok(report)
+        Ok(clamps)
+    }
+}
+
+impl TripletDenoiser {
+    /// Terminal inference only: compare coherent-positive union mass with EMPTY,
+    /// then decode the exact positive RAW marginal mode if positive wins.
+    /// No final stochastic draw or unused next-round feedback.
+    pub fn finish(&self,round:&TripletRound,context:&SourcePointerContext,state:&mut TripletEpisode)->Result<RoundFeedback,String> {
+        if state.round+1!=TRIPLET_ROUNDS||round.no_relation!=state.no_relation {
+            return Err("terminal round or relation identity mismatch".into());
+        }
+        let decisions=round.without_autodiff();
+        let mut chosen=decisions.exact_terminal_candidates()?;
+        let probability_clamps=decisions.score_candidates(context,&mut chosen)?;
+        state.chosen=chosen;state.round+=1;
+        Ok(RoundFeedback {probability_clamps,..Default::default()})
     }
 }
 

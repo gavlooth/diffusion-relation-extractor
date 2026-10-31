@@ -11,6 +11,8 @@ default = []
 cuda = ["burn/cuda", "dre-core/cuda"]
 # Opt-in ndarray execution for dependent CPU tests, never enabled by production dependencies.
 cpu-oracle = ["burn/ndarray"]
+# Opt-in execution of real CubeCL/LLVM kernels for CPU admission tests.
+cpu-kernel = ["burn/cpu"]
 
 [dependencies]
 burn.workspace = true

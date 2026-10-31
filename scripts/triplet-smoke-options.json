@@ -17,7 +17,7 @@
   "slot_chunk": 2048,
   "validation_per_shard": 2,
   "checked_diagnostics": false,
-  "eval_interval": 25,
+  "eval_interval": 24,
   "checkpoint_minutes": 5.0,
   "checkpoint_steps": 1,
   "seed": 20261015,

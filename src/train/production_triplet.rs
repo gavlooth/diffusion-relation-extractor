@@ -168,7 +168,8 @@ fn unmatched_empty_known(source: &str) -> bool { source == "redocred" }
 struct AssignedEvents {
     positive: RawEvents,
     with_empty: Option<RawEvents>,
-    normalizers: Vec<usize>,
+    positive_normalizers: Vec<usize>,
+    empty_counts: Vec<usize>,
 }
 
 impl AssignedEvents {
@@ -181,12 +182,14 @@ fn assigned_events(documents: &[Document], gold: &[Vec<GoldTriplet>], assignment
     examples: &[ProductionExample], slots: usize, no_relation: usize) -> AssignedEvents {
     let mut positive = RawEvents::default();
     let mut empty_owners = Vec::new();
-    let mut normalizers = Vec::with_capacity(documents.len());
+    let mut positive_normalizers = Vec::with_capacity(documents.len());
+    let mut empty_counts = Vec::with_capacity(documents.len());
     for ((document, gold), assignment) in documents.iter().zip(gold).zip(assignments) {
         let matched = assignment.iter().copied().collect::<BTreeSet<_>>();
         for (target, &query) in gold.iter().zip(assignment) {
             positive.push(document.row * slots + document.queries.start + query, &target.alternatives, false);
         }
+        let first_empty = empty_owners.len();
         if unmatched_empty_known(&examples[document.example].record.source) {
             for query in 0..document.queries.len() {
                 if !matched.contains(&query) {
@@ -194,7 +197,8 @@ fn assigned_events(documents: &[Document], gold: &[Vec<GoldTriplet>], assignment
                 }
             }
         }
-        normalizers.push(gold.len().max(1));
+        positive_normalizers.push(gold.len().max(1));
+        empty_counts.push(empty_owners.len() - first_empty);
     }
     let with_empty = if empty_owners.is_empty() { None } else {
         let mut full = positive.clone();
@@ -203,7 +207,7 @@ fn assigned_events(documents: &[Document], gold: &[Vec<GoldTriplet>], assignment
         }
         Some(full)
     };
-    AssignedEvents { positive, with_empty, normalizers }
+    AssignedEvents { positive, with_empty, positive_normalizers, empty_counts }
 }
 
 fn document_weights(documents: &[Document], known: &[usize], batch: usize, capacity: usize,
@@ -243,18 +247,23 @@ fn weighted_document_nll(round: &dre_relations::triplet_head::TripletRound, even
 
 fn document_event_loss(round: &dre_relations::triplet_head::TripletRound, targets: &AssignedEvents,
     documents: &[Document], logical_documents: usize, pointer_weight: f64, empty_weight: f64) -> Tensor<1> {
-    let weighted = if empty_weight == 1.0 && targets.with_empty.is_some() {
-        weighted_document_nll(round, targets.with_empty.as_ref().expect("exhaustive targets"), pointer_weight)
-    } else {
-        let positive = weighted_document_nll(round, &targets.positive, pointer_weight);
-        if empty_weight == 0.0 { positive } else if let Some(full) = &targets.with_empty {
-            let full = weighted_document_nll(round, full, pointer_weight);
-            positive.clone() + (full - positive) * empty_weight
-        } else { positive }
-    };
-    let [batch, capacity] = weighted.dims();
-    (weighted * document_weights(documents, &targets.normalizers, batch, capacity,
-        logical_documents, &round.hidden.device())).sum()
+    let positive = weighted_document_nll(round, &targets.positive, pointer_weight);
+    let [batch, capacity] = positive.dims();
+    let device = round.hidden.device();
+    let mut weighted = positive.clone() * document_weights(documents, &targets.positive_normalizers,
+        batch, capacity, logical_documents, &device);
+    if empty_weight != 0.0 {
+        if let Some(full) = &targets.with_empty {
+            // Keep the shared-root posterior conditioned on all assigned positives:
+            // NLL(P ∩ E) - NLL(P) = -log Pr(E | P), not a sum of slot marginals.
+            // ReDocRED alone supervises E; average it by its own spare-slot count,
+            // so slot capacity does not multiply EMPTY's weight relative to facts.
+            let conditional = weighted_document_nll(round, full, pointer_weight) - positive;
+            weighted = weighted + conditional * document_weights(documents, &targets.empty_counts,
+                batch, capacity, logical_documents, &device) * empty_weight;
+        }
+    }
+    weighted.sum()
 }
 
 fn training_relation_labels(documents: &[Document], gold: &[Vec<GoldTriplet>],
@@ -550,7 +559,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                 config.train.pointer_loss_weight,config.train.empty_loss_weight)};
         let negative={let _phase=profile::phase("round.negative_loss",||device.clone());
             partial_negative_tuple_loss(&round,&state,&context,&documents,assignment,
-                &events.normalizers,examples,config,plan.slots_per_row(),normalization_documents)};
+                &events.positive_normalizers,examples,config,plan.slots_per_row(),normalization_documents)};
         let coverage={let _phase=profile::phase("round.coverage_loss",||device.clone());
             coverage_loss(&round,&documents,gold,assignment,normalization_documents)}
             *config.train.span_coverage_loss_weight;

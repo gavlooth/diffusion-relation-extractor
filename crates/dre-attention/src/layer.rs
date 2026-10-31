@@ -16,9 +16,6 @@ pub struct LocalAttentionConfig {
     /// Width of each attention head.
     #[config(default = 64)]
     pub head_dim: usize,
-    /// Maximum token distance in either direction.
-    #[config(default = 128)]
-    pub radius: usize,
     /// Model width.
     #[config(default = 512)]
     pub d: usize,
@@ -37,7 +34,6 @@ impl LocalAttentionConfig {
             rotary: RotaryEncodingConfig::new(ROTARY_MAX_TOKENS, self.head_dim).init(device),
             heads: self.heads,
             head_dim: self.head_dim,
-            radius: self.radius,
             d: self.d,
         }
     }
@@ -54,7 +50,6 @@ pub struct LocalAttention {
     rotary: RotaryEncoding,
     heads: usize,
     head_dim: usize,
-    radius: usize,
     d: usize,
 }
 
@@ -76,10 +71,10 @@ impl LocalAttention {
         // See docs/references/precision.md for the measured gate.
         #[cfg(any(test, feature = "cpu-oracle"))]
         let attended = if q.clone().inner().device()==Device::ndarray() {
-            crate::oracle::oracle_windowed_attention(q,k,v,layout,self.radius)
-        } else {crate::kernel::windowed_attention(q,k,v,layout,self.radius)};
+            crate::oracle::oracle_windowed_attention(q,k,v,layout)
+        } else {crate::kernel::windowed_attention(q,k,v,layout)};
         #[cfg(not(any(test, feature = "cpu-oracle")))]
-        let attended = crate::kernel::windowed_attention(q,k,v,layout,self.radius);
+        let attended = crate::kernel::windowed_attention(q,k,v,layout);
         let merged = attended.swap_dims(1, 2).reshape([batch, tokens, self.d]).mask_fill(invalid.clone(),0.0);
         dre_core::project(&self.output, merged, self.mixed).mask_fill(invalid,0.0)
     }
@@ -125,7 +120,7 @@ mod padding_tests {
     #[test]
     fn local_attention_nan_padding_outputs_and_gradients_cpu() {
         let device=Device::ndarray().autodiff();
-        let model=LocalAttentionConfig::new().with_d(4).with_heads(1).with_head_dim(4).with_radius(2).init(&device);
+        let model=LocalAttentionConfig::new().with_d(4).with_heads(1).with_head_dim(4).init(&device);
         let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,1],vec![]],4),&device);
         let run=|dirty:bool| {
             let input=Tensor::<3>::from_data(TensorData::new((0..32).map(|index| {

@@ -95,6 +95,7 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
             "checked_diagnostics":false,"selection":"lowest canonical-record SHA256 per native test shard, before tokenization; no replacements"},
         "timing":timing,"modes":modes,
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
+        "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "policy":{"mode":"whole_triplet_diffusion_ten_rounds","calibration":"not fitted or applied"},
         "bootstrap":{"unit":"canonical record hash clusters preserving repeated row exposures","samples":options.bootstrap_samples,"seed":options.bootstrap_seed,"confidence":0.95,
             "method":"percentile cluster bootstrap; common draws across modes; slice-local resampling"},

@@ -116,11 +116,13 @@ pub struct BundleState {
     pub optimizer_steps: usize,
 }
 
-fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, String> {
+pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<String, String> {
     let mut switches: BTreeMap<String, String> = [
         ("model".to_string(), config.model.clone()),
         ("learned_output_policy".to_string(), config.learned_output_policy.clone()),
         ("circuit_policy".to_string(), crate::config::CIRCUIT_POLICY.to_string()),
+        ("local_attention_policy".into(), crate::config::LOCAL_ATTENTION_POLICY.into()),
+        ("local_attention_radius".into(), dre_attention::LOCAL_ATTENTION_RADIUS.to_string()),
         ("triplet_denoiser".to_string(), serde_json::to_string(&config.denoiser)
             .expect("triplet denoiser configuration serializes")),
         ("query_policy".into(), "max_256_ceil_tokens_over_2_next_power_of_two_v1".into()),
@@ -238,6 +240,9 @@ pub(crate) fn verified_bundle_manifest_for_format(
         if entry.file.is_empty() || !Path::new(&entry.file).components().all(|part| matches!(part,std::path::Component::Normal(_)))
             || !members.insert(entry.file.as_str()) {
             return Err(BundleError::Format(format!("invalid or duplicate bundle member {}",entry.file)));
+        }
+        if entry.sha256.len()!=64 || !entry.sha256.bytes().all(|byte|byte.is_ascii_digit()||(b'a'..=b'f').contains(&byte)) {
+            return Err(BundleError::Format(format!("malformed sha256 for {}",entry.file)));
         }
         let actual = checksum(&dir.join(&entry.file))?;
         if actual != entry.sha256 {

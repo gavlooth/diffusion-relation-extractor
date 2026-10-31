@@ -97,7 +97,7 @@ fn redfm_terminal_link_targets_use_canonical_entities_without_expanding_ratings_
 }
 
 #[test]
-fn shared_span_dual_mode_validation_keeps_proposed_selection_cpu(){
+fn shared_span_native_validation_is_proposed_only_cpu(){
     use crate::extract::ExtractionMode;
     let device=Device::ndarray();device.seed(1613);
     let (mut example,config)=super::super::exp004_tests::example();
@@ -110,18 +110,12 @@ fn shared_span_dual_mode_validation_keeps_proposed_selection_cpu(){
     model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([80.0,-80.0],&device)));
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let report=crate::eval::production_validation::extraction_validation(&model,&config,&[example.clone()],
-        tokenizer,ExtractionMode::ProposedEntities,&device).expect("optional provided diagnostics must not abort proposed selection");
+        tokenizer,&device).expect("native validation evaluates only proposed entities");
     assert_eq!(report["selection_eligible"],true);
     assert_eq!(report["selection_mode"],"proposed_entities");
     assert_eq!(report["counts"],serde_json::json!([0,0,1]));
-    let provided=&report["modes"]["provided_entities"];
-    assert_eq!(provided["documents_evaluated"],0);assert_eq!(provided["documents_skipped"],1);
-    assert_eq!(provided["status"],"failed");assert!(provided["f1"].is_null(),"an empty diagnostic subset has no measured F1");
-    let failure=&provided["failures"][0];
-    assert_eq!(failure["mode"],"provided_entities");assert_eq!(failure["id"],example.record.id);
-    assert_eq!(failure["source"],example.record.source);assert_eq!(failure["language"],example.record.language);
-    assert_eq!(failure["split"],"validation");
-    assert!(failure["error"].as_str().unwrap().contains("provided mention belongs to multiple clusters"));
+    assert_eq!(report["modes"].as_object().unwrap().len(),1);
+    assert!(report["modes"].get("provided_entities").is_none());
     let proposed=&report["modes"]["proposed_entities"];
     assert_eq!(proposed["status"],"complete");assert_eq!(proposed["documents_evaluated"],1);
     assert_eq!(proposed["documents_skipped"],0);assert_eq!(proposed["failures"],serde_json::json!([]));
@@ -129,7 +123,7 @@ fn shared_span_dual_mode_validation_keeps_proposed_selection_cpu(){
     assert_eq!(proposed["refinement"]["slots"],256);
     assert_eq!(proposed["refinement"]["mean_executed_rounds"],10.0);
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
-    let error=crate::eval::production_validation::extraction_validation(&model,&config,&[example],
+    let error=crate::eval::production_validation::extraction_diagnostics(&model,&config,&[example],
         tokenizer,ExtractionMode::ProvidedEntities,&device).unwrap_err();
     assert!(error.contains("selected provided_entities evaluation is incomplete"));
     assert!(error.contains("provided mention belongs to multiple clusters"));
@@ -478,18 +472,209 @@ fn inner_duplicate_features_preserve_values_and_detector_adjoints_without_source
     assert_eq!(outputs[0], outputs[1]);
     assert_eq!(adjoints[0], adjoints[1]);
 }
-#[test]
-fn positives_have_equal_source_normalization_and_partial_unknowns_are_not_empty_cpu(){
+struct DocumentLossFixture {
+    round: dre_relations::triplet_head::TripletRound,
+    documents: Vec<Document>,
+    root_logits: Tensor<3>,
+    root_delta: Tensor<4>,
+    relation_logits: Tensor<3>,
+}
+
+// A real production round with analytically enumerable leaves: endpoint tokens
+// are uniform over two source tokens plus NONE, bytes over offsets zero and one.
+// The two local states emit positives with probability 0.8 and 0.2 respectively.
+fn document_loss_fixture(device:&Device, counts:&[Vec<usize>], coupled:bool)->DocumentLossFixture {
+    device.seed(5099);
+    let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_labels(2).with_circuit_states(2).with_slot_chunk(2).init(device)
+        .map(&mut ZeroParameters);
+    let mut head=head;
+    head.joint_circuit.relation_table=Param::from_tensor(Tensor::from_data(TensorData::new(
+        [0.2f32,0.8,0.8,0.2].map(f32::ln).to_vec(),[2,2]),device));
+    let tokens=counts.iter().map(|row|vec![2;row.len()]).collect::<Vec<_>>();
+    let width=tokens.iter().map(|row|row.iter().sum::<usize>()).max().unwrap();
+    let layout=BatchLayout::new(DocumentLayout::packed(tokens,width),device);
+    let plan=SlotPlan::queries(&layout.host,counts).unwrap();
+    let batch=plan.batch();let slots=plan.slots_per_row();
+    let capacity=counts.iter().map(Vec::len).max().unwrap();
+    let mut documents=Vec::new();
+    for (row,counts) in counts.iter().enumerate() {
+        let mut first=0;
+        for (document,&count) in counts.iter().enumerate() {
+            documents.push(Document{example:documents.len(),row,document,first_token:document*2,queries:first..first+count});
+            first+=count;
+        }
+    }
+    let offsets=[(0,1),(1,2)];
+    let sources=documents.iter().map(|document|SourcePointerDocument{row:document.row,document:document.document,
+        first_token:document.first_token,text:"ab",token_offsets:&offsets}).collect::<Vec<_>>();
+    let source=Tensor::<3>::zeros([batch,width,4],device);
+    let context=SourcePointerContext::new_padded(&plan,source,&sources,head.pointer_head.none.val(),4).unwrap();
+    let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
+    let slot_tensors=plan.tensors(device);
+    let mut round=head.round(&plan,&slot_tensors,&cache,&context,
+        &dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,device),
+        &head.initial_state(&plan,0),None).unwrap();
+    let relation_logits=Tensor::<3>::zeros([batch,slots,2],device).require_grad();
+    let root_logits=Tensor::<3>::from_data(TensorData::new(
+        [0.4f32.ln(),0.6f32.ln()].repeat(batch*capacity),[batch,capacity,2]),device).require_grad();
+    let delta=if coupled {[0.9f32.ln(),0.1f32.ln(),0.1f32.ln(),0.9f32.ln()]}else{[0.0;4]};
+    let root_delta=Tensor::<4>::from_data(TensorData::new(delta.repeat(batch*slots),[batch,slots,2,2]),device).require_grad();
+    let call=head.joint_circuit.call(round.hidden.clone(),relation_logits.clone(),&round.token_logits,
+        &head.joint_circuit.endpoint_tables(&context),&slot_tensors.slot_valid,&round.supplied);
+    round.circuit=call.with_document_root(root_logits.clone(),root_delta.clone()).weighted(&[None,None,None,None,None],0);
+    DocumentLossFixture{round,documents,root_logits,root_delta,relation_logits}
+}
+
+fn document_loss_targets(fixture:&DocumentLossFixture,sources:&[&str],counts:&[usize])->AssignedEvents {
     let (example,_)=super::super::exp004_tests::example();
-    let mut partial=example.clone();partial.record.source="webred".into();
-    let documents=vec![Document{example:0,row:0,document:0,first_token:0,queries:0..3},
-        Document{example:1,row:0,document:1,first_token:2,queries:3..6}];
-    let target=GoldTriplet{label:1,alternatives:vec![alternative([1,0,0,1,1],[0,1,0,1])],evidence:vec![]};
-    let targets=assigned_events(&documents,&[vec![target.clone()],vec![target]],&[vec![1],vec![2]],&[example,partial],6,0);
-    assert_eq!(targets.normalizers,vec![1,1]);assert_eq!(targets.positive.owners,vec![1,5]);
-    let full=targets.with_empty.unwrap();assert_eq!(full.group_count,4);assert_eq!(full.owners,vec![1,5,0,2]);
-    let weights=host(document_weights(&documents,&targets.normalizers,1,2,2,&Device::ndarray()));
-    assert!((weights[0]-0.05).abs()<1e-8);assert_eq!(weights[0],weights[1]);
+    let examples=sources.iter().zip(counts).map(|(&source,&count)|{
+        let mut example=example.clone();example.record.source=source.into();
+        if count==0 {example.record.relations.clear();}
+        example
+    }).collect::<Vec<_>>();
+    let gold=fixture.documents.iter().zip(counts).map(|(document,&count)|{
+        (0..count).map(|index|{
+            let first=document.first_token;let (subject,object)=if index==0 {(first,first+1)}else{(first+1,first)};
+            GoldTriplet{label:1,alternatives:vec![alternative([1,subject,subject,object,object],[0,1,0,1])],evidence:vec![]}
+        }).collect::<Vec<_>>()
+    }).collect::<Vec<_>>();
+    let assignments=counts.iter().map(|&count|(0..count).collect::<Vec<_>>()).collect::<Vec<_>>();
+    assigned_events(&fixture.documents,&gold,&assignments,&examples,fixture.round.hidden.dims()[1],0)
+}
+
+// Independent FP64 enumeration over document and first local states. Remaining
+// local transitions sum to one; raw pointer factors are root-independent here.
+#[allow(clippy::too_many_arguments)]
+fn document_loss_reference(fixture:&DocumentLossFixture,gold:&[usize],empty:&[usize],
+    root:&[f64],delta:&[f64],relation:&[f64],pointer_weight:f64,empty_weight:f64,logical_documents:usize)->f64 {
+    let softmax=|a:f64,b:f64|{let p=1.0/(1.0+(b-a).exp());[p,1.0-p]};
+    let slots=fixture.round.hidden.dims()[1];let capacity=fixture.round.circuit.documents();
+    fixture.documents.iter().zip(gold).zip(empty).map(|((document,&gold),&empty)|{
+        let index=(document.row*capacity+document.document)*2;
+        let prior=softmax(root[index],root[index+1]);
+        let mut positive=0.0;let mut full=0.0;
+        for z in 0..2 {
+            let probability=|query:usize|{
+                let owner=document.row*slots+document.queries.start+query;
+                let state=softmax(delta[owner*4+z*2],delta[owner*4+z*2+1]);
+                let emit=|k:usize|{
+                    let base=if k==0 {[0.2f64,0.8]}else{[0.8,0.2]};
+                    softmax(relation[owner*2]+base[0].ln(),relation[owner*2+1]+base[1].ln())[1]
+                };
+                state[0]*emit(0)+state[1]*emit(1)
+            };
+            let p=(0..gold).map(probability).product::<f64>();
+            positive+=prior[z]*p;
+            full+=prior[z]*p*(gold..gold+empty).map(|q|1.0-probability(q)).product::<f64>();
+        }
+        let positive_nll= -positive.ln()+gold as f64*4.0*(3.0f64.ln()+pointer_weight*2.0f64.ln());
+        let conditional=if empty==0 {0.0}else{empty_weight*(positive/full).ln()/empty as f64};
+        (positive_nll/gold.max(1) as f64+conditional)*ROUND_WEIGHT/logical_documents.max(1) as f64
+    }).sum()
+}
+
+fn reference_gradient(values:&[f64],evaluate:impl Fn(&[f64])->f64)->Vec<f64> {
+    (0..values.len()).map(|index|{
+        let mut plus=values.to_vec();let mut minus=values.to_vec();
+        plus[index]+=1e-5;minus[index]-=1e-5;
+        (evaluate(&plus)-evaluate(&minus))/2e-5
+    }).collect()
+}
+
+#[test]
+fn redocred_empty_rebalance_is_invariant_to_independent_spare_capacity_cpu() {
+    let device=Device::ndarray().autodiff();
+    for spare in [0,1,3,7] {
+        let fixture=document_loss_fixture(&device,&[vec![2+spare]],false);
+        let targets=document_loss_targets(&fixture,&["redocred"],&[2]);
+        for pointer_weight in [0.0,0.25,1.0,2.0] {for empty_weight in [0.0,0.25,1.0,2.0] {
+            let expected=ROUND_WEIGHT*(2.0f64.ln()+4.0*(3.0f64.ln()+pointer_weight*2.0f64.ln())
+                +if spare==0 {0.0}else{empty_weight*2.0f64.ln()});
+            let actual=host(document_event_loss(&fixture.round,&targets,&fixture.documents,1,pointer_weight,empty_weight).inner())[0];
+            assert!((f64::from(actual)-expected).abs()<2e-5,"{spare} spare, pointer {pointer_weight}, EMPTY {empty_weight}: {actual} != {expected}");
+        }}
+        if spare==0 {continue;}
+        let empty_only=document_event_loss(&fixture.round,&targets,&fixture.documents,1,1.0,0.7)
+            -document_event_loss(&fixture.round,&targets,&fixture.documents,1,1.0,0.0);
+        let gradients=empty_only.backward();
+        let relation=host(fixture.relation_logits.grad(&gradients).unwrap());
+        assert!(relation.iter().all(|value|value.is_finite()));
+        assert!(relation[..4].iter().all(|value|value.abs()<2e-6),"independent positives must not acquire an EMPTY adjoint");
+        let total=relation[4..].chunks_exact(2).map(|pair|f64::from(pair[1])).sum::<f64>();
+        // Each state has Bernoulli variance .16, so d[-log(.5)]/d positive-logit=.32.
+        assert!((total-ROUND_WEIGHT*0.7*0.32).abs()<2e-6,"EMPTY aggregate gradient grew with {spare} spare slots: {total}");
+    }
+}
+
+#[test]
+fn redocred_empty_rebalance_uses_coupled_root_conditional_and_adjoints_cpu() {
+    let device=Device::ndarray().autodiff();
+    let fixture=document_loss_fixture(&device,&[vec![3]],true);
+    let targets=document_loss_targets(&fixture,&["redocred"],&[1]);
+    let root=host(fixture.root_logits.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
+    let delta=host(fixture.root_delta.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
+    let relation=host(fixture.relation_logits.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
+    let reference=|root:&[f64],delta:&[f64],relation:&[f64]|document_loss_reference(
+        &fixture,&[1],&[2],root,delta,relation,0.4,0.7,1);
+    let loss=document_event_loss(&fixture.round,&targets,&fixture.documents,1,0.4,0.7);
+    let actual=f64::from(host(loss.clone().inner())[0]);
+    assert!((actual-reference(&root,&delta,&relation)).abs()<2e-5);
+    let p_positive=0.4*0.74+0.6*0.26;
+    let p_full=0.4*0.74*0.26f64.powi(2)+0.6*0.26*0.74f64.powi(2);
+    let conditional= -(p_full/p_positive).ln()/2.0;
+    let independent= -(0.4*0.26+0.6*0.74f64).ln();
+    assert!((conditional-independent).abs()>0.1,"the oracle must distinguish conditional joint EMPTY from marginal slot losses");
+    let positive_only=f64::from(host(document_event_loss(&fixture.round,&targets,&fixture.documents,1,0.4,0.0).inner())[0]);
+    assert!((actual-positive_only-ROUND_WEIGHT*0.7*conditional).abs()<2e-5);
+    let gradients=loss.backward();
+    let expected=[
+        reference_gradient(&root,|values|reference(values,&delta,&relation)),
+        reference_gradient(&delta,|values|reference(&root,values,&relation)),
+        reference_gradient(&relation,|values|reference(&root,&delta,values)),
+    ];
+    let actual=[host(fixture.root_logits.grad(&gradients).unwrap()),
+        host(fixture.root_delta.grad(&gradients).unwrap()),host(fixture.relation_logits.grad(&gradients).unwrap())];
+    assert!(actual[0].iter().any(|value|value.abs()>1e-5),"shared-root posterior must remain attached");
+    for (actual,expected) in actual.iter().zip(expected) {for (&actual,expected) in actual.iter().zip(expected) {
+        assert!(actual.is_finite());assert!((f64::from(actual)-expected).abs()<3e-5,"{actual} != FP64 adjoint {expected}");
+    }}
+}
+
+#[test]
+fn redocred_empty_rebalance_mixed_packed_documents_and_zero_cases_cpu() {
+    let device=Device::ndarray().autodiff();
+    let fixture=document_loss_fixture(&device,&[vec![4,3,2],vec![3,1,0]],true);
+    let gold=[2,1,0,0,1,0];let empty=[2,0,2,0,0,0];
+    let targets=document_loss_targets(&fixture,&["redocred","webred","redocred","redfm","redocred","redocred"],&gold);
+    let root=host(fixture.root_logits.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
+    let delta=host(fixture.root_delta.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
+    let relation=host(fixture.relation_logits.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
+    let reference=|relation:&[f64]|document_loss_reference(&fixture,&gold,&empty,&root,&delta,relation,1.0,0.6,6);
+    let loss=document_event_loss(&fixture.round,&targets,&fixture.documents,6,1.0,0.6);
+    let actual=f64::from(host(loss.clone().inner())[0]);
+    assert!(actual.is_finite());assert!((actual-reference(&relation)).abs()<3e-5,"{actual} != mixed packed FP64 reference");
+    let gradients=loss.backward();
+    let actual=host(fixture.relation_logits.grad(&gradients).unwrap());
+    for (actual,expected) in actual.into_iter().zip(reference_gradient(&relation,reference)) {
+        assert!(actual.is_finite());assert!((f64::from(actual)-expected).abs()<3e-5);
+    }
+    // A standalone zero-positive exhaustive document still learns EMPTY; each
+    // supported partial source has zero loss and no invented spare-slot target.
+    for source in ["redocred","webred","redfm","sredfm","klue"] {
+        let fixture=document_loss_fixture(&device,&[vec![3]],true);
+        let targets=document_loss_targets(&fixture,&[source],&[0]);
+        let loss=document_event_loss(&fixture.round,&targets,&fixture.documents,1,1.0,0.6);
+        let value=host(loss.clone().inner())[0];
+        if source=="redocred" {
+            assert!(value.is_finite()&&value>0.0);
+            let gradients=loss.backward();
+            let values=host(fixture.relation_logits.grad(&gradients).unwrap());
+            assert!(values.iter().all(|value|value.is_finite()));
+            assert!(values.iter().any(|value|value.abs()>1e-5),"zero-positive exhaustive document must learn");
+            assert_eq!(host(document_event_loss(&fixture.round,&targets,&fixture.documents,1,1.0,0.0).inner()),vec![0.0]);
+        } else {assert_eq!(value,0.0,"{source} must not invent EMPTY supervision");}
+    }
 }
 #[test]
 fn relation_gold_selection_alternates_logical_documents_not_physical_rows_cpu(){
@@ -593,7 +778,7 @@ fn shared_root_with_multiple_local_states_has_nonzero_gradient_cpu(){
 
 fn span_prior(device:&Device)->dre_relations::span_prior::SpanPrior{
     dre_relations::span_prior::SpanPriorConfig::new(2).with_source_hidden(4).with_scorer_width(8)
-        .with_width_embedding(3).with_heads(1).with_head_dim(4).with_radius(4)
+        .with_width_embedding(3).with_heads(1).with_head_dim(4)
         .with_feedforward_hidden(8).with_span_chunk(3).init(device)
 }
 fn tiny_model(config:&RelationExtractorConfig,device:&Device)->RelationExtractor{

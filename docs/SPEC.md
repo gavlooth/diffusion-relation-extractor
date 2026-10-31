@@ -23,7 +23,11 @@ checks are listed in the design.
 
 ## Retained source encoder
 
-Tokenizer, embedding, backbone and early/final document-local reads are retained. Component descriptions remain in `references/{tokenizer,ohc,local_attention,relay_attention,lngram,kron_hola,wavelet}.md`. Exact tensor and fixed-source output parity, not architectural resemblance, is required at migration.
+Tokenizer, embedding, backbone schedule, early/final document-local reads and parameter tensors are retained. Every local source-attention path, including hybrid relay-local attention and the H2 span prior, uses `dre_attention::LOCAL_ATTENTION_RADIUS=24`, not a configurable radius: each source query sees at most49 own-document source keys, plus all16 own-document relays at hybrid stages in one softmax. Exact per-query distance and document masks apply in forward and Q/K/V backward, including tile32 halos; physical padding has zero outputs/gradients even when its stored values are nonfinite.
+
+Source/relay projections, eight heads of width64, rotary4096 and mixed-precision boundaries are unchanged. Radius24 deliberately changes pretrained encoder/prior outputs relative to radius128; fixed-source head arithmetic checks do not establish full-model output parity. Legacy radius128 checkpoints must undergo explicit native metadata conversion into preserved copies, with weights, optimizer, RNG, loader and schedule state unchanged. Combined decoder-plus-radius rescoring must be identified as such. No quality, latency or memory gain is asserted without new measurements.
+
+Component descriptions remain in `references/{tokenizer,ohc,local_attention,relay_attention,lngram,kron_hola,wavelet}.md`; historical radius128 measurements are provenance, not current runtime alternatives.
 
 ## Public behavior
 

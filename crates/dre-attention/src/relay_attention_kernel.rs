@@ -3,6 +3,7 @@ use burn::backend::TensorMetadata;
 use burn::cubecl::prelude::*;
 use burn::prelude::Shape;
 use cubecl::frontend::{Array, Tensor as CubeTensorView};
+use crate::LOCAL_ATTENTION_RADIUS;
 
 fn relay_forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _rk: &TensorSpec, _rv: &TensorSpec, _ids: &TensorSpec, _start: &TensorSpec, _end: &TensorSpec, _rows: &TensorSpec, _starts: &TensorSpec, _ends: &TensorSpec) -> (TensorSpec, TensorSpec) {
     (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], q.shape[2], 2]), burn::tensor::DType::F32))
@@ -68,8 +69,8 @@ fn relay_forward_kernel<F: Float, I: Int>(
     let mut maximum = f32::cast_from(0.0_f32);
     let mut total = f32::cast_from(0.0_f32);
     if valid && end >= start {
-        let lo = if query > 128usize { query - 128usize } else { 0usize };
-        let hi = if query + 128usize < tokens { query + 128usize } else { tokens - 1usize };
+        let lo = if query > LOCAL_ATTENTION_RADIUS { query - LOCAL_ATTENTION_RADIUS } else { 0usize };
+        let hi = if query + LOCAL_ATTENTION_RADIUS < tokens { query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize };
         let mut key = lo;
         while key <= hi {
             if I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end {
@@ -142,7 +143,7 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
         let mut correction = f32::cast_from(0.0_f32); let mut d = 0usize; while d < 64usize { correction += f32::cast_from(grad[go + d * grad.stride(3)]) * f32::cast_from(o[row * 64usize + d]); d += 1usize; }
         let mut accum = Array::<f32>::new(64usize); d = 0usize; while d < 64usize { accum[d] = f32::cast_from(0.0_f32); d += 1usize; }
         if end >= start {
-            let lo = if query > 128usize { query - 128usize } else { 0usize }; let hi = if query + 128usize < tokens { query + 128usize } else { tokens - 1usize }; let mut key = lo;
+            let lo = if query > LOCAL_ATTENTION_RADIUS { query - LOCAL_ATTENTION_RADIUS } else { 0usize }; let hi = if query + LOCAL_ATTENTION_RADIUS < tokens { query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize }; let mut key = lo;
             while key <= hi {
                 if I::cast_from(key as u32) >= start && I::cast_from(key as u32) <= end {
                     let kb = b * k.stride(0) + head * k.stride(1) + key * k.stride(2); let vb = b * v.stride(0) + head * v.stride(1) + key * v.stride(2); let mut dot = f32::cast_from(0.0_f32); let mut gv = f32::cast_from(0.0_f32); d = 0usize;

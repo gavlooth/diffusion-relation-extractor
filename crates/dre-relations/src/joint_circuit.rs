@@ -2755,6 +2755,107 @@ impl PreparedCircuit<'_> {
     }
 }
 
+/// Sum scalar log components before rounding away their residuals. An expansion
+/// keeps every error-free addition term until opposing common offsets cancel;
+/// no query × token × state emission tensor is needed on device or host.
+fn terminal_scalar_sum<const N:usize>(terms:[f64;N])->f64 {
+    if terms.iter().any(|value|!value.is_finite()) {return terms.into_iter().sum();}
+    let mut partials=[0.0f64;N];let mut count=0;
+    for mut value in terms {
+        let mut retained=0;
+        for index in 0..count {
+            let mut other=partials[index];
+            if value.abs()<other.abs() {std::mem::swap(&mut value,&mut other);}
+            let high=value+other;
+            let low=other-(high-value);
+            if low!=0.0 {partials[retained]=low;retained+=1;}
+            value=high;
+        }
+        partials[retained]=value;count=retained+1;
+    }
+    partials[..count].iter().copied().sum()
+}
+
+/// Detached host factors for exact terminal decisions. Keep source tables shared
+/// across queries rather than materializing query × token × state emissions.
+pub(crate) struct TerminalLeaf {
+    pub classes: usize,
+    pub rows: usize,
+    pub table: Vec<f64>,
+    pub potential: Vec<f64>,
+    pub evidence: Option<Vec<f64>>,
+    pub maximum: Vec<f64>,
+    pub normalizer: Vec<f64>,
+    pub offset: Vec<f64>,
+}
+pub(crate) struct TerminalFactors {
+    pub queries: usize,
+    pub states: usize,
+    pub initial: Vec<f64>,
+    pub transition: Vec<f64>,
+    pub leaves: [TerminalLeaf; CIRCUIT_FIELDS],
+    pub known: Vec<bool>,
+    pub values: Vec<i32>,
+    pub empty_backward: Vec<f64>,
+}
+impl TerminalFactors {
+    pub fn emission(&self, owner:usize, field:usize, value:usize, state:usize)->f64 {
+        if self.known[owner*5+field] && self.values[owner*5+field] != value as i32 {
+            return f64::NEG_INFINITY;
+        }
+        let leaf=&self.leaves[field];
+        let row=if leaf.rows==1 {0}else{owner/self.queries};
+        let potential=leaf.potential[owner*leaf.classes+value];
+        let table=leaf.table[(row*leaf.classes+value)*self.states+state];
+        if potential==f64::NEG_INFINITY||table==f64::NEG_INFINITY {return f64::NEG_INFINITY;}
+        let evidence=leaf.evidence.as_ref().map_or(0.0,|weights|weights[owner*leaf.classes+value]);
+        terminal_scalar_sum([potential,table,evidence,-leaf.maximum[owner*self.states+state],
+            -leaf.normalizer[owner*self.states+state],-leaf.offset[owner]])
+    }
+}
+impl PreparedSharedRoot {
+    /// Preserve the full shared-root cavity and compensated log coordinates on
+    /// download. This is not a component-MAP approximation or a fresh PC pass.
+    pub(crate) fn terminal_factors(&self)->Result<TerminalFactors,String> {
+        fn host<const D:usize>(value:Tensor<D>)->Result<Vec<f64>,String> {
+            value.to_data().try_to_vec_as::<f32>().map(|v|v.into_iter().map(f64::from).collect())
+                .map_err(|e|format!("{e:?}"))
+        }
+        fn split<const D:usize>(value:LogValue<D>)->Result<Vec<f64>,String> {
+            let mut high=host(value.high)?;let low=host(value.low)?;
+            // Common normalization coordinates have already cancelled in
+            // LogValue; a single final high/low merge needs no expansion.
+            for (high,low) in high.iter_mut().zip(low) {*high+=low;}
+            Ok(high)
+        }
+        let call=&self.root.call;let (batch,queries,states)=call.shape();
+        let branches=self.root.document_logits.dims()[2];
+        let denominator=self.root.slot_values(self.root_scores.clone().logsumexp(2));
+        let undefined=denominator.high.clone().is_finite().bool_not();
+        let initial=((self.rho.clone()+self.cavity.clone().reshape([batch,queries,branches,1]))
+            .logsumexp(2).reshape([batch,queries,states])-denominator.mask_fill(undefined.clone(),0.0))
+            .mask_fill(undefined.expand([batch,queries,states]),f32::NEG_INFINITY);
+        let offsets=call.conditioning_offsets(&self.local.evidence);
+        let mut leaves=Vec::with_capacity(CIRCUIT_FIELDS);
+        for (field,leaf) in call.leaves.iter().enumerate() {
+            let [rows,classes,_]=leaf.table.log_weights.dims();
+            let potential=host(leaf.log_potential.clone())?;
+            let evidence=leaf.evidence_log_weights.as_ref().map(|weights|host(weights.clone())).transpose()?;
+            leaves.push(TerminalLeaf {classes,rows,table:host(leaf.table.log_weights.clone())?,potential,evidence,
+                maximum:host(leaf.normalizer_maximum.clone())?,normalizer:host(leaf.log_normalizer.clone())?,
+                offset:host(offsets[field].clone())?});
+        }
+        Ok(TerminalFactors {queries,states,initial:split(initial)?,
+            // CircuitCall constructs all four edges as clones of the same
+            // contextual homogeneous transition and row normalizer.
+            transition:split(call.transitions[0].clone()-call.transition_normalizers[0].clone())?,
+            leaves:leaves.try_into().ok().expect("five circuit fields"),
+            known:self.local.evidence.known.to_data().try_to_vec_as::<bool>().map_err(|e|format!("{e:?}"))?,
+            values:self.local.evidence.values.to_data().try_to_vec_as::<i32>().map_err(|e|format!("{e:?}"))?,
+            empty_backward:split(self.empty.backward[0].clone())?})
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

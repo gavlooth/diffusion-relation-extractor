@@ -1,5 +1,5 @@
-//! Terminal projection of each slot's first valid final-round M16 draw.
-//! These per-slot choices are not a single joint document sample or best-of-M search.
+//! Terminal projection after the coherent-positive/EMPTY mass decision and,
+//! when positive wins, exact per-slot positive RAW-tuple marginal-mode decoding.
 //!
 //! Exact byte identity, not text equality, determines mentions. Learned links may
 //! group aliases and select duplicate representatives, never change a fact's bytes.
@@ -19,10 +19,10 @@ pub(super) struct FinalFact {
     pub byte_offsets: [usize; 4],
 }
 
-/// Invalid positive draws never become EMPTY or invented spans. EMPTY has no
-/// endpoint record at all; its relation-union probability is accounted upstream.
+/// Undefined-support decisions never become EMPTY or invented spans. EMPTY has
+/// no endpoint record; its marginalized probability is accounted upstream.
 #[derive(Clone, Debug)]
-pub(super) enum FinalDraw { Empty, Invalid, Fact(FinalFact) }
+pub(super) enum FinalDecision { Empty, Invalid, Fact(FinalFact) }
 
 pub(super) struct Inventory {
     pub facts: Vec<FinalFact>,
@@ -31,16 +31,16 @@ pub(super) struct Inventory {
     pub diagnostics: OutputDiagnostics,
 }
 
-pub(super) fn inventory(source: &SourceText, draws: Vec<FinalDraw>, labels: &[String],
+pub(super) fn inventory(source: &SourceText, decisions: Vec<FinalDecision>, labels: &[String],
     allowed: &[usize], no_relation: usize) -> Inventory {
-    let mut diagnostics=OutputDiagnostics {queries:draws.len() as u64,..Default::default()};
-    // The lowest logical query ID wins exact-key ties, independent of physical order.
+    let mut diagnostics=OutputDiagnostics {queries:decisions.len() as u64,..Default::default()};
+    // Preserve the strongest occurrence for later hard-constraint projection.
     let mut unique=BTreeMap::new();
-    for draw in draws {
-        let fact=match draw {
-            FinalDraw::Empty=>{diagnostics.retained_no_relation+=1;continue;},
-            FinalDraw::Invalid=>{diagnostics.boundary_no_answer+=1;continue;},
-            FinalDraw::Fact(fact)=>fact,
+    for decision in decisions {
+        let fact=match decision {
+            FinalDecision::Empty=>{diagnostics.retained_no_relation+=1;continue;},
+            FinalDecision::Invalid=>{diagnostics.boundary_no_answer+=1;continue;},
+            FinalDecision::Fact(fact)=>fact,
         };
         let valid_span=|span:(usize,usize)|ByteSpan::new(span.0,span.1).ok()
             .is_some_and(|span|span.start()<span.end()&&source.check_span(span).is_ok());
@@ -57,7 +57,8 @@ pub(super) fn inventory(source: &SourceText, draws: Vec<FinalDraw>, labels: &[St
             std::collections::btree_map::Entry::Vacant(entry)=>{entry.insert(fact);},
             std::collections::btree_map::Entry::Occupied(mut entry)=>{
                 diagnostics.duplicate_removed+=1;
-                if fact.query<entry.get().query {entry.insert(fact);}
+                if fact.probability>entry.get().probability
+                    ||(fact.probability==entry.get().probability&&fact.query<entry.get().query) {entry.insert(fact);}
             },
         }
     }
@@ -96,7 +97,7 @@ pub(super) fn output(source_id:&str,source:&SourceText,labels:&[String],inventor
         return Err(ExtractError::Output("terminal projection dimensions disagree".into()));
     }
     // Include endpoints of surviving final tuples only; aliases of a discarded
-    // duplicate remain valid final-draw mentions when they share a surviving group.
+    // duplicate remain valid final-decision mentions when they share a surviving group.
     let live:BTreeSet<_>=inventory.endpoints.iter().zip(emitted).filter(|(_,keep)|**keep)
         .flat_map(|(endpoints,_)|endpoints.iter().map(|&mention|groups[mention])).collect();
     let mut members=BTreeMap::<usize,Vec<ByteSpan>>::new();

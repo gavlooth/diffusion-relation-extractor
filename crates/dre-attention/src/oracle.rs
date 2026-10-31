@@ -1,8 +1,9 @@
 use burn::prelude::*;
 use dre_core::BatchLayout;
+use crate::LOCAL_ATTENTION_RADIUS;
 
 /// Streaming Burn tensor-op oracle used for comparison with the CubeCL implementation.
-pub(crate) fn oracle_windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, layout: &BatchLayout, radius: usize) -> Tensor<4> {
+pub(crate) fn oracle_windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>, layout: &BatchLayout) -> Tensor<4> {
     let [batch, heads, tokens, width] = q.dims();
     let mut document_ids = vec![vec![None; tokens]; batch];
     for (b, docs) in layout.host.documents_per_row().iter().enumerate() {
@@ -16,7 +17,7 @@ pub(crate) fn oracle_windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>
     let mut maximum = Tensor::zeros([batch, heads, tokens, 1], &device);
     let mut normalizer = Tensor::zeros([batch, heads, tokens, 1], &device);
     let mut accumulator = Tensor::zeros([batch, heads, tokens, width], &device);
-    for offset in -(radius as isize)..=radius as isize {
+    for offset in -(LOCAL_ATTENTION_RADIUS as isize)..=LOCAL_ATTENTION_RADIUS as isize {
         let query_start = if offset < 0 { (-offset) as usize } else { 0 };
         let query_end = if offset > 0 { tokens.saturating_sub(offset as usize) } else { tokens };
         if query_start >= query_end { continue; }
@@ -36,6 +37,11 @@ pub(crate) fn oracle_windowed_attention(q: Tensor<4>, k: Tensor<4>, v: Tensor<4>
         let valid = Tensor::<3, Bool>::from_data(TensorData::new(valid, [batch, query_end - query_start, 1]), &device)
             .reshape([batch, 1, query_end - query_start, 1])
             .expand([batch, heads, query_end - query_start, 1]);
+        // Select invalid pairs away before arithmetic: NaN * 0 also poisons the adjoint.
+        let invalid = valid.clone().bool_not().expand([batch, heads, query_end - query_start, width]);
+        let q_piece = q_piece.mask_fill(invalid.clone(), 0.0);
+        let k_piece = k_piece.mask_fill(invalid.clone(), 0.0);
+        let v_piece = v_piece.mask_fill(invalid, 0.0);
         let score = (q_piece * k_piece).sum_dim(3) * (1.0f32 / (width as f32).sqrt());
         let old_max = maximum.clone().slice([0..batch, 0..heads, query_start..query_end, 0..1]);
         let old_sum = normalizer.clone().slice([0..batch, 0..heads, query_start..query_end, 0..1]);
@@ -80,8 +86,8 @@ pub(crate) fn burn_source_oracle(
             let mut rows = Vec::with_capacity(length);
             for token in 0..length {
                 let query = q.clone().slice([row..row + 1, 0..heads, start + token..start + token + 1, 0..width]);
-                let lo = token.saturating_sub(128);
-                let hi = (token + 129).min(length);
+                let lo = token.saturating_sub(LOCAL_ATTENTION_RADIUS);
+                let hi = (token + LOCAL_ATTENTION_RADIUS + 1).min(length);
                 let local_k = source_k.clone().slice([0..1, 0..heads, lo..hi, 0..width]);
                 let local_v = source_v.clone().slice([0..1, 0..heads, lo..hi, 0..width]);
                 rows.push(burn::tensor::module::attention(query, Tensor::cat(vec![local_k, global_k.clone()], 2), Tensor::cat(vec![local_v, global_v.clone()], 2), None, None, burn::tensor::ops::AttentionModuleOptions::default()));

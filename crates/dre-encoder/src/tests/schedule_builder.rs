@@ -103,11 +103,4 @@ fn schedule_builder_refusal_stops_initialization() {
         Backbone15Config::new().with_relay_init(dre_ohc::RelayStreamInitConfig::new().with_relay_slots(8)),
     );
     assert_eq!(config.validate().unwrap_err(), EncoderConfigError::RelaySlots(8));
-
-    let config = EncoderConfig::new().with_backbone(
-        Backbone15Config::new().with_relay_attention(
-            dre_attention::LocalGlobalRelayAttentionConfig::new().with_radius(64),
-        ),
-    );
-    assert_eq!(config.validate().unwrap_err(), EncoderConfigError::RelayRadius(64));
 }

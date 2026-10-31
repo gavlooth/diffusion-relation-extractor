@@ -12,6 +12,9 @@ pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 pub const JOINT_WEIGHTING_POLICY:&str="document_positive_joint_empty_conditional_complement_ten_rounds_v2";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_round_logical_slot_sample_channel_v1";
+pub const TERMINAL_DECISION_POLICY:&str="terminal_valid_positive_branch_then_raw_map_v1";
+/// Fixed execution policy, not a runtime window-size option.
+pub const LOCAL_ATTENTION_POLICY:&str="all_local_attention_fixed_radius24_v1";
 
 #[derive(Config,Debug)]
 pub struct TextConfig {
@@ -84,6 +87,7 @@ pub struct RelationExtractorConfig {
     #[config(default = "TRIPLET_MODEL.to_string()")]pub model:String,
     #[config(default = "LEARNED_OUTPUT_POLICY.to_string()")]pub learned_output_policy:String,
     #[config(default = "MIXER_POLICY.to_string()")]pub mixer_policy:String,
+    #[config(default = "dre_attention::LOCAL_ATTENTION_RADIUS")]pub local_attention_radius:usize,
     #[config(default = "crate::schema_domain::SCHEMA_POLICY.to_string()")]pub schema_policy:String,
     #[config(default = "Vec::new()")]pub output_schemas:Vec<crate::schema_domain::OutputSchemaConfig>,
     #[config(default = "None")]pub default_output_schema:Option<String>,
@@ -105,16 +109,22 @@ impl RelationExtractorConfig {
     pub fn ontology(&self)->Result<Ontology,OverlayError>{self.ontology.ontology()}
     pub fn from_bundle_json(text:&str)->Result<Self,String> {
         let value:serde_json::Value=serde_json::from_str(text).map_err(|e|e.to_string())?;
+        Self::from_bundle_value(value)
+    }
+    pub(crate) fn from_bundle_value(value:serde_json::Value)->Result<Self,String> {
         if value.get("model").and_then(serde_json::Value::as_str)!=Some(TRIPLET_MODEL)
             ||value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
             return Err("native loading requires a whole-triplet bundle; historical weights require explicit tensor migration".into());
         }
-        let config:Self=serde_json::from_value(value.clone()).map_err(|e|e.to_string())?;
+        if value.get("local_attention_radius").and_then(serde_json::Value::as_u64)!=Some(dre_attention::LOCAL_ATTENTION_RADIUS as u64) {
+            return Err("native loading requires explicit fixed radius24 identity; radius128 triplet bundles require migrate_triplet_radius24 into a new directory".into());
+        }
+        let config:Self=serde::Deserialize::deserialize(&value).map_err(|e:serde_json::Error|e.to_string())?;
         if serde_json::to_value(&config).map_err(|e|e.to_string())?!=value{return Err("bundle config contains omitted or undeclared fields".into());}
         config.validate().map_err(|e|e.to_string())?;Ok(config)
     }
     pub fn posterior_policy_sha256(&self)->String {
-        dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(self).expect("current config serializes")))
+        dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&(self,TERMINAL_DECISION_POLICY,LOCAL_ATTENTION_POLICY)).expect("current posterior policy serializes")))
     }
     pub fn validate(&self)->Result<(),ConfigError> {
         self.encoder.validate().map_err(|e|ConfigError::Encoder(e.to_string()))?;
@@ -124,6 +134,7 @@ impl RelationExtractorConfig {
         if self.span_prior.source_hidden!=self.denoiser.hidden{return Err(ConfigError::Mismatch{what:"span prior width",expected:self.denoiser.hidden,found:self.span_prior.source_hidden});}
         if self.text.vocab_size!=self.encoder.embedding.vocab_size{return Err(ConfigError::Mismatch{what:"tokenizer vocabulary",expected:self.text.vocab_size,found:self.encoder.embedding.vocab_size});}
         if self.model!=TRIPLET_MODEL||self.learned_output_policy!=LEARNED_OUTPUT_POLICY||self.mixer_policy!=MIXER_POLICY{return Err(ConfigError::Train("unsupported model identity".into()));}
+        if self.local_attention_radius!=dre_attention::LOCAL_ATTENTION_RADIUS{return Err(ConfigError::Train("all local attention requires the fixed radius24 policy".into()));}
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
         if self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
         for (name,weight) in [("pointer",self.train.pointer_loss_weight),("empty",self.train.empty_loss_weight),("evidence",self.train.evidence_loss_weight),

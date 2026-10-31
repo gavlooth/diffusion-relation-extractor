@@ -186,9 +186,13 @@ fn initial_source_reference(head: &TripletDenoiser, plan: &SlotPlan, cache: &Tri
 }
 
 #[test]
-fn conversion_profile_is_source_exact_without_model_allocation_cpu() {
+fn conversion_profile_explicitly_targets_radius24_without_model_allocation_cpu() {
     let base = RelationExtractorConfig::for_tokenizer(TextConfig::new("tokenizer.model".into(), "0".repeat(64), 128), OntologyConfig::synthetic());
     let mut raw = serde_json::to_value(base).unwrap();
+    raw.as_object_mut().unwrap().remove("local_attention_radius");
+    raw["encoder"]["backbone"]["local_attention"]["radius"]=128.into();
+    raw["encoder"]["backbone"]["relay_attention"]["radius"]=128.into();
+    raw["span_prior"]["radius"]=128.into();
     raw["model"] = super::super::triplet_import::V10_MODEL.into();
     raw["learned_output_policy"] = super::super::triplet_import::V10_POLICY.into();
     raw["mention_head"] = raw["span_prior"].clone();
@@ -196,6 +200,8 @@ fn conversion_profile_is_source_exact_without_model_allocation_cpu() {
     raw["denoiser"]["source_queries"] = serde_json::json!({"minimum":64,"density_numerator":10,"density_denominator":29});
     let options = options_for_source(&raw); let converted = config_from_v10(&raw, &options).unwrap();
     assert_eq!(converted.encoder.precision, options.precision);
+    assert_eq!(converted.local_attention_radius,24);
+    assert!(serde_json::to_value(&converted).unwrap()["encoder"]["backbone"]["local_attention"].get("radius").is_none());
     assert_eq!(converted.train.optimizer.learning_rate, options.learning_rate);
     assert_eq!(converted.train.optimizer.warmup_steps, options.warmup_steps);
     assert_eq!(converted.span_prior.max_width as u64, raw["mention_head"]["max_width"].as_u64().unwrap());
@@ -212,7 +218,7 @@ fn tiny_initial_source_arithmetic_matches_current_head_prefix_cpu() {
     let head = TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4).with_graph_hidden(8)
         .with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(&device);
     let prior = dre_relations::span_prior::SpanPriorConfig::new(2).with_source_hidden(4).with_scorer_width(8)
-        .with_width_embedding(3).with_heads(1).with_head_dim(4).with_radius(4).with_feedforward_hidden(8).init(&device);
+        .with_width_embedding(3).with_heads(1).with_head_dim(4).with_feedforward_hidden(8).init(&device);
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[4], 4), &device);
     let early = floats((0..16).map(|value| (value as f32 * 0.17).sin()).collect(), [1, 4, 4], &device);
     let final_ = floats((0..16).map(|value| (value as f32 * 0.13).cos()).collect(), [1, 4, 4], &device);

@@ -100,20 +100,43 @@ pub fn read_resume(dir: &Path) -> Result<ResumeState, BundleError> {
     state.validate().map_err(BundleError::Format)?;
     Ok(state)
 }
-fn commit(temp: &Path, target: &Path) -> Result<(), BundleError> {
+/// Exchange two durable bundle directories without removing either generation.
+pub(crate) fn exchange_bundle_directories(left:&Path,right:&Path)->Result<(),BundleError> {
+    let old=CString::new(left.as_os_str().as_bytes()).map_err(|e|error(left,e))?;
+    let new=CString::new(right.as_os_str().as_bytes()).map_err(|e|error(right,e))?;
+    unsafe extern "C" {
+        fn renameat2(old_dir:i32,old_path:*const std::ffi::c_char,new_dir:i32,new_path:*const std::ffi::c_char,flags:u32)->i32;
+    }
+    if unsafe {renameat2(-100,old.as_ptr(),-100,new.as_ptr(),2)}!=0 {
+        return Err(error(right,std::io::Error::last_os_error()));
+    }
+    for path in [left,right] {
+        let parent=path.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        File::open(parent).and_then(|file|file.sync_all()).map_err(|e|error(parent,e))?;
+    }
+    Ok(())
+}
+pub(crate) fn commit(temp: &Path, target: &Path) -> Result<(), BundleError> {
     if target.exists() {
-        let old = CString::new(temp.as_os_str().as_bytes()).map_err(|e| error(temp, e))?;
-        let new = CString::new(target.as_os_str().as_bytes()).map_err(|e| error(target, e))?;
-        unsafe extern "C" {
-            fn renameat2(old_dir:i32, old_path:*const std::ffi::c_char,
-                new_dir:i32, new_path:*const std::ffi::c_char, flags:u32)->i32;
-        }
-        // Linux AT_FDCWD and RENAME_EXCHANGE: the prior checkpoint stays visible until exchange.
-        let result = unsafe { renameat2(-100, old.as_ptr(), -100, new.as_ptr(), 2) };
-        if result != 0 { return Err(error(target, std::io::Error::last_os_error())); }
+        exchange_bundle_directories(temp,target)?;
         std::fs::remove_dir_all(temp).map_err(|e| error(temp, e))?;
     } else { std::fs::rename(temp, target).map_err(|e| error(target, e))?; }
     File::open(target.parent().expect("bundle parent")).and_then(|file| file.sync_all()).map_err(|e| error(target, e))
+}
+
+/// Publish a new bundle without ever replacing an existing path, including a racing creator.
+pub(crate) fn publish_new_bundle(temp: &Path, target: &Path) -> Result<(), BundleError> {
+    let old=CString::new(temp.as_os_str().as_bytes()).map_err(|e|error(temp,e))?;
+    let new=CString::new(target.as_os_str().as_bytes()).map_err(|e|error(target,e))?;
+    unsafe extern "C" {
+        fn renameat2(old_dir:i32,old_path:*const std::ffi::c_char,new_dir:i32,new_path:*const std::ffi::c_char,flags:u32)->i32;
+    }
+    // RENAME_NOREPLACE is required: ordinary rename can overwrite an empty target directory.
+    if unsafe {renameat2(-100,old.as_ptr(),-100,new.as_ptr(),1)}!=0 {
+        return Err(error(target,std::io::Error::last_os_error()));
+    }
+    let parent=target.parent().filter(|path|!path.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    File::open(parent).and_then(|file|file.sync_all()).map_err(|e|error(parent,e))
 }
 
 pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor,
@@ -132,6 +155,8 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     manifest.files.extend(write_training_state(&temp, optimizer, resume)?);
     manifest.ablation_switches.insert("source_query_formula".into(), "next_power_of_two(max(256,ceil(tokens/2)))".into());
     manifest.ablation_switches.insert("selection_metric".into(), "native_validation_triplet_rated_pair_f1".into());
+    manifest.ablation_switches.insert("terminal_decision_policy".into(), crate::config::TERMINAL_DECISION_POLICY.into());
+    manifest.ablation_switches.insert("selection_local_attention_policy".into(), crate::config::LOCAL_ATTENTION_POLICY.into());
     let path = temp.join(MANIFEST_FILE);
     std::fs::write(&path, serde_json::to_vec_pretty(&manifest).map_err(|e| BundleError::Json(path.clone(), e.to_string()))?)
         .map_err(|e| error(&path, e))?;

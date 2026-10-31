@@ -127,7 +127,7 @@ fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
     let mask_data: Vec<bool> = (0..tokens).flat_map(|query| (0..tokens + documents * 16).map(move |key| {
         let qdoc = query_docs[query];
         if qdoc < 0 { key != 0 }
-        else if key < tokens { key_docs[key] != qdoc || query.abs_diff(key) > 128 }
+        else if key < tokens { key_docs[key] != qdoc || query.abs_diff(key) > crate::LOCAL_ATTENTION_RADIUS }
         else { ((key - tokens) / 16) as i32 != qdoc }
     })).collect();
     let dense_mask = crate::relay::materialized_attention_mask(
@@ -178,7 +178,7 @@ fn relay_cube_matches_burn_and_dense_masked_forward_backward() {
     let (cube, _) = crate::relay_attention_kernel::run_relay_windowed_attention(q.clone(), k.clone(), v.clone(), rk.clone(), rv.clone(), &layout);
     let dense_k = Tensor::cat(vec![k, rk], 2);
     let dense_v = Tensor::cat(vec![v, rv], 2);
-    let mask_data: Vec<bool> = (0..long).flat_map(|query| (0..long + 16).map(move |key| key < long && query.abs_diff(key) > 128)).collect();
+    let mask_data: Vec<bool> = (0..long).flat_map(|query| (0..long + 16).map(move |key| key < long && query.abs_diff(key) > crate::LOCAL_ATTENTION_RADIUS)).collect();
     let mask = crate::relay::materialized_attention_mask(
         Tensor::<4, Bool>::from_data(TensorData::new(mask_data, [1, 1, long, long + 16]), &device),
         [1,1,long,long+16]);

@@ -35,8 +35,6 @@ pub enum EncoderConfigError {
     Width { component: &'static str, width: usize, d_model: usize },
     /// Relay attention has a different number of slots than the corrected architecture.
     RelaySlots(usize),
-    /// Relay attention has a different local radius than the corrected architecture.
-    RelayRadius(usize),
     /// A5 records cannot use the legacy shared A4 operator settings.
     MissingBlockConfigs,
     BlockConfigCount { actual: usize, expected: usize },
@@ -55,7 +53,6 @@ impl fmt::Display for EncoderConfigError {
                 write!(f, "{component} has width {width}, but backbone.d_model is {d_model}")
             }
             EncoderConfigError::RelaySlots(slots) => write!(f, "relay initialization has {slots} slots; exactly 16 are required"),
-            EncoderConfigError::RelayRadius(radius) => write!(f, "relay attention radius is {radius}; exactly 128 is required"),
             Self::MissingBlockConfigs => write!(f, "A5 requires explicit per-block operator configs"),
             Self::BlockConfigCount { actual, expected } => write!(f, "{actual} operator configs; expected {expected}"),
             Self::BlockKind { block, actual, expected } => write!(f, "block {} is {actual:?}; expected {expected:?}", block + 1),
