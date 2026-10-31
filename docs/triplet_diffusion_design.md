@@ -6,13 +6,31 @@ The production extraction head is **whole-triplet diffusion** with the retained 
 
 There is **no pre-decision mention top-K, entity inventory, 32-entity cap, all-ordered-pair expansion, separate relation-only phase, top-eight feedback list, probability-floor evidence formula or SLERP input**. Remasking is removed entirely: no energy head, subset sampler, ranking/comparison forks, warmup, exploration, cosine counts or visible/hidden tuple input. Positive evidence and all-round own-evidence gold likelihood provide the recovery path.
 
-The sections below specify this replacement contract and its required checks. Historical frozen continuation measurements in §1 describe old weights, not the current head. New-head quality, production latency and peak memory are **unmeasured**; only the integrator's executed gates can establish implementation acceptance.
+The sections below specify this replacement contract and its required checks. §1 separates the completed checkpoint168 native54 rescore from historical frozen continuation measurements of old-head weights. Larger-cohort quality, training latency and current peak memory remain **unmeasured**; only executed gates establish implementation acceptance.
 
 The retained source architecture now has one forced local policy: `dre_attention::LOCAL_ATTENTION_RADIUS=24`, used by pure local attention, hybrid relay-local reads and the H2 span prior. A source query has at most49 same-document local keys; hybrid queries additionally normalize over all16 own-document relay keys. Tile32 halo overfetch does not enlarge that support: forward and all Q/K/V adjoints enforce exact per-query distance/document masks. Padding outputs and gradients remain zero with nonfinite physical padding.
 
-Q/K/V/O projections, tensor shapes/IDs, eight heads of width64, rotary4096, mixed-precision boundaries, Kron/HOLA, schedule and tokenizer are unchanged. Radius24 nevertheless changes pretrained encoder/prior outputs: it is not an output-equivalent optimization. Historical radius128 checkpoint bundles require explicit native metadata conversion into preserved copies without resetting weights, optimizer, RNG, loader or training schedule. Rescoring after the terminal-decoder and radius changes is a combined changed-model evaluation; no measured quality or performance gain is claimed here.
+Q/K/V/O projections, tensor shapes/IDs, eight heads of width64, rotary4096, mixed-precision boundaries, Kron/HOLA, schedule and tokenizer are unchanged. Radius24 nevertheless changes pretrained encoder/prior outputs: it is not an output-equivalent optimization. Historical radius128 checkpoint bundles require explicit native metadata conversion into preserved copies without resetting weights, optimizer, RNG, loader or training schedule. The checkpoint168 rescore below combines terminal-decoder and radius changes; it does not isolate their individual effects.
 
 ## 1. Evidence, provenance and measurement semantics
+
+### Checkpoint168: combined exact-terminal and radius24 rescore
+
+The real-GPU proposed-entity rescore completed **54/54 native validation documents, zero skips**, using preserved checkpoint168 weights and the same evaluation cohort. The combined exact-terminal/radius24 change recovered **three additional rated relations**, at the cost of **two additional rated false positives**:
+
+| Checkpoint168 inference policy | TP | FP | FN | Precision | Recall | F1 |
+|---|---:|---:|---:|---:|---:|---:|
+| Previous decoder, radius128 | 28 | 2 | 259 | 93.33% | 9.76% | 17.67% |
+| Exact terminal decoder, radius24 | 31 | 4 | 256 | 88.57% | 10.80% | 19.25% |
+
+This is a same-weight, same-cohort comparison, **not a decoder-only or radius-only causal ablation**. Native scoring covers rated pairs: **9,627 of 9,662 emitted positive slots were unscored**, not false positives. There were 485 retained EMPTY decisions. The precision/F1 values therefore do not establish annotation-complete precision or broader-corpus quality.
+
+With four parallel document streams, end-to-end wall time was **879.2556s**; summed document execution time was **2,960.2816s**. These are different concurrency measurements, not a before/after speed comparison or a training/peak-memory result.
+
+Evidence: `/home/christos/dre-scratch/triplet-runs/exact-output-20261031/checkpoint-168-exact.json`, executed with source commit `fb0e4621`. Model SHA-256 is `9f7aec9615b82011327be53ee3ba52616efe87c6191139c660703a1d3a4f503e`; validation identity is `4e4999aa4fdf1b28681d4b6edea09f40758a1e43e583a6a9993dd653cb27dc68` (native-only evaluation; no checked documents scored).
+
+### Historical forced-continuation experiment
+
 
 The historical baseline source is `5a30a23b781812367a0455308e1bed3064832029`. Its provisional-inventory recommendation is superseded. That baseline's inventory decision removed every source query of a document from the active set; pair refinement subsequently had fixed endpoints. Continuing a source query advanced its round embedding but **did not feed deferred sampled endpoints/relation into the next call** (`diffusion_scheduler.rs:92–127,338–348` in the historical baseline). The experiment below therefore tests later calls with those weights and transitions, not trained continuous-evidence recurrence.
 
@@ -516,9 +534,9 @@ matching and supplied-span preparation remain actual costs, not a free
 consequence of circuit correctness.
 
 The old forced-round measurements in §1 exclude this continuous-evidence
-neural/circuit path. **Current inference/training latency and live/backing/
-reserved peak memory are unmeasured.** The former2×warm-call allowance is not
-a benchmark and is not retained as a performance promise.
+neural/circuit path. The checkpoint168 native54 inference wall time is recorded
+separately in §1; **training latency and current live/backing/reserved peak memory
+remain unmeasured**. The former2×warm-call allowance is not a benchmark or a performance promise.
 
 The DGX limits remain80,000,000,000allocator bytes and27,000,000,000reserve
 bytes. The next exclusive window must reproduce the reported eight-document

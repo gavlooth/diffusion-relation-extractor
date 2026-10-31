@@ -108,7 +108,9 @@ GPU correctness, trained quality, latency and peak memory are separate checks. D
 
 The recommended smoke options are `scripts/triplet-smoke-options.json`, with maximum4documents and a fresh `continuous-9646-20261029` output. This recommendation is not a measured peak/fit guarantee. Production probes also cover cold/warm B4/T512/Q256/K64/M16/Z16 inference/training, longer shapes and2Q-endpoint terminal stress. Allocator/reserve limits remain80,000,000,000/27,000,000,000bytes. Local display-GPU fixtures stay small and serialized.
 
-Current extraction quality, GPU latency and peak memory are **unmeasured**. Frozen reports in `docs/benchmarks/triplet_*.json` describe old-head weights only.
+Preserved checkpoint168 now has a completed **54/54-document native GPU rescore, with no skips**: rated-pair TP/FP/FN improved from **28/2/259 to31/4/256**, F1 from **17.67% to19.25%**, and recall from **9.76% to10.80%**, while precision fell from **93.33% to88.57%**. Weights and cohort were unchanged, but exact terminal decoding and radius24 changed together; this does not isolate either change's effect. Four document streams took **879.256s wall time**.
+
+Of 9,662 emitted positive slots, **9,627 were unscored**, not measured false positives; partial native annotations do not establish annotation-complete precision. Larger-cohort quality, training latency and current peak memory remain unmeasured. See the [checkpoint168 result and provenance](docs/triplet_diffusion_design.md#checkpoint168-combined-exact-terminal-and-radius24-rescore); older frozen `triplet_*.json` reports retain their historical scope.
 
 ## References
 
