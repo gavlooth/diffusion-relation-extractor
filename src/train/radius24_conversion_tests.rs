@@ -134,6 +134,21 @@ fn radius24_conversion_rejects_wrong_model_radius_and_undeclared_fields_without_
 }
 
 #[test]
+fn radius_conversion_keeps_pre_scorer_identity_until_explicit_tensor_migration(){
+    let config=RelationExtractorConfig::for_tokenizer(TextConfig::new("fixture.model".into(),"0".repeat(64),32),OntologyConfig::synthetic());
+    let mut value=historical_config(serde_json::to_value(config).unwrap());
+    value["learned_output_policy"]=super::super::scorer_conversion::SOURCE_OUTPUT_POLICY.into();
+    let train=value["train"].as_object_mut().unwrap();
+    let weight=train.remove("candidate_score_loss_weight").unwrap();train.insert("tuple_ranking_loss_weight".into(),weight.clone());
+    let converted=converted_value(value).unwrap();
+    assert_eq!(converted["learned_output_policy"],super::super::scorer_conversion::SOURCE_OUTPUT_POLICY);
+    assert_eq!(converted["train"]["tuple_ranking_loss_weight"],weight);
+    assert!(converted["train"].get("candidate_score_loss_weight").is_none());
+    assert!(RelationExtractorConfig::from_bundle_value(converted.clone()).is_err());
+    assert!(super::super::scorer_conversion::converted_config(converted).is_ok());
+}
+
+#[test]
 fn radius24_conversion_rejects_malformed_hashes_and_unchecksummed_members_cpu() {
     let root=Root::new();let source=root.0.join("source");std::fs::create_dir(&source).unwrap();
     for name in [CONFIG_FILE,WEIGHTS_FILE,"tokenizer.json"] {std::fs::write(source.join(name),b"fixture").unwrap();}

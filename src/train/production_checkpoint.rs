@@ -155,7 +155,7 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     manifest.files.extend(write_training_state(&temp, optimizer, resume)?);
     manifest.ablation_switches.insert("source_query_formula".into(), "next_power_of_two(max(256,ceil(tokens/2)))".into());
     manifest.ablation_switches.insert("selection_metric".into(), "native_validation_triplet_rated_pair_f1".into());
-    manifest.ablation_switches.insert("terminal_decision_policy".into(), crate::config::TERMINAL_DECISION_POLICY.into());
+    manifest.ablation_switches.insert("candidate_selection_policy".into(), crate::config::CANDIDATE_SELECTION_POLICY.into());
     manifest.ablation_switches.insert("selection_local_attention_policy".into(), crate::config::LOCAL_ATTENTION_POLICY.into());
     let path = temp.join(MANIFEST_FILE);
     std::fs::write(&path, serde_json::to_vec_pretty(&manifest).map_err(|e| BundleError::Json(path.clone(), e.to_string()))?)

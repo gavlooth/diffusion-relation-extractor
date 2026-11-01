@@ -1,5 +1,5 @@
-//! Exact valid-positive/EMPTY branch decision, then the positive RAW-tuple
-//! marginal mode. Latent maxima are used only for certified search bounds.
+//! Exact positive RAW-tuple marginal mode, used only as a final proposal.
+//! EMPTY and proposal selection belong to the shared whole-triplet scorer.
 use super::*;
 use crate::joint_circuit::TerminalFactors;
 use std::collections::{BTreeMap,HashMap,hash_map::DefaultHasher};
@@ -124,69 +124,6 @@ impl Search<'_> {
             self.choices[field].sort_unstable_by(|a,b|b.priority.total_cmp(&a.priority).then(a.raw.cmp(&b.raw)));
         }
     }
-    /// Sum coherent role assignments without enumerating subject × object
-    /// tuples. Raw and token order jointly constrain the sweep's start prefix.
-    fn role_partition(&mut self,start:usize,tree:&mut Vec<f64>) {
-        let end=start+1;let k=self.factors.states;
-        let matrix=&self.factors.transition[self.owner*k*k..(self.owner+1)*k*k];
-        self.after[end].fill(f64::NEG_INFINITY);
-        if let Some(spans)=self.supplied {
-            let starts:BTreeMap<_,_>=self.choices[start].iter().flat_map(|c|c.aliases.iter().map(|a|(a.point,a))).collect();
-            let ends:BTreeMap<_,_>=self.choices[end].iter().flat_map(|c|c.aliases.iter().map(|a|(a.point,a))).collect();
-            for &[ss,se,sb,eb] in spans {
-                let s=starts[&PointerEndpoint {token:ss,byte_offset:sb}];
-                let e=ends[&PointerEndpoint {token:se,byte_offset:eb}];
-                for i in 0..k {self.scratch[i]=self.before[start][i]+s.emission[i];}
-                propagate(&self.scratch,matrix,self.probability.as_deref(),&mut self.work,&mut self.scaled,false);
-                for j in 0..k {self.after[end][j]=add(self.after[end][j],self.work[j]+e.emission[j]);}
-            }
-            return;
-        }
-        let tokens=self.choices[start].iter().chain(&self.choices[end]).flat_map(|c|&c.aliases)
-            .map(|a|a.point.token+1).max().unwrap_or(0);
-        tree.resize((tokens+1)*k,f64::NEG_INFINITY);tree.fill(f64::NEG_INFINITY);
-        let mut first=0;
-        for e in &self.choices[end] {
-            let covered=self.coverage.partition_point(|&(start,_)|start<e.raw);
-            if covered==0 {continue;}
-            // Intersection with ANY covered interval suffices; whitespace
-            // within a larger span remains legal, not contiguous-only.
-            let threshold=e.raw.min(self.coverage[covered-1].1);
-            while first<self.choices[start].len()&&self.choices[start][first].raw<threshold {
-                for alias in &self.choices[start][first].aliases {
-                    let mut index=alias.point.token+1;
-                    while index<=tokens {
-                        for state in 0..k {tree[index*k+state]=add(tree[index*k+state],alias.emission[state]);}
-                        index+=index&index.wrapping_neg();
-                    }
-                }
-                first+=1;
-            }
-            for alias in &e.aliases {
-                self.scratch.fill(f64::NEG_INFINITY);let mut index=alias.point.token+1;
-                while index>0 {
-                    for state in 0..k {self.scratch[state]=add(self.scratch[state],tree[index*k+state]);}
-                    index&=index-1;
-                }
-                for state in 0..k {self.scratch[state]+=self.before[start][state];}
-                propagate(&self.scratch,matrix,self.probability.as_deref(),&mut self.work,&mut self.scaled,false);
-                for j in 0..k {self.after[end][j]=add(self.after[end][j],self.work[j]+alias.emission[j]);}
-            }
-        }
-    }
-    fn positive_partition(&mut self)->f64 {
-        let k=self.factors.states;
-        let matrix=&self.factors.transition[self.owner*k*k..(self.owner+1)*k*k];
-        for state in 0..k {
-            self.after[0][state]=self.before[0][state]+total(self.choices[0].iter().map(|r|r.mass[state]));
-        }
-        propagate(&self.after[0],matrix,self.probability.as_deref(),&mut self.before[1],&mut self.scaled,false);
-        let mut tree=Vec::new();self.role_partition(1,&mut tree);
-        let matrix=&self.factors.transition[self.owner*k*k..(self.owner+1)*k*k];
-        propagate(&self.after[2],matrix,self.probability.as_deref(),&mut self.before[3],&mut self.scaled,false);
-        self.role_partition(3,&mut tree);
-        total(self.after[4].iter().copied())
-    }
     fn allowed(&self,start:&Alias,end:&Alias,start_raw:usize,end_raw:usize)->bool {
         start_raw<end_raw && start.point.token<=end.point.token && self.supplied.is_none_or(|spans|
             spans.contains(&[start.point.token,end.point.token,start.point.byte_offset,end.point.byte_offset]))
@@ -298,11 +235,8 @@ impl TripletRound {
         }}
         points.sort_unstable();points.dedup();points
     }
-    pub(super) fn exact_terminal_candidates(&self)->Result<Vec<Option<TripletCandidate>>,String> {
-        self.terminal_decode_with_branch(&mut |_,_,_|{})
-    }
-    pub(super) fn terminal_decode_with_branch(&self,branch:&mut impl FnMut(usize,f64,f64))->Result<Vec<Option<TripletCandidate>>,String> {
-        let _phase=dre_core::profile::phase("denoiser.terminal_valid_positive_branch_then_raw_map_v1",||self.hidden.device());
+    pub(super) fn exact_positive_candidates(&self)->Result<Vec<Option<TripletCandidate>>,String> {
+        let _phase=dre_core::profile::phase("denoiser.exact_positive_raw_proposal",||self.hidden.device());
         let prepared=self.prepared_decisions();let factors=prepared.terminal_factors()?;
         let [batch,queries,_]=self.hidden.dims();let k=factors.states;
         let mut coverage=BTreeMap::<(usize,usize),Vec<(usize,usize)>>::new();
@@ -326,6 +260,7 @@ impl TripletRound {
         for first in (0..batch*queries).step_by(16) {
             let end=(first+16).min(batch*queries);let points=self.terminal_points(first..end);
             let bytes=self.raw_byte_point_log_probs(&points).to_data().try_to_vec_as::<f32>().map_err(|e|format!("{e:?}"))?;
+            if bytes.iter().any(|value|value.is_nan()||*value==f32::INFINITY){return Err("undefined positive proposal byte probability".into());}
             let mut inventories:Vec<[BTreeMap<usize,Vec<Alias>>;4]>=(first..end).map(|_|std::array::from_fn(|_|BTreeMap::new())).collect();
             for (point,byte) in points.iter().zip(bytes) {
                 let [field,owner,token,offset]=*point;let row=owner/queries;
@@ -337,7 +272,6 @@ impl TripletRound {
                 let owner=first+local;let row=owner/queries;let query=owner%queries;
                 let Some(document)=self.context.slot_documents[row][query]else{continue};
                 let initial=&factors.initial[owner*k..(owner+1)*k];
-                let empty=total((0..k).map(|state|initial[state]+factors.emission(owner,0,self.no_relation,state)+factors.empty_backward[owner*k+state]));
                 let relation=(0..factors.leaves[0].classes).filter(|&r|r!=self.no_relation).map(|r|Choice {raw:r,aliases:Vec::new(),priority:0.0,
                     mass:(0..k).map(|state|factors.emission(owner,0,r,state)).collect()}).collect();
                 let mut roles=inventory.into_iter().map(|map|map.into_iter().map(|(raw,aliases)| {
@@ -352,18 +286,13 @@ impl TripletRound {
                     coverage:coverage.get(&(row,document)).map_or(&[],Vec::as_slice),
                     before:std::array::from_fn(|_|vec![f64::NEG_INFINITY;k]),after:std::array::from_fn(|_|vec![f64::NEG_INFINITY;k]),
                     suffix:std::array::from_fn(|_|vec![0.0;k]),scratch:vec![0.0;k],work:vec![0.0;k],scaled:vec![0.0;k],
-                    probability,selected:[0;5],best:empty,winner:None,subject_memo:HashMap::new()};
+                    probability,selected:[0;5],best:f64::NEG_INFINITY,winner:None,subject_memo:HashMap::new()};
                 search.before[0].copy_from_slice(initial);
-                let positive=search.positive_partition();
-                if positive.is_nan()||empty.is_nan() {return Err("undefined terminal branch posterior".into());}
-                branch(owner,empty,positive);
-                if positive>empty {
-                    search.best=f64::NEG_INFINITY;
-                    search.prepare();search.visit(0);
-                    if search.winner.is_none() {return Err("positive branch has mass but no coherent terminal tuple".into());}
-                }
+                search.prepare();search.visit(0);
+                if search.best.is_nan(){return Err("undefined positive proposal posterior".into());}
                 if !search.best.is_finite() {continue;}
-                let (value,tokens,byte_offsets)=if let Some(indices)=search.winner {
+                let Some(indices)=search.winner else{continue};
+                let (value,tokens,byte_offsets)={
                     let raw:[usize;5]=std::array::from_fn(|f|search.choices[f][indices[f]].raw);
                     let subject=RawSpan {start:raw[1],end:raw[2]};let object=RawSpan {start:raw[3],end:raw[4]};
                     let endpoints=|role:usize,span:RawSpan|self.context.span_endpoints(row,document,span.start,span.end).into_iter().find(|p|
@@ -375,9 +304,9 @@ impl TripletRound {
                     let s=endpoints(0,subject);let o=endpoints(1,object);
                     (TripletValue::Fact {subject,relation:raw[0],object},[s[0].token,s[1].token,o[0].token,o[1].token],
                         [s[0].byte_offset,s[1].byte_offset,o[0].byte_offset,o[1].byte_offset])
-                }else {(TripletValue::Empty,[0;4],[0;4])};
+                };
                 let (probability,_)=probability_with_roundoff(search.best.exp())?;
-                chosen[owner]=Some(TripletCandidate {value,tokens,byte_offsets,probability});
+                chosen[owner]=Some(TripletCandidate {value,tokens,byte_offsets,probability:Some(probability)});
             }
         }
         Ok(chosen)

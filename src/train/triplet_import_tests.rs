@@ -61,7 +61,7 @@ fn triplet_manifest_accounts_for_all_719_live_v10_tensors() {
         assert_eq!(tensor.dtype, "F32");
     }
     let fresh = fresh_parameters(512, 64, 942);
-    assert_eq!(fresh.len(), 40);
+    assert_eq!(fresh.len(), 42);
     for name in fresh.keys().filter(|name| names.contains(name)) {
         assert!(name.starts_with("duplicate_fact_detector."));
         assert_eq!(inventory.tensors.iter().find(|tensor| &tensor.name == name).unwrap().disposition,
@@ -76,6 +76,8 @@ fn triplet_manifest_accounts_for_all_719_live_v10_tensors() {
     assert_eq!(fresh["denoiser.chosen_gate"], (vec![1], false));
     assert_eq!(fresh["denoiser.evidence_output.weight"], (vec![512, 512], true));
     assert_eq!(fresh["denoiser.evidence_output.bias"], (vec![512], true));
+    assert_eq!(fresh["denoiser.scoring_output.weight"], (vec![512, 1], true));
+    assert_eq!(fresh["denoiser.scoring_output.bias"], (vec![1], true));
     assert_eq!(fresh["denoiser.feedback_context_input.weight"], (vec![552, 32], false));
     assert_eq!(fresh["denoiser.feedback_context_output.weight"], (vec![32, 10], true));
     for family in ["relation_strength","token_strength","byte_strength"] {

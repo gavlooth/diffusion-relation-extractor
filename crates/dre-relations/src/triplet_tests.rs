@@ -1,5 +1,5 @@
 use super::*;
-fn fact(start:usize,relation:usize)->TripletCandidate{TripletCandidate{value:TripletValue::Fact{subject:RawSpan{start,end:start+1},relation,object:RawSpan{start:8,end:9}},tokens:[0,0,2,2],byte_offsets:[0,1,0,1],probability:0.4}}
+fn fact(start:usize,relation:usize)->TripletCandidate{TripletCandidate{value:TripletValue::Fact{subject:RawSpan{start,end:start+1},relation,object:RawSpan{start:8,end:9}},tokens:[0,0,2,2],byte_offsets:[0,1,0,1],probability:Some(0.4)}}
 #[test]
 fn continuous_repeats_follow_raw_centers_and_reset_on_change(){
     let mut state=ContinuousSlotEvidence::default();let initial=fact(0,1);
@@ -14,7 +14,7 @@ fn continuous_repeats_follow_raw_centers_and_reset_on_change(){
 #[test]
 fn empty_has_only_a_relation_center_and_no_endpoint_history(){
     let mut state=ContinuousSlotEvidence::default();state.observe(Some(&fact(0,1)),0);
-    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[123;4],byte_offsets:[321;4],probability:1.0};
+    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[123;4],byte_offsets:[321;4],probability:Some(1.0)};
     state.observe(Some(&empty),0);assert_eq!(state.centers[0],Some(FieldCenter::Relation(0)));
     assert!(state.centers[1..].iter().all(Option::is_none));assert_eq!(state.repeats,[1,0,0,0,0,0,0,0,0]);
     state.observe(Some(&empty),0);assert_eq!(state.repeats[0],2);

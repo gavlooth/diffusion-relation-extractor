@@ -65,7 +65,7 @@ pub struct DocumentScore {
     pub round_counts:Vec<[u64;3]>,
     pub refinement:crate::extract::RefinementDiagnostics,
     #[serde(default)]
-    pub(super) proposed_slot_diagnostics:super::slot_diagnostics::SlotDiagnostics,
+    pub(super) proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics,
 }
 fn digest(bytes:&[u8])->String {sha256_hex(&sha256(bytes))}
 pub(super) fn record_digest(example:&ProductionExample)->String {
@@ -294,14 +294,14 @@ pub(super) fn aggregate(documents:&[&DocumentScore],samples:usize,seed:u64,wall_
     let sum_seconds:f64=times.iter().sum();
     let mut refinement=crate::extract::RefinementDiagnostics::default();
     let rounds=aggregate_round_counts(documents.iter().map(|document|(document.round_counts.as_slice(),&document.counts)));
-    let mut slot_diagnostics=super::slot_diagnostics::SlotDiagnostics::default();
+    let mut selected_diagnostics=super::slot_diagnostics::SelectedCandidateDiagnostics::default();
     for document in documents{
         refinement.add(&document.refinement);
-        slot_diagnostics.add(&document.proposed_slot_diagnostics);
+        selected_diagnostics.add(&document.proposed_selected_candidate_diagnostics);
     }
     let report=json!({"documents":documents.len(),"canonical_document_clusters":groups.len(),"counts":total,"metrics":metrics,
         "refinement":refinement.report(),"per_round":round_curve(&rounds),
-        "proposed_slot_diagnostics":slot_diagnostics.report(),
+        "proposed_selected_candidate_diagnostics":selected_diagnostics.report(),
         "latency":{"document_seconds_sum":sum_seconds,"mean_seconds":if times.is_empty(){0.0}else{sum_seconds/times.len() as f64},
             "p50_seconds":percentile(&times,0.5),"p95_seconds":percentile(&times,0.95),
             "mode_wall_seconds":wall_seconds,"tokens_per_wall_second":wall_seconds.map(|s|total.tokens as f64/s),
@@ -392,14 +392,14 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             }).collect()} else {Vec::new()};
             let facts=provided.then(||crate::guidance::record_facts(&example.record));
             let now=Instant::now();
-            let mut extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
+            let extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
                 provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)?;
             let seconds=now.elapsed().as_secs_f64();
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
             Ok(DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
                 record_sha256:record_digest(example),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
                 round_counts:round_counts(example,&extraction,&extractor.config),
-                proposed_slot_diagnostics:super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction,&extractor.config),
+                proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),
                 refinement:extraction.refinement})
         };
         let (documents,failures)=mode_document_map(&pool,&examples,options.threads,mode,&evaluate_document)?;
@@ -413,7 +413,7 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             let relaxed:Vec<_>=documents.iter().map(|d|DocumentScore {
                 id:d.id.clone(),source:d.source.clone(),language:d.language.clone(),record_sha256:d.record_sha256.clone(),
                 counts:d.boundary_variants[name].clone(),seconds:d.seconds,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),
-                round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default(),
+                round_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),
             }).collect();
             let refs:Vec<_>=relaxed.iter().collect();
             boundary_variants.insert(name,aggregate(&refs,options.bootstrap_samples,options.bootstrap_seed,None));
@@ -437,7 +437,7 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
         "evaluator_sha256":evaluator_sha256,
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
-        "terminal_decision_policy":crate::config::TERMINAL_DECISION_POLICY,
+        "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "query_policy":{"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","rounds":10},"cohort":cohort,"modes":modes,
         "provided_inference":{"kind":"same_triplet_rollout_with_hard_supplied_endpoint_evidence","steps":10,"calibration":"not applied"},
@@ -451,7 +451,7 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             "precision_limit":"unscored_positive_slots counts outputs on unknown/unmapped endpoints, NOT false positives; annotation-complete precision is not established",
             "pair_coverage":"unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",
             "error_buckets":"false-negative triples partition: missing decoded span; endpoints in inventory but not selected together by any final tuple; otherwise wrong relation or terminal duplicate/hard projection",
-            "output_counters":"valid-positive mass versus EMPTY, then exact positive tuple marginal mode; exact/learned duplicate and hard repair decisions; no Fact threshold or pair phase",
+            "output_counters":"shared whole-triplet MLP scores over retained alternatives plus EMPTY; legality before candidate-aware duplicate/document constraint selection; reported solver-budget approximation; raw circuit probabilities remain separate",
             "span_recall":"unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every query; provided inputs are diagnostic only",
             "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}}))
 }
@@ -488,7 +488,7 @@ mod tests {
             subject_entity_id:format!("e{s}"),object_entity_id:format!("e{o}"),
             subject_span:spans[s],object_span:spans[o],predicate_id:config.ontology.labels[label].clone(),
             emitted:true,fact_probability:0.9,duplicate_representative:None,hard_constraint_repair:false,
-            raw_score:0.5,distribution:vec![0.1,0.8,0.1],byte_offsets:[0;4],
+            raw_score:0.5,candidate_score:0.0,distribution:vec![0.1,0.8,0.1],byte_offsets:[0;4],
         }).collect();
         let round=RoundReadout{round:1,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|RoundFact{
             query,subject_span:Some(slot.subject_span),object_span:Some(slot.object_span),
@@ -500,7 +500,7 @@ mod tests {
             step_checks:Vec::new(),slots,input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
             average_refinement_steps:1.0,slot_steps:Vec::new(),
             output_diagnostics:OutputDiagnostics{queries:3,..Default::default()},diagnostics:None,
-            refinement:Default::default(),round_readouts:vec![round],terminal_fact_probabilities:Vec::new(),
+            refinement:Default::default(),round_readouts:vec![round],
         };
         (example,extraction,config)
     }
@@ -516,9 +516,9 @@ mod tests {
         assert_eq!(extraction_counts(example,&provided,config),expected);
         let (variants,_)=super::super::boundaries::diagnostics(example,extraction,config);
         for counts in variants.values(){assert_eq!([counts.tp,counts.fp,counts.fn_],expected);}
-        let raw=super::super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction.clone(),config);
-        assert_eq!(raw.raw_counts,expected);
-        assert_eq!(raw.unscored_slots,unscored);
+        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,extraction,config);
+        assert_eq!(selected.selected_counts,expected);
+        assert_eq!(selected.unscored_candidates,unscored);
     }
 
     #[test]
@@ -550,7 +550,7 @@ mod tests {
     fn round_document(id:&str,counts:Counts,round_counts:Vec<[u64;3]>)->DocumentScore{
         DocumentScore{id:id.into(),source:"s".into(),language:"en".into(),record_sha256:id.into(),
             counts,seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts,
-            refinement:Default::default(),proposed_slot_diagnostics:Default::default()}
+            refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default()}
     }
     #[test]
     fn aggregate_rounds_carry_six_calls_through_ten_independent_of_document_order(){
@@ -582,7 +582,7 @@ mod tests {
     #[test]
     fn exp004_absolute_bootstrap_keeps_repeated_document_exposures_together() {
         let a=DocumentScore{id:"a".into(),source:"s".into(),language:"en".into(),record_sha256:"a".into(),
-            counts:Counts{tp:1,..Default::default()},seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default()};
+            counts:Counts{tp:1,..Default::default()},seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default()};
         let b=DocumentScore{id:"b".into(),record_sha256:"b".into(),counts:Counts{fn_:2,..Default::default()},..a.clone()};
         let report=aggregate(&[&a,&a,&b],2000,17,None);
         assert_eq!(report["documents"],3);
@@ -650,7 +650,7 @@ mod tests {
     #[test]
     fn bootstrap_is_document_clustered_reproducible_and_empty_safe() {
         let d=DocumentScore {id:"x".into(),source:"s".into(),language:"en".into(),record_sha256:"h".into(),seconds:2.0,
-            boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:Default::default(),proposed_slot_diagnostics:Default::default(),
+            boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),
             counts:Counts {tp:2,fp:1,fn_:1,span_matched:1,span_gold:4,pair_covered:1,pair_gold:2,tokens:20,..Default::default()}};
         let a=aggregate(&[&d],100,17,Some(2.0));
         assert_eq!(a,aggregate(&[&d],100,17,Some(2.0)));
@@ -690,7 +690,7 @@ mod tests {
             let span=|id:&str|if id=="span_0"||id=="e0"{ByteSpan::new(14,18).unwrap()}else{ByteSpan::new(9,12).unwrap()};
             SlotReport{subject_entity_id:s.into(),object_entity_id:o.into(),subject_span:span(s),object_span:span(o),
                 predicate_id:label.into(),emitted:true,fact_probability:0.9,duplicate_representative:None,hard_constraint_repair:false,
-                raw_score:0.5,distribution:vec![0.5,0.5],byte_offsets:[0;4]}
+                raw_score:0.5,candidate_score:0.0,distribution:vec![0.5,0.5],byte_offsets:[0;4]}
         };
         let mut extraction=Extraction {
             output:ExtractionOutput {source_id:"fixture".into(),source_text_unchanged:true,calibration_status:"missing".into(),
@@ -698,24 +698,27 @@ mod tests {
             step_checks:vec![],slots:vec![slot("span_0","span_1","redfm:R"),slot("span_0","span_1","redfm:R"),
                 slot("span_1","span_0","redfm:R")],input_ids:vec![],mode:ExtractionMode::ProposedEntities,
             average_refinement_steps:0.0,slot_steps:vec![],output_diagnostics:OutputDiagnostics{queries:4,..Default::default()},
-            diagnostics:None,refinement:Default::default(),round_readouts:Vec::new(),terminal_fact_probabilities:vec![0.1,0.5,0.9,0.8],
+            diagnostics:None,refinement:Default::default(),round_readouts:Vec::new(),
         };
         let c=score(&example,&extraction,&config,false);
         assert_eq!((c.tp,c.fp,c.fn_,c.span_matched,c.span_gold,c.pair_covered),(1,0,0,2,3,1));
         assert_eq!((c.emitted_positive_slots,c.unscored_positive_slots),(3,1));
-        let mut raw_extraction=extraction.clone();
-        for slot in &mut raw_extraction.slots{
+        let mut selected_extraction=extraction.clone();
+        for slot in &mut selected_extraction.slots{
             slot.distribution=vec![0.1,0.9];slot.emitted=false;slot.fact_probability=0.0;slot.hard_constraint_repair=true;
         }
-        let unchanged_slots=raw_extraction.slots.clone();let unchanged_output=serde_json::to_value(&raw_extraction.output).unwrap();
-        let raw=super::super::slot_diagnostics::SlotDiagnostics::from_extraction(&example,&mut raw_extraction,&config);
-        assert_eq!(raw.raw_counts,[1,0,0],"selected tuple diagnostics ignore terminal hard rejection and deduplicate aliases");
-        assert_eq!((raw.total_slots,raw.eligible_slots,raw.raw_kept_slots,raw.unscored_slots),(4,3,3,1));
-        assert_eq!(raw.report()["complete_tuple_probability"]["fraction_above_0_5"],0.5);
-        assert_eq!(raw_extraction.slots,unchanged_slots);assert_eq!(serde_json::to_value(&raw_extraction.output).unwrap(),unchanged_output);
-        raw_extraction.slots[0].distribution=vec![0.9,0.1];raw_extraction.slots[1].distribution=vec![0.9,0.1];
-        let raw=super::super::slot_diagnostics::SlotDiagnostics::from_extraction(&example,&mut raw_extraction,&config);
-        assert_eq!(raw.raw_counts,[1,0,0],"marginal argmax cannot replace the selected joint tuple label");
+        let unchanged_slots=selected_extraction.slots.clone();let unchanged_output=serde_json::to_value(&selected_extraction.output).unwrap();
+        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(&example,&selected_extraction,&config);
+        assert_eq!(selected.selected_counts,[0,0,1],"rejected candidates do not count as selected predictions");
+        assert_eq!((selected.total_queries,selected.selected_candidates,selected.unscored_candidates),(4,0,0));
+        assert_eq!(selected.report()["selected_complete_tuple_probability"]["count"],0);
+        assert_eq!(selected_extraction.slots,unchanged_slots);assert_eq!(serde_json::to_value(&selected_extraction.output).unwrap(),unchanged_output);
+        selected_extraction.slots[0].emitted=true;selected_extraction.slots[0].fact_probability=0.25;
+        selected_extraction.slots[0].distribution=vec![0.9,0.1];
+        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(&example,&selected_extraction,&config);
+        assert_eq!(selected.selected_counts,[1,0,0],"marginal argmax cannot replace the selected tuple label");
+        assert_eq!((selected.total_queries,selected.selected_candidates,selected.unscored_candidates),(4,1,0));
+        assert_eq!(selected.fact_probabilities,vec![0.25],"probability diagnostics contain only the actual selected candidate");
         extraction.round_readouts=(1..=10).map(|round|crate::extract::RoundReadout{round,
             facts:extraction.slots.iter().map(|slot|crate::extract::RoundFact{query:0,subject_span:Some(slot.subject_span),
                 object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted}).collect(),mentions:Vec::new()}).collect();

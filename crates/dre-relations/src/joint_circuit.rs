@@ -1670,6 +1670,25 @@ impl PreparedSharedRoot {
         self.joint_event_nll_with_log_factors_and_roundoff(gold,log_factors).0
     }
 
+    /// Per-event replacement log ratios conditional on each shared document root.
+    /// Repeated owners are allowed: these are independent assignment options,
+    /// not simultaneous events. Combine at most one selected group per owner.
+    /// Together with `root_log_posterior`, their summed log ratios recover the
+    /// exact coupled document event objective without rebuilding trial graphs.
+    pub fn event_root_log_ratios(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->Tensor<2>{
+        let (batch,queries,states)=self.root.call.shape();
+        let branches=self.root.document_logits.dims()[2];let device=self.root.call.initial.device();
+        if gold.groups==0{return Tensor::zeros([0,branches],&device);}
+        let owner=int(gold.host_owner.iter().map(|&owner|owner as i32).collect(),[gold.groups],&device);
+        let events=self.event_messages(gold,log_factors);
+        let mass=(self.rho.clone().reshape([batch*queries,branches,states]).select(0,owner.clone())
+            +events.reshape([gold.groups,1,states])).logsumexp(2).reshape([gold.groups,branches]);
+        let denominator=self.slot_mass.clone().reshape([batch*queries,branches]).select(0,owner);
+        let impossible=denominator.high.clone().equal_elem(f32::NEG_INFINITY);
+        (mass.mask_fill(impossible.clone(),0.0)-denominator.mask_fill(impossible.clone(),0.0))
+            .value().mask_fill(impossible,f32::NEG_INFINITY)
+    }
+
     /// Document NLL reusing local messages, root normalization and cavities.
     pub fn joint_event_nll_with_log_factors_and_roundoff(&self,gold:&JointGoldEvents,
         log_factors:&Tensor<1>)->(Tensor<2>,Tensor<1,Int>) {
@@ -2776,7 +2795,7 @@ fn terminal_scalar_sum<const N:usize>(terms:[f64;N])->f64 {
     partials[..count].iter().copied().sum()
 }
 
-/// Detached host factors for exact terminal decisions. Keep source tables shared
+/// Detached host factors for exact positive-mode proposals. Keep source tables shared
 /// across queries rather than materializing query × token × state emissions.
 pub(crate) struct TerminalLeaf {
     pub classes: usize,
@@ -2796,7 +2815,6 @@ pub(crate) struct TerminalFactors {
     pub leaves: [TerminalLeaf; CIRCUIT_FIELDS],
     pub known: Vec<bool>,
     pub values: Vec<i32>,
-    pub empty_backward: Vec<f64>,
 }
 impl TerminalFactors {
     pub fn emission(&self, owner:usize, field:usize, value:usize, state:usize)->f64 {
@@ -2851,8 +2869,7 @@ impl PreparedSharedRoot {
             transition:split(call.transitions[0].clone()-call.transition_normalizers[0].clone())?,
             leaves:leaves.try_into().ok().expect("five circuit fields"),
             known:self.local.evidence.known.to_data().try_to_vec_as::<bool>().map_err(|e|format!("{e:?}"))?,
-            values:self.local.evidence.values.to_data().try_to_vec_as::<i32>().map_err(|e|format!("{e:?}"))?,
-            empty_backward:split(self.empty.backward[0].clone())?})
+            values:self.local.evidence.values.to_data().try_to_vec_as::<i32>().map_err(|e|format!("{e:?}"))?})
     }
 }
 
@@ -4743,6 +4760,61 @@ mod tests {
             let empty=JointGoldEvents::from_host(Vec::new(),Vec::new(),Vec::new(),Vec::new(),0,&device);
             assert_eq!(host(&prepared.joint_event_nll(&empty)),vec![0.0]);
             assert!(host(&prepared.event_nll(&empty)).is_empty());
+        }
+
+        #[test]
+        fn shared_root_cached_event_ratios_recover_coupled_positive_empty_values_and_gradients_cpu(){
+            let device=Device::ndarray().autodiff();
+            for split_empty in [false,true]{
+                let mut values=Vec::new();let mut derivatives=Vec::new();
+                for cached in [false,true]{
+                    let model=make_model(&parameters(),&device);let (call,_,_)=two_slots(&model,&device);
+                    let weights=root_weights(&device);
+                    let pi=tensor(&PI,[1,1,3],&device);let delta=tensor(&DELTA,[1,2,3,2],&device);
+                    let root=if split_empty{call.with_document_root(pi.clone(),delta.clone()).weighted(&weights,0)}
+                        else{call.weighted(&weights).with_document_root(pi.clone(),delta.clone())};
+                    let prepared=root.prepared(&CircuitEvidence::empty(1,2,&device));
+                    let gold=JointGoldEvents::from_host(vec![0,0,1],
+                        [GOLD[0],GOLD[1],[0;5]].concat().into_iter().map(|value|value as i64).collect(),
+                        vec![0,0,1],[vec![true;5],vec![true,false,false,false,false]].concat(),2,&device);
+                    let factors=tensor(&[0.7f64.ln(),0.8f64.ln(),0.0],[3],&device);
+                    let nll=if cached{
+                        let ratios=prepared.event_root_log_ratios(&gold,&factors);
+                        LogValue::from_tensor(prepared.root_log_posterior()+ratios.sum_dim(0).reshape([1,1,3]))
+                            .logsumexp(2).value().neg().reshape([1,1])
+                    }else{prepared.joint_event_nll_with_log_factors(&gold,&factors)};
+                    values.push(host(&nll));let gradients=nll.sum().backward();
+                    derivatives.push(vec![
+                        host(&model.relation_table.val().grad(&gradients).unwrap()),
+                        host(&model.transition_logits.val().grad(&gradients).unwrap()),
+                        host(&pi.grad(&gradients).unwrap()),host(&delta.grad(&gradients).unwrap()),
+                    ]);
+                }
+                close(values[0][0],values[1][0],3e-5);
+                for (reference,actual) in derivatives[0].iter().zip(&derivatives[1]){
+                    for (&reference,&actual) in reference.iter().zip(actual){close(actual,reference,2e-4);}
+                }
+            }
+        }
+
+        #[test]
+        fn shared_root_cached_event_ratios_allow_repeated_owner_assignment_options_cpu(){
+            let device=Device::ndarray().autodiff();
+            let model=make_model(&parameters(),&device);let (call,_,_)=two_slots(&model,&device);
+            let root=call.weighted(&root_weights(&device)).with_document_root(
+                tensor(&PI,[1,1,3],&device),tensor(&DELTA,[1,2,3,2],&device));
+            let prepared=root.prepared(&CircuitEvidence::empty(1,2,&device));
+            let gold=JointGoldEvents::from_host(vec![0,0,0],
+                [GOLD[0],GOLD[1],GOLD[0]].concat().into_iter().map(|value|value as i64).collect(),
+                vec![0,1,2],vec![true;15],3,&device);
+            let ratios=prepared.event_root_log_ratios(&gold,&Tensor::zeros([3],&device));
+            let probabilities=LogValue::from_tensor(prepared.root_log_posterior().reshape([1,3])+ratios.clone())
+                .logsumexp(1).value().neg().reshape([3]);
+            let expected=host(&prepared.event_nll(&gold));let actual=host(&probabilities);
+            for (&expected,&actual) in expected.iter().zip(&actual){close(actual,expected,3e-5);}
+            let ratios=host(&ratios);assert_eq!(&ratios[..3],&ratios[6..]);
+            let empty=JointGoldEvents::from_host(Vec::new(),Vec::new(),Vec::new(),Vec::new(),0,&device);
+            assert_eq!(prepared.event_root_log_ratios(&empty,&Tensor::zeros([0],&device)).dims(),[0,3]);
         }
     }
 }

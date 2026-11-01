@@ -58,7 +58,7 @@ pub(crate) fn remove_radius128_encoder_fields(encoder: &mut Value) -> Result<(),
     }
     Ok(())
 }
-fn converted_config(mut value: Value) -> Result<RelationExtractorConfig, BundleError> {
+fn converted_value(mut value: Value) -> Result<Value, BundleError> {
     if value.get("local_attention_radius").is_some() {
         return Err(format("source already declares a fixed attention policy; only original radius128 triplet bundles may convert"));
     }
@@ -70,12 +70,23 @@ fn converted_config(mut value: Value) -> Result<RelationExtractorConfig, BundleE
         return Err(format("source span prior radius must be exactly 128"));
     }
     value["local_attention_radius"] = dre_attention::LOCAL_ATTENTION_RADIUS.into();
-    RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)
+    Ok(value)
 }
-struct Staging(PathBuf);
+// Offline validation may inspect the pre-scorer identity, but must never write
+// upgraded scorer metadata without the corresponding tensor migration.
+fn config_for_validation(value:Value)->Result<RelationExtractorConfig,BundleError>{
+    if value["learned_output_policy"]==super::scorer_conversion::SOURCE_OUTPUT_POLICY {
+        super::scorer_conversion::converted_config(value)
+    }else{RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)}
+}
+#[cfg(test)]
+fn converted_config(value:Value)->Result<RelationExtractorConfig,BundleError>{
+    config_for_validation(converted_value(value)?)
+}
+pub(crate) struct Staging(pub(crate) PathBuf);
 impl Drop for Staging { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
 impl Staging {
-    fn new(parent:&Path)->Result<Self,BundleError> {
+    pub(crate) fn new(parent:&Path)->Result<Self,BundleError> {
         loop {
             let path=parent.join(format!(".radius24-{}-{}.tmp",std::process::id(),burn::module::ParamId::new().val()));
             match std::fs::create_dir(&path) {
@@ -85,7 +96,7 @@ impl Staging {
             }
         }
     }
-    fn sync(&self)->Result<(),BundleError> {
+    pub(crate) fn sync(&self)->Result<(),BundleError> {
         for entry in std::fs::read_dir(&self.0).map_err(|e|io(&self.0,e))? {
             let path=entry.map_err(|e|io(&self.0,e))?.path();
             OpenOptions::new().read(true).open(&path).and_then(|file|file.sync_all()).map_err(|e|io(&path,e))?;
@@ -93,9 +104,10 @@ impl Staging {
         File::open(&self.0).and_then(|file|file.sync_all()).map_err(|e|io(&self.0,e))
     }
 }
-fn validate_source_policies(original:&BundleManifest,config:&RelationExtractorConfig)->Result<(),BundleError> {
+fn validate_source_policies(original:&BundleManifest,config:&RelationExtractorConfig,output_policy:&str)->Result<(),BundleError> {
     if original.phase!=2||original.relation_prior!="uniform" {return Err(format("expected original phase2 triplet source"));}
     for (key,expected) in ablation_switches(config) {
+        let expected=if key=="learned_output_policy"{output_policy.to_owned()}else{expected};
         if matches!(key.as_str(),"local_attention_policy"|"local_attention_radius") {
             if original.ablation_switches.contains_key(&key){return Err(format("unexpected source fixed attention identity"));}
         } else if original.ablation_switches.get(&key)!=Some(&expected) {
@@ -110,7 +122,7 @@ fn validate_source_policies(original:&BundleManifest,config:&RelationExtractorCo
 
 /// Destructive cutover boundaries require a closed, self-contained training bundle.
 /// Native readers may tolerate unrelated diagnostic sidecars; exchange/restore must not.
-fn verified_closed_bundle(dir:&Path)->Result<BundleManifest,BundleError> {
+pub(crate) fn verified_closed_bundle(dir:&Path)->Result<BundleManifest,BundleError> {
     if !dir.symlink_metadata().map_err(|e|io(dir,e))?.is_dir() {
         return Err(format("bundle must be a real directory, not a symlink"));
     }
@@ -156,8 +168,10 @@ pub fn migrate_triplet_radius24(source: &Path, target: &Path) -> Result<BundleMa
     let config_path=source.join(CONFIG_FILE);
     let value:Value=serde_json::from_slice(&std::fs::read(&config_path).map_err(|e|io(&config_path,e))?)
         .map_err(|e|BundleError::Json(config_path,e.to_string()))?;
-    let config=converted_config(value)?;
-    validate_source_policies(&original,&config)?;
+    let value=converted_value(value)?;
+    let output_policy=value["learned_output_policy"].as_str().ok_or_else(||format("source output policy must be declared"))?;
+    let config=config_for_validation(value.clone())?;
+    validate_source_policies(&original,&config,output_policy)?;
     load_bundle_tokenizer(source,&config,&original)?;
     let resume=read_resume(source)?;
     if resume.next_step!=original.optimizer_steps { return Err(format("source resume/manifest clocks differ")); }
@@ -170,7 +184,7 @@ pub fn migrate_triplet_radius24(source: &Path, target: &Path) -> Result<BundleMa
         if checksum(&to)?!=entry.sha256 { return Err(format(format!("source changed while copying {}",entry.file))); }
     }
     let config_path=staging.0.join(CONFIG_FILE);
-    std::fs::write(&config_path,serde_json::to_vec_pretty(&config).map_err(|e|format(e.to_string()))?)
+    std::fs::write(&config_path,serde_json::to_vec_pretty(&value).map_err(|e|format(e.to_string()))?)
         .map_err(|e|io(&config_path,e))?;
     let conversion=Radius24Conversion { format:CONVERSION_FORMAT.into(),source_manifest_sha256:source_manifest_sha256.clone(),
         source_files:original.files.clone(),source_radius:128,target_radius:dre_attention::LOCAL_ATTENTION_RADIUS,
@@ -205,8 +219,11 @@ pub fn activate_radius24_bundle(converted:&Path, latest:&Path, backup:&Path)->Re
     let manifest=verified_closed_bundle(converted)?;
     let path=converted.join(CONFIG_FILE);
     let text=std::fs::read_to_string(&path).map_err(|e|io(&path,e))?;
-    let config=RelationExtractorConfig::from_bundle_json(&text).map_err(BundleError::Config)?;
+    let value:Value=serde_json::from_str(&text).map_err(|e|io(&path,e))?;
+    let output_policy=value["learned_output_policy"].as_str().ok_or_else(||format("converted output policy must be declared"))?;
+    let config=config_for_validation(value.clone())?;
     for (key,expected) in ablation_switches(&config) {
+        let expected=if key=="learned_output_policy"{output_policy.to_owned()}else{expected};
         if manifest.ablation_switches.get(&key)!=Some(&expected) { return Err(format("converted policy differs")); }
     }
     if !manifest.files.iter().any(|entry|entry.file==CONVERSION_FILE) {
@@ -258,16 +275,21 @@ pub fn restore_radius128_backup(backup:&Path,latest:&Path,preserve:&Path)->Resul
     let path=backup.join(CONFIG_FILE);
     let source_config:Value=serde_json::from_slice(&std::fs::read(&path).map_err(|e|io(&path,e))?)
         .map_err(|e|BundleError::Json(path,e.to_string()))?;
-    let target_config=converted_config(source_config)?;
-    validate_source_policies(&original,&target_config)?;
+    let converted=converted_value(source_config)?;
+    let output_policy=converted["learned_output_policy"].as_str().ok_or_else(||format("backup output policy must be declared"))?;
+    let target_config=config_for_validation(converted.clone())?;
+    validate_source_policies(&original,&target_config,output_policy)?;
     load_bundle_tokenizer(backup,&target_config,&original)?;
     if read_resume(backup)?.next_step!=original.optimizer_steps{return Err(format("rollback backup clocks differ"));}
     let current=verified_closed_bundle(latest)?;
     let current_hash=checksum(&latest.join(MANIFEST_FILE))?;
     let path=latest.join(CONFIG_FILE);
-    let config=RelationExtractorConfig::from_bundle_json(&std::fs::read_to_string(&path).map_err(|e|io(&path,e))?)
-        .map_err(BundleError::Config)?;
+    let value:Value=serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e|io(&path,e))?)
+        .map_err(|e|io(&path,e))?;
+    let output_policy=value["learned_output_policy"].as_str().ok_or_else(||format("current output policy must be declared"))?;
+    let config=config_for_validation(value.clone())?;
     for (key,expected) in ablation_switches(&config) {
+        let expected=if key=="learned_output_policy"{output_policy.to_owned()}else{expected};
         if current.ablation_switches.get(&key)!=Some(&expected){return Err(format("current rollback bundle is not fixed24"));}
     }
     let staging=Staging::new(parent)?;

@@ -73,7 +73,8 @@ cuda = ["burn/cuda", "dre-core/cuda", "dre-encoder/cuda", "dre-relations/cuda"]
 gpu-drop-bench-large-channel = ["cubecl-common/large-channel"]
 
 [dependencies]
-burn.workspace = true
+# Explicit CPU backend for one-time checkpoint schema inspection; migration never initializes a GPU.
+burn = { workspace = true, features = ["ndarray"] }
 dre-core.workspace = true
 dre-text.workspace = true
 dre-attention.workspace = true

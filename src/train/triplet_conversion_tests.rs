@@ -328,7 +328,7 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     assert!(first_feedback.invalid_draws < first_feedback.total_draws);
     assert_eq!(episode.round, 1);
     assert!(episode.chosen.iter().flatten().all(|candidate|
-        candidate.probability.is_finite() && (0.0..=1.0).contains(&candidate.probability)));
+        candidate.probability.is_some_and(|probability|probability.is_finite() && (0.0..=1.0).contains(&probability))));
     let feedback_round = model.denoiser.round(&new_plan, &slots, &cache, &context, &domains, &episode, None)
         .expect("real imported checkpoint must consume full continuous feedback");
     assert!(feedback_round.hidden.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|value| value.is_finite()));

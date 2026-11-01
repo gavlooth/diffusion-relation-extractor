@@ -182,14 +182,9 @@ fn batched_matching_costs_equal_per_candidate_reference_cpu() {
     for (&actual, &expected) in actual.iter().zip(&expected) {
         assert!((actual - expected).abs() < 2e-5, "{actual} != {expected}");
     }
-    let costs = expected.chunks_exact(2)
-        .map(|row| row.iter().map(|&value| f64::from(value)).collect::<Vec<_>>()).collect::<Vec<_>>();
-    assert_eq!(matching(&round, &[document.clone()], &[targets.clone()], 2).unwrap(), vec![match_complete_costs(&costs).unwrap()]);
-    // Empty documents must consume no packed cost rows, including before and
-    // after a nonempty one. The host assignment ordering stays document-local.
-    assert_eq!(matching(&round, &[document.clone(), document.clone(), document],
-        &[vec![], targets, vec![]], 2).unwrap(),
-        vec![vec![], match_complete_costs(&costs).unwrap(), vec![]]);
+    // Marginal event costs are proposal information, not the final shared-scorer
+    // assignment objective. The coupled host identity is exercised below.
+    assert_eq!(actual.len(), targets.len() * document.queries.len());
 }
 
 #[test]
@@ -243,70 +238,62 @@ fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
 }
 
 #[test]
-fn batched_tuple_ranking_matches_per_document_values_and_all_parameter_adjoints_cpu() {
-    use burn::tensor::activation::softplus;
-    struct Collect<'a> { gradients: &'a GradientsParams, values: Vec<Option<Vec<f32>>> }
-    impl ModuleVisitor for Collect<'_> {
-        fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
-            self.values.push(self.gradients.get::<D>(param.id).map(host));
-        }
-    }
+fn shared_scorer_known_labels_match_host_primary_loss_and_train_reused_mlp_cpu() {
     let device = Device::ndarray().autodiff();
-    let mut outputs = Vec::new();
-    let mut adjoints = Vec::new();
-    for previous in [true, false] {
-        let (head, plan, layout, context) = fixture(&device, 2);
-        let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
-        let round = head.round(&plan, &plan.tensors(&device), &cache, &context,
-            &dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device),
-            &head.initial_state(&plan, 0), None).unwrap();
-        let document = |first, last| Document {
-            example: 0, row: 0, document: 0, first_token: 0, queries: first..last,
-        };
-        let documents = [document(0, 1), document(0, 0), document(1, 2)];
-        let target = |subject, object| GoldTriplet { label: 1,
-            alternatives: raw_alternatives(&context, subject, object, 1), evidence: vec![] };
-        let gold = [vec![target((0, 1), (1, 2))], vec![], vec![target((1, 2), (0, 1))]];
-        let assignments = [vec![0], vec![], vec![0]];
-        let loss = if previous {
-            let mut loss = Tensor::zeros([1], &device);
-            for ((document, targets), queries) in documents.iter().zip(&gold).zip(&assignments) {
-                if targets.is_empty() { continue; }
-                let mut positive = RawEvents::default();
-                let mut empty = RawEvents::default();
-                for (target, &query) in targets.iter().zip(queries) {
-                    let owner = document.row * 2 + document.queries.start + query;
-                    positive.push(owner, &target.alternatives, false);
-                    empty.push(owner, &[RawAlternative { tokens: [0; 5], bytes: [0; 4] }], true);
-                }
-                let positive_nll = round.raw_event_nll(&positive.tensors(&device), &positive.bytes);
-                let empty_nll = round.raw_event_nll(&empty.tensors(&device), &empty.bytes);
-                loss = loss + softplus(positive_nll - empty_nll, 1.0).sum()
-                    * (ROUND_WEIGHT / (targets.len() * 3) as f64);
-            }
-            loss
-        } else {
-            tuple_ranking_loss(&round, &documents, &gold, &assignments, 2, 0, 3)
-        };
-        outputs.push(host(loss.clone().inner()));
-        let gradients = GradientsParams::from_grads(loss.backward(), &head);
-        let mut collect = Collect { gradients: &gradients, values: Vec::new() };
-        head.visit(&mut collect);
-        adjoints.push(collect.values);
-        assert_eq!(host(tuple_ranking_loss(&round, &documents, &[vec![], vec![], vec![]],
-            &[vec![], vec![], vec![]], 2, 0, 3).inner()), vec![0.0]);
+    let (example, config) = rollout_fixture();
+    let mut model = tiny_model(&config, &device);
+    // A zero-initialized migration scalar learns first; after it moves, gradients
+    // must also reach the reused tuple MLP (not a second scorer-only hidden layer).
+    model.denoiser.scoring_output.weight = model.denoiser.scoring_output.weight.clone()
+        .map(|value| Tensor::full(value.dims(), 0.2, &device).require_grad());
+    let tokens = example.tokenized.len();
+    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]], tokens), &device);
+    let plan = SlotPlan::queries(&layout.host, &[vec![2]]).unwrap();
+    let source = Tensor::<3>::full([1, tokens, 4], 0.2, &device);
+    let offsets = example.tokenized.tokens().iter().map(|token|
+        (token.raw.start(), token.raw.end())).collect::<Vec<_>>();
+    let context = SourcePointerContext::new(&plan, source.clone(), &[SourcePointerDocument {
+        row: 0, document: 0, first_token: 0, text: &example.record.text, token_offsets: &offsets,
+    }], model.denoiser.pointer_head.none.val()).unwrap();
+    let cache = model.denoiser.prepare(source.clone(), source, &layout);
+    let state = model.denoiser.initial_state(&plan, config.no_relation_label());
+    let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..2 };
+    let targets = gold_triplets(&example, &config, &context, &document).unwrap();
+    let history = state.candidates.clone();
+    let documents = [document];
+    let gold = [targets];
+    let examples = [example];
+    let supervision = scorer_examples(&context, &state, &documents, &gold, None,
+        &examples, &config, 2);
+    assert_eq!(state.candidates, history, "training-only gold must not enter history");
+    let hidden = Tensor::<3>::full([1, 2, 4], 0.3, &device).require_grad();
+    let scores = model.denoiser.score_candidates(&cache, &context, &hidden,
+        &supervision.records, config.no_relation_label());
+    let loss = candidate_score_loss(scores.clone(), &supervision, &[vec![0]], 1, 0.7);
+    let values = host(scores.inner());
+    let document = &supervision.documents[0];
+    let positive = document.positive.iter().map(|target| target.iter().map(|indices|
+        host_log_union(indices.iter().map(|&index| values[index] as f64))
+            - (indices.len() as f64).ln()).collect()).collect();
+    let host_objective = MatchingDocument {
+        posterior: vec![0.0], raw: vec![vec![vec![0.0]; 2]], token: vec![vec![vec![0.0]; 2]],
+        raw_empty: vec![vec![0.0]; 2], token_empty: vec![vec![0.0]; 2],
+        positive, empty: document.empty.iter().map(|&index| values[index] as f64).collect(),
+        exhaustive: document.exhaustive,
+    };
+    let expected = host_objective.objective(&[0], 1.0, 0.7, 1.0) * ROUND_WEIGHT;
+    assert!((host(loss.clone().inner())[0] as f64 - expected).abs() < 2e-5);
+    let gradients = GradientsParams::from_grads(loss.backward(), &model);
+    for gradient in [
+        gradients.get::<2>(model.denoiser.tuple_input.weight.id),
+        gradients.get::<2>(model.denoiser.scoring_output.weight.id),
+    ] {
+        let values = host(gradient.expect("shared scorer parameter gradient"));
+        assert!(values.iter().all(|value| value.is_finite()));
+        assert!(values.iter().any(|value| value.abs() > 1e-9));
     }
-    assert!((outputs[0][0] - outputs[1][0]).abs() < 2e-5);
-    for (previous, batched) in adjoints[0].iter().zip(&adjoints[1]) {
-        match (previous, batched) {
-            (None, None) => {},
-            (Some(previous), Some(batched)) => for (&a, &b) in previous.iter().zip(batched) {
-                assert!(a.is_finite() && b.is_finite());
-                assert!((a - b).abs() < 3e-5 * (1.0 + a.abs()), "{a} != {b}");
-            },
-            _ => panic!("tuple-ranking parameter gradient presence changed"),
-        }
-    }
+    assert!(host(gradients.get::<1>(model.denoiser.scoring_output.bias.as_ref().unwrap().id)
+        .expect("absolute known-label loss trains scalar bias")).iter().any(|value| value.abs() > 1e-9));
 }
 
 
@@ -888,18 +875,43 @@ fn partial_source_rated_negative_excludes_only_exact_tuple_and_unrated_remains_u
     let value=&alternatives[0];
     state.chosen[1]=Some(TripletCandidate{value:TripletValue::Fact{
         subject:RawSpan{start:subject.start,end:subject.end},relation:1,object:RawSpan{start:object.start,end:object.end}},
-        tokens:[value.tokens[1],value.tokens[2],value.tokens[3],value.tokens[4]],byte_offsets:value.bytes,probability:0.1});
+        tokens:[value.tokens[1],value.tokens[2],value.tokens[3],value.tokens[4]],byte_offsets:value.bytes,probability:Some(0.1)});
     let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
     let loss=|examples:&[ProductionExample],matched:usize|partial_negative_tuple_loss(
         &round,&state,&context,&documents,&[vec![matched]],&[1],examples,&config,2,1);
     assert_eq!(host(loss(&[example.clone()],0))[0],0.0,"an unrated reverse pair remains unknown");
+    let documents_gold = [gold_triplets(&example, &config, &context, &documents[0]).unwrap()];
+    let mut history = state.clone();
+    history.candidates[1].push(state.chosen[1].unwrap());
+    let unknown = scorer_examples(&context, &history, &documents, &documents_gold, Some(&[vec![1]]),
+        &[example.clone()], &config, 2);
+    assert!(unknown.documents[0].negative.is_empty(), "unrated alternatives are masked on matched slots");
     let mut rating=example.record.relations[0].clone();rating.subject=1;rating.object=0;rating.label="NO_RELATION".into();
     example.record.relations.push(rating);
     let actual=host(loss(&[example.clone()],0))[0];
     let mut event=RawEvents::default();event.push(1,&alternatives,false);
     let expected=host(tuple_complement_nll(round.raw_event_nll(&event.tensors(&device),&event.bytes)))[0]*ROUND_WEIGHT as f32;
     assert!(actual.is_finite()&&actual>0.0);assert!((actual-expected).abs()<1e-5*expected+1e-12);
+    let rated = scorer_examples(&context, &history, &documents, &documents_gold, Some(&[vec![1]]),
+        &[example.clone()], &config, 2);
+    assert_eq!(rated.documents[0].negative.len(), 1, "matched slots retain known-false alternative supervision");
+    let false_index = rated.documents[0].negative[0];
+    assert_eq!(rated.records[false_index].0, 1);
+    let mut multilabel = example.clone();
+    let mut co_label = multilabel.record.relations[0].clone();
+    co_label.label = "webred:P2".into();
+    co_label.metadata = serde_json::json!({"candidate_label":"webred:P2"});
+    multilabel.record.relations.push(co_label);
+    let multi_gold = [gold_triplets(&multilabel, &config, &context, &documents[0]).unwrap()];
+    assert_eq!(multi_gold[0].len(), 2);
+    let positive = scorer_gold(&context, &documents[0], &multi_gold[0][1])[0];
+    let mut multi_history = history.clone();
+    multi_history.candidates[0].push(positive);
+    let multi = scorer_examples(&context, &multi_history, &documents, &multi_gold, Some(&[vec![0, 1]]),
+        &[multilabel], &config, 2);
+    assert!(multi.documents[0].negative.iter().all(|&index| multi.records[index].1.value != positive.value),
+        "a co-label assigned to another slot is never a false alternative");
     assert_eq!(host(loss(&[example.clone()],1))[0],0.0,"matched positives do not acquire a second negative target");
     let mut other=state.clone();
     other.chosen[1].as_mut().unwrap().value=TripletValue::Fact{
@@ -927,7 +939,7 @@ fn actual_terminal_duplicate_loss_detaches_the_complete_base_cpu(){
     let event=raw_alternatives(&context,(subject.start,subject.end),(object.start,object.end),1).remove(0);
     let candidate=TripletCandidate{value:TripletValue::Fact{
         subject:RawSpan{start:subject.start,end:subject.end},relation:1,object:RawSpan{start:object.start,end:object.end}},
-        tokens:[event.tokens[1],event.tokens[2],event.tokens[3],event.tokens[4]],byte_offsets:event.bytes,probability:0.1};
+        tokens:[event.tokens[1],event.tokens[2],event.tokens[3],event.tokens[4]],byte_offsets:event.bytes,probability:Some(0.1)};
     state.chosen.fill(Some(candidate));
     let round=model.denoiser.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
@@ -951,4 +963,86 @@ fn actual_terminal_duplicate_loss_detaches_the_complete_base_cpu(){
     }
     let mut observed=DetectorGradient{gradients:&gradients,nonzero:false};
     model.duplicate_fact_detector.visit(&mut observed);assert!(observed.nonzero);
+}
+
+#[test]
+fn coupled_primary_matching_host_cache_equals_exhaustive_direct_document_loss_cpu() {
+    let device = Device::ndarray().autodiff();
+    let fixture = document_loss_fixture(&device, &[vec![3]], true);
+    let document = &fixture.documents[0];
+    let gold = vec![vec![
+        GoldTriplet { label: 1, alternatives: vec![alternative([1,0,0,1,1], [0,1,0,1])], evidence: vec![] },
+        GoldTriplet { label: 1, alternatives: vec![
+            alternative([1,1,1,0,0], [0,1,0,1]), alternative([1,1,1,0,0], [0,1,0,1]),
+        ], evidence: vec![] },
+    ]];
+    let events = matching_events(&fixture.documents, &gold, 3);
+    let mut empty = RawEvents::default();
+    for query in 0..3 { empty.push(query, &[alternative([0;5], [0;4])], true); }
+    let read = |events: &RawEvents, raw| {
+        let events_tensor = events.tensors(&device);
+        host(if raw { fixture.round.raw_event_root_log_ratios(&events_tensor, &events.bytes) }
+            else { fixture.round.token_event_root_log_ratios(&events_tensor) })
+            .chunks_exact(2).map(|row| row.iter().map(|&value| value as f64).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let raw = read(&events, true);
+    let token = read(&events, false);
+    let data = MatchingDocument {
+        posterior: host(fixture.round.prepared().root_log_posterior()).into_iter().map(f64::from).collect(),
+        raw: raw.chunks_exact(3).map(<[_]>::to_vec).collect(),
+        token: token.chunks_exact(3).map(<[_]>::to_vec).collect(),
+        raw_empty: read(&empty, true), token_empty: read(&empty, false),
+        positive: vec![vec![0.0; 3]; 2], empty: vec![0.0; 3], exhaustive: true,
+    };
+    let (mut example, _) = super::super::exp004_tests::example();
+    example.record.source = "redocred".into();
+    for first in 0..3 { for second in 0..3 {
+        if first == second { continue; }
+        let assignment = vec![vec![first, second]];
+        let targets = assigned_events(&fixture.documents, &gold, &assignment, &[example.clone()], 3, 0);
+        for pointer_weight in [0.0, 0.4, 1.0, 1.6] {
+            for empty_weight in [0.0, 0.7, 2.0] {
+                let direct = host(document_event_loss(&fixture.round, &targets, &fixture.documents,
+                    1, pointer_weight, empty_weight))[0] as f64;
+                let cached = data.objective(&assignment[0], pointer_weight, empty_weight, 0.0) * ROUND_WEIGHT;
+                assert!((direct - cached).abs() < 3e-5 * (1.0 + direct.abs()),
+                    "assignment={:?}, pointer={pointer_weight}, empty={empty_weight}: {direct} != {cached}", assignment[0]);
+            }
+        }
+    }}
+    assert_eq!(document.queries.len(), 3);
+}
+
+#[test]
+fn primary_assignment_refinement_improves_moves_swaps_and_rejects_nonfinite_cpu() {
+    let costs = vec![vec![0.0, 0.1, 0.2], vec![0.1, 0.0, 0.2]];
+    let objective = |assignment: &[usize]| match assignment {
+        [0, 1] => 4.0, [1, 0] => 2.0, [1, 2] => 0.0, [2, 1] => f64::NAN, _ => 5.0,
+    };
+    assert_eq!(improve_assignment(&costs, vec![0, 1], objective), vec![1, 2]);
+    let data = |positive| MatchingDocument {
+        posterior: vec![0.0], raw: vec![vec![vec![0.0]; 2]], token: vec![vec![vec![0.0]; 2]],
+        raw_empty: vec![vec![0.0]; 2], token_empty: vec![vec![0.0]; 2],
+        positive: vec![positive], empty: vec![8.0, -8.0], exhaustive: true,
+    };
+    let first = data(vec![0.0, 0.0]);
+    assert_eq!(improve_assignment(&[vec![0.0, 0.1]], vec![0],
+        |assignment| first.objective(assignment, 1.0, 1.0, 1.0)), vec![1],
+        "EMPTY's actual spare-slot cost changes the preferred assignment");
+    let changed = data(vec![30.0, -30.0]);
+    assert_eq!(improve_assignment(&[vec![0.0, 0.1]], vec![1],
+        |assignment| changed.objective(assignment, 1.0, 1.0, 1.0)), vec![0],
+        "shared scorer scores affect matching, not only supervised reporting");
+}
+
+#[test]
+fn positive_alias_pool_is_duplicate_invariant_and_differentiates_all_aliases_cpu() {
+    let device = Device::ndarray().autodiff();
+    let scores = Tensor::<1>::from_data(TensorData::new(vec![-0.4, 0.8], [2]), &device).require_grad();
+    let pooled = pooled_score(&scores, &[0, 1]);
+    let value = host(pooled.clone().inner())[0];
+    let duplicated = host(pooled_score(&scores, &[0, 1, 0, 1]).inner())[0];
+    assert!((value - duplicated).abs() < 1e-6);
+    let gradients = pooled.backward();
+    assert!(host(scores.grad(&gradients).unwrap()).iter().all(|value| *value > 0.0));
 }

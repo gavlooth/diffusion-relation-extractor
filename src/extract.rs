@@ -1,19 +1,16 @@
 //! Source-anchored whole-triplet extraction.
 //!
-//! Encode immutable source bytes once, execute ten continuous-evidence rounds,
-//! and compare each slot's coherent-positive union mass with marginalized EMPTY.
-//! A positive branch uses its exact RAW-tuple marginal mode, not document MAP.
-//! Entities exist only after tuple decisions; there
-//! is no mention bank, entity cap, ordered-pair expansion or relation-only phase.
-//! Alias grouping and duplicate scoring operate on final endpoints in bounded
-//! neural tiles and cannot rewrite the exact bytes selected by a relation.
+//! Encode immutable source bytes once and execute ten continuous-evidence rounds.
+//! All retained proposals, exact positive circuit mode, and EMPTY compete using
+//! the shared whole-triplet scorer under source/schema/ontology legality.
+//! Public scores remain raw circuit event probabilities, not calibrated correctness.
 use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
 use burn::prelude::*;
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletRound,TRIPLET_ROUNDS};
-use dre_relations::same_entity::{LinkBatch,LinkMention,link_groups};
+use dre_relations::same_entity::{LinkBatch,LinkMention};
 use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry};
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
 use dre_text::source::sha256;
@@ -22,6 +19,7 @@ use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::Token
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 mod rounds;
 mod terminal;
+mod selection;
 pub use rounds::{RefinementDiagnostics,RoundReadout,RoundFact,RoundStatistics};
 use terminal::{FinalDecision,FinalFact,Inventory};
 #[cfg(test)] mod tests;
@@ -45,11 +43,13 @@ pub struct SlotReport {
     /// Complete raw-tuple event probability, not calibrated fact correctness.
     pub fact_probability:f32,pub duplicate_representative:Option<usize>,pub hard_constraint_repair:bool,
     pub raw_score:f32,pub distribution:Vec<f32>,pub byte_offsets:[usize;4],
+    /// Shared whole-triplet MLP energy; not a probability or confidence.
+    pub candidate_score:f32,
 }
 #[derive(Debug,Clone)]
 pub struct Extraction {
     pub output:ExtractionOutput,pub step_checks:Vec<StepCheck>,pub slots:Vec<SlotReport>,
-    pub terminal_fact_probabilities:Vec<f32>,pub input_ids:Vec<u32>,pub mode:ExtractionMode,
+    pub input_ids:Vec<u32>,pub mode:ExtractionMode,
     pub average_refinement_steps:f64,pub slot_steps:Vec<usize>,pub output_diagnostics:OutputDiagnostics,
     pub diagnostics:Option<ExtractionDiagnostics>,pub refinement:RefinementDiagnostics,pub round_readouts:Vec<RoundReadout>,
 }
@@ -91,6 +91,12 @@ pub struct Extractor {
     pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
     pub manifest:Option<BundleManifest>,pub entity_facts:Option<Vec<dre_relations::factor_constraints::EntityFacts>>,
     pub capture_diagnostics:bool,pub record_round_readouts:bool,pub output_schema:Option<String>,device:Device,
+}
+#[derive(Default)]
+struct EntityLinkCache {
+    probabilities:BTreeMap<((usize,usize),(usize,usize)),f32>,
+    positive:BTreeMap<(usize,usize),Vec<(usize,usize)>>,
+    previous:BTreeSet<(usize,usize)>,
 }
 
 /// Shared source-grounded duplicate features for current training and inference.
@@ -172,7 +178,7 @@ impl Extractor {
         for round in 0..TRIPLET_ROUNDS {
             let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
             let feedback=if round+1==TRIPLET_ROUNDS {
-                self.model.denoiser.finish(&frame,&context,&mut episode)
+                self.model.denoiser.finish(&frame,&context,&mut episode,self.config.train.sampling_seed)
             }else {
                 self.model.denoiser.advance(&frame,&context,&mut episode,self.config.train.sampling_seed,round)
             }.map_err(ExtractError::Output)?;
@@ -190,38 +196,73 @@ impl Extractor {
         let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
         let (relation,marginal_clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?)?;
         refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=marginal_clamps;
+        let records=episode.candidates.iter().enumerate().flat_map(|(query,pool)|pool.iter().copied().map(move |candidate|(query,candidate))).collect::<Vec<_>>();
+        let scores=self.model.denoiser.score_candidates(&cache,&context,&frame.hidden,&records,self.config.no_relation_label())
+            .to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;
+        if scores.len()!=records.len()||scores.iter().any(|score|!score.is_finite()){
+            return Err(ExtractError::Output("shared candidate scorer returned a nonfinite energy or invalid shape".into()));
+        }
+        let labels=&self.config.ontology.labels;let r=labels.len();let mut empty=vec![f32::NAN;q];
+        let distributions=relation.chunks_exact(r).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
+        drop(relation);
+        let decisions=records.iter().zip(&scores).filter_map(|(&(query,candidate),&score)|match candidate.value {
+            TripletValue::Empty=>{empty[query]=score;None},
+            TripletValue::Fact{subject,relation:label,object}=>Some(FinalDecision::Fact(FinalFact{
+                query,subject:(subject.start,subject.end),object:(object.start,object.end),relation:label,
+                probability:None,score,tokens:candidate.tokens,
+                distribution:distributions[query].clone(),evidence:Vec::new(),byte_offsets:candidate.byte_offsets})),
+        }).collect();
+        let pool=terminal::inventory(&source,decisions,labels,schema.labels(),self.config.no_relation_label());
+        let selection=self.project_final(&source,&offsets,&encoded.h_final,&frame,&pool,&empty,provided,facts)?;
+        let mut decisions=Vec::with_capacity(q);
+        for (query,index) in selection.chosen.iter().enumerate(){
+            let Some(index)=index else{episode.chosen[query]=records.iter().find(|(owner,candidate)|*owner==query&&candidate.value==TripletValue::Empty).map(|(_,candidate)|*candidate);decisions.push(FinalDecision::Empty);continue;};
+            let fact=pool.facts[*index].clone();
+            episode.chosen[query]=Some(TripletCandidate{value:TripletValue::Fact{
+                subject:dre_relations::triplet::RawSpan{start:fact.subject.0,end:fact.subject.1},
+                relation:fact.relation,object:dre_relations::triplet::RawSpan{start:fact.object.0,end:fact.object.1}},
+                tokens:fact.tokens,byte_offsets:fact.byte_offsets,probability:None});
+            decisions.push(FinalDecision::Fact(fact));
+        }
+        let mut selected=episode.chosen.iter().enumerate().filter_map(|(query,candidate)|candidate
+            .filter(|candidate|matches!(candidate.value,TripletValue::Fact{..})).map(|candidate|(query,candidate))).collect::<Vec<_>>();
+        let clamps=frame.candidate_probabilities(&mut selected).map_err(ExtractError::Output)?;
+        refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=clamps as u64;
+        for (query,candidate) in selected{episode.chosen[query]=Some(candidate);}
+        for decision in &mut decisions{if let FinalDecision::Fact(fact)=decision{
+            fact.probability=episode.chosen[fact.query].and_then(|candidate|candidate.probability).map(|probability|probability as f32);
+        }}
+        if self.record_round_readouts {if let Some(readout)=readouts.last_mut(){*readout=round_readout(TRIPLET_ROUNDS,&episode.chosen,labels);}}
         let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&episode.chosen,self.config.no_relation_label());
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
-        let labels=&self.config.ontology.labels;let r=labels.len();
-        let decisions=episode.chosen.iter().enumerate().map(|(query,chosen)|match chosen {
-            None=>FinalDecision::Invalid,Some(candidate)=>match candidate.value {
-                TripletValue::Empty=>FinalDecision::Empty,
-                TripletValue::Fact{subject,relation:label,object}=>{
-                    let evidence=if starts[query]>=0&&ends[query]>=starts[query]&&(ends[query] as usize)<t {
-                        ByteSpan::new(offsets[starts[query] as usize].0,offsets[ends[query] as usize].1).ok().into_iter().collect()
-                    }else{Vec::new()};
-                    FinalDecision::Fact(FinalFact{query,subject:(subject.start,subject.end),object:(object.start,object.end),relation:label,
-                        probability:candidate.probability as f32,distribution:relation[query*r..(query+1)*r].to_vec(),evidence,byte_offsets:candidate.byte_offsets})
-                }
+        for decision in &mut decisions {if let FinalDecision::Fact(fact)=decision {let query=fact.query;
+            if starts[query]>=0&&ends[query]>=starts[query]&&(ends[query] as usize)<t {
+                fact.evidence=ByteSpan::new(offsets[starts[query] as usize].0,offsets[ends[query] as usize].1).ok().into_iter().collect();
             }
-        }).collect();
+        }}
         let inventory=terminal::inventory(&source,decisions,labels,schema.labels(),self.config.no_relation_label());
-        let (groups,same_entity_links)=self.link_final(&source,&offsets,&encoded.h_final,&inventory,provided)?;
-        let duplicate_links=self.duplicate_final(&encoded.h_final,&frame,&episode.chosen,&inventory,&groups,raw.len())?;
-        let representatives=terminal::representatives(&inventory,&groups,&duplicate_links);
-        let (emitted,repaired,constraints)=self.project_final(&inventory,&groups,&representatives,provided,facts,schema.labels())?;
+        let (groups,same_entity_links)=self.link_final(&source,&offsets,&encoded.h_final,&inventory.mentions,provided,&mut EntityLinkCache::default(),self.capture_diagnostics)?;
+        let selected_indices=inventory.facts.iter().map(|fact|selection.chosen[fact.query].expect("selected final fact")).collect::<Vec<_>>();
+        let selected_facts=inventory.facts.iter().collect::<Vec<_>>();
+        let duplicate_links=self.duplicate_final(&encoded.h_final,&frame,&selected_facts,&inventory.endpoints,&groups,raw.len(),&selected_indices,&mut BTreeMap::new())?;
+        let representatives=(0..inventory.facts.len()).collect::<Vec<_>>();
+        let repaired_queries=pool.facts.iter().zip(&selection.repaired).filter_map(|(fact,&repair)|repair.then_some(fact.query)).collect::<BTreeSet<_>>();
+        let emitted=vec![true;inventory.facts.len()];let repaired=inventory.facts.iter().map(|fact|repaired_queries.contains(&fact.query)).collect::<Vec<_>>();
         let (mut output,reports)=terminal::output(id,&source,labels,&inventory,&groups,&representatives,&emitted,&repaired,provided)?;
-        output.constraints=constraints;
+        let fallback=selection.components.iter().any(|component|component.status!=dre_relations::factor_constraints::ComponentStatus::Exact);
+        let constraint_report=dre_relations::factor_constraints::ConstraintReport{
+            namespace:self.config.guidance.constraint_specs.iter().map(|spec|spec.namespace.as_str()).collect::<Vec<_>>().join("+"),
+            fallback,components:selection.components};
+        output.constraints=crate::guidance::output_constraints(&[crate::guidance::DocumentConstraintReport{row:0,document:0,report:constraint_report}]);
         let mut diagnostics=inventory.diagnostics;
-        diagnostics.duplicate_removed+=representatives.iter().enumerate().filter(|(i,rep)|*i!=**rep).count() as u64;
-        diagnostics.hard_repaired=repaired.iter().filter(|&&value|value).count() as u64;
+        diagnostics.hard_repaired=repaired_queries.len() as u64;
         let report_slot_indices=inventory.facts.iter().map(|fact|fact.query).collect();
-        Ok(Extraction{output,step_checks,slots:reports,terminal_fact_probabilities:inventory.facts.iter().map(|fact|fact.probability).collect(),
+        Ok(Extraction{output,step_checks,slots:reports,
             input_ids:frozen_ids,mode,average_refinement_steps:TRIPLET_ROUNDS as f64,slot_steps:vec![TRIPLET_ROUNDS;q],output_diagnostics:diagnostics,
             diagnostics:self.capture_diagnostics.then(||ExtractionDiagnostics{same_entity_links,duplicate_links,mention_groups:groups,
                 duplicate_representatives:representatives.iter().map(|&index|Some(inventory.facts[index].query)).collect(),
-                hard_repaired_queries:repaired.iter().enumerate().filter_map(|(index,&repair)|repair.then_some(inventory.facts[index].query)).collect(),report_slot_indices}),
+                hard_repaired_queries:repaired_queries.into_iter().collect(),report_slot_indices}),
             refinement,round_readouts:readouts})
     }
     pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
@@ -293,42 +334,76 @@ pub(crate) fn final_link_mentions(source:&SourceText,offsets:&[(usize,usize)],sp
 }
 
 impl Extractor {
-    fn link_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,inventory:&Inventory,
-        supplied:Option<&[EntityMentions]>)->Result<(Vec<usize>,Vec<(usize,usize,f32)>),ExtractError>{
+    fn link_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,spans:&[(usize,usize)],
+        supplied:Option<&[EntityMentions]>,cache:&mut EntityLinkCache,
+        capture:bool)->Result<(Vec<usize>,Vec<(usize,usize,f32)>),ExtractError>{
         if let Some(entities)=supplied {
-            let spans:BTreeMap<_,_>=entities.iter().enumerate().flat_map(|(index,entity)|
+            let provided:BTreeMap<_,_>=entities.iter().enumerate().flat_map(|(index,entity)|
                 entity.mentions.iter().map(move |span|((span.start_byte,span.end_byte),index))).collect();
-            let groups=inventory.mentions.iter().map(|span|spans.get(span).copied()
+            let groups=spans.iter().map(|span|provided.get(span).copied()
                 .ok_or_else(||ExtractError::Output("hard supplied evidence emitted an unsupplied endpoint".into()))).collect::<Result<_,_>>()?;
             return Ok((groups,Vec::new()));
         }
-        let mentions=final_link_mentions(source,offsets,&inventory.mentions)?;
-        let batch=LinkBatch::within_documents(mentions).map_err(|e|ExtractError::Output(e.to_string()))?;
-        let probabilities=burn::tensor::activation::sigmoid(self.model.same_entity_linker.forward(features.clone(),&batch,None))
-            .to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;
-        checked_probabilities(&probabilities)?;
-        let groups=link_groups(&batch,&probabilities).entity_of_mention;
-        let links=batch.pairs().iter().zip(probabilities).map(|(&(a,b),p)|(a,b,p)).collect();
+        let indices=spans.iter().copied().enumerate().map(|(i,span)|(span,i)).collect::<BTreeMap<_,_>>();
+        let mut missing=Vec::new();
+        for (a,_) in spans.iter().enumerate().filter(|(_,span)|!cache.previous.contains(*span)){
+            for (b,&other) in spans.iter().enumerate(){
+                if a==b||(!cache.previous.contains(&other)&&a>b){continue;}
+                let (a,b)=if a<b{(a,b)}else{(b,a)};
+                if !cache.probabilities.contains_key(&(spans[a],spans[b])){missing.push((a,b));}
+            }
+        }
+        if !missing.is_empty(){
+            let batch=LinkBatch::with_pairs(final_link_mentions(source,offsets,spans)?,missing).map_err(|e|ExtractError::Output(e.to_string()))?;
+            let probabilities=burn::tensor::activation::sigmoid(self.model.same_entity_linker.forward(features.clone(),&batch,None))
+                .to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;
+            checked_probabilities(&probabilities)?;
+            for (&(a,b),p) in batch.pairs().iter().zip(probabilities){
+                cache.probabilities.insert((spans[a],spans[b]),p);
+                if p>=0.5{cache.positive.entry(spans[a]).or_default().push(spans[b]);cache.positive.entry(spans[b]).or_default().push(spans[a]);}
+            }
+        }
+        let mut pairs=Vec::new();let mut links=Vec::new();
+        for (a,span) in spans.iter().enumerate(){
+            for other in cache.positive.get(span).into_iter().flatten(){
+                if let Some(&b)=indices.get(other){if a<b{pairs.push((a,b));}}
+            }
+        }
+        if capture{for a in 0..spans.len(){for b in a+1..spans.len(){links.push((a,b,cache.probabilities[&(spans[a],spans[b])]));}}}
+        cache.previous.clear();cache.previous.extend(spans.iter().copied());
+        let components=dre_relations::connected_components(spans.len(),pairs);
+        let mut ids=BTreeMap::new();
+        let groups=components.into_iter().map(|component|{let next=ids.len();*ids.entry(component).or_insert(next)}).collect();
         Ok((groups,links))
     }
-    fn duplicate_final(&self,source:&Tensor<3>,frame:&TripletRound,chosen:&[Option<TripletCandidate>],
-        inventory:&Inventory,groups:&[usize],document_bytes:usize)->Result<Vec<(usize,usize,f32)>,ExtractError>{
-        if inventory.facts.len()<2{return Ok(Vec::new());}
-        let rows=inventory.facts.iter().map(|fact|Ok((0,fact.query,chosen[fact.query]
-            .ok_or_else(||ExtractError::Output("final fact lost its selected draw".into()))?.tokens))).collect::<Result<Vec<_>,ExtractError>>()?;
-        let relation=Tensor::<2>::from_data(TensorData::new(inventory.facts.iter().flat_map(|fact|fact.distribution.iter().copied()).collect::<Vec<_>>(),
-            [inventory.facts.len(),self.config.ontology.labels.len()]),&self.device);
-        let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation).detach();
-        let locations=inventory.facts.iter().map(|fact|FactLocation{document:0,subject:fact.subject,object:fact.object,
-            relation:fact.relation,document_bytes,source_index:fact.query}).collect::<Vec<_>>();
-        let mut tile=Vec::with_capacity(256);let mut links=Vec::new();
-        for a in 0..inventory.facts.len(){for b in a+1..inventory.facts.len(){
-            if inventory.facts[a].relation!=inventory.facts[b].relation
-                ||(0..2).any(|role|groups[inventory.endpoints[a][role]]!=groups[inventory.endpoints[b][role]]){continue;}
-            tile.push((a,b));
-            if tile.len()==256{self.score_duplicate_tile(&base,&locations,&tile,&mut links)?;tile.clear();}
-        }}
-        if !tile.is_empty(){self.score_duplicate_tile(&base,&locations,&tile,&mut links)?;}
+    fn duplicate_final(&self,source:&Tensor<3>,frame:&TripletRound,facts:&[&FinalFact],endpoints:&[[usize;2]],groups:&[usize],
+        document_bytes:usize,indices:&[usize],cache:&mut BTreeMap<(usize,usize),f32>)->Result<Vec<(usize,usize,f32)>,ExtractError>{
+        let mut missing=Vec::new();let mut links=Vec::new();
+        let key=|a:usize,b:usize|if indices[a]<indices[b]{(indices[a],indices[b])}else{(indices[b],indices[a])};
+        let mut buckets=BTreeMap::<_,Vec<usize>>::new();
+        for (i,fact) in facts.iter().enumerate(){buckets.entry((fact.relation,groups[endpoints[i][0]],groups[endpoints[i][1]])).or_default().push(i);}
+        for bucket in buckets.into_values(){for (position,&a) in bucket.iter().enumerate(){for &b in &bucket[position+1..]{
+            let x=facts[a];let y=facts[b];
+            if (x.subject,x.object)==(y.subject,y.object){return Ok(vec![(a,b,1.0)]);}
+            if let Some(&p)=cache.get(&key(a,b)){if p>=0.5{return Ok(vec![(a,b,p)]);}links.push((a,b,p));}
+            else{missing.push((a,b));}
+        }}}
+        if !missing.is_empty(){
+            let touched=missing.iter().flat_map(|&(a,b)|[a,b]).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+            let local=touched.iter().enumerate().map(|(i,&global)|(global,i)).collect::<BTreeMap<_,_>>();
+            let rows=touched.iter().map(|&i|{let fact=facts[i];(0,fact.query,fact.tokens)}).collect::<Vec<_>>();
+            let relation=Tensor::<2>::from_data(TensorData::new(touched.iter().flat_map(|&i|facts[i].distribution.iter().copied()).collect::<Vec<_>>(),
+                [touched.len(),self.config.ontology.labels.len()]),&self.device);
+            let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation).detach();
+            let locations=touched.iter().map(|&i|{let fact=facts[i];FactLocation{document:0,subject:fact.subject,object:fact.object,
+                relation:fact.relation,document_bytes,source_index:fact.query}}).collect::<Vec<_>>();
+            for tile in missing.chunks(256){
+                let pairs=tile.iter().map(|&(a,b)|(local[&a],local[&b])).collect::<Vec<_>>();
+                let mut scored=Vec::with_capacity(tile.len());self.score_duplicate_tile(&base,&locations,&pairs,&mut scored)?;
+                for (a,b,p) in scored{let a=touched[a];let b=touched[b];cache.insert(key(a,b),p);links.push((a,b,p));}
+                if links.iter().any(|&(_,_,p)|p>=0.5){break;}
+            }
+        }
         Ok(links)
     }
     fn score_duplicate_tile(&self,base:&Tensor<2>,locations:&[FactLocation],pairs:&[(usize,usize)],links:&mut Vec<(usize,usize,f32)>)->Result<(),ExtractError>{
@@ -338,41 +413,58 @@ impl Extractor {
         checked_probabilities(&probabilities)?;
         links.extend(pairs.iter().zip(probabilities).map(|(&(a,b),p)|(a,b,p)));Ok(())
     }
-    fn project_final(&self,inventory:&Inventory,groups:&[usize],representatives:&[usize],provided:Option<&[EntityMentions]>,
-        supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,domain:&[usize])
-        ->Result<(Vec<bool>,Vec<bool>,Vec<dre_text::output::ConstraintOutput>),ExtractError>{
+    fn project_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,frame:&TripletRound,
+        inventory:&Inventory,empty:&[f32],provided:Option<&[EntityMentions]>,
+        supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>)->Result<selection::Selection,ExtractError>{
         use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits};
-        let n=inventory.facts.len();let mut emitted=vec![false;n];let mut repaired=vec![false;n];
-        let selected:Vec<_>=(0..n).filter(|&index|representatives[index]==index).collect();
-        if selected.is_empty(){return Ok((emitted,repaired,Vec::new()));}
-        let unknown=|id:String|EntityFacts{id,canonical_id:None,types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false};
-        let entities:Vec<_>=if let Some(provided)=provided {provided.iter().enumerate().map(|(index,entity)|supplied_facts
-            .map_or_else(||unknown(entity.id.clone()),|facts|facts[index].clone())).collect()}
-            else{inventory.mentions.iter().enumerate().map(|(index,_)|unknown(format!("mention_{index}"))).collect()};
-        let identity:Vec<_>=if provided.is_some(){(0..entities.len()).collect()}else{groups.to_vec()};
-        let slots=selected.iter().map(|&index|{let endpoints=inventory.endpoints[index];
-            ConstraintSlot{subject:if provided.is_some(){groups[endpoints[0]]}else{endpoints[0]},
-                object:if provided.is_some(){groups[endpoints[1]]}else{endpoints[1]}}}).collect::<Vec<_>>();
-        let scores=selected.iter().map(|&index|inventory.facts[index].distribution.iter().map(|&p|f64::from(p).ln()).collect()).collect::<Vec<Vec<_>>>();
-        let probabilities=selected.iter().map(|&index|f64::from(inventory.facts[index].probability)).collect::<Vec<_>>();
-        let fixed=selected.iter().map(|&index|Some(inventory.facts[index].relation)).collect::<Vec<_>>();
-        let domains=vec![domain;selected.len()];
         let solver=crate::guidance::PreparedOntology::new(&self.config).map_err(ExtractError::Output)?.solver;
+        let unknown=|id:String|EntityFacts{id,canonical_id:None,types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false};
+        let supplied_spans:BTreeMap<_,_>=provided.into_iter().flatten().enumerate().flat_map(|(i,entity)|
+            entity.mentions.iter().map(move |span|((span.start_byte,span.end_byte),i))).collect();
+        let entities:Vec<_>=if let Some(provided)=provided{provided.iter().enumerate().map(|(i,entity)|
+            supplied_facts.map_or_else(||unknown(entity.id.clone()),|facts|facts[i].clone())).collect()}
+            else{inventory.mentions.iter().enumerate().map(|(i,_)|unknown(format!("mention_{i}"))).collect()};
+        let slots=inventory.endpoints.iter().map(|ends|ConstraintSlot{
+            subject:if provided.is_some(){supplied_spans.get(&inventory.mentions[ends[0]]).copied().unwrap_or(entities.len())}else{ends[0]},
+            object:if provided.is_some(){supplied_spans.get(&inventory.mentions[ends[1]]).copied().unwrap_or(entities.len())}else{ends[1]},
+        }).collect::<Vec<_>>();
+        let mut legal=vec![false;inventory.facts.len()];
+        let valid_slots=slots.iter().enumerate().filter(|(_,slot)|slot.subject<entities.len()&&slot.object<entities.len()).map(|(i,slot)|(i,*slot)).collect::<Vec<_>>();
+        let allowed=solver.allowed_positive_labels(&valid_slots.iter().map(|(_,slot)|*slot).collect::<Vec<_>>(),&entities).map_err(ExtractError::Output)?;
+        for ((index,_),allowed) in valid_slots.iter().zip(allowed){legal[*index]=allowed[inventory.facts[*index].relation];}
+        let mut identities=BTreeMap::new();
+        let entity_keys=entities.iter().map(|entity|{let key=entity.canonical_id.as_deref().unwrap_or(&entity.id);
+            let next=identities.len();*identities.entry(key).or_insert(next)}).collect::<Vec<_>>();
+        // Unobserved learned alias pairs may connect any proposed endpoints. Treat
+        // those owners as one search component without scoring the entire pool graph.
+        let keys=slots.iter().map(|slot|if provided.is_some()&&slot.subject<entities.len()&&slot.object<entities.len(){
+            vec![entity_keys[slot.subject],entity_keys[slot.object]]}else{vec![0]}).collect::<Vec<_>>();
         let limits=SolverLimits{max_component_slots:self.config.guidance.max_component_slots,
             max_assignments:self.config.guidance.max_assignments,max_total_assignments:self.config.guidance.max_total_assignments.unwrap_or(usize::MAX)};
-        let projection=solver.project_facts(&slots,&entities,&identity,&scores,&probabilities,Some(&fixed),&domains,limits).map_err(ExtractError::Output)?;
-        if !solver.validate_assignments(&slots,&entities,&identity,&projection.solution.labels).map_err(ExtractError::Output)?{
-            return Err(ExtractError::Output("terminal projection violated a mandatory hard rule".into()));
-        }
-        for (&index,&label) in selected.iter().zip(&projection.solution.labels) {
-            if label!=self.config.no_relation_label()&&label!=inventory.facts[index].relation {
-                return Err(ExtractError::Output("terminal projection invented a new relation label".into()));
+        let mut link_cache=EntityLinkCache::default();let mut duplicate_cache=BTreeMap::new();
+        let active_entities=(0..2*empty.len()).map(|i|unknown(format!("mention_{i}"))).collect::<Vec<_>>();
+        let provided_identity=(0..entities.len()).collect::<Vec<_>>();
+        selection::select(inventory,empty,&legal,&keys,&[],limits,|selected|{
+            let mut exact=BTreeSet::new();
+            for &i in selected{let fact=&inventory.facts[i];
+                if !exact.insert((fact.subject,fact.relation,fact.object)){return Ok(false);}
             }
-            emitted[index]=label!=self.config.no_relation_label();
-        }
-        for index in projection.repaired {repaired[selected[index]]=true;}
-        let report=crate::guidance::DocumentConstraintReport{row:0,document:0,report:projection.solution.report};
-        Ok((emitted,repaired,crate::guidance::output_constraints(&[report])))
+            let mentions=selected.iter().flat_map(|&i|inventory.endpoints[i]).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+            let mention_indices=mentions.iter().enumerate().map(|(local,&global)|(global,local)).collect::<BTreeMap<_,_>>();
+            let spans=mentions.iter().map(|&i|inventory.mentions[i]).collect::<Vec<_>>();
+            let endpoints=selected.iter().map(|&i|inventory.endpoints[i].map(|global|mention_indices[&global])).collect::<Vec<_>>();
+            let (groups,_)=self.link_final(source,offsets,features,&spans,provided,&mut link_cache,false)?;
+            let identity=if provided.is_some(){provided_identity.as_slice()}else{groups.as_slice()};
+            let active_slots=endpoints.iter().map(|ends|ConstraintSlot{
+                subject:if provided.is_some(){groups[ends[0]]}else{ends[0]},
+                object:if provided.is_some(){groups[ends[1]]}else{ends[1]}}).collect::<Vec<_>>();
+            let labels=selected.iter().map(|&i|inventory.facts[i].relation).collect::<Vec<_>>();
+            let facts=selected.iter().map(|&i|&inventory.facts[i]).collect::<Vec<_>>();
+            let entity_facts=if provided.is_some(){entities.as_slice()}else{&active_entities[..spans.len()]};
+            if !solver.validate_assignments(&active_slots,entity_facts,identity,&labels).map_err(ExtractError::Output)?{return Ok(false);}
+            let duplicates=self.duplicate_final(features,frame,&facts,&endpoints,&groups,source.as_str().len(),selected,&mut duplicate_cache)?;
+            Ok(!duplicates.iter().any(|&(_,_,p)|p>=0.5))
+        })
     }
 }
 fn checked_probabilities(values:&[f32])->Result<(),ExtractError>{

@@ -285,22 +285,18 @@ pub(crate) fn load_bundle_tokenizer(dir: &Path, config: &RelationExtractorConfig
     Ok((tokenizer_files,tokenizer))
 }
 
-/// Load native weights, adding only the zero-initialized public-evidence output
-/// to triplet snapshots predating its separation from recurrent feedback.
+/// Native loads are strict. Architecture changes require an explicit preserved-copy migration.
 fn load_native_weights<M: Module>(model: &mut M, path: &Path) -> Result<(), BundleError> {
-    let mut store = BurnpackStore::from_file(path).allow_partial(true);
+    let mut store = BurnpackStore::from_file(path);
     let result = model.load_from(&mut store).map_err(|error| BundleError::Weights(format!("{error:?}")))?;
-    let evidence_missing = result.missing.len() == 2 && [
-        "denoiser.evidence_output.weight", "denoiser.evidence_output.bias",
-    ].iter().all(|expected| result.missing.iter().any(|(name, _)| name == expected));
     if !result.errors.is_empty() || !result.skipped.is_empty() || !result.unused.is_empty()
-        || (!result.missing.is_empty() && !evidence_missing) {
+        || !result.missing.is_empty() {
         return Err(BundleError::Weights(format!("{result}")));
     }
     Ok(())
 }
 
-/// Load the current architecture, upgrading only the missing public-evidence output pair.
+/// Load only the current architecture and explicit policy identity.
 pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
@@ -350,77 +346,21 @@ mod triplet_identity_tests {
     }
 
     #[test]
-    fn native_weights_upgrade_only_missing_public_evidence_and_preserve_adam_cpu() {
-        use burn::module::Param;
-        use burn::nn::{Initializer, Linear, LinearConfig};
-        use burn::optim::GradientsParams;
-        use burn::prelude::*;
-        use burn::store::burn_pack::{Reader, Writer};
-        use super::super::production_checkpoint::production_optimizer;
+    fn native_weights_reject_missing_outputs_without_silent_initialization_cpu() {
+        use burn::nn::{Linear, LinearConfig};
         #[derive(Module, Debug)]
-        struct PreviousHead { tuple_output: Linear }
+        struct Previous { tuple_output: Linear }
         #[derive(Module, Debug)]
-        struct Previous { denoiser: PreviousHead }
-        #[derive(Module, Debug)]
-        struct CurrentHead { tuple_output: Linear, evidence_output: Linear }
-        #[derive(Module, Debug)]
-        struct Current { denoiser: CurrentHead }
-        let device = Device::ndarray().autodiff();
-        let layer = |value| LinearConfig::new(2,2).with_initializer(Initializer::Constant {value}).init(&device);
-        let config = crate::config::OptimizerConfig::new();
-        let mut optimizer = production_optimizer(&config);
-        let mut previous = Previous {denoiser: PreviousHead {tuple_output: layer(0.3)}};
-        let loss = previous.denoiser.tuple_output.weight.val().square().sum();
-        let gradients = GradientsParams::from_grads(loss.backward(), &previous);
-        previous = optimizer.step(0.01, previous, gradients);
-        let root = std::env::temp_dir().join(format!("dre-evidence-resume-{}",Param::<Tensor<1>>::from_tensor(Tensor::zeros([1],&device)).id.val()));
+        struct Current { tuple_output: Linear, scoring_output: Linear }
+        let device = Device::ndarray();
+        let previous = Previous { tuple_output: LinearConfig::new(2,2).init(&device) };
+        let root = std::env::temp_dir().join(format!("dre-strict-load-{}",burn::module::ParamId::new().val()));
         std::fs::create_dir(&root).unwrap();
-        let weights = root.join(WEIGHTS_FILE);let moments = root.join("optimizer.bpk");
+        let weights = root.join(WEIGHTS_FILE);
         previous.save_into(&mut BurnpackStore::from_file(&weights)).unwrap();
-        optimizer.save(&moments).unwrap();
-        let mut current = Current {denoiser: CurrentHead {tuple_output: layer(0.9), evidence_output: layer(0.0)}};
-        let fresh_id = current.denoiser.evidence_output.weight.id;
-        load_native_weights(&mut current, &weights).unwrap();
-        assert_eq!(current.denoiser.tuple_output.weight.id, previous.denoiser.tuple_output.weight.id);
-        assert_eq!(current.denoiser.tuple_output.weight.val().to_data(), previous.denoiser.tuple_output.weight.val().to_data());
-        assert_eq!(current.denoiser.evidence_output.weight.id, fresh_id);
-        assert!(current.denoiser.evidence_output.weight.val().to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
-        assert!(current.denoiser.evidence_output.bias.as_ref().unwrap().val().to_data().try_to_vec_as::<f32>().unwrap().iter().all(|&value|value==0.0));
-        let mut resumed = production_optimizer(&config).load(&moments).unwrap();
-        let before = Reader::from_file_exact(&moments).unwrap();
-        assert!(!before.metadata().contains_key(&fresh_id.val().to_string()));
-        let gradients = GradientsParams::from_grads(previous.denoiser.tuple_output.weight.val().square().sum().backward(), &previous);
-        previous = optimizer.step(0.01, previous, gradients);
-        let gradients = GradientsParams::from_grads(current.denoiser.tuple_output.weight.val().square().sum().backward(), &current);
-        current = resumed.step(0.01, current, gradients);
-        assert_eq!(current.denoiser.tuple_output.weight.val().to_data(), previous.denoiser.tuple_output.weight.val().to_data());
-        let expected = Reader::from_bytes(optimizer.into_bytes().unwrap()).unwrap();
-        let actual = Reader::from_bytes(resumed.into_bytes().unwrap()).unwrap();
-        assert_eq!(actual.metadata(), expected.metadata());assert_eq!(actual.scalars(), expected.scalars());
-        let actual = actual.into_tensors().unwrap();let expected = expected.into_tensors().unwrap();
-        assert_eq!(actual.len(),expected.len());
-        for (actual,expected) in actual.iter().zip(&expected){
-            assert_eq!(actual.to_bytes().unwrap(),expected.to_bytes().unwrap());
-        }
-        // Current snapshots load both learned evidence tensors, not their initial values.
-        current.denoiser.evidence_output = layer(0.7);
-        let current_weights=root.join("current.bpk");
-        current.save_into(&mut BurnpackStore::from_file(&current_weights)).unwrap();
-        let mut restored = Current {denoiser: CurrentHead {tuple_output: layer(0.0), evidence_output: layer(0.0)}};
-        load_native_weights(&mut restored, &current_weights).unwrap();
-        assert_eq!(restored.denoiser.evidence_output.weight.val().to_data(), current.denoiser.evidence_output.weight.val().to_data());
-        // Neither a half-present output nor an unrelated missing/extra tensor can upgrade.
-        let tensors = current.collect(None,None,false);
-        for (index,removed) in ["denoiser.evidence_output.bias", "denoiser.tuple_output.weight"].iter().enumerate(){
-            let invalid=root.join(format!("missing-{index}.bpk"));
-            Writer::new(tensors.iter().filter(|tensor|tensor.name!=*removed).cloned().collect()).write_to_file(&invalid).unwrap();
-            assert!(load_native_weights(&mut restored,&invalid).is_err());
-        }
-        let mut extra=tensors[0].clone();extra.name="unexpected.weight".into();
-        let mut extra_tensors=tensors.clone();extra_tensors.push(extra);
-        let invalid=root.join("extra.bpk");
-        Writer::new(extra_tensors).write_to_file(&invalid).unwrap();
-        assert!(load_native_weights(&mut restored,&invalid).is_err());
+        let mut current = Current { tuple_output: LinearConfig::new(2,2).init(&device),
+            scoring_output: LinearConfig::new(2,1).init(&device) };
+        assert!(load_native_weights(&mut current,&weights).is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 

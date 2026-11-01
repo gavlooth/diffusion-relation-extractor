@@ -42,7 +42,7 @@ fn draw(which: usize, relation: usize, probability: f64) -> TripletCandidate {
         2 => (RawSpan {start:3,end:4}, [1,1,1,1], [0,1,0,1]),
         _ => unreachable!(),
     };
-    TripletCandidate {value:TripletValue::Fact {subject,relation,object:RawSpan {start:3,end:4}}, tokens,byte_offsets,probability}
+    TripletCandidate {value:TripletValue::Fact {subject,relation,object:RawSpan {start:3,end:4}}, tokens,byte_offsets,probability:Some(probability)}
 }
 fn observe(state: &mut TripletEpisode, owner: usize, candidate: TripletCandidate, count: usize) {
     state.chosen[owner] = Some(candidate);
@@ -122,7 +122,7 @@ fn signed_strength_zero_init_matches_no_evidence_head_cpu() {
     let (cache,context)=source(&head,&layout,&plan,&device);
     let initial=head.initial_state(&plan,2);let mut state=initial.clone();
     observe(&mut state,0,draw(1,1,0.7),5);
-    observe(&mut state,1,TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:0.3},2);
+    observe(&mut state,1,TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:Some(0.3)},2);
     state.field_maximum.fill([0.9;9]);state.field_entropy.fill([0.3;9]);
     let domains=RelationDomains::all(&plan,3,2,&device);let slots=plan.tensors(&device);
     let base=head.round(&plan,&slots,&cache,&context,&domains,&initial,None).unwrap();
@@ -148,7 +148,7 @@ fn signed_strength_zero_init_matches_no_evidence_head_cpu() {
     head.advance(&weighted,&context,&mut left,19,0).unwrap();head.advance(&base,&context,&mut right,19,0).unwrap();
     for (a,b) in left.chosen.iter().zip(&right.chosen){
         let (a,b)=(a.unwrap(),b.unwrap());assert_eq!((a.value,a.tokens,a.byte_offsets),(b.value,b.tokens,b.byte_offsets));
-        assert!((a.probability-b.probability).abs()<2e-6);
+        assert!((a.probability.unwrap()-b.probability.unwrap()).abs()<2e-6);
     }
 }
 
@@ -404,7 +404,7 @@ fn actual_advance_near_empty_decodes_bool_storage_and_preserves_joint_absent_mas
         assert_eq!(report.total_draws,2*TRIPLET_DRAWS);assert!(report.probability_clamps<=report.total_draws);
         for owner in 0..2{
             let chosen=state.chosen[owner].expect("EMPTY is a valid joint draw");assert_eq!(chosen.value,TripletValue::Empty);
-            assert!(chosen.probability.is_finite()&&(0.0..=1.0).contains(&chosen.probability));
+            assert!(chosen.probability.is_some_and(|probability|probability.is_finite()&&(0.0..=1.0).contains(&probability)));
             assert_eq!(state.continuous[owner].repeats[0],round_index as u32+1);
             assert!(state.continuous[owner].centers[1..].iter().all(Option::is_none));
             assert!(state.continuous[owner].repeats[1..].iter().all(|count|*count==0));
@@ -535,7 +535,7 @@ fn roundoff_tolerance_preserves_small_positive_probability_cpu(){
 fn empty_feedback_weights_only_the_no_relation_event_cpu(){
     let device=Device::ndarray();let mut head=tiny_head(&device);set_strength_bias(&mut head,1.0,&device);let (layout,plan)=layout(&device);
     let (cache,context)=source(&head,&layout,&plan,&device);let mut state=head.initial_state(&plan,2);
-    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[999;4],byte_offsets:[999;4],probability:0.9};
+    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[999;4],byte_offsets:[999;4],probability:Some(0.9)};
     observe(&mut state,0,empty,2);
     let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
     let weights=round.feedback_weights(&state,3).unwrap();
@@ -600,11 +600,19 @@ fn gold_relation_exposure_never_reaches_draws_history_or_strength_training_cpu()
     head.advance(&round_plain,&context,&mut plain,41,0).unwrap();
     head.advance(&round_exposed,&context,&mut exposed,41,0).unwrap();
     assert_eq!(plain.chosen,exposed.chosen,"draws come from the model's own evidence");
+    assert_eq!(plain.candidates,exposed.candidates,"gold cannot enter retained proposal alternatives");
     assert_eq!(plain.field_maximum,exposed.field_maximum);assert_eq!(plain.field_entropy,exposed.field_entropy);
     assert_eq!(plain.root_summary,exposed.root_summary);
     let (a,b)=(plain.previous_marginals.as_ref().unwrap(),exposed.previous_marginals.as_ref().unwrap());
     for (x,y) in a.0.iter().zip(&b.0){assert_eq!(host(x),host(y));}
     assert_eq!(host(&a.1),host(&b.1));
+    plain.round=TRIPLET_ROUNDS-1;exposed.round=TRIPLET_ROUNDS-1;
+    let final_plain=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&plain,None).unwrap();
+    let final_exposed=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&exposed,None).unwrap();
+    head.finish(&final_plain,&context,&mut plain,41).unwrap();
+    head.finish(&final_exposed,&context,&mut exposed,41).unwrap();
+    assert_eq!(plain.chosen,exposed.chosen,"final fresh draws remain gold-isolated");
+    assert_eq!(plain.candidates,exposed.candidates,"exact positive mode proposals remain gold-isolated");
     let weights=round_exposed.feedback_weights(&exposed_for_weights(&head,&plan,seed),3).unwrap()[0].clone().unwrap();
     assert!(host(&weights).iter().any(|value|*value<0.0),"exposed slots still receive gold evidence");
     let probe=Tensor::<1>::ones([1],&device).require_grad();
@@ -631,6 +639,7 @@ fn gold_relation_levels_do_not_change_existing_own_evidence_cpu(){
         assert_eq!(host(&a.prepared_decisions().log_evidence()),host(&b.prepared_decisions().log_evidence()));
         head.advance(&a,&context,&mut plain,41,1).unwrap();head.advance(&b,&context,&mut exposed,41,1).unwrap();
         assert_eq!(plain.chosen,exposed.chosen);assert_eq!(plain.continuous,exposed.continuous);
+        assert_eq!(plain.candidates,exposed.candidates);
         assert_eq!(plain.field_maximum,exposed.field_maximum);assert_eq!(plain.field_entropy,exposed.field_entropy);
         assert_eq!(plain.root_summary,exposed.root_summary);
         let (a,b)=(plain.previous_marginals.as_ref().unwrap(),exposed.previous_marginals.as_ref().unwrap());
@@ -784,7 +793,7 @@ fn detached_matching_advance_and_duplicate_messages_share_one_preparation_cpu(){
 fn skipped_empty_span_work_preserves_tuple_values_and_span_adjoints_cpu(){
     let device=Device::ndarray().autodiff();device.seed(2007);let head=tiny_head(&device);
     let (layout,plan)=layout(&device);
-    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:0.5};
+    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:Some(0.5)};
     let records=[(0,draw(0,0,0.5)),(1,empty)];let mut outputs=Vec::new();let mut adjoints=Vec::new();
     for original in [true,false]{
         let (cache,mut context)=source(&head,&layout,&plan,&device);
@@ -980,7 +989,7 @@ fn compact_feedback_draws_and_persisted_marginals_are_detached_cpu(){
 fn all_empty_tuple_batch_keeps_explicit_zero_span_parameter_adjoints_cpu(){
     let device=Device::ndarray().autodiff();let head=tiny_head(&device);
     let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
-    let candidate=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:0.5};
+    let candidate=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:Some(0.5)};
     let slots=float(vec![0.2,0.5,-0.7,0.1],[1,2,2],&device);
     let result=head.tuple_embeddings(&cache,&context,&slots,&[(0,candidate),(1,candidate)],2);
     let gradients=result.square().sum().backward();
@@ -1293,7 +1302,7 @@ fn document_local_span_and_tuple_values_and_gradients_ignore_padding_and_packing
             let span=head.span_representations(&cache,&context,&spans);
             let mut candidate=draw(0,0,0.5);candidate.tokens=candidate.tokens.map(|token|token+first);
             // EMPTY ignores its unused addresses, including the physical NONE index.
-            let empty=TripletCandidate{value:TripletValue::Empty,tokens:[tokens;4],byte_offsets:[0;4],probability:0.5};
+            let empty=TripletCandidate{value:TripletValue::Empty,tokens:[tokens;4],byte_offsets:[0;4],probability:Some(0.5)};
             let slots=float(vec![0.2,-0.4],[1,1,2],&device).require_grad();
             let tuple=head.tuple_embeddings(&cache,&context,&slots,&[(0,candidate),(0,empty)],2);
             let projected=head.tuple_output.forward(tuple.clone());
@@ -1353,25 +1362,19 @@ fn exhaustive_terminal_raw(round:&TripletRound,owner:usize)->Vec<(TripletValue,f
     let nll=host(&round.raw_event_nll(&gold,&bytes));
     candidates.into_iter().zip(nll.into_iter().map(|n|(-f64::from(n)).exp())).collect()
 }
-fn assert_terminal_exhaustive(round:&TripletRound,chosen:&[Option<TripletCandidate>]) {
-    let mut branch=vec![[0.0;2];chosen.len()];
-    round.terminal_decode_with_branch(&mut |owner,empty,positive|branch[owner]=[empty.exp(),positive.exp()]).unwrap();
+fn assert_positive_proposal_exhaustive(round:&TripletRound,chosen:&[Option<TripletCandidate>]) {
     for (owner,chosen) in chosen.iter().enumerate() {
         if round.context.slot_documents[owner/round.hidden.dims()[1]][owner%round.hidden.dims()[1]].is_none() {
             assert!(chosen.is_none());continue;
         }
         let reference=exhaustive_terminal_raw(round,owner);
-        let empty=reference[0].1;let positive=reference[1..].iter().map(|(_,p)|p).sum::<f64>();
-        assert!((branch[owner][0]-empty).abs()<2e-5*empty.max(1e-10));
-        assert!((branch[owner][1]-positive).abs()<2e-5*positive.max(1e-10),
-            "valid-positive partition must equal exhaustive raw_event_nll union mass");
-        let positive_wins=positive>empty;
-        let best=if positive_wins {reference[1..].iter().map(|(_,p)|*p).fold(0.0,f64::max)}else{empty};
-        let chosen=chosen.expect("defined terminal slot");
-        assert_eq!(matches!(chosen.value,TripletValue::Fact {..}),positive_wins);
+        let best=reference[1..].iter().map(|(_,p)|*p).fold(0.0,f64::max);
+        if best==0.0{assert!(chosen.is_none(),"no coherent supported positive proposal");continue;}
+        let chosen=chosen.expect("supported positive mode");
+        assert!(matches!(chosen.value,TripletValue::Fact {..}));
         let actual=reference.iter().find(|(value,_)|*value==chosen.value).unwrap().1;
         assert!((actual-best).abs()<2e-5*best.max(1e-10),"selected {:?}: {actual}, exhaustive {best}",chosen.value);
-        assert!((chosen.probability-actual).abs()<2e-5*actual.max(1e-10),"probability must match existing raw_event_nll");
+        assert!((chosen.probability.unwrap()-actual).abs()<2e-5*actual.max(1e-10),"probability must match existing raw_event_nll");
         if let TripletValue::Fact {subject,object,..}=chosen.value {
             let row=owner/round.hidden.dims()[1];let query=owner%round.hidden.dims()[1];
             for (role,span) in [subject,object].into_iter().enumerate() {
@@ -1384,7 +1387,7 @@ fn assert_terminal_exhaustive(round:&TripletRound,chosen:&[Option<TripletCandida
 }
 
 #[test]
-fn exact_terminal_diffuse_positive_matches_exhaustive_overlapping_utf8_aliases_cpu() {
+fn exact_positive_proposal_matches_exhaustive_overlapping_utf8_aliases_cpu() {
     let device=Device::ndarray();device.seed(2301);let mut head=tiny_head(&device);
     head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
     head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,80.0,-30.0],&device)));
@@ -1396,15 +1399,15 @@ fn exact_terminal_diffuse_positive_matches_exhaustive_overlapping_utf8_aliases_c
     let domains=RelationDomains::new(&plan,&[(0,0,vec![0,2])],3,2,&device).unwrap();
     let state=head.initial_state(&plan,2);
     let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
-    let chosen=round.exact_terminal_candidates().unwrap();
-    assert_terminal_exhaustive(&round,&chosen);
+    let chosen=round.exact_positive_candidates().unwrap();
+    assert_positive_proposal_exhaustive(&round,&chosen);
     assert!(chosen.iter().all(|c|matches!(c.unwrap().value,TripletValue::Fact {relation:0,..})));
     assert_eq!(context.span_endpoints(0,0,1,3).len(),3,"one of four overlapping endpoint pairs is incoherent");
     assert!(context.endpoints(0,0,2).is_empty(),"interior UTF8 byte must never become an endpoint");
 }
 
 #[test]
-fn exact_terminal_valid_positive_branch_beats_empty_even_when_each_tuple_is_smaller_cpu() {
+fn final_pool_retains_positive_mode_below_empty_and_samples_fresh_draws_cpu() {
     let device=Device::ndarray();let mut head=tiny_head(&device);
     head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
     head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([19.0f32.ln(),-80.0,0.0],&device)));
@@ -1423,19 +1426,25 @@ fn exact_terminal_valid_positive_branch_beats_empty_even_when_each_tuple_is_smal
     assert!(reference[1..].iter().map(|(_,p)|p).sum::<f64>()>reference[0].1);
     assert!(reference[1..].iter().all(|(_,p)|*p<reference[0].1),
         "every individual positive is below EMPTY, but their coherent union wins");
-    let mut other=state.clone();other.document_keys=vec![vec![u64::MAX]];other.logical_ids.reverse();
-    let feedback=head.finish(&round,&context,&mut state).unwrap();
-    device.seed(991);head.finish(&round,&context,&mut other).unwrap();
-    assert_eq!(state.chosen,other.chosen,"same circuit's terminal decision has no seed or draw identity");
-    assert_eq!(feedback.total_draws,0);assert_eq!(feedback.invalid_draws,0);
-    assert!(state.previous_marginals.is_none(),"terminal decision must not compute unused next-round feedback");
+    let feedback=head.finish(&round,&context,&mut state,991).unwrap();
+    assert_eq!(feedback.total_draws,2*TRIPLET_DRAWS);
+    assert!(state.previous_marginals.is_none(),"final proposals do not compute unused feedback");
     assert_eq!(state.round,TRIPLET_ROUNDS);
-    assert!(state.chosen.iter().all(|c|matches!(c.unwrap().value,TripletValue::Fact {relation:0,..})));
-    assert_terminal_exhaustive(&round,&state.chosen);
+    let mode=round.exact_positive_candidates().unwrap();
+    assert_positive_proposal_exhaustive(&round,&mode);
+    for (owner,pool) in state.candidates.iter().enumerate(){
+        assert_eq!(pool[0].value,TripletValue::Empty);
+        assert!(pool.iter().any(|candidate|candidate.value==mode[owner].unwrap().value));
+        assert!(pool.len()<=TRIPLET_DRAWS+2);
+        assert!(pool.windows(2).all(|pair|pair[0].value<pair[1].value));
+    }
+    let records:Vec<_>=state.candidates.iter().enumerate().flat_map(|(owner,pool)|pool.iter().map(move |candidate|(owner,*candidate))).collect();
+    assert!(host(&head.score_candidates(&cache,&context,&round.hidden,&records,2)).iter().all(|&score|score==0.0),
+        "zero-initialized scalar head does not reproduce positive-mass branch selection");
 }
 
 #[test]
-fn exact_terminal_mixture_winner_is_neither_component_winner_cpu() {
+fn exact_positive_proposal_mixture_winner_is_neither_component_winner_cpu() {
     let device=Device::ndarray();let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
         .with_graph_hidden(4).with_labels(4).with_circuit_states(2).init(&device);
     head.joint_circuit.relation_table=Param::from_tensor(matrix(&[0.51f32.ln(),0.01f32.ln(),0.01f32.ln(),0.51f32.ln(),
@@ -1456,14 +1465,14 @@ fn exact_terminal_mixture_winner_is_neither_component_winner_cpu() {
         &head.joint_circuit.endpoint_tables(&context),&Tensor::ones([1,1],&device),&round.supplied);
     round.circuit=call.with_document_root(Tensor::zeros([1,1,2],&device),
         float(vec![20.0,-20.0,-20.0,20.0],[1,1,2,2],&device)).weighted(&std::array::from_fn(|_|None),3);
-    let chosen=round.exact_terminal_candidates().unwrap();
+    let chosen=round.exact_positive_candidates().unwrap();
     assert!(matches!(chosen[0].unwrap().value,TripletValue::Fact {relation:2,..}),
         "each component favors 0 or 1, but summed latent mass favors 2");
-    assert_terminal_exhaustive(&round,&chosen);
+    assert_positive_proposal_exhaustive(&round,&chosen);
 }
 
 #[test]
-fn exact_terminal_supplied_alias_inventory_and_shared_root_conditioning_match_exhaustive_cpu() {
+fn exact_positive_proposal_supplied_alias_inventory_and_shared_root_conditioning_match_exhaustive_cpu() {
     let device=Device::ndarray();device.seed(781);let mut head=tiny_head(&device);
     trainable_root_fixture(&mut head,&device);
     let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
@@ -1474,7 +1483,7 @@ fn exact_terminal_supplied_alias_inventory_and_shared_root_conditioning_match_ex
         round.supplied=CircuitEvidence::from_host(vec![0,0,0,0,0,1,1,0,0,0],
             vec![false,false,false,false,false,true,true,false,false,false],1,2,&device);
         let known_before=round.supplied.known.to_data();
-        let chosen=round.exact_terminal_candidates().unwrap();assert_terminal_exhaustive(&round,&chosen);
+        let chosen=round.exact_positive_candidates().unwrap();assert_positive_proposal_exhaustive(&round,&chosen);
         assert_eq!(chosen[1].unwrap().tokens[0],1,"canonical aliases must respect the known token field");
         assert_eq!(round.supplied.known.to_data(),known_before,"unknown partial annotation fields remain unknown");
         if supplied.is_some() {for candidate in chosen.iter().flatten() {
@@ -1486,7 +1495,7 @@ fn exact_terminal_supplied_alias_inventory_and_shared_root_conditioning_match_ex
 }
 
 #[test]
-fn exact_terminal_packed_documents_padding_and_uncovered_gaps_match_exhaustive_cpu() {
+fn exact_positive_proposal_packed_documents_padding_and_uncovered_gaps_match_exhaustive_cpu() {
     let device=Device::ndarray();let mut head=tiny_head(&device);
     head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
     head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([0.0,-80.0,-30.0],&device)));
@@ -1501,8 +1510,8 @@ fn exact_terminal_packed_documents_padding_and_uncovered_gaps_match_exhaustive_c
     let cache=head.prepare(features.clone(),features,&layout);let state=head.initial_state(&plan,2);
     let domains=RelationDomains::all(&plan,3,2,&device);
     let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
-    let chosen=round.exact_terminal_candidates().unwrap();assert_terminal_exhaustive(&round,&chosen);
-    assert!(chosen[1].is_none(),"physical padding has no terminal decision");
+    let chosen=round.exact_positive_candidates().unwrap();assert_positive_proposal_exhaustive(&round,&chosen);
+    assert!(chosen[1].is_none(),"physical padding has no proposal");
     for (owner,candidate) in chosen.iter().enumerate() {if let Some(candidate)=candidate {
         if let TripletValue::Fact {subject,object,..}=candidate.value {
             for span in [subject,object] {assert_ne!((span.start,span.end),(1,2),"uncovered source gap is not a coherent mention");}
@@ -1513,7 +1522,7 @@ fn exact_terminal_packed_documents_padding_and_uncovered_gaps_match_exhaustive_c
 }
 
 #[test]
-fn exact_terminal_concentrated_late_boundary_and_supplied_alias_sum_match_exhaustive_cpu() {
+fn exact_positive_proposal_concentrated_late_boundary_and_supplied_alias_sum_match_exhaustive_cpu() {
     let device=Device::ndarray();let mut head=tiny_head(&device);
     head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
     for endpoint in &mut head.joint_circuit.endpoints {endpoint.weight=Param::from_tensor(Tensor::zeros([2,2],&device));}
@@ -1536,7 +1545,7 @@ fn exact_terminal_concentrated_late_boundary_and_supplied_alias_sum_match_exhaus
             &head.joint_circuit.endpoint_tables(&context),&Tensor::ones([1,1],&device),&round.supplied);
         round.circuit=call.with_document_root(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2,2],&device))
             .weighted(&std::array::from_fn(|_|None),2).with_supplied_spans(round.supplied_spans.clone());
-        let chosen=round.exact_terminal_candidates().unwrap();assert_terminal_exhaustive(&round,&chosen);
+        let chosen=round.exact_positive_candidates().unwrap();assert_positive_proposal_exhaustive(&round,&chosen);
         let span=if supplied {RawSpan {start:0,end:1}}else{RawSpan {start:1,end:2}};
         assert_eq!(chosen[0].unwrap().value,TripletValue::Fact {subject:span,relation:0,object:span},
             "supplied aliases must sum, while concentrated late endpoints remain discoverable");
@@ -1544,7 +1553,7 @@ fn exact_terminal_concentrated_late_boundary_and_supplied_alias_sum_match_exhaus
 }
 
 #[test]
-fn exact_terminal_invalid_positive_mass_does_not_defeat_empty_cpu() {
+fn exact_positive_proposal_rejects_incoherent_none_roles_cpu() {
     let device=Device::ndarray();let mut head=tiny_head(&device);
     head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
     head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([19.0f32.ln(),-80.0,0.0],&device)));
@@ -1556,13 +1565,13 @@ fn exact_terminal_invalid_positive_mass_does_not_defeat_empty_cpu() {
         [false,true,true,true,true].repeat(2),1,2,&device);
     let (relation,_)=round.prepared().conditional_log_marginals(false);
     assert!(host(&relation.exp())[0]>0.9,"relation-positive mass exists only on invalid NONE roles");
-    let chosen=round.exact_terminal_candidates().unwrap();
-    assert!(chosen.iter().all(|c|c.unwrap().value==TripletValue::Empty));
-    assert_terminal_exhaustive(&round,&chosen);
+    let chosen=round.exact_positive_candidates().unwrap();
+    assert!(chosen.iter().all(Option::is_none));
+    assert_positive_proposal_exhaustive(&round,&chosen);
 }
 
 #[test]
-fn exact_terminal_equal_valid_positive_and_empty_mass_chooses_empty_cpu() {
+fn exact_positive_proposal_is_retained_when_positive_and_empty_have_equal_mass_cpu() {
     let device=Device::ndarray();let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
         .with_graph_hidden(4).with_labels(2).with_circuit_states(1).init(&device);
     head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([2,1],&device));
@@ -1585,13 +1594,15 @@ fn exact_terminal_equal_valid_positive_and_empty_mass_chooses_empty_cpu() {
         &head.joint_circuit.endpoint_tables(&context),&Tensor::ones([1,1],&device),&round.supplied);
     round.circuit=call.with_document_root(Tensor::zeros([1,1,1],&device),Tensor::zeros([1,1,1,1],&device))
         .weighted(&std::array::from_fn(|_|None),1).with_supplied_spans(round.supplied_spans.clone());
-    let chosen=round.terminal_decode_with_branch(&mut |_,empty,positive|assert_eq!(positive,empty)).unwrap();
-    assert_eq!(chosen[0].unwrap().value,TripletValue::Empty);
-    assert_terminal_exhaustive(&round,&chosen);
+    let reference=exhaustive_terminal_raw(&round,0);
+    assert!((reference[0].1-reference[1].1).abs()<1e-6);
+    let chosen=round.exact_positive_candidates().unwrap();
+    assert_eq!(chosen[0].unwrap().value,reference[1].0);
+    assert_positive_proposal_exhaustive(&round,&chosen);
 }
 
 #[test]
-fn exact_terminal_duplicate_supplied_spans_do_not_change_branch_or_tuple_probability_cpu() {
+fn exact_positive_proposal_duplicate_supplied_spans_preserve_raw_probability_cpu() {
     let device=Device::ndarray();let mut head=tiny_head(&device);
     head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
     for endpoint in &mut head.joint_circuit.endpoints {endpoint.weight=Param::from_tensor(Tensor::zeros([2,2],&device));}
@@ -1601,7 +1612,7 @@ fn exact_terminal_duplicate_supplied_spans_do_not_change_branch_or_tuple_probabi
         crate::pointer::SourcePointerDocument {row:0,document:0,first_token:0,text:"x",token_offsets:&[(0,1)]},
     ],head.pointer_head.none.val()).unwrap();
     let cache=head.prepare(features.clone(),features,&layout);let state=head.initial_state(&plan,2);
-    let mut branches=Vec::new();
+    let mut proposals=Vec::new();
     for copies in [1,2,3] {
         let inventory=vec![vec![vec![[0,0,0,1];copies]]];
         let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
@@ -1613,27 +1624,30 @@ fn exact_terminal_duplicate_supplied_spans_do_not_change_branch_or_tuple_probabi
             &head.joint_circuit.endpoint_tables(&context),&Tensor::ones([1,1],&device),&round.supplied);
         round.circuit=call.with_document_root(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2,2],&device))
             .weighted(&std::array::from_fn(|_|None),2).with_supplied_spans(round.supplied_spans.clone());
-        let chosen=round.terminal_decode_with_branch(&mut |_,empty,positive|branches.push([empty.exp(),positive.exp()])).unwrap();
-        assert_terminal_exhaustive(&round,&chosen);
-        assert_eq!(chosen[0].unwrap().value,TripletValue::Empty,"repeated identical inventory entries must not change the decision");
+        let chosen=round.exact_positive_candidates().unwrap();
+        assert_positive_proposal_exhaustive(&round,&chosen);
+        proposals.push(chosen[0].unwrap());
     }
-    for branch in &branches[1..] {for field in 0..2 {assert!((branch[field]-branches[0][field]).abs()<1e-6);}}
+    for proposal in &proposals[1..]{
+        assert_eq!(proposal.value,proposals[0].value);
+        assert!((proposal.probability.unwrap()-proposals[0].probability.unwrap()).abs()<1e-6);
+    }
 }
 
 #[test]
-fn exact_terminal_nonfinite_byte_factors_fail_instead_of_selecting_empty_cpu() {
+fn exact_positive_proposal_nonfinite_byte_factors_fail_cpu() {
     let device=Device::ndarray();let head=tiny_head(&device);
     let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
     for invalid in [f32::NAN,f32::INFINITY] {
         let mut state=head.initial_state(&plan,2);state.round=TRIPLET_ROUNDS-1;
         let mut round=head.round(&plan,&plan.tensors(&device),&cache,&context,&RelationDomains::all(&plan,3,2,&device),&state,None).unwrap();
         round.byte_queries[0]=Tensor::full([1,2,2],invalid,&device);
-        assert!(head.finish(&round,&context,&mut state).is_err(),"nonfinite active byte probabilities must not be converted to EMPTY");
+        assert!(round.exact_positive_candidates().is_err(),"nonfinite active byte probabilities must not be converted to a missing proposal");
     }
 }
 
 #[test]
-fn exact_terminal_uniform_alias_ties_and_nonmonotone_supplied_support_match_exhaustive_cpu() {
+fn exact_positive_proposal_uniform_alias_ties_and_nonmonotone_supplied_support_match_exhaustive_cpu() {
     let device=Device::ndarray();let mut head=tiny_head(&device);
     head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
     for endpoint in &mut head.joint_circuit.endpoints {endpoint.weight=Param::from_tensor(Tensor::zeros([2,2],&device));}
@@ -1658,7 +1672,7 @@ fn exact_terminal_uniform_alias_ties_and_nonmonotone_supplied_support_match_exha
             &head.joint_circuit.endpoint_tables(&context),&Tensor::ones([1,2],&device),&round.supplied);
         round.circuit=call.with_document_root(Tensor::zeros([1,1,DOCUMENT_STATES],&device),Tensor::zeros([1,2,DOCUMENT_STATES,2],&device))
             .weighted(&std::array::from_fn(|_|None),2).with_supplied_spans(round.supplied_spans.clone());
-        let chosen=round.exact_terminal_candidates().unwrap();assert_terminal_exhaustive(&round,&chosen);
+        let chosen=round.exact_positive_candidates().unwrap();assert_positive_proposal_exhaustive(&round,&chosen);
         let span=if supplied {RawSpan {start:3,end:4}}else{RawSpan {start:1,end:2}};
         for candidate in chosen.iter().flatten() {
             assert_eq!(candidate.value,TripletValue::Fact {subject:span,relation:0,object:span},
@@ -1700,15 +1714,15 @@ fn assert_terminal_compensated_relation_ratio(round:&TripletRound)->TripletCandi
     assert!((reference[1].1/reference[0].1-std::f64::consts::E).abs()<2e-5,
         "the existing compensated raw_event_nll scorer must retain the one-log-unit positive advantage");
     assert!((reference[0].1+reference[1].1-1.0).abs()<2e-6);
-    let candidate=round.exact_terminal_candidates().unwrap()[0].unwrap();
+    let candidate=round.exact_positive_candidates().unwrap()[0].unwrap();
     assert_eq!(candidate.value,reference[1].0,
-        "terminal export must preserve the scorer's positive/EMPTY odds under common log-score shifts");
-    assert!((candidate.probability-reference[1].1).abs()<2e-6);
+        "positive proposal preserves raw probability under common log-score shifts");
+    assert!((candidate.probability.unwrap()-reference[1].1).abs()<2e-6);
     candidate
 }
 
 #[test]
-fn exact_terminal_relation_evidence_is_invariant_to_huge_common_neural_offset_cpu() {
+fn exact_positive_proposal_relation_evidence_is_invariant_to_huge_common_neural_offset_cpu() {
     let large=2.0f32.powi(60);let mut baseline=None;
     for (neural,table) in [([0.0;2],[0.0;2]),([large;2],[0.0;2]),([large;2],[-large;2])] {
         let round=terminal_compensated_relation_fixture(neural,table,Some([0.0,-1.0]));
@@ -1719,7 +1733,7 @@ fn exact_terminal_relation_evidence_is_invariant_to_huge_common_neural_offset_cp
 }
 
 #[test]
-fn exact_terminal_small_relation_table_is_invariant_to_huge_common_neural_offset_cpu() {
+fn exact_positive_proposal_small_relation_table_is_invariant_to_huge_common_neural_offset_cpu() {
     for common in [0.0,2.0f32.powi(60)] {
         let round=terminal_compensated_relation_fixture([common;2],[0.0,-1.0],None);
         assert_terminal_compensated_relation_ratio(&round);
@@ -1727,7 +1741,7 @@ fn exact_terminal_small_relation_table_is_invariant_to_huge_common_neural_offset
 }
 
 #[test]
-fn exact_terminal_small_neural_relation_is_invariant_to_huge_common_table_offset_cpu() {
+fn exact_positive_proposal_small_neural_relation_is_invariant_to_huge_common_table_offset_cpu() {
     for common in [0.0,2.0f32.powi(60)] {
         let round=terminal_compensated_relation_fixture([0.0,-1.0],[common;2],None);
         assert_terminal_compensated_relation_ratio(&round);
@@ -1735,7 +1749,7 @@ fn exact_terminal_small_neural_relation_is_invariant_to_huge_common_table_offset
 }
 
 #[test]
-fn exact_terminal_rare_known_relation_preserves_table_residual_through_conditioning_offset_cpu() {
+fn exact_positive_proposal_rare_known_relation_preserves_table_residual_through_conditioning_offset_cpu() {
     for rare in [0.0,-2.0f32.powi(60)] {
         let mut round=terminal_compensated_relation_fixture([rare,0.0],[-1.0,0.0],None);
         let device=round.hidden.device();
@@ -1744,10 +1758,217 @@ fn exact_terminal_rare_known_relation_preserves_table_residual_through_condition
         let reference=exhaustive_terminal_raw(&round,0);
         assert!(reference[0].1<1e-12);
         assert!((reference[1].1-1.0).abs()<2e-6,"conditioning on the sole positive leaves raw probability one");
-        let candidate=round.exact_terminal_candidates().unwrap()[0].unwrap();
+        let candidate=round.exact_positive_candidates().unwrap()[0].unwrap();
         assert_eq!(candidate.value,reference[1].0);
-        assert!((candidate.probability-reference[1].1).abs()<2e-6,
+        assert!((candidate.probability.unwrap()-reference[1].1).abs()<2e-6,
             "a common rare-evidence offset must cancel before the small table residual is rounded");
         assert_eq!(round.supplied.known.to_data(),known_before);
     }
+}
+
+#[test]
+fn shared_candidate_scorer_matches_tuple_projection_values_and_gradients_across_tiles_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(4321);let mut head=tiny_head(&device);
+    head.scoring_output.weight=Param::from_tensor(matrix(&[0.7,-0.3],2,1,&device));
+    head.scoring_output.bias=Some(Param::from_tensor(float(vec![0.2],[1],&device)));
+    let (layout,plan)=layout(&device);
+    let empty=TripletCandidate {value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:Some(0.9)};
+    let records:Vec<_>=(0..515).map(|index|(index%2,match index%4{
+        0=>empty,1=>draw(0,0,0.01),2=>draw(1,1,0.99),_=>draw(2,0,0.4),
+    })).collect();
+    let mut values=Vec::new();let mut derivatives=Vec::new();
+    for factored in [false,true]{
+        let (cache,mut context)=source(&head,&layout,&plan,&device);
+        context.values=context.values.detach().require_grad();
+        let hidden=float(vec![0.2,0.5,-0.7,0.1],[1,2,2],&device).require_grad();
+        let scores=if factored{head.score_candidates(&cache,&context,&hidden,&records,2)}else{
+            head.scoring_output.forward(head.tuple_embeddings(&cache,&context,&hidden,&records,2)).reshape([records.len()])
+        };
+        values.push(host(&scores));
+        let gradients=scores.square().mean().backward();
+        derivatives.push(vec![
+            host(&head.scoring_output.weight.val().grad(&gradients).unwrap()),
+            host(&head.tuple_input.weight.val().grad(&gradients).unwrap()),
+            host(&head.span_input.weight.val().grad(&gradients).unwrap()),
+            host(&head.relation_labels.val().grad(&gradients).unwrap()),
+            host(&hidden.grad(&gradients).unwrap()),
+            host(&context.values.grad(&gradients).unwrap()),
+        ]);
+    }
+    close(&values[0],&values[1],3e-5);
+    for (reference,actual) in derivatives[0].iter().zip(&derivatives[1]){close(actual,reference,8e-5);}
+}
+
+#[test]
+fn shared_candidate_scorer_changes_tuple_choice_without_probability_bypass_cpu(){
+    let device=Device::ndarray();let mut head=tiny_head(&device);
+    let mut weight=vec![0.0;18*2];weight[2*2]=1.0;
+    head.tuple_input.weight=Param::from_tensor(matrix(&weight,18,2,&device));
+    head.tuple_input.bias=Some(Param::from_tensor(Tensor::zeros([2],&device)));
+    head.relation_labels=Param::from_tensor(matrix(&[1.0,0.0,-1.0,0.0,0.0,0.0],3,2,&device));
+    head.scoring_output.bias=Some(Param::from_tensor(Tensor::zeros([1],&device)));
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let hidden=Tensor::zeros([1,2,2],&device);
+    let empty=TripletCandidate {value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:Some(0.5)};
+    let records=[(0,empty),(0,draw(0,0,0.01)),(0,draw(0,1,0.99))];
+    head.scoring_output.weight=Param::from_tensor(matrix(&[1.0,0.0],2,1,&device));
+    let first=host(&head.score_candidates(&cache,&context,&hidden,&records,2));
+    assert!(first[1]>first[0]&&first[0]>first[2],"learned tuple score can favor the low-probability fact");
+    head.scoring_output.weight=Param::from_tensor(matrix(&[-1.0,0.0],2,1,&device));
+    let second=host(&head.score_candidates(&cache,&context,&hidden,&records,2));
+    assert!(second[2]>second[0]&&second[0]>second[1]);
+    let mut changed=records;for (_,candidate) in &mut changed{candidate.probability=candidate.probability.map(|probability|1.0-probability);}
+    assert_eq!(second,host(&head.score_candidates(&cache,&context,&hidden,&changed,2)));
+}
+
+#[test]
+fn zero_initialized_shared_candidate_output_receives_supervised_gradient_cpu(){
+    let device=Device::ndarray().autodiff();device.seed(911);let head=tiny_head(&device);
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let hidden=float(vec![0.2,0.5,-0.7,0.1],[1,2,2],&device);
+    let state=head.initial_state(&plan,2);let before=state.candidates.clone();
+    let training_only_gold=[(0,draw(1,1,0.0))];
+    let score=head.score_candidates(&cache,&context,&hidden,&training_only_gold,2);
+    assert_eq!(host(&score),vec![0.0]);
+    let gradients=score.neg().sum().backward();
+    assert!(host(&head.scoring_output.weight.val().grad(&gradients).unwrap()).iter().any(|value|value.abs()>1e-7));
+    assert_eq!(host(&head.scoring_output.bias.as_ref().unwrap().val().grad(&gradients).unwrap()),vec![-1.0]);
+    assert_eq!(state.candidates,before,"training-only gold scoring cannot mutate inference history");
+}
+
+#[test]
+fn ten_round_candidate_history_keeps_nonselected_raw_alternatives_cpu(){
+    let device=Device::ndarray();device.seed(113);let head=tiny_head(&device);
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let domains=RelationDomains::all(&plan,3,2,&device);let mut state=head.initial_state(&plan,2);
+    let mut alternative_seen=false;
+    for index in 0..TRIPLET_ROUNDS{
+        let before=state.candidates.clone();
+        let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
+        let report=if index+1==TRIPLET_ROUNDS{head.finish(&round,&context,&mut state,777).unwrap()}
+            else{head.advance(&round,&context,&mut state,777,index).unwrap()};
+        assert_eq!(report.total_draws,2*TRIPLET_DRAWS);
+        for owner in 0..2{
+            let pool=&state.candidates[owner];
+            for candidate in &before[owner]{assert!(pool.iter().any(|retained|retained.value==candidate.value));}
+            assert_eq!(pool[0].value,TripletValue::Empty);
+            assert!(pool.windows(2).all(|pair|pair[0].value<pair[1].value));
+            assert!(pool.len()<=1+(index+1)*TRIPLET_DRAWS+usize::from(index+1==TRIPLET_ROUNDS));
+            assert!(pool.iter().all(|candidate|candidate.probability.is_none()),"retained alternatives are not contracted");
+            alternative_seen|=pool.iter().any(|candidate|candidate.value!=TripletValue::Empty&&state.chosen[owner].is_none_or(|chosen|chosen.value!=candidate.value));
+        }
+    }
+    assert!(alternative_seen,"history must include valid alternatives beyond the first stochastic feedback tuple");
+}
+
+#[test]
+fn shared_candidate_scorer_is_identical_for_raw_equivalent_pointer_aliases_cpu(){
+    let device=Device::ndarray();device.seed(88);let mut head=tiny_head(&device);
+    head.scoring_output.weight=Param::from_tensor(matrix(&[0.7,-0.3],2,1,&device));
+    let (layout,plan)=layout(&device);let features=float(vec![-1.0,0.2,1.0,-0.3],[1,2,2],&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[
+        crate::pointer::SourcePointerDocument {row:0,document:0,first_token:0,text:"aéx",token_offsets:&[(0,3),(1,4)]},
+    ],head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(features.clone(),features,&layout);
+    let hidden=float(vec![0.2,0.5,-0.7,0.1],[1,2,2],&device);
+    let subject=RawSpan {start:1,end:3};let object=RawSpan {start:3,end:4};
+    let mut records=Vec::new();
+    for s in context.span_endpoints(0,0,subject.start,subject.end){
+        for o in context.span_endpoints(0,0,object.start,object.end){
+            records.push((0,TripletCandidate {value:TripletValue::Fact {subject,relation:1,object},
+                tokens:[s[0].token,s[1].token,o[0].token,o[1].token],
+                byte_offsets:[s[0].byte_offset,s[1].byte_offset,o[0].byte_offset,o[1].byte_offset],probability:Some(0.4)}));
+        }
+    }
+    assert!(records.len()>1);
+    let scores=host(&head.score_candidates(&cache,&context,&hidden,&records,2));
+    assert!(scores.iter().all(|score|*score==scores[0]),"raw aliases must not change shared score geometry");
+    let original=host(&head.scoring_output.forward(head.tuple_embeddings(&cache,&context,&hidden,&records,2)).reshape([records.len()]));
+    close(&scores,&original,2e-5);
+    let mut state=head.initial_state(&plan,2);
+    for &(owner,candidate) in &records{state.retain_candidate(owner,candidate);}
+    assert_eq!(state.candidates[0].len(),2,"one raw fact plus EMPTY despite multiple pointer aliases");
+}
+
+#[test]
+fn all_empty_shared_candidate_scores_keep_explicit_zero_span_adjoints_cpu(){
+    let device=Device::ndarray().autodiff();let mut head=tiny_head(&device);
+    head.scoring_output.weight=Param::from_tensor(matrix(&[0.7,-0.3],2,1,&device));
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let empty=TripletCandidate {value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:Some(0.5)};
+    let hidden=float(vec![0.2,0.5,-0.7,0.1],[1,2,2],&device);
+    let gradients=head.score_candidates(&cache,&context,&hidden,&[(0,empty),(1,empty)],2).sum().backward();
+    let weight=head.span_input.weight.val().grad(&gradients).expect("preserve explicit zero span weight adjoint");
+    let bias=head.span_input.bias.as_ref().unwrap().val().grad(&gradients).expect("preserve explicit zero span bias adjoint");
+    assert!(host(&weight).iter().all(|&value|value==0.0));assert!(host(&bias).iter().all(|&value|value==0.0));
+}
+
+#[test]
+fn selected_feedback_probabilities_match_full_pool_without_evaluating_history_cpu(){
+    let device=Device::ndarray();device.seed(706);let mut head=tiny_head(&device);
+    head.relation_head.weight=Param::from_tensor(Tensor::zeros([2,3],&device));
+    head.relation_head.bias=Some(Param::from_tensor(float(vec![0.0,0.0,f32::NEG_INFINITY],[3],&device)));
+    head.joint_circuit.relation_table=Param::from_tensor(Tensor::zeros([3,2],&device));
+    for endpoint in &mut head.joint_circuit.endpoints{endpoint.weight=Param::from_tensor(Tensor::zeros([2,2],&device));}
+    let (layout,plan)=layout(&device);let (cache,context)=source(&head,&layout,&plan,&device);
+    let domains=RelationDomains::all(&plan,3,2,&device);let mut state=head.initial_state(&plan,2);
+    // One coherent supplied role and equal positive relation emissions give
+    // two distinct raw facts with equal conditional mass. EMPTY has no support,
+    // so sixteen strata must exercise both facts without seed search.
+    let inventory=vec![vec![vec![[0,0,0,1]]]];
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,Some(&inventory)).unwrap();
+    let sampling=round.without_autodiff();let seed=932;
+    let roots=float(vec![indexed_uniform(seed,state.document_keys[0][0],0,0,0,0)],[1,1],&device);
+    let uniforms=float((0..2).flat_map(|owner|(0..5).map({
+        let state=&state;
+        move |field|indexed_uniform(seed,state.document_keys[0][0],0,state.logical_ids[owner],0,field+1)
+    })).collect(),[1,2,5],&device);
+    let draws=sampling.prepared().sample_stratified(&roots,&uniforms,TRIPLET_DRAWS);
+    let (coordinates,valid,indices)=read_draws(&draws).unwrap();
+    let indices=indices.expect("exact supplied-span sample identities");
+    let mut expected:Vec<std::collections::BTreeSet<_>>=(0..2).map(|_|[TripletValue::Empty].into_iter().collect()).collect();
+    let mut first=[None;2];
+    for owner in 0..2{for draw in owner*TRIPLET_DRAWS..(owner+1)*TRIPLET_DRAWS{
+        if !valid[draw]{continue;}
+        let relation=coordinates[draw*5] as usize;
+        let value=if relation==2{TripletValue::Empty}else{
+            let span=|role:usize|{
+                let address=inventory[0][0][indices[draw*2+role] as usize];
+                let raw=context.coherent_span(0,owner,
+                    PointerEndpoint {token:address[0],byte_offset:address[2]},
+                    PointerEndpoint {token:address[1],byte_offset:address[3]}).unwrap();
+                RawSpan {start:raw.0,end:raw.1}
+            };
+            TripletValue::Fact {subject:span(0),relation,object:span(1)}
+        };
+        expected[owner].insert(value);
+        if first[owner].is_none(){first[owner]=Some(value);}
+    }}
+    let report=head.advance(&round,&context,&mut state,seed,0).unwrap();
+    assert_eq!(report.total_draws,2*TRIPLET_DRAWS);
+    for owner in 0..2{
+        assert_eq!(state.chosen[owner].map(|candidate|candidate.value),first[owner]);
+        assert_eq!(state.candidates[owner].iter().map(|candidate|candidate.value).collect::<std::collections::BTreeSet<_>>(),expected[owner],
+            "every valid draw remains available, including nonselected alternatives");
+        assert!(state.candidates[owner].iter().all(|candidate|candidate.probability.is_none()));
+    }
+    assert!(expected.iter().any(|pool|pool.len()>2),"fixture includes multiple positive alternatives");
+    // Reference deliberately contracts every retained option, reproducing the
+    // previous expensive path while comparing only the actual feedback tuples.
+    let mut reference=state.candidates.iter().enumerate().flat_map(|(owner,pool)|pool.iter().map(move |candidate|(owner,*candidate))).collect::<Vec<_>>();
+    sampling.candidate_probabilities(&mut reference).unwrap();
+    let mut reference_state=state.clone();
+    for owner in 0..2{
+        let selected=state.chosen[owner].unwrap();
+        let candidate=reference.iter().find(|(query,candidate)|*query==owner&&candidate.value==selected.value).unwrap().1;
+        let actual=selected.probability.expect("selected feedback has exact probability");
+        let expected=candidate.probability.unwrap();
+        assert!(actual.is_finite()&&(0.0..=1.0).contains(&actual));
+        assert!((actual-expected).abs()<3e-6);
+        reference_state.chosen[owner]=Some(candidate);
+    }
+    let actual=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,Some(&inventory)).unwrap();
+    let expected=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&reference_state,Some(&inventory)).unwrap();
+    close(&host(&actual.hidden),&host(&expected.hidden),3e-6);
+    close(&host(&actual.feedback_strengths),&host(&expected.feedback_strengths),3e-6);
 }

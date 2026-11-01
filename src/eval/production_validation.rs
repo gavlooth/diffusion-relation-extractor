@@ -58,7 +58,7 @@ fn metrics(counts:&Counts)->Value {
     let values=counts.metrics();
     json!({"precision":values[3],"recall":values[4],"f1":values[5]})
 }
-type ValidationDocument=(Counts,String,f64,Vec<[u64;3]>,super::slot_diagnostics::SlotDiagnostics,crate::extract::RefinementDiagnostics);
+type ValidationDocument=(Counts,String,f64,Vec<[u64;3]>,super::slot_diagnostics::SelectedCandidateDiagnostics,crate::extract::RefinementDiagnostics);
 fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize)->Result<Value,String> {
     let started=Instant::now();
     let provided=mode==ExtractionMode::ProvidedEntities;
@@ -76,7 +76,7 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
         }).collect()} else {Vec::new()};
         let facts=provided.then(||crate::guidance::record_facts(&example.record));
         let now=Instant::now();
-        let mut extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
+        let extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
             provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)?;
         let seconds=now.elapsed().as_secs_f64();
         if profile {eprintln!("{}",json!({"kind":"validation_document_profile","mode":mode,
@@ -85,7 +85,7 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
         Ok((score(example,&extraction,&extractor.config,provided),
             format!("{}/{}/{}",example.record.source,example.record.language,example.record.split),seconds,
             super::modes::round_counts(example,&extraction,&extractor.config),
-            super::slot_diagnostics::SlotDiagnostics::from_extraction(example,&mut extraction,&extractor.config),extraction.refinement))
+            super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),extraction.refinement))
     })?;
     let evaluated=documents.len();
     let mut report=aggregate_mode(documents,extractor.config.posterior_policy_sha256(),workers,started);
@@ -99,10 +99,10 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
     let mut document_seconds=0.0;
     let mut refinement=crate::extract::RefinementDiagnostics::default();
     let round_counts=super::modes::aggregate_round_counts(documents.iter().map(|(counts,_,_,rounds,_,_)|(rounds.as_slice(),counts)));
-    let mut slot_diagnostics=super::slot_diagnostics::SlotDiagnostics::default();
+    let mut selected_diagnostics=super::slot_diagnostics::SelectedCandidateDiagnostics::default();
     for (counts,key,seconds,_,slots,diagnostics) in documents {
         total.add(&counts);slices.entry(key).or_default().add(&counts);document_seconds+=seconds;refinement.add(&diagnostics);
-        slot_diagnostics.add(&slots);
+        selected_diagnostics.add(&slots);
     }
     let slices:BTreeMap<_,_>=slices.into_iter().map(|(key,counts)| {
         let metric=metrics(&counts);
@@ -115,7 +115,7 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
         "span_recall":(total.span_gold>0).then(||total.span_matched as f64/total.span_gold as f64),
         "relation_pair_coverage":(total.pair_gold>0).then(||total.pair_covered as f64/total.pair_gold as f64),
         "per_round":super::modes::round_curve(&round_counts),"refinement":refinement.report(),
-        "proposed_slot_diagnostics":slot_diagnostics.report(),
+        "proposed_selected_candidate_diagnostics":selected_diagnostics.report(),
         "latency":{"mode_wall_seconds":seconds,"document_seconds_sum":document_seconds,
             "document_workers":workers,
             "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
@@ -133,9 +133,9 @@ fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,p
         "document_worker_control":VALIDATION_DOCUMENT_WORKERS_ENV,
         "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
         "selected_posterior_policy_sha256":policy,
-        "terminal_decision_policy":crate::config::TERMINAL_DECISION_POLICY,
+        "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
-        "semantics":"whole_triplet_diffusion_ten_rounds; intermediate_own_history_sampling; terminal_valid_positive_mass_vs_empty_then_exact_positive_raw_tuple_marginal_map; all_latent_states_summed; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
+        "semantics":"whole_triplet_diffusion_ten_rounds; intermediate_own_history_sampling; shared_mlp_candidate_scores_with_empty_and_document_constraint_selection; exact_positive_raw_mode_is_proposal_only; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
     let mut modes=Map::new();
     modes.insert(selected.into(),primary);
     report["modes"]=Value::Object(modes);

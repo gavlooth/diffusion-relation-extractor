@@ -105,8 +105,8 @@ fn source_identity(config: &Value, manifest: &BundleManifest, resume: &Value) ->
     Ok(())
 }
 
-type Headers = BTreeMap<String, (Shape, DType, u64)>;
-fn headers(tensors: &[PackedTensor]) -> Result<Headers, BundleError> {
+pub(crate) type Headers = BTreeMap<String, (Shape, DType, u64)>;
+pub(crate) fn headers(tensors: &[PackedTensor]) -> Result<Headers, BundleError> {
     let mut names = BTreeMap::new();
     let mut ids = BTreeSet::new();
     for tensor in tensors {
@@ -145,6 +145,7 @@ fn fresh_parameters(hidden: usize, states: usize, relations: usize) -> BTreeMap<
         ("tuple_input", 5 * hidden + 8, hidden, false),
         ("tuple_output", hidden, hidden, true),
         ("evidence_output", hidden, hidden, true),
+        ("scoring_output", hidden, 1, true),
         ("root_input", 2 * hidden + 16, hidden, false),
         ("root_output", hidden, states, true),
         ("root_prior", hidden, 16, true),
@@ -320,7 +321,7 @@ impl TransferPlan {
     }
 }
 
-fn verify_adam(metadata: &BTreeMap<String, String>, scalars: &BTreeMap<String, Scalar>,
+pub(crate) fn verify_adam(metadata: &BTreeMap<String, String>, scalars: &BTreeMap<String, Scalar>,
     tensors: &[PackedTensor], model: &Headers) -> Result<(), BundleError> {
     let by_id: BTreeMap<_, _> = model.iter().map(|(name, (shape, _, id))| (*id, (name, shape))).collect();
     let by_name: BTreeMap<_, _> = tensors.iter().map(|tensor| (tensor.name.as_str(), tensor)).collect();

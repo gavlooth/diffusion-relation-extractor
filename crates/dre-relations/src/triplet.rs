@@ -19,7 +19,12 @@ impl RawSpan{
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Hash,Serialize,Deserialize)]
 pub enum TripletValue{Empty,Fact{subject:RawSpan,relation:usize,object:RawSpan}}
 #[derive(Debug,Clone,Copy,PartialEq,Serialize,Deserialize)]
-pub struct TripletCandidate{pub value:TripletValue,pub tokens:[usize;4],pub byte_offsets:[usize;4],pub probability:f64}
+pub struct TripletCandidate{
+    pub value:TripletValue,pub tokens:[usize;4],pub byte_offsets:[usize;4],
+    /// Exact raw circuit probability when evaluated, never a proposal score.
+    /// Proposal history and training-only scorer records remain unevaluated.
+    pub probability:Option<f64>,
+}
 /// Endpoint centers identify raw bytes, not one arbitrary tokenization of a boundary.
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 pub enum FieldCenter{Relation(usize),Boundary(usize)}

@@ -156,9 +156,9 @@ fn write_phase_value(state:&SharedPhaseLog,value:impl Serialize)->Result<(),Stri
 }
 fn same_experiment_options(saved:&Value,options:&ProductionOptions)->Result<bool,String>{
     let mut saved=saved.clone();let mut requested=serde_json::to_value(options).map_err(|error|error.to_string())?;
-    // Runtime diagnostics and validation cadence do not change the model/data/RNG or LR schedule.
+    // Artifact location, runtime diagnostics and validation cadence do not change model/data/RNG or LR schedule.
     for value in [&mut saved,&mut requested]{
-        if let Some(object)=value.as_object_mut(){object.remove("profile_phase_sync");object.remove("eval_interval");}
+        if let Some(object)=value.as_object_mut(){object.remove("profile_phase_sync");object.remove("eval_interval");object.remove("output");}
     }
     Ok(saved==requested)
 }
@@ -170,10 +170,55 @@ fn apply_resume_options(state:&mut ResumeState,options:&ProductionOptions)->Resu
     state.recorded_options=serde_json::to_value(options).map_err(|error|error.to_string())?;
     Ok(())
 }
+fn preserve_relocated_recovery(source:&Path,target:&Path)->Result<(),String>{
+    use super::production_recovery::RecoveryJournal;
+    let read=|path:&Path|->Result<Option<Vec<u8>>,String>{
+        match std::fs::symlink_metadata(path){
+            Ok(metadata) if !metadata.is_file()=>return Err(format!("recovery journal must be a regular file: {}",path.display())),
+            Ok(_)=>{},
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(None),
+            Err(error)=>return Err(format!("{}: {error}",path.display())),
+        }
+        std::fs::read(path).map(Some).map_err(|error|format!("{}: {error}",path.display()))
+    };
+    let Some(bytes)=read(source)? else{return Ok(());};
+    let journal=serde_json::from_slice(&bytes).map_err(|error|format!("{}: {error}",source.display()))?;
+    let mut validated=RecoveryJournal::default();validated.merge(journal)?;
+    if let Some(existing)=read(target)?{
+        if existing!=bytes{return Err("relocated recovery journal conflicts with the existing target; preserve and reconcile explicitly".into());}
+    }else{
+        let mut file=OpenOptions::new().write(true).create_new(true).open(target)
+            .map_err(|error|format!("{}: {error}",target.display()))?;
+        file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|error|format!("{}: {error}",target.display()))?;
+        if let Some(parent)=target.parent(){File::open(parent).and_then(|file|file.sync_all()).map_err(|error|error.to_string())?;}
+    }
+    Ok(())
+}
+fn relocate_loader_state(saved:&mut LoaderState,requested:&LoaderConfig,previous_output:&Path,new_output:&Path)->Result<(),String>{
+    let mut relocated=saved.config.clone();
+    relocated.tokenizer_config=requested.tokenizer_config.clone();
+    if relocated.allocation_recovery!=requested.allocation_recovery{
+        let previous=previous_output.join(super::production_recovery::JOURNAL_FILE);
+        let current=new_output.join(super::production_recovery::JOURNAL_FILE);
+        if relocated.allocation_recovery.as_deref()!=Some(previous.as_path())
+            ||requested.allocation_recovery.as_deref()!=Some(current.as_path()){
+            return Err("loader allocation recovery path is not the managed output relocation".into());
+        }
+        relocated.allocation_recovery=requested.allocation_recovery.clone();
+    }
+    // Only artifact paths can change. Seeds, source identities, budgets and all other loader settings stay exact.
+    if relocated!=*requested{return Err("loader configuration differs from checkpoint beyond managed artifact relocation".into());}
+    if saved.config.allocation_recovery!=requested.allocation_recovery{
+        preserve_relocated_recovery(saved.config.allocation_recovery.as_deref().expect("validated source journal path"),
+            requested.allocation_recovery.as_deref().expect("validated target journal path"))?;
+    }
+    saved.config=relocated;
+    Ok(())
+}
 fn reset_selection_for_policy(state:&mut ResumeState,previous_policy:Option<&str>,previous_attention_policy:Option<&str>)->Option<Value>{
-    if previous_policy==Some(crate::config::TERMINAL_DECISION_POLICY)
+    if previous_policy==Some(crate::config::CANDIDATE_SELECTION_POLICY)
         &&previous_attention_policy==Some(crate::config::LOCAL_ATTENTION_POLICY){return None;}
-    Some(json!({"previous_policy":previous_policy,"current_policy":crate::config::TERMINAL_DECISION_POLICY,
+    Some(json!({"previous_policy":previous_policy,"current_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "previous_attention_policy":previous_attention_policy,"current_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "previous_best_f1":state.best_f1.take(),"previous_latest_f1":state.latest_f1.take(),"selection_reset":true}))
 }
@@ -204,13 +249,16 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     let (config,mut model,tokenizer_files,tokenizer,mut state)=if latest.exists(){
         let bundle=load_bundle(&latest,&device).map_err(|e|e.to_string())?;
         let mut state=read_resume(&latest).map_err(|e|e.to_string())?;
+        let previous_output=state.recorded_options.get("output").and_then(Value::as_str)
+            .map(PathBuf::from).ok_or("saved experiment lacks its original output location")?;
         apply_resume_options(&mut state,options)?;
         selection_policy_transition=reset_selection_for_policy(&mut state,
-            bundle.manifest.ablation_switches.get("terminal_decision_policy").map(String::as_str),
+            bundle.manifest.ablation_switches.get("candidate_selection_policy").map(String::as_str),
             bundle.manifest.ablation_switches.get("selection_local_attention_policy").map(String::as_str));
         loader_config.tokenizer_config=latest.join(TOKENIZER_CONFIG_FILE);
         if !state.loader.is_null(){let mut saved:LoaderState=serde_json::from_value(state.loader).map_err(|e|e.to_string())?;
-            saved.config.tokenizer_config=loader_config.tokenizer_config.clone();state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
+            relocate_loader_state(&mut saved,&loader_config,&previous_output,&options.output)?;
+            state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
         (bundle.config,bundle.model,bundle.tokenizer_files,bundle.tokenizer,state)
     }else{
         let (files,tokenizer)=TokenizerFiles::read(&options.tokenizer).map_err(|e|e.to_string())?;
@@ -259,7 +307,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;}
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
         "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
-        "terminal_decision_policy":crate::config::TERMINAL_DECISION_POLICY,
+        "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "selection_policy_transition":selection_policy_transition,
         "rounds":10,"feedback":"continuous_joint_raw_event","draws":16,"phase_file":phase_path,
@@ -616,26 +664,116 @@ mod phase_telemetry_tests {
     }
 
     #[test]
-    fn terminal_policy_transition_resets_only_incomparable_selection_scores_cpu(){
+    fn relocated_output_resume_preserves_clocks_but_rejects_training_changes_cpu(){
+        let mut options=ProductionOptions::default();options.freeze_encoder=false;options.seed=u64::MAX-123;
+        let mut state=resume_fixture(&options);
+        let mut expected=serde_json::to_value(&state).unwrap();expected.as_object_mut().unwrap().remove("recorded_options");
+        options.output=PathBuf::from("runs/shared-scorer-copy");
+        apply_resume_options(&mut state,&options).unwrap();
+        assert_eq!(state.recorded_options["output"],"runs/shared-scorer-copy");
+        let mut actual=serde_json::to_value(&state).unwrap();actual.as_object_mut().unwrap().remove("recorded_options");
+        assert_eq!(actual,expected);
+        let recorded=state.recorded_options.clone();
+        options.freeze_encoder=true;assert!(apply_resume_options(&mut state,&options).is_err());options.freeze_encoder=false;
+        options.seed-=1;assert!(apply_resume_options(&mut state,&options).is_err());options.seed+=1;
+        options.learning_rate*=2.0;assert!(apply_resume_options(&mut state,&options).is_err());
+        assert_eq!(state.recorded_options,recorded);
+    }
+
+    #[test]
+    fn relocated_resume_restores_real_loader_pending_rng_and_exact_recovery_journal_cpu(){
+        use super::super::production_recovery::{RecoveryJournal,BatchRecovery,document_identity,JOURNAL_FILE};
+        struct Scratch(PathBuf);
+        impl Drop for Scratch{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
+        let root=Scratch(std::env::temp_dir().join(format!("dre-relocated-loader-{}",burn::module::ParamId::new().val())));
+        let previous=root.0.join("old");let current=root.0.join("new");
+        let fixture:Value=serde_json::from_str(include_str!("../../tests/fixtures/relation_native.json")).unwrap();
+        let native=fixture["records"].as_array().unwrap().iter().find(|row|row["source"]=="webred").unwrap();
+        let names=serde_json::from_value(fixture["relations"].clone()).unwrap();
+        let base=crate::data::convert(&native["native"],"webred","en","train",&names).unwrap();
+        let records:Vec<_>=(0..37).map(|index|{let mut record=base.clone();record.id=format!("relocated-{index}");record}).collect();
+        let shard=root.0.join("prepared/webred/en/train.jsonl");
+        std::fs::create_dir_all(shard.parent().unwrap()).unwrap();
+        std::fs::write(&shard,records.iter().map(|record|serde_json::to_string(record).unwrap()+"\n").collect::<String>()).unwrap();
+        let (files,_)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+        let mut tokenizer_config=files.config.clone();tokenizer_config.model_file=files.model_file_name();
+        for output in [&previous,&current]{
+            let latest=output.join("latest");std::fs::create_dir_all(&latest).unwrap();
+            std::fs::write(latest.join(TOKENIZER_CONFIG_FILE),tokenizer_config.to_json()).unwrap();
+            std::fs::write(latest.join(files.model_file_name()),&files.model_bytes).unwrap();
+        }
+        let mut options=ProductionOptions::default();
+        options.output=previous.clone();options.prepared_root=root.0.join("prepared");options.checked_root=root.0.join("checked");
+        options.workers=1;options.batch_documents=2;options.seed=u64::MAX-123;options.train_indefinitely=true;
+        let mut old_config=options.loader_config();old_config.tokenizer_config=previous.join("latest").join(TOKENIZER_CONFIG_FILE);
+        let ontology=OntologyConfig::new(Loader::discover(&old_config).unwrap(),"NO_RELATION".into());
+        let mut original=Loader::new(old_config.clone(),&ontology).unwrap();original.next_batch().unwrap();
+        let mut saved=original.snapshot();assert!(!saved.pending.is_empty());drop(original);
+        saved.allocation_recovery.batches.insert("checkpoint-only".into(),BatchRecovery{step:17,max_documents:1,reason:"retained checkpoint replay".into()});
+        let text=std::fs::read_to_string(&shard).unwrap();
+        let pending_record:crate::data::Record=serde_json::from_str(text[saved.pending[0].byte_offset as usize..].lines().next().unwrap()).unwrap();
+        let tokenizer=dre_text::SentencePieceTokenizer::load(&old_config.tokenizer_config).unwrap().0;
+        let labels=ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+        let excluded=super::super::production_data::prepare_example(pending_record,&tokenizer,&labels,old_config.max_tokens).unwrap().unwrap();
+        let mut disk=RecoveryJournal::default();
+        disk.batches.insert("disk-only".into(),BatchRecovery{step:18,max_documents:1,reason:"retained disk replay".into()});
+        disk.skipped_documents.insert(document_identity(&excluded),"retained irreducible exclusion".into());
+        let bytes=serde_json::to_vec_pretty(&disk).unwrap();
+        let old_path=previous.join(JOURNAL_FILE);let new_path=current.join(JOURNAL_FILE);
+        std::fs::write(&old_path,&bytes).unwrap();
+        let mut requested=old_config.clone();requested.tokenizer_config=current.join("latest").join(TOKENIZER_CONFIG_FILE);
+        requested.allocation_recovery=Some(new_path.clone());
+        let mut relocated=saved.clone();
+        relocate_loader_state(&mut relocated,&requested,&previous,&current).unwrap();
+        let mut expected=saved.clone();expected.config=requested.clone();assert_eq!(relocated,expected);
+        assert_eq!(std::fs::read(&old_path).unwrap(),bytes);assert_eq!(std::fs::read(&new_path).unwrap(),bytes);
+        let mut uninterrupted=Loader::restore(old_config.clone(),&ontology,saved.clone()).unwrap();
+        let mut restored=Loader::restore(requested.clone(),&ontology,relocated).unwrap();
+        assert!(restored.allocation_recovery().batches.contains_key("checkpoint-only"));
+        assert!(restored.allocation_recovery().batches.contains_key("disk-only"));
+        assert!(restored.allocation_recovery().skipped_documents.contains_key(&document_identity(&excluded)));
+        for _ in 0..3{
+            let left=uninterrupted.next_batch().unwrap();let right=restored.next_batch().unwrap();
+            assert_eq!(left.iter().map(|example|example.record.clone()).collect::<Vec<_>>(),right.iter().map(|example|example.record.clone()).collect::<Vec<_>>());
+            assert!(right.iter().all(|example|example.record.id!=excluded.record.id));
+            let left=uninterrupted.snapshot();let mut right=restored.snapshot();right.config=left.config.clone();
+            assert_eq!(left,right,"relocation must retain pending references, recovery accounting, RNG and all loader clocks");
+        }
+        drop(uninterrupted);drop(restored);
+        let mut changed=requested.clone();changed.seed-=1;let mut rejected=saved.clone();
+        assert!(relocate_loader_state(&mut rejected,&changed,&previous,&current).is_err());assert_eq!(rejected,saved);
+        let mut unmanaged=saved.clone();unmanaged.config.allocation_recovery=Some(previous.join("other.json"));
+        assert!(relocate_loader_state(&mut unmanaged,&requested,&previous,&current).is_err());
+        let conflicting=serde_json::to_vec(&RecoveryJournal::default()).unwrap();std::fs::write(&new_path,&conflicting).unwrap();
+        let mut rejected=saved.clone();
+        assert!(relocate_loader_state(&mut rejected,&requested,&previous,&current).is_err());
+        assert_eq!(rejected,saved);assert_eq!(std::fs::read(&old_path).unwrap(),bytes);assert_eq!(std::fs::read(&new_path).unwrap(),conflicting);
+        std::fs::remove_file(&old_path).unwrap();preserve_relocated_recovery(&old_path,&new_path).unwrap();
+        assert_eq!(std::fs::read(&new_path).unwrap(),conflicting,"absent source must not erase a target journal");
+        std::fs::remove_file(&new_path).unwrap();preserve_relocated_recovery(&old_path,&new_path).unwrap();assert!(!new_path.exists());
+    }
+
+    #[test]
+    fn candidate_policy_transition_resets_only_incomparable_selection_scores_cpu(){
         for previous_policy in [None,Some("first_valid_sample_v1")] {
             let mut state=resume_fixture(&ProductionOptions::default());
             let mut expected=state.clone();
             expected.best_f1=None;expected.latest_f1=None;
             let transition=reset_selection_for_policy(&mut state,previous_policy,Some(crate::config::LOCAL_ATTENTION_POLICY)).unwrap();
             assert_eq!(transition,json!({"previous_policy":previous_policy,
-                "current_policy":crate::config::TERMINAL_DECISION_POLICY,
+                "current_policy":crate::config::CANDIDATE_SELECTION_POLICY,
                 "previous_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,"current_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
                 "previous_best_f1":0.25,"previous_latest_f1":0.125,"selection_reset":true}));
             assert_eq!(serde_json::to_value(&state).unwrap(),serde_json::to_value(&expected).unwrap(),
                 "policy migration must preserve optimizer clocks, schedule, RNG, loader, and all other resume state");
             assert!(state.record_selection(0.1),"first exact-policy validation must select even below the historical best");
             let selected=serde_json::to_value(&state).unwrap();
-            assert!(reset_selection_for_policy(&mut state,Some(crate::config::TERMINAL_DECISION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
+            assert!(reset_selection_for_policy(&mut state,Some(crate::config::CANDIDATE_SELECTION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
             assert_eq!(serde_json::to_value(&state).unwrap(),selected,"same-policy resumes must preserve their selected best");
         }
         let mut state=resume_fixture(&ProductionOptions::default());
         let original=serde_json::to_value(&state).unwrap();
-        assert!(reset_selection_for_policy(&mut state,Some(crate::config::TERMINAL_DECISION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
+        assert!(reset_selection_for_policy(&mut state,Some(crate::config::CANDIDATE_SELECTION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
         assert_eq!(serde_json::to_value(&state).unwrap(),original);
     }
 
@@ -643,13 +781,13 @@ mod phase_telemetry_tests {
     fn attention_policy_transition_resets_only_selection_scores_cpu(){
         let mut state=resume_fixture(&ProductionOptions::default());
         let mut expected=state.clone();expected.best_f1=None;expected.latest_f1=None;
-        let transition=reset_selection_for_policy(&mut state,Some(crate::config::TERMINAL_DECISION_POLICY),
+        let transition=reset_selection_for_policy(&mut state,Some(crate::config::CANDIDATE_SELECTION_POLICY),
             Some(super::super::radius24_conversion::LEGACY_ATTENTION_POLICY)).unwrap();
         assert_eq!(transition["selection_reset"],true);
         assert_eq!(serde_json::to_value(&state).unwrap(),serde_json::to_value(&expected).unwrap());
         state.record_selection(0.1);
         let selected=serde_json::to_value(&state).unwrap();
-        assert!(reset_selection_for_policy(&mut state,Some(crate::config::TERMINAL_DECISION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
+        assert!(reset_selection_for_policy(&mut state,Some(crate::config::CANDIDATE_SELECTION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
         assert_eq!(serde_json::to_value(&state).unwrap(),selected);
     }
 

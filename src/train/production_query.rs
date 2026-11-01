@@ -12,7 +12,7 @@ pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_ROUNDS * JOINT_METRIC
 pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
     let count=|index:usize|Into::<f64>::into(v[index]) as u64;
     json!({"joint_nll":v[0],"known_targets":count(1),"invalid_draws":count(2),"total_draws":count(3),
-        "coverage_loss":v[4],"tuple_ranking_loss":v[5],"negative_tuple_complement_loss":v[6],
+        "coverage_loss":v[4],"candidate_score_loss":v[5],"negative_tuple_complement_loss":v[6],
         "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":count(10),
         "feedback_strengths":&v[11..20],"draw_probability_roundoff_clamps":count(20),
         "feedback_field_gates":&v[21..30],"feedback_chosen_gate":v[30]})
