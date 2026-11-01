@@ -340,8 +340,7 @@ fn host_log_union(values: impl Iterator<Item=f64> + Clone) -> f64 {
     maximum + values.map(|value| (value - maximum).exp()).sum::<f64>().ln()
 }
 
-fn logistic_loss(score: f64, positive: bool) -> f64 {
-    let value = if positive { -score } else { score };
+fn host_softplus(value: f64) -> f64 {
     value.max(0.0) + (-value.abs()).exp().ln_1p()
 }
 
@@ -436,7 +435,9 @@ struct ScorerDocument {
     // [target][local slot] -> aliases in the packed score tensor.
     positive: Vec<Vec<Vec<usize>>>,
     empty: Vec<usize>,
-    negative: Vec<usize>,
+    // (packed false-score index, local owner slot); compare with that slot's EMPTY.
+    negative: Vec<(usize, usize)>,
+    // Circuit matching alone uses exhaustive spare-EMPTY supervision.
     exhaustive: bool,
 }
 
@@ -483,7 +484,7 @@ fn scorer_examples(context: &SourcePointerContext, state: &dre_relations::triple
                 let TripletValue::Fact { subject, relation, object } = candidate.value else { continue; };
                 if super::head_targets::fact_target(&example.record, config, &example.output_schema, relation,
                     Some((subject.start, subject.end)), Some((object.start, object.end)), None).value == Some(false) {
-                    supervised.negative.push(insert(candidate));
+                    supervised.negative.push((insert(candidate), local));
                 }
             }
         }
@@ -499,33 +500,32 @@ fn pooled_score(scores: &Tensor<1>, indices: &[usize]) -> Tensor<1> {
     log_union(scores.clone().select(0, select)) - (indices.len() as f64).ln()
 }
 
-/// Logistic known-label scoring anchors the scalar bias as well as comparing alternatives.
+/// Compare gold aliases and source-known false candidates with their owner's EMPTY.
 /// Positive aliases use log-mean-exp, so alias multiplicity does not reweight a fact.
-/// EMPTY is false on matched slots, true only on exhaustive spare slots, unknown otherwise.
 fn candidate_score_loss(scores: Tensor<1>, examples: &ScorerExamples, assignments: &[Vec<usize>],
-    logical_documents: usize, empty_weight: f64) -> Tensor<1> {
+    logical_documents: usize) -> Tensor<1> {
     use burn::tensor::activation::softplus;
+    if examples.documents.iter().zip(assignments)
+        .all(|(document, assignment)| assignment.is_empty() && document.negative.is_empty()) {
+        return scores.sum() * 0.0;
+    }
     let mut loss = Tensor::zeros([1], &scores.device());
     for (document, assignment) in examples.documents.iter().zip(assignments) {
-        let matched = assignment.iter().copied().collect::<BTreeSet<_>>();
         let facts = assignment.len().max(1) as f64;
         for (target, &query) in assignment.iter().enumerate() {
-            loss = loss + softplus(pooled_score(&scores, &document.positive[target][query]).neg(), 1.0) / facts;
-            loss = loss + softplus(scores.clone().slice([document.empty[query]..document.empty[query] + 1]), 1.0) / facts;
-        }
-        let spare = document.empty.len() - matched.len();
-        if document.exhaustive && spare > 0 {
-            for (query, &index) in document.empty.iter().enumerate() {
-                if matched.contains(&query) { continue; }
-                loss = loss + softplus(scores.clone().slice([index..index + 1]).neg(), 1.0)
-                    * (empty_weight / spare as f64);
-            }
+            let empty = document.empty[query];
+            let margin = scores.clone().slice([empty..empty + 1])
+                - pooled_score(&scores, &document.positive[target][query]);
+            loss = loss + softplus(margin, 1.0) / facts;
         }
         if !document.negative.is_empty() {
-            let indices = Tensor::<1, Int>::from_data(TensorData::new(
-                document.negative.iter().map(|&index| index as i32).collect::<Vec<_>>(),
+            let indices = |empty: bool| Tensor::<1, Int>::from_data(TensorData::new(
+                document.negative.iter().map(|&(index, query)|
+                    if empty { document.empty[query] as i32 } else { index as i32 }).collect::<Vec<_>>(),
                 [document.negative.len()]), &scores.device());
-            loss = loss + softplus(scores.clone().select(0, indices), 1.0).mean();
+            let margin = scores.clone().select(0, indices(false))
+                - scores.clone().select(0, indices(true));
+            loss = loss + softplus(margin, 1.0).mean();
         }
     }
     loss * (ROUND_WEIGHT / logical_documents.max(1) as f64)
@@ -571,13 +571,10 @@ impl MatchingDocument {
         let mut value = positive / facts;
         let mut scorer = 0.0;
         for (target, &query) in assignment.iter().enumerate() {
-            scorer += (logistic_loss(self.positive[target][query], true)
-                + logistic_loss(self.empty[query], false)) / facts;
+            scorer += host_softplus(self.empty[query] - self.positive[target][query]) / facts;
         }
         if self.exhaustive && spare > 0 {
             value += (weighted(true) - positive) * empty_weight / spare as f64;
-            scorer += self.empty.iter().enumerate().filter(|(query, _)| !matched[*query])
-                .map(|(_, &score)| logistic_loss(score, true)).sum::<f64>() * empty_weight / spare as f64;
         }
         // Known-false history terms are assignment-independent and cancel from every trial.
         value + scorer * scorer_weight
@@ -652,18 +649,13 @@ fn matching(model: &RelationExtractor, config: &RelationExtractorConfig,
         first = end;
         first_empty = end_empty;
         let facts = targets.len() as f64;
-        let spare = count - targets.len();
         let costs = (0..targets.len()).map(|target| (0..count).map(|query| {
             let raw = -host_log_union(data.posterior.iter().zip(&data.raw[target][query]).map(|(&a, &b)| a + b));
             let event = if mixed_pointer {
                 let token = -host_log_union(data.posterior.iter().zip(&data.token[target][query]).map(|(&a, &b)| a + b));
                 token + (raw - token) * config.train.pointer_loss_weight
             } else { raw };
-            let mut score = (logistic_loss(data.positive[target][query], true)
-                + logistic_loss(data.empty[query], false)) / facts;
-            if data.exhaustive && spare > 0 {
-                score -= logistic_loss(data.empty[query], true) * config.train.empty_loss_weight / spare as f64;
-            }
+            let score = host_softplus(data.empty[query] - data.positive[target][query]) / facts;
             event / facts + score * config.train.candidate_score_loss_weight
         }).collect::<Vec<_>>()).collect::<Vec<_>>();
         let initial = match_complete_costs(&costs)?;
@@ -823,8 +815,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                 examples,config,plan.slots_per_row());
             let scores = model.denoiser.score_candidates(&cache,&context,&round.hidden,
                 &supervised.records,config.no_relation_label());
-            candidate_score_loss(scores,&supervised,assignment,normalization_documents,
-                config.train.empty_loss_weight)}*config.train.candidate_score_loss_weight;
+            candidate_score_loss(scores,&supervised,assignment,normalization_documents)}
+            *config.train.candidate_score_loss_weight;
         let evidence={let _phase=profile::phase("round.evidence_loss",||device.clone());
             evidence_loss(model,config,&cache,&context,&round,&documents,gold,
                 assignment,normalization_documents)}*config.train.evidence_loss_weight;

@@ -238,8 +238,9 @@ fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
 }
 
 #[test]
-fn shared_scorer_known_labels_match_host_primary_loss_and_train_reused_mlp_cpu() {
+fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_cpu() {
     let device = Device::ndarray().autodiff();
+    device.seed(5101);
     let (example, config) = rollout_fixture();
     let mut model = tiny_model(&config, &device);
     // A zero-initialized migration scalar learns first; after it moves, gradients
@@ -269,7 +270,7 @@ fn shared_scorer_known_labels_match_host_primary_loss_and_train_reused_mlp_cpu()
     let hidden = Tensor::<3>::full([1, 2, 4], 0.3, &device).require_grad();
     let scores = model.denoiser.score_candidates(&cache, &context, &hidden,
         &supervision.records, config.no_relation_label());
-    let loss = candidate_score_loss(scores.clone(), &supervision, &[vec![0]], 1, 0.7);
+    let loss = candidate_score_loss(scores.clone(), &supervision, &[vec![0]], 1);
     let values = host(scores.inner());
     let document = &supervision.documents[0];
     let positive = document.positive.iter().map(|target| target.iter().map(|indices|
@@ -292,8 +293,144 @@ fn shared_scorer_known_labels_match_host_primary_loss_and_train_reused_mlp_cpu()
         assert!(values.iter().all(|value| value.is_finite()));
         assert!(values.iter().any(|value| value.abs() > 1e-9));
     }
-    assert!(host(gradients.get::<1>(model.denoiser.scoring_output.bias.as_ref().unwrap().id)
-        .expect("absolute known-label loss trains scalar bias")).iter().any(|value| value.abs() > 1e-9));
+    // At migration's zero scalar, the same relative objective must learn the
+    // output weight before the reused hidden MLP can receive a nonzero adjoint.
+    // Use an independent forward graph: the first backward consumed the
+    // source context's pointer-NONE graph as well as the scorer's intermediates.
+    device.seed(5101);
+    let mut model = tiny_model(&config, &device);
+    model.denoiser.scoring_output.weight = model.denoiser.scoring_output.weight.clone()
+        .map(|value| Tensor::zeros(value.dims(), &device).require_grad());
+    let source = Tensor::<3>::full([1, tokens, 4], 0.2, &device);
+    let context = SourcePointerContext::new(&plan, source.clone(), &[SourcePointerDocument {
+        row: 0, document: 0, first_token: 0, text: &examples[0].record.text, token_offsets: &offsets,
+    }], model.denoiser.pointer_head.none.val()).unwrap();
+    let cache = model.denoiser.prepare(source.clone(), source, &layout);
+    let hidden = Tensor::<3>::full([1, 2, 4], 0.3, &device).require_grad();
+    let scores = model.denoiser.score_candidates(&cache, &context, &hidden,
+        &supervision.records, config.no_relation_label());
+    let gradients = GradientsParams::from_grads(
+        candidate_score_loss(scores, &supervision, &[vec![0]], 1).backward(), &model);
+    let scalar = host(gradients.get::<2>(model.denoiser.scoring_output.weight.id)
+        .expect("zero migration scalar must learn from relative labels"));
+    assert!(scalar.iter().all(|value| value.is_finite()));
+    assert!(scalar.iter().any(|value| value.abs() > 1e-9));
+}
+
+// Independent stable FP64 arithmetic, not the detached matcher's implementation.
+fn reference_softplus(value: f64) -> f64 {
+    value.max(0.0) + (-value.abs()).exp().ln_1p()
+}
+
+#[test]
+fn relative_scorer_penalizes_old_vanishing_loss_wrong_empty_ranking_cpu() {
+    let device = Device::ndarray().autodiff();
+    let examples = ScorerExamples { records: vec![], documents: vec![ScorerDocument {
+        positive: vec![vec![vec![1]]], empty: vec![0], negative: vec![(2, 0)], exhaustive: false,
+    }] };
+    // The old objective approaches zero along (gold=t, false=-t, EMPTY=-2t)
+    // even though false beats EMPTY whenever the gold tuple was not proposed.
+    let t = 20.0;
+    let obsolete = 2.0 * reference_softplus(-t) + reference_softplus(-2.0 * t);
+    assert!(obsolete < 1e-8);
+    let scores = Tensor::<1>::from_data(TensorData::new(
+        vec![-2.0 * t as f32, t as f32, -t as f32], [3]), &device).require_grad();
+    let loss = candidate_score_loss(scores.clone(), &examples, &[vec![0]], 1);
+    let value = f64::from(host(loss.clone().inner())[0]) / ROUND_WEIGHT;
+    assert!((value - reference_softplus(t) - reference_softplus(-3.0 * t)).abs() < 2e-5);
+    assert!(value > 19.0, "a false tuple above its EMPTY cannot have near-zero loss");
+    let gradients = host(scores.grad(&loss.backward()).unwrap());
+    assert!(f64::from(gradients[2]) > 0.99 * ROUND_WEIGHT, "gradient descent lowers false");
+    assert!(f64::from(gradients[0]) < -0.99 * ROUND_WEIGHT, "gradient descent raises its EMPTY");
+    assert!(gradients[1] <= 0.0, "the already-correct gold ordering is never reversed");
+}
+
+#[test]
+fn relative_scorer_uses_each_owner_empty_and_masks_unlabelled_scores_cpu() {
+    let device = Device::ndarray().autodiff();
+    let examples = ScorerExamples { records: vec![], documents: vec![ScorerDocument {
+        positive: vec![], empty: vec![3, 1], negative: vec![(0, 0), (4, 1)], exhaustive: false,
+    }] };
+    // Packed score positions deliberately differ from local owner indices.
+    let values = [1.0f32, 8.0, 100.0, -2.0, 7.0];
+    let scores = Tensor::<1>::from_data(TensorData::new(values.to_vec(), [5]), &device).require_grad();
+    let loss = candidate_score_loss(scores.clone(), &examples, &[vec![]], 3);
+    let scale = ROUND_WEIGHT / 3.0;
+    let expected = (reference_softplus(3.0) + reference_softplus(-1.0)) * scale / 2.0;
+    assert!((f64::from(host(loss.clone().inner())[0]) - expected).abs() < 2e-6);
+    let gradients = host(scores.grad(&loss.backward()).unwrap());
+    let sigmoid = |value: f64| 1.0 / (1.0 + (-value).exp());
+    let expected = [sigmoid(3.0), -sigmoid(-1.0), 0.0, -sigmoid(3.0), sigmoid(-1.0)];
+    for (&actual, expected) in gradients.iter().zip(expected) {
+        assert!((f64::from(actual) - expected * scale / 2.0).abs() < 2e-6);
+    }
+    assert_eq!(gradients[2], 0.0, "an unlabelled score receives no fabricated target");
+}
+
+#[test]
+fn relative_scorer_owner_shifts_preserve_loss_and_all_score_gradients_cpu() {
+    let device = Device::ndarray().autodiff();
+    let examples = ScorerExamples { records: vec![], documents: vec![ScorerDocument {
+        positive: vec![vec![vec![0, 1], vec![5, 6]]], empty: vec![2, 7],
+        negative: vec![(3, 0), (8, 1)], exhaustive: true,
+    }] };
+    let values = [-0.4f32, 0.8, 1.5, -0.3, 80.0, 2.0, -1.0, -2.0, 0.5, -90.0];
+    for assigned in [0, 1] {
+        let mut observed = Vec::new();
+        for shifts in [[0.0f32, 0.0], [11.0, -7.0]] {
+            let values = values.iter().enumerate().map(|(index, &value)| value + shifts[index / 5])
+                .collect::<Vec<_>>();
+            let scores = Tensor::<1>::from_data(TensorData::new(values, [10]), &device).require_grad();
+            let loss = candidate_score_loss(scores.clone(), &examples, &[vec![assigned]], 2);
+            let value = host(loss.clone().inner())[0];
+            let gradients = host(scores.grad(&loss.backward()).unwrap());
+            assert!(gradients.iter().all(|value| value.is_finite()));
+            assert_eq!(gradients[4], 0.0);
+            assert_eq!(gradients[9], 0.0);
+            observed.push((value, gradients));
+        }
+        assert!((observed[0].0 - observed[1].0).abs() < 2e-6);
+        for (&before, &after) in observed[0].1.iter().zip(&observed[1].1) {
+            assert!((before - after).abs() < 2e-6);
+        }
+        for owner in 0..2 {
+            let sum: f32 = observed[0].1[owner * 5..owner * 5 + 5].iter().sum();
+            assert!(sum.abs() < 2e-6, "owner-specific common biases cancel");
+        }
+    }
+}
+
+#[test]
+fn relative_scorer_matched_gold_learns_above_empty_not_absolute_labels_cpu() {
+    let device = Device::ndarray().autodiff();
+    let examples = ScorerExamples { records: vec![], documents: vec![ScorerDocument {
+        positive: vec![vec![vec![0], vec![2]]], empty: vec![1, 3],
+        negative: vec![], exhaustive: true,
+    }] };
+    // Both scores are positive; only their ordering matters. The spare slot,
+    // including its training-only unassigned gold alias, has no scorer target.
+    let scores = Tensor::<1>::from_data(TensorData::new(vec![5.0f32, 7.0, -8.0, -9.0], [4]), &device)
+        .require_grad();
+    let loss = candidate_score_loss(scores.clone(), &examples, &[vec![0]], 1);
+    assert!((f64::from(host(loss.clone().inner())[0]) - reference_softplus(2.0) * ROUND_WEIGHT).abs() < 2e-6);
+    let gradients = host(scores.grad(&loss.backward()).unwrap());
+    assert!(gradients[0] < 0.0 && gradients[1] > 0.0);
+    assert!((gradients[0] + gradients[1]).abs() < 2e-6);
+    assert_eq!(&gradients[2..], &[0.0, 0.0]);
+}
+
+#[test]
+fn relative_scorer_empty_only_documents_have_graph_safe_zero_without_labels_cpu() {
+    let device = Device::ndarray().autodiff();
+    for exhaustive in [false, true] {
+        let examples = ScorerExamples { records: vec![], documents: vec![ScorerDocument {
+            positive: vec![], empty: vec![1, 0], negative: vec![], exhaustive,
+        }] };
+        let scores = Tensor::<1>::from_data(TensorData::new(vec![-8.0f32, 20.0], [2]), &device).require_grad();
+        let loss = candidate_score_loss(scores.clone(), &examples, &[vec![]], 1);
+        assert_eq!(host(loss.clone().inner()), vec![0.0]);
+        assert_eq!(host(scores.grad(&loss.backward()).expect("empty loss stays graph-safe")), vec![0.0, 0.0]);
+    }
 }
 
 
@@ -896,8 +1033,44 @@ fn partial_source_rated_negative_excludes_only_exact_tuple_and_unrated_remains_u
     let rated = scorer_examples(&context, &history, &documents, &documents_gold, Some(&[vec![1]]),
         &[example.clone()], &config, 2);
     assert_eq!(rated.documents[0].negative.len(), 1, "matched slots retain known-false alternative supervision");
-    let false_index = rated.documents[0].negative[0];
+    let (false_index, false_owner) = rated.documents[0].negative[0];
+    assert_eq!(false_owner, 1);
     assert_eq!(rated.records[false_index].0, 1);
+    let score_device = Device::ndarray().autodiff();
+    let mut negative_only = example.clone();
+    negative_only.record.relations.retain(|relation| relation.label == "NO_RELATION");
+    let no_gold = [gold_triplets(&negative_only, &config, &context, &documents[0]).unwrap()];
+    assert!(no_gold[0].is_empty());
+    let negative_only = scorer_examples(&context, &history, &documents, &no_gold, Some(&[vec![]]),
+        &[negative_only], &config, 2);
+    assert_eq!(negative_only.documents[0].negative.len(), 1);
+    let (false_index, owner) = negative_only.documents[0].negative[0];
+    let own_empty = negative_only.documents[0].empty[owner];
+    let other_empty = negative_only.documents[0].empty[1 - owner];
+    let mut values = vec![0.0f32; negative_only.records.len()];
+    values[false_index] = -4.0;
+    values[own_empty] = -8.0;
+    values[other_empty] = 30.0;
+    let count = values.len();
+    let scores = Tensor::<1>::from_data(TensorData::new(values, [count]), &score_device).require_grad();
+    let score_loss = candidate_score_loss(scores.clone(), &negative_only, &[vec![]], 1);
+    assert!((f64::from(host(score_loss.clone().inner())[0]) - reference_softplus(4.0) * ROUND_WEIGHT).abs() < 2e-6);
+    let gradients = host(scores.grad(&score_loss.backward()).unwrap());
+    assert!(gradients[false_index] > 0.0, "a rated-negative-only partial document lowers false");
+    assert!(gradients[own_empty] < 0.0, "its EMPTY learns upward even with no gold facts");
+    assert_eq!(gradients[other_empty], 0.0, "another owner's EMPTY must not be trained");
+    let mut all_unknown = example.clone();
+    all_unknown.record.relations.clear();
+    let all_unknown = scorer_examples(&context, &history, &documents, &[vec![]], Some(&[vec![]]),
+        &[all_unknown], &config, 2);
+    assert!(all_unknown.documents[0].negative.is_empty());
+    assert!(all_unknown.records.iter().all(|(_, candidate)| candidate.value == TripletValue::Empty),
+        "unrated history candidates never receive invented labels");
+    let count = all_unknown.records.len();
+    let scores = Tensor::<1>::full([count], -50.0, &score_device).require_grad();
+    let score_loss = candidate_score_loss(scores.clone(), &all_unknown, &[vec![]], 1);
+    assert_eq!(host(score_loss.clone().inner()), vec![0.0]);
+    assert_eq!(host(scores.grad(&score_loss.backward()).expect("all-unknown graph remains safe")), vec![0.0; count]);
     let mut multilabel = example.clone();
     let mut co_label = multilabel.record.relations[0].clone();
     co_label.label = "webred:P2".into();
@@ -910,7 +1083,7 @@ fn partial_source_rated_negative_excludes_only_exact_tuple_and_unrated_remains_u
     multi_history.candidates[0].push(positive);
     let multi = scorer_examples(&context, &multi_history, &documents, &multi_gold, Some(&[vec![0, 1]]),
         &[multilabel], &config, 2);
-    assert!(multi.documents[0].negative.iter().all(|&index| multi.records[index].1.value != positive.value),
+    assert!(multi.documents[0].negative.iter().all(|&(index, _)| multi.records[index].1.value != positive.value),
         "a co-label assigned to another slot is never a false alternative");
     assert_eq!(host(loss(&[example.clone()],1))[0],0.0,"matched positives do not acquire a second negative target");
     let mut other=state.clone();
@@ -966,10 +1139,9 @@ fn actual_terminal_duplicate_loss_detaches_the_complete_base_cpu(){
 }
 
 #[test]
-fn coupled_primary_matching_host_cache_equals_exhaustive_direct_document_loss_cpu() {
+fn coupled_primary_matching_host_cache_equals_direct_scorer_and_circuit_objective_cpu() {
     let device = Device::ndarray().autodiff();
     let fixture = document_loss_fixture(&device, &[vec![3]], true);
-    let document = &fixture.documents[0];
     let gold = vec![vec![
         GoldTriplet { label: 1, alternatives: vec![alternative([1,0,0,1,1], [0,1,0,1])], evidence: vec![] },
         GoldTriplet { label: 1, alternatives: vec![
@@ -987,30 +1159,56 @@ fn coupled_primary_matching_host_cache_equals_exhaustive_direct_document_loss_cp
     };
     let raw = read(&events, true);
     let token = read(&events, false);
-    let data = MatchingDocument {
+    let values = vec![0.9f32, -1.7, 0.3, -0.4, 0.8, 1.2, -0.7, 0.2, 2.1, -1.4, 0.6, 1.7, 4.0, -2.0];
+    let scores = Tensor::<1>::from_data(TensorData::new(values.clone(), [values.len()]), &device);
+    let mut supervision = ScorerExamples { records: vec![], documents: vec![ScorerDocument {
+        positive: vec![vec![vec![3, 4], vec![5, 6], vec![7, 8]],
+            vec![vec![9], vec![10], vec![11]]],
+        empty: vec![0, 1, 2], negative: vec![], exhaustive: true,
+    }] };
+    let positive = supervision.documents[0].positive.iter().map(|target| target.iter().map(|indices|
+        host_log_union(indices.iter().map(|&index| f64::from(values[index])))
+            - (indices.len() as f64).ln()).collect()).collect();
+    let mut data = MatchingDocument {
         posterior: host(fixture.round.prepared().root_log_posterior()).into_iter().map(f64::from).collect(),
         raw: raw.chunks_exact(3).map(<[_]>::to_vec).collect(),
         token: token.chunks_exact(3).map(<[_]>::to_vec).collect(),
         raw_empty: read(&empty, true), token_empty: read(&empty, false),
-        positive: vec![vec![0.0; 3]; 2], empty: vec![0.0; 3], exhaustive: true,
+        positive, empty: values[..3].iter().copied().map(f64::from).collect(), exhaustive: true,
     };
     let (mut example, _) = super::super::exp004_tests::example();
-    example.record.source = "redocred".into();
-    for first in 0..3 { for second in 0..3 {
-        if first == second { continue; }
-        let assignment = vec![vec![first, second]];
-        let targets = assigned_events(&fixture.documents, &gold, &assignment, &[example.clone()], 3, 0);
-        for pointer_weight in [0.0, 0.4, 1.0, 1.6] {
-            for empty_weight in [0.0, 0.7, 2.0] {
-                let direct = host(document_event_loss(&fixture.round, &targets, &fixture.documents,
-                    1, pointer_weight, empty_weight))[0] as f64;
-                let cached = data.objective(&assignment[0], pointer_weight, empty_weight, 0.0) * ROUND_WEIGHT;
-                assert!((direct - cached).abs() < 3e-5 * (1.0 + direct.abs()),
-                    "assignment={:?}, pointer={pointer_weight}, empty={empty_weight}: {direct} != {cached}", assignment[0]);
-            }
+    let logical_documents = 2;
+    let scorer_weight = 0.1;
+    for source in ["redocred", "webred"] {
+        example.record.source = source.into();
+        data.exhaustive = source == "redocred";
+        supervision.documents[0].exhaustive = data.exhaustive;
+        for known_false in [false, true] {
+            supervision.documents[0].negative = if known_false { vec![(12, 0), (13, 2)] } else { vec![] };
+            // Detached matching intentionally omits this assignment-independent
+            // constant. Account for it explicitly, not by inventing new labels.
+            let negative = if known_false {
+                (reference_softplus(f64::from(values[12] - values[0]))
+                    + reference_softplus(f64::from(values[13] - values[2]))) / 2.0
+            } else { 0.0 };
+            for first in 0..3 { for second in 0..3 {
+                if first == second { continue; }
+                let assignment = vec![vec![first, second]];
+                let targets = assigned_events(&fixture.documents, &gold, &assignment, &[example.clone()], 3, 0);
+                for pointer_weight in [0.4, 1.0] { for empty_weight in [0.0, 0.7] {
+                    let direct = document_event_loss(&fixture.round, &targets, &fixture.documents,
+                        logical_documents, pointer_weight, empty_weight)
+                        + candidate_score_loss(scores.clone(), &supervision, &assignment, logical_documents) * scorer_weight;
+                    let direct = f64::from(host(direct.inner())[0]);
+                    let cached = (data.objective(&assignment[0], pointer_weight, empty_weight, scorer_weight)
+                        + negative * scorer_weight) * ROUND_WEIGHT / logical_documents as f64;
+                    assert!((direct - cached).abs() < 3e-5 * (1.0 + direct.abs()),
+                        "source={source}, negative={known_false}, assignment={:?}, pointer={pointer_weight}, empty={empty_weight}: {direct} != {cached}",
+                        assignment[0]);
+                }}
+            }}
         }
-    }}
-    assert_eq!(document.queries.len(), 3);
+    }
 }
 
 #[test]
@@ -1020,29 +1218,54 @@ fn primary_assignment_refinement_improves_moves_swaps_and_rejects_nonfinite_cpu(
         [0, 1] => 4.0, [1, 0] => 2.0, [1, 2] => 0.0, [2, 1] => f64::NAN, _ => 5.0,
     };
     assert_eq!(improve_assignment(&costs, vec![0, 1], objective), vec![1, 2]);
-    let data = |positive| MatchingDocument {
+    let data = |positive, empty| MatchingDocument {
         posterior: vec![0.0], raw: vec![vec![vec![0.0]; 2]], token: vec![vec![vec![0.0]; 2]],
         raw_empty: vec![vec![0.0]; 2], token_empty: vec![vec![0.0]; 2],
-        positive: vec![positive], empty: vec![8.0, -8.0], exhaustive: true,
+        positive: vec![positive], empty, exhaustive: true,
     };
-    let first = data(vec![0.0, 0.0]);
+    let first = data(vec![0.0, 0.0], vec![8.0, -8.0]);
     assert_eq!(improve_assignment(&[vec![0.0, 0.1]], vec![0],
         |assignment| first.objective(assignment, 1.0, 1.0, 1.0)), vec![1],
-        "EMPTY's actual spare-slot cost changes the preferred assignment");
-    let changed = data(vec![30.0, -30.0]);
+        "gold must beat its own EMPTY, not an absolute zero or a spare-slot score");
+    let changed = data(vec![30.0, -30.0], vec![8.0, -8.0]);
     assert_eq!(improve_assignment(&[vec![0.0, 0.1]], vec![1],
         |assignment| changed.objective(assignment, 1.0, 1.0, 1.0)), vec![0],
         "shared scorer scores affect matching, not only supervised reporting");
+    let shifted = data(vec![35.0, -43.0], vec![13.0, -21.0]);
+    for query in 0..2 {
+        assert!((changed.objective(&[query], 1.0, 1.0, 1.0)
+            - shifted.objective(&[query], 1.0, 1.0, 1.0)).abs() < 1e-12,
+            "detached matching must share the scorer's per-owner shift symmetry");
+    }
+    assert_eq!(improve_assignment(&[vec![0.0, 0.1]], vec![1],
+        |assignment| shifted.objective(assignment, 1.0, 1.0, 1.0)), vec![0]);
 }
 
 #[test]
-fn positive_alias_pool_is_duplicate_invariant_and_differentiates_all_aliases_cpu() {
+fn positive_alias_pool_preserves_relative_loss_and_differentiates_all_aliases_cpu() {
     let device = Device::ndarray().autodiff();
-    let scores = Tensor::<1>::from_data(TensorData::new(vec![-0.4, 0.8], [2]), &device).require_grad();
-    let pooled = pooled_score(&scores, &[0, 1]);
-    let value = host(pooled.clone().inner())[0];
-    let duplicated = host(pooled_score(&scores, &[0, 1, 0, 1]).inner())[0];
-    assert!((value - duplicated).abs() < 1e-6);
-    let gradients = pooled.backward();
-    assert!(host(scores.grad(&gradients).unwrap()).iter().all(|value| *value > 0.0));
+    let values = [-0.4f32, 0.8, 1.3];
+    let mut observed = Vec::new();
+    for aliases in [vec![0, 1], vec![0, 1, 0, 1]] {
+        let scores = Tensor::<1>::from_data(TensorData::new(values.to_vec(), [3]), &device).require_grad();
+        let pooled = f64::from(host(pooled_score(&scores, &aliases).inner())[0]);
+        let expected = ((f64::from(values[0]).exp() + f64::from(values[1]).exp()) / 2.0).ln();
+        assert!((pooled - expected).abs() < 1e-6);
+        let examples = ScorerExamples { records: vec![], documents: vec![ScorerDocument {
+            positive: vec![vec![aliases]], empty: vec![2], negative: vec![], exhaustive: false,
+        }] };
+        let loss = candidate_score_loss(scores.clone(), &examples, &[vec![0]], 1);
+        let value = host(loss.clone().inner())[0];
+        assert!((f64::from(value) - reference_softplus(f64::from(values[2]) - expected) * ROUND_WEIGHT).abs() < 2e-6);
+        let gradients = host(scores.grad(&loss.backward()).unwrap());
+        assert!(gradients[..2].iter().all(|value| *value < 0.0), "every alias learns above EMPTY");
+        assert!(gradients[2] > 0.0);
+        assert!((gradients.iter().sum::<f32>()).abs() < 2e-6);
+        assert!((f64::from(gradients[1] / gradients[0]) - 1.2f64.exp()).abs() < 2e-5);
+        observed.push((value, gradients));
+    }
+    assert!((observed[0].0 - observed[1].0).abs() < 1e-6);
+    for (&single, &duplicated) in observed[0].1.iter().zip(&observed[1].1) {
+        assert!((single - duplicated).abs() < 1e-6);
+    }
 }
