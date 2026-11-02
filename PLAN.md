@@ -1,67 +1,162 @@
-# Current implementation and acceptance plan
+# GPU execution cutover plan
 
-The current model is whole-triplet diffusion with continuous evidence and the retained source encoder. The executable design is [docs/triplet_diffusion_design.md](docs/triplet_diffusion_design.md); [docs/SPEC.md](docs/SPEC.md) maps its code. This replaces the obsolete inventory/commit/pair-phase plan. Historical measurements remain in `docs/benchmarks/` and jj history, not as another active model or deployment instruction.
+## Decision and current state
 
-## 1. Fixed architecture and scope
+Replace the inefficient execution paths in the existing implementation. Keep one production implementation; superseded source belongs in Git history, not selectable modes, duplicated helpers or unused modules. This document replaces the obsolete chosen-tuple plan.
 
-- Encode immutable source once with the retained Kron/HOLA, oHC, wavelet, Lngram and attention stack. Preserve tokenizer, ontology, schema, raw UTF-8 grounding and packed-document separation.
-- Predict complete raw subject/relation/object tuples or EMPTY in ten revisable rounds. EMPTY means NO_RELATION with all endpoint/byte fields marginalized.
-- Choose Q from source length: `next_power_of_two(max(256,ceil(T/2)))`. Default local circuit K64 and document Z16 are compute/capacity choices; capacity never uses gold.
-- One Codpula combines current neural potentials with positive continuous evidence. Nine fields have raw centers and learned repeat levels initialized1/3,2/3,1. Total strength is softplus of a cardinality-dependent inverse-softplus base plus learned offset/context residual, initialized to9+max(0,ln(n-1)); learning total strength toward0 disables the entire penalty, not just a9-nat addend.
-- Neural feedback uses the preceding weighted circuit's exact relation/token/byte marginals plus the chosen whole tuple. Field gates start zero; the chosen gate starts1 with a separate zero-output residual projection. The slot graph is self-only, not cross-slot neural communication; the document root supplies probabilistic coupling.
-  Relation marginals include EMPTY; endpoint/byte neural weights are joint
-  `P(positive,field=value)` with total mass P(positive), not full dummy-endpoint
-  marginals or a renormalized conditional slice.
-- Draw M16 exact joint document samples with replayable indexed randomness. Each slot takes the first source-valid draw in stratum order, not best-of-M. No top-eight list, epsilon-floor formula or SLERP remains.
-- Remove remasking entirely: no energy, DP/subset sampler, exploration, cosine counts, visibility flag, ranking/comparison forks, warmup, config, metrics or tests. Positive support and own-evidence supervision supply recovery; useful recovery still requires measurement.
+Current source checkpoint: commit `20b54e19`. Training is stopped with saved update704; preserved703 and the migrated703 baseline remain available on dgx-christos. The final-only scorer update processed8169 tokens in720.525seconds across3physical microbatches. The user's historical target is approximately90seconds/update. No throughput acceptance has been reached.
 
-## 2. Mathematical and training fixes
+The executable specifications are `docs/triplet_diffusion_design.md` and `docs/SPEC.md`; update both with implementation changes. This plan authorizes no service restart by itself.
 
-1. Apply token/byte evidence only in the positive-relation branch in partitions, cavity messages, marginals, event NLL and sampling. Relation evidence applies to both branches. Test unchanged raw EMPTY mass and correct normalized probability, not normalized invariance.
-2. Give equivalent token/offset encodings of a raw boundary identical evidence. Compute conditional byte evidence and exact marginal expectations in tiles, without source×byte×state tensors.
-3. Train all ten full-domain document events under the model's own preceding evidence, including wrong centers. Initial complete-event Hungarian assignment stays fixed through the episode; alias alternatives form exact raw-event unions.
-4. Normalize every document by `max(1,positive_gold_count)`, then average logical documents and rounds. Keep explicit exhaustive-EMPTY weighting. Partial-source rated negatives train the exact sampled-tuple complement, never fabricated EMPTY targets; unknowns remain unknown.
-5. Keep gold relation corruption training-only with its dedicated RNG and declared distribution. Endpoint centers remain sampled. Learn cap/level/gate/prior scales through the consuming objective and log their values; the design's constants table explains what remains fixed.
-6. Align duplicate training/inference features to detached weighted circuit marginals and current span features. Freshly initialize duplicate tensors whose input contract changed.
-7. Make the actual production objective's round-local backward agree with a retained-all-round oracle, including auxiliaries and encoder/prior adjoints. One optimizer update per logical batch, no retained old round graph.
-8. Exercise the reported failure path through `advance` on near-unit EMPTY probability and the real checkpoint. A forward-only checkpoint gate is insufficient; numerical probability repairs must be tolerance-limited and counted, with larger errors still failing.
+## 1. Architecture that must not change
 
-## 3. Public output and migration
+- Encode the source once per physical microbatch; train encoder and head together using the existing schedule and optimizer state.
+- Ten circuit refinement rounds, with signed evidence soft masking and circuit-derived marginal feedback. No intermediate MLP score or tuple-mixture dependency.
+- Preserve positive-branch endpoint/byte evidence, exact raw-alias unions, UTF-8/source legality, supplied-span behavior, EMPTY semantics, document-root coupling and current evidence limits.
+- Keep sixteen positive-conditioned proposals per slot per round, complete retained candidate history, and EMPTY. Compact invalid/duplicate storage; do not prune distinct candidates, reduce slots/rounds/draws, or change source support.
+- Score complete tuples only at the end with the shared MLP, including current own-circuit log-probability. The log-probability feature stays read-only; the circuit still learns through its likelihood losses.
+- Preserve correct>ownEMPTY and known-false<ownEMPTY supervision, unknown masking, alias normalization and per-logical-document weighting. No invented negatives or absolute score threshold.
+- Keep the initial circuit assignment for all-round circuit/evidence/auxiliary losses and scheduled supervised relation conditioning. Keep separate final scorer matching. Training gold must not enter own-circuit recurrence or candidate history.
+- Preserve one optimizer update per logical token batch, round-local backward and exact encoder/source-prior adjoint accumulation. No gradient truncation or detach added merely to reduce cost.
+- Preserve deterministic source identities and keyed sampling. GPU sorting/packing must not make physical row order change logical candidate ownership or tie behavior.
 
-Final first-valid tuples produce entities, aliases, exact deduplication, tuple-conditioned source evidence and reported ontology repairs. Grounding stays each fact's own raw spans; grouping cannot invent a label, endpoint or new pair query. Exact-key ties use logical query identity. Report duplicate/closure and repair effects rather than implying those choices cannot lose recall.
+## 2. Design alternatives and choice
 
-Native bundles use the current identity; old bundles are import-only. The explicit migration accounts for every source/target tensor, changed duplicate contracts, learned evidence tensors and four endpoint-prior strengths. The design's **Exact checkpoint transfer** subsection and the generated `tensor_transfer.json` are the inventory references; do not copy stale transfer counts into this plan. Exact transfers preserve verified optimizer moments/clocks; new tensors start fresh. No live bundle or output is modified by import.
+| Design | Expected benefit | Cost and decision |
+|---|---|---|
+| Compact GPU records, share event/span work, replace repeated tensor-operation chains with batched custom operations and exact backward | Removes demonstrated wasted event evaluations and host submissions without weakening the model | Substantial but localized engineering; selected |
+| Rewrite the backend or capture the entire training graph | Could remove broader scheduling overhead | Large integration surface; dynamic candidate/alias shapes and current memory behavior complicate capture; not justified before eliminating known waste |
+| Reduce rounds, proposals, candidate coverage or supervision | Directly reduces arithmetic | Changes the requested model and may reduce recall; excluded |
 
-## 4. Required evidence before acceptance
+The selected design replaces existing functions rather than wrapping them with an optional fast path. GPU numerical execution is the only implementation being developed. Small CUDA reference comparisons belong in tests, not a second production path. No CPU-first model implementation or CPU training test programme.
 
-- Independent FP64 circuit enumeration, weighted/byte/raw-alias events, positive-branch EMPTY checks, supplied-span factors, all-one/exact/impossible limits and gradients.
-- Shared-root K>1 nonzero gradients, zero-residual imported parity, document isolation, physical-slot permutation equivariance and a trained cross-slot influence intervention with frozen neural logits.
-- Continuous-center/repeat transitions, learned level/cap gradients, exact previous weighted marginal expectations, closed-gate parity, first-valid M16 and recovery from wrong centers without gold injection.
-- Actual objective value/all-gradient equivalence, partial-negative complement semantics, complete denominators, source-known auxiliary masking and explicit capacity overflow.
-- Native save/resume and exhaustive transfer inventory, including the real imported-checkpoint `advance` failure path.
-- Exact raw output grounding, more than32 endpoint entities, duplicate/alias/constraint diagnostics and no obsolete inference branch.
+## 3. Complete work breakdown
 
-The integrator owns builds and acceptance. A worker's source edit, old gate result, skipped GPU test or test-only reimplementation is not a newly exercised pass. Current continuous-head production latency, training/inference peak memory and extraction quality are **unmeasured**.
+### A. GPU record selection and exact event indexing
 
-## 5. Exclusive GPU window and failure reproduction
+Primary files: `crates/dre-relations/src/gpu_pool.rs`, `gpu_sampling.rs`, `joint_circuit.rs`; `src/train/production_triplet.rs`.
 
-Do not interrupt or share the GPU with live v10 training. Obtain an explicitly released exclusive DGX window; use the existing allocator limit80,000,000,000bytes and reserve27,000,000,000bytes. Keep the live checkpoint and output untouched.
+1. Introduce a compact device record representation with owner IDs, stable logical candidate IDs, raw tuples, group offsets and alias offsets. Reuse it for retained candidates and selected likelihood event groups: this is actual shared use, not a general-purpose abstraction.
+2. Compute validity, duplicate elimination and retained-negative membership on GPU. Prefix-scan/select the live records before expensive event work. Keep EMPTY and every distinct valid tuple; preserve stable mapping back to owner groups and public records.
+3. Prefer device counts with dispatch limits; if the backend requires a host size for allocation, allow one aggregate count synchronization per inventory, never one per candidate/owner. Do not copy candidate values to CPU to select them.
+4. Pack every selected event's complete alias group and weights. Retain exact event unions, not just one endpoint encoding. Handle no selected records without constructing an expensive zero-contribution graph.
+5. Build immutable source/alias metadata once per physical microbatch; do not cache round-dependent probabilities across rounds.
 
-The guarded entrypoint is:
+Delete/replace: dense invalid-hole execution in final pool scoring; partial-negative likelihood evaluation before retained filtering; repeated copies of invariant alias tables. Dense output reconstruction, if a consumer needs it, happens only at that consumer boundary.
 
-```sh
-DRE_GPU_WINDOW=1 \
-DRE_V10_BUNDLE=/home/christos/.cache/dre-triplet-diffusion/checkpoint \
-bash scripts/cuda_gates.sh
-```
+Acceptance: same candidate set and owner mapping; same retained-only negative loss and gradients, including empty inventories, duplicate aliases, impossible events and padding. Expensive event kernels receive live records only.
 
-Record the current revision, command, environment, exit status and artifacts. The archived `smoke-training-b.log:2–37` records a261MiB eight-document OOM, fresh-process four-document replay at B4/T768/Q512, then the independent strict native-Boolean versus CUDA-U8 readback failure. Reproduce the real eight-document workload first. If it no longer OOMs, use a genuinely tightened allocator cap and label that induced failure explicitly. Retry four documents in a **new process**. Recovery passes only after an update completes, a checkpoint saves, and native resume completes the next update; no old log establishes that success.
+### B. One GPU scorer implementation for pool, matching and supervision
 
-Then measure cold/warm B4/T512/Q256/K64/M16/Z16 ten-round inference and training, actual live/backing/reserved memory, longer shapes and2Q-endpoint terminal stress. Report startup/JIT, encoder, head, matching, event scoring, transfers/checks and save/load costs separately where observed. No warm latency or fit guarantee is inferred from the old forced-round experiment.
+Primary files: `triplet_head.rs`, `gpu_scorer_replay.rs`, `gpu_pool.rs`, `src/train/production_triplet.rs`.
 
+1. Replace the separate512-record supervised scorer implementation with the same compact scorer used by the final candidate pool. Preserve public complete-tuple feature semantics and logP values.
+2. Construct the final record union needed by pool scoring and source-known supervision/matching. Deduplicate exact `(owner, raw tuple)` records, with inverse maps for each consumer. Gold-only rows must remain distinguishable and cannot enter inference proposals or recurrence.
+3. Compute canonical source-span representations once for the union, across both roles and all tiles. Raw-byte geometry remains per tuple; shared token covers must not collapse distinct byte spans.
+4. Share exact current own-circuit event indexing/logP computation across identical final records. Cache source-invariant data across calls; cache probabilities only within the same round and evidence state.
+5. Match using detached views of the shared score values, then gather assigned differentiable scores for the loss. Never substitute a detached matching cache for the training graph. If matching's all-owner gold set makes an attached graph too large, reuse immutable feature/event preparation and use exact GPU recomputation for assigned records rather than retain that graph.
+6. Keep tiled exact backward with one source-span gradient reduction. Factor owner/document/relation affine terms outside candidate loops where algebra permits.
 
-## 6. Quality and publication
+Delete/replace: separate supervised512-row neural scorer, tile-local-only source dedup, repeated matching/supervision event assembly, and scorer implementations used only by removed callers. Do not add a scorer mode flag.
 
-On frozen native cohorts report exact TP/FP/FN, rated/unrated outputs, raw endpoint/pair/tuple coverage, later-round rescues and losses, stuck wrong centers, duplicate removals and hard repairs. Compare trained one-round and ten-round behavior under declared work; the old provided-entity gap is not a predicted gain.
+Acceptance: pool and supervised consumers produce equal scores for equal records; final ordering against EMPTY and logP sensitivity preserved; exact source/head/parameter gradients within established FP32 tolerances; source-known masking unchanged.
 
-Publish neutral described jj changes with concrete tests actually run and their outcomes, crash root cause with evidence, remaining unverified gates and the exclusive-window plan. No push, service change or deployment follows merely from this plan.
+### C. Circuit event likelihood and backward execution
+
+Primary files: `joint_circuit.rs`, `circuit_message.rs`, `circuit_leaf.rs`, `gpu_sampling.rs`, byte-factor operations and `production_triplet.rs`.
+
+1. Feed compact event groups from A into the existing indexed event evaluators. Share prepared circuit banks and owner-grouped transitions; avoid per-event K-by-K copies.
+2. Batch byte-point addressing, legality, normalization and alias reductions across selected events. Replace repeated small tensor chains with custom GPU operations where they create repeated graph nodes or launches. Preserve supplied-span and wide-offset behavior.
+3. Reuse prepared messages/normalizers within a round and retain only necessary backward state. Use exact recomputation where storing intermediates would exceed the existing memory allowance.
+4. Implement grouped adjoints that reduce repeated owner/source contributions on GPU. No per-candidate Rust dispatch or per-candidate host gradient accumulation.
+5. Cover full document likelihood, selected negative complements, coverage/evidence losses and shared-root event terms. Do not optimize one event caller while leaving another on the superseded implementation.
+6. Keep round-local backward, accumulating source/prior adjoints before the single encoder/prior backward. Fuse repeated event derivative operations rather than rewrite the whole autodiff engine speculatively.
+
+Delete/replace: superseded small-operation forward/backward chains, repeated invariant preparations and obsolete event helper callers. Preserve the mathematically required computations and existing finite/error checks.
+
+Acceptance: GPU forward/all participating gradients for branch/alias/root cases; no expanded per-candidate transition gradient banks; measured operation counts show grouped submission rather than candidate-count Rust dispatch. Attribute total backward time separately from host traversal and kernel time when a short trace is needed.
+
+### D. Encoder layout reuse and operator submissions
+
+Primary files: `dre-core` layout code; `dre-wavelet/src/lib.rs` and `smoothing.rs`; `dre-kron-hola/src/layer.rs`; `dre-lngram/src/lib.rs`.
+
+1. Build wavelet tap and inverse-index tables once per packed layout and share them among relevant layers. Eliminate repeated host construction and upload for identical layout/level combinations.
+2. Build Kron reversal indices once per layout and reuse them. Keep the existing GPU scans and gradients.
+3. Batch Lngram address/counterfactual lookup work across configured orders/lags where independent. Preserve hashed addresses, surrogate gradients and sampling semantics; do not change the routing estimator.
+4. Keep source/layout lifetime local to the physical microbatch, avoiding a global cache that retains old GPU buffers. Truly shape-dependent tables may be reused only with exact layout identity.
+5. Leave dependent encoder layers sequential; layer ordering is not removable CPU work. Existing GPU attention/Kron/wavelet numeric kernels stay unless a measured dispatch problem requires their replacement.
+
+Delete/replace: per-layer duplicate layout-index builders/uploads and superseded per-order address operation chains. No CPU numerical fallback.
+
+Acceptance: packed-document isolation, uneven lengths and index boundaries; same forward/adjoints; index tables built/uploaded once per required layout form. Reuse must not extend consumed autodiff graphs across rounds or updates.
+
+### E. Training orchestration, clipping and optimizer
+
+Primary files: `production_gradient.rs`, `production_recovery.rs`, `production_loop.rs`; relevant Burn autodiff/fusion integration.
+
+1. Count and consolidate repeated parameter/gradient traversal introduced by the changed paths. Accumulate grouped gradients without unnecessary copies or scalar synchronizations.
+2. Retain existing GPU AdamW arithmetic, stable norm/clipping behavior, scalar finite checks and allocation recovery. Do not port filesystem or discrete scheduling work to CUDA.
+3. Remove obsolete gradient splitting or traversal only if all current callers prove it unnecessary. Do not alter optimizer clocks, accumulation order contracts or failure handling for convenience.
+4. Keep backward scheduling on the host where required by Burn, but reduce the graph submitted to it via B/C/D. A wholesale framework rewrite is not part of this cutover.
+
+Intentionally unchanged: loader/tokenizer, deterministic packing, checkpoint serialization and CPU assignment search. The measured704 objectives account for719.086 of720.525seconds; these outer paths are not the leading throughput problem. Any changes here must address concrete repeated work, not just the presence of Rust loops.
+
+### F. Extraction and final selection
+
+Primary files: `src/extract.rs`, `src/extract/selection.rs`, `src/extract/rounds.rs`, final probability/public evidence code.
+
+1. Consume the same compact final inventory and scorer as training. Keep final score, circuit probability and source-grounded public evidence distinct.
+2. Batch final selected-record probability evaluation and learned duplicate/link checks. Avoid recomputing identical neural checks inside CPU assignment search; precompute reusable device results and transfer once per necessary inventory.
+3. Keep ontology validation and discrete compatible-assignment search on CPU. Preserve search-limit reporting and candidate alternatives; no greedy replacement disguised as optimization.
+4. Preserve required diagnostic outputs but consolidate small readbacks where possible. Do not remove finite/error checks to improve timing.
+
+Delete/replace: duplicate final neural scoring/event helpers, per-trial repeated learned checks when reusable, and obsolete dense-inventory adapters. Training and extraction must use the same one scorer/event implementation.
+
+## 4. Integration order and ownership
+
+One integration owner controls GPU runs, checkpoints and builds. Implementation slices may proceed concurrently after interfaces are agreed:
+
+- A owns compact records/group offsets and exact mapping contracts; B and C consume these interfaces.
+- B owns scorer consolidation and final training matching/loss integration.
+- C owns event likelihood and grouped backward operations.
+- D owns encoder layout/operator work and is independent of A/B/C.
+- Integration owner handles E/F consumer closure, checkpoint compatibility and documentation, coordinating any actual shared edits.
+
+Workers do not independently build, run training or change services. No intermediate implementation is deployed as the new trainer. Integrate the complete source cutover, then run the focused CUDA checks and production acceptance once; rerun only checks affected by a discovered defect.
+
+## 5. Old-code removal and checkpoint policy
+
+For each replacement above, list all callers before editing, migrate them in the same change, and delete the old implementation, unused exports, configuration selectors, obsolete tests and stale documentation. No `legacy`, `fast_path`, compatibility mode or duplicated runtime algorithm. Independent mathematical test oracles may remain; copies of the superseded production implementation may not.
+
+The expected cutover changes execution, not learned parameter shapes. Load saved704 with the same parameter IDs, weights, Adam moments/clocks, RNG, loader position, learning-rate schedule, encoder training state and logical batch settings. Do not reset F1 history for a purely equivalent execution change. If a genuinely necessary schema change appears, require an explicit exact transfer inventory before implementation; no permissive loader or random initialization of missing tensors.
+
+Keep current704 and its matching executable outside the new artifact directory until acceptance. Rollback means explicitly restoring that saved bundle/executable or checking out a commit, never enabling a dormant branch in the new binary. Historical conversion utilities needed for a supported import remain standalone; superseded runtime paths do not survive inside them.
+
+## 6. Verification and performance acceptance
+
+### Focused CUDA correctness
+
+- Use small independent CUDA comparisons for compact-vs-mathematical event values and gradients: empty groups, aliases, invalid/duplicate records, signed evidence, EMPTY, K64 root coupling and supplied spans.
+- Check scorer invariance of intermediate recurrence, final logP/EMPTY ordering, unknown-label exclusion and exact preservation of candidate support.
+- Verify the actual ten-round production objective/backward and extraction entrypoint, not a rewritten test-only rollout. Include encoder and head gradient participation.
+- Check exact checkpoint/resume identities and one real saved optimizer update. No CPU model runs, broad CPU suite, whole historical gate programme or repeated full validation.
+
+### Production-size throughput
+
+Use the real production shape: H512, SP2 width1024, K64, Z16,942 labels, ten rounds,16 proposals/round, existing token/slot packing and approximately8192tokens/logical update. Do not substitute tiny shapes or fewer candidates for admission. Preserve all documents and existing memory limits; no OOM-driven skipping.
+
+Target: warmed completed updates at or below approximately90seconds, the historical training rate requested by the user. Record startup/JIT separately. Use at most three consecutive real saved updates for the integrated acceptance measurement, not an open-ended benchmark or full validation. Stop the run if a warmed update exceeds180seconds; do not leave a slower version training unattended. The90second target is an acceptance requirement, not an achieved or predicted measurement.
+
+Report per-update tokens, physical microbatches, peak memory where measured, phase times, readback counts/time, model/Adam advancement and numeric/recovery failures. Existing wall phases are asynchronous; do not present them as exclusive kernel timings. If the candidate misses the speed target, take one short representative trace of the failed region and finish correcting this cutover before retrying; do not declare a partial speedup complete or silently change the model.
+
+False-positive performance is separate from execution equivalence: no quality gain follows merely from faster kernels. Preserve the final scorer and supervision fixes; after throughput acceptance, resume routine validation at its existing cadence rather than launch an additional full cohort replay.
+
+## 7. Completion checklist
+
+- A–F implemented or explicitly retained as specified; every production caller uses the replacement path.
+- Superseded implementations/configuration/tests/docs removed; current plan and specifications agree.
+- Focused CUDA numerical/gradient checks and actual training/extraction smoke pass.
+- Preserved native checkpoint continues with model and optimizer advancement, no document skipping, no numerical failures and no unintended reset.
+- Production-size throughput meets the stated acceptance target; otherwise trainer stays stopped and work remains incomplete.
+- Exact source/build/checkpoint identities and measurements recorded locally; temporary comparison/deployment scaffolds removed.
+- Source changes committed separately with descriptive messages; local session reports stay ignored. No push or history rewriting is implied.
