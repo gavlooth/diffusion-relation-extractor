@@ -24,9 +24,9 @@ use burn::tensor::{DType, IndexingUpdateOp, TensorData};
 use crate::circuit_message::message_step_split;
 use crate::circuit_indexed_message::indexed_message_step_split;
 use crate::circuit_log::LogValue;
-use crate::circuit_leaf::{local_normalizer, normalized_mixture};
+use crate::circuit_leaf_domain::{local_normalizer,normalized_mixture};
+use crate::circuit_domain::{LeafDomainLayout,LeafDomains};
 use crate::plan::{boolean, int};
-use crate::gpu_sampling::GpuRawEventEvaluation;
 use crate::pointer::SourcePointerContext;
 
 pub const CIRCUIT_FIELDS: usize = 5;
@@ -324,6 +324,7 @@ struct Leaf {
     /// Base neural terms; value evidence stays separate until compensated addition.
     log_potential: Tensor<3>,
     table: LeafTable,
+    domain: std::sync::Arc<LeafDomainLayout>,
     /// Detached maximum and small shifted log-sum are kept separate until readout.
     normalizer_maximum: Tensor<3>,
     /// Shifted log-sum in forward values; carries the full denominator adjoint.
@@ -357,9 +358,9 @@ impl Leaf {
         };
         let log_potential = logits;
         let (normalizer_maximum, log_normalizer, log_total_mass) =
-            local_normalizer(LogValue::from_tensor(log_potential.clone()), self.table.log_weights.clone());
-        let leaf=Self { neural_logits: self.neural_logits.clone(), log_potential, table: self.table.clone(),
-            normalizer_maximum, log_normalizer, log_total_mass, coordinates: self.coordinates.clone(),evidence_log_weights:None };
+            local_normalizer(LogValue::from_tensor(log_potential.clone()),self.table.log_weights.clone(),&self.domain.gpu);
+        let leaf=Self {neural_logits:self.neural_logits.clone(),log_potential,table:self.table.clone(),domain:self.domain.clone(),
+            normalizer_maximum,log_normalizer,log_total_mass,coordinates:self.coordinates.clone(),evidence_log_weights:None};
         match &self.evidence_log_weights {Some(weights)=>leaf.weigh(weights.clone()),None=>leaf}
     }
 
@@ -367,7 +368,7 @@ impl Leaf {
         assert_eq!(log_weights.dims(),self.log_potential.dims(),"evidence weights match the leaf axis");
         let weights=match &self.evidence_log_weights {Some(previous)=>previous.clone()+log_weights,None=>log_weights};
         let potential=LogValue::from_tensor(self.log_potential.clone())+weights.clone();
-        let (maximum,residual,empty)=local_normalizer(potential,self.table.log_weights.clone());
+        let (maximum,residual,empty)=local_normalizer(potential,self.table.log_weights.clone(),&self.domain.gpu);
         // Cancel the base coordinates before returning the weighted leaf mass.
         let log_total_mass=((LogValue::from_tensor(maximum)-self.normalizer_maximum.clone())
             +(LogValue::from_tensor(residual)-self.log_normalizer.clone())).value()
@@ -384,6 +385,7 @@ pub struct RelationDomains {
     labels: Vec<Vec<usize>>,
     excluded: Vec<Tensor<3, Bool>>,
     shape: [usize; 3],
+    leaf_layouts: std::sync::OnceLock<std::sync::Arc<LeafDomains>>,
 }
 
 impl RelationDomains {
@@ -432,7 +434,7 @@ impl RelationDomains {
             boolean((0..labels).map(|label| allowed.binary_search(&label).is_err()).collect(),
                 [1, 1, labels], device)
         }).collect();
-        Ok(Self { rows, labels: sets, excluded, shape: [plan.batch(), plan.slots_per_row(), labels] })
+        Ok(Self {rows,labels:sets,excluded,shape:[plan.batch(),plan.slots_per_row(),labels],leaf_layouts:std::sync::OnceLock::new()})
     }
 
     /// An explicit single-schema domain for mathematical and diagnostic consumers.
@@ -441,6 +443,37 @@ impl RelationDomains {
             (0..plan.documents_in_row(row)).map(move |document|
                 (row, document, (0..labels).collect()))).collect::<Vec<_>>();
         Self::new(plan, &documents, labels, no_relation, device).expect("explicit full relation domain")
+    }
+
+    /// Explicit full semantic relation support for standalone circuit oracles.
+    /// Production supplies its native schema domains instead.
+    pub fn all_source(context:&SourcePointerContext,labels:usize,no_relation:usize)->Self {
+        assert!(labels>0&&no_relation<labels);let [batch,queries,_]=context.outside.dims();let device=context.values.device();
+        let rows=context.slot_documents.iter().map(|owners| {
+            let mut ranges=Vec::new();let mut first=0;
+            while first<owners.len() {
+                let valid=owners[first].is_some();let last=first+owners[first..].iter().take_while(|document|document.is_some()==valid).count();
+                ranges.push((first..last,usize::from(valid)));first=last;
+            }
+            ranges
+        }).collect();
+        let sets=vec![vec![no_relation],(0..labels).collect::<Vec<_>>()];
+        let excluded=sets.iter().map(|allowed|boolean((0..labels).map(|label|allowed.binary_search(&label).is_err()).collect(),[1,1,labels],&device)).collect();
+        Self {rows,labels:sets,excluded,shape:[batch,queries,labels],leaf_layouts:std::sync::OnceLock::new()}
+    }
+
+    fn leaf_domains(&self,tables:&EndpointTables)->&std::sync::Arc<LeafDomains> {
+        assert_eq!(tables.outside.dims()[..2],self.shape[..2]);
+        let layouts=self.leaf_layouts.get_or_init(|| {
+            let sets=self.labels.iter().map(|values|std::sync::Arc::new(values.iter()
+                .map(|&value|i32::try_from(value).expect("relation ID fits i32")).collect::<Vec<_>>())).collect::<Vec<_>>();
+            let values=self.rows.iter().flat_map(|ranges|ranges.iter().flat_map(|(range,domain)|
+                std::iter::repeat_n(sets[*domain].clone(),range.len()))).collect();
+            crate::circuit_domain::source_domains(&tables.query_documents,&tables.document_ranges,
+                [self.shape[0],self.shape[1]],tables.none,values,self.shape[2],&tables.outside.device())
+        });
+        assert_eq!(layouts[1].classes,tables.none+1);
+        layouts
     }
 
     pub fn labels(&self, row: usize, query: usize) -> &[usize] {
@@ -519,7 +552,7 @@ impl SuppliedSpans {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug,Clone)]
 struct SpanMessages {
     /// Role messages retain the supplied-rank axis: `[owners, width, K]`.
     start: [LogValue<3>; 2],
@@ -531,6 +564,16 @@ struct SpanMessages {
     positive_backward: LogValue<3>,
     relation: [LogValue<3>; 2],
     message: LogValue<3>,
+}
+
+impl SpanMessages {
+    fn without_autodiff(&self)->Self {
+        Self {start:self.start.each_ref().map(|value|value.clone().inner()),end:self.end.each_ref().map(|value|value.clone().inner()),
+            tokens:self.tokens.each_ref().map(|value|value.clone().inner()),weights:self.weights.each_ref().map(|value|value.clone().inner()),
+            suffix:self.suffix.each_ref().map(|value|value.clone().inner()),option_backward:self.option_backward.each_ref().map(|value|value.clone().inner()),
+            positive_backward:self.positive_backward.clone().inner(),relation:self.relation.each_ref().map(|value|value.clone().inner()),
+            message:self.message.clone().inner()}
+    }
 }
 
 /// The same five-field Codpula coupled by one document mixture. Parameters are
@@ -576,6 +619,13 @@ struct SharedLocal {
     evidence: CircuitEvidence,
     emissions: [LogValue<3>; CIRCUIT_FIELDS],
     backward: [LogValue<3>; CIRCUIT_FIELDS],
+}
+
+impl SharedLocal {
+    fn without_autodiff(&self)->Self {
+        Self {evidence:CircuitEvidence {values:self.evidence.values.clone().inner(),known:self.evidence.known.clone().inner()},
+            emissions:self.emissions.each_ref().map(|value|value.clone().inner()),backward:self.backward.each_ref().map(|value|value.clone().inner())}
+    }
 }
 
 /// Immutable GPU read layouts shared by every raw-event tile in this round.
@@ -624,6 +674,15 @@ struct TensorEventBank {
     rho: LogValue<3>,
     cavity: LogValue<2>,
     denominator: LogValue<2>,
+}
+
+/// Exact source endpoints and coherent start-major/end-minor pair weights.
+/// End-state contractions are shared before expanding any start/end pairs.
+#[derive(Debug)]
+pub(crate) struct TensorEventRole {
+    pub tokens:Tensor<3,Int>,
+    pub log_factors:Tensor<2>,
+    pub supported:Tensor<2,Bool>,
 }
 
 #[derive(Debug)]
@@ -764,13 +823,15 @@ impl JointCircuit {
     }
 
     pub fn call(&self, hidden: Tensor<3>, relation_logits: Tensor<3>, token_logits: &[Tensor<3>; 4],
-        tables: &EndpointTables, valid: &Tensor<2>, gradient_evidence: &CircuitEvidence) -> CircuitCall {
+        tables:&EndpointTables,hard_domains:&RelationDomains,valid:&Tensor<2>,gradient_evidence:&CircuitEvidence)->CircuitCall {
         let [batch, queries, _] = hidden.dims();
         let device = hidden.device();
         assert_eq!(valid.dims(), [batch, queries]);
         assert_eq!(relation_logits.dims()[..2], [batch, queries]);
         assert_eq!(tables.outside.dims()[..2], [batch, queries]);
         assert_eq!(gradient_evidence.known.dims(), [batch, queries, CIRCUIT_FIELDS]);
+        assert_eq!(hard_domains.shape,[batch,queries,relation_logits.dims()[2]]);
+        let leaf_domains=hard_domains.leaf_domains(tables);
         let missing = valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let hidden = hidden.cast(DType::F32).mask_fill(missing.clone(), 0.0);
         let initial = (LogValue::from_tensor(self.initial_logits.val().reshape([1, 1, self.states]))
@@ -812,9 +873,10 @@ impl JointCircuit {
             // legal differences before opposing large neural/base terms cancel.
             let log_potential = logits;
             let (normalizer_maximum, log_normalizer, log_total_mass) =
-                local_normalizer(LogValue::from_tensor(log_potential.clone()), table.log_weights.clone());
+                local_normalizer(LogValue::from_tensor(log_potential.clone()),table.log_weights.clone(),&leaf_domains[field].gpu);
             let coordinates=coordinates[field].clone();
-            Leaf { neural_logits, log_potential, table, normalizer_maximum, log_normalizer, log_total_mass, coordinates,evidence_log_weights:None }
+            Leaf {neural_logits,log_potential,table,domain:leaf_domains[field].clone(),normalizer_maximum,log_normalizer,
+                log_total_mass,coordinates,evidence_log_weights:None}
         });
         CircuitCall { leaves, initial, transitions, transition_normalizers, missing, query_documents: tables.query_documents.clone(),
             document_ranges: tables.document_ranges.clone(), none: tables.none }
@@ -863,6 +925,7 @@ impl CircuitCall {
                 neural_logits:leaf.neural_logits.clone().detach(),
                 log_potential:leaf.log_potential.clone().detach(),
                 table:LeafTable {log_weights:leaf.table.log_weights.clone().detach()},
+                domain:leaf.domain.clone(),
                 normalizer_maximum:leaf.normalizer_maximum.clone().detach(),
                 log_normalizer:leaf.log_normalizer.clone().detach(),
                 log_total_mass:leaf.log_total_mass.clone().detach(),
@@ -884,6 +947,7 @@ impl CircuitCall {
             leaves:self.leaves.each_ref().map(|leaf|Leaf {
                 neural_logits:leaf.neural_logits.clone().inner(),log_potential:leaf.log_potential.clone().inner(),
                 table:LeafTable{log_weights:leaf.table.log_weights.clone().inner()},
+                domain:leaf.domain.clone(),
                 normalizer_maximum:leaf.normalizer_maximum.clone().inner(),log_normalizer:leaf.log_normalizer.clone().inner(),
                 log_total_mass:leaf.log_total_mass.clone().inner(),coordinates:leaf.coordinates.clone().inner(),
                 evidence_log_weights:leaf.evidence_log_weights.as_ref().map(|weights|weights.clone().inner()),
@@ -918,29 +982,27 @@ impl CircuitCall {
         CircuitEvidence { values: evidence.values.clone().mask_fill(known.clone().bool_not(), 0), known }
     }
 
-    fn scaled_emissions_using(&self, evidence: &CircuitEvidence, detached: bool)
-        -> ([LogValue<3>; CIRCUIT_FIELDS], [Tensor<3>; CIRCUIT_FIELDS]) {
-        let (batch, queries, _) = self.shape();
-        let pairs: [(LogValue<3>, Tensor<3>); CIRCUIT_FIELDS] = std::array::from_fn(|field| {
-            let leaf = &self.leaves[field];
-            let known=if detached{evidence.known.clone().inner()}else{evidence.known.clone()};
-            let values=if detached{evidence.values.clone().inner()}else{evidence.values.clone()};
-            let unknown = known.slice([0..batch, 0..queries, field..field + 1]).bool_not();
-            let value = values.slice([0..batch, 0..queries, field..field + 1]);
-            let outside = outside_axis(&value, leaf.log_potential.dims()[2]);
-            let unused = unknown.clone().bool_or(outside.clone());
-            let value = value.mask_fill(unused.clone(), 0);
-            let selected=leaf.unnormalized_emission(value,unused.clone(),detached);
-            // Remove a rare observation's common scale BEFORE its small local
-            // residual and chain weights are added, not after a rounded log Z.
-            let (selected, offset) = centered_scores(selected, 2);
-            let selected = selected
-                - computation(&leaf.log_normalizer, detached).mask_fill(unused.expand(leaf.log_normalizer.dims()), 0.0);
-            let selected = selected.mask_fill(outside.bool_and(unknown.clone().bool_not()).expand(leaf.log_normalizer.dims()), f32::NEG_INFINITY)
-                .mask_where(unknown.expand(leaf.log_normalizer.dims()), LogValue::from_tensor(computation(&leaf.log_total_mass, detached)));
-            (selected, offset)
-        });
-        (pairs.each_ref().map(|pair| pair.0.clone()), pairs.each_ref().map(|pair| pair.1.clone()))
+    fn scaled_emission_using(&self,field:usize,evidence:&CircuitEvidence,detached:bool)->(LogValue<3>,Tensor<3>) {
+        let (batch,queries,_)=self.shape();let leaf=&self.leaves[field];
+        let known=if detached {evidence.known.clone().inner()}else{evidence.known.clone()};
+        let values=if detached {evidence.values.clone().inner()}else{evidence.values.clone()};
+        let unknown=known.slice([0..batch,0..queries,field..field+1]).bool_not();
+        let value=values.slice([0..batch,0..queries,field..field+1]);
+        let outside=outside_axis(&value,leaf.log_potential.dims()[2]);
+        let unused=unknown.clone().bool_or(outside.clone());let value=value.mask_fill(unused.clone(),0);
+        let selected=leaf.unnormalized_emission(value,unused.clone(),detached);
+        // Cancel the observation's detached common scale before chain arithmetic.
+        let (selected,offset)=centered_scores(selected,2);
+        let selected=selected-computation(&leaf.log_normalizer,detached).mask_fill(unused.expand(leaf.log_normalizer.dims()),0.0);
+        let selected=selected.mask_fill(outside.bool_and(unknown.clone().bool_not()).expand(leaf.log_normalizer.dims()),f32::NEG_INFINITY)
+            .mask_where(unknown.expand(leaf.log_normalizer.dims()),LogValue::from_tensor(computation(&leaf.log_total_mass,detached)));
+        (selected,offset)
+    }
+
+    fn scaled_emissions_using(&self,evidence:&CircuitEvidence,detached:bool)
+        ->([LogValue<3>;CIRCUIT_FIELDS],[Tensor<3>;CIRCUIT_FIELDS]) {
+        let pairs:[(LogValue<3>,Tensor<3>);CIRCUIT_FIELDS]=std::array::from_fn(|field|self.scaled_emission_using(field,evidence,detached));
+        (pairs.each_ref().map(|pair|pair.0.clone()),pairs.each_ref().map(|pair|pair.1.clone()))
     }
 
     /// Event scale cancellation needs only these detached coordinates, not a
@@ -991,7 +1053,7 @@ impl CircuitCall {
         let probability = computation(&leaf.log_potential, detached);
         let mixture=normalized_mixture(weights.clone() - computation(&leaf.log_normalizer, detached),
             computation(&leaf.table.log_weights, detached), probability,
-            computation(&leaf.normalizer_maximum, detached));
+            computation(&leaf.normalizer_maximum,detached),&leaf.domain.gpu);
         let Some(evidence)=&leaf.evidence_log_weights else {return mixture;};
         let mass=(weights+computation(&leaf.log_total_mass,detached)).logsumexp(2);
         let absent=mass.high.clone().equal_elem(f32::NEG_INFINITY);let dims=mixture.dims();
@@ -1108,6 +1170,7 @@ impl CircuitCall {
             leaves:self.leaves.each_ref().map(|leaf|Leaf {
                 neural_logits:repeat3(&leaf.neural_logits),log_potential:repeat3(&leaf.log_potential),
                 table:LeafTable {log_weights:computation(&leaf.table.log_weights,detached)},
+                domain:if copies==1 {leaf.domain.clone()}else{leaf.domain.repeated(copies,&self.initial.device())},
                 normalizer_maximum:repeat3(&leaf.normalizer_maximum),log_normalizer:repeat3(&leaf.log_normalizer),
                 log_total_mass:repeat3(&leaf.log_total_mass),
                 coordinates:if detached{leaf.coordinates.clone().inner()}else{leaf.coordinates.clone()},
@@ -1305,6 +1368,8 @@ impl CircuitCall {
                     log_normalizer: leaf.log_normalizer.clone().slice([row..row + 1, range.clone()]),
                     log_total_mass: leaf.log_total_mass.clone().slice([row..row + 1, range.clone()]),
                     table:tables[field].clone(),coordinates:leaf.coordinates.clone(),
+                    domain:leaf.domain.select(&(range.clone().map(|query|row*self.shape().1+query).collect::<Vec<_>>()),
+                        1,range.len(),tables[field].log_weights.dims()[0],&self.initial.device()),
                     evidence_log_weights:leaf.evidence_log_weights.as_ref().map(|weights|weights.clone().slice([row..row+1,range.clone()])) }
             }),
             initial: self.initial.clone().slice([row..row + 1, range.clone()]),
@@ -1333,6 +1398,8 @@ impl CircuitCall {
                         log_weights: Tensor::cat(rows.iter().map(|row| row.leaves[field].table.log_weights.clone()).collect(), 0),
                     }
                 }, coordinates: rows[0].leaves[field].coordinates.clone(),
+                domain:LeafDomainLayout::cat_rows(&rows.iter().map(|row|row.leaves[field].domain.as_ref()).collect::<Vec<_>>(),
+                    if field==0 {1}else{rows.iter().map(|row|row.shape().0).sum()},&rows[0].initial.device()),
                 evidence_log_weights:rows.iter().any(|row|row.leaves[field].evidence_log_weights.is_some()).then(||Tensor::cat(rows.iter().map(|row| {
                     let leaf=&row.leaves[field];leaf.evidence_log_weights.clone()
                         .unwrap_or_else(||Tensor::zeros(leaf.log_potential.dims(),&leaf.log_potential.device()))
@@ -1398,6 +1465,7 @@ impl SharedRootCircuit {
     }
     pub fn shape(&self) -> (usize, usize, usize) { self.call.shape() }
     pub fn documents(&self) -> usize { self.documents }
+    pub fn root_states(&self)->usize {self.document_logits.dims()[2]}
     pub fn slot_documents(&self) -> &[std::sync::Arc<Vec<Option<usize>>>] { &self.call.query_documents }
 
     /// Relation evidence applies to every tuple. Endpoint (including effective
@@ -1415,6 +1483,17 @@ impl SharedRootCircuit {
             empty
         });
         Self { call, empty_call, no_relation: Some(no_relation), ..self.clone() }
+    }
+
+    /// Same-round relation-only loss fork. Endpoints retain the exact own
+    /// tensors; replacement is based on the unweighted R leaf, not multiplied
+    /// onto previous own evidence (including zero-level gold exposure).
+    pub(crate) fn relation_fork(&self,base:&Self,weights:Option<Tensor<3>>)->Self {
+        assert_eq!(self.shape(),base.shape());
+        let relation=match weights {Some(weights)=>base.call.leaves[0].weigh(weights),None=>base.call.leaves[0].clone()};
+        let mut fork=self.clone();fork.call.leaves[0]=relation.clone();
+        if let Some(empty)=fork.empty_call.as_mut(){empty.leaves[0]=relation;}
+        fork
     }
 
 
@@ -1597,6 +1676,39 @@ impl SharedRootCircuit {
         let relation = if spans.is_none() && self.empty_call.is_some() {
             Some(Self::relation_emissions(&self.call,self.no_relation.unwrap(),&local.evidence,&local.emissions,&offsets[0]))
         } else { None };
+        self.finish_preparation(local,empty,offsets,rho,spans,relation)
+    }
+
+    /// Reuse only endpoint/initial-state work from a relation-only fork of this
+    /// same round. All relation emissions, slot masses and document cavities are
+    /// rebuilt; own decisions never see the supervised relation likelihood.
+    pub(crate) fn prepared_relation_fork(&self,shared:&PreparedSharedRoot)->PreparedSharedRoot {
+        let _phase=dre_core::profile::phase("circuit.prepare_relation",||self.call.initial.device());
+        assert_eq!(self.shape(),shared.root.shape());
+        assert_eq!(self.document_logits.dims(),shared.root.document_logits.dims());
+        assert_eq!(self.supplied.is_some(),shared.spans.is_some());
+        if self.shape().0*self.shape().1==0 {return self.prepared(&shared.local.evidence);}
+        let mut local=shared.local.clone();let mut empty=shared.empty.clone();
+        let mut offsets=shared.conditioning_offsets.clone();
+        let (relation_emission,relation_offset)=self.call.scaled_emission_using(0,&local.evidence,false);
+        local.emissions[0]=relation_emission.clone();empty.emissions[0]=relation_emission;offsets[0]=relation_offset;
+        let spans=shared.spans.as_ref().map(|shared| {
+            let mut spans=shared.clone();
+            spans.relation=Self::relation_emissions(&self.call,self.supplied.as_ref().unwrap().no_relation,
+                &local.evidence,&local.emissions,&offsets[0]);
+            spans.message=log_add(spans.relation[0].clone()+empty.backward[0].clone(),
+                spans.relation[1].clone()+spans.positive_backward.clone());
+            spans
+        });
+        let relation=if spans.is_none()&&self.empty_call.is_some() {
+            Some(Self::relation_emissions(&self.call,self.no_relation.unwrap(),&local.evidence,&local.emissions,&offsets[0]))
+        }else{None};
+        self.finish_preparation(local,empty,offsets,shared.rho.clone(),spans,relation)
+    }
+
+    fn finish_preparation(&self,local:SharedLocal,empty:SharedLocal,offsets:[Tensor<3>;CIRCUIT_FIELDS],
+        rho:LogValue<4>,spans:Option<SpanMessages>,relation:Option<[LogValue<3>;2]>)->PreparedSharedRoot {
+        let (batch,queries,states)=self.shape();let branches=self.document_logits.dims()[2];
         let message = if let Some(spans) = &spans { spans.message.clone() }
             else if let Some(relation) = &relation {
                 log_add(relation[0].clone() + empty.backward[0].clone(), relation[1].clone() + local.backward[0].clone())
@@ -1649,6 +1761,17 @@ impl SharedRootCircuit {
 }
 
 impl PreparedSharedRoot {
+    /// Plain-backend view of already computed same-round values. No endpoint
+    /// contractions, normalization or document reductions are rerun.
+    pub(crate) fn without_autodiff(&self)->Self {
+        Self {root:self.root.without_autodiff(),local:self.local.without_autodiff(),empty:self.empty.without_autodiff(),
+            relation:self.relation.as_ref().map(|values|values.each_ref().map(|value|value.clone().inner())),
+            rho:self.rho.clone().inner(),slot_mass:self.slot_mass.clone().inner(),root_scores:self.root_scores.clone().inner(),
+            partition:self.partition.clone().inner(),root_prior:self.root_prior.clone().inner(),cavity:self.cavity.clone().inner(),
+            offsets:self.offsets.clone().inner(),conditioning_offsets:self.conditioning_offsets.each_ref().map(|value|value.clone().inner()),
+            spans:self.spans.as_ref().map(SpanMessages::without_autodiff),branch_readout:std::sync::OnceLock::new(),tensor_events:std::sync::OnceLock::new()}
+    }
+
     /// Simultaneous document events against this immutable conditioning set.
     pub fn joint_event_nll(&self,gold:&JointGoldEvents)->Tensor<2> {
         self.joint_event_nll_with_log_factors(gold,&Tensor::zeros([gold.host_query.len()],&self.root.call.initial.device()))
@@ -2129,74 +2252,87 @@ impl PreparedSharedRoot {
         (ROLE_WORKING_BYTES / row_bytes).max(1)
     }
 
-    /// Exact raw-event contraction for a compact GPU tile. Each role carries a
-    /// disjoint union of coherent token-address pairs `[N,A,2]` with attached
-    /// conditional-byte factors `[N,A]`. These are source aliases of the queried
-    /// raw interval, not samples, marginals, or a searched raw-tuple domain.
-    /// Roots and all five local hidden states are marginalized. EMPTY integrates
-    /// endpoint evidence exactly as the existing relation-only event API does.
-    pub fn tensor_event_evaluation(&self,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,
-        role_tokens:&[Tensor<3,Int>;2],role_log_factors:&[Tensor<2>;2],valid:&Tensor<1,Bool>,
-        no_relation:usize,retain_root_ratios:bool)->(Tensor<1>,Option<Tensor<2>>) {
-        let call = &self.root.call;
-        let (batch, queries, states) = call.shape();
-        let count = owners.dims()[0];
-        let aliases = role_tokens[0].dims()[1];
-        let device = call.initial.device();
-        assert_eq!(relations.dims(), [count]);
-        assert_eq!(valid.dims(), [count]);
-        assert!(aliases > 0);
-        for role in 0..2 {
-            assert_eq!(role_tokens[role].dims(), [count, aliases, 2]);
-            assert_eq!(role_log_factors[role].dims(), [count, aliases]);
-        }
-        if count==0{return (Tensor::zeros([0],&device),retain_root_ratios.then(||Tensor::zeros([0,self.root_states()],&device)));}
-        let alias_width = (self.tensor_event_tile_rows(1) / count).max(1);
-        let bank = self.tensor_event_bank();
-        let emission=|field:usize,values:Tensor<2,Int>|bank.leaves[field].point(
-            owners.clone(),values,bank.known.clone(),bank.values.clone(),field,queries);
-        // The owner bank stays shared even for ragged compact inventories.
-        // CUDA reads owner IDs; its backward reduces into the original bank.
+    /// Contract exact coherent raw aliases. The K² end-state transition depends
+    /// on the end alias and record suffix, never on the selected start alias.
+    /// Reuse it before forming pairs. Source/supplied masks and stable pair
+    /// summation order are unchanged; no per-tile allocation readbacks occur.
+    pub(crate) fn tensor_event_evaluation(&self,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,
+        roles:&[TensorEventRole;2],valid:&Tensor<1,Bool>,
+        no_relation:usize,retain_log_probs:bool,retain_root_ratios:bool)->(Option<Tensor<1>>,Option<Tensor<2>>) {
+        let call=&self.root.call;
+        let (_,queries,states)=call.shape();
+        let count=owners.dims()[0];let device=call.initial.device();
+        assert_eq!(relations.dims(),[count]);assert_eq!(valid.dims(),[count]);
+        if count==0{return (retain_log_probs.then(||Tensor::zeros([0],&device)),
+            retain_root_ratios.then(||Tensor::zeros([0,self.root_states()],&device)));}
+        let bank=self.tensor_event_bank();
         let step=|suffix:LogValue<3>,value:LogValue<3>|
             indexed_message_step_split(suffix,value,owners.clone(),bank.transition.clone(),bank.transition_normalizer.clone());
-        let zero = || LogValue::from_tensor(Tensor::zeros([count, 1, states], &device));
-        let mut block = zero();
-        for role in (0..2).rev() {
-            let suffix = if role == 1 { zero() } else { step(block.clone(), zero()) };
-            let mut total = LogValue::from_tensor(Tensor::full([count, 1, states], f32::NEG_INFINITY, &device));
-            for first in (0..aliases).step_by(alias_width) {
-                let last = (first + alias_width).min(aliases);
-                let width = last - first;
-                let tokens = &role_tokens[role];
-                let start = emission(1 + role * 2, tokens.clone().slice([0..count, first..last, 0..1]).reshape([count, width]));
-                let end = emission(2 + role * 2, tokens.clone().slice([0..count, first..last, 1..2]).reshape([count, width]));
-                let suffix = LogValue::new(suffix.high.clone().expand([count, width, states]), suffix.low.clone().expand([count, width, states]));
-                let option=crate::circuit_event_reduce::axis(start+step(suffix,end)
-                    +role_log_factors[role].clone().slice([0..count,first..last]).reshape([count,width,1]),1);
-                total = log_add(total, option);
+        let zero=||LogValue::from_tensor(Tensor::zeros([count,1,states],&device));
+        let relation=bank.leaves[0].point(owners.clone(),relations.clone().reshape([count,1]),
+            bank.known.clone(),bank.values.clone(),0,queries);
+        let aliases=roles[0].tokens.dims()[1];
+        assert!(aliases>0);
+        let pairs=aliases.checked_mul(aliases).expect("source alias pair count fits usize");
+        let alias_width=(self.tensor_event_tile_rows(1)/count).max(1);
+        let mut block=zero();
+        for role in (0..2).rev(){
+            let options=&roles[role];
+            assert_eq!(options.tokens.dims(),[count,aliases,2]);
+            assert_eq!(options.log_factors.dims(),[count,pairs]);
+            assert_eq!(options.supported.dims(),[count,pairs]);
+            let endpoint=|side:usize|options.tokens.clone()
+                .slice([0..count,0..aliases,side..side+1]).reshape([count,aliases]);
+            let start=bank.leaves[1+role*2].point(owners.clone(),endpoint(0),
+                bank.known.clone(),bank.values.clone(),1+role*2,queries);
+            let end=bank.leaves[2+role*2].point(owners.clone(),endpoint(1),
+                bank.known.clone(),bank.values.clone(),2+role*2,queries);
+            let end_live=options.supported.clone().reshape([count,aliases,aliases]).int()
+                .sum_dim(1).greater_elem(0).reshape([count,aliases,1]).expand([count,aliases,states]);
+            let end=end.mask_fill(end_live.bool_not(),f32::NEG_INFINITY);
+            let suffix=if role==1{zero()}else{step(block,zero())};
+            let suffix=LogValue::new(suffix.high.expand([count,aliases,states]),
+                suffix.low.expand([count,aliases,states]));
+            // The only K² alias operation has width A, not A².
+            let end=step(suffix,end);
+            let mut total=LogValue::from_tensor(Tensor::full([count,1,states],f32::NEG_INFINITY,&device));
+            for first in (0..pairs).step_by(alias_width){
+                let last=(first+alias_width).min(pairs);let width=last-first;
+                let pair=Tensor::<1,Int>::arange(first as i64..last as i64,&device);
+                let starts=pair.clone()/aliases as i64;let ends=pair%aliases as i64;
+                let start=LogValue::new(start.high.clone().select(1,starts.clone()),start.low.clone().select(1,starts));
+                let end=LogValue::new(end.high.clone().select(1,ends.clone()),end.low.clone().select(1,ends));
+                // Match the original addition and stable pair reduction order.
+                let option=crate::circuit_event_reduce::axis(start+end
+                    +options.log_factors.clone().slice([0..count,first..last]).reshape([count,width,1]),1);
+                total=log_add(total,option);
             }
-            block = total;
+            block=total;
         }
-        let relation = emission(0, relations.clone().reshape([count, 1]));
-        let positive = relation.clone() + step(block, zero());
+        let positive=relation.clone()+step(block,zero());
         let empty = relation + bank.empty_backward.clone().select(0, owners.clone()).reshape([count, 1, states]);
         let message = positive.mask_where(relations.clone().equal_elem(no_relation as i64)
             .reshape([count, 1, 1]).expand([count, 1, states]), empty);
         let branches = self.root.document_logits.dims()[2];
         let rho = bank.rho.clone().select(0, owners.clone());
-        let cavity = bank.cavity.clone().select(0, owners.clone());
         let root_mass=crate::circuit_event_reduce::axis(rho+message,2).reshape([count,branches]);
-        let slot_mass=bank.slot_mass.clone().select(0,owners.clone());
-        let impossible=slot_mass.high.clone().equal_elem(f32::NEG_INFINITY);
-        let root_log_ratios=retain_root_ratios.then(||(root_mass.clone().mask_fill(impossible.clone(),0.0)
-            -slot_mass.mask_fill(impossible.clone(),0.0)).value().mask_fill(impossible,f32::NEG_INFINITY)
-            .mask_fill(valid.clone().bool_not().reshape([count,1]).expand([count,branches]),f32::NEG_INFINITY));
-        let numerator=crate::circuit_event_reduce::axis((root_mass+cavity).reshape([count,branches,1]),1).reshape([count,1]);
-        let denominator = bank.denominator.clone().select(0, owners.clone());
-        let undefined = denominator.high.clone().is_finite().bool_not();
-        let nll = (denominator.mask_fill(undefined.clone(), 0.0) - numerator.mask_fill(undefined.clone(), 0.0))
-            .value().mask_fill(undefined, f32::INFINITY).reshape([count]);
-        (nll_roundoff(nll).0.neg().mask_fill(valid.clone().bool_not(),f32::NEG_INFINITY),root_log_ratios)
+        let root_log_ratios=retain_root_ratios.then(|| {
+            let slot_mass=bank.slot_mass.clone().select(0,owners.clone());
+            let impossible=slot_mass.high.clone().equal_elem(f32::NEG_INFINITY);
+            (root_mass.clone().mask_fill(impossible.clone(),0.0)-slot_mass.mask_fill(impossible.clone(),0.0))
+                .value().mask_fill(impossible,f32::NEG_INFINITY)
+                .mask_fill(valid.clone().bool_not().reshape([count,1]).expand([count,branches]),f32::NEG_INFINITY)
+        });
+        let log_probs=retain_log_probs.then(|| {
+            let cavity=bank.cavity.clone().select(0,owners.clone());
+            let numerator=crate::circuit_event_reduce::axis((root_mass+cavity).reshape([count,branches,1]),1).reshape([count,1]);
+            let denominator=bank.denominator.clone().select(0,owners.clone());
+            let undefined=denominator.high.clone().is_finite().bool_not();
+            let nll=(denominator.mask_fill(undefined.clone(),0.0)-numerator.mask_fill(undefined.clone(),0.0))
+                .value().mask_fill(undefined,f32::INFINITY).reshape([count]);
+            nll_roundoff(nll).0.neg().mask_fill(valid.clone().bool_not(),f32::NEG_INFINITY)
+        });
+        (log_probs,root_log_ratios)
     }
 
     /// Exact document draws: one Z per document/sample, then local hidden paths
@@ -2665,6 +2801,9 @@ mod tests {
     fn tensor<const D: usize>(values: &[f64], shape: [usize; D], device: &Device) -> Tensor<D> {
         float(values.iter().map(|&value| value as f32).collect(), shape, device).require_grad()
     }
+    fn full_relation_domain(model:&JointCircuit,context:&SourcePointerContext)->RelationDomains {
+        RelationDomains::all_source(context,model.relation_table.val().dims()[0],0)
+    }
     fn parameters() -> Vec<f64> {
         (0..37).map(|index| (((index * 17 + 11) % 43) as f32 / 19.0 - 1.0) as f64).collect()
     }
@@ -2704,7 +2843,7 @@ mod tests {
             tokens: std::array::from_fn(|field| tensor(&LOGITS[field + 1], [1, 1, 3], device)),
         };
         let call = model.call(inputs.hidden.clone(), inputs.relation.clone(), &inputs.tokens,
-            &model.endpoint_tables(&context), &Tensor::ones([1, 1], device), &CircuitEvidence::empty(1, 1, device));
+            &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&CircuitEvidence::empty(1,1,device));
         (call, context, inputs)
     }
     fn fixture(model: &JointCircuit, device: &Device) -> (CircuitCall, SourcePointerContext) {
@@ -2738,7 +2877,7 @@ mod tests {
         let empty = CircuitEvidence::empty(1, 1, device);
         for (context_value, expected_odds) in [(0.0, 1.0), (1.0, 16.0)] {
             let call = model.call(tensor(&[context_value, 0.0], [1, 1, 2], device),
-                logits.clone(), &tokens, &tables, &Tensor::ones([1, 1], device), &empty);
+                logits.clone(),&tokens,&tables,&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&empty);
             // These are partial-event probabilities through the actual circuit, not
             // assertions about gate storage. Each adjacent heterogeneous edge has
             // the same context-sensitive binary cross-odds.
@@ -2765,7 +2904,7 @@ mod tests {
             if (index / 4) / 2 == (index % 4) / 2 { 3.0f64.ln() } else { 0.0 }).collect::<Vec<_>>(),
             [4, 4], device));
         let call = model.call(tensor(&[0.0, 0.0], [1, 1, 2], device), logits, &tokens,
-            &tables, &Tensor::ones([1, 1], device), &empty);
+            &tables,&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&empty);
         for edge in 0..4 {
             let mask = std::array::from_fn(|field| field == edge || field == edge + 1);
             let mass = |left, right| {
@@ -2778,7 +2917,7 @@ mod tests {
         // gate. The same cross-odds still hold after base/gate cancellation.
         model.transition_logits = Param::from_tensor(tensor(&[1.0e8;16],[4,4],device));
         let call=model.call(tensor(&[1.0,0.0],[1,1,2],device),
-            tensor(&[0.0,0.0,f64::NEG_INFINITY],[1,1,3],device),&tokens,&tables,&Tensor::ones([1,1],device),&empty);
+            tensor(&[0.0,0.0,f64::NEG_INFINITY],[1,1,3],device),&tokens,&tables,&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&empty);
         for edge in 0..4 {
             let mask=std::array::from_fn(|field|field==edge||field==edge+1);
             let mass=|left,right|{
@@ -2802,7 +2941,7 @@ mod tests {
         let tokens = std::array::from_fn(|_| tensor(&[-scale, scale, f64::NEG_INFINITY], [1, 1, 3], device));
         let hidden = tensor(&[0.0, 0.0], [1, 1, 2], device);
         let empty = CircuitEvidence::empty(1, 1, device);
-        let call = model.call(hidden.clone(), relation.clone(), &tokens, &tables, &Tensor::ones([1, 1], device), &empty);
+        let call=model.call(hidden.clone(),relation.clone(),&tokens,&tables,&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&empty);
         close(host(&call.log_evidence(&empty))[0], 0.0, 2e-5);
         let (r, endpoints) = call.prepared(&empty).conditional_log_marginals(false);
         for marginal in std::iter::once(r).chain(endpoints) {
@@ -2831,7 +2970,7 @@ mod tests {
         close(host(&call.joint_event_nll(&event(&[[0; 5], unsupported], mask, device), &empty))[0], 2.0f64.ln(), 3e-5);
         let mut absent_tokens = tokens.clone();
         absent_tokens[1] = Tensor::full([1, 1, 3], f32::NEG_INFINITY, device);
-        let absent = model.call(hidden, relation, &absent_tokens, &tables, &Tensor::ones([1, 1], device), &empty);
+        let absent=model.call(hidden,relation,&absent_tokens,&tables,&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&empty);
         assert_eq!(host(&absent.log_evidence(&empty))[0], f64::NEG_INFINITY);
         assert!(!absent.prepared_decisions(&empty).sample(&boolean(vec![true; 5], [1, 1, 5], device),
             &Tensor::full([1, 1, 5], 0.5, device)).valid.to_data().try_to_vec_as::<bool>().unwrap()[0]);
@@ -2864,7 +3003,7 @@ mod tests {
         let tokens = std::array::from_fn(|_| tensor(&[0.0, 0.0, 0.0, f64::NEG_INFINITY], [1, 1, 4], device));
         let empty = CircuitEvidence::empty(1, 1, device);
         let call = model.call(tensor(&[0.0, 0.0], [1, 1, 2], device), relation.clone(), &tokens,
-            &model.endpoint_tables(&context), &Tensor::ones([1, 1], device), &empty);
+            &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&empty);
         let (r, endpoints) = call.prepared(&empty).conditional_log_marginals(false);
         let normalizer = (1.0 + 1.0f64.exp()).ln();
         for marginal in std::iter::once(r).chain(endpoints) {
@@ -2904,7 +3043,7 @@ mod tests {
             tokens[0] = tensor(&[-1.0e8, 0.0, f64::NEG_INFINITY, f64::NEG_INFINITY], [1, 1, 4], device);
             let supplied = evidence([0; 5], [false, observed, false, false, false], device);
             let call = model.call(tensor(&[0.0, 0.0], [1, 1, 2], device), relation.clone(), &tokens,
-                &model.endpoint_tables(&context), &Tensor::ones([1, 1], device), &supplied);
+                &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&supplied);
             if observed { close(host(&call.log_evidence(&supplied))[0], -1.0e8, 2e-5); }
             let posterior = host(&call.prepared(&supplied).conditional_log_marginals(false).0);
             for value in posterior { close(value, -2.0f64.ln(), 2e-5); }
@@ -2962,7 +3101,7 @@ mod tests {
         let tokens=std::array::from_fn(|_|tensor(&[0.0,0.0,f64::NEG_INFINITY],[1,1,3],device));
         let supplied=evidence([0;5],[false,true,true,false,false],device);
         let call=model.call(tensor(&[0.0,0.0],[1,1,2],device),relation,&tokens,
-            &model.endpoint_tables(&context),&Tensor::ones([1,1],device),&supplied);
+            &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&supplied);
         // Three equally rare paths survive: (R0,OS0), (R0,OS1), (R1,OS1).
         // The middle transition's low state has an ln2 residual which becomes
         // decisive only after the next, opposing observed endpoint emission.
@@ -3010,7 +3149,7 @@ mod tests {
         tokens[1]=tensor(&[0.0,-1.0e8,0.0],[1,1,3],device);
         let empty=CircuitEvidence::empty(1,1,device);
         let call=model.call(tensor(&[0.0;3],[1,1,3],device),tensor(&[0.0;2],[1,1,2],device),&tokens,
-            &model.endpoint_tables(&context),&Tensor::ones([1,1],device),&empty);
+            &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&empty);
         let union=event(&[[0,0,0,0,0],[0,1,1,0,0]],[false,true,true,false,false],device);
         let loss=call.joint_nll_from_call(&union,&empty).0;
         close(host(&loss)[0],1.0e8,2e-5);
@@ -3063,7 +3202,7 @@ mod tests {
         let relation=tensor(&[-0.4,0.6,1000.0],[1,1,3],&device);
         let supplied=CircuitEvidence::empty(1,1,&device);
         let call=model.call(inputs.hidden,domains.mask_logits(relation.clone()),&inputs.tokens,
-            &model.endpoint_tables(&context),&Tensor::ones([1,1],&device),&supplied);
+            &model.endpoint_tables(&context),&domains,&Tensor::ones([1,1],&device),&supplied);
         let target=JointGoldEvents::from_host(vec![0],vec![1,0,0,0,0],vec![0],
             vec![true,false,false,false,false],1,&device);
         let nll=call.joint_nll_from_call(&target,&supplied).0;
@@ -3264,7 +3403,7 @@ mod tests {
         let call = model.call(tensor(&HIDDEN.repeat(4), [2, 2, 2], device),
             tensor(&LOGITS[0].repeat(4), [2, 2, 3], device),
             &std::array::from_fn(|field| tensor(&LOGITS[field + 1].repeat(4), [2, 2, 3], device)),
-            &model.endpoint_tables(&context), &Tensor::ones([2, 2], device), &CircuitEvidence::empty(2, 2, device));
+            &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([2,2],device),&CircuitEvidence::empty(2,2,device));
         assert_eq!(call.leaves[0].table.log_weights.dims(), [1, 3, 2]);
         let tuples: [[usize; 5]; 4] = [[2, 0, 1, 1, 0], [0, 1, 2, 0, 2], [1, 2, 0, 2, 1], [2, 1, 1, 0, 2]];
         let evidence = CircuitEvidence::from_host(tuples.concat().into_iter().map(|value| value as i64).collect(),
@@ -3301,7 +3440,7 @@ mod tests {
             let known = [false, true, false, false, false];
             let supplied = evidence([0; 5], known, device);
             let call = model.call(inputs.hidden.clone(), inputs.relation.clone(), &inputs.tokens,
-                &model.endpoint_tables(&context), &Tensor::ones([1, 1], device), &supplied);
+                &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&supplied);
             for (actual, expected) in host(&call.log_evidence(&evidence(GOLD[0], [true; 5], device))).into_iter()
                 .zip(host(&unmasked.log_evidence(&evidence(GOLD[0], [true; 5], device)))) { close(actual, expected, 0.0); }
             let objective = |dense: Dense| dense.event_nll(&GOLD, supervised, [0; 5], known);
@@ -3407,7 +3546,7 @@ mod tests {
             let (original, context, inputs) = fixture_with_inputs(&model, device);
             let supplied = evidence(GOLD[0], known, device);
             let masked = model.call(inputs.hidden.clone(), inputs.relation.clone(), &inputs.tokens,
-                &model.endpoint_tables(&context), &Tensor::ones([1, 1], device), &supplied);
+                &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&supplied);
             let extended = original.with_gradient_evidence(&supplied);
             let full = evidence(GOLD[0], [true; 5], device);
             assert_eq!(host(&original.log_evidence(&full)), host(&masked.log_evidence(&full)));
@@ -3497,7 +3636,7 @@ mod tests {
         let supplied = CircuitEvidence::empty(1, 1, device);
         let call = model.call(inputs.hidden, tensor(&[f64::NEG_INFINITY, 0.0, f64::NEG_INFINITY], [1, 1, 3], device),
             &std::array::from_fn(|_| tensor(&[f64::NEG_INFINITY, f64::NEG_INFINITY, 0.0], [1, 1, 3], device)),
-            &model.endpoint_tables(&context), &Tensor::ones([1, 1], device), &supplied);
+            &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&supplied);
         let tuple = [1, context.none, context.none, context.none, context.none];
         close(host(&call.log_evidence(&evidence(tuple, [true; 5], device)))[0], 0.0, 3e-6);
         close(host(&call.joint_nll_from_call(&event(&[tuple], [true; 5], device), &supplied).0)[0], 0.0, 3e-6);
@@ -3543,7 +3682,7 @@ mod tests {
             // Query 1 is valid but partially known, and has no supervised event.
             let mut supplied_known = vec![false; 60]; supplied_known[6] = true;
             let supplied = CircuitEvidence::from_host(vec![0; 60], supplied_known, 3, 4, device);
-            let call = model.call(hidden.clone(), relation.clone(), &tokens, &tables,
+            let call=model.call(hidden.clone(),relation.clone(),&tokens,&tables,&full_relation_domain(&model,&context),
                 &plan.tensors(device).slot_valid, &supplied);
             let gold = JointGoldEvents::from_host(vec![0, 4, 0, 4],
                 vec![1, 0, 1, 1, 4, 1, 0, 1, 1, 4, 2, 0, 0, 4, 1, 2, 0, 0, 4, 1],
@@ -3606,7 +3745,7 @@ mod tests {
                 2 => CircuitEvidence::empty(1, 1, device),
                 _ => evidence([0, i32::MAX as usize, 0, 0, 0], [false, true, false, false, false], device),
             };
-            let call = model.call(inputs.hidden.clone(), relation, &tokens, &tables, &Tensor::ones([1, 1], device), &supplied);
+            let call=model.call(inputs.hidden.clone(),relation,&tokens,&tables,&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&supplied);
             assert_eq!(host(&call.log_evidence(&supplied)), vec![f64::NEG_INFINITY]);
             let prepared = call.prepared_decisions(&supplied);
             let candidate = boolean(vec![true; 5], [1, 1, 5], device);
@@ -3630,7 +3769,7 @@ mod tests {
         }
         let relation = tensor(&[0.0, f64::NEG_INFINITY, -1.0], [1, 1, 3], device);
         let supplied = CircuitEvidence::empty(1, 1, device);
-        let call = model.call(inputs.hidden, relation, &inputs.tokens, &tables, &Tensor::ones([1, 1], device), &supplied);
+        let call=model.call(inputs.hidden,relation,&inputs.tokens,&tables,&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&supplied);
         let impossible = event(&[[1, 0, 0, 0, 0]], [true, false, false, false, false], device);
         assert_eq!(host(&call.joint_nll_from_call(&impossible, &supplied).0), vec![f64::INFINITY]);
     }
@@ -3655,7 +3794,7 @@ mod tests {
             let hidden = if case == 5 { Tensor::full([1, 1, 2], f32::NAN, device) } else { inputs.hidden.clone() };
             let supplied = evidence([0, if case == 3 { i32::MAX as usize } else { 0 }, 1, 1, 2],
                 [false, true, true, true, true], device);
-            let call = model.call(hidden, relation, &tokens, &tables, &valid, &supplied);
+            let call=model.call(hidden,relation,&tokens,&tables,&full_relation_domain(&model,&context),&valid,&supplied);
             let prepared = call.prepared_decisions(&supplied);
             let candidate = boolean(vec![true, false, false, false, false], [1, 1, 5], device);
             let uniforms = tensor(&[0.82, 0.2, 0.4, 0.6, 0.8], [1, 1, 5], device);
@@ -3827,7 +3966,7 @@ mod tests {
         let packed = model.call(tensor(&HIDDEN.repeat(2), [1, 2, 2], device),
             tensor(&LOGITS[0].repeat(2), [1, 2, 3], device),
             &std::array::from_fn(|field| tensor(&LOGITS[field + 1].repeat(2), [1, 2, 3], device)),
-            &model.endpoint_tables(&context), &Tensor::ones([1, 2], device), &CircuitEvidence::empty(1, 2, device));
+            &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,2],device),&CircuitEvidence::empty(1,2,device));
         let (_, endpoints) = packed.conditional_log_marginals(&CircuitEvidence::empty(1, 2, device), false);
         for endpoint in endpoints {
             let logs = host(&endpoint);
@@ -3885,7 +4024,7 @@ mod tests {
         let call = model.call(tensor(&HIDDEN.repeat(2), [1, 2, 2], &device),
             tensor(&LOGITS[0].repeat(2), [1, 2, 3], &device),
             &std::array::from_fn(|field| tensor(&LOGITS[field + 1].repeat(2), [1, 2, 3], &device)),
-            &model.endpoint_tables(&context), &Tensor::ones([1, 2], &device), &supplied);
+            &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,2],&device),&supplied);
         call.joint_nll_from_call(&event(&[[0, 1, 0, 0, 0]], [false, true, false, false, false], &device), &supplied);
     }
     #[test]
@@ -4210,7 +4349,7 @@ mod tests {
             let snapshot=|weighted:bool,known:[bool;5],objective:usize| {
                 let model=make_model(&parameters(),&device);let (_,context,inputs)=fixture_with_inputs(&model,&device);
                 let supplied=evidence(GOLD[0],known,&device);
-                let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,&model.endpoint_tables(&context),
+                let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,&model.endpoint_tables(&context),&full_relation_domain(&model,&context),
                     &Tensor::ones([1,1],&device),&supplied);
                 let call=if weighted {call.weighted(&log_weights([[1.0;3];5],&device))}else{call};
                 let mass=call.log_evidence(&supplied);
@@ -4260,7 +4399,7 @@ mod tests {
                 let model=make_model(&theta,&device);let (_,context,inputs)=fixture_with_inputs(&model,&device);
                 let supplied=evidence(values,known,&device);
                 let evidence_weights=log_weights(weights,&device).map(|weight|weight.map(Tensor::require_grad));
-                let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,&model.endpoint_tables(&context),
+                let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,&model.endpoint_tables(&context),&full_relation_domain(&model,&context),
                     &Tensor::ones([1,1],&device),&supplied).weighted(&evidence_weights);
                 let gradients=call.joint_nll_from_call(&event(&alternatives,[true;5],&device),&supplied).0.backward();
                 let actual=host(&model.relation_table.val().grad(&gradients).unwrap());
@@ -4326,7 +4465,7 @@ mod tests {
             let repeat=|value:Tensor<3>|Tensor::cat(vec![value.clone(),value],1);
             let supplied=CircuitEvidence::empty(1,2,&device);
             let row=model.call(repeat(inputs.hidden),repeat(inputs.relation),&inputs.tokens.map(repeat),
-                &model.endpoint_tables(&context),&Tensor::ones([1,2],&device),&supplied);
+                &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,2],&device),&supplied);
             let mut packed=CircuitCall::cat_rows(&[row.clone(),row]);
             packed.missing=boolean(vec![false,false,false,true],[2,2,1],&device);
             let supplied=CircuitEvidence::empty(2,2,&device);
@@ -4353,6 +4492,7 @@ mod tests {
         include!("joint_circuit_shared_root_tests.rs");
         include!("joint_circuit_supplied_span_tests.rs");
         include!("joint_circuit_positive_evidence_tests.rs");
+        include!("gpu_raw_alias_tests.rs");
 
         fn bounded_event_snapshot(device:&Device,mode:usize,event_case:usize,rows:Option<usize>)
             ->(Vec<f64>,Vec<Option<Vec<f64>>>,Vec<i64>) {
@@ -4375,7 +4515,7 @@ mod tests {
                 let shift=(0..rows*positions*states).map(|index|
                     ((field+index*3)%11) as f64/9.0-0.5).collect::<Vec<_>>();
                 leaf.table.log_weights=leaf.table.log_weights.clone()+tensor(&shift,[rows,positions,states],&device).detach();
-                let (maximum,normalizer,mass)=local_normalizer(LogValue::from_tensor(leaf.log_potential.clone()),leaf.table.log_weights.clone());
+                let (maximum,normalizer,mass)=local_normalizer(LogValue::from_tensor(leaf.log_potential.clone()),leaf.table.log_weights.clone(),&leaf.domain.gpu);
                 leaf.normalizer_maximum=maximum;leaf.log_normalizer=normalizer;leaf.log_total_mass=mass;
             }
             let call=CircuitCall::cat_rows(&[base,padded]);
@@ -4506,11 +4646,16 @@ mod tests {
                 for field in 1..5 {for value in 0..3 {if value!=field%2 {weight_values[1][field][value]=(-strength).exp();}}}
                 let weights=branch_weights(&weight_values,&device);
                 let pi=tensor(&PI,[1,1,3],&device);let delta=tensor(&DELTA,[1,2,3,2],&device);
-                let mut root=call.with_document_root(pi.clone(),delta.clone()).weighted(&weights,0);
-                if supplied {root=root.with_supplied_spans(Some(SuppliedSpans {
-                    spans:vec![vec![supplied_inventory()]],no_relation:0,
-                    role_log_factors:std::array::from_fn(|role|tensor(&BRANCH_SPAN_WEIGHTS[role].map(f64::ln).repeat(2),[1,2,2],&device)),
-                }));}
+                let base=call.with_document_root(pi.clone(),delta.clone());
+                let own_relation=tensor(&[0.1,-0.2,0.3,-0.4,0.5,-0.6],[1,2,3],&device);
+                let mut own_weights=weights.clone();own_weights[0]=Some(own_relation.clone());
+                let mut own=base.weighted(&own_weights,0);
+                let mut root=own.relation_fork(&base,weights[0].clone());
+                if supplied {
+                    let inventory=SuppliedSpans {spans:vec![vec![supplied_inventory()]],no_relation:0,
+                        role_log_factors:std::array::from_fn(|role|tensor(&BRANCH_SPAN_WEIGHTS[role].map(f64::ln).repeat(2),[1,2,2],&device))};
+                    own=own.with_supplied_spans(Some(inventory.clone()));root=root.with_supplied_spans(Some(inventory));
+                }
                 let oracle=RootOracle::new(&theta,&DELTA,&PI);
                 let expected_nll=|oracle:&RootOracle,weights:&[[[f64;3];5];2]| {
                     let denominator=branch_mass(oracle,&[vec![],vec![]],weights,[None,None],supplied);
@@ -4531,7 +4676,9 @@ mod tests {
                     for (value,_) in alternatives {owners.push(*owner as i64);values.extend(value.map(|v|v as i64));groups.push(group as i64);}
                 }
                 let gold=JointGoldEvents::from_host(owners,values,groups,known,definitions.len(),&device);
-                let prepared=root.prepared(&CircuitEvidence::empty(1,2,&device));
+                let own_prepared=own.prepared(&CircuitEvidence::empty(1,2,&device));
+                let plain=own_prepared.without_autodiff();assert!(!plain.root_log_posterior().is_tracked());
+                let prepared=root.prepared_relation_fork(&own_prepared);
                 let nll=prepared.event_nll(&gold);let expected=expected_nll(&oracle,&weight_values);
                 for (actual,expected) in host(&nll).into_iter().zip(&expected){close(actual,*expected,8e-5);}
                 let split=prepared.event_nll_from_messages(&gold,prepared.event_messages_tiled(&gold,
@@ -4564,6 +4711,9 @@ mod tests {
                     let mut plus=theta.clone();plus[index]+=1e-5;let mut minus=theta.clone();minus[index]-=1e-5;
                     close(actual[index],(objective(&RootOracle::new(&plus,&DELTA,&PI),&weight_values)
                         -objective(&RootOracle::new(&minus,&DELTA,&PI),&weight_values))/2e-5,7e-4);
+                }
+                if let Some(gradient)=own_relation.grad(&gradients) {
+                    assert!(host(&gradient).iter().all(|&value|value==0.0),"supervised fork leaked into own relation evidence");
                 }
                 for field in 0..5 {
                     let actual=host(&weights[field].as_ref().unwrap().grad(&gradients).unwrap());
@@ -4696,7 +4846,7 @@ mod positive_proposal_gpu_smoke {
         let tokens = std::array::from_fn(|_| Tensor::from_data(TensorData::new(
             vec![0.0f32,0.0,f32::NEG_INFINITY,0.0,0.0,f32::NEG_INFINITY], [1,2,3]), &device));
         let mut call = model.call(Tensor::zeros([1,2,2], &device), relation, &tokens,
-            &model.endpoint_tables(&context), &Tensor::ones([1,2], &device), &evidence);
+            &model.endpoint_tables(&context),&RelationDomains::all_source(&context,model.relation_table.val().dims()[0],0),&Tensor::ones([1,2],&device),&evidence);
         // Exact sparse support: hidden state cannot switch. Positive label one
         // has all four endpoints at token zero; label two has all at token one.
         // Independent field marginals would admit unsupported crossed tuples.
@@ -4705,7 +4855,7 @@ mod positive_proposal_gpu_smoke {
                 else { vec![0.0f32,f32::NEG_INFINITY,f32::NEG_INFINITY,0.0,f32::NEG_INFINITY,f32::NEG_INFINITY] };
             let leaf = &mut call.leaves[field];
             leaf.table.log_weights = Tensor::from_data(TensorData::new(values, [1,3,2]), &device);
-            let (maximum, normalizer, total) = local_normalizer(LogValue::from_tensor(leaf.log_potential.clone()), leaf.table.log_weights.clone());
+            let (maximum,normalizer,total)=local_normalizer(LogValue::from_tensor(leaf.log_potential.clone()),leaf.table.log_weights.clone(),&leaf.domain.gpu);
             leaf.normalizer_maximum = maximum;
             leaf.log_normalizer = normalizer;
             leaf.log_total_mass = total;

@@ -5,7 +5,7 @@
 //! tokens stay on device. No raw-span pair domain is enumerated or repaired.
 use burn::prelude::*;
 use burn::tensor::{DType,IntDType,IndexingUpdateOp,TensorData,activation::log_softmax};
-use crate::joint_circuit::{CircuitSamples, PreparedSharedRoot};
+use crate::joint_circuit::{CircuitSamples,PreparedSharedRoot,TensorEventRole};
 use crate::plan::int;
 use crate::pointer::SourcePointerContext;
 
@@ -60,12 +60,15 @@ impl GpuByteProjection {
         }
     }
 
-    /// Normalize unique (owner,field,token) distributions across the complete
-    /// point inventory, then restore each requested byte's original position.
+    /// Select valid points before sorting, normalize each distinct
+    /// (owner,field,token) distribution once, then scatter to original ordinals.
     pub fn point_log_probs(&self,context:&SourcePointerContext,owners:Tensor<1,Int>,fields:Tensor<1,Int>,
         tokens:Tensor<1,Int>,bytes:Tensor<1,Int>,live:Tensor<1,Bool>,weights:Option<&Tensor<3>>)->Tensor<1> {
         let count=owners.dims()[0];let device=self.query.device();
-        if count==0{return Tensor::zeros([0],&device);}
+        if count==0 {
+            dre_core::profile::phase_values("byte_point_inventory",&[0.0,0.0]);
+            return Tensor::zeros([0],&device);
+        }
         for value in [&fields,&tokens,&bytes]{assert_eq!(value.dims(),[count]);}
         assert_eq!(live.dims(),[count]);assert!(count<=i32::MAX as usize,"byte point inventory fits i32");
         let [field_count,owner_count,classes]=self.query.dims();let [batch,width,source_classes]=self.source.dims();
@@ -76,35 +79,41 @@ impl GpuByteProjection {
         let maximum_key=domain.checked_mul(classes).and_then(|value|value.checked_mul(point_stride))
             .and_then(|value|value.checked_add(count)).expect("byte point key fits usize");
         assert!(maximum_key<=i64::MAX as usize,"byte point sorting key fits i64");
-        let owners=owners.inner().cast(IntDType::I64);let fields=fields.inner().cast(IntDType::I64);
-        let tokens=tokens.inner().cast(IntDType::I64);let bytes=bytes.inner().cast(IntDType::I64);
+        let owners=owners.inner();let fields=fields.inner();let tokens=tokens.inner();let bytes=bytes.inner();
         let live=live.inner().bool_and(owners.clone().greater_equal_elem(0)).bool_and(owners.clone().lower_elem(owner_count as i64))
             .bool_and(fields.clone().greater_equal_elem(0)).bool_and(fields.clone().lower_elem(4))
             .bool_and(tokens.clone().greater_equal_elem(0)).bool_and(tokens.clone().lower_elem(width as i64))
             .bool_and(bytes.clone().greater_equal_elem(0)).bool_and(bytes.clone().lower_elem(classes as i64));
-        let unused=live.bool_not();
-        let condition=(owners.mask_fill(unused.clone(),0)*4+fields.mask_fill(unused.clone(),0))*width as i64
-            +tokens.mask_fill(unused.clone(),0);
-        let point=(condition*classes as i64+bytes.mask_fill(unused.clone(),0))
-            .mask_fill(unused,(domain*classes) as i64);
-        // Byte order and original ordinal make all conditioning groups and
-        // grouped adjoint traversals stable without any candidate readback.
-        let ordinal=Tensor::<1,Int>::arange(0..count as i64,&device).cast(IntDType::I64);
-        let (sorted,permutation)=(point*point_stride as i64+ordinal).sort_with_indices(0);
+        let selected=crate::triplet_head::CompactIndices::from_mask(live.reshape([1,count]));
+        let live_count=selected.count;
+        dre_core::profile::phase_values("byte_point_inventory",&[count as f32,live_count as f32]);
+        if live_count==0 {
+            dre_core::profile::phase_values("byte_condition_inventory",&[0.0,0.0,classes as f32]);
+            return Tensor::full([count],f32::NEG_INFINITY,&device);
+        }
+        let original=selected.indices;
+        // Wide arithmetic begins only after invalid/padded point rows are gone.
+        let owners=owners.select(0,original.clone()).cast(IntDType::I64);
+        let fields=fields.select(0,original.clone()).cast(IntDType::I64);
+        let tokens=tokens.select(0,original.clone()).cast(IntDType::I64);
+        let bytes=bytes.select(0,original.clone()).cast(IntDType::I64);
+        let condition=(owners*4+fields)*width as i64+tokens;
+        let point=condition*classes as i64+bytes;
+        // Original ordinals explicitly break ties, independently of GPU sort
+        // stability or the compact point inventory's physical row positions.
+        let (sorted,permutation)=(point*point_stride as i64+original.clone().cast(IntDType::I64)).sort_with_indices(0);
         let packed=sorted/point_stride as i64;
         let condition=packed.clone()/classes as i64;let sorted_bytes=(packed%classes as i64).cast(IntDType::I32);
-        let valid=condition.clone().lower_elem(domain as i64);
-        let first=if count==1 {Tensor::<1,Int>::ones([1],&device).not_equal_elem(0)}else {
+        let first=if live_count==1 {Tensor::<1,Int>::ones([1],&device).not_equal_elem(0)}else {
             Tensor::cat(vec![Tensor::<1,Int>::ones([1],&device).not_equal_elem(0),
-                condition.clone().slice([1..count]).not_equal(condition.clone().slice([0..count-1]))],0)
-        }.bool_and(valid.clone());
+                condition.clone().slice([1..live_count]).not_equal(condition.clone().slice([0..live_count-1]))],0)
+        };
         let prefix=first.clone().int().cast(IntDType::I32).cumsum(0);
-        let selected=crate::triplet_head::CompactIndices::from_prefix(first.reshape([1,count]),prefix.clone());
+        let selected=crate::triplet_head::CompactIndices::from_prefix(first.reshape([1,live_count]),prefix.clone());
         let unique_count=selected.count;
-        if unique_count==0{return Tensor::full([count],f32::NEG_INFINITY,&device);}
         let keys=condition.select(0,selected.indices.clone());
-        let groups=(prefix-1).mask_fill(valid.clone().bool_not(),unique_count as i64);
-        let offsets=Tensor::cat(vec![selected.indices,valid.int().cast(IntDType::I32).sum()],0);
+        let groups=prefix-1;
+        let offsets=Tensor::cat(vec![selected.indices,Tensor::<1,Int>::full([1],live_count as i64,&device).cast(IntDType::I32)],0);
         let query_offsets=crate::circuit_byte_aliases::group_offsets(keys.clone(),owner_count*4,width);
         let source_id=(keys.clone()/width as i64/4/queries as i64)*width as i64+keys.clone()%width as i64;
         let source_stride=unique_count+1;
@@ -117,12 +126,14 @@ impl GpuByteProjection {
             None=>Tensor::zeros([4,owner_count,classes],&device)};
         let sorted_values=crate::circuit_byte_condition::log_probs(self.query.clone(),self.source.clone(),weights,
             context.byte_outside.clone().float(),keys,offsets,groups,sorted_bytes,source_order,query_offsets,source_offsets);
-        let inverse=Tensor::<1,Int>::zeros([count],&device).cast(IntDType::I32).select_assign(0,permutation,
-            Tensor::<1,Int>::arange(0..count as i64,&device).cast(IntDType::I32),IndexingUpdateOp::Assign);
-        dre_core::profile::phase_values("byte_condition_inventory",&[count as f32,unique_count as f32,classes as f32]);
-        sorted_values.select(0,inverse)
+        dre_core::profile::phase_values("byte_condition_inventory",&[live_count as f32,unique_count as f32,classes as f32]);
+        Tensor::full([count],f32::NEG_INFINITY,&device).select_assign(0,original.select(0,permutation),sorted_values,IndexingUpdateOp::Assign)
     }
 }
+
+#[cfg(test)]
+#[path = "gpu_byte_point_tests.rs"]
+mod point_tests;
 
 /// Source lookup tensors uploaded once per source/query layout and reused by
 /// every round. Their size is linear in source tokens plus supplied inventory,
@@ -394,7 +405,7 @@ impl GpuSamplingSource {
         no_relation: usize) -> Tensor<1> {
         let pairs=self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
         self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,projection,context,byte_log_weights,
-            no_relation,prepared.tensor_event_tile_rows(pairs),false).0
+            no_relation,prepared.tensor_event_tile_rows(pairs),true,false).0.expect("requested raw log probabilities")
     }
 
     pub fn raw_event_evaluation(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,
@@ -402,28 +413,46 @@ impl GpuSamplingSource {
         context:&SourcePointerContext,byte_log_weights:Option<&Tensor<3>>,no_relation:usize)->GpuRawEventEvaluation {
         let pairs=self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
         let (log_probs,root_log_ratios)=self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,projection,
-            context,byte_log_weights,no_relation,prepared.tensor_event_tile_rows(pairs),true);
-        GpuRawEventEvaluation {log_probs,root_log_ratios:root_log_ratios.expect("requested raw root ratios")}
+            context,byte_log_weights,no_relation,prepared.tensor_event_tile_rows(pairs),true,true);
+        GpuRawEventEvaluation {log_probs:log_probs.expect("requested raw log probabilities"),
+            root_log_ratios:root_log_ratios.expect("requested raw root ratios")}
+    }
+
+    /// Root-only matching uses the same alias contraction without materializing
+    /// scalar likelihoods, document-cavity collapse or NLL roundoff outputs.
+    pub fn raw_event_root_log_ratios(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,
+        relations:&Tensor<1,Int>,raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,projection:&GpuByteProjection,
+        context:&SourcePointerContext,byte_log_weights:Option<&Tensor<3>>,no_relation:usize)->Tensor<2> {
+        let pairs=self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
+        self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,projection,context,byte_log_weights,
+            no_relation,prepared.tensor_event_tile_rows(pairs),false,true).1.expect("requested raw root ratios")
     }
 
     fn raw_event_evaluation_tiled(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,
         raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,projection:&GpuByteProjection,context:&SourcePointerContext,
         byte_log_weights:Option<&Tensor<3>>,no_relation:usize,tile_rows:usize)->GpuRawEventEvaluation {
         let (log_probs,root_log_ratios)=self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,
-            projection,context,byte_log_weights,no_relation,tile_rows,true);
-        GpuRawEventEvaluation {log_probs,root_log_ratios:root_log_ratios.expect("requested raw root ratios")}
+            projection,context,byte_log_weights,no_relation,tile_rows,true,true);
+        GpuRawEventEvaluation {log_probs:log_probs.expect("requested raw log probabilities"),
+            root_log_ratios:root_log_ratios.expect("requested raw root ratios")}
     }
 
     fn raw_event_evaluation_core(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,
         raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,projection:&GpuByteProjection,context:&SourcePointerContext,
-        byte_log_weights:Option<&Tensor<3>>,no_relation:usize,tile_rows:usize,retain_root_ratios:bool)
-        ->(Tensor<1>,Option<Tensor<2>>) {
+        byte_log_weights:Option<&Tensor<3>>,no_relation:usize,tile_rows:usize,retain_log_probs:bool,retain_root_ratios:bool)
+        ->(Option<Tensor<1>>,Option<Tensor<2>>) {
         let count=owners.dims()[0];
-        let empty_roots=||retain_root_ratios.then(||Tensor::zeros([0,prepared.root_states()],&projection.query.device()));
-        if count==0{return (Tensor::zeros([0],&projection.query.device()),empty_roots());}
+        if count==0 {return (retain_log_probs.then(||Tensor::zeros([0],&projection.query.device())),
+            retain_root_ratios.then(||Tensor::zeros([0,prepared.root_states()],&projection.query.device())));}
         assert!(tile_rows>0);
         let aliases=self.max_aliases;let pairs=aliases.checked_mul(aliases).expect("source alias count fits usize");
         let device=projection.query.device();
+        dre_core::profile::phase_counts("raw_alias_work",&[
+            ("records",count as u64),("alias_capacity",aliases as u64),
+            ("endpoint_capacity",(count as u64)*4*(aliases as u64)),
+            ("coherent_pair_capacity",(count as u64)*2*(pairs as u64)),
+            ("end_transition_capacity",(count as u64)*2*(aliases as u64))]);
+        let addressing_phase=dre_core::profile::phase("raw_event.alias_metadata",||device.clone());
         let addressed=crate::circuit_byte_aliases::aliases(self.boundary_values.clone(),self.boundary_aliases.clone(),
             self.owner_boundary_ranges.clone(),owners.clone(),raw_spans.clone());
         let point_count=count.checked_mul(4).and_then(|value|value.checked_mul(aliases)).expect("byte point count fits usize");
@@ -433,10 +462,15 @@ impl GpuSamplingSource {
         let bytes=addressed.clone().slice([0..count,0..4,0..aliases,1..2]).reshape([point_count]);
         let point_live=valid.clone().bool_and(relations.clone().not_equal_elem(no_relation as i64))
             .reshape([count,1,1]).expand([count,4,aliases]).reshape([point_count]);
-        let byte_bank=projection.point_log_probs(context,point_owners,point_fields,tokens,bytes,point_live,byte_log_weights)
-            .reshape([count,4,aliases]);
-        let tiles=count.div_ceil(tile_rows);let mut output=Vec::with_capacity(tiles);
+        drop(addressing_phase);
+        let byte_bank={
+            let _phase=dre_core::profile::phase("raw_event.byte_conditioning",||device.clone());
+            projection.point_log_probs(context,point_owners,point_fields,tokens,bytes,point_live,byte_log_weights)
+                .reshape([count,4,aliases])
+        };
+        let tiles=count.div_ceil(tile_rows);let mut output=retain_log_probs.then(||Vec::with_capacity(tiles));
         let mut roots=retain_root_ratios.then(||Vec::with_capacity(tiles));
+        let _contraction_phase=dre_core::profile::phase("raw_event.role_contraction",||device.clone());
         for first_record in (0..count).step_by(tile_rows) {
             let last_record=(first_record+tile_rows).min(count);let rows=last_record-first_record;
             let owner=owners.clone().slice([first_record..last_record]);
@@ -445,15 +479,19 @@ impl GpuSamplingSource {
                 .slice([first_record..last_record,field..field+1,0..aliases,0..2]).reshape([rows,aliases,2]));
             let byte_logs:[Tensor<2>;4]=std::array::from_fn(|field|byte_bank.clone()
                 .slice([first_record..last_record,field..field+1,0..aliases]).reshape([rows,aliases]));
-            let role_data:[(Tensor<3,Int>,Tensor<2>);2]=std::array::from_fn(|role| {
+            let positive=valid.clone().slice([first_record..last_record])
+                .bool_and(relations.clone().slice([first_record..last_record]).not_equal_elem(no_relation as i64));
+            let role_data:[TensorEventRole;2]=std::array::from_fn(|role| {
                 let endpoint=|field:usize,side:usize|points[field].clone().slice([0..rows,0..aliases,side..side+1]).reshape([rows,aliases]);
                 let pair_start=|value:Tensor<2,Int>|value.unsqueeze_dim::<3>(2).expand([rows,aliases,aliases]).reshape([rows,pairs]);
                 let pair_end=|value:Tensor<2,Int>|value.unsqueeze_dim::<3>(1).expand([rows,aliases,aliases]).reshape([rows,pairs]);
-                let a=pair_start(endpoint(role*2,0));let b=pair_end(endpoint(role*2+1,0));
+                let start_tokens=endpoint(role*2,0);let end_tokens=endpoint(role*2+1,0);
+                let a=pair_start(start_tokens.clone());let b=pair_end(end_tokens.clone());
                 let ab=pair_start(endpoint(role*2,1));let bb=pair_end(endpoint(role*2+1,1));
                 let mut supported=a.clone().greater_equal_elem(0).bool_and(b.clone().greater_equal_elem(0))
                     .bool_and(a.clone().lower_equal(b.clone()))
-                    .bool_and(raw.clone().slice([0..rows,role*2..role*2+1]).lower(raw.clone().slice([0..rows,role*2+1..role*2+2])));
+                    .bool_and(raw.clone().slice([0..rows,role*2..role*2+1]).lower(raw.clone().slice([0..rows,role*2+1..role*2+2])))
+                    .bool_and(positive.clone().reshape([rows,1]).expand([rows,pairs]));
                 if let Some(inventory)=&self.supplied_addresses {
                     let address=Tensor::cat(vec![a.clone().unsqueeze_dim::<3>(2),b.clone().unsqueeze_dim::<3>(2),
                         ab.unsqueeze_dim::<3>(2),bb.unsqueeze_dim::<3>(2)],2);
@@ -463,17 +501,16 @@ impl GpuSamplingSource {
                 }
                 let factors=(byte_logs[role*2].clone().unsqueeze_dim::<3>(2)
                     +byte_logs[role*2+1].clone().unsqueeze_dim::<3>(1)).reshape([rows,pairs])
-                    .mask_fill(supported.bool_not(),f32::NEG_INFINITY);
-                (Tensor::cat(vec![a.unsqueeze_dim::<3>(2),b.unsqueeze_dim::<3>(2)],2),factors)
+                    .mask_fill(supported.clone().bool_not(),f32::NEG_INFINITY);
+                TensorEventRole{tokens:Tensor::stack(vec![start_tokens,end_tokens],2),log_factors:factors,supported}
             });
-            let [subject,object]=role_data;
             let (log_probs,root_log_ratios)=prepared.tensor_event_evaluation(&owner,
-                &relations.clone().slice([first_record..last_record]),&[subject.0,object.0],&[subject.1,object.1],
-                &valid.clone().slice([first_record..last_record]),no_relation,retain_root_ratios);
-            output.push(log_probs);
+                &relations.clone().slice([first_record..last_record]),&role_data,
+                &valid.clone().slice([first_record..last_record]),no_relation,retain_log_probs,retain_root_ratios);
+            if let (Some(output),Some(values))=(&mut output,log_probs){output.push(values);}
             if let (Some(roots),Some(values))=(&mut roots,root_log_ratios){roots.push(values);}
         }
-        (Tensor::cat(output,0),roots.map(|values|Tensor::cat(values,0)))
+        (output.map(|values|Tensor::cat(values,0)),roots.map(|values|Tensor::cat(values,0)))
     }
 
 
@@ -617,6 +654,7 @@ mod tests {
         let evidence = CircuitEvidence::empty(1,2,&device);
         let call = model.call(Tensor::zeros([1,2,2],&device),Tensor::zeros([1,2,2],&device),
             &std::array::from_fn(|_|Tensor::zeros([1,2,5],&device)),&model.endpoint_tables(&context),
+            &crate::joint_circuit::RelationDomains::all_source(&context,2,0),
             &Tensor::ones([1,2],&device),&evidence);
         let root = call.with_document_root(Tensor::zeros([1,2,2],&device),Tensor::zeros([1,2,2,2],&device));
         let gold = JointGoldEvents::from_host(vec![0;4],

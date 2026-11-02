@@ -43,7 +43,8 @@ fn biased_round(head:&TripletDenoiser,plan:&SlotPlan,cache:&TripletSourceCache,c
     let device=context.values.device();let state=head.initial_state(plan,2);let slots=plan.tensors(&device);
     let mut round=head.round(plan,&slots,cache,context,&RelationDomains::all(plan,3,2,&device),&state,None).unwrap();
     let logits=float((0..plan.slots_per_row()).flat_map(|_|(0..3).map(|r|if r==label{8.0}else{-8.0})).collect(),[1,plan.slots_per_row(),3],&device);
-    let call=head.joint_circuit.call(round.hidden.clone(),logits,&round.token_logits,&head.joint_circuit.endpoint_tables(context),&slots.slot_valid,&round.supplied);
+    let call=head.joint_circuit.call(round.hidden.clone(),logits,&round.token_logits,&head.joint_circuit.endpoint_tables(context),
+        &RelationDomains::all_source(context,3,2),&slots.slot_valid,&round.supplied);
     round.replace_circuit(call.with_document_root(Tensor::zeros([1,1,DOCUMENT_STATES],&device),Tensor::zeros([1,plan.slots_per_row(),DOCUMENT_STATES,2],&device)));
     round
 }

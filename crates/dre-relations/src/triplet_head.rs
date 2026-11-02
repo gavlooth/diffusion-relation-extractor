@@ -535,7 +535,7 @@ impl TripletDenoiser {
         let relation_logits=domains.mask_logits(project(&self.relation_head,hidden.clone(),self.mixed));
         let supplied=CircuitEvidence {values:Tensor::zeros([batch,queries,5],&device),known:boolean(vec![false;batch*queries*5],[batch,queries,5],&device)};
         let tables=self.joint_circuit.endpoint_tables(context);
-        let call=self.joint_circuit.call(hidden.clone(),relation_logits.clone(),&pointer.token,&tables,&slots.slot_valid,&supplied);
+        let call=self.joint_circuit.call(hidden.clone(),relation_logits.clone(),&pointer.token,&tables,domains,&slots.slot_valid,&supplied);
         let (summary,slot_summary)=Self::root_summaries(plan,&hidden);
         // Split the root input's exact affine map before broadcasting over Z.
         // Only the H-dimensional result, not the 2H source context, is repeated.
@@ -562,9 +562,7 @@ impl TripletDenoiser {
         let own=base.weighted(&weights,state.no_relation);
         round.own_circuit=Some(own.clone());
         round.circuit=if round.supervised_relation_exposure {
-            let mut supervised=weights;
-            supervised[0]=round.relation_weights(state,self.labels,true)?;
-            base.weighted(&supervised,state.no_relation)
+            own.relation_fork(&base,round.relation_weights(state,self.labels,true)?)
         }else{own};
         if let Some(spans)=supplied_spans {
             let supplied=round.prepare_supplied_spans(spans,state.no_relation)?;
@@ -603,7 +601,7 @@ impl TripletRound {
     /// supplied evidence are finalized by round() before this cache is accessed.
     fn prepared_arc(&self)->&Arc<PreparedSharedRoot>{
         if !self.supervised_relation_exposure{return self.own_prepared_arc();}
-        self.prepared.get_or_init(||Arc::new(self.circuit.prepared(&self.supplied)))
+        self.prepared.get_or_init(||Arc::new(self.circuit.prepared_relation_fork(self.own_prepared_arc().as_ref())))
     }
     pub fn prepared(&self)->&PreparedSharedRoot{self.prepared_arc().as_ref()}
     /// The differentiable own circuit remains available for likelihood APIs;
@@ -612,8 +610,7 @@ impl TripletRound {
     fn decisions_arc(&self)->&Arc<PreparedSharedRoot>{
         self.decisions.get_or_init(||{
             if !self.hidden.device().is_autodiff(){return self.own_prepared_arc().clone();}
-            let evidence=CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()};
-            Arc::new(self.own_circuit.as_ref().unwrap_or(&self.circuit).without_autodiff().prepared(&evidence))
+            Arc::new(self.own_prepared_arc().without_autodiff())
         })
     }
     /// Matching, advance and duplicate decisions share one non-autodiff message

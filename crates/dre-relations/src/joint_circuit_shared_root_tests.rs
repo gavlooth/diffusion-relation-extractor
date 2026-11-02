@@ -6,7 +6,7 @@ fn two_slots(model: &JointCircuit, device: &Device) -> (CircuitCall, SourcePoint
     let context = context.for_plan(&plan).unwrap();
     let repeat = |x: Tensor<3>| Tensor::cat(vec![x.clone(), x], 1);
     let call = model.call(repeat(inputs.hidden.clone()), repeat(inputs.relation.clone()),
-        &inputs.tokens.clone().map(repeat), &model.endpoint_tables(&context),
+        &inputs.tokens.clone().map(repeat),&model.endpoint_tables(&context),&full_relation_domain(model,&context),
         &Tensor::ones([1, 2], device), &CircuitEvidence::empty(1, 2, device));
     (call, context, inputs)
 }
@@ -242,7 +242,7 @@ fn shared_root_binary_full_joint_distribution_and_draws_cpu() {
     let repeat = |v: Tensor<3>| Tensor::cat(vec![v.clone(), v], 1);
     let call = model.call(repeat(inputs.hidden), repeat(tensor(&logits[0], [1,1,3], &device)),
         &std::array::from_fn(|f| repeat(tensor(&logits[f+1], [1,1,3], &device))),
-        &model.endpoint_tables(&context), &Tensor::ones([1,2], &device), &CircuitEvidence::empty(1,2,&device));
+        &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,2],&device),&CircuitEvidence::empty(1,2,&device));
     let empty = CircuitEvidence::empty(1,2,&device);
     for zero in [false, true] {
         let delta = if zero { [0.0;12] } else { DELTA };
@@ -288,7 +288,7 @@ fn shared_root_document_reduction_preserves_compensated_residual_cpu() {
     let context=context.for_plan(&plan).unwrap();
     let repeat=|v:Tensor<3>|Tensor::cat(vec![v.clone(),v.clone(),v],1);
     let call=model.call(repeat(inputs.hidden),repeat(inputs.relation),&inputs.tokens.map(repeat),
-        &model.endpoint_tables(&context),&Tensor::ones([1,3],&device),&CircuitEvidence::empty(1,3,&device));
+        &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,3],&device),&CircuitEvidence::empty(1,3,&device));
     let root=call.with_document_root(Tensor::zeros([1,1,1],&device),Tensor::zeros([1,3,1,2],&device));
     let high=tensor(&[1.0e8,1.0,-1.0e8],[1,3,1],&device);
     let sum=root.document_sum(LogValue::from_tensor(high.clone()));

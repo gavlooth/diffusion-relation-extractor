@@ -215,7 +215,7 @@ fn binary_leaf_call(neural: [[f64; 2]; 5], learned: [f64; 5], device: &Device)
         tokens:std::array::from_fn(|field|tensor(&[neural[field+1][0],neural[field+1][1],f64::NEG_INFINITY],[1,1,3],device)),
     };
     let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,
-        &model.endpoint_tables(&context),&Tensor::ones([1,1],device),&CircuitEvidence::empty(1,1,device));
+        &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&CircuitEvidence::empty(1,1,device));
     (model,call,inputs)
 }
 

@@ -30,7 +30,7 @@ fn compact_indices_boundaries_and_gather_gradients_gpu() {
             let prefix=if allocated==0 {Tensor::<1,Int>::zeros([0],&device)}else{
                 live.clone().reshape([allocated]).int().cumsum(0)
             };
-            let reused=CompactIndices::from_prefix(live,prefix);
+            let reused=CompactIndices::from_prefix(live.clone(),prefix.clone());
             assert_eq!(reused.count,expected.len());
             assert_eq!(ints(reused.indices),expected);
             assert_eq!(ints(reused.group_offsets),offsets);

@@ -181,7 +181,7 @@ fn initial_source_reference(head: &TripletDenoiser, plan: &SlotPlan, cache: &Tri
     let relation = domains.mask_logits(project(&head.relation_head, hidden.clone(), mixed));
     let evidence = unknown(batch, queries, &device);
     let tables = head.joint_circuit.endpoint_tables(context);
-    let circuit = head.joint_circuit.call(hidden.clone(), relation.clone(), &token, &tables, &slots.slot_valid, &evidence);
+    let circuit=head.joint_circuit.call(hidden.clone(),relation.clone(),&token,&tables,domains,&slots.slot_valid,&evidence);
     InitialReference { hidden, relation, tokens: token, circuit, evidence }
 }
 

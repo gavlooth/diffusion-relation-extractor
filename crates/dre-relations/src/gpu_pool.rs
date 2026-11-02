@@ -52,14 +52,14 @@ impl CompactIndices {
         use burn::tensor::{IntDType,IndexingUpdateOp};
         let [groups,width]=mask.dims();let device=mask.device();let allocated=groups*width;
         assert_eq!(prefix.dims(),[allocated]);
+        let count=if allocated==0 {0}else{
+            dre_core::profile::host_readback("compact_record_count",||prefix.clone().slice([allocated-1..allocated])
+                .to_data().try_to_vec_as::<i64>()).expect("GPU compact allocation count")[0] as usize
+        };
         let prefix=prefix.cast(IntDType::I32);
         let offsets=if allocated==0 {Tensor::<1,Int>::zeros([groups+1],&device).cast(IntDType::I32)}else{
             let ends=prefix.clone().reshape([groups,width]).slice([0..groups,width-1..width]).reshape([groups]);
             Tensor::cat(vec![Tensor::<1,Int>::zeros([1],&device).cast(IntDType::I32),ends],0)
-        };
-        let count=if allocated==0 {0}else{
-            dre_core::profile::host_readback("compact_record_count",||offsets.clone().slice([groups..groups+1])
-                .to_data().try_to_vec_as::<i64>()).expect("GPU compact allocation count")[0] as usize
         };
         assert!(count<=allocated,"compact count exceeds allocation");
         dre_core::profile::phase_values("compact_record_selection",&[allocated as f32,count as f32,groups as f32]);
@@ -336,6 +336,35 @@ impl GpuPoolSource {
     }
 }
 
+impl TripletRound {
+    /// Read-only complete annotation likelihoods for initial assignment. This
+    /// uses the same raw alias/end-state evaluator as final scorer matching,
+    /// without preparing tuple MLP parameters, source spans, or an SP2 tape.
+    pub fn candidate_root_log_ratios(&self,pool:&GpuCandidatePool,
+        records:&[(usize,TripletCandidate)])->Tensor<2>{
+        let device=self.hidden.device();
+        if records.is_empty(){return Tensor::zeros([0,self.circuit.root_states()],&device);}
+        let own=self.read_only_own();let device=own.hidden.device();let count=records.len();
+        let mut owners=Vec::with_capacity(count);let mut relations=Vec::with_capacity(count);
+        let mut raw=Vec::with_capacity(count*4);
+        for &(owner,candidate) in records {
+            owners.push(owner as i32);
+            match candidate.value{
+                TripletValue::Empty=>{relations.push(self.no_relation as i32);raw.extend([0i64;4]);}
+                TripletValue::Fact{subject,relation,object}=>{
+                    relations.push(relation as i32);
+                    raw.extend([subject.start,subject.end,object.start,object.end].map(|value|value as i64));
+                }
+            }
+        }
+        let owners=int(owners,[count],&device);let relations=int(relations,[count],&device);
+        let raw=Tensor::<2,Int>::from_data(TensorData::new(raw,[count,4]),(&device,burn::tensor::DType::I64));
+        let valid=Tensor::<1,Int>::ones([count],&device).not_equal_elem(0);
+        pool.sampling_source_for_round(own).raw_event_root_log_ratios(own.prepared_own(),&owners,&relations,&raw,&valid,
+            own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),self.no_relation)
+    }
+}
+
 impl TripletDenoiser {
     /// Source annotations are uploaded separately, never appended to history.
     fn annotation_records(&self,context:&SourcePointerContext,records:&[(usize,TripletCandidate)],
@@ -432,8 +461,10 @@ impl TripletDenoiser {
             source.rows.clone().select(0,inventory.owner_ids.clone()),inventory.owner_ids.clone(),
             source.documents.clone().select(0,inventory.owner_ids.clone()),relation,
             coordinate(0),coordinate(1),coordinate(2),coordinate(3)],1);
+        let source_phase=dre_core::profile::phase("scorer.source_span_prepare",||device.clone());
         let replay=round.scorer_replay(self,cache,context);
         let spans=replay.prepare_spans(&addresses,&possible);
+        drop(source_phase);
         let tile=super::gpu_scorer_replay::MAX_REPLAY_ROWS;
         let (scalar_elements,index_elements)=replay.retained_record_elements(count);
         dre_core::profile::phase_values("scorer_replay_shape",&[
@@ -450,7 +481,10 @@ impl TripletDenoiser {
         }
         // Exactly one autodiff node owns the complete union. Its bounded internal
         // replay tiles accumulate five adjoints before the one source-SP2 VJP.
-        let scores=replay.evaluate(&spans,0..count,addresses,Tensor::stack(fields,1),logp,possible.clone());
+        let scores={
+            let _phase=dre_core::profile::phase("scorer.mlp_replay_forward",||device.clone());
+            replay.evaluate(&spans,0..count,addresses,Tensor::stack(fields,1),logp,possible.clone())
+        };
         if records.is_empty(){
             return GpuFinalScores{pool:retained.map(|records|GpuPoolScores{scores,valid:possible,records}),
                 supervised:Tensor::zeros([0],&device),supervised_root_log_ratios:None};

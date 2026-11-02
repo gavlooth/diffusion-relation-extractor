@@ -187,33 +187,6 @@ fn batched_matching_costs_equal_per_candidate_reference_cpu() {
     assert_eq!(actual.len(), targets.len() * document.queries.len());
 }
 
-#[test]
-fn matching_target_canonicalization_reuse_preserves_event_rows_cpu() {
-    let aliases=vec![
-        alternative([1,2,3,3,4],[10,13,20,23]),
-        alternative([1,1,2,3,4],[11,13,21,23]),
-        alternative([1,1,2,3,4],[10,12,20,22]),
-        alternative([1,1,2,3,4],[11,13,21,23]),
-    ];
-    let target=GoldTriplet {label:1,alternatives:aliases,evidence:vec![]};
-    let mut reversed=target.clone();reversed.alternatives.reverse();
-    let mut unused=target.clone();unused.alternatives.clear();
-    let document=|row,queries|Document {example:row,row,document:0,first_token:0,queries};
-    let documents=vec![document(0,2..6),document(1,1..4),document(2,0..0)];
-    let gold=vec![vec![target.clone(),reversed],vec![target],vec![unused]];
-    let mut old=RawEvents::default();
-    for (document,targets) in documents.iter().zip(&gold) {for target in targets {
-        for query in document.queries.clone() {old.push(document.row*8+query,&target.alternatives,false);}
-    }}
-    let reused=matching_events(&documents,&gold,8);
-    assert_eq!(reused.owners,old.owners);assert_eq!(reused.values,old.values);
-    assert_eq!(reused.groups,old.groups);assert_eq!(reused.known,old.known);
-    assert_eq!(reused.bytes,old.bytes);assert_eq!(reused.group_count,old.group_count);
-    assert_eq!(reused.byte_alias_count,old.byte_alias_count);
-    assert_eq!(reused.group_count,11);assert_eq!(reused.owners.len(),22);
-    assert_eq!(reused.byte_alias_count,33);
-    assert_eq!(reused.bytes[0],vec![[10,12,20,22],[11,13,21,23]]);
-}
 
 #[test]
 fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
@@ -356,15 +329,22 @@ fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
     let examples=[example];
     let supervision=scorer_examples(&context,&documents,&gold,&examples,2);
     assert!(supervision.documents[0].positive[0].iter().all(|aliases|aliases.len()==2));
+    // Initial matching goes through the complete raw evaluator before any MLP
+    // or source-span scorer cache is requested.
+    let initial_roots=frame.candidate_root_log_ratios(&state.pool,&supervision.records);
+    assert!(!initial_roots.is_tracked());
+    let branches=initial_roots.dims()[1];
+    let (initial_raw,initial_empty)=matching_raw_roots(&supervision,&host(initial_roots.clone()),branches,branches);
     let union=model.denoiser.score_record_union(&cache,&context,&frame,Some(&state.pool),&supervision.records);
     let roots=union.supervised_root_log_ratios.as_ref().unwrap();
     assert!(!roots.is_tracked(),"matching root readout never enters supervised backward");
     assert!(union.supervised.is_tracked(),"shared supervised MLP scores remain attached");
-    let branches=roots.dims()[1];let records=supervision.records.len();
-    let packed=host(Tensor::cat(vec![union.supervised.clone().inner().reshape([records,1]),roots.clone()],1));
-    let (raw,raw_empty)=matching_raw_roots(&supervision,&packed,branches);
+    let records=supervision.records.len();
+    let packed=host(Tensor::cat(vec![roots.clone(),union.supervised.clone().inner().reshape([records,1])],1));
+    let (raw,raw_empty)=matching_raw_roots(&supervision,&packed,branches,branches+1);
     let own=frame.without_autodiff();let plain=own.hidden.device();
-    let events=matching_events(&documents,&gold,2);
+    let mut events=RawEvents::default();
+    for target in &gold[0]{for owner in 0..2{events.push(owner,&target.alternatives,false);}}
     let mut empty_events=RawEvents::default();
     for owner in 0..2{empty_events.push(owner,&[alternative([config.no_relation_label(),0,0,0,0],[0;4])],true);}
     let read=|events:&RawEvents,raw|{
@@ -378,11 +358,15 @@ fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
         .zip(reference_raw.iter().chain(&reference_empty).flatten()){
         assert!((actual-expected).abs()<3e-5*(1.0+expected.abs()),"{actual} != {expected}");
     }
+    for (actual,expected) in initial_raw.iter().chain(&initial_empty).flatten()
+        .zip(reference_raw.iter().chain(&reference_empty).flatten()){
+        assert!((actual-expected).abs()<3e-5*(1.0+expected.abs()),"initial {actual} != {expected}");
+    }
     let document=&supervision.documents[0];
     let positive:Vec<Vec<f64>>=document.positive.iter().map(|target|target.iter().map(|indices|
-        host_log_union(indices.iter().map(|&index|f64::from(packed[index*(branches+1)])))
+        host_log_union(indices.iter().map(|&index|f64::from(packed[index*(branches+1)+branches])))
             -(indices.len() as f64).ln()).collect()).collect();
-    let empty:Vec<f64>=document.empty.iter().map(|&index|f64::from(packed[index*(branches+1)])).collect();
+    let empty:Vec<f64>=document.empty.iter().map(|&index|f64::from(packed[index*(branches+1)+branches])).collect();
     let token=read(&events,false);let token_empty=read(&empty_events,false);
     let posterior=host(own.prepared().root_log_posterior()).into_iter().map(f64::from).collect::<Vec<_>>();
     let data=|raw:Vec<Vec<f64>>,raw_empty:Vec<Vec<f64>>|MatchingDocument{
@@ -390,6 +374,7 @@ fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
         positive:positive.clone(),empty:empty.clone(),exhaustive:true,
     };
     let reference=data(reference_raw,reference_empty);let reused=data(raw,raw_empty);
+    let initial_reused=data(initial_raw,initial_empty);
     let mut actual_assignment=None;let mut reference_assignment=None;
     for pointer in [0.4,1.0]{for empty_weight in [0.0,0.7]{
         config.train.pointer_loss_weight=pointer;config.train.empty_loss_weight=empty_weight;
@@ -398,19 +383,29 @@ fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
             let expected=reference.objective(&[query],pointer,empty_weight,scorer);
             let actual=reused.objective(&[query],pointer,empty_weight,scorer);
             assert!((actual-expected).abs()<3e-5*(1.0+expected.abs()));
+            let expected=reference.objective(&[query],pointer,empty_weight,0.0);
+            let actual=initial_reused.objective(&[query],pointer,empty_weight,0.0);
+            assert!((actual-expected).abs()<3e-5*(1.0+expected.abs()));
         }
-        let costs=vec![(0..2).map(|query|{
+        let event_costs=(0..2).map(|query|{
             let raw=-host_log_union(posterior.iter().zip(&reference.raw[0][query]).map(|(&a,&b)|a+b));
-            let event=if pointer==1.0{raw}else{
+            if pointer==1.0{raw}else{
                 let token=-host_log_union(posterior.iter().zip(&reference.token[0][query]).map(|(&a,&b)|a+b));
                 token+(raw-token)*pointer
-            };
-            event+host_softplus(empty[query]-positive[0][query])*scorer
-        }).collect::<Vec<_>>()];
+            }
+        }).collect::<Vec<_>>();
+        let initial_costs=vec![event_costs.clone()];
+        let expected_initial=improve_assignment(&initial_costs,match_complete_costs(&initial_costs).unwrap(),
+            |assignment|reference.objective(assignment,pointer,empty_weight,0.0));
+        let actual_initial=matching(&config,&frame,&documents,&gold,&examples,2,
+            &supervision,&initial_roots,None).unwrap();
+        assert_eq!(actual_initial,vec![expected_initial]);
+        let costs=vec![event_costs.iter().enumerate().map(|(query,&event)|
+            event+host_softplus(empty[query]-positive[0][query])*scorer).collect::<Vec<_>>()];
         let initial=match_complete_costs(&costs).unwrap();
         let expected=improve_assignment(&costs,initial,|assignment|reference.objective(assignment,pointer,empty_weight,scorer));
         let actual=matching(&config,&frame,&documents,&gold,&examples,2,
-            Some((&supervision,&union.supervised,roots))).unwrap();
+            &supervision,roots,Some(&union.supervised)).unwrap();
         assert_eq!(actual,vec![expected.clone()]);
         actual_assignment=Some(actual);reference_assignment=Some(vec![expected]);
     }}
@@ -730,7 +725,8 @@ fn document_loss_fixture(device:&Device, counts:&[Vec<usize>], coupled:bool)->Do
     let delta=if coupled {[0.9f32.ln(),0.1f32.ln(),0.1f32.ln(),0.9f32.ln()]}else{[0.0;4]};
     let root_delta=Tensor::<4>::from_data(TensorData::new(delta.repeat(batch*slots),[batch,slots,2,2]),device).require_grad();
     let call=head.joint_circuit.call(round.hidden.clone(),relation_logits.clone(),&round.token_logits,
-        &head.joint_circuit.endpoint_tables(&context),&slot_tensors.slot_valid,&round.supplied);
+        &head.joint_circuit.endpoint_tables(&context),&dre_relations::joint_circuit::RelationDomains::all_source(&context,2,0),
+        &slot_tensors.slot_valid,&round.supplied);
     round.replace_circuit(call.with_document_root(root_logits.clone(),root_delta.clone()).weighted(&[None,None,None,None,None],0));
     DocumentLossFixture{round,documents,root_logits,root_delta,relation_logits}
 }
@@ -1226,7 +1222,8 @@ fn coupled_primary_matching_host_cache_equals_direct_scorer_and_circuit_objectiv
             alternative([1,1,1,0,0], [0,1,0,1]), alternative([1,1,1,0,0], [0,1,0,1]),
         ], evidence: vec![] },
     ]];
-    let events = matching_events(&fixture.documents, &gold, 3);
+    let mut events=RawEvents::default();
+    for target in &gold[0]{for owner in 0..3{events.push(owner,&target.alternatives,false);}}
     let mut empty = RawEvents::default();
     for query in 0..3 { empty.push(query, &[alternative([0;5], [0;4])], true); }
     let read = |events: &RawEvents, raw| {
