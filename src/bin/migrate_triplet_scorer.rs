@@ -27,7 +27,7 @@ fn run(args:&[String])->Result<(),String> {
     let manifest=migrate_triplet_scorer(Path::new(&args[1]),Path::new(&args[3])).map_err(|e|e.to_string())?;
     println!("{}",serde_json::json!({"source":args[1],"output":args[3],"optimizer_steps":manifest.optimizer_steps,
         "backend":"cpu_schema_and_file_conversion","new_tensors":"zero scoring_output weight and bias; fresh ParamIds and lazy Adam",
-        "preservation":"all original ParamIDs and old tensor prefixes; appended zero logP input/moment rows; unchanged resume/tokenizer, optimizer clocks, encoder freeze and schedule",
+        "preservation":"retained ParamIDs/values; appended zero logP input/moment rows; retired tuple feedback/Adam removed; contextual gates/moments sliced to nine outputs under original IDs/clocks; unchanged resume/tokenizer, encoder freeze and schedule",
         "selection":"best/latest F1 reset on first native resume"}));
     Ok(())
 }

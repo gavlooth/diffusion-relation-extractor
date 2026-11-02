@@ -4,7 +4,7 @@ use super::*;
 use burn::module::{ModuleMapper, ModuleVisitor, Param};
 use burn::optim::GradientsParams;
 use burn::prelude::*;
-use burn::tensor::{Bool, Int, activation::{gelu, silu, softmax}};
+use burn::tensor::{Bool, Int, activation::{gelu, silu}};
 use crate::pointer::{SourcePointerContext, SourcePointerDocument};
 use crate::span_prior::{SpanPrior, SpanPriorCache, SpanPriorConfig};
 use crate::triplet_head::{TripletDenoiser, TripletDenoiserConfig};
@@ -20,7 +20,6 @@ const BASE_RECORDS: usize = OWNERS * CANDIDATES;
 const REPLAY_GROUP: usize = CANDIDATES;
 const FULL_BLOCK: usize = MAX_REPLAY_ROWS / REPLAY_GROUP * REPLAY_GROUP;
 const RECORDS: usize = FULL_BLOCK + 3 * REPLAY_GROUP;
-const GROUPS: usize = RECORDS / REPLAY_GROUP;
 const MAX_WIDTH: usize = 3;
 const WIDTH_EMBEDDING: usize = 3;
 const ADDRESSES: [[i32; 8]; BASE_RECORDS] = [
@@ -144,16 +143,14 @@ fn ordinary_sp2(span: &SpanPrior, source: &Tensor<3>, start: usize, end: usize) 
 
 fn ordinary(model: &OracleModel, context: &SourcePointerContext, h2: &Tensor<3>,
     hidden: &Tensor<3>, documents: &Tensor<2>, geometry: &Tensor<2>, logp: &Tensor<1>,
-    use_sp2: bool, valid: &Tensor<1, Bool>) -> (Tensor<1>, Tensor<2>) {
+    use_sp2: bool) -> Tensor<1> {
     let device = hidden.device();
     let geometry = geometry.clone().detach();
     let logp = logp.clone().detach();
     let mut scores = Vec::with_capacity(BASE_RECORDS);
-    let mut features = Vec::with_capacity(BASE_RECORDS);
     for (index, address) in ADDRESSES.iter().enumerate() {
         if !VALID[index] {
             scores.push(Tensor::full([1], f32::NEG_INFINITY, &device));
-            features.push(Tensor::zeros([1, H], &device));
             continue;
         }
         let owner = address[1] as usize;
@@ -185,26 +182,17 @@ fn ordinary(model: &OracleModel, context: &SourcePointerContext, h2: &Tensor<3>,
         let document = documents.clone().slice([address[2] as usize..address[2] as usize + 1]);
         let feature = silu(model.head.tuple_input.forward(Tensor::cat(vec![spans.remove(0), relation,
             spans.remove(0), slot, document, tuple_geometry, logp.clone().slice([index..index + 1]).reshape([1, 1])], 1)));
-        scores.push(model.head.scoring_output.forward(feature.clone()).reshape([1]));
-        features.push(feature);
+        scores.push(model.head.scoring_output.forward(feature).reshape([1]));
     }
     // Repeating the six ordinary native rows is the same function and VJP as
     // encoding each duplicate independently, without one SP2 graph per record.
     let repeated = Tensor::<1, Int>::from_data(TensorData::new(
         (0..RECORDS).map(|index| (index % BASE_RECORDS) as i32).collect::<Vec<_>>(), [RECORDS]), &device);
-    let scores = Tensor::cat(scores, 0).select(0, repeated.clone());
-    let mask = valid.clone().reshape([GROUPS, REPLAY_GROUP]);
-    let present = mask.clone().int().sum_dim(1).greater_elem(0);
-    let probabilities = softmax(scores.clone().reshape([GROUPS, REPLAY_GROUP])
-        .mask_fill(present.bool_not(), 0.0), 1).mask_fill(mask.bool_not(), 0.0);
-    let feedback = (Tensor::cat(features, 0).select(0, repeated).reshape([GROUPS, REPLAY_GROUP, H])
-        * probabilities.reshape([GROUPS, REPLAY_GROUP, 1])).sum_dim(1).reshape([GROUPS, H]);
-    (scores, feedback)
+    Tensor::cat(scores, 0).select(0, repeated)
 }
 
 struct Outcome {
     scores: Vec<f32>,
-    feedback: Vec<f32>,
     gradients: GradientsParams,
     inputs: BTreeMap<&'static str, Option<Vec<f32>>>,
 }
@@ -225,26 +213,22 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
     cache.document_values = documents.clone();
     if use_sp2 { cache.span_prior = Some((model.span.clone(), SpanPriorCache::from_source(h2.clone(), &layout))); }
     let (addresses, geometry, logp, valid) = metadata(device);
-    let (scores, feedback) = if replay {
+    let scores = if replay {
         let scorer = GpuScorerReplay::new(&model.head, &cache, &context, &hidden, 0);
         let spans = scorer.prepare_spans(&addresses, &valid);
         assert!(spans.unique_count < 2 * BASE_RECORDS, "repeated source spans must share their GPU representation");
         assert_eq!(scorer.retained_record_elements(RECORDS), (RECORDS * 9, RECORDS * 10));
         assert!(scorer.parameter_elements() > 0);
         let mut score_parts = Vec::new();
-        let mut feedback_parts = Vec::new();
         for range in [0..FULL_BLOCK, FULL_BLOCK..RECORDS] {
-            let (scores, feedback) = scorer.evaluate(&spans, range.clone(),
+            let scores = scorer.evaluate(&spans, range.clone(),
                 addresses.clone().slice([range.clone()]), geometry.clone().slice([range.clone()]),
-                logp.clone().slice([range.clone()]), valid.clone().slice([range]), REPLAY_GROUP);
+                logp.clone().slice([range.clone()]), valid.clone().slice([range]));
             score_parts.push(scores);
-            feedback_parts.push(feedback);
         }
-        (Tensor::cat(score_parts, 0), Tensor::cat(feedback_parts, 0))
-    } else { ordinary(&model, &context, &h2, &hidden, &documents, &geometry, &logp, use_sp2, &valid) };
-    if replay { assert!(!feedback.is_tracked(), "feedback must remain outside the training tape"); }
+        Tensor::cat(score_parts, 0)
+    } else { ordinary(&model, &context, &h2, &hidden, &documents, &geometry, &logp, use_sp2) };
     let observed_scores = values(scores.clone());
-    let observed_feedback = values(feedback);
     let clean = scores.mask_fill(valid.bool_not(), 0.0);
     let coefficients = Tensor::<1>::from_data(TensorData::new(
         [0.75f32, -0.6, 0.35, -0.4, 1.2, 0.0].into_iter().cycle().take(RECORDS).collect::<Vec<_>>(), [RECORDS]), device);
@@ -258,7 +242,7 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
         ("geometry", geometry.grad(&gradients).map(values)),
         ("logP", logp.grad(&gradients).map(values)),
     ]);
-    Outcome { scores: observed_scores, feedback: observed_feedback,
+    Outcome { scores: observed_scores,
         gradients: GradientsParams::from_grads(gradients, &model), inputs }
 }
 
@@ -291,7 +275,6 @@ fn gpu_scorer_replay_matches_native_autodiff() {
         let native = execute(&base, &device, use_sp2, false);
         let replay = execute(&base, &device, use_sp2, true);
         close("scores", &replay.scores, &native.scores, 3e-5);
-        close("soft complete-tuple feedback", &replay.feedback, &native.feedback, 3e-5);
         let mut compare = CompareParameters { actual: &replay.gradients, expected: &native.gradients, compared: 0 };
         base.visit(&mut compare);
         assert!(compare.compared >= if use_sp2 { 18 } else { 7 }, "all scorer parameter families must participate");

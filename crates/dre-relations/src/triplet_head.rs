@@ -99,13 +99,11 @@ impl TripletDenoiserConfig {
                 });
                 layer
             },
-            tuple_output:LinearConfig::new(h,h).with_initializer(Initializer::Zeros).init(device),
             scoring_output:LinearConfig::new(h,1).with_initializer(Initializer::Zeros).init(device),
             evidence_output:LinearConfig::new(h,h).with_initializer(Initializer::Zeros).init(device),
             field_gates:Initializer::Zeros.init([CONTINUOUS_FIELDS],device),
-            chosen_gate:Initializer::Constant{value:1.0}.init([1],device),
             feedback_context_input:LinearConfig::new(h+40,32).init(device),
-            feedback_context_output:LinearConfig::new(32,10).with_initializer(Initializer::Zeros).init(device),
+            feedback_context_output:LinearConfig::new(32,CONTINUOUS_FIELDS).with_initializer(Initializer::Zeros).init(device),
             relation_strength:EvidenceStrength::new(h,device),
             token_strength:EvidenceStrength::new(h,device),
             byte_strength:EvidenceStrength::new(h,device),
@@ -129,9 +127,9 @@ pub struct TripletDenoiser {
     pub head_norm:RmsNorm,pub relation_head:Linear,pub evidence_start_query:Linear,pub evidence_end_query:Linear,
     pub pointer_head:PointerHead,pub joint_circuit:JointCircuit,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
-    pub span_input:Linear,pub tuple_input:Linear,pub tuple_output:Linear,pub evidence_output:Linear,pub scoring_output:Linear,
+    pub span_input:Linear,pub tuple_input:Linear,pub evidence_output:Linear,pub scoring_output:Linear,
     pub root_input:Linear,pub root_output:Linear,pub root_prior:Linear,
-    pub field_gates:Param<Tensor<1>>,pub chosen_gate:Param<Tensor<1>>,
+    pub field_gates:Param<Tensor<1>>,
     pub feedback_context_input:Linear,pub feedback_context_output:Linear,
     pub relation_strength:EvidenceStrength,pub token_strength:EvidenceStrength,pub byte_strength:EvidenceStrength,
     hidden:usize,labels:usize,states:usize,slot_chunk:usize,mixed:bool,
@@ -151,7 +149,6 @@ pub struct TripletEpisode {
     /// Own exact marginals are detached GPU state, never training gold.
     pub previous_marginals:Option<([Tensor<3>;5],Tensor<4>)>,
     pub previous_hidden:Option<Tensor<3>>,
-    pub previous_tuple:Option<Tensor<3>>,
     pub field_maximum:Tensor<3>,
     pub field_entropy:Tensor<3>,
     pub repeats:Tensor<3>,
@@ -188,8 +185,8 @@ impl TripletEpisode {
         Ok(())
     }
     fn persist_marginals(&mut self,round:&TripletRound,relation:Tensor<3>,positive:[Tensor<3>;4],
-        bytes:Tensor<4>,root_log:Tensor<3>,scores:&GpuPoolScores) {
-        let [batch,queries,h]=round.hidden.dims();let classes=round.context.byte_classes;
+        bytes:Tensor<4>,root_log:Tensor<3>) {
+        let [batch,queries,_]=round.hidden.dims();let classes=round.context.byte_classes;
         let absent=relation.clone().slice([0..batch,0..queries,self.no_relation..self.no_relation+1]);
         let mut entropy=Vec::with_capacity(CONTINUOUS_FIELDS);let mut maximum=Vec::with_capacity(CONTINUOUS_FIELDS);
         let mut overlaps=Vec::with_capacity(CONTINUOUS_FIELDS);
@@ -225,7 +222,6 @@ impl TripletEpisode {
         self.previous_marginals=Some(([store(relation),store(positive[0].clone()),store(positive[1].clone()),
             store(positive[2].clone()),store(positive[3].clone())],if training{bytes.autodiff().detach()}else{bytes.detach()}));
         self.previous_hidden=Some(round.hidden.clone().detach());
-        self.previous_tuple=Some(scores.feedback.clone().detach().reshape([batch,queries,h]));
         self.round+=1;
     }
 }
@@ -234,7 +230,7 @@ pub struct TripletRound {
     pub circuit:SharedRootCircuit,pub supplied:CircuitEvidence,
     pub hidden:Tensor<3>,pub relation_logits:Tensor<3>,pub token_logits:[Tensor<3>;4],pub byte_queries:[Tensor<3>;4],
     pub feedback_strengths:Tensor<3>,
-    pub field_gates:Tensor<3>,pub chosen_gate:Tensor<3>,
+    pub field_gates:Tensor<3>,
     context:SourcePointerContext,byte_log_evidence:Option<Tensor<3>>,
     byte_source:Tensor<3>,
     byte_projection:OnceLock<Arc<GpuByteProjection>>,
@@ -258,7 +254,7 @@ impl Clone for TripletRound{
         Self{circuit:self.circuit.clone(),supplied:self.supplied.clone(),hidden:self.hidden.clone(),
             relation_logits:self.relation_logits.clone(),token_logits:self.token_logits.clone(),byte_queries:self.byte_queries.clone(),
             feedback_strengths:self.feedback_strengths.clone(),
-            field_gates:self.field_gates.clone(),chosen_gate:self.chosen_gate.clone(),context:self.context.clone(),
+            field_gates:self.field_gates.clone(),context:self.context.clone(),
             byte_log_evidence:self.byte_log_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
             own_circuit:self.own_circuit.clone(),
             supervised_relation_exposure:self.supervised_relation_exposure,
@@ -339,7 +335,7 @@ impl TripletDenoiser {
             logical_ids:(0..count).map(|owner|plan.slot(owner/plan.slots_per_row(),owner%plan.slots_per_row()).map_or(0,|slot|slot.logical_id)).collect(),
             field_entropy:Tensor::zeros(shape,&device),field_maximum:Tensor::zeros(shape,&device),repeats:Tensor::zeros(shape,&device),
             root_summary:Tensor::zeros([plan.batch(),plan.slots_per_row(),2],&device),circuit_confidence:Tensor::zeros([plan.batch(),plan.slots_per_row(),1],&device),
-            previous_marginals:None,previous_hidden:None,previous_tuple:None,relation_gold:vec![None;count],
+            previous_marginals:None,previous_hidden:None,relation_gold:vec![None;count],
             slot_documents:(0..count).map(|owner|plan.slot(owner/plan.slots_per_row(),owner%plan.slots_per_row()).map(|slot|slot.document)).collect(),queries:plan.slots_per_row()}
     }
     /// Real tokens use owning-document coordinates; NONE is the fixed coordinate 1.
@@ -589,9 +585,6 @@ impl TripletDenoiser {
                 neural=neural+byte*gates.clone().slice([0..batch,0..queries,field+5..field+6]);
             }
         }
-        let mixture_strength=self.chosen_gate.val().reshape([1,1,1])+conditioning.slice([0..batch,0..queries,9..10]);
-        let tuple=state.previous_tuple.clone().unwrap_or_else(||Tensor::zeros([batch,queries,h],&device));
-        let tuple_input=self.tuple_output.forward(tuple.reshape([batch*queries,h])).reshape([batch,queries,h])*mixture_strength.clone();
         // Original masked query assembly is retained exactly at zero new-input residual.
         let relation=project(&self.relation_field,self.relation_mask.val().reshape([1,1,h]),self.mixed);
         let pointer_masks=self.pointer_head.masks.val();
@@ -600,7 +593,7 @@ impl TripletDenoiser {
         let evidence=project(&self.evidence_start_field,self.evidence_start_mask.val().reshape([1,1,h]),self.mixed)
             +project(&self.evidence_end_field,self.evidence_end_mask.val().reshape([1,1,h]),self.mixed);
         let step=self.step_embedding.forward(Tensor::<2,Int>::full([batch,queries],state.round as i64,&device));
-        let query=self.query_norm.forward(identity+relation+subject+object+evidence+step+neural+tuple_input).mask_fill(invalid.clone(),0.0);
+        let query=self.query_norm.forward(identity+relation+subject+object+evidence+step+neural).mask_fill(invalid.clone(),0.0);
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
         let early=Tensor::cat(ranges.iter().map(|range|self.sparse_global_attention_1.forward(query.clone().slice([0..batch,range.clone()]),&cache.early_bank,slots.outside_document(range.clone()))).collect(),1);
         let mixed=self.graph.forward(early,slots).mask_fill(invalid.clone(),0.0);
@@ -628,7 +621,7 @@ impl TripletDenoiser {
         // Attached training source projections live only on this round's tape.
         let byte_source=if device.is_autodiff(){source_projection()}else{cache.byte_source.get_or_init(source_projection).clone()};
         let mut round=TripletRound{circuit,supplied,hidden,relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
-            feedback_strengths,field_gates:gates,chosen_gate:mixture_strength,context:context.clone(),byte_log_evidence:None,
+            feedback_strengths,field_gates:gates,context:context.clone(),byte_log_evidence:None,
             byte_source,byte_projection:OnceLock::new(),
             supervised_relation_exposure:state.relation_gold.iter().any(Option::is_some),
             supplied_spans:None,no_relation:state.no_relation,own_circuit:None,prepared:OnceLock::new(),own_prepared:OnceLock::new(),
@@ -710,7 +703,7 @@ impl TripletRound {
         Self{circuit:self.own_circuit.as_ref().unwrap_or(&self.circuit).without_autodiff(),supplied:CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()},
             hidden:self.hidden.clone().inner(),relation_logits:self.relation_logits.clone().inner(),token_logits:self.token_logits.clone().map(Tensor::inner),
             byte_queries:self.byte_queries.clone().map(Tensor::inner),feedback_strengths:self.feedback_strengths.clone().inner(),
-            field_gates:self.field_gates.clone().inner(),chosen_gate:self.chosen_gate.clone().inner(),
+            field_gates:self.field_gates.clone().inner(),
             context:self.context.without_autodiff(),byte_log_evidence:self.byte_log_evidence.clone().map(Tensor::inner),
             byte_source:self.byte_source.clone().inner(),byte_projection:OnceLock::from(Arc::new(GpuByteProjection {
                 query:projection.query.clone().inner(),source:projection.source.clone().inner()})),
@@ -1017,19 +1010,18 @@ impl TripletDenoiser {
         state.pool.append_canonical(proposals,feature_tokens,feature_bytes);
         Ok(RoundFeedback{invalid_draws:invalid,total_draws:total,probability_clamps:0})
     }
-    /// Append all valid own proposals, rescore the entire retained inventory,
-    /// and persist only detached compact GPU recurrence.
-    pub fn advance(&self,round:&TripletRound,context:&SourcePointerContext,cache:&TripletSourceCache,state:&mut TripletEpisode,
-        seed:u64,round_index:usize)->Result<(RoundFeedback,GpuPoolScores),String>{
+    /// Append all valid own proposals and persist detached circuit marginals.
+    /// Retained candidates are neither scored nor assigned exact history logP.
+    pub fn advance(&self,round:&TripletRound,context:&SourcePointerContext,state:&mut TripletEpisode,
+        seed:u64,round_index:usize)->Result<RoundFeedback,String>{
         let report=self.propose(round,context,state,seed,round_index)?;
-        let scores=self.score_candidate_pool(cache,context,round,&state.pool);
         let sampling=round.read_only_own();let prepared=sampling.prepared();
         let (relation_log,_)=prepared.conditional_log_marginals(false);
         let (positive_log,_)=prepared.conditional_branch_token_log_marginals();
         let span_log=prepared.supplied_positive_span_log_marginals();
         let bytes=sampling.positive_byte_marginals(&positive_log,span_log.as_ref());
-        state.persist_marginals(round,relation_log.exp(),positive_log.map(|log|log.exp()),bytes,prepared.root_log_posterior(),&scores);
-        Ok((report,scores))
+        state.persist_marginals(round,relation_log.exp(),positive_log.map(|log|log.exp()),bytes,prepared.root_log_posterior());
+        Ok(report)
     }
 }
 

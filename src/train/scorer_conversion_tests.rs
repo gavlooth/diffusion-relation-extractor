@@ -1,6 +1,7 @@
 use super::*;
 use burn::prelude::*;
 use burn::store::ModuleSnapshot;
+use burn::store::burn_pack::Writer;
 use super::super::checkpoint_bundle::{TokenizerFiles, load_bundle};
 use super::super::production_checkpoint::{ResumeState, RESUME_FILE, production_optimizer, save_production_bundle};
 use super::super::production_packing::{MicrobatchLimits, PACKING_POLICY};
@@ -10,6 +11,7 @@ impl Drop for Root {fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 fn historical_config(config:&RelationExtractorConfig)->Value {
     let mut value=serde_json::to_value(config).unwrap();value["learned_output_policy"]=SOURCE_OUTPUT_POLICY.into();
     let train=value["train"].as_object_mut().unwrap();
+    train.insert("joint_weighting_policy".into(),SOURCE_OBJECTIVE_POLICY.into());
     let weight=train.remove("candidate_score_loss_weight").unwrap();train.insert("tuple_ranking_loss_weight".into(),weight);value
 }
 fn write_manifest(dir:&Path,manifest:&BundleManifest){std::fs::write(dir.join(MANIFEST_FILE),serde_json::to_vec_pretty(manifest).unwrap()).unwrap();}
@@ -33,16 +35,32 @@ fn fixture(root:&Path)->std::path::PathBuf {
     save_production_bundle(root,"latest",&model,&config,&tokenizer,&optimizer,&state).unwrap();
     let source=root.join("latest");let mut manifest=verified_closed_bundle(&source).unwrap();
     let tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
-    let tensors=tensors.into_iter().filter(|tensor|!SCORE_NAMES.contains(&tensor.name.as_str())).map(|tensor|{
-        if tensor.name!="denoiser.tuple_input.weight" {return tensor;}
+    let mut tensors:Vec<_>=tensors.into_iter().filter(|tensor|!SCORE_NAMES.contains(&tensor.name.as_str())).map(|tensor|{
         let hidden=config.denoiser.hidden;let bytes=tensor.to_bytes().unwrap();
-        PackedTensor::new(tensor.name.clone(),tensor.dtype,burn::tensor::Shape::new([5*hidden+8,hidden]),tensor.param_id,
-            burn::tensor::Bytes::from_elems(bytes[..bytes.len()-4*hidden].to_vec()))
+        if tensor.name=="denoiser.tuple_input.weight" {
+            return PackedTensor::new(tensor.name.clone(),tensor.dtype,burn::tensor::Shape::new([5*hidden+8,hidden]),tensor.param_id,
+                burn::tensor::Bytes::from_elems(bytes[..bytes.len()-4*hidden].to_vec()));
+        }
+        if tensor.name=="denoiser.feedback_context_output.weight" || tensor.name=="denoiser.feedback_context_output.bias" {
+            let mut expanded=Vec::new();
+            for row in bytes.chunks_exact(36) {expanded.extend_from_slice(row);expanded.extend_from_slice(&[0;4]);}
+            let shape=if tensor.name.ends_with(".weight") {vec![32,10]}else{vec![10]};
+            return PackedTensor::new(tensor.name.clone(),tensor.dtype,burn::tensor::Shape::from(shape),tensor.param_id,
+                burn::tensor::Bytes::from_elems(expanded));
+        }
+        tensor
     }).collect();
+    for (name,shape) in [
+        ("denoiser.tuple_output.weight",vec![config.denoiser.hidden,config.denoiser.hidden]),
+        ("denoiser.tuple_output.bias",vec![config.denoiser.hidden]),
+        ("denoiser.chosen_gate",vec![1]),
+    ] {tensors.push(PackedTensor::new(name.into(),burn::tensor::DType::F32,burn::tensor::Shape::from(shape.clone()),Some(ParamId::new().val()),
+        burn::tensor::Bytes::from_elems(vec![0.0f32;shape.iter().product()])));}
     Writer::new(tensors).write_to_file(source.join(WEIGHTS_FILE)).unwrap();
     std::fs::write(source.join(CONFIG_FILE),serde_json::to_vec_pretty(&historical_config(&config)).unwrap()).unwrap();
     manifest.ablation_switches.insert("learned_output_policy".into(),SOURCE_OUTPUT_POLICY.into());
-    manifest.ablation_switches.insert("feedback_policy".into(),super::super::gpu_pool_conversion::SOURCE_FEEDBACK_POLICY.into());
+    manifest.ablation_switches.insert("feedback_policy".into(),SOURCE_FEEDBACK_POLICY.into());
+    manifest.ablation_switches.insert("joint_weighting_policy".into(),serde_json::to_string(SOURCE_OBJECTIVE_POLICY).unwrap());
     manifest.ablation_switches.remove("candidate_selection_policy");manifest.ablation_switches.insert("terminal_decision_policy".into(),SOURCE_SELECTION_POLICY.into());
     for entry in &mut manifest.files {entry.sha256=checksum(&source.join(&entry.file)).unwrap();}write_manifest(&source,&manifest);source
 }
@@ -53,20 +71,27 @@ fn scorer_migration_preserves_every_old_identity_optimizer_rng_and_unfrozen_enco
     assert!(load_bundle(&source,&Device::ndarray()).is_err(),"old checkpoints never silently initialize score outputs");
     let migrated=migrate_triplet_scorer(&source,&target).unwrap();
     assert_eq!(std::fs::read(source.join(MANIFEST_FILE)).unwrap(),original_manifest);
-    for entry in &original.files {if !matches!(entry.file.as_str(),CONFIG_FILE|WEIGHTS_FILE){assert_eq!(std::fs::read(source.join(&entry.file)).unwrap(),std::fs::read(target.join(&entry.file)).unwrap(),"{} must remain byte-identical",entry.file);}}
+    for entry in &original.files {if !matches!(entry.file.as_str(),CONFIG_FILE|WEIGHTS_FILE|OPTIMIZER_FILE){assert_eq!(std::fs::read(source.join(&entry.file)).unwrap(),std::fs::read(target.join(&entry.file)).unwrap(),"{} must remain byte-identical",entry.file);}}
     assert!(!migrated.ablation_switches.contains_key("terminal_decision_policy"));
     assert!(!migrated.ablation_switches.contains_key("candidate_selection_policy"),"resume resets historical selection scores");
     let device=Device::ndarray().autodiff();let mut loaded=load_bundle(&target,&device).unwrap();assert!(!loaded.config.train.freeze_encoder);
     assert_eq!(loaded.config.train.candidate_score_loss_weight,0.375);
     let before=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
-    let after=loaded.model.collect(None,None,false);assert_eq!(after.len(),before.len()+2);
+    let after=loaded.model.collect(None,None,false);assert_eq!(after.len()+1,before.len());
     let old_ids:BTreeSet<_>=before.iter().map(|tensor|tensor.param_id.unwrap()).collect();
     for old in &before {
+        if matches!(old.name.as_str(),"denoiser.tuple_output.weight"|"denoiser.tuple_output.bias"|"denoiser.chosen_gate") {
+            assert!(!after.iter().any(|tensor|tensor.name==old.name));continue;
+        }
         let new=after.iter().find(|tensor|tensor.name==old.name).unwrap();assert_eq!(old.param_id,new.param_id);assert_eq!(old.dtype,new.dtype);
         if old.name=="denoiser.tuple_input.weight" {
             assert_eq!(new.shape[0],old.shape[0]+1);assert_eq!(new.shape[1],old.shape[1]);
             let old_bytes=old.to_bytes().unwrap();let new_bytes=new.to_bytes().unwrap();
             assert_eq!(old_bytes[..],new_bytes[..old_bytes.len()]);assert!(new_bytes[old_bytes.len()..].iter().all(|&byte|byte==0));
+        } else if old.name.starts_with("denoiser.feedback_context_output.") {
+            let old_bytes=old.to_bytes().unwrap();let new_bytes=new.to_bytes().unwrap();
+            let expected:Vec<_>=old_bytes.chunks_exact(40).flat_map(|row|row[..36].iter().copied()).collect();
+            assert_eq!(new_bytes[..],expected[..]);assert_eq!(*new.shape.last().unwrap(),9);
         } else {assert_eq!(old.shape,new.shape);assert_eq!(old.to_bytes().unwrap(),new.to_bytes().unwrap());}
     }
     let moments=Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap();

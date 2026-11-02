@@ -47,7 +47,7 @@ fn biased_round(head:&TripletDenoiser,plan:&SlotPlan,cache:&TripletSourceCache,c
     round.replace_circuit(call.with_document_root(Tensor::zeros([1,1,DOCUMENT_STATES],&device),Tensor::zeros([1,plan.slots_per_row(),DOCUMENT_STATES,2],&device)));
     round
 }
-fn complete_mixture_and_current_logp(device:&Device) {
+fn final_score_current_logp(device:&Device) {
     let (mut head,_layout,plan,cache,context,_)=fixture(device);
     let mut pool=head.initial_state(&plan,2).pool;
     pool.append(pair_proposals(pool.owners(),device));
@@ -75,46 +75,138 @@ fn complete_mixture_and_current_logp(device:&Device) {
     let records=pool.materialize().unwrap();
     let gold_scores=head.score_candidates(&cache,&context,&right,&records,2);
     close(&values(&gold_scores),&bv,2e-5);
-    // A true weighted sum lies strictly between complete alternatives in this
-    // scalar feature intervention; it must not be an argmax feature vector.
-    let feature=values(&b.feedback);let scores=burn::tensor::activation::softmax(b.scores.clone(),1);
-    let probabilities=values(&scores);
-    assert!(probabilities[0]>0.0&&probabilities[1]>0.0&&probabilities[2]>0.0);
-    let logp=values(&right.candidate_log_probs(&records));
-    let mut expected=0.0;
-    for candidate in 0..3 {
-        let z=5.0+0.1*logp[candidate];let embedding=z/(1.0+(-z).exp());
-        expected+=probabilities[candidate]*embedding;
+    // Final energies compare complete raw tuples to the owner's own EMPTY,
+    // with the same current-circuit feature in both retained and gold paths.
+    assert!((bv[1]-bv[0]).is_finite()&&(bv[2]-bv[0]).is_finite());
+    assert!((av[1]-av[0]-(bv[1]-bv[0])).abs()>1e-4,
+        "opening the logP feature must change a complete tuple versus own EMPTY");
+    println!("gpu_pool_final_current_logp_and_own_empty_sensitivity_ok");
+}
+
+fn circuit_recurrence_ignores_scoring_output(device:&Device) {
+    let (mut head,_layout,plan,cache,context,_)=fixture(device);
+    // Exercise nonzero neural soft masks and signed evidence between -3 and 9.
+    set(&mut head.field_gates,Tensor::full([CONTINUOUS_FIELDS],0.3,device));
+    set(head.relation_strength.output.bias.as_mut().unwrap(),Tensor::full([1],-1.0,device));
+    set(head.token_strength.output.bias.as_mut().unwrap(),Tensor::full([1],2.0,device));
+    set(head.byte_strength.output.bias.as_mut().unwrap(),Tensor::full([1],-0.5,device));
+    let mut intervened=head.clone();
+    set(&mut intervened.scoring_output.weight,float(vec![4.0,-7.0],[2,1],device));
+    set(intervened.scoring_output.bias.as_mut().unwrap(),Tensor::full([1],3.0,device));
+    let domains=RelationDomains::all(&plan,3,2,device);let slots=plan.tensors(device);
+    let mut left=head.initial_state(&plan,2);let mut right=left.clone();
+    for index in 0..TRIPLET_ROUNDS {
+        let a=head.round(&plan,&slots,&cache,&context,&domains,&left,None).unwrap();
+        let b=intervened.round(&plan,&slots,&cache,&context,&domains,&right,None).unwrap();
+        close_named("scorer-independent round hidden",&values(&a.hidden),&values(&b.hidden),1e-7);
+        close_named("scorer-independent signed strengths",&values(&a.feedback_strengths),&values(&b.feedback_strengths),1e-7);
+        close_named("scorer-independent circuit posterior",&values(&a.prepared_own().root_log_posterior()),
+            &values(&b.prepared_own().root_log_posterior()),1e-7);
+        if index>0 {
+            let strengths=values(&a.feedback_strengths);
+            assert!(strengths[0]<0.0&&strengths[1]>0.0&&strengths[5]<0.0);
+            assert!(strengths.iter().all(|&value|value>-(EVIDENCE_NEGATIVE_CAP as f32)&&value<EVIDENCE_POSITIVE_CAP as f32));
+            let wa=a.byte_log_evidence.as_ref().expect("signed byte soft evidence");
+            let wb=b.byte_log_evidence.as_ref().expect("signed byte soft evidence");
+            close_named("scorer-independent byte evidence",&values(wa),&values(wb),1e-7);
+        }
+        if index+1==TRIPLET_ROUNDS {
+            head.finish(&a,&context,&cache,&mut left,751).unwrap();
+            intervened.finish(&b,&context,&cache,&mut right,751).unwrap();
+        }else {
+            let report_a=head.advance(&a,&context,&mut left,751,index).unwrap();
+            let report_b=intervened.advance(&b,&context,&mut right,751,index).unwrap();
+            assert_eq!(report_a.total_draws,2*TRIPLET_DRAWS);
+            assert_eq!(report_b.total_draws,report_a.total_draws);
+            assert!(a.scorer_replay.get().is_none()&&b.scorer_replay.get().is_none(),
+                "intermediate recurrence must never initialize the retained-history scorer");
+            for (name,x,y) in [
+                ("confidence",&left.circuit_confidence,&right.circuit_confidence),
+                ("entropy",&left.field_entropy,&right.field_entropy),
+                ("maximum",&left.field_maximum,&right.field_maximum),
+                ("repeats",&left.repeats,&right.repeats),
+                ("root summary",&left.root_summary,&right.root_summary),
+            ] {
+                close_named(name,&values(x),&values(y),1e-7);
+                assert!(values(x).iter().all(|value|value.is_finite()),"{name} must remain finite");
+            }
+            let (fields,bytes)=left.previous_marginals.as_ref().unwrap();
+            let (other_fields,other_bytes)=right.previous_marginals.as_ref().unwrap();
+            for (field,other) in fields.iter().zip(other_fields) {
+                close_named("scorer-independent marginal",&values(field),&values(other),1e-7);
+                assert!(!field.is_tracked(),"circuit recurrence state is detached");
+            }
+            close_named("scorer-independent byte marginal",&values(bytes),&values(other_bytes),1e-7);
+            assert!(!bytes.is_tracked());
+        }
+        assert_eq!(left.pool.valid.to_data().try_to_vec_as::<bool>().unwrap(),
+            right.pool.valid.to_data().try_to_vec_as::<bool>().unwrap(),"scorer intervention changed own draws");
+        let missing=left.pool.valid.clone().bool_not().reshape([left.pool.owners(),left.pool.capacity(),1]);
+        for (x,y) in [
+            (left.pool.coordinates.clone(),right.pool.coordinates.clone()),
+            (left.pool.byte_offsets.clone(),right.pool.byte_offsets.clone()),
+            (left.pool.raw_spans.clone(),right.pool.raw_spans.clone()),
+        ] {
+            assert_eq!(x.mask_fill(missing.clone(),0).to_data().try_to_vec_as::<i64>().unwrap(),
+                y.mask_fill(missing.clone(),0).to_data().try_to_vec_as::<i64>().unwrap(),
+                "scoring_output changed a retained own proposal");
+        }
+        close_named("marginal certainty metadata",&values(&left.circuit_confidence),
+            &values(&left.field_maximum.clone().mean_dim(2)),1e-7);
     }
-    assert!((feature[0]-expected).abs()<2e-5);
-    // Fix the circuit and all tuple features; change only shared MLP energies.
-    // Mask-control confidence must remain circuit-derived while neural tuple
-    // feedback is still free to respond to the scorer's weighting.
-    set(&mut head.scoring_output.weight,Tensor::zeros([2,1],device));
-    let uniform_round=right.clone();
-    let uniform=head.score_candidate_pool(&cache,&context,&uniform_round,&pool);
-    let uniform_feature=values(&uniform.feedback);
-    assert!(feature.iter().zip(&uniform_feature).any(|(&a,&b)|(a-b).abs()>1e-6),
-        "MLP energy intervention must change complete-tuple mixture");
-    let prepared=right.prepared_own();
-    let (relation,_)=prepared.conditional_log_marginals(false);
-    let (positive,_)=prepared.conditional_branch_token_log_marginals();
-    let span=prepared.supplied_positive_span_log_marginals();
-    let bytes=right.positive_byte_marginals(&positive,span.as_ref());
-    let mut weighted_state=head.initial_state(&plan,2);weighted_state.pool=pool.clone();
-    let mut uniform_state=weighted_state.clone();
-    weighted_state.persist_marginals(&right,relation.clone().exp(),positive.clone().map(|log|log.exp()),
-        bytes.clone(),prepared.root_log_posterior(),&b);
-    uniform_state.persist_marginals(&right,relation.exp(),positive.map(|log|log.exp()),
-        bytes,prepared.root_log_posterior(),&uniform);
-    close_named("fixed-circuit confidence under MLP intervention",&values(&weighted_state.circuit_confidence),
-        &values(&uniform_state.circuit_confidence),1e-7);
-    close_named("marginal-certainty metadata summary",&values(&weighted_state.circuit_confidence),
-        &values(&weighted_state.field_maximum.clone().mean_dim(2)),1e-7);
-    assert!(values(&weighted_state.circuit_confidence).iter().all(|value|value.is_finite()&&*value>0.0),
-        "circuit-confidence metadata is populated, not a dead zero slot");
-    println!("gpu_pool_mlp_mixture_changes_without_direct_mask_confidence_feedback_ok");
-    println!("gpu_pool_current_logp_late_revision_and_complete_mixture_ok");
+    assert_eq!(left.pool.capacity(),161);assert_eq!(right.pool.capacity(),161);
+    println!("gpu_pool_circuit_only_signed_soft_evidence_scorer_invariance_ok");
+}
+
+fn signed_strength_numeric_gradients(device:&Device) {
+    let device=device.clone().autodiff();
+    for z in [-10.0f32,-1.0,0.0,1.0,3.0,20.0] {
+        let mut strength=EvidenceStrength::new(2,&device);
+        set(strength.output.bias.as_mut().unwrap(),Tensor::full([1],z,&device));
+        let output=strength.forward(Tensor::zeros([1,2,2],&device),Tensor::zeros([2,4,8],&device));
+        let shifted=z-1.0;let expected=6.0*shifted/(shifted.abs()+1.0)+3.0;
+        close_named("signed shifted-softsign value",&values(&output),&[expected;8],2e-6);
+        assert!(values(&output).iter().all(|&value|value>-(EVIDENCE_NEGATIVE_CAP as f32)&&value<EVIDENCE_POSITIVE_CAP as f32));
+        let gradients=output.sum().backward();
+        let derivative=8.0*6.0/(shifted.abs()+1.0).powi(2);
+        close_named("signed shifted-softsign derivative",
+            &values(&strength.output.bias.as_ref().unwrap().val().grad(&gradients).unwrap()),&[derivative],3e-6);
+    }
+    println!("gpu_signed_evidence_strength_values_and_gradients_ok");
+}
+
+fn circuit_recurrence_likelihood_gradients(device:&Device) {
+    let device=device.clone().autodiff();
+    let (mut head,_layout,plan,cache,context,_)=fixture(&device);
+    set(&mut head.field_gates,Tensor::full([CONTINUOUS_FIELDS],0.2,&device));
+    set(head.relation_strength.output.bias.as_mut().unwrap(),Tensor::full([1],-1.0,&device));
+    set(head.token_strength.output.bias.as_mut().unwrap(),Tensor::full([1],2.0,&device));
+    set(head.byte_strength.output.bias.as_mut().unwrap(),Tensor::full([1],-0.5,&device));
+    let domains=RelationDomains::all(&plan,3,2,&device);let slots=plan.tensors(&device);
+    let mut state=head.initial_state(&plan,2);
+    let first=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+    head.advance(&first,&context,&mut state,499,0).unwrap();
+    assert!(first.scorer_replay.get().is_none());
+    let (fields,bytes)=state.previous_marginals.as_ref().unwrap();
+    assert!(fields.iter().all(|field|!field.is_tracked())&&!bytes.is_tracked());
+    let next=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+    let gold=JointGoldEvents::from_host(vec![0],vec![1,0,0,1,1],vec![0],vec![true;5],1,&device);
+    let loss=next.raw_event_nll(&gold,&[vec![[0,1,0,1]]]).mean();
+    assert!(values(&loss).iter().all(|value|value.is_finite()));
+    let gradients=loss.backward();
+    for (name,network) in [
+        ("relation",&head.relation_strength),("token",&head.token_strength),("byte",&head.byte_strength),
+    ] {
+        let gradient=network.output.bias.as_ref().unwrap().val().grad(&gradients)
+            .unwrap_or_else(||panic!("missing {name} signed evidence gradient"));
+        assert!(values(&gradient).iter().all(|value|value.is_finite()));
+        assert!(values(&gradient).iter().any(|value|value.abs()>1e-12),
+            "{name} signed evidence must learn from circuit likelihood");
+    }
+    assert!(head.scoring_output.weight.val().grad(&gradients).is_none(),
+        "intermediate likelihood must not create a scorer gradient");
+    assert!(next.scorer_replay.get().is_none());
+    println!("gpu_circuit_only_recurrence_likelihood_gradients_ok");
 }
 fn retained_history_and_gold_isolation(device:&Device) {
     let (mut head,_layout,plan,cache,context,_)=fixture(device);
@@ -126,12 +218,15 @@ fn retained_history_and_gold_isolation(device:&Device) {
         exposed.set_relation_gold(&[Some(0),Some(1)],917).unwrap();
         let a=head.round(&plan,&slots,&cache,&context,&domains,&own,None).unwrap();
         let b=head.round(&plan,&slots,&cache,&context,&domains,&exposed,None).unwrap();
-        let (report,sa)=if index+1==TRIPLET_ROUNDS{head.finish(&a,&context,&cache,&mut own,917).unwrap()}
-            else{head.advance(&a,&context,&cache,&mut own,917,index).unwrap()};
-        let (_,sb)=if index+1==TRIPLET_ROUNDS{head.finish(&b,&context,&cache,&mut exposed,917).unwrap()}
-            else{head.advance(&b,&context,&cache,&mut exposed,917,index).unwrap()};
+        let report=if index+1==TRIPLET_ROUNDS {
+            let (report,sa)=head.finish(&a,&context,&cache,&mut own,917).unwrap();
+            let (_,sb)=head.finish(&b,&context,&cache,&mut exposed,917).unwrap();
+            final_scores=Some((sa,sb));report
+        }else {
+            let report=head.advance(&a,&context,&mut own,917,index).unwrap();
+            head.advance(&b,&context,&mut exposed,917,index).unwrap();report
+        };
         reports.push(report.invalid_draws);assert_eq!(report.total_draws,2*TRIPLET_DRAWS);
-        final_scores=Some((sa,sb));
     }
     assert_eq!(own.pool.capacity(),161);assert_eq!(own.round,10);
     let own_valid=own.pool.valid.to_data().try_to_vec_as::<bool>().unwrap();
@@ -155,7 +250,6 @@ fn retained_history_and_gold_isolation(device:&Device) {
     assert_eq!(a.valid.to_data().try_to_vec_as::<bool>().unwrap(),b.valid.to_data().try_to_vec_as::<bool>().unwrap(),
         "gold exposure changed current-event feasibility");
     close_named("gold isolation scores",&values(&a.scores),&values(&b.scores),3e-5);
-    close_named("gold isolation complete-tuple feedback",&values(&a.feedback),&values(&b.feedback),3e-5);
     close_named("gold isolation field entropy",&values(&own.field_entropy),&values(&exposed.field_entropy),3e-5);
     close_named("gold isolation field maximum",&values(&own.field_maximum),&values(&exposed.field_maximum),3e-5);
     let records=own.pool.materialize_scored(&a).unwrap();let mut identities=[std::collections::BTreeSet::new(),std::collections::BTreeSet::new()];
@@ -171,7 +265,7 @@ fn retained_history_and_gold_isolation(device:&Device) {
         }
     }
     assert_eq!(empty,[1,1]);assert!(identities.iter().all(|pool|pool.len()<=161));
-    assert!(own.previous_marginals.is_some());assert!(own.previous_tuple.is_some());
+    assert!(own.previous_marginals.is_some());assert!(own.previous_hidden.is_some());
     assert!(values(&own.field_entropy).iter().all(|v|v.is_finite()));
     let invalid=Tensor::cat(reports,0).sum().to_data().try_to_vec_as::<i32>().unwrap()[0];
     assert!((0..=(2*TRIPLET_ROUNDS*TRIPLET_DRAWS) as i32).contains(&invalid));
@@ -187,7 +281,6 @@ fn retained_history_and_gold_isolation(device:&Device) {
     let inventory=mask_pool.materialize().unwrap();assert_eq!(inventory.len(),4);
     let round=biased_round(&head,&plan,&cache,&context,0);
     let masked=head.score_candidate_pool(&cache,&context,&round,&mask_pool);
-    assert!(values(&masked.feedback).iter().all(|v|v.is_finite()),"rejected addresses cannot poison the mixture");
     assert!(values(&masked.scores.mask_fill(masked.valid.bool_not(),0.0)).iter().all(|v|v.is_finite()));
     println!("gpu_pool_ten_rounds_dedup_utf8_mask_gold_isolation_ok");
 }
@@ -279,7 +372,10 @@ fn soft_byte_evidence_gradients(device:&Device) {
 fn gpu_sampled_pool_cuda_smoke() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device();device.seed(731);
-    complete_mixture_and_current_logp(&device);
+    final_score_current_logp(&device);
+    circuit_recurrence_ignores_scoring_output(&device);
+    signed_strength_numeric_gradients(&device);
+    circuit_recurrence_likelihood_gradients(&device);
     retained_history_and_gold_isolation(&device);
     finite_real_gradients(&device);
     soft_byte_evidence_gradients(&device);

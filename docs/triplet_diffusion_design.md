@@ -2,9 +2,9 @@
 
 ## Decision
 
-The production extraction head is **GPU sampled-pool whole-triplet diffusion** with the retained source encoder. Every slot proposes complete `(subject raw span, relation, object raw span)` values throughout ten revisable rounds. Persistent GPU tensors retain all distinct valid tuples plus one EMPTY per owner. Every round rescores the full retained pool and feeds a softmax-weighted mixture of complete nonlinear tuple embeddings forward. There is one weighted Codpula with a shared document latent, not a second state circuit or a CPU proposal/feedback implementation.
+The production extraction head is **GPU sampled-pool whole-triplet diffusion** with the retained source encoder. Every slot proposes complete `(subject raw span, relation, object raw span)` values throughout ten revisable rounds. Persistent GPU tensors retain all distinct valid tuples plus one EMPTY per owner. Recurrence uses detached own-circuit signed field evidence only; the whole-triplet MLP scores retained history only after the final proposals. There is one weighted Codpula with a shared document latent, not a second state circuit or a CPU proposal/feedback implementation.
 
-Final decisions now use one shared whole-triplet MLP: the existing `tuple_input`/SiLU representation feeds `scoring_output[H→1]`, alongside separate recurrent `tuple_output` and public `evidence_output`. The circuit remains the full-domain probabilistic proposer and gold-likelihood learner. Retained candidates plus EMPTY are rescored for training/matching/output; the former positive-total-mass versus EMPTY final decision is removed, not retained behind a switch. Candidate recall, rather than full-domain circuit support, bounds what final MLP selection can recover. Historical measurements below do not establish this new scorer's quality, speed or peak memory.
+Final decisions use the existing `tuple_input`/SiLU representation and `scoring_output[H→1]`, with separate public `evidence_output`. Obsolete recurrent `tuple_output`, `chosen_gate` and its contextual output column are deleted. The circuit remains the full-domain proposer and all-round gold-likelihood learner. Final retained candidates plus EMPTY are scored for final matching/loss/output; no intermediate MLP energies or retained-history logP features are evaluated. Candidate recall bounds final selection; historical measurements do not establish this policy's quality, speed or peak memory.
 
 There is **no pre-decision mention top-K, entity inventory, 32-entity cap, all-ordered-pair expansion, separate relation-only phase, top-eight feedback list, probability-floor evidence formula or SLERP input**. Remasking is removed entirely: no energy head, subset sampler, ranking/comparison forks, warmup, exploration, cosine counts or visible/hidden tuple input. Positive evidence and all-round own-evidence gold likelihood provide the recovery path.
 
@@ -128,7 +128,7 @@ Native-only record identity: `efe25b6f76f41ab3b696ecf4b56e6ba970bf87433524b2d7e4
 
 Each logical owner retains a GPU candidate tensor containing raw coordinates, token/byte encodings, relation and validity. Sixteen complete positive-conditioned proposals per round give at most160 positive tuples over ten rounds; EMPTY is present once, for at most161 distinct candidates per owner. Deduplicate by full raw tuple identity within the owner, not by individual fields. Invalid/padded/cross-document proposals do not enter the pool.
 
-The previous weighted relation marginals, positive-branch endpoint/byte joint marginals, uncertainty statistics, temporal marginal overlap and complete-tuple feedback mixture also stay on GPU, detached between rounds. There is no chosen tuple, integer repeat-center state, per-round candidate download, host scorer or host recurrence state. Immutable source metadata may be precomputed once on CPU and uploaded.
+Previous weighted relation marginals, positive-branch endpoint/byte joint marginals, uncertainty statistics and temporal marginal overlap stay on GPU, detached between rounds. There is no tuple mixture, chosen tuple, integer repeat-center state, per-round candidate download, host scorer or host recurrence state. Immutable source metadata may be precomputed once on CPU and uploaded.
 
 One allocation-metadata exception is permitted: GPU whole-pool span deduplication may return a single unique-count scalar to size CUDA tensors. Candidate coordinates/raw spans, scores, marginals and feedback records remain on GPU; this scalar is not a host candidate source or a CPU scoring/recurrence path.
 
@@ -136,13 +136,13 @@ Production capacity is `next_power_of_two(max(256,ceil(T/2)))`, independent of g
 
 ### Full round
 
-1. Encode source once and cache document-local reads/priors. Construct the round input from current slot/query identity and previous GPU field expectations plus the complete-tuple mixture. The self-only graph is not neural cross-slot communication; the shared root provides probabilistic coupling.
+1. Encode source once and cache document-local reads/priors. Construct the round input from current slot/query identity and previous GPU field expectations. The self-only graph is not neural cross-slot communication; the shared root provides probabilistic coupling.
 2. Score every schema relation and all whole-source endpoint/conditional legal byte domains. Source, document, schema and supplied-span masks remain authoritative.
 3. Build continuous soft evidence from the detached previous weighted marginal probabilities and learned bounded signed strengths; recompute the current weighted circuit without multiplying the previous posterior into it again.
 4. Draw sixteen complete proposals as `q(Z|e) p(tuple|Z,e,R!=EMPTY)`, followed by legal conditional bytes and invalid-proposal rejection, with replayable document-occurrence/round/logical-slot/sample/channel keys. This prevents EMPTY starvation but is not exact positive raw marginal sampling; EMPTY remains in the scored pool and full-domain likelihood.
 5. Canonicalize and validate raw UTF-8 spans on GPU. Append every distinct valid complete tuple to its owner's persistent pool; never inject training-only gold or truncate retained alternatives by their current score.
-6. Evaluate each retained raw event's current own-circuit log probability on GPU, summing equivalent token/byte encodings, local states and document-root explanations. Detach the probability-evaluation branch **before** that evaluator and append the unchanged scalar as a read-only final tuple-MLP input, not a sampled-path probability. Rescore all retained candidates, then masked-softmax mix complete tuple embeddings including EMPTY through `tuple_output`/`chosen_gate`. No first-valid draw, per-round argmax or independent-field synthetic tuple is used. Every later round revises the numerical event logP and MLP scores.
-7. Detach next-round marginal/statistic/mixture tensors. Continue every slot through all ten rounds. Training's source-known labels are matched against GPU raw candidates from immutable uploaded supervision, without downloading the pool.
+6. Only at round ten, evaluate retained raw events' final own-circuit log probabilities on GPU, summing equivalent token/byte encodings, local states and document-root explanations. Detach the probability branch **before** evaluation and append the unchanged scalar to the final tuple MLP. Score all retained candidates and EMPTY; never prune by earlier scores.
+7. Intermediate rounds detach only circuit marginal/statistic/byte-evidence tensors. Continue every slot through all ten rounds. Source-known labels remain immutable uploaded supervision, never proposal/history/recurrence inputs.
 
 After round ten, materialize the final retained inventory once for document-constraint selection. There is no exhaustive positive raw-tuple mode search, including at the last round, and no legacy exact-mode switch. A valid tuple never sampled cannot be selected.
 
@@ -167,19 +167,19 @@ Add log L to leaf potentials, preserve the **unweighted normalizer**, and recomp
 
 The existing signed-strength map remains `s=6*softsign(z-1)+3`, with fixed range `(-3,9)` and zero output at initialization. The three `(H+8)→32→1` family networks and all serialized tensors/ParamIDs are reused. Continuous field evidence is now `log L_f(v)=s_f*(p_previous,f(v)-1)`, using detached exact previous own-circuit marginals rather than one chosen center. Positive strength favors prior probability mass; negative strength encourages alternatives without turning legal values into hard exclusions.
 
-The eight metadata inputs retain their shapes: GPU temporal marginal overlap, round, previous marginal maximum/entropy, circuit certainty, document-root entropy/maximum and log domain size. Circuit certainty is the mean of the existing nine field-marginal maxima: a marginal-certainty summary, **not** joint-event probability, calibrated correctness or pool-softmax/MLP confidence. No direct MLP confidence scalar enters mask-strength or feedback-context metadata. Strength networks remain contextual through hidden state, which can carry the previous MLP-weighted complete-tuple mixture indirectly; this is not total causal isolation from the MLP. Equivalent raw boundaries and supplied observations retain legality semantics. Byte evidence and conditional integration stay on GPU.
+The eight metadata inputs retain their shapes: GPU temporal marginal overlap, round, previous marginal maximum/entropy, circuit certainty, document-root entropy/maximum and log domain size. Circuit certainty is the mean of the existing nine field-marginal maxima, not joint-event probability, calibrated correctness or MLP confidence. Strength networks remain contextual through hidden state and circuit field embeddings; no MLP score/tuple mixture enters those inputs. Equivalent raw boundaries and supplied observations retain legality semantics. Byte evidence and conditional integration stay on GPU.
 
 Relation input includes NO_RELATION. Endpoint/byte inputs use positive-branch **joint** mass `P(R!=NO_RELATION, field=value)`, not conditionally renormalized mass or dummy EMPTY endpoints. Their absent-value uncertainty includes EMPTY. Endpoint evidence is applied only on the positive branch, so it cannot change unnormalized EMPTY mass.
 
-The nonlinear tuple path independently preserves joint identity: for each retained complete tuple x, compute its existing tuple representation h(x), score s(x), masked pool-softmax weight a(x), and sum `a(x)*h(x)`. Apply the reused recurrent `tuple_output` to that complete-tuple mixture. Do not separately average subject, relation and object fields and then construct a fabricated tuple. The historical serialized `chosen_gate` name remains for exact checkpoint/optimizer identity, not a chosen-winner policy.
+The nonlinear tuple representation preserves complete joint identity for final scoring and public evidence. It is not a recurrent mixture: `tuple_output`, `chosen_gate` and its tenth contextual output are removed. Signed soft masking and exact circuit field expectations provide the only previous-round evidence/input paths.
 
-Fresh-model field gates/context outputs and `tuple_output` start zero as before; the mixture gate starts one. The tuple input is `[5H+9,H]`, with the final scalar row consuming current own-circuit complete raw-event logP. The appended row starts zero while every migrated old row/bias/ParamID survives; no other tensor shape changes. `evidence_output` remains separate from recurrent `tuple_output`. Span/tuple source geometry stays document-local with exact byte units and zero EMPTY geometry.
+Fresh-model field gates/context outputs start zero. Tuple input remains `[5H+9,H]`, with its final scalar row consuming final own-circuit complete raw-event logP. Continuation preserves that trained row/bias/ParamID; explicit migration removes obsolete tuple-feedback tensors and slices contextual gates to nine outputs. Public `evidence_output` remains separate. Span/tuple geometry stays document-local with exact byte units and zero EMPTY geometry.
 
 The raw-event logP feature is numerically current but read-only to autodiff. Stop-gradient belongs before the GPU raw-event evaluator so the feature branch does not record a duplicate raw-message tape; detaching only the evaluator output would retain the unwanted construction cost. The appended MLP input row remains trainable with respect to its weights. Full-domain likelihood continues to train circuit/encoder parameters, and ordinary MLP source/tuple-feature paths remain attached. This is a gradient-lifetime decision, not a new tensor layout, migration or measured performance claim.
 
-The GPU pool scorer sort/groups canonical `(source row, token start, token end)` spans over all roles and owners in the current-round pool, including a zero sentinel. Ordinary native autodiff runs the span encoder and source projection once per unique span. Cached span bases include `span_input` bias and its first3H source-feature contributions; each record adds its own eight raw-geometry contributions before SiLU, so different raw aliases retain different features. Exactly one unique-count scalar is read back for CUDA allocation sizing; no span/candidate/score records leave GPU. `gpu_scorer_replay.rs` retains compact coordinates/scalars and source/weight/cache handles. Outer scoring and inner tuple-only backward replay use the same `MAX_REPLAY_ROWS=8192` transient-record limit; underlying GPU operations/analytic VJPs scatter `dCachedBase` and invoke native span-cache backward once. The manual per-record span-network VJP is removed; no nested autodiff, cross-round attached-cache reuse, Q reduction or pool-support truncation occurs. Unique-cache/native-backward state, metadata, source/parameter banks and block work remain resource costs, not measured peak/speedup evidence. The gold scorer keeps native unique-span deduplication with the same weights/math. Learned source/MLP/span/encoder gradients remain intact, logP stays read-only, and no CPU scorer, new mode, ParamID/shape/policy or migration is introduced. Actual native memory/update proof remains parent verification.
+At final scoring, GPU span grouping deduplicates canonical `(source row, token start, token end)` spans over all roles/owners, including a zero sentinel. Native autodiff computes span encoding and source projection once per unique span; each record adds its raw geometry before SiLU. One unique-count scalar may size CUDA allocations; no candidate/score records leave GPU until final materialization. Outer scoring and tuple-only backward replay share `MAX_REPLAY_ROWS=8192`, scatter cached-base adjoints on GPU and invoke native span-cache backward once. No nested autodiff, per-record span-network VJP or proposal/support truncation occurs. Gold scoring uses native unique-span deduplication with identical weights/math. Learned source/MLP/span/encoder gradients remain attached while logP is read-only. These retained execution mechanisms do not establish measured peak/speedup.
 
-Recurrent marginal/statistic/mixture state and discrete candidate IDs detach between rounds; current-round scorer/embedding/gate operations remain trainable where consumed. Gold labels never enter the inference pool or own-circuit feedback. The scheduled gold-relation curriculum remains confined to the supervised loss circuit; `own_circuit` supplies proposals, marginals and recurrence. No second runtime inference head or fallback is introduced.
+Circuit marginal/statistic/byte state and discrete candidate IDs detach between rounds; field embedding/gate paths remain trainable where consumed. Final scorer operations remain attached only to final loss. Gold never enters inference history or own recurrence. Scheduled relation-gold conditioning stays in the supervised circuit fork; the own circuit supplies proposals, marginals, recurrence, final logP and scorer matching.
 
 ### Shared document root instead of a 1,280-position chain
 
@@ -260,8 +260,7 @@ Start≤end/coherent nonempty spans are checked in raw source coordinates. The e
 ## 4. Supervision and gradient contract
 
 ### Matching and objectives
-
-Targets are source-known gold triplets, preserving multiple relations per ordered pair and coherent exact alias alternatives. First-round detached matching uses a Hungarian unary initialization with the same `softplus(s(EMPTY_owner)-logmeanexp(s(gold_alias)))` scorer term as training, then deterministic strictly improving assignment moves/swaps against the actual coupled positive/conditional-EMPTY document objective plus that relative scorer loss. Known-false comparisons use fixed candidate owners and scores, so their assignment-independent constant is omitted from both Hungarian costs and refinement trials. The four best unary alternate slots plus the current assigned slot form each gold's sparse refinement support; this is a local-search compute policy, not globally exact matching or proposal pruning. Root-event ratios and scorer values are batched/cached; trial assignments run on the CPU rather than rebuilding attached graphs. The resulting assignment remains fixed later in the episode. Gold aliases are passed only to the training scorer/loss and never enter inference proposals, candidate history or feedback.
+Targets are source-known gold triplets, preserving multiple relations per ordered pair and coherent exact alias alternatives. Initial detached Hungarian matching and deterministic improving moves/swaps use only the coupled circuit positive/conditional-EMPTY objective. This assignment stays fixed for all ten rounds of circuit/evidence/auxiliary loss and scheduled supervised relation conditioning. At round ten a separate scorer assignment uses the final own circuit plus the own-EMPTY-relative scorer term, with circuit1/10 versus once-only scorer weighting. `without_autodiff()` selects the gold-free own circuit; final rematching never retargets the old gold-conditioned circuit fork. Known-false comparisons are assignment-independent. Four best unary alternate slots plus the current assigned slot form sparse local refinement support, not inference proposal pruning or globally exact matching. Gold aliases remain ephemeral training-only candidates.
 
 Every round trains full-domain document gold-event NLL under the model's own
 previous continuous evidence. Let P constrain matched positives, E constrain
@@ -291,7 +290,7 @@ shared feature helper can construct attached span/hidden features internally;
 the caller detachment defines this auxiliary's gradient contract. Changed
 feature semantics require fresh detector tensors, not an exact old transfer.
 
-For each round/document, let `s_q(c)` be the shared scalar MLP energy for owner slot q, `q_g` the assigned owner of gold g, and `a_g=logmeanexp(s_q_g(alias))` over deduplicated raw aliases. The scorer loss is `mean_gold softplus(s_q_g(EMPTY)-a_g) + mean_known_false_history softplus(s_owner(c)(c)-s_owner(c)(EMPTY))`. The two means retain separate denominators: gold count and source-known false history count within the document. Empty groups contribute zero; a document without either group has graph-connected zero scorer loss, not an absolute EMPTY label. Multiply by `candidate_score_loss_weight` (0.1), average logical documents, and apply round weight 1/10. Only actual source-known false alternatives become negatives, including such alternatives on matched slots; unrated/other-known-positive history stays masked. There are no independent pointwise gold/false terms, matched-EMPTY labels or exhaustive spare-EMPTY scorer term. `empty_loss_weight` remains confined to the unchanged circuit conditional-EMPTY objective, and the partial-source circuit complement loss is unchanged. The relative loss is invariant to a common score shift across all labels of any owner; the shared scalar bias therefore has zero scorer gradient by construction. Gold-alias log-mean-exp pooling is unchanged and does not require every alias to beat EMPTY separately. Selection, candidate coverage, model tensors, encoder freeze state, optimizer/checkpoint state and learning-rate schedule are not changed by this loss repair. Score calls are unchanged; positive comparisons add a subtraction, known-false comparisons add an owner-EMPTY index gather and subtraction, while obsolete pointwise/spare scorer terms are removed. This fixes the supervised ordering mismatch with EMPTY-based selection without asserting an extraction-quality or runtime benchmark result.
+Only at round ten, let `s_q(c)` be final MLP energy for owner q and `a_g=logmeanexp(s_q_g(alias))` over deduplicated gold aliases under the separate final scorer assignment. Scorer loss is `mean_gold softplus(s_q_g(EMPTY)-a_g) + mean_known_false_history softplus(s_owner(c)(c)-s_owner(c)(EMPTY))`, with separate denominators and connected zero for empty groups. Multiply by `candidate_score_loss_weight` (0.1) and average logical documents once, **without1/10**. Unknown/other-known positives stay masked, including on matched owners. There are no absolute EMPTY labels or exhaustive spare-EMPTY scorer terms; `empty_loss_weight` remains circuit-only. Ownerwise score shifts cancel. Gold aliases remain training-only, and final own-circuit logP never uses the supervised relation-gold fork. Earlier scorer loss metrics are exactly zero.
 
 ### Training relation corruption
 
@@ -345,7 +344,7 @@ Routine production validation executes proposed mode only, with a default interv
 of 24 optimizer updates and the unchanged complete native selection. Standalone
 provided diagnostics remain available but are not implicitly run during training.
 Native resume accepts cadence and output-location changes while preserving optimizer, schedule, RNG and loader state; seed, encoder freeze state, learning rate and other experiment options stay strict. It records accepted options through native Rust serialization.
-Manifests and reports identify `gpu_retained_tuple_pool_shared_mlp_v2`, learned-output `whole_triplet_ten_round_gpu_sampled_pool_softfeedback_v3`, and feedback `gpu_softmax_complete_tuple_mixture_v2`.
+Manifests identify selection `gpu_retained_tuple_pool_final_mlp_v3`, learned-output `whole_triplet_ten_round_gpu_pool_final_scorer_v4`, objective `document_joint_all_rounds_final_relative_scorer_v3` and feedback `circuit_signed_field_evidence_only_v3`.
 When the saved candidate-selection policy differs or is absent, clear only best/latest F1 and
 log the previous scores: new-policy validation must establish comparable selection
 scores. Preserve historical best checkpoint weights separately before cutover.
@@ -361,7 +360,7 @@ scores. Preserve historical best checkpoint weights separately before cutover.
 
 ## 6. Measured costs and unmeasured current behavior
 
-No latency, throughput, peak-memory or quality result has yet been established for the GPU sampled-pool/soft-mixture/logP-feature path. Work depends on proposals, retained pool size, raw-event alias expansion, full-domain likelihood, backward and final document constraints. Replacing exhaustive positive search removes that mechanism; it is not a measured speedup or an output-equivalent optimization.
+No latency, throughput, peak-memory or quality result is established for final-only MLP scoring with circuit-only signed recurrence. Work includes all retained proposals, final raw-event aliases/scoring, all-round circuit likelihood/backward and final document constraints. Removing intermediate scoring is not itself a measured speedup or output-equivalent optimization.
 
 Executed historical costs remain in §1 and [the historical head-cost report](benchmarks/triplet_head_cost.md). The checkpoint168 exact-terminal/radius24 native54 inference took879.2556s wall time with four document streams; those weights/decoder are not this candidate-pool policy. Historical packing results do not establish current fit or throughput.
 
@@ -376,7 +375,7 @@ First describe a neutral, immutable jj restore commit identifying current source
 | Location | Responsibility |
 |---|---|
 | `src/model.rs` | current encoder + TripletDenoiser only; live tensor inventory |
-| `crates/dre-relations/src/triplet.rs`, `triplet_head.rs`, `gpu_pool.rs`, `gpu_byte_evidence.rs` | raw identities, source-known supervision, persistent GPU pool, current raw-event logP, all-round scorer/complete-tuple soft mixture and GPU marginal/byte evidence |
+| `crates/dre-relations/src/triplet.rs`, `triplet_head.rs`, `gpu_pool.rs`, `gpu_byte_evidence.rs` | raw identities, source-known supervision, persistent full GPU pool, final-only own-circuit logP/MLP scoring and signed marginal/byte evidence |
 | existing `joint_circuit.rs`, log/message kernels | the ONE Codpula: weighted evidence + shared document root + indexed multi-candidate events |
 | retained `pointer.rs` and span encoders | full-source token/byte domains, legal grounding, tuple features; obsolete absorbing/pair APIs removed |
 | `src/train/production_triplet.rs` and current packing/RNG/checkpoint drivers | matching, source-known joint losses, actual self-feedback, bounded backward and current shape contract |
@@ -403,24 +402,23 @@ of the old training run.
 
 The closed `src/train/v10_tensor_inventory.json` lists every one of the source's
 **719 named, shaped, typed tensors exactly once: 628 exact transfers and 91
-drops**. The current target has **42 newly initialized tensors**:
+drops**. The current target has **39 newly initialized tensors**:
 
 | Component | Exact fresh parameter paths/count | Initialization |
 |---|---|---|
-| tuple/root/span/public evidence | weight+bias for `denoiser.{tuple_input,tuple_output,evidence_output,root_input,root_output,root_prior,span_input}`: 14 | current constructors; `tuple_output`, `evidence_output`, `root_output`, `root_prior` outputs zero |
+| tuple/root/span/public evidence | weight+bias for `denoiser.{tuple_input,evidence_output,root_input,root_output,root_prior,span_input}`: 12 | current constructors; `evidence_output`, `root_output`, `root_prior` outputs zero |
 | shared whole-triplet score | `denoiser.scoring_output.weight[H,1]` and `.bias[1]`: 2 | exactly zero; shared existing `tuple_input`/SiLU trunk, fresh IDs/lazy Adam |
-| contextual neural-input gates | `denoiser.feedback_context_input` weight `[H+40,32]` and bias `[32]`; `feedback_context_output` weight `[32,10]` and bias `[10]`: 4 | unchanged SiLU gate path; input ordinary, output zero |
+| contextual neural-input gates | `feedback_context_input` weight `[H+40,32]`/bias `[32]`; output weight `[32,9]`/bias `[9]`: 4 | SiLU, input ordinary, output zero; only nine field deltas |
 | signed evidence networks | weight+bias for `denoiser.{relation_strength,token_strength,byte_strength}.{input,output}`: 12 | input `[H+8,32]` ordinary; output `[32,1]` weight and `[1]` bias exactly zero; no old strength tensors/moments transfer |
-| continuous global gates | `denoiser.field_gates[9]`, `chosen_gate[1]`: 2 | zero and one respectively |
+| continuous global gates | `denoiser.field_gates[9]`: 1 | zero initialization |
 | object H2 strengths | `mention_head.object_start_prior_strength[1]`, `object_end_prior_strength[1]`: 2 | byte-exact values from imported `start_prior_strength` / `end_prior_strength`, but fresh IDs/state |
 | duplicate detector | weight+bias for `duplicate_fact_detector.{unary,pair,output}`: 6 | `[3H+R,64]` unary, `[197,128]` pair; zero `[128,1]` output and bias |
 
 The three new strength networks start fresh with exactly zero output layers.
 The fixed bounds do not enter the parameter/optimizer inventory. The neural
-field/chosen gate computations are retained, including their contextual inputs;
-only obsolete strength outputs are removed from that context network.
-The chosen residual uses a nonzero chosen gate with a zero tuple output,
-not a dead product of two zero gates. The original two H2 strengths remain
+field gate computations retain their contextual inputs; obsolete chosen/tuple
+feedback parameters are removed and contextual outputs contain nine field deltas.
+The original two H2 strengths remain
 the actual subject scalars;
 the two object scalars copy their **trained source values**, not a hardcoded
 default. This preserves the original four endpoint token priors initially.
@@ -436,10 +434,10 @@ Source optimizer records, even dropped records, are validated before filtering;
 native reconstruction and all applied tensor payloads are checked byte-exact.
 Changed/missing/extra names, shapes, dtypes, reused fresh IDs, or nonzero declared
 zero outputs reject.
+### Explicit GPU-pool to final-only scorer continuation
 
-### Explicit trained-scorer to GPU sampled-pool continuation
+`migrate_triplet_gpu_pool --source IMMUTABLE_GPU_POOL_V3_BUNDLE --output NEW_GPU_POOL_COPY` accepts only exact native fixed24 GPU-pool v3 scorer/objective/RNG policies. It initializes no model/backend. Remove `denoiser.tuple_output.{weight,bias}` and `denoiser.chosen_gate` with their Adam records; retain columns0–8 of `feedback_context_output.weight` and bias/moments under the same ParamIDs/local clocks. Retained payloads, including trained `[5H+9,H]` tuple input/logP row, remain unchanged. Optimizer scalars, unrelated metadata, tokenizer/transfer/resume bytes and full-width RNG/loader/schedule/freeze survive. Checksummed `gpu_pool_conversion.json` records exact deletions/slices/source hashes; activation verifies against an independent preserved original. No CPU model initialization or silent shape repair is permitted.
 
-`migrate_triplet_gpu_pool --source IMMUTABLE_SHARED_SCORER_BUNDLE --output NEW_GPU_POOL_COPY` accepts only the exact native fixed24 v2 scorer, objective and RNG policies. It initializes no backend. Only `denoiser.tuple_input.weight` changes shape, from `[5H+8,H]` to `[5H+9,H]`: append a zero row for the current raw-event logP feature, retain the same ParamID, old bytes and bias, and append corresponding zero rows to both existing Adam moments without changing local time. Absent state remains lazy. Every other tensor ID/payload, optimizer scalar/metadata and tokenizer/transfer/resume bytes survive unchanged. Model/optimizer archives are therefore not claimed byte-identical. Checksummed `gpu_pool_conversion.json` records source hashes, dimensions, ParamID and expanded moment names; activation verifies old-prefix/zero-suffix/other-payload equality against the independent preserved source.
 
 The source candidate-selection marker remains until native resume resets only incomparable best/latest F1. Optimizer moments/local times, global step, total schedule, full-width RNG/loader state, counters and `freeze_encoder=false` remain inherited. `--activate CONVERTED_COPY --replace STOPPED_OUTPUT/latest --backup INDEPENDENT_ORIGINAL` requires both stopped latest and the independent preserved backup to match the exact conversion source before atomic exchange. Keep the existing `shared-scorer-20261101` output/options to avoid loader relocation; only pinned executable/source/guard artifacts move to the new artifact root. Preserve historical best independently.
 
@@ -447,7 +445,7 @@ The ignored Bun helpers `.agents/gpu-pool-{build,guard,smoke,deploy}.mjs` are pa
 
 ### Explicit shared-scorer continuation migration
 
-`migrate_triplet_scorer --source IMMUTABLE_PRE_SCORER_BUNDLE --output NEW_ROOT/latest` remains a separate narrowly identified operation, not a generic policy fallback: it accepts only the original pre-scorer source, adds exactly the two zero scalar score tensors with fresh IDs/lazy Adam, and applies the same one-row tuple-input/moment expansion. Existing IDs, row prefixes/bias, unrelated tensor payloads, optimizer metadata/local clocks, resume/tokenizer/transfer bytes, RNG/loader/schedule and freeze setting survive. The numeric old ranking-loss weight survives its config-key rename. New source hashes/score IDs/shape expansion are recorded in `shared_scorer_conversion.json`.
+`migrate_triplet_scorer --source IMMUTABLE_PRE_SCORER_BUNDLE --output NEW_ROOT/latest` remains narrowly identified: it accepts the original pre-scorer source, adds zero scalar score weight/bias with fresh IDs/lazy Adam and a zero tuple-input/logP row with matching moment rows. It then applies the same obsolete tuple-feedback model/Adam deletions and nine-column contextual-gate/moment slices as the final-only converter. Retained identities/values/local clocks, tokenizer/transfer/resume bytes, full-width RNG/loader/schedule/freeze and the old numeric scorer-loss weight survive. `shared_scorer_conversion.json` records additions, removals, slices and source hashes; it is not a generic fallback for arbitrary old bundles.
 
 Schema inspection uses the existing lazy current-architecture shape visitor on the established offline ndarray backend; it is not a CPU implementation of the runtime sampler/scorer/feedback. No migration executes training or initializes a GPU. Native loading remains strict and cannot repair a partial/missing tensor inventory.
 
@@ -460,10 +458,9 @@ counters stay provenance; new experiment counters reset. Source text/tokenizer,
 encoder, ontology and schema IDs are copied without reinterpretation.
 The current native envelope is `dre-triplet-checkpoint-bundle-1`; historical
 `dre-checkpoint-bundle-1` bundles are accepted only by the explicit v10 importer.
-Native metadata records GPU soft-mixture feedback, not a top-k budget, noise schedule or nonexistent `train.precision` field.
 
 Native loads require the complete current tensor inventory and explicit GPU sampled-pool policy. Missing public-evidence/scorer tensors, undeclared fields, unsupported policies or changed shapes/dtypes reject. Historical missing-output compatibility is not a runtime path; use the exact explicit import/migration for its declared source identity.
-
+Native metadata records final-only MLP scoring and circuit-derived signed field evidence, not tuple-mixture feedback, a top-k budget, noise schedule or nonexistent `train.precision` field.
 The original read-only live-header check on 2026-10-29 covered all 719 source
 names/shapes/dtypes without extras or omissions at
 `dgx-christos:/home/christos/dre-scratch/burn0221-run/runs/exp/v10-kron-hola-9450-20261028/latest/model.bpk`.
@@ -487,10 +484,10 @@ The parent performs one serialized CUDA integration build batch after all slices
 
 1. `joint_circuit::positive_proposal_gpu_smoke::gpu_positive_proposals_share_root_and_preserve_joint_support`: shared Z, positive support despite near-certain EMPTY, complete correlated fields, supplied support and replay.
 2. `gpu_sampling::tests::gpu_raw_proposal_support_masks_and_aliases`: legal UTF-8/raw boundaries, aliases, source/document/NONE/padding/uniform masks and supplied coordinates.
-3. `triplet_head::tests::gpu_sampled_pool_cuda_smoke`: actual GPU deduplication with EMPTY once, retained alternatives, full-tuple mixture, late score revisions and finite real backward gradients.
-4. `train::production_loop::source_training::triplet::tests::gpu_sampled_pool_real_rollout_and_extraction`: tiny actual model/objective training plus extraction through all ten rounds, current raw-event logP feature, unknown/gold isolation and final-only inventory materialization.
+3. `triplet_head::tests::gpu_sampled_pool_cuda_smoke`: actual GPU deduplication/EMPTY/retained alternatives; scorer-weight interventions cannot alter intermediate circuit/hidden/proposal state; signed evidence values/gradients and final own-logP/EMPTY sensitivity.
+4. `train::production_loop::source_training::triplet::tests::gpu_sampled_pool_real_rollout_and_extraction`: tiny actual ten-round training/extraction; all-round circuit loss, zero intermediate scorer loss, final scorer/tuple/circuit head and real encoder gradients, source/gold isolation and final-only inventory materialization.
 5. `triplet_head::gpu_scorer_replay::tests::gpu_scorer_replay_matches_native_autodiff`: tiny exact GPU scorer replay values/VJPs against native autodiff.
-6. Migrate and resume the stopped active checkpoint with only the approved appended tuple-input/Adam rows, no new ParamID or other payload reset, inherited RNG/loader/schedule/output and `freeze_encoder=false`; reset only incomparable F1 and preserve the exact original generation.
+6. Migrate/resume the stopped checkpoint with only the declared obsolete model/Adam deletions and contextual-gate slices, preserving retained values/ParamIDs/local clocks, inherited RNG/loader/schedule/output and `freeze_encoder=false`; reset only incomparable F1 and preserve the exact original generation.
 7. Observe one real saved update: inherited options remain unchanged, clocks advance and model/optimizer hashes change. Leave the jointly trained continuation running under parent control. No54-document quality rescore, full suite, seed retry hunting or production-shape benchmark is part of this narrow admission.
 
 Full-domain likelihood, own-EMPTY-relative scorer loss, supervised-only gold-relation curriculum, supplied/source semantics and document constraints remain correctness requirements. Prepared tests and historical results are not evidence that this cutover passed. No exhaustive raw-mode implementation remains as a fallback.
@@ -514,14 +511,13 @@ gradient is not a learned replacement.
 |---|---|---|
 | `R/triplet_head.rs` | Three `EvidenceStrength` family MLPs | `(H+8)→32→1`, SiLU; output weights/bias exactly zero give s=0. Weighted gold NLL trains signed trust from detached confidence features and attached slot hidden. |
 | `R/triplet_head.rs` | Nine field gates plus contextual residuals | Global gates and context output start zero. The next-round NLL trains exact previous weighted marginal embedding input. |
-| `R/triplet_head.rs` | `chosen_gate[1]` and complete-tuple mixture residual | Serialized name/ParamID retained; scalar starts1, contextual residual0 and `tuple_output` starts zero for fresh initialization. Migrated trained values remain unchanged. |
-| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→10`, SiLU, final output zero. Nine field-gate deltas and one chosen-gate delta; the denoiser soft-input path and its gates are unchanged. |
+| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→9`, SiLU, final output zero. Nine field-gate deltas; migration slices the obsolete tenth column/bias and corresponding Adam moments. |
 | `R/span_prior.rs`, `src/model.rs` | Four positive H2 prior strengths: subject/object × start/end | Fresh-model softplus strengths start0.1. Subject start/end keep imported strengths; object start/end are fresh parameters initialized from the corresponding imported value, not fresh0.1 over trained weights. Endpoint likelihood/coverage trains all four. |
-| `R/triplet_head.rs` | Nonlinear complete-tuple encoder and separate public-evidence transform | Reuse trainable span/tuple projections; pool-softmax weights mix complete embeddings for recurrence. Public evidence retains separate `evidence_output`. |
+| `R/triplet_head.rs` | Nonlinear complete-tuple encoder and separate public-evidence transform | Trainable span/tuple projections feed final-only scoring and public `evidence_output`; no recurrent tuple mixture. |
 | `R/triplet_head.rs` | Shared-root contextual coupling and document prior | Distinct fixed latent codes with zero root-output/prior projections preserve initial imported distribution. NLL trains contextual coupling; test K>1 nonzero coupling gradients. |
 | `R/duplicate_fact.rs` | Fresh unary/pair/output duplicate MLP | Grounded-span/weighted-relation/geometry features; unary64, pair128, zero output weights/bias give initial probability0.5. Source-known BCE trains it; no old detector final layers transfer. |
 
-Neural-gate context retains its40 metadata inputs with GPU temporal marginal overlap, previous maxima/entropies, log domain counts, round, circuit certainty (mean of nine field-marginal maxima) and root entropy/maximum. Signed-strength networks retain eight metadata inputs per field as specified in §3. No direct raw MLP/pool-confidence scalar is present; contextual hidden-state dependence on preceding MLP-weighted tuple feedback remains. Statistics detach and never use gold outcomes as confidence context. Serialized gate names/shapes and current v3 identity remain unchanged; the sole migration shape change is the appended tuple-input logP row and matching existing Adam rows.
+Neural-gate context retains40 metadata inputs for GPU temporal marginal overlap, previous maxima/entropies, domain counts, round, circuit certainty and root statistics. Signed-strength networks retain eight metadata inputs per field. Neither direct MLP confidence nor previous MLP-weighted hidden input is present. Statistics detach and never use gold outcomes as confidence context.
 
 ### Metric semantics
 
@@ -531,15 +527,15 @@ SE_byte, OS_byte, OE_byte. Per-round records include `joint_nll`,
 `candidate_score_loss`, `negative_tuple_complement_loss`, `same_entity_loss`,
 `duplicate_loss`, `evidence_loss`, `executed_query_rows`,
 `feedback_strengths[9]`, `feedback_field_gates[9]`,
-scalar `feedback_chosen_gate` and `draw_probability_roundoff_clamps`.
+and `draw_probability_roundoff_clamps`. `candidate_score_loss` is exactly zero in rounds one through nine and separately document-normalized only in round ten.
 Signed strength and effective gate summaries use actual executed query-row
 weights across physical microbatches, not an unweighted mean of differently
 sized microbatch means.
 
 `feedback_strengths` records applied signed strength, with exact supplied-field/padding masks. Byte evidence is integrated on GPU from previous weighted probabilities; there are no chosen-center uploads or token-dependent confidence fallbacks. Historical metric names/counts are not a reason to restore obsolete host recurrence.
 
-Step records expose global `feedback_field_gates[9]`,
-`feedback_chosen_gate[1]` and `h2_endpoint_prior_strengths[4]` in SS/SE/OS/OE
+Step records expose global `feedback_field_gates[9]` and
+`h2_endpoint_prior_strengths[4]` in SS/SE/OS/OE
 order. These parameters differ from applied contextual gate/strength means;
 MLP weights remain ordinary model parameters rather than individual metrics.
 `seconds` is read after `finish_optimizer` synchronization.
@@ -559,21 +555,21 @@ per-step peak reset. No current-head GPU peak is asserted before a real run.
 | `R/triplet_head.rs` | Nine fields; raw consecutive repeat counts | Coordinate/state representation and detached confidence features, not a learned or fixed repeat-level ramp. |
 | `R/triplet_head.rs` | Default H512, eight heads ×64, graph width512, slot chunks64 | Model dimensions and execution tiling; imported shapes/config identify them. |
 | `R/triplet_head.rs` | Byte owner blocks64; rows `clamp(262144/byte_classes,1,4096)` | Execution-memory target1MiB per FP32table, not a hard domain cap. A single legal row larger than262,144classes exceeds the target without truncation; total peak remains separate. |
-| `R/triplet_head.rs` | Strength family hidden width32, eight metadata inputs, one output; gate context width32, metadata40, output10 | Small explicit MLP budgets and feature schemas, not a second model arm. |
+| `R/triplet_head.rs` | Strength family hidden width32/eight metadata inputs/one output; gate context width32/metadata40/nine outputs | Small explicit MLP budgets and feature schemas, not a second model arm. |
 | `R/triplet_head.rs` | Positive cap9 nats, negative cap3 nats; `s=6*softsign(z-1)+3` | Fixed bounds provide positive support and exact zero initialization. Favour a stable draw by at most exp(9); pushing away is exploration, not exclusion, retaining exp(-3) relative weight. The shifted map avoids a slope jump at zero. |
 | `R/triplet_head.rs` | Gate-context round normalization and repeat saturation3 | Retained neural soft-input feature normalization only; strength networks receive uncapped repeat/round counts. |
 | `R/triplet_head.rs` | Latent code `one_hot(z)*(1+z/Z)` | Fixed distinct symmetry-breaking inputs; the consuming projection is learned. |
 | `R/triplet_head.rs`, `R/pointer.rs` | Raw geometry/normalized positions; embedding initialization std0.02 where retained | Features and initialization conventions, not frozen decision scales; learned projections/embeddings consume them. |
 | `R/triplet_head.rs`, `R/joint_circuit.rs` | Exact posterior sampling temperature1, stratified shift m/M | Preserve the trained normalized posterior. NLL cannot identify a separate sampling temperature. |
-| `R/triplet_head.rs`, `R/gpu_pool.rs`, `src/extract.rs` | M16 positive-conditioned proposals, at most161 distinct retained candidates including EMPTY, all-round rescoring/complete-tuple mixture, final host constraint selection | No exhaustive raw mode, chosen winner, CPU feedback or legacy exact switch. Selection quality is limited by sampled support and reported solver budget. |
+| `R/triplet_head.rs`, `R/gpu_pool.rs`, `src/extract.rs` | M16 proposals, at most161 retained candidates including EMPTY, circuit-only signed recurrence, final-only MLP/host constraint selection | No exhaustive raw mode, tuple mixture, chosen winner, CPU feedback or legacy exact switch. Selection remains limited by sampled support and solver budget. |
 | `R/joint_circuit.rs` | `EVENT_NLL_ROUNDOFF_TOLERANCE=1e-5` | Only tolerance-sized negative NLLs may map to probability1; count corrections and reject larger errors. This is numerical error handling, not fitted confidence. |
 | `R/joint_circuit.rs` | Residual uniforms clipped to `[0,1-f32::EPSILON]` | Keeps inverse-CDF sampling inside its finite-precision domain. |
 | `R/joint_circuit.rs`, `R/circuit_leaf.rs` | Five circuit fields; gate grouping width2; impossible values `-infinity`; 0/1 validity masks | Circuit factorization, parameter layout and exact domain semantics, not tunable extraction thresholds. Existing numerical-reference tolerances are unchanged. |
 | `R/span_prior.rs`, `dre-attention` | Prior max width28, scorer1024, width embedding32, span chunks4096, fixed attention radius24, feedforward1024 | Prior geometry is retained except the explicit shared radius24 policy (at most49 local keys); width clamping is not an endpoint-admission limit. Radius128 is historical, not a runtime option. |
-| `src/train/production_triplet.rs` | Match once at round0; matching/event chunks64 | Stable episode target assignment and execution memory, not a learned output decision. |
+| `src/train/production_triplet.rs` | Circuit-only first assignment fixed across rounds; separate final own-circuit/scorer assignment | Preserve scheduled supervised relation conditioning and streaming backward without intermediate MLP calls or conflicting circuit retargeting. |
 | `src/train/production_triplet.rs` | First gold label for training relation corruption | Defined corruption target in matched training slots only; no inference gold injection. |
 | `src/train/production_triplet.rs` | Alternate half-document gold mode; full-mask probability0.25; otherwise `(u-.25)/.75` | Training noise distribution and replay protocol, not differentiable model parameters. |
-| `src/train/production_triplet.rs` | Equal round weights1/10; positive NLL and negative-complement coefficient1 | Defines the objective and workload; minimizing the same loss over its weights would collapse them to zero. |
+| `src/train/production_triplet.rs` | Circuit/auxiliary round weights1/10; final-only scorer once/document | Defines objective/workload; scorer weight is not divided by ten after removing intermediate scorer loss. |
 | `src/config.rs::TrainConfig` | `empty_loss_weight=1`, pointer weight1; evidence/coverage/candidate-score/alias/duplicate weights0.1 | Explicit objective tradeoffs. Do not learn same-loss multipliers that can mute supervision. |
 | `src/train/production_triplet.rs` | Relative scorer: `mean_gold softplus(ownEMPTY-logmeanexp(gold_alias)) + mean_known_false softplus(false-ownEMPTY)`; positive circuit NLL divided by `max(1,G)`, conditional EMPTY circuit NLL by supervised spare count U | Separate scorer-group and circuit-event denominators. No absolute scorer EMPTY labels; omit conditional circuit EMPTY when U=0 and retain circuit EMPTY learning when G=0. |
 | `src/train/production_triplet.rs::tuple_complement_nll` | Numerical split at `ln(2)`; factors2 and1 in `tanh(x/2)` / `2t/(1+t)` | Derived stable identity for `1-exp(-x)`, not an extraction threshold or learned scale. Use `-log1p(-exp(-x))` on the large-x branch and mask inactive branches; no epsilon floor changes the complement objective. |
@@ -598,7 +594,7 @@ mechanism; remasking itself is deleted.
 
 ## 11. Cost reporting boundary
 
-Only executed, shape/policy-pinned measurements are performance evidence. Historical operation-count, storage and launch estimates for chosen-tuple feedback are removed from the current design because the persistent pool, all-round raw-event logP and complete-tuple mixture change their scope. No current speedup, whole-process peak or learned-component quality return is asserted before real measurement. Preserve earlier results under their historical identities, not as current runtime options.
+Only executed, shape/policy-pinned measurements are performance evidence. Historical costs for tuple-mixture/all-round scoring do not establish final-only scorer speed, whole-process peak or quality. Preserve earlier results under their historical identities, not as current runtime options.
 
 ## 12. Exercised continuous-evidence CPU acceptance
 
@@ -697,4 +693,4 @@ adjoints, and exercises both direct pooling and H2 spans plus NONE/EMPTY.
 The H2 regression separately checks interval logits, wide span representations
 and source/projection gradients across those layouts.
 
-The historical native-weight upgrade test checked an implicit missing evidence-output repair that is no longer supported. Current migration coverage instead checks explicit policy identity, the same tuple-input ParamID with exact old prefixes and zero appended logP/moment rows, unrelated payload/optimizer-clock equality, full-width RNG/loader counters, unfrozen encoder retention, preserved resume bytes and guarded activation/failure behavior. These tests are prepared, not reported as executed here. Historical v10 fresh import count42 is unchanged by widening one existing tensor. Tiny file/tensor tests cannot establish real-checkpoint CUDA resume, throughput or extraction quality.
+Historical missing-evidence-output repair is unsupported. Current prepared migration checks cover exact source policy, obsolete model/Adam deletions, byte-exact retained payloads, same-ID contextual-gate/moment slices, full-width clocks/RNG/loader counters, unfrozen encoder and preserved resume bytes, plus guarded activation/failure behavior. No prepared test is reported executed. File/tensor fixtures do not establish actual CUDA resume, throughput or extraction quality.

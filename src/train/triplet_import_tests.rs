@@ -61,7 +61,7 @@ fn triplet_manifest_accounts_for_all_719_live_v10_tensors() {
         assert_eq!(tensor.dtype, "F32");
     }
     let fresh = fresh_parameters(512, 64, 942);
-    assert_eq!(fresh.len(), 42);
+    assert_eq!(fresh.len(), 39);
     for name in fresh.keys().filter(|name| names.contains(name)) {
         assert!(name.starts_with("duplicate_fact_detector."));
         assert_eq!(inventory.tensors.iter().find(|tensor| &tensor.name == name).unwrap().disposition,
@@ -73,13 +73,16 @@ fn triplet_manifest_accounts_for_all_719_live_v10_tensors() {
     assert!(!fresh.contains_key("denoiser.remask_energy.weight"));
     assert!(!fresh.contains_key("denoiser.feedback_cap_raw"));
     assert_eq!(fresh["denoiser.field_gates"], (vec![9], true));
-    assert_eq!(fresh["denoiser.chosen_gate"], (vec![1], false));
+    assert!(!fresh.contains_key("denoiser.chosen_gate"));
+    assert!(!fresh.contains_key("denoiser.tuple_output.weight"));
+    assert!(!fresh.contains_key("denoiser.tuple_output.bias"));
     assert_eq!(fresh["denoiser.evidence_output.weight"], (vec![512, 512], true));
     assert_eq!(fresh["denoiser.evidence_output.bias"], (vec![512], true));
     assert_eq!(fresh["denoiser.scoring_output.weight"], (vec![512, 1], true));
     assert_eq!(fresh["denoiser.scoring_output.bias"], (vec![1], true));
     assert_eq!(fresh["denoiser.feedback_context_input.weight"], (vec![552, 32], false));
-    assert_eq!(fresh["denoiser.feedback_context_output.weight"], (vec![32, 10], true));
+    assert_eq!(fresh["denoiser.feedback_context_output.weight"], (vec![32, 9], true));
+    assert_eq!(fresh["denoiser.feedback_context_output.bias"], (vec![9], true));
     for family in ["relation_strength","token_strength","byte_strength"] {
         assert_eq!(fresh[&format!("denoiser.{family}.input.weight")],(vec![520,32],false));
         assert_eq!(fresh[&format!("denoiser.{family}.output.weight")],(vec![32,1],true));

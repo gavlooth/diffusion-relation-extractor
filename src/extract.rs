@@ -178,10 +178,13 @@ impl Extractor {
         for round in 0..TRIPLET_ROUNDS {
             let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
             let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
-                self.model.denoiser.finish(&frame,&context,&cache,&mut episode,self.config.train.sampling_seed)
+                let (feedback,scores)=self.model.denoiser.finish(&frame,&context,&cache,&mut episode,self.config.train.sampling_seed)
+                    .map_err(ExtractError::Output)?;
+                (feedback,Some(scores))
             }else {
-                self.model.denoiser.advance(&frame,&context,&cache,&mut episode,self.config.train.sampling_seed,round)
-            }.map_err(ExtractError::Output)?;
+                (self.model.denoiser.advance(&frame,&context,&mut episode,self.config.train.sampling_seed,round)
+                    .map_err(ExtractError::Output)?,None)
+            };
             let check=StepCheck{step:round+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                 input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
             if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:round+1,check});}
@@ -191,7 +194,7 @@ impl Extractor {
             refinement.rounds.push(RoundStatistics{round:round+1,executed_slots:q as u64,
                 invalid_draws:invalid_draws as u64,total_draws:feedback.total_draws as u64,
                 probability_clamps:feedback.probability_clamps as u64});
-            terminal=Some((frame,scores));
+            if let Some(scores)=scores {terminal=Some((frame,scores));}
         }
         let (frame,scores)=terminal.expect("ten rounds");
         let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);

@@ -195,7 +195,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
             let frame=head.round(&plan,&slots,&cache,&context,&domains,&episode,Some(&supplied)).unwrap();
             scores.push((frame.relation_logits.clone().to_data(),frame.token_logits.clone().map(|tensor|tensor.to_data())));
             if round+1==TRIPLET_ROUNDS {head.finish(&frame,&context,&cache,&mut episode,71).unwrap();}
-            else {head.advance(&frame,&context,&cache,&mut episode,71,round).unwrap();}
+            else {head.advance(&frame,&context,&mut episode,71,round).unwrap();}
         }
         let records=episode.pool.materialize().unwrap();
         for &(_,candidate) in &records {
@@ -277,11 +277,12 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_cpu(){
     for round in 0..TRIPLET_ROUNDS {
         let frame=inference.round(&plan,&slots,&cache,&context,&domains,&episode,Some(&supplied)).unwrap();
         let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
-            inference.finish(&frame,&context,&cache,&mut episode,29).unwrap()
-        }else {inference.advance(&frame,&context,&cache,&mut episode,29,round).unwrap()};
+            let (feedback,scores)=inference.finish(&frame,&context,&cache,&mut episode,29).unwrap();
+            (feedback,Some(scores))
+        }else {(inference.advance(&frame,&context,&mut episode,29,round).unwrap(),None)};
         assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS);
         assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
-        terminal=Some((frame,scores));
+        if let Some(scores)=scores {terminal=Some((frame,scores));}
     }
     assert_eq!(episode.round,TRIPLET_ROUNDS);
     let (frame,scores)=terminal.unwrap();

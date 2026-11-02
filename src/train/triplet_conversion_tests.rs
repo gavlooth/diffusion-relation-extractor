@@ -322,14 +322,14 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     let relation_marginal_error = compare("imported relation marginal", relation.slice([0..1,0..old_queries]), old_relation, 2e-4);
     let pointer_errors: Vec<_> = (0..4).map(|field| compare("imported pointer logits", current.token_logits[field].clone().slice([0..1,0..old_queries]), reference.tokens[field].clone(), 1e-4)).collect();
     let pointer_marginal_errors: Vec<_> = (0..4).map(|field| compare("imported pointer marginals", endpoints[field].clone().slice([0..1,0..old_queries]), old_endpoints[field].clone(), 2e-4)).collect();
-    let (first_feedback, _) = model.denoiser.advance(&current, &context, &cache, &mut episode, config.train.sampling_seed, 0)
+    let first_feedback = model.denoiser.advance(&current, &context, &mut episode, config.train.sampling_seed, 0)
         .expect("real imported checkpoint must complete initial advance");
     assert_eq!(first_feedback.total_draws, new_queries * dre_relations::triplet_head::TRIPLET_DRAWS);
     let first_invalid=first_feedback.invalid_draws.clone().to_data().try_to_vec_as::<i64>().unwrap()[0] as usize;
     assert!(first_invalid < first_feedback.total_draws);
     assert_eq!(episode.round, 1);
-    assert!(episode.previous_tuple.as_ref().expect("GPU complete-tuple mixture").to_data()
-        .try_to_vec_as::<f32>().unwrap().iter().all(|value|value.is_finite()));
+    assert!(episode.pool.valid.clone().int().sum().to_data()
+        .try_to_vec_as::<i64>().unwrap()[0] >= new_queries as i64);
     let feedback_round = model.denoiser.round(&new_plan, &slots, &cache, &context, &domains, &episode, None)
         .expect("real imported checkpoint must consume full continuous feedback");
     assert!(feedback_round.hidden.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|value| value.is_finite()));
@@ -338,8 +338,8 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     let feedback_relation_error = normalized_log_marginals("feedback relation", feedback_relation);
     let feedback_endpoint_errors: Vec<_> = feedback_endpoints.into_iter()
         .map(|logs| normalized_log_marginals("feedback endpoint", logs)).collect();
-    let (second_feedback, _) = model.denoiser.advance(&feedback_round, &context, &cache, &mut episode, config.train.sampling_seed, 1)
-        .expect("real imported checkpoint must score and save feedback-round events");
+    let second_feedback = model.denoiser.advance(&feedback_round, &context, &mut episode, config.train.sampling_seed, 1)
+        .expect("real imported checkpoint must retain proposals and circuit feedback");
     assert_eq!(second_feedback.total_draws, new_queries * dre_relations::triplet_head::TRIPLET_DRAWS);
     let second_invalid=second_feedback.invalid_draws.clone().to_data().try_to_vec_as::<i64>().unwrap()[0] as usize;
     assert!(second_invalid < second_feedback.total_draws);

@@ -6,7 +6,7 @@ mod triplet;
 mod head_targets;
 
 pub(super) const JOINT_METRIC_ROUNDS: usize = 10;
-pub(super) const JOINT_METRIC_WIDTH: usize = 31;
+pub(super) const JOINT_METRIC_WIDTH: usize = 30;
 pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_ROUNDS * JOINT_METRIC_WIDTH;
 
 pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
@@ -15,7 +15,7 @@ pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Val
         "coverage_loss":v[4],"candidate_score_loss":v[5],"negative_tuple_complement_loss":v[6],
         "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":count(10),
         "feedback_strengths":&v[11..20],"draw_probability_roundoff_clamps":count(20),
-        "feedback_field_gates":&v[21..30],"feedback_chosen_gate":v[30]})
+        "feedback_field_gates":&v[21..30]})
 }
 
 pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
@@ -24,7 +24,8 @@ pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
     }).collect::<Vec<_>>(),
         "joint_nll_semantics":"positive joint plus explicitly weighted conditional EMPTY event; each document divided by max(1,positive gold count) and all logical documents; each round weighted 1/10",
         "feedback_fields":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
-        "recurrence":"ten actual GPU sampled-pool rounds; detached softmax-weighted complete-tuple feedback; own-circuit proposal and marginal evidence; alternating half-document training relation evidence after round one"})
+        "candidate_score_loss_semantics":"round ten only; gold aliases and known-false proposals separately averaged against their own EMPTY, then averaged over logical documents",
+        "recurrence":"ten actual GPU sampled-pool rounds; detached own-circuit signed marginal/byte evidence only; alternating half-document loss-only relation evidence after round one; no MLP scores or tuple mixture in recurrence"})
 }
 
 pub(crate) struct JointObjective {

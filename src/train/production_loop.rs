@@ -353,7 +353,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                             for index in 0..11 {sum[index]+=f64::from(values[index]);}
                             for index in 11..20 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
                             sum[20]+=f64::from(values[20]);
-                            for index in 21..31 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
+                            for index in 21..30 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
                         }
                         if let Some(grads)=objective.gradients.take(){
                             let _phase=profile::phase("microbatch.finish_gradients",||device.clone());
@@ -382,7 +382,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
                 for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
                     let rows=values[10].max(1.0);for value in &mut values[11..20]{*value/=rows;}
-                    for value in &mut values[21..31]{*value/=rows;}
+                    for value in &mut values[21..30]{*value/=rows;}
                 }
                 break(grads,norm,loss,rounds,tokens,slots);
             }
@@ -409,7 +409,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "timing_boundary":"loader through completed optimizer parameter buffers and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "rounds":joint_round_report(&rounds),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
             "feedback_field_gates":host(model.denoiser.field_gates.val().inner()),
-            "feedback_chosen_gate":host(model.denoiser.chosen_gate.val().inner()),
             "phase_timing":update_timing,
             "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
                 .into_iter().map(|value|value.inner()).collect(),0))}))?;
@@ -815,7 +814,7 @@ mod phase_telemetry_tests {
         assert_eq!(records.len(),2);
         assert_eq!(records[1]["kind"],"phase_values");
         assert_eq!(records[1]["metrics"]["known_targets"],1);
-        assert_eq!(records[1]["metrics"]["feedback_chosen_gate"],30.0);
+        assert_eq!(records[1]["metrics"]["feedback_field_gates"].as_array().unwrap().len(),9);
         assert_eq!(records[1]["metrics"]["feedback_strengths"].as_array().unwrap().len(),9);
         assert_eq!(records[1]["session_id"],begin["session_id"]);
         let measurement=timer.finish();

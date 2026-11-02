@@ -139,6 +139,7 @@ fn radius_conversion_keeps_pre_scorer_identity_until_explicit_tensor_migration()
     let mut value=historical_config(serde_json::to_value(config).unwrap());
     value["learned_output_policy"]=super::super::scorer_conversion::SOURCE_OUTPUT_POLICY.into();
     let train=value["train"].as_object_mut().unwrap();
+    train.insert("joint_weighting_policy".into(),super::super::scorer_conversion::SOURCE_OBJECTIVE_POLICY.into());
     let weight=train.remove("candidate_score_loss_weight").unwrap();train.insert("tuple_ranking_loss_weight".into(),weight.clone());
     let converted=converted_value(value).unwrap();
     assert_eq!(converted["learned_output_policy"],super::super::scorer_conversion::SOURCE_OUTPUT_POLICY);

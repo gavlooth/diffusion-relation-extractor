@@ -1,4 +1,4 @@
-//! Canonical source spans are evaluated once per round on the GPU. Tuple
+//! Canonical source spans are evaluated once for the final GPU scorer. Tuple
 //! blocks retain compact metadata and replay only raw geometry/tuple work in
 //! backward; all blocks scatter into the SAME native-autodiff source cache.
 use super::*;
@@ -15,7 +15,7 @@ const SPAN_GEO:usize=0;const TUPLE_W:usize=1;const TUPLE_B:usize=2;const SCORE_W
 const WEIGHTS:usize=5;
 type F<B>=FloatTensor<B>;type I<B>=IntTensor<B>;type Mask<B>=BoolTensor<B>;
 #[derive(Clone,Copy,Debug)]
-struct Config{h:usize,no_relation:usize,group:usize}
+struct Config{h:usize,no_relation:usize}
 #[derive(Clone,Debug)]
 struct Layout{shape:[[usize;2];WEIGHTS],offset:[usize;WEIGHTS+1]}
 impl Layout{
@@ -90,16 +90,10 @@ fn replay<B:Backend>(inputs:&Inputs<B>)->Replay<B>{
     let tuple=mask::<B>(tuple,invalid.clone());let feature=silu_forward::<B>(tuple.clone());
     Replay{roles,tuple,feature,positive_missing,invalid,relation}
 }
-fn forward<B:Backend>(inputs:&Inputs<B>)->(F<B>,F<B>){
-    let c=inputs.config;let n=inputs.addresses.shape()[0];let groups=n/c.group;let out=replay::<B>(inputs);let layout=Layout::new(c);
-    let score=B::float_mask_fill(affine::<B>(out.feature.clone(),layout.get::<B>(&inputs.weights,SCORE_W),layout.get::<B>(&inputs.weights,SCORE_B)),out.invalid.clone(),f32::NEG_INFINITY.into());
-    let scores=reshape::<B>(score,[groups,c.group]);let valid=B::bool_reshape(inputs.valid.clone(),Shape::new([groups,c.group]));
-    let mass=B::float_sum_dim(B::bool_into_float(valid.clone(),inputs.spans.dtype().into()),1);
-    let absent=B::float_equal_elem(mass,0.0.into(),inputs.valid.dtype().into());let safe=mask::<B>(scores.clone(),absent);
-    let shifted=B::float_sub(safe.clone(),B::float_max_dim(safe,1));let exponential=B::float_exp(shifted);
-    let probability=mask::<B>(B::float_div(exponential.clone(),B::float_sum_dim(exponential,1)),B::bool_not(valid));
-    let feedback=reshape::<B>(B::float_sum_dim(B::float_mul(reshape::<B>(out.feature,[groups,c.group,c.h]),reshape::<B>(probability,[groups,c.group,1])),1),[groups,c.h]);
-    (reshape::<B>(scores,[n]),feedback)
+fn forward<B:Backend>(inputs:&Inputs<B>)->F<B>{
+    let n=inputs.addresses.shape()[0];let out=replay::<B>(inputs);let layout=Layout::new(inputs.config);
+    let score=B::float_mask_fill(affine::<B>(out.feature,layout.get::<B>(&inputs.weights,SCORE_W),layout.get::<B>(&inputs.weights,SCORE_B)),out.invalid,f32::NEG_INFINITY.into());
+    reshape::<B>(score,[n])
 }
 fn backward<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
     let c=inputs.config;let n=inputs.addresses.shape()[0];let layout=Layout::new(c);let tape=replay::<B>(&inputs);
@@ -131,23 +125,23 @@ fn backward<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
 #[backend_extension(Cube,Autodiff)]
 trait ScorerReplayOps:Backend{
     fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,
-        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize,group:usize)->(FloatTensor<Self>,FloatTensor<Self>);
+        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>;
 }
 impl ScorerReplayOps for CubeBackend{
     fn scorer_replay(spans:CubeTensor,slots:CubeTensor,documents:CubeTensor,relations:CubeTensor,weights:CubeTensor,
-        geometry:CubeTensor,logp:CubeTensor,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize,group:usize)->(CubeTensor,CubeTensor){
-        let config=Config{h:spans.shape()[1],no_relation:nr,group};forward::<Self>(&Inputs{spans,slots,documents,relations,weights,geometry,logp,addresses,span_ids,valid,config})
+        geometry:CubeTensor,logp:CubeTensor,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->CubeTensor{
+        let config=Config{h:spans.shape()[1],no_relation:nr};forward::<Self>(&Inputs{spans,slots,documents,relations,weights,geometry,logp,addresses,span_ids,valid,config})
     }
 }
 impl<B:FusionBackend+ScorerReplayOps> ScorerReplayOps for Fusion<B>{
     fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,
-        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize,group:usize)->(FloatTensor<Self>,FloatTensor<Self>){
-        let config=Config{h:spans.shape()[1],no_relation:nr,group};forward::<Self>(&Inputs{spans,slots,documents,relations,weights,geometry,logp,addresses,span_ids,valid,config})
+        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>{
+        let config=Config{h:spans.shape()[1],no_relation:nr};forward::<Self>(&Inputs{spans,slots,documents,relations,weights,geometry,logp,addresses,span_ids,valid,config})
     }
 }
 impl<B:Backend+ScorerReplayOps,C:CheckpointStrategy> ScorerReplayOps for Autodiff<B,C>{
     fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,
-        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize,group:usize)->(FloatTensor<Self>,FloatTensor<Self>){
+        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>{
         #[derive(Debug)]struct ReplayBackward;
         impl<B:Backend> Backward<B,5> for ReplayBackward{
             type State=Inputs<B>;
@@ -157,16 +151,15 @@ impl<B:Backend+ScorerReplayOps,C:CheckpointStrategy> ScorerReplayOps for Autodif
             }
         }
         let nodes=[spans.node(),slots.node(),documents.node(),relations.node(),weights.node()];
-        let config=Config{h:spans.shape()[1],no_relation:nr,group};
+        let config=Config{h:spans.shape()[1],no_relation:nr};
         let inputs=Inputs{spans:spans.into_primitive(),slots:slots.into_primitive(),documents:documents.into_primitive(),relations:relations.into_primitive(),weights:weights.into_primitive(),
             geometry:geometry.into_primitive(),logp:logp.into_primitive(),addresses,span_ids,valid,config};
-        let (score,feedback)=forward::<B>(&inputs);
-        let score=match ReplayBackward.prepare::<C>(nodes).compute_bound().stateful(){OpsKind::Tracked(prep)=>prep.finish(inputs,score),OpsKind::UnTracked(prep)=>prep.finish(score)};
-        (score,Self::from_inner(feedback))
+        let score=forward::<B>(&inputs);
+        match ReplayBackward.prepare::<C>(nodes).compute_bound().stateful(){OpsKind::Tracked(prep)=>prep.finish(inputs,score),OpsKind::UnTracked(prep)=>prep.finish(score)}
     }
 }
 
-/// One native-autodiff cache per current round. Entry zero is EMPTY/invalid;
+/// One native-autodiff cache for the final scorer. Entry zero is EMPTY/invalid;
 /// ids restores the original record order without downloading any records.
 #[derive(Debug)]
 pub(crate) struct GpuSourceSpanCache{values:Tensor<2>,ids:Tensor<2,Int>,pub(crate) unique_count:usize}
@@ -194,7 +187,7 @@ impl GpuScorerReplay{
         let source=SourceSpans{values:context.values.clone().reshape([batch*(tokens+1),h]),source_weight:model.span_input.weight.val().slice([0..3*h,0..h]),
             bias:model.span_input.bias.as_ref().map(|bias|bias.val()),prior:cache.span_prior.clone(),fallback_prefix,
             doc_first:boolean(first,[batch*tokens],&device),tokens,batch};
-        let config=Config{h,no_relation,group:1};assert_eq!(weights.dims(),[Layout::new(config).len()]);
+        let config=Config{h,no_relation};assert_eq!(weights.dims(),[Layout::new(config).len()]);
         Self{source,slots,documents,relations,weights,config}
     }
     /// Integer GPU sort/group/inverse-map. The ONLY host read is the one scalar
@@ -244,8 +237,8 @@ impl GpuScorerReplay{
         let values=values.mask_fill(unique.equal_elem(0).reshape([unique_count,1]),0.0);
         GpuSourceSpanCache{values,ids,unique_count}
     }
-    pub(crate) fn evaluate(&self,spans:&GpuSourceSpanCache,range:std::ops::Range<usize>,addresses:Tensor<2,Int>,geometry:Tensor<2>,logp:Tensor<1>,valid:Tensor<1,Bool>,group_size:usize)->(Tensor<1>,Tensor<2>){
-        let [n,fields]=addresses.dims();assert_eq!(fields,8);assert!(n>0&&n<=MAX_REPLAY_ROWS&&group_size>0&&n%group_size==0);
+    pub(crate) fn evaluate(&self,spans:&GpuSourceSpanCache,range:std::ops::Range<usize>,addresses:Tensor<2,Int>,geometry:Tensor<2>,logp:Tensor<1>,valid:Tensor<1,Bool>)->Tensor<1>{
+        let [n,fields]=addresses.dims();assert_eq!(fields,8);assert!(n>0&&n<=MAX_REPLAY_ROWS);
         assert_eq!(range.end-range.start,n);assert!(range.end<=spans.ids.dims()[0]);assert_eq!(geometry.dims(),[n,8]);assert_eq!(logp.dims(),[n]);assert_eq!(valid.dims(),[n]);
         let geometry=geometry.inner();let logp=logp.inner();
         let geometry=if spans.values.device().is_autodiff(){geometry.autodiff().set_require_grad(false)}else{geometry};
@@ -253,10 +246,10 @@ impl GpuScorerReplay{
         let missing=valid.clone().bool_not();let addresses=addresses.mask_fill(missing.clone().reshape([n,1]),0);
         let geometry=geometry.mask_fill(missing.clone().reshape([n,1]),0.0);let logp=logp.mask_fill(missing,0.0);
         let span_ids=spans.ids.clone().slice([range,0..2]);let c=self.config;
-        let (score,feedback)=<burn::backend::Dispatch as ScorerReplayOps>::scorer_replay(spans.values.clone().into_dispatch(),self.slots.clone().into_dispatch(),
+        let score=<burn::backend::Dispatch as ScorerReplayOps>::scorer_replay(spans.values.clone().into_dispatch(),self.slots.clone().into_dispatch(),
             self.documents.clone().into_dispatch(),self.relations.clone().into_dispatch(),self.weights.clone().into_dispatch(),geometry.into_dispatch(),logp.into_dispatch(),
-            addresses.into_dispatch(),span_ids.into_dispatch(),valid.into_dispatch(),c.no_relation,group_size);
-        (Tensor::from_dispatch(score),Tensor::from_dispatch(feedback))
+            addresses.into_dispatch(),span_ids.into_dispatch(),valid.into_dispatch(),c.no_relation);
+        Tensor::from_dispatch(score)
     }
     /// Geometry[8]+logP[1], address[8]+role cache ids[2]; bool validity separate.
     pub(crate) fn retained_record_elements(&self,records:usize)->(usize,usize){(records*9,records*10)}

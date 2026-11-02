@@ -1,4 +1,4 @@
-//! Compact persistent tuple inventories and tiled complete-tuple feedback.
+//! Compact persistent tuple inventories and final-only complete-tuple scoring.
 use super::*;
 use burn::tensor::{Int, Bool};
 use crate::gpu_sampling::GpuTupleProposals;
@@ -145,14 +145,12 @@ impl GpuCandidatePool {
     }
 }
 
-/// Shared scorer output. Tuple feature tiles are reduced immediately rather
-/// than retaining an owners * pool * hidden tensor (multi-GB at production Q).
+/// Final shared-scorer energies. Tuple feature tiles are discarded immediately
+/// rather than retaining an owners * pool * hidden tensor.
 #[derive(Debug,Clone)]
 pub struct GpuPoolScores {
     pub scores:Tensor<2>,
     pub valid:Tensor<2,Bool>,
-    /// Softmax-weighted embeddings of COMPLETE tuples, including EMPTY.
-    pub feedback:Tensor<2>,
 }
 
 impl TripletDenoiser {
@@ -189,7 +187,7 @@ impl TripletDenoiser {
         // and retained PER-RECORD neural activations (zero; cache uses U rows).
         dre_core::profile::phase_values("scorer_replay_shape",&[owners as f32,capacity as f32,(owner_tile*capacity) as f32,
             spans.unique_count as f32,(2*records) as f32,scalar_elements as f32,index_elements as f32,replay.parameter_elements() as f32,0.0]);
-        let mut scores=Vec::new();let mut feedback=Vec::new();
+        let mut scores=Vec::new();
         for first in (0..owners).step_by(owner_tile) {
             let last=(first+owner_tile).min(owners);let count=last-first;let n=count*capacity;
             let block=addresses.clone().slice([first*capacity..last*capacity,0..8]);
@@ -202,10 +200,10 @@ impl TripletDenoiser {
             for field in 0..4 {fields.push(byte(field));}
             let geometry=Tensor::stack(fields,1);
             let valid=possible.clone().slice([first..last]).reshape([n]);
-            let (score,mixture)=replay.evaluate(&spans,first*capacity..last*capacity,block,geometry,
-                logp.clone().slice([first..last]).reshape([n]),valid,capacity);
-            scores.push(score.reshape([count,capacity]));feedback.push(mixture);
+            let score=replay.evaluate(&spans,first*capacity..last*capacity,block,geometry,
+                logp.clone().slice([first..last]).reshape([n]),valid);
+            scores.push(score.reshape([count,capacity]));
         }
-        GpuPoolScores{scores:Tensor::cat(scores,0),valid:possible,feedback:Tensor::cat(feedback,0)}
+        GpuPoolScores{scores:Tensor::cat(scores,0),valid:possible}
     }
 }

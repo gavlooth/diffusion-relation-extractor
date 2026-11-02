@@ -143,7 +143,6 @@ fn fresh_parameters(hidden: usize, states: usize, relations: usize) -> BTreeMap<
     let mut fields = BTreeMap::new();
     for (field, input, output, zero) in [
         ("tuple_input", 5 * hidden + 9, hidden, false),
-        ("tuple_output", hidden, hidden, true),
         ("evidence_output", hidden, hidden, true),
         ("scoring_output", hidden, 1, true),
         ("root_input", 2 * hidden + 16, hidden, false),
@@ -151,14 +150,13 @@ fn fresh_parameters(hidden: usize, states: usize, relations: usize) -> BTreeMap<
         ("root_prior", hidden, 16, true),
         ("span_input", 3 * hidden + 8, hidden, false),
         ("feedback_context_input", hidden + 40, 32, false),
-        ("feedback_context_output", 32, 10, true),
+        ("feedback_context_output", 32, 9, true),
     ] {
         fields.insert(format!("denoiser.{field}.weight"), (vec![input, output], zero));
         fields.insert(format!("denoiser.{field}.bias"), (vec![output], zero));
     }
     for (name, shape, zero) in [
         ("denoiser.field_gates", vec![9], true),
-        ("denoiser.chosen_gate", vec![1], false),
         ("mention_head.object_start_prior_strength", vec![1], false),
         ("mention_head.object_end_prior_strength", vec![1], false),
     ] {

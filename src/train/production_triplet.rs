@@ -1,7 +1,7 @@
-//! Ten-round circuit likelihood and shared whole-triplet scorer supervision.
+//! All-round circuit likelihood and final-round whole-triplet scorer supervision.
 //!
-//! First-round assignments minimize a coupled primary objective (not auxiliary losses), then
-//! remain fixed. Gold scorer candidates are ephemeral and never enter own-draw episode history.
+//! The initial circuit assignment stays fixed; only final scorer supervision rematches.
+//! Gold candidates never enter own-draw history or recurrence.
 use super::*;
 use burn::tensor::Bool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -225,8 +225,8 @@ fn document_weights(documents: &[Document], known: &[usize], batch: usize, capac
 
 fn feedback_metric_means(round: &dre_relations::triplet_head::TripletRound,
     valid: Tensor<3>, slot_count: usize) -> Vec<f32> {
-    let mut means = Vec::with_capacity(3);
-    for tensor in [round.feedback_strengths.clone(),round.field_gates.clone(), round.chosen_gate.clone()] {
+    let mut means = Vec::with_capacity(2);
+    for tensor in [round.feedback_strengths.clone(),round.field_gates.clone()] {
         let fields = tensor.dims()[2];
         means.push((tensor.inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([fields])
             / slot_count.max(1) as f64);
@@ -279,6 +279,7 @@ fn training_relation_labels(documents: &[Document], gold: &[Vec<GoldTriplet>],
     }
     labels
 }
+
 
 
 fn matching_events(documents: &[Document], gold: &[Vec<GoldTriplet>], slots: usize) -> RawEvents {
@@ -507,7 +508,7 @@ fn candidate_score_loss(scores: Tensor<1>, examples: &ScorerExamples, assignment
             loss = loss + softplus(margin, 1.0) / facts;
         }
     }
-    loss * (ROUND_WEIGHT / logical_documents.max(1) as f64)
+    loss / logical_documents.max(1) as f64
 }
 
 /// Immutable source annotation tables, uploaded once. Unknown is the default for
@@ -655,7 +656,7 @@ fn pool_score_loss(scores: Tensor<2>, score_valid: Tensor<2, Bool>,
             .bool_and(score_valid.clone().slice([owners.clone()]));
         loss = loss + false_score_loss(scores.clone().slice([owners]), known_false);
     }
-    loss * (ROUND_WEIGHT / logical_documents.max(1) as f64)
+    loss / logical_documents.max(1) as f64
 }
 
 struct MatchingDocument {
@@ -683,7 +684,7 @@ impl MatchingDocument {
 
     fn objective(&self, assignment: &[usize], pointer_weight: f64, empty_weight: f64,
         scorer_weight: f64) -> f64 {
-        let mut matched = vec![false; self.empty.len()];
+        let mut matched = vec![false; self.raw_empty.len()];
         for &query in assignment { matched[query] = true; }
         let weighted = |empty| {
             let raw = self.nll(assignment, &matched, empty, true);
@@ -694,11 +695,13 @@ impl MatchingDocument {
         };
         let positive = weighted(false);
         let facts = assignment.len().max(1) as f64;
-        let spare = self.empty.len() - assignment.len();
+        let spare = self.raw_empty.len() - assignment.len();
         let mut value = positive / facts;
         let mut scorer = 0.0;
-        for (target, &query) in assignment.iter().enumerate() {
-            scorer += host_softplus(self.empty[query] - self.positive[target][query]) / facts;
+        if scorer_weight != 0.0 {
+            for (target, &query) in assignment.iter().enumerate() {
+                scorer += host_softplus(self.empty[query] - self.positive[target][query]) / facts;
+            }
         }
         if self.exhaustive && spare > 0 {
             value += (weighted(true) - positive) * empty_weight / spare as f64;
@@ -713,14 +716,15 @@ fn matching(model: &RelationExtractor, config: &RelationExtractorConfig,
     cache: &dre_relations::triplet_head::TripletSourceCache, context: &SourcePointerContext,
     round: &dre_relations::triplet_head::TripletRound,
     documents: &[Document], gold: &[Vec<GoldTriplet>], examples: &[ProductionExample],
-    slots: usize) -> Result<Vec<Vec<usize>>, String> {
+    slots: usize, score_final: bool) -> Result<Vec<Vec<usize>>, String> {
     if gold.iter().all(Vec::is_empty) { return Ok(vec![Vec::new(); documents.len()]); }
     let round = round.without_autodiff();
     let device = round.hidden.device();
-    let supervision = scorer_examples(context, documents, gold, None, examples, slots);
-    // Detached hidden still uses the exact same scorer and representations as supervision.
-    let scores = host(model.denoiser.score_candidates(cache, context, &round,
-        &supervision.records, config.no_relation_label()).inner());
+    let supervision = score_final.then(|| scorer_examples(context, documents, gold, None, examples, slots));
+    // Detached final matching uses the exact scorer/representations used by its loss.
+    let scores = supervision.as_ref().map(|supervision| host(model.denoiser.score_candidates(
+        cache, context, &round, &supervision.records, config.no_relation_label()).inner()));
+    let scorer_weight = if score_final { config.train.candidate_score_loss_weight / ROUND_WEIGHT } else { 0.0 };
     let events = matching_events(documents, gold, slots);
     let mut empty_events = RawEvents::default();
     for document in documents {
@@ -756,7 +760,7 @@ fn matching(model: &RelationExtractor, config: &RelationExtractorConfig,
     let (token, token_empty) = if mixed_pointer { rest.split_at(events.group_count) }
         else { (&[][..], &[][..]) };
     let (mut first, mut first_empty) = (0, 0);
-    documents.iter().zip(gold).zip(&supervision.documents).map(|((document, targets), supervised)| {
+    documents.iter().zip(gold).enumerate().map(|(index, (document, targets))| {
         let count = document.queries.len();
         if targets.is_empty() { first_empty += count; return Ok(Vec::new()); }
         let end = first + targets.len() * count;
@@ -768,10 +772,14 @@ fn matching(model: &RelationExtractor, config: &RelationExtractorConfig,
             token: if mixed_pointer { token[first..end].chunks_exact(count).map(<[_]>::to_vec).collect() } else { Vec::new() },
             raw_empty: raw_empty[first_empty..end_empty].to_vec(),
             token_empty: if mixed_pointer { token_empty[first_empty..end_empty].to_vec() } else { Vec::new() },
-            positive: supervised.positive.iter().map(|target| target.iter().map(|indices|
-                host_log_union(indices.iter().map(|&index| scores[index] as f64)) - (indices.len() as f64).ln()).collect()).collect(),
-            empty: supervised.empty.iter().map(|&index| scores[index] as f64).collect(),
-            exhaustive: supervised.exhaustive,
+            positive: supervision.as_ref().map_or_else(Vec::new, |supervision|
+                supervision.documents[index].positive.iter().map(|target| target.iter().map(|indices|
+                    host_log_union(indices.iter().map(|&index| scores.as_ref().expect("final scores")[index] as f64))
+                        - (indices.len() as f64).ln()).collect()).collect()),
+            empty: supervision.as_ref().map_or_else(Vec::new, |supervision|
+                supervision.documents[index].empty.iter().map(|&index|
+                    scores.as_ref().expect("final scores")[index] as f64).collect()),
+            exhaustive: unmatched_empty_known(&examples[document.example].record.source),
         };
         first = end;
         first_empty = end_empty;
@@ -782,12 +790,14 @@ fn matching(model: &RelationExtractor, config: &RelationExtractorConfig,
                 let token = -host_log_union(data.posterior.iter().zip(&data.token[target][query]).map(|(&a, &b)| a + b));
                 token + (raw - token) * config.train.pointer_loss_weight
             } else { raw };
-            let score = host_softplus(data.empty[query] - data.positive[target][query]) / facts;
-            event / facts + score * config.train.candidate_score_loss_weight
+            let score = if score_final {
+                host_softplus(data.empty[query] - data.positive[target][query]) / facts
+            } else { 0.0 };
+            event / facts + score * scorer_weight
         }).collect::<Vec<_>>()).collect::<Vec<_>>();
         let initial = match_complete_costs(&costs)?;
         let objective = |assignment: &[usize]| data.objective(assignment,
-            config.train.pointer_loss_weight, config.train.empty_loss_weight, config.train.candidate_score_loss_weight);
+            config.train.pointer_loss_weight, config.train.empty_loss_weight, scorer_weight);
         if !objective(&initial).is_finite() { return Err("non-finite coupled primary matching objective".into()); }
         Ok(improve_assignment(&costs, initial, objective))
     }).collect()
@@ -878,7 +888,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let mut target_events = None;
     let mut negative_events = None;
     let mut auxiliary_inventory = None;
-    let mut scorer_supervision = None;
     let normalization_documents = examples.len().max(1);
     let supervised = documents.iter().any(|document| source_has_known_targets(&examples[document.example]));
     let mut relation_gold_labels: Option<Vec<Option<usize>>> = None;
@@ -911,16 +920,17 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         // Proposals and persistent history are inference-only, before any first-round gold work.
         let (draws, pool_scores)={let _phase=profile::phase("round.advance",||device.clone());
             if round_index + 1 == ROUNDS {
-                model.denoiser.finish(&round,&context,&cache,&mut state,rng_seed)?
+                let (draws, scores) = model.denoiser.finish(&round,&context,&cache,&mut state,rng_seed)?;
+                (draws, Some(scores))
             } else {
-                model.denoiser.advance(&round,&context,&cache,&mut state,rng_seed,round_index)?
+                (model.denoiser.advance(&round,&context,&mut state,rng_seed,round_index)?, None)
             }};
         if round_index == 0 {
             let _phase=profile::phase("round.matching",||device.clone());
             let targets = documents.iter().map(|document|
                 gold_triplets(&examples[document.example], config, &context, document)).collect::<Result<Vec<_>, _>>()?;
             let matched = matching(model,config,&cache,&context,&round,
-                &documents,&targets,examples,plan.slots_per_row())?;
+                &documents,&targets,examples,plan.slots_per_row(),false)?;
             let events = assigned_events(&documents, &targets, &matched,
                 examples, plan.slots_per_row(), config.no_relation_label());
             relation_gold_labels = Some(training_relation_labels(&documents, &targets, &matched,
@@ -929,8 +939,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                 &events.positive_normalizers, plan.slots_per_row(), normalization_documents));
             auxiliary_inventory = Some(source_auxiliary_inventory(examples, config, &documents,
                 &context, &targets, &matched)?);
-            scorer_supervision = Some(scorer_examples(&context, &documents, &targets,
-                Some(&matched), examples, plan.slots_per_row()));
             target_events = Some(events);
             assignments = Some(matched);
             gold = Some(targets);
@@ -946,13 +954,21 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let coverage={let _phase=profile::phase("round.coverage_loss",||device.clone());
             coverage_loss(&round,&documents,gold,assignment,normalization_documents)}
             *config.train.span_coverage_loss_weight;
-        let scoring={let _phase=profile::phase("round.candidate_score_loss",||device.clone());
-            let supervised = scorer_supervision.as_ref().expect("gold-only scorer records");
+        let scoring=if let Some(pool_scores) = pool_scores {
+            let _phase=profile::phase("round.candidate_score_loss",||device.clone());
+            // without_autodiff() selects the own circuit, excluding scheduled gold.
+            // Keep the circuit/evidence assignment fixed: its supervised fork still
+            // carries the first assignment's relation conditioning.
+            let scorer_assignment = matching(model,config,&cache,&context,&round,
+                &documents,gold,examples,plan.slots_per_row(),true)?;
+            let supervised = scorer_examples(&context,&documents,gold,Some(&scorer_assignment),
+                examples,plan.slots_per_row());
             let scores = model.denoiser.score_candidates(&cache,&context,&round,
                 &supervised.records,config.no_relation_label());
-            candidate_score_loss(scores,supervised,assignment,normalization_documents)
-                + pool_score_loss(pool_scores.scores, pool_scores.valid, &state.pool, &truth, normalization_documents)}
-            *config.train.candidate_score_loss_weight;
+            (candidate_score_loss(scores,&supervised,&scorer_assignment,normalization_documents)
+                + pool_score_loss(pool_scores.scores, pool_scores.valid, &state.pool, &truth, normalization_documents))
+                *config.train.candidate_score_loss_weight
+        } else { Tensor::zeros([1],device) };
         let evidence={let _phase=profile::phase("round.evidence_loss",||device.clone());
             evidence_loss(model,config,&cache,&context,&round,&documents,gold,
                 assignment,normalization_documents)}*config.train.evidence_loss_weight;
@@ -977,7 +993,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let valid = slots.slot_valid.clone().inner().unsqueeze_dim::<3>(2);
         let means=feedback_metric_means(&round,valid,plan.slot_count());
         let mut first=0;
-        for (offset,fields) in [(11,9),(21,9),(30,1)] {
+        for (offset,fields) in [(11,9),(21,9)] {
             metric[offset..offset+fields].copy_from_slice(&means[first..first+fields]);first+=fields;
         }
         metric[20] = draws.probability_clamps as f32;

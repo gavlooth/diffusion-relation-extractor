@@ -284,7 +284,7 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_cpu() {
         positive, empty: document.empty.iter().map(|&index| values[index] as f64).collect(),
         exhaustive: document.exhaustive,
     };
-    let expected = host_objective.objective(&[0], 1.0, 0.7, 1.0) * ROUND_WEIGHT;
+    let expected = host_objective.objective(&[0], 1.0, 0.7, 1.0);
     assert!((host(loss.clone().inner())[0] as f64 - expected).abs() < 2e-5);
     let gradients = GradientsParams::from_grads(loss.backward(), &model);
     for gradient in [
@@ -385,7 +385,7 @@ fn relative_scorer_matched_gold_learns_above_empty_not_absolute_labels_cpu() {
     let scores = Tensor::<1>::from_data(TensorData::new(vec![5.0f32, 7.0, -8.0, -9.0], [4]), &device)
         .require_grad();
     let loss = candidate_score_loss(scores.clone(), &examples, &[vec![0]], 1);
-    assert!((f64::from(host(loss.clone().inner())[0]) - reference_softplus(2.0) * ROUND_WEIGHT).abs() < 2e-6);
+    assert!((f64::from(host(loss.clone().inner())[0]) - reference_softplus(2.0)).abs() < 2e-6);
     let gradients = host(scores.grad(&loss.backward()).unwrap());
     assert!(gradients[0] < 0.0 && gradients[1] > 0.0);
     assert!((gradients[0] + gradients[1]).abs() < 2e-6);
@@ -480,7 +480,7 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_cpu() {
     }
 }
 #[test]
-fn packed_feedback_metric_means_match_three_downloads_exactly_cpu() {
+fn packed_feedback_metric_means_match_two_downloads_exactly_cpu() {
     let device = Device::ndarray();
     let (head, plan, layout, context) = fixture(&device, 2);
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
@@ -491,11 +491,10 @@ fn packed_feedback_metric_means_match_three_downloads_exactly_cpu() {
         (0..18).map(|index| (index as f32 - shift) / 7.0).collect::<Vec<_>>(), [1, 2, 9]), &device);
     round.feedback_strengths = values(3.0);
     round.field_gates = values(-1.0);
-    round.chosen_gate = Tensor::from_data(TensorData::new(vec![0.7f32, -0.4], [1, 2, 1]), &device);
     let valid = Tensor::from_data(TensorData::new(vec![1.0f32, 0.0], [1, 2, 1]), &device);
     let before = dre_core::profile::host_readback_counts();
     let mut expected = Vec::new();
-    for tensor in [round.feedback_strengths.clone(),round.field_gates.clone(), round.chosen_gate.clone()] {
+    for tensor in [round.feedback_strengths.clone(),round.field_gates.clone()] {
         let fields = tensor.dims()[2];
         expected.extend(host((tensor.inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([fields])));
     }
@@ -1134,10 +1133,10 @@ fn coupled_primary_matching_host_cache_equals_direct_scorer_and_circuit_objectiv
                     let direct = document_event_loss(&fixture.round, &targets, &fixture.documents,
                         logical_documents, pointer_weight, empty_weight)
                         + (candidate_score_loss(scores.clone(), &supervision, &assignment, logical_documents)
-                            + false_score_loss(pool_scores.clone(), false_mask.clone()) * (ROUND_WEIGHT / logical_documents as f64)) * scorer_weight;
+                            + false_score_loss(pool_scores.clone(), false_mask.clone()) / logical_documents as f64) * scorer_weight;
                     let direct = f64::from(host(direct.inner())[0]);
-                    let cached = (data.objective(&assignment[0], pointer_weight, empty_weight, scorer_weight)
-                        + negative * scorer_weight) * ROUND_WEIGHT / logical_documents as f64;
+                    let cached = (data.objective(&assignment[0], pointer_weight, empty_weight, scorer_weight / ROUND_WEIGHT)
+                        * ROUND_WEIGHT + negative * scorer_weight) / logical_documents as f64;
                     assert!((direct - cached).abs() < 3e-5 * (1.0 + direct.abs()),
                         "source={source}, negative={known_false}, assignment={:?}, pointer={pointer_weight}, empty={empty_weight}: {direct} != {cached}",
                         assignment[0]);
@@ -1192,7 +1191,7 @@ fn positive_alias_pool_preserves_relative_loss_and_differentiates_all_aliases_cp
         }] };
         let loss = candidate_score_loss(scores.clone(), &examples, &[vec![0]], 1);
         let value = host(loss.clone().inner())[0];
-        assert!((f64::from(value) - reference_softplus(f64::from(values[2]) - expected) * ROUND_WEIGHT).abs() < 2e-6);
+        assert!((f64::from(value) - reference_softplus(f64::from(values[2]) - expected)).abs() < 2e-6);
         let gradients = host(scores.grad(&loss.backward()).unwrap());
         assert!(gradients[..2].iter().all(|value| *value < 0.0), "every alias learns above EMPTY");
         assert!(gradients[2] > 0.0);
@@ -1215,11 +1214,25 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let plain = dre_core::gpu_device();
     let device = plain.clone().autodiff();
     device.seed(5183);
+    let relative_scores=Tensor::<2>::from_data(TensorData::new(
+        vec![-40.0f32,-20.0,100.0,8.0,7.0,f32::NEG_INFINITY],[2,3]),&device).require_grad();
+    let known_false=Tensor::<2,Bool>::from_data(TensorData::new(
+        vec![false,true,false,false,true,false],[2,3]),&device);
+    let relative_loss=false_score_loss(relative_scores.clone(),known_false);
+    let relative_gradients=host(relative_scores.grad(&relative_loss.backward()).unwrap());
+    assert!(relative_gradients[1]>0.49 && relative_gradients[0]< -0.49,
+        "known false must compete with its own EMPTY even when both energies are negative");
+    assert_eq!(relative_gradients[2],0.0,"unknown finite alternatives are never false");
+    assert_eq!(relative_gradients[5],0.0,"invalid padded candidates remain graph-safe");
     let (example, config) = rollout_fixture();
     assert!(!config.train.freeze_encoder);
     // Production CUDA attention requires head_dim=64; keep one supported head
     // and a short real source rather than weakening the kernel contract.
     let mut model = tiny_model_with_width(&config, &device, 64);
+    // Exercise the trained-scorer regime: a zero fresh output scalar would block
+    // tuple-input gradients on its first update even though the scalar learns.
+    model.denoiser.scoring_output.weight = model.denoiser.scoring_output.weight.clone()
+        .map(|value| Tensor::full(value.dims(), 0.2, &device).require_grad());
     // Bound only this explicit rollout plan. The saved production update checks
     // native outer packing; extraction below still uses the native query policy.
     let slots = 4;
@@ -1239,9 +1252,15 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     assert!(total.is_finite() && total > 0.0);
     let metrics = host(result.joint_round_metrics.inner());
     assert_eq!(metrics.len(), ROUNDS * JOINT_METRIC_WIDTH);
-    for round in metrics.chunks_exact(JOINT_METRIC_WIDTH) {
+    for (index, round) in metrics.chunks_exact(JOINT_METRIC_WIDTH).enumerate() {
         assert!(round.iter().all(|value|value.is_finite()));
         assert_eq!(round[3], (slots * dre_relations::triplet_head::TRIPLET_DRAWS) as f32);
+        assert!(round[0] > 0.0, "circuit supervision remains active every round");
+        if index + 1 == ROUNDS {
+            assert!(round[5] > 0.0, "final own-EMPTY-relative scorer loss is active");
+        } else {
+            assert_eq!(round[5], 0.0, "no intermediate scorer loss");
+        }
     }
     for adjoint in result.source_adjoints.take().expect("freeze=false source adjoints") {
         let values = host(adjoint);
@@ -1249,9 +1268,15 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
         assert!(values.iter().any(|value|value.abs()>1e-9));
     }
     let gradients = result.gradients.take().expect("actual ten-round production backward");
-    let values = host(gradients.get::<2>(model.denoiser.scoring_output.weight.id).expect("shared scorer gradient"));
-    assert!(values.iter().all(|value|value.is_finite()));
-    assert!(values.iter().any(|value|value.abs()>1e-9));
+    for (name, gradient) in [
+        ("scoring_output", gradients.get::<2>(model.denoiser.scoring_output.weight.id)),
+        ("tuple_input", gradients.get::<2>(model.denoiser.tuple_input.weight.id)),
+        ("relation_head", gradients.get::<2>(model.denoiser.relation_head.weight.id)),
+    ] {
+        let values = host(gradient.unwrap_or_else(||panic!("{name} gradient")));
+        assert!(values.iter().all(|value|value.is_finite()), "{name} gradient must be finite");
+        assert!(values.iter().any(|value|value.abs()>1e-9), "{name} must train");
+    }
     struct GradientSummary<'a> { gradients: &'a GradientsParams, values: Vec<Tensor<1>> }
     impl ModuleVisitor for GradientSummary<'_> {
         fn visit_float<const D: usize>(&mut self, parameter: &Param<Tensor<D>>) {

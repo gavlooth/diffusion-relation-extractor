@@ -13,6 +13,7 @@ use super::production_checkpoint::{OPTIMIZER_FILE, RESUME_FILE, read_resume};
 pub const CONVERSION_FILE: &str = "radius24_conversion.json";
 pub const CONVERSION_FORMAT: &str = "dre-triplet-radius128-to-fixed24-1";
 pub const LEGACY_ATTENTION_POLICY: &str = "all_local_attention_radius128";
+const SHARED_SCORER_V2: &str = "whole_triplet_ten_round_shared_candidate_mlp_v2";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +80,14 @@ fn config_for_validation(value:Value)->Result<RelationExtractorConfig,BundleErro
         super::scorer_conversion::converted_config(value)
     }else if value["learned_output_policy"]==super::gpu_pool_conversion::SOURCE_OUTPUT_POLICY {
         super::gpu_pool_conversion::converted_config(value)
+    }else if value["learned_output_policy"]==SHARED_SCORER_V2 {
+        let mut value=value;
+        if value["train"]["joint_weighting_policy"]!=super::scorer_conversion::SOURCE_OBJECTIVE_POLICY {
+            return Err(format("unsupported historical shared-scorer objective"));
+        }
+        value["learned_output_policy"]=crate::config::LEARNED_OUTPUT_POLICY.into();
+        value["train"]["joint_weighting_policy"]=crate::config::JOINT_WEIGHTING_POLICY.into();
+        RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)
     }else{RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)}
 }
 #[cfg(test)]
@@ -123,9 +132,13 @@ fn validate_source_policies(original:&BundleManifest,config:&RelationExtractorCo
 }
 fn historical_policy_value(key:&str,expected:String,output_policy:&str)->String {
     if key=="learned_output_policy" { return output_policy.to_owned(); }
-    if key=="feedback_policy" && matches!(output_policy,
-        super::scorer_conversion::SOURCE_OUTPUT_POLICY|super::gpu_pool_conversion::SOURCE_OUTPUT_POLICY) {
-        return super::gpu_pool_conversion::SOURCE_FEEDBACK_POLICY.to_owned();
+    if matches!(output_policy,super::scorer_conversion::SOURCE_OUTPUT_POLICY|SHARED_SCORER_V2) {
+        if key=="feedback_policy" {return super::scorer_conversion::SOURCE_FEEDBACK_POLICY.to_owned();}
+        if key=="joint_weighting_policy" {return serde_json::to_string(super::scorer_conversion::SOURCE_OBJECTIVE_POLICY).expect("policy serializes");}
+    }
+    if output_policy==super::gpu_pool_conversion::SOURCE_OUTPUT_POLICY {
+        if key=="feedback_policy" {return super::gpu_pool_conversion::SOURCE_FEEDBACK_POLICY.to_owned();}
+        if key=="joint_weighting_policy" {return serde_json::to_string(super::gpu_pool_conversion::SOURCE_OBJECTIVE_POLICY).expect("policy serializes");}
     }
     expected
 }
