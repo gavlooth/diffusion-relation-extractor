@@ -90,7 +90,7 @@ fn triplet_manifest_accounts_for_all_719_live_v10_tensors() {
     assert_eq!(fresh["duplicate_fact_detector.unary.weight"], (vec![2478, 64], false));
     assert_eq!(fresh["duplicate_fact_detector.pair.weight"], (vec![197, 128], false));
     assert_eq!(fresh["duplicate_fact_detector.output.weight"], (vec![128, 1], true));
-    assert_eq!(fresh["denoiser.tuple_input.weight"].0, vec![2568, 512]);
+    assert_eq!(fresh["denoiser.tuple_input.weight"].0, vec![2569, 512]);
     assert_eq!(fresh["denoiser.root_input.weight"].0, vec![1040, 512]);
     assert_eq!(fresh["denoiser.root_output.weight"], (vec![512, 64], true));
     assert_eq!(fresh["denoiser.root_prior.weight"], (vec![512, 16], true));

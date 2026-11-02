@@ -5,6 +5,9 @@
 //! maximum residual, reciprocal shifted sum). Backward reuses the exact forward
 //! scans instead of repeating two state-square score scans. Detached messages
 //! omit the statistics allocation; no state-square scratch or adjoint is added.
+//! Query-axis-one transitions/normalizers are shared across candidate aliases.
+//! Their VJPs reduce directly into the original shared shapes, never expanded
+//! query-by-state-square adjoints.
 use burn::backend::{AutodiffBackend, Backend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -63,12 +66,14 @@ fn score(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, tran
     let pair = add_pair(read_pair(message, b, q, input), read_pair(emission, b, q, input));
     let row = if comptime!(reverse) { output } else { input };
     let column = if comptime!(reverse) { input } else { output };
-    let t = transition[b * transition.stride(0) + q * transition.stride(1)
+    let tq = if transition.shape(1) == 1 { 0usize } else { q };
+    let nq = if normalizer_high.shape(1) == 1 { 0usize } else { q };
+    let t = transition[b * transition.stride(0) + tq * transition.stride(1)
         + row * transition.stride(2) + column * transition.stride(3)];
-    let t_low = transition_low[b * transition_low.stride(0) + q * transition_low.stride(1)
+    let t_low = transition_low[b * transition_low.stride(0) + tq * transition_low.stride(1)
         + row * transition_low.stride(2) + column * transition_low.stride(3)];
-    let high = normalizer_high[b * normalizer_high.stride(0) + q * normalizer_high.stride(1) + row * normalizer_high.stride(2)];
-    let low = normalizer_low[b * normalizer_low.stride(0) + q * normalizer_low.stride(1) + row * normalizer_low.stride(2)];
+    let high = normalizer_high[b * normalizer_high.stride(0) + nq * normalizer_high.stride(1) + row * normalizer_high.stride(2)];
+    let low = normalizer_low[b * normalizer_low.stride(0) + nq * normalizer_low.stride(1) + row * normalizer_low.stride(2)];
     add_pair(add_pair(pair, LogPair { high: t, low: t_low }), LogPair { high: -high, low: -low })
 }
 #[cube]
@@ -210,6 +215,49 @@ fn normalizer_backward_kernel(message: &View<f32>, emission: &View<f32>, transit
     output[destination] = total;
 }
 
+#[cube(launch, address_type = "dynamic")]
+fn shared_transition_backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>, stats: &View<f32>, grad: &View<f32>,
+    output: &mut View<f32>, #[comptime] reverse: bool) {
+    let index = ABSOLUTE_POS as usize;
+    let states = message.shape(2);
+    if index >= message.shape(0) * states * states { terminate!(); }
+    let column = index % states;
+    let row = (index / states) % states;
+    let b = index / (states * states);
+    let input = if comptime!(reverse) { column } else { row };
+    let state = if comptime!(reverse) { row } else { column };
+    let mut total = 0.0f32;
+    for q in 0..message.shape(1) {
+        total += adjoint(message, emission, transition, transition_low, normalizer_high, normalizer_low, stats, grad,
+            b, q, input, state, reverse);
+    }
+    let destination = b * output.stride(0) + row * output.stride(2) + column * output.stride(3);
+    output[destination] = total;
+}
+
+#[cube(launch, address_type = "dynamic")]
+fn shared_normalizer_backward_kernel(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, transition_low: &View<f32>,
+    normalizer_high: &View<f32>, normalizer_low: &View<f32>, stats: &View<f32>, grad: &View<f32>,
+    output: &mut View<f32>, #[comptime] reverse: bool) {
+    let index = ABSOLUTE_POS as usize;
+    let states = message.shape(2);
+    if index >= message.shape(0) * states { terminate!(); }
+    let row = index % states;
+    let b = index / states;
+    let mut total = 0.0f32;
+    for q in 0..message.shape(1) {
+        for column in 0..states {
+            let input = if comptime!(reverse) { column } else { row };
+            let state = if comptime!(reverse) { row } else { column };
+            total -= adjoint(message, emission, transition, transition_low, normalizer_high, normalizer_low, stats, grad,
+                b, q, input, state, reverse);
+        }
+    }
+    let destination = b * output.stride(0) + row * output.stride(2);
+    output[destination] = total;
+}
+
 // A reverse message's transition VJP already contains every scalar adjoint in
 // the normalizer's row/column orientation. Reuse it when requested rather than
 // evaluating the compensated score and exponential for a second time. Keep the
@@ -268,20 +316,47 @@ impl CircuitMessageOps for CubeBackend {
         let elements = message.shape().num_elements() / 2;
         if elements > 0 && (input_grad || transition_grad || normalizer_grad) {
             let client = message.client.clone();
-            if input_grad || transition_grad || (normalizer_grad && !reverse) {
+            let shared_transition = transition.shape()[1] == 1 && message.shape()[1] > 1;
+            let shared_normalizer = normalizer_high.shape()[1] == 1 && message.shape()[1] > 1;
+            let direct_transition = transition_grad && !shared_transition;
+            let direct_normalizer = normalizer_grad && !shared_normalizer;
+            if input_grad || direct_transition || (direct_normalizer && !reverse) {
                 backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
                     circuit_address_type([&message, &emission, &transition, &transition_low, &normalizer_high, &normalizer_low,
                         &stats, &grad, &dx, &dt, &dn]),
                     message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
                     normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(),
                     grad.clone().into_tensor_arg(), dx.clone().into_tensor_arg(), dt.clone().into_tensor_arg(),
-                    dn.clone().into_tensor_arg(), reverse, input_grad, transition_grad, normalizer_grad && !reverse);
+                    dn.clone().into_tensor_arg(), reverse, input_grad, direct_transition, direct_normalizer && !reverse);
+            }
+            if transition_grad && shared_transition {
+                let transition_elements = message.shape()[0] * message.shape()[2] * message.shape()[2];
+                shared_transition_backward_kernel::launch(&client, dispatch(&client, transition_elements), CubeDim::new_1d(128),
+                    circuit_address_type([&message, &emission, &transition, &transition_low, &normalizer_high, &normalizer_low,
+                        &stats, &grad, &dt]),
+                    message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
+                    normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(),
+                    grad.clone().into_tensor_arg(), dt.clone().into_tensor_arg(), reverse);
+            }
+            if normalizer_grad && shared_normalizer {
+                let normalizer_elements = message.shape()[0] * message.shape()[2];
+                if transition_grad && shared_transition {
+                    normalizer_from_transition_kernel::launch(&client, dispatch(&client, normalizer_elements), CubeDim::new_1d(128),
+                        circuit_address_type([&dt, &dn]), dt.clone().into_tensor_arg(), dn.clone().into_tensor_arg());
+                } else {
+                    shared_normalizer_backward_kernel::launch(&client, dispatch(&client, normalizer_elements), CubeDim::new_1d(128),
+                        circuit_address_type([&message, &emission, &transition, &transition_low, &normalizer_high, &normalizer_low,
+                            &stats, &grad, &dn]),
+                        message.clone().into_tensor_arg(), emission.clone().into_tensor_arg(), transition.clone().into_tensor_arg(), transition_low.clone().into_tensor_arg(),
+                        normalizer_high.clone().into_tensor_arg(), normalizer_low.clone().into_tensor_arg(), stats.clone().into_tensor_arg(),
+                        grad.clone().into_tensor_arg(), dn.clone().into_tensor_arg(), reverse);
+                }
             }
             // Reverse messages reduce along a different axis. Their requested
             // transition VJP is already materialized; otherwise recompute the
             // adjoints without allocating an unrequested transition gradient.
-            if normalizer_grad && reverse {
-                if transition_grad {
+            if direct_normalizer && reverse {
+                if direct_transition {
                     normalizer_from_transition_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
                         circuit_address_type([&dt, &dn]),
                         dt.clone().into_tensor_arg(), dn.clone().into_tensor_arg());
@@ -350,8 +425,12 @@ pub(crate) fn message_step_split(message:LogValue<3>,emission:LogValue<3>,transi
     let [batch,queries,states]=message.dims();
     assert!(states>0);
     assert_eq!(emission.dims(),[batch,queries,states]);
-    assert_eq!(transition.dims(),[batch,queries,states,states]);
-    assert_eq!(normalizer.dims(),[batch,queries,states,1]);
+    let transition_queries=transition.dims()[1];
+    let normalizer_queries=normalizer.dims()[1];
+    assert!(transition_queries==1||transition_queries==queries);
+    assert!(normalizer_queries==1||normalizer_queries==queries);
+    assert_eq!(transition.dims(),[batch,transition_queries,states,states]);
+    assert_eq!(normalizer.dims(),[batch,normalizer_queries,states,1]);
     for value in [&message.high,&message.low,&emission.high,&emission.low] {assert_eq!(value.dtype(),DType::F32);}
     for value in [&transition.high,&transition.low,&normalizer.high,&normalizer.low] {assert_eq!(value.dtype(),DType::F32);}
     if batch*queries==0 {return message;}
@@ -381,7 +460,7 @@ pub(crate) fn message_step(message:Tensor<3>,emission:Tensor<3>,transition:Tenso
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use burn::prelude::Device;
     use burn::tensor::TensorData;
@@ -851,5 +930,80 @@ mod tests {
         let device = dre_core::gpu_device().autodiff();
         primitive_cases(&device);
         nonfinite_cases(&device);
+    }
+    /// Tiny CUDA admission hook used by the existing raw-alias smoke. The
+    /// reference is the unchanged unbroadcast operator plus Burn's expand VJP.
+    pub(crate) fn broadcast_query_vjp_case(device:&Device) {
+        let device=device.clone().autodiff();
+        let (owners,queries,states)=(2,3,3);
+        for (reverse,track_transition) in [(false,true),(true,true),(true,false)] {
+            let run=|broadcast:bool| {
+                let root=view3((0..owners*states).map(|i|-(i as f32)/7.0).collect(),
+                    [owners,1,states],1,&device).require_grad();
+                let message_low=view3((0..owners*queries*states).map(|i|(i%5) as f32/701.0).collect(),
+                    [owners,queries,states],1,&device).require_grad();
+                let leaf=view3((0..owners*queries*states).map(|i|((i*7%19) as f32-9.0)/11.0).collect(),
+                    [owners,queries,states],1,&device).require_grad();
+                let leaf_low=view3((0..owners*queries*states).map(|i|-((i%7) as f32)/907.0).collect(),
+                    [owners,queries,states],1,&device).require_grad();
+                let th=view4((0..owners*states*states).map(|i|((i*11%23) as f32-11.0)/13.0).collect(),
+                    [owners,1,states,states],1,&device);
+                let tl=view4((0..owners*states*states).map(|i|(i%11) as f32/991.0).collect(),
+                    [owners,1,states,states],1,&device);
+                let th=if track_transition{th.require_grad()}else{th};
+                let tl=if track_transition{tl.require_grad()}else{tl};
+                let nh=view3((0..owners*states).map(|i|0.2+i as f32/17.0).collect(),
+                    [owners,1,states],1,&device).unsqueeze_dim::<4>(3).require_grad();
+                let nl=view3((0..owners*states).map(|i|-((i%3) as f32)/883.0).collect(),
+                    [owners,1,states],1,&device).unsqueeze_dim::<4>(3).require_grad();
+                let transition=if broadcast{LogValue::new(th.clone(),tl.clone())}else{
+                    LogValue::new(th.clone().expand([owners,queries,states,states]),tl.clone().expand([owners,queries,states,states]))
+                };
+                let normalizer=if broadcast{LogValue::new(nh.clone(),nl.clone())}else{
+                    LogValue::new(nh.clone().expand([owners,queries,states,1]),nl.clone().expand([owners,queries,states,1]))
+                };
+                let output=message_step_split(LogValue::new(root.clone().expand([owners,queries,states]),message_low.clone()),
+                    LogValue::new(leaf.clone(),leaf_low.clone()),transition,normalizer,reverse).value();
+                let forward=host(&output);
+                let cotangent=view3((0..owners*queries*states).map(|i|(1+(i*5%13)) as f32/17.0).collect(),
+                    [owners,queries,states],1,&device);
+                let gradients=(output*cotangent).sum().backward();
+                let root_gradient=root.grad(&gradients).expect("shared root VJP");
+                let nh_gradient=nh.grad(&gradients).expect("shared normalizer high VJP");
+                let nl_gradient=nl.grad(&gradients).expect("shared normalizer low VJP");
+                assert_eq!(root_gradient.dims(),[owners,1,states]);
+                assert_eq!(nh_gradient.dims(),[owners,1,states,1]);
+                assert_eq!(nl_gradient.dims(),[owners,1,states,1]);
+                let mut result=vec![
+                    ("root",host(&root_gradient)),
+                    ("message residual",host(&message_low.grad(&gradients).expect("message residual VJP"))),
+                    ("leaf",host(&leaf.grad(&gradients).expect("leaf VJP"))),
+                    ("leaf residual",host(&leaf_low.grad(&gradients).expect("leaf residual VJP"))),
+                    ("normalizer high",host(&nh_gradient)),
+                    ("normalizer low",host(&nl_gradient)),
+                ];
+                if track_transition {
+                    for (name,value) in [("transition high",th),("transition low",tl)] {
+                        let gradient=value.grad(&gradients).expect("shared transition VJP");
+                        assert_eq!(gradient.dims(),[owners,1,states,states]);
+                        result.push((name,host(&gradient)));
+                    }
+                }
+                (forward,result)
+            };
+            let (actual,actual_gradients)=run(true);
+            let (expected,expected_gradients)=run(false);
+            close(&actual,&expected);
+            for ((name,actual),(expected_name,expected)) in actual_gradients.iter().zip(expected_gradients.iter()) {
+                assert_eq!(name,expected_name);
+                assert_eq!(actual.len(),expected.len(),"{name} gradient shape");
+                assert!(actual.iter().any(|value|value.abs()>1e-12),"{name} gradient must be exercised");
+                for (index,(&a,&e)) in actual.iter().zip(expected.iter()).enumerate() {
+                    assert!(a.is_finite()&&(a-e).abs()<=8e-5*(1.0+e.abs()),
+                        "broadcast reverse={reverse}, tracked_transition={track_transition}, {name}[{index}]: {a} != {e}");
+                }
+            }
+        }
+        println!("gpu_circuit_shared_query_transition_root_leaf_vjp_ok");
     }
 }

@@ -24,7 +24,7 @@ pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
     }).collect::<Vec<_>>(),
         "joint_nll_semantics":"positive joint plus explicitly weighted conditional EMPTY event; each document divided by max(1,positive gold count) and all logical documents; each round weighted 1/10",
         "feedback_fields":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
-        "recurrence":"ten actual rounds; detached continuous own-draw evidence; alternating half-document training relation evidence after round one"})
+        "recurrence":"ten actual GPU sampled-pool rounds; detached softmax-weighted complete-tuple feedback; own-circuit proposal and marginal evidence; alternating half-document training relation evidence after round one"})
 }
 
 pub(crate) struct JointObjective {

@@ -9,6 +9,7 @@ pub mod duplicate_fact;
 pub mod factor_constraints;
 pub mod graph;
 mod graph_attention;
+pub mod gpu_sampling;
 pub mod joint_circuit;
 pub mod learned_output;
 pub mod plan;

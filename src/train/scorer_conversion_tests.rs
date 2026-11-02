@@ -33,9 +33,16 @@ fn fixture(root:&Path)->std::path::PathBuf {
     save_production_bundle(root,"latest",&model,&config,&tokenizer,&optimizer,&state).unwrap();
     let source=root.join("latest");let mut manifest=verified_closed_bundle(&source).unwrap();
     let tensors=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
-    Writer::new(tensors.into_iter().filter(|tensor|!SCORE_NAMES.contains(&tensor.name.as_str())).collect()).write_to_file(source.join(WEIGHTS_FILE)).unwrap();
+    let tensors=tensors.into_iter().filter(|tensor|!SCORE_NAMES.contains(&tensor.name.as_str())).map(|tensor|{
+        if tensor.name!="denoiser.tuple_input.weight" {return tensor;}
+        let hidden=config.denoiser.hidden;let bytes=tensor.to_bytes().unwrap();
+        PackedTensor::new(tensor.name.clone(),tensor.dtype,burn::tensor::Shape::new([5*hidden+8,hidden]),tensor.param_id,
+            burn::tensor::Bytes::from_elems(bytes[..bytes.len()-4*hidden].to_vec()))
+    }).collect();
+    Writer::new(tensors).write_to_file(source.join(WEIGHTS_FILE)).unwrap();
     std::fs::write(source.join(CONFIG_FILE),serde_json::to_vec_pretty(&historical_config(&config)).unwrap()).unwrap();
     manifest.ablation_switches.insert("learned_output_policy".into(),SOURCE_OUTPUT_POLICY.into());
+    manifest.ablation_switches.insert("feedback_policy".into(),super::super::gpu_pool_conversion::SOURCE_FEEDBACK_POLICY.into());
     manifest.ablation_switches.remove("candidate_selection_policy");manifest.ablation_switches.insert("terminal_decision_policy".into(),SOURCE_SELECTION_POLICY.into());
     for entry in &mut manifest.files {entry.sha256=checksum(&source.join(&entry.file)).unwrap();}write_manifest(&source,&manifest);source
 }
@@ -54,7 +61,14 @@ fn scorer_migration_preserves_every_old_identity_optimizer_rng_and_unfrozen_enco
     let before=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
     let after=loaded.model.collect(None,None,false);assert_eq!(after.len(),before.len()+2);
     let old_ids:BTreeSet<_>=before.iter().map(|tensor|tensor.param_id.unwrap()).collect();
-    for old in &before {let new=after.iter().find(|tensor|tensor.name==old.name).unwrap();assert_eq!(old.param_id,new.param_id);assert_eq!(old.shape,new.shape);assert_eq!(old.dtype,new.dtype);assert_eq!(old.to_bytes().unwrap(),new.to_bytes().unwrap());}
+    for old in &before {
+        let new=after.iter().find(|tensor|tensor.name==old.name).unwrap();assert_eq!(old.param_id,new.param_id);assert_eq!(old.dtype,new.dtype);
+        if old.name=="denoiser.tuple_input.weight" {
+            assert_eq!(new.shape[0],old.shape[0]+1);assert_eq!(new.shape[1],old.shape[1]);
+            let old_bytes=old.to_bytes().unwrap();let new_bytes=new.to_bytes().unwrap();
+            assert_eq!(old_bytes[..],new_bytes[..old_bytes.len()]);assert!(new_bytes[old_bytes.len()..].iter().all(|&byte|byte==0));
+        } else {assert_eq!(old.shape,new.shape);assert_eq!(old.to_bytes().unwrap(),new.to_bytes().unwrap());}
+    }
     let moments=Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap();
     for name in SCORE_NAMES {let score=after.iter().find(|tensor|tensor.name==name).unwrap();assert!(!old_ids.contains(&score.param_id.unwrap()));assert!(!moments.metadata().contains_key(&score.param_id.unwrap().to_string()));assert!(score.to_bytes().unwrap().iter().all(|&byte|byte==0));}
     let resumed=read_resume(&target).unwrap();assert_eq!(resumed.rng_seed,u64::MAX-123);assert_eq!(resumed.consumed_tokens,9_007_199_254_740_997);

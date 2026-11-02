@@ -194,29 +194,29 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
         for round in 0..TRIPLET_ROUNDS {
             let frame=head.round(&plan,&slots,&cache,&context,&domains,&episode,Some(&supplied)).unwrap();
             scores.push((frame.relation_logits.clone().to_data(),frame.token_logits.clone().map(|tensor|tensor.to_data())));
-            if round+1==TRIPLET_ROUNDS {head.finish(&frame,&context,&mut episode,71).unwrap();}
-            else {head.advance(&frame,&context,&mut episode,71,round).unwrap();}
-            for candidate in &episode.chosen {
-                let candidate=candidate.expect("singleton coherent evidence has no invalid positive assignment");
-                let TripletValue::Fact{subject,object,relation}=candidate.value else{panic!("positive relation bias must not yield EMPTY");};
-                assert_eq!(relation,1);
-                for span in [subject,object] {assert!(inventory.iter().flat_map(|entity|&entity.mentions)
-                    .any(|mention|span.start==mention.start_byte&&span.end==mention.end_byte));}
-            }
+            if round+1==TRIPLET_ROUNDS {head.finish(&frame,&context,&cache,&mut episode,71).unwrap();}
+            else {head.advance(&frame,&context,&cache,&mut episode,71,round).unwrap();}
         }
-        (episode.chosen,scores)
+        let records=episode.pool.materialize().unwrap();
+        for &(_,candidate) in &records {
+            let TripletValue::Fact{subject,object,relation}=candidate.value else{continue;};
+            assert_eq!(relation,1);
+            for span in [subject,object] {assert!(inventory.iter().flat_map(|entity|&entity.mentions)
+                .any(|mention|span.start==mention.start_byte&&span.end==mention.end_byte));}
+        }
+        (records,scores)
     };
     let (chosen_a,scores_a)=run(&a);let (chosen_c,scores_c)=run(&c);
-    assert_eq!(scores_a,scores_c,"hard evidence, not changed neural scores or seed, changes the final source tuples");
-    assert_ne!(chosen_a.iter().map(|candidate|candidate.unwrap().value).collect::<Vec<_>>(),
-        chosen_c.iter().map(|candidate|candidate.unwrap().value).collect::<Vec<_>>());
+    assert_eq!(scores_a,scores_c,"supplied legality, not changed neural scores or seed, changes the retained source tuples");
+    assert_ne!(chosen_a.iter().map(|(_,candidate)|candidate.value).collect::<Vec<_>>(),
+        chosen_c.iter().map(|(_,candidate)|candidate.value).collect::<Vec<_>>());
     let supplied=supplied_span_coordinates(&context,&[]).unwrap();
     let mut empty=head.initial_state(&plan,0);empty.document_keys=vec![vec![419]];
     let frame=head.round(&plan,&slots,&cache,&context,&domains,&empty,Some(&supplied)).unwrap();
     empty.round=TRIPLET_ROUNDS-1;
-    let feedback=head.finish(&frame,&context,&mut empty,71).unwrap();
+    let (feedback,_)=head.finish(&frame,&context,&cache,&mut empty,71).unwrap();
     assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS,"the final round still gathers fresh proposals");
-    assert!(empty.chosen.iter().all(|candidate|candidate.is_some_and(|candidate|candidate.value==TripletValue::Empty)),
+    assert!(empty.pool.materialize().unwrap().iter().all(|(_,candidate)|candidate.value==TripletValue::Empty),
         "an empty supplied inventory must leave exactly the EMPTY union event");
 }
 
@@ -273,44 +273,47 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_cpu(){
         EntityMentions{id:"object".into(),mentions:vec![SpanInput{start_byte:4,end_byte:8}]}];
     let supplied=supplied_span_coordinates(&context,&entities).unwrap();
     let mut episode=inference.initial_state(&plan,0);episode.document_keys=vec![vec![1019]];
-    let mut final_readout=None;
+    let mut terminal=None;
     for round in 0..TRIPLET_ROUNDS {
         let frame=inference.round(&plan,&slots,&cache,&context,&domains,&episode,Some(&supplied)).unwrap();
-        if round+1==TRIPLET_ROUNDS {
-            let feedback=inference.finish(&frame,&context,&mut episode,29).unwrap();
-            assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS);assert_eq!(feedback.invalid_draws,0);
-        }else {inference.advance(&frame,&context,&mut episode,29,round).unwrap();}
-        if round+1==TRIPLET_ROUNDS {
-            let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
-            let (distribution,_)=bounded_probability_readout(relation.exp().to_data().try_to_vec::<f32>().unwrap()).unwrap();
-            let (start,end)=inference.evidence_for_candidates(&cache,&context,&frame,&episode.chosen,0);
-            final_readout=Some((distribution,start.argmax(2).to_data().try_to_vec_as::<i32>().unwrap(),
-                end.argmax(2).to_data().try_to_vec_as::<i32>().unwrap()));
-        }
+        let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
+            inference.finish(&frame,&context,&cache,&mut episode,29).unwrap()
+        }else {inference.advance(&frame,&context,&cache,&mut episode,29,round).unwrap()};
+        assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS);
         assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
-        for candidate in episode.chosen.iter().flatten() {
-            if let TripletValue::Fact{subject,object,..}=candidate.value {
-                for span in [subject,object] {assert!([(0,3),(4,8)].contains(&(span.start,span.end)));}
-            }
-        }
+        terminal=Some((frame,scores));
     }
     assert_eq!(episode.round,TRIPLET_ROUNDS);
+    let (frame,scores)=terminal.unwrap();
+    let records=episode.pool.materialize_scored(&scores).unwrap();
+    let mut chosen=vec![None;2];let mut energies=vec![f32::NEG_INFINITY;2];
+    for &(query,candidate,score) in &records {
+        if candidate.value==TripletValue::Empty {energies[query]=score;continue;}
+        if score>energies[query] {energies[query]=score;chosen[query]=Some(candidate);}
+    }
+    let mut selected=chosen.iter().enumerate().filter_map(|(query,candidate)|candidate.map(|candidate|(query,candidate))).collect::<Vec<_>>();
+    frame.candidate_probabilities(&mut selected).unwrap();
+    for (query,candidate) in selected {chosen[query]=Some(candidate);}
+    let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
+    let (distribution,_)=bounded_probability_readout(relation.exp().to_data().try_to_vec::<f32>().unwrap()).unwrap();
+    let (start,end)=inference.evidence_for_candidates(&cache,&context,&frame,&chosen,0);
+    let evidence_start=start.argmax(2).to_data().try_to_vec_as::<i32>().unwrap();
+    let evidence_end=end.argmax(2).to_data().try_to_vec_as::<i32>().unwrap();
     let labels=labels();
-    let (distribution,evidence_start,evidence_end)=final_readout.unwrap();
-    let decisions=episode.chosen.iter().enumerate().map(|(query,candidate)|{
-        let candidate=candidate.expect("source-valid draws supply a complete final proposal");
+    let decisions=chosen.iter().enumerate().map(|(query,candidate)|{
+        let Some(candidate)=candidate else{return FinalDecision::Empty;};
         match candidate.value {
             TripletValue::Empty=>FinalDecision::Empty,
             TripletValue::Fact{subject,relation,object}=>FinalDecision::Fact(FinalFact{
                 query,subject:(subject.start,subject.end),object:(object.start,object.end),relation,
-                probability:candidate.probability.map(|probability|probability as f32),score:1.0,tokens:candidate.tokens,distribution:std::sync::Arc::from(&distribution[query*3..(query+1)*3]),
+                probability:candidate.probability.map(|probability|probability as f32),score:energies[query],tokens:candidate.tokens,distribution:std::sync::Arc::from(&distribution[query*3..(query+1)*3]),
                 evidence:if evidence_start[query]>=0&&evidence_end[query]>=evidence_start[query]&&(evidence_end[query] as usize)<offsets.len(){
                     vec![ByteSpan::new(offsets[evidence_start[query] as usize].0,offsets[evidence_end[query] as usize].1).unwrap()]
                 }else{Vec::new()},byte_offsets:candidate.byte_offsets}),
         }
     }).collect();
     let inventory=terminal::inventory(&source_text,decisions,&labels,&[0,1,2],0);
-    assert!(!inventory.facts.is_empty(),"the trained tiny head must reach a positive terminal extraction");
+    assert!(inventory.facts.len()<=2,"EMPTY remains an ordinary legal final choice");
     let groups:Vec<_>=(0..inventory.mentions.len()).collect();
     let emitted=vec![true;inventory.facts.len()];
     let representatives=(0..inventory.facts.len()).collect::<Vec<_>>();

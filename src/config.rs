@@ -7,12 +7,13 @@ use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
 pub const TRIPLET_MODEL:&str="multilingual_whole_triplet_diffusion_z16_v1";
-pub const LEARNED_OUTPUT_POLICY:&str="whole_triplet_ten_round_shared_candidate_mlp_v2";
+pub const LEARNED_OUTPUT_POLICY:&str="whole_triplet_ten_round_gpu_sampled_pool_softfeedback_v3";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 pub const JOINT_WEIGHTING_POLICY:&str="document_positive_joint_empty_conditional_complement_ten_rounds_v2";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_round_logical_slot_sample_channel_v1";
-pub const CANDIDATE_SELECTION_POLICY:&str="shared_mlp_triplet_candidate_projection_v1";
+pub const CANDIDATE_SELECTION_POLICY:&str="gpu_retained_tuple_pool_shared_mlp_v2";
+pub const FEEDBACK_POLICY:&str="gpu_softmax_complete_tuple_mixture_v2";
 /// Fixed execution policy, not a runtime window-size option.
 pub const LOCAL_ATTENTION_POLICY:&str="all_local_attention_fixed_radius24_v1";
 
@@ -114,7 +115,7 @@ impl RelationExtractorConfig {
     pub(crate) fn from_bundle_value(value:serde_json::Value)->Result<Self,String> {
         if value.get("model").and_then(serde_json::Value::as_str)!=Some(TRIPLET_MODEL)
             ||value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires the shared whole-triplet scorer; pre-scorer triplet bundles require migrate_triplet_scorer into a new directory, historical heads require explicit tensor import".into());
+            return Err("native loading requires the GPU sampled-pool soft-feedback identity; shared-scorer bundles require migrate_triplet_gpu_pool into a new directory; older bundles require their explicit migration or tensor import".into());
         }
         if value.get("local_attention_radius").and_then(serde_json::Value::as_u64)!=Some(dre_attention::LOCAL_ATTENTION_RADIUS as u64) {
             return Err("native loading requires explicit fixed radius24 identity; radius128 triplet bundles require migrate_triplet_radius24 into a new directory".into());

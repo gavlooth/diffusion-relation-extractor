@@ -272,7 +272,7 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     let imported = super::super::triplet_import::import_v10(&source, &mut model, &config.train.optimizer, &scratch.0).unwrap();
     assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::TransferredExactly).count(), 628);
     assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::Dropped).count(), 91);
-    assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::NewlyInitialized).count(), 28);
+    assert_eq!(imported.manifest.tensors.iter().filter(|tensor| tensor.disposition == super::super::triplet_import::TensorDisposition::NewlyInitialized).count(), 42);
     // Independently read the ORIGINAL source encoder, not model.encoder.clone().
     let mut tensors = BurnpackReader::from_file_exact(source.join("model.bpk")).unwrap().into_tensors().unwrap();
     tensors.retain(|tensor| tensor.name.starts_with("encoder.")); assert!(!tensors.is_empty());
@@ -322,13 +322,14 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     let relation_marginal_error = compare("imported relation marginal", relation.slice([0..1,0..old_queries]), old_relation, 2e-4);
     let pointer_errors: Vec<_> = (0..4).map(|field| compare("imported pointer logits", current.token_logits[field].clone().slice([0..1,0..old_queries]), reference.tokens[field].clone(), 1e-4)).collect();
     let pointer_marginal_errors: Vec<_> = (0..4).map(|field| compare("imported pointer marginals", endpoints[field].clone().slice([0..1,0..old_queries]), old_endpoints[field].clone(), 2e-4)).collect();
-    let first_feedback = model.denoiser.advance(&current, &context, &mut episode, config.train.sampling_seed, 0)
+    let (first_feedback, _) = model.denoiser.advance(&current, &context, &cache, &mut episode, config.train.sampling_seed, 0)
         .expect("real imported checkpoint must complete initial advance");
     assert_eq!(first_feedback.total_draws, new_queries * dre_relations::triplet_head::TRIPLET_DRAWS);
-    assert!(first_feedback.invalid_draws < first_feedback.total_draws);
+    let first_invalid=first_feedback.invalid_draws.clone().to_data().try_to_vec_as::<i64>().unwrap()[0] as usize;
+    assert!(first_invalid < first_feedback.total_draws);
     assert_eq!(episode.round, 1);
-    assert!(episode.chosen.iter().flatten().all(|candidate|
-        candidate.probability.is_some_and(|probability|probability.is_finite() && (0.0..=1.0).contains(&probability))));
+    assert!(episode.previous_tuple.as_ref().expect("GPU complete-tuple mixture").to_data()
+        .try_to_vec_as::<f32>().unwrap().iter().all(|value|value.is_finite()));
     let feedback_round = model.denoiser.round(&new_plan, &slots, &cache, &context, &domains, &episode, None)
         .expect("real imported checkpoint must consume full continuous feedback");
     assert!(feedback_round.hidden.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|value| value.is_finite()));
@@ -337,16 +338,17 @@ fn real_v10_checkpoint_import_preserves_encoder_and_initial_source_call_cuda() {
     let feedback_relation_error = normalized_log_marginals("feedback relation", feedback_relation);
     let feedback_endpoint_errors: Vec<_> = feedback_endpoints.into_iter()
         .map(|logs| normalized_log_marginals("feedback endpoint", logs)).collect();
-    let second_feedback = model.denoiser.advance(&feedback_round, &context, &mut episode, config.train.sampling_seed, 1)
+    let (second_feedback, _) = model.denoiser.advance(&feedback_round, &context, &cache, &mut episode, config.train.sampling_seed, 1)
         .expect("real imported checkpoint must score and save feedback-round events");
     assert_eq!(second_feedback.total_draws, new_queries * dre_relations::triplet_head::TRIPLET_DRAWS);
-    assert!(second_feedback.invalid_draws < second_feedback.total_draws);
+    let second_invalid=second_feedback.invalid_draws.clone().to_data().try_to_vec_as::<i64>().unwrap()[0] as usize;
+    assert!(second_invalid < second_feedback.total_draws);
     assert_eq!(episode.round, 2);
     eprintln!("{}", serde_json::json!({"kind":"real_v10_initial_parity","source":source,"source_step":imported.manifest.source_optimizer_steps,
         "tokens":tokens,"old_queries":old_queries,"new_queries":new_queries,"encoder_h_early_error":early_error,"encoder_h_final_error":final_error,
         "hidden_error":hidden_error,"relation_logit_error":relation_error,"relation_marginal_error":relation_marginal_error,
         "pointer_logit_errors":pointer_errors,"pointer_marginal_errors":pointer_marginal_errors,"precision":config.denoiser.precision,
         "feedback_rounds_completed":episode.round,"advance_draws":[first_feedback.total_draws,second_feedback.total_draws],
-        "invalid_draws":[first_feedback.invalid_draws,second_feedback.invalid_draws],
+        "invalid_draws":[first_invalid,second_invalid],
         "feedback_relation_normalization_error":feedback_relation_error,"feedback_endpoint_normalization_errors":feedback_endpoint_errors}));
 }

@@ -58,7 +58,7 @@ fn metrics(counts:&Counts)->Value {
     let values=counts.metrics();
     json!({"precision":values[3],"recall":values[4],"f1":values[5]})
 }
-type ValidationDocument=(Counts,String,f64,Vec<[u64;3]>,super::slot_diagnostics::SelectedCandidateDiagnostics,crate::extract::RefinementDiagnostics);
+type ValidationDocument=(Counts,String,f64,Vec<super::modes::RoundCounts>,super::slot_diagnostics::SelectedCandidateDiagnostics,crate::extract::RefinementDiagnostics);
 fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize)->Result<Value,String> {
     let started=Instant::now();
     let provided=mode==ExtractionMode::ProvidedEntities;
@@ -135,7 +135,7 @@ fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,p
         "selected_posterior_policy_sha256":policy,
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
-        "semantics":"whole_triplet_diffusion_ten_rounds; intermediate_own_history_sampling; shared_mlp_candidate_scores_with_empty_and_document_constraint_selection; exact_positive_raw_mode_is_proposal_only; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
+        "semantics":"whole_triplet_diffusion_ten_gpu_rounds; sampled_complete_tuple_pool; shared_mlp_with_own_raw_event_log_probability; soft_complete_tuple_feedback; final_only_inventory_and_document_constraint_selection; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
     let mut modes=Map::new();
     modes.insert(selected.into(),primary);
     report["modes"]=Value::Object(modes);
@@ -146,21 +146,18 @@ fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,p
 mod tests {
     use super::*;
     use super::super::modes::document_map;
-    fn round_document(counts:Counts,rounds:Vec<[u64;3]>)->ValidationDocument{
+    fn round_document(counts:Counts,rounds:Vec<super::super::modes::RoundCounts>)->ValidationDocument{
         (counts,"s/en/validation".into(),0.0,rounds,Default::default(),Default::default())
     }
     #[test]
-    fn validation_rounds_carry_six_calls_through_ten_independent_of_document_order(){
+    fn validation_rounds_preserve_sparse_actual_materialization_rounds(){
         let long=round_document(Counts{tp:8,fp:2,fn_:2,..Default::default()},
-            (1..=10).map(|round|[round,0,10-round]).collect());
+            vec![(6,[4,0,6]),(10,[8,2,2])]);
         let short=round_document(Counts{tp:3,fp:4,fn_:3,..Default::default()},
-            (1..=6).map(|round|[round,2,6-round]).collect());
+            vec![(10,[3,4,3])]);
         let report=aggregate_mode(vec![long.clone(),short.clone()],"policy".into(),1,Instant::now());
-        let expected:Vec<_>=(1..=10).map(|round|{
-            let short_round=round.min(6);
-            [round+short_round,2,16-round-short_round]
-        }).collect();
-        assert_eq!(report["per_round"],super::super::modes::round_curve(&expected));
+        assert_eq!(report["per_round"],super::super::modes::round_curve(&[(10,[11,6,5])]));
+        assert_eq!(report["per_round"][0]["round"],10);
         let reversed=aggregate_mode(vec![short,long],"policy".into(),1,Instant::now());
         assert_eq!(report["per_round"],reversed["per_round"]);
         assert_eq!(report["counts"],json!([11,6,5]),"primary final scoring is not replaced by terminal readouts");
@@ -169,9 +166,9 @@ mod tests {
     #[test]
     fn validation_rounds_include_round_free_final_counts_but_keep_round_free_cohorts_empty(){
         let stopped=round_document(Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
-        let live=round_document(Counts{tp:1,fn_:1,..Default::default()},vec![[0,1,2],[1,0,1]]);
+        let live=round_document(Counts{tp:1,fn_:1,..Default::default()},vec![(10,[1,0,1])]);
         let report=aggregate_mode(vec![stopped.clone(),live.clone()],"policy".into(),1,Instant::now());
-        assert_eq!(report["per_round"],super::super::modes::round_curve(&[[2,2,7],[3,1,6]]));
+        assert_eq!(report["per_round"],super::super::modes::round_curve(&[(10,[3,1,6])]));
         let reversed=aggregate_mode(vec![live,stopped.clone()],"policy".into(),1,Instant::now());
         assert_eq!(report["per_round"],reversed["per_round"]);
         assert_eq!(report["counts"],json!([3,1,6]));

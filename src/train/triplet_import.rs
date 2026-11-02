@@ -142,7 +142,7 @@ fn verify_source_inventory(source: &[PackedTensor]) -> Result<(), BundleError> {
 fn fresh_parameters(hidden: usize, states: usize, relations: usize) -> BTreeMap<String, (Vec<usize>, bool)> {
     let mut fields = BTreeMap::new();
     for (field, input, output, zero) in [
-        ("tuple_input", 5 * hidden + 8, hidden, false),
+        ("tuple_input", 5 * hidden + 9, hidden, false),
         ("tuple_output", hidden, hidden, true),
         ("evidence_output", hidden, hidden, true),
         ("scoring_output", hidden, 1, true),

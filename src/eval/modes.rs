@@ -56,13 +56,16 @@ impl Counts {
 }
 fn ratio(n:u64,d:u64)->f64 { if d==0 {0.0} else {n as f64/d as f64} }
 
+/// Counts retain their actual materialization round, never a vector-position label.
+pub type RoundCounts = (usize, [u64; 3]);
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DocumentScore {
     pub id: String, pub source: String, pub language: String, pub record_sha256: String,
     pub counts: Counts, pub seconds: f64,
     pub boundary_variants: BTreeMap<String,Counts>,
     pub missed_spans: Vec<Value>,
-    pub round_counts:Vec<[u64;3]>,
+    pub round_counts:Vec<RoundCounts>,
     pub refinement:crate::extract::RefinementDiagnostics,
     #[serde(default)]
     pub(super) proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics,
@@ -218,7 +221,7 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
 
 
 /// Validation-only exact per-fact scoring; learned groups never lend an endpoint identity.
-pub(super) fn round_counts(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->Vec<[u64;3]>{
+pub(super) fn round_counts(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->Vec<RoundCounts>{
     let nr=config.no_relation_label();
     let gold:HashSet<_>=example.gold.iter().filter(|g|g.label!=nr).map(|g|(g.subject,g.object,g.label)).collect();
     let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
@@ -236,31 +239,30 @@ pub(super) fn round_counts(example:&ProductionExample,extraction:&Extraction,con
                 }
             }}
         }
-        [predicted.intersection(&gold).count() as u64,predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64]
+        (round.round,[predicted.intersection(&gold).count() as u64,predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64])
     }).collect()
 }
-/// Cohort curves use only executed rounds, carrying each stopped document's last readout.
-/// Documents without readouts contribute their final native counts, even before the first
-/// document with rounds; an entirely round-free cohort still has no curve.
+/// Aggregate only actual shared readout rounds. No prior winner is carried
+/// forward and a final-only inventory is never mislabeled as round one.
+/// Round-free diagnostics may contribute native final counts at round ten only.
 pub(super) fn aggregate_round_counts<'a>(
-    documents:impl Iterator<Item=(&'a [[u64;3]],&'a Counts)>+Clone,
-)->Vec<[u64;3]>{
-    let horizon=documents.clone().map(|(rounds,_)|rounds.len()).max().unwrap_or(0);
-    if horizon==0{return Vec::new();}
-    let mut totals=vec![[0;3];horizon];
-    for (rounds,counts) in documents{
-        let terminal=rounds.last().copied().unwrap_or([counts.tp,counts.fp,counts.fn_]);
-        for (total,round) in totals.iter_mut().zip(rounds){
-            for field in 0..3{total[field]+=round[field];}
+    documents:impl Iterator<Item=(&'a [RoundCounts],&'a Counts)>+Clone,
+)->Vec<RoundCounts>{
+    let documents=documents.collect::<Vec<_>>();
+    let rounds=documents.iter().flat_map(|(rounds,_)|rounds.iter().map(|(round,_)|*round)).collect::<BTreeSet<_>>();
+    rounds.into_iter().filter_map(|round|{
+        let mut total=[0;3];
+        for &(readouts,counts) in &documents {
+            let observed=readouts.iter().find(|(observed,_)|*observed==round).map(|(_,counts)|*counts)
+                .or_else(||(readouts.is_empty()&&round==dre_relations::triplet_head::TRIPLET_ROUNDS)
+                    .then_some([counts.tp,counts.fp,counts.fn_]))?;
+            for field in 0..3 {total[field]+=observed[field];}
         }
-        for total in &mut totals[rounds.len()..]{
-            for field in 0..3{total[field]+=terminal[field];}
-        }
-    }
-    totals
+        Some((round,total))
+    }).collect()
 }
-pub(super) fn round_curve(counts:&[[u64;3]])->Value{
-    json!(counts.iter().enumerate().map(|(index,&[tp,fp,fn_])|json!({"round":index+1,"tp":tp,"fp":fp,"fn":fn_,
+pub(super) fn round_curve(counts:&[RoundCounts])->Value{
+    json!(counts.iter().map(|&(round,[tp,fp,fn_])|json!({"round":round,"tp":tp,"fp":fp,"fn":fn_,
         "precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),"f1":ratio(2*tp,2*tp+fp+fn_)})).collect::<Vec<_>>())
 }
 
@@ -490,7 +492,7 @@ mod tests {
             emitted:true,fact_probability:0.9,duplicate_representative:None,hard_constraint_repair:false,
             raw_score:0.5,candidate_score:0.0,distribution:vec![0.1,0.8,0.1],byte_offsets:[0;4],
         }).collect();
-        let round=RoundReadout{round:1,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|RoundFact{
+        let round=RoundReadout{round:10,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|RoundFact{
             query,subject_span:Some(slot.subject_span),object_span:Some(slot.object_span),
             predicate_id:slot.predicate_id.clone(),emitted:true,
         }).collect()};
@@ -511,7 +513,7 @@ mod tests {
         assert_eq!([counts.tp,counts.fp,counts.fn_],expected);
         assert_eq!((counts.emitted_positive_slots,counts.unscored_positive_slots),(3,unscored));
         assert_eq!(extraction_counts(example,extraction,config),expected);
-        assert_eq!(round_counts(example,extraction,config),vec![expected]);
+        assert_eq!(round_counts(example,extraction,config),vec![(10,expected)]);
         let mut provided=extraction.clone();provided.mode=ExtractionMode::ProvidedEntities;
         assert_eq!(extraction_counts(example,&provided,config),expected);
         let (variants,_)=super::super::boundaries::diagnostics(example,extraction,config);
@@ -531,7 +533,7 @@ mod tests {
             extraction.slots[0].emitted=false;extraction.round_readouts[0].facts[0].emitted=false;
             let expected=[0,0,u64::from(votes>=2)];
             assert_eq!(extraction_counts(&example,&extraction,&config),expected);
-            assert_eq!(round_counts(&example,&extraction,&config),vec![expected]);
+            assert_eq!(round_counts(&example,&extraction,&config),vec![(10,expected)]);
         }
     }
 
@@ -547,23 +549,20 @@ mod tests {
         assert_rated_scores(&example,&extraction,&config,[0,2,0],1);
     }
 
-    fn round_document(id:&str,counts:Counts,round_counts:Vec<[u64;3]>)->DocumentScore{
+    fn round_document(id:&str,counts:Counts,round_counts:Vec<RoundCounts>)->DocumentScore{
         DocumentScore{id:id.into(),source:"s".into(),language:"en".into(),record_sha256:id.into(),
             counts,seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts,
             refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default()}
     }
     #[test]
-    fn aggregate_rounds_carry_six_calls_through_ten_independent_of_document_order(){
+    fn aggregate_rounds_preserve_sparse_actual_materialization_rounds(){
         let long=round_document("long",Counts{tp:8,fp:2,fn_:2,..Default::default()},
-            (1..=10).map(|round|[round,0,10-round]).collect());
+            vec![(6,[4,0,6]),(10,[8,2,2])]);
         let short=round_document("short",Counts{tp:3,fp:4,fn_:3,..Default::default()},
-            (1..=6).map(|round|[round,2,6-round]).collect());
+            vec![(10,[3,4,3])]);
         let report=aggregate(&[&long,&short],0,17,None);
-        let expected:Vec<_>=(1..=10).map(|round|{
-            let short_round=round.min(6);
-            [round+short_round,2,16-round-short_round]
-        }).collect();
-        assert_eq!(report["per_round"],round_curve(&expected));
+        assert_eq!(report["per_round"],round_curve(&[(10,[11,6,5])]));
+        assert_eq!(report["per_round"][0]["round"],10);
         assert_eq!(report["per_round"],aggregate(&[&short,&long],0,17,None)["per_round"]);
         assert_eq!(report["counts"]["tp"],11);assert_eq!(report["counts"]["fp"],6);
         assert_eq!(report["counts"]["fn_"],5,"primary final scoring is not replaced by terminal readouts");
@@ -571,9 +570,9 @@ mod tests {
     #[test]
     fn aggregate_rounds_include_round_free_final_counts_but_keep_round_free_cohorts_empty(){
         let stopped=round_document("stopped",Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
-        let live=round_document("live",Counts{tp:1,fn_:1,..Default::default()},vec![[0,1,2],[1,0,1]]);
+        let live=round_document("live",Counts{tp:1,fn_:1,..Default::default()},vec![(10,[1,0,1])]);
         let report=aggregate(&[&stopped,&live],0,17,None);
-        assert_eq!(report["per_round"],round_curve(&[[2,2,7],[3,1,6]]));
+        assert_eq!(report["per_round"],round_curve(&[(10,[3,1,6])]));
         assert_eq!(report["per_round"],aggregate(&[&live,&stopped],0,17,None)["per_round"]);
         assert_eq!(report["counts"]["fn_"],6);
         assert_eq!(aggregate(&[&stopped],0,17,None)["per_round"],json!([]));
@@ -719,14 +718,14 @@ mod tests {
         assert_eq!(selected.selected_counts,[1,0,0],"marginal argmax cannot replace the selected tuple label");
         assert_eq!((selected.total_queries,selected.selected_candidates,selected.unscored_candidates),(4,1,0));
         assert_eq!(selected.fact_probabilities,vec![0.25],"probability diagnostics contain only the actual selected candidate");
-        extraction.round_readouts=(1..=10).map(|round|crate::extract::RoundReadout{round,
+        extraction.round_readouts=vec![crate::extract::RoundReadout{round:10,
             facts:extraction.slots.iter().map(|slot|crate::extract::RoundFact{query:0,subject_span:Some(slot.subject_span),
-                object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted}).collect(),mentions:Vec::new()}).collect();
-        assert_eq!(round_counts(&example,&extraction,&config),vec![[c.tp,c.fp,c.fn_];10],
-            "round metrics must use the same rated exact selected-span triples as the primary score");
+                object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted}).collect(),mentions:Vec::new()}];
+        assert_eq!(round_counts(&example,&extraction,&config),vec![(10,[c.tp,c.fp,c.fn_])],
+            "final round metrics use the same rated exact selected-span triples as the primary score");
         extraction.round_readouts[0].facts.iter_mut().for_each(|fact|fact.emitted=false);
-        assert_eq!(round_counts(&example,&extraction,&config)[0],[0,0,1]);
-        assert_eq!(round_curve(&[[1,0,1]])[0]["f1"],2.0/3.0);
+        assert_eq!(round_counts(&example,&extraction,&config)[0],(10,[0,0,1]));
+        assert_eq!(round_curve(&[(10,[1,0,1])])[0]["f1"],2.0/3.0);
         extraction.slots[0].emitted=false;extraction.slots.remove(1);
         let c=score(&example,&extraction,&config,false);
         assert_eq!((c.missing_span,c.wrong_boundary_or_no_answer,c.wrong_relation),(0,0,1));

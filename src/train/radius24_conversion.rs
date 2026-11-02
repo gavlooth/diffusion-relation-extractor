@@ -77,6 +77,8 @@ fn converted_value(mut value: Value) -> Result<Value, BundleError> {
 fn config_for_validation(value:Value)->Result<RelationExtractorConfig,BundleError>{
     if value["learned_output_policy"]==super::scorer_conversion::SOURCE_OUTPUT_POLICY {
         super::scorer_conversion::converted_config(value)
+    }else if value["learned_output_policy"]==super::gpu_pool_conversion::SOURCE_OUTPUT_POLICY {
+        super::gpu_pool_conversion::converted_config(value)
     }else{RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)}
 }
 #[cfg(test)]
@@ -107,7 +109,7 @@ impl Staging {
 fn validate_source_policies(original:&BundleManifest,config:&RelationExtractorConfig,output_policy:&str)->Result<(),BundleError> {
     if original.phase!=2||original.relation_prior!="uniform" {return Err(format("expected original phase2 triplet source"));}
     for (key,expected) in ablation_switches(config) {
-        let expected=if key=="learned_output_policy"{output_policy.to_owned()}else{expected};
+        let expected=historical_policy_value(&key,expected,output_policy);
         if matches!(key.as_str(),"local_attention_policy"|"local_attention_radius") {
             if original.ablation_switches.contains_key(&key){return Err(format("unexpected source fixed attention identity"));}
         } else if original.ablation_switches.get(&key)!=Some(&expected) {
@@ -118,6 +120,14 @@ fn validate_source_policies(original:&BundleManifest,config:&RelationExtractorCo
         return Err(format("unexpected source attention conversion or selection metadata"));
     }
     Ok(())
+}
+fn historical_policy_value(key:&str,expected:String,output_policy:&str)->String {
+    if key=="learned_output_policy" { return output_policy.to_owned(); }
+    if key=="feedback_policy" && matches!(output_policy,
+        super::scorer_conversion::SOURCE_OUTPUT_POLICY|super::gpu_pool_conversion::SOURCE_OUTPUT_POLICY) {
+        return super::gpu_pool_conversion::SOURCE_FEEDBACK_POLICY.to_owned();
+    }
+    expected
 }
 
 /// Destructive cutover boundaries require a closed, self-contained training bundle.
@@ -223,7 +233,7 @@ pub fn activate_radius24_bundle(converted:&Path, latest:&Path, backup:&Path)->Re
     let output_policy=value["learned_output_policy"].as_str().ok_or_else(||format("converted output policy must be declared"))?;
     let config=config_for_validation(value.clone())?;
     for (key,expected) in ablation_switches(&config) {
-        let expected=if key=="learned_output_policy"{output_policy.to_owned()}else{expected};
+        let expected=historical_policy_value(&key,expected,output_policy);
         if manifest.ablation_switches.get(&key)!=Some(&expected) { return Err(format("converted policy differs")); }
     }
     if !manifest.files.iter().any(|entry|entry.file==CONVERSION_FILE) {
@@ -289,7 +299,7 @@ pub fn restore_radius128_backup(backup:&Path,latest:&Path,preserve:&Path)->Resul
     let output_policy=value["learned_output_policy"].as_str().ok_or_else(||format("current output policy must be declared"))?;
     let config=config_for_validation(value.clone())?;
     for (key,expected) in ablation_switches(&config) {
-        let expected=if key=="learned_output_policy"{output_policy.to_owned()}else{expected};
+        let expected=historical_policy_value(&key,expected,output_policy);
         if current.ablation_switches.get(&key)!=Some(&expected){return Err(format("current rollback bundle is not fixed24"));}
     }
     let staging=Staging::new(parent)?;

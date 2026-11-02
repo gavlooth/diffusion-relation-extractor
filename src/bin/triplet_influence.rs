@@ -52,7 +52,7 @@ fn run(args:&[String])->Result<bool,String> {
     let mut final_round=None;
     for index in 0..TRIPLET_ROUNDS {
         let round=bundle.model.denoiser.round(&plan,&slots,&cache,&context,&domains,&state,None)?;
-        bundle.model.denoiser.advance(&round,&context,&mut state,bundle.config.train.sampling_seed,index)?;
+        bundle.model.denoiser.advance(&round,&context,&cache,&mut state,bundle.config.train.sampling_seed,index)?;
         final_round=Some(round);
     }
     let round=final_round.expect("ten actual calls");let frozen=round.circuit.detach();let ablation=frozen.zero_coupling();

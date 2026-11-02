@@ -1,5 +1,5 @@
 //! Explicit pre-scorer triplet -> shared-scorer preserved-copy migration. CPU only.
-//! Old tensor bytes/IDs and every optimizer/resume/tokenizer payload remain unchanged.
+//! Original IDs, tensor prefixes and clocks survive; the logP input/moment row is zero.
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use burn::module::ParamId;
@@ -14,7 +14,7 @@ use super::radius24_conversion::{Staging, verified_closed_bundle};
 use super::triplet_import::{headers, verify_adam};
 
 pub const CONVERSION_FILE: &str = "shared_scorer_conversion.json";
-pub const CONVERSION_FORMAT: &str = "dre-triplet-shared-scorer-conversion-1";
+pub const CONVERSION_FORMAT: &str = "dre-triplet-shared-scorer-logp-conversion-2";
 pub const SOURCE_OUTPUT_POLICY: &str = "whole_triplet_ten_round_continuous_m16_z16_v1";
 const SOURCE_SELECTION_POLICY: &str = "terminal_valid_positive_branch_then_raw_map_v1";
 const SCORE_NAMES: [&str; 2] = ["denoiser.scoring_output.weight", "denoiser.scoring_output.bias"];
@@ -35,10 +35,17 @@ pub(crate) fn converted_config(mut value: Value) -> Result<RelationExtractorConf
 }
 
 fn extend_tensors(mut source: Vec<PackedTensor>, target: Vec<dre_encoder::ParameterShape>) -> Result<(Vec<PackedTensor>, Value), BundleError> {
-    let before = headers(&source)?;
+    let mut before = headers(&source)?;
     let count=target.len();
     let expected:BTreeMap<_,_>=target.into_iter().map(|tensor|(tensor.path,tensor.shape)).collect();
     if expected.len()!=count{return Err(invalid("duplicate current schema tensor path"));}
+    if let Some(new_shape)=expected.get("denoiser.tuple_input.weight") {
+        if new_shape.len()!=2 || new_shape[0]!=5*new_shape[1]+9 {return Err(invalid("current tuple input lacks appended logP row"));}
+        let old_shape=vec![new_shape[0]-1,new_shape[1]];
+        let index=source.iter().position(|tensor|tensor.name=="denoiser.tuple_input.weight").ok_or_else(||invalid("source lacks tuple_input"))?;
+        source[index]=super::gpu_pool_conversion::append_zero_row(&source[index],&old_shape)?;
+        before=headers(&source)?;
+    }
     let source_ids: BTreeSet<_> = before.values().map(|(_,_,id)|*id).collect();
     if SCORE_NAMES.iter().any(|name|before.contains_key(*name)) || expected.len() != before.len()+2 {
         return Err(invalid("source must lack exactly the two new scorer tensors, with no dropped or extra tensors"));
@@ -85,7 +92,11 @@ pub fn migrate_triplet_scorer(source: &Path, target: &Path) -> Result<BundleMani
     let value:Value=serde_json::from_slice(&std::fs::read(&config_path).map_err(|e|io(&config_path,e))?).map_err(|e|io(&config_path,e))?;
     let config=converted_config(value)?;
     for (key,expected) in ablation_switches(&config) {
-        let expected=if key=="learned_output_policy" {SOURCE_OUTPUT_POLICY.to_owned()}else{expected};
+        let expected=match key.as_str() {
+            "learned_output_policy"=>SOURCE_OUTPUT_POLICY.to_owned(),
+            "feedback_policy"=>super::gpu_pool_conversion::SOURCE_FEEDBACK_POLICY.to_owned(),
+            _=>expected,
+        };
         if original.ablation_switches.get(&key)!=Some(&expected) { return Err(invalid(format!("source policy differs: {key}"))); }
     }
     load_bundle_tokenizer(source,&config,&original)?;
@@ -96,13 +107,25 @@ pub fn migrate_triplet_scorer(source: &Path, target: &Path) -> Result<BundleMani
     let before=headers(&tensors)?;
     let optimizer=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(invalid)?;
     let optimizer_metadata=optimizer.metadata().clone();let optimizer_scalars=optimizer.scalars().clone();
-    verify_adam(&optimizer_metadata,&optimizer_scalars,&optimizer.into_tensors().map_err(invalid)?,&before)?;
+    let mut optimizer_tensors=optimizer.into_tensors().map_err(invalid)?;
+    verify_adam(&optimizer_metadata,&optimizer_scalars,&optimizer_tensors,&before)?;
     // Reuse the architecture's lazy shape visitor, not collect()/val(), so the
     // large encoder/head weights are not materialized merely to inspect metadata.
     // Explicit ndarray initialization keeps even eager constructor constants on CPU.
     let model=config.init(&Device::ndarray()).map_err(invalid)?;
     let schema=dre_encoder::parameter_shapes(&model);drop(model);
     let (tensors,added)=extend_tensors(tensors,schema)?;
+    let mut expanded_moments=Vec::new();
+    let (old_shape,_,tuple_id)=before.get("denoiser.tuple_input.weight").ok_or_else(||invalid("source lacks tuple input"))?;
+    if optimizer_metadata.contains_key(&tuple_id.to_string()) {
+        for field in ["moment_1","moment_2"] {
+            let name=format!("{tuple_id}.momentum.{field}");
+            let index=optimizer_tensors.iter().position(|tensor|tensor.name==name).ok_or_else(||invalid("source tuple Adam moment missing"))?;
+            optimizer_tensors[index]=super::gpu_pool_conversion::append_zero_row(&optimizer_tensors[index],old_shape)?;
+            expanded_moments.push(name);
+        }
+    }
+    verify_adam(&optimizer_metadata,&optimizer_scalars,&optimizer_tensors,&headers(&tensors)?)?;
     let staging=Staging::new(parent)?;
     for entry in &original.files {
         if matches!(entry.file.as_str(),CONFIG_FILE|WEIGHTS_FILE) {continue;}
@@ -114,21 +137,26 @@ pub fn migrate_triplet_scorer(source: &Path, target: &Path) -> Result<BundleMani
     for (key,value) in metadata {writer=writer.with_metadata(&key,&value);}
     for (key,value) in scalars {writer=writer.with_scalar(&key,value);}
     writer.write_to_file(staging.0.join(WEIGHTS_FILE)).map_err(invalid)?;
+    if !expanded_moments.is_empty() {
+        super::gpu_pool_conversion::write_pack(&staging.0.join(OPTIMIZER_FILE),optimizer_tensors,&optimizer_metadata,&optimizer_scalars)?;
+    }
     let path=staging.0.join(CONFIG_FILE);
     std::fs::write(&path,serde_json::to_vec_pretty(&config).map_err(invalid)?).map_err(|e|io(&path,e))?;
     let provenance=json!({"format":CONVERSION_FORMAT,"source_manifest_sha256":source_manifest_sha256,
         "source_files":original.files,"source_optimizer_steps":original.optimizer_steps,"added_tensors":added,
-        "preservation":"all old tensor bytes and ParamIds; optimizer and resume payload bytes; encoder freeze setting and learning-rate schedule unchanged",
+        "tuple_input_logp":{"parameter_id":tuple_id,"old_shape":old_shape,"new_shape":[5*config.denoiser.hidden+9,config.denoiser.hidden],"optimizer_moments":expanded_moments,"appended_row":"zero"},
+        "preservation":"all old ParamIds, old tensor prefixes, bias and unrelated tensor payloads; optimizer clocks and resume bytes; encoder freeze and schedule unchanged",
         "selection":"old best/latest F1 incomparable; cleared by native resume policy transition only"});
     let path=staging.0.join(CONVERSION_FILE);
     std::fs::write(&path,serde_json::to_vec_pretty(&provenance).map_err(invalid)?).map_err(|e|io(&path,e))?;
     let mut manifest=original.clone();
     manifest.ablation_switches.remove("terminal_decision_policy");
     manifest.ablation_switches.insert("learned_output_policy".into(),LEARNED_OUTPUT_POLICY.into());
+    manifest.ablation_switches.insert("feedback_policy".into(),crate::config::FEEDBACK_POLICY.into());
     manifest.ablation_switches.insert("scorer_conversion".into(),CONVERSION_FORMAT.into());
     // Deliberately no current candidate_selection_policy: first resume must reset old F1.
     for entry in &mut manifest.files {
-        if matches!(entry.file.as_str(),CONFIG_FILE|WEIGHTS_FILE) {entry.sha256=checksum(&staging.0.join(&entry.file))?;}
+        if matches!(entry.file.as_str(),CONFIG_FILE|WEIGHTS_FILE|OPTIMIZER_FILE) {entry.sha256=checksum(&staging.0.join(&entry.file))?;}
     }
     manifest.files.push(FileChecksum{file:CONVERSION_FILE.into(),sha256:checksum(&path)?});
     let path=staging.0.join(MANIFEST_FILE);

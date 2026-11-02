@@ -1,8 +1,8 @@
 //! Source-anchored whole-triplet extraction.
 //!
-//! Encode immutable source bytes once and execute ten continuous-evidence rounds.
-//! All retained proposals, exact positive circuit mode, and EMPTY compete using
-//! the shared whole-triplet scorer under source/schema/ontology legality.
+//! Encode immutable source bytes once and execute ten GPU sampled-pool rounds.
+//! All retained complete proposals and EMPTY compete using the shared scorer;
+//! source/schema/ontology constraints project only the final sampled inventory.
 //! Public scores remain raw circuit event probabilities, not calibrated correctness.
 use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
 use burn::prelude::*;
@@ -177,35 +177,32 @@ impl Extractor {
         let mut terminal=None;
         for round in 0..TRIPLET_ROUNDS {
             let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
-            let feedback=if round+1==TRIPLET_ROUNDS {
-                self.model.denoiser.finish(&frame,&context,&mut episode,self.config.train.sampling_seed)
+            let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
+                self.model.denoiser.finish(&frame,&context,&cache,&mut episode,self.config.train.sampling_seed)
             }else {
-                self.model.denoiser.advance(&frame,&context,&mut episode,self.config.train.sampling_seed,round)
+                self.model.denoiser.advance(&frame,&context,&cache,&mut episode,self.config.train.sampling_seed,round)
             }.map_err(ExtractError::Output)?;
             let check=StepCheck{step:round+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
-                input_ids_unchanged:input_ids.to_data().iter::<i32>().map(|id|id as u32).eq(frozen_ids.iter().copied())&&tokenized.ids()==frozen_ids.as_slice()};
+                input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
             if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:round+1,check});}
             step_checks.push(check);refinement.executed_round_sum+=q as u64;
+            let invalid_draws=feedback.invalid_draws.to_data().try_to_vec_as::<i64>()
+                .map_err(|error|ExtractError::Output(error.to_string()))?[0];
             refinement.rounds.push(RoundStatistics{round:round+1,executed_slots:q as u64,
-                invalid_draws:feedback.invalid_draws as u64,total_draws:feedback.total_draws as u64,
+                invalid_draws:invalid_draws as u64,total_draws:feedback.total_draws as u64,
                 probability_clamps:feedback.probability_clamps as u64});
-            if self.record_round_readouts {readouts.push(round_readout(round+1,&episode.chosen,&self.config.ontology.labels));}
-            terminal=Some(frame);
+            terminal=Some((frame,scores));
         }
-        let frame=terminal.expect("ten rounds");
+        let (frame,scores)=terminal.expect("ten rounds");
         let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
         let (relation,marginal_clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?)?;
         refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=marginal_clamps;
-        let records=episode.candidates.iter().enumerate().flat_map(|(query,pool)|pool.iter().copied().map(move |candidate|(query,candidate))).collect::<Vec<_>>();
-        let scores=self.model.denoiser.score_candidates(&cache,&context,&frame.hidden,&records,self.config.no_relation_label())
-            .to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;
-        if scores.len()!=records.len()||scores.iter().any(|score|!score.is_finite()){
-            return Err(ExtractError::Output("shared candidate scorer returned a nonfinite energy or invalid shape".into()));
-        }
+        // The sole candidate inventory readback occurs after all ten GPU rounds.
+        let records=episode.pool.materialize_scored(&scores).map_err(ExtractError::Output)?;
         let labels=&self.config.ontology.labels;let r=labels.len();let mut empty=vec![f32::NAN;q];
         let distributions=relation.chunks_exact(r).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
         drop(relation);
-        let decisions=records.iter().zip(&scores).filter_map(|(&(query,candidate),&score)|match candidate.value {
+        let decisions=records.iter().filter_map(|&(query,candidate,score)|match candidate.value {
             TripletValue::Empty=>{empty[query]=score;None},
             TripletValue::Fact{subject,relation:label,object}=>Some(FinalDecision::Fact(FinalFact{
                 query,subject:(subject.start,subject.end),object:(object.start,object.end),relation:label,
@@ -215,25 +212,26 @@ impl Extractor {
         let pool=terminal::inventory(&source,decisions,labels,schema.labels(),self.config.no_relation_label());
         let selection=self.project_final(&source,&offsets,&encoded.h_final,&frame,&pool,&empty,provided,facts)?;
         let mut decisions=Vec::with_capacity(q);
+        let mut chosen=vec![None;q];
         for (query,index) in selection.chosen.iter().enumerate(){
-            let Some(index)=index else{episode.chosen[query]=records.iter().find(|(owner,candidate)|*owner==query&&candidate.value==TripletValue::Empty).map(|(_,candidate)|*candidate);decisions.push(FinalDecision::Empty);continue;};
+            let Some(index)=index else{decisions.push(FinalDecision::Empty);continue;};
             let fact=pool.facts[*index].clone();
-            episode.chosen[query]=Some(TripletCandidate{value:TripletValue::Fact{
+            chosen[query]=Some(TripletCandidate{value:TripletValue::Fact{
                 subject:dre_relations::triplet::RawSpan{start:fact.subject.0,end:fact.subject.1},
                 relation:fact.relation,object:dre_relations::triplet::RawSpan{start:fact.object.0,end:fact.object.1}},
                 tokens:fact.tokens,byte_offsets:fact.byte_offsets,probability:None});
             decisions.push(FinalDecision::Fact(fact));
         }
-        let mut selected=episode.chosen.iter().enumerate().filter_map(|(query,candidate)|candidate
+        let mut selected=chosen.iter().enumerate().filter_map(|(query,candidate)|candidate
             .filter(|candidate|matches!(candidate.value,TripletValue::Fact{..})).map(|candidate|(query,candidate))).collect::<Vec<_>>();
         let clamps=frame.candidate_probabilities(&mut selected).map_err(ExtractError::Output)?;
         refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=clamps as u64;
-        for (query,candidate) in selected{episode.chosen[query]=Some(candidate);}
+        for (query,candidate) in selected{chosen[query]=Some(candidate);}
         for decision in &mut decisions{if let FinalDecision::Fact(fact)=decision{
-            fact.probability=episode.chosen[fact.query].and_then(|candidate|candidate.probability).map(|probability|probability as f32);
+            fact.probability=chosen[fact.query].and_then(|candidate|candidate.probability).map(|probability|probability as f32);
         }}
-        if self.record_round_readouts {if let Some(readout)=readouts.last_mut(){*readout=round_readout(TRIPLET_ROUNDS,&episode.chosen,labels);}}
-        let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&episode.chosen,self.config.no_relation_label());
+        if self.record_round_readouts {readouts.push(round_readout(TRIPLET_ROUNDS,&chosen,labels));}
+        let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&chosen,self.config.no_relation_label());
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         for decision in &mut decisions {if let FinalDecision::Fact(fact)=decision {let query=fact.query;

@@ -1,4 +1,4 @@
-//! Detached complete-triplet centers, repeat history, source identities and matching.
+//! Complete-triplet source identities, exact probabilities and matching.
 use serde::{Deserialize,Serialize};
 
 pub const CONTINUOUS_FIELDS:usize=9;
@@ -21,43 +21,9 @@ pub enum TripletValue{Empty,Fact{subject:RawSpan,relation:usize,object:RawSpan}}
 #[derive(Debug,Clone,Copy,PartialEq,Serialize,Deserialize)]
 pub struct TripletCandidate{
     pub value:TripletValue,pub tokens:[usize;4],pub byte_offsets:[usize;4],
-    /// Exact raw circuit probability when evaluated, never a proposal score.
-    /// Proposal history and training-only scorer records remain unevaluated.
+    /// Exact raw circuit probability for final exported records, never an MLP
+    /// score. Recurrent/scorer logP features stay on the GPU, not in this field.
     pub probability:Option<f64>,
-}
-/// Endpoint centers identify raw bytes, not one arbitrary tokenization of a boundary.
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
-pub enum FieldCenter{Relation(usize),Boundary(usize)}
-#[derive(Debug,Clone,PartialEq,Eq,Serialize,Deserialize)]
-pub struct ContinuousSlotEvidence{
-    pub centers:[Option<FieldCenter>;CONTINUOUS_FIELDS],
-    pub repeats:[u32;CONTINUOUS_FIELDS],
-    /// Supplied exact fields never receive additional predicted evidence.
-    pub exact_known:[bool;CONTINUOUS_FIELDS],
-}
-impl Default for ContinuousSlotEvidence{
-    fn default()->Self{Self{centers:[None;CONTINUOUS_FIELDS],repeats:[0;CONTINUOUS_FIELDS],exact_known:[false;CONTINUOUS_FIELDS]}}
-}
-impl ContinuousSlotEvidence{
-    /// Only the latest selected own draw supplies centers. EMPTY has no endpoint centers.
-    pub fn observe(&mut self,chosen:Option<&TripletCandidate>,no_relation:usize){
-        let mut next=[None;CONTINUOUS_FIELDS];
-        if let Some(candidate)=chosen{
-            match candidate.value{
-                TripletValue::Empty=>next[0]=Some(FieldCenter::Relation(no_relation)),
-                TripletValue::Fact{subject,relation,object}=>{
-                    next[0]=Some(FieldCenter::Relation(relation));
-                    for (field,byte) in [subject.start,subject.end,object.start,object.end].into_iter().enumerate(){
-                        next[field+1]=Some(FieldCenter::Boundary(byte));next[field+5]=Some(FieldCenter::Boundary(byte));
-                    }
-                }
-            }
-        }
-        for (field,&center) in next.iter().enumerate(){
-            self.repeats[field]=if center.is_none(){0}else if self.centers[field]==center{self.repeats[field].saturating_add(1)}else{1};
-        }
-        self.centers=next;
-    }
 }
 
 #[derive(Debug,Clone,Default,PartialEq,Eq)]

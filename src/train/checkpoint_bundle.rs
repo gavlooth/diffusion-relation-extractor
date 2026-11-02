@@ -127,7 +127,7 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
             .expect("triplet denoiser configuration serializes")),
         ("query_policy".into(), "max_256_ceil_tokens_over_2_next_power_of_two_v1".into()),
         ("refinement_rounds".into(), "10".into()),
-        ("feedback_policy".into(), "continuous_joint_raw_event_evidence_v1".into()),
+        ("feedback_policy".into(), crate::config::FEEDBACK_POLICY.into()),
         ("joint_samples".into(), "16".into()),
         ("document_states".into(), "16".into()),
     ].into_iter().collect();
@@ -301,7 +301,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native triplet checkpoint identity differs; old-format bundles require the explicit v10 import into a new run".into()));
+        return Err(BundleError::Format("native checkpoint policy differs; current-scorer bundles require migrate_triplet_gpu_pool into a new directory; older bundles require their explicit migration/import".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
@@ -329,13 +329,13 @@ mod triplet_identity_tests {
     use super::*;
 
     #[test]
-    fn native_metadata_records_continuous_feedback_without_retired_switches() {
+    fn native_metadata_records_gpu_soft_feedback_without_retired_switches() {
         let config = RelationExtractorConfig::for_tokenizer(
             crate::config::TextConfig::new("fixture.model".into(), "0".repeat(64), 32),
             crate::config::OntologyConfig::synthetic(),
         );
         let switches = ablation_switches(&config);
-        assert_eq!(switches["feedback_policy"], "continuous_joint_raw_event_evidence_v1");
+        assert_eq!(switches["feedback_policy"], crate::config::FEEDBACK_POLICY);
         for retired in ["feedback_candidates", "noise_schedule", "precision", "pack_documents",
             "packed_row_tokens", "proposal_seed_policy", "inference_proposal_seed_policy"] {
             assert!(!switches.contains_key(retired), "retired manifest switch: {retired}");

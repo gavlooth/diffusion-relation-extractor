@@ -9,7 +9,7 @@ use burn::backend::{Backend, TensorMetadata, backend_extension,
     tensor::{FloatTensor, IntTensor}, wgpu::{CubeBackend, CubeTensor}};
 use burn::cubecl::prelude::*;
 use burn::prelude::{Bool, Int, Shape, Tensor};
-use burn::tensor::DType;
+use burn::tensor::{DType, IntDType};
 use cubecl::frontend::Tensor as View;
 use crate::circuit_log_fused::circuit_address_type;
 
@@ -132,6 +132,212 @@ pub(crate) fn categorical(probability: Tensor<3>, uniform: Tensor<3>, residual: 
     // comparisons and the masks with which sampling combines validity.
     let valid = Tensor::<3, Int>::from_dispatch(valid).greater_elem(0);
     (Tensor::from_dispatch(choice), valid, remainder)
+}
+
+fn membership_meta(_inventory: &TensorSpec, _lengths: &TensorSpec, _owners: &TensorSpec, addresses: &TensorSpec) -> TensorSpec {
+    TensorSpec::new(Shape::new([addresses.shape[0], addresses.shape[1]]), DType::I32)
+}
+
+#[backend_extension(Cube, Fusion)]
+trait SuppliedMembershipOps: Backend {
+    #[fusion(meta = membership_meta)]
+    fn supplied_membership(inventory: IntTensor<Self>, lengths: IntTensor<Self>, owners: IntTensor<Self>, addresses: IntTensor<Self>)
+        -> IntTensor<Self>;
+}
+
+/// Exact lexicographic join against the immutable sorted supplied inventory.
+/// One lane searches one proposed alias pair; no record × alias × inventory
+/// one-hot tensor is constructed, regardless of the inventory's length.
+#[cube(launch, address_type = "dynamic")]
+fn membership_kernel(inventory: &View<i32>, lengths: &View<i32>, owners: &View<i32>,
+    addresses: &View<i32>, output: &mut View<i32>) {
+    let index = ABSOLUTE_POS as usize;
+    let aliases = addresses.shape(1);
+    if index >= addresses.shape(0) * aliases { terminate!(); }
+    let row = index / aliases;
+    let alias = index % aliases;
+    let owner = usize::cast_from(owners[row * owners.stride(0)]);
+    let target = row * addresses.stride(0) + alias * addresses.stride(1);
+    let t0 = addresses[target];
+    let t1 = addresses[target + addresses.stride(2)];
+    let t2 = addresses[target + 2usize * addresses.stride(2)];
+    let t3 = addresses[target + 3usize * addresses.stride(2)];
+    let length = usize::cast_from(lengths[owner * lengths.stride(0)]);
+    let mut first = 0usize;
+    let mut last = length;
+    while first < last {
+        let middle = first + (last - first) / 2usize;
+        let source = owner * inventory.stride(0) + middle * inventory.stride(1);
+        let a0 = inventory[source];
+        let a1 = inventory[source + inventory.stride(2)];
+        let a2 = inventory[source + 2usize * inventory.stride(2)];
+        let a3 = inventory[source + 3usize * inventory.stride(2)];
+        let less = a0 < t0 || (a0 == t0 && (a1 < t1 || (a1 == t1 && (a2 < t2 || (a2 == t2 && a3 < t3)))));
+        if less { first = middle + 1usize; } else { last = middle; }
+    }
+    let mut member = false;
+    if first < length {
+        let source = owner * inventory.stride(0) + first * inventory.stride(1);
+        member = inventory[source] == t0 && inventory[source + inventory.stride(2)] == t1
+            && inventory[source + 2usize * inventory.stride(2)] == t2 && inventory[source + 3usize * inventory.stride(2)] == t3;
+    }
+    let destination = row * output.stride(0) + alias * output.stride(1);
+    output[destination] = i32::cast_from(member);
+}
+
+impl SuppliedMembershipOps for CubeBackend {
+    fn supplied_membership(inventory: CubeTensor, lengths: CubeTensor, owners: CubeTensor, addresses: CubeTensor) -> CubeTensor {
+        let shape = Shape::new([addresses.shape()[0], addresses.shape()[1]]);
+        let output = Self::int_empty(shape, &inventory.device, DType::I32.into());
+        let elements = addresses.shape()[0] * addresses.shape()[1];
+        if elements > 0 {
+            let client = inventory.client.clone();
+            membership_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                circuit_address_type([&inventory, &lengths, &owners, &addresses, &output]),
+                inventory.into_tensor_arg(), lengths.into_tensor_arg(), owners.into_tensor_arg(), addresses.into_tensor_arg(),
+                output.clone().into_tensor_arg());
+        }
+        output
+    }
+}
+
+pub(crate) fn supplied_membership(inventory: Tensor<3, Int>, lengths: Tensor<1, Int>, owners: Tensor<1, Int>,
+    addresses: Tensor<3, Int>) -> Tensor<2, Bool> {
+    let [records, _, coordinates] = addresses.dims();
+    assert_eq!(coordinates, 4);
+    assert_eq!(owners.dims(), [records]);
+    assert_eq!(lengths.dims(), [inventory.dims()[0]]);
+    let result = <burn::backend::Dispatch as SuppliedMembershipOps>::supplied_membership(
+        inventory.inner().cast(IntDType::I32).into_dispatch(), lengths.inner().cast(IntDType::I32).into_dispatch(),
+        owners.inner().cast(IntDType::I32).into_dispatch(), addresses.inner().cast(IntDType::I32).into_dispatch());
+    Tensor::<2, Int>::from_dispatch(result).greater_elem(0)
+}
+
+fn canonical_meta(_starts: &TensorSpec, _ends: &TensorSpec, _documents: &TensorSpec, _rows: &TensorSpec, _geometry: &TensorSpec, raw: &TensorSpec)
+    -> (TensorSpec, TensorSpec) {
+    (TensorSpec::new(raw.shape.clone(), DType::I32), TensorSpec::new(raw.shape.clone(), DType::I64))
+}
+
+#[backend_extension(Cube, Fusion)]
+trait CanonicalSpanOps: Backend {
+    #[fusion(meta = canonical_meta)]
+    fn canonical_spans(starts: IntTensor<Self>, ends: IntTensor<Self>, documents: IntTensor<Self>, rows: IntTensor<Self>, geometry: IntTensor<Self>, raw: IntTensor<Self>)
+        -> (IntTensor<Self>, IntTensor<Self>);
+}
+
+/// Search within the owner's document. Monotone starts AND ends admit binary
+/// lookup; arbitrary nested/zero-width covers use the same strict local scan.
+#[cube(launch, address_type = "dynamic")]
+fn canonical_kernel(starts: &View<i64>, ends: &View<i64>, documents: &View<i32>, rows: &View<i32>, geometry: &View<i32>,
+    raw: &View<i64>, tokens: &mut View<i32>, bytes: &mut View<i64>) {
+    let index = ABSOLUTE_POS as usize;
+    let proposals = raw.shape(1);
+    if index >= raw.shape(0) * proposals { terminate!(); }
+    let owner = index / proposals;
+    let proposal = index % proposals;
+    let source_row = usize::cast_from(rows[owner * rows.stride(0)]);
+    let range = owner * geometry.stride(0);
+    let begin_i = geometry[range];
+    let end_i = geometry[range + geometry.stride(1)];
+    let monotone = geometry[range + 2usize * geometry.stride(1)] != 0i32;
+    let document = geometry[range + 3usize * geometry.stride(1)];
+    let none = starts.shape(1) - 1usize;
+    for role in 0usize..2usize {
+        let field = role * 2usize;
+        let raw_begin = owner * raw.stride(0) + proposal * raw.stride(1) + field * raw.stride(2);
+        let raw_end = owner * raw.stride(0) + proposal * raw.stride(1) + (field + 1usize) * raw.stride(2);
+        let start = raw[raw_begin];
+        let end = raw[raw_end];
+        let mut first = none;
+        let mut last = none;
+        let mut first_start = i64::cast_from(-1i32);
+        let mut last_start = i64::cast_from(-1i32);
+        if begin_i >= 0i32 && end_i > begin_i {
+            let begin = usize::cast_from(begin_i);
+            let limit = usize::cast_from(end_i);
+            if monotone {
+                let mut lower = begin;
+                let mut upper = limit;
+                while lower < upper {
+                    let middle = lower + (upper - lower) / 2usize;
+                    let cover_end = ends[source_row * ends.stride(0) + middle * ends.stride(1)];
+                    if cover_end <= start { lower = middle + 1usize; } else { upper = middle; }
+                }
+                let a = lower;
+                lower = begin;
+                upper = limit;
+                while lower < upper {
+                    let middle = lower + (upper - lower) / 2usize;
+                    let cover_start = starts[source_row * starts.stride(0) + middle * starts.stride(1)];
+                    if cover_start < end { lower = middle + 1usize; } else { upper = middle; }
+                }
+                if a < lower {
+                    first = a;
+                    last = lower - 1usize;
+                }
+            } else {
+                for token in begin..limit {
+                    let cover_start = starts[source_row * starts.stride(0) + token * starts.stride(1)];
+                    let cover_end = ends[source_row * ends.stride(0) + token * ends.stride(1)];
+                    let own_document = documents[source_row * documents.stride(0) + token * documents.stride(1)] == document;
+                    if own_document && cover_start < end && cover_end > start {
+                        if first == none { first = token; }
+                        last = token;
+                    }
+                }
+            }
+            if first != none {
+                first_start = starts[source_row * starts.stride(0) + first * starts.stride(1)];
+                last_start = starts[source_row * starts.stride(0) + last * starts.stride(1)];
+            }
+        }
+        let mut start_byte = i64::cast_from(0i32);
+        let mut end_byte = i64::cast_from(0i32);
+        if start - first_start > 0i64 { start_byte = start - first_start; }
+        if end - last_start > 0i64 { end_byte = end - last_start; }
+        let token_begin = owner * tokens.stride(0) + proposal * tokens.stride(1) + field * tokens.stride(2);
+        let token_end = owner * tokens.stride(0) + proposal * tokens.stride(1) + (field + 1usize) * tokens.stride(2);
+        let byte_begin = owner * bytes.stride(0) + proposal * bytes.stride(1) + field * bytes.stride(2);
+        let byte_end = owner * bytes.stride(0) + proposal * bytes.stride(1) + (field + 1usize) * bytes.stride(2);
+        tokens[token_begin] = i32::cast_from(first);
+        tokens[token_end] = i32::cast_from(last);
+        bytes[byte_begin] = start_byte;
+        bytes[byte_end] = end_byte;
+    }
+}
+
+impl CanonicalSpanOps for CubeBackend {
+    fn canonical_spans(starts: CubeTensor, ends: CubeTensor, documents: CubeTensor, rows: CubeTensor, geometry: CubeTensor, raw: CubeTensor)
+        -> (CubeTensor, CubeTensor) {
+        let shape = raw.shape().clone();
+        let tokens = Self::int_empty(shape.clone(), &raw.device, DType::I32.into());
+        let bytes = Self::int_empty(shape, &raw.device, DType::I64.into());
+        let elements = raw.shape()[0] * raw.shape()[1];
+        if elements > 0 {
+            let client = raw.client.clone();
+            canonical_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+                circuit_address_type([&starts, &ends, &documents, &rows, &geometry, &raw, &tokens, &bytes]),
+                starts.into_tensor_arg(), ends.into_tensor_arg(), documents.into_tensor_arg(), rows.into_tensor_arg(), geometry.into_tensor_arg(), raw.into_tensor_arg(),
+                tokens.clone().into_tensor_arg(), bytes.clone().into_tensor_arg());
+        }
+        (tokens, bytes)
+    }
+}
+
+pub(crate) fn canonical_spans(starts: Tensor<2, Int>, ends: Tensor<2, Int>, documents: Tensor<2, Int>, rows: Tensor<1, Int>,
+    geometry: Tensor<2, Int>, raw: Tensor<3, Int>) -> (Tensor<3, Int>, Tensor<3, Int>) {
+    let [owners, _, fields] = raw.dims();
+    assert_eq!(fields, 4);
+    assert_eq!(starts.dims(), ends.dims());
+    assert_eq!(documents.dims(), starts.dims());
+    assert_eq!(rows.dims(), [owners]);
+    assert_eq!(geometry.dims(), [owners, 4]);
+    let (tokens, bytes) = <burn::backend::Dispatch as CanonicalSpanOps>::canonical_spans(
+        starts.inner().cast(IntDType::I64).into_dispatch(), ends.inner().cast(IntDType::I64).into_dispatch(),
+        documents.inner().cast(IntDType::I32).into_dispatch(), rows.inner().cast(IntDType::I32).into_dispatch(),
+        geometry.inner().cast(IntDType::I32).into_dispatch(),
+        raw.inner().cast(IntDType::I64).into_dispatch());
+    (Tensor::from_dispatch(tokens), Tensor::from_dispatch(bytes))
 }
 
 #[cfg(test)]
