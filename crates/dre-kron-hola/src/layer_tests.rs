@@ -63,6 +63,16 @@ fn whole_layer_gate(device: Device) {
     let weights = Weights::capture(&layer);
     let expected = reference::forward(&input_values, &documents, tokens, &weights, &config);
     let output = layer.forward(input.clone(), &layout);
+    let cached = layout.tables(dre_core::LayoutTableKey::KronReversal, |_, _| panic!("missing reversal cache"));
+    let again = layout.without_autodiff().tables(dre_core::LayoutTableKey::KronReversal, |_, _| panic!("duplicate reversal upload"));
+    assert!(std::sync::Arc::ptr_eq(&cached, &again));
+    assert!(!cached.indices[0].device().is_autodiff());
+    let expected_indices: Vec<i32> = vec![
+        6,5,4,3,2,1,0,9,8,7,10,11,
+        3,2,1,0,4,5,6,7,8,9,10,11,
+        0,1,2,3,4,5,6,7,8,9,10,11,
+    ];
+    assert_eq!(cached.indices[0].to_data().try_to_vec_as::<i32>().unwrap(), expected_indices);
     close("independent whole layer", &host(output.clone()), &expected, 3e-6, 2e-4);
     let gradients = (output*tensor(&upstream, [3,tokens,8], &device)).sum().backward();
     let actual_input = host(input.grad(&gradients).expect("actual layer input VJP"));

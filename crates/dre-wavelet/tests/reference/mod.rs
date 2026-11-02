@@ -145,7 +145,7 @@ pub fn bands(shape: &Shape, v: &[f64]) -> Vec<Vec<f64>> {
     out
 }
 
-fn bands_transpose(shape: &Shape, grads: &[Vec<f64>]) -> Vec<f64> {
+pub fn bands_transpose(shape: &Shape, grads: &[Vec<f64>]) -> Vec<f64> {
     let d = shape.d;
     let mut out = vec![0.0; shape.rows() * d];
     for (start, length) in shape.spans() {

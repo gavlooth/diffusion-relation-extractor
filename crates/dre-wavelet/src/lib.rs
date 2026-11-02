@@ -120,15 +120,15 @@ pub fn tap_sources(layout: &DocumentLayout, levels: usize) -> Vec<i32> {
 /// `[A_J, D_J, …, D_1]`, each `[B, T, d]`, computed separately inside every document of `layout`.
 ///
 /// The bands add up to `v` (telescoping). At padded positions every band depends only on `v` at that position.
-pub fn undecimated_bands(v: Tensor<3>, layout: &DocumentLayout, levels: usize) -> Vec<Tensor<3>> {
+pub fn undecimated_bands(v: Tensor<3>, layout: &BatchLayout, levels: usize) -> Vec<Tensor<3>> {
     let [batch, tokens, channels] = v.dims();
     assert_eq!(
         [batch, tokens],
-        [layout.batch(), layout.tokens()],
+        [layout.host.batch(), layout.host.tokens()],
         "input [B, T] does not match the document layout"
     );
     let rows = batch * tokens;
-    let smoothing = smoothing::Smoothing::new(tap_sources(layout, levels), rows, levels, v.is_tracked(), &v.device());
+    let smoothing = smoothing::Smoothing::for_layout(layout, levels, v.device().is_autodiff());
 
     let mut approximation = v.reshape([rows, channels]);
     let mut details = Vec::with_capacity(levels);
@@ -233,7 +233,7 @@ impl WaveletDyn {
         let padding = layout.valid.clone().lower_elem(0.5).expand([batch, tokens, channels]);
         let u = u.mask_fill(padding, 0.0);
 
-        let bands = undecimated_bands(dre_core::project(&self.input, u.clone(), self.mixed), &layout.host, self.levels);
+        let bands = undecimated_bands(dre_core::project(&self.input, u.clone(), self.mixed), layout, self.levels);
         let gates = self.gates(u.clone());
         let mixed = bands
             .into_iter()

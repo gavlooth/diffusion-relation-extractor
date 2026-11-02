@@ -1,0 +1,137 @@
+#![cfg(feature="cuda")]
+use super::*;
+use dre_core::{BatchLayout,DocumentLayout};
+
+fn ints<const D:usize>(tensor:Tensor<D,Int>)->Vec<i64> {
+    tensor.to_data().try_to_vec_as::<i64>().unwrap()
+}
+fn gpu()->Device {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    dre_core::gpu_device()
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn compact_indices_boundaries_and_gather_gradients_gpu() {
+    let device=gpu();
+    for (groups,width) in [(0,0),(0,7),(4,0),(1,1),(3,161),(4,257)] {
+        for empty in [false,true] {
+            let mask=(0..groups*width).map(|i|!empty&&(i%7==0||i%11==3)).collect::<Vec<_>>();
+            let expected=mask.iter().enumerate().filter_map(|(i,&live)|live.then_some(i as i64)).collect::<Vec<_>>();
+            let mut offsets=vec![0i64];
+            for row in mask.chunks(width.max(1)) {offsets.push(offsets.last().unwrap()+row.iter().filter(|&&v|v).count() as i64);}
+            if width==0 {offsets=vec![0;groups+1];}
+            let selected=CompactIndices::from_mask(boolean(mask,[groups,width],&device));
+            assert_eq!(selected.count,expected.len());
+            assert_eq!(ints(selected.indices),expected);
+            assert_eq!(ints(selected.group_offsets),offsets);
+        }
+    }
+    let device=device.autodiff();
+    let mask=vec![true,false,true,false,false,true,false,true];
+    let selected=CompactIndices::from_mask(boolean(mask.clone(),[2,4],&device));
+    let source=float(vec![0.2,f32::NAN,-0.3,f32::NAN,f32::NAN,0.5,f32::NAN,-0.7],[8],&device).require_grad();
+    let weights=float(vec![1.0,-2.0,3.0,-4.0],[4],&device);
+    let loss=(source.clone().select(0,selected.indices)*weights).sum();
+    assert!((loss.clone().inner().to_data().try_to_vec_as::<f32>().unwrap()[0]-5.1).abs()<1e-6);
+    let gradient=source.grad(&loss.backward()).unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+    assert_eq!(gradient,vec![1.0,0.0,-2.0,0.0,0.0,3.0,0.0,-4.0]);
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn compact_pool_preserves_all_sixteen_by_ten_candidates_gpu() {
+    let device=gpu();
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2,2],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1],vec![2]]).unwrap();
+    let mut pool=GpuCandidatePool::new(&plan,0,&device);
+    let owners=pool.owners();assert_eq!(owners,4);
+    for round in 0..TRIPLET_ROUNDS {
+        let mut coordinates=Vec::new();let mut raw=Vec::new();let mut valid=Vec::new();
+        for owner in 0..owners {for draw in 0..TRIPLET_DRAWS {
+            let id=round*TRIPLET_DRAWS+draw;
+            coordinates.extend([1,0,0,1,1]);
+            let start=(1i64<<40)+id as i64*4;
+            raw.extend([start,start+1,start+2,start+3]);
+            valid.push(owner!=1);
+        }}
+        pool.append(GpuTupleProposals {
+            coordinates:int(coordinates,[owners,TRIPLET_DRAWS,5],&device),
+            byte_offsets:Tensor::zeros([owners,TRIPLET_DRAWS,4],&device),
+            raw_spans:Tensor::from_data(TensorData::new(raw,[owners,TRIPLET_DRAWS,4]),(&device,burn::tensor::DType::I64)),
+            valid:boolean(valid,[owners,TRIPLET_DRAWS],&device),
+        });
+    }
+    let records=pool.compact();let capacity=1+TRIPLET_ROUNDS*TRIPLET_DRAWS;
+    assert_eq!(capacity,161);assert_eq!(records.count,3*capacity);
+    assert_eq!(ints(records.group_offsets.clone()),vec![0,161,161,322,483]);
+    let expected=[0usize,2,3].into_iter().flat_map(|owner|(0..capacity).map(move |column|(owner*capacity+column) as i64)).collect::<Vec<_>>();
+    assert_eq!(ints(records.stable_ids.clone()),expected);
+    let materialized=records.materialize(0).unwrap();
+    for owner in [0,2,3] {
+        let candidates=materialized.iter().filter(|(id,_)|*id==owner).map(|(_,candidate)|candidate).collect::<Vec<_>>();
+        assert_eq!(candidates.len(),161);
+        assert_eq!(candidates[0].value,TripletValue::Empty);
+        for (index,candidate) in candidates[1..].iter().enumerate() {
+            let start=(1usize<<40)+index*4;
+            assert_eq!(candidate.value,TripletValue::Fact{subject:RawSpan{start,end:start+1},relation:1,object:RawSpan{start:start+2,end:start+3}});
+        }
+    }
+}
+
+fn records(values:&[(usize,usize,i64)],owners:usize,device:&Device)->GpuCompactRecords {
+    let n=values.len();let mut coordinates=Vec::new();let mut raw=Vec::new();let mut counts=vec![0i32;owners];
+    for &(owner,relation,start) in values {
+        counts[owner]+=1;coordinates.extend([relation as i32,0,0,1,1]);
+        raw.extend(if relation==0 {[0;4]}else{[start,start+1,start+2,start+3]});
+    }
+    let mut offsets=vec![0i32];for count in counts {offsets.push(offsets.last().unwrap()+count);}
+    GpuCompactRecords {
+        owner_ids:int(values.iter().map(|v|v.0 as i32).collect(),[n],device),
+        stable_ids:Tensor::<1,Int>::arange(0..n as i64,device),
+        coordinates:int(coordinates,[n,5],device),byte_offsets:Tensor::zeros([n,4],device),
+        raw_spans:Tensor::from_data(TensorData::new(raw,[n,4]),(device,burn::tensor::DType::I64)),
+        feature_tokens:Tensor::zeros([n,4],device),
+        feature_bytes:Tensor::<2,Int>::zeros([n,4],device).cast(burn::tensor::IntDType::I64),
+        group_offsets:int(offsets,[owners+1],device),count:n,
+    }
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn compact_record_union_keeps_wide_raw_identity_and_owner_empty_gpu() {
+    let device=gpu();let a=1i64<<40;
+    let pool=records(&[(0,0,0),(0,1,a),(2,0,0),(2,1,a+8)],3,&device);
+    let extra=records(&[(0,1,a),(0,1,a+1),(1,0,0),(2,1,a+8),(2,1,a+16)],3,&device);
+    let (union,pool_inverse,extra_inverse)=pool.union(&extra);
+    assert_eq!(union.count,7);
+    assert_eq!(ints(union.group_offsets.clone()),vec![0,3,4,7]);
+    assert_eq!(ints(union.owner_ids.clone()),vec![0,0,0,1,2,2,2]);
+    assert_eq!(ints(pool_inverse),vec![0,1,4,5]);
+    assert_eq!(ints(extra_inverse),vec![1,2,3,5,6]);
+    assert_eq!(ints(union.coordinates.clone().slice([0..7,0..1]).reshape([7])),vec![0,1,1,0,0,1,1]);
+    assert_eq!(ints(union.raw_spans.clone().slice([0..7,0..1]).reshape([7])),vec![0,a,a+1,0,0,a+8,a+16]);
+    let empty=records(&[],3,&device);
+    let (deduplicated,empty_inverse,inverse)=empty.union(&extra);
+    assert_eq!(deduplicated.count,extra.count);assert!(ints(empty_inverse).is_empty());
+    assert_eq!(ints(inverse),vec![0,1,2,3,4]);
+    let (empty,_,_)=empty.union(&records(&[],3,&device));assert_eq!(empty.count,0);
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn compact_pool_duplicates_keep_first_logical_alias_gpu() {
+    let device=gpu();let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1]]).unwrap();
+    let mut pool=GpuCandidatePool::new(&plan,0,&device);
+    let proposals=|tokens:Vec<i32>|GpuTupleProposals {
+        coordinates:int(tokens,[1,3,5],&device),byte_offsets:Tensor::zeros([1,3,4],&device),
+        raw_spans:Tensor::from_data(TensorData::new(vec![0i64,1,2,3,0,1,2,3,0,0,0,0],[1,3,4]),(&device,burn::tensor::DType::I64)),
+        valid:boolean(vec![true,true,true],[1,3],&device),
+    };
+    pool.append(proposals(vec![1,0,0,1,1,1,1,1,0,0,0,0,0,0,0]));
+    pool.append(proposals(vec![1,1,1,0,0,1,0,0,1,1,0,0,0,0,0]));
+    let compact=pool.compact();assert_eq!(compact.count,2);
+    assert_eq!(ints(compact.stable_ids.clone()),vec![0,1]);
+    assert_eq!(ints(compact.coordinates),vec![0,0,0,0,0,1,0,0,1,1]);
+}

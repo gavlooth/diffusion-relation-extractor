@@ -237,9 +237,12 @@ fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
     }
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_cpu() {
-    let device = Device::ndarray().autodiff();
+#[ignore="Controlled CUDA scorer comparison; requires DRE_TEST_GPU=1"]
+fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
     device.seed(5101);
     let (example, config) = rollout_fixture();
     let mut model = tiny_model(&config, &device);
@@ -264,7 +267,7 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_cpu() {
     let documents = [document];
     let gold = [targets];
     let examples = [example];
-    let supervision = scorer_examples(&context, &documents, &gold, None, &examples, 2);
+    let supervision = scorer_examples(&context, &documents, &gold, &examples, 2);
     assert_eq!(state.pool.coordinates.to_data(), history, "training-only gold must not enter history");
     let domains = dre_relations::joint_circuit::RelationDomains::all(&plan, config.ontology.labels.len(),
         config.no_relation_label(), &device);
@@ -942,8 +945,10 @@ fn source_pool(plan: &SlotPlan, context: &SourcePointerContext, values: &[Triple
 }
 
 #[test]
-fn uploaded_source_truth_matches_native_judgements_and_partial_complement_cpu(){
-    let device=Device::ndarray();let (mut example,mut config)=super::super::exp004_tests::example();
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();let (mut example,mut config)=super::super::exp004_tests::example();
     example.record.source="webred".into();example.output_schema="webred".into();
     config.ontology.labels=vec!["NO_RELATION".into(),"webred:P1".into(),"webred:P2".into()];
     config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
@@ -952,12 +957,12 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_cpu(){
     let tokens=example.tokenized.len();let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
     let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-        .with_graph_hidden(4).with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(&device);
-    let source=Tensor::<3>::full([1,tokens,4],0.2,&device);
+        .with_graph_hidden(4).with_labels(3).with_circuit_states(64).with_slot_chunk(2).init(&device);
+    let source=Tensor::<3>::full([1,tokens,4],0.2,&device).require_grad();
     let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
     let context=SourcePointerContext::new(&plan,source.clone(),&[SourcePointerDocument{row:0,document:0,first_token:0,
         text:&example.record.text,token_offsets:&offsets}],head.pointer_head.none.val()).unwrap();
-    let cache=head.prepare(source.clone(),source,&layout);
+    let cache=head.prepare(source.clone(),source.clone(),&layout);
     let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,3,0,&device);
     let state=head.initial_state(&plan,0);
     let a=&example.record.entities[0].mentions[0];let b=&example.record.entities[1].mentions[0];
@@ -987,13 +992,45 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_cpu(){
         vec![true,false,false,false,false,true,false,true,true,true],[2,5]),&device);
     assert_eq!(host(pool_score_loss(unsupported_scores,score_valid,&pool,&rated,1)),vec![0.0],
         "historically retained tuples outside current circuit support never enter loss arithmetic");
-    let events=partial_negative_events(&context,&documents,&rated,&[vec![0]],&[1],2,1);
-    let actual=host(partial_negative_tuple_loss(&round,&pool,&events))[0];
-    let mut reference=RawEvents::default();reference.push(1,&raw_alternatives(&context,(b.start,b.end),(a.start,a.end),1),false);
-    let expected=host(tuple_complement_nll(round.raw_event_nll(&reference.tensors(&device),&reference.bytes)))[0]*ROUND_WEIGHT as f32;
-    assert!(actual.is_finite()&&actual>0.0);assert!((actual-expected).abs()<1e-5*expected+1e-12);
+    let mut events=partial_negative_events(&context,&documents,&rated,&[vec![0]],&[1],2,1);
+    // Unretained impossible coordinates must never reach an event evaluator.
+    // This row is deliberately outside every source/byte address domain.
+    events.owners=Tensor::cat(vec![events.owners,Tensor::<1,Int>::ones([1],&device)],0);
+    events.values=Tensor::cat(vec![events.values,tuple_table(&[[usize::MAX/4,usize::MAX/4+1,0,1,1]],&device)],0);
+    events.weights=Tensor::cat(vec![events.weights,Tensor::full([1],99.0,&device)],0);
+    events.group_count+=1;
+    let actual_loss=partial_negative_tuple_loss(&round,&pool,&events);
+    let actual=host(actual_loss.clone())[0];
+    let actual_gradient=actual_loss.backward();
+    let actual_source=host(source.grad(&actual_gradient).expect("selected source gradient"));
+    let actual_relation=host(head.joint_circuit.relation_table.val().grad(&actual_gradient).expect("selected relation gradient"));
+    // Rebuild an independent attached graph for the mathematical alias-union
+    // oracle; a second backward must not reuse the consumed round tape.
+    let reference_source=source.clone().detach().require_grad();
+    let reference_context=SourcePointerContext::new(&plan,reference_source.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets}],head.pointer_head.none.val()).unwrap();
+    let reference_cache=head.prepare(reference_source.clone(),reference_source.clone(),&layout);
+    let reference_round=head.round(&plan,&plan.tensors(&device),&reference_cache,&reference_context,&domains,&state,None).unwrap();
+    let mut reference=RawEvents::default();
+    reference.push(1,&raw_alternatives(&reference_context,(b.start,b.end),(a.start,a.end),1),false);
+    let expected_loss=tuple_complement_nll(reference_round.raw_event_nll(&reference.tensors(&device),&reference.bytes))*ROUND_WEIGHT;
+    let expected=host(expected_loss.clone())[0];
+    assert!(actual.is_finite()&&actual>0.0);assert!((actual-expected).abs()<5e-5*expected+1e-7);
+    let expected_gradient=expected_loss.backward();
+    for (name,actual,expected) in [
+        ("source",actual_source,host(reference_source.grad(&expected_gradient).expect("oracle source gradient"))),
+        ("relation",actual_relation,host(head.joint_circuit.relation_table.val().grad(&expected_gradient).expect("oracle relation gradient"))),
+    ] {
+        assert!(actual.iter().all(|value|value.is_finite()),"{name} finite");
+        assert!(expected.iter().any(|value|value.abs()>1e-10),"{name} participating");
+        for (&a,&e) in actual.iter().zip(&expected) {
+            assert!((a-e).abs()<5e-4*(1.0+e.abs()),"{name}: {a} != {e}");
+        }
+    }
     let matched=partial_negative_events(&context,&documents,&rated,&[vec![1]],&[1],2,1);
-    assert_eq!(host(partial_negative_tuple_loss(&round,&pool,&matched)),vec![0.0]);
+    let empty_loss=partial_negative_tuple_loss(&round,&pool,&matched);
+    assert!(!empty_loss.is_tracked(),"empty selection builds no zero-contribution graph");
+    assert_eq!(host(empty_loss),vec![0.0]);
     for source in ["webred","redocred","klue","redfm","sredfm"] {
         for ambiguous in [false,true] {
             let mut current=example.clone();current.record.source=source.into();
@@ -1318,4 +1355,12 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     // fabricate a positive proposal so a smoke assertion can pass.
     let empty = extractor.extract(&example.record.id, example.record.text.as_bytes(), &[]).unwrap();
     assert!(empty.output.relations.is_empty() && empty.output.entities.is_empty());
+    // Exercise learned-link/duplicate preparation, not only supplied identities.
+    extractor.capture_diagnostics=true;
+    let proposed=extractor.extract_mode(&example.record.id,example.record.text.as_bytes(),None,
+        crate::extract::ExtractionMode::ProposedEntities).unwrap();
+    crate::extract::verify_grounding(&proposed.output,&dre_text::SourceText::new(&example.record.text)).unwrap();
+    let diagnostics=proposed.diagnostics.expect("learned final diagnostics");
+    assert!(diagnostics.same_entity_links.iter().chain(&diagnostics.duplicate_links)
+        .all(|&(_,_,p)|p.is_finite()&&(0.0..=1.0).contains(&p)));
 }

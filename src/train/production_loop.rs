@@ -1,5 +1,4 @@
 //! Resumable production whole-triplet diffusion training. One optimizer update per logical batch.
-use std::collections::HashSet;
 use std::fs::{File,OpenOptions};
 use std::io::{BufWriter,Write};
 use std::path::{Path,PathBuf};
@@ -19,7 +18,7 @@ use crate::{OntologyConfig,RelationExtractor,RelationExtractorConfig,TextConfig}
 use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE,TokenizerFiles,load_bundle};
 use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,production_optimizer,read_resume,save_production_bundle};
 use super::production_data::{Loader,LoaderConfig,LoaderState,ProductionExample,fixed_validation};
-use super::production_gradient::clip_and_split;
+use super::production_gradient::clip_gradients;
 use super::production_memory::{MINIMUM_RESERVE_BYTES,MemoryGuard,memory_snapshot};
 use super::production_packing::{PACKING_POLICY,MicrobatchLimits,PlannedMicrobatch,plan_query_microbatches};
 
@@ -313,7 +312,6 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         "rounds":10,"feedback":crate::config::FEEDBACK_POLICY,"draws":16,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
-    let no_tables=HashSet::new();
     while (options.train_indefinitely||state.next_step<state.total_steps)&&!STOP.load(Ordering::Relaxed){
         let step_started=Instant::now();let step=state.next_step;
         let _step_session=profile::phase_session(PhaseContext{step:Some(step),..Default::default()},
@@ -376,7 +374,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 check_phase_log(&phase_log)?;
             }
             let (grads,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
-                let (grads,_,norm)=clip_and_split(&model,accumulated,&no_tables,config.train.optimizer.gradient_clip_norm);
+                let (grads,norm)=clip_gradients(&model,accumulated,config.train.optimizer.gradient_clip_norm);
                 recovery.finish_gradient_clip(&model,&grads);
                 (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){

@@ -130,7 +130,7 @@ For each replacement above, list all callers before editing, migrate them in the
 
 The expected cutover changes execution, not learned parameter shapes. Load saved704 with the same parameter IDs, weights, Adam moments/clocks, RNG, loader position, learning-rate schedule, encoder training state and logical batch settings. Do not reset F1 history for a purely equivalent execution change. If a genuinely necessary schema change appears, require an explicit exact transfer inventory before implementation; no permissive loader or random initialization of missing tensors.
 
-Keep current704 and its matching executable outside the new artifact directory until acceptance. Rollback means explicitly restoring that saved bundle/executable or checking out a commit, never enabling a dormant branch in the new binary. Historical conversion utilities needed for a supported import remain standalone; superseded runtime paths do not survive inside them.
+Keep current704 and its matching executable outside the new artifact directory as preserved evidence. Do not automatically revert code or checkpoints on a speed/correctness miss: stop the run, retain new source and saved progress, diagnose and fix. Restoring an older saved bundle/executable or commit requires an explicit user request; never enable a dormant branch in the new binary. Historical conversion utilities needed for a supported import remain standalone; superseded runtime paths do not survive inside them.
 
 ## 6. Verification and performance acceptance
 
@@ -148,6 +148,8 @@ Use the real production shape: H512, SP2 width1024, K64, Z16,942 labels, ten rou
 Target: warmed completed updates at or below approximately90seconds, the historical training rate requested by the user. Record startup/JIT separately. Use at most three consecutive real saved updates for the integrated acceptance measurement, not an open-ended benchmark or full validation. Stop the run if a warmed update exceeds180seconds; do not leave a slower version training unattended. The90second target is an acceptance requirement, not an achieved or predicted measurement.
 
 Report per-update tokens, physical microbatches, peak memory where measured, phase times, readback counts/time, model/Adam advancement and numeric/recovery failures. Existing wall phases are asynchronous; do not present them as exclusive kernel timings. If the candidate misses the speed target, take one short representative trace of the failed region and finish correcting this cutover before retrying; do not declare a partial speedup complete or silently change the model.
+
+After complete correctness and throughput acceptance, resume joint training as requested. A failed acceptance check stops the run but does not restore older code or checkpoints.
 
 False-positive performance is separate from execution equivalence: no quality gain follows merely from faster kernels. Preserve the final scorer and supervision fixes; after throughput acceptance, resume routine validation at its existing cadence rather than launch an additional full cohort replay.
 

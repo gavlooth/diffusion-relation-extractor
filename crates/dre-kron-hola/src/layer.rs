@@ -205,7 +205,7 @@ impl BidirKronHola {
         let plan = HolaPlan::new(&ranges, tokens, self.local_span, self.cache_capacity, &input.device());
         let reset = layout.position_ids.clone().equal_elem(0)
             .bool_and(layout.valid.clone().squeeze_dim::<2>(2).greater_elem(0.5)).float();
-        let reverse_index = reversal_indices(layout, &input.device());
+        let reverse_index = reversal_indices(layout);
         let reversed = reverse_documents(input.clone(), reverse_index.clone());
         let forward = self.forward.forward(input, layout, reset.clone(), &plan, self.numerical_tile);
         let reverse = self.reverse.forward(reversed, layout, reset, &plan, self.numerical_tile);
@@ -224,18 +224,26 @@ pub(crate) fn document_ranges(layout: &BatchLayout) -> Vec<Vec<Range<usize>>> {
     }).collect()
 }
 
-fn reversal_indices(layout: &BatchLayout, device: &Device) -> Tensor<3, Int> {
-    let tokens = layout.host.tokens();
-    let mut indices = Vec::with_capacity(layout.host.batch() * tokens);
-    for documents in layout.host.documents_per_row() {
-        let mut start = 0;
-        for &length in documents {
-            indices.extend((start..start + length).rev().map(|position| position as i32));
-            start += length;
+fn reversal_indices(layout: &BatchLayout) -> Tensor<3, Int> {
+    let tables = layout.tables(dre_core::LayoutTableKey::KronReversal, |host, device| {
+        let tokens = host.tokens();
+        let mut indices = Vec::with_capacity(host.batch() * tokens);
+        for documents in host.documents_per_row() {
+            let mut start = 0;
+            for &length in documents {
+                indices.extend((start..start + length).rev().map(|position| position as i32));
+                start += length;
+            }
+            indices.extend((start..tokens).map(|position| position as i32));
         }
-        indices.extend((start..tokens).map(|position| position as i32));
-    }
-    Tensor::<2, Int>::from_data(TensorData::new(indices, [layout.host.batch(), tokens]), device).unsqueeze_dim::<3>(2)
+        dre_core::LayoutTables {
+            indices: vec![Tensor::from_data(TensorData::new(indices, [host.batch() * tokens]), device)],
+            constants: vec![],
+        }
+    });
+    let index = tables.indices[0].clone();
+    let index = if layout.valid.device().is_autodiff() { index.autodiff() } else { index };
+    index.reshape([layout.host.batch(), layout.host.tokens(), 1])
 }
 
 fn reverse_documents(input: Tensor<3>, index: Tensor<3, Int>) -> Tensor<3> {

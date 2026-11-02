@@ -9,6 +9,9 @@
 //! documented in `docs/references/lngram.md`.
 
 mod statistics;
+mod routing;
+#[cfg(test)]
+mod routing_tests;
 
 use burn::module::{Initializer, Param};
 use burn::nn::{Embedding, EmbeddingConfig, Linear, LinearConfig, RmsNorm, RmsNormConfig};
@@ -226,16 +229,17 @@ impl Lngram {
         let u=u.mask_fill(padding.clone(),0.0);
         let logits = self.discretizer_logits(u.clone());
         let bits = self.bits(logits.clone());
-        let symbols = self.symbols(bits.clone());
+        let symbols = self.symbols(bits);
         // Bit probabilities only exist to carry the surrogate gradient; inference skips them.
         let probabilities = logits.is_tracked().then(|| {
             sigmoid(logits.reshape([batch, tokens, self.routes, self.bits_per_route]).mul_scalar(self.surrogate_temperature))
         });
+        let addresses = routing::addresses(&symbols, &self.orders, self.alphabet(), layout);
 
         let mut memories = Vec::with_capacity(self.orders.len());
-        for (table, &order) in self.tables.iter().zip(&self.orders) {
+        for (index, (table, &order)) in self.tables.iter().zip(&self.orders).enumerate() {
             let rows = self.alphabet().pow(order as u32);
-            let local = self.local_addresses(&symbols, order);
+            let local = addresses.clone().slice_dim(0, index..index + 1).reshape([batch, tokens, self.routes]);
             let table = table.weight.val();
             let missing=full_ngram(layout,order).bool_not().reshape([batch,tokens,1,1]);
             let memory = lookup(table.clone(), local.clone().reshape([batch * tokens, self.routes]), rows)
@@ -245,20 +249,9 @@ impl Lngram {
                 Some(probabilities) => {
                     // Disabling retention also detaches this private copy. Plain detach preserves a
                     // parameter leaf's gradient and would compute unused counterfactual table adjoints.
-                    let surrogate = match self.surrogate {
-                        SurrogateGradient::OneBit => self.one_bit_term(
-                            table.set_require_grad(false),
-                            &local,
-                            &bits,
-                            probabilities,
-                            memory.clone().detach(),
-                            order,
-                            &missing,
-                        ),
-                        SurrogateGradient::LocalExpectation => {
-                            self.local_expectation_term(table.set_require_grad(false), &local, &symbols, probabilities, order, &missing)
-                        }
-                    };
+                    let surrogate = routing::surrogate(table.set_require_grad(false), local,
+                        &symbols, probabilities, layout, order,
+                        self.surrogate == SurrogateGradient::LocalExpectation);
                     // Forward value unchanged; the gradient of `surrogate` w.r.t. the logits is the surrogate.
                     memory + (surrogate.clone() - surrogate.detach()).mul_scalar(self.surrogate_scale)
                 }
@@ -297,15 +290,17 @@ impl Lngram {
         let u=u.mask_fill(layout.valid.clone().equal_elem(0.0).expand([batch,tokens,d_model]),0.0);
         let device = u.device();
         let symbols = self.symbols(self.bits(self.discretizer_logits(u.detach())));
+        let local = routing::addresses(&symbols, &self.orders, self.alphabet(), layout);
         let addresses = self
             .orders
             .iter()
-            .map(|&order| {
+            .enumerate()
+            .map(|(index, &order)| {
                 let rows = self.alphabet().pow(order as u32) as i64;
                 let route_offsets = Tensor::<1, Int>::arange(0..self.routes as i64, &device)
-                    .mul_scalar(rows)
+                    .mul_scalar(rows).cast(burn::tensor::DType::I32)
                     .reshape([1, 1, self.routes]);
-                let global = self.local_addresses(&symbols, order) + route_offsets;
+                let global = local.clone().slice_dim(0, index..index + 1).reshape([batch, tokens, self.routes]) + route_offsets;
                 let missing = full_ngram(layout, order)
                     .bool_not()
                     .unsqueeze_dim::<3>(2)
@@ -330,123 +325,9 @@ impl Lngram {
             &bits.device(),
         )
         .reshape([1, 1, 1, width]);
-        (bits * weights).sum_dim(3).reshape([batch, tokens, routes])
+        (bits * weights).sum_dim(3).reshape([batch, tokens, routes]).cast(burn::tensor::DType::I32)
     }
 
-    /// Address inside the route's block, `Σ_i a_{t−n+1+i,r} K^i`, `[B, T, R]`. Positions before `n − 1` read
-    /// symbol 0 for the missing slots; [`full_ngram`] masks them.
-    fn local_addresses(&self, symbols: &Tensor<3, Int>, order: usize) -> Tensor<3, Int> {
-        let alphabet = self.alphabet() as i64;
-        (0..order)
-            .map(|slot| shift_later_int(symbols.clone(), order - 1 - slot).mul_scalar(alphabet.pow(slot as u32)))
-            .reduce(|sum, term| sum + term)
-            .expect("order >= 1")
-    }
-
-    /// One-bit counterfactual term `X = Σ_slot Σ_j p_{slot,j} (E_j⁽¹⁾ − E_j⁽⁰⁾)` with detached rows, `[B, T, R, d_m]`.
-    /// `∂⟨g, X⟩/∂z_j = τ p_j (1 − p_j) ⟨g, E_j⁽¹⁾ − E_j⁽⁰⁾⟩`, the App. A.3 surrogate before the scale `λ`.
-    fn one_bit_term(
-        &self,
-        table: Tensor<2>,
-        local: &Tensor<3, Int>,
-        bits: &Tensor<4, Int>,
-        probabilities: &Tensor<4>,
-        current: Tensor<4>,
-        order: usize,
-        missing:&Tensor<4,Bool>,
-    ) -> Tensor<4> {
-        let [batch, tokens, routes, width] = bits.dims();
-        let rows = self.alphabet().pow(order as u32);
-        let alphabet = self.alphabet() as i64;
-        let bit_values = Tensor::<1, Int>::from_data(
-            TensorData::new((0..width).map(|bit| 1i64 << bit).collect::<Vec<_>>(), [width]),
-            &bits.device(),
-        )
-        .reshape([1, 1, 1, width]);
-        (0..order)
-            .map(|slot| {
-                let lag = order - 1 - slot;
-                let slot_bits = shift_later_int(bits.clone(), lag);
-                let slot_probabilities = shift_later_float(probabilities.clone(), lag);
-                // +1 where the bit is set, −1 where it is clear.
-                let sign = slot_bits.mul_scalar(2).sub_scalar(1);
-                let flipped = local.clone().unsqueeze_dim::<4>(3)
-                    - sign.clone() * bit_values.clone().mul_scalar(alphabet.pow(slot as u32));
-                let flipped_rows = lookup(
-                    table.clone(),
-                    flipped.swap_dims(2, 3).reshape([batch * tokens * width, routes]),
-                    rows,
-                )
-                .reshape([batch, tokens, width, routes, self.memory_dim])
-                .swap_dims(2, 3)
-                .mask_fill(missing.clone().unsqueeze_dim::<5>(4).expand([batch,tokens,routes,width,self.memory_dim]),0.0);
-                // E⁽¹⁾ − E⁽⁰⁾ for every bit.
-                let difference =
-                    (current.clone().unsqueeze_dim::<5>(3) - flipped_rows) * sign.float().unsqueeze_dim::<5>(4);
-                (slot_probabilities.unsqueeze_dim::<5>(4) * difference)
-                    .sum_dim(3)
-                    .reshape([batch, tokens, routes, self.memory_dim])
-            })
-            .reduce(|sum, term| sum + term)
-            .expect("order >= 1")
-    }
-
-    /// Local expectation term `X = Σ_slot Σ_c P(c | z_slot) E_c` with detached rows, `[B, T, R, d_m]`.
-    /// `∂⟨g, X⟩/∂z_j = τ Σ_c P(c|z) (β_j(c) − p_j) ⟨g, E_c⟩`, the App. A.2 surrogate before the scale `λ`.
-    fn local_expectation_term(
-        &self,
-        table: Tensor<2>,
-        local: &Tensor<3, Int>,
-        symbols: &Tensor<3, Int>,
-        probabilities: &Tensor<4>,
-        order: usize,
-        missing:&Tensor<4,Bool>,
-    ) -> Tensor<4> {
-        let [batch, tokens, routes] = symbols.dims();
-        let device = symbols.device();
-        let alphabet = self.alphabet();
-        let width = self.bits_per_route;
-        let rows = alphabet.pow(order as u32);
-        // β_j(c) as floats, `[K, m]`.
-        let code_bits = Tensor::<2>::from_data(
-            TensorData::new(
-                (0..alphabet).flat_map(|code| (0..width).map(move |bit| ((code >> bit) & 1) as f32)).collect(),
-                [alphabet, width],
-            ),
-            &device,
-        );
-        let codes = Tensor::<1, Int>::arange(0..alphabet as i64, &device).reshape([1, 1, 1, alphabet]);
-        (0..order)
-            .map(|slot| {
-                let lag = order - 1 - slot;
-                let stride = (alphabet as i64).pow(slot as u32);
-                let slot_probabilities = shift_later_float(probabilities.clone(), lag);
-                let base = local.clone() - shift_later_int(symbols.clone(), lag).mul_scalar(stride);
-                let candidates = base.unsqueeze_dim::<4>(3) + codes.clone().mul_scalar(stride);
-                let entries = lookup(
-                    table.clone(),
-                    candidates.swap_dims(2, 3).reshape([batch * tokens * alphabet, routes]),
-                    rows,
-                )
-                .reshape([batch, tokens, alphabet, routes, self.memory_dim])
-                .swap_dims(2, 3)
-                .mask_fill(missing.clone().unsqueeze_dim::<5>(4).expand([batch,tokens,routes,alphabet,self.memory_dim]),0.0);
-                // P(c | z) = Π_j (1 − p_j) + β_j(c) (2 p_j − 1), `[B, T, R, K]`.
-                let probability = (0..width)
-                    .map(|bit| {
-                        let p = slot_probabilities.clone().slice_dim(3, bit..bit + 1);
-                        let beta = code_bits.clone().slice_dim(1, bit..bit + 1).reshape([1, 1, 1, alphabet]);
-                        p.clone().neg().add_scalar(1.0) + beta * p.mul_scalar(2.0).sub_scalar(1.0)
-                    })
-                    .reduce(|product, factor| product * factor)
-                    .expect("bits_per_route >= 1");
-                (probability.unsqueeze_dim::<5>(4) * entries)
-                    .sum_dim(3)
-                    .reshape([batch, tokens, routes, self.memory_dim])
-            })
-            .reduce(|sum, term| sum + term)
-            .expect("order >= 1")
-    }
 }
 
 impl Smoothing {
@@ -478,11 +359,8 @@ impl Smoothing {
 /// `true` where position `t` ends a full n-gram inside its document: `t − doc_start ≥ n − 1` and `t` is not
 /// padding, `[B, T]`.
 pub fn full_ngram(layout: &BatchLayout, order: usize) -> Tensor<2, Bool> {
-    let [batch, tokens] = layout.doc_start.dims();
-    let positions = positions(batch, tokens, &layout.doc_start.device());
-    (positions.clone() - layout.doc_start.clone())
-        .greater_equal_elem(order as i64 - 1)
-        .bool_and(positions.lower_equal(layout.doc_end.clone()))
+    layout.position_ids.clone().greater_equal_elem(order as i64 - 1)
+        .bool_and(layout.valid.clone().squeeze_dim::<2>(2).greater_elem(0.5))
 }
 
 /// Position index of every token, `[B, T]`.
@@ -499,21 +377,6 @@ fn lookup(table: Tensor<2>, local: Tensor<2, Int>, rows: usize) -> Tensor<3> {
     let [count, routes] = local.dims();
     let index = local.swap_dims(0, 1).unsqueeze_dim::<3>(2).expand([routes, count, memory_dim]);
     table.reshape([routes, rows, memory_dim]).gather(1, index).swap_dims(0, 1)
-}
-
-/// `y[t] = x[t − steps]` along axis 1 for integer codes, zero for `t < steps`.
-fn shift_later_int<const D: usize>(x: Tensor<D, Int>, steps: usize) -> Tensor<D, Int> {
-    let mut dims = x.dims();
-    let tokens = dims[1];
-    if steps == 0 {
-        return x;
-    }
-    dims[1] = steps.min(tokens);
-    let zeros = Tensor::<D, Int>::zeros(dims, &x.device());
-    if steps >= tokens {
-        return zeros;
-    }
-    Tensor::cat(vec![zeros, x.slice_dim(1, 0..tokens - steps)], 1)
 }
 
 /// `y[t] = x[t − steps]` along axis 1, zero for `t < steps`.
@@ -546,86 +409,3 @@ fn shift_earlier_float<const D: usize>(x: Tensor<D>, steps: usize) -> Tensor<D> 
     Tensor::cat(vec![x.slice_dim(1, steps..tokens), zeros], 1)
 }
 
-#[cfg(test)]
-mod counterfactual_tests {
-    use super::*;
-    use burn::backend::autodiff::profile::registration_counts;
-
-    fn values<const D: usize>(tensor: Tensor<D>) -> Vec<f32> {
-        tensor.to_data().try_to_vec_as::<f32>().unwrap()
-    }
-
-    #[test]
-    fn private_counterfactual_tables_preserve_values_routes_and_gradients_cpu() {
-        let device = Device::ndarray().autodiff();
-        let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![1, 2, 7], vec![4], vec![]], 12), &device);
-        for surrogate in [SurrogateGradient::OneBit, SurrogateGradient::LocalExpectation] {
-            let module = LngramConfig::new().with_d_model(8).with_routes(2).with_bits_per_route(2)
-                .with_memory_dim(3).with_smoothing(false).with_surrogate(surrogate)
-                .with_table_initializer(Initializer::Normal { mean: 0.0, std: 0.3 }).init(&device);
-            let run = |untracked: bool| {
-                let input = Tensor::from_data(TensorData::new((0..3 * 12 * 8).map(|i| ((i * 17 + 3) as f32 * 0.07).sin()).collect::<Vec<_>>(), [3, 12, 8]), &device).require_grad();
-                let logits = module.discretizer_logits(input.clone());
-                let bits = module.bits(logits.clone());
-                let symbols = module.symbols(bits.clone());
-                let probabilities = sigmoid(logits.reshape([3, 12, 2, 2]).mul_scalar(module.surrogate_temperature));
-                let mut memories = Vec::new();
-                for (embedding, &order) in module.tables.iter().zip(&module.orders) {
-                    let local = module.local_addresses(&symbols, order);
-                    let table = embedding.weight.val();
-                    let missing = full_ngram(&layout, order).bool_not().reshape([3, 12, 1, 1]);
-                    let memory = lookup(table.clone(), local.clone().reshape([36, 2]), module.alphabet().pow(order as u32))
-                        .reshape([3, 12, 2, 3]).mask_fill(missing.clone().expand([3, 12, 2, 3]), 0.0);
-                    let private = if untracked { table.set_require_grad(false) } else { table.detach() };
-                    assert_eq!(private.is_tracked(), !untracked);
-                    let term = match surrogate {
-                        SurrogateGradient::OneBit => module.one_bit_term(private, &local, &bits, &probabilities, memory.clone().detach(), order, &missing),
-                        SurrogateGradient::LocalExpectation => module.local_expectation_term(private, &local, &symbols, &probabilities, order, &missing),
-                    };
-                    memories.push(memory + (term.clone() - term.detach()).mul_scalar(module.surrogate_scale));
-                }
-                let memory = memories.into_iter().reduce(|a, b| a + b).unwrap();
-                let output = values(memory.clone());
-                let upstream = Tensor::from_data(TensorData::new((0..3 * 12 * 2 * 3).map(|i| ((i * 11 + 7) as f32 * 0.09).cos()).collect::<Vec<_>>(), [3, 12, 2, 3]), &device);
-                let grads = (memory * upstream).sum().backward();
-                let table_grads = module.tables.iter().map(|table| values(table.weight.val().grad(&grads).unwrap())).collect::<Vec<_>>();
-                (output, values(input.grad(&grads).unwrap()), values(module.discretizer.weight.val().grad(&grads).unwrap()), table_grads, symbols.to_data().try_to_vec_as::<i64>().unwrap())
-            };
-            let old = run(false); let new = run(true);
-            assert_eq!(new.0, old.0);
-            assert_eq!(new.1, old.1);
-            assert_eq!(new.2, old.2);
-            assert_eq!(new.3, old.3);
-            assert_eq!(new.4, old.4);
-        }
-    }
-
-    #[test]
-    fn counterfactual_registration_counts_cpu() {
-        if std::env::var("DRE_TIME_PHASES").as_deref() != Ok("1") { return; }
-        let device = Device::ndarray().autodiff();
-        let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![43, 37, 51, 29, 61, 35, 40, 34]], 330), &device);
-        let module = LngramConfig::new().init(&device);
-        let bits = Tensor::<4, Int>::zeros([1, 330, 64, 4], &device);
-        let symbols = module.symbols(bits.clone());
-        let probabilities = Tensor::full([1, 330, 64, 4], 0.4, &device).require_grad();
-        let mut before = (0, 0); let mut after = (0, 0);
-        for _ in 0..3 { for (table, &order) in module.tables.iter().zip(&module.orders) {
-            let local = module.local_addresses(&symbols, order);
-            let missing = full_ngram(&layout, order).bool_not().reshape([1, 330, 1, 1]);
-            let table = table.weight.val();
-            assert!(table.is_tracked(), "the original trainable table is tracked");
-            let current = Tensor::zeros([1, 330, 64, 8], &device);
-            let start = registration_counts();
-            let old = module.one_bit_term(table.clone().detach(), &local, &bits, &probabilities, current.clone(), order, &missing);
-            let end = registration_counts(); before.0 += end.0 - start.0; before.1 += end.1 - start.1;
-            let start = registration_counts();
-            let new = module.one_bit_term(table.set_require_grad(false), &local, &bits, &probabilities, current, order, &missing);
-            let end = registration_counts(); after.0 += end.0 - start.0; after.1 += end.1 - start.1;
-            assert_eq!(values(new), values(old));
-        }}
-        println!("A5 Lngram counterfactual registrations/insertions before={before:?} after={after:?}");
-        // Burn registers untracked operations too; only the six detached parameter roots disappear.
-        assert_eq!((before.0 - after.0, before.1 - after.1), (6, 6));
-    }
-}

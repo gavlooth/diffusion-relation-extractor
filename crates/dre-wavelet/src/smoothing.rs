@@ -6,7 +6,7 @@ use burn::backend::{Backend, AutodiffBackend, Dispatch, TensorMetadata, backend_
     tensor::{FloatTensor, IntTensor}, wgpu::{CubeBackend, CubeTensor}};
 use burn::cubecl::prelude::*;
 use burn::cubecl::frontend::Tensor as View;
-use burn::prelude::{Device, Tensor, Int as TensorInt};
+use burn::prelude::{Tensor, Int as TensorInt};
 use burn::tensor::{DType, TensorData};
 use crate::FILTER_TAPS;
 
@@ -19,15 +19,17 @@ pub(super) struct Smoothing {
     filter: Tensor<1>,
 }
 impl Smoothing {
-    pub(super) fn new(sources: Vec<i32>, rows: usize, levels: usize, tracked: bool, device: &Device) -> Self {
+    pub(super) fn for_layout(layout: &dre_core::BatchLayout, levels: usize, autodiff: bool) -> Self {
+        let tables = layout.tables(dre_core::LayoutTableKey::Wavelet(levels), |host, device| {
+        let sources = crate::tap_sources(host, levels);
+        let rows = host.batch() * host.tokens();
         let count = levels * FILTER_TAPS * rows;
         assert!(count <= i32::MAX as usize);
-        let transpose_levels = if tracked { levels } else { 0 };
-        let offset_count = transpose_levels * (rows + 1);
-        let occurrence_count = transpose_levels * FILTER_TAPS * rows;
+        let offset_count = levels * (rows + 1);
+        let occurrence_count = levels * FILTER_TAPS * rows;
         let mut offsets = vec![0i32; offset_count];
         let mut occurrences = vec![0i32; occurrence_count];
-        for level in 0..transpose_levels {
+        for level in 0..levels {
             let off = &mut offsets[level * (rows + 1)..][..rows + 1];
             let source = &sources[level * FILTER_TAPS * rows..][..FILTER_TAPS * rows];
             for &row in source { off[row as usize + 1] += 1; }
@@ -39,11 +41,23 @@ impl Smoothing {
                 cursor[row] += 1;
             }}
         }
+        dre_core::LayoutTables {
+            indices: vec![
+                Tensor::from_data(TensorData::new(sources, [count]), device),
+                Tensor::from_data(TensorData::new(offsets, [offset_count]), device),
+                Tensor::from_data(TensorData::new(occurrences, [occurrence_count]), device),
+            ],
+            constants: vec![Tensor::from_data(TensorData::new(crate::smoothing_filter().map(|v| v as f32).to_vec(), [FILTER_TAPS]), device)],
+        }
+        });
+        let index = |i: usize| {
+            let value = tables.indices[i].clone();
+            if autodiff { value.autodiff() } else { value }
+        };
+        let filter = tables.constants[0].clone();
         Self {
-            sources: Tensor::from_data(TensorData::new(sources, [count]), device),
-            offsets: Tensor::from_data(TensorData::new(offsets, [offset_count]), device),
-            occurrences: Tensor::from_data(TensorData::new(occurrences, [occurrence_count]), device),
-            filter: Tensor::from_data(TensorData::new(crate::smoothing_filter().map(|v| v as f32).to_vec(), [FILTER_TAPS]), device),
+            sources: index(0), offsets: index(1), occurrences: index(2),
+            filter: if autodiff { filter.autodiff() } else { filter },
         }
     }
     pub(super) fn forward(&self, input: Tensor<2>, level: usize) -> Tensor<2> {

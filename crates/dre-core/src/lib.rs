@@ -8,6 +8,7 @@ pub mod profile;
 
 use burn::prelude::*;
 use burn::tensor::{DType, TensorData};
+use std::{collections::HashMap, sync::{Arc, Mutex}};
 #[cfg(not(feature = "cuda"))]
 use burn::tensor::DeviceKind;
 
@@ -285,6 +286,21 @@ pub struct DocumentMetadata {
     pub document_outside: Vec<bool>,
 }
 
+/// Immutable operator metadata owned by one exact packed layout, never model state.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum LayoutTableKey {
+    Wavelet(usize),
+    KronReversal,
+    LngramOrders(Vec<usize>),
+    LngramBounds,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayoutTables {
+    pub indices: Vec<Tensor<1, Int>>,
+    pub constants: Vec<Tensor<1>>,
+}
+
 /// A [`DocumentLayout`] together with its device tensors, built once per batch and shared by every operator.
 #[derive(Debug, Clone)]
 pub struct BatchLayout {
@@ -306,6 +322,7 @@ pub struct BatchLayout {
     pub document_valid: Tensor<3>,
     /// Relay-to-source key mask, `[Dexec,1,T]`; inactive documents mask every source key.
     pub document_outside: Tensor<3, Bool>,
+    tables: Arc<Mutex<HashMap<LayoutTableKey, Arc<LayoutTables>>>>,
 }
 
 impl BatchLayout {
@@ -324,7 +341,21 @@ impl BatchLayout {
             document_end: Tensor::from_data(TensorData::new(metadata.document_end, [documents]), device),
             document_valid: Tensor::from_data(TensorData::new(metadata.document_valid, [documents, 1, 1]), device),
             document_outside: Tensor::from_data(TensorData::new(metadata.document_outside, [documents, 1, tokens]), device),
+            tables: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// Build/upload once, keeping only graph-free device data across layer calls.
+    /// The builder receives the non-autodiff device, even for a training layout.
+    pub fn tables(&self, key: LayoutTableKey, build: impl FnOnce(&DocumentLayout, &Device) -> LayoutTables) -> Arc<LayoutTables> {
+        let mut tables = self.tables.lock().expect("layout table cache poisoned");
+        tables.entry(key).or_insert_with(|| {
+            let device = self.valid.clone().inner().device();
+            let value = build(&self.host, &device);
+            assert!(value.indices.iter().all(|v| !v.device().is_autodiff()));
+            assert!(value.constants.iter().all(|v| !v.device().is_autodiff()));
+            Arc::new(value)
+        }).clone()
     }
 
     pub fn without_autodiff(&self) -> Self {
@@ -334,6 +365,7 @@ impl BatchLayout {
             document_id: self.document_id.clone().inner(), document_rows: self.document_rows.clone().inner(),
             document_start: self.document_start.clone().inner(), document_end: self.document_end.clone().inner(),
             document_valid: self.document_valid.clone().inner(), document_outside: self.document_outside.clone().inner(),
+            tables: self.tables.clone(),
         }
     }
 
@@ -344,6 +376,7 @@ impl BatchLayout {
             document_id: self.document_id.clone().autodiff(), document_rows: self.document_rows.clone().autodiff(),
             document_start: self.document_start.clone().autodiff(), document_end: self.document_end.clone().autodiff(),
             document_valid: self.document_valid.clone().autodiff(), document_outside: self.document_outside.clone().autodiff(),
+            tables: self.tables.clone(),
         }
     }
 }

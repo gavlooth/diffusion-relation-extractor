@@ -8,8 +8,8 @@ use burn::backend::{Backend,AutodiffBackend,TensorMetadata,backend_extension,
 use burn::prelude::Shape;
 use burn::tensor::{Slice,IndexingUpdateOp,IntDType};
 
-/// Shared outer-pool and inner tuple-replay row budget. Source/SP2 work is
-/// evaluated once per canonical source span, not repeated within these blocks.
+/// Exact recomputation tile budget inside one union-wide autodiff primitive.
+/// Source/SP2 work and its native backward are shared across every tuple tile.
 pub(crate) const MAX_REPLAY_ROWS:usize=8192;
 const SPAN_GEO:usize=0;const TUPLE_W:usize=1;const TUPLE_B:usize=2;const SCORE_W:usize=3;const SCORE_B:usize=4;
 const WEIGHTS:usize=5;
@@ -90,12 +90,12 @@ fn replay<B:Backend>(inputs:&Inputs<B>)->Replay<B>{
     let tuple=mask::<B>(tuple,invalid.clone());let feature=silu_forward::<B>(tuple.clone());
     Replay{roles,tuple,feature,positive_missing,invalid,relation}
 }
-fn forward<B:Backend>(inputs:&Inputs<B>)->F<B>{
+fn forward_tile<B:Backend>(inputs:&Inputs<B>)->F<B>{
     let n=inputs.addresses.shape()[0];let out=replay::<B>(inputs);let layout=Layout::new(inputs.config);
     let score=B::float_mask_fill(affine::<B>(out.feature,layout.get::<B>(&inputs.weights,SCORE_W),layout.get::<B>(&inputs.weights,SCORE_B)),out.invalid,f32::NEG_INFINITY.into());
     reshape::<B>(score,[n])
 }
-fn backward<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
+fn backward_tile<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
     let c=inputs.config;let n=inputs.addresses.shape()[0];let layout=Layout::new(c);let tape=replay::<B>(&inputs);
     let weight=layout.get::<B>(&inputs.weights,TUPLE_W);let tw=|range:std::ops::Range<usize>|slice2::<B>(weight.clone(),range,0..c.h);
     let mut dw:[Option<F<B>>;WEIGHTS]=std::array::from_fn(|_|None);
@@ -121,6 +121,45 @@ fn backward<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
     dw[TUPLE_W]=Some(B::float_cat(vec![role_weights[0].take().expect("subject projection"),blank.clone(),role_weights[1].take().expect("object projection"),blank.clone(),blank,dgeometry,dlogp],0));
     let pieces=dw.into_iter().enumerate().map(|(i,value)|reshape::<B>(value.expect("scorer parameter gradient"),[layout.offset[i+1]-layout.offset[i]])).collect();
     [spans,slot,document,relation,B::float_cat(pieces,0)]
+}
+
+fn record_rows<B:Backend>(inputs:&Inputs<B>,range:std::ops::Range<usize>)->Inputs<B>{
+    let slice=||Slice::new(range.start as isize,Some(range.end as isize),1);
+    Inputs{
+        spans:inputs.spans.clone(),slots:inputs.slots.clone(),documents:inputs.documents.clone(),
+        relations:inputs.relations.clone(),weights:inputs.weights.clone(),
+        geometry:slice2::<B>(inputs.geometry.clone(),range.clone(),0..8),
+        logp:B::float_slice(inputs.logp.clone(),&[slice()]),
+        addresses:B::int_slice(inputs.addresses.clone(),&[slice(),Slice::new(0,Some(8),1)]),
+        span_ids:B::int_slice(inputs.span_ids.clone(),&[slice(),Slice::new(0,Some(2),1)]),
+        valid:B::bool_slice(inputs.valid.clone(),&[slice()]),config:inputs.config,
+    }
+}
+fn forward<B:Backend>(inputs:&Inputs<B>)->F<B>{
+    let n=inputs.addresses.shape()[0];
+    if n<=MAX_REPLAY_ROWS{return forward_tile::<B>(inputs);}
+    let scores=(0..n).step_by(MAX_REPLAY_ROWS).map(|first|
+        forward_tile::<B>(&record_rows::<B>(inputs,first..(first+MAX_REPLAY_ROWS).min(n)))).collect();
+    B::float_cat(scores,0)
+}
+fn backward<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
+    let n=inputs.addresses.shape()[0];
+    if n<=MAX_REPLAY_ROWS{return backward_tile::<B>(inputs,gradient);}
+    let mut accumulated:Option<[F<B>;5]>=None;
+    for first in (0..n).step_by(MAX_REPLAY_ROWS){
+        let end=(first+MAX_REPLAY_ROWS).min(n);
+        let rows=record_rows::<B>(&inputs,first..end);
+        let values=backward_tile::<B>(rows,B::float_slice(gradient.clone(),
+            &[Slice::new(first as isize,Some(end as isize),1)]));
+        accumulated=Some(match accumulated{
+            None=>values,
+            Some(previous)=>{
+                let mut previous=previous.into_iter();let mut values=values.into_iter();
+                std::array::from_fn(|_|B::float_add(previous.next().unwrap(),values.next().unwrap()))
+            }
+        });
+    }
+    accumulated.expect("nonempty scorer union")
 }
 #[backend_extension(Cube,Autodiff)]
 trait ScorerReplayOps:Backend{
@@ -238,7 +277,7 @@ impl GpuScorerReplay{
         GpuSourceSpanCache{values,ids,unique_count}
     }
     pub(crate) fn evaluate(&self,spans:&GpuSourceSpanCache,range:std::ops::Range<usize>,addresses:Tensor<2,Int>,geometry:Tensor<2>,logp:Tensor<1>,valid:Tensor<1,Bool>)->Tensor<1>{
-        let [n,fields]=addresses.dims();assert_eq!(fields,8);assert!(n>0&&n<=MAX_REPLAY_ROWS);
+        let [n,fields]=addresses.dims();assert_eq!(fields,8);assert!(n>0);
         assert_eq!(range.end-range.start,n);assert!(range.end<=spans.ids.dims()[0]);assert_eq!(geometry.dims(),[n,8]);assert_eq!(logp.dims(),[n]);assert_eq!(valid.dims(),[n]);
         let geometry=geometry.inner();let logp=logp.inner();
         let geometry=if spans.values.device().is_autodiff(){geometry.autodiff().set_require_grad(false)}else{geometry};

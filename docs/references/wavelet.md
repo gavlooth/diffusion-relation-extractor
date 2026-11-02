@@ -74,6 +74,14 @@ transform"), §8 ("WNet-Dyn keeps the wavelet transform fixed and linear-time") 
 3. **Padding positions** map to themselves (never read by valid positions); the mixer zeroes `U` at padding first,
    so the output there is exactly 0 and padding never influences valid positions even when it holds NaN.
 
+The wavelet tap, reflected-transpose and filter tensors are immutable metadata
+owned by the exact `BatchLayout`, shared across layers and autodiff views without
+retaining a computation graph. CUDA admission compares the convolution bands and
+their analytic transpose to the independent `f64` oracle at the established FP32
+tolerances. It also checks exact packed-document isolation and repeatability of
+the same cached implementation after backward. Bit identity to the removed
+per-tap tensor-operation sequence is not a model requirement.
+
 ## Discrepancies found in the paper
 
 - **Boundary:** App. B states circular convolution, while the Limitations paragraph says the runs used

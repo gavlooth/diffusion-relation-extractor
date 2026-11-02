@@ -80,6 +80,21 @@ fn final_score_current_logp(device:&Device) {
     assert!((bv[1]-bv[0]).is_finite()&&(bv[2]-bv[0]).is_finite());
     assert!((av[1]-av[0]-(bv[1]-bv[0])).abs()>1e-4,
         "opening the logP feature must change a complete tuple versus own EMPTY");
+    let gold_only=TripletCandidate{
+        value:TripletValue::Fact{subject:RawSpan{start:0,end:3},relation:0,object:RawSpan{start:3,end:4}},
+        tokens:[0,0,1,1],byte_offsets:[0,3,0,1],probability:None,
+    };
+    let mut annotations=records.clone();
+    annotations.push(records[1]);annotations.push((0,gold_only));
+    let union=head.score_record_union(&cache,&context,&right,Some(&pool),&annotations);
+    let union_pool=union.pool.unwrap();
+    close_named("pool union reuse",&values(&union_pool.scores),&bv,2e-5);
+    let supervised=values(&union.supervised);
+    close_named("supervised union reuse",&supervised[..records.len()],&bv,2e-5);
+    assert_eq!(supervised[records.len()],supervised[1],"duplicate owner/raw rows must share an exact value");
+    let reference=head.score_candidates(&cache,&context,&right,&[(0,gold_only)],2);
+    close_named("same token cover distinct raw bytes",&supervised[records.len()+1..],&values(&reference),2e-5);
+    assert_eq!(pool.materialize().unwrap(),records,"gold-only union rows must not enter inference history");
     println!("gpu_pool_final_current_logp_and_own_empty_sensitivity_ok");
 }
 
@@ -281,6 +296,8 @@ fn retained_history_and_gold_isolation(device:&Device) {
     let inventory=mask_pool.materialize().unwrap();assert_eq!(inventory.len(),4);
     let round=biased_round(&head,&plan,&cache,&context,0);
     let masked=head.score_candidate_pool(&cache,&context,&round,&mask_pool);
+    assert_eq!(masked.records.count,4,"expensive scorer consumes live rows, not invalid history holes");
+    assert_eq!(masked.scores.dims(),[4]);
     assert!(values(&masked.scores.mask_fill(masked.valid.bool_not(),0.0)).iter().all(|v|v.is_finite()));
     println!("gpu_pool_ten_rounds_dedup_utf8_mask_gold_isolation_ok");
 }
@@ -301,10 +318,14 @@ fn finite_real_gradients(device:&Device) {
         tokens:[0,0,1,1],byte_offsets:[0,1,0,1],probability:None,
     })]);
     assert!(!feature.is_tracked(),"read-only MLP logP feature must not seed a circuit VJP");
-    let scores=head.score_candidate_pool(&cache,&context,&round,&pool);
+    let annotations=pool.materialize().unwrap();
+    let union=head.score_record_union(&cache,&context,&round,Some(&pool),&annotations);
+    assert!(union.supervised.is_tracked(),"detached matching readout must not replace supervised tape");
+    let selected=union.supervised.clone().slice([1..2]);
+    let scores=union.pool.unwrap();
     let gold=JointGoldEvents::from_host(vec![0],vec![1,0,0,1,1],vec![0],vec![true;5],1,&device);
     let objective=scores.scores.clone().mask_fill(scores.valid.bool_not(),0.0).mean()
-        +round.raw_event_nll(&gold,&[vec![[0,1,0,1]]]).mean();
+        +selected.sum()+round.raw_event_nll(&gold,&[vec![[0,1,0,1]]]).mean();
     let gradients=objective.backward();
     for (name,gradient) in [
         ("tuple_input",head.tuple_input.weight.val().grad(&gradients)),

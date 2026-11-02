@@ -160,11 +160,14 @@ fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
     verify_grounding(&extraction.output,&source).unwrap();
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_cpu(){
+#[ignore="Controlled CUDA supplied-span comparison; requires DRE_TEST_GPU=1"]
+fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu(){
     use burn::module::Param;
     use dre_relations::joint_circuit::RelationDomains;
-    let device=Device::ndarray();device.seed(31);
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();device.seed(31);
     let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
         .with_graph_hidden(4).with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(&device);
     let zero=|linear:&mut burn::nn::Linear|{
@@ -220,12 +223,15 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
         "an empty supplied inventory must leave exactly the EMPTY union event");
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_cpu(){
+#[ignore="Controlled CUDA grounded extraction comparison; requires DRE_TEST_GPU=1"]
+fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_gpu(){
     use burn::module::Param;
     use burn::optim::{GradientsParams,SgdConfig};
     use dre_relations::joint_circuit::{JointGoldEvents,RelationDomains};
-    let device=Device::ndarray().autodiff();device.seed(113);
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(113);
     let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
         .with_graph_hidden(4).with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(&device);
     // Begin with a confidently wrong predicate. The real gold-event loss must
@@ -263,7 +269,7 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_cpu(){
         "a real raw-document backward and SGD step must change a current head parameter");
     drop(frame);drop(cache);drop(context);
 
-    let inference=head.valid();let plain=Device::ndarray();let features=features.inner();
+    let inference=head.valid();let plain=dre_core::gpu_device();let features=features.inner();
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[3],3),&plain);
     let slots=plan.tensors(&plain);
     let context=SourcePointerContext::new(&plan,features.clone(),&documents,inference.pointer_head.none.val()).unwrap();
@@ -325,6 +331,20 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_cpu(){
     assert_eq!(reports.iter().filter(|report|report.emitted).count(),output.relations.len());
     assert!(output.source_text_unchanged);verify_grounding(&output,&source_text).unwrap();
     assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
+    // Reusing global pair values must not reuse global transitive components:
+    // a discarded alternative mention cannot bridge two selected endpoints.
+    let spans=[(0,3),(4,8),(9,10)];
+    let mut cache=EntityLinkCache::default();
+    for (a,b,p) in [(0,1,0.9),(1,2,0.8),(0,2,0.1)] {
+        cache.probabilities.insert((spans[a],spans[b]),p);
+        if p>=0.5{cache.positive.entry(spans[a]).or_default().push(spans[b]);
+            cache.positive.entry(spans[b]).or_default().push(spans[a]);}
+    }
+    let (full,_)=Extractor::link_final(&spans,None,&cache,true).unwrap();
+    assert_eq!(full,vec![0,0,0]);
+    let (subset,links)=Extractor::link_final(&[spans[0],spans[2]],None,&cache,true).unwrap();
+    assert_eq!(subset,vec![0,1],"selection uses its induced learned graph");
+    assert_eq!(links,vec![(0,1,0.1)]);
 }
 
 #[test]

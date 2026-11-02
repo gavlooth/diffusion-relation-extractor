@@ -219,14 +219,10 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
         assert!(spans.unique_count < 2 * BASE_RECORDS, "repeated source spans must share their GPU representation");
         assert_eq!(scorer.retained_record_elements(RECORDS), (RECORDS * 9, RECORDS * 10));
         assert!(scorer.parameter_elements() > 0);
-        let mut score_parts = Vec::new();
-        for range in [0..FULL_BLOCK, FULL_BLOCK..RECORDS] {
-            let scores = scorer.evaluate(&spans, range.clone(),
-                addresses.clone().slice([range.clone()]), geometry.clone().slice([range.clone()]),
-                logp.clone().slice([range.clone()]), valid.clone().slice([range]));
-            score_parts.push(scores);
-        }
-        Tensor::cat(score_parts, 0)
+        // One union-wide node crosses the internal recomputation boundary.
+        // The independent oracle compares every participating parameter/source
+        // adjoint, including rows that share a span across different tiles.
+        scorer.evaluate(&spans,0..RECORDS,addresses,geometry.clone(),logp.clone(),valid.clone())
     } else { ordinary(&model, &context, &h2, &hidden, &documents, &geometry, &logp, use_sp2) };
     let observed_scores = values(scores.clone());
     let clean = scores.mask_fill(valid.bool_not(), 0.0);

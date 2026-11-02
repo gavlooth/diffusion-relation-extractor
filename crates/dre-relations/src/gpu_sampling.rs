@@ -4,7 +4,7 @@
 //! UTF-8/document/coherence masks, raw alias conversion and canonical covered
 //! tokens stay on device. No raw-span pair domain is enumerated or repaired.
 use burn::prelude::*;
-use burn::tensor::{DType, IntDType, IndexingUpdateOp, TensorData, activation::log_softmax};
+use burn::tensor::{DType, IntDType, TensorData, activation::log_softmax};
 use crate::joint_circuit::{CircuitSamples, PreparedSharedRoot};
 use crate::plan::int;
 use crate::pointer::SourcePointerContext;
@@ -71,7 +71,6 @@ pub struct GpuSamplingSource {
     boundary_values: Tensor<1, Int>,
     boundary_aliases: Tensor<3, Int>,
     owner_boundary_ranges: Tensor<2, Int>,
-    alias_search_steps: usize,
     max_aliases: usize,
     batch: usize,
     queries: usize,
@@ -116,7 +115,6 @@ impl GpuSamplingSource {
         let mut boundary_values = Vec::new();
         let mut boundary_aliases = Vec::<Vec<[i32;2]>>::new();
         let mut boundary_ranges = Vec::with_capacity(batch);
-        let mut largest_boundary_domain = 0usize;
         for row in 0..batch {
             let mut by_document = vec![std::collections::BTreeMap::<i64,Vec<[i32;2]>>::new(); context.document_ranges[row].len()];
             for (token, metadata) in context.token_offsets[row].iter().enumerate() {
@@ -130,7 +128,6 @@ impl GpuSamplingSource {
             let mut ranges = Vec::with_capacity(by_document.len());
             for boundaries in by_document {
                 let first = boundary_values.len();
-                largest_boundary_domain = largest_boundary_domain.max(boundaries.len());
                 for (value, aliases) in boundaries { boundary_values.push(value); boundary_aliases.push(aliases); }
                 ranges.push([i32::try_from(first).map_err(|_|"source boundary index exceeds I32".to_string())?,
                     i32::try_from(boundary_values.len()).map_err(|_|"source boundary index exceeds I32".to_string())?]);
@@ -213,7 +210,6 @@ impl GpuSamplingSource {
             boundary_aliases: int(alias_addresses, [boundary_count, max_aliases, 2], &device),
             owner_boundary_ranges: int(owner_boundary_ranges, [batch * queries, 2], &device),
             boundary_values: Tensor::from_data(TensorData::new(boundary_values, [boundary_count]), (&device, DType::I64)),
-            alias_search_steps: (usize::BITS - largest_boundary_domain.max(1).leading_zeros()) as usize + 1,
             max_aliases, batch, queries, width })
     }
 
@@ -311,28 +307,6 @@ impl GpuSamplingSource {
     }
 
 
-    fn endpoint_aliases(&self, owners: &Tensor<1, Int>, raw: Tensor<1, Int>) -> Tensor<3, Int> {
-        let count = owners.dims()[0];
-        let ranges = self.owner_boundary_ranges.clone().select(0, owners.clone());
-        let mut lower = ranges.clone().slice([0..count, 0..1]).reshape([count]);
-        let limit = ranges.slice([0..count, 1..2]).reshape([count]);
-        let mut upper = limit.clone();
-        let last = (self.boundary_values.dims()[0] - 1) as i64;
-        // Fixed-depth device binary search; no raw address is inspected by the
-        // host and source gaps never become a fabricated nearest-boundary alias.
-        for _ in 0..self.alias_search_steps {
-            let middle = lower.clone() + (upper.clone() - lower.clone()) / 2;
-            let value = self.boundary_values.clone().select(0, middle.clone().clamp(0, last));
-            let active = lower.clone().lower(upper.clone());
-            let right = active.clone().bool_and(value.lower(raw.clone()));
-            upper = upper.mask_where(active.bool_and(right.clone().bool_not()), middle.clone());
-            lower = lower.mask_where(right, middle + 1);
-        }
-        let safe = lower.clone().clamp(0, last);
-        let supported = lower.lower(limit).bool_and(self.boundary_values.clone().select(0, safe.clone()).equal(raw));
-        self.boundary_aliases.clone().select(0, safe)
-            .mask_fill(supported.bool_not().reshape([count,1,1]).expand([count,self.max_aliases,2]), -1)
-    }
 
     /// Attached exact event log probability for arbitrary GPU owner records.
     /// Pool records and separately constructed gold records can use the same
@@ -340,24 +314,22 @@ impl GpuSamplingSource {
     /// mapped to all source aliases, then each role sums only coherent address
     /// pairs (and supplied-inventory members). No sampled hidden path enters
     /// this likelihood, and no complete candidate record leaves the GPU.
-    /// `records_per_owner` names contiguous same-owner record groups; use the
-    /// pool capacity for its flattened layout, or one for arbitrary gold records.
-    /// Rectangular owner × candidate-column tiles keep many owners together
-    /// even when a complete retained pool is wider than the working-byte budget.
-    /// Transition matrices remain owner-grouped views, not alias-pair matrices.
+    /// Records may have arbitrary repeated owners and uneven group lengths.
+    /// Indexed CUDA transitions read the owner bank without expanding K-by-K
+    /// matrices, and their adjoints reduce straight into that bank.
     pub fn raw_event_log_probs(&self, prepared: &PreparedSharedRoot, owners: &Tensor<1, Int>,
         relations: &Tensor<1, Int>, raw_spans: &Tensor<2, Int>, valid: &Tensor<1, Bool>,
         projection: &GpuByteProjection, context: &SourcePointerContext, byte_log_weights: Option<&Tensor<3>>,
-        no_relation: usize, records_per_owner: usize) -> Tensor<1> {
+        no_relation: usize) -> Tensor<1> {
         let pairs = self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
         self.raw_event_log_probs_tiled(prepared, owners, relations, raw_spans, valid, projection, context,
-            byte_log_weights, no_relation, records_per_owner, prepared.tensor_event_tile_rows(pairs))
+            byte_log_weights, no_relation, prepared.tensor_event_tile_rows(pairs))
     }
 
     fn raw_event_log_probs_tiled(&self, prepared: &PreparedSharedRoot, owners: &Tensor<1, Int>,
         relations: &Tensor<1, Int>, raw_spans: &Tensor<2, Int>, valid: &Tensor<1, Bool>,
         projection: &GpuByteProjection, context: &SourcePointerContext, byte_log_weights: Option<&Tensor<3>>,
-        no_relation: usize, records_per_owner: usize, tile_rows: usize) -> Tensor<1> {
+        no_relation: usize, tile_rows: usize) -> Tensor<1> {
         let count = owners.dims()[0];
         assert_eq!(relations.dims(), [count]);
         assert_eq!(raw_spans.dims(), [count,4]);
@@ -365,7 +337,7 @@ impl GpuSamplingSource {
         assert_eq!(valid.dims(), [count]);
         let device = projection.query.device();
         if count == 0 { return Tensor::zeros([0], &device); }
-        assert!(tile_rows > 0 && records_per_owner > 0 && count % records_per_owner == 0);
+        assert!(tile_rows > 0);
         let aliases = self.max_aliases;
         let pairs = aliases.checked_mul(aliases).expect("source alias count fits usize");
         let classes = context.byte_classes;
@@ -374,30 +346,17 @@ impl GpuSamplingSource {
         let projected_queries: [Tensor<2>;4] = std::array::from_fn(|field|projection.query.clone()
             .slice([field..field+1,0..all_owners,0..classes]).reshape([all_owners,classes]));
         let projected_source = projection.source.clone().reshape([self.batch*self.width,classes]);
-        let ranks_per_tile = records_per_owner.min((tile_rows / 32).max(1));
-        let owners_per_tile = (tile_rows / ranks_per_tile).max(1);
-        let owner_groups = count / records_per_owner;
-        let owner_tiles = owner_groups.div_ceil(owners_per_tile);
-        let rank_tiles = records_per_owner.div_ceil(ranks_per_tile);
-        let tiles = owner_tiles * rank_tiles;
-        let index_dtype = if count > i32::MAX as usize { IntDType::I64 } else { IntDType::I32 };
-        let mut output = Vec::with_capacity(tiles);
-        let mut destinations = Vec::with_capacity(tiles);
-        for tile in 0..tiles {
-            let owner_first = (tile / rank_tiles) * owners_per_tile;
-            let owner_end = (owner_first + owners_per_tile).min(owner_groups);
-            let rank_first = (tile % rank_tiles) * ranks_per_tile;
-            let rank_end = (rank_first + ranks_per_tile).min(records_per_owner);
-            let grouped_records = rank_end - rank_first;
-            let rows = (owner_end-owner_first)*grouped_records;
-            let indices = (Tensor::<1,Int>::arange(owner_first as i64..owner_end as i64,&device).cast(index_dtype)
-                .reshape([owner_end-owner_first,1])*records_per_owner as i64
-                +Tensor::<1,Int>::arange(rank_first as i64..rank_end as i64,&device).cast(index_dtype)
-                    .reshape([1,grouped_records])).reshape([rows]);
-            let owner = owners.clone().select(0,indices.clone());
-            let raw = raw_spans.clone().select(0,indices.clone());
-            let points: [Tensor<3, Int>;4] = std::array::from_fn(|field|
-                self.endpoint_aliases(&owner, raw.clone().slice([0..rows,field..field+1]).reshape([rows])));
+        let tiles=count.div_ceil(tile_rows);
+        let mut output=Vec::with_capacity(tiles);
+        for first_record in (0..count).step_by(tile_rows) {
+            let last_record=(first_record+tile_rows).min(count);
+            let rows=last_record-first_record;
+            let owner=owners.clone().slice([first_record..last_record]);
+            let raw=raw_spans.clone().slice([first_record..last_record]);
+            let addressed=crate::circuit_byte_point::aliases(self.boundary_values.clone(),self.boundary_aliases.clone(),
+                self.owner_boundary_ranges.clone(),owner.clone(),raw.clone());
+            let points:[Tensor<3,Int>;4]=std::array::from_fn(|field|addressed.clone()
+                .slice([0..rows,field..field+1,0..aliases,0..2]).reshape([rows,aliases,2]));
             let byte_logs: [Tensor<2>;4] = std::array::from_fn(|field| {
                 let token = points[field].clone().slice([0..rows,0..aliases,0..1]).reshape([rows*aliases]);
                 let byte = points[field].clone().slice([0..rows,0..aliases,1..2]).reshape([rows*aliases,1]);
@@ -411,15 +370,17 @@ impl GpuSamplingSource {
                     let bad = token.clone().lower_elem(0);
                     let source = token.mask_fill(bad,context.none as i64)
                         +self.row_offsets.clone().select(0,selected_owners.clone()).reshape([count]);
-                    let outside = context.byte_outside.clone().reshape([self.batch*self.width,classes]).select(0,source.clone());
-                    let logits = (projected_queries[field].clone().select(0,selected_owners.clone())
-                        +projected_source.clone().select(0,source)).mask_fill(outside,f32::NEG_INFINITY);
-                    let weighted = if let Some(weights) = byte_log_weights {
-                        log_softmax(logits,1)+weights.clone().select(0,selected_owners)
-                            .slice([0..count,field..field+1,0..classes]).reshape([count,classes])
-                    } else { logits };
-                    let byte = byte.clone().slice([first..end]);
-                    values.push(log_softmax(weighted,1).gather(1,byte.clone().mask_fill(byte.lower_elem(0),0)).reshape([count]));
+                    let outside=context.byte_outside.clone().reshape([self.batch*self.width,classes]).select(0,source.clone()).float();
+                    let logits=projected_queries[field].clone().select(0,selected_owners.clone())
+                        +projected_source.clone().select(0,source);
+                    let weights=match byte_log_weights {
+                        Some(weights)=>weights.clone().select(0,selected_owners)
+                            .slice([0..count,field..field+1,0..classes]).reshape([count,classes]),
+                        None=>Tensor::zeros([count,classes],&device),
+                    };
+                    values.push(crate::circuit_byte_point::log_probs(logits,weights,outside,
+                        Tensor::<1,Int>::arange(0..count as i64+1,&device),
+                        byte.clone().slice([first..end]).reshape([count])));
                 }
                 Tensor::cat(values,0).reshape([rows,aliases])
             });
@@ -448,15 +409,10 @@ impl GpuSamplingSource {
                 (Tensor::cat(vec![a.unsqueeze_dim::<3>(2),b.unsqueeze_dim::<3>(2)],2),factors)
             });
             let [subject,object] = role_data;
-            output.push(prepared.tensor_event_log_probs(&owner,&relations.clone().select(0,indices.clone()),
-                &[subject.0,object.0],&[subject.1,object.1],&valid.clone().select(0,indices.clone()),no_relation,grouped_records));
-            destinations.push(indices);
+            output.push(prepared.tensor_event_log_probs(&owner,&relations.clone().slice([first_record..last_record]),
+                &[subject.0,object.0],&[subject.1,object.1],&valid.clone().slice([first_record..last_record]),no_relation));
         }
-        // Rectangular tiles are not globally owner-major. Restore that order
-        // once with a GPU inverse permutation; no candidate values are read.
-        let permutation = Tensor::<1,Int>::zeros([count],&device).cast(index_dtype).select_assign(0,
-            Tensor::cat(destinations,0),Tensor::<1,Int>::arange(0..count as i64,&device).cast(index_dtype),IndexingUpdateOp::Assign);
-        Tensor::cat(output,0).select(0,permutation)
+        Tensor::cat(output,0)
     }
 
     /// Find canonical covered tokens without candidate × source-token tensors.
@@ -618,23 +574,20 @@ mod tests {
                 prepared.event_nll_with_log_factors(&gold,&Tensor::full([4],(1.0f64/16.0).ln(),&device))
             };
             let expected = Tensor::cat(vec![expected,prepared.event_nll(&empty)],0).neg().to_data().try_to_vec_as::<f32>().unwrap();
-            for records_per_owner in [1,2] {
-                let actual = source.raw_event_log_probs(&prepared,&int(vec![0,0],[2],&device),&int(vec![1,0],[2],&device),
-                    &records,&boolean(vec![true;2],[2],&device),&projection,&context,None,0,records_per_owner)
-                    .to_data().try_to_vec_as::<f32>().unwrap();
-                for (&actual,&expected) in actual.iter().zip(expected.iter()) {
-                    assert!(actual.is_finite() && (actual-expected).abs()<2.0e-5,"raw alias union: {actual} vs {expected}");
-                }
+            let actual=source.raw_event_log_probs(&prepared,&int(vec![0,0],[2],&device),&int(vec![1,0],[2],&device),
+                &records,&boolean(vec![true;2],[2],&device),&projection,&context,None,0)
+                .to_data().try_to_vec_as::<f32>().unwrap();
+            for (&actual,&expected) in actual.iter().zip(expected.iter()) {
+                assert!(actual.is_finite() && (actual-expected).abs()<2.0e-5,"raw alias union: {actual} vs {expected}");
             }
             let singleton_tiles = source.raw_event_log_probs_tiled(&prepared,&int(vec![0,0],[2],&device),&int(vec![1,0],[2],&device),
-                &records,&boolean(vec![true;2],[2],&device),&projection,&context,None,0,2,1)
+                &records,&boolean(vec![true;2],[2],&device),&projection,&context,None,0,1)
                 .to_data().try_to_vec_as::<f32>().unwrap();
             for (&actual,&expected) in singleton_tiles.iter().zip(expected.iter()) {
                 assert!((actual-expected).abs()<2.0e-5,"single-record alias tile: {actual} vs {expected}");
             }
-            // Rectangular owner/rank tiles must restore global owner-major
-            // order, including the P17 and full P161 rank tails. Reuse the tiny
-            // two-source oracle rather than a production-sized source fixture.
+            // Arbitrary repeated owners cross tile boundaries without imposing
+            // rectangular owner groups or changing logical record order.
             let other_expected = if supplied_mode { prepared.event_nll(&other_gold) } else {
                 prepared.event_nll_with_log_factors(&other_gold,&Tensor::full([1],(1.0f64/16.0).ln(),&device))
             };
@@ -657,7 +610,7 @@ mod tests {
                 let grouped_raw = Tensor::<2,Int>::from_data(TensorData::new(grouped_raw,[count,4]),(&device,DType::I64));
                 let batched = source.raw_event_log_probs_tiled(&prepared,&int(grouped_owners,[count],&device),
                     &int(grouped_relations,[count],&device),&grouped_raw,&boolean(vec![true;count],[count],&device),
-                    &projection,&context,None,0,capacity,512);
+                    &projection,&context,None,0,512);
                 assert_eq!(batched.dims(),[count]);
                 for (actual,expected) in batched.to_data().try_to_vec_as::<f32>().unwrap().into_iter().zip(grouped_expected) {
                     assert!(actual.is_finite() && (actual-expected).abs()<2.0e-5,"multi-owner P{capacity} raw alias union: {actual} vs {expected}");
