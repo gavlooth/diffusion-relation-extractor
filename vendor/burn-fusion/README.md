@@ -17,6 +17,12 @@ live in [`burn-cubecl-fusion`](https://github.com/tracel-ai/burn/tree/main/crate
 Backend authors opt in by implementing `FusionBackend` and `FusionRuntime`. Backend extensions can
 register their own fused operations through the `custom` module.
 
+Integer `arange` and `arange_step` are deferred creation operations, not prefix
+scans over filled tensors. The CubeCL backend writes each range element directly
+on the device in one launch, retaining integer precision at signed boundaries.
+Ranges use the public positive `usize` step contract: zero steps panic and
+empty or descending ranges produce empty tensors.
+
 ## Feature Flags
 
 - `std` (default): standard library support.

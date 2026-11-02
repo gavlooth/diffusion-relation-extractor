@@ -39,11 +39,23 @@ pub struct CompactIndices {
 }
 impl CompactIndices {
     pub fn from_mask(mask:Tensor<2,Bool>)->Self {
+        use burn::tensor::IntDType;
+        let [groups,width]=mask.dims();let allocated=groups*width;
+        let prefix=if allocated==0 {Tensor::<1,Int>::zeros([0],&mask.device()).cast(IntDType::I32)}else{
+            mask.clone().reshape([allocated]).int().cast(IntDType::I32).cumsum(0)
+        };
+        Self::from_prefix(mask,prefix)
+    }
+    /// Reuse an existing global inclusive prefix of the flattened live mask.
+    /// Callers may retain that same prefix for sorted-group inverse maps.
+    pub fn from_prefix(mask:Tensor<2,Bool>,prefix:Tensor<1,Int>)->Self {
         use burn::tensor::{IntDType,IndexingUpdateOp};
         let [groups,width]=mask.dims();let device=mask.device();let allocated=groups*width;
+        assert_eq!(prefix.dims(),[allocated]);
+        let prefix=prefix.cast(IntDType::I32);
         let offsets=if allocated==0 {Tensor::<1,Int>::zeros([groups+1],&device).cast(IntDType::I32)}else{
-            let counts=mask.clone().int().cast(IntDType::I32).sum_dim(1).reshape([groups]);
-            Tensor::cat(vec![Tensor::<1,Int>::zeros([1],&device).cast(IntDType::I32),counts.cumsum(0)],0)
+            let ends=prefix.clone().reshape([groups,width]).slice([0..groups,width-1..width]).reshape([groups]);
+            Tensor::cat(vec![Tensor::<1,Int>::zeros([1],&device).cast(IntDType::I32),ends],0)
         };
         let count=if allocated==0 {0}else{
             dre_core::profile::host_readback("compact_record_count",||offsets.clone().slice([groups..groups+1])
@@ -53,7 +65,6 @@ impl CompactIndices {
         dre_core::profile::phase_values("compact_record_selection",&[allocated as f32,count as f32,groups as f32]);
         let indices=if count==0 {Tensor::<1,Int>::zeros([0],&device).cast(IntDType::I32)}else{
             let live=mask.reshape([allocated]);
-            let prefix=live.clone().int().cast(IntDType::I32).cumsum(0);
             // Slot zero absorbs invalid rows, each contributing exactly zero.
             // Live destinations are unique, so integer Add preserves stability.
             let destinations=prefix.mask_fill(live.clone().bool_not(),0);
@@ -302,6 +313,9 @@ pub struct GpuPoolScores {
 pub struct GpuFinalScores {
     pub pool:Option<GpuPoolScores>,
     pub supervised:Tensor<1>,
+    /// Same-round read-only root ratios, in the annotation consumer's row order.
+    /// Pool-only extraction does not retain a matching table.
+    pub supervised_root_log_ratios:Option<Tensor<2>>,
 }
 
 impl GpuPoolSource {
@@ -377,7 +391,7 @@ impl TripletDenoiser {
         pool:Option<&GpuCandidatePool>,records:&[(usize,TripletCandidate)])->GpuFinalScores {
         let device=round.hidden.device();
         if pool.is_none()&&records.is_empty(){
-            return GpuFinalScores{pool:None,supervised:Tensor::zeros([0],&device)};
+            return GpuFinalScores{pool:None,supervised:Tensor::zeros([0],&device),supervised_root_log_ratios:None};
         }
         let retained=pool.map(GpuCandidatePool::compact);
         let (inventory,pool_inverse,extra_inverse)=if let Some(retained)=retained.as_ref(){
@@ -393,7 +407,7 @@ impl TripletDenoiser {
         if count==0 {
             return GpuFinalScores{pool:retained.map(|records|GpuPoolScores{
                 scores:Tensor::zeros([0],&device),valid:boolean(Vec::new(),[0],&device),records}),
-                supervised:Tensor::zeros([records.len()],&device)};
+                supervised:Tensor::zeros([records.len()],&device),supervised_root_log_ratios:None};
         }
         let own=round.read_only_own();
         let owned_source;
@@ -407,8 +421,9 @@ impl TripletDenoiser {
         };
         let valid=Tensor::<1,Int>::ones([count],&device).not_equal_elem(0);
         let relation=inventory.coordinates.clone().slice([0..count,0..1]).reshape([count]);
-        let logp=sampling.raw_event_log_probs(own.prepared_own(),&inventory.owner_ids,&relation,
+        let events=sampling.raw_event_evaluation(own.prepared_own(),&inventory.owner_ids,&relation,
             &inventory.raw_spans,&valid,own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),round.no_relation);
+        let logp=events.log_probs;
         let possible=logp.clone().equal_elem(f32::NEG_INFINITY).bool_not();
         let logp=if device.is_autodiff(){logp.autodiff().detach()}else{logp};
         let coordinate=|field:usize|inventory.feature_tokens.clone().slice([0..count,field..field+1])
@@ -438,13 +453,14 @@ impl TripletDenoiser {
         let scores=replay.evaluate(&spans,0..count,addresses,Tensor::stack(fields,1),logp,possible.clone());
         if records.is_empty(){
             return GpuFinalScores{pool:retained.map(|records|GpuPoolScores{scores,valid:possible,records}),
-                supervised:Tensor::zeros([0],&device)};
+                supervised:Tensor::zeros([0],&device),supervised_root_log_ratios:None};
         }
         GpuFinalScores{
             pool:retained.map(|records|GpuPoolScores{
                 scores:scores.clone().select(0,pool_inverse.clone()),
                 valid:possible.select(0,pool_inverse),records}),
-            supervised:scores.select(0,extra_inverse),
+            supervised:scores.select(0,extra_inverse.clone()),
+            supervised_root_log_ratios:Some(events.root_log_ratios.select(0,extra_inverse)),
         }
     }
 }

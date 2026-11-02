@@ -26,6 +26,7 @@ use crate::circuit_indexed_message::indexed_message_step_split;
 use crate::circuit_log::LogValue;
 use crate::circuit_leaf::{local_normalizer, normalized_mixture};
 use crate::plan::{boolean, int};
+use crate::gpu_sampling::GpuRawEventEvaluation;
 use crate::pointer::SourcePointerContext;
 
 pub const CIRCUIT_FIELDS: usize = 5;
@@ -618,6 +619,7 @@ struct TensorEventBank {
     values: Tensor<2, Int>,
     transition: LogValue<3>,
     transition_normalizer: LogValue<3>,
+    slot_mass: LogValue<2>,
     empty_backward: LogValue<2>,
     rho: LogValue<3>,
     cavity: LogValue<2>,
@@ -1919,6 +1921,8 @@ impl PreparedSharedRoot {
             supplied_spans }
     }
 
+    pub fn root_states(&self)->usize {self.root.document_logits.dims()[2]}
+
     /// One indexed contraction for complete, partial and supplied-span events.
     /// Only live alternative rows enter the kernels; owner banks remain shared.
     fn event_messages(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->LogValue<2> {
@@ -1939,6 +1943,24 @@ impl PreparedSharedRoot {
         let mut pieces=Vec::with_capacity(count.div_ceil(row_limit));
         for first in (0..count).step_by(row_limit) {
             let last=(first+row_limit).min(count);let n=last-first;
+            // These are immutable event identities already owned by the host
+            // specification, not sampled candidates or a probability readback.
+            // A known relation removes the opposite branch exactly; partial
+            // relation events still retain both complete contractions.
+            let (need_positive,need_empty)=if branch.is_some() {
+                let mut positive=false;let mut empty=false;
+                for index in first..last {
+                    let group=gold.host_group[index] as usize;
+                    if !gold.host_known[group*CIRCUIT_FIELDS] {positive=true;empty=true;}
+                    else if gold.host_values[index*CIRCUIT_FIELDS] as usize==nr.unwrap() {empty=true;}
+                    else {positive=true;}
+                }
+                (positive,empty)
+            }else{(true,false)};
+            let empty_unconstrained=need_empty&&(first..last).all(|index| {
+                let group=gold.host_group[index] as usize;
+                gold.host_known[group*CIRCUIT_FIELDS+1..(group+1)*CIRCUIT_FIELDS].iter().all(|&known|!known)
+            });
             let owner=gold.query.clone().slice([first..last]);
             let zero=||LogValue::from_tensor(Tensor::zeros([n,1,states],&device));
             let absent=||LogValue::from_tensor(Tensor::full([n,1,states],f32::NEG_INFINITY,&device));
@@ -1956,7 +1978,7 @@ impl PreparedSharedRoot {
                 selected.mask_where(unknown,local.clone().reshape([owners,states]).select(0,owner.clone()).reshape([n,1,states]))
             };
             let relation=emission(0,false);
-            let positive_backward=if let Some(spans)=&bank.spans {
+            let positive_backward=if !need_positive {absent()}else if let Some(spans)=&bank.spans {
                 let mut block=absent();
                 for role in (0..2).rev() {
                     let options=&spans[role];let width=options.start.dims()[1];
@@ -1984,17 +2006,26 @@ impl PreparedSharedRoot {
                 suffix
             };
             let message=if let Some(branch)=branch {
-                let known=prepared.fields[0].unknown.clone().slice([first..last]).bool_not().reshape([n,1,1]).expand([n,1,states]);
-                let is_empty=prepared.fields[0].value.clone().slice([first..last]).equal_elem(nr.unwrap() as i64)
-                    .reshape([n,1,1]).expand([n,1,states]);
-                let mut positive=branch[1].clone().reshape([owners,states]).select(0,owner.clone()).reshape([n,1,states])
-                    .mask_where(known.clone(),relation.clone()).mask_fill(known.clone().bool_and(is_empty.clone()),f32::NEG_INFINITY);
-                let mut empty=branch[0].clone().reshape([owners,states]).select(0,owner.clone()).reshape([n,1,states])
-                    .mask_where(known.clone(),relation).mask_fill(known.bool_and(is_empty.bool_not()),f32::NEG_INFINITY);
-                let mut suffix=zero();
-                for field in (1..CIRCUIT_FIELDS).rev(){suffix=step(suffix,emission(field,true));}
-                positive=positive+positive_backward;empty=empty+suffix;
-                log_add(empty,positive)
+                if !need_empty {relation+positive_backward}else {
+                    let suffix=if empty_unconstrained {
+                        self.empty.backward[0].clone().reshape([owners,states]).select(0,owner.clone()).reshape([n,1,states])
+                    }else {
+                        let mut suffix=zero();
+                        for field in (1..CIRCUIT_FIELDS).rev(){suffix=step(suffix,emission(field,true));}
+                        suffix
+                    };
+                    if !need_positive {relation+suffix}else {
+                        let known=prepared.fields[0].unknown.clone().slice([first..last]).bool_not().reshape([n,1,1]).expand([n,1,states]);
+                        let is_empty=prepared.fields[0].value.clone().slice([first..last]).equal_elem(nr.unwrap() as i64)
+                            .reshape([n,1,1]).expand([n,1,states]);
+                        let positive=branch[1].clone().reshape([owners,states]).select(0,owner.clone()).reshape([n,1,states])
+                            .mask_where(known.clone(),relation.clone()).mask_fill(known.clone().bool_and(is_empty.clone()),f32::NEG_INFINITY)
+                            +positive_backward;
+                        let empty=branch[0].clone().reshape([owners,states]).select(0,owner.clone()).reshape([n,1,states])
+                            .mask_where(known.clone(),relation).mask_fill(known.bool_and(is_empty.bool_not()),f32::NEG_INFINITY)+suffix;
+                        log_add(empty,positive)
+                    }
+                }
             }else{relation+positive_backward};
             pieces.push((message.reshape([n,states])+log_factors.clone().slice([first..last]).reshape([n,1]))
                 .mask_fill(prepared.invalid.clone().slice([first..last]).expand([n,states]),f32::NEG_INFINITY));
@@ -2081,6 +2112,7 @@ impl PreparedSharedRoot {
                 empty_backward: self.empty.backward[0].clone().reshape([owners, states]),
                 rho: self.rho.clone().reshape([owners, branches, states]),
                 cavity: self.cavity.clone().reshape([owners, branches]),
+                slot_mass:self.slot_mass.clone().reshape([owners,branches]),
                 denominator: self.root.slot_values(self.partition.clone()).reshape([owners, 1]),
             }
         })
@@ -2103,9 +2135,9 @@ impl PreparedSharedRoot {
     /// raw interval, not samples, marginals, or a searched raw-tuple domain.
     /// Roots and all five local hidden states are marginalized. EMPTY integrates
     /// endpoint evidence exactly as the existing relation-only event API does.
-    pub fn tensor_event_log_probs(&self, owners: &Tensor<1, Int>, relations: &Tensor<1, Int>,
-        role_tokens: &[Tensor<3, Int>; 2], role_log_factors: &[Tensor<2>; 2],
-        valid: &Tensor<1, Bool>, no_relation: usize) -> Tensor<1> {
+    pub fn tensor_event_evaluation(&self,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,
+        role_tokens:&[Tensor<3,Int>;2],role_log_factors:&[Tensor<2>;2],valid:&Tensor<1,Bool>,
+        no_relation:usize,retain_root_ratios:bool)->(Tensor<1>,Option<Tensor<2>>) {
         let call = &self.root.call;
         let (batch, queries, states) = call.shape();
         let count = owners.dims()[0];
@@ -2118,7 +2150,7 @@ impl PreparedSharedRoot {
             assert_eq!(role_tokens[role].dims(), [count, aliases, 2]);
             assert_eq!(role_log_factors[role].dims(), [count, aliases]);
         }
-        if count == 0 { return Tensor::zeros([0], &device); }
+        if count==0{return (Tensor::zeros([0],&device),retain_root_ratios.then(||Tensor::zeros([0,self.root_states()],&device)));}
         let alias_width = (self.tensor_event_tile_rows(1) / count).max(1);
         let bank = self.tensor_event_bank();
         let emission=|field:usize,values:Tensor<2,Int>|bank.leaves[field].point(
@@ -2153,13 +2185,18 @@ impl PreparedSharedRoot {
         let branches = self.root.document_logits.dims()[2];
         let rho = bank.rho.clone().select(0, owners.clone());
         let cavity = bank.cavity.clone().select(0, owners.clone());
-        let root_mass=crate::circuit_event_reduce::axis(rho+message,2).reshape([count,branches,1]);
-        let numerator=crate::circuit_event_reduce::axis(root_mass+cavity.reshape([count,branches,1]),1).reshape([count,1]);
+        let root_mass=crate::circuit_event_reduce::axis(rho+message,2).reshape([count,branches]);
+        let slot_mass=bank.slot_mass.clone().select(0,owners.clone());
+        let impossible=slot_mass.high.clone().equal_elem(f32::NEG_INFINITY);
+        let root_log_ratios=retain_root_ratios.then(||(root_mass.clone().mask_fill(impossible.clone(),0.0)
+            -slot_mass.mask_fill(impossible.clone(),0.0)).value().mask_fill(impossible,f32::NEG_INFINITY)
+            .mask_fill(valid.clone().bool_not().reshape([count,1]).expand([count,branches]),f32::NEG_INFINITY));
+        let numerator=crate::circuit_event_reduce::axis((root_mass+cavity).reshape([count,branches,1]),1).reshape([count,1]);
         let denominator = bank.denominator.clone().select(0, owners.clone());
         let undefined = denominator.high.clone().is_finite().bool_not();
         let nll = (denominator.mask_fill(undefined.clone(), 0.0) - numerator.mask_fill(undefined.clone(), 0.0))
             .value().mask_fill(undefined, f32::INFINITY).reshape([count]);
-        nll_roundoff(nll).0.neg().mask_fill(valid.clone().bool_not(), f32::NEG_INFINITY)
+        (nll_roundoff(nll).0.neg().mask_fill(valid.clone().bool_not(),f32::NEG_INFINITY),root_log_ratios)
     }
 
     /// Exact document draws: one Z per document/sample, then local hidden paths
@@ -4497,6 +4534,9 @@ mod tests {
                 let prepared=root.prepared(&CircuitEvidence::empty(1,2,&device));
                 let nll=prepared.event_nll(&gold);let expected=expected_nll(&oracle,&weight_values);
                 for (actual,expected) in host(&nll).into_iter().zip(&expected){close(actual,*expected,8e-5);}
+                let split=prepared.event_nll_from_messages(&gold,prepared.event_messages_tiled(&gold,
+                    &Tensor::zeros([gold.queries().len()],&device),1)).0;
+                for (actual,expected) in host(&split).into_iter().zip(&expected){close(actual,*expected,8e-5);}
                 let document_gold=JointGoldEvents::from_host(vec![1,0,1],vec![1,0,0,1,1, 0,0,0,0,0, 2,1,1,0,0],
                     vec![0,1,0],vec![true,true,true,true,true,true,false,false,false,false],2,&device);
                 let document_nll=prepared.joint_event_nll(&document_gold);
@@ -4509,7 +4549,7 @@ mod tests {
                     let mass=branch_components(&oracle,&events,&weight_values,[None,None],supplied);
                     for root in 0..3 {close(ratios[group*3+root],(mass[root]/denominator[root]).ln(),8e-5);}
                 }
-                let gradients=((nll*tensor(&cotangent,[4],&device)).sum()+document_nll.sum()*0.4).backward();
+                let gradients=(((nll+split)*0.5*tensor(&cotangent,[4],&device)).sum()+document_nll.sum()*0.4).backward();
                 let grad=|value:Tensor<2>|host(&value.grad(&gradients).expect("participating parameter gradient"));
                 let mut actual=grad(model.relation_table.val());
                 for endpoint in &model.endpoints {actual.extend(grad(endpoint.weight.val()));}

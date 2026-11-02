@@ -483,6 +483,27 @@ fn scorer_examples(context: &SourcePointerContext, documents: &[Document],
     result
 }
 
+/// Complete raw alternatives are disjoint source events, not scorer aliases to
+/// average. Exact repeated encodings already share one scorer_examples index.
+/// Packed rows contain [shared MLP score, root log ratios...]; all evidence and
+/// conditional-byte weights are already included in each root ratio.
+fn matching_raw_roots(examples:&ScorerExamples,packed:&[f32],branches:usize)
+    ->(Vec<Vec<f64>>,Vec<Vec<f64>>) {
+    let stride=branches+1;
+    assert_eq!(packed.len(),examples.records.len()*stride);
+    let mut positive=Vec::new();let mut empty=Vec::new();
+    for document in &examples.documents {
+        for target in &document.positive {for indices in target {
+            positive.push((0..branches).map(|branch|
+                host_log_union(indices.iter().map(|&index|f64::from(packed[index*stride+1+branch])))).collect());
+        }}
+        for &index in &document.empty {
+            empty.push((0..branches).map(|branch|f64::from(packed[index*stride+1+branch])).collect());
+        }
+    }
+    (positive,empty)
+}
+
 fn pooled_score(scores: &Tensor<1>, indices: &[usize]) -> Tensor<1> {
     let device = scores.device();
     let select = Tensor::<1, Int>::from_data(TensorData::new(
@@ -713,49 +734,64 @@ impl MatchingDocument {
 fn matching(config: &RelationExtractorConfig,
     round: &dre_relations::triplet_head::TripletRound,
     documents: &[Document], gold: &[Vec<GoldTriplet>], examples: &[ProductionExample],
-    slots: usize, final_scores: Option<(&ScorerExamples, &Tensor<1>)>) -> Result<Vec<Vec<usize>>, String> {
+    slots: usize, final_scores: Option<(&ScorerExamples, &Tensor<1>, &Tensor<2>)>) -> Result<Vec<Vec<usize>>, String> {
     if gold.iter().all(Vec::is_empty) { return Ok(vec![Vec::new(); documents.len()]); }
     let round = round.without_autodiff();
     let device = round.hidden.device();
     let score_final = final_scores.is_some();
-    let supervision = final_scores.map(|(supervision, _)| supervision);
-    // Matching reads detached values from the exact attached union used by loss.
-    let scores = final_scores.map(|(_, scores)| host(scores.clone().inner()));
+    let supervision = final_scores.map(|(supervision, _, _)| supervision);
     let scorer_weight = if score_final { config.train.candidate_score_loss_weight / ROUND_WEIGHT } else { 0.0 };
-    let events = matching_events(documents, gold, slots);
+    let mixed_pointer = config.train.pointer_loss_weight != 1.0;
+    // Initial matching needs the circuit event evaluator. Final matching reuses
+    // exact raw roots already computed for the scorer union; only a distinct
+    // token-only pointer-mixture term still needs its annotated token events.
+    let events = if !score_final||mixed_pointer {matching_events(documents,gold,slots)}
+        else {RawEvents::default()};
     let mut empty_events = RawEvents::default();
-    for document in documents {
+    if !score_final||mixed_pointer {for document in documents {
         for query in document.queries.clone() {
             empty_events.push(document.row * slots + query,
                 &[RawAlternative { tokens: [config.no_relation_label(), 0, 0, 0, 0], bytes: [0; 4] }], true);
         }
-    }
+    }}
     let root_posterior = round.prepared().root_log_posterior();
     let branches = root_posterior.dims()[2];
+    // Matching detaches the shared readout, never the supervised score graph.
+    // One transfer carries both MLP energies and reused per-record raw roots.
+    let scores=final_scores.map(|(examples,scores,roots)|{
+        let n=examples.records.len();assert_eq!(scores.dims(),[n]);assert_eq!(roots.dims(),[n,branches]);
+        host(Tensor::cat(vec![scores.clone().inner().reshape([n,1]),roots.clone().inner()],1))
+    });
     let posterior = host(root_posterior);
     let capacity = round.circuit.documents();
     let tensors = events.tensors(&device);
     let empty_tensors = empty_events.tensors(&device);
-    let raw = if events.group_count == 0 { Tensor::zeros([0, branches], &device) }
-        else { round.raw_event_root_log_ratios(&tensors, &events.bytes) };
-    let raw_empty = if empty_events.group_count == 0 { Tensor::zeros([0, branches], &device) }
-        else { round.raw_event_root_log_ratios(&empty_tensors, &empty_events.bytes) };
-    let mixed_pointer = config.train.pointer_loss_weight != 1.0;
-    let mut tables = vec![raw, raw_empty];
+    let mut tables = Vec::new();
+    if !score_final {
+        tables.push(if events.group_count == 0 { Tensor::zeros([0, branches], &device) }
+            else { round.raw_event_root_log_ratios(&tensors, &events.bytes) });
+        tables.push(if empty_events.group_count == 0 { Tensor::zeros([0, branches], &device) }
+            else { round.raw_event_root_log_ratios(&empty_tensors, &empty_events.bytes) });
+    }
     if mixed_pointer {
         tables.push(if events.group_count == 0 { Tensor::zeros([0, branches], &device) }
             else { round.token_event_root_log_ratios(&tensors) });
         tables.push(if empty_events.group_count == 0 { Tensor::zeros([0, branches], &device) }
             else { round.token_event_root_log_ratios(&empty_tensors) });
     }
-    // A single packed root-table readback; no GPU work occurs inside local search.
-    let packed = host(Tensor::cat(tables, 0));
+    // No raw-event traversal is repeated for final scorer matching.
+    let packed = if tables.is_empty(){Vec::new()}else{host(Tensor::cat(tables, 0))};
     let rows = packed.chunks_exact(branches).map(|row|
         row.iter().map(|&value| value as f64).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let (raw, rest) = rows.split_at(events.group_count);
-    let (raw_empty, rest) = rest.split_at(empty_events.group_count);
-    let (token, token_empty) = if mixed_pointer { rest.split_at(events.group_count) }
-        else { (&[][..], &[][..]) };
+    let (raw,raw_empty)=if let Some(supervision)=supervision {
+        matching_raw_roots(supervision,scores.as_ref().expect("shared scorer readout"),branches)
+    }else{
+        (rows[..events.group_count].to_vec(),rows[events.group_count..events.group_count+empty_events.group_count].to_vec())
+    };
+    let token_first=if score_final{0}else{events.group_count+empty_events.group_count};
+    let (token,token_empty)=if mixed_pointer {
+        rows[token_first..].split_at(events.group_count)
+    }else{(&[][..],&[][..])};
     let (mut first, mut first_empty) = (0, 0);
     documents.iter().zip(gold).enumerate().map(|(index, (document, targets))| {
         let count = document.queries.len();
@@ -771,11 +807,11 @@ fn matching(config: &RelationExtractorConfig,
             token_empty: if mixed_pointer { token_empty[first_empty..end_empty].to_vec() } else { Vec::new() },
             positive: supervision.as_ref().map_or_else(Vec::new, |supervision|
                 supervision.documents[index].positive.iter().map(|target| target.iter().map(|indices|
-                    host_log_union(indices.iter().map(|&index| scores.as_ref().expect("final scores")[index] as f64))
+                    host_log_union(indices.iter().map(|&index| scores.as_ref().expect("final scores")[index*(branches+1)] as f64))
                         - (indices.len() as f64).ln()).collect()).collect()),
             empty: supervision.as_ref().map_or_else(Vec::new, |supervision|
                 supervision.documents[index].empty.iter().map(|&index|
-                    scores.as_ref().expect("final scores")[index] as f64).collect()),
+                    scores.as_ref().expect("final scores")[index*(branches+1)] as f64).collect()),
             exhaustive: unmatched_empty_known(&examples[document.example].record.source),
         };
         first = end;
@@ -959,7 +995,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             let scores = model.denoiser.score_record_union(&cache,&context,&round,
                 Some(&state.pool),&supervised.records);
             let scorer_assignment = matching(config,&round,&documents,gold,examples,
-                plan.slots_per_row(),Some((&supervised,&scores.supervised)))?;
+                plan.slots_per_row(),Some((&supervised,&scores.supervised,
+                    scores.supervised_root_log_ratios.as_ref().expect("shared final raw roots"))))?;
             let pool_scores = scores.pool.expect("final retained pool scores");
             // Source truth uses dense owner/history coordinates. Reconstruct only
             // at this loss boundary, after expensive work consumed live rows.

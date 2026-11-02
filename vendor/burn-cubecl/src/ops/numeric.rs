@@ -22,6 +22,49 @@ use cubecl::{
 use cubecl::{client::Client, server::MemoryLayout};
 use cubecl::{server::MemoryLayoutDescriptor, std::FastDivmod};
 
+/// Construct integer range values directly, with no host values or prefix scan.
+pub(super) fn arange_step(
+    range: std::ops::Range<i64>,
+    step: usize,
+    device: &CubeDevice,
+    dtype: DType,
+) -> CubeTensor {
+    #[cube(launch, address_type = "dynamic")]
+    fn arange_kernel<C: Numeric>(
+        output: &mut Tensor<C>,
+        start: InputScalar,
+        step: InputScalar,
+        #[define(C)] _dtype: ElemType,
+    ) {
+        let index = ABSOLUTE_POS;
+        if index >= output.shape(0) { terminate!(); }
+        // Unsigned arithmetic preserves the i64 bit pattern across zero and
+        // allows every positive usize step, including values above i64::MAX.
+        let value = start.get::<u64>() + u64::cast_from(index) * step.get::<u64>();
+        output[index] = C::cast_from(value);
+    }
+
+    assert!(step != 0, "arange step must be non-zero");
+    let count = if range.end <= range.start { 0 } else {
+        usize::try_from(((range.end as i128 - range.start as i128) as u128)
+            .div_ceil(step as u128)).expect("arange length exceeds usize")
+    };
+    let client = device.client();
+    let output = empty_device_dtype(client.clone(), device.clone(), Shape::new([count]), dtype);
+    if count > 0 {
+        // Keep the compiled block size independent of each metadata range.
+        let cube_dim = CubeDim::new_1d(256);
+        arange_kernel::launch(
+            &client, calculate_cube_count_elemwise(&client, count, cube_dim), cube_dim,
+            address_type!(output), output.clone().into_tensor_arg(),
+            InputScalar::new(range.start as u64, dtype_to_storage_type(DType::U64)),
+            InputScalar::new(step as u64, dtype_to_storage_type(DType::U64)),
+            dtype_to_storage_type(dtype),
+        );
+    }
+    output
+}
+
 /// Creates a tensor filled with `value`
 pub fn full<E: CubeElement>(shape: Shape, device: &CubeDevice, value: E) -> CubeTensor {
     let client = device.client();

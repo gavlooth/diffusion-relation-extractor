@@ -181,7 +181,13 @@ At final scoring, GPU validity selection packs live records before event likelih
 
 Partial-negative membership selects complete event groups on GPU before computing their probabilities. Excluded groups do not build likelihood graphs. Selected raw events retain every equivalent alias. Indexed event leaves, owner-transition message steps, byte-point factors and alias reductions use batched GPU operations with grouped source/owner adjoints rather than per-event transition copies or chains of host-submitted scalar operations.
 
+Byte factors group the complete request inventory by `(owner, field, token)` on GPU before record tiling. Each unique conditional distribution is normalized once; point probabilities return to their original positions. Grouped backward writes query/source adjoints without a unique-condition-by-class temporary bank. Final matching reuses the scorer inventory's root-conditional event ratios, summing distinct raw aliases with log-sum-exp. Token-only pointer weighting remains a separate event calculation when its coefficient differs from one. Initial circuit matching is unchanged.
+
+Known-positive supervised event tiles omit the impossible EMPTY contraction; known-EMPTY tiles omit the positive contraction. Unconstrained EMPTY endpoint messages reuse prepared source messages. Partial or mixed branch observations retain both required contractions. When transition adjoints are requested, the indexed-message normalizer adjoint reduces that existing result instead of recomputing every transition score.
+
 Packed-layout metadata is shared among encoder layers: wavelet tap/inverse tables and Kron reversal indices are constructed once per required layout form. Lngram addresses and counterfactual surrogate values/adjoints are batched GPU operations. The layout cache contains immutable device data, not consumed autodiff graphs. Stable gradient-norm checks and GPU Adam remain unchanged; the unused gradient table-splitting path is removed.
+
+Fusion integer-range creation is a direct native GPU operation with runtime integer start/step values and fixed-size thread blocks. It no longer constructs a range through fill, cumulative sum and affine operations, or materializes range values on the host. Mathematical prefix sums used for compaction remain intact.
 
 Circuit marginal/statistic/byte state and discrete candidate IDs detach between rounds; field embedding/gate paths remain trainable where consumed. Final scorer operations remain attached only to final loss. Gold never enters inference history or own recurrence. Scheduled relation-gold conditioning stays in the supervised circuit fork; the own circuit supplies proposals, marginals, recurrence, final logP and scorer matching.
 

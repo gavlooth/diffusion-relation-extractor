@@ -21,10 +21,19 @@ fn compact_indices_boundaries_and_gather_gradients_gpu() {
             let mut offsets=vec![0i64];
             for row in mask.chunks(width.max(1)) {offsets.push(offsets.last().unwrap()+row.iter().filter(|&&v|v).count() as i64);}
             if width==0 {offsets=vec![0;groups+1];}
-            let selected=CompactIndices::from_mask(boolean(mask,[groups,width],&device));
+            let live=boolean(mask,[groups,width],&device);
+            let selected=CompactIndices::from_mask(live.clone());
             assert_eq!(selected.count,expected.len());
             assert_eq!(ints(selected.indices),expected);
             assert_eq!(ints(selected.group_offsets),offsets);
+            let allocated=groups*width;
+            let prefix=if allocated==0 {Tensor::<1,Int>::zeros([0],&device)}else{
+                live.clone().reshape([allocated]).int().cumsum(0)
+            };
+            let reused=CompactIndices::from_prefix(live,prefix);
+            assert_eq!(reused.count,expected.len());
+            assert_eq!(ints(reused.indices),expected);
+            assert_eq!(ints(reused.group_offsets),offsets);
         }
     }
     let device=device.autodiff();

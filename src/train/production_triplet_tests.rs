@@ -323,6 +323,116 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_gpu() {
     assert!(scalar.iter().any(|value| value.abs() > 1e-9));
 }
 
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Controlled CUDA matching-root reuse comparison; requires DRE_TEST_GPU=1"]
+fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(5381);
+    let (mut example,mut config)=rollout_fixture();
+    // Two distinct source aliases plus a repeated annotation encoding. Raw
+    // event union must sum the two aliases exactly once, never average them.
+    let alias=example.record.entities[2].mentions[0].clone();
+    example.record.entities[0].mentions.extend([alias.clone(),alias]);
+    let mut model=tiny_model(&config,&device);
+    model.denoiser.scoring_output.weight=model.denoiser.scoring_output.weight.clone()
+        .map(|value|Tensor::full(value.dims(),0.2,&device).require_grad());
+    let tokens=example.tokenized.len();
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let source=Tensor::<3>::from_data(TensorData::new((0..tokens*4)
+        .map(|index|(index as f32*0.13).sin()).collect::<Vec<_>>(),[1,tokens,4]),&device).require_grad();
+    let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+    let context=SourcePointerContext::new(&plan,source.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets,
+    }],model.denoiser.pointer_head.none.val()).unwrap();
+    let cache=model.denoiser.prepare(source.clone(),source.clone(),&layout);
+    let state=model.denoiser.initial_state(&plan,config.no_relation_label());
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,config.ontology.labels.len(),
+        config.no_relation_label(),&device);
+    let frame=model.denoiser.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
+    let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
+    let gold=[gold_triplets(&example,&config,&context,&documents[0]).unwrap()];
+    let examples=[example];
+    let supervision=scorer_examples(&context,&documents,&gold,&examples,2);
+    assert!(supervision.documents[0].positive[0].iter().all(|aliases|aliases.len()==2));
+    let union=model.denoiser.score_record_union(&cache,&context,&frame,Some(&state.pool),&supervision.records);
+    let roots=union.supervised_root_log_ratios.as_ref().unwrap();
+    assert!(!roots.is_tracked(),"matching root readout never enters supervised backward");
+    assert!(union.supervised.is_tracked(),"shared supervised MLP scores remain attached");
+    let branches=roots.dims()[1];let records=supervision.records.len();
+    let packed=host(Tensor::cat(vec![union.supervised.clone().inner().reshape([records,1]),roots.clone()],1));
+    let (raw,raw_empty)=matching_raw_roots(&supervision,&packed,branches);
+    let own=frame.without_autodiff();let plain=own.hidden.device();
+    let events=matching_events(&documents,&gold,2);
+    let mut empty_events=RawEvents::default();
+    for owner in 0..2{empty_events.push(owner,&[alternative([config.no_relation_label(),0,0,0,0],[0;4])],true);}
+    let read=|events:&RawEvents,raw|{
+        let tensors=events.tensors(&plain);
+        host(if raw{own.raw_event_root_log_ratios(&tensors,&events.bytes)}
+            else{own.token_event_root_log_ratios(&tensors)})
+            .chunks_exact(branches).map(|row|row.iter().copied().map(f64::from).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    let reference_raw=read(&events,true);let reference_empty=read(&empty_events,true);
+    for (actual,expected) in raw.iter().chain(&raw_empty).flatten()
+        .zip(reference_raw.iter().chain(&reference_empty).flatten()){
+        assert!((actual-expected).abs()<3e-5*(1.0+expected.abs()),"{actual} != {expected}");
+    }
+    let document=&supervision.documents[0];
+    let positive:Vec<Vec<f64>>=document.positive.iter().map(|target|target.iter().map(|indices|
+        host_log_union(indices.iter().map(|&index|f64::from(packed[index*(branches+1)])))
+            -(indices.len() as f64).ln()).collect()).collect();
+    let empty:Vec<f64>=document.empty.iter().map(|&index|f64::from(packed[index*(branches+1)])).collect();
+    let token=read(&events,false);let token_empty=read(&empty_events,false);
+    let posterior=host(own.prepared().root_log_posterior()).into_iter().map(f64::from).collect::<Vec<_>>();
+    let data=|raw:Vec<Vec<f64>>,raw_empty:Vec<Vec<f64>>|MatchingDocument{
+        posterior:posterior.clone(),raw:vec![raw],raw_empty,token:vec![token.clone()],token_empty:token_empty.clone(),
+        positive:positive.clone(),empty:empty.clone(),exhaustive:true,
+    };
+    let reference=data(reference_raw,reference_empty);let reused=data(raw,raw_empty);
+    let mut actual_assignment=None;let mut reference_assignment=None;
+    for pointer in [0.4,1.0]{for empty_weight in [0.0,0.7]{
+        config.train.pointer_loss_weight=pointer;config.train.empty_loss_weight=empty_weight;
+        let scorer=config.train.candidate_score_loss_weight/ROUND_WEIGHT;
+        for query in 0..2{
+            let expected=reference.objective(&[query],pointer,empty_weight,scorer);
+            let actual=reused.objective(&[query],pointer,empty_weight,scorer);
+            assert!((actual-expected).abs()<3e-5*(1.0+expected.abs()));
+        }
+        let costs=vec![(0..2).map(|query|{
+            let raw=-host_log_union(posterior.iter().zip(&reference.raw[0][query]).map(|(&a,&b)|a+b));
+            let event=if pointer==1.0{raw}else{
+                let token=-host_log_union(posterior.iter().zip(&reference.token[0][query]).map(|(&a,&b)|a+b));
+                token+(raw-token)*pointer
+            };
+            event+host_softplus(empty[query]-positive[0][query])*scorer
+        }).collect::<Vec<_>>()];
+        let initial=match_complete_costs(&costs).unwrap();
+        let expected=improve_assignment(&costs,initial,|assignment|reference.objective(assignment,pointer,empty_weight,scorer));
+        let actual=matching(&config,&frame,&documents,&gold,&examples,2,
+            Some((&supervision,&union.supervised,roots))).unwrap();
+        assert_eq!(actual,vec![expected.clone()]);
+        actual_assignment=Some(actual);reference_assignment=Some(vec![expected]);
+    }}
+    let actual=actual_assignment.unwrap();let expected=reference_assignment.unwrap();
+    let actual_events=assigned_events(&documents,&gold,&actual,&examples,2,config.no_relation_label());
+    let expected_events=assigned_events(&documents,&gold,&expected,&examples,2,config.no_relation_label());
+    let objective=|assignment:&[Vec<usize>],events:&AssignedEvents|
+        document_event_loss(&frame,events,&documents,1,config.train.pointer_loss_weight,config.train.empty_loss_weight)
+            +candidate_score_loss(union.supervised.clone(),&supervision,assignment,1)*config.train.candidate_score_loss_weight;
+    let difference=objective(&actual,&actual_events)-objective(&expected,&expected_events);
+    assert!(host(difference.clone().inner())[0].abs()<3e-5);
+    let gradients=difference.backward();
+    let source_gradient=host(source.grad(&gradients).expect("source VJP participates"));
+    assert!(source_gradient.iter().all(|value|value.is_finite()&&value.abs()<3e-5));
+    let gradients=GradientsParams::from_grads(gradients,&model);
+    for id in [model.denoiser.tuple_input.weight.id,model.denoiser.scoring_output.weight.id,
+        model.denoiser.joint_circuit.transition_logits.id]{
+        let values=host(gradients.get::<2>(id).expect("matching-equivalent objective VJP participates"));
+        assert!(values.iter().all(|value|value.is_finite()&&value.abs()<3e-5));
+    }
+}
+
 // Independent stable FP64 arithmetic, not the detached matcher's implementation.
 fn reference_softplus(value: f64) -> f64 {
     value.max(0.0) + (-value.abs()).exp().ln_1p()

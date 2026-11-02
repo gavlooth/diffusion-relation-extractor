@@ -706,43 +706,16 @@ impl TripletRound {
         });
         Ok(SuppliedSpans{spans,role_log_factors:roles,no_relation})
     }
-    /// Share each requested (field,owner,token) distribution across its byte
-    /// points. A grouped CUDA op normalizes and differentiates the whole tile.
+    /// Host event identities use the same full-inventory conditioning dedup and
+    /// grouped byte adjoints as compact GPU records.
     fn raw_byte_point_log_probs(&self,points:&[[usize;4]])->Tensor<1> {
-        let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();
-        let owners=batch*queries;let classes=self.context.byte_classes;let width=self.context.none+1;
-        if points.is_empty(){return Tensor::zeros([0],&device);}
-        let mut rows=Vec::new();let mut offsets=vec![0i32];
-        let mut cursor=0;
-        while cursor<points.len() {
-            let [field,owner,token,_]=points[cursor];
-            assert!(field<4&&owner<owners&&token<width);
-            rows.push((field,owner,token));
-            while cursor<points.len()&&points[cursor][..3]==[field,owner,token] {
-                assert!(points[cursor][3]<classes);cursor+=1;
-            }
-            offsets.push(i32::try_from(cursor).expect("byte point count fits i32"));
-        }
-        let projection=self.byte_projection();let mut result=Vec::new();
-        let tile=(64*1024*1024/classes.saturating_mul(20).max(1)).max(1);
-        for first in (0..rows.len()).step_by(tile) {
-            let last=(first+tile).min(rows.len());let n=last-first;
-            let query=int(rows[first..last].iter().map(|&(field,owner,_)|(field*owners+owner) as i32).collect(),[n],&device);
-            let source=int(rows[first..last].iter().map(|&(_,owner,token)|(owner/queries*width+token) as i32).collect(),[n],&device);
-            let logits=projection.query.clone().reshape([4*owners,classes]).select(0,query)
-                +projection.source.clone().reshape([batch*width,classes]).select(0,source.clone());
-            let outside=self.context.byte_outside.clone().reshape([batch*width,classes]).select(0,source).float();
-            let weights=match &self.byte_log_evidence {
-                Some(weights)=>weights.clone().reshape([owners*4,classes]).select(0,
-                    int(rows[first..last].iter().map(|&(field,owner,_)|(owner*4+field) as i32).collect(),[n],&device)),
-                None=>Tensor::zeros([n,classes],&device),
-            };
-            let begin=offsets[first] as usize;let end=offsets[last] as usize;
-            result.push(crate::circuit_byte_point::log_probs(logits,weights,outside,
-                int(offsets[first..=last].iter().map(|&offset|offset-offsets[first]).collect(),[n+1],&device),
-                int(points[begin..end].iter().map(|point|point[3] as i32).collect(),[end-begin],&device)));
-        }
-        Tensor::cat(result,0)
+        let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();let count=points.len();
+        if count==0{return Tensor::zeros([0],&device);}
+        let width=self.context.none+1;let classes=self.context.byte_classes;
+        assert!(points.iter().all(|point|point[0]<4&&point[1]<batch*queries&&point[2]<width&&point[3]<classes));
+        let column=|field|int(points.iter().map(|point|point[field] as i32).collect(),[count],&device);
+        self.byte_projection().point_log_probs(&self.context,column(1),column(0),column(2),column(3),
+            Tensor::<1,Int>::ones([count],&device).not_equal_elem(0),self.byte_log_evidence.as_ref())
     }
 
     fn raw_log_factors(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<1> {

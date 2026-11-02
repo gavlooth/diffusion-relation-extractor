@@ -32,6 +32,15 @@ impl IntTensorOps<Self> for CubeBackend {
         super::empty(shape, device, dtype)
     }
 
+    fn int_arange_step(
+        range: Range<i64>,
+        step: usize,
+        device: &Device<Self>,
+        dtype: IntDType,
+    ) -> IntTensor<Self> {
+        numeric::arange_step(range, step, device, dtype.into())
+    }
+
     async fn int_into_data(tensor: IntTensor<Self>) -> Result<TensorData, ExecutionError> {
         super::into_data(tensor).await
     }

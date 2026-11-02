@@ -3,6 +3,9 @@
 //! Events retain only O(choices * states) messages and saved statistics. The
 //! backward builds stable owner event lists once and reduces directly into the
 //! original owner bank; it never allocates event-by-state-square adjoints.
+//! When both bank adjoints are requested, normalizer rows subtract the already
+//! reduced transition adjoint in ascending input order. Normalizer-only VJPs
+//! recompute scalar adjoints without allocating an unrequested transition bank.
 use burn::backend::{AutodiffBackend, Backend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -220,6 +223,22 @@ fn normalizer_backward_kernel(message: &View<f32>, emission: &View<f32>, heads: 
     let destination = owner * output.stride(0) + state * output.stride(1);
     output[destination] = total;
 }
+
+#[cube(launch, address_type = "dynamic")]
+fn normalizer_from_transition_kernel(transition_gradient: &View<f32>, output: &mut View<f32>) {
+    let index = ABSOLUTE_POS as usize;
+    let states = transition_gradient.shape(1);
+    if index >= transition_gradient.shape(0) * states { terminate!(); }
+    let state = index % states;
+    let owner = index / states;
+    let source = owner * transition_gradient.stride(0) + state * transition_gradient.stride(1);
+    let mut total = 0.0f32;
+    for input in 0..states {
+        total -= transition_gradient[source + input * transition_gradient.stride(2)];
+    }
+    let destination = owner * output.stride(0) + state * output.stride(1);
+    output[destination] = total;
+}
 fn dispatch(client: &Client, elements: usize) -> CubeCount {
     let groups = elements.div_ceil(128);
     let (max_x, max_y, _) = client.properties().hardware.max_cube_count;
@@ -278,11 +297,16 @@ impl IndexedMessageOps for CubeBackend {
                     stats.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dt.clone().into_tensor_arg());
             }
             if normalizer_grad {
-                normalizer_backward_kernel::launch(&client, dispatch(&client, owners * states), CubeDim::new_1d(128),
-                    circuit_address_type([&message, &emission, &heads, &next, &transition, &transition_low, &normalizer, &normalizer_low, &stats, &grad, &dn]),
-                    message.into_tensor_arg(), emission.into_tensor_arg(), heads.into_tensor_arg(), next.into_tensor_arg(),
-                    transition.into_tensor_arg(), transition_low.into_tensor_arg(), normalizer.into_tensor_arg(), normalizer_low.into_tensor_arg(),
-                    stats.into_tensor_arg(), grad.into_tensor_arg(), dn.clone().into_tensor_arg());
+                if transition_grad {
+                    normalizer_from_transition_kernel::launch(&client, dispatch(&client, owners * states), CubeDim::new_1d(128),
+                        circuit_address_type([&dt, &dn]), dt.clone().into_tensor_arg(), dn.clone().into_tensor_arg());
+                } else {
+                    normalizer_backward_kernel::launch(&client, dispatch(&client, owners * states), CubeDim::new_1d(128),
+                        circuit_address_type([&message, &emission, &heads, &next, &transition, &transition_low, &normalizer, &normalizer_low, &stats, &grad, &dn]),
+                        message.into_tensor_arg(), emission.into_tensor_arg(), heads.into_tensor_arg(), next.into_tensor_arg(),
+                        transition.into_tensor_arg(), transition_low.into_tensor_arg(), normalizer.into_tensor_arg(), normalizer_low.into_tensor_arg(),
+                        stats.into_tensor_arg(), grad.into_tensor_arg(), dn.clone().into_tensor_arg());
+                }
             }
         }
         (dx, dt, dn)

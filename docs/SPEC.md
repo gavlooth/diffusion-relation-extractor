@@ -25,6 +25,8 @@ GPU validity selection packs live candidate records before scoring. Pool, final 
 
 Retained partial-negative event groups are selected before likelihood evaluation. Batched indexed leaves, owner-transition contractions, byte factors and alias reductions preserve complete event unions and shared-root gradients without per-event transition copies. The separate supervised512-record scorer and dense masked-hole likelihood execution are removed.
 
+Byte probabilities normalize each unique `(owner, field, token)` once for the complete requested inventory. Final matching reuses already-evaluated root-conditional raw-event ratios with exact alias log-sum-exp; distinct token-only pointer terms are preserved. Known event metadata suppresses mathematically impossible branch graphs without changing partial-event support. Indexed normalizer gradients reuse transition adjoints when available.
+
 Mask-strength and feedback-context metadata use the mean of the existing nine circuit field-marginal maxima as certainty, not MLP confidence or joint-event probability. Signed evidence strengths and contextual field gates remain trainable. Recurrence uses circuit-derived detached probabilities/byte evidence and hidden state only; no prior MLP score or tuple mixture enters hidden state. Scheduled gold-relation conditioning stays in the supervised fork; proposals, recurrence, final logP and scorer matching use the own circuit. Circuit assignment remains fixed, avoiding conflicts between old conditioned owners and final scorer rematching. Final scorer loss averages gold/known-false groups against each owner's EMPTY once per logical document, without the all-round1/10 coefficient; intermediate scorer-loss metrics are zero and unknown annotations remain masked.
 
 ## Retained source encoder
@@ -36,6 +38,8 @@ Source/relay projections, eight heads of width64, rotary4096 and mixed-precision
 Component descriptions remain in `references/{tokenizer,ohc,local_attention,relay_attention,lngram,kron_hola,wavelet}.md`; historical radius128 measurements are provenance, not current runtime alternatives.
 
 Packed-layout tables are immutable shared device data: wavelet taps/inverse maps and Kron reversals are reused across layers. Lngram address generation and counterfactual value/gradient operations are batched on GPU. Parameter shapes, estimator semantics and source isolation are unchanged; caches never retain consumed autodiff graphs.
+
+Integer ranges are created directly on GPU through Fusion/native CubeCL operations, with exact integer arithmetic and runtime start/step arguments. Range creation no longer uses fill/scan/affine operations or host value arrays.
 
 ## Public behavior
 
