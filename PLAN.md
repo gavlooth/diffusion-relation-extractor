@@ -1,14 +1,46 @@
-# Exact endpoint reuse and selected scorer capacity
+# Relation-function recovery with the retained 2048 scorer
 
 ## Decision and current state
 
-The selected whole-triplet scorer is **2569→2048 SiLU→512 SiLU→1**, first width **4H** at H512, with cached bias-free **1536→2048** local pair context added before the first SiLU. Native public evidence stays **H512**. Endpoint reuse itself changes no parameters; the width increase requires an explicit preserving migration.
+Current code is model `multilingual_semantic_relation_triplet_diffusion_z16_v6`, learned-output `text_conditioned_relation_definition_projection_v9`: shared definition vectors gain a learned bias-free H→H projection, and the shared H→H relation head gains a bias. The **2569→2048→512→1** scorer, cached **1536→2048** local input, exact endpoint reuse and native public evidence **H512** are unchanged. No capacity expansion is authorized.
 
-**Five actual-CUDA endpoint-cache gates and the three-case/three-shape GPU comparison are complete.** The corrected build took 390.713s and the real-pool probe 640.646s. The selection is **2048→512→1**, not 3500→1024→512→1. The earlier blanket 1.3× expanded-cost assertion was invalid; actual shape-specific measurements replace it. No loss, activation, proposal, recurrence, ontology, soft-mask or encoder change accompanies this selection.
+## Recovery status and baseline
 
-The source is **saved 922**, immutably preserved under `endpoint-scorer-20261103/preserved-pair-scorer`; its old trainer was gracefully paused. CUDA conversion, independent state/parameter verification, preservation/replay gates and real CLI passed. 2048 training resumed from 922 at **19:49:16 UTC on 2026-11-03** and reached **saved 924**, with actual saved 923/924 and independent four-parameter learning proof passed. **Keep 2048 running and measure F1 first; current expressivity is likely sufficient in the user's judgment, not yet a quality measurement. Future 4096→1024→512→1 replaces historical 3500→1024→512→1, with no automatic expansion.** Training remains running; next validation 936.
+Baseline v5/v8 validation936 was F1 **3.62%**, followed by clean saved937 stop. Six CUDA gates, corrected migration/independent byte proof, real CLI and saved updates938/939 passed. Immediate validation938 was F1 **2.55%** on the same54 documents. **The fit did not restore quality.** Final deployment verified source/binary identity and active joint training at saved940. Continue at2048 with normal `eval_interval=24`, next960; no more recovery fits, width changes or automatic rollback. The next work is verifying dataset-specific labels and targets before sustained training.
 
-Contracts: [design](docs/triplet_diffusion_design.md), [SPEC](docs/SPEC.md), and [the sole `migrate_scorer_width` CLI](README.md#checkpoint-boundary-and-selected-width-migration). The old pair-context converter and conversion chain are removed. Relation definitions, **529-positive canonical identities** and candidate-selection policy remain unchanged.
+The actual 942→530 fit remains approximate, not function-preserving. Retain 2048→512→1 and continue the authorized joint run; no more width changes. Earlier 4096→1024→512→1 discussion is hypothetical/unmeasured, not the current recommendation. [Design](docs/triplet_diffusion_design.md), [SPEC](docs/SPEC.md) and [the sole warm-start CLI](README.md#checkpoint-boundary-and-relation-warm-start) specify current code; old width/converter recipes remain removed.
+
+### Completed recovery migration evidence
+
+Corrected actual CUDA migration passed in **69.32s**, at **21:04:40 UTC on2026-11-03**, using current saved **937** and fixed-label donor **852**. Independent verification confirmed **665 unchanged current model tensors and1,330retained Adam moment tensors**, exact retained IDs/payloads/scalars/local clocks, byte-identical resume and native output-only saved options with lossless full-width counters. Actual parameters changed **97,648,883→97,911,539**, with530canonical classes.
+
+| Fitted target | Relative L2 residual |
+|---|---:|
+| Definition projection | 0.3994018357392203 |
+| Relation-head weight | 0.2315893001355273 |
+| Relation-head bias | 0.13920273395879948 |
+| Circuit relation projection | 0.19440319425449387 |
+| Duplicate relation-input block | 0.3580886119587143 |
+
+These are **imperfect matrix-fit residuals, not extraction quality metrics**. Actual post-fit quality is reported separately below and did not improve over the measured baseline.
+
+### Completed recovery runtime and quality results
+
+Real custom four-class/21-token CUDA extraction passed in **48.832s**, executing all ten rounds and source/token/label invariants, with **12,424 retained candidates and 256 relations**. This is runtime evidence, not accuracy.
+
+Actual **update 938** took **191.585152325s**, loss **12.001280784606934**, gradient norm **407.09878638360004**, learning rate **0.00019757428507707032**; all were finite. Saved 938 inspection confirmed that **all five fitted/new tensors changed**, retained their selected IDs and had both Adam moments.
+
+Update939 took **240.849049176s**, loss **8.260820537805557**, gradient norm **126.85798069347076**, LR **0.00019756761916147627**, 8,158tokens/five microbatches. Independent saved-update proof confirmed model and Adam advancement with encoder unfrozen.
+
+| Native validation | F1 | TP | FP | FN | Documents | Validation wall seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline 936 (v5/v8) | 0.03616636528028933 | 10 | 256 | 277 | 54 | Not reported here |
+| Immediate 938 (v6/v9) | 0.025500910746812388 | 7 | 255 | 280 | 54 | 529.232529096 |
+
+**The fitted migration did not restore quality.** Immediate F1 was below baseline despite successful runtime/state/learning checks. This comparison includes migration and update 938; do not invent a restored-F1 claim or controlled runtime improvement.
+
+Normal `eval_interval=24` was restored after validation938. The final loader-guidance cleanup was installed after graceful saved940; joint training resumed at **21:24:53 UTC**. At21:25UTC all **1,740 source hashes and six executable hashes** matched the build manifest and the service was active. Post-build documentation-only changes do not change executable behavior. Continue sustained joint training; no further fit/width experiments or automatic rollback.
+
 
 ## Retained local-context choice
 
@@ -18,9 +50,9 @@ Contracts: [design](docs/triplet_diffusion_design.md), [SPEC](docs/SPEC.md), and
 | Per-candidate source attention | Learned token weighting | Repeats token work across owners/relations; not selected |
 | **Cached left/gap/right source means and pair projection** | Explicit supporting text without another encoder pass | Reused per unique pair; measurements below isolate scorer work, not quality or whole-training throughput |
 
-### Unchanged relation-representation decision
+### Shared relation representation and recovery
 
-The existing shared source encoder processes document-isolated packed definitions once per physical batch or extraction call and reuses them across all ten rounds and final scoring. Fixed learned rows were replaced because they close the schema; a separate definition encoder adds a model/dependency, while bag-of-words loses contextual modeling. Packed shared-encoder definitions remain the chosen representation, with real forward/backward cost rather than a free lookup. Their historical measurements below are not new pair-context-cutover results.
+The shared encoder still processes isolated packed definitions once per physical batch/extraction call. Mean pooling and RMS0.02 normalization precede a new learned bias-free `[H,H]` projection, initialized as identity on fresh models; there is no post-projection normalization. Every circuit/scorer/feedback/duplicate consumer uses the resulting vectors. A separate encoder or learned relation-ID table is not introduced. The encoder freeze setting also freezes this definition projection. Historical definition/cache/width measurements below do not establish recovery quality or runtime.
 
 ## Completed implementation
 
@@ -33,11 +65,11 @@ The existing shared source encoder processes document-isolated packed definition
 
 ### Shared definition encoding and dynamic relation consumers
 
-- Each `name + "\n" + description` is encoded by the existing source encoder as a separate isolated document. IDs and source namespaces do not enter the relation text. Definitions are packed, masked-mean pooled and normalized to per-vector RMS 0.02.
-- Definition encoding runs once per physical training batch or extraction call. All ten rounds and final scoring reuse the resulting relation vectors. There is no detached/static definition cache during training.
-- A shared H→H projection and scaled slot/relation dot product replace fixed label embeddings and the label-wide classifier/bias. A shared H→K relation-vector projection replaces the circuit relation table.
-- The final whole-triplet MLP receives the same relation vectors. Duplicate features use the relation-marginal expectation of those vectors, replacing an R-wide input with a fixed-width semantic feature.
-- Training streams relation-vector adjoints across round-local backward calls, then backpropagates through the one shared definition-encoder graph. The encoder freeze setting governs both source and definition encoding.
+- Encode `name + "\n" + description` with the current shared source encoder in isolated packed documents. IDs/namespaces are not input. Mean-pool and normalize each vector to RMS0.02, then apply learned `relation_definition_projection.weight[H,H]` without a bias or second normalization.
+- All ten rounds and final scoring reuse those projected vectors. Fresh projection is identity; training keeps its graph attached, and `freeze_encoder` freezes it together with the definition encoder.
+- Shared `relation_head` is a **biased** H→H Linear: `(hidden W+c)·L̂/sqrt(H)`. Fresh bias is zero, weight initialization unchanged. The bias supplies a semantic per-relation prior without an R-wide parameter table.
+- Circuit H→K projection, tuple relation feature and feedback/duplicate `p(R) @ L̂` all consume the same projected vectors; fixed-label functions are warm-start targets only.
+- Training accumulates relation-vector adjoints across round-local backwards and backpropagates once through projection/definition encoding. The ordinary source encoder remains shared and current weights remain authoritative.
 - EMPTY is encoded through its stable explicit definition while retaining its existing circuit semantics. Relation order supplies transient call-local indices, not learned row identity.
 
 ### Extraction and unchanged triplet contract
@@ -57,15 +89,16 @@ The existing shared source encoder processes document-isolated packed definition
 - Compact span-ID pairs share physical-order local projection across owners, relations, swapped roles and tiles. Union-wide GPU replay gathers role/pair projections, replays remaining tuple math, scatters/sums adjoints and executes one attached native cache backward. Superseded per-record endpoint activation/projection/VJP is removed, not a fallback. `MAX_REPLAY_ROWS=8192` remains unchanged.
 - Only allocation-sizing unique counts return to the host. Native public evidence uses the same endpoint/local-feature math. Streaming rounds recreate attached caches; source/definition adjoints join the shared encoder backward. Detached logP, losses, proposals, ten rounds, data/RNG/schedule/freeze remain unchanged.
 
-### Explicit selected-width checkpoint cutover
+### Explicit approximate relation-function recovery
 
-- Target model `multilingual_semantic_relation_triplet_diffusion_z16_v5`, learned-output `text_conditioned_relation_cached_endpoint_scorer_v8`; selection stays `gpu_retained_tuple_pool_semantic_relation_final_mlp_v4`.
-- Sole converter: `src/train/scorer_width_conversion.rs` / `src/bin/migrate_scorer_width.rs`. Source is native pair-context v4 / `text_conditioned_relation_pair_context_scorer_v7`, fixed radius24, learned 2H first width and trained pair projection. No alternate-width flag or old conversion chain remains.
-- For source width `w=2H`, CUDA duplicates tuple-input columns/bias and **learned pair-weight columns**. Hidden weight V becomes `[0.5V+E; 0.5V-E]`, with deterministic nonzero varied-direction E at 1% of old RMS (RMS floor `1e-8`). Balanced outgoing sums preserve features/scores/evidence within FP tolerance while breaking duplicate-channel training symmetry. No resume RNG is consumed/reset.
-- **Only four fresh ParamIDs/no inherited Adam:** `tuple_input.weight`, `tuple_input.bias`, `tuple_hidden.weight`, `pair_context_input.weight`. Preserve every other payload/ID exactly, including hidden bias and both output heads. Remove only those four old optimizer states; retained moments/scalars/local clocks stay byte-value identical. The entire optimizer archive is therefore **not** byte-identical.
-- Entire saved resume JSON is **byte-for-byte** unchanged, including recorded options, loader labels/cursors, RNG, schedule, learning rate, freeze and best/latest F1. Preserve tokenizer, ontology, historical best and candidate policy; no F1 reset.
-- Source is immutable/flat/checksummed; destination is a new bundle outside it. Native `--write-resume-options BUNDLE --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json` exclusively creates options changing only output, without service control or JavaScript full-width-counter roundtrips.
-- Actual migrated parameters verified: **92,920,051→97,648,883** (+4,728,832). CUDA H4/H512 preservation/symmetry, selected native/replay, independent retained-state verification and real CLI passed. **Saved 923/924** and independent saved 924 learning proof also passed: every resized parameter changed from the initialized selected bundle, retained its ID and had both Adam moments.
+- Sole implementation: `src/train/relation_warm_start_conversion.rs` / `src/bin/migrate_relation_warm_start.rs`. Inputs are immutable current v5/v8semantic state and preserved fixed-label v1weights, each flat/closed/checksummed; output is a new bundle outside both. Target is v6/v9; scorer/candidate/objective/feedback policies remain unchanged.
+- The actual preserved fixed-label donor manifest records **optimizer step 852**. CLI examples use `PRESERVED_FIXED_LABEL_BUNDLE`, not a guessed checkpoint number.
+- CUDA encodes530current definitions with the **current** encoder. The small relation matrices are downloaded for host-f64 normal-equation/Cholesky ridge fits, with `lambda=1e-3 * mean(diag(AᵀA))`: identity prior for the definition projection, zero priors for all other fits. This is a one-time migration fit, not CPU model inference or a host production scorer.
+- Audited native mappings merge942fixed labels into530canonical identities including NO_RELATION. Label vectors, head weights, circuit rows and duplicate relation rows use canonical means; old classifier biases merge by log-sum-exp. The projection fits current normalized definitions to merged old label vectors; other fits use the projected vectors. This merge/fitting is **approximate** and changes current semantic inputs/predictions; it promises neither exact old outputs nor restored F1.
+- Exactly five tensors get fresh IDs/no inherited Adam: new `relation_definition_projection.weight[H,H]`, replaced `denoiser.relation_head.weight[H,H]`, new `denoiser.relation_head.bias[H]`, replaced `denoiser.joint_circuit.relation_projection.weight[H,K]`, replaced `duplicate_fact_detector.unary.weight[4H,D]`. Duplicate first3Hrows retain current values and only its relation block is fitted, but its whole tensor gets a new ID.
+- Source v5has neither the definition projection nor head bias: **two new tensors, three replacements**. Remove only the three replaced source Adam states; retain every other current tensor payload/ID and optimizer moment/scalar/local clock exactly, including **all2048tuple/pair/scalar/evidence weights**. Do not import the fixed bundle's encoder, optimizer, loader or resume.
+- Entire current resume JSON is byte-identical: full-width RNG, loader labels/cursors, schedule, step, options, learning rate, freeze and best/latest F1. Tokenizer/ontology/candidate policy/historical best are unchanged, with no metric reset. Native output-only options export exclusively creates a file. `relation_warm_start_conversion.json` records both sources/checksums, canonical membership, relative ridge, solver, residuals and changed/new IDs.
+- Actual migration/state proof, real CLI, saved938/939, five-parameter learning proof and final source/binary verification passed. Immediate validation did not restore quality; historical width checks are not quality evidence.
 
 ## Completed endpoint-cache GPU gates
 
@@ -107,9 +140,9 @@ Memory is the maximum reset **allocator-backing** high-water mark across measure
 
 The historical 3500-minus-2048 scorer cost is **0.420454s small / 0.520309s medium / 2.467285s long** per captured pool. Multiple pools per update accumulate the difference; these numbers establish neither whole-update slowdown nor doubling of minutes-long updates. 2048 is conservative, not an established superior overall return. 3500 is now retained **only as a historical measured comparison**, not the future larger candidate.
 
-**Current decision: keep 2048→512→1 running and measure F1 before considering 4096→1024→512→1.** The user expects current expressivity is likely sufficient; F1 decides, not width alone. Future first width 4096 is 8H at H512 and divisible by 128. A possible preserving migration duplicates 2048 first-layer/input-pair channels to 4096, then introduces a 1024-wide paired `[V,-V]` layer and a `[I;-I]` map back to 512: `SiLU(z)-SiLU(-z)=z` preserves the original preactivation before the existing final SiLU. The final 512 feature and public-evidence interface can stay unchanged. This is a reasoned design, not an implemented conversion; any future authorization needs its own strict migration/admission, not the current v4→v5 command. **Cost is unmeasured**; expected above measured 3500 because the first layer is wider, but that is an estimate rather than GPU evidence. Historical 3500 remains comparison only. No expansion is authorized or automatic.
+**Current recommendation: continue authorized joint training at 2048→512→1; no further width changes.** Immediate 938 F1 did not establish quality recovery. Earlier 4096→1024→512→1 remains hypothetical/unmeasured, not authorized; its possible paired-SiLU preserving design is not an option in this converter. Historical 3500 costs establish neither its fit nor a controlled whole-update speed claim.
 
-## Selected-width deployment evidence
+## Historical selected-width deployment evidence
 
 The six-artifact selected CUDA build completed in **156.250s**. A test-only autodiff fixture was corrected to use `.autodiff()` rather than assuming `.to_device()` attaches autodiff; test artifacts rebuilt in **36.527s**, with production bytes unchanged. Corrected actual-CUDA gates passed: `scorer_width_preserves_function_source_gradients_and_retained_state_gpu` at H4/H512 **20.965s**, and selected-width `gpu_endpoint_cache_replay_matches_independent_native_autodiff` **15.664s**.
 
@@ -126,7 +159,7 @@ The 2048 trainer resumed at **19:49:16 UTC on 2026-11-03**, from 922, and comple
 
 Independent saved924inspection compared against the initialized selected bundle and confirmed that **all four resized parameters changed**, kept their selected IDs and had **both Adam moments**: `tuple_input.weight[2569,2048]`, `tuple_input.bias[2048]`, `tuple_hidden.weight[2048,512]` and `pair_context_input.weight[1536,2048]`. This is actual saved learning, not merely service startup or nonempty fixture gradients.
 
-These differing batches and restart costs establish **no controlled runtime delta**. Training remains running, with next scheduled validation **936**. Keep 2048 running and measure F1 before considering 4096→1024→512→1; no automatic expansion or rollback.
+These historical variable batches/restart costs establish **no controlled runtime delta**. The v5 run later reached baseline 936 and cleanly saved 937 before relation recovery. Current migration/CLI/update 938 passed, but immediate 938 F1 was below baseline 936; continue authorized joint training at 2048 without further width changes or automatic rollback.
 
 ## Historical pair-context checks
 
@@ -168,4 +201,4 @@ One integration owner controls builds, CUDA windows, checkpoint artifacts, servi
 
 The earlier semantic run resumed from852 and reached saved858 at **15:52:47 UTC on 2026-11-03**. Six real updates853–858 completed with finite losses/gradients, an unfrozen encoder and advancing model/Adam payloads. Update times were155.355,324.872,121.699,168.820,181.248 and341.635seconds for2,6,3,5,5 and7physical microbatches respectively; each contained7,791–8,189source tokens. These are actual loader-through-optimizer wall times, excluding validation/checkpoint work, not a controlled speed comparison. Definition encoding adds work, but its isolated cost and peak memory were not measured.
 
-The narrow run reached saved 884 before the earlier capacity cutover; source/best remain immutable under `wide-scorer-20261103/preserved-narrow-scorer`. Wide/deep updates 885/886 took 311.000/99.186s for 5/2 physical microbatches and 8,166/7,738 tokens, finite losses/gradients, encoder unfrozen; saved 886 was observed at 17:16:19 UTC. These historical variable-batch timings are not controlled speed evidence. That run reached 897 and was preserved under `pair-context-20261103/preserved-wide-scorer`; pair-context continuation reached 922. Selected 2048 migration/CLI/focused gates and actual saved 923/924 passed, with independent proof all four resized parameters learned. Learning rate/schedule/freeze/data/RNG were inherited, and training remains running. Keep 2048 running and measure F1 before considering 4096→1024→512→1; 3500 is historical only. No automatic expansion/rollback/historical-best overwrite.
+The narrow/wide/pair-context sources and historical best remain immutable. The current fit passed migration, runtime and saved-learning checks but did not restore quality at validation938. Training is active with encoder unfrozen, `eval_interval=24`, next960. Verify dataset-specific labels/targets, then continue sustained training at2048 without further recovery fits, automatic rollback or width changes.

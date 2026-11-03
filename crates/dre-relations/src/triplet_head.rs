@@ -91,7 +91,11 @@ impl TripletDenoiserConfig {
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
             graph:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
             sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device), head_norm:RmsNormConfig::new(h).init(device),
-            relation_head:field(), evidence_start_query:square(), evidence_end_query:square(),
+            relation_head:{
+                let mut layer=field();
+                layer.bias=Some(Initializer::Zeros.init([h],device));
+                layer
+            }, evidence_start_query:square(), evidence_end_query:square(),
             pointer_head:PointerHead::new(h,device), joint_circuit:JointCircuitConfig::new(h).with_states(self.circuit_states).init(device),
             source_query:embedding.init([h],device), source_query_position:field(),
             span_input:LinearConfig::new(3*h+8,h).init(device),

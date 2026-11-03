@@ -967,6 +967,7 @@ fn tiny_model_with_width(config:&RelationExtractorConfig,device:&Device,width:us
             relay_init:base.backbone.relay_init.clone().with_d_model(width).init(device)},max_tokens:4096};
     let model=RelationExtractor{encoder,denoiser:TripletDenoiserConfig::new().with_hidden(width).with_heads(1).with_head_dim(width)
         .with_graph_hidden(2*width).with_circuit_states(2).with_slot_chunk(2).init(device),
+        relation_definition_projection:burn::nn::Linear {weight:Param::from_tensor(Tensor::eye(width,device)),bias:None},
         mention_head:span_prior_with_width(device,width),duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(width,device),
         same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(width).init(device)};
     struct Materialize;
@@ -1454,6 +1455,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
         ("pair_context_input", gradients.get::<2>(model.denoiser.pair_context_input.weight.id)),
         ("relation_head", gradients.get::<2>(model.denoiser.relation_head.weight.id)),
         ("relation_projection", gradients.get::<2>(model.denoiser.joint_circuit.relation_projection.weight.id)),
+        ("relation_definition_projection", gradients.get::<2>(model.relation_definition_projection.weight.id)),
         ("definition_encoder", gradients.get::<2>(model.encoder.embedding.table.weight.id)),
     ] {
         let values = host(gradient.unwrap_or_else(||panic!("{name} gradient")));
@@ -1520,6 +1522,11 @@ fn semantic_definition_encoder_dynamic_inventory_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();device.seed(5393);
     let (_,config)=rollout_fixture();let model=tiny_model_with_width(&config,&device,64);
+    assert!(model.relation_definition_projection.bias.is_none());
+    assert_eq!(host(model.relation_definition_projection.weight.val().inner()),
+        (0..64*64).map(|index|if index/64==index%64 {1.0}else{0.0}).collect::<Vec<f32>>());
+    assert_eq!(model.parameter_inventory().relation_definition_projection,64*64);
+    assert_eq!(model.parameter_inventory().total,model.num_params());
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let mut definitions=config.ontology.relations.clone();
     definitions.push(crate::ontology::RelationDefinition::new("unseen:headquarters".into(),
@@ -1556,10 +1563,14 @@ fn semantic_definition_encoder_dynamic_inventory_gpu(){
     let coefficients=Tensor::<2>::from_data(TensorData::new((0..256)
         .map(|index|((index+1) as f32*0.13).cos()).collect::<Vec<_>>(),[4,64]),&device);
     let gradients=(vectors*coefficients).sum().backward();
-    let gradient=host(model.encoder.embedding.table.weight.val().grad(&gradients)
-        .expect("definition-only encoding reaches the shared encoder"));
-    assert!(gradient.iter().all(|value|value.is_finite()));
-    assert!(gradient.iter().any(|value|value.abs()>1e-9));
+    for (name,gradient) in [
+        ("definition encoder",model.encoder.embedding.table.weight.val().grad(&gradients)),
+        ("relation definition projection",model.relation_definition_projection.weight.val().grad(&gradients)),
+    ]{
+        let gradient=host(gradient.unwrap_or_else(||panic!("{name} receives definition-only gradients")));
+        assert!(gradient.iter().all(|value|value.is_finite()),"{name} gradient is finite");
+        assert!(gradient.iter().any(|value|value.abs()>1e-9),"{name} gradient is nonzero");
+    }
 }
 
 #[cfg(feature="cuda")]
@@ -1624,6 +1635,7 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
         let actual=streaming.gradients.take().unwrap();let expected=retained.gradients.take().unwrap();
         for (name,id) in [
             ("definition encoder",model.encoder.embedding.table.weight.id),
+            ("relation definition projection",model.relation_definition_projection.weight.id),
             ("circuit relation projection",model.denoiser.joint_circuit.relation_projection.weight.id),
             ("final scorer",model.denoiser.scoring_output.weight.id),
             ("scorer input",model.denoiser.tuple_input.weight.id),

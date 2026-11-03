@@ -404,6 +404,9 @@ fn soft_byte_evidence_gradients(device:&Device) {
 
 fn runtime_relation_inventory(device:&Device) {
     let (mut head,_layout,plan,cache,context,_)=fixture(device);
+    let relation_bias=head.relation_head.bias.as_ref().expect("learned relation compatibility bias").val();
+    assert_eq!(relation_bias.dims(),[2]);
+    assert!(values(&relation_bias).iter().all(|&value|value==0.0),"fresh relation bias is zero");
     set(&mut head.field_gates,Tensor::full([CONTINUOUS_FIELDS],0.3,device));
     set(&mut head.scoring_output.weight,float(vec![0.4,-0.2],[2,1],device));
     let slots=plan.tensors(device);
@@ -450,6 +453,10 @@ fn runtime_relation_inventory(device:&Device) {
     let loss=round.raw_event_nll(&gold,&[vec![[0,1,0,1]]]).mean()
         +head.score_candidates(&cache,&context,&round,&[(0,candidate)],4).sum();
     let gradients=loss.backward();
+    let bias_gradient=values(&head.relation_head.bias.as_ref().unwrap().val().grad(&gradients)
+        .expect("relation compatibility bias gradient"));
+    assert!(bias_gradient.iter().all(|value|value.is_finite()));
+    assert!(bias_gradient.iter().any(|value|value.abs()>1e-12));
     for gradient in [definitions.grad(&gradients),head.relation_head.weight.val().grad(&gradients),
         head.joint_circuit.relation_projection.weight.val().grad(&gradients),head.scoring_output.weight.val().grad(&gradients)] {
         let gradient=values(&gradient.expect("semantic consumer gradient"));

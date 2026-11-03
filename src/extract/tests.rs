@@ -684,6 +684,7 @@ fn native_preparation_preserves_aliases_and_scopes_constraints_cpu(){
 #[test]
 #[ignore="Real shared-encoder dynamic ontology extraction; requires DRE_TEST_GPU=1"]
 fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
+    use burn::module::Param;
     use crate::ontology::{RelationDefinition,empty_definition};
     use dre_encoder::{Encoder,EncoderConfig,FactorizedEmbeddingConfig,Backbone15,BackboneStage,StageOperator};
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
@@ -703,6 +704,7 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
             relay_init:base.backbone.relay_init.clone().with_d_model(H).init(&device)},max_tokens:4096};
     let model=RelationExtractor{encoder,denoiser:TripletDenoiserConfig::new().with_hidden(H).with_heads(1).with_head_dim(H)
         .with_graph_hidden(2*H).with_circuit_states(2).with_slot_chunk(2).init(&device),
+        relation_definition_projection:burn::nn::Linear {weight:Param::from_tensor(Tensor::eye(H,&device)),bias:None},
         mention_head:dre_relations::span_prior::SpanPriorConfig::new(2).with_source_hidden(H).with_scorer_width(2*H)
             .with_width_embedding(3).with_heads(1).with_head_dim(H).with_feedforward_hidden(2*H).with_span_chunk(3).init(&device),
         duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(H,&device),

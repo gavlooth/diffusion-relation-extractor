@@ -1,5 +1,6 @@
 //! The current extractor: unchanged source encoder and one whole-triplet denoiser.
-use burn::module::ParamId;
+use burn::module::{Param,ParamId};
+use burn::nn::Linear;
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use dre_core::BatchLayout;
@@ -13,6 +14,7 @@ use crate::config::{ConfigError,RelationExtractorConfig};
 #[derive(Module,Debug)]
 pub struct RelationExtractor {
     pub encoder:Encoder,
+    pub relation_definition_projection:Linear,
     pub denoiser:TripletDenoiser,
     pub mention_head:SpanPrior,
     pub duplicate_fact_detector:DuplicateFactDetector,
@@ -20,7 +22,7 @@ pub struct RelationExtractor {
 }
 #[derive(Debug,Serialize)]
 pub struct ParameterInventory {
-    pub encoder:usize,pub denoiser:usize,pub joint_circuit:usize,
+    pub encoder:usize,pub relation_definition_projection:usize,pub denoiser:usize,pub joint_circuit:usize,
     pub span_prior:usize,
     pub duplicate_fact_detector:usize,pub same_entity_linker:usize,pub total:usize,
 }
@@ -29,6 +31,9 @@ impl RelationExtractorConfig {
         self.validate()?;
         Ok(RelationExtractor {
             encoder:self.encoder.init(device).map_err(|e|ConfigError::Encoder(e.to_string()))?,
+            relation_definition_projection:Linear {
+                weight:Param::from_tensor(Tensor::eye(self.denoiser.hidden,device)),bias:None,
+            },
             denoiser:self.denoiser.init(device),
             mention_head:self.span_prior.init(device),
             duplicate_fact_detector:DuplicateFactDetector::new(self.denoiser.hidden,device),
@@ -41,8 +46,9 @@ impl RelationExtractor {
         let encoder=self.encoder.num_params();let denoiser=self.denoiser.num_params();
         let duplicate_fact_detector=self.duplicate_fact_detector.num_params();let same_entity_linker=self.same_entity_linker.num_params();
         let span_prior=self.mention_head.num_params();
-        ParameterInventory {encoder,denoiser,span_prior,joint_circuit:self.denoiser.joint_circuit.num_params(),duplicate_fact_detector,same_entity_linker,
-            total:encoder+denoiser+span_prior+duplicate_fact_detector+same_entity_linker}
+        let relation_definition_projection=self.relation_definition_projection.num_params();
+        ParameterInventory {encoder,relation_definition_projection,denoiser,span_prior,joint_circuit:self.denoiser.joint_circuit.num_params(),duplicate_fact_detector,same_entity_linker,
+            total:encoder+relation_definition_projection+denoiser+span_prior+duplicate_fact_detector+same_entity_linker}
     }
     pub fn lngram_table_ids(&self)->Vec<ParamId> {
         self.encoder.backbone.stages.iter().filter_map(|stage|match &stage.operator{StageOperator::Lngram(lngram)=>Some(lngram),_=>None})
@@ -51,6 +57,8 @@ impl RelationExtractor {
     pub fn encode(&self,input_ids:&Tensor<2,Int>,layout:&BatchLayout)->EncoderOutput {self.encoder.forward(input_ids,layout)}
     /// Encode the current ordered inventory once, using the source encoder's weights.
     /// IDs and native namespaces never enter the text; each definition is an isolated document.
+    /// Every relation consumer receives definition vectors projected after RMS normalization.
+    /// With `freeze_encoder=true`, training freezes the projection together with the definition encoder.
     pub fn encode_relations(&self,tokenizer:&dre_text::SentencePieceTokenizer,
         definitions:&[crate::ontology::RelationDefinition],device:&Device)->Result<Tensor<2>,String> {
         if definitions.is_empty(){return Err("relation definitions must not be empty".into());}
@@ -99,11 +107,10 @@ impl RelationExtractor {
             (encoded.h_final*layout.valid).reshape([rows*tokens,hidden]),IndexingUpdateOp::Add);
         let counts=Tensor::<2>::from_data(TensorData::new(sequences.iter().map(|s|s.len() as f32).collect::<Vec<_>>(),[inventory,1]),device);
         let pooled=sums/counts;
-        // Retired learned label rows used Normal(0,0.02). Keep that per-channel
-        // RMS for every consumer without letting source-encoder magnitude set
-        // relation strength. This inventory-sized normalization is attached.
+        // Match the retired learned label rows' Normal(0,0.02) scale before the
+        // shared learned projection. Both operations stay attached to the encoder.
         let rms=pooled.clone().square().mean_dim(1).clamp_min(1e-12).sqrt();
-        Ok(pooled/rms*0.02)
+        Ok(self.relation_definition_projection.forward(pooled/rms*0.02))
     }
     pub fn prepare_source_prior(&self,h_final:Tensor<3>,layout:&BatchLayout)->SpanPriorOutput {
         self.mention_head.forward(h_final,layout)
