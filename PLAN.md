@@ -145,13 +145,13 @@ Keep current704 and its matching executable outside the new artifact directory a
 
 Use the real production shape: H512, SP2 width1024, K64, Z16,942 labels, ten rounds,16 proposals/round, existing token/slot packing and approximately8192tokens/logical update. Do not substitute tiny shapes or fewer candidates for admission. Preserve all documents and existing memory limits; no OOM-driven skipping.
 
-Target: warmed completed updates at or below approximately90seconds, the historical training rate requested by the user. Record startup/JIT separately. Use at most three consecutive real saved updates for the integrated acceptance measurement, not an open-ended benchmark or full validation. Stop the run if a warmed update exceeds180seconds; do not leave a slower version training unattended. The90second target is an acceptance requirement, not an achieved or predicted measurement.
+The historical reference is approximately90seconds/update. After observing116.675seconds for update720, the user accepted that this is close and requested further optimization only where expected return justifies the work, not a rewrite to satisfy an arbitrary target. Record startup/JIT and physical microbatch count separately. The prior three-update timing experiment remains incomplete; do not describe it as passing the original90second requirement. Do not repeat it merely to enforce that superseded requirement.
 
-Report per-update tokens, physical microbatches, peak memory where measured, phase times, readback counts/time, model/Adam advancement and numeric/recovery failures. Existing wall phases are asynchronous; do not present them as exclusive kernel timings. If the candidate misses the speed target, take one short representative trace of the failed region and finish correcting this cutover before retrying; do not declare a partial speedup complete or silently change the model.
+Report per-update tokens, physical microbatches, peak memory where measured, phase times, readback counts/time, model/Adam advancement and numeric/recovery failures. Existing wall phases are asynchronous; do not present them as exclusive kernel timings. Use the existing measured kernel costs to assess localized improvements before requesting another profile. Preserve model behavior and candidate support.
 
-After complete correctness and throughput acceptance, resume joint training as requested. A failed acceptance check stops the run but does not restore older code or checkpoints.
+Resume joint training with the verified implementation and latest saved checkpoint. Performance misses do not authorize rollback. Do not apply an update-duration or whole-experiment deadline to scheduled validation: update timing excludes validation and checkpoint saving. Numerical failures still require diagnosis; speed is not a reason to suppress them.
 
-False-positive performance is separate from execution equivalence: no quality gain follows merely from faster kernels. Preserve the final scorer and supervision fixes; after throughput acceptance, resume routine validation at its existing cadence rather than launch an additional full cohort replay.
+False-positive performance is separate from execution equivalence: no quality gain follows merely from faster kernels. Preserve the final scorer and supervision fixes, and keep routine validation at its existing cadence rather than launch an additional full cohort replay.
 
 ## 7. Completion checklist
 
@@ -159,6 +159,6 @@ False-positive performance is separate from execution equivalence: no quality ga
 - Superseded implementations/configuration/tests/docs removed; current plan and specifications agree.
 - Focused CUDA numerical/gradient checks and actual training/extraction smoke pass.
 - Preserved native checkpoint continues with model and optimizer advancement, no document skipping, no numerical failures and no unintended reset.
-- Production-size throughput meets the stated acceptance target; otherwise trainer stays stopped and work remains incomplete.
+- Production-size timings are reported honestly; further speed work is chosen by expected benefit and cost rather than the superseded90second admission requirement.
 - Exact source/build/checkpoint identities and measurements recorded locally; temporary comparison/deployment scaffolds removed.
 - Source changes committed separately with descriptive messages; local session reports stay ignored. No push or history rewriting is implied.
