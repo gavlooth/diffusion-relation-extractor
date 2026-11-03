@@ -1,17 +1,23 @@
-//! Exact inverse-CDF draws without materializing every cumulative prefix.
+//! Full-support inverse-CDF draws on detached GPU inputs.
 //!
-//! Burn's current cumulative kernel recomputes each ascending FP32 prefix. A
-//! single lane per draw visits those same additions once, in the same order.
-//! Probabilities are computed by the caller's existing `exp` operation, so this
-//! does not fuse/reassociate exponentiation or change its materialization.
+//! Small state/branch categoricals scan existing probabilities. Leaf draws read
+//! source/state scores directly, retaining only two normalizer coordinates per
+//! draw. Their explicit parallel normalization may round differently from the
+//! former autotuned dense reduction; ascending CDF and RNG semantics are unchanged.
 use burn::backend::{Backend, TensorMetadata, backend_extension,
     fusion::custom::TensorSpec, ops::{FloatTensorOps, IntTensorOps},
     tensor::{FloatTensor, IntTensor}, wgpu::{CubeBackend, CubeTensor}};
 use burn::cubecl::prelude::*;
 use burn::prelude::{Bool, Int, Shape, Tensor};
 use burn::tensor::{DType, IntDType};
-use cubecl::frontend::Tensor as View;
+use cubecl::{features::Plane as PlaneFeature, frontend::Tensor as View};
 use crate::circuit_log_fused::circuit_address_type;
+
+#[cfg(any(test, feature = "cpu-oracle"))]
+#[path = "circuit_sample_oracle.rs"]
+mod oracle;
+#[cfg(any(test, feature = "cpu-oracle"))]
+use oracle::leaf_oracle;
 
 fn output_meta(probability: &TensorSpec, _uniform: &TensorSpec, residual: &bool)
     -> (TensorSpec, TensorSpec, TensorSpec) {
@@ -132,6 +138,370 @@ pub(crate) fn categorical(probability: Tensor<3>, uniform: Tensor<3>, residual: 
     // comparisons and the masks with which sampling combines validity.
     let valid = Tensor::<3, Int>::from_dispatch(valid).greater_elem(0);
     (Tensor::from_dispatch(choice), valid, remainder)
+}
+
+/// Detached source views for a full-support leaf draw. No sample axis is added
+/// to the source bank. The alternate leaf is selected inside the GPU reader.
+#[derive(Clone)]
+pub(crate) struct LeafDraw {
+    pub table: Tensor<3>,
+    pub potential: Tensor<3>,
+    pub evidence: Option<Tensor<3>>,
+    pub coordinates: Tensor<3, Int>,
+}
+
+fn leaf_meta(_table: &TensorSpec, _potential: &TensorSpec, _evidence: &TensorSpec,
+    _alternate_table: &TensorSpec, _alternate_potential: &TensorSpec, _alternate_evidence: &TensorSpec,
+    _coordinates: &TensorSpec, _known: &TensorSpec, _values: &TensorSpec, state: &TensorSpec,
+    _positive: &TensorSpec, _bias_high: &TensorSpec, _bias_low: &TensorSpec, _uniform: &TensorSpec,
+    _options: &LeafOptions) -> (TensorSpec, TensorSpec, TensorSpec) {
+    (TensorSpec::new(state.shape.clone(), DType::I32), TensorSpec::new(state.shape.clone(), DType::I32),
+        TensorSpec::new(Shape::new([state.shape[0], state.shape[1], 2]), DType::F32))
+}
+
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+struct LeafOptions {
+    queries: usize,
+    evidence: bool,
+    alternate_evidence: bool,
+    alternate: bool,
+    supplied: bool,
+    bias: bool,
+    no_relation: i32,
+    positive_only: bool,
+}
+
+#[backend_extension(Cube, Fusion)]
+trait LeafDrawOps: Backend {
+    #[fusion(meta = leaf_meta)]
+    fn direct_leaf_draw(table: FloatTensor<Self>, potential: FloatTensor<Self>, evidence: FloatTensor<Self>,
+        alternate_table: FloatTensor<Self>, alternate_potential: FloatTensor<Self>, alternate_evidence: FloatTensor<Self>,
+        coordinates: IntTensor<Self>, known: IntTensor<Self>, values: IntTensor<Self>, state: IntTensor<Self>,
+        positive: IntTensor<Self>, bias_high: FloatTensor<Self>, bias_low: FloatTensor<Self>, uniform: FloatTensor<Self>,
+        options: LeafOptions) -> (IntTensor<Self>, IntTensor<Self>, FloatTensor<Self>);
+}
+
+#[cube]
+fn leaf_offset(values: &View<f32>, batch: usize, query: usize, class: usize) -> usize {
+    let mut at = 0usize;
+    if values.shape(0) != 1 { at += batch * values.stride(0); }
+    if values.shape(1) != 1 { at += query * values.stride(1); }
+    if values.shape(2) != 1 { at += class * values.stride(2); }
+    at
+}
+
+#[cube]
+fn leaf_int(values: &View<i32>, batch: usize, query: usize, class: usize) -> i32 {
+    let mut at = 0usize;
+    if values.shape(0) != 1 { at += batch * values.stride(0); }
+    if values.shape(1) != 1 { at += query * values.stride(1); }
+    if values.shape(2) != 1 { at += class * values.stride(2); }
+    values[at]
+}
+
+#[cube]
+fn source_score(table: &View<f32>, potential: &View<f32>, evidence: &View<f32>,
+    batch: usize, query: usize, class: usize, state: usize, #[comptime] weighted: bool)
+    -> crate::circuit_log::scalar::LogPair {
+    let mut owner = 0usize;
+    if table.shape(0) != 1 { owner = batch; }
+    let p = potential[leaf_offset(potential, batch, query, class)];
+    let t = table[owner * table.stride(0) + state * table.stride(1) + class * table.stride(2)];
+    let score = crate::circuit_log::scalar::add_pair(
+        crate::circuit_log::scalar::LogPair { high: p, low: 0.0f32 },
+        crate::circuit_log::scalar::LogPair { high: t, low: 0.0f32 });
+    let mut high = score.high;
+    let mut low = score.low;
+    if comptime!(weighted) {
+        let weighted_score = crate::circuit_log::scalar::add_pair(score,
+            crate::circuit_log::scalar::LogPair { high: evidence[leaf_offset(evidence, batch, query, class)], low: 0.0f32 });
+        high = weighted_score.high;
+        low = weighted_score.low;
+    }
+    crate::circuit_log::scalar::LogPair { high, low }
+}
+
+#[cube]
+fn indexed_score(table: &View<f32>, potential: &View<f32>, evidence: &View<f32>,
+    alternate_table: &View<f32>, alternate_potential: &View<f32>, alternate_evidence: &View<f32>,
+    coordinates: &View<i32>, known: &View<i32>, values: &View<i32>, state: &View<i32>, positive: &View<i32>,
+    bias_high: &View<f32>, bias_low: &View<f32>, row: usize, sample: usize, class: usize,
+    #[comptime] options: LeafOptions) -> crate::circuit_log::scalar::LogPair {
+    let batch = row / comptime!(options.queries);
+    let query = row % comptime!(options.queries);
+    let selected = usize::cast_from(leaf_int(state, row, sample, 0));
+    let mut high = 0.0f32;
+    let mut low = 0.0f32;
+    if comptime!(options.alternate) {
+        if leaf_int(positive, row, sample, 0) == 0i32 {
+            let score = source_score(alternate_table, alternate_potential, alternate_evidence,
+                batch, query, class, selected, comptime!(options.alternate_evidence));
+            high = score.high; low = score.low;
+        } else {
+            let score = source_score(table, potential, evidence, batch, query, class, selected, comptime!(options.evidence));
+            high = score.high; low = score.low;
+        }
+    } else {
+        let score = source_score(table, potential, evidence, batch, query, class, selected, comptime!(options.evidence));
+        high = score.high; low = score.low;
+    }
+    let coordinate = leaf_int(coordinates, batch, query, class);
+    if comptime!(options.supplied) {
+        if leaf_int(known, batch, query, 0) != 0i32 && coordinate != leaf_int(values, batch, query, 0) {
+            high = f32::NEG_INFINITY; low = 0.0f32;
+        }
+    }
+    // A supplied mask precedes this addition in the original relation path.
+    if comptime!(options.bias) {
+        let mut branch = 1usize;
+        if coordinate == comptime!(options.no_relation) { branch = 0usize; }
+        let score = crate::circuit_log::scalar::add_pair(
+            crate::circuit_log::scalar::LogPair { high, low },
+            crate::circuit_log::scalar::LogPair {
+                high: bias_high[leaf_offset(bias_high, row, sample, branch)],
+                low: bias_low[leaf_offset(bias_low, row, sample, branch)] });
+        high = score.high; low = score.low;
+    }
+    if comptime!(options.positive_only) {
+        if coordinate == comptime!(options.no_relation) {
+            high = f32::NEG_INFINITY; low = 0.0f32;
+        }
+    }
+    crate::circuit_log::scalar::LogPair { high, low }
+}
+
+// One plane computes each normalizer. Its only global output is two FP32
+// coordinates per draw. Unlike the old autotuned reduction, this schedule is
+// explicit: lane-strided ascending partial sums, then a plane sum. Its FP32
+// reduction-rounding differences can move CDF boundaries.
+#[cube(launch, address_type = "dynamic")]
+fn leaf_normalize_kernel(table: &View<f32>, potential: &View<f32>, evidence: &View<f32>,
+    alternate_table: &View<f32>, alternate_potential: &View<f32>, alternate_evidence: &View<f32>,
+    coordinates: &View<i32>, known: &View<i32>, values: &View<i32>, state: &View<i32>, positive: &View<i32>,
+    bias_high: &View<f32>, bias_low: &View<f32>, stats: &mut View<f32>,
+    #[comptime] options: LeafOptions, #[comptime] lanes: usize) {
+    let slot = ABSOLUTE_POS as usize / lanes;
+    let lane = UNIT_POS as usize % lanes;
+    let samples = state.shape(1);
+    if slot >= state.shape(0) * samples { terminate!(); }
+    let row = slot / samples;
+    let sample = slot % samples;
+    let classes = potential.shape(2);
+    let mut high = f32::cast_from(f32::NEG_INFINITY);
+    let mut low = f32::cast_from(f32::NEG_INFINITY);
+    let mut nan = 0u32;
+    let mut class = lane;
+    while class < classes {
+        let score = indexed_score(table, potential, evidence, alternate_table, alternate_potential, alternate_evidence,
+            coordinates, known, values, state, positive, bias_high, bias_low, row, sample, class, options);
+        if score.high > high { high = score.high; low = score.low; }
+        else if score.high == high { low = f32::max(low, score.low); }
+        if score.high.is_nan() || score.low.is_nan() { nan = 1u32; }
+        class += lanes;
+    }
+    let local_high = high;
+    if comptime!(lanes > 1) { high = plane_max(high); nan = plane_max(nan); }
+    if local_high != high { low = f32::NEG_INFINITY; }
+    if comptime!(lanes > 1) { low = plane_max(low); }
+    if nan != 0u32 { high = f32::NAN; low = f32::NAN; }
+    let absent = high == f32::NEG_INFINITY;
+    if absent { high = 0.0f32; low = 0.0f32; }
+    let mut sum = 0.0f32;
+    class = lane;
+    while class < classes {
+        let score = indexed_score(table, potential, evidence, alternate_table, alternate_potential, alternate_evidence,
+            coordinates, known, values, state, positive, bias_high, bias_low, row, sample, class, options);
+        sum += ((score.high - high) + (score.low - low)).exp();
+        class += lanes;
+    }
+    if comptime!(lanes > 1) { sum = plane_sum(sum); }
+    if absent { sum = 1.0f32; }
+    let total = crate::circuit_log::scalar::add_pair(
+        crate::circuit_log::scalar::LogPair { high, low },
+        crate::circuit_log::scalar::LogPair { high: sum.ln(), low: 0.0f32 });
+    let mut total_high = total.high;
+    let mut total_low = total.low;
+    if absent { total_high = f32::NEG_INFINITY; total_low = 0.0f32; }
+    if lane == 0 {
+        let at = row * stats.stride(0) + sample * stats.stride(1);
+        let residual_at = at + stats.stride(2);
+        stats[at] = total_high;
+        stats[residual_at] = total_low;
+    }
+}
+
+#[cube(launch, address_type = "dynamic")]
+fn leaf_scan_kernel(table: &View<f32>, potential: &View<f32>, evidence: &View<f32>,
+    alternate_table: &View<f32>, alternate_potential: &View<f32>, alternate_evidence: &View<f32>,
+    coordinates: &View<i32>, known: &View<i32>, values: &View<i32>, state: &View<i32>, positive: &View<i32>,
+    bias_high: &View<f32>, bias_low: &View<f32>, uniform: &View<f32>, stats: &View<f32>,
+    choice: &mut View<i32>, valid: &mut View<i32>, #[comptime] options: LeafOptions) {
+    let slot = ABSOLUTE_POS as usize;
+    let samples = state.shape(1);
+    if slot >= state.shape(0) * samples { terminate!(); }
+    let row = slot / samples;
+    let sample = slot % samples;
+    let at = row * stats.stride(0) + sample * stats.stride(1);
+    let high = stats[at];
+    let low = stats[at + stats.stride(2)];
+    let absent = high == f32::NEG_INFINITY;
+    let u = uniform[row * uniform.stride(0) + sample * uniform.stride(1)];
+    let mut cumulative = 0.0f32;
+    let mut selected = 0usize;
+    let mut supported = false;
+    for class in 0..potential.shape(2) {
+        let score = indexed_score(table, potential, evidence, alternate_table, alternate_potential, alternate_evidence,
+            coordinates, known, values, state, positive, bias_high, bias_low, row, sample, class, options);
+        let mut probability = 0.0f32;
+        if !absent {
+            let normalized = crate::circuit_log::scalar::add_pair(score,
+                crate::circuit_log::scalar::LogPair { high: -high, low: -low });
+            probability = (normalized.high + normalized.low).exp();
+        }
+        cumulative += probability;
+        if probability > 0.0f32 {
+            supported = true;
+            selected = class;
+            if cumulative > u { break; }
+        }
+    }
+    let choice_at = row * choice.stride(0) + sample * choice.stride(1);
+    let valid_at = row * valid.stride(0) + sample * valid.stride(1);
+    choice[choice_at] = i32::cast_from(selected);
+    valid[valid_at] = i32::cast_from(supported && u >= 0.0f32 && u < 1.0f32);
+}
+
+impl LeafDrawOps for CubeBackend {
+    fn direct_leaf_draw(table: CubeTensor, potential: CubeTensor, evidence: CubeTensor,
+        alternate_table: CubeTensor, alternate_potential: CubeTensor, alternate_evidence: CubeTensor,
+        coordinates: CubeTensor, known: CubeTensor, values: CubeTensor, state: CubeTensor,
+        positive: CubeTensor, bias_high: CubeTensor, bias_low: CubeTensor, uniform: CubeTensor,
+        options: LeafOptions) -> (CubeTensor, CubeTensor, CubeTensor) {
+        // A small reusable source/state-major copy makes adjacent class lanes
+        // coalesced. At B4,K64,C513 this is 0.5 MiB, versus the deleted
+        // BQ8192,S16,C513 per-draw bank's 256.5 MiB for EACH FP32 coordinate.
+        let table = Self::float_swap_dims(table, 1, 2).copy();
+        let alternate_table = if options.alternate {
+            Self::float_swap_dims(alternate_table, 1, 2).copy()
+        } else { table.clone() };
+        let shape = Shape::from(state.shape().to_vec());
+        let choice = Self::int_empty(shape.clone(), &table.device, DType::I32.into());
+        let valid = Self::int_empty(shape, &table.device, DType::I32.into());
+        let elements = state.shape()[0] * state.shape()[1];
+        let stats = Self::float_empty(Shape::new([state.shape()[0], state.shape()[1], 2]), &table.device, DType::F32.into());
+        if elements != 0 {
+            let client = table.client.clone();
+            let properties = client.properties();
+            let lanes = if properties.features.plane.contains(PlaneFeature::Ops)
+                && properties.hardware.plane_size_min == properties.hardware.plane_size_max
+                && properties.hardware.plane_size_max > 1 {
+                properties.hardware.plane_size_max as usize
+            } else { 1 };
+            let address = circuit_address_type([&table, &potential, &evidence, &alternate_table, &alternate_potential,
+                &alternate_evidence, &coordinates, &known, &values, &state, &positive, &bias_high, &bias_low,
+                &uniform, &stats, &choice, &valid]);
+            leaf_normalize_kernel::launch(&client, dispatch(&client, elements * lanes), CubeDim::new_1d(128), address,
+                table.clone().into_tensor_arg(), potential.clone().into_tensor_arg(), evidence.clone().into_tensor_arg(),
+                alternate_table.clone().into_tensor_arg(), alternate_potential.clone().into_tensor_arg(), alternate_evidence.clone().into_tensor_arg(),
+                coordinates.clone().into_tensor_arg(), known.clone().into_tensor_arg(), values.clone().into_tensor_arg(), state.clone().into_tensor_arg(),
+                positive.clone().into_tensor_arg(), bias_high.clone().into_tensor_arg(), bias_low.clone().into_tensor_arg(),
+                stats.clone().into_tensor_arg(), options.clone(), lanes);
+            leaf_scan_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128), address,
+                table.into_tensor_arg(), potential.into_tensor_arg(), evidence.into_tensor_arg(),
+                alternate_table.into_tensor_arg(), alternate_potential.into_tensor_arg(), alternate_evidence.into_tensor_arg(),
+                coordinates.into_tensor_arg(), known.into_tensor_arg(), values.into_tensor_arg(), state.into_tensor_arg(),
+                positive.into_tensor_arg(), bias_high.into_tensor_arg(), bias_low.into_tensor_arg(), uniform.into_tensor_arg(),
+                stats.clone().into_tensor_arg(), choice.clone().into_tensor_arg(), valid.clone().into_tensor_arg(), options);
+        }
+        (choice, valid, stats)
+    }
+}
+
+/// Full-class indexed leaf sampling. The supplied uniform is already the
+/// state sampler's rounded within-bin residual; this operation consumes no RNG.
+pub(crate) fn leaf(draw: LeafDraw, alternate: Option<(LeafDraw, Tensor<3, Bool>)>,
+    state: Tensor<3, Int>, uniform: Tensor<3>, queries: usize,
+    supplied: Option<(Tensor<3, Bool>, Tensor<3, Int>)>,
+    relation: Option<(crate::circuit_log::LogValue<3>, usize, bool)>) -> (Tensor<3, Int>, Tensor<3, Bool>) {
+    let (choice, valid, _) = leaf_with_stats(draw, alternate, state, uniform, queries, supplied, relation);
+    (choice, valid)
+}
+
+fn leaf_with_stats(draw: LeafDraw, alternate: Option<(LeafDraw, Tensor<3, Bool>)>,
+    state: Tensor<3, Int>, uniform: Tensor<3>, queries: usize,
+    supplied: Option<(Tensor<3, Bool>, Tensor<3, Int>)>,
+    relation: Option<(crate::circuit_log::LogValue<3>, usize, bool)>)
+    -> (Tensor<3, Int>, Tensor<3, Bool>, Tensor<3>) {
+    let [rows, samples, one] = state.dims();
+    assert_eq!(one, 1, "leaf states have one coordinate per draw");
+    assert_eq!(uniform.dims(), [rows, samples, 1]);
+    assert_eq!(uniform.dtype(), DType::F32);
+    assert!(rows == 0 || queries > 0, "nonempty leaf rows require queries");
+    if queries > 0 { assert_eq!(rows % queries, 0); }
+    let batch = if queries == 0 { 0 } else { rows / queries };
+    let classes = draw.potential.dims()[2];
+    assert!(classes > 0 && classes <= i32::MAX as usize);
+    let states = draw.table.dims()[2];
+    assert!(states > 0);
+    let broadcast = |actual: [usize; 3], expected: [usize; 3]| {
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            assert!(actual == 1 || actual == expected, "leaf input dimensions do not broadcast");
+        }
+    };
+    let source = |source: &LeafDraw| {
+        assert_eq!(source.table.dtype(), DType::F32);
+        assert_eq!(source.potential.dtype(), DType::F32);
+        let [owners, columns, width] = source.table.dims();
+        assert!(owners == 1 || owners == batch);
+        assert_eq!(columns, classes);
+        assert_eq!(width, states);
+        broadcast(source.potential.dims(), [batch, queries, classes]);
+        broadcast(source.coordinates.dims(), [batch, queries, classes]);
+        if let Some(evidence) = &source.evidence {
+            assert_eq!(evidence.dtype(), DType::F32);
+            broadcast(evidence.dims(), [batch, queries, classes]);
+        }
+    };
+    source(&draw);
+    if let Some((other, positive)) = &alternate {
+        source(other);
+        broadcast(positive.dims(), [rows, samples, 1]);
+    }
+    if let Some((known, values)) = &supplied {
+        broadcast(known.dims(), [batch, queries, 1]);
+        broadcast(values.dims(), [batch, queries, 1]);
+    }
+    if let Some((bias, no_relation, _)) = &relation {
+        assert!(*no_relation <= i32::MAX as usize);
+        assert_eq!(bias.high.dtype(), DType::F32);
+        assert_eq!(bias.low.dtype(), DType::F32);
+        broadcast(bias.high.dims(), [rows, samples, 2]);
+        broadcast(bias.low.dims(), [rows, samples, 2]);
+    }
+    #[cfg(any(test, feature = "cpu-oracle"))]
+    if draw.potential.clone().inner().device() == burn::prelude::Device::ndarray() {
+        return leaf_oracle(draw, alternate, state, uniform, queries, supplied, relation);
+    }
+    // Disabled compile-time options never read their bindings. Reuse existing
+    // rank-three inputs instead of allocating/filling dummy scalar tensors.
+    let unused_float = draw.potential.clone();
+    let unused_int = state.clone();
+    let options = LeafOptions { queries, evidence: draw.evidence.is_some(),
+        alternate_evidence: alternate.as_ref().is_some_and(|(draw, _)| draw.evidence.is_some()),
+        alternate: alternate.is_some(), supplied: supplied.is_some(), bias: relation.is_some(),
+        no_relation: relation.as_ref().map_or(-1, |(_, nr, _)| *nr as i32),
+        positive_only: relation.as_ref().is_some_and(|(_, _, positive)| *positive) };
+    let (other, positive) = alternate.map_or_else(|| (draw.clone(), unused_int.clone()),
+        |(other, positive)| (other, positive.int()));
+    let (known, values) = supplied.map_or_else(|| (unused_int.clone(), unused_int.clone()), |(known, values)| (known.int(), values));
+    let bias = relation.map_or_else(|| crate::circuit_log::LogValue::new(unused_float.clone(), unused_float.clone()), |(bias, _, _)| bias);
+    let dispatch_int = |value: Tensor<3, Int>| value.inner().cast(IntDType::I32).into_dispatch();
+    let (choice, valid, stats) = <burn::backend::Dispatch as LeafDrawOps>::direct_leaf_draw(
+        draw.table.inner().into_dispatch(), draw.potential.inner().into_dispatch(), draw.evidence.unwrap_or_else(|| unused_float.clone()).inner().into_dispatch(),
+        other.table.inner().into_dispatch(), other.potential.inner().into_dispatch(), other.evidence.unwrap_or(unused_float).inner().into_dispatch(),
+        dispatch_int(draw.coordinates), dispatch_int(known), dispatch_int(values), dispatch_int(state), dispatch_int(positive),
+        bias.high.inner().into_dispatch(), bias.low.inner().into_dispatch(), uniform.inner().into_dispatch(), options);
+    (Tensor::from_dispatch(choice), Tensor::<3, Int>::from_dispatch(valid).greater_elem(0), Tensor::from_dispatch(stats))
 }
 
 fn membership_meta(_inventory: &TensorSpec, _lengths: &TensorSpec, _owners: &TensorSpec, addresses: &TensorSpec) -> TensorSpec {

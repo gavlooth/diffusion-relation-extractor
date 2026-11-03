@@ -8,8 +8,10 @@
 //! recompute scalar adjoints without allocating an unrequested transition bank.
 //! Forward caches a fixed 32-state by 32-input transition tile in shared
 //! memory. Padded input-major storage avoids shared-bank conflicts. Four flat
-//! (event, choice) slots use the first owner's cache; other owners read their
-//! original bank. Both scalar passes retain ascending input/reduction order.
+//! (event, choice) slots share that bank when their owners match. Each slot
+//! prepares its message + emission input tile once for all 32 output lanes,
+//! reusing the transition tile's barriers and preserving both scalar passes'
+//! ascending input/reduction order.
 use burn::backend::{AutodiffBackend, Backend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -102,10 +104,23 @@ fn forward_kernel(message: &View<f32>, emission: &View<f32>, owners: &View<i32>,
     // the load/store transpose nor the compute access conflicts on 32 banks.
     let mut tile_high=Shared::new_slice(32usize*33usize);
     let mut tile_low=Shared::new_slice(32usize*33usize);
+    // Each warp prepares one slot's 32 inputs. Compute lanes broadcast the
+    // same pair from shared memory instead of reloading and adding it 32
+    // times. The existing tile barriers cover preparation and reuse, so this
+    // costs only 1 KiB per CTA, with no global bank or extra launch/barrier.
+    let mut prepared_high=Shared::new_slice(128usize);
+    let mut prepared_low=Shared::new_slice(128usize);
     let input_tiles=(states+31)/32;
     let mut high=f32::cast_from(f32::NEG_INFINITY);let mut low=0.0f32;
     for tile in 0..input_tiles {
         let input_first=tile*32;
+        let prepared_input=input_first+local_state;
+        let mut pair_high=0.0f32;let mut pair_low=0.0f32;
+        if slot<slots&&prepared_input<states {
+            let pair=add_pair(read_pair(message,event,choice,prepared_input),read_pair(emission,event,choice,prepared_input));
+            pair_high=pair.high;pair_low=pair.low;
+        }
+        prepared_high[unit]=pair_high;prepared_low[unit]=pair_low;
         for load in 0usize..8usize {
             let linear=unit+load*128;let row=linear/32;let column=linear%32;
             let source_state=state_first+row;let input=input_first+column;
@@ -121,7 +136,8 @@ fn forward_kernel(message: &View<f32>, emission: &View<f32>, owners: &View<i32>,
             for column in 0usize..32usize {
                 let input=input_first+column;
                 if input<states {
-                    let pair=add_pair(read_pair(message,event,choice,input),read_pair(emission,event,choice,input));
+                    let prepared_at=(unit/32)*32+column;
+                    let pair=LogPair {high:prepared_high[prepared_at],low:prepared_low[prepared_at]};
                     let at=column*33+local_state;let mut h=0.0f32;let mut l=0.0f32;
                     if owner==cached_owner {h=tile_high[at];l=tile_low[at];}else {
                         h=transition[owner*transition.stride(0)+state*transition.stride(1)+input*transition.stride(2)];
@@ -140,6 +156,13 @@ fn forward_kernel(message: &View<f32>, emission: &View<f32>, owners: &View<i32>,
     let mut sum=0.0f32;
     for tile in 0..input_tiles {
         let input_first=tile*32;
+        let prepared_input=input_first+local_state;
+        let mut pair_high=0.0f32;let mut pair_low=0.0f32;
+        if slot<slots&&prepared_input<states {
+            let pair=add_pair(read_pair(message,event,choice,prepared_input),read_pair(emission,event,choice,prepared_input));
+            pair_high=pair.high;pair_low=pair.low;
+        }
+        prepared_high[unit]=pair_high;prepared_low[unit]=pair_low;
         for load in 0usize..8usize {
             let linear=unit+load*128;let row=linear/32;let column=linear%32;
             let source_state=state_first+row;let input=input_first+column;
@@ -155,7 +178,8 @@ fn forward_kernel(message: &View<f32>, emission: &View<f32>, owners: &View<i32>,
             for column in 0usize..32usize {
                 let input=input_first+column;
                 if input<states {
-                    let pair=add_pair(read_pair(message,event,choice,input),read_pair(emission,event,choice,input));
+                    let prepared_at=(unit/32)*32+column;
+                    let pair=LogPair {high:prepared_high[prepared_at],low:prepared_low[prepared_at]};
                     let at=column*33+local_state;let mut h=0.0f32;let mut l=0.0f32;
                     if owner==cached_owner {h=tile_high[at];l=tile_low[at];}else {
                         h=transition[owner*transition.stride(0)+state*transition.stride(1)+input*transition.stride(2)];
@@ -474,6 +498,35 @@ mod tests {
             _ => Tensor::from_data(TensorData::new(values, [a, b, c]), device),
         }
     }
+    fn packed_view(high: &Tensor<3>, low: &Tensor<3>) -> Tensor<4> {
+        Tensor::stack::<4>(vec![high.clone().inner().swap_dims(0, 2), low.clone().inner().swap_dims(0, 2)], 0)
+            .swap_dims(0, 3).swap_dims(1, 2)
+    }
+
+    fn same_bits<const D: usize>(actual: Tensor<D>, expected: Tensor<D>) {
+        assert_eq!(actual.dims(), expected.dims());
+        let actual = actual.to_data().try_to_vec_as::<f32>().unwrap();
+        let expected = expected.to_data().try_to_vec_as::<f32>().unwrap();
+        for (index, (actual, expected)) in actual.into_iter().zip(expected).enumerate() {
+            if expected.is_nan() {
+                assert!(actual.is_nan(), "element {index}: {actual} is not NaN");
+            } else {
+                assert_eq!(actual.to_bits(), expected.to_bits(), "element {index}: {actual} != {expected}");
+            }
+        }
+    }
+
+    // Independent untiled CUDA implementation: same scalar operation order,
+    // but no shared preparation, cooperative loads, or indexed owner cache.
+    // Gather only the small fixture's owner bank; never used in production.
+    fn scalar_forward(input: &[Tensor<3>; 8], owner: Tensor<1, Int>,
+        message: Tensor<4>, emission: Tensor<4>) -> (Tensor<4>, Tensor<4>) {
+        let selected = |i: usize| input[i].clone().inner().select(0, owner.clone().inner()).unsqueeze_dim::<4>(1).into_dispatch();
+        let (output, stats) = <burn::backend::Dispatch as crate::circuit_message::CircuitMessageOps>::circuit_message(
+            message.into_dispatch(), emission.into_dispatch(), selected(4), selected(5), selected(6), selected(7), true, true);
+        (Tensor::from_dispatch(output), Tensor::from_dispatch(stats))
+    }
+
     fn close(actual: Tensor<3>, expected: Tensor<3>) {
         let actual = actual.to_data().try_to_vec_as::<f32>().unwrap();
         let expected = expected.to_data().try_to_vec_as::<f32>().unwrap();
@@ -589,22 +642,23 @@ mod tests {
                     expected[i].grad(&reference_gradients).expect("mathematical VJP"), support[support_index].clone());
             } else { assert!(actual[i].grad(&gradients).is_none()); }
         }
-        if states == 3 && layout == 1 && tracked == 255 {
-            // Feed transposed packed messages and a zero-stride coordinate
-            // axis directly to the kernel, bypassing Tensor::cat's layout.
-            let pack = |high: &Tensor<3>, low: &Tensor<3>| {
-                Tensor::stack::<4>(vec![high.clone().inner().swap_dims(0, 2), low.clone().inner().swap_dims(0, 2)], 0)
-                    .swap_dims(0, 3).swap_dims(1, 2)
-            };
-            let message = pack(&actual[0], &actual[1]);
-            let emission = pack(&actual[2], &actual[3]);
+        if layout == 1 && tracked == 255 {
+            // Feed transposed packed messages directly to the kernel, including
+            // K64 and state/input/slot tails, bypassing Tensor::cat's layout.
+            let message = packed_view(&actual[0], &actual[1]);
+            let emission = packed_view(&actual[2], &actual[3]);
             let owner_primitive = owner.clone().inner().cast(IntDType::I32).into_dispatch();
-            let (_, stats) = <burn::backend::Dispatch as IndexedMessageOps>::indexed_message(
+            let (strided, stats) = <burn::backend::Dispatch as IndexedMessageOps>::indexed_message(
                 message.clone().into_dispatch(), emission.clone().into_dispatch(), owner_primitive.clone(),
                 actual[4].clone().inner().into_dispatch(), actual[5].clone().inner().into_dispatch(),
                 actual[6].clone().inner().into_dispatch(), actual[7].clone().inner().into_dispatch(), true);
+            let (scalar, scalar_stats) = scalar_forward(&actual, owner.clone(), message.clone(), emission.clone());
+            same_bits(Tensor::<4>::from_dispatch(strided), scalar);
+            same_bits(Tensor::<4>::from_dispatch(stats.clone()), scalar_stats);
             let grad = upstream.clone().inner().unsqueeze_dim::<4>(3).expand([events, choices, states, 2]);
-            for flags in 0..8 {
+            // All eight request combinations remain covered on K3; larger
+            // strided fixtures need one full VJP, not eight redundant scans.
+            for flags in (0..8).filter(|flags| states == 3 || *flags == 7) {
                 let (dx, dt, dn) = <burn::backend::Dispatch as IndexedMessageOps>::indexed_message_backward(
                     message.clone().into_dispatch(), emission.clone().into_dispatch(), owner_primitive.clone(),
                     actual[4].clone().inner().into_dispatch(), actual[5].clone().inner().into_dispatch(),
@@ -634,6 +688,64 @@ mod tests {
             LogValue::new(actual[6].clone().inner(), actual[7].clone().inner()));
         assert!(!detached.is_tracked());
         close(detached.value(), output);
+    }
+
+    #[test]
+    #[ignore = "CUDA backend; requires DRE_TEST_GPU=1"]
+    fn indexed_message_shared_preparation_nonfinite_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+        let device = dre_core::gpu_device().autodiff();
+        let (events, choices, states, owners) = (5, 3, 33, 4);
+        let shapes = [[events, choices, states], [events, choices, states], [events, choices, states], [events, choices, states],
+            [owners, states, states], [owners, states, states], [owners, states, 1], [owners, states, 1]];
+        let mut values: [Vec<f32>; 8] = std::array::from_fn(|i| vec![0.0; shapes[i].iter().product()]);
+        for slot in 0..events * choices {
+            let first = slot * states;
+            let last = first + states - 1;
+            match slot % 10 {
+                0 => values[0][first] = f32::NAN,
+                1 => values[3][last] = f32::NAN,
+                2 => values[0][first + 16] = f32::INFINITY,
+                3 => values[2][first..=last].fill(f32::NEG_INFINITY),
+                4 => {},
+                5 => values[1][first..=last].fill(f32::NEG_INFINITY),
+                6 => { values[0][last] = f32::NEG_INFINITY; values[2][last] = f32::INFINITY; },
+                7 => values[3][first + 16] = f32::INFINITY,
+                8 => values[1][last] = f32::NAN,
+                _ => values[2][first] = f32::NAN,
+            }
+        }
+        let input = std::array::from_fn(|i| view(values[i].clone(), shapes[i], 1, &device));
+        let owner = Tensor::<1, Int>::from_data(
+            TensorData::new(vec![2i32, -9, 0, -9, 2, -9, 3, -9, 0, -9], [events * 2]), &device)
+            .slice([burn::tensor::Slice::new(0, Some((events * 2) as isize), 2)]);
+        let message = packed_view(&input[0], &input[1]);
+        let emission = packed_view(&input[2], &input[3]);
+        let (output, stats) = <burn::backend::Dispatch as IndexedMessageOps>::indexed_message(
+            message.clone().into_dispatch(), emission.clone().into_dispatch(), owner.clone().inner().cast(IntDType::I32).into_dispatch(),
+            input[4].clone().inner().into_dispatch(), input[5].clone().inner().into_dispatch(),
+            input[6].clone().inner().into_dispatch(), input[7].clone().inner().into_dispatch(), true);
+        let output = Tensor::<4>::from_dispatch(output);
+        let (scalar, scalar_stats) = scalar_forward(&input, owner, message, emission);
+        same_bits(output.clone(), scalar);
+        same_bits(Tensor::<4>::from_dispatch(stats), scalar_stats);
+        // Also assert semantics independently of the scalar implementation:
+        // invalid prepared pairs contaminate their own slot, not its neighbors;
+        // wholly absent slots retain the exact (-inf, +0) representation.
+        let values = output.to_data().try_to_vec_as::<f32>().unwrap();
+        for slot in 0..events * choices { for state in 0..states {
+            let at = (slot * states + state) * 2;
+            match slot % 10 {
+                3 | 5 => {
+                    assert_eq!(values[at], f32::NEG_INFINITY);
+                    assert_eq!(values[at + 1].to_bits(), 0.0f32.to_bits());
+                },
+                4 => {
+                    assert!(values[at].is_finite() && values[at + 1].is_finite());
+                },
+                _ => assert!(values[at].is_nan(), "slot {slot}, state {state} lost NaN propagation"),
+            }
+        }}
     }
 
     #[test]

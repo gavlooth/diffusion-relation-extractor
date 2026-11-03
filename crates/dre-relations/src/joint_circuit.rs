@@ -336,6 +336,11 @@ struct Leaf {
 }
 
 impl Leaf {
+    fn draw_source(&self) -> crate::circuit_sample::LeafDraw {
+        crate::circuit_sample::LeafDraw { table: self.table.log_weights.clone().inner(),
+            potential: self.log_potential.clone().inner(), evidence: self.evidence_log_weights.clone().map(|x| x.inner()),
+            coordinates: self.coordinates.clone().inner() }
+    }
     // Detached callers also supply inner indices/masks: AD metadata would
     // otherwise re-wrap constant float computations and record no-op steps.
     fn unnormalized_emission(&self,value:Tensor<3,Int>,unused:Tensor<3,Bool>,detached:bool)->LogValue<3> {
@@ -2385,25 +2390,8 @@ impl PreparedSharedRoot {
             let u = uniform.clone().slice([0..batch * queries, 0..samples, field..field + 1]);
             let (state, supported, residual) = categorical_residual(&state_scores.clone().normalized(2).value(), u);
             valid = valid.bool_and(supported);
-            let leaf = &call.leaves[field];
-            let classes = leaf.log_potential.dims()[2];
-            let [rows, positions, _] = leaf.table.log_weights.dims();
-            let row = if rows == 1 { Tensor::<2, Int>::zeros([batch * queries, samples], &device) }
-                else {
-                    int((0..batch).flat_map(|b| std::iter::repeat_n(b as i32, queries)).collect(),
-                        [batch * queries, 1], &device).expand([batch * queries, samples])
-                };
-            let table_index = (row * states as i32 + state.clone().reshape([batch * queries, samples]))
-                .reshape([batch * queries * samples]);
-            let table = leaf.table.log_weights.clone().inner().swap_dims(1, 2)
-                .reshape([rows * states, positions]).select(0, table_index)
-                .reshape([batch * queries, samples, classes]);
-            let scores = LogValue::from_tensor(leaf.log_potential.clone().inner().reshape([batch * queries, 1, classes])) + table;
-            let scores = match &leaf.evidence_log_weights {
-                Some(weights)=>scores+weights.clone().inner().reshape([batch * queries, 1, classes]),
-                None=>scores,
-            };
-            let (value, value_valid) = categorical(&scores.normalized(2).value(), residual);
+            let (value, value_valid) = crate::circuit_sample::leaf(call.leaves[field].draw_source(), None,
+                state.clone(), residual, queries, None, None);
             let known = self.local.evidence.known.clone().inner()
                 .slice([0..batch, 0..queries, field..field + 1]).reshape([batch * queries, 1, 1])
                 .expand([batch * queries, samples, 1]);
@@ -2477,32 +2465,6 @@ impl PreparedSharedRoot {
         self.sample_branched(rho, valid, uniform, samples, relation, no_relation, true)
     }
 
-    fn leaf_scores(&self, call: &CircuitCall, field: usize, state: &Tensor<3, Int>, samples: usize) -> LogValue<3> {
-        let (batch, queries, states) = call.shape();
-        let leaf = &call.leaves[field];
-        let classes = leaf.log_potential.dims()[2];
-        let [rows, positions, _] = leaf.table.log_weights.dims();
-        let device = call.initial.device();
-        let row = if rows == 1 { Tensor::<2, Int>::zeros([batch * queries, samples], &device) } else {
-            int((0..batch).flat_map(|b| std::iter::repeat_n(b as i32, queries)).collect(), [batch * queries, 1], &device)
-                .expand([batch * queries, samples])
-        };
-        let index = (row * states as i32 + state.clone().reshape([batch * queries, samples]))
-            .reshape([batch * queries * samples]);
-        let table = leaf.table.log_weights.clone().inner().swap_dims(1, 2).reshape([rows * states, positions])
-            .select(0, index).reshape([batch * queries, samples, classes]);
-        let scores = LogValue::from_tensor(leaf.log_potential.clone().inner().reshape([batch * queries, 1, classes])) + table;
-        let scores = match &leaf.evidence_log_weights {
-            Some(weights)=>scores+weights.clone().inner().reshape([batch * queries, 1, classes]),
-            None=>scores,
-        };
-        let known = self.local.evidence.known.clone().inner().slice([0..batch, 0..queries, field..field + 1])
-            .reshape([batch * queries, 1, 1]).expand([batch * queries, samples, classes]);
-        let value = self.local.evidence.values.clone().inner().slice([0..batch, 0..queries, field..field + 1])
-            .reshape([batch * queries, 1, 1]).expand([batch * queries, samples, classes]);
-        let unequal = leaf.coordinates.clone().inner().expand([batch * queries, samples, classes]).equal(value).bool_not();
-        scores.mask_fill(known.bool_and(unequal), f32::NEG_INFINITY)
-    }
 
     fn sample_branched(&self, rho: LogValue<3>, mut valid: Tensor<3, Bool>, uniforms: Tensor<3>,
         samples: usize, relation: [LogValue<3>; 2], no_relation: usize, positive_only: bool) -> CircuitSamples {
@@ -2530,17 +2492,14 @@ impl PreparedSharedRoot {
             let gather = |part: Tensor<3>| part.expand([rows, samples, states]).gather(2, state.clone());
             LogValue::new(gather(message.high), gather(message.low))
         };
-        let relation_classes = call.leaves[0].log_potential.dims()[2];
-        let nr_mask = call.leaves[0].coordinates.clone().inner().expand([rows, samples, relation_classes])
-            .equal_elem(no_relation as i64);
         let empty_backward = selected(&self.empty.backward[0], &state);
         let positive_backward = selected(&positive_backward, &state);
-        let expand_backward = |message: LogValue<3>| LogValue::new(
-            message.high.expand([rows, samples, relation_classes]), message.low.expand([rows, samples, relation_classes]));
-        let relation_scores = self.leaf_scores(call, 0, &state, samples)
-            + expand_backward(positive_backward).mask_where(nr_mask.clone(), expand_backward(empty_backward));
-        let relation_scores = if positive_only { relation_scores.mask_fill(nr_mask, f32::NEG_INFINITY) } else { relation_scores };
-        let (relation, relation_valid) = categorical(&relation_scores.normalized(2).value(), residual);
+        let bias = LogValue::cat(vec![empty_backward, positive_backward], 2);
+        let supplied = |field: usize| (
+            self.local.evidence.known.clone().inner().slice([0..batch, 0..queries, field..field + 1]),
+            self.local.evidence.values.clone().inner().slice([0..batch, 0..queries, field..field + 1]));
+        let (relation, relation_valid) = crate::circuit_sample::leaf(call.leaves[0].draw_source(), None,
+            state.clone(), residual, queries, Some(supplied(0)), Some((bias, no_relation, positive_only)));
         valid = valid.bool_and(relation_valid);
         let positive = relation.clone().equal_elem(no_relation as i64).bool_not();
         let mut chosen = vec![relation];
@@ -2552,11 +2511,9 @@ impl PreparedSharedRoot {
                 let scores = empty_scores.mask_where(positive.clone().expand([rows, samples, states]), positive_scores);
                 let (next_state, supported, residual) = categorical_residual(&scores.normalized(2).value(), channel(field));
                 valid = valid.bool_and(supported);
-                let positive_scores = self.leaf_scores(call, field, &next_state, samples);
-                let empty_scores = self.leaf_scores(empty_call, field, &next_state, samples);
-                let dims = positive_scores.dims();
-                let scores = empty_scores.mask_where(positive.clone().expand(dims), positive_scores).normalized(2).value();
-                let (value, supported) = categorical(&scores, residual);
+                let (value, supported) = crate::circuit_sample::leaf(call.leaves[field].draw_source(),
+                    Some((empty_call.leaves[field].draw_source(), positive.clone())),
+                    next_state.clone(), residual, queries, Some(supplied(field)), None);
                 valid = valid.bool_and(supported);
                 chosen.push(value);
                 state = next_state;
@@ -2600,7 +2557,8 @@ impl PreparedSharedRoot {
             let start_uniform = channel(start).mask_where(positive.clone(), span_residual);
             let (start_state, supported, residual) = categorical_residual(&start_scores.normalized(2).value(), start_uniform);
             valid = valid.bool_and(supported);
-            let (empty_start, supported) = categorical(&self.leaf_scores(empty_call, start, &start_state, samples).normalized(2).value(), residual);
+            let (empty_start, supported) = crate::circuit_sample::leaf(empty_call.leaves[start].draw_source(), None,
+                start_state.clone(), residual, queries, Some(supplied(start)), None);
             valid = valid.bool_and(positive.clone().bool_or(supported));
             let token = |side: usize| {
                 let tokens=if width==0 {Tensor::<3,Int>::zeros([rows,1,1],&device)}
@@ -2614,7 +2572,8 @@ impl PreparedSharedRoot {
             let end_scores = end_empty.mask_where(positive.clone().expand([rows, samples, states]), end_positive);
             let (end_state, supported, residual) = categorical_residual(&end_scores.normalized(2).value(), channel(start + 1));
             valid = valid.bool_and(supported);
-            let (empty_end, supported) = categorical(&self.leaf_scores(empty_call, start + 1, &end_state, samples).normalized(2).value(), residual);
+            let (empty_end, supported) = crate::circuit_sample::leaf(empty_call.leaves[start + 1].draw_source(), None,
+                end_state.clone(), residual, queries, Some(supplied(start + 1)), None);
             valid = valid.bool_and(positive.clone().bool_or(supported));
             chosen.push(empty_end.mask_where(positive.clone(), token(1)));
             state = end_state;

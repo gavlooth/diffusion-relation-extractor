@@ -4,7 +4,7 @@
 
 Replace the inefficient execution paths in the existing implementation. Keep one production implementation; superseded source belongs in Git history, not selectable modes, duplicated helpers or unused modules. This document replaces the obsolete chosen-tuple plan.
 
-Current source checkpoint: commit `20b54e19`. Training is stopped with saved update704; preserved703 and the migrated703 baseline remain available on dgx-christos. The final-only scorer update processed8169 tokens in720.525seconds across3physical microbatches. The user's historical target is approximately90seconds/update. No throughput acceptance has been reached.
+Both approved GPU followups are implemented: shared message-input preparation and direct full-support leaf sampling. All six targeted CUDA checks passed, including the real ten-round training/extraction path. Joint training resumed from saved732 and saved733–734 with unchanged options and advancing model/Adam state. Update733 took331.946seconds across five physical microbatches after restart; update734 took104.766seconds across three. These are different batches, not a controlled speedup measurement. Further optimization is selected for expected benefit and cost, not a rigid90second requirement.
 
 The executable specifications are `docs/triplet_diffusion_design.md` and `docs/SPEC.md`; update both with implementation changes. This plan authorizes no service restart by itself.
 
@@ -29,6 +29,16 @@ The executable specifications are `docs/triplet_diffusion_design.md` and `docs/S
 | Reduce rounds, proposals, candidate coverage or supervision | Directly reduces arithmetic | Changes the requested model and may reduce recall; excluded |
 
 The selected design replaces existing functions rather than wrapping them with an optional fast path. GPU numerical execution is the only implementation being developed. Small CUDA reference comparisons belong in tests, not a second production path. No CPU-first model implementation or CPU training test programme.
+
+### Approved followup: repeated message inputs and direct leaf sampling
+
+| Design | Expected benefit | Cost and decision |
+|---|---|---|
+| Share message-plus-emission preparation inside the indexed GPU kernel | Removes repeated reads and compensated additions across output-state lanes in a kernel measured at2.75seconds of an earlier30second capture | Local shared-memory/synchronization work; selected, preserving ordered output accumulation |
+| Prepare scores more cheaply but retain full per-draw normalization buffers | Removes gathered-table and masking intermediates while preserving the existing reduction path | Smaller change and smaller memory gain; not selected |
+| Normalize and sample full-support leaf scores directly on GPU | Removes per-draw score banks with67million/123million elements at captured token/relation geometry | More kernel and numerical-testing work; selected by the user with explicit permission for FP32-reduction rounding differences in boundary-sensitive draws |
+
+Preserve compensated per-class score formulas, supplied-coordinate masks, all legal classes, strict inverse-CDF comparisons, fallback/residual behavior and keyed uniforms. The direct sampler need not reproduce the old autotuner's reduction ordering; probability-boundary draws can differ in their last-bit-sensitive decisions. No support pruning, reduced proposal count or alternative runtime path is allowed. Remove replaced materialization helpers and verify targeted CUDA cases plus the actual ten-round training/extraction path once after integration. Prior capture timings identify costs; they do not establish either followup's achieved speedup.
 
 ## 3. Complete work breakdown
 
