@@ -159,3 +159,106 @@ fn gpu_elementwise_layout_values_and_gradients() {
         device.sync().unwrap();
     }
 }
+
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn gpu_matrix_layout_values_and_gradients() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = gpu_device().autodiff();
+    // The same graph crosses matrix tails, transposed/sliced storage, changed
+    // offsets and strides, then revisits its first layout with current inputs.
+    let layouts: [(usize, usize, usize, usize, usize, usize, usize); 5] = [
+        (5, 7, 9, 1, 2, 3, 4),
+        (7, 13, 12, 3, 1, 4, 5),
+        (9, 17, 8, 2, 3, 1, 6),
+        (5, 7, 9, 2, 1, 4, 7),
+        (5, 7, 9, 1, 2, 3, 4),
+    ];
+    for (pass, (m, k, n, row_start, k_start, column_start, padding)) in layouts.into_iter().enumerate() {
+        let left_rows = m + row_start + padding;
+        let left_columns = k + k_start + padding;
+        let right_rows = k + k_start + padding + 1;
+        let right_columns = n + column_start + padding + 2;
+        let left_data: Vec<f32> = (0..left_rows * left_columns)
+            .map(|index| ((index as f64 * 0.173 + pass as f64 * 0.07).sin() * 0.2) as f32).collect();
+        let right_data: Vec<f32> = (0..right_rows * right_columns)
+            .map(|index| ((index as f64 * 0.119 - pass as f64 * 0.03).cos() * 0.25) as f32).collect();
+        let biases: Vec<f32> = (0..n).map(|column| -0.03 + column as f32 * 0.004).collect();
+        let coefficients: Vec<f32> = (0..m).flat_map(|row| (0..n)
+            .map(move |column| 0.2 + row as f32 * 0.013 + column as f32 * 0.017)).collect();
+        let left_storage = Tensor::<2>::from_data(TensorData::new(left_data.clone(),
+            [left_columns, left_rows]), &device).require_grad();
+        let right_storage = Tensor::<2>::from_data(TensorData::new(right_data.clone(),
+            [right_columns, right_rows]), &device).require_grad();
+        let bias = Tensor::<1>::from_data(TensorData::new(biases.clone(), [n]), &device).require_grad();
+        let left = left_storage.clone().swap_dims(0, 1).slice([
+            row_start..row_start + m, k_start..k_start + k]);
+        let right = right_storage.clone().swap_dims(0, 1).slice([
+            k_start..k_start + k, column_start..column_start + n]);
+        let product = left.clone().matmul(right);
+        let output = (product.clone() * 0.7 + bias.clone().reshape([1, n])).tanh();
+        let coefficient = Tensor::<2>::from_data(TensorData::new(coefficients.clone(), [m, n]), &device);
+        // Both the matrix output and its input have side consumers. Their values
+        // must survive epilogue execution, and both routes contribute gradients.
+        let objective = (output.clone() * coefficient).sum()
+            + (product.clone() * product.clone()).sum() * 0.03
+            + left.clone().sum() * 0.05;
+        let observed = output.inner().into_data().try_to_vec_as::<f32>().unwrap();
+        let gradients = objective.backward();
+        let observed_product = product.inner().into_data().try_to_vec_as::<f32>().unwrap();
+        let observed_left = left.inner().into_data().try_to_vec_as::<f32>().unwrap();
+        let left_gradient = left_storage.grad(&gradients).expect("left matrix gradient")
+            .into_data().try_to_vec_as::<f32>().unwrap();
+        let right_gradient = right_storage.grad(&gradients).expect("right matrix gradient")
+            .into_data().try_to_vec_as::<f32>().unwrap();
+        let bias_gradient = bias.grad(&gradients).expect("matrix epilogue bias gradient")
+            .into_data().try_to_vec_as::<f32>().unwrap();
+
+        // Independent scalar dot products and calculus, not a CPU tensor path.
+        let mut expected_left = vec![0.0f64; left_data.len()];
+        let mut expected_right = vec![0.0f64; right_data.len()];
+        let mut expected_bias = vec![0.0f64; n];
+        let close = |actual: f32, expected: f64| {
+            assert!(actual.is_finite());
+            assert!((f64::from(actual) - expected).abs() <= 5e-5 * (1.0 + expected.abs()),
+                "{actual} != {expected}; matrix={m}x{k}x{n}, pass={pass}");
+        };
+        for row in 0..m {
+            for inner in 0..k {
+                let physical = (k_start + inner) * left_rows + row_start + row;
+                close(observed_left[row * k + inner], f64::from(left_data[physical]));
+                expected_left[physical] = 0.05;
+            }
+            for column in 0..n {
+                let mut dot = 0.0f64;
+                for inner in 0..k {
+                    let left_index = (k_start + inner) * left_rows + row_start + row;
+                    let right_index = (column_start + column) * right_rows + k_start + inner;
+                    dot += f64::from(left_data[left_index]) * f64::from(right_data[right_index]);
+                }
+                let position = row * n + column;
+                let value = (dot * 0.7 + f64::from(biases[column])).tanh();
+                close(observed_product[position], dot);
+                close(observed[position], value);
+                let epilogue_gradient = f64::from(coefficients[position]) * (1.0 - value * value);
+                let dot_gradient = epilogue_gradient * 0.7 + dot * 0.06;
+                expected_bias[column] += epilogue_gradient;
+                for inner in 0..k {
+                    let left_index = (k_start + inner) * left_rows + row_start + row;
+                    let right_index = (column_start + column) * right_rows + k_start + inner;
+                    expected_left[left_index] += dot_gradient * f64::from(right_data[right_index]);
+                    expected_right[right_index] += dot_gradient * f64::from(left_data[left_index]);
+                }
+            }
+        }
+        for (actual, expected) in [
+            (&left_gradient, &expected_left),
+            (&right_gradient, &expected_right),
+            (&bias_gradient, &expected_bias),
+        ] {
+            assert_eq!(actual.len(), expected.len());
+            for (&actual, &expected) in actual.iter().zip(expected) { close(actual, expected); }
+        }
+        device.sync().unwrap();
+    }
+}

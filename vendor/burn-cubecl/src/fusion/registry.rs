@@ -228,11 +228,11 @@ pub(crate) fn restore(device: &CubeDevice, state: CubeOptimizationState) -> Cube
         })
 }
 
-/// The fusers for a new execution stream. CUDA runs standalone generic
-/// elementwise work through native operations: data-dependent graph fragments
-/// otherwise generate recurring JIT programs. Specialized and custom fusion
-/// remains available, and all other runtimes keep their existing providers.
-/// The registry is sealed before constructing the stream's fusers.
+/// The fusers for a new execution stream. CUDA runs generic elementwise work
+/// and matmul through native operations: graph-dependent fusion otherwise
+/// generates recurring JIT programs and compound matmul tuning workloads.
+/// Reduction, relayout, and custom fusion remain available; other runtimes
+/// keep their existing providers. The registry is sealed before this selection.
 pub(crate) fn fusers(device: &CubeDevice) -> Vec<Box<dyn OperationFuser<CubeOptimization>>> {
     let mut registry = registry().lock().unwrap();
     registry
@@ -240,8 +240,11 @@ pub(crate) fn fusers(device: &CubeDevice) -> Vec<Box<dyn OperationFuser<CubeOpti
         .providers
         .iter()
         .map(|(_, slot)| downcast(slot))
-        .filter(|provider| !matches!(device, CubeDevice::Cuda(_))
-            || (*provider).type_id() != TypeId::of::<ElemwiseProvider>())
+        .filter(|provider| {
+            !matches!(device, CubeDevice::Cuda(_))
+                || ((*provider).type_id() != TypeId::of::<ElemwiseProvider>()
+                    && (*provider).type_id() != TypeId::of::<MatmulProvider>())
+        })
         .map(|provider| provider.fuser(device).fuser)
         .collect()
 }

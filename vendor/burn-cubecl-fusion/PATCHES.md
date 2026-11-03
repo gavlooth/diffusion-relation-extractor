@@ -3,18 +3,28 @@
 Pinned dependency: `burn-cubecl-fusion` **0.22.1**. Published license metadata is preserved. The workspace
 patches this dependency locally; fusion remains enabled.
 
-## CUDA generic elementwise execution policy (3 November 2026)
+## CUDA generic and matrix execution policy (3 November 2026)
 
-The companion `burn-cubecl` registry now selects native execution for standalone
-generic CUDA elementwise work instead of constructing `ElementWiseFuser`.
-This crate's specialized matmul/reduction optimizers and their fused arithmetic
-remain available; Vulkan and other runtime selection is unchanged. There is no
-new runtime mode or precision setting.
+The companion `burn-cubecl` registry selects native execution for generic CUDA
+elementwise work and matrix multiplication instead of constructing its built-in
+`ElementWiseFuser` or `MatmulFuser`. Reduction, broadcast-reduction, NHWC relayout
+and custom optimization providers remain available. Concrete built-in provider
+types are filtered, not custom providers with matching names. Vulkan and other
+runtime selection is unchanged. There is no new runtime mode or precision
+setting; specialized custom CUDA kernels remain enabled.
 
-Full-IR evidence showed genuinely different generated programs, not baked
-batch-address constants. The change therefore does not coarsen kernel keys or
-reuse unequal IR. Native launch count and intermediate traffic can increase;
-the existing CUDA integration target checks values and gradients independently
+Full-IR evidence showed genuinely different generated elementwise programs, not
+baked batch-address constants. Subsequent actual updates also incurred repeated
+compound-matmul compilation/tuning with the same matrix geometry but different
+operation and output-buffer counts. Native matmul retains its existing anchored
+shape/layout/dtype tuning keys, supported strategies and cache namespace, without
+the graph-dependent counts. Neither kernel identities nor precision are weakened,
+and existing native tuning winners are not reset. Fused matmul remains available
+on the unchanged non-CUDA provider path.
+
+Native launch count and intermediate traffic can increase. The existing
+`dre-gpu-check` `arange` integration target checks values and analytic gradients
+for changed layouts, matrix tails and input/output side consumers, independently
 of any later performance measurement.
 
 ## Exclude unsupported accelerated matmul candidates (3 November 2026)

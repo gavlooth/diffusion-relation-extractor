@@ -134,6 +134,16 @@ One allocation-metadata exception is permitted: GPU whole-pool span deduplicatio
 
 Production capacity is `next_power_of_two(max(256,ceil(T/2)))`, independent of gold. M16, shared Z16 and ten rounds remain fixed execution choices. Multiple labels on an ordered pair consume different slots; gold capacity overflow is an error.
 
+Pointer and evidence query–source scores and source-valued feedback expectations
+execute as one document-grouped GPU operation with an exact VJP. Source-context
+integer maps group the existing queries by owning document and token-length
+bucket, pack operands on GPU, call the existing native batched GEMM, and scatter
+back to the unchanged physical axes. Original masks and query-missing behavior
+still apply; NONE remains globally indexed and shared once per physical row.
+The source adjoint reduces NONE over the full row rather than summing BF16
+document-local partials. No host candidate copy, per-document neural dispatch,
+learned tensor change or alternative numerical precision policy is introduced.
+
 ### Full round
 
 1. Encode source once and cache document-local reads/priors. Construct the round input from current slot/query identity and previous GPU field expectations. The self-only graph is not neural cross-slot communication; the shared root provides probabilistic coupling.
@@ -197,11 +207,11 @@ Metadata prefix sums use a work-efficient integer block scan, recurse only over 
 
 Indexed reverse messages share a fixed32-by32 transition tile across four event/choice rows per thread block. Contiguous cooperative loads replace strided state-lane reads when rows share the cached owner; rows with another owner read their own transition bank. Both maximum and exponential-sum passes retain ascending input order and compensated arithmetic. Partial tiles keep every thread at shared-memory barriers; no state-square event copy is allocated.
 
-Local-normalizer backward computes each legal point/state coefficient once when both input and table gradients need it. A fused producer computes the input gradient and writes a temporary coefficient tile of at most64MiB; the table gradient consumes that tile in original owner order. Tiles are processed in order, without floating atomics or sums of partial sums. Only requested gradients are computed, and no full-domain state tensor is retained.
+Local-normalizer backward computes each legal point/state coefficient and upstream product once when both input and table gradients need it. A fused producer computes the input gradient and writes its already-rounded adjoint terms into a temporary tile of at most64MiB; the table gradient consumes those terms in original owner order, without repeated owner, support-statistic or upstream lookups. Absent states store literal zero without multiplying the upstream, whereas supported zero coefficients still multiply NaN or infinite upstreams. Tiles are processed in order, without floating atomics or sums of partial sums. Only requested gradients are computed, and no full-domain state tensor is retained.
 
-Each producer thread owns one legal point and sums states in ascending order. A padded shared-memory transpose writes32-state tiles with adjacent threads writing adjacent coefficients, without assigning an entire warp to one point's serial sum. Partial point/state tiles keep all threads at barriers. High-only gradients allocate neither the shared transpose nor coefficient scratch.
+Each producer thread owns one legal point and sums states in ascending order. A padded shared-memory transpose writes32-state tiles with adjacent threads writing adjacent adjoint terms, without assigning an entire warp to one point's serial sum. Partial point/state tiles keep all threads at barriers. High-only gradients allocate neither the shared transpose nor adjoint-term scratch.
 
-CUDA generic elementwise operations use the native GPU kernels. Fresh production compiler records contained hundreds of genuinely different small fused programs, not document sizes baked into addresses; reducing the fusion-operation limit would leave most of that compilation work. Removing generic CUDA elementwise fusion avoids this source of first-seen compilation at the cost of more launches and intermediate memory traffic. Specialized matrix-multiplication/reduction fusion, custom circuit kernels and Vulkan fusion remain unchanged. Production-update timing, not compiler-record counts alone, determines acceptance.
+CUDA generic elementwise operations and matrix multiplication use native GPU kernels. Fresh production compiler records contained hundreds of genuinely different small fused programs, not document sizes baked into addresses; reducing the fusion-operation limit would leave most of that compilation work. Subsequent real updates also spent substantial first-seen time compiling and tuning compound matrix graphs with different operation and output-buffer counts, even at identical matrix geometry. Native matrix autotuning keeps its existing shape/layout/dtype keys, supported candidates, cache namespace and precision; only graph-dependent compound fusion is removed. Reduction, broadcast-reduction, NHWC relayout and custom circuit fusion remain enabled, and Vulkan's providers are unchanged. Native execution can increase launches and intermediate memory traffic. Production-update timing, not compiler-record counts alone, determines acceptance.
 
 Circuit marginal/statistic/byte state and discrete candidate IDs detach between rounds; field embedding/gate paths remain trainable where consumed. Final scorer operations remain attached only to final loss. Gold never enters inference history or own recurrence. Scheduled relation-gold conditioning stays in the supervised circuit fork; the own circuit supplies proposals, marginals, recurrence, final logP and scorer matching.
 

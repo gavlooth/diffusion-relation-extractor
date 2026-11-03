@@ -31,6 +31,16 @@ Mask-strength and feedback-context metadata use the mean of the existing nine ci
 
 Leaf normalizers, marginals and adjoints iterate immutable schema/document hard domains while keeping global IDs, dense public shapes and exact support. Within each round, own and supervised forks share endpoint computations; their relation weights and partitions remain separate, including zero-exposure replacement behavior. Read-only decisions view already-prepared tensors. Hard-domain caches contain only integer layouts; prepared autodiff graphs remain round-local.
 
+Pointer token scores, pointer-conditioned source embeddings, marginal-feedback
+source expectations and public-evidence token scores use document-grouped GPU
+products. Immutable integer maps pack token-length buckets for native batched
+GEMM and restore the original dense query/token axes before their existing masks.
+No query, source token, NONE value or proposal is removed. Exact input adjoints
+use the same document groups; the shared row-level NONE adjoint is one whole-row
+native reduction, preserving FP32/BF16 accumulation without rounded per-document
+partials. The source/query maps contain no round-dependent values or AD graphs.
+Packing and scattering honor allocation strides, including padded row pitches.
+
 ## Retained source encoder
 
 Tokenizer, embedding, backbone schedule, early/final document-local reads and parameter tensors are retained. Every local source-attention path, including hybrid relay-local attention and the H2 span prior, uses `dre_attention::LOCAL_ATTENTION_RADIUS=24`, not a configurable radius: each source query sees at most49 own-document source keys, plus all16 own-document relays at hybrid stages in one softmax. Exact per-query distance and document masks apply in forward and Q/K/V backward, including tile32 halos; physical padding has zero outputs/gradients even when its stored values are nonfinite.
@@ -47,9 +57,9 @@ Compact selections, inverse permutations and first representatives use parallel 
 
 Integer metadata prefixes use hierarchical parallel block scans and GPU block-total recursion, including partial and strided inputs. Floating-point source prefixes retain left-to-right FP32 addition. No scan performs a host tensor calculation or an allocation-count readback.
 
-When local-normalizer backward needs both input and table gradients, one fused GPU producer computes the input gradient and caches coefficients in a temporary tile of at most64MiB. The table gradient reuses those coefficients, retaining original owner order and sequential accumulation across tiles. Unsupported entries keep zero adjoints; no floating atomic reduction is used.
+When local-normalizer backward needs both input and table gradients, one fused GPU producer computes the input gradient and caches upstream-weighted adjoint terms in a temporary tile of at most64MiB. The table gradient adds those exact terms in original owner order, without repeating owner, support-statistic or upstream lookups. Tiles accumulate sequentially, without floating atomics or sums of partial sums. Absence produces a literal zero before upstream multiplication; supported zero coefficients still multiply NaN or infinite upstreams.
 
-CUDA executes generic elementwise operations through native GPU kernels instead of compiling a new fused program for each operation graph and buffer-alias pattern. Specialized matrix-multiplication/reduction fusion and custom circuit kernels remain enabled; Vulkan keeps its existing fusion choices. This changes execution, not model arithmetic, precision or gradients.
+CUDA executes generic elementwise operations and matrix multiplication through native GPU kernels instead of compiling graph-specific programs and tuning compound matrix kernels. Native matrix autotuning retains its existing shape/layout/dtype keys, supported candidates and precision. Reduction, broadcast-reduction, NHWC relayout and custom circuit fusion remain enabled; Vulkan keeps its existing fusion choices. This changes execution, not model arithmetic or gradients, and may increase launches and intermediate memory traffic.
 
 CubeCL kernel and tuning caches are Turso databases. Inspect mutable caches only through the native environment API: an external SQLite connection can truncate the WAL without updating Turso's separate shared-memory state. A read-only cache after a WAL error cannot save new tuning results; preserve the database and all sidecars before repair, and verify persistence across processes without changing model checkpoints.
 

@@ -507,7 +507,7 @@ impl TripletDenoiser {
             neural=neural+fields[0].clone().matmul(self.relation_labels.val().unsqueeze_dim::<3>(0))
                 *gates.clone().slice([0..batch,0..queries,0..1]);
             for field in 0..4{
-                let expected=fields[field+1].clone().matmul(context.values.clone());
+                let expected=context.products.expected(fields[field+1].clone(),context.values.clone());
                 neural=neural+expected*gates.clone().slice([0..batch,0..queries,field+1..field+2]);
                 let byte=bytes.clone().slice([0..batch,0..queries,field..field+1,0..context.byte_classes])
                     .reshape([batch,queries,context.byte_classes]).matmul(context.offset_features.clone().unsqueeze_dim::<3>(0));
@@ -1016,8 +1016,13 @@ impl TripletDenoiser {
         }
         let feature=round.hidden.clone()+self.evidence_output.forward(tuple).reshape([batch,queries,h]);
         let outside=context.outside.clone().slice([0..batch,0..queries,0..context.none]);
-        let start=(mixed_matmul(project(&self.evidence_start_query,feature.clone(),self.mixed),cache.evidence_start_keys.clone().swap_dims(1,2),self.mixed)/(h as f64).sqrt()).mask_fill(outside.clone(),f32::NEG_INFINITY);
-        let end=(mixed_matmul(project(&self.evidence_end_query,feature,self.mixed),cache.evidence_end_keys.clone().swap_dims(1,2),self.mixed)/(h as f64).sqrt()).mask_fill(outside,f32::NEG_INFINITY);
+        let score=|query:Tensor<3>,keys:Tensor<3>| {
+            if self.mixed {
+                context.products.scores(query.cast(burn::tensor::DType::BF16),keys.cast(burn::tensor::DType::BF16)).cast(burn::tensor::DType::F32)
+            } else { context.products.scores(query,keys) }
+        };
+        let start=(score(project(&self.evidence_start_query,feature.clone(),self.mixed),cache.evidence_start_keys.clone())/(h as f64).sqrt()).mask_fill(outside.clone(),f32::NEG_INFINITY);
+        let end=(score(project(&self.evidence_end_query,feature,self.mixed),cache.evidence_end_keys.clone())/(h as f64).sqrt()).mask_fill(outside,f32::NEG_INFINITY);
         (start,end)
     }
 }

@@ -3,15 +3,17 @@
 Pinned dependency: `burn-cubecl` **0.22.1**. Original license files are preserved. The workspace
 patches this dependency locally. Fusion stays enabled.
 
-## Native CUDA generic elementwise execution (3 November 2026)
+## Native CUDA generic and matrix execution (3 November 2026)
 
-`src/fusion/registry.rs` omits only the `ElementWise` provider when constructing
-CUDA execution streams. Standalone generic elementwise operations use the
-existing native CUDA implementations. This is the CUDA default, not a runtime
-flag or an alternate model path. Matmul, reduction, broadcast-reduction, NHWC
-relayout, and custom optimization providers remain enabled. Backend-extension
-CUDA kernels, including the model's compensated likelihood and replay kernels,
-are unchanged. Vulkan and other runtimes retain the previous provider list.
+`src/fusion/registry.rs` omits the built-in `ElementWise` and `Matmul` providers
+when constructing CUDA execution streams. Generic elementwise operations and
+matrix multiplication use their existing native CUDA implementations. This is
+the CUDA default, not a runtime flag or an alternate model path. Reduction,
+broadcast-reduction, NHWC relayout, and custom optimization providers remain
+enabled. The filter uses concrete built-in provider types, so it does not remove
+a custom replacement sharing a built-in name. Backend-extension CUDA kernels,
+including compensated likelihood and replay kernels, are unchanged. Vulkan
+and other runtimes retain the previous provider list.
 
 Actual-service records showed recurring first-seen elementwise programs across
 updates. The diagnostic Full-IR sample contained 447 keys and 443 distinct
@@ -21,13 +23,27 @@ different IR had one cache key would be incorrect, and a smaller operation
 limit would not address most of the observed small programs. These records
 cover a diagnostic tail and partial next update, not a complete warm update.
 
+Subsequent actual-service records isolated recurring compound-matmul compilation
+and tuning. At the same `M=2048, N=512, K=32768` FP32 geometry and transposed-left
+layout, fused keys differed by operation/output-buffer counts: 64/16, 64/32 and
+128/32. Recorded tuning durations were 12.999s, 15.108s and 25.662s respectively.
+The partial update719 attribution assigned 45.483s to fused-matmul compilation,
+versus 2.543s to native matmul. These are diagnostic observations, not a measured
+speedup for this cutover.
+
+Native matmul retains its existing autotuner, supported candidates, precision,
+cache namespace and shape/stride/layout/dtype keys. It does not carry fused graph
+operation or output-buffer counts in its key. Existing native winners are not
+reset; previously unseen legal native layouts can still require tuning.
+
 The cutover changes execution granularity, not tensor shapes, model parameters,
-precision, operation ordering, or optimizer policy. It can increase native
-launches and intermediate memory traffic; that cost must be measured rather
-than assumed free. No cache identity is weakened and no cache reset is needed.
-`dre-gpu-check`'s existing `arange` integration target includes a CUDA values and
-analytic-gradient regression across repeated graphs with different shapes,
-slice ranges, strides, and aliasing. Throughput acceptance remains separate.
+precision, or optimizer policy. It can increase native launches and intermediate
+memory traffic; that cost must be measured rather than assumed free. No cache
+identity is weakened and no cache reset is needed. `dre-gpu-check`'s existing
+`arange` integration target includes CUDA values and analytic-gradient
+regressions across repeated graphs with different shapes, slice ranges, strides
+and aliasing. Its matrix regression includes input/output side consumers and
+non-aligned matrix tails. Throughput acceptance remains separate.
 
 ## Exclude unsupported accelerated matmul candidates (3 November 2026)
 

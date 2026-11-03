@@ -61,6 +61,7 @@ pub struct SourcePointerContext {
     pub byte_classes: usize,
     row_offsets: Tensor<2, Int>,
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
+    pub(crate) products: std::sync::Arc<crate::document_product::DocumentProducts>,
 }
 
 /// Deterministic position features have no learned table length and impose no query or byte-offset cap.
@@ -143,6 +144,9 @@ impl SourcePointerContext {
         debug_assert_index_bounds(&row_offsets,b*(t+1),"pointer source row offsets");
         let values = Tensor::cat(vec![h_final.clone(), none_embedding.reshape([1, 1, h]).expand([b, 1, h])], 1);
         let features = (0..byte_classes).flat_map(|position| position_features(position, h)).collect();
+        let document_ranges = std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
+            (0..plan.documents_in_row(row)).map(|document| plan.document_range(row, document)).collect())).collect());
+        let products = Self::products(&slot_documents, &document_ranges, t, &values);
         Ok(Self {
             h_final,
             values,
@@ -154,9 +158,24 @@ impl SourcePointerContext {
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
             slot_documents, none: t, byte_classes,
             row_offsets: int(row_offsets, [b, 1], &device),
-            document_ranges: std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
-                (0..plan.documents_in_row(row)).map(|document| plan.document_range(row, document)).collect())).collect()),
+            document_ranges, products,
         })
+    }
+
+    fn products(
+        documents: &std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,
+        ranges: &std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
+        none: usize, values: &Tensor<3>,
+    ) -> std::sync::Arc<crate::document_product::DocumentProducts> {
+        std::sync::Arc::new(crate::document_product::DocumentProducts::new(
+            documents, ranges, none, &values.clone().inner().device()))
+    }
+
+    fn product_layout(&self, range: std::ops::Range<usize>) -> std::sync::Arc<crate::document_product::DocumentProducts> {
+        if range.start == 0 && range.end == self.prior.dims()[1] { return self.products.clone(); }
+        let documents = std::sync::Arc::new(self.slot_documents.iter()
+            .map(|row| std::sync::Arc::new(row[range.clone()].to_vec())).collect());
+        Self::products(&documents, &self.document_ranges, self.none, &self.values)
     }
 
     fn slot_tensors(plan: &SlotPlan, device: &Device) -> (Tensor<3, Bool>, Tensor<3>,
@@ -196,11 +215,12 @@ impl SourcePointerContext {
             }
         }
         let (outside, prior, slot_documents, query_missing) = Self::slot_tensors(plan, &self.values.device());
+        let products = Self::products(&slot_documents, &self.document_ranges, self.none, &self.values);
         Ok(Self {h_final: self.h_final.clone(), values: self.values.clone(), outside, prior,
             query_missing,
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
-            row_offsets: self.row_offsets.clone(), document_ranges: self.document_ranges.clone()})
+            row_offsets: self.row_offsets.clone(), document_ranges: self.document_ranges.clone(), products})
     }
 
     /// Reindex cached source rows for a grouped pair plan; token/document coordinates stay row-local.
@@ -227,27 +247,32 @@ impl SourcePointerContext {
                 self.byte_outside.clone().select(0,indices))
         };
         let (outside,prior,slot_documents,query_missing)=Self::slot_tensors(plan,&device);
+        let document_ranges = std::sync::Arc::new(rows.iter().map(|&row|self.document_ranges[row].clone()).collect());
+        let products = Self::products(&slot_documents, &document_ranges, self.none, &values);
         Ok(Self {h_final,values,outside,query_missing,prior,byte_outside,
             offset_features:self.offset_features.clone(),
             token_offsets:std::sync::Arc::new(rows.iter().map(|&row|self.token_offsets[row].clone()).collect()),slot_documents,
             none:self.none,byte_classes:self.byte_classes,
             row_offsets:self.row_offsets.clone().slice([0..count]),
-            document_ranges:std::sync::Arc::new(rows.iter().map(|&row|self.document_ranges[row].clone()).collect())})
+            document_ranges, products})
     }
 
     /// A row/query view retains the original physical source axis and document-local raw-byte coordinates.
     pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
         debug_assert!(row < self.values.dims()[0]);
         debug_assert!(range.start <= range.end && range.end <= self.prior.dims()[1]);
+        let slot_documents = std::sync::Arc::new(vec![std::sync::Arc::new(self.slot_documents[row][range.clone()].to_vec())]);
+        let document_ranges = std::sync::Arc::new(vec![self.document_ranges[row].clone()]);
+        let products = Self::products(&slot_documents, &document_ranges, self.none, &self.values);
         Self {h_final: self.h_final.clone().slice([row..row + 1]), values: self.values.clone().slice([row..row + 1]),
             outside: self.outside.clone().slice([row..row + 1, range.clone()]),
             query_missing:self.query_missing.clone().slice([row..row+1,range.clone()]),
             prior: self.prior.clone().slice([row..row + 1, range.clone()]),
             byte_outside: self.byte_outside.clone().slice([row..row + 1]), offset_features: self.offset_features.clone(),
             token_offsets: std::sync::Arc::new(vec![self.token_offsets[row].clone()]),
-            slot_documents: std::sync::Arc::new(vec![std::sync::Arc::new(self.slot_documents[row][range].to_vec())]),
+            slot_documents,
             none: self.none, byte_classes: self.byte_classes, row_offsets: self.row_offsets.clone().slice([0..1]),
-            document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()])}
+            document_ranges, products}
     }
 
     /// Global flat slot indices select one original row's active queries; source token coordinates stay unchanged.
@@ -259,6 +284,10 @@ impl SourcePointerContext {
         let c = indices.dims()[0];
         assert_eq!(active.len(), c);
         assert!(active.iter().all(|&flat| flat / m == row));
+        let slot_documents = std::sync::Arc::new(vec![std::sync::Arc::new(active.iter()
+            .map(|&flat|self.slot_documents[row][flat % m]).collect())]);
+        let document_ranges = std::sync::Arc::new(vec![self.document_ranges[row].clone()]);
+        let products = Self::products(&slot_documents, &document_ranges, self.none, &self.values);
         Self {
             h_final: self.h_final.clone().slice([row..row + 1]),
             values: self.values.clone().slice([row..row + 1]),
@@ -268,11 +297,10 @@ impl SourcePointerContext {
             byte_outside: self.byte_outside.clone().slice([row..row + 1]),
             offset_features: self.offset_features.clone(),
             token_offsets: std::sync::Arc::new(vec![self.token_offsets[row].clone()]),
-            slot_documents: std::sync::Arc::new(vec![std::sync::Arc::new(active.iter()
-                .map(|&flat| self.slot_documents[row][flat % m]).collect())]),
+            slot_documents,
             none: self.none, byte_classes: self.byte_classes,
             row_offsets: self.row_offsets.clone().slice([0..1]),
-            document_ranges: std::sync::Arc::new(vec![self.document_ranges[row].clone()]),
+            document_ranges, products,
         }
     }
 
@@ -400,17 +428,17 @@ impl PointerHead {
             .map(|profile| profile.dimensions(context.none, m, 0));
         let token_profile = dre_core::profile::exp004("pointer_token_heads", &hidden)
             .map(|profile| profile.dimensions(context.none, m, 0));
+        let products = context.product_layout(range.clone());
         let outside = context.outside.clone().slice([0..b, range.clone()]);
         let query_missing=context.query_missing.clone().slice([0..b,range]);
         let hidden=hidden.mask_fill(query_missing.clone(),0.0);
-        let keys = context.values.clone().swap_dims(1, 2);
-        let score = |head: &Linear, query: Tensor<3>| (head.forward(query).matmul(keys.clone()) / (h as f64).sqrt())
+        let score = |head: &Linear, query: Tensor<3>| (products.scores(head.forward(query), context.values.clone()) / (h as f64).sqrt())
             .mask_fill(outside.clone(), f32::NEG_INFINITY);
         let subject_start = score(&self.subject_start_query, hidden.clone());
-        let subject_start_embedding = softmax(subject_start.clone(), 2).mask_fill(query_missing.clone(),0.0).matmul(context.values.clone());
+        let subject_start_embedding = products.expected(softmax(subject_start.clone(), 2).mask_fill(query_missing.clone(),0.0), context.values.clone());
         let subject_end = score(&self.subject_end_query, hidden.clone() + subject_start_embedding);
         let object_start = score(&self.object_start_query, hidden.clone());
-        let object_start_embedding = softmax(object_start.clone(), 2).mask_fill(query_missing.clone(),0.0).matmul(context.values.clone());
+        let object_start_embedding = products.expected(softmax(object_start.clone(), 2).mask_fill(query_missing.clone(),0.0), context.values.clone());
         let object_end = score(&self.object_end_query, hidden.clone() + object_start_embedding);
         let token = [subject_start, subject_end, object_start, object_end];
         if let Some(profile) = token_profile { profile.finish_many(token.iter()); }
