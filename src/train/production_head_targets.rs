@@ -64,8 +64,11 @@ pub(super) fn fact_target_for_identities(record:&Record,config:&RelationExtracto
         let omitted_pair=omitted.is_some_and(|targets|targets.iter().any(|target|target.subject==subject&&target.object==object));
         if omitted_pair&&!record.relations.iter().any(|relation|relation.subject==subject&&relation.object==object
             &&!omitted.is_some_and(|targets|targets.iter().any(|target|target.subject==subject&&target.object==object
-                &&config.ontology.labels[target.label]==relation.label))) {return result;}
-        result.value=record.relation_judgement(subject,object,&config.ontology.labels[label]);
+                &&crate::schema_domain::native_label(config,output_schema,target.label)
+                    .expect("validated native supervision mapping")==relation.label))) {return result;}
+        let native=crate::schema_domain::native_label(config,output_schema,label)
+            .expect("validated native supervision mapping");
+        result.value=record.relation_judgement(subject,object,native);
         if result.value==Some(true) {result.gold=Some(selected);}
     } else if record.source=="redocred" {
         // Only an exhaustive source can establish that an unmatched decoded output is not a gold fact.
@@ -88,7 +91,7 @@ mod tests {
     fn fixture()->(Record,RelationExtractorConfig) {
         let (example,mut config)=super::super::exp004_tests::example();
         config.ontology.labels.push("redocred:other".into());
-        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+        super::super::exp004_tests::refresh_schemas(&mut config);
         (example.record,config)
     }
     fn fact(record:&Record,config:&RelationExtractorConfig,label:usize)->FactTarget {
@@ -125,7 +128,7 @@ mod tests {
     fn webred_fixture(positive_votes:usize)->(Record,RelationExtractorConfig) {
         let (_,mut config)=fixture();
         config.ontology.labels=vec!["NO_RELATION".into(),"webred:P1".into(),"webred:P2".into()];
-        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+        super::super::exp004_tests::refresh_schemas(&mut config);
         let record=crate::data::convert(&serde_json::json!({
             "id":"tiny","sentence":"ASUBJ{lic}e founded OBJ{Acme}. Bob.","relation_id":"P1",
             "num_pos_raters":positive_votes,"num_raters":3,
@@ -154,7 +157,7 @@ mod tests {
             record.source=source.into();
             config.ontology.labels[1]=format!("{source}:P1");
             config.ontology.labels[2]=format!("{source}:P2");
-            config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+            super::super::exp004_tests::refresh_schemas(&mut config);
             record.relations[0].label=config.ontology.labels[1].clone();
             let target=|record:&Record,label,omitted:Option<&BTreeSet<GoldTriple>>|
                 fact_target(record,&config,source,label,Some((1,4)),Some((14,18)),omitted);
@@ -247,7 +250,7 @@ mod tests {
         let mut retained=record.relations[0].clone();retained.label=config.ontology.labels[2].clone();record.relations.push(retained);
         assert_eq!(fact_target(&record,&config,"redocred",2,Some((1,4)),Some((14,18)),Some(&omitted)).value,Some(true));
         config.ontology.labels.push("redocred:third".into());
-        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+        super::super::exp004_tests::refresh_schemas(&mut config);
         assert_eq!(fact_target(&record,&config,"redocred",3,Some((1,4)),Some((14,18)),Some(&omitted)).value,Some(false),
             "a separately retained rating still establishes a known wrong relation");
         assert_eq!(entity_identity(&record,std::iter::once((1,4))).known(),Some(0),"entity identity is independent of fact overflow");
@@ -257,7 +260,7 @@ mod tests {
     fn wrong_schema_fact_candidates_are_not_negative_supervision() {
         let (record,mut config)=fixture();
         config.ontology.labels.push("sredfm:other".into());
-        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+        super::super::exp004_tests::refresh_schemas(&mut config);
         let foreign=config.ontology.labels.len()-1;
         assert_eq!(fact_target(&record,&config,"redocred",foreign,Some((1,4)),Some((14,18)),None).value,None);
         assert_eq!(fact_target(&record,&config,"redocred",1,Some((1,4)),Some((14,18)),None).value,Some(true));

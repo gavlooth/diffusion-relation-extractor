@@ -116,8 +116,8 @@ fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
     let mut identities = BTreeSet::new();
     let mut gold = Vec::new();
     for relation in &example.record.relations {
-        let label = config.ontology.labels.iter().position(|label| label == &relation.label)
-            .ok_or_else(|| format!("unknown gold relation {} in {}", relation.label, example.record.id))?;
+        let label = crate::schema_domain::native_label_index(config,&example.output_schema,&relation.label)
+            .map_err(|error|format!("{} in {}",error,example.record.id))?;
         if label == config.no_relation_label() || !identities.insert((relation.subject, relation.object, label)) { continue; }
         let mut spans = [BTreeSet::new(), BTreeSet::new()];
         for (role, entity) in [relation.subject, relation.object].into_iter().enumerate() {
@@ -584,7 +584,8 @@ fn source_truth(documents: &[Document], examples: &[ProductionExample],
         for (subject, object) in pairs {
             for (label, &legal) in allowed.iter().enumerate() {
                 if !legal { continue; }
-                let Some(value) = record.relation_judgement(subject, object, &config.ontology.labels[label]) else { continue; };
+                let native = crate::schema_domain::native_label(config,&example.output_schema,label)?;
+                let Some(value) = record.relation_judgement(subject, object, native) else { continue; };
                 // Exhaustive false values use the default mask rather than an E²R table.
                 if !value && unmatched_empty_known(&record.source) { continue; }
                 for (&subject_span, subject_ids) in &aliases {
@@ -819,7 +820,7 @@ fn matching(config: &RelationExtractorConfig,
 #[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], physical: &PlannedMicrobatch, step: usize, rng_seed: u64,
-    occurrence_offset: usize, pad: u32,
+    occurrence_offset: usize, pad: u32, tokenizer:&dre_text::SentencePieceTokenizer,
     device: &Device) -> Result<JointObjective, String> {
     let objective_phase=profile::phase("objective",||device.clone());
     for &index in physical.placement.iter().flatten() {
@@ -829,12 +830,14 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     let input = Tensor::<2, Int>::from_data(TensorData::new(ids,
         [physical.placement.len(), physical.tokens]), device);
     let encoded={let _phase=profile::phase("encoder",||device.clone());model.encode(&input,&layout)};
+    let relations={let _phase=profile::phase("relation_encoder",||device.clone());
+        model.encode_relations(tokenizer,&config.ontology.relations,device)?};
     let counts = physical.placement.iter().map(|row| row.iter().map(|&index|
         triplet_slot_count(&examples[index])).collect::<Vec<_>>()).collect::<Vec<_>>();
     let plan = SlotPlan::queries(&layout.host, &counts).map_err(|error| error.to_string())?
         .with_slot_padding(physical.slots_per_row);
     let mut result=rollout(model, config, examples, physical, step, rng_seed, occurrence_offset,
-        layout, plan, encoded, tokens, GradientLifecycle::Streaming)?;
+        layout, plan, encoded, relations, tokens, GradientLifecycle::Streaming)?;
     if let Some(timer)=objective_phase {result.timing=timer.finish();}
     Ok(result)
 }
@@ -843,7 +846,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
 #[allow(clippy::too_many_arguments)]
 fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples: &[ProductionExample],
     physical: &PlannedMicrobatch, step: usize, rng_seed: u64, occurrence_offset: usize,
-    layout: BatchLayout, plan: SlotPlan, encoded: dre_encoder::EncoderOutput, tokens: usize,
+    layout: BatchLayout, plan: SlotPlan, encoded: dre_encoder::EncoderOutput, encoded_relations:Tensor<2>, tokens: usize,
     lifecycle: GradientLifecycle) -> Result<JointObjective, String> {
     let device = &encoded.h_final.device();
     let streaming = lifecycle.streaming();
@@ -883,6 +886,13 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let train_source = device.is_autodiff() && !config.train.freeze_encoder;
     let mut early_adjoint = (train_source && streaming).then(|| Tensor::zeros(encoded.h_early.dims(), device));
     let mut final_adjoint = (train_source && streaming).then(|| Tensor::zeros(encoded.h_final.dims(), device));
+    let encoded_relations=if train_source {encoded_relations}else{encoded_relations.detach()};
+    // The retained oracle reads this leaf's adjoint without detaching the encoder graph.
+    #[cfg(test)]
+    let relation_probe=(!streaming&&train_source).then(||Tensor::zeros(encoded_relations.dims(),device).require_grad());
+    #[cfg(test)]
+    let encoded_relations=match &relation_probe{Some(probe)=>encoded_relations+probe.clone(),None=>encoded_relations};
+    let mut relation_adjoint:Option<Tensor<2>>=None;
     // H2 source transforms and all-source interval priors are computed exactly once.
     // Their attached graph survives only for one final output-adjoint surrogate backward.
     let prior_source = if streaming { encoded.h_final.clone().detach() } else { encoded.h_final.clone() };
@@ -915,6 +925,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let final_ = if streaming { encoded.h_final.clone().detach() } else { encoded.h_final.clone() };
         let early = if train_source && streaming { early.require_grad() } else { early };
         let final_ = if train_source && streaming { final_.require_grad() } else { final_ };
+        let relations=if streaming {encoded_relations.clone().detach()}else{encoded_relations.clone()};
+        let relations=if train_source&&streaming {relations.require_grad()}else{relations};
         let mut cache = model.denoiser.prepare(early.clone(), final_.clone(), &layout);
         let prior_leaves = token_priors.each_ref().map(|value| {
             let value = if streaming { value.clone().detach() } else { value.clone() };
@@ -929,7 +941,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             model.denoiser.pointer_head.none.val(), byte_classes)?;
         drop(prepare_phase);
         let round={let _phase=profile::phase("round.denoiser",||device.clone());
-            model.denoiser.round(&plan,&slots,&cache,&context,&domains,&state,None)?};
+            model.denoiser.round(&plan,&slots,&cache,&context,&relations,&domains,&state,None)?};
         // Proposals and persistent history are inference-only, before any first-round gold work.
         let (draws, final_inventory)={let _phase=profile::phase("round.advance",||device.clone());
             if round_index + 1 == ROUNDS {
@@ -1043,6 +1055,12 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                 });
             }
             if train_source {
+                if let Some(gradient)=relations.grad(&gradients){
+                    let gradient=gradient.detach();
+                    relation_adjoint=Some(match relation_adjoint.take(){
+                        Some(previous)=>previous+gradient,None=>gradient,
+                    });
+                }
                 if let Some(gradient) = early.grad(&gradients) {
                     let adjoint = early_adjoint.as_mut().expect("trainable early source");
                     *adjoint = adjoint.clone() + gradient.detach();
@@ -1086,15 +1104,25 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             accumulator.accumulate(model, GradientsParams::from_grads(gradients, model));
         }
         drop(prior_phase);
+        let mut encoder_surrogate:Option<Tensor<1>>=None;
         if let (Some(early_adjoint), Some(final_adjoint)) = (early_adjoint, final_adjoint) {
-            let _phase=profile::phase("encoder.backward",||device.clone());
+            let _phase=profile::phase("encoder.surrogate",||device.clone());
             #[cfg(test)]
             { result.source_adjoints = Some([early_adjoint.clone(), final_adjoint.clone()]); }
-            let surrogate = (encoded.h_early.clone() * early_adjoint).sum()
-                + (encoded.h_final.clone() * final_adjoint).sum();
-            if surrogate.is_tracked() {
-                accumulator.accumulate(model, GradientsParams::from_grads(surrogate.backward(), model));
-            }
+            encoder_surrogate=Some((encoded.h_early.clone()*early_adjoint).sum()
+                +(encoded.h_final.clone()*final_adjoint).sum());
+        }
+        if let Some(adjoint)=relation_adjoint{
+            #[cfg(test)]
+            {result.relation_adjoint=Some(adjoint.clone());}
+            let term=(encoded_relations.clone()*adjoint).sum();
+            encoder_surrogate=Some(match encoder_surrogate.take(){
+                Some(previous)=>previous+term,None=>term,
+            });
+        }
+        if let Some(surrogate)=encoder_surrogate.filter(|value|value.is_tracked()){
+            let _phase=profile::phase("encoder.backward",||device.clone());
+            accumulator.accumulate(model,GradientsParams::from_grads(surrogate.backward(),model));
         }
         result.gradients = Some(accumulator.grads());
     }
@@ -1104,6 +1132,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             let _phase=profile::phase("retained_oracle.backward",||device.clone());
             let gradients = loss.backward();
             if train_source {
+                result.relation_adjoint=relation_probe.as_ref().and_then(|probe|probe.grad(&gradients)).map(|value|value.detach());
                 result.source_adjoints = match (encoded.h_early.grad(&gradients), encoded.h_final.grad(&gradients)) {
                     (Some(early), Some(final_)) => Some([early.detach(), final_.detach()]),
                     _ => None,
@@ -1224,7 +1253,7 @@ fn terminal_auxiliaries(model: &RelationExtractor, context: &SourcePointerContex
             .filter(|&(&label, &weight)| label > 0.0 && weight > 0.0).count();
         if !targets.weights.iter().any(|&weight| weight > 0.0) { continue; }
         let base = detached_duplicate_base(context.h_final.clone(), round.hidden.clone(),
-            &document.rows, duplicate_relation_rows(&relation_probabilities, &document.rows));
+            &document.rows, duplicate_relation_rows(&relation_probabilities, &document.rows),round.relations.clone());
         let duplicate = model.duplicate_fact_detector.loss(base, document.left.clone(), document.right.clone(),
             document.geometry.clone(), targets);
         duplicate_loss = duplicate_loss + duplicate * (ROUND_WEIGHT / known_documents.max(1) as f64);
@@ -1246,13 +1275,13 @@ fn duplicate_relation_rows(probabilities: &Tensor<3>, rows: &[(usize, usize, [us
 }
 
 fn detached_duplicate_base(source: Tensor<3>, hidden: Tensor<3>,
-    rows: &[(usize, usize, [usize; 4])], probabilities: Tensor<2>) -> Tensor<2> {
+    rows: &[(usize, usize, [usize; 4])], probabilities: Tensor<2>, relations:Tensor<2>) -> Tensor<2> {
     let training = hidden.device().is_autodiff();
     // Duplicate supervision deliberately has no source/head adjoint. Construct
     // its features on the inner backend rather than recording then discarding
     // the entire per-candidate pooling graph at the completed-base boundary.
     let base = crate::extract::terminal_duplicate_base(source.inner(), hidden.inner(),
-        rows, probabilities.inner());
+        rows, probabilities.inner(),relations.inner());
     if training { base.autodiff().detach() } else { base }
 }
 

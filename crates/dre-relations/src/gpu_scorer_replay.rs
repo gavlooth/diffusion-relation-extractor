@@ -207,12 +207,14 @@ struct SourceSpans{values:Tensor<2>,source_weight:Tensor<2>,bias:Option<Tensor<1
     fallback_prefix:Option<Tensor<2>>,doc_first:Tensor<1,Bool>,tokens:usize,batch:usize}
 #[derive(Debug,Clone)]
 pub(crate) struct GpuScorerReplay{source:SourceSpans,slots:Tensor<2>,documents:Tensor<2>,relations:Tensor<2>,weights:Tensor<1>,config:Config}
+/// Relation features are projected from the round's attached semantic inventory;
+/// the custom replay VJP returns their adjoints to the shared definition encoder.
 impl GpuScorerReplay{
-    pub(crate) fn new(model:&TripletDenoiser,cache:&TripletSourceCache,context:&SourcePointerContext,hidden:&Tensor<3>,no_relation:usize)->Self{
+    pub(crate) fn new(model:&TripletDenoiser,cache:&TripletSourceCache,context:&SourcePointerContext,hidden:&Tensor<3>,relations:&Tensor<2>,no_relation:usize)->Self{
         let [batch,queries,h]=hidden.dims();let device=hidden.device();let tokens=context.none;let weight=model.tuple_input.weight.val();
         let slots=hidden.clone().reshape([batch*queries,h]).matmul(weight.clone().slice([3*h..4*h,0..h]));
         let documents=cache.document_values.clone().matmul(weight.clone().slice([4*h..5*h,0..h]));
-        let relations=model.relation_labels.val().matmul(weight.slice([h..2*h,0..h]));
+        let relations=relations.clone().matmul(weight.slice([h..2*h,0..h]));
         let bias=|value:&Option<Param<Tensor<1>>>,width:usize|value.as_ref().map(|v|v.val()).unwrap_or_else(||Tensor::zeros([width],&device));
         let weights=Tensor::cat(vec![model.span_input.weight.val().slice([3*h..3*h+8,0..h]).reshape([8*h]),
             model.tuple_input.weight.val().reshape([(5*h+9)*h]),bias(&model.tuple_input.bias,h),model.scoring_output.weight.val().reshape([h]),bias(&model.scoring_output.bias,1)],0);

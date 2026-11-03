@@ -37,6 +37,7 @@ fn run(args:&[String])->Result<bool,String> {
     let ids=Tensor::<2,Int>::from_data(TensorData::new(tokenized.ids().iter().map(|&x|x as i32).collect::<Vec<_>>(),[1,tokens]),&device);
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens],tokens),&device);
     let encoded=bundle.model.encode(&ids,&layout);let prior=bundle.model.prepare_source_prior(encoded.h_final.clone(),&layout);
+    let relations=bundle.model.encode_relations(&bundle.tokenizer,&bundle.config.ontology.relations,&device)?;
     let plan=SlotPlan::queries(&layout.host,&[vec![queries]]).map_err(|e|e.to_string())?;let slots=plan.tensors(&device);
     let offsets:Vec<_>=tokenized.tokens().iter().map(|t|(t.raw.start(),t.raw.end())).collect();
     let context=SourcePointerContext::new(&plan,encoded.h_final.clone(),&[SourcePointerDocument {
@@ -51,7 +52,7 @@ fn run(args:&[String])->Result<bool,String> {
     state.document_keys=vec![vec![u64::from_le_bytes(key[..8].try_into().unwrap())]];
     let mut final_round=None;
     for index in 0..TRIPLET_ROUNDS {
-        let round=bundle.model.denoiser.round(&plan,&slots,&cache,&context,&domains,&state,None)?;
+        let round=bundle.model.denoiser.round(&plan,&slots,&cache,&context,&relations,&domains,&state,None)?;
         bundle.model.denoiser.advance(&round,&context,&mut state,bundle.config.train.sampling_seed,index)?;
         final_round=Some(round);
     }

@@ -10,8 +10,14 @@ pub fn record_facts(record:&crate::data::Record)->Vec<dre_relations::factor_cons
 }
 pub(crate) struct PreparedOntology {pub(crate) solver:ConstraintSolver}
 impl PreparedOntology {
-    pub(crate) fn new(config:&RelationExtractorConfig)->Result<Self,String> {
-        Ok(Self {solver:OntologyConstraints::compile_many(&config.guidance.constraint_specs,&config.ontology.labels,config.no_relation_label())?})
+    pub(crate) fn for_schema(config:&RelationExtractorConfig,schema:&str)->Result<Self,String> {
+        let domain=crate::schema_domain::schema_domain(config,Some(schema))?;
+        let mut labels=(0..config.ontology.labels.len()).map(|index|format!("__outside_schema_{index}")).collect::<Vec<_>>();
+        for &index in domain.labels() {
+            labels[index]=crate::schema_domain::native_label(config,schema,index)?.to_owned();
+        }
+        let specs=config.guidance.constraint_specs.iter().filter(|spec|spec.namespace==schema).cloned().collect::<Vec<_>>();
+        Ok(Self {solver:OntologyConstraints::compile_many(&specs,&labels,config.no_relation_label())?})
     }
 }
 pub fn builtin_constraint_specs()->Vec<OntologyConstraints> {

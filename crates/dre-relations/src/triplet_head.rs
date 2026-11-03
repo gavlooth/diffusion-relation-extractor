@@ -1,4 +1,6 @@
 //! Whole-source recurrent denoising with GPU-resident sampled tuple inventories.
+//! Every round consumes one supplied semantic inventory `[R,H]`; learned tensor
+//! shapes depend on H and circuit state width, never on relation IDs or R.
 use std::sync::{Arc,OnceLock};
 use burn::module::Param;
 use burn::nn::{Embedding, EmbeddingConfig, Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
@@ -65,14 +67,13 @@ pub struct TripletDenoiserConfig {
     #[config(default = 8)] pub heads: usize,
     #[config(default = 64)] pub head_dim: usize,
     #[config(default = 512)] pub graph_hidden: usize,
-    #[config(default = 942)] pub labels: usize,
     #[config(default = 64)] pub circuit_states: usize,
     #[config(default = 64)] pub slot_chunk: usize,
 }
 impl TripletDenoiserConfig {
     pub fn query_count(tokens:usize)->usize {256usize.max(tokens.div_ceil(2)).next_power_of_two()}
     pub fn init(&self, device:&Device)->TripletDenoiser {
-        assert!(self.hidden>1 && self.labels>0 && self.slot_chunk>0);
+        assert!(self.hidden>1 && self.slot_chunk>0);
         let h=self.hidden;
         let square=||LinearConfig::new(h,h).init(device);
         let field=||LinearConfig::new(h,h).with_bias(false).init(device);
@@ -80,15 +81,15 @@ impl TripletDenoiserConfig {
         let sparse=SparseGlobalAttentionConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim);
         TripletDenoiser {
             evidence_source:square(), evidence_start_key:square(), evidence_end_key:square(),
-            relation_labels:embedding.init([self.labels,h],device), relation_mask:embedding.init([h],device),
+            relation_mask:embedding.init([h],device),
             evidence_start_mask:embedding.init([h],device), evidence_end_mask:embedding.init([h],device),
             relation_field:field(),subject_field:field(),object_field:field(), evidence_start_field:field(),evidence_end_field:field(),
             step_embedding:EmbeddingConfig::new(TRIPLET_ROUNDS,h).init(device), query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
             graph:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
             sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device), head_norm:RmsNormConfig::new(h).init(device),
-            relation_head:LinearConfig::new(h,self.labels).init(device), evidence_start_query:square(), evidence_end_query:square(),
-            pointer_head:PointerHead::new(h,device), joint_circuit:JointCircuitConfig::new(h,self.labels).with_states(self.circuit_states).init(device),
+            relation_head:field(), evidence_start_query:square(), evidence_end_query:square(),
+            pointer_head:PointerHead::new(h,device), joint_circuit:JointCircuitConfig::new(h).with_states(self.circuit_states).init(device),
             source_query:embedding.init([h],device), source_query_position:field(),
             span_input:LinearConfig::new(3*h+8,h).init(device),
             tuple_input:{
@@ -110,7 +111,7 @@ impl TripletDenoiserConfig {
             root_input:LinearConfig::new(2*h+DOCUMENT_STATES,h).init(device),
             root_output:LinearConfig::new(h,self.circuit_states).with_initializer(Initializer::Zeros).init(device),
             root_prior:LinearConfig::new(h,DOCUMENT_STATES).with_initializer(Initializer::Zeros).init(device),
-            hidden:h,labels:self.labels,states:self.circuit_states,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
+            hidden:h,states:self.circuit_states,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         }
     }
 }
@@ -118,7 +119,7 @@ impl TripletDenoiserConfig {
 #[derive(Module, Debug)]
 pub struct TripletDenoiser {
     pub evidence_source:Linear,pub evidence_start_key:Linear,pub evidence_end_key:Linear,
-    pub relation_labels:Param<Tensor<2>>,pub relation_mask:Param<Tensor<1>>,
+    pub relation_mask:Param<Tensor<1>>,
     pub evidence_start_mask:Param<Tensor<1>>,pub evidence_end_mask:Param<Tensor<1>>,
     pub relation_field:Linear,pub subject_field:Linear,pub object_field:Linear,
     pub evidence_start_field:Linear,pub evidence_end_field:Linear,
@@ -132,7 +133,7 @@ pub struct TripletDenoiser {
     pub field_gates:Param<Tensor<1>>,
     pub feedback_context_input:Linear,pub feedback_context_output:Linear,
     pub relation_strength:EvidenceStrength,pub token_strength:EvidenceStrength,pub byte_strength:EvidenceStrength,
-    hidden:usize,labels:usize,states:usize,slot_chunk:usize,mixed:bool,
+    hidden:usize,states:usize,slot_chunk:usize,mixed:bool,
 }
 
 #[derive(Debug,Clone)]
@@ -228,6 +229,8 @@ impl TripletEpisode {
 #[derive(Debug)]
 pub struct TripletRound {
     pub circuit:SharedRootCircuit,pub supplied:CircuitEvidence,
+    /// Runtime semantic inventory, including EMPTY, in this call's relation order.
+    pub relations:Tensor<2>,
     pub hidden:Tensor<3>,pub relation_logits:Tensor<3>,pub token_logits:[Tensor<3>;4],pub byte_queries:[Tensor<3>;4],
     pub feedback_strengths:Tensor<3>,
     pub field_gates:Tensor<3>,
@@ -251,7 +254,7 @@ impl Clone for TripletRound{
     fn clone(&self)->Self{
         // A clone may be used for a circuit intervention before its first loss.
         // Never carry the original round's prepared messages into that clone.
-        Self{circuit:self.circuit.clone(),supplied:self.supplied.clone(),hidden:self.hidden.clone(),
+        Self{circuit:self.circuit.clone(),supplied:self.supplied.clone(),hidden:self.hidden.clone(),relations:self.relations.clone(),
             relation_logits:self.relation_logits.clone(),token_logits:self.token_logits.clone(),byte_queries:self.byte_queries.clone(),
             feedback_strengths:self.feedback_strengths.clone(),
             field_gates:self.field_gates.clone(),context:self.context.clone(),
@@ -264,7 +267,6 @@ impl Clone for TripletRound{
 }
 
 impl TripletDenoiser {
-    pub fn labels(&self)->usize {self.labels}
     fn strengths_for_state(&self,hidden:Tensor<3>,state:&TripletEpisode,log_domains:Tensor<3>)->Tensor<3>{
         let [batch,queries,_]=hidden.dims();let owners=batch*queries;
         let active=state.pool.valid.clone().slice([0..owners,0..1]).float().reshape([batch,queries,1]);
@@ -328,7 +330,7 @@ impl TripletDenoiser {
         }
     }
     pub fn initial_state(&self,plan:&SlotPlan,no_relation:usize)->TripletEpisode {
-        assert!(no_relation<self.labels);let device=self.source_query.val().device();
+        let device=self.source_query.val().device();
         let count=plan.batch()*plan.slots_per_row();let shape=[plan.batch(),plan.slots_per_row(),CONTINUOUS_FIELDS];
         TripletEpisode{pool:GpuCandidatePool::new(plan,no_relation,&self.source_query.val().inner().device()),round:0,no_relation,
             document_keys:(0..plan.batch()).map(|row|(0..plan.documents_in_row(row)).map(|document|document as u64).collect()).collect(),
@@ -436,7 +438,7 @@ impl TripletDenoiser {
                 self.span_representations(cache,context,&spans),IndexingUpdateOp::Assign)
         }.reshape([n,2,h]);
         let subject=span.clone().slice([0..n,0..1]).reshape([n,h]);let object=span.slice([0..n,1..2]).reshape([n,h]);
-        let relation=self.relation_labels.val().select(0,int(relations,[n],&device));
+        let relation=round.relations.clone().select(0,int(relations,[n],&device));
         let slot=slots.clone().reshape([batch*queries,h]).select(0,int(owners,[n],&device));
         let source=cache.document_values.clone().select(0,int(source_indices,[n],&device));
         let logp=round.candidate_log_probs(records).reshape([n,1]);
@@ -488,10 +490,19 @@ impl TripletDenoiser {
             .reshape([batch,queries,DOCUMENT_STATES,self.states])
     }
     pub fn round(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        domains:&RelationDomains,state:&TripletEpisode,supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletRound,String> {
+        relations:&Tensor<2>,domains:&RelationDomains,state:&TripletEpisode,supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletRound,String> {
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);let device=context.values.device();
         let _phase=dre_core::profile::phase("denoiser.round",||device.clone());
         if state.round>=TRIPLET_ROUNDS||state.pool.owners()!=batch*queries{return Err("triplet state shape or round mismatch".into());}
+        let [labels,relation_hidden]=relations.dims();
+        if labels==0||relation_hidden!=h||state.no_relation>=labels {
+            return Err("runtime relation inventory shape or EMPTY index mismatch".into());
+        }
+        if let Some((fields,_))=&state.previous_marginals {
+            if fields[0].dims()!=[batch,queries,labels] {
+                return Err("recurrent relation inventory shape mismatch".into());
+            }
+        }
         let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let mut position=vec![0.0;batch*queries*h];
         for row in 0..batch {
@@ -504,7 +515,7 @@ impl TripletDenoiser {
             +conditioning.clone().slice([0..batch,0..queries,0..9]);
         let mut neural=Tensor::zeros([batch,queries,h],&device);
         if let Some((fields,bytes))=&state.previous_marginals{
-            neural=neural+fields[0].clone().matmul(self.relation_labels.val().unsqueeze_dim::<3>(0))
+            neural=neural+fields[0].clone().matmul(relations.clone().unsqueeze_dim::<3>(0))
                 *gates.clone().slice([0..batch,0..queries,0..1]);
             for field in 0..4{
                 let expected=context.products.expected(fields[field+1].clone(),context.values.clone());
@@ -532,10 +543,13 @@ impl TripletDenoiser {
             for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
                 .mask_fill(context.outside.clone(),f32::NEG_INFINITY);}
         }
-        let relation_logits=domains.mask_logits(project(&self.relation_head,hidden.clone(),self.mixed));
+        // Shared compatibility projection: relation order/count never enters learned shapes.
+        let relation_logits=domains.mask_logits(project(&self.relation_head,hidden.clone(),self.mixed)
+            .reshape([batch*queries,h]).matmul(relations.clone().swap_dims(0,1))
+            .div_scalar((h as f64).sqrt()).reshape([batch,queries,labels]));
         let supplied=CircuitEvidence {values:Tensor::zeros([batch,queries,5],&device),known:boolean(vec![false;batch*queries*5],[batch,queries,5],&device)};
         let tables=self.joint_circuit.endpoint_tables(context);
-        let call=self.joint_circuit.call(hidden.clone(),relation_logits.clone(),&pointer.token,&tables,domains,&slots.slot_valid,&supplied);
+        let call=self.joint_circuit.call(hidden.clone(),relation_logits.clone(),&pointer.token,&tables,relations,domains,&slots.slot_valid,&supplied);
         let (summary,slot_summary)=Self::root_summaries(plan,&hidden);
         // Split the root input's exact affine map before broadcasting over Z.
         // Only the H-dimensional result, not the 2H source context, is repeated.
@@ -549,20 +563,20 @@ impl TripletDenoiser {
         // Inference source values/offset features are immutable across rounds.
         // Attached training source projections live only on this round's tape.
         let byte_source=if device.is_autodiff(){source_projection()}else{cache.byte_source.get_or_init(source_projection).clone()};
-        let mut round=TripletRound{circuit,supplied,hidden,relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
+        let mut round=TripletRound{circuit,supplied,hidden,relations:relations.clone(),relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
             feedback_strengths,field_gates:gates,context:context.clone(),byte_log_evidence:None,
             byte_source,byte_projection:OnceLock::new(),
             supervised_relation_exposure:state.relation_gold.iter().any(Option::is_some),
             supplied_spans:None,no_relation:state.no_relation,own_circuit:None,prepared:OnceLock::new(),own_prepared:OnceLock::new(),
             decisions:OnceLock::new(),read_only:OnceLock::new(),scorer_replay:OnceLock::new()};
         let base=round.circuit.clone();
-        let weights=round.feedback_weights(state,self.labels)?;
+        let weights=round.feedback_weights(state,labels)?;
         // Own weighting/preparation has one evaluation path regardless of
         // scheduled supervision. Gold is a separate loss-only circuit fork.
         let own=base.weighted(&weights,state.no_relation);
         round.own_circuit=Some(own.clone());
         round.circuit=if round.supervised_relation_exposure {
-            own.relation_fork(&base,round.relation_weights(state,self.labels,true)?)
+            own.relation_fork(&base,round.relation_weights(state,labels,true)?)
         }else{own};
         if let Some(spans)=supplied_spans {
             let supplied=round.prepare_supplied_spans(spans,state.no_relation)?;
@@ -621,13 +635,13 @@ impl TripletRound {
         self.read_only.get_or_init(||Arc::new(self.without_autodiff())).as_ref()
     }
     fn scorer_replay(&self,model:&TripletDenoiser,cache:&TripletSourceCache,context:&SourcePointerContext)->&GpuScorerReplay {
-        self.scorer_replay.get_or_init(||GpuScorerReplay::new(model,cache,context,&self.hidden,self.no_relation))
+        self.scorer_replay.get_or_init(||GpuScorerReplay::new(model,cache,context,&self.hidden,&self.relations,self.no_relation))
     }
     pub fn without_autodiff(&self)->Self{
         let decisions=self.decisions_arc().clone();
         let projection=self.byte_projection();
         Self{circuit:self.own_circuit.as_ref().unwrap_or(&self.circuit).without_autodiff(),supplied:CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()},
-            hidden:self.hidden.clone().inner(),relation_logits:self.relation_logits.clone().inner(),token_logits:self.token_logits.clone().map(Tensor::inner),
+            hidden:self.hidden.clone().inner(),relations:self.relations.clone().inner(),relation_logits:self.relation_logits.clone().inner(),token_logits:self.token_logits.clone().map(Tensor::inner),
             byte_queries:self.byte_queries.clone().map(Tensor::inner),feedback_strengths:self.feedback_strengths.clone().inner(),
             field_gates:self.field_gates.clone().inner(),
             context:self.context.without_autodiff(),byte_log_evidence:self.byte_log_evidence.clone().map(Tensor::inner),

@@ -47,10 +47,18 @@ fn native_records() -> Vec<Record> {
 fn ontology(records: &[Record]) -> OntologyConfig {
     let mut labels: BTreeSet<_> = records.iter().flat_map(|record| record.relations.iter().map(|relation| relation.label.clone())).collect();
     labels.remove("NO_RELATION");
-    OntologyConfig::new(std::iter::once("NO_RELATION".into()).chain(labels).collect(), "NO_RELATION".into())
+    fixture_ontology(std::iter::once("NO_RELATION".into()).chain(labels).collect())
 }
 fn labels(ontology: &OntologyConfig) -> BTreeMap<String, usize> {
-    ontology.labels.iter().cloned().enumerate().map(|(index, label)| (label, index)).collect()
+    diffusion_relation_extractor::schema_domain::native_label_indices(ontology).unwrap()
+}
+fn fixture_ontology(labels: Vec<String>) -> OntologyConfig {
+    let definitions = labels.iter().map(|label| {
+        if label == "NO_RELATION" { diffusion_relation_extractor::ontology::empty_definition() }
+        else { diffusion_relation_extractor::RelationDefinition::new(label.clone(), label.clone(),
+            format!("Directed fixture assertion for {label}; only released fixture annotations are known.")) }
+    }).collect();
+    OntologyConfig::new(labels, "NO_RELATION".into(), definitions)
 }
 fn copies(record: &Record, count: usize, source: &str, language: &str, split: &str) -> Vec<Record> {
     (0..count).map(|index| {
@@ -169,7 +177,8 @@ fn source_semantics_keep_unknown_pairs_unknown_and_exhaustive_pairs_negative() {
     for source in records.iter().map(|record|record.source.as_str()).collect::<BTreeSet<_>>() {
         if !model_config.output_schemas.iter().any(|schema|schema.id==source) {
             model_config.output_schemas.push(diffusion_relation_extractor::schema_domain::OutputSchemaConfig::new(
-                source.to_owned(),vec![ontology.no_relation.clone()]));
+                source.to_owned(),vec![ontology.no_relation.clone()],
+                BTreeMap::from([(ontology.no_relation.clone(),ontology.no_relation.clone())])));
         }
     }
     assert_eq!(model_config.ontology.labels,ontology.labels,"declaring source schemas must not expand the global ontology");
@@ -208,7 +217,7 @@ fn resume_discards_prefetch_but_matches_uninterrupted_records_rng_and_counters()
     let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
     root.write("sredfm", "ar", "train", &copies(&base, 37, "sredfm", "ar", "train"));
     root.write("sredfm", "de", "train", &copies(&base, 23, "sredfm", "de", "train"));
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
     loader.next_batch().unwrap();
     let state: LoaderState = serde_json::from_str(&serde_json::to_string(&loader.snapshot()).unwrap()).unwrap();
@@ -236,7 +245,7 @@ fn current_source_token_mixture_and_temperature_language_targets_match() {
     for (source, _) in targets {
         root.write(source, "ar", "train", &copies(&base, 600, source, "ar", "train"));
     }
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config, &ontology).unwrap();
     let batch = loader.next_batch().unwrap();
     let total: usize = batch.iter().map(|example| example.tokenized.len()).sum();
@@ -248,7 +257,7 @@ fn current_source_token_mixture_and_temperature_language_targets_match() {
     let root = FixtureRoot::new(); let mut config = root.config(); config.documents_per_batch = 400;
     let counts = [1200usize, 600, 300, 150, 100, 100, 100, 100];
     for (index, count) in counts.iter().enumerate() { root.write("sredfm", &format!("l{index}"), "train", &copies(&base, *count, "sredfm", &format!("l{index}"), "train")); }
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config, &ontology).unwrap();
     let batch = loader.next_batch().unwrap();
     // Independently compute capped n^.3 probabilities by bisection.
@@ -278,7 +287,7 @@ fn fixed_validation_is_order_independent_and_never_uses_native_tests() {
     let mut checked = copies(&base, 8, "sredfm", "hi", "test");
     for record in &mut checked { record.relations.clear(); }
     write_records(&config.checked_root.join("hi.jsonl"), &checked);
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let first = fixed_validation(&config, &ontology, 3).unwrap();
     assert_eq!(first.examples.len(), 6);
     assert!(first.skipped.is_empty());
@@ -302,7 +311,7 @@ fn overlong_records_are_skipped_with_reason_and_gold_stops_after_twenty_passes()
     config.documents_per_batch = 100;
     let base = native_records().into_iter().find(|record| record.source == "webred").unwrap();
     root.write("webred", "en", "train", &copies(&base, 2, "webred", "en", "train"));
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
     assert_eq!(loader.next_batch().unwrap().len(), 40);
     assert!(loader.next_batch().unwrap().is_empty());
@@ -325,7 +334,7 @@ fn indefinite_training_repeats_every_source_and_restores_weighted_draws_past_fin
         root.write(source, "ar", "train", &copies(&base, 1, source, "ar", "train"));
     }
     root.write("sredfm", "de", "train", &copies(&base, 3, "sredfm", "de", "train"));
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
     loader.next_batch().unwrap();
     let saved = loader.snapshot();
@@ -368,7 +377,7 @@ fn indefinite_empty_overlong_and_unannotated_corpora_report_no_usable_data() {
             _ => unreachable!(),
         }
         root.write("webred", "en", "train", &records);
-        let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+        let ontology = fixture_ontology(Loader::discover(&config).unwrap());
         if mode == "empty" {
             let error = Loader::new(config, &ontology).err().expect("empty inventory must fail without starting a producer");
             assert!(error.contains("no usable training data"), "{mode}: {error}");
@@ -392,7 +401,7 @@ fn indefinite_unusable_shards_are_excluded_without_stopping_usable_sources() {
     let mut unusable = copies(&base, 2, "klue", "ko", "train");
     unusable.iter_mut().for_each(|record| record.relations.clear());
     root.write("klue", "ko", "train", &unusable);
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
     assert_eq!(loader.next_batch().unwrap()[0].record.source, "webred");
     let saved = loader.snapshot();
@@ -421,7 +430,7 @@ fn allocation_recovery_skips_only_training_and_does_not_consume_document_budgets
     let mut validation = records[0].clone();
     validation.split = "validation".into();
     root.write("webred", "en", "validation", &[validation]);
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let tokenizer = SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
     let example = prepare_example(records[0].clone(), &tokenizer, &labels(&ontology), config.max_tokens).unwrap().unwrap();
     let mut recovery = RecoveryJournal::default();
@@ -451,7 +460,7 @@ fn allocation_recovery_restores_pending_accounting_and_preserves_full_batch_cove
     let base = native_records().into_iter().find(|record| record.source == "webred").unwrap();
     let records = copies(&base, 12, "webred", "en", "train");
     root.write("webred", "en", "train", &records);
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
     let first = loader.next_batch().unwrap();
     let state = loader.snapshot();
@@ -515,7 +524,7 @@ fn checksum_cache_reuses_inventory_and_invalidates_changed_training_shards() {
     root.write("sredfm", "ar", "train", &records);
     let discovered = Loader::discover(&config).unwrap();
     assert_eq!(Loader::discover(&config).unwrap(), discovered);
-    let ontology = OntologyConfig::new(discovered, "NO_RELATION".into());
+    let ontology = fixture_ontology(discovered);
     let loader = Loader::new(config.clone(), &ontology).unwrap();
     let state = loader.snapshot();
     assert_eq!(state.shards[0].records, 2);
@@ -600,7 +609,7 @@ fn current_token_budget_resumes_exactly_and_reaches_every_source() {
         root.write(source, language, "train", &copies(&base, count, source, language, "train"));
     }
     config.training_tokens = 60 * tokens;
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
     let mut documents = loader.next_batch().unwrap();
     let snapshot = loader.snapshot();
@@ -636,7 +645,7 @@ fn exhausted_source_quota_transfers_against_the_current_token_budget() {
     root.write("redfm", "de", "train", &copies(&base, 1, "redfm", "de", "train"));
     root.write("redocred", "en", "train", &copies(&base, 20, "redocred", "en", "train"));
     config.training_tokens = 200 * tokens;
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config, &ontology).unwrap();
     while !loader.next_batch().unwrap().is_empty() {}
     for (source, target) in [("sredfm", 140u64), ("redfm", 20), ("redocred", 40)] {
@@ -652,7 +661,7 @@ fn zero_token_budget_ends_without_drawing_or_dividing_by_zero() {
     let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
     root.write("sredfm", "ar", "train", &copies(&base, 2, "sredfm", "ar", "train"));
     config.training_tokens = 0;
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config, &ontology).unwrap();
     assert!(loader.next_batch().unwrap().is_empty());
     assert!(loader.next_batch().unwrap().is_empty());
@@ -672,7 +681,7 @@ fn token_budget_boundary_keeps_the_last_whole_document() {
     let tokens = fixture_tokens(&config, &base); assert!(tokens > 1);
     root.write("sredfm", "ar", "train", &copies(&base, 20, "sredfm", "ar", "train"));
     config.training_tokens = 2 * tokens + 1;
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config, &ontology).unwrap();
     let documents = loader.next_batch().unwrap();
     assert_eq!(documents.len(), 3);
@@ -702,7 +711,7 @@ fn token_batches_fill_whole_documents_ignore_document_count_and_resume_exactly()
     config.tokens_per_batch = (5 * tokens + tokens / 2) as usize;
     config.training_tokens = 23 * tokens;
     root.write("sredfm", "ar", "train", &copies(&base, 40, "sredfm", "ar", "train"));
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config.clone(), &ontology).unwrap();
     let first = loader.next_batch().unwrap();
     assert_eq!(first.len(), 5, "token batching must not retain the old document-count ceiling");
@@ -741,7 +750,7 @@ fn smaller_token_batches_drain_oversized_restored_pool_without_loss_or_duplicati
     let records = copies(&base, old_capacity + 7, "sredfm", "ar", "train");
     config.training_tokens = (records.len() * tokens) as u64;
     root.write("sredfm", "ar", "train", &records);
-    let ontology = OntologyConfig::new(Loader::discover(&config).unwrap(), "NO_RELATION".into());
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
     let mut loader = Loader::new(config, &ontology).unwrap();
     let first = loader.next_batch().unwrap();
     assert_eq!(first.len(), 16);
@@ -804,4 +813,28 @@ fn triplet_training_retains_exhaustive_single_mention_documents() {
     assert!(!examples.is_empty(),"EMPTY supervision must retain exhaustive documents without entity pairs");
     assert!(examples.iter().all(|example|example.entities.len()==1 && example.candidate_pairs.is_empty() && example.gold.is_empty()));
     assert_eq!(loader.realized_mix().skipped.get("no_annotated_candidates_unknown_not_negative"),None);
+}
+
+#[test]
+fn canonical_training_indices_preserve_native_raw_gold_and_source_aliases() {
+    let root = FixtureRoot::new();
+    let config = root.config();
+    let record = native_records().into_iter().find(|record| record.source == "redfm").unwrap();
+    assert_eq!(record.relations[0].label, "redfm:manufacturer");
+    let ontology = OntologyConfig::from_native_labels(vec![
+        "NO_RELATION".into(), "redfm:manufacturer".into(), "sredfm:manufacturer".into(),
+    ]).unwrap();
+    let map = labels(&ontology);
+    assert_eq!(map["redfm:manufacturer"], map["sredfm:manufacturer"]);
+    let tokenizer = SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
+    let example = prepare_example(record.clone(), &tokenizer, &map, config.max_tokens).unwrap().unwrap();
+    assert_eq!(example.record, record);
+    assert_eq!(ontology.labels[example.gold[0].label], "wikidata:P176");
+    let model_config = diffusion_relation_extractor::RelationExtractorConfig::for_tokenizer(
+        diffusion_relation_extractor::TextConfig::new("unused.model".into(), "0".repeat(64), tokenizer.vocab_size()),
+        ontology);
+    let label = example.gold[0].label;
+    assert_eq!(diffusion_relation_extractor::schema_domain::native_label(&model_config, "redfm", label).unwrap(), "redfm:manufacturer");
+    assert_eq!(diffusion_relation_extractor::schema_domain::native_label(&model_config, "sredfm", label).unwrap(), "sredfm:manufacturer");
+    assert_eq!(example.output_schema, "redfm");
 }

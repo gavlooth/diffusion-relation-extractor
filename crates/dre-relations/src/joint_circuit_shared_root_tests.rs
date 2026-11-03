@@ -1,12 +1,17 @@
 // This module is included inside joint_circuit::tests to share the independent
 // raw-parameter FP64 reference and the original local circuit fixture.
 fn two_slots(model: &JointCircuit, device: &Device) -> (CircuitCall, SourcePointerContext, Inputs) {
-    let (_, context, inputs) = fixture_with_inputs(model, device);
+    two_slots_with_relations(model, device, &relation_vectors(model, 3))
+}
+fn two_slots_with_relations(model: &JointCircuit, device: &Device, relations: &Tensor<2>)
+    -> (CircuitCall, SourcePointerContext, Inputs) {
+    let (_, context, mut inputs) = fixture_with_inputs(model, device);
+    inputs.definitions = relations.clone();
     let plan = SlotPlan::queries(&DocumentLayout::packed(vec![vec![2]], 2), &[vec![2]]).unwrap();
     let context = context.for_plan(&plan).unwrap();
     let repeat = |x: Tensor<3>| Tensor::cat(vec![x.clone(), x], 1);
     let call = model.call(repeat(inputs.hidden.clone()), repeat(inputs.relation.clone()),
-        &inputs.tokens.clone().map(repeat),&model.endpoint_tables(&context),&full_relation_domain(model,&context),
+        &inputs.tokens.clone().map(repeat),&model.endpoint_tables(&context),relations,&full_relation_domain(&context,relations.dims()[0]),
         &Tensor::ones([1, 2], device), &CircuitEvidence::empty(1, 2, device));
     (call, context, inputs)
 }
@@ -29,10 +34,13 @@ impl RootOracle {
         Self::with_logits(theta, delta, pi, LOGITS)
     }
     fn with_logits(theta: &[f64], delta: &[f64], pi: &[f64], logits: [[f64; 3]; 5]) -> Self {
+        Self::with_relations(theta, delta, pi, logits, RELATIONS)
+    }
+    fn with_relations(theta: &[f64], delta: &[f64], pi: &[f64], logits: [[f64; 3]; 5], relations: [[f64; 2]; 3]) -> Self {
         let local = (0..2).map(|q| (0..pi.len()).map(|z| {
             let mut branch = theta.to_vec();
-            for k in 0..2 { branch[22 + k] += delta[(q * pi.len() + z) * 2 + k]; }
-            Dense::with_inputs(&branch, HIDDEN, SOURCE, logits)
+            for k in 0..2 { branch[20 + k] += delta[(q * pi.len() + z) * 2 + k]; }
+            Dense::with_relations(&branch, HIDDEN, SOURCE, logits, relations)
         }).collect()).collect();
         Self { local, prior: softmax(pi) }
     }
@@ -88,20 +96,30 @@ fn shared_root_fp64_masses_marginals_events_cpu() { root_oracle_case(&Device::nd
 #[test]
 fn shared_root_fp64_gradients_cpu() {
     let device = Device::ndarray().autodiff(); let theta = parameters();
-    let model = make_model(&theta, &device); let (call, _, _) = two_slots(&model, &device);
+    let model = make_model(&theta, &device);
+    let relations = relation_vectors(&model, 3);
+    let (call, _, _) = two_slots_with_relations(&model, &device, &relations);
     let weights = root_weights(&device);
     let delta = tensor(&DELTA, [1, 2, 3, 2], &device); let pi = tensor(&PI, [1, 1, 3], &device);
     let root = call.weighted(&weights).with_document_root(pi.clone(), delta.clone());
     let gradients = root.joint_event_nll(&root_gold(&device), &CircuitEvidence::empty(1, 2, &device)).sum().backward();
     let grad1 = |v: &Tensor<1>| v.grad(&gradients).map(|g| host(&g)).unwrap_or_else(|| vec![0.0; v.dims()[0]]);
     let grad2 = |v: &Tensor<2>| v.grad(&gradients).map(|g| host(&g)).unwrap_or_else(|| vec![0.0; v.dims().iter().product()]);
-    let mut actual = grad2(&model.relation_table.val());
+    let mut actual = grad2(&model.relation_projection.weight.val());
     for endpoint in &model.endpoints { actual.extend(grad2(&endpoint.weight.val())); }
     actual.extend(grad1(&model.initial_logits.val())); actual.extend(grad2(&model.transition_logits.val()));
     for gate in &model.gates { actual.extend(grad2(&gate.weight.val())); actual.extend(grad1(&gate.bias.as_ref().unwrap().val())); }
     for i in 0..theta.len() {
         let mut plus = theta.clone(); plus[i] += 1e-5; let mut minus = theta.clone(); minus[i] -= 1e-5;
         close(actual[i], (RootOracle::new(&plus, &DELTA, &PI).nll() - RootOracle::new(&minus, &DELTA, &PI).nll()) / 2e-5, 2e-4);
+    }
+    // Definition vectors and the shared projection both participate in the
+    // same independent FP64 finite-difference oracle, including the EMPTY row.
+    for (i, actual) in host(&relations.grad(&gradients).expect("supplied relation adjoints")).into_iter().enumerate() {
+        let mut plus = RELATIONS; plus[i / 2][i % 2] += 1e-5;
+        let mut minus = RELATIONS; minus[i / 2][i % 2] -= 1e-5;
+        close(actual, (RootOracle::with_relations(&theta, &DELTA, &PI, LOGITS, plus).nll()
+            - RootOracle::with_relations(&theta, &DELTA, &PI, LOGITS, minus).nll()) / 2e-5, 2e-4);
     }
     for (i, actual) in host(&delta.grad(&gradients).unwrap()).into_iter().enumerate() {
         let mut plus = DELTA; plus[i] += 1e-5; let mut minus = DELTA; minus[i] -= 1e-5;
@@ -118,7 +136,9 @@ fn shared_root_fp64_gradients_cpu() {
 fn shared_root_zero_residual_none_parity_and_gradients_cpu() {
     let device = Device::ndarray().autodiff(); let theta = parameters();
     for weighted in [false, true] {
-        let model = make_model(&theta, &device); let (base, context, inputs) = two_slots(&model, &device);
+        let model = make_model(&theta, &device);
+        let relations = relation_vectors(&model, 3);
+        let (base, context, inputs) = two_slots_with_relations(&model, &device, &relations);
         let call = if weighted { base.weighted(&root_weights(&device)) } else { base.weighted(&[None, None, None, None, None]) };
         let pi = tensor(&(0..16).map(|z| z as f64 / 8.0 - 0.5).collect::<Vec<_>>(), [1, 1, 16], &device);
         let root = call.with_document_root(pi.clone(), Tensor::zeros([1, 2, 16, 2], &device));
@@ -136,14 +156,16 @@ fn shared_root_zero_residual_none_parity_and_gradients_cpu() {
         // Burn consumes a tape once: the legacy comparison must have its own
         // independently rebuilt forward graph, not shared intermediate nodes.
         let old_model = make_model(&theta, &device);
-        let (old_call, old_context, old_inputs) = two_slots(&old_model, &device);
+        let old_relations = relation_vectors(&old_model, 3);
+        let (old_call, old_context, old_inputs) = two_slots_with_relations(&old_model, &device, &old_relations);
         let old_call = if weighted { old_call.weighted(&root_weights(&device)) } else { old_call };
         let old_grad = old_call.joint_event_nll(&gold, &evidence).sum().backward();
         macro_rules! parity { ($v:expr,$old:expr) => {{ let v = $v; let old = $old;
             let a = v.grad(&root_grad).map(|g| host(&g)).unwrap_or_else(|| vec![0.0; v.dims().iter().product()]);
             let b = old.grad(&old_grad).map(|g| host(&g)).unwrap_or_else(|| vec![0.0; old.dims().iter().product()]);
             for (a,b) in a.into_iter().zip(b) { close(a,b,3e-6); } }}; }
-        parity!(model.relation_table.val(),old_model.relation_table.val());
+        parity!(model.relation_projection.weight.val(),old_model.relation_projection.weight.val());
+        parity!(relations,old_relations);
         parity!(model.initial_logits.val(),old_model.initial_logits.val());
         parity!(model.transition_logits.val(),old_model.transition_logits.val());
         for (a,b) in model.endpoints.iter().zip(&old_model.endpoints) { parity!(a.weight.val(),b.weight.val()); }
@@ -229,7 +251,7 @@ fn shared_root_binary_full_joint_distribution_and_draws_cpu() {
     let repeat = |v: Tensor<3>| Tensor::cat(vec![v.clone(), v], 1);
     let call = model.call(repeat(inputs.hidden), repeat(tensor(&logits[0], [1,1,3], &device)),
         &std::array::from_fn(|f| repeat(tensor(&logits[f+1], [1,1,3], &device))),
-        &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,2],&device),&CircuitEvidence::empty(1,2,&device));
+        &model.endpoint_tables(&context),&relation_vectors(&model,3),&full_relation_domain(&context,3),&Tensor::ones([1,2],&device),&CircuitEvidence::empty(1,2,&device));
     let empty = CircuitEvidence::empty(1,2,&device);
     for zero in [false, true] {
         let delta = if zero { [0.0;12] } else { DELTA };
@@ -275,7 +297,7 @@ fn shared_root_document_reduction_preserves_compensated_residual_cpu() {
     let context=context.for_plan(&plan).unwrap();
     let repeat=|v:Tensor<3>|Tensor::cat(vec![v.clone(),v.clone(),v],1);
     let call=model.call(repeat(inputs.hidden),repeat(inputs.relation),&inputs.tokens.map(repeat),
-        &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,3],&device),&CircuitEvidence::empty(1,3,&device));
+        &model.endpoint_tables(&context),&relation_vectors(&model,3),&full_relation_domain(&context,3),&Tensor::ones([1,3],&device),&CircuitEvidence::empty(1,3,&device));
     let root=call.with_document_root(Tensor::zeros([1,1,1],&device),Tensor::zeros([1,3,1,2],&device));
     let high=tensor(&[1.0e8,1.0,-1.0e8],[1,3,1],&device);
     let sum=root.document_sum(LogValue::from_tensor(high.clone()));

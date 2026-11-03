@@ -12,6 +12,10 @@
 //! checks, every candidate slot's distribution).
 //! `--entity-facts` supplies optional trusted canonical IDs and complete known-type closures.
 //! `--schema` selects the exact native output task. It may be omitted only when the bundle records a default;
+//! `--ontology FILE` instead supplies `{"version":"semantic-definitions-v1","labels":["NO_RELATION","custom:id"],"no_relation":"NO_RELATION",
+//! "relations":[{"id":"NO_RELATION","name":"No relation","description":"No relationship is asserted between the directed subject and object."},
+//! {"id":"custom:id","name":"Relation name","description":"The meaning of this directed relation."}]}`.
+//! Include the bundle's exact EMPTY definition; custom relation counts do not reload weights.
 
 use std::io::Read;
 use std::path::PathBuf;
@@ -27,11 +31,12 @@ struct Options {
     source_id: Option<String>,
     report: Option<PathBuf>,
     output_schema: Option<String>,
+    ontology: Option<PathBuf>,
     entity_facts: Option<PathBuf>,
 }
 
 fn usage() -> &'static str {
-    "usage: extract --bundle DIR [--schema NAME] [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
+    "usage: extract --bundle DIR [--schema NAME | --ontology ONTOLOGY.json] [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
      (reads stdin when --input is absent)"
 }
 
@@ -39,6 +44,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
     let (mut bundle, mut entities, mut input, mut source_id, mut report) = (None, None, None, None, None);
     let mut mode = None;
     let mut output_schema = None;
+    let mut ontology = None;
     let mut entity_facts=None;
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
@@ -49,6 +55,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
             "--source-id" => source_id = Some(value),
             "--report" => report = Some(PathBuf::from(value)),
             "--schema" => output_schema = Some(value),
+            "--ontology" => ontology = Some(PathBuf::from(value)),
             "--entity-facts" => entity_facts=Some(PathBuf::from(value)),
             "--mode" => mode = Some(match value.as_str() {
                 "provided_entities" => diffusion_relation_extractor::extract::ExtractionMode::ProvidedEntities,
@@ -58,6 +65,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
             _ => return Err(format!("unknown option {flag}")),
         }
     }
+    if output_schema.is_some()&&ontology.is_some(){return Err("--schema and --ontology are mutually exclusive".into());}
     Ok(Options {
         bundle: bundle.ok_or("--bundle is required")?,
         entities,
@@ -66,6 +74,7 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
         source_id,
         report,
         output_schema,
+        ontology,
         entity_facts,
     })
 }
@@ -83,6 +92,10 @@ fn run(options: Options) -> Result<(), String> {
         let json = std::fs::read_to_string(path).map_err(|e|format!("{}: {e}",path.display()))?;
         serde_json::from_str(&json).map_err(|e|format!("{}: {e}",path.display()))
     }).transpose()?;
+    let ontology:Option<diffusion_relation_extractor::OntologyConfig>=options.ontology.as_ref().map(|path|{
+        let json=std::fs::read_to_string(path).map_err(|error|format!("{}: {error}",path.display()))?;
+        serde_json::from_str(&json).map_err(|error|format!("{}: {error}",path.display()))
+    }).transpose()?;
     let source_id = options.source_id.clone().unwrap_or_else(|| match &options.input {
         Some(path) => path.file_stem().map_or_else(|| "stdin".to_string(), |s| s.to_string_lossy().into_owned()),
         None => "stdin".to_string(),
@@ -98,7 +111,10 @@ fn run(options: Options) -> Result<(), String> {
     let mode = options.mode.unwrap_or(if entities.is_some() {
         diffusion_relation_extractor::extract::ExtractionMode::ProvidedEntities
     } else { diffusion_relation_extractor::extract::ExtractionMode::ProposedEntities });
-    let extraction = extractor.extract_mode(&source_id, &text_raw, entities.as_ref().map(|e|e.entities.as_slice()), mode).map_err(|e| e.to_string())?;
+    let provided=entities.as_ref().map(|entities|entities.entities.as_slice());
+    let extraction=if let Some(ontology)=ontology.as_ref(){
+        extractor.extract_mode_with_ontology(&source_id,&text_raw,provided,mode,ontology)
+    }else{extractor.extract_mode(&source_id,&text_raw,provided,mode)}.map_err(|error|error.to_string())?;
     if let Some(path) = &options.report {
         let report = extractor.report(&text_raw, &extraction);
         let json = serde_json::to_string_pretty(&report).expect("report serializes");
@@ -138,6 +154,10 @@ mod tests{
         assert_eq!(options.input,Some(PathBuf::from("document.txt")));
         let options=parse(args(&["--bundle","bundle","--schema","redfm"])).unwrap();
         assert_eq!(options.output_schema.as_deref(),Some("redfm"));
+        let options=parse(args(&["--bundle","bundle","--ontology","relations.json"])).unwrap();
+        assert_eq!(options.ontology,Some(PathBuf::from("relations.json")));
+        assert!(parse(args(&["--bundle","bundle","--schema","redfm","--ontology","relations.json"]))
+            .err().unwrap().contains("mutually exclusive"));
     }
     #[test]
     fn triplet_cli_has_no_legacy_output_controls(){

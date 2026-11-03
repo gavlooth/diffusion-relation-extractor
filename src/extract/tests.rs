@@ -125,7 +125,9 @@ fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
     use dre_text::{EntityOutput,RelationOutput};
     let (tokenizer,_)=SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
     let config=RelationExtractorConfig::for_tokenizer(TextConfig::new("fixture.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
-        OntologyConfig::new(labels(),"NO_RELATION".into()));
+        OntologyConfig::new(labels(),"NO_RELATION".into(),vec![crate::ontology::empty_definition(),
+            crate::ontology::RelationDefinition::new("redfm:R".into(),"R".into(),"The subject has relation R to the object.".into()),
+            crate::ontology::RelationDefinition::new("redfm:S".into(),"S".into(),"The subject has relation S to the object.".into())]));
     let record=serde_json::from_value(serde_json::json!({
         "id":"fixture","text":"Acme met Bob. ACME","source":"redfm","language":"en","split":"validation",
         "licence":"fixture","annotation_quality":"gold","text_origin":"publisher","source_id":null,
@@ -169,13 +171,12 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device();device.seed(31);
     let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-        .with_graph_hidden(4).with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(&device);
+        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(&device);
     let zero=|linear:&mut burn::nn::Linear|{
         linear.weight=Param::from_tensor(Tensor::zeros(linear.weight.val().dims(),&device));
         if let Some(bias)=&linear.bias {linear.bias=Some(Param::from_tensor(Tensor::zeros(bias.val().dims(),&device)));}
     };
     zero(&mut head.relation_head);
-    head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([-80.0,80.0,-80.0],&device)));
     for projection in [&mut head.pointer_head.subject_start_query,&mut head.pointer_head.subject_end_query,
         &mut head.pointer_head.object_start_query,&mut head.pointer_head.object_end_query,
         &mut head.pointer_head.subject_start_byte_query,&mut head.pointer_head.subject_end_byte_query,
@@ -187,7 +188,8 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
     let documents=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"A B C",token_offsets:&offsets}];
     let context=SourcePointerContext::new(&plan,source.clone(),&documents,head.pointer_head.none.val()).unwrap();
     let cache=head.prepare(source.clone(),source,&layout);
-    let domains=RelationDomains::all(&plan,3,0,&device);
+    let relations=Tensor::<2>::from_floats([[0.1,-0.2,0.3,0.1],[0.4,0.2,-0.1,0.2],[-0.2,0.1,0.3,-0.4]],&device);
+    let domains=RelationDomains::new(&plan,&[(0,0,vec![0,1])],3,0,&device).unwrap();
     let a=vec![EntityMentions{id:"first".into(),mentions:vec![SpanInput{start_byte:0,end_byte:1}]}];
     let c=vec![EntityMentions{id:"last".into(),mentions:vec![SpanInput{start_byte:4,end_byte:5}]}];
     let run=|inventory:&[EntityMentions]|{
@@ -195,7 +197,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
         let mut episode=head.initial_state(&plan,0);episode.document_keys=vec![vec![419]];
         let mut scores=Vec::new();
         for round in 0..TRIPLET_ROUNDS {
-            let frame=head.round(&plan,&slots,&cache,&context,&domains,&episode,Some(&supplied)).unwrap();
+            let frame=head.round(&plan,&slots,&cache,&context,&relations,&domains,&episode,Some(&supplied)).unwrap();
             scores.push((frame.relation_logits.clone().to_data(),frame.token_logits.clone().map(|tensor|tensor.to_data())));
             if round+1==TRIPLET_ROUNDS {head.finish(&frame,&context,&cache,&mut episode,71).unwrap();}
             else {head.advance(&frame,&context,&mut episode,71,round).unwrap();}
@@ -215,7 +217,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
         chosen_c.iter().map(|(_,candidate)|candidate.value).collect::<Vec<_>>());
     let supplied=supplied_span_coordinates(&context,&[]).unwrap();
     let mut empty=head.initial_state(&plan,0);empty.document_keys=vec![vec![419]];
-    let frame=head.round(&plan,&slots,&cache,&context,&domains,&empty,Some(&supplied)).unwrap();
+    let frame=head.round(&plan,&slots,&cache,&context,&relations,&domains,&empty,Some(&supplied)).unwrap();
     empty.round=TRIPLET_ROUNDS-1;
     let (feedback,_)=head.finish(&frame,&context,&cache,&mut empty,71).unwrap();
     assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS,"the final round still gathers fresh proposals");
@@ -233,11 +235,11 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();device.seed(113);
     let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-        .with_graph_hidden(4).with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(&device);
-    // Begin with a confidently wrong predicate. The real gold-event loss must
-    // update the head even though its own chosen tuples miss the gold label.
-    head.relation_head.weight=Param::from_tensor(Tensor::zeros([4,3],&device));
-    head.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([-80.0,80.0,-80.0],&device)));
+        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(&device);
+    // Gold is used only in the real raw-document event loss, never feedback.
+    head.relation_head.weight=Param::from_tensor(Tensor::from_floats(
+        [[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0],[0.0,0.0,0.0,1.0]],&device));
+    let relations=Tensor::<2>::from_floats([[0.1,-0.2,0.3,0.1],[0.4,0.2,-0.1,0.2],[-0.2,0.1,0.3,-0.4]],&device);
     let text="李 🙂 C";let raw=text.as_bytes().to_vec();let snapshot=sha256(&raw);
     let source_text=SourceText::new(text);
     let offsets=[(0,3),(4,8),(9,10)];
@@ -254,22 +256,23 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_gpu(){
     // used only in the loss, never as a recurrent input or supplied inventory.
     let gold=JointGoldEvents::from_host(vec![0],vec![2,0,0,1,1],vec![0],vec![true;5],1,&device);
     let bytes=vec![vec![[0,3,0,4]]];
-    let frame=head.round(&plan,&slots,&cache,&context,&domains,&episode,None).unwrap();
+    let frame=head.round(&plan,&slots,&cache,&context,&relations,&domains,&episode,None).unwrap();
     let loss=frame.document_raw_event_nll(&gold,&bytes).sum();
     let measured=loss.clone().inner().to_data().try_to_vec::<f32>().unwrap()[0];
     assert!(measured.is_finite()&&measured>0.0);
-    let before=head.relation_head.bias.as_ref().unwrap().val().inner().to_data();
+    let before=head.relation_head.weight.val().inner().to_data();
     let gradients=GradientsParams::from_grads(loss.backward(),&head);
-    let bias_gradient=gradients.get::<1>(head.relation_head.bias.as_ref().unwrap().id).unwrap();
-    assert!(bias_gradient.to_data().try_to_vec::<f32>().unwrap().iter().all(|value|value.is_finite()));
-    assert!(bias_gradient.to_data().try_to_vec::<f32>().unwrap().iter().any(|value|value.abs()>1e-6));
+    let weight_gradient=gradients.get::<2>(head.relation_head.weight.id).unwrap();
+    assert!(weight_gradient.to_data().try_to_vec::<f32>().unwrap().iter().all(|value|value.is_finite()));
+    assert!(weight_gradient.to_data().try_to_vec::<f32>().unwrap().iter().any(|value|value.abs()>1e-6));
     let mut optimizer=SgdConfig::new().init();
     head=optimizer.step(1e-3,head,gradients);
-    assert_ne!(head.relation_head.bias.as_ref().unwrap().val().inner().to_data(),before,
+    assert_ne!(head.relation_head.weight.val().inner().to_data(),before,
         "a real raw-document backward and SGD step must change a current head parameter");
     drop(frame);drop(cache);drop(context);
 
     let inference=head.valid();let plain=dre_core::gpu_device();let features=features.inner();
+    let relations=relations.inner();
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[3],3),&plain);
     let slots=plan.tensors(&plain);
     let context=SourcePointerContext::new(&plan,features.clone(),&documents,inference.pointer_head.none.val()).unwrap();
@@ -281,7 +284,7 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_gpu(){
     let mut episode=inference.initial_state(&plan,0);episode.document_keys=vec![vec![1019]];
     let mut terminal=None;
     for round in 0..TRIPLET_ROUNDS {
-        let frame=inference.round(&plan,&slots,&cache,&context,&domains,&episode,Some(&supplied)).unwrap();
+        let frame=inference.round(&plan,&slots,&cache,&context,&relations,&domains,&episode,Some(&supplied)).unwrap();
         let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
             let (feedback,scores)=inference.finish(&frame,&context,&cache,&mut episode,29).unwrap();
             (feedback,Some(scores))
@@ -353,10 +356,13 @@ fn terminal_duplicate_features_share_exact_order_and_detached_relation_contract_
     let source=Tensor::<3>::from_data(TensorData::new(vec![1.0f32,2.0,3.0,4.0,5.0,6.0],[1,3,2]),&device).require_grad();
     let hidden=Tensor::<3>::from_data(TensorData::new(vec![7.0f32,8.0],[1,1,2]),&device).require_grad();
     let relation=Tensor::<2>::from_floats([[0.2,0.3,0.5]],&device).require_grad();
-    let base=terminal_duplicate_base(source.clone(),hidden.clone(),&[(0,0,[0,1,1,2])],relation.clone());
-    assert_eq!(base.clone().inner().to_data().try_to_vec::<f32>().unwrap(),vec![7.0,8.0,2.0,3.0,4.0,5.0,0.2,0.3,0.5]);
+    let definitions=Tensor::<2>::from_floats([[1.0,0.0],[0.0,1.0],[2.0,3.0]],&device).require_grad();
+    let base=terminal_duplicate_base(source.clone(),hidden.clone(),&[(0,0,[0,1,1,2])],relation.clone(),definitions.clone());
+    let values=base.clone().inner().to_data().try_to_vec::<f32>().unwrap();
+    for (actual,expected) in values.iter().zip([7.0,8.0,2.0,3.0,4.0,5.0,1.2,1.8]){assert!((actual-expected).abs()<1e-6);}
     let gradients=base.sum().backward();
     assert!(relation.grad(&gradients).is_none(),"duplicate supervision must not train the circuit relation marginal");
+    assert!(definitions.grad(&gradients).unwrap().to_data().try_to_vec::<f32>().unwrap().iter().any(|&value|value!=0.0));
     assert!(source.grad(&gradients).unwrap().to_data().try_to_vec::<f32>().unwrap().iter().any(|&value|value!=0.0));
     assert!(hidden.grad(&gradients).unwrap().to_data().try_to_vec::<f32>().unwrap().iter().all(|&value|value==1.0));
 }
@@ -610,3 +616,144 @@ fn terminal_lazy_link_selection_matches_complete_pair_oracle_gpu(){
     }
 }
 
+
+fn supplied_ontology(definitions:Vec<crate::ontology::RelationDefinition>)->crate::config::OntologyConfig {
+    crate::config::OntologyConfig::new(definitions.iter().map(|definition|definition.id.clone()).collect(),"NO_RELATION".into(),definitions)
+}
+
+#[test]
+fn supplied_ontology_rejects_identity_collisions_and_invalid_definitions_cpu(){
+    use crate::ontology::{RelationDefinition,empty_definition};
+    let config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(),"0".repeat(64),32),
+        crate::config::OntologyConfig::synthetic());
+    let unseen=RelationDefinition::new("user:advises".into(),"Advises".into(),"The subject gives advice to the object.".into());
+    let ontology=supplied_ontology(vec![empty_definition(),unseen.clone()]);
+    let prepared=PreparedExtractionOntology::supplied(&config,&ontology).unwrap();
+    assert_eq!(prepared.labels,vec!["NO_RELATION","user:advises"]);
+    assert_eq!(prepared.allowed,vec![0,1]);
+    let duplicate=supplied_ontology(vec![empty_definition(),unseen.clone(),unseen.clone()]);
+    assert!(PreparedExtractionOntology::supplied(&config,&duplicate).err().unwrap().to_string().contains("duplicate"));
+    let mut invalid=ontology.clone();invalid.relations[1].description=" ".into();
+    assert!(PreparedExtractionOntology::supplied(&config,&invalid).is_err());
+    let missing_empty=supplied_ontology(vec![unseen.clone()]);
+    assert!(PreparedExtractionOntology::supplied(&config,&missing_empty).is_err());
+    let mut mismatched=ontology.clone();mismatched.labels.swap(0,1);
+    assert!(PreparedExtractionOntology::supplied(&config,&mismatched).is_err());
+    let mut collision=unseen;collision.id=config.ontology.labels[1].clone();
+    let collision=supplied_ontology(vec![empty_definition(),collision]);
+    assert!(PreparedExtractionOntology::supplied(&config,&collision).err().unwrap().to_string().contains("collides"));
+    let reordered=supplied_ontology(vec![ontology.relations[1].clone(),empty_definition()]);
+    let prepared=PreparedExtractionOntology::supplied(&config,&reordered).unwrap();
+    assert_eq!(prepared.no_relation,1,"EMPTY is an explicit inventory identity, not a fixed learned row");
+}
+
+#[test]
+fn native_preparation_preserves_aliases_and_scopes_constraints_cpu(){
+    use crate::ontology::{RelationDefinition,empty_definition};
+    use crate::schema_domain::OutputSchemaConfig;
+    let ontology=supplied_ontology(vec![empty_definition(),
+        RelationDefinition::new("canonical:shared".into(),"Shared property".into(),"A directed shared property.".into())]);
+    let mut config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(),"0".repeat(64),32),ontology);
+    config.output_schemas=["first","second"].into_iter().map(|schema|{
+        let alias=format!("{schema}:native");
+        OutputSchemaConfig::new(schema.into(),vec!["NO_RELATION".into(),alias.clone()],
+            BTreeMap::from([("NO_RELATION".into(),"NO_RELATION".into()),(alias,"canonical:shared".into())]))
+    }).collect();
+    config.default_output_schema=None;
+    config.guidance.constraint_specs=vec![dre_relations::factor_constraints::OntologyConstraints::from_json(r#"{
+        "version":1,"namespace":"first","rules":[{"id":"first-only","hard":true,"source":"fixture","exceptions":[],
+        "kind":"cardinality","label":"first:native","anchor":"subject","maximum":1}]}"#).unwrap()];
+    crate::schema_domain::validate_schemas(&config).unwrap();
+    let first=PreparedExtractionOntology::native(&config,"first").unwrap();
+    let second=PreparedExtractionOntology::native(&config,"second").unwrap();
+    assert_eq!(first.definitions,second.definitions,"native aliases share exactly one semantic definition");
+    assert_eq!(first.labels[1],"first:native");assert_eq!(second.labels[1],"second:native");
+    use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance};
+    let entities=(0..3).map(|i|EntityFacts{id:i.to_string(),canonical_id:None,types:Vec::new(),
+        provenance:TypeProvenance::Unknown,types_complete:false}).collect::<Vec<_>>();
+    let slots=[ConstraintSlot{subject:0,object:1},ConstraintSlot{subject:0,object:2}];
+    assert!(!first.solver.validate_assignments(&slots,&entities,&[0,1,2],&[1,1]).unwrap());
+    assert!(second.solver.validate_assignments(&slots,&entities,&[0,1,2],&[1,1]).unwrap(),
+        "canonical identity sharing must not leak a native source's constraints");
+    assert!(PreparedExtractionOntology::native(&config,"unrecognized").is_err());
+    config.output_schemas[0].label_mapping.remove("first:native");
+    assert!(PreparedExtractionOntology::native(&config,"first").is_err());
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Real shared-encoder dynamic ontology extraction; requires DRE_TEST_GPU=1"]
+fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
+    use crate::ontology::{RelationDefinition,empty_definition};
+    use dre_encoder::{Encoder,EncoderConfig,FactorizedEmbeddingConfig,Backbone15,BackboneStage,StageOperator};
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    const H:usize=64;
+    let device=dre_core::gpu_device();device.seed(871);
+    let (tokenizer,_)=SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("fixture.model".into(),
+        tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
+    let base=EncoderConfig::new();
+    let encoder=Encoder{embedding:FactorizedEmbeddingConfig::new().with_vocab_size(tokenizer.vocab_size())
+        .with_embedding_dim(H).with_d_model(H).init(&device),stream_init:base.stream_init.with_d_model(H).init(&device),
+        backbone:Backbone15{stages:(0..15).map(|_|BackboneStage{
+            ohc:base.backbone.ohc.clone().with_d_model(H).init(&device),
+            operator:StageOperator::SwiGlu(base.backbone.swiglu.clone().with_d_model(H).with_d_ff(2*H).init(&device))}).collect(),
+            early_readout:base.backbone.readout.clone().with_d_model(H).init(&device),
+            final_readout:base.backbone.readout.clone().with_d_model(H).init(&device),
+            relay_init:base.backbone.relay_init.clone().with_d_model(H).init(&device)},max_tokens:4096};
+    let model=RelationExtractor{encoder,denoiser:TripletDenoiserConfig::new().with_hidden(H).with_heads(1).with_head_dim(H)
+        .with_graph_hidden(2*H).with_circuit_states(2).with_slot_chunk(2).init(&device),
+        mention_head:dre_relations::span_prior::SpanPriorConfig::new(2).with_source_hidden(H).with_scorer_width(2*H)
+            .with_width_embedding(3).with_heads(1).with_head_dim(H).with_feedforward_hidden(2*H).with_span_chunk(3).init(&device),
+        duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(H,&device),
+        same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(H).init(&device)};
+    let mut extractor=Extractor::new(config,model,tokenizer,device.clone()).unwrap();
+    extractor.capture_diagnostics=true;
+    let before=extractor.model.parameter_inventory().total;
+    let advises=RelationDefinition::new("user:advises".into(),"Advises".into(),"The subject gives advice to the object.".into());
+    let owns=RelationDefinition::new("user:owns".into(),"Owns".into(),"The subject owns the object.".into());
+    let visits=RelationDefinition::new("user:visits".into(),"Visits".into(),"The subject visits the object.".into());
+    let small=supplied_ontology(vec![empty_definition(),advises.clone()]);
+    let large=supplied_ontology(vec![owns,empty_definition(),advises.clone(),visits]);
+    let permutation=[2usize,3,1,0];
+    let permuted=supplied_ontology(permutation.iter().map(|&index|large.relations[index].clone()).collect());
+    let encode=|definitions:&[RelationDefinition]|extractor.model.encode_relations(&extractor.tokenizer,definitions,&device)
+        .unwrap().to_data().try_to_vec_as::<f32>().unwrap();
+    let a=encode(&small.relations);let b=encode(&large.relations);let c=encode(&permuted.relations);
+    for (x,y) in a[..H].iter().zip(&b[H..2*H]).chain(a[H..2*H].iter().zip(&b[2*H..3*H])){assert!((x-y).abs()<1e-4);}
+    for (current,&original) in permutation.iter().enumerate(){
+        for (x,y) in c[H*current..H*current+H].iter().zip(&b[H*original..H*original+H]){assert!((x-y).abs()<1e-4);}
+    }
+    let mut alias=advises;alias.id="different-namespace:same-semantics".into();
+    for (x,y) in encode(&[alias]).iter().zip(&a[H..2*H]){assert!((x-y).abs()<1e-4,"IDs must not enter semantic text");}
+    let raw=b"A B";
+    let entities=[EntityMentions{id:"a".into(),mentions:vec![SpanInput{start_byte:0,end_byte:1}]},
+        EntityMentions{id:"b".into(),mentions:vec![SpanInput{start_byte:2,end_byte:3}]}];
+    let source=SourceText::from_bytes(raw).unwrap();
+    let mut retained_positive=0;
+    for ontology in [&small,&large,&permuted] {
+        let result=extractor.extract_mode_with_ontology("dynamic",raw,Some(&entities),ExtractionMode::ProvidedEntities,ontology).unwrap();
+        assert_eq!(result.step_checks.len(),TRIPLET_ROUNDS);
+        assert!(result.step_checks.iter().all(|check|check.source_unchanged&&check.input_ids_unchanged));
+        assert_eq!(result.refinement.rounds.len(),TRIPLET_ROUNDS);
+        for round in &result.refinement.rounds {
+            assert_eq!(round.total_draws,result.refinement.slots*dre_relations::triplet_head::TRIPLET_DRAWS as u64);
+        }
+        for slot in &result.slots {
+            assert_eq!(slot.distribution.len(),ontology.relations.len());
+            assert!(ontology.labels.contains(&slot.predicate_id));
+            assert!(slot.candidate_score.is_finite()&&slot.fact_probability.is_finite());
+        }
+        let retained=&result.diagnostics.as_ref().unwrap().retained_candidates;
+        retained_positive+=retained.facts.len();
+        assert!(retained.facts.iter().all(|fact|fact.relation<ontology.labels.len()&&fact.relation!=ontology.no_relation_index().unwrap()
+            &&fact.score.is_finite()));
+        assert!(retained.empty_scores.iter().all(|score|score.is_finite()));
+        verify_grounding(&result.output,&source).unwrap();
+    }
+    assert!(retained_positive>0,"exercise complete positive tuples and final scorer, not only EMPTY");
+    let native=extractor.extract("native",raw,&entities).unwrap();
+    assert_eq!(native.step_checks.len(),TRIPLET_ROUNDS);
+    assert!(native.slots.iter().all(|slot|extractor.config.ontology.labels.contains(&slot.predicate_id)));
+    assert_eq!(extractor.model.parameter_inventory().total,before,"no relation-count-dependent learned rows or reload");
+}

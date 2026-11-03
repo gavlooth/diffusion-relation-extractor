@@ -4,6 +4,8 @@
 //! All retained complete proposals and EMPTY compete using the shared scorer;
 //! source/schema/ontology constraints project only the final sampled inventory.
 //! Public scores remain raw circuit event probabilities, not calibrated correctness.
+//! Native schemas and supplied per-call ontologies encode relation names and definitions
+//! with the source encoder once; all rounds and terminal consumers share those vectors.
 use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
 use burn::prelude::*;
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
@@ -132,21 +134,66 @@ struct DuplicateCache {
 /// Shared source-grounded duplicate features for current training and inference.
 /// Token bounds are inclusive; rows are (physical row, logical query, four tokens).
 /// The exact weighted circuit relation marginal is detached input metadata.
-/// Feature construction preserves source/hidden attachment; detector callers
+/// Feature construction preserves source/hidden/definition attachment; detector callers
 /// detach the completed base so duplicate BCE trains only the detector.
 pub(crate) fn terminal_duplicate_base(source:Tensor<3>,hidden:Tensor<3>,rows:&[(usize,usize,[usize;4])],
-    relation_probabilities:Tensor<2>)->Tensor<2> {
-    let h=source.dims()[2];let r=relation_probabilities.dims()[1];let device=source.device();
-    assert_eq!(relation_probabilities.dims()[0],rows.len());
-    let relation_probabilities=relation_probabilities.detach();
-    if rows.is_empty(){return Tensor::zeros([0,3*h+r],&device);}
+    relation_probabilities:Tensor<2>,relations:Tensor<2>)->Tensor<2> {
+    let h=source.dims()[2];let device=source.device();
+    assert_eq!(relation_probabilities.dims(),[rows.len(),relations.dims()[0]]);
+    assert_eq!(relations.dims()[1],h);
+    if rows.is_empty(){return Tensor::zeros([0,4*h],&device);}
+    let semantic_relation=relation_probabilities.detach().matmul(relations);
     let mut features=Vec::with_capacity(rows.len());
     for (index,&(row,query,tokens)) in rows.iter().enumerate() {
         let pool=|start,end|source.clone().slice([row..row+1,start..end+1]).mean_dim(1).reshape([1,h]);
         features.push(Tensor::cat(vec![hidden.clone().slice([row..row+1,query..query+1]).reshape([1,h]),
-            pool(tokens[0],tokens[1]),pool(tokens[2],tokens[3]),relation_probabilities.clone().slice([index..index+1])],1));
+            pool(tokens[0],tokens[1]),pool(tokens[2],tokens[3]),semantic_relation.clone().slice([index..index+1])],1));
     }
     Tensor::cat(features,0)
+}
+
+/// One validated, current-call inventory shared by native schemas and supplied definitions.
+/// Indices are transient positions, never learned classifier rows.
+struct PreparedExtractionOntology<'a> {
+    definitions:&'a [crate::ontology::RelationDefinition],
+    labels:Vec<String>,
+    allowed:Vec<usize>,
+    no_relation:usize,
+    identity:String,
+    solver:dre_relations::factor_constraints::ConstraintSolver,
+}
+impl<'a> PreparedExtractionOntology<'a> {
+    fn native(config:&'a RelationExtractorConfig,schema:&str)->Result<Self,ExtractError> {
+        config.ontology.validate_definitions().map_err(ExtractError::Output)?;
+        let domain=crate::schema_domain::schema_domain(config,Some(schema)).map_err(ExtractError::Output)?;
+        let mut labels=config.ontology.labels.clone();
+        for &index in domain.labels() {
+            labels[index]=crate::schema_domain::native_label(config,schema,index).map_err(ExtractError::Output)?.to_owned();
+        }
+        Ok(Self{definitions:&config.ontology.relations,labels,allowed:domain.labels().to_vec(),
+            no_relation:config.no_relation_label(),identity:schema.to_owned(),
+            solver:crate::guidance::PreparedOntology::for_schema(config,schema).map_err(ExtractError::Output)?.solver})
+    }
+    fn supplied(config:&RelationExtractorConfig,ontology:&'a crate::config::OntologyConfig)->Result<Self,ExtractError> {
+        crate::ontology::validate_definitions(&ontology.relations,&ontology.no_relation).map_err(ExtractError::Output)?;
+        let labels=ontology.relations.iter().map(|definition|definition.id.clone()).collect::<Vec<_>>();
+        if labels!=ontology.labels{return Err(ExtractError::Output("ontology labels must match relation definition IDs in order".into()));}
+        for definition in &ontology.relations {
+            let canonical=config.output_schemas.iter().find_map(|schema|schema.label_mapping.get(&definition.id))
+                .unwrap_or(&definition.id);
+            if let Some(known)=config.ontology.relations.iter().find(|known|known.id==*canonical) {
+                if known.name!=definition.name||known.description!=definition.description {
+                    return Err(ExtractError::Output(format!("supplied relation {} collides with a configured definition",definition.id)));
+                }
+            }
+        }
+        let no_relation=ontology.no_relation_index().ok_or_else(||ExtractError::Output("supplied ontology requires its explicit EMPTY entry".into()))?;
+        let identity=format!("supplied:{}",dre_text::source::sha256_hex(&sha256(
+            &serde_json::to_vec(ontology).map_err(|error|ExtractError::Output(error.to_string()))?)));
+        // Native source rules are not inferred from arbitrary caller-chosen IDs.
+        let solver=dre_relations::factor_constraints::OntologyConstraints::compile_many(&[],&labels,no_relation).map_err(ExtractError::Output)?;
+        Ok(Self{definitions:&ontology.relations,allowed:(0..labels.len()).collect(),labels,no_relation,identity,solver})
+    }
 }
 
 impl Extractor {
@@ -156,6 +203,8 @@ impl Extractor {
         extractor.manifest=Some(bundle.manifest);Ok(extractor)
     }
     pub fn new(config:RelationExtractorConfig,model:RelationExtractor,tokenizer:SentencePieceTokenizer,device:Device)->Result<Self,ExtractError>{
+        config.ontology.validate_definitions().map_err(ExtractError::Output)?;
+        crate::schema_domain::validate_schemas(&config).map_err(ExtractError::Output)?;
         let ontology=config.ontology.ontology().map_err(|e|ExtractError::Output(e.to_string()))?;
         Ok(Self{config,model:model.valid(),tokenizer,ontology,manifest:None,entity_facts:None,
             capture_diagnostics:false,record_round_readouts:false,output_schema:None,device})
@@ -173,6 +222,19 @@ impl Extractor {
     }
     pub fn extract_mode_with_schema(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
         facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,output_schema:&str)->Result<Extraction,ExtractError>{
+        let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;
+        self.extract_prepared(id,raw,provided,mode,facts,&ontology)
+    }
+    /// Extract with a supplied text ontology using the already-loaded model weights.
+    /// The ontology includes one explicit EMPTY definition named by `no_relation`.
+    /// Positive output IDs are exactly the supplied definition IDs.
+    pub fn extract_mode_with_ontology(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
+        ontology:&crate::config::OntologyConfig)->Result<Extraction,ExtractError>{
+        let ontology=PreparedExtractionOntology::supplied(&self.config,ontology)?;
+        self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology)
+    }
+    fn extract_prepared(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
+        facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,ontology:&PreparedExtractionOntology<'_>)->Result<Extraction,ExtractError>{
         if (mode==ExtractionMode::ProvidedEntities)!=provided.is_some(){return Err(ExtractError::Entity("provided mode requires mentions; proposed mode accepts source only".into()));}
         if facts.is_some()&&provided.is_none(){return Err(ExtractError::Entity("entity facts require provided entities".into()));}
         let source=SourceText::from_bytes(raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
@@ -185,6 +247,7 @@ impl Extractor {
         let input_ids=Tensor::<2,Int>::from_data(TensorData::new(frozen_ids.iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),&self.device);
         let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
         let encoded=self.model.encode(&input_ids,&layout);
+        let relations=self.model.encode_relations(&self.tokenizer,ontology.definitions,&self.device).map_err(ExtractError::Output)?;
         let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
         let q=TripletDenoiserConfig::query_count(t);
         let plan=SlotPlan::queries(&layout.host,&[vec![q]]).map_err(|e|ExtractError::Output(e.to_string()))?;
@@ -193,20 +256,20 @@ impl Extractor {
         let docs=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:source.as_str(),token_offsets:&offsets}];
         let context=SourcePointerContext::new(&plan,encoded.h_final.clone(),&docs,self.model.denoiser.pointer_head.none.val()).map_err(ExtractError::Output)?;
         let supplied=provided.map(|entities|supplied_span_coordinates(&context,entities)).transpose()?;
-        let schema=crate::schema_domain::schema_domain(&self.config,Some(output_schema)).map_err(ExtractError::Output)?;
-        let domains=crate::schema_domain::relation_domains(&self.config,&plan,&[(0,0,schema.id())],&self.device).map_err(ExtractError::Output)?;
+        let domains=dre_relations::joint_circuit::RelationDomains::new(&plan,&[(0,0,ontology.allowed.clone())],
+            ontology.labels.len(),ontology.no_relation,&self.device).map_err(ExtractError::Output)?;
         let mut cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
         cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
         cache.span_prior=Some((self.model.mention_head.clone(),prior.cache));
-        let mut episode=self.model.denoiser.initial_state(&plan,self.config.no_relation_label());
-        let mut identity=id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(schema.id().as_bytes());
+        let mut episode=self.model.denoiser.initial_state(&plan,ontology.no_relation);
+        let mut identity=id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);let document_key=u64::from_le_bytes(identity[..8].try_into().expect("eight hash bytes"));
         episode.document_keys=vec![vec![document_key]];
         let mut step_checks=Vec::with_capacity(TRIPLET_ROUNDS);let mut readouts=Vec::new();
         let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
         let mut terminal=None;
         for round in 0..TRIPLET_ROUNDS {
-            let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
+            let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,&relations,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
             let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
                 let (feedback,scores)=self.model.denoiser.finish(&frame,&context,&cache,&mut episode,self.config.train.sampling_seed)
                     .map_err(ExtractError::Output)?;
@@ -232,7 +295,7 @@ impl Extractor {
         refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=marginal_clamps;
         // The sole candidate inventory readback occurs after all ten GPU rounds.
         let records=episode.pool.materialize_scored(&scores).map_err(ExtractError::Output)?;
-        let labels=&self.config.ontology.labels;let r=labels.len();let mut empty=vec![f32::NAN;q];
+        let labels=&ontology.labels;let r=labels.len();let mut empty=vec![f32::NAN;q];
         let distributions=relation.chunks_exact(r).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
         drop(relation);
         let decisions=records.iter().filter_map(|&(query,candidate,score)|match candidate.value {
@@ -242,10 +305,10 @@ impl Extractor {
                 probability:None,score,tokens:candidate.tokens,
                 distribution:distributions[query].clone(),evidence:Vec::new(),byte_offsets:candidate.byte_offsets})),
         }).collect();
-        let pool=terminal::inventory(&source,decisions,labels,schema.labels(),self.config.no_relation_label());
+        let pool=terminal::inventory(&source,decisions,labels,&ontology.allowed,ontology.no_relation);
         let mut link_cache=EntityLinkCache::default();
         let mut duplicate_cache=DuplicateCache::default();
-        let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&pool,&empty,provided,facts,
+        let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&pool,&empty,provided,facts,&ontology.solver,
             &mut link_cache,&mut duplicate_cache)?;
         let mut decisions=Vec::with_capacity(q);
         let mut chosen=vec![None;q];
@@ -267,7 +330,7 @@ impl Extractor {
             fact.probability=chosen[fact.query].and_then(|candidate|candidate.probability).map(|probability|probability as f32);
         }}
         if self.record_round_readouts {readouts.push(round_readout(TRIPLET_ROUNDS,&chosen,labels));}
-        let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&chosen,self.config.no_relation_label());
+        let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&chosen,ontology.no_relation);
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         for decision in &mut decisions {if let FinalDecision::Fact(fact)=decision {let query=fact.query;
@@ -275,7 +338,7 @@ impl Extractor {
                 fact.evidence=ByteSpan::new(offsets[starts[query] as usize].0,offsets[ends[query] as usize].1).ok().into_iter().collect();
             }
         }}
-        let inventory=terminal::inventory(&source,decisions,labels,schema.labels(),self.config.no_relation_label());
+        let inventory=terminal::inventory(&source,decisions,labels,&ontology.allowed,ontology.no_relation);
         let (groups,same_entity_links)=Self::link_final(&inventory.mentions,provided,&link_cache,self.capture_diagnostics)?;
         let selected_indices=inventory.facts.iter().map(|fact|selection.chosen[fact.query].expect("selected final fact")).collect::<Vec<_>>();
         let selected_facts=inventory.facts.iter().collect::<Vec<_>>();
@@ -286,7 +349,7 @@ impl Extractor {
         let (mut output,reports)=terminal::output(id,&source,labels,&inventory,&groups,&representatives,&emitted,&repaired,provided)?;
         let fallback=selection.components.iter().any(|component|component.status!=dre_relations::factor_constraints::ComponentStatus::Exact);
         let constraint_report=dre_relations::factor_constraints::ConstraintReport{
-            namespace:self.config.guidance.constraint_specs.iter().map(|spec|spec.namespace.as_str()).collect::<Vec<_>>().join("+"),
+            namespace:ontology.identity.clone(),
             fallback,components:selection.components};
         output.constraints=crate::guidance::output_constraints(&[crate::guidance::DocumentConstraintReport{row:0,document:0,report:constraint_report}]);
         let mut diagnostics=inventory.diagnostics;
@@ -449,8 +512,8 @@ impl Extractor {
         if !unseen.is_empty(){
             let rows=unseen.iter().map(|&i|{let fact=&inventory.facts[i];(0,fact.query,fact.tokens)}).collect::<Vec<_>>();
             let relation=Tensor::<2>::from_data(TensorData::new(unseen.iter().flat_map(|&i|inventory.facts[i].distribution.iter().copied()).collect::<Vec<_>>(),
-                [unseen.len(),self.config.ontology.labels.len()]),&self.device);
-            let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation).detach();
+                [unseen.len(),frame.relations.dims()[0]]),&self.device);
+            let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation,frame.relations.clone()).detach();
             let bank=cache.banks.len();
             cache.banks.push(self.model.duplicate_fact_detector.prepare(base));
             for (row,&global) in unseen.iter().enumerate(){cache.rows.insert(global,(bank,row));}
@@ -495,9 +558,9 @@ impl Extractor {
     fn project_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,frame:&TripletRound,
         inventory:&Inventory,empty:&[f32],provided:Option<&[EntityMentions]>,
         supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,
+        solver:&dre_relations::factor_constraints::ConstraintSolver,
         link_cache:&mut EntityLinkCache,duplicate_cache:&mut DuplicateCache)->Result<(selection::Selection,Vec<bool>),ExtractError>{
         use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits};
-        let solver=crate::guidance::PreparedOntology::new(&self.config).map_err(ExtractError::Output)?.solver;
         let unknown=|id:String|EntityFacts{id,canonical_id:None,types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false};
         let supplied_spans:BTreeMap<_,_>=provided.into_iter().flatten().enumerate().flat_map(|(i,entity)|
             entity.mentions.iter().map(move |span|((span.start_byte,span.end_byte),i))).collect();

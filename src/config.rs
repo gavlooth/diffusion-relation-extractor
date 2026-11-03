@@ -6,13 +6,13 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-pub const TRIPLET_MODEL:&str="multilingual_whole_triplet_diffusion_z16_v1";
-pub const LEARNED_OUTPUT_POLICY:&str="whole_triplet_ten_round_gpu_pool_final_scorer_v4";
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_triplet_diffusion_z16_v2";
+pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_ten_round_gpu_pool_final_scorer_v5";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 pub const JOINT_WEIGHTING_POLICY:&str="document_joint_all_rounds_final_relative_scorer_v3";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_round_logical_slot_sample_channel_v1";
-pub const CANDIDATE_SELECTION_POLICY:&str="gpu_retained_tuple_pool_final_mlp_v3";
+pub const CANDIDATE_SELECTION_POLICY:&str="gpu_retained_tuple_pool_semantic_relation_final_mlp_v4";
 pub const FEEDBACK_POLICY:&str="circuit_signed_field_evidence_only_v3";
 /// Fixed execution policy, not a runtime window-size option.
 pub const LOCAL_ATTENTION_POLICY:&str="all_local_attention_fixed_radius24_v1";
@@ -27,10 +27,30 @@ pub struct TextConfig {
 #[derive(Config,Debug)]
 pub struct OntologyConfig {
     pub labels:Vec<String>,pub no_relation:String,
-    #[config(default = "\"synthetic-v1\".to_string()")]pub version:String,
+    pub relations:Vec<crate::ontology::RelationDefinition>,
+    #[config(default = "\"semantic-definitions-v1\".to_string()")]pub version:String,
 }
 impl OntologyConfig {
-    pub fn synthetic()->Self {Self::new(SYNTHETIC_LABELS.iter().map(|s|s.to_string()).collect(),NO_RELATION.to_string())}
+    pub fn synthetic()->Self {
+        use crate::ontology::{RelationDefinition,empty_definition};
+        let relations=vec![empty_definition(),
+            RelationDefinition::new("FOUNDED".into(),"Founded".into(),"The subject founded or established the object organization.".into()),
+            RelationDefinition::new("BORN_IN".into(),"Born in".into(),"The subject person was born in the object place.".into()),
+            RelationDefinition::new("WORKS_FOR".into(),"Works for".into(),"The subject person works for the object employer.".into()),
+            RelationDefinition::new("LOCATED_IN".into(),"Located in".into(),"The subject is located in the object place.".into())];
+        Self::new(SYNTHETIC_LABELS.iter().map(|s|s.to_string()).collect(),NO_RELATION.to_string(),relations).with_version("semantic-synthetic-v2".into())
+    }
+    pub fn from_native_labels(labels:Vec<String>)->Result<Self,String>{crate::ontology::from_native_labels(labels)}
+    pub fn validate_definitions(&self)->Result<(),String>{
+        crate::ontology::validate_definitions(&self.relations,&self.no_relation)?;
+        if self.labels.len()!=self.relations.len()||self.labels.iter().zip(&self.relations).any(|(id,definition)|id!=&definition.id){
+            return Err("ordered ontology labels and relation definition IDs must match exactly".into());
+        }
+        if self.version==crate::ontology::ONTOLOGY_VERSION {
+            crate::ontology::validate_audited_definitions(&self.relations)?;
+        }
+        Ok(())
+    }
     pub fn ontology(&self)->Result<Ontology,OverlayError>{Ontology::new(self.labels.clone(),Some(&self.no_relation))}
     pub fn no_relation_index(&self)->Option<usize>{self.labels.iter().position(|s|*s==self.no_relation)}
 }
@@ -100,10 +120,9 @@ impl fmt::Display for ConfigError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt:
 impl std::error::Error for ConfigError {}
 impl RelationExtractorConfig {
     pub fn for_tokenizer(text:TextConfig,ontology:OntologyConfig)->Self {
-        let labels=ontology.labels.len();
         let (schemas,default_schema)=crate::schema_domain::schemas_for_ontology(&ontology).expect("ontology has declared source schemas");
         let encoder=EncoderConfig::new().with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(text.vocab_size));
-        Self::new(text,ontology,encoder,TripletDenoiserConfig::new().with_labels(labels),TrainConfig::new())
+        Self::new(text,ontology,encoder,TripletDenoiserConfig::new(),TrainConfig::new())
             .with_output_schemas(schemas).with_default_output_schema(default_schema)
     }
     pub fn no_relation_label(&self)->usize {self.ontology.no_relation_index().expect("validated NO_RELATION")}
@@ -115,10 +134,10 @@ impl RelationExtractorConfig {
     pub(crate) fn from_bundle_value(value:serde_json::Value)->Result<Self,String> {
         if value.get("model").and_then(serde_json::Value::as_str)!=Some(TRIPLET_MODEL)
             ||value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires the final-only scorer/circuit-evidence identity; GPU pool soft-feedback v3 bundles require explicit migrate_triplet_gpu_pool conversion into a new directory; older bundles require their declared migration or tensor import".into());
+            return Err("native loading requires the text-conditioned semantic-relation model identity; fixed-relation final-scorer bundles require migrate_semantic_relations into a new directory".into());
         }
         if value.get("local_attention_radius").and_then(serde_json::Value::as_u64)!=Some(dre_attention::LOCAL_ATTENTION_RADIUS as u64) {
-            return Err("native loading requires explicit fixed radius24 identity; radius128 triplet bundles require migrate_triplet_radius24 into a new directory".into());
+            return Err("native loading requires the explicit fixed radius24 identity".into());
         }
         let config:Self=serde::Deserialize::deserialize(&value).map_err(|e:serde_json::Error|e.to_string())?;
         if serde_json::to_value(&config).map_err(|e|e.to_string())?!=value{return Err("bundle config contains omitted or undeclared fields".into());}
@@ -130,7 +149,7 @@ impl RelationExtractorConfig {
     pub fn validate(&self)->Result<(),ConfigError> {
         self.encoder.validate().map_err(|e|ConfigError::Encoder(e.to_string()))?;
         self.ontology.ontology().map_err(|e|ConfigError::Ontology(e.to_string()))?;
-        if self.denoiser.labels!=self.ontology.labels.len(){return Err(ConfigError::Mismatch{what:"relation labels",expected:self.ontology.labels.len(),found:self.denoiser.labels});}
+        self.ontology.validate_definitions().map_err(ConfigError::Ontology)?;
         if self.denoiser.hidden!=self.encoder.embedding.d_model{return Err(ConfigError::Mismatch{what:"denoiser width",expected:self.encoder.embedding.d_model,found:self.denoiser.hidden});}
         if self.span_prior.source_hidden!=self.denoiser.hidden{return Err(ConfigError::Mismatch{what:"span prior width",expected:self.denoiser.hidden,found:self.span_prior.source_hidden});}
         if self.text.vocab_size!=self.encoder.embedding.vocab_size{return Err(ConfigError::Mismatch{what:"tokenizer vocabulary",expected:self.text.vocab_size,found:self.encoder.embedding.vocab_size});}

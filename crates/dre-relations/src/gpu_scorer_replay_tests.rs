@@ -62,14 +62,13 @@ fn set_matrix(parameter: &mut Param<Tensor<2>>, phase: f32, device: &Device) {
 fn model(device: &Device) -> OracleModel {
     device.seed(6193);
     let mut head = TripletDenoiserConfig::new().with_hidden(H).with_heads(1).with_head_dim(H)
-        .with_graph_hidden(4).with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(device);
+        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device);
     let mut span = SpanPriorConfig::new(MAX_WIDTH).with_source_hidden(H).with_scorer_width(5)
         .with_width_embedding(WIDTH_EMBEDDING).with_heads(1).with_head_dim(H)
         .with_feedforward_hidden(6).with_span_chunk(3).init(device);
     set_matrix(&mut head.span_input.weight, 0.2, device);
     set_matrix(&mut head.tuple_input.weight, 0.7, device);
     set_matrix(&mut head.scoring_output.weight, 1.1, device);
-    set_matrix(&mut head.relation_labels, 1.7, device);
     set_matrix(&mut span.width_embedding.weight, 0.5, device);
     set_matrix(&mut span.first.weight, 0.9, device);
     set_matrix(&mut span.second.weight, 1.3, device);
@@ -142,7 +141,7 @@ fn ordinary_sp2(span: &SpanPrior, source: &Tensor<3>, start: usize, end: usize) 
 }
 
 fn ordinary(model: &OracleModel, context: &SourcePointerContext, h2: &Tensor<3>,
-    hidden: &Tensor<3>, documents: &Tensor<2>, geometry: &Tensor<2>, logp: &Tensor<1>,
+    hidden: &Tensor<3>, relations: &Tensor<2>, documents: &Tensor<2>, geometry: &Tensor<2>, logp: &Tensor<1>,
     use_sp2: bool) -> Tensor<1> {
     let device = hidden.device();
     let geometry = geometry.clone().detach();
@@ -177,7 +176,7 @@ fn ordinary(model: &OracleModel, context: &SourcePointerContext, h2: &Tensor<3>,
                 Tensor::ones([1, 1], &device)], 1);
             spans.push(silu(model.head.span_input.forward(Tensor::cat(vec![first, last, interior, span_geometry], 1))));
         }
-        let relation = model.head.relation_labels.val().slice([relation..relation + 1]);
+        let relation = relations.clone().slice([relation..relation + 1]);
         let slot = hidden.clone().slice([0..1, owner..owner + 1]).reshape([1, H]);
         let document = documents.clone().slice([address[2] as usize..address[2] as usize + 1]);
         let feature = silu(model.head.tuple_input.forward(Tensor::cat(vec![spans.remove(0), relation,
@@ -203,6 +202,7 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
     let h2 = matrix(TOKENS, H, 0.6, device).unsqueeze_dim::<3>(0).detach().require_grad();
     let hidden = matrix(OWNERS, H, 0.9, device).unsqueeze_dim::<3>(0).detach().require_grad();
     let documents = matrix(1, H, 1.4, device);
+    let relations = matrix(5, H, 1.7, device);
     let layout = BatchLayout::new(DocumentLayout::one_document_per_row(&[TOKENS], TOKENS), device);
     let plan = SlotPlan::queries(&layout.host, &[vec![OWNERS]]).unwrap();
     let offsets = [(0, 2), (2, 4), (4, 6), (6, 8), (8, 10)];
@@ -214,7 +214,7 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
     if use_sp2 { cache.span_prior = Some((model.span.clone(), SpanPriorCache::from_source(h2.clone(), &layout))); }
     let (addresses, geometry, logp, valid) = metadata(device);
     let scores = if replay {
-        let scorer = GpuScorerReplay::new(&model.head, &cache, &context, &hidden, 0);
+        let scorer = GpuScorerReplay::new(&model.head, &cache, &context, &hidden, &relations, 0);
         let spans = scorer.prepare_spans(&addresses, &valid);
         assert!(spans.unique_count < 2 * BASE_RECORDS, "repeated source spans must share their GPU representation");
         assert_eq!(scorer.retained_record_elements(RECORDS), (RECORDS * 9, RECORDS * 10));
@@ -223,7 +223,7 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
         // The independent oracle compares every participating parameter/source
         // adjoint, including rows that share a span across different tiles.
         scorer.evaluate(&spans,0..RECORDS,addresses,geometry.clone(),logp.clone(),valid.clone())
-    } else { ordinary(&model, &context, &h2, &hidden, &documents, &geometry, &logp, use_sp2) };
+    } else { ordinary(&model, &context, &h2, &hidden, &relations, &documents, &geometry, &logp, use_sp2) };
     let observed_scores = values(scores.clone());
     let clean = scores.mask_fill(valid.bool_not(), 0.0);
     let coefficients = Tensor::<1>::from_data(TensorData::new(
@@ -235,6 +235,7 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
         ("H2 source", h2.grad(&gradients).map(values)),
         ("hidden", hidden.grad(&gradients).map(values)),
         ("document", documents.grad(&gradients).map(values)),
+        ("relations", relations.grad(&gradients).map(values)),
         ("geometry", geometry.grad(&gradients).map(values)),
         ("logP", logp.grad(&gradients).map(values)),
     ]);
@@ -273,7 +274,7 @@ fn gpu_scorer_replay_matches_native_autodiff() {
         close("scores", &replay.scores, &native.scores, 3e-5);
         let mut compare = CompareParameters { actual: &replay.gradients, expected: &native.gradients, compared: 0 };
         base.visit(&mut compare);
-        assert!(compare.compared >= if use_sp2 { 18 } else { 7 }, "all scorer parameter families must participate");
+        assert!(compare.compared >= if use_sp2 { 17 } else { 6 }, "all scorer parameter families must participate");
         for (name, expected) in &native.inputs {
             match (&replay.inputs[name], expected) {
                 (Some(actual), Some(expected)) => close(name, actual, expected, 3e-4),
@@ -281,7 +282,7 @@ fn gpu_scorer_replay_matches_native_autodiff() {
                 _ => panic!("replay/native input gradient presence differs for {name}"),
             }
         }
-        for name in ["raw source", "hidden", "document"] {
+        for name in ["raw source", "hidden", "document", "relations"] {
             assert!(replay.inputs[name].as_ref().unwrap().iter().any(|value| value.abs() > 1e-8), "{name} must train");
         }
         assert_eq!(replay.inputs["geometry"], None);

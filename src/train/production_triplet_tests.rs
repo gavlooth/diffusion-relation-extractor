@@ -5,10 +5,14 @@ use dre_relations::triplet::{RawSpan,TripletCandidate,TripletValue};
 use dre_relations::triplet_head::{TripletDenoiser,TripletDenoiserConfig};
 
 fn alternative(tokens:[usize;5],bytes:[usize;4])->RawAlternative{RawAlternative{tokens,bytes}}
+fn relation_vectors(count:usize,hidden:usize,device:&Device)->Tensor<2>{
+    Tensor::from_data(TensorData::new((0..count*hidden).map(|index|
+        ((index+1) as f32*0.37).sin()).collect::<Vec<_>>(),[count,hidden]),device)
+}
 fn fixture(device:&Device,states:usize)->(TripletDenoiser,SlotPlan,BatchLayout,SourcePointerContext){
     device.seed(1507);
     let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-        .with_graph_hidden(4).with_labels(2).with_circuit_states(states).with_slot_chunk(2).init(device);
+        .with_graph_hidden(4).with_circuit_states(states).with_slot_chunk(2).init(device);
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2]],2),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
     let source=Tensor::<3>::from_data(TensorData::new(vec![0.2f32;8],[1,2,4]),device);
@@ -105,8 +109,9 @@ fn shared_span_native_validation_is_proposed_only_cpu(){
     example.record.entities.push(alias);example.entities.push(example.entities[0].clone());
     example.record.validate().unwrap();
     let mut model=tiny_model(&config,&device);
-    model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros([4,2],&device));
-    model.denoiser.relation_head.bias=Some(Param::from_tensor(Tensor::from_floats([80.0,-80.0],&device)));
+    model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros([4,4],&device));
+    model.denoiser.scoring_output.weight=model.denoiser.scoring_output.weight.clone()
+        .map(|value|Tensor::zeros(value.dims(),&device));
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let report=crate::eval::production_validation::extraction_validation(&model,&config,&[example.clone()],
         tokenizer,&device).expect("native validation evaluates only proposed entities");
@@ -155,7 +160,7 @@ fn batched_matching_costs_equal_per_candidate_reference_cpu() {
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
     let slots = plan.tensors(&device);
     let domains = dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device);
-    let round = head.round(&plan, &slots, &cache, &context, &domains,
+    let round = head.round(&plan, &slots, &cache, &context, &relation_vectors(2,4,&device), &domains,
         &head.initial_state(&plan, 0), None).unwrap();
     let mut aliases = raw_alternatives(&context, (0, 1), (1, 2), 1);
     aliases.extend(raw_alternatives(&context, (1, 2), (1, 2), 1));
@@ -192,7 +197,7 @@ fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
     let device = Device::ndarray();
     let (head, plan, layout, context) = fixture(&device, 2);
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
-    let round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+    let round = head.round(&plan, &plan.tensors(&device), &cache, &context, &relation_vectors(2,4,&device),
         &dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device),
         &head.initial_state(&plan, 0), None).unwrap();
     let mut events = RawEvents::default();
@@ -243,7 +248,7 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_gpu() {
     assert_eq!(state.pool.coordinates.to_data(), history, "training-only gold must not enter history");
     let domains = dre_relations::joint_circuit::RelationDomains::all(&plan, config.ontology.labels.len(),
         config.no_relation_label(), &device);
-    let mut frame = model.denoiser.round(&plan, &plan.tensors(&device), &cache, &context, &domains, &state, None).unwrap();
+    let mut frame = model.denoiser.round(&plan, &plan.tensors(&device), &cache, &context, &relation_vectors(2,4,&device), &domains, &state, None).unwrap();
     frame.hidden = Tensor::<3>::full([1, 2, 4], 0.3, &device).require_grad();
     let scores = model.denoiser.score_candidates(&cache, &context, &frame,
         &supervision.records, config.no_relation_label());
@@ -283,7 +288,7 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_gpu() {
         row: 0, document: 0, first_token: 0, text: &examples[0].record.text, token_offsets: &offsets,
     }], model.denoiser.pointer_head.none.val()).unwrap();
     let cache = model.denoiser.prepare(source.clone(), source, &layout);
-    let mut frame = model.denoiser.round(&plan, &plan.tensors(&device), &cache, &context, &domains, &state, None).unwrap();
+    let mut frame = model.denoiser.round(&plan, &plan.tensors(&device), &cache, &context, &relation_vectors(2,4,&device), &domains, &state, None).unwrap();
     frame.hidden = Tensor::<3>::full([1, 2, 4], 0.3, &device).require_grad();
     let scores = model.denoiser.score_candidates(&cache, &context, &frame,
         &supervision.records, config.no_relation_label());
@@ -322,7 +327,7 @@ fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
     let state=model.denoiser.initial_state(&plan,config.no_relation_label());
     let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,config.ontology.labels.len(),
         config.no_relation_label(),&device);
-    let frame=model.denoiser.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
+    let frame=model.denoiser.round(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(2,4,&device),&domains,&state,None).unwrap();
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
     let gold=[gold_triplets(&example,&config,&context,&documents[0]).unwrap()];
     let examples=[example];
@@ -529,7 +534,7 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_cpu() {
     for previous in [true, false] {
         let (head, plan, layout, context) = fixture(&device, 2);
         let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
-        let round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+        let round = head.round(&plan, &plan.tensors(&device), &cache, &context, &relation_vectors(2,4,&device),
             &dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device),
             &head.initial_state(&plan, 0), None).unwrap();
         let document = |first, last| Document {
@@ -591,7 +596,7 @@ fn packed_feedback_metric_means_match_two_downloads_exactly_cpu() {
     let device = Device::ndarray();
     let (head, plan, layout, context) = fixture(&device, 2);
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
-    let mut round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+    let mut round = head.round(&plan, &plan.tensors(&device), &cache, &context, &relation_vectors(2,4,&device),
         &dre_relations::joint_circuit::RelationDomains::all(&plan, 2, 0, &device),
         &head.initial_state(&plan, 0), None).unwrap();
     let values = |shift| Tensor::from_data(TensorData::new(
@@ -641,7 +646,7 @@ fn duplicate_relation_row_gather_preserves_candidate_order_values_and_adjoints_c
 #[test]
 fn inner_duplicate_features_preserve_values_and_detector_adjoints_without_source_graph_cpu() {
     let device = Device::ndarray().autodiff();
-    let mut detector = dre_relations::duplicate_fact::DuplicateFactDetector::new(2, 3, &device);
+    let mut detector = dre_relations::duplicate_fact::DuplicateFactDetector::new(2, &device);
     detector.output.weight = Param::from_tensor(Tensor::full(
         [dre_relations::duplicate_fact::DUPLICATE_PAIR_WIDTH, 1], 0.1, &device));
     let rows = [(1, 2, [0, 1, 2, 3]), (0, 1, [1, 2, 0, 0])];
@@ -654,10 +659,11 @@ fn inner_duplicate_features_preserve_values_and_detector_adjoints_without_source
             (0..12).map(|index| (index as f32 - 4.0) / 7.0).collect::<Vec<_>>(), [2, 3, 2]), &device).require_grad();
         let probabilities = Tensor::<2>::from_data(TensorData::new(
             vec![0.2f32, 0.5, 0.3, 0.7, 0.1, 0.2], [2, 3]), &device).require_grad();
+        let relations=relation_vectors(3,2,&device).require_grad();
         let base = if original {
-            crate::extract::terminal_duplicate_base(source.clone(), hidden.clone(), &rows, probabilities.clone()).detach()
+            crate::extract::terminal_duplicate_base(source.clone(), hidden.clone(), &rows, probabilities.clone(),relations.clone()).detach()
         } else {
-            detached_duplicate_base(source.clone(), hidden.clone(), &rows, probabilities.clone())
+            detached_duplicate_base(source.clone(), hidden.clone(), &rows, probabilities.clone(),relations.clone())
         };
         assert!(!base.is_tracked());
         outputs.push(host(base.clone().inner()));
@@ -668,6 +674,7 @@ fn inner_duplicate_features_preserve_values_and_detector_adjoints_without_source
         assert!(source.grad(&gradients).is_none());
         assert!(hidden.grad(&gradients).is_none());
         assert!(probabilities.grad(&gradients).is_none());
+        assert!(relations.grad(&gradients).is_none());
         adjoints.push([host(detector.unary.weight.val().grad(&gradients).unwrap()),
             host(detector.pair.weight.val().grad(&gradients).unwrap()),
             host(detector.output.weight.val().grad(&gradients).unwrap())]);
@@ -689,11 +696,12 @@ struct DocumentLossFixture {
 fn document_loss_fixture(device:&Device, counts:&[Vec<usize>], coupled:bool)->DocumentLossFixture {
     device.seed(5099);
     let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-        .with_graph_hidden(4).with_labels(2).with_circuit_states(2).with_slot_chunk(2).init(device)
+        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device)
         .map(&mut ZeroParameters);
     let mut head=head;
-    head.joint_circuit.relation_table=Param::from_tensor(Tensor::from_data(TensorData::new(
-        [0.2f32,0.8,0.8,0.2].map(f32::ln).to_vec(),[2,2]),device));
+    head.joint_circuit.relation_projection.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
+        vec![0.2f32.ln(),0.8f32.ln(),0.8f32.ln(),0.2f32.ln(),0.0,0.0,0.0,0.0],[4,2]),device));
+    let relations=Tensor::from_data(TensorData::new(vec![1.0f32,0.0,0.0,0.0,0.0,1.0,0.0,0.0],[2,4]),device);
     let tokens=counts.iter().map(|row|vec![2;row.len()]).collect::<Vec<_>>();
     let width=tokens.iter().map(|row|row.iter().sum::<usize>()).max().unwrap();
     let layout=BatchLayout::new(DocumentLayout::packed(tokens,width),device);
@@ -715,7 +723,7 @@ fn document_loss_fixture(device:&Device, counts:&[Vec<usize>], coupled:bool)->Do
     let context=SourcePointerContext::new_padded(&plan,source,&sources,head.pointer_head.none.val(),4).unwrap();
     let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
     let slot_tensors=plan.tensors(device);
-    let mut round=head.round(&plan,&slot_tensors,&cache,&context,
+    let mut round=head.round(&plan,&slot_tensors,&cache,&context,&relations,
         &dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,device),
         &head.initial_state(&plan,0),None).unwrap();
     let relation_logits=Tensor::<3>::zeros([batch,slots,2],device).require_grad();
@@ -724,7 +732,7 @@ fn document_loss_fixture(device:&Device, counts:&[Vec<usize>], coupled:bool)->Do
     let delta=if coupled {[0.9f32.ln(),0.1f32.ln(),0.1f32.ln(),0.9f32.ln()]}else{[0.0;4]};
     let root_delta=Tensor::<4>::from_data(TensorData::new(delta.repeat(batch*slots),[batch,slots,2,2]),device).require_grad();
     let call=head.joint_circuit.call(round.hidden.clone(),relation_logits.clone(),&round.token_logits,
-        &head.joint_circuit.endpoint_tables(&context),&dre_relations::joint_circuit::RelationDomains::all_source(&context,2,0),
+        &head.joint_circuit.endpoint_tables(&context),&relations,&dre_relations::joint_circuit::RelationDomains::all_source(&context,2,0),
         &slot_tensors.slot_valid,&round.supplied);
     round.replace_circuit(call.with_document_root(root_logits.clone(),root_delta.clone()).weighted(&[None,None,None,None,None],0));
     DocumentLossFixture{round,documents,root_logits,root_delta,relation_logits}
@@ -923,7 +931,7 @@ fn shared_root_with_multiple_local_states_has_nonzero_gradient_cpu(){
     let device=Device::ndarray().autodiff();let (head,plan,layout,context)=fixture(&device,2);
     let slots=plan.tensors(&device);let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
     let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
-    let round=head.round(&plan,&slots,&cache,&context,&domains,&head.initial_state(&plan,0),None).unwrap();
+    let round=head.round(&plan,&slots,&cache,&context,&relation_vectors(2,4,&device),&domains,&head.initial_state(&plan,0),None).unwrap();
     let mut events=RawEvents::default();events.push(0,&raw_alternatives(&context,(0,1),(1,2),1),false);
     let gradients=round.document_raw_event_nll(&events.tensors(&device),&events.bytes).sum().backward();
     let values=host(head.root_output.weight.val().grad(&gradients).expect("root output must be attached"));
@@ -953,8 +961,8 @@ fn tiny_model_with_width(config:&RelationExtractorConfig,device:&Device,width:us
             final_readout:base.backbone.readout.clone().with_d_model(width).init(device),
             relay_init:base.backbone.relay_init.clone().with_d_model(width).init(device)},max_tokens:4096};
     let model=RelationExtractor{encoder,denoiser:TripletDenoiserConfig::new().with_hidden(width).with_heads(1).with_head_dim(width)
-        .with_graph_hidden(2*width).with_labels(config.ontology.labels.len()).with_circuit_states(2).with_slot_chunk(2).init(device),
-        mention_head:span_prior_with_width(device,width),duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(width,config.ontology.labels.len(),device),
+        .with_graph_hidden(2*width).with_circuit_states(2).with_slot_chunk(2).init(device),
+        mention_head:span_prior_with_width(device,width),duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(width,device),
         same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(width).init(device)};
     struct Materialize;
     impl ModuleVisitor for Materialize{fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){let _=param.val();}}
@@ -975,8 +983,10 @@ fn execute_rollout(model:&RelationExtractor,config:&RelationExtractorConfig,exam
     let source=|phase:f32|Tensor::<3>::from_data(TensorData::new((0..tokens*4)
         .map(|index|(index as f32*0.17+phase).sin()).collect::<Vec<_>>(),[1,tokens,4]),device).require_grad();
     let encoded=dre_encoder::EncoderOutput{h_early:source(0.1),h_final:source(0.7),relays_final:Tensor::zeros([1,16,4,4],device)};
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let relations=model.encode_relations(&tokenizer,&config.ontology.relations,device).unwrap();
     device.seed(5017);
-    rollout(model,config,examples,&physical,0,5017,0,layout,plan,encoded,tokens,lifecycle).unwrap()
+    rollout(model,config,examples,&physical,0,5017,0,layout,plan,encoded,relations,tokens,lifecycle).unwrap()
 }
 struct CompareGradients<'a>{expected:&'a GradientsParams,actual:&'a GradientsParams}
 impl ModuleVisitor for CompareGradients<'_>{
@@ -1003,6 +1013,10 @@ fn actual_production_rollout_streaming_matches_retained_full_objective_cpu(){
     for (actual,expected) in streaming.source_adjoints.take().unwrap().into_iter().zip(retained.source_adjoints.take().unwrap()){
         for (a,b) in host(actual).into_iter().zip(host(expected)){assert!((a-b).abs()<5e-5*(1.0+b.abs()));}
     }
+    for (a,b) in host(streaming.relation_adjoint.take().unwrap()).into_iter()
+        .zip(host(retained.relation_adjoint.take().unwrap())){
+        assert!((a-b).abs()<5e-5*(1.0+b.abs()),"streamed definition VJP {a} != {b}");
+    }
     let actual=streaming.gradients.take().unwrap();let expected=retained.gradients.take().unwrap();
     model.visit(&mut CompareGradients{expected:&expected,actual:&actual});
     assert!(host(actual.get::<2>(model.denoiser.root_output.weight.id).unwrap()).iter().any(|value|value.abs()>1e-9));
@@ -1014,6 +1028,9 @@ fn actual_production_rollout_trains_four_source_priors_with_frozen_encoder_cpu()
     let (example,mut config)=rollout_fixture();config.train.freeze_encoder=true;let model=tiny_model(&config,&device);
     let mut result=execute_rollout(&model,&config,&[example],GradientLifecycle::Streaming,&device);
     assert!(result.source_adjoints.is_none());let gradients=result.gradients.take().unwrap();
+    assert!(result.relation_adjoint.is_none());
+    assert!(gradients.get::<2>(model.encoder.embedding.table.weight.id).is_none(),
+        "frozen shared encoder receives neither source nor definition gradients");
     for id in [model.mention_head.start_prior_strength.id,model.mention_head.end_prior_strength.id,
         model.mention_head.object_start_prior_strength.id,model.mention_head.object_end_prior_strength.id]{
         let values=host(gradients.get::<1>(id).expect("each endpoint prior strength must train while encoder is frozen"));
@@ -1056,13 +1073,13 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     let device=dre_core::gpu_device().autodiff();let (mut example,mut config)=super::super::exp004_tests::example();
     example.record.source="webred".into();example.output_schema="webred".into();
     config.ontology.labels=vec!["NO_RELATION".into(),"webred:P1".into(),"webred:P2".into()];
-    config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+    super::super::exp004_tests::refresh_schemas(&mut config);
     example.record.relations[0].label="webred:P1".into();
     example.record.relations[0].metadata=serde_json::json!({"candidate_label":"webred:P1"});
     let tokens=example.tokenized.len();let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
     let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-        .with_graph_hidden(4).with_labels(3).with_circuit_states(64).with_slot_chunk(2).init(&device);
+        .with_graph_hidden(4).with_circuit_states(64).with_slot_chunk(2).init(&device);
     let source=Tensor::<3>::full([1,tokens,4],0.2,&device).require_grad();
     let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
     let context=SourcePointerContext::new(&plan,source.clone(),&[SourcePointerDocument{row:0,document:0,first_token:0,
@@ -1086,7 +1103,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     assert!(source_false_mask(&pool,&initial[0]).to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&known|!known));
     let mut rating=example.record.relations[0].clone();rating.subject=1;rating.object=0;rating.label="NO_RELATION".into();
     example.record.relations.push(rating);
-    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,4,&device),&domains,&state,None).unwrap();
     let rated=source_truth(&documents,&[example.clone()],&config,2,&device).unwrap();
     assert_eq!(source_false_mask(&pool,&rated[0]).to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,false,false,false,false,false,true,false,false,false]);
@@ -1108,14 +1125,14 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     let actual=host(actual_loss.clone())[0];
     let actual_gradient=actual_loss.backward();
     let actual_source=host(source.grad(&actual_gradient).expect("selected source gradient"));
-    let actual_relation=host(head.joint_circuit.relation_table.val().grad(&actual_gradient).expect("selected relation gradient"));
+    let actual_relation=host(head.joint_circuit.relation_projection.weight.val().grad(&actual_gradient).expect("selected relation gradient"));
     // Rebuild an independent attached graph for the mathematical alias-union
     // oracle; a second backward must not reuse the consumed round tape.
     let reference_source=source.clone().detach().require_grad();
     let reference_context=SourcePointerContext::new(&plan,reference_source.clone(),&[SourcePointerDocument{
         row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets}],head.pointer_head.none.val()).unwrap();
     let reference_cache=head.prepare(reference_source.clone(),reference_source.clone(),&layout);
-    let reference_round=head.round(&plan,&plan.tensors(&device),&reference_cache,&reference_context,&domains,&state,None).unwrap();
+    let reference_round=head.round(&plan,&plan.tensors(&device),&reference_cache,&reference_context,&relation_vectors(3,4,&device),&domains,&state,None).unwrap();
     let mut reference=RawEvents::default();
     reference.push(1,&raw_alternatives(&reference_context,(b.start,b.end),(a.start,a.end),1),false);
     let expected_loss=tuple_complement_nll(reference_round.raw_event_nll(&reference.tensors(&device),&reference.bytes))*ROUND_WEIGHT;
@@ -1124,7 +1141,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     let expected_gradient=expected_loss.backward();
     for (name,actual,expected) in [
         ("source",actual_source,host(reference_source.grad(&expected_gradient).expect("oracle source gradient"))),
-        ("relation",actual_relation,host(head.joint_circuit.relation_table.val().grad(&expected_gradient).expect("oracle relation gradient"))),
+        ("relation",actual_relation,host(head.joint_circuit.relation_projection.weight.val().grad(&expected_gradient).expect("oracle relation gradient"))),
     ] {
         assert!(actual.iter().all(|value|value.is_finite()),"{name} finite");
         assert!(expected.iter().any(|value|value.abs()>1e-10),"{name} participating");
@@ -1184,7 +1201,7 @@ fn actual_terminal_duplicate_loss_detaches_the_complete_base_cpu(){
     let cache=model.denoiser.prepare(source.clone(),source.clone(),&layout);
     let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
     let state=model.denoiser.initial_state(&plan,0);
-    let round=model.denoiser.round(&plan,&plan.tensors(&device),&cache,&context,&domains,&state,None).unwrap();
+    let round=model.denoiser.round(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(2,4,&device),&domains,&state,None).unwrap();
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
     let targets=[gold_triplets(&example,&config,&context,&documents[0]).unwrap()];
     let inventory=source_auxiliary_inventory(&[example],&config,&documents,&context,&targets,&[vec![0,1]]).unwrap();
@@ -1391,9 +1408,10 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let (ids, layout, tokens) = physical_input_data(&examples, &physical, pad, true, &device);
     let input = Tensor::<2, Int>::from_data(TensorData::new(ids, [1, physical.tokens]), &device);
     let encoded = model.encode(&input, &layout);
+    let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
     let plan = SlotPlan::queries(&layout.host, &[vec![slots]]).unwrap();
     let mut result = rollout(&model, &config, &examples, &physical, 0, 5183, 0,
-        layout, plan, encoded, tokens, GradientLifecycle::Streaming).unwrap();
+        layout, plan, encoded, relations, tokens, GradientLifecycle::Streaming).unwrap();
     let total = host(result.total.inner())[0];
     assert!(total.is_finite() && total > 0.0);
     let metrics = host(result.joint_round_metrics.inner());
@@ -1418,6 +1436,8 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
         ("scoring_output", gradients.get::<2>(model.denoiser.scoring_output.weight.id)),
         ("tuple_input", gradients.get::<2>(model.denoiser.tuple_input.weight.id)),
         ("relation_head", gradients.get::<2>(model.denoiser.relation_head.weight.id)),
+        ("relation_projection", gradients.get::<2>(model.denoiser.joint_circuit.relation_projection.weight.id)),
+        ("definition_encoder", gradients.get::<2>(model.encoder.embedding.table.weight.id)),
     ] {
         let values = host(gradient.unwrap_or_else(||panic!("{name} gradient")));
         assert!(values.iter().all(|value|value.is_finite()), "{name} gradient must be finite");
@@ -1474,4 +1494,127 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let diagnostics=proposed.diagnostics.expect("learned final diagnostics");
     assert!(diagnostics.same_entity_links.iter().chain(&diagnostics.duplicate_links)
         .all(|&(_,_,p)|p.is_finite()&&(0.0..=1.0).contains(&p)));
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Controlled CUDA regression; requires DRE_TEST_GPU=1"]
+fn semantic_definition_encoder_dynamic_inventory_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(5393);
+    let (_,config)=rollout_fixture();let model=tiny_model_with_width(&config,&device,64);
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let mut definitions=config.ontology.relations.clone();
+    definitions.push(crate::ontology::RelationDefinition::new("unseen:headquarters".into(),
+        "Headquarters location".into(),"The subject organization has its headquarters in the object location.".into()));
+    let mut alias=definitions[1].clone();alias.id="another-native-alias".into();definitions.push(alias);
+    let vectors=model.encode_relations(&tokenizer,&definitions,&device).unwrap();
+    assert_eq!(vectors.dims(),[4,64]);
+    let values=host(vectors.clone().inner());
+    for row in values.chunks_exact(64){
+        assert!(row.iter().all(|value|value.is_finite()));
+        let rms=(row.iter().map(|value|value*value).sum::<f32>()/64.0).sqrt();
+        assert!((rms-0.02).abs()<1e-5,"definition RMS {rms}");
+    }
+    for (&left,&right) in values[64..128].iter().zip(&values[192..256]){
+        assert!((left-right).abs()<1e-6,"IDs do not enter definition text");
+    }
+    let order=[2usize,0,3,1];
+    let permuted=order.map(|index|definitions[index].clone());
+    let reordered=host(model.encode_relations(&tokenizer,&permuted,&device).unwrap().inner());
+    for (row,&original) in order.iter().enumerate(){
+        for (&a,&b) in reordered[row*64..(row+1)*64].iter().zip(&values[original*64..(original+1)*64]){
+            assert!((a-b).abs()<1e-6,"definition encoding is permutation equivariant");
+        }
+    }
+    let smaller=model.encode_relations(&tokenizer,&definitions[..2],&device).unwrap();
+    assert_eq!(smaller.dims(),[2,64],"same weights accept a different runtime R");
+    for (&a,&b) in host(smaller.inner()).iter().zip(&values[..128]){
+        assert!((a-b).abs()<1e-6,"unrelated definitions do not change existing vectors");
+    }
+    let alone=host(model.encode_relations(&tokenizer,&definitions[1..2],&device).unwrap().inner());
+    for (&a,&b) in alone.iter().zip(&values[64..128]){
+        assert!((a-b).abs()<1e-6,"packed neighbors do not enter a definition's encoding");
+    }
+    let coefficients=Tensor::<2>::from_data(TensorData::new((0..256)
+        .map(|index|((index+1) as f32*0.13).cos()).collect::<Vec<_>>(),[4,64]),&device);
+    let gradients=(vectors*coefficients).sum().backward();
+    let gradient=host(model.encoder.embedding.table.weight.val().grad(&gradients)
+        .expect("definition-only encoding reaches the shared encoder"));
+    assert!(gradient.iter().all(|value|value.is_finite()));
+    assert!(gradient.iter().any(|value|value.abs()>1e-9));
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Controlled CUDA production rollout regression; requires DRE_TEST_GPU=1"]
+fn semantic_streamed_definition_adjoints_real_production_rollout_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(5399);
+    let (example,base_config)=rollout_fixture();let mut model=tiny_model_with_width(&base_config,&device,64);
+    model.denoiser.scoring_output.weight=model.denoiser.scoring_output.weight.clone()
+        .map(|value|Tensor::full(value.dims(),0.2,&device).require_grad());
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let pad=tokenizer.special_id("<pad>").unwrap();let examples=[example];
+    let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens:examples[0].tokenized.len(),
+        slots_per_row:2,oversized_document:false};
+    let execute=|config:&RelationExtractorConfig,lifecycle:GradientLifecycle|{
+        let (ids,layout,tokens)=physical_input_data(&examples,&physical,pad,true,&device);
+        let input=Tensor::<2,Int>::from_data(TensorData::new(ids,[1,physical.tokens]),&device);
+        // Execute the real shared source encoder, then isolate the definition
+        // encoder's parameter path. Source output adjoints are still exercised.
+        let encoded=model.encode(&input,&layout);
+        let encoded=dre_encoder::EncoderOutput{
+            h_early:encoded.h_early.detach().require_grad(),
+            h_final:encoded.h_final.detach().require_grad(),
+            relays_final:encoded.relays_final.detach(),
+        };
+        let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
+        let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+        rollout(&model,config,&examples,&physical,0,5399,0,layout,plan,encoded,relations,tokens,lifecycle).unwrap()
+    };
+    for count in [2,3]{
+        let mut config=base_config.clone();
+        if count==3{
+            config.ontology.labels.push("redocred:headquarters".into());
+            config.ontology.relations.push(crate::ontology::RelationDefinition::new("redocred:headquarters".into(),
+                "Headquarters location".into(),"The subject organization has its headquarters in the object location.".into()));
+            super::super::exp004_tests::refresh_schemas(&mut config);
+        }
+        let mut streaming=execute(&config,GradientLifecycle::Streaming);
+        let mut retained=execute(&config,GradientLifecycle::Retained);
+        let loss=host(streaming.total.inner())[0];let expected=host(retained.total.inner())[0];
+        assert!(loss.is_finite()&&loss>0.0);assert!((loss-expected).abs()<1e-3*(1.0+expected.abs()));
+        let adjoint=host(streaming.relation_adjoint.take().expect("all-round definition adjoint"));
+        let oracle=host(retained.relation_adjoint.take().expect("retained definition oracle"));
+        assert_eq!(adjoint.len(),count*64);
+        assert!(adjoint.iter().any(|value|value.abs()>1e-9));
+        for (&a,&b) in adjoint.iter().zip(&oracle){
+            assert!(a.is_finite()&&b.is_finite());assert!((a-b).abs()<1e-3*(1.0+b.abs()));
+        }
+        let actual=streaming.gradients.take().unwrap();let expected=retained.gradients.take().unwrap();
+        for (name,id) in [
+            ("definition encoder",model.encoder.embedding.table.weight.id),
+            ("circuit relation projection",model.denoiser.joint_circuit.relation_projection.weight.id),
+            ("final scorer",model.denoiser.scoring_output.weight.id),
+        ]{
+            let actual=host(actual.get::<2>(id).unwrap_or_else(||panic!("{name} must receive gradients")));
+            let expected=host(expected.get::<2>(id).unwrap());
+            assert!(actual.iter().any(|value|value.abs()>1e-9),"{name} participates");
+            for (&a,&b) in actual.iter().zip(&expected){
+                assert!(a.is_finite()&&b.is_finite());assert!((a-b).abs()<1e-3*(1.0+b.abs()),"{name}: {a} != {b}");
+            }
+        }
+        let metrics=host(streaming.joint_round_metrics.inner());
+        for (round,row) in metrics.chunks_exact(JOINT_METRIC_WIDTH).enumerate(){
+            assert!(row[0]>0.0,"actual circuit loss is active in every round");
+            if round+1==ROUNDS {assert!(row[5]>0.0,"real final scorer loss");}
+            else {assert_eq!(row[5],0.0);}
+        }
+        config.train.freeze_encoder=true;
+        let mut frozen=execute(&config,GradientLifecycle::Streaming);
+        assert!(frozen.relation_adjoint.is_none());
+        assert!(frozen.gradients.take().unwrap().get::<2>(model.encoder.embedding.table.weight.id).is_none(),
+            "freeze suppresses the definition encoder surrogate");
+    }
 }

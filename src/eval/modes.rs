@@ -191,7 +191,7 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
     c.pair_gold=pairs.len() as u64;
     c.pair_covered=pairs.iter().filter(|&&(s,o)|present.contains(&s)&&present.contains(&o)).count() as u64;
     let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
-    let labels:HashMap<_,_>=config.ontology.labels.iter().enumerate().map(|(i,l)|(l.as_str(),i)).collect();
+    let labels=crate::schema_domain::schema_label_indices(config,&example.output_schema).expect("validated native output schema");
     let mut predicted=HashSet::new();let mut endpoints=HashSet::new();
     for slot in &extraction.slots {
         let label=labels[slot.predicate_id.as_str()];
@@ -225,7 +225,7 @@ pub(super) fn round_counts(example:&ProductionExample,extraction:&Extraction,con
     let nr=config.no_relation_label();
     let gold:HashSet<_>=example.gold.iter().filter(|g|g.label!=nr).map(|g|(g.subject,g.object,g.label)).collect();
     let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
-    let labels:HashMap<_,_>=config.ontology.labels.iter().enumerate().map(|(index,label)|(label.as_str(),index)).collect();
+    let labels=crate::schema_domain::schema_label_indices(config,&example.output_schema).expect("validated native output schema");
     extraction.round_readouts.iter().map(|round|{
         let mut predicted=HashSet::new();
         for fact in round.facts.iter().filter(|fact|fact.emitted){
@@ -473,7 +473,10 @@ mod tests {
         let (tokenizer,_)=SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
         let config=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("fixture.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
-            OntologyConfig::new(vec!["NO_RELATION".into(),format!("{source}:P3373"),format!("{source}:P1038")],"NO_RELATION".into()));
+            OntologyConfig::new(vec!["NO_RELATION".into(),format!("{source}:P3373"),format!("{source}:P1038")],"NO_RELATION".into(),
+                vec![crate::ontology::empty_definition(),
+                    crate::ontology::RelationDefinition::new(format!("{source}:P3373"),"Sibling".into(),"The subject is a sibling of the object.".into()),
+                    crate::ontology::RelationDefinition::new(format!("{source}:P1038"),"Relative".into(),"The subject is a relative of the object.".into())]));
         let mut record=crate::data::convert(&json!({
             "id":"tiny","sentence":"SUBJ{Alice} met OBJ{Bob}, her brother.","relation_id":"P3373",
             "num_pos_raters":votes,"num_raters":3,
@@ -521,6 +524,23 @@ mod tests {
         let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,extraction,config);
         assert_eq!(selected.selected_counts,expected);
         assert_eq!(selected.unscored_candidates,unscored);
+    }
+    #[test]
+    fn canonical_model_ids_never_replace_native_referee_labels_cpu(){
+        let (example,extraction,mut config)=rated_fixture("webred",3);
+        for index in 1..config.ontology.labels.len() {
+            let native=config.ontology.labels[index].clone();
+            let canonical=format!("canonical:fixture-{index}");
+            config.ontology.labels[index]=canonical.clone();
+            config.ontology.relations[index].id=canonical.clone();
+            for schema in &mut config.output_schemas {
+                if let Some(mapping)=schema.label_mapping.get_mut(&native){*mapping=canonical.clone();}
+            }
+        }
+        crate::schema_domain::validate_schemas(&config).unwrap();
+        assert_eq!(example.record.relations[0].label,"webred:P3373");
+        assert_eq!(extraction.slots[0].predicate_id,"webred:P3373");
+        assert_rated_scores(&example,&extraction,&config,[1,0,0],2);
     }
 
     #[test]
@@ -672,7 +692,9 @@ mod tests {
         let (tokenizer,_)=SentencePieceTokenizer::load(&fixture_tokenizer_config()).unwrap();
         let config=RelationExtractorConfig::for_tokenizer(
             TextConfig::new("fixture.model".into(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
-            OntologyConfig::new(vec!["NO_RELATION".into(),"redfm:R".into()],"NO_RELATION".into()));
+            OntologyConfig::new(vec!["NO_RELATION".into(),"redfm:R".into()],"NO_RELATION".into(),
+                vec![crate::ontology::empty_definition(),
+                    crate::ontology::RelationDefinition::new("redfm:R".into(),"R".into(),"The subject has relation R to the object.".into())]));
         let record=serde_json::from_value(json!({
             "id":"fixture","text":"Acme met Bob. Acme","source":"redfm","language":"en","split":"validation",
             "licence":"fixture","annotation_quality":"gold","text_origin":"publisher","source_id":null,

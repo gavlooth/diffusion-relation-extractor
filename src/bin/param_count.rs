@@ -26,8 +26,8 @@ fn relation_rows(model: &RelationExtractor) {
 
 fn main() {
     let device = Device::default();
-    println!("K64 circuit at H=512/R=942: {} parameters.",
-        dre_relations::joint_circuit::JointCircuitConfig::new(512,942).with_states(64).init(&device).num_params());
+    println!("K64 semantic circuit at H=512 (parameter count independent of relation inventory): {} parameters.",
+        dre_relations::joint_circuit::JointCircuitConfig::new(512).with_states(64).init(&device).num_params());
     for (title, vocab) in [("spec vocabulary V = 131072", 131_072usize), ("fixture tokenizer V = 4099", 4099)] {
         let text = TextConfig::new("(none)".to_string(), String::new(), vocab);
         let config = RelationExtractorConfig::for_tokenizer(text, OntologyConfig::synthetic());

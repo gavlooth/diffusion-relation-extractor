@@ -30,7 +30,8 @@ impl SelectedCandidateDiagnostics {
         // Count the selected tuple after document conflicts, not independent winners
         // or a relation-marginal argmax that would manufacture a different fact.
         for slot in extraction.slots.iter().filter(|slot|slot.emitted){
-            let Some(label)=config.ontology.labels.iter().position(|label|label==&slot.predicate_id) else{continue;};
+            let label=crate::schema_domain::native_label_index(config,&example.output_schema,&slot.predicate_id)
+                .expect("emitted slot belongs to its validated native output schema");
             if label==nr{continue;}
             result.selected_candidates+=1;
             result.fact_probabilities.push(slot.fact_probability);

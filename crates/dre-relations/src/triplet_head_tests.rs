@@ -20,7 +20,7 @@ fn set<const D:usize>(parameter:&mut Param<Tensor<D>>,value:Tensor<D>) {
 }
 fn fixture(device:&Device)->(TripletDenoiser,BatchLayout,SlotPlan,TripletSourceCache,SourcePointerContext,Tensor<3>) {
     let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
-        .with_labels(3).with_circuit_states(2).with_slot_chunk(2).init(device);
+        .with_circuit_states(2).with_slot_chunk(2).init(device);
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
     let features=float(vec![-1.0,0.2,1.0,-0.3],[1,2,2],device);
@@ -30,6 +30,10 @@ fn fixture(device:&Device)->(TripletDenoiser,BatchLayout,SlotPlan,TripletSourceC
     ],head.pointer_head.none.val()).unwrap();
     let cache=head.prepare(features.clone(),features.clone(),&layout);
     (head,layout,plan,cache,context,features)
+}
+fn relation_vectors(count:usize,device:&Device)->Tensor<2> {
+    let values=float((0..count*2).map(|i|((i*7%13) as f32-6.0)/7.0).collect(),[count,2],device);
+    if device.is_autodiff(){values.require_grad()}else{values}
 }
 fn pair_proposals(owners:usize,device:&Device)->GpuTupleProposals {
     let coordinates=(0..owners).flat_map(|_|[0,0,0,1,1,1,0,0,1,1]).collect();
@@ -41,10 +45,10 @@ fn pair_proposals(owners:usize,device:&Device)->GpuTupleProposals {
 }
 fn biased_round(head:&TripletDenoiser,plan:&SlotPlan,cache:&TripletSourceCache,context:&SourcePointerContext,label:usize)->TripletRound {
     let device=context.values.device();let state=head.initial_state(plan,2);let slots=plan.tensors(&device);
-    let mut round=head.round(plan,&slots,cache,context,&RelationDomains::all(plan,3,2,&device),&state,None).unwrap();
+    let mut round=head.round(plan,&slots,cache,context,&relation_vectors(3,&device),&RelationDomains::all(plan,3,2,&device),&state,None).unwrap();
     let logits=float((0..plan.slots_per_row()).flat_map(|_|(0..3).map(|r|if r==label{8.0}else{-8.0})).collect(),[1,plan.slots_per_row(),3],&device);
     let call=head.joint_circuit.call(round.hidden.clone(),logits,&round.token_logits,&head.joint_circuit.endpoint_tables(context),
-        &RelationDomains::all_source(context,3,2),&slots.slot_valid,&round.supplied);
+        &round.relations,&RelationDomains::all_source(context,3,2),&slots.slot_valid,&round.supplied);
     round.replace_circuit(call.with_document_root(Tensor::zeros([1,1,DOCUMENT_STATES],&device),Tensor::zeros([1,plan.slots_per_row(),DOCUMENT_STATES,2],&device)));
     round
 }
@@ -112,8 +116,8 @@ fn circuit_recurrence_ignores_scoring_output(device:&Device) {
     let domains=RelationDomains::all(&plan,3,2,device);let slots=plan.tensors(device);
     let mut left=head.initial_state(&plan,2);let mut right=left.clone();
     for index in 0..TRIPLET_ROUNDS {
-        let a=head.round(&plan,&slots,&cache,&context,&domains,&left,None).unwrap();
-        let b=intervened.round(&plan,&slots,&cache,&context,&domains,&right,None).unwrap();
+        let a=head.round(&plan,&slots,&cache,&context,&relation_vectors(3,device),&domains,&left,None).unwrap();
+        let b=intervened.round(&plan,&slots,&cache,&context,&relation_vectors(3,device),&domains,&right,None).unwrap();
         close_named("scorer-independent round hidden",&values(&a.hidden),&values(&b.hidden),1e-7);
         close_named("scorer-independent signed strengths",&values(&a.feedback_strengths),&values(&b.feedback_strengths),1e-7);
         close_named("scorer-independent circuit posterior",&values(&a.prepared_own().root_log_posterior()),
@@ -200,12 +204,12 @@ fn circuit_recurrence_likelihood_gradients(device:&Device) {
     set(head.byte_strength.output.bias.as_mut().unwrap(),Tensor::full([1],-0.5,&device));
     let domains=RelationDomains::all(&plan,3,2,&device);let slots=plan.tensors(&device);
     let mut state=head.initial_state(&plan,2);
-    let first=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+    let first=head.round(&plan,&slots,&cache,&context,&relation_vectors(3,&device),&domains,&state,None).unwrap();
     head.advance(&first,&context,&mut state,499,0).unwrap();
     assert!(first.scorer_replay.get().is_none());
     let (fields,bytes)=state.previous_marginals.as_ref().unwrap();
     assert!(fields.iter().all(|field|!field.is_tracked())&&!bytes.is_tracked());
-    let next=head.round(&plan,&slots,&cache,&context,&domains,&state,None).unwrap();
+    let next=head.round(&plan,&slots,&cache,&context,&relation_vectors(3,&device),&domains,&state,None).unwrap();
     let gold=JointGoldEvents::from_host(vec![0],vec![1,0,0,1,1],vec![0],vec![true;5],1,&device);
     let loss=next.raw_event_nll(&gold,&[vec![[0,1,0,1]]]).mean();
     assert!(values(&loss).iter().all(|value|value.is_finite()));
@@ -232,8 +236,8 @@ fn retained_history_and_gold_isolation(device:&Device) {
     let mut final_scores=None;
     for index in 0..TRIPLET_ROUNDS {
         exposed.set_relation_gold(&[Some(0),Some(1)],917).unwrap();
-        let a=head.round(&plan,&slots,&cache,&context,&domains,&own,None).unwrap();
-        let b=head.round(&plan,&slots,&cache,&context,&domains,&exposed,None).unwrap();
+        let a=head.round(&plan,&slots,&cache,&context,&relation_vectors(3,device),&domains,&own,None).unwrap();
+        let b=head.round(&plan,&slots,&cache,&context,&relation_vectors(3,device),&domains,&exposed,None).unwrap();
         let report=if index+1==TRIPLET_ROUNDS {
             let (report,sa)=head.finish(&a,&context,&cache,&mut own,917).unwrap();
             let (_,sb)=head.finish(&b,&context,&cache,&mut exposed,917).unwrap();
@@ -331,6 +335,8 @@ fn finite_real_gradients(device:&Device) {
     for (name,gradient) in [
         ("tuple_input",head.tuple_input.weight.val().grad(&gradients)),
         ("shared_scorer",head.scoring_output.weight.val().grad(&gradients)),
+        ("runtime_relations",round.relations.grad(&gradients)),
+        ("relation_projection",head.joint_circuit.relation_projection.weight.val().grad(&gradients)),
     ] {
         let gradient=gradient.unwrap_or_else(||panic!("missing {name} gradient"));let values=values(&gradient);
         assert!(values.iter().all(|v|v.is_finite()));assert!(values.iter().any(|v|v.abs()>1e-12));
@@ -387,6 +393,69 @@ fn soft_byte_evidence_gradients(device:&Device) {
         }
     }
     println!("gpu_soft_byte_evidence_forward_and_gradients_ok");
+}
+
+fn runtime_relation_inventory(device:&Device) {
+    let (mut head,_layout,plan,cache,context,_)=fixture(device);
+    set(&mut head.field_gates,Tensor::full([CONTINUOUS_FIELDS],0.3,device));
+    set(&mut head.scoring_output.weight,float(vec![0.4,-0.2],[2,1],device));
+    let slots=plan.tensors(device);
+    // The same parameters accept a larger inventory without any module reload.
+    for count in [3,5] {
+        let definitions=relation_vectors(count,device);
+        let permutation=int((0..count).rev().map(|i|i as i32).collect(),[count],device);
+        let permuted=definitions.clone().select(0,permutation.clone());
+        let domains=RelationDomains::all(&plan,count,count-1,device);
+        let permuted_domains=RelationDomains::all(&plan,count,0,device);
+        let mut state=head.initial_state(&plan,count-1);
+        let mut other=head.initial_state(&plan,0);
+        let a=head.round(&plan,&slots,&cache,&context,&definitions,&domains,&state,None).unwrap();
+        let b=head.round(&plan,&slots,&cache,&context,&permuted,&permuted_domains,&other,None).unwrap();
+        close_named("runtime relation compatibility permutation",&values(&a.relation_logits.clone().select(2,permutation.clone())),
+            &values(&b.relation_logits),3e-6);
+        close_named("runtime relation circuit permutation",
+            &values(&a.prepared_own().conditional_log_marginals(false).0.select(2,permutation.clone())),
+            &values(&b.prepared_own().conditional_log_marginals(false).0),3e-5);
+        let fact=|relation|TripletCandidate {
+            value:TripletValue::Fact{subject:RawSpan{start:0,end:1},relation,object:RawSpan{start:3,end:4}},
+            tokens:[0,0,1,1],byte_offsets:[0,1,0,1],probability:None,
+        };
+        let empty=TripletCandidate{value:TripletValue::Empty,tokens:[context.none;4],byte_offsets:[0;4],probability:None};
+        close_named("runtime relation scorer permutation",
+            &values(&head.score_candidates(&cache,&context,&a,&[(0,fact(0)),(0,empty)],count-1)),
+            &values(&head.score_candidates(&cache,&context,&b,&[(0,fact(count-1)),(0,empty)],0)),3e-5);
+        head.advance(&a,&context,&mut state,731,0).unwrap();
+        head.advance(&b,&context,&mut other,731,0).unwrap();
+        let a=head.round(&plan,&slots,&cache,&context,&definitions,&domains,&state,None).unwrap();
+        let b=head.round(&plan,&slots,&cache,&context,&permuted,&permuted_domains,&other,None).unwrap();
+        close_named("runtime relation recurrent expectation permutation",&values(&a.hidden),&values(&b.hidden),3e-5);
+        close_named("runtime relation feedback permutation",&values(&a.feedback_strengths),&values(&b.feedback_strengths),3e-5);
+    }
+    let device=device.clone().autodiff();
+    let (mut head,_layout,plan,cache,context,_)=fixture(&device);
+    set(&mut head.scoring_output.weight,float(vec![0.4,-0.2],[2,1],&device));
+    let definitions=relation_vectors(5,&device);
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&definitions,
+        &RelationDomains::all(&plan,5,4,&device),&head.initial_state(&plan,4),None).unwrap();
+    let candidate=TripletCandidate{value:TripletValue::Fact{subject:RawSpan{start:0,end:1},relation:3,
+        object:RawSpan{start:3,end:4}},tokens:[0,0,1,1],byte_offsets:[0,1,0,1],probability:None};
+    let gold=JointGoldEvents::from_host(vec![0],vec![3,0,0,1,1],vec![0],vec![true;5],1,&device);
+    let loss=round.raw_event_nll(&gold,&[vec![[0,1,0,1]]]).mean()
+        +head.score_candidates(&cache,&context,&round,&[(0,candidate)],4).sum();
+    let gradients=loss.backward();
+    for gradient in [definitions.grad(&gradients),head.relation_head.weight.val().grad(&gradients),
+        head.joint_circuit.relation_projection.weight.val().grad(&gradients),head.scoring_output.weight.val().grad(&gradients)] {
+        let gradient=values(&gradient.expect("semantic consumer gradient"));
+        assert!(gradient.iter().all(|value|value.is_finite()));
+        assert!(gradient.iter().any(|value|value.abs()>1e-12));
+    }
+}
+
+#[test]
+#[ignore="requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
+fn gpu_runtime_relation_inventory_permutation_and_gradients() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    runtime_relation_inventory(&dre_core::gpu_device());
 }
 
 #[test]

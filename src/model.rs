@@ -1,6 +1,7 @@
 //! The current extractor: unchanged source encoder and one whole-triplet denoiser.
 use burn::module::ParamId;
 use burn::prelude::*;
+use burn::tensor::IndexingUpdateOp;
 use dre_core::BatchLayout;
 use dre_encoder::{Encoder,EncoderOutput,StageOperator};
 use dre_relations::{DuplicateFactDetector,SameEntityLinker,SameEntityLinkerConfig};
@@ -30,7 +31,7 @@ impl RelationExtractorConfig {
             encoder:self.encoder.init(device).map_err(|e|ConfigError::Encoder(e.to_string()))?,
             denoiser:self.denoiser.init(device),
             mention_head:self.span_prior.init(device),
-            duplicate_fact_detector:DuplicateFactDetector::new(self.denoiser.hidden,self.denoiser.labels,device),
+            duplicate_fact_detector:DuplicateFactDetector::new(self.denoiser.hidden,device),
             same_entity_linker:SameEntityLinkerConfig::new().with_source_hidden(self.denoiser.hidden).init(device),
         })
     }
@@ -48,6 +49,62 @@ impl RelationExtractor {
             .flat_map(|lngram|lngram.tables.iter().map(|table|table.weight.id)).collect()
     }
     pub fn encode(&self,input_ids:&Tensor<2,Int>,layout:&BatchLayout)->EncoderOutput {self.encoder.forward(input_ids,layout)}
+    /// Encode the current ordered inventory once, using the source encoder's weights.
+    /// IDs and native namespaces never enter the text; each definition is an isolated document.
+    pub fn encode_relations(&self,tokenizer:&dre_text::SentencePieceTokenizer,
+        definitions:&[crate::ontology::RelationDefinition],device:&Device)->Result<Tensor<2>,String> {
+        if definitions.is_empty(){return Err("relation definitions must not be empty".into());}
+        let pad=tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad>")?;
+        let sequences=definitions.iter().map(|definition|{
+            if definition.name.trim().is_empty()||definition.description.trim().is_empty(){
+                return Err(format!("relation {} needs a nonempty name and description",definition.id));
+            }
+            let text=format!("{}\n{}",definition.name,definition.description);
+            let source=crate::text::TokenizedSource::new(tokenizer,dre_text::SourceText::new(&text))
+                .map_err(|error|error.to_string())?;
+            if source.is_empty()||source.len()>self.encoder.max_tokens {
+                return Err(format!("relation {} has {} tokens; expected 1..={}",
+                    definition.id,source.len(),self.encoder.max_tokens));
+            }
+            Ok(source.ids().to_vec())
+        }).collect::<Result<Vec<_>,String>>()?;
+        let inventory=sequences.len();
+        let longest=sequences.iter().map(Vec::len).max().expect("nonempty definitions");
+        let row_limit=self.encoder.max_tokens.min(512).max(longest);
+        let mut lengths:Vec<Vec<usize>>=vec![Vec::new()];
+        let mut placements=Vec::with_capacity(inventory);
+        let mut used=0;
+        for sequence in &sequences{
+            if used+sequence.len()>row_limit{lengths.push(Vec::new());used=0;}
+            placements.push((lengths.len()-1,used));
+            lengths.last_mut().expect("current row").push(sequence.len());
+            used+=sequence.len();
+        }
+        let tokens=lengths.iter().map(|row|row.iter().sum::<usize>()).max().expect("nonempty rows");
+        let rows=lengths.len();
+        let mut ids=vec![pad as i32;rows*tokens];
+        let mut owners=vec![0i32;rows*tokens];
+        for (index,(sequence,&(row,start))) in sequences.iter().zip(&placements).enumerate(){
+            let owner=i32::try_from(index).map_err(|_|"relation inventory exceeds tensor index range")?;
+            for (column,&id) in sequence.iter().enumerate(){
+                ids[row*tokens+start+column]=id as i32;owners[row*tokens+start+column]=owner;
+            }
+        }
+        let layout=BatchLayout::new(dre_core::DocumentLayout::packed(lengths,tokens),device);
+        let input=Tensor::<2,Int>::from_data(TensorData::new(ids,[rows,tokens]),device);
+        let encoded=self.encode(&input,&layout);
+        let hidden=encoded.h_final.dims()[2];
+        let owners=Tensor::<1,Int>::from_data(TensorData::new(owners,[rows*tokens]),device);
+        let sums=Tensor::<2>::zeros([inventory,hidden],device).select_assign(0,owners,
+            (encoded.h_final*layout.valid).reshape([rows*tokens,hidden]),IndexingUpdateOp::Add);
+        let counts=Tensor::<2>::from_data(TensorData::new(sequences.iter().map(|s|s.len() as f32).collect::<Vec<_>>(),[inventory,1]),device);
+        let pooled=sums/counts;
+        // Retired learned label rows used Normal(0,0.02). Keep that per-channel
+        // RMS for every consumer without letting source-encoder magnitude set
+        // relation strength. This inventory-sized normalization is attached.
+        let rms=pooled.clone().square().mean_dim(1).clamp_min(1e-12).sqrt();
+        Ok(pooled/rms*0.02)
+    }
     pub fn prepare_source_prior(&self,h_final:Tensor<3>,layout:&BatchLayout)->SpanPriorOutput {
         self.mention_head.forward(h_final,layout)
     }

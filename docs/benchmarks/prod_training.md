@@ -7,9 +7,9 @@
 > source checkpoints are not changed by these documentation corrections.
 
 Physical document-cap settings below are historical v10 policies, not the current
-triplet token/slot-packing contract. For triplet GPU work, use only the fresh
-options and six-saved-update procedure in
-[`triplet_packing_gpu_plan.md`](triplet_packing_gpu_plan.md).
+triplet token/slot-packing contract. Current GPU requirements are in
+[PLAN](../../PLAN.md); the [packing record](triplet_packing_gpu_plan.md)
+contains historical measurements, not launch instructions.
 
 # Production training on DGX Spark
 

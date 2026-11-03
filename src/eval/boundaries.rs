@@ -58,7 +58,7 @@ fn relaxed(example:&ProductionExample,extraction:&Extraction,config:&RelationExt
     let pairs:HashSet<_>=gold.iter().map(|&(s,o,_)|(s,o)).collect();
     let present:HashSet<_>=bank.values().flatten().copied().collect();
     let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
-    let labels:HashMap<_,_>=config.ontology.labels.iter().enumerate().map(|(i,l)|(l.as_str(),i)).collect();
+    let labels=crate::schema_domain::schema_label_indices(config,&example.output_schema).expect("validated native output schema");
     let mut predicted=HashSet::new();
     for slot in &extraction.slots {
         if !slot.emitted{continue;}

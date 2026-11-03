@@ -218,20 +218,14 @@ pub struct Bundle {
 
 /// Verify recorded files before any configuration or model is loaded.
 pub fn verified_bundle_manifest(dir: &Path) -> Result<BundleManifest, BundleError> {
-    verified_bundle_manifest_for_format(dir, BUNDLE_FORMAT)
-}
-
-/// Explicit imports alone may verify the historical envelope. Native loading never accepts it.
-pub(crate) fn verified_bundle_manifest_for_format(
-    dir: &Path, expected_format: &str,
-) -> Result<BundleManifest, BundleError> {
+    let expected_format=BUNDLE_FORMAT;
     let manifest_path = dir.join(MANIFEST_FILE);
     let manifest_json = std::fs::read_to_string(&manifest_path).map_err(io(&manifest_path))?;
     let manifest:BundleManifest=serde_json::from_str(&manifest_json)
         .map_err(|error| BundleError::Json(manifest_path.clone(), error.to_string()))?;
     if manifest.format != expected_format {
         return Err(BundleError::Format(format!(
-            "{} is not {expected_format}; old-format bundles cannot resume the triplet model; use the explicit v10 import into a new run",
+            "{} is not {expected_format}; this reader accepts only native triplet checkpoint envelopes",
             manifest.format
         )));
     }
@@ -301,7 +295,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint policy differs; current-scorer bundles require migrate_triplet_gpu_pool into a new directory; older bundles require their explicit migration/import".into()));
+        return Err(BundleError::Format("native checkpoint policy differs; fixed-relation final-scorer bundles require migrate_semantic_relations into a new directory".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;

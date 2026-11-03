@@ -1,6 +1,6 @@
 # Whole-triplet diffusion relation extraction
 
-The production extractor keeps the source encoder and predicts complete grounded triplets. There is one head and one weighted Codpula circuit, not a selectable historical model. The architecture and all acceptance gates are in [the approved design](docs/triplet_diffusion_design.md).
+The production extractor keeps the source encoder and predicts complete grounded triplets conditioned on supplied relation names and definitions. There is one head and one weighted Codpula circuit, not a selectable historical model. The architecture and acceptance gates are in [the approved design](docs/triplet_diffusion_design.md); [PLAN.md](PLAN.md) records the semantic-relation cutover and remaining runtime admission work.
 
 ## Source and model contract
 
@@ -25,6 +25,20 @@ The logP scalar is a **read-only numerical feature**: stop-gradient is applied t
 The final GPU pool scorer groups canonical `(source row, token start, token end)` spans across all owners/roles, including a zero sentinel. Native autodiff runs the span encoder and source projection once per unique span, while each record adds its eight raw-geometry features before SiLU. One unique-count scalar may size CUDA allocations; candidate coordinates/spans/scores stay on GPU until final materialization. Tuple-only replay/VJP shares `MAX_REPLAY_ROWS=8192` across outer scoring and inner backward, scatters cached-base adjoints on GPU and invokes native span-cache backward once. Gold scoring retains native span deduplication with the same weights/math. No nested autodiff, per-record span-network VJP or proposal reduction is introduced; learned source/MLP/encoder paths remain attached and logP remains read-only. Unique caches, parameter/source banks and transient work remain costs, not measured savings.
 
 After round ten, all retained alternatives and EMPTY are scored once with final own-circuit raw-event logP features. One final candidate inventory can then be materialized for the host document-constraint selector; public selected event probabilities remain separate from uncalibrated MLP energies. No per-round pool download or CPU raw-tuple search is used.
+
+### Text-conditioned relations
+
+The audited training inventory has **529 positive canonical identities plus EMPTY**, mapped from **941 positive native aliases**. Canonical IDs identify directed predicates, not source namespaces. Only reviewed equivalent predicates share an identity; source-native P17/P450 exceptions and the 29 KLUE relations remain distinct. Native annotation records and evaluation labels stay native: each declared output schema has native `labels` and an explicit `label_mapping` from every native alias to a canonical ID, including `NO_RELATION` to itself. Missing mappings, foreign/unknown identities and duplicate canonical targets within a schema are rejected. Named-schema extraction emits that schema's native aliases. Canonical sharing does not turn unknown partial-source facts into negatives or expand native ratings.
+
+The existing source encoder also encodes each relation's `name + "\n" + description`; IDs and namespaces are not encoder input. Definitions are packed as separate, document-isolated sequences, masked-mean pooled and normalized to per-vector RMS 0.02. This adds a real definition-encoding workload once per physical training batch or extraction call, reused across all ten rounds and the final scorer—not ten encoder passes, a free lookup, or a detached training cache. Each definition must fit the encoder's token limit. Training accumulates relation-vector adjoints and backpropagates through the shared definition encoding once; the encoder freeze setting applies to both source and definitions.
+
+Dynamic relation vectors replace learned label rows and the label-wide classifier/bias: a shared H→H projection supplies scaled slot/relation dot products, and a shared H→K projection supplies circuit relation parameters. The final whole-triplet MLP uses the same vectors in its relation-feature position. Duplicate features use the relation-marginal expectation over these vectors instead of an R-wide input. EMPTY has an explicit, stable text definition but retains its distinct circuit semantics. Changing the supplied inventory or its order changes current-call indices, not model parameter shapes. Circuit-only soft evidence and the final-only MLP policy remain unchanged.
+
+| Design | Benefit | Tradeoff |
+|---|---|---|
+| Fixed learned relation rows | Cheap indexed lookup | Closed schema; unseen relations require new learned rows and shape changes |
+| Separate text encoder or bag-of-words definitions | Independent relation representation | A separate encoder adds a model/dependency and training cost; bag-of-words loses contextual definition modeling |
+| **Chosen: shared existing encoder, packed once and reused** | Contextual definitions, shared weights and arbitrary per-call inventories | Extra definition-token encoding and its training backward; cost and quality must be measured |
 
 ### Supplied spans
 
@@ -57,91 +71,83 @@ Round-local backward accumulates gradients for one optimizer update per logical 
 ```sh
 cargo run --release --bin prod_train -- --prepare-data OPTIONS.json
 cargo run --release --bin prod_train -- --config OPTIONS.json
-cargo run --release --bin extract -- --bundle runs/triplet/latest --schema redfm --input document.txt --report report.json
-cargo run --release --bin extract -- --bundle runs/triplet/latest --schema redfm --entities mentions.json --input document.txt
+cargo run --release --bin extract -- --bundle runs/semantic/latest --schema redfm --input document.txt --report report.json
+cargo run --release --bin extract -- --bundle runs/semantic/latest --schema redfm --entities mentions.json --input document.txt
+cargo run --release --bin extract -- --bundle runs/semantic/latest --ontology ontology.json --input document.txt
 ```
 
-The extraction input is raw UTF-8 from a file or stdin. `mentions.json` uses document-local raw byte intervals:
+The extraction input is raw UTF-8 from a file or stdin. `--schema` selects a declared native schema; it may be omitted only when the bundle records a default. `--ontology` supplies a per-call inventory using the same loaded weights and is mutually exclusive with `--schema`. Unseen IDs with explicit definitions need no weight reload. Supplied extraction emits the supplied positive IDs, not guessed native aliases.
+
+`ontology.json` is an `OntologyConfig` object. **`version` is required in the JSON**, even though the Rust constructor has a default. Use a version for your supplied inventory, not the reserved audited-inventory version:
+
+```json
+{
+  "version": "my-directed-relations-v1",
+  "labels": ["NO_RELATION", "custom:mentors"],
+  "no_relation": "NO_RELATION",
+  "relations": [
+    {
+      "id": "NO_RELATION",
+      "name": "No relation",
+      "description": "No relationship is asserted between the directed subject and object."
+    },
+    {
+      "id": "custom:mentors",
+      "name": "Mentors",
+      "description": "The subject person mentors or provides sustained professional guidance to the object person."
+    }
+  ]
+}
+```
+
+`labels` must exactly match the ordered `relations[].id` list. IDs must be unique; IDs, names and descriptions must be nonempty. Include `NO_RELATION` with exactly the stable name and description shown above and set `no_relation` to `NO_RELATION`. A supplied ID that collides with a configured canonical ID or native alias must retain that configured relation's exact name and description.
+
+`mentions.json` uses document-local raw byte intervals:
 
 ```json
 {"entities":[{"id":"e1","mentions":[{"start_byte":0,"end_byte":5}]}]}
 ```
 
-A schema is required unless the bundle records a default. Every public surface is a slice of the original source; nothing is generated from the vocabulary.
+Without `--entities`, extraction defaults to `proposed_entities`; with it, extraction defaults to `provided_entities`. `--mode provided_entities|proposed_entities` makes the choice explicit. Every public surface is a slice of the original source; nothing is generated from the vocabulary.
 
-### Checkpoint boundary
+### Checkpoint boundary and semantic migration
 
-Native bundles require `whole_triplet_ten_round_gpu_pool_final_scorer_v4`, objective `document_joint_all_rounds_final_relative_scorer_v3`, circuit-only feedback and explicit fixed radius24 metadata. Native loading is strict: no old policy is silently reinterpreted and no missing tensor is initialized. Explicit v10 import checks every tensor name, shape and dtype and includes the final scalar scorer. A checksummed `tensor_transfer.json` lists reused, new and dropped tensors and optimizer clocks. Exact reused encoder/source/prior tensors retain their state; new tensors start fresh.
+Native bundles require model `multilingual_semantic_relation_triplet_diffusion_z16_v2`, output policy `text_conditioned_relation_ten_round_gpu_pool_final_scorer_v5`, objective `document_joint_all_rounds_final_relative_scorer_v3`, circuit-only feedback and explicit fixed radius24 metadata. Loading is strict: fixed-label weights are not silently reinterpreted and missing tensors are not randomly filled.
 
-```sh
-cargo run --release --bin import_triplet -- --source IMMUTABLE_V10_BUNDLE --config OPTIONS.json
-```
-
-The destination must not exist. Import starts a separate experiment rather than a transparent old-head resume. The immutable restore lineage and frozen checkpoint/measurement identities are recorded in the approved design and jj history, not dormant source branches.
-
-Existing radius128 triplet bundles still require explicit native `migrate_triplet_radius24` conversion into a new preserved copy before fixed24 execution. That independent conversion retains the original scorer identity and model/optimizer/resume payload bytes; pre-scorer bundles then require the scorer migration below. Keep originals immutable. Do not silently reinterpret bundles or rewrite `resume.json` with JavaScript.
+The only current checkpoint converter is `migrate_semantic_relations`. It accepts a preserved native fixed-relation final-scorer bundle (`multilingual_whole_triplet_diffusion_z16_v1`, output policy `whole_triplet_ten_round_gpu_pool_final_scorer_v4`) and writes a new semantic bundle:
 
 ```sh
-cargo run --release --bin migrate_triplet_radius24 -- --source IMMUTABLE_RADIUS128_BUNDLE --output NEW_RADIUS24_BUNDLE
+BURN_DEVICE=cuda cargo run --release --bin migrate_semantic_relations -- \
+  --source PRESERVED_FIXED_RELATION_BUNDLE --output NEW_RUN_ROOT/latest
+
+cargo run --release --bin migrate_semantic_relations -- \
+  --write-resume-options NEW_RUN_ROOT/latest --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json
+
+# Only after the coordinator completes runtime admission:
+BURN_DEVICE=cuda cargo run --release --bin prod_train -- --config NEW_OPTIONS.json
 ```
 
-Conversion, activation, and rollback require flat, self-contained checksummed bundles. Nonregular members (including symlinks and FIFOs) are rejected before payload hashing, and unchecksummed extras are rejected rather than silently omitted or removed. Keep unrelated artifacts outside checkpoint bundle directories.
+Create the destination parent first; the destination bundle must not exist and must be outside the preserved source bundle. Bundles must be flat and self-contained, with regular checksummed members only; symlinks, FIFOs and unchecksummed extras are rejected. Keep originals and historical best weights immutable. Unsupported older bundles are not accepted through a fallback or chained legacy converter.
 
-Stopped fixed24 GPU-pool soft-feedback v3 checkpoints require the explicit native record migration (no CPU model initialization):
+The converter verifies the source inventory and initializes the new shared projections on CUDA. It removes fixed label embeddings, classifier weight/bias, circuit relation table and their Adam states. It replaces the duplicate unary matrix, copying its source/subject/object rows and freshly initializing the semantic-relation block; that replacement has a new ParamID and fresh optimizer state. All unchanged tensors retain exact payloads, ParamIDs, Adam moments and clocks. Tokenizer, RNG, data cursors, schedule and encoder freeze state remain unchanged; the saved loader's label inventory alone is rewritten to canonical IDs. `semantic_relation_conversion.json` records the source checksums and exact removed/new parameters.
 
-```sh
-GPU_POOL_BIN/migrate_triplet_gpu_pool --source STOPPED_OUTPUT/latest --output NEW_GPU_POOL_COPY
-GPU_POOL_BIN/migrate_triplet_gpu_pool --activate NEW_GPU_POOL_COPY --replace STOPPED_OUTPUT/latest --backup INDEPENDENT_PRESERVED_ORIGINAL
-```
+`--write-resume-options` verifies the bundle and writes a **new** options file from its recorded options using native serialization, changing only `output`. It does not activate a checkpoint or start a service. Do not roundtrip resume JSON or full-width counters through JavaScript Numbers. The semantic representation is a genuine model change: historical F1 is not comparable, and native resume clears incomparable selection metrics without resetting optimizer progress. Migration is not evidence of quality equivalence or successful resumed training.
 
-The converter accepts only the declared GPU-pool v3 scorer, objective/RNG and fixed24 policies. It removes `denoiser.tuple_output.{weight,bias}` and `denoiser.chosen_gate`, including their Adam records, and keeps columns0–8 of `feedback_context_output.weight` plus bias entries0–8 and corresponding Adam moments under the **same ParamIDs and local clocks**. Retained tensor values, including `[5H+9,H]` tuple input and its logP row, are unchanged. Optimizer scalars, unrelated metadata, tokenizer, transfer and resume bytes/RNG/loader/schedule/freeze remain unchanged; model/optimizer archive hashes necessarily change. Checksummed `gpu_pool_conversion.json` records exact removals/slices/source hashes. Selection-policy change resets only incomparable best/latest F1 on native resume. Activation checks an independent preserved original and atomically exchanges only the stopped latest directory.
+### Training and native resume
 
-For the current continuation, retain the existing `shared-scorer-20261101` output/options and `freeze_encoder=false`; replace only the pinned executable/source/guard artifact and latest checkpoint policy. The artifact root may be new without relocating the loader. Do not roundtrip native resume JSON or full-width saved counters through JavaScript Numbers.
+Training input uses a single `training_tokens` budget, or `train_indefinitely`; there is no silver-only warm start or curriculum transition. Version-3 loader snapshots retain sampled and emitted counters separately, pending immutable source references, source/language mixture counts, shard pass state and deterministic RNG state. Whole documents may cross the finite token endpoint; they are never truncated. Allocation-rejected documents do not consume the source budget. Unknown partial-source annotations remain unknown; exhaustive documents without entity pairs remain valid EMPTY supervision.
 
-Older pre-scorer/v2 bundles are historical import sources, not silently upgraded by this converter. Keep their original artifacts immutable and use their declared historical migration lineage or explicit tensor import; the final-only converter accepts only the exact stopped GPU-pool v3 source policy.
-
-Migration never changes a service, restarts a schedule, freezes/unfreezes an encoder, or claims quality equivalence. Runtime options, saved config and recorded options must agree on the preserved freeze setting. Use actual CUDA smoke and a real saved production update before admitting the new executable.
-
-
-Training input uses a single `training_tokens` budget, or `train_indefinitely`; there is no loader phase,
-silver-only warm-start stage, or curriculum transition. Version-3 loader snapshots retain sampled and emitted
-counters separately, pending immutable source references, source/language mixture counts, shard pass state
-and deterministic RNG state. Whole documents may cross the finite token endpoint; they are never truncated.
-Native resume requires the same loader configuration, while allocation-rejected documents do not consume
-the source budget. Unknown partial-source annotations remain unknown; exhaustive documents without entity
-pairs remain valid EMPTY supervision.
-
-Native resume may change output location and validation cadence without changing optimizer, RNG, loader or training schedule; seed, encoder freeze state and learning-rate changes remain rejected. Manifests record candidate-selection and fixed local-attention policies. A missing/different selection policy clears only incomparable best/latest F1 and logs previous scores. Preserve historical best weights separately.
-
-Output relocation also remaps the bundled tokenizer and the managed `allocation-recovery.json` path before strict loader restore. If the old run has a journal, native resume copies its exact bytes into an absent new journal; an existing new journal must be byte-identical or resume stops for explicit reconciliation. A missing old journal never clears an existing target. Embedded checkpoint exclusions, pending source references, RNG and counters retain the loader's existing restore semantics; unrelated loader-setting differences are still rejected.
+Native resume permits managed output relocation and validation-cadence/profiling changes, not a new seed, freeze setting, learning rate, schedule or loader configuration. The migration options helper deliberately changes only output. Output relocation remaps the bundled tokenizer and managed `allocation-recovery.json` path before strict loader restore. If an old recovery journal exists, its exact bytes are copied into an absent new journal; an existing new journal must be byte-identical or resume stops for explicit reconciliation. A missing old journal never clears an existing target. Embedded exclusions, pending references, RNG and counters retain native loader restore semantics.
 
 ## Verification and GPU discipline
 
-For this cutover the coordinator builds the CUDA targets once in a serialized integration batch, runs five ignored tiny **actual CUDA** tests, then observes one real saved update from the migrated checkpoint. The added scorer-replay oracle compares values and gradients with native autodiff. No CPU mock execution, full suite, automatic seed retries or54-document rescore is part of this admission.
+The semantic cutover has completed **12 focused actual-CUDA tests** and **8 metadata/contract checks**. These cover the dynamic relation representation and its consumers, rather than establish extraction quality or production throughput. The completed preserved-copy migration retained **662 unchanged model tensors and 1,324 Adam moment tensors byte-for-byte**, adding three replacement/shared parameter matrices; parameter count changed from **90,264,993 to 89,506,547**.
 
-The ignored `.agents/gpu-pool-{build,guard,smoke,deploy}.mjs` Bun helpers prepare pinned binaries, verify source/binary hashes plus a stopped trainer/idle GPU, run the five exact ignored tests, and perform guarded checkpoint activation without editing runtime options or starting/stopping services:
+Both real CUDA CLI extraction smokes passed against migrated checkpoint852 on the same 21-token source: a supplied four-class ontology took **49.452s**, and native SREDFM extraction with 401 allowed classes took **81.846s** (encoding all 530 configured definitions). Both completed all ten rounds and source/label invariant checks. Fresh semantic projections emitted 220 and 255 relations respectively; these are execution results, **not accuracy evidence**, and the wall times do not isolate definition-encoding cost.
 
-```sh
-bun .agents/gpu-pool-build.mjs --root ARTIFACT_ROOT --target-dir CUDA_TARGET_DIR
-DRE_GPU_WINDOW=1 bun .agents/gpu-pool-smoke.mjs --root ARTIFACT_ROOT --unit dre-shared-scorer-20261101.service
-DRE_GPU_WINDOW=1 bun .agents/gpu-pool-deploy.mjs --root ARTIFACT_ROOT --output /home/christos/dre-scratch/triplet-runs/shared-scorer-20261101 --unit dre-shared-scorer-20261101.service
-```
+Joint training resumed from checkpoint852 and reached **saved858 at 15:52:47 UTC on 2026-11-03**. All six updates had finite losses/gradients, the encoder remained unfrozen, and model/Adam payloads advanced. Actual update times ranged **121.699–341.635s**, with2–7physical microbatches per update. Training remains running; see [PLAN.md](PLAN.md).
 
-The parent prepares `ARTIFACT_ROOT/source` and a checksummed `source-manifest.json` first. Build may run while the old trainer is active; smoke/deployment require the parent's exclusive window. Tests cover GPU proposal support/masking/deduplication, retained alternatives, late score revisions, complete-tuple mixture, real finite gradients, and a tiny full-ten-round training/extraction path. A prepared test/runner is not evidence it passed.
-
-After a saved production update, use the backend-free native observer; it checks inherited options/output/freeze=false, advancing clocks and changed model/optimizer hashes without running evaluation:
-
-The baseline may be either the exact original v2 shared-scorer checkpoint or a fully validated current-v3 GPU checkpoint captured before a same-policy replay update. Other policies reject. A current-v3 baseline is validated as-is: observation performs no migration, row padding, weight loading or GPU work, and all inherited-options/clock/loader/hash checks still apply.
-
-```sh
-ARTIFACT_ROOT/bin/migrate_triplet_gpu_pool --observe-update /home/christos/dre-scratch/triplet-runs/shared-scorer-20261101/latest --baseline ARTIFACT_ROOT/preserved-original-latest --options /home/christos/dre-scratch/triplet-runs/shared-scorer-20261101/options.json
-```
-
-GPU correctness, trained quality, latency and peak memory are separate claims. Earlier head/packing measurements are historical only; no sampled-pool CUDA latency, throughput, peak-memory or quality result is claimed before measurement. See [measured historical costs](docs/benchmarks/triplet_head_cost.md), not extrapolated speedups. The production constraint solver may report approximation over the retained pool; there is no retained exhaustive raw-tuple search mode.
-
-Preserved checkpoint168 now has a completed **54/54-document native GPU rescore, with no skips**: rated-pair TP/FP/FN improved from **28/2/259 to31/4/256**, F1 from **17.67% to19.25%**, and recall from **9.76% to10.80%**, while precision fell from **93.33% to88.57%**. Weights and cohort were unchanged, but exact terminal decoding and radius24 changed together; this does not isolate either change's effect. Four document streams took **879.256s wall time**.
-
-Of 9,662 emitted positive slots, **9,627 were unscored**, not measured false positives; partial native annotations do not establish annotation-complete precision. Larger-cohort quality, training latency and current peak memory remain unmeasured. See the [checkpoint168 result and provenance](docs/triplet_diffusion_design.md#checkpoint168-combined-exact-terminal-and-radius24-rescore); older frozen `triplet_*.json` reports retain their historical scope.
+Measure definition-encoding cost, peak memory and quality separately. The six variable batches do not establish a controlled speedup. Older fixed-label checkpoint measurements cannot establish quality after freshly initialized semantic projections. See [historical measured costs](docs/benchmarks/triplet_head_cost.md). The document selector may report approximation over the retained pool; no exhaustive raw-tuple search mode is retained.
 
 ## References
 

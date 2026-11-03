@@ -11,24 +11,24 @@ pub const DUPLICATE_TUPLE_WIDTH:usize=64;
 pub const DUPLICATE_PAIR_WIDTH:usize=128;
 
 #[derive(Config,Debug)]
-pub struct DuplicateFactDetectorConfig {pub hidden:usize,pub relations:usize}
-impl DuplicateFactDetectorConfig {pub fn init(&self,device:&Device)->DuplicateFactDetector {DuplicateFactDetector::new(self.hidden,self.relations,device)}}
+pub struct DuplicateFactDetectorConfig {pub hidden:usize}
+impl DuplicateFactDetectorConfig {pub fn init(&self,device:&Device)->DuplicateFactDetector {DuplicateFactDetector::new(self.hidden,device)}}
 #[derive(Module,Debug)]
-pub struct DuplicateFactDetector {pub unary:Linear,pub pair:Linear,pub output:Linear,hidden:usize,relations:usize}
+pub struct DuplicateFactDetector {pub unary:Linear,pub pair:Linear,pub output:Linear,hidden:usize}
 impl DuplicateFactDetector {
-    pub fn new(hidden:usize,relations:usize,device:&Device)->Self {
-        assert!(hidden>0&&relations>1);
-        Self {unary:LinearConfig::new(3*hidden+relations,DUPLICATE_TUPLE_WIDTH).init(device),
+    pub fn new(hidden:usize,device:&Device)->Self {
+        assert!(hidden>0);
+        Self {unary:LinearConfig::new(4*hidden,DUPLICATE_TUPLE_WIDTH).init(device),
             pair:LinearConfig::new(3*DUPLICATE_TUPLE_WIDTH+DUPLICATE_GEOMETRY_FEATURES,DUPLICATE_PAIR_WIDTH).init(device),
             output:LinearConfig::new(DUPLICATE_PAIR_WIDTH,1).with_initializer(burn::nn::Initializer::Zeros).init(device),
-            hidden,relations}
+            hidden}
     }
-    /// Detached query hidden, grounded subject/object pools and exact weighted relation
-    /// marginals share one contract at training and inference. Encode each tuple once,
-    /// then score symmetric pairs in tiles without materializing an all-pairs feature bank.
+    /// Detached query hidden, grounded subject/object pools and the exact relation
+    /// marginal expectation over runtime semantic vectors form four H-wide blocks.
+    /// Encode each tuple once, then score symmetric pairs without an all-pairs bank.
     pub fn forward(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>)->Tensor<1> {
         let pairs=left.dims()[0];assert_eq!(right.dims(),[pairs]);assert_eq!(geometry.dims(),[pairs,DUPLICATE_GEOMETRY_FEATURES]);
-        let [rows,width]=base.dims();assert_eq!(width,3*self.hidden+self.relations);
+        let [rows,width]=base.dims();assert_eq!(width,4*self.hidden);
         if pairs==0 {return Tensor::zeros([0],&base.device());}
         // Unknown pair rows were selected out by loss(). Sanitize unused tuple rows
         // before the unary matmul, so unobserved NaNs cannot enter its weight adjoint.
@@ -43,7 +43,7 @@ impl DuplicateFactDetector {
     /// Cache one tuple bottleneck per touched candidate during terminal search.
     /// Training removes unknown rows before calling this same projection.
     pub fn prepare(&self,base:Tensor<2>)->Tensor<2> {
-        assert_eq!(base.dims()[1],3*self.hidden+self.relations);
+        assert_eq!(base.dims()[1],4*self.hidden);
         gelu(self.unary.forward(base))
     }
     /// Pair tiles over previously encoded tuples; never repeats the unary MLP.
@@ -139,9 +139,9 @@ mod tests {
     fn tensor(values:Vec<f32>,shape:[usize;2],device:&Device)->Tensor<2> {Tensor::from_data(TensorData::new(values,shape),device)}
     #[test]
     fn exp004_duplicate_features_and_inference_are_symmetric_cpu() {
-        let device=Device::ndarray();let mut model=DuplicateFactDetector::new(2,3,&device);
+        let device=Device::ndarray();let mut model=DuplicateFactDetector::new(2,&device);
         model.output.weight=burn::module::Param::from_tensor(Tensor::full([DUPLICATE_PAIR_WIDTH,1],0.1,&device));
-        let base=tensor((0..18).map(|index|(index as f32-7.0)/11.0).collect(),[2,9],&device);
+        let base=tensor((0..16).map(|index|(index as f32-7.0)/11.0).collect(),[2,8],&device);
         let left=crate::plan::int(vec![0],[1],&device);let right=crate::plan::int(vec![1],[1],&device);
         let geometry=tensor(vec![0.4,0.6,0.1,0.2,1.0],[1,5],&device);
         assert_eq!(model.forward(base.clone(),left.clone(),right.clone(),geometry.clone()).to_data(),model.forward(base,right,left,geometry).to_data());
@@ -154,19 +154,19 @@ mod tests {
     }
     #[test]
     fn exp004_duplicate_unknown_pairs_are_selected_before_neural_forward() {
-        let device=Device::ndarray().autodiff();let model=DuplicateFactDetector::new(2,3,&device);
-        let mut values=(0..27).map(|index|(index as f32-8.0)/17.0).collect::<Vec<_>>();values[18..].fill(f32::NAN);
-        let base=tensor(values,[3,9],&device).require_grad();let geometry=tensor(vec![0.4,0.6,0.1,0.2,1.0,f32::NAN,f32::NAN,f32::NAN,f32::NAN,f32::NAN],[2,5],&device).require_grad();
+        let device=Device::ndarray().autodiff();let model=DuplicateFactDetector::new(2,&device);
+        let mut values=(0..24).map(|index|(index as f32-8.0)/17.0).collect::<Vec<_>>();values[16..].fill(f32::NAN);
+        let base=tensor(values,[3,8],&device).require_grad();let geometry=tensor(vec![0.4,0.6,0.1,0.2,1.0,f32::NAN,f32::NAN,f32::NAN,f32::NAN,f32::NAN],[2,5],&device).require_grad();
         let loss=model.loss(base.clone(),crate::plan::int(vec![0,0],[2],&device),crate::plan::int(vec![1,2],[2],&device),geometry.clone(),
             &KnownBinaryTargets {labels:vec![1.0,f32::NAN],weights:vec![1.0,0.0]});
         assert!(loss.to_data().try_to_vec_as::<f32>().unwrap()[0].is_finite());let gradients=loss.backward();
-        assert!(base.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()[18..].iter().all(|&value|value==0.0));
+        assert!(base.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()[16..].iter().all(|&value|value==0.0));
         assert!(geometry.grad(&gradients).unwrap().to_data().try_to_vec_as::<f32>().unwrap()[5..].iter().all(|&value|value==0.0));
     }
     #[test]
     fn exp004_duplicate_all_unknown_keeps_parameters_out_of_optimizer_updates() {
-        let device=Device::ndarray().autodiff();let model=DuplicateFactDetector::new(2,3,&device);
-        let base=tensor(vec![f32::NAN;18],[2,9],&device).require_grad();
+        let device=Device::ndarray().autodiff();let model=DuplicateFactDetector::new(2,&device);
+        let base=tensor(vec![f32::NAN;16],[2,8],&device).require_grad();
         let geometry=tensor(vec![f32::NAN;5],[1,5],&device).require_grad();
         let loss=model.loss(base.clone(),crate::plan::int(vec![0],[1],&device),crate::plan::int(vec![1],[1],&device),geometry.clone(),
             &KnownBinaryTargets {labels:vec![f32::NAN],weights:vec![0.0]});
@@ -196,10 +196,10 @@ mod tests {
         let mut empty=facts.clone();empty[3].subject=(2,2);
         assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(||duplicate_geometry(&empty,&[(0,3)],&Device::ndarray()))).is_err());
 
-        // Identical base rows (|a−b| = 0) and one-hot relation probabilities still give finite loss and gradients.
-        let model=DuplicateFactDetector::new(2,3,&device);
-        let row=|seed:f32|vec![seed,-seed,0.5*seed,0.25,-0.75,seed*seed,1.0,0.0,0.0];
-        let base=tensor([row(0.3),row(0.3),row(-1.2),row(0.0)].concat(),[4,9],&device).require_grad();
+        // Identical semantic tuple rows (|a−b| = 0) still give finite loss and gradients.
+        let model=DuplicateFactDetector::new(2,&device);
+        let row=|seed:f32|vec![seed,-seed,0.5*seed,0.25,-0.75,seed*seed,1.0,0.0];
+        let base=tensor([row(0.3),row(0.3),row(-1.2),row(0.0)].concat(),[4,8],&device).require_grad();
         let geometry=geometry.require_grad();
         let left=crate::plan::int(pairs.iter().map(|pair|pair.0 as i32).collect(),[pairs.len()],&device);
         let right=crate::plan::int(pairs.iter().map(|pair|pair.1 as i32).collect(),[pairs.len()],&device);
@@ -217,8 +217,8 @@ mod tests {
     fn host_gradient(value:Tensor<2>)->Vec<f32>{value.to_data().try_to_vec_as::<f32>().unwrap()}
     #[test]
     fn fresh_duplicate_detector_starts_neutral_for_actual_tuple_contract_cpu() {
-        let device=Device::ndarray();let model=DuplicateFactDetector::new(2,3,&device);
-        let logits=model.forward(tensor(vec![0.2;18],[2,9],&device),
+        let device=Device::ndarray();let model=DuplicateFactDetector::new(2,&device);
+        let logits=model.forward(tensor(vec![0.2;16],[2,8],&device),
             crate::plan::int(vec![0],[1],&device),crate::plan::int(vec![1],[1],&device),
             tensor(vec![0.4,0.6,0.1,0.2,1.0],[1,5],&device));
         assert_eq!(logits.to_data().try_to_vec_as::<f32>().unwrap(),vec![0.0]);
@@ -228,9 +228,9 @@ mod tests {
     fn terminal_duplicate_cached_unaries_match_direct_pair_scores_gpu() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
         let device=dre_core::gpu_device();device.seed(412);
-        let mut model=DuplicateFactDetector::new(4,3,&device);
+        let mut model=DuplicateFactDetector::new(4,&device);
         model.output.weight=burn::module::Param::from_tensor(Tensor::full([DUPLICATE_PAIR_WIDTH,1],0.03,&device));
-        let base=tensor((0..7*15).map(|i|(i as f32-30.0)/101.0).collect(),[7,15],&device);
+        let base=tensor((0..7*16).map(|i|(i as f32-30.0)/101.0).collect(),[7,16],&device);
         let left=crate::plan::int(vec![0,1,2,3,4,5],[6],&device);
         let right=crate::plan::int(vec![6,5,4,3,2,1],[6],&device);
         let geometry=tensor((0..30).map(|i|(i%7) as f32/7.0).collect(),[6,5],&device);
@@ -241,6 +241,37 @@ mod tests {
         for ((direct,cached),reversed) in direct.iter().zip(&cached).zip(&reversed){
             assert!((direct-cached).abs()<=2e-5*(1.0+direct.abs()),"{direct} versus {cached}");
             assert_eq!(cached,reversed,"cached pair scores remain exactly swap symmetric");
+        }
+    }
+    #[test]
+    #[ignore="Controlled GPU semantic duplicate gradients; requires DRE_TEST_GPU=1"]
+    fn duplicate_semantic_expectations_accept_dynamic_inventories_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device().autodiff();
+        let mut model=DuplicateFactDetector::new(2,&device);
+        model.output.weight=burn::module::Param::from_tensor(Tensor::full([DUPLICATE_PAIR_WIDTH,1],0.03,&device));
+        for count in [3,5] {
+            let relations=tensor((0..count*2).map(|i|((i*3%11) as f32-4.0)/9.0).collect(),[count,2],&device).require_grad();
+            let probabilities=burn::tensor::activation::softmax(
+                tensor((0..2*count).map(|i|(i as f32-2.0)/7.0).collect(),[2,count],&device),1).require_grad();
+            let permutation=crate::plan::int((0..count).rev().map(|i|i as i32).collect(),[count],&device);
+            let source=tensor((0..12).map(|i|(i as f32-3.0)/11.0).collect(),[2,6],&device);
+            let base=Tensor::cat(vec![source.clone(),probabilities.clone().matmul(relations.clone())],1);
+            let permuted=Tensor::cat(vec![source,probabilities.clone().select(1,permutation.clone())
+                .matmul(relations.clone().select(0,permutation))],1);
+            let left=crate::plan::int(vec![0],[1],&device);let right=crate::plan::int(vec![1],[1],&device);
+            let geometry=tensor(vec![0.4,0.6,0.1,0.2,1.0],[1,5],&device);
+            let logits=model.forward(base,left.clone(),right.clone(),geometry.clone());
+            let expected=model.forward(permuted,left,right,geometry);
+            let a=logits.clone().inner().to_data().try_to_vec_as::<f32>().unwrap()[0];
+            let b=expected.inner().to_data().try_to_vec_as::<f32>().unwrap()[0];
+            assert!((a-b).abs()<=2e-5*(1.0+b.abs()));
+            let gradients=logits.sum().backward();
+            for gradient in [relations.grad(&gradients),probabilities.grad(&gradients),model.unary.weight.val().grad(&gradients)] {
+                let values=gradient.expect("semantic duplicate gradient").to_data().try_to_vec_as::<f32>().unwrap();
+                assert!(values.iter().all(|value|value.is_finite()));
+                assert!(values.iter().any(|value|value.abs()>1e-10));
+            }
         }
     }
 }

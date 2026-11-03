@@ -1,8 +1,8 @@
 # Historical B1/B2/B4 triplet-objective profile
 
-> **This is historical evidence, not an executable/current GPU plan.** New packing
-> budgets and the six-saved-update acceptance contract are defined only in
-> [`triplet_packing_gpu_plan.md`](triplet_packing_gpu_plan.md). Do not execute any
+> **This is historical evidence, not an executable/current GPU plan.** Current
+> requirements are in [PLAN](../../PLAN.md). The
+> [packing record](triplet_packing_gpu_plan.md) is also historical. Do not execute
 > archived commands or use old output/unit names from this record.
 
 The first recorded immutable-checkpoint profile window is

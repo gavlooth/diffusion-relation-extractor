@@ -1,8 +1,10 @@
 // Included in shared_root_tests to reuse the independent grouped-event oracle.
+// Compare full VJPs through supplied relation vectors and their shared projection.
 fn raw_end_alias_snapshot(device:&Device,factored:bool)->(Vec<f64>,Vec<Option<Vec<f64>>>) {
     const RECORDS:usize=5;const ALIASES:usize=4;const PAIRS:usize=ALIASES*ALIASES;
     let model=make_model(&parameters(),device);
-    let (call,context,inputs)=two_slots(&model,device);
+    let relation_vectors=relation_vectors(&model,3);
+    let (call,context,inputs)=two_slots_with_relations(&model,device,&relation_vectors);
     let weights=root_weights(device);
     let pi=tensor(&PI,[1,1,3],device);let delta=tensor(&DELTA,[1,2,3,2],device);
     let root=call.with_document_root(pi.clone(),delta.clone()).weighted(&weights,0);
@@ -71,7 +73,8 @@ fn raw_end_alias_snapshot(device:&Device,factored:bool)->(Vec<f64>,Vec<Option<Ve
         +ratios.clone().mask_fill(ratios.is_finite().bool_not(),0.0).sum()*0.17;
     let gradients=loss.backward();let mut adjoints=Vec::new();
     macro_rules! record {($value:expr)=>{adjoints.push($value.grad(&gradients).map(|value|host(&value)));}}
-    record!(model.relation_table.val());for endpoint in &model.endpoints{record!(endpoint.weight.val());}
+    record!(model.relation_projection.weight.val());record!(relation_vectors);
+    for endpoint in &model.endpoints{record!(endpoint.weight.val());}
     record!(model.initial_logits.val());record!(model.transition_logits.val());
     for gate in &model.gates{record!(gate.weight.val());record!(gate.bias.as_ref().unwrap().val());}
     record!(inputs.hidden);record!(inputs.relation);for token in &inputs.tokens{record!(token);}

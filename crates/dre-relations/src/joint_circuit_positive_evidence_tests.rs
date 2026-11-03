@@ -173,7 +173,7 @@ fn signed_strength_bounds_mixed_slots_fp64_cavity_and_sampler_cpu(){
         for tensor in tensors.iter().flatten(){
             assert!(host(&tensor.grad(&gradients).unwrap()).iter().all(|x|x.is_finite()));
         }
-        assert!(host(&model.relation_table.val().grad(&gradients).unwrap()).iter().all(|x|x.is_finite()));
+        assert!(host(&model.relation_projection.weight.val().grad(&gradients).unwrap()).iter().all(|x|x.is_finite()));
         // Fix slot one's R=NO_RELATION. Its endpoint factors must disappear
         // from raw document mass, root posterior, slot-zero cavity and draws.
         let evidence=CircuitEvidence::from_host(vec![0;10],vec![false,false,false,false,false,true,false,false,false,false],1,2,&device);
@@ -199,9 +199,12 @@ fn signed_strength_bounds_mixed_slots_fp64_cavity_and_sampler_cpu(){
 }
 
 fn binary_leaf_call(neural: [[f64; 2]; 5], learned: [f64; 5], device: &Device)
-    -> (JointCircuit, CircuitCall, Inputs) {
-    let mut model=JointCircuitConfig::new(2,2).with_states(1).init(device);
-    model.relation_table=Param::from_tensor(tensor(&[learned[0];2],[2,1],device));
+    -> (JointCircuit, CircuitCall, Inputs, Tensor<2>) {
+    let mut model=JointCircuitConfig::new(2).with_states(1).init(device);
+    // Identity semantic vectors realize the original two independent leaf
+    // scores through a shared projection, including huge common offsets.
+    let relations=tensor(&[1.0,0.0,0.0,1.0],[2,2],device);
+    model.relation_projection.weight=Param::from_tensor(tensor(&[learned[0];2],[2,1],device));
     for (field,endpoint) in model.endpoints.iter_mut().enumerate() {
         endpoint.weight=Param::from_tensor(tensor(&[learned[field+1];2],[2,1],device));
     }
@@ -210,13 +213,14 @@ fn binary_leaf_call(neural: [[f64; 2]; 5], learned: [f64; 5], device: &Device)
         &[SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],
         tensor(&[0.0;2],[2],device)).unwrap();
     let inputs=Inputs {
+        definitions:relations.clone(),
         hidden:tensor(&[0.0;2],[1,1,2],device),
         relation:tensor(&neural[0],[1,1,2],device),
         tokens:std::array::from_fn(|field|tensor(&[neural[field+1][0],neural[field+1][1],f64::NEG_INFINITY],[1,1,3],device)),
     };
     let call=model.call(inputs.hidden.clone(),inputs.relation.clone(),&inputs.tokens,
-        &model.endpoint_tables(&context),&full_relation_domain(&model,&context),&Tensor::ones([1,1],device),&CircuitEvidence::empty(1,1,device));
-    (model,call,inputs)
+        &model.endpoint_tables(&context),&relations,&full_relation_domain(&context,2),&Tensor::ones([1,1],device),&CircuitEvidence::empty(1,1,device));
+    (model,call,inputs,relations)
 }
 
 fn binary_document(call: &CircuitCall, device: &Device) -> SharedRootCircuit {
@@ -230,7 +234,7 @@ fn shared_root_large_neural_offset_soft_evidence_probability_nll_gradients_cpu()
     let second=1.0-first;
     for field in 0..5 {for offset in [0.0,1.0e8] {for repeated in [false,true] {
         let mut neural=[[0.0;2];5];neural[field]=[offset;2];
-        let (model,call,inputs)=binary_leaf_call(neural,[0.0;5],&device);
+        let (model,call,inputs,relations)=binary_leaf_call(neural,[0.0;5],&device);
         let weights=tensor(if field==0 {&[0.0,-3.0]} else {&[0.0,-3.0,0.0]},
             [1,1,if field==0 {2}else{3}],&device);
         let factors=std::array::from_fn(|index|(index==field).then(||weights.clone()));
@@ -268,9 +272,14 @@ fn shared_root_large_neural_offset_soft_evidence_probability_nll_gradients_cpu()
             close(actual[0],first,3e-6);close(actual[1],-first,3e-6);
             if field>0 {close(actual[2],0.0,3e-6);}
         }
-        let table=if field==0 {model.relation_table.val()}else{model.endpoints[field-1].weight.val()};
+        let table=if field==0 {model.relation_projection.weight.val()}else{model.endpoints[field-1].weight.val()};
         let actual=host(&table.grad(&gradients).unwrap());
         close(actual[0],first,3e-6);close(actual[1],-first,3e-6);
+        if field==0 {
+            // The zero projection makes semantic-vector adjoints exactly zero;
+            // its two weight adjoints still match the original leaf oracle.
+            for actual in host(&relations.grad(&gradients).unwrap()) {close(actual,0.0,3e-6);}
+        }
     }}}
 }
 
@@ -283,7 +292,7 @@ fn shared_root_large_table_offset_fixed_uniform_relation_endpoints_cpu() {
         // sampler even though it does not change the distribution.
         let mut draws=Vec::new();
         for offset in [0.0,1.0e8] {
-            let (_,call,_)=binary_leaf_call(neural,[offset;5],&device);
+            let (_,call,_,_)=binary_leaf_call(neural,[offset;5],&device);
             let factors=[None,Some(Tensor::zeros([1,1,3],&device)),None,None,None];
             let mut root=binary_document(&call,&device).weighted(&factors,0);
             if supplied {
@@ -313,7 +322,7 @@ fn shared_root_supplied_span_large_factor_offset_fixed_uniform_cpu() {
     let neural=[[0.0;2],[4.0f64.ln(),0.0],[0.0;2],[4.0f64.ln(),0.0],[0.0;2]];
     let mut draws=Vec::new();
     for offset in [0.0,1.0e8] {
-        let (_,call,_)=binary_leaf_call(neural,[0.0;5],&device);
+        let (_,call,_,_)=binary_leaf_call(neural,[0.0;5],&device);
         let root=binary_document(&call,&device).with_supplied_spans(Some(SuppliedSpans {
             spans:vec![vec![supplied_inventory()]],no_relation:0,
             role_log_factors:std::array::from_fn(|_|tensor(&[offset;2],[1,1,2],&device)),
@@ -339,7 +348,7 @@ fn shared_root_supplied_span_backward_offset_fixed_uniform_relation_cpu() {
         let mut draws=Vec::new();
         for offset in [0.0,1.0e8] {
             let mut neural=[[0.0;2];5];neural[0]=[-offset,0.0];
-            let (_,call,_)=binary_leaf_call(neural,[0.0;5],&device);
+            let (_,call,_,_)=binary_leaf_call(neural,[0.0;5],&device);
             let root=binary_document(&call,&device).with_supplied_spans(Some(SuppliedSpans {
                 spans:vec![vec![supplied_inventory()]],no_relation:0,
                 role_log_factors:[tensor(&[-offset;2],[1,1,2],&device),Tensor::zeros([1,1,2],&device)],

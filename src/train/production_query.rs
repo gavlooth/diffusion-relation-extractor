@@ -34,6 +34,8 @@ pub(crate) struct JointObjective {
     pub timing:dre_core::profile::PhaseMeasurement,pub round_wall_seconds:[f64;JOINT_METRIC_ROUNDS],
     #[cfg(test)]
     pub source_adjoints:Option<[Tensor<3>;2]>,
+    #[cfg(test)]
+    pub relation_adjoint:Option<Tensor<2>>,
 }
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
@@ -42,7 +44,9 @@ impl JointObjective {
             gradients:None,tokens,slots:0,byte_classes:0,
             timing:Default::default(),round_wall_seconds:[0.0;JOINT_METRIC_ROUNDS],
             #[cfg(test)]
-            source_adjoints:None}
+            source_adjoints:None,
+            #[cfg(test)]
+            relation_adjoint:None}
     }
 }
 pub(super) fn triplet_slot_count(example:&ProductionExample)->usize {
@@ -56,13 +60,23 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
-    device:&Device)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,device)
+    tokenizer:&dre_text::SentencePieceTokenizer,device:&Device)->Result<JointObjective,String> {
+    triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,tokenizer,device)
 }
 
 #[cfg(test)]
 mod exp004_tests {
     use super::*;
+    /// Explicit metadata for intentionally invented test predicates, never runtime ontology inference.
+    pub(super) fn refresh_schemas(config:&mut RelationExtractorConfig){
+        config.ontology.relations=config.ontology.labels.iter().enumerate().map(|(index,id)|{
+            if id==&config.ontology.no_relation{return crate::ontology::empty_definition();}
+            config.ontology.relations.iter().find(|definition|&definition.id==id).cloned()
+                .unwrap_or_else(||crate::ontology::RelationDefinition::new(id.clone(),
+                    format!("Fixture relation {index}"),format!("The fixture subject has semantic relation number {index} to its object.")))
+        }).collect();
+        config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
+    }
     pub(super) fn example()->(ProductionExample,RelationExtractorConfig) {
         let record=serde_json::from_value(json!({"id":"triplet-query-data","text":"Alice founded Acme. Bob.",
             "entities":[{"id":0,"mentions":[{"start":1,"end":4,"text":"lic"}],"entity_type":"PER","source_id":null},
@@ -73,7 +87,10 @@ mod exp004_tests {
             "text_origin":"released_raw_text","source_id":null,"source_title":null,"converter_version":"triplet-test"})).unwrap();
         let (files,tokenizer)=TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
         let config=RelationExtractorConfig::for_tokenizer(TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
-            OntologyConfig::new(vec!["NO_RELATION".into(),"redocred:r".into()],"NO_RELATION".into()));
+            OntologyConfig::new(vec!["NO_RELATION".into(),"redocred:r".into()],"NO_RELATION".into(),
+                vec![crate::ontology::empty_definition(),
+                    crate::ontology::RelationDefinition::new("redocred:r".into(),"Founded".into(),
+                    "The subject founded the organization named by the object.".into())]));
         let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
         (super::super::super::production_data::prepare_example(record,&tokenizer,&labels,4096).unwrap().unwrap(),config)
     }

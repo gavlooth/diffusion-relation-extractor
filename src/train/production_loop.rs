@@ -262,7 +262,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     }else{
         let (files,tokenizer)=TokenizerFiles::read(&options.tokenizer).map_err(|e|e.to_string())?;
         if !options.trial&&tokenizer.vocab_size()!=131072{return Err("production requires the 131072-piece tokenizer; fixture models are trial-only".into());}
-        let ontology=OntologyConfig::new(Loader::discover(&loader_config)?,"NO_RELATION".into());
+        let ontology=OntologyConfig::from_native_labels(Loader::discover(&loader_config)?)?;
         let text=TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size());
         let mut config=RelationExtractorConfig::for_tokenizer(text,ontology);
         config.encoder=config.encoder.with_precision(options.precision);
@@ -338,7 +338,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&device){
+                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&tokenizer,&device){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"round_wall_seconds":objective.round_wall_seconds,
@@ -504,7 +504,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "checkpoint":latest,"profile_phase_sync":options.profile_phase_sync,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
         device.seed(seed(options.seed,0,0));
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&device)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&bundle.tokenizer,&device)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
         let round_values:[f64;JOINT_METRIC_VALUES]=std::array::from_fn(|index|f64::from(values[index]));
@@ -703,14 +703,14 @@ mod phase_telemetry_tests {
         options.output=previous.clone();options.prepared_root=root.0.join("prepared");options.checked_root=root.0.join("checked");
         options.workers=1;options.batch_documents=2;options.seed=u64::MAX-123;options.train_indefinitely=true;
         let mut old_config=options.loader_config();old_config.tokenizer_config=previous.join("latest").join(TOKENIZER_CONFIG_FILE);
-        let ontology=OntologyConfig::new(Loader::discover(&old_config).unwrap(),"NO_RELATION".into());
+        let ontology=OntologyConfig::from_native_labels(Loader::discover(&old_config).unwrap()).unwrap();
         let mut original=Loader::new(old_config.clone(),&ontology).unwrap();original.next_batch().unwrap();
         let mut saved=original.snapshot();assert!(!saved.pending.is_empty());drop(original);
         saved.allocation_recovery.batches.insert("checkpoint-only".into(),BatchRecovery{step:17,max_documents:1,reason:"retained checkpoint replay".into()});
         let text=std::fs::read_to_string(&shard).unwrap();
         let pending_record:crate::data::Record=serde_json::from_str(text[saved.pending[0].byte_offset as usize..].lines().next().unwrap()).unwrap();
         let tokenizer=dre_text::SentencePieceTokenizer::load(&old_config.tokenizer_config).unwrap().0;
-        let labels=ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+        let labels=crate::schema_domain::native_label_indices(&ontology).unwrap();
         let excluded=super::super::production_data::prepare_example(pending_record,&tokenizer,&labels,old_config.max_tokens).unwrap().unwrap();
         let mut disk=RecoveryJournal::default();
         disk.batches.insert("disk-only".into(),BatchRecovery{step:18,max_documents:1,reason:"retained disk replay".into()});
@@ -779,7 +779,7 @@ mod phase_telemetry_tests {
         let mut state=resume_fixture(&ProductionOptions::default());
         let mut expected=state.clone();expected.best_f1=None;expected.latest_f1=None;
         let transition=reset_selection_for_policy(&mut state,Some(crate::config::CANDIDATE_SELECTION_POLICY),
-            Some(super::super::radius24_conversion::LEGACY_ATTENTION_POLICY)).unwrap();
+            Some("all_local_attention_radius128")).unwrap();
         assert_eq!(transition["selection_reset"],true);
         assert_eq!(serde_json::to_value(&state).unwrap(),serde_json::to_value(&expected).unwrap());
         state.record_selection(0.1);

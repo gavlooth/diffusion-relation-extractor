@@ -7,12 +7,14 @@ use dre_relations::{SlotPlan, joint_circuit::RelationDomains};
 
 use crate::config::{OntologyConfig, RelationExtractorConfig};
 
-pub const SCHEMA_POLICY: &str = "explicit_native_output_schema_v1";
+pub const SCHEMA_POLICY: &str = "explicit_native_to_canonical_output_schema_v2";
 
 #[derive(Config, Debug)]
 pub struct OutputSchemaConfig {
     pub id: String,
     pub labels: Vec<String>,
+    /// Exact native output alias -> canonical semantic identity, including EMPTY.
+    pub label_mapping: BTreeMap<String, String>,
     /// Exact label-to-property identities copied from the frozen source metadata.
     #[config(default = "BTreeMap::new()")]
     pub relation_properties: BTreeMap<String, String>,
@@ -40,27 +42,77 @@ static NATIVE_PROPERTIES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| 
 /// Construct declarations while preparing a new configuration or explicitly importing a bundle.
 /// Namespace parsing is confined to this construction; inference never guesses a requested schema.
 pub fn schemas_for_ontology(ontology: &OntologyConfig) -> Result<(Vec<OutputSchemaConfig>, Option<String>), String> {
-    let mut by_schema: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    ontology.validate_definitions()?;
+    let canonical = ontology.labels.iter().map(String::as_str).collect::<BTreeSet<_>>();
+    let mut by_schema: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut covered = BTreeSet::new();
+    for relation in crate::ontology::native_relations() {
+        if canonical.contains(relation.canonical.as_str()) {
+            by_schema.entry(relation.source.clone()).or_default().insert(relation.label.clone(), relation.canonical.clone());
+            covered.insert(relation.canonical.as_str());
+        }
+    }
     for label in &ontology.labels {
-        if label == &ontology.no_relation { continue; }
+        if label == &ontology.no_relation || covered.contains(label.as_str()) { continue; }
         let id = label.split_once(':').map_or("synthetic", |(namespace, _)| namespace);
         if id.is_empty() { return Err("output schema identifier must not be empty".into()); }
-        by_schema.entry(id.to_owned()).or_default().push(label.clone());
+        by_schema.entry(id.to_owned()).or_default().insert(label.clone(), label.clone());
     }
-    if by_schema.is_empty() { by_schema.insert("synthetic".into(), Vec::new()); }
+    if by_schema.is_empty() { by_schema.insert("synthetic".into(), BTreeMap::new()); }
     let mut schemas = Vec::with_capacity(by_schema.len());
-    for (id, mut labels) in by_schema {
+    for (id, mut mapping) in by_schema {
+        mapping.insert(ontology.no_relation.clone(), ontology.no_relation.clone());
+        let mut labels = mapping.keys().filter(|label| *label != &ontology.no_relation).cloned().collect::<Vec<_>>();
         labels.insert(0, ontology.no_relation.clone());
         let properties = labels.iter().filter_map(|label| NATIVE_PROPERTIES.get(label)
             .map(|property| (label.clone(), property.clone()))).collect::<BTreeMap<_, _>>();
         let metadata_source = if properties.is_empty() { None } else {
             Some("data/ontology_constraints/manifest.json:label_properties".into())
         };
-        schemas.push(OutputSchemaConfig::new(id, labels).with_relation_properties(properties)
+        schemas.push(OutputSchemaConfig::new(id, labels, mapping).with_relation_properties(properties)
             .with_metadata_source(metadata_source));
     }
     let default = if schemas.len() == 1 { Some(schemas[0].id.clone()) } else { None };
     Ok((schemas, default))
+}
+
+/// Production annotation labels remain native; only this boundary resolves model indices.
+pub fn native_label_indices(ontology: &OntologyConfig) -> Result<BTreeMap<String, usize>, String> {
+    let (schemas, _) = schemas_for_ontology(ontology)?;
+    let indices = ontology.labels.iter().enumerate().map(|(index, id)| (id.as_str(), index)).collect::<BTreeMap<_, _>>();
+    let mut labels = BTreeMap::new();
+    for schema in schemas {
+        for (native, canonical) in schema.label_mapping {
+            let index = *indices.get(canonical.as_str()).ok_or_else(|| format!("unknown canonical identity {canonical}"))?;
+            if labels.insert(native.clone(), index).is_some_and(|previous| previous != index) {
+                return Err(format!("conflicting native label mapping for {native}"));
+            }
+        }
+    }
+    Ok(labels)
+}
+
+pub fn schema_label_indices(config: &RelationExtractorConfig, schema: &str) -> Result<BTreeMap<String, usize>, String> {
+    let schema = config.output_schemas.iter().find(|candidate| candidate.id == schema)
+        .ok_or_else(|| format!("unknown output schema {schema}"))?;
+    schema.labels.iter().map(|alias| Ok((alias.clone(), native_label_index(config, &schema.id, alias)?))).collect()
+}
+
+pub fn native_label_index(config: &RelationExtractorConfig, schema: &str, alias: &str) -> Result<usize, String> {
+    let schema = config.output_schemas.iter().find(|candidate| candidate.id == schema)
+        .ok_or_else(|| format!("unknown output schema {schema}"))?;
+    if !schema.labels.iter().any(|label| label == alias) { return Err(format!("unknown native label {alias} in schema {}", schema.id)); }
+    let id = schema.label_mapping.get(alias).ok_or_else(|| format!("schema {} lacks mapping for {alias}", schema.id))?;
+    config.ontology.labels.iter().position(|label| label == id)
+        .ok_or_else(|| format!("schema {} maps {alias} to unknown canonical identity {id}", schema.id))
+}
+
+pub fn native_label<'a>(config: &'a RelationExtractorConfig, schema: &str, index: usize) -> Result<&'a str, String> {
+    let id = config.ontology.labels.get(index).ok_or_else(|| format!("unknown model label index {index}"))?;
+    let schema = config.output_schemas.iter().find(|candidate| candidate.id == schema)
+        .ok_or_else(|| format!("unknown output schema {schema}"))?;
+    schema.label_mapping.iter().find_map(|(alias, canonical)| (canonical == id).then_some(alias.as_str()))
+        .ok_or_else(|| format!("canonical identity {id} has no native alias in schema {}", schema.id))
 }
 
 #[derive(Debug, Clone)]
@@ -86,13 +138,8 @@ pub fn schema_domain(config: &RelationExtractorConfig, requested: Option<&str>) 
         .ok_or("an explicit output schema or bundle default is required")?;
     let schema = config.output_schemas.iter().find(|schema| schema.id == id)
         .ok_or_else(|| format!("unknown output schema {id}"))?;
-    let indices = config.ontology.labels.iter().enumerate().map(|(index, label)| (label.as_str(), index))
-        .collect::<BTreeMap<_, _>>();
     let mut labels = Vec::with_capacity(schema.labels.len());
-    for label in &schema.labels {
-        let index = *indices.get(label.as_str()).ok_or_else(|| format!("schema {id} has unknown label {label}"))?;
-        labels.push(index);
-    }
+    for label in &schema.labels { labels.push(native_label_index(config, id, label)?); }
     labels.sort_unstable();
     if labels.is_empty() || labels.windows(2).any(|pair| pair[0] == pair[1])
         || labels.binary_search(&config.no_relation_label()).is_err() {
@@ -108,6 +155,22 @@ pub fn validate_schemas(config: &RelationExtractorConfig) -> Result<(), String> 
     for schema in &config.output_schemas {
         if schema.id.is_empty() || !ids.insert(schema.id.as_str()) { return Err("output schema identifiers must be unique and nonempty".into()); }
         let domain = schema_domain(config, Some(&schema.id))?;
+        if schema.labels.len() != schema.label_mapping.len() || schema.label_mapping.keys().any(|label| !schema.labels.contains(label)) {
+            return Err(format!("schema {} requires exactly one explicit mapping per native label", schema.id));
+        }
+        if schema.label_mapping.get(&config.ontology.no_relation) != Some(&config.ontology.no_relation) {
+            return Err(format!("schema {} must preserve the NO_RELATION identity", schema.id));
+        }
+        if config.ontology.version == crate::ontology::ONTOLOGY_VERSION {
+            for (alias, canonical) in &schema.label_mapping {
+                if alias == &config.ontology.no_relation { continue; }
+                let expected = crate::ontology::native_relations().iter().find(|relation| &relation.label == alias)
+                    .ok_or_else(|| format!("unknown audited native label {alias}"))?;
+                if &expected.canonical != canonical || expected.source != schema.id {
+                    return Err(format!("schema {} disagrees with audited mapping for {alias}", schema.id));
+                }
+            }
+        }
         covered.extend(domain.labels().iter().copied());
         if matches!(schema.id.as_str(), "sredfm" | "redfm" | "redocred" | "klue" | "webred") {
             for label in &schema.labels {
@@ -142,7 +205,7 @@ pub fn example_domain(config: &RelationExtractorConfig, example: &crate::train::
 pub fn relation_target(config: &RelationExtractorConfig, output_schema: &str, label: usize) -> Result<bool, String> {
     let schema = config.output_schemas.iter().find(|schema| schema.id == output_schema)
         .ok_or_else(|| format!("unknown output schema {output_schema}"))?;
-    Ok(config.ontology.labels.get(label).is_some_and(|label| schema.labels.contains(label)))
+    Ok(config.ontology.labels.get(label).is_some_and(|id| schema.label_mapping.values().any(|canonical| canonical == id)))
 }
 
 pub fn example_relation_domains(config: &RelationExtractorConfig, plan: &SlotPlan,
@@ -174,16 +237,25 @@ mod tests {
     use super::*;
     fn config() -> RelationExtractorConfig {
         RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(), "0".repeat(64), 32),
-            OntologyConfig::new(vec!["NO_RELATION", "redfm:country", "sredfm:country of origin", "sredfm:country",
-                "redfm:place of birth", "sredfm:place of birth", "toy:country"].into_iter().map(str::to_owned).collect(), "NO_RELATION".into()))
+            OntologyConfig::from_native_labels(vec!["NO_RELATION", "redfm:country", "sredfm:country of origin", "sredfm:country",
+                "redfm:place of birth", "sredfm:place of birth", "klue:per:place_of_birth"].into_iter().map(str::to_owned).collect()).unwrap())
     }
     #[test]
-    fn native_schema_is_required_and_metadata_does_not_project_labels() {
+    fn native_schema_is_required_and_aliases_share_only_approved_identity() {
         let config = config();
         assert!(schema_domain(&config, None).unwrap_err().contains("explicit output schema"));
         let redfm = schema_domain(&config, Some("redfm")).unwrap();
-        assert!(redfm.contains(0) && redfm.contains(1) && !redfm.contains(2));
-        assert!(redfm.validate_gold([2]).is_err());
+        let birth = native_label_index(&config, "redfm", "redfm:place of birth").unwrap();
+        assert_eq!(birth, native_label_index(&config, "sredfm", "sredfm:place of birth").unwrap());
+        assert_eq!(config.ontology.labels[birth], "wikidata:P19");
+        let klue = native_label_index(&config, "klue", "klue:per:place_of_birth").unwrap();
+        assert_ne!(birth, klue);
+        assert!(redfm.contains(config.no_relation_label()) && redfm.contains(birth) && !redfm.contains(klue));
+        assert!(redfm.validate_gold([klue]).is_err());
+        assert_eq!(native_label(&config, "redfm", birth).unwrap(), "redfm:place of birth");
+        assert_eq!(native_label(&config, "sredfm", birth).unwrap(), "sredfm:place of birth");
+        assert_ne!(native_label_index(&config,"redfm","redfm:country").unwrap(),
+            native_label_index(&config,"sredfm","sredfm:country").unwrap());
     }
     #[test]
     fn single_schema_default_is_a_recorded_contract() {
@@ -192,5 +264,17 @@ mod tests {
         config.default_output_schema = None;
         assert!(schema_domain(&config, None).is_err());
         assert_eq!(schema_domain(&config, Some("synthetic")).unwrap().labels(), &[0, 1, 2, 3, 4]);
+    }
+    #[test]
+    fn missing_duplicate_or_reassigned_alias_mappings_are_rejected() {
+        let mut config = config();
+        validate_schemas(&config).unwrap();
+        let schema = config.output_schemas.iter_mut().find(|schema|schema.id=="redfm").unwrap();
+        schema.label_mapping.remove("redfm:place of birth");
+        assert!(validate_schemas(&config).is_err());
+        let mut config = self::config();
+        let schema = config.output_schemas.iter_mut().find(|schema|schema.id=="redfm").unwrap();
+        schema.label_mapping.insert("redfm:place of birth".into(),"NO_RELATION".into());
+        assert!(validate_schemas(&config).is_err());
     }
 }

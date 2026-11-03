@@ -651,10 +651,11 @@ mod tests {
         // Compare both new exact raw-event modes against the existing circuit
         // union API on four disjoint complete token aliases plus own EMPTY.
         use crate::joint_circuit::{CircuitEvidence, JointCircuitConfig, JointGoldEvents, SuppliedSpans};
-        let model = JointCircuitConfig::new(2,2).with_states(2).init(&device);
+        let model = JointCircuitConfig::new(2).with_states(2).init(&device);
         let evidence = CircuitEvidence::empty(1,2,&device);
         let call = model.call(Tensor::zeros([1,2,2],&device),Tensor::zeros([1,2,2],&device),
             &std::array::from_fn(|_|Tensor::zeros([1,2,5],&device)),&model.endpoint_tables(&context),
+            &Tensor::from_data(TensorData::new(vec![1.0f32,0.0,0.0,1.0],[2,2]),&device),
             &crate::joint_circuit::RelationDomains::all_source(&context,2,0),
             &Tensor::ones([1,2],&device),&evidence);
         let root = call.with_document_root(Tensor::zeros([1,2,2],&device),Tensor::zeros([1,2,2,2],&device));

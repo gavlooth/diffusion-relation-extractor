@@ -1,11 +1,10 @@
 # Historical warm-window outcomes — superseded plan
 
-> **Do not execute commands from prior revisions of this file.** The canonical
-> future GPU procedure is now
-> [`triplet_packing_gpu_plan.md`](triplet_packing_gpu_plan.md), using the
-> `max_padded_tokens=4096` / `max_padded_slots=8192` physical budgets and requiring
-> six saved real optimizer updates inside a 30-minute stop-to-active lease. This
-> document retains only failed-attempt evidence; it is not a launch plan.
+> **Do not execute commands from prior revisions of this file.** Current GPU
+> requirements are in [PLAN](../../PLAN.md). The
+> [packing record](triplet_packing_gpu_plan.md) preserves subsequent historical
+> measurements. This document retains only failed-attempt evidence, not a launch
+> plan, current packing budget or automatic stop/rollback requirement.
 
 ## Source-level CPU preparation history
 

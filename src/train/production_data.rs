@@ -32,8 +32,8 @@ pub struct ProductionExample {
     pub output_schema: String,
     pub tokenized: TokenizedSource,
     pub entities: Vec<Vec<TokenSpan>>,
-    /// Every native label is retained, including multiple labels on the same pair.
-    /// Row and document are zero; the batch builder relocates them.
+    /// Canonical model indices for every directed native assertion, including co-labels.
+    /// Native strings and judgments remain in `record`, unchanged. Row/document are relocated by batching.
     pub gold: Vec<GoldRelation>,
     pub candidate_pairs: Vec<(usize, usize)>,
 }
@@ -158,10 +158,7 @@ struct TokenizerPool {
 
 impl TokenizerPool {
     fn new(config: &LoaderConfig, ontology: &OntologyConfig) -> Result<Self> {
-        let labels: Arc<BTreeMap<String, usize>> = Arc::new(ontology.labels.iter().cloned().enumerate().map(|(i, label)| (label, i)).collect());
-        if labels.len() != ontology.labels.len() || !labels.contains_key("NO_RELATION") {
-            return Err("production ontology needs unique labels including NO_RELATION".into());
-        }
+        let labels: Arc<BTreeMap<String, usize>> = Arc::new(crate::schema_domain::native_label_indices(ontology)?);
         // Load before spawning so tokenizer/config failures cannot leave half-initialized workers.
         let mut tokenizers = Vec::with_capacity(config.workers);
         for _ in 0..config.workers {
@@ -498,7 +495,7 @@ struct LoaderCore {
 
 impl LoaderCore {
     /// Streaming ontology discovery over train/native validation/checked diagnostics, never test.
-    /// Call before model initialization. No source label aliases are introduced.
+    /// Call before model initialization; canonicalization occurs explicitly after discovery.
     fn discover(config: &LoaderConfig) -> Result<Vec<String>> {
         check_config(config)?;
         Ok(cached_inventory(config)?.1)
@@ -917,7 +914,7 @@ pub fn fixed_native_test(config: &LoaderConfig, ontology: &OntologyConfig, per_s
     check_config(config)?;
     if per_shard == 0 { return Err("test sample per shard must be positive".into()); }
     let (tokenizer, _) = SentencePieceTokenizer::load(&config.tokenizer_config).map_err(|e| format!("{e:?}"))?;
-    let labels = ontology.labels.iter().cloned().enumerate().map(|(i, label)| (label, i)).collect();
+    let labels = crate::schema_domain::native_label_indices(ontology)?;
     let mut shards = Vec::new();
     for (path, source, language) in prepared_paths(&config.prepared_root, "test")? {
         let mut ranked = BTreeMap::new();
