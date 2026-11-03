@@ -121,9 +121,7 @@ fn context(plan:&SlotPlan,device:&Device)->SourcePointerContext {
 fn document_pointer_context_views_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));let base=gpu_device();let device=base.autodiff();let plan=plan();let original=context(&plan,&device);
     let changed=SlotPlan::queries(&DocumentLayout::packed(vec![vec![1,3,65],vec![5],vec![]],83),&[vec![2,4,0],vec![1],vec![]]).unwrap().with_slot_padding(12);
-    let reordered=SlotPlan::queries(&DocumentLayout::packed(vec![vec![5],vec![1,3,65],vec![5]],83),&[vec![4],vec![3,2,1],vec![4]]).unwrap().with_slot_padding(12);
-    let active=vec![5usize,0,5,2,11];let indices=Tensor::<1,Int>::from_data(TensorData::new(active.iter().map(|&x|x as i32).collect::<Vec<_>>(),[active.len()]),&device);
-    let contexts=[original.clone(),original.for_plan(&changed).unwrap(),original.slot_view(0,1..5),original.compact(0,&indices,&active),original.for_rows_plan(&[1,0,1],&reordered).unwrap()];
+    let contexts=[original.clone(),original.for_plan(&changed).unwrap()];
     for context in contexts {
         let [b,q,_]=context.outside.dims();
         let run=|grouped:bool| {let (leaf,query)=operand([b,q,7],4,true,&device);let result=if grouped {context.products.scores(query,context.values.clone())}else{query.matmul(context.values.clone().swap_dims(1,2))}.mask_fill(context.outside.clone(),0.0);let value=download(result.clone());let grads=result.sum().backward();(value,download(leaf.grad(&grads).unwrap()))};

@@ -262,3 +262,92 @@ fn gpu_matrix_layout_values_and_gradients() {
         device.sync().unwrap();
     }
 }
+
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn gpu_shared_none_strided_matrix_values_and_gradients() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = gpu_device().autodiff();
+    let (batch, queries, hidden) = (4usize, 2048usize, 512usize);
+    // Binary fractions keep every product and partial sum exactly representable
+    // in FP32. The independent oracle sums integer numerators, never another
+    // tensor matmul that could choose the same faulty native implementation.
+    let left_numerator = |row: usize, query: usize| ((query + row * 3) % 9) as i32 - 4;
+    let right_numerator = |row: usize, query: usize, feature: usize|
+        ((query + feature * 3 + row * 5) % 17) as i32 - 8;
+    let coefficient_numerator = |row: usize, feature: usize| ((feature + row) % 5 + 1) as i32;
+    let right_data: Vec<f32> = (0..batch).flat_map(|row| (0..queries).flat_map(move |query|
+        (0..hidden).map(move |feature| right_numerator(row, query, feature) as f32 / 32.0))).collect();
+    let coefficients: Vec<f32> = (0..batch).flat_map(|row| (0..hidden)
+        .map(move |feature| coefficient_numerator(row, feature) as f32 / 8.0)).collect();
+    let mut expected_output = vec![0.0f32; batch * hidden];
+    let mut expected_left_gradient = vec![0.0f32; batch * queries];
+    for row in 0..batch {
+        for feature in 0..hidden {
+            let numerator: i32 = (0..queries).map(|query|
+                left_numerator(row, query) * right_numerator(row, query, feature)).sum();
+            expected_output[row * hidden + feature] = numerator as f32 / 512.0;
+        }
+        for query in 0..queries {
+            let numerator: i32 = (0..hidden).map(|feature|
+                right_numerator(row, query, feature) * coefficient_numerator(row, feature)).sum();
+            expected_left_gradient[row * queries + query] = numerator as f32 / 256.0;
+        }
+    }
+    // Exercise both physical source pitches and both ends of the allocation.
+    // A contiguous copy of each legal view uses the same independent oracle.
+    for (source_columns, none_column) in [(257usize, 0usize), (513usize, 512usize)] {
+        for strided in [true, false] {
+            let columns = if strided { source_columns } else { 1 };
+            let selected = if strided { none_column } else { 0 };
+            let mut left_data = vec![f32::NAN; batch * queries * columns];
+            for row in 0..batch { for query in 0..queries {
+                left_data[(row * queries + query) * columns + selected] =
+                    left_numerator(row, query) as f32 / 16.0;
+            }}
+            let storage = Tensor::<3>::from_data(TensorData::new(left_data,
+                [batch, queries, columns]), &device).require_grad();
+            let right = Tensor::<3>::from_data(TensorData::new(right_data.clone(),
+                [batch, queries, hidden]), &device).require_grad();
+            // Production NONE: [B,Q,S] -> [B,Q,1] -> [B,1,Q].
+            // All unselected columns contain NaN, so invalid dense/vector loads
+            // cannot accidentally pass as a small FP32 rounding difference.
+            let left = storage.clone().slice([0..batch, 0..queries, selected..selected + 1])
+                .swap_dims(1, 2);
+            let output = left.matmul(right.clone());
+            let observed = output.clone().inner().into_data().try_to_vec_as::<f32>().unwrap();
+            assert_eq!(observed.len(), expected_output.len());
+            for (index, (&actual, &expected)) in observed.iter().zip(&expected_output).enumerate() {
+                assert_eq!(actual, expected,
+                    "NONE forward index={index}, S={source_columns}, strided={strided}");
+            }
+            let coefficient = Tensor::<3>::from_data(TensorData::new(coefficients.clone(),
+                [batch, 1, hidden]), &device);
+            let gradients = (output * coefficient).sum().backward();
+            let storage_gradient = storage.grad(&gradients).expect("shared NONE source gradient")
+                .into_data().try_to_vec_as::<f32>().unwrap();
+            let right_gradient = right.grad(&gradients).expect("shared NONE value gradient")
+                .into_data().try_to_vec_as::<f32>().unwrap();
+            assert_eq!(storage_gradient.len(), batch * queries * columns);
+            assert_eq!(right_gradient.len(), batch * queries * hidden);
+            for row in 0..batch { for query in 0..queries {
+                for column in 0..columns {
+                    let actual = storage_gradient[(row * queries + query) * columns + column];
+                    let expected = if column == selected {
+                        expected_left_gradient[row * queries + query]
+                    } else { 0.0 };
+                    assert_eq!(actual, expected,
+                        "NONE source gradient row={row}, query={query}, column={column}, S={source_columns}, strided={strided}");
+                }
+                for feature in 0..hidden {
+                    let expected = (left_numerator(row, query)
+                        * coefficient_numerator(row, feature)) as f32 / 128.0;
+                    let actual = right_gradient[(row * queries + query) * hidden + feature];
+                    assert_eq!(actual, expected,
+                        "NONE value gradient row={row}, query={query}, feature={feature}, S={source_columns}, strided={strided}");
+                }
+            }}
+            device.sync().unwrap();
+        }
+    }
+}

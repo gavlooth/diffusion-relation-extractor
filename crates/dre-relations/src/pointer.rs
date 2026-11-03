@@ -3,20 +3,13 @@ use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::activation::softmax;
-use crate::plan::{SlotPlan, boolean, float, int};
+use crate::plan::{SlotPlan, boolean, float};
 
 pub const SUBJECT_START: usize = 0;
 pub const SUBJECT_END: usize = 1;
 pub const OBJECT_START: usize = 2;
 pub const OBJECT_END: usize = 3;
 pub const POINTER_FIELDS: usize = 4;
-
-/// Checks host-built indices before upload; never reads device tensors for diagnostics.
-pub(crate) fn debug_assert_index_bounds(indices: &[i32], axis: usize, site: &str) {
-    debug_assert!(axis.saturating_sub(1) <= i32::MAX as usize, "{site}: axis {axis} exceeds i32 indexing");
-    debug_assert!(indices.iter().all(|&index| index >= 0 && (index as usize) < axis),
-        "{site}: an index is outside axis length {axis}: {indices:?}");
-}
 
 /// A document's original raw-byte token covers, located inside a physical encoder row.
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +52,6 @@ pub struct SourcePointerContext {
     pub slot_documents: std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,
     pub none: usize,
     pub byte_classes: usize,
-    row_offsets: Tensor<2, Int>,
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
     pub(crate) products: std::sync::Arc<crate::document_product::DocumentProducts>,
 }
@@ -140,8 +132,6 @@ impl SourcePointerContext {
         let source_missing=boolean(token_offsets.iter().flat_map(|row|row.iter().map(Option::is_none)).collect(),[b,t,1],&device);
         let h_final=h_final.mask_fill(source_missing,0.0);
         let (outside, prior, slot_documents, query_missing) = Self::slot_tensors(plan, &device);
-        let row_offsets:Vec<_>=(0..b).map(|row|(row*(t+1)) as i32).collect();
-        debug_assert_index_bounds(&row_offsets,b*(t+1),"pointer source row offsets");
         let values = Tensor::cat(vec![h_final.clone(), none_embedding.reshape([1, 1, h]).expand([b, 1, h])], 1);
         let features = (0..byte_classes).flat_map(|position| position_features(position, h)).collect();
         let document_ranges = std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
@@ -157,7 +147,6 @@ impl SourcePointerContext {
             offset_features: float(features, [byte_classes, h], &device),
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
             slot_documents, none: t, byte_classes,
-            row_offsets: int(row_offsets, [b, 1], &device),
             document_ranges, products,
         })
     }
@@ -202,8 +191,9 @@ impl SourcePointerContext {
             std::sync::Arc::new(documents.into_iter().map(std::sync::Arc::new).collect()),query_missing)
     }
 
+    #[cfg(test)]
     /// Reuses the encoded source and byte metadata for another slot plan over the identical source layout.
-    pub fn for_plan(&self, plan: &SlotPlan) -> Result<Self, String> {
+    pub(crate) fn for_plan(&self, plan: &SlotPlan) -> Result<Self, String> {
         let [b, _, _] = self.values.dims();
         if plan.batch() != b || plan.tokens() != self.none {
             return Err("reused source pointer context must preserve the physical source shape".into());
@@ -220,88 +210,7 @@ impl SourcePointerContext {
             query_missing,
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
-            row_offsets: self.row_offsets.clone(), document_ranges: self.document_ranges.clone(), products})
-    }
-
-    /// Reindex cached source rows for a grouped pair plan; token/document coordinates stay row-local.
-    pub fn for_rows_plan(&self,rows:&[usize],plan:&SlotPlan)->Result<Self,String> {
-        let batch=self.values.dims()[0];
-        if rows.is_empty()||rows.len()!=plan.batch()||rows.iter().any(|&row|row>=batch)||plan.tokens()!=self.none {
-            return Err("grouped source pointer rows do not match the slot plan".into());
-        }
-        for (row,&source) in rows.iter().enumerate() {
-            if plan.documents_in_row(row)!=self.document_ranges[source].len()
-                ||self.document_ranges[source].iter().enumerate().any(|(document,&range)|plan.document_range(row,document)!=range) {
-                return Err("grouped source pointer rows must preserve every document range".into());
-            }
-        }
-        if rows.len()==batch&&rows.iter().copied().eq(0..batch) {return self.for_plan(plan);}
-        let device=self.values.device();let count=rows.len();
-        let (h_final,values,byte_outside)=if rows.windows(2).all(|pair|pair[1]==pair[0]+1) {
-            let range=rows[0]..rows[0]+count;
-            (self.h_final.clone().slice([range.clone()]),self.values.clone().slice([range.clone()]),
-                self.byte_outside.clone().slice([range]))
-        }else {
-            let indices=int(rows.iter().map(|&row|row as i32).collect(),[count],&device);
-            (self.h_final.clone().select(0,indices.clone()),self.values.clone().select(0,indices.clone()),
-                self.byte_outside.clone().select(0,indices))
-        };
-        let (outside,prior,slot_documents,query_missing)=Self::slot_tensors(plan,&device);
-        let document_ranges = std::sync::Arc::new(rows.iter().map(|&row|self.document_ranges[row].clone()).collect());
-        let products = Self::products(&slot_documents, &document_ranges, self.none, &values);
-        Ok(Self {h_final,values,outside,query_missing,prior,byte_outside,
-            offset_features:self.offset_features.clone(),
-            token_offsets:std::sync::Arc::new(rows.iter().map(|&row|self.token_offsets[row].clone()).collect()),slot_documents,
-            none:self.none,byte_classes:self.byte_classes,
-            row_offsets:self.row_offsets.clone().slice([0..count]),
-            document_ranges, products})
-    }
-
-    /// A row/query view retains the original physical source axis and document-local raw-byte coordinates.
-    pub fn slot_view(&self, row: usize, range: std::ops::Range<usize>) -> Self {
-        debug_assert!(row < self.values.dims()[0]);
-        debug_assert!(range.start <= range.end && range.end <= self.prior.dims()[1]);
-        let slot_documents = std::sync::Arc::new(vec![std::sync::Arc::new(self.slot_documents[row][range.clone()].to_vec())]);
-        let document_ranges = std::sync::Arc::new(vec![self.document_ranges[row].clone()]);
-        let products = Self::products(&slot_documents, &document_ranges, self.none, &self.values);
-        Self {h_final: self.h_final.clone().slice([row..row + 1]), values: self.values.clone().slice([row..row + 1]),
-            outside: self.outside.clone().slice([row..row + 1, range.clone()]),
-            query_missing:self.query_missing.clone().slice([row..row+1,range.clone()]),
-            prior: self.prior.clone().slice([row..row + 1, range.clone()]),
-            byte_outside: self.byte_outside.clone().slice([row..row + 1]), offset_features: self.offset_features.clone(),
-            token_offsets: std::sync::Arc::new(vec![self.token_offsets[row].clone()]),
-            slot_documents,
-            none: self.none, byte_classes: self.byte_classes, row_offsets: self.row_offsets.clone().slice([0..1]),
-            document_ranges, products}
-    }
-
-    /// Global flat slot indices select one original row's active queries; source token coordinates stay unchanged.
-    pub fn compact(&self, row: usize, indices: &Tensor<1, Int>, active: &[usize]) -> Self {
-        let [b, m, width] = self.prior.dims();
-        debug_assert!(row < b);
-        debug_assert!(active.iter().all(|&flat|flat < b*m && flat <= i32::MAX as usize),
-            "pointer compact indices must address the original B*Q axis");
-        let c = indices.dims()[0];
-        assert_eq!(active.len(), c);
-        assert!(active.iter().all(|&flat| flat / m == row));
-        let slot_documents = std::sync::Arc::new(vec![std::sync::Arc::new(active.iter()
-            .map(|&flat|self.slot_documents[row][flat % m]).collect())]);
-        let document_ranges = std::sync::Arc::new(vec![self.document_ranges[row].clone()]);
-        let products = Self::products(&slot_documents, &document_ranges, self.none, &self.values);
-        Self {
-            h_final: self.h_final.clone().slice([row..row + 1]),
-            values: self.values.clone().slice([row..row + 1]),
-            outside: self.outside.clone().reshape([b * m, width]).select(0, indices.clone()).reshape([1, c, width]),
-            query_missing:self.query_missing.clone().reshape([b*m,1]).select(0,indices.clone()).reshape([1,c,1]),
-            prior: self.prior.clone().reshape([b * m, width]).select(0, indices.clone()).reshape([1, c, width]),
-            byte_outside: self.byte_outside.clone().slice([row..row + 1]),
-            offset_features: self.offset_features.clone(),
-            token_offsets: std::sync::Arc::new(vec![self.token_offsets[row].clone()]),
-            slot_documents,
-            none: self.none, byte_classes: self.byte_classes,
-            row_offsets: self.row_offsets.clone().slice([0..1]),
-            document_ranges, products,
-        }
+            document_ranges: self.document_ranges.clone(), products})
     }
 
     pub fn without_autodiff(&self) -> Self {
@@ -313,20 +222,6 @@ impl SourcePointerContext {
         context.prior = self.prior.clone().inner();
         context.byte_outside = self.byte_outside.clone().inner();
         context.offset_features = self.offset_features.clone().inner();
-        context.row_offsets = self.row_offsets.clone().inner();
-        context
-    }
-
-    pub fn with_autodiff(&self) -> Self {
-        let mut context = self.clone();
-        context.h_final = self.h_final.clone().autodiff();
-        context.values = self.values.clone().autodiff();
-        context.outside = self.outside.clone().autodiff();
-        context.query_missing=self.query_missing.clone().autodiff();
-        context.prior = self.prior.clone().autodiff();
-        context.byte_outside = self.byte_outside.clone().autodiff();
-        context.offset_features = self.offset_features.clone().autodiff();
-        context.row_offsets = self.row_offsets.clone().autodiff();
         context
     }
 
@@ -389,19 +284,6 @@ pub struct PointerHead {
     pub masks: Param<Tensor<2>>,
     pub none: Param<Tensor<1>>,
 }
-/// Shared conditional-byte computation for relation and query-independent mention heads.
-pub(crate) fn conditional_byte_logits_selected(query:Tensor<2>,context:&SourcePointerContext,source:Tensor<1,Int>)->Tensor<2> {
-    let h=query.dims()[1];
-    let positions=context.values.dims()[0]*(context.none+1);
-    debug_assert_eq!(query.dims()[0],source.dims()[0]);
-    debug_assert_eq!(context.values.dims()[2],h);
-    debug_assert_eq!(context.byte_outside.dims(),[context.values.dims()[0],context.none+1,context.byte_classes]);
-    debug_assert_eq!(context.offset_features.dims(),[context.byte_classes,h]);
-    let values=context.values.clone().reshape([positions,h]).select(0,source.clone());
-    let outside=context.byte_outside.clone().reshape([positions,context.byte_classes]).select(0,source);
-    ((query+values).matmul(context.offset_features.clone().transpose())/(h as f64).sqrt())
-        .mask_fill(outside,f32::NEG_INFINITY)
-}
 
 impl PointerHead {
     pub fn new(hidden: usize, device: &Device) -> Self {
@@ -450,23 +332,6 @@ impl PointerHead {
         if let Some(profile) = profile { profile.finish_many(token.iter().chain(byte_queries.iter())); }
         PointerFeatures {token,byte_queries}
     }
-
-    /// Uses the source token's legal byte offsets without allocating a full token-by-byte grid.
-    /// Computes only selected-token local offsets, `[B,M,L]`; never all-token local-byte scores.
-    pub fn byte_logits(&self, query: Tensor<3>, context: &SourcePointerContext, token_indices: Tensor<2, Int>) -> Tensor<3> {
-        let [b, m, h] = query.dims();
-        debug_assert_eq!(token_indices.dims(),[b,m]);
-        debug_assert_eq!(context.values.dims(),[b,context.none+1,h]);
-        debug_assert_eq!(context.row_offsets.dims(),[b,1]);
-        let source = (token_indices + context.row_offsets.clone()).reshape([b * m]);
-        self.byte_logits_selected(query.reshape([b*m,h]),context,source).reshape([b,m,context.byte_classes])
-    }
-
-    /// Conditional byte logits for a compact global list of selected source positions.
-    pub fn byte_logits_selected(&self,query:Tensor<2>,context:&SourcePointerContext,source:Tensor<1,Int>)->Tensor<2> {
-        conditional_byte_logits_selected(query,context,source)
-    }
-
 }
 
 

@@ -22,6 +22,7 @@ fn vector_size_for(
     default_size: usize,
     plane_size: usize,
     dim: usize,
+    axis: usize,
 ) -> Result<usize, VectorizationError> {
     let (size, num_quants) = if let InputBinding::Quantized { scheme, .. } = binding {
         (scheme.size_bits_stored() / 8, scheme.num_quants())
@@ -30,7 +31,21 @@ fn vector_size_for(
     };
     client
         .io_optimized_vector_sizes(size)
-        .filter(|&v| dim.is_multiple_of(plane_size * v * num_quants))
+        .filter(|&v| {
+            if !dim.is_multiple_of(plane_size * v * num_quants) {
+                return false;
+            }
+            // A float vector load consumes adjacent storage elements, not
+            // adjacent logical coordinates of a strided NONE-column view.
+            // Like tensor_vector_size_parallel, check the vectorized stride
+            // and every varying outer stride; unit axes never shift a load.
+            let InputBinding::Normal(data, _) = binding else { return true };
+            (v == 1 || data.strides[axis] == 1)
+                && data.shape.iter().zip(data.strides.iter()).enumerate()
+                    .all(|(dimension, (&extent, &stride))|
+                        dimension == axis || extent <= 1 || stride.is_multiple_of(v))
+                && data.handle.offset_start.unwrap_or(0).is_multiple_of((v * size) as u64)
+        })
         .max()
         .ok_or(VectorizationError::NoValidVectorization)
 }
@@ -82,9 +97,9 @@ pub fn launch_ref(
         ))));
     }
 
-    let lhs_vector_size = vector_size_for(client, &lhs, dtypes.lhs_global.size(), plane_size, k)?;
+    let lhs_vector_size = vector_size_for(client, &lhs, dtypes.lhs_global.size(), plane_size, k, rank - 1)?;
     // Assumes rhs is row major
-    let rhs_vector_size = vector_size_for(client, &rhs, dtypes.rhs_global.size(), plane_size, n)?;
+    let rhs_vector_size = vector_size_for(client, &rhs, dtypes.rhs_global.size(), plane_size, n, rank - 1)?;
 
     let shared_vector_size = lhs_vector_size.min(rhs_vector_size);
 

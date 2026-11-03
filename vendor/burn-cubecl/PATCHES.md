@@ -3,6 +3,35 @@
 Pinned dependency: `burn-cubecl` **0.22.1**. Original license files are preserved. The workspace
 patches this dependency locally. Fusion stays enabled.
 
+## Strided native vector-matrix loads (3 November 2026)
+
+The vendored CubeK matmul launches in
+`cubek-matmul/src/multi_level/routines/gemv_unit_perpendicular/launch.rs` and
+`cubek-matmul/src/multi_level/routines/gemm/launch.rs` now constrain ordinary
+float vector widths by the actual physical vector-axis stride, every varying
+outer stride, and the binding's byte offset. K/N divisibility alone cannot
+justify a contiguous vector load. Unit-size outer dimensions do not shift a
+load and therefore do not unnecessarily reduce valid contiguous vector widths.
+Packed quantized inputs retain their existing scheme-specific selection.
+
+The production shared-NONE gradient multiplies a `[B,1,2048]` view selected from
+`[B,2048,257/513]` by `[B,2048,512]`. Its K stride is257/513, not1. Both special
+native launchers previously selected a width using dimensions alone; the
+resulting vector read consumed adjacent, unselected source columns instead of
+adjacent logical K values. The ordinary batch launch's stride eligibility was
+not used on these two paths. GEMM's matrix-only relayout also left singleton
+vector operands exposed.
+
+The CUDA regression `gpu_shared_none_strided_matrix_values_and_gradients` in
+the existing `dre-gpu-check` `arange` target reproduced NaN forward output
+before this fix with NaN-poisoned unused columns, while the independent exact
+binary-fraction oracle expected0.1171875. It covers both production pitches,
+contiguous legal views, both operand gradients and zero gradients outside the
+slice. The fix retains every candidate algorithm, FP32 accumulation, legal
+contiguous widths and scalar execution for strided operands. No copying
+workaround, candidate blacklist, cache reset or cache-key change is introduced.
+Post-fix verification remains for the parent's CUDA gate.
+
 ## Native CUDA generic and matrix execution (3 November 2026)
 
 `src/fusion/registry.rs` omits the built-in `ElementWise` and `Matmul` providers

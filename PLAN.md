@@ -63,7 +63,7 @@ Acceptance: pool and supervised consumers produce equal scores for equal records
 
 ### C. Circuit event likelihood and backward execution
 
-Primary files: `joint_circuit.rs`, `circuit_message.rs`, `circuit_leaf.rs`, `gpu_sampling.rs`, byte-factor operations and `production_triplet.rs`.
+Primary files: `joint_circuit.rs`, `circuit_message.rs`, `circuit_leaf_domain.rs`, `gpu_sampling.rs`, byte-factor operations and `production_triplet.rs`.
 
 1. Feed compact event groups from A into the existing indexed event evaluators. Share prepared circuit banks and owner-grouped transitions; avoid per-event K-by-K copies.
 2. Batch byte-point addressing, legality, normalization and alias reductions across selected events. Replace repeated small tensor chains with custom GPU operations where they create repeated graph nodes or launches. Preserve supplied-span and wide-offset behavior.
