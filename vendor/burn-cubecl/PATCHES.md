@@ -3,6 +3,20 @@
 Pinned dependency: `burn-cubecl` **0.22.1**. Original license files are preserved. The workspace
 patches this dependency locally. Fusion stays enabled.
 
+## Exclude unsupported accelerated matmul candidates (3 November 2026)
+
+`src/kernel/matmul/tune/base.rs` assigns `PRIORITY_NEVER` to an accelerated
+candidate when `tile_matmul_supported` proves its register element types have
+no supported tile size on the device. Previously `PRIORITY_MIN` retained these
+unexecutable candidates. CubeCL orders group priority before member priority,
+so a minimum-priority member of the accelerated group could still be tried
+before a supported unit kernel. The obsolete “last resort” explanation was
+removed.
+
+All supported candidates, their priorities, cache keys, IEEE-FP32 policy, and
+matmul arithmetic remain unchanged. Existing CUDA matmul/head-flow gates are
+the integration checks; this change does not claim a measured speedup.
+
 ## Stable 0.22.1 reconciliation (25 October 2026)
 
 The baseline is the published crates.io archive, not an unreleased branch:

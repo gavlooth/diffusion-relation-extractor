@@ -249,13 +249,12 @@ pub fn fused_matmul_autotune(
                     Some(&odd),
                 ),
             ] {
-                // Accelerated kernels are demoted when the device doesn't support the tile
-                // matmul they are built on, otherwise they would be compiled just to fail. They
-                // keep the minimum priority rather than being discarded, so they remain a last
-                // resort and the tune plan can never end up empty.
+                // Group priority precedes member priority. A demoted but
+                // unsupported accelerator would still be tried before valid
+                // unit kernels; it has no executable fallback role.
                 let accelerated_priority = move |key: &FusedMatmulAutotuneKey, client: &Client| {
                     if !tile_matmul_supported(client, tm, &key.matmul_key.definition) {
-                        return PRIORITY_MIN;
+                        return PRIORITY_NEVER;
                     }
 
                     match double_buf {

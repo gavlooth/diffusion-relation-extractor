@@ -554,13 +554,12 @@ pub fn matmul_autotune(
                 launch_matmul::<_>(&strategy, lhs, rhs, out).map_err(|err| format!("{err:?}"))
             });
 
-            // Accelerated kernels are demoted when the device doesn't support the tile matmul
-            // they are built on, otherwise they would be compiled just to fail. They keep the
-            // minimum priority rather than being discarded, so they remain a last resort and
-            // the tune plan can never end up empty.
+            // Unsupported tile types cannot execute. Exclude them: lowering a
+            // member's priority does not move its accelerated group behind
+            // supported unit kernels, because group priority is ordered first.
             let accelerated_priority = move |key: &MatmulAutotuneKey, client: &Client| {
                 if !tile_matmul_supported(client, tile_matmul, &key.definition) {
-                    return PRIORITY_MIN;
+                    return PRIORITY_NEVER;
                 }
 
                 match double_buf {
